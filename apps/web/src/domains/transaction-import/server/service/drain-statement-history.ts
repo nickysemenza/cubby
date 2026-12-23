@@ -43,6 +43,7 @@ import {
   type LedgerSnapshot,
 } from "~/domains/transaction-import/server/repo/statement-history-drain-run";
 import { DEFAULT_TRIAGE_MAX_COST_MICROS } from "~/server/ai/policy/triage-features";
+import { runChargedMicros } from "~/server/ai/repo/ai-usage";
 import {
   createBankTriageJudge,
   resolveBankTriagePrompts,
@@ -163,6 +164,8 @@ export type DrainPageDependencies = {
   planAiPrompts: typeof planStatementHistoryAiPrompts;
   /** Phase 1: answers to those questions, read or paid for outside the lock. */
   resolveAiPrompts: typeof resolveBankTriagePrompts;
+  /** What the Run's recorded AI calls were charged, committed page or not. */
+  chargedMicros: typeof runChargedMicros;
   /** After the last page: close the cards the drain left stale. */
   finalize: typeof finalizeStatementHistoryDrain;
   /** Execute collected foreign-purchase FX snaps inside the page transaction before the ledger drift check. */
@@ -183,6 +186,7 @@ const drainPageDependencies: DrainPageDependencies = {
   judge: createBankTriageJudge,
   planAiPrompts: planStatementHistoryAiPrompts,
   resolveAiPrompts: resolveBankTriagePrompts,
+  chargedMicros: runChargedMicros,
   finalize: finalizeStatementHistoryDrain,
   snapFxInTransaction: snapForeignPurchasesFxInTransaction,
   enqueue: enqueueBackgroundJob,
@@ -305,12 +309,21 @@ async function resolveDrainPageAi(
   if (!run || run.progress.pagesCompleted !== page) return null;
   const { input, progress } = run;
   if (!input.ai || progress.aiCostMicros >= input.maxCostMicros) return null;
+  // A page that paid for answers and then rolled back left its spend out of
+  // the counter, and its retry reads those answers for free.
+  const spent = {
+    value: Math.max(progress.aiCostMicros, await deps.chargedMicros(db, runId)),
+  };
+  if (spent.value >= input.maxCostMicros)
+    return {
+      preloaded: new Map(),
+      spentMicros: spent.value - progress.aiCostMicros,
+    };
   const prompts = await deps.planAiPrompts(
     db,
     drainPageSelector(input, progress),
     { pageSize: AI_DRAIN_PAGE_SIZE, standingRules: await deps.loadRules(db) },
   );
-  const spent = { value: progress.aiCostMicros };
   const preloaded = await deps.resolveAiPrompts(db, prompts, {
     maxCostMicros: input.maxCostMicros,
     spentCostMicros: spent,

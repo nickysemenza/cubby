@@ -1,5 +1,4 @@
 import type { RunId } from "@cubby/schemas/identifiers";
-import { eq } from "drizzle-orm";
 import { z } from "zod";
 
 import { retainedAnswerRaw } from "~/server/ai/policy/answer-raw";
@@ -11,10 +10,11 @@ import {
   type DirectAnswerOwner,
   type DirectAnswerProduceSpec,
   type DirectAnswerSpec,
+  correctionHashOf,
+  insertAnswer,
+  readNewestAnswer,
 } from "~/server/ai/repo/model-answer";
 import type { Database } from "~/server/db/database";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { answer } from "~/server/db/tables/field-provenance";
 
 export type { DirectAnswerOwner, DirectAnswerSpec };
 
@@ -23,9 +23,11 @@ const declaredRevisionSchema = z.object({ revision: z.json() });
 
 /**
  * Direct replacement for `kernel/api.withAsk` (ADR 0036):
- * 1. Returns a cached `Answer` if `inputHash` is already stored.
+ * 1. Returns the newest `Answer` stored for `inputHash` while it is still usable.
  * 2. Otherwise runs `spec.produce` inside `runProduce(...)`.
- * 3. Persists the resulting `Answer` row directly in Postgres with zero `Ask`/`AskScope` rows.
+ * 3. Persists the resulting `Answer` row directly in Postgres with zero `Ask`/`AskScope` rows,
+ *    or returns the one a concurrent call stored first. A forced answer, or one asked because the
+ *    stored answer is no longer usable, is appended and supersedes it.
  */
 export async function withDirectAnswer<I, O>(
   db: Database,
@@ -35,18 +37,23 @@ export async function withDirectAnswer<I, O>(
     runId?: RunId | null;
     record?: { entity: string; id: string };
     field?: string | null;
+    /** Ask again; the new answer supersedes the stored one. */
+    force?: boolean;
+    /** Whether a stored answer is still usable, beyond matching `spec.output`. */
+    accepts?: (output: O) => boolean;
   },
 ): Promise<O> {
   const envelope = buildAnswerEnvelope(spec, input);
   const inputHash = await answerInputHashOf(envelope);
-  const [existing] = await repositoryQueries(db)
-    .select({ output: answer.output })
-    .from(answer)
-    .where(eq(answer.inputHash, inputHash))
-    .limit(1);
-  if (existing) {
-    return spec.output.parse(existing.output);
-  }
+  const usable = (stored: { output: unknown } | undefined) => {
+    const parsed = stored ? spec.output.safeParse(stored.output) : null;
+    return parsed?.success && (options?.accepts?.(parsed.data) ?? true)
+      ? { output: parsed.data }
+      : null;
+  };
+  const existing = await readNewestAnswer(db, inputHash);
+  const replay = options?.force ? null : usable(existing);
+  if (replay) return replay.output;
 
   const parsedInput = spec.input.parse(input);
   const outcome = await runProduce(() =>
@@ -72,25 +79,35 @@ export async function withDirectAnswer<I, O>(
 
   // Re-resolve the query handle after `produce`: a long model send may have
   // released and closed the background pool via `withInvocationDbReleased`.
-  await repositoryQueries(db)
-    .insert(answer)
-    .values({
-      inputHash,
-      feature: spec.feature,
-      producer: spec.producer,
-      promptVersion: spec.promptVersion,
-      requestIdentity: answerRequestIdentityOf(envelope),
-      outputRevision: envelope.outputRevision,
-      recordKey,
-      field,
-      revision,
-      output: z.json().parse(parsedOutput),
-      model: outcome.value.model ?? spec.policy.model ?? null,
-      tier: outcome.value.tier ?? spec.policy.tier ?? null,
-      costMicros: outcome.costMicros,
-      raw: retainedAnswerRaw(spec.feature, outcome.value.raw ?? null),
-    })
-    .onConflictDoNothing({ target: answer.inputHash });
-
-  return parsedOutput;
+  const row = {
+    feature: spec.feature,
+    producer: spec.producer,
+    promptVersion: spec.promptVersion,
+    requestIdentity: answerRequestIdentityOf(envelope),
+    outputRevision: envelope.outputRevision,
+    recordKey,
+    field,
+    revision,
+    output: z.json().parse(parsedOutput),
+    model: outcome.value.model ?? spec.policy.model ?? null,
+    tier: outcome.value.tier ?? spec.policy.tier ?? null,
+    costMicros: outcome.costMicros,
+    raw: retainedAnswerRaw(spec.feature, outcome.value.raw ?? null),
+  };
+  // An answer that is asked again stays stored; the new one supersedes it.
+  let superseded = existing;
+  for (;;) {
+    const saved = await insertAnswer(db, {
+      ...row,
+      inputHash: superseded
+        ? correctionHashOf(superseded.inputHash)
+        : inputHash,
+    });
+    if (saved) return parsedOutput;
+    // A concurrent call won the insert. Every caller returns the stored output,
+    // unless this caller cannot use it: then its own answer supersedes that one.
+    superseded = await readNewestAnswer(db, inputHash);
+    const winner = usable(superseded);
+    if (winner) return winner.output;
+  }
 }

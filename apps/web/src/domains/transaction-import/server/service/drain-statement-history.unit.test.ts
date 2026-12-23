@@ -79,6 +79,8 @@ function memoryDrain(options: {
   progress?: DrainRunProgress;
   /** What Phase 1 spends answering the page's questions. */
   aiSpend?: number;
+  /** What the Run's recorded calls were charged so far. */
+  charged?: number;
 }) {
   let committed = {
     input: options.input ?? input,
@@ -150,6 +152,7 @@ function memoryDrain(options: {
       budget.spentCostMicros.value += options.aiSpend ?? 0;
       return preloaded;
     },
+    chargedMicros: async () => options.charged ?? 0,
     finalize: async () => {
       events.push("finalize");
       finalized++;
@@ -317,6 +320,27 @@ describe("executeDrainStatementHistoryPage", () => {
     expect(drain.selectors).toEqual([]);
     expect(drain.saves).toEqual([]);
     expect(drain.enqueued).toEqual([]);
+  });
+
+  it("counts what a rolled-back page was charged before it asks again", async () => {
+    const retried = (charged: number) =>
+      memoryDrain({
+        snapshots: [snap("same"), snap("same")],
+        page,
+        input: { ...input, ai: true, maxCostMicros: 10_000 },
+        progress: { ...progress, aiCostMicros: 500 },
+        aiSpend: 1_000,
+        charged,
+      });
+
+    const within = retried(4_000);
+    await executeDrainStatementHistoryPage(db, message, within.deps);
+    expect(within.committed().progress.aiCostMicros).toBe(5_000);
+
+    const spent = retried(12_000);
+    await executeDrainStatementHistoryPage(db, message, spent.deps);
+    expect(spent.resolvedPrompts).toEqual([]);
+    expect(spent.committed().progress.aiCostMicros).toBe(12_000);
   });
 
   it("plans and resolves AI answers before the money lock and books their spend", async () => {

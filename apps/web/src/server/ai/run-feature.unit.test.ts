@@ -21,6 +21,7 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
+import * as imageIntegrity from "~/domains/image/server/repo/image-integrity";
 import * as fundingWait from "~/server/ai/funding-wait";
 import type { GatewayCallOptions } from "~/server/ai/gateway";
 import { creditRefusedResponse } from "~/server/ai/gateway-request";
@@ -35,6 +36,8 @@ import {
 } from "~/server/errors/work-errors";
 import * as externalFetch from "~/server/external-fetch";
 
+import { structuredModelInput } from "./model-ask-spec";
+import { retainModelMedia } from "./model-media";
 import {
   PURCHASE_IMPORT_REPAIR_FEATURE,
   LOCATION_DESCRIPTION_FEATURE,
@@ -228,6 +231,57 @@ it("keys external and bucket media by their admitted bytes", async () => {
     expect(fetch).toHaveBeenCalledTimes(4);
   } finally {
     fetch.mockRestore();
+  }
+});
+
+// Regression: one stored call fetched its photo once but decoded, inspected and
+// hashed the same bytes again for its Answer key and for every tier it asked.
+it("reads and checks each image once across its hashes and tiers", async () => {
+  const fetch = vi
+    .spyOn(externalFetch, "fetchExternalResponse")
+    .mockImplementation(async () => new Response(syntheticPng));
+  const inspect = vi.spyOn(imageIntegrity, "inspectImageFile");
+  const { calls, ports } = fakePorts([
+    respondWith({ ...PRODUCT_IDENTIFICATION_FIXTURE, reasoning: "bad" }),
+    respondWith({ ...PRODUCT_IDENTIFICATION_FIXTURE, reasoning: "good" }),
+  ]);
+  try {
+    const { sent } = await identifyMedia({
+      systemPrompts: ["frame"],
+      messages: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "image",
+              source: { type: "url", value: "https://example.com/shelf.png" },
+            },
+          ],
+        },
+      ],
+    });
+    const input = structuredModelInput(PRODUCT_IDENTIFICATION_FEATURE, sent);
+    // The stored Answer's key is the one unread inline bytes give.
+    expect(await retainModelMedia(input)).toEqual(
+      await retainModelMedia(structuredClone(input)),
+    );
+    await runStructuredFeature(
+      PRODUCT_IDENTIFICATION_FEATURE,
+      sent,
+      {
+        runId,
+        operation: "synthetic.media",
+        validate: ({ reasoning }) =>
+          reasoning === "good" ? { ok: true } : { ok: false, issues: ["bad"] },
+      },
+      ports,
+    );
+    expect(calls).toHaveLength(2);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(inspect).toHaveBeenCalledOnce();
+  } finally {
+    fetch.mockRestore();
+    inspect.mockRestore();
   }
 });
 
@@ -994,41 +1048,6 @@ it("budgets oversized embedding inputs before provider submission", async () => 
 
 // A queued Ask runs from its stored parameters, including an overridden tier.
 describe("queued model request", () => {
-  it("validates replayed Answers and limits semantic repair to one distinct Ask", async () => {
-    const direct = await import("~/server/ai/direct-answer");
-    const answer = vi.spyOn(direct, "withDirectAnswer");
-    const bad = { value: { score: 0 }, model: FAST_MODEL };
-    const good = { value: { score: 1 }, model: FAST_MODEL };
-    const feature = {
-      ...PRODUCT_IDENTIFICATION_FEATURE,
-      schema: z.object({ score: z.number() }),
-    };
-    const context = {
-      db,
-      operation: "synthetic.replay-validation",
-      validate: (value: { score: number }) =>
-        value.score === 1
-          ? { ok: true as const }
-          : { ok: false as const, issues: ["Synthetic score must be one"] },
-    };
-    try {
-      answer.mockResolvedValueOnce(bad).mockResolvedValueOnce(good);
-      expect(await runStructuredFeature(feature, request, context)).toEqual({
-        score: 1,
-      });
-      expect(answer).toHaveBeenCalledTimes(2);
-      expect(answer.mock.calls[0]![2]).not.toEqual(answer.mock.calls[1]![2]);
-      answer.mockReset();
-      answer.mockResolvedValueOnce(bad).mockResolvedValueOnce(bad);
-      await expect(
-        runStructuredFeature(feature, request, context),
-      ).rejects.toThrow("Synthetic score must be one");
-      expect(answer).toHaveBeenCalledTimes(2);
-    } finally {
-      answer.mockRestore();
-    }
-  });
-
   it("captures output policy changes in a prepared field question", async () => {
     const { captureAiInput, withAiInputs, preparedQuestion } =
       await import("./evaluation-inputs");

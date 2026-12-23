@@ -7,11 +7,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import { type Confidence, decisionConfidence } from "@cubby/schemas/ai";
-import type { AiUsageTransport } from "@cubby/schemas/telemetry";
 import {
   getDecisionModelConfig,
   isExtractionModel,
-  providerFor,
   DECISION_MODEL,
   VISION_DECISION_MODEL,
   type SupportedDecisionModel,
@@ -25,21 +23,10 @@ import {
   type ClassifierResult,
   type ImageContent,
 } from "@earendil-works/pi-ai";
-import { Effect } from "effect";
 import { z } from "zod";
 
-import type { UnparsedError } from "~/lib/error-utils";
 import { withDirectAnswer } from "~/server/ai/direct-answer";
-import {
-  cachedCall,
-  type GatewayMetadata,
-  gatewayFetch,
-} from "~/server/ai/gateway";
-import { wrapAiGatewayError } from "~/server/ai/gateway-error";
-import {
-  gatewayBaseURL,
-  type GatewayResponseInfo,
-} from "~/server/ai/gateway-request";
+import { gatewayBaseURL } from "~/server/ai/gateway-request";
 import {
   cubbyPiClassifierProviders,
   piTokenUsage,
@@ -49,7 +36,6 @@ import {
   type DecisionChoiceInput,
   type DecisionChoicePrompt,
   type DecisionImage,
-  MIB,
   NONE_KEY,
 } from "~/server/ai/policy/decision-choice";
 import type { AiDecisionFeature } from "~/server/ai/policy/features";
@@ -63,12 +49,10 @@ import {
   type AiRunContext,
   recordApplicationCacheHit,
   askUsage,
-  recordFeatureUsage,
 } from "~/server/ai/usage";
-import { call, runEffect, Thrown, traced } from "~/server/lib/effect-runtime";
+import { traced } from "~/server/lib/effect-runtime";
 
 import { buildClairicRequest, runClairicExtraction } from "./clairic-model";
-import { aiWorkDeferral, withCooperativeAiWork } from "./cooperative-work";
 import {
   DECISION_CONTEXT_BYTE_LIMIT,
   type BatchedChoiceResponse,
@@ -77,17 +61,18 @@ import {
   type DecisionQuestionsInput,
   type DecisionQuestionsResponse,
 } from "./decision-request-batch";
-import { decisionRetryDelay } from "./decision-retry";
 import { settleDecisionWork } from "./decision-work-batch";
 import { captureAiInput, preparingAiInputs } from "./evaluation-inputs";
-import {
-  gatewayProviderStop,
-  nativeInferenceFunding,
-  isGatewayAdmissionWait,
-} from "./gateway-egress-client";
 import { modelAskSpecFor } from "./model-ask-spec";
 import { retainModelMedia } from "./model-media";
-import { DECISION_DEADLINE_MS } from "./policy/decision-deadline";
+import {
+  assertWorkersAiBodyFits,
+  isRecord,
+  type NativeExchange,
+  postJson,
+  sendNativeInference,
+  unwrapWorkersAiPayload,
+} from "./native-inference";
 
 const DECISION_MAX_CHOICES = 255;
 /** One slot is reserved for `none`. */
@@ -135,10 +120,6 @@ type NativeDecisionFeature = Omit<AiDecisionFeature, "model"> & {
 export type DecisionPort = (
   input: DecisionChoiceInput,
 ) => Promise<DecisionChoiceResponse>;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 const isUnitInterval = (value: number) =>
   Number.isFinite(value) && value >= 0 && value <= 1;
@@ -269,19 +250,10 @@ function validateRawDecisionPayload(
   } catch {
     throw invalid();
   }
-  if (!isRecord(decoded)) throw invalid();
-  let payload: Record<string, unknown> = decoded;
+  const payload =
+    route === "openai" ? decoded : unwrapWorkersAiPayload(decoded);
+  if (!isRecord(payload)) throw invalid();
   if (route !== "openai") {
-    if ("result" in payload && isRecord(payload.result)) {
-      payload = payload.result;
-    }
-    if (
-      payload.state === "Completed" &&
-      "result" in payload &&
-      isRecord(payload.result)
-    ) {
-      payload = payload.result;
-    }
     const rawAnswers = payload.answers;
     if (!isRecord(rawAnswers)) throw invalid();
     const rawKeys = Object.keys(rawAnswers);
@@ -349,7 +321,7 @@ function readClassifierResult(
   route: DecisionGatewayProvider,
   result: ClassifierResult,
   questionKeys: readonly string[],
-  rawBody: string | undefined,
+  rawBody: string,
 ): DecisionQuestionsResponse {
   const bodySuffix = rawBody ? ` Body: ${rawBody}` : "";
   if (result.stopReason !== "stop") {
@@ -358,10 +330,12 @@ function readClassifierResult(
       `Decision model returned an invalid choice response. Unexpected question set or answer. ${detail}${bodySuffix}`,
     );
   }
-  const rawUsage =
-    rawBody !== undefined
-      ? validateRawDecisionPayload(route, rawBody, questionKeys, bodySuffix)
-      : undefined;
+  const usage = validateRawDecisionPayload(
+    route,
+    rawBody,
+    questionKeys,
+    bodySuffix,
+  );
   if (
     result.usage &&
     !(
@@ -394,47 +368,7 @@ function readClassifierResult(
       `Decision model returned an invalid choice response. Unexpected question set or answer.${bodySuffix}`,
     );
   }
-  return {
-    answers,
-    usage:
-      rawBody !== undefined
-        ? rawUsage
-        : result.usage
-          ? {
-              input_tokens:
-                result.usage.input +
-                result.usage.cacheRead +
-                result.usage.cacheWrite,
-              output_tokens: result.usage.output,
-            }
-          : undefined,
-  };
-}
-
-function requestDecision(
-  input: DecisionQuestionsInput,
-  ctx: AiRunContext,
-  feature: NativeDecisionFeature,
-  applicationCacheStatus: ApplicationCacheStatus,
-): Promise<DecisionQuestionsResponse> {
-  const startedAt = performance.now();
-  const questionKeys = Object.keys(input.questions);
-  const images = decisionImagesToImageContent(input.images);
-  const context: ClassifierContext = {
-    state: { state: input.state },
-    ...(images ? { images } : {}),
-    questions: input.questions,
-  };
-  const rawImages = input.images;
-  const imagesFirst = Object.keys(input)[0] === "images";
-  // Suspended async frames retain their parameters even after the last use.
-  // Keep combined evidence out of that frame; only the classifier request must survive.
-  return sendDecisionRequest(
-    { context, rawImages, imagesFirst, questionKeys, startedAt },
-    ctx,
-    feature,
-    applicationCacheStatus,
-  );
+  return { answers, usage };
 }
 
 const geminiAnswers = z.object({
@@ -449,281 +383,148 @@ const geminiAnswers = z.object({
   ),
 });
 
-/** pi-ai has no Gemini Decisions adapter. Keep the gateway, retries, token
- * accounting and validation shared with the other classifiers. */
-async function classifyGemini(
+/** pi-ai has no Gemini Decisions adapter. */
+function classifyGemini(
   model: NativeDecisionModel,
   context: ClassifierContext,
-  send: typeof fetch,
-  signal: AbortSignal,
-): Promise<ClassifierResult> {
+): NativeExchange<ClassifierResult> {
   if (context.images?.length)
     throw new Error("Gemini Decisions expects text evidence.");
-  const response = await send(
+  const post = postJson(
     `${gatewayBaseURL("google-ai-studio")}/v1beta/decisions`,
-    {
-      method: "POST",
-      signal,
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model,
-        input: context.state.state,
-        questions: context.questions,
-      }),
-    },
+    JSON.stringify({
+      model,
+      input: context.state.state,
+      questions: context.questions,
+    }),
   );
-  // The shared retry loop handles non-2xx responses and their original bodies.
-  return {
-    api: "gemini-decisions",
-    provider: "google-ai-studio",
-    model,
-    answers: response.ok
-      ? geminiAnswers.parse(await response.json()).answers
-      : {},
-    stopReason: response.ok ? "stop" : "error",
-    timestamp: Date.now(),
+  return async (send, signal) => {
+    const response = await post(send, signal);
+    // The sender handles a non-2xx response from its original body.
+    return {
+      api: "gemini-decisions",
+      provider: "google-ai-studio",
+      model,
+      answers: response.ok
+        ? geminiAnswers.parse(await response.json()).answers
+        : {},
+      stopReason: response.ok ? "stop" : "error",
+      timestamp: Date.now(),
+    };
   };
 }
 
-async function sendDecisionRequest(
-  request: {
-    context: ClassifierContext;
-    rawImages?: DecisionQuestionsInput["images"];
-    imagesFirst: boolean;
-    questionKeys: readonly string[];
-    startedAt: number;
-  },
-  ctx: AiRunContext,
-  feature: NativeDecisionFeature,
-  applicationCacheStatus: ApplicationCacheStatus,
-): Promise<DecisionQuestionsResponse> {
-  const { context, rawImages, imagesFirst, questionKeys, startedAt } = request;
-  const config = getDecisionModelConfig(feature.model);
-  const metadata: GatewayMetadata = {
-    feature: feature.feature,
-    operation: ctx.operation,
-  };
-  if (ctx.entity) metadata.entityKind = ctx.entity.entityKind;
-  let transport: AiUsageTransport = "unknown";
-  // The last attempt's response; a throttled retry replaces the earlier one.
-  let gateway: GatewayResponseInfo | undefined;
-  // Native Decisions endpoints require API keys. Never send a plan token.
-  const funding = nativeInferenceFunding(config.gatewayProvider, ctx.funding);
-  const routedFetch = gatewayFetch(config.gatewayProvider, {
-    ...(funding ? { funding } : {}),
-    beforePaidRequest: ctx.beforePaidRequest,
-    collectPayload: feature.collectPayload,
-    ...(feature.cache
-      ? cachedCall({ metadata, force: ctx.force })
-      : { metadata, skipCache: true }),
-    onTransport: (selected) => {
-      transport = selected;
-    },
-    onResponse: (info) => {
-      gateway = info;
-    },
-  });
-
-  // Captured inside the fetch shim before pi-ai collapses HTTP or admission
-  // failures into `stopReason: "error"`.
-  const attemptState: {
-    failedFetch?: { error: UnparsedError };
-    httpFailure?: { response: Response; body: string };
-    lastResponseBody?: string;
-  } = {};
-  const resetAttemptState = () => {
-    attemptState.failedFetch = undefined;
-    attemptState.httpFailure = undefined;
-    attemptState.lastResponseBody = undefined;
-  };
-
-  const fetchFor = (route: DecisionGatewayProvider): typeof fetch => {
-    return async (input, init) => {
-      resetAttemptState();
-      let targetInput: RequestInfo | URL = input;
-      let targetInit: RequestInit | undefined = init;
-      if (route === "workers-ai") {
-        targetInput = `${gatewayBaseURL("workers-ai")}/run/${feature.model}`;
-        targetInit = {
+function classifyThroughPi(
+  model: NativeDecisionModel,
+  context: ClassifierContext,
+  rawImages: DecisionQuestionsInput["images"],
+  imagesFirst: boolean,
+): NativeExchange<ClassifierResult> {
+  const config = getDecisionModelConfig(model);
+  const piModelId = config.piModelId ?? model;
+  return async (send, signal) => {
+    const sendWorkersAi: typeof fetch = async (_input, init) => {
+      const response = await send(
+        `${gatewayBaseURL("workers-ai")}/run/${model}`,
+        {
           ...init,
           body: rewriteWorkersAiRequest(
-            feature.model,
+            model,
             config.selector,
             init?.body,
             rawImages,
             imagesFirst,
           ),
-        };
-      }
-      let response: Response;
-      try {
-        response = await routedFetch(targetInput, targetInit);
-      } catch (error: UnparsedError) {
-        attemptState.failedFetch = { error };
-        throw error;
-      }
-      const rawBody = await response.text().catch(() => "");
-      if (!response.ok) {
-        attemptState.httpFailure = { response, body: rawBody };
-        return new Response(rawBody, {
-          status: response.status,
-          statusText: response.statusText,
-          headers: response.headers,
-        });
-      }
-      attemptState.lastResponseBody = rawBody;
-      const bodyForPi =
-        route === "workers-ai"
-          ? normalizeWorkersAiResponseBody(rawBody)
-          : rawBody;
-      return new Response(bodyForPi, {
-        status: response.status,
-        statusText: response.statusText,
-        headers: response.headers,
-      });
-    };
-  };
-  const models = createModels();
-  for (const provider of cubbyPiClassifierProviders(fetchFor)) {
-    models.setProvider(provider);
-  }
-  const piModelId = config.piModelId ?? feature.model;
-  const resolved = models.getModelOfType(
-    "classifier",
-    config.gatewayProvider,
-    piModelId,
-  );
-  if (!resolved && config.gatewayProvider !== "google-ai-studio") {
-    throw new Error(
-      `pi-ai does not declare classifier ${config.gatewayProvider}/${piModelId}`,
-    );
-  }
-
-  let attempt = 0;
-  let lastResult: ClassifierResult | undefined;
-  /** One usage row per request, unless admission made it wait before any send. */
-  const recordUsage = (parsed?: DecisionQuestionsResponse, waited = false) =>
-    call(async () => {
-      if (!waited || gateway) {
-        // Keep Workers AI (Jev/Clef) on Cubby's live pricing snapshot path;
-        // only OpenAI Decisions uses pi-ai's SDK catalog rates.
-        const piUsage =
-          config.gatewayProvider === "openai" && parsed && lastResult
-            ? piTokenUsage(lastResult)
-            : undefined;
-        const usage = piUsage
-          ? {
-              ...piUsage,
-              ...(piUsage.costEvidence
-                ? {
-                    costEvidence: {
-                      ...piUsage.costEvidence,
-                      billingReason: "subscriber_credit" as const,
-                    },
-                  }
-                : {}),
-            }
-          : {
-              inputTokens: parsed?.usage?.input_tokens ?? null,
-              outputTokens: parsed?.usage?.output_tokens ?? null,
-            };
-        const usageCtx = funding ? { ...ctx, funding } : ctx;
-        await recordFeatureUsage(feature, usageCtx, {
-          transport,
-          ...usage,
-          durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
-          applicationCacheStatus,
-          attempt,
-          status: parsed ? "succeeded" : "failed",
-          gatewayLogId: gateway?.gatewayLogId,
-          gatewayCacheStatus: gateway?.gatewayCacheStatus,
-        });
-      }
-    }).pipe(Effect.andThen(Effect.annotateCurrentSpan({ attempt, transport })));
-  const refused = (error: UnparsedError) => Effect.fail(new Thrown(error));
-  return runEffect(
-    Effect.gen(function* () {
-      for (;;) {
-        attempt += 1;
-        resetAttemptState();
-        lastResult = undefined;
-        const result = yield* Effect.tryPromise({
-          try: (signal) =>
-            resolved
-              ? models.classify(resolved, context, { maxRetries: 0, signal })
-              : classifyGemini(
-                  feature.model,
-                  context,
-                  fetchFor("google-ai-studio"),
-                  signal,
-                ),
-          catch: (error) => new Thrown(error),
-        });
-        lastResult = result;
-        if (attemptState.failedFetch)
-          return yield* refused(attemptState.failedFetch.error);
-        if (attemptState.httpFailure) {
-          const { response, body } = attemptState.httpFailure;
-          const stopped = gatewayProviderStop(response.status, body);
-          if (stopped) return yield* refused(stopped);
-          const elapsedMs = performance.now() - startedAt;
-          const delayMs = decisionRetryDelay(response, attempt, elapsedMs);
-          if (delayMs === null)
-            return yield* refused(
-              Object.assign(
-                new Error(
-                  `Decision request failed (${response.status}): ${body}`,
-                ),
-                { status: response.status },
-              ),
-            );
-          yield* Effect.sleep(delayMs);
-          continue;
-        }
-        return yield* call(() =>
-          readClassifierResult(
-            config.gatewayProvider,
-            result,
-            questionKeys,
-            attemptState.lastResponseBody,
-          ),
-        );
-      }
-    }).pipe(
-      Effect.timeoutOrElse({
-        duration: DECISION_DEADLINE_MS,
-        orElse: () =>
-          refused(
-            new Error("Decision request exceeded its 30-second deadline."),
-          ),
-      }),
-      Effect.catch(({ thrown }) => {
-        const failure = wrapAiGatewayError(thrown, {
-          model: feature.model,
-          provider: providerFor(feature.model),
-          route:
-            providerFor(feature.model) === "typesafe"
-              ? "typesafe-byok"
-              : config.gatewayProvider,
-          feature: feature.feature,
-          operation: ctx.operation,
-          gatewayLogId: gateway?.gatewayLogId,
-        });
-        return recordUsage(
-          undefined,
-          isGatewayAdmissionWait(thrown) || aiWorkDeferral(thrown) !== null,
-        ).pipe(Effect.andThen(refused(failure)));
-      }),
-      Effect.tap((parsed) => recordUsage(parsed)),
-      Effect.withSpan("ai.decision.request", {
-        attributes: {
-          feature: feature.feature,
-          model: feature.model,
-          questions: questionKeys.length,
         },
-      }),
-    ),
-  );
+      );
+      if (!response.ok) return response;
+      return new Response(
+        normalizeWorkersAiResponseBody(await response.text()),
+        response,
+      );
+    };
+    const models = createModels();
+    for (const provider of cubbyPiClassifierProviders((route) =>
+      route === "workers-ai" ? sendWorkersAi : send,
+    )) {
+      models.setProvider(provider);
+    }
+    const resolved = models.getModelOfType(
+      "classifier",
+      config.gatewayProvider,
+      piModelId,
+    );
+    if (!resolved)
+      throw new Error(
+        `pi-ai does not declare classifier ${config.gatewayProvider}/${piModelId}`,
+      );
+    return models.classify(resolved, context, { maxRetries: 0, signal });
+  };
+}
+
+/**
+ * OpenAI Decisions is priced from pi-ai's SDK catalog and always runs on
+ * credit. Every other route is priced from the live snapshot by token count.
+ */
+function decisionUsage(
+  route: DecisionGatewayProvider,
+  result: ClassifierResult,
+  usage: DecisionQuestionsResponse["usage"],
+) {
+  if (route !== "openai")
+    return {
+      inputTokens: usage?.input_tokens ?? null,
+      outputTokens: usage?.output_tokens ?? null,
+    };
+  const priced = piTokenUsage(result);
+  return {
+    ...priced,
+    costEvidence: priced.costEvidence && {
+      ...priced.costEvidence,
+      billingReason: "subscriber_credit" as const,
+    },
+  };
+}
+
+// Suspended async frames retain their parameters even after the last use, so
+// this one is synchronous: only the classifier request survives the send.
+function requestDecision(
+  input: DecisionQuestionsInput,
+  ctx: AiRunContext,
+  feature: NativeDecisionFeature,
+  applicationCacheStatus: ApplicationCacheStatus,
+): Promise<DecisionQuestionsResponse> {
+  const route = getDecisionModelConfig(feature.model).gatewayProvider;
+  const questionKeys = Object.keys(input.questions);
+  const images = decisionImagesToImageContent(input.images);
+  const context: ClassifierContext = {
+    state: { state: input.state },
+    ...(images ? { images } : {}),
+    questions: input.questions,
+  };
+  return sendNativeInference({
+    label: "Decision",
+    span: {
+      name: "ai.decision.request",
+      attributes: { questions: questionKeys.length },
+    },
+    feature,
+    ctx,
+    applicationCacheStatus,
+    exchange:
+      route === "google-ai-studio"
+        ? classifyGemini(feature.model, context)
+        : classifyThroughPi(
+            feature.model,
+            context,
+            input.images,
+            Object.keys(input)[0] === "images",
+          ),
+    decode: (result, rawBody) => {
+      const answer = readClassifierResult(route, result, questionKeys, rawBody);
+      return { answer, usage: decisionUsage(route, result, answer.usage) };
+    },
+  });
 }
 
 /**
@@ -854,7 +655,6 @@ async function settleDecisionChoices<T>(
   items: readonly T[],
   questionFor: (item: T) => DecisionChoiceArgs,
   options: {
-    cooperative?: boolean;
     runInContext?: (
       item: T,
       execute: () => Promise<DecisionChoiceResult>,
@@ -865,31 +665,24 @@ async function settleDecisionChoices<T>(
   const batch = new DecisionRequestBatch(args.length);
   const cache = new AiResponseCacheBatch(args.length);
   const usages = new Map<AiRunContext, number>();
-  const settle = async () => {
-    const run = () =>
-      Promise.allSettled(
-        args.map((item, index) => {
-          if (!usages.has(item.usage)) usages.set(item.usage, usages.size);
-          const execute = () =>
-            runDecisionChoiceInternal(item, {
-              batch,
-              cache,
-              index,
-              usageGroup: usages.get(item.usage)!,
-            }).finally(() => {
-              cache.ready(index);
-              batch.ready(index);
-            });
-          return options.runInContext
-            ? options.runInContext(items[index]!, execute)
-            : execute();
-        }),
-      );
-    return run();
-  };
-  const settled = await (options.cooperative
-    ? withCooperativeAiWork(settle)
-    : settle());
+  const settled = await Promise.allSettled(
+    args.map((item, index) => {
+      if (!usages.has(item.usage)) usages.set(item.usage, usages.size);
+      const execute = () =>
+        runDecisionChoiceInternal(item, {
+          batch,
+          cache,
+          index,
+          usageGroup: usages.get(item.usage)!,
+        }).finally(() => {
+          cache.ready(index);
+          batch.ready(index);
+        });
+      return options.runInContext
+        ? options.runInContext(items[index]!, execute)
+        : execute();
+    }),
+  );
   return settled.map((result, index) => ({ ...result, item: items[index]! }));
 }
 
@@ -1120,6 +913,15 @@ async function runDecisionChoiceInternal(
               id: args.usage.entity.entityId,
             }
           : undefined,
+        force: args.usage.force,
+        accepts: (stored) => {
+          try {
+            validate(stored.value);
+            return true;
+          } catch {
+            return false;
+          }
+        },
       },
     );
     return validate(result.value);
@@ -1136,14 +938,11 @@ async function runDecisionChoiceInternal(
     input.images?.length &&
     getDecisionModelConfig(nativeFeature.model).gatewayProvider === "workers-ai"
   ) {
-    const selector = getDecisionModelConfig(nativeFeature.model).selector;
-    const body = JSON.stringify({
+    const { selector } = getDecisionModelConfig(nativeFeature.model);
+    assertWorkersAiBodyFits("Clef", {
       model: nativeFeature.model,
       input: { ...input, model: selector },
     });
-    if (new TextEncoder().encode(body).byteLength > 13 * MIB) {
-      throw new Error("Clef request body exceeds 13 MiB.");
-    }
   }
   return withAiResponseCache({
     enabled:

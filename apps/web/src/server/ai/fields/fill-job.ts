@@ -56,6 +56,7 @@ import {
   type FieldValue,
 } from "~/server/ai/policy/field-rules";
 import { runProduce } from "~/server/ai/produce-ledger";
+import { insertAnswer } from "~/server/ai/repo/model-answer";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import type { Database } from "~/server/db";
@@ -363,27 +364,23 @@ async function fieldQuestionAnswer(
     const save = async (tx: Database) => {
       // Serialize publication with cancellation without holding a lock during inference.
       if (owner && (await fieldWorkStopped(tx, owner, true))) return null;
-      const saved = await repositoryQueries(tx)
-        .insert(answer)
-        .values({
-          inputHash,
-          feature: feature.feature,
-          producer: "model",
-          promptVersion: feature.promptVersion,
-          output,
-          model: model ?? null,
-          tier: tier ?? null,
-          costMicros: produced.costMicros,
-          runId,
-          field: input.field,
-          recordKey: recordScopeKey(input.entity, input.recordId),
-        })
-        .onConflictDoNothing()
-        .returning({ inputHash: answer.inputHash });
+      const saved = await insertAnswer(tx, {
+        inputHash,
+        feature: feature.feature,
+        producer: "model",
+        promptVersion: feature.promptVersion,
+        output,
+        model: model ?? null,
+        tier: tier ?? null,
+        costMicros: produced.costMicros,
+        runId,
+        field: input.field,
+        recordKey: recordScopeKey(input.entity, input.recordId),
+      });
       // This answer is the last rung of the Expense's category, so its stored
       // shares are out of date as soon as it is saved.
       if (
-        saved.length &&
+        saved &&
         input.entity === "expense" &&
         input.field === "spendingCategoryId"
       )
@@ -393,9 +390,8 @@ async function fieldQuestionAnswer(
         });
       return saved;
     };
-    const receipt = await withTransactionDatabase(db, save);
-    if (!receipt) return stopped;
-    const [saved] = receipt;
+    const saved = await withTransactionDatabase(db, save);
+    if (saved === null) return stopped;
     // A concurrent job can win the insert. Apply only the value its receipt names.
     if (!saved) {
       const winner = await readFieldAnswer(db, input, inputHash);
@@ -884,6 +880,7 @@ export async function runRecordAnalysisJob(
   if ((await storedAnswer(db, inputHash)) !== undefined)
     return { inputHash, produced: false };
   let model: string | null = null;
+  let tier: string = feature.tier;
   const produced = await runProduce(() =>
     runStructuredFeature<unknown>(
       // SAFETY: both analysis features answer a structured object.
@@ -899,6 +896,9 @@ export async function runRecordAnalysisJob(
         onAnswered: (answered) => {
           model = answered;
         },
+        onProduced: (answered) => {
+          tier = answered.tier;
+        },
       },
     ),
   );
@@ -913,22 +913,19 @@ export async function runRecordAnalysisJob(
     });
     return { inputHash, produced: false };
   }
-  await repositoryQueries(db)
-    .insert(answer)
-    .values({
-      inputHash,
-      feature: feature.feature,
-      producer: "model",
-      promptVersion: feature.promptVersion,
-      output: jsonSnapshot.parse({
-        value: question.value(produced.value),
-        model,
-      }),
+  await insertAnswer(db, {
+    inputHash,
+    feature: feature.feature,
+    producer: "model",
+    promptVersion: feature.promptVersion,
+    output: jsonSnapshot.parse({
+      value: question.value(produced.value),
       model,
-      tier: feature.tier,
-      costMicros: produced.costMicros,
-      recordKey: recordScopeKey(input.entity, recordId),
-    })
-    .onConflictDoNothing();
+    }),
+    model,
+    tier,
+    costMicros: produced.costMicros,
+    recordKey: recordScopeKey(input.entity, recordId),
+  });
   return { inputHash, produced: true };
 }

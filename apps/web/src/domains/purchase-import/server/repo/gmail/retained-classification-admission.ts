@@ -5,6 +5,7 @@ import {
   retainedMailClassificationAwaitingAnswer,
   retainedMailClassificationPending,
 } from "~/domains/purchase-import/server/repo/gmail/session-classification-read";
+import { newestAnswerHashSql } from "~/server/ai/repo/model-answer";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { householdDaySql } from "~/server/db/helpers/query";
@@ -45,7 +46,7 @@ export async function readRetainedClassificationQuestion(
       (b."inputHash" IS NULL AND ${retainedMailClassificationAwaitingAnswer()}
       AND (${email.runId} IS NULL OR NOT ${stoppedClassification(sql`${email.runId}`)})) AS "mayRequest"
     FROM ${email}
-    LEFT JOIN "Answer" b ON b."inputHash"=${inputHash}
+    LEFT JOIN "Answer" b ON b."inputHash"=${newestAnswerHashSql(inputHash)}
     WHERE ${email.id}=${original.id} AND ${email.checksum}=${original.checksum}
       AND ${retainedMailClassificationPending()}
   `);

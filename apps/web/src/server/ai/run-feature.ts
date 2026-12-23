@@ -118,7 +118,11 @@ import { call, traced, Wave } from "~/server/lib/effect-runtime";
 import { captureAiInput, preparingAiInputs } from "./evaluation-inputs";
 import { isGatewayAdmissionWait } from "./gateway-egress-client";
 import { modelAskSpecFor, structuredModelInput } from "./model-ask-spec";
-import { retainModelMedia } from "./model-media";
+import {
+  type ResolvedMedia,
+  resolvedMedia,
+  retainModelMedia,
+} from "./model-media";
 
 interface Answered<T> {
   value: T;
@@ -139,6 +143,7 @@ function describeResponseFailure(failure: GatewayResponseFailure): string {
  * provider.
  */
 export interface StructuredRunPlan {
+  tier: AiChatFeature["tier"];
   model: SupportedChatModel;
   policy: ChatRoutingPolicy;
   call: GatewayCallOptions;
@@ -168,6 +173,7 @@ export function planStructuredRun<T = unknown>(
         : { mode: "direct" };
 
   return {
+    tier: spec.tier,
     model: spec.model,
     policy,
     call: {
@@ -200,7 +206,8 @@ export interface StructuredRunPorts {
   ) => PiCallTarget;
 }
 
-const productionStructuredRunPorts: StructuredRunPorts = {
+/** Only a call on these ports reads and stores Answers. */
+export const productionStructuredRunPorts: StructuredRunPorts = {
   callTarget: piCallTarget,
 };
 
@@ -248,10 +255,10 @@ function buildRepairTurn<T>(issues: string[], previousOutput: T): AiMessage {
  */
 const MAX_AI_IMAGE_BYTES = 20 * 1024 * 1024;
 
-async function resolveImageContent(
+async function readMedia(
   part: AiImagePart | AiDocumentPart,
   db?: Database,
-): Promise<ImageContent> {
+): Promise<ResolvedMedia> {
   let bytes: Uint8Array;
   const sourceUrl =
     part.source.type === "url" &&
@@ -339,10 +346,32 @@ async function resolveImageContent(
   )
     throw new Error(`Unsupported AI ${part.type} input format: ${mimeType}`);
   return {
-    type: "image",
-    data: Buffer.from(bytes).toString("base64"),
-    mimeType,
+    content: {
+      type: "image",
+      data: Buffer.from(bytes).toString("base64"),
+      mimeType,
+    },
+    sha256: inspected.sha256,
   };
+}
+
+/**
+ * A part's checked bytes, read once however many tiers and hashes use them.
+ * A URL is read each time it is asked for: what it serves can change between
+ * calls. Admission turns it into the inline part every later step uses.
+ */
+function resolveMedia(
+  part: AiImagePart | AiDocumentPart,
+  db?: Database,
+): Promise<ResolvedMedia> {
+  const known = resolvedMedia.get(part);
+  if (known) return known;
+  if (part.source.type === "url") return readMedia(part, db);
+  const reading = readMedia(part, db);
+  resolvedMedia.set(part, reading);
+  // A failed read is tried again.
+  reading.catch(() => resolvedMedia.delete(part));
+  return reading;
 }
 
 /**
@@ -370,18 +399,19 @@ export async function identifyMedia(
         keyedParts.push(part);
         continue;
       }
-      const content = await resolveImageContent(part, db);
-      const source = { value: content.data, mimeType: content.mimeType };
+      const resolved = await resolveMedia(part, db);
+      const { data: value, mimeType } = resolved.content;
       const inline = {
         ...part,
-        source: { type: "inline" as const, ...source },
+        source: { type: "inline" as const, value, mimeType },
       };
+      resolvedMedia.set(inline, Promise.resolve(resolved));
       sentParts.push(inline);
       keyedParts.push({
         ...inline,
         source: {
           ...inline.source,
-          value: `sha256:${await sha256Hex(source.value)}`,
+          value: `sha256:${await sha256Hex(value)}`,
         },
       });
     }
@@ -420,7 +450,7 @@ async function toPiMessages(
       content.push(
         part.type === "text"
           ? { type: "text", text: part.content }
-          : await resolveImageContent(part, db),
+          : (await resolveMedia(part, db)).content,
       );
     }
     result.push({ role: "user", content, timestamp: Date.now() });
@@ -724,9 +754,9 @@ function messageUsage(
  * `AssistantMessage`'s own usage, and parse the forced tool call's
  * arguments against `spec.schema`.
  *
- * When `ctx.validate` rejects the first answer, this places exactly one more
- * call — a generic version of the two-pass repair recipe-flow used to run
- * itself — before throwing. See {@link AiRunContext.validate} for the bound.
+ * When `ctx.validate` rejects an answer, the next tier repairs it, and a call
+ * whose last tier is rejected throws. See {@link AiRunContext.validate}. With a
+ * database, only an accepted answer is stored and replayed.
  */
 export function runStructuredFeature<T>(
   spec: AiStructuredFeature<T>,
@@ -764,69 +794,56 @@ async function structuredFeature<T>(
     ports === productionStructuredRunPorts
   ) {
     const media = await identifyMedia(request, ctx.db);
-    const kind = modelAskSpecFor(spec);
-    // Domain validation also applies to replayed Answers. A repair changes
-    // the question and therefore has its own durable Ask and paid result.
-    let question = media.sent;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const sent = question;
-      const input = await retainModelMedia(
-        structuredModelInput(spec, sent, ctx.answerRevision),
-      );
-      const result = await withDirectAnswer(
-        ctx.db,
-        {
-          ...kind,
-          async produce(_input, owner) {
-            let model = spec.model;
-            let details: { raw: string; tier: string } | undefined;
-            const value = await runStructuredFeature(
-              spec,
-              sent,
-              {
-                ...askUsage(ctx, owner),
-                validate: undefined,
-                onProduced: (response) => {
-                  details = response;
-                  ctx.onProduced?.(response);
-                },
-                onAnswered: (answered) => {
-                  model = answered;
-                },
+    const stored = await withDirectAnswer(
+      ctx.db,
+      {
+        ...modelAskSpecFor(spec),
+        // The tier ladder validates and repairs, so only an accepted answer is stored.
+        async produce(_input, owner) {
+          let model = spec.model;
+          let details: { raw: string; tier: string } | undefined;
+          const value = await runStructuredFeature(
+            spec,
+            media.sent,
+            {
+              ...askUsage(ctx, owner),
+              onProduced: (response) => {
+                details = response;
+                ctx.onProduced?.(response);
               },
-              ports,
-            );
-            return {
-              output: { value: z.json().parse(value), model },
-              model,
-              tier: spec.tier,
-              ...details,
-            };
-          },
+              onAnswered: (answered) => {
+                model = answered;
+              },
+            },
+            ports,
+          );
+          return {
+            output: { value: z.json().parse(value), model },
+            model,
+            tier: spec.tier,
+            ...details,
+          };
         },
-        input,
-        {
-          runId: ctx.runId,
-          record: ctx.entity
-            ? { entity: ctx.entity.entityKind, id: ctx.entity.entityId }
-            : undefined,
+      },
+      await retainModelMedia(
+        structuredModelInput(spec, media.sent, ctx.answerRevision),
+      ),
+      {
+        runId: ctx.runId,
+        record: ctx.entity
+          ? { entity: ctx.entity.entityKind, id: ctx.entity.entityId }
+          : undefined,
+        force: ctx.force,
+        // The caller's rules can change under a stored answer's unchanged question.
+        accepts: ({ value }) => {
+          const parsed = spec.schema.safeParse(value);
+          return parsed.success && (ctx.validate?.(parsed.data).ok ?? true);
         },
-      );
-      const model = supportedChatModelSchema.safeParse(result.model);
-      if (model.success) ctx.onAnswered?.(model.data);
-      const value = spec.schema.parse(result.value);
-      const checked = ctx.validate?.(value);
-      if (!checked || checked.ok) return value;
-      if (attempt === 1)
-        throw new Error(
-          `Structured output for "${spec.feature}" is invalid: ${checked.issues.join("; ")}`,
-        );
-      question = {
-        ...sent,
-        messages: [...sent.messages, buildRepairTurn(checked.issues, value)],
-      };
-    }
-    throw new Error("Structured validation exhausted its repair");
+      },
+    );
+    const model = supportedChatModelSchema.safeParse(stored.model);
+    if (model.success) ctx.onAnswered?.(model.data);
+    return spec.schema.parse(stored.value);
   }
   const placeCall = async (
     callRequest: AiChatRequest,
@@ -877,7 +894,7 @@ async function structuredFeature<T>(
             // Cubby refused it before any provider call: nothing to record.
             if (callCtx.db)
               await recordFeatureUsage(
-                { ...spec, model: attemptOutcome.model },
+                { ...spec, tier: plan.tier, model: attemptOutcome.model },
                 callCtx,
                 {
                   ...messageUsage(refused, gateway),
@@ -918,17 +935,21 @@ async function structuredFeature<T>(
       const usage = messageUsage(message, gateway);
       recordUsage(usage);
       if (callCtx.db) {
-        await recordFeatureUsage({ ...spec, model: answeredModel }, callCtx, {
-          ...usage,
-          funding: attemptOutcome?.funding,
-          httpStatus: attemptOutcome?.status,
-          refusal: attemptOutcome?.refusal,
-          transport,
-          durationMs: Math.round(performance.now() - startedAt),
-          applicationCacheStatus: callCtx.applicationCacheStatus,
-        });
+        await recordFeatureUsage(
+          { ...spec, tier: plan.tier, model: answeredModel },
+          callCtx,
+          {
+            ...usage,
+            funding: attemptOutcome?.funding,
+            httpStatus: attemptOutcome?.status,
+            refusal: attemptOutcome?.refusal,
+            transport,
+            durationMs: Math.round(performance.now() - startedAt),
+            applicationCacheStatus: callCtx.applicationCacheStatus,
+          },
+        );
       }
-      ctx.onProduced?.({ raw: JSON.stringify(message), tier: spec.tier });
+      ctx.onProduced?.({ raw: JSON.stringify(message), tier: plan.tier });
       return { value, model: answeredModel };
     } catch (error) {
       const attemptOutcome = response
@@ -940,7 +961,11 @@ async function structuredFeature<T>(
       // billed, so its usage stays on the row.
       if (!isGatewayAdmissionWait(error) || response || gateway)
         await recordFeatureUsage(
-          { ...spec, model: attemptOutcome?.model ?? answeredBy(response) },
+          {
+            ...spec,
+            tier: plan.tier,
+            model: attemptOutcome?.model ?? answeredBy(response),
+          },
           callCtx,
           {
             transport,

@@ -1,5 +1,6 @@
 /** Content-addressed media fingerprints for `Answer.inputHash` without R2 writes. */
 import { sha256Hex } from "@cubby/schemas/values/sha256";
+import type { ImageContent } from "@earendil-works/pi-ai";
 import { z } from "zod";
 
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
@@ -13,15 +14,21 @@ export const storedDecisionImage = z.object({
 });
 const MAX_BYTES = 20 * 1024 * 1024;
 
+/** A media part's checked bytes as the provider receives them, and their hash. */
+export type ResolvedMedia = { content: ImageContent; sha256: string };
+
+/** Media the structured runner already read and checked, by request part. */
+export const resolvedMedia = new WeakMap<object, Promise<ResolvedMedia>>();
+
+const mediaKey = (sha256: string) => ({ key: `ai-input/${sha256}`, sha256 });
+
 async function fingerprintInlineMedia(base64: string) {
   if (base64.length > Math.ceil(MAX_BYTES / 3) * 4)
     throw new Error("AI media exceeds 20 MiB");
   const bytes = Buffer.from(base64, "base64");
   if (bytes.toString("base64") !== base64 || bytes.length > MAX_BYTES)
     throw new Error("Invalid AI media base64");
-  const sha256 = await sha256Hex(bytes);
-  const key = `ai-input/${sha256}`;
-  return { key, sha256 };
+  return mediaKey(await sha256Hex(bytes));
 }
 
 /**
@@ -62,7 +69,10 @@ export async function retainModelMedia(input: ModelInput): Promise<ModelInput> {
         message.content.map(async (part) => {
           if (part.type === "text" || part.source.type !== "inline")
             return part;
-          const ref = await fingerprintInlineMedia(part.source.value);
+          const resolved = await resolvedMedia.get(part);
+          const ref = resolved
+            ? mediaKey(resolved.sha256)
+            : await fingerprintInlineMedia(part.source.value);
           return {
             ...part,
             source: {

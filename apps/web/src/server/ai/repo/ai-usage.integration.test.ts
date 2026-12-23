@@ -287,6 +287,7 @@ describe("listAiUsageForRun", () => {
 
   // Usage can carry both run attribution and attempt lineage; OR membership
   // must count that row once, and retain failed attempts alongside their retry.
+  // Each call is priced by its own row: image jobs store no cost Answer now.
   it("deduplicates linked image calls and exposes a retry with missing usage", async () => {
     const root = await ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
     const child = await ensureRun(ctx.db, ctx.actor, {
@@ -328,13 +329,6 @@ describe("listAiUsageForRun", () => {
     await getDb(ctx.db)
       .insert(aiUsage)
       .values(usage(1, 0.2, true));
-    await seedImageAnswerCost(ctx.db, {
-      jobId: job.id,
-      token: attempts[0]!,
-      chargedCost: 0.2,
-      standardCost: 0.4,
-      generation: 1,
-    });
     expect(await listAiUsageForRun(ctx.db, root)).toMatchObject({
       count: 1,
       chargedCost: 0.2,
@@ -344,13 +338,6 @@ describe("listAiUsageForRun", () => {
     await getDb(ctx.db)
       .insert(aiUsage)
       .values(usage(2, 0.3, false));
-    await seedImageAnswerCost(ctx.db, {
-      jobId: job.id,
-      token: attempts[1]!,
-      chargedCost: 0.3,
-      standardCost: 0.6,
-      generation: 2,
-    });
     const complete = await listAiUsageForRun(ctx.db, root, { limit: 1 });
     expect(complete).toMatchObject({
       count: 2,

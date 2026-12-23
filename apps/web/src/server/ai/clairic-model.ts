@@ -8,27 +8,16 @@ import type { AiUsageTransport } from "@cubby/schemas/telemetry";
 import {
   EXTRACTION_ESCALATION_MODEL,
   EXTRACTION_MODEL,
-  getExtractionModelConfig,
-  providerFor,
   type SupportedExtractionModel,
 } from "@cubby/schemas/values/ai/models";
-import { Effect } from "effect";
 import { z } from "zod";
 
-import type { UnparsedError } from "~/lib/error-utils";
-import {
-  cachedCall,
-  gatewayFetch,
-  type GatewayMetadata,
-} from "~/server/ai/gateway";
-import { wrapAiGatewayError } from "~/server/ai/gateway-error";
 import {
   gatewayBaseURL,
   type GatewayResponseInfo,
 } from "~/server/ai/gateway-request";
 import {
   type DecisionImage,
-  MIB,
   validateEmbeddedImages,
 } from "~/server/ai/policy/decision-choice";
 import type { AiExtractionFeature } from "~/server/ai/policy/features";
@@ -39,20 +28,15 @@ import {
 import {
   type AiRunContext,
   recordApplicationCacheHit,
-  recordFeatureUsage,
 } from "~/server/ai/usage";
-import { call, runEffect, Thrown } from "~/server/lib/effect-runtime";
 
-import { aiWorkDeferral } from "./cooperative-work";
-import { decisionRetryDelay } from "./decision-retry";
 import {
-  gatewayProviderStop,
-  nativeInferenceFunding,
-  isGatewayAdmissionWait,
-} from "./gateway-egress-client";
-import { DECISION_DEADLINE_MS } from "./policy/decision-deadline";
+  assertWorkersAiBodyFits,
+  postJson,
+  sendNativeInference,
+  unwrapWorkersAiPayload,
+} from "./native-inference";
 
-const CLAIRIC_MAX_BODY_BYTES = 13 * MIB;
 const DEFAULT_NULL_THRESHOLD = 0.5;
 const DEFAULT_ESCALATION_MIN_CONFIDENCE = 0.7;
 const PG_INT32_MAX = 2_147_483_647;
@@ -279,26 +263,6 @@ const clairicWireResponseSchema = z.object({
 
 type ClairicWireResponse = z.infer<typeof clairicWireResponseSchema>;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function unwrapWorkersAiPayload(raw: unknown): unknown {
-  if (!isRecord(raw)) return raw;
-  let payload: Record<string, unknown> = raw;
-  if ("result" in payload && isRecord(payload.result)) {
-    payload = payload.result;
-  }
-  if (
-    payload.state === "Completed" &&
-    "result" in payload &&
-    isRecord(payload.result)
-  ) {
-    payload = payload.result;
-  }
-  return payload;
-}
-
 function valueMatchesSpec(
   spec: ClairicFieldSpec,
   value: z.infer<typeof clairicWireAnswerValueSchema>,
@@ -425,163 +389,48 @@ export function buildClairicRequest(args: {
     ...(images ? { images } : {}),
     fields: args.fields,
   };
-  if (images) {
-    const bytes = new TextEncoder().encode(JSON.stringify(request)).byteLength;
-    if (bytes > CLAIRIC_MAX_BODY_BYTES) {
-      throw new Error("Clairic request body exceeds 13 MiB.");
-    }
-  }
+  if (images) assertWorkersAiBodyFits("Clairic", request);
   return request;
 }
 
-async function sendClairicRequest(
+function sendClairicRequest(
   request: ClairicRequest,
   ctx: AiRunContext,
   feature: AiExtractionFeature,
   applicationCacheStatus: ApplicationCacheStatus,
   port?: ClairicPort,
 ): Promise<ClairicWireResponse> {
-  const startedAt = performance.now();
-  const config = getExtractionModelConfig(feature.model);
-  const metadata: GatewayMetadata = {
-    feature: feature.feature,
-    operation: ctx.operation,
-  };
-  if (ctx.entity) metadata.entityKind = ctx.entity.entityKind;
-  let transport: AiUsageTransport = "unknown";
-  let gateway: GatewayResponseInfo | undefined;
-  let attempt = 0;
-
-  const routedFetch = port
-    ? undefined
-    : gatewayFetch(config.gatewayProvider, {
-        funding: nativeInferenceFunding(config.gatewayProvider, ctx.funding),
-        beforePaidRequest: ctx.beforePaidRequest,
-        collectPayload: feature.collectPayload,
-        ...(feature.cache
-          ? cachedCall({ metadata, force: ctx.force })
-          : { metadata, skipCache: true }),
-        onTransport: (selected) => {
-          transport = selected;
-        },
-        onResponse: (info) => {
-          gateway = info;
-        },
-      });
-
-  const recordUsage = (parsed?: ClairicWireResponse, waited = false) =>
-    call(async () => {
-      if (!waited || gateway) {
-        await recordFeatureUsage(feature, ctx, {
-          transport,
-          inputTokens: parsed?.usage?.input_tokens ?? null,
-          outputTokens: parsed?.usage?.output_tokens ?? null,
-          durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
-          applicationCacheStatus,
-          attempt,
-          status: parsed ? "succeeded" : "failed",
-          gatewayLogId: gateway?.gatewayLogId,
-          gatewayCacheStatus: gateway?.gatewayCacheStatus,
-        });
-      }
-    }).pipe(Effect.andThen(Effect.annotateCurrentSpan({ attempt, transport })));
-
-  const refused = (error: UnparsedError) => Effect.fail(new Thrown(error));
-  const targetUrl = `${gatewayBaseURL(config.gatewayProvider)}/run/${feature.model}`;
-  const serializedBody = JSON.stringify(request);
-
-  return runEffect(
-    Effect.gen(function* () {
-      if (port) {
-        attempt = 1;
-        const result = yield* Effect.tryPromise({
-          try: (signal) => port({ model: feature.model, request, signal }),
-          catch: (error) => new Thrown(error),
-        });
-        transport = result.transport ?? "gateway";
-        gateway = result.gateway;
-        return yield* call(() =>
-          validateClairicResponse(result.body, request.fields),
-        );
-      }
-
-      for (;;) {
-        attempt += 1;
-        const response = yield* Effect.tryPromise({
-          try: (signal) =>
-            routedFetch!(targetUrl, {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: serializedBody,
-              signal,
-            }),
-          catch: (error) => new Thrown(error),
-        });
-        const rawBody = yield* Effect.promise(() =>
-          response.text().catch(() => ""),
-        );
-        if (!response.ok) {
-          const stopped = gatewayProviderStop(response.status, rawBody);
-          if (stopped) return yield* refused(stopped);
-          const elapsedMs = performance.now() - startedAt;
-          const delayMs = decisionRetryDelay(response, attempt, elapsedMs);
-          if (delayMs === null) {
-            return yield* refused(
-              Object.assign(
-                new Error(
-                  `Clairic request failed (${response.status}): ${rawBody}`,
-                ),
-                { status: response.status },
-              ),
-            );
-          }
-          yield* Effect.sleep(delayMs);
-          continue;
-        }
-        return yield* call(() => {
-          let decoded: unknown;
-          try {
-            decoded = JSON.parse(rawBody);
-          } catch {
-            throw new Error(
-              `Clairic returned non-JSON response body: ${rawBody}`,
-            );
-          }
-          return validateClairicResponse(decoded, request.fields);
-        });
-      }
-    }).pipe(
-      Effect.timeoutOrElse({
-        duration: DECISION_DEADLINE_MS,
-        orElse: () =>
-          refused(
-            new Error("Clairic request exceeded its 30-second deadline."),
-          ),
-      }),
-      Effect.catch(({ thrown }) => {
-        const failure = wrapAiGatewayError(thrown, {
-          model: feature.model,
-          provider: providerFor(feature.model),
-          route: config.gatewayProvider,
-          feature: feature.feature,
-          operation: ctx.operation,
-          gatewayLogId: gateway?.gatewayLogId,
-        });
-        return recordUsage(
-          undefined,
-          isGatewayAdmissionWait(thrown) || aiWorkDeferral(thrown) !== null,
-        ).pipe(Effect.andThen(refused(failure)));
-      }),
-      Effect.tap((parsed) => recordUsage(parsed)),
-      Effect.withSpan("ai.clairic.request", {
-        attributes: {
-          feature: feature.feature,
-          model: feature.model,
-          fields: Object.keys(request.fields).length,
-        },
-      }),
+  return sendNativeInference({
+    label: "Clairic",
+    span: {
+      name: "ai.clairic.request",
+      attributes: { fields: Object.keys(request.fields).length },
+    },
+    feature,
+    ctx,
+    applicationCacheStatus,
+    exchange: postJson(
+      `${gatewayBaseURL("workers-ai")}/run/${feature.model}`,
+      JSON.stringify(request),
     ),
-  );
+    decode: (_response, rawBody) => {
+      let decoded: unknown;
+      try {
+        decoded = JSON.parse(rawBody);
+      } catch {
+        throw new Error(`Clairic returned non-JSON response body: ${rawBody}`);
+      }
+      const answer = validateClairicResponse(decoded, request.fields);
+      return {
+        answer,
+        usage: {
+          inputTokens: answer.usage?.input_tokens ?? null,
+          outputTokens: answer.usage?.output_tokens ?? null,
+        },
+      };
+    },
+    port: port && ((signal) => port({ model: feature.model, request, signal })),
+  });
 }
 
 /**
