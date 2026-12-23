@@ -54,6 +54,18 @@ it("keeps a page that shows its one order", () => {
   ).toBeNull();
 });
 
+it.each(["Check #100", "Return #100"])(
+  "never takes %s for order 100, beside another order's number",
+  (orderNumber) => {
+    const start = `${ORIGIN}/orders/100`;
+    const page = {
+      text: `Order #42\n${orderNumber}\nOak bowl $12.00`,
+      jsonLdSummary: JSON.stringify([{ "@type": "Order", orderNumber }]),
+    };
+    expect(refusal(page, "100", start)).toBe("other_page");
+  },
+);
+
 it.each([
   ["another number", { text: "Order #SYN-1001\nSYN-2002 Chair" }],
   ["a split of it", { text: "Order #SYN-1001\nSee SYN-1001-2" }],

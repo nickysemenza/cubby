@@ -1,7 +1,8 @@
 import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
 import { minorToMoney } from "@cubby/schemas/values/money";
 
-import { normalizeExtractedDate } from "./ai-receipt-extraction";
+import { normalizeExtractedDate } from "~/lib/printed-date";
+
 import { foldTitle } from "./order-item-evidence";
 import { cardEndingsIn, FOREIGN_CURRENCY, orderIdsIn } from "./printed-order";
 

@@ -8,8 +8,10 @@ import {
   ingestRetailerCaptureInput,
   type IngestRetailerCaptureInput,
 } from "@cubby/schemas/retailer-capture";
+import { browserOrderKey } from "@cubby/schemas/values/browser-order";
 
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
+import { normalizeExtractedDate } from "~/lib/printed-date";
 import type {
   BrowserExtractedOrder,
   BrowserExtractedProduct,
@@ -338,13 +340,13 @@ export function jsonLdConflicts(
   ];
 }
 
-/** How many distinct orders these printed ids name, compared normalized. */
+/**
+ * How many distinct orders these printed ids name. `normalizeOrderKey` would
+ * count `Order #1` and `Return #1` as one and clear the conflict, which is also
+ * part of the receipt fingerprints already stored.
+ */
 const distinctOrderKeys = (ids: readonly string[]) =>
-  new Set(
-    ids
-      .map((id) => id.trim().replace(/^#\s*/u, "").toUpperCase())
-      .filter(Boolean),
-  ).size;
+  new Set(ids.map(browserOrderKey).filter(Boolean)).size;
 
 /** The lifecycle cue of every unsettled status any Order node prints. */
 function lifecycleCues(orders: readonly JsonObject[]): string[] {
@@ -926,105 +928,6 @@ const paymentTenderOf = (tender: string) =>
     : tender === "card" || tender === "wallet"
       ? ("card" as const)
       : ("unknown" as const);
-
-const MONTH_INDEX: Readonly<Record<string, number>> = {
-  jan: 1,
-  january: 1,
-  feb: 2,
-  february: 2,
-  mar: 3,
-  march: 3,
-  apr: 4,
-  april: 4,
-  may: 5,
-  jun: 6,
-  june: 6,
-  jul: 7,
-  july: 7,
-  aug: 8,
-  august: 8,
-  sep: 9,
-  sept: 9,
-  september: 9,
-  oct: 10,
-  october: 10,
-  nov: 11,
-  november: 11,
-  dec: 12,
-  december: 12,
-};
-
-function validCalendarDay(
-  year: number,
-  month: number,
-  day: number,
-): string | null {
-  if (year < 1970 || year > 2100 || month < 1 || month > 12 || day < 1)
-    return null;
-  const candidate = new Date(Date.UTC(year, month - 1, day));
-  if (
-    candidate.getUTCFullYear() !== year ||
-    candidate.getUTCMonth() + 1 !== month ||
-    candidate.getUTCDate() !== day
-  )
-    return null;
-  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-}
-
-/**
- * Normalize an extracted order or refund date into strict `YYYY-MM-DD` (or an
- * ISO timestamp with explicit timezone offset), tolerating common printed
- * receipt formats (`April 5, 2026`, `Mar 9, 2026`, `5 Apr 2026`,
- * `2026-04-05T12:00:00`) so model formatting quirks never crash ingestion.
- */
-export function normalizeExtractedDate(
-  raw: string | null | undefined,
-): string | null {
-  const value = raw?.trim();
-  if (!value) return null;
-  const isoDayMatch = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(value);
-  if (isoDayMatch)
-    return validCalendarDay(
-      Number(isoDayMatch[1]),
-      Number(isoDayMatch[2]),
-      Number(isoDayMatch[3]),
-    );
-  // ISO timestamp with timezone offset (`Z` or `±HH:MM`): preserve if valid date.
-  const isoTs =
-    /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}:\d{2}(?:\.\d+)?(Z|[+-]\d{2}:\d{2})?$/iu.exec(
-      value,
-    );
-  if (isoTs) {
-    const day = validCalendarDay(
-      Number(isoTs[1]),
-      Number(isoTs[2]),
-      Number(isoTs[3]),
-    );
-    if (!day) return null;
-    return isoTs[4] ? value : day;
-  }
-  // Month name first: "April 5, 2026", "Mar 9 2026", "Sep. 4, 2026"
-  const mdy = /^([A-Za-z]+)\.?\s+(\d{1,2}),?\s+(\d{4})$/u.exec(value);
-  if (mdy) {
-    const month = MONTH_INDEX[mdy[1]!.toLowerCase()];
-    if (month) return validCalendarDay(Number(mdy[3]), month, Number(mdy[2]));
-  }
-  // Day first: "5 Apr 2026", "5 April, 2026"
-  const dmy = /^(\d{1,2})\s+([A-Za-z]+)\.?,?\s+(\d{4})$/u.exec(value);
-  if (dmy) {
-    const month = MONTH_INDEX[dmy[2]!.toLowerCase()];
-    if (month) return validCalendarDay(Number(dmy[3]), month, Number(dmy[1]));
-  }
-  // Slash numeric US format when unambiguous or standard MM/DD/YYYY
-  const slash = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/u.exec(value);
-  if (slash)
-    return validCalendarDay(
-      Number(slash[3]),
-      Number(slash[1]),
-      Number(slash[2]),
-    );
-  return null;
-}
 
 /**
  * The booked title for an extracted order line: weighed or measured lines keep

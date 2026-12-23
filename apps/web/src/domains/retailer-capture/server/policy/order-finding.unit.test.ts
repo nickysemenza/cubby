@@ -250,11 +250,16 @@ it("binds a printed calendar date to its own order label", () => {
   expect(supports("Order date\n2026-01-14")).toBe(true);
   expect(supports("Order placed\nFebruary 29, 2024", "2024-02-29")).toBe(true);
   expect(supports("Order placed\nFebruary 29, 2026", "2026-03-01")).toBe(false);
+  expect(supports("Order placed\nJan 14, 2026")).toBe(true);
+  expect(supports("Ordered on: Jan. 14 2026")).toBe(true);
   for (const value of [
     "Delivery date\nJanuary 14, 2026",
     "Order date\nDelivered\nJanuary 14, 2026",
     "Order date\n\nJanuary 14, 2026",
     "Order placed\n01/14/2026",
+    "Order placed\n14 January 2026",
+    "Order date: 2026-01-14\nOrder placed\nJan 15, 2026",
+    "Order date: 2026-01-14\nOrder placed\nFeb 30, 2026",
     "Order placed\nJanuary 14, 2026 by Friday",
     "Order placed\nJanuary 14, 2026\nOrder date: 2026-01-15",
     "Order date: 2026-01-14\nOrder placed\nJanuary 15, 2026",

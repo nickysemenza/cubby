@@ -26,7 +26,9 @@ lazy_regex!(LONG_DIGITS, r"^[0-9]{20,}$");
 /// An order number as Cubby keys it: trimmed, a leading `#` dropped,
 /// upper-cased. Hyphens and suffixes stay, so `#SYN-1001` and `syn-1001`
 /// compare equal while `SYN-1001` and `SYN1001` (or a split shipment's `-2`)
-/// stay different orders.
+/// stay different orders. The server's `normalizeOrderKey` also drops a printed
+/// label. This keeps it: it counts the orders a page names, where `Order #1`
+/// and `Return #1` are two, and receipt fingerprints already stored hash it.
 pub fn normalize_order_key(raw: &str) -> String {
     js::trim(raw)
         .trim_prefix('#')

@@ -10,6 +10,7 @@ import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { z } from "zod";
 
 import { plainDateDaysBetween } from "~/lib/household-date";
+import { normalizeExtractedDate, printedMonth } from "~/lib/printed-date";
 import { captureWasm } from "~/server/wasm-capture";
 
 const structuredOrder = z.object({
@@ -17,21 +18,6 @@ const structuredOrder = z.object({
   orderNumber: z.string(),
   orderDate: z.string(),
 });
-
-const months = [
-  "january",
-  "february",
-  "march",
-  "april",
-  "may",
-  "june",
-  "july",
-  "august",
-  "september",
-  "october",
-  "november",
-  "december",
-];
 
 // Preserve the seller's calendar day. Never infer locale from a numeric date.
 function printedOrderDate(line: string, next?: string) {
@@ -41,15 +27,11 @@ function printedOrderDate(line: string, next?: string) {
     );
   if (!label) return;
   const value = (label[1] ?? next ?? "").trim();
-  const match = /^([a-z]+)\s+(\d{1,2}),\s+(\d{4})$/iu.exec(value);
-  if (!match) return /^\d{4}-\d{2}-\d{2}$/u.test(value) ? value : undefined;
-  const month = months.indexOf(match[1]!.toLowerCase()) + 1;
-  if (!month) return;
-  return [
-    match[3],
-    String(month).padStart(2, "0"),
-    match[2]!.padStart(2, "0"),
-  ].join("-");
+  const month = /^([a-z]+)\.?\s+\d{1,2},?\s+\d{4}$/iu.exec(value)?.[1];
+  if (month ? !printedMonth(month) : !/^\d{4}-\d{2}-\d{2}$/u.test(value))
+    return;
+  // A day no calendar has still contradicts another one.
+  return normalizeExtractedDate(value) ?? value;
 }
 
 export function documentOrder(page: BrowserCommandObservation) {
@@ -237,6 +219,7 @@ function matchesOrder(
   proof: "history_or_detail" | "complete_detail",
   readOrder: typeof documentOrder,
 ) {
+  // An equal number is the whole proof here, so a label has to be equal too.
   const expected = browserOrderKey(finding.orderId);
   const targetUrl = verifiedPageUrl(source);
   if (!expected || !targetUrl) return false;
