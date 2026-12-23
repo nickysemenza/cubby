@@ -76,12 +76,14 @@ export function withHostedWebSearch(
  * conversation, sent with the agent's stated public facts and never the
  * Email. Each Email may spend {@link WEB_RESEARCH_PER_EMAIL} calls; an answer
  * without a cited source is refused but still spends its call. `callId` is
- * the durable tool call: a recovered call returns its recorded result.
+ * the durable tool call: a recovered call returns its recorded result, and
+ * `generation` the dispatch that issued it.
  */
 export function coordinatorWebResearch(input: {
   store: EscalationStore;
   ask: (
     request: WebResearchRequest,
+    generation: string | undefined,
   ) => Promise<{ text: string } | { refused: string }>;
 }) {
   const { store } = input;
@@ -102,6 +104,7 @@ export function coordinatorWebResearch(input: {
   async function research(
     request: WebResearchRequest,
     callId: string,
+    generation?: string,
   ): Promise<WebResearchResult> {
     const key = item();
     const calls = spent(key);
@@ -113,7 +116,7 @@ export function coordinatorWebResearch(input: {
         unavailable:
           "This Email has used its web research. Settle it with the evidence you have, or resolve it unresolved with the exact gap.",
       };
-    const reply = await input.ask(request);
+    const reply = await input.ask(request, generation);
     if ("refused" in reply)
       return { researched: false, unavailable: reply.refused };
     const answer = parseWebResearchAnswer(reply.text);

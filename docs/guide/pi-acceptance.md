@@ -942,6 +942,26 @@ is recognized, and that the stored page has only the fitting rows. How often
 the printed day differs from the bank's is not measured, and such a charge
 is refused.
 
+### A side question resumed after an eviction · J1, G4
+
+23 December 2026 · Baseline `83796d0749`. `escalate_import_work` and
+`research_web` each send one model turn of their own. When the Durable Object
+was evicted during that turn, the resumed tool had no dispatch generation to
+send under. The send failed inside Cubby, and the failure was saved as the
+tool's answer: no stronger answer, or no research. Both tools now take the
+generation of the request that issued the call, as repair research already did.
+Prompts, models, tools and per-Email limits are the same, so token use and cost
+per question do not change.
+
+A workerd test stops an agent during each question and opens a second one on
+the same storage. With the generation, both questions are asked again and
+answered. Without it, both come back unanswered.
+
+**Proof gap.** The model is scripted, so no hosted eviction has been observed
+and how often one lands in a side question is not measured. The host replays a
+turn whose response it saved. A question evicted after its send but before that
+save is paid twice, where before it was paid once and lost.
+
 ### Worker memory checkpoints
 
 Baseline `be50802e01`. The [memory investigation](../runbooks/worker-memory.md) uses a fresh local workerd isolate for each synthetic trial. Two runs per case with a scripted provider and stubbed Run services yielded the following retained JS heap after forced GC.

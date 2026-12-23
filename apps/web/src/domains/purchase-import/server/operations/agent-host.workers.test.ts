@@ -16,6 +16,7 @@ import { openPiSessionStore } from "agents/harness/pi";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { z } from "zod";
 
 import { BrowserInvestigationDoc } from "~/domains/purchase-agent/server/service/browser-tools";
 import type {
@@ -1522,6 +1523,173 @@ describe("coordinator idle settlement", () => {
       await state.storage.deleteAlarm();
     });
   });
+
+  // A side question sends its own model turn. Resumed after an eviction, it
+  // has no live request to borrow a dispatch generation from, and the refusal
+  // used to be saved as the tool's answer.
+  it.each([
+    {
+      tool: "escalate_import_work",
+      args: {
+        category: "identity",
+        reason: "Two sellers are printed",
+        question: "Which synthetic seller?",
+      },
+      answer: "Synthetic seller",
+      expected: { answered: true, answer: "Synthetic seller" },
+    },
+    {
+      tool: "research_web",
+      args: {
+        purpose: "vendor_identity",
+        question: "Who is Synthetic Seller?",
+      },
+      answer: JSON.stringify({
+        answer: "Synthetic seller",
+        sources: [
+          {
+            url: "https://example.com/about",
+            title: "Synthetic seller",
+            quote: "Synthetic seller",
+          },
+        ],
+      }),
+      expected: { researched: true, answer: "Synthetic seller" },
+    },
+  ])(
+    "resumes $tool in a cold Durable Object under its own generation",
+    async ({ tool, args, answer, expected }) => {
+      const runId = crypto.randomUUID();
+      const identityName = importRunAgentIdentity(runId, "mail_import");
+      const stub = env.PURCHASE_IMPORT_RUN.getByName(identityName);
+      await runInDurableObject(stub, async (instance, state) => {
+        stubAlarmServices(instance);
+        const respond = (item: object) => {
+          const response = {
+            id: `resp_${crypto.randomUUID()}`,
+            object: "response",
+            status: "completed",
+            output: [item],
+            usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+          };
+          return new Response(
+            [
+              { type: "response.created", response: { id: response.id } },
+              { type: "response.output_item.added", output_index: 0, item },
+              { type: "response.output_item.done", output_index: 0, item },
+              { type: "response.completed", response },
+            ]
+              .map((event) => `data: ${JSON.stringify(event)}\n\n`)
+              .join(""),
+            { headers: { "content-type": "text/event-stream" } },
+          );
+        };
+        const message = (text: string) =>
+          respond({
+            type: "message",
+            id: `msg_${crypto.randomUUID()}`,
+            role: "assistant",
+            status: "completed",
+            content: [{ type: "output_text", text, annotations: [] }],
+          });
+        const asked = Promise.withResolvers<void>();
+        const toolOutput = Promise.withResolvers<string>();
+        const questionGenerations: string[] = [];
+        const open = async (question: () => Promise<Response>) => {
+          let generation = "";
+          const agent = new PurchaseImportRunAgent(
+            state,
+            fromPartial<PurchaseAgentEnvironment>({
+              modelTurn: async (
+                input: { generation: string },
+                send: () => Promise<Response>,
+              ) => {
+                generation = input.generation;
+                return send();
+              },
+              gateway: () => ({
+                id: "cubby",
+                environment: "development",
+                send: async () => {
+                  throw new Error("testModel handles requests");
+                },
+              }),
+              fixedModel: "openai-responses",
+              testModel: {
+                fetch: async (request: Request) => {
+                  const body = await request.text();
+                  const output = body.match(
+                    /"type":"function_call_output".*?"output":("(?:[^"\\]|\\.)*")/u,
+                  )?.[1];
+                  if (output) {
+                    toolOutput.resolve(z.string().parse(JSON.parse(output)));
+                    return message("Done");
+                  }
+                  if (!body.includes("Synthetic wake")) {
+                    questionGenerations.push(generation);
+                    return question();
+                  }
+                  return respond({
+                    type: "function_call",
+                    id: "fc_synthetic",
+                    call_id: "call_synthetic",
+                    name: tool,
+                    arguments: JSON.stringify(args),
+                    status: "completed",
+                  });
+                },
+              },
+              mcpTools: async () => [],
+              services: {
+                authorize: async () => {},
+                admitInference: async () => {},
+                recordAgentUsage: async () => {},
+                reconcileSettledRun: async () => ({
+                  reconciled: true,
+                  status: "completed",
+                }),
+                claimNextWork: async () => ({ kind: "none" }),
+                loadScope: async () => ({
+                  purpose: "mail_import",
+                  agentId: "synthetic-agent",
+                  generation: GENERATION,
+                }),
+                updateAgentProgress: async () => ({ recorded: true }),
+              },
+              settlementPollMs: 60_000,
+            }),
+          );
+          Object.defineProperty(agent, "name", { value: identityName });
+          await agent.__unsafe_ensureInitialized();
+          return agent;
+        };
+        const evicted = await open(() => {
+          asked.resolve();
+          return new Promise<Response>(() => {});
+        });
+        await evicted.dispatch({
+          identity: { runId, purpose: "mail_import" },
+          operationId: "op-cold-question",
+          generation: GENERATION,
+          signal: {
+            type: "purchase-import.member_reply",
+            body: "Synthetic wake",
+            attributes: { eventId: "evt-cold-question" },
+          },
+        });
+        // An eviction runs no teardown: the first instance just stops here.
+        await asked.promise;
+        const resumed = await open(async () => message(answer));
+        await resumed.harness.pi();
+        expect(JSON.parse(await toolOutput.promise)).toMatchObject(expected);
+        expect(questionGenerations).toEqual([GENERATION, GENERATION]);
+        await resumed.abortForRetirement();
+        await resumed.harness.dispose();
+        state.storage.sql.exec("DELETE FROM cf_agents_jobs");
+        await state.storage.deleteAlarm();
+      });
+    },
+  );
 
   it("keeps local refusals out of agent usage and never marks recovered refusals or 401 quota prose funding-paused", async ({
     signal,

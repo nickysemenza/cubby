@@ -99,6 +99,7 @@ export function coordinatorEscalation(input: {
   ask: (
     model: SupportedChatModel,
     request: EscalationRequest,
+    generation: string | undefined,
   ) => Promise<{ text: string } | { refused: string }>;
 }) {
   const { primary } = input.models;
@@ -114,10 +115,13 @@ export function coordinatorEscalation(input: {
   /**
    * `callId` is the durable tool call: a recovered call returns its recorded
    * answer, and the answer and the spent question are one write.
+   * `generation` is the dispatch that issued the call: a call resumed after an
+   * eviction has no live request to send its model turn under.
    */
   async function escalate(
     request: EscalationRequest,
     callId: string,
+    generation?: string,
   ): Promise<EscalationAnswer> {
     if (!active)
       return { answered: false, unavailable: "This Run has no escalation." };
@@ -146,7 +150,7 @@ export function coordinatorEscalation(input: {
         unavailable:
           "This Email has used its stronger-model questions. Settle it with the evidence and answers you have, or resolve it unresolved with the exact gap.",
       };
-    const reply = await input.ask(model, request);
+    const reply = await input.ask(model, request, generation);
     if ("refused" in reply)
       return { answered: false, model, unavailable: reply.refused };
     store.write(
