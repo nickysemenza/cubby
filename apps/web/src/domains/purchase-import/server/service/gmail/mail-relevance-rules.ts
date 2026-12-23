@@ -1,4 +1,5 @@
 import { parseCarrierEmail } from "~/domains/purchase-import/server/repo/gmail/carrier-email-parsers";
+import { senderAddress } from "~/lib/vendor/domains";
 import { htmlWasm } from "~/server/wasm-html";
 
 /**
@@ -251,12 +252,7 @@ export function mailRelevanceRule(
   },
   completeBodyWithoutAttachments: boolean,
 ): MailRelevanceVerdict | null {
-  const from = mail.headers.from ?? "";
-  // The mailbox is the last angle-bracketed address; a quoted display name
-  // may contain another one.
-  const address = ([...from.matchAll(/<([^<>]+)>/gu)].at(-1)?.[1] ?? from)
-    .trim()
-    .toLowerCase();
+  const address = senderAddress(mail.headers.from ?? null) ?? "";
   const subject = mail.headers.subject ?? "";
   // The compactor decodes entities and flattens markup; collapsing whitespace
   // lets phrases split by tags or line breaks still match.

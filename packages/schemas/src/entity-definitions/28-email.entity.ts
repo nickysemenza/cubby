@@ -35,6 +35,7 @@ import {
   mailboxClassificationStage,
   emailStatus,
 } from "../mailbox-research.js";
+import { SENDER_ADDRESS_SQL } from "../vendor-import-fields.js";
 import { defineEntity, defineEntityModel } from "./definition.js";
 import { labelField } from "./label-field";
 
@@ -1141,13 +1142,9 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         // Page-scoped sender attribution (`readSenderAttributions`) filters on
-        // this exact normalized address; keep the expression textually equal.
+        // this exact normalized address through `senderAddressSql`.
         name: "Email_sender_address_idx",
-        on: [
-          {
-            sql: "lower(trim(coalesce(substring({sender} from '<([^>]+)>'), {sender})))",
-          },
-        ],
+        on: [{ sql: SENDER_ADDRESS_SQL.join("{sender}") }],
         where: "{deletedAt} IS NULL",
       },
       {

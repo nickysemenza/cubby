@@ -131,6 +131,7 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
 import { requestedRows } from "~/server/db/helpers/requested";
+import { senderAddressSql } from "~/server/db/helpers/sender-address";
 import {
   ledgerParty,
   purchase,
@@ -3048,7 +3049,7 @@ export async function importPendingEmails(
             // Normalize each sender once. As a join filter it ran for every
             // Email × identity pair.
             .innerJoin(
-              sql`LATERAL (SELECT lower(trim(coalesce(substring(${emailTable.sender} from '<([^>]+)>'), ${emailTable.sender}))) AS sender OFFSET 0) email_sender`,
+              sql`LATERAL (SELECT ${senderAddressSql(emailTable.sender)} AS sender OFFSET 0) email_sender`,
               sql`true`,
             )
             .innerJoin(

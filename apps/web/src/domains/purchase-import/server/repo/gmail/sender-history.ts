@@ -4,6 +4,7 @@ import { and, eq, ne, or, sql } from "drizzle-orm";
 import { emailLinkedSql } from "~/domains/email/server/repo/email-sql";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { senderAddressSql } from "~/server/db/helpers/sender-address";
 import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
 import { email } from "~/server/db/retained-tables";
 
@@ -28,9 +29,6 @@ export type SenderHistoryLookup = {
 const seenBand = (count: number): SenderHistory["emailsSeen"] =>
   count >= 20 ? "20+" : count >= 5 ? "5-19" : count >= 1 ? "1-4" : "0";
 
-// Textually equal to "Email_sender_address_idx" so the lookup reads that index.
-const normalizedSender = sql`lower(trim(coalesce(substring(${email.sender} from '<([^>]+)>'), ${email.sender})))`;
-
 /** Counts accepted outcomes, never past model verdicts, so a wrong verdict cannot reinforce itself. */
 export async function readSenderHistory(
   db: Database,
@@ -49,7 +47,7 @@ export async function readSenderHistory(
           email.ledgerPartyId,
           parseEntityId("ledgerParty", input.ledgerPartyId),
         ),
-        sql`${normalizedSender} = ${input.address}`,
+        sql`${senderAddressSql(email.sender)} = ${input.address}`,
         or(
           ne(email.mailboxId, input.mailboxId),
           ne(email.messageId, input.messageId),

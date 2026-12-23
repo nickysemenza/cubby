@@ -4,6 +4,7 @@ import { sql, type SQL } from "drizzle-orm";
 
 import { shipmentTrackingKeySql } from "~/domains/shipment/server/repo/shipment-identity-sql";
 import { textArrayParam } from "~/server/db/helpers/query";
+import { senderAddressSql } from "~/server/db/helpers/sender-address";
 
 // Require a current deterministic feed signal as well as the notification
 // mailbox. A carrier's domain also sends account, billing and merchant mail.
@@ -26,7 +27,7 @@ const carrierParcelSource =
   emailStructuredSignals.shape.parcels.element.shape.source.enum.carrier_email;
 
 function notificationAddress(message: SQL) {
-  return sql`lower(btrim(coalesce(substring(${message}.sender from '<([^<>]+)>[[:space:]]*$'), ${message}.sender, '')))`;
+  return sql`coalesce(${senderAddressSql(sql`${message}.sender`)}, '')`;
 }
 
 export function isNotificationSenderSql(message: SQL) {

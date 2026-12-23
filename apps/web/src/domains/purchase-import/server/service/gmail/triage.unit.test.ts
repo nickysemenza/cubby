@@ -393,7 +393,10 @@ describe("transient Gmail triage", () => {
     raw.payload = {
       ...raw.payload,
       headers: [
-        { name: "From", value: "Forge Orders <orders@shop.example>" },
+        {
+          name: "From",
+          value: '"orders@store.example" <orders@shop.example>',
+        },
         { name: "Subject", value: "Your order is on its way" },
         { name: "DKIM-Signature", value: "transport-data".repeat(8_000) },
       ],
@@ -407,7 +410,7 @@ describe("transient Gmail triage", () => {
     expect(JSON.parse(content)).toMatchObject({
       senderDomain: "shop.example",
       headers: {
-        from: "Forge Orders <orders@shop.example>",
+        from: '"orders@store.example" <orders@shop.example>',
         subject: "Your order is on its way",
       },
       bodyComplete: false,
