@@ -13,8 +13,10 @@ import { usageModelTier } from "./execution-tier";
 // row becomes selectable again.
 describe("usageModelTier", () => {
   it("labels every declared model", () => {
-    for (const id of Object.keys(AI_MODELS))
-      expect(usageModelTier(id), id).not.toBe("unknown");
+    const unlabelled = Object.keys(AI_MODELS).filter(
+      (id) => usageModelTier(id) === "unknown",
+    );
+    expect(unlabelled).toEqual([]);
     expect(usageModelTier("synthetic-model")).toBe("unknown");
   });
 
@@ -25,11 +27,15 @@ describe("usageModelTier", () => {
         : [],
     );
     expect(replaced.length).toBeGreaterThan(0);
-    for (const { id, tiers } of replaced) {
-      expect(usageModelTier(id), id).toBe(tiers.join("/"));
-      expect(supportedChatModelSchema.safeParse(id).success, id).toBe(false);
-      expect(openAiChatModelSchema.safeParse(id).success, id).toBe(false);
-      expect(storedChatModelSchema.parse(id), id).toBeUndefined();
-    }
+    expect(replaced.map(({ id }) => usageModelTier(id))).toEqual(
+      replaced.map(({ tiers }) => tiers.join("/")),
+    );
+    const offered = replaced.filter(
+      ({ id }) =>
+        supportedChatModelSchema.safeParse(id).success ||
+        openAiChatModelSchema.safeParse(id).success ||
+        storedChatModelSchema.parse(id) !== undefined,
+    );
+    expect(offered).toEqual([]);
   });
 });
