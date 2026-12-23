@@ -114,7 +114,15 @@ export type CaptureEndpointDeps = {
   ): Promise<GrantLookup>;
   revokeInstance(userId: UserId, installationId: string): Promise<boolean>;
 
-  config(grant: ActiveGrant): Promise<BrowserCompanionConfig>;
+  /** The index comes as a version; only a changed config builds the rest. */
+  config(grant: ActiveGrant): Promise<
+    Omit<BrowserCompanionConfig, "knownIndex"> & {
+      knownIndex: {
+        version: string;
+        build: () => Promise<BrowserCompanionConfig["knownIndex"]>;
+      };
+    }
+  >;
   heartbeat(
     grant: ActiveGrant,
     input: BrowserCompanionHeartbeatInput,
@@ -667,13 +675,17 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
       const grant = await activeGrant(request, headers, { fresh: false });
       if (!grant.ok) return grant.refusal;
       return guarded(headers, async () => {
-        const body = browserCompanionConfig.parse(
-          await deps.config(grant.grant),
-        );
-        const etag = await configEtag(body);
+        const { knownIndex, ...rest } = await deps.config(grant.grant);
+        // The version is read before the rows, so a write between the two
+        // only makes the next sync fetch again.
+        const etag = await configEtag({ ...rest, index: knownIndex.version });
         headers.set("ETag", etag);
         if (etagMatches(request.headers.get("if-none-match"), etag))
           return new Response(null, { status: 304, headers });
+        const body = browserCompanionConfig.parse({
+          ...rest,
+          knownIndex: await knownIndex.build(),
+        });
         return json(body, 200, headers);
       });
     },

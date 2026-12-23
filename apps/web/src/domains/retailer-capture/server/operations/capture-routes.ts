@@ -123,7 +123,7 @@ import {
   findUnreleasedHold,
   findUnreleasedHolds,
 } from "../repo/held-receipts";
-import { buildKnownIndex } from "../repo/known-index";
+import { buildKnownIndex, knownIndexVersion } from "../repo/known-index";
 import {
   consumeMediaReservation,
   readMediaReservation,
@@ -1386,9 +1386,9 @@ export function captureDepsForDatabase(
 
     config: async (grant) => {
       await withGrantFence(db, grant, (tx) => touchGrant(tx, grant.grantId));
-      const [settings, knownIndex, trackingSiteConfig] = await Promise.all([
+      const [settings, version, trackingSiteConfig] = await Promise.all([
         readMemberSettings(db, grant.member),
-        buildKnownIndex(db, grant.member),
+        knownIndexVersion(db, grant.member),
         listTrackingSiteConfig(db),
       ]);
       return {
@@ -1398,7 +1398,10 @@ export function captureDepsForDatabase(
         grant: { id: grant.grantId, deviceLabel: grant.deviceLabel },
         settings,
         effectiveDeniedDomains: effectiveDeniedDomains(settings),
-        knownIndex,
+        knownIndex: {
+          version,
+          build: () => buildKnownIndex(db, grant.member),
+        },
         quietHours: {
           timeZone: HOUSEHOLD_TIMEZONE,
           startHour: QUIET_HOURS_START,
