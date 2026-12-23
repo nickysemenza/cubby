@@ -9,6 +9,7 @@ import {
 import {
   parseEntityId,
   parseShortcodeFor,
+  type ExpenseId,
   type PurchaseId,
   type RunId,
   type VendorId,
@@ -50,6 +51,7 @@ import {
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
@@ -70,6 +72,7 @@ import { normalizeOrderKey } from "../policy/order-identity";
 import { decisionActor, recordUndoneOrder } from "./itemization-undo";
 import {
   joinOrderParts,
+  loadProtectedExpenseIds,
   planOrderParts,
   restoreFoldedPurchases,
   softDeleteEntityRows,
@@ -339,8 +342,9 @@ const receiptSchema = z.object({
   ),
   beforeDigest: z.string(),
   afterDigest: z.string(),
-  /** The order's other parts, folded into this Purchase first. Its own
-   * placeholder carried the whole total until the items replaced it. */
+  /** The order's other parts, folded into this Purchase first, or its own
+   * further placeholders. The first carried the whole total until the items
+   * replaced it. */
   joined: z
     .object({
       placeholderId: z.string(),
@@ -536,9 +540,45 @@ export const lockPossibleParts = (
     .for("no key update", { of: purchase });
 
 /**
+ * Which of these Purchases hold several bank placeholders and nothing else, as
+ * a merge of one order's charges leaves them. None is edited, and each stands
+ * for exactly one posted charge of its own, so items may replace them together.
+ */
+export async function withSeveralPlaceholders(
+  db: Database,
+  purchaseIds: readonly PurchaseId[],
+): Promise<Set<string>> {
+  const { rows } = await repositoryQueries(db).execute<{
+    purchaseId: string;
+    lines: ExpenseId[];
+  }>(sql`
+    SELECT e."purchaseId", array_agg(e.id::text) AS lines
+    FROM "Expense" e
+    LEFT JOIN "FinancialTransaction" t ON t.shortcode = e."bookingTransactionCode"
+      AND t.status = ${"posted"} AND t.kind = ${"purchase"} AND t."ledgerTransferId" IS NULL AND ${notDeleted("t")}
+    LEFT JOIN "FinancialTransactionAllocation" a ON a."transactionId" = t.id AND a."purchaseId" = e."purchaseId"
+      AND a."amountMinor" = t."amountMinor" AND a."amountMinor" = e."costMinor" AND ${notDeleted("a")}
+    WHERE e."purchaseId" = ANY(${uuidArrayParam(purchaseIds)}) AND ${notDeleted("e")}
+    GROUP BY e."purchaseId"
+    HAVING count(*) > 1 AND count(DISTINCT a.id) = count(*)
+      AND count(*) = (SELECT count(*) FROM "FinancialTransactionAllocation" paid
+        WHERE paid."purchaseId" = e."purchaseId" AND ${notDeleted("paid")})
+      AND bool_and(e."lineBasis" = ${"allocation"} AND e."lineKind" = ${"principal"} AND e."economicRole" = ${"vendor"}
+        AND NOT e.future AND num_nonnulls(e."productId", e."projectId", e."offsetsExpenseId") = 0)`);
+  const ids = rows.flatMap(({ lines }) => lines);
+  const edited = await loadProtectedExpenseIds(db, ids, "", ids);
+  return new Set(
+    rows.flatMap(({ purchaseId, lines }) =>
+      lines.some((id) => edited.has(id)) ? [] : [purchaseId],
+    ),
+  );
+}
+
+/**
  * Fold the order's other charges into the Purchase, when the printed `amounts`
- * prove which they are. Returns what the receipt and the caller's checks need
- * of the state before, or why nothing was joined.
+ * prove which they are, or else its own several placeholders into one. Returns
+ * what the receipt and the caller's checks need of the state before, why
+ * nothing was joined, or null when there is nothing to join.
  */
 export async function joinItemizationParts(
   tx: Database,
@@ -546,14 +586,17 @@ export async function joinItemizationParts(
   observation: typeof sourceOrderObservation.$inferSelect,
   input: {
     target: typeof purchase.$inferSelect;
-    before: ItemizationGraph;
     orderSubjects: readonly string[];
-    amounts: readonly bigint[];
+    amounts: readonly bigint[] | null;
     cardLastFour: string;
   },
 ) {
-  const { target, before } = input;
-  const plan = await planOrderParts(tx, observation, input);
+  const { target, amounts } = input;
+  if (!amounts && !(await withSeveralPlaceholders(tx, [target.id])).size)
+    return null;
+  const plan = amounts
+    ? await planOrderParts(tx, observation, { ...input, amounts })
+    : { purchaseIds: [] };
   if ("refused" in plan) return plan;
   const { purchaseIds } = plan;
   const joint = await loadItemizationGraph(
@@ -562,23 +605,28 @@ export async function joinItemizationParts(
     input.orderSubjects,
     purchaseIds,
   );
+  const { parts = [] } = joint;
   const [others, parties] = await Promise.all([
     digestOtherPurchases(tx, target.id, ...purchaseIds),
     partyCents(tx, withParts(joint)),
   ]);
-  const [placeholder] = before.expenses;
+  const [placeholder, ...further] = [joint, ...parts].flatMap(
+    ({ expenses }) => expenses,
+  );
+  const costMinor = z.number().parse(placeholder!.costMinor);
   await joinOrderParts(
     tx,
     {
       purchaseId: target.id,
       expenseId: parseEntityId("expense", placeholder!.id),
-      totalMinor: input.amounts.reduce((sum, amount) => sum + amount, 0n),
+      totalMinor: further.reduce(
+        (sum, line) => sum + BigInt(z.number().parse(line.costMinor)),
+        BigInt(costMinor),
+      ),
     },
     {
       purchaseIds,
-      expenseIds: joint.parts!.flatMap((part) =>
-        part.expenses.map(({ id }) => parseEntityId("expense", id)),
-      ),
+      expenseIds: further.map(({ id }) => parseEntityId("expense", id)),
     },
     actor,
   );
@@ -589,9 +637,9 @@ export async function joinItemizationParts(
     before: joint,
     joined: {
       placeholderId: placeholder!.id,
-      costMinor: z.number().parse(placeholder!.costMinor),
+      costMinor,
       partIds: purchaseIds,
-      allocations: joint.parts!.flatMap((part) =>
+      allocations: parts.flatMap((part) =>
         part.allocations.map(({ id }) => ({
           allocationId: id,
           purchaseId: part.purchase.id,

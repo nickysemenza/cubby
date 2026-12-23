@@ -90,7 +90,10 @@ import {
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import { sourceOrderKey } from "~/domains/purchase-money/server/repo/source-order-key";
-import { updatePurchase } from "~/domains/purchase/server/repo/purchase";
+import {
+  mergePurchases,
+  updatePurchase,
+} from "~/domains/purchase/server/repo/purchase";
 import { confirmPurchaseAcquisition } from "~/domains/purchase/server/repo/purchase-products";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import * as runFeature from "~/server/ai/run-feature";
@@ -141,6 +144,7 @@ import {
 import { decision } from "~/server/db/tables/field-provenance";
 import { needsYouQuestion } from "~/server/db/tables/needs-you";
 import { withDatabaseWriteOutcome } from "~/server/errors/db-errors";
+import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
 import { captureInputFromExtraction } from "../policy/ai-receipt-extraction";
@@ -4957,6 +4961,180 @@ Manage your subscription in your account settings.`,
         replayed: true,
       });
       expect(await evidence()).toEqual(undone);
+    });
+
+    /** Three charges of one order, whose purchases a member merged. */
+    async function mergedCharges() {
+      const home = await household();
+      const target = await chargedPart(home, 12, { orderId: ORDER });
+      const parts = [
+        await chargedPart(home, 5, { date: "2026-02-04" }),
+        await chargedPart(home, 3),
+      ];
+      await mergePurchases(
+        ctx.db,
+        {
+          keepId: parseShortcodeFor("purchase", target.shortcode),
+          mergeIds: parts.map(({ shortcode }) =>
+            parseShortcodeFor("purchase", shortcode),
+          ),
+        },
+        ctx.actor,
+      );
+      const active = await repairRun(home, target);
+      const isMissing = async () =>
+        (
+          await loadPurchaseRepairContext(ctx.db, active.run.id)
+        ).purchase?.gaps?.includes("missing_items");
+      return { ...active, home, target, isMissing };
+    }
+
+    it("replaces the placeholders of merged charges together, and undoes each exactly", async () => {
+      const { target, itemize, isMissing } = await mergedCharges();
+      const before = await liveBooks();
+      const money = await cents();
+      expect(await lines(target.id)).toHaveLength(3);
+      expect(await isMissing()).toBe(true);
+
+      const receipt = applied(await itemize());
+      expect(await lines(target.id)).toMatchObject(ITEMS);
+      expect(await cents()).toEqual(money);
+      expect((await stateOf()).allocations).toEqual(before.allocations);
+      expect(await isMissing()).toBe(false);
+
+      await undo(target.id, receipt.receiptRef);
+      expect(await liveBooks()).toEqual(before);
+      await reconcileObservation();
+      expect(await liveBooks()).toEqual(before);
+
+      expect(await isMissing()).toBe(true);
+      const again = applied(await itemize({ requestKey: "second" }));
+      expect(await lines(target.id)).toMatchObject(ITEMS);
+      await undo(target.id, again.receiptRef);
+      expect(await liveBooks()).toEqual(before);
+    });
+
+    type Merged = Awaited<ReturnType<typeof mergedCharges>>;
+    type Line = Awaited<ReturnType<typeof lines>>[number];
+    const onCharge = (
+      line: Line,
+      change: Partial<typeof financialTransaction.$inferInsert>,
+    ) =>
+      q()
+        .update(financialTransaction)
+        .set(change)
+        .where(
+          sql`${financialTransaction.shortcode} = (SELECT "bookingTransactionCode" FROM "Expense" WHERE shortcode = ${line.shortcode})`,
+        );
+    const onLine = (line: Line, change: Partial<typeof expense.$inferInsert>) =>
+      q()
+        .update(expense)
+        .set(change)
+        .where(eq(expense.shortcode, line.shortcode));
+    it.each<[string, (merged: Merged, line: Line) => Promise<unknown>]>([
+      [
+        "renamed by a member",
+        (_merged, line) =>
+          updateExpense(
+            ctx.db,
+            line.shortcode,
+            { name: "Synthetic gift" },
+            ctx.actor,
+          ),
+      ],
+      [
+        "categorized by a member",
+        async (_merged, line) => {
+          const { shortcode } = await insert(ctx.db, "spendingCategory", {
+            name: "Synthetic supplies",
+          });
+          await updateExpense(
+            ctx.db,
+            line.shortcode,
+            {
+              spendingCategoryId: parseShortcodeFor(
+                "spendingCategory",
+                shortcode,
+              ),
+            },
+            ctx.actor,
+          );
+        },
+      ],
+      [
+        "moved there by hand",
+        async ({ home, target }, line) => {
+          const other = await bankPurchase(home, { date: "2026-05-20" });
+          for (const { shortcode } of [other, target])
+            await updateExpense(
+              ctx.db,
+              line.shortcode,
+              { purchaseId: parseShortcodeFor("purchase", shortcode) },
+              ctx.actor,
+            );
+        },
+      ],
+      [
+        "logged as moved from a purchase that was not merged",
+        async ({ home, target }, line) => {
+          const other = await bankPurchase(home, { date: "2026-05-20" });
+          const [row] = await q()
+            .select({ id: expense.id })
+            .from(expense)
+            .where(eq(expense.shortcode, line.shortcode));
+          await logAuditEntry(ctx.db, ctx.actor, {
+            entityKind: "expense",
+            entityId: row!.id,
+            action: "update",
+            changes: { purchaseId: { from: other.id, to: target.id } },
+          });
+        },
+      ],
+      ["in the future", (_merged, line) => onLine(line, { future: true })],
+      [
+        "without a bank charge",
+        (_merged, line) => onLine(line, { bookingTransactionCode: null }),
+      ],
+      [
+        "on another line's charge",
+        async ({ target }, line) => {
+          const [other] = await q()
+            .select({ code: expense.bookingTransactionCode })
+            .from(expense)
+            .where(
+              and(eq(expense.purchaseId, target.id), eq(expense.cost, 1200n)),
+            );
+          await onLine(line, { bookingTransactionCode: other!.code });
+        },
+      ],
+      [
+        "with a charge that has not posted",
+        (_merged, line) => onCharge(line, { status: "pending" }),
+      ],
+    ])("keeps the placeholders when one is %s", async (_case, change) => {
+      const merged = await mergedCharges();
+      const line = (await lines(merged.target.id)).find(
+        ({ cost }) => cost === 300n,
+      )!;
+      await change(merged, line);
+      const before = await books();
+      expect(await merged.isMissing()).toBe(false);
+      expect(await merged.itemize()).toMatchObject({ status: "refused" });
+      expect(await books()).toEqual(before);
+    });
+
+    it("keeps placeholders whose amounts are not their own charges'", async () => {
+      const { target, itemize, isMissing } = await mergedCharges();
+      const [one, two] = (await lines(target.id)).filter(
+        ({ cost }) => cost !== 1200n,
+      );
+      // Together they still make up the charges and the total.
+      await onLine(one!, { cost: one!.cost! + 100n });
+      await onLine(two!, { cost: two!.cost! - 100n });
+      const before = await books();
+      expect(await isMissing()).toBe(false);
+      expect(await itemize()).toMatchObject({ status: "refused" });
+      expect(await books()).toEqual(before);
     });
 
     it("combines an undone order again only when it is asked to", async () => {
