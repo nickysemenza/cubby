@@ -33,6 +33,7 @@ import { resolveStoreVendor } from "../repo/store-resolver";
 import { maybeInsertSeedObservationInTx } from "./browser-repair";
 import type { ActiveGrant } from "./capture-endpoint";
 import { fillFromBilling } from "./fill-from-billing";
+import type { PhaseLog } from "./phase-log";
 
 const logger = createLogger("fill-charges");
 
@@ -50,6 +51,7 @@ export async function fillCharges(
   grant: ActiveGrant,
   actor: ActorContext,
   { url, tables }: Extract<BrowserQuickActionInput, { action: "fill_charges" }>,
+  timing: PhaseLog,
 ): Promise<BrowserQuickActionOut> {
   const started = Date.now();
   const { member } = grant;
@@ -80,6 +82,7 @@ export async function fillCharges(
     store.kind === "resolved"
       ? await memberCharges(db, member, store.vendor.vendorIds)
       : [];
+  timing.mark("chargesMs");
   const listed = open.filter((charge) =>
     onlyTheseCharges(page, [charge]).tables.some(({ rows }) => rows.length > 1),
   );
@@ -116,6 +119,7 @@ export async function fillCharges(
       { ...actor, writeSource: "pi_repair" },
       (locked, work) =>
         withTransaction(locked, async (tx) => {
+          timing.mark("lockMs");
           const inTx = databaseForTransaction(tx);
           await fenceGrant(inTx, grant);
           await insertWithShortcode(tx, "run", {
@@ -148,7 +152,9 @@ export async function fillCharges(
             targetGrantId: grant.grantId,
             input,
           });
+          timing.mark("runMs");
           const done = await work(inTx, { runId, generation });
+          timing.mark("writeMs");
           await tx
             .update(runTable)
             .set({ status: "completed", endedAt: new Date() })
@@ -177,6 +183,8 @@ export async function fillCharges(
               detail: "Cubby could not save this. Press the button again.",
             };
           });
+    timing.mark("commitMs");
+    timing.count("charges");
     if (result.status === "applied") filled.push(result.purchaseShortcode);
     else
       doubts.set(result.detail, [
