@@ -10,7 +10,6 @@ import {
   parseShortcodeFor,
   type ProductId,
   type ProductShortcode,
-  type RecipeShortcode,
   type VendorId,
 } from "@cubby/schemas/identifiers";
 import { isBrowserReviewHeld } from "@cubby/schemas/purchase-import";
@@ -87,6 +86,7 @@ import {
   type StoreResolution,
 } from "../repo/store-resolver";
 import { findOpenHold } from "./answered-holds";
+import { phaseLog, type PhaseLog } from "./phase-log";
 
 const RECENT_LIMIT = 8;
 const recipeSourceType = z.enum(recipeSourceValues);
@@ -105,20 +105,9 @@ const BARCODE_KINDS = new Set(["gtin", "upc", "ean", "isbn"]);
 /** Identifiers a store issues: compared only within the page's Vendor. */
 const VENDOR_SCOPED_KINDS = new Set(["sku", "variant_id", "mpn"]);
 
-type RecipePantryOut = NonNullable<
-  NonNullable<BrowserContextOut["recipe"]>["pantry"]
->;
-
-export type ContextLookupOptions = {
-  getRecipePantry?: (
-    shortcode: RecipeShortcode,
-  ) => Promise<RecipePantryOut | null>;
-};
-
 async function matchRecipe(
   db: Database,
   input: BrowserContextInput,
-  options?: ContextLookupOptions,
 ): Promise<BrowserContextOut["recipe"]> {
   const result = await findLiveRecipesBySourceUrls(db, [
     input.canonicalUrl,
@@ -126,7 +115,7 @@ async function matchRecipe(
   ]);
   if (result.kind !== "matched") return null;
   const today = householdLocalDate();
-  const [[cooked], [recipeRow], pantry] = await Promise.all([
+  const [[cooked], [recipeRow]] = await Promise.all([
     repositoryQueries(db)
       .select({
         cookCount: sql<number>`count(DISTINCT ${meal.id})::int`,
@@ -147,9 +136,6 @@ async function matchRecipe(
       .from(recipe)
       .where(eq(recipe.id, result.recipe.id as never))
       .limit(1),
-    options?.getRecipePantry
-      ? options.getRecipePantry(result.recipe.shortcode).catch(() => null)
-      : Promise.resolve(null),
   ]);
   return {
     shortcode: result.recipe.shortcode,
@@ -159,7 +145,6 @@ async function matchRecipe(
     cookCount: cooked?.cookCount ?? 0,
     lastCookedAt: cooked?.lastCookedAt ?? null,
     hasCover: result.recipe.hasCover,
-    pantry,
   };
 }
 
@@ -670,27 +655,20 @@ export async function matchProduct(
 }
 
 const FUZZY_PRODUCT_EXACT_MIN = 0.72;
-const FUZZY_PRODUCT_SIMILAR_MIN = 0.18;
 const FUZZY_RECIPE_EXACT_MIN = 0.75;
 
 /**
  * Jev fuzzy Product lookup when exact ASIN/GTIN/URL/SKU matching finds nothing.
  * Combines pg_trgm trigram similarity + existing semantic Product vector search,
- * then asks `DECISION_MODEL` in one closed-set call. Fails silently to null/empty
- * so popup open never stalls on transient AI or pg_trgm errors.
+ * then asks `DECISION_MODEL` in one closed-set call. Throws when no match was
+ * found without the vector search, so nobody reads half a check as a whole one.
  */
 async function matchFuzzyProducts(
   db: Database,
   member: CaptureMember,
   input: BrowserContextInput,
-): Promise<{
-  fuzzyProduct: BrowserContextOut["fuzzyProduct"];
-  similarProducts: BrowserContextOut["similarProducts"];
-}> {
-  const title = input.title?.trim();
-  if (!title || title.length < 4) {
-    return { fuzzyProduct: null, similarProducts: [] };
-  }
+  title: string,
+): Promise<BrowserContextOut["fuzzyProduct"]> {
   const q = repositoryQueries(db);
   const [trigramRows, semanticRows] = await Promise.all([
     q
@@ -710,7 +688,9 @@ async function matchFuzzyProducts(
       .orderBy(desc(sql`similarity(lower(${product.name}), lower(${title}))`))
       .limit(10)
       .catch(() => []),
-    semanticProductCandidates(db, title, 8).catch(() => []),
+    semanticProductCandidates(db, title, 8, { interactive: true }).catch(
+      () => null,
+    ),
   ]);
 
   const seenIds = new Set<string>();
@@ -731,6 +711,11 @@ async function matchFuzzyProducts(
     });
   }
   const semanticList = Array.isArray(semanticRows) ? semanticRows : [];
+  const unmatched = () => {
+    if (!Array.isArray(semanticRows))
+      throw new Error("Similar Products were compared by name only.");
+    return null;
+  };
   const missingSemanticIds = semanticList
     .map((row) => row.item.entityId)
     .filter((id) => !seenIds.has(id))
@@ -761,79 +746,47 @@ async function matchFuzzyProducts(
       });
     }
   }
-  if (candidates.length === 0) {
-    return { fuzzyProduct: null, similarProducts: [] };
-  }
+  if (candidates.length === 0) return unmatched();
 
-  try {
-    const subjectLines = [
-      `Page title: ${title}`,
-      `Page URL: ${input.url}`,
-      ...(input.snippet ? [`Page snippet: ${input.snippet}`] : []),
-    ];
-    const decision = await runDecisionChoice({
-      feature: BROWSER_CONTEXT_MATCH_FEATURE,
-      decisionModel: DECISION_MODEL,
-      subject: subjectLines.join("\n"),
-      rules:
-        "Choose the existing household catalog Product that is the EXACT same physical product shown on this webpage (allowing different store phrasing, retailer suffixes, or wording). If none is the same product — including different models, accessories, or merely related items — choose none.",
-      choices: candidates.map((c) => `${c.shortcode}: ${c.name}`),
-      allowNone: true,
-      usage: {
-        db,
-        operation: "browser_context.fuzzy_product",
-      },
-    });
-    const winner =
-      decision.selectedIndex !== null &&
-      decision.selectedIndex < candidates.length &&
-      decision.probability !== null &&
-      decision.probability >= FUZZY_PRODUCT_EXACT_MIN
-        ? candidates[decision.selectedIndex]!
-        : null;
-    const fuzzyProduct =
-      winner && decision.probability !== null
-        ? {
-            ...(await hydrateProductMemory(db, member, winner)),
-            confidence: decision.probability,
-          }
-        : null;
-
-    const similarEntries = decision.ranked
-      .filter(
-        (entry) =>
-          entry.index < candidates.length &&
-          entry.probability >= FUZZY_PRODUCT_SIMILAR_MIN &&
-          candidates[entry.index]?.id !== winner?.id,
-      )
-      .slice(0, 3);
-    const similarProducts = await Promise.all(
-      similarEntries.map(async (entry) => {
-        const candidate = candidates[entry.index]!;
-        const mem = await hydrateProductMemory(db, member, candidate);
-        return {
-          shortcode: mem.shortcode,
-          name: mem.name,
-          purchaseCount: mem.purchaseCount,
-          lastPrice: mem.lastPrice,
-          hasCover: mem.hasCover,
-        };
-      }),
-    );
-    return { fuzzyProduct, similarProducts };
-  } catch {
-    return { fuzzyProduct: null, similarProducts: [] };
-  }
+  const subjectLines = [
+    `Page title: ${title}`,
+    `Page URL: ${input.url}`,
+    ...(input.snippet ? [`Page snippet: ${input.snippet}`] : []),
+  ];
+  const decision = await runDecisionChoice({
+    feature: BROWSER_CONTEXT_MATCH_FEATURE,
+    decisionModel: DECISION_MODEL,
+    subject: subjectLines.join("\n"),
+    rules:
+      "Choose the existing household catalog Product that is the EXACT same physical product shown on this webpage (allowing different store phrasing, retailer suffixes, or wording). If none is the same product — including different models, accessories, or merely related items — choose none.",
+    choices: candidates.map((c) => `${c.shortcode}: ${c.name}`),
+    allowNone: true,
+    usage: {
+      db,
+      operation: "browser_context.fuzzy_product",
+    },
+  });
+  const winner =
+    decision.selectedIndex !== null &&
+    decision.selectedIndex < candidates.length &&
+    decision.probability !== null &&
+    decision.probability >= FUZZY_PRODUCT_EXACT_MIN
+      ? candidates[decision.selectedIndex]!
+      : null;
+  return winner && decision.probability !== null
+    ? {
+        ...(await hydrateProductMemory(db, member, winner)),
+        confidence: decision.probability,
+      }
+    : unmatched();
 }
 
 /** Jev fuzzy Recipe lookup when exact source-URL matching finds nothing. */
 async function matchFuzzyRecipe(
   db: Database,
   input: BrowserContextInput,
-  options?: ContextLookupOptions,
+  title: string,
 ): Promise<BrowserContextOut["fuzzyRecipe"]> {
-  const title = input.title?.trim();
-  if (!title || title.length < 4) return null;
   const q = repositoryQueries(db);
   const candidates = await q
     .select({
@@ -857,64 +810,54 @@ async function matchFuzzyRecipe(
     .catch(() => []);
   if (candidates.length === 0) return null;
 
-  try {
-    const decision = await runDecisionChoice({
-      feature: BROWSER_CONTEXT_MATCH_FEATURE,
-      decisionModel: DECISION_MODEL,
-      subject: [`Page title: ${title}`, `Page URL: ${input.url}`].join("\n"),
-      rules:
-        "Choose the existing household Recipe that is the EXACT same recipe as this webpage (allowing site name suffixes or minor punctuation differences). Otherwise choose none.",
-      choices: candidates.map((c) => `${c.shortcode}: ${c.name}`),
-      allowNone: true,
-      usage: {
-        db,
-        operation: "browser_context.fuzzy_recipe",
-      },
-    });
-    if (
-      decision.selectedIndex === null ||
-      decision.selectedIndex >= candidates.length ||
-      decision.probability === null ||
-      decision.probability < FUZZY_RECIPE_EXACT_MIN
-    ) {
-      return null;
-    }
-    const winner = candidates[decision.selectedIndex]!;
-    const winnerShortcode = parseShortcodeFor("recipe", winner.shortcode);
-    const today = householdLocalDate();
-    const [[cooked], pantry] = await Promise.all([
-      q
-        .select({
-          cookCount: sql<number>`count(DISTINCT ${meal.id})::int`,
-          lastCookedAt: sql<string | null>`max(${meal.date})`,
-        })
-        .from(mealRecipe)
-        .innerJoin(meal, eq(meal.id, mealRecipe.mealId))
-        .where(
-          and(
-            eq(mealRecipe.recipeId, winner.id as never),
-            isNull(mealRecipe.deletedAt),
-            isNull(meal.deletedAt),
-            lte(meal.date, today),
-          ),
-        ),
-      options?.getRecipePantry
-        ? options.getRecipePantry(winnerShortcode).catch(() => null)
-        : Promise.resolve(null),
-    ]);
-    return {
-      shortcode: winnerShortcode,
-      title: winner.name,
-      servings: winner.servings && winner.servings > 0 ? winner.servings : null,
-      cookCount: cooked?.cookCount ?? 0,
-      lastCookedAt: cooked?.lastCookedAt ?? null,
-      hasCover: Boolean(winner.hasCover),
-      pantry,
-      confidence: decision.probability,
-    };
-  } catch {
+  const decision = await runDecisionChoice({
+    feature: BROWSER_CONTEXT_MATCH_FEATURE,
+    decisionModel: DECISION_MODEL,
+    subject: [`Page title: ${title}`, `Page URL: ${input.url}`].join("\n"),
+    rules:
+      "Choose the existing household Recipe that is the EXACT same recipe as this webpage (allowing site name suffixes or minor punctuation differences). Otherwise choose none.",
+    choices: candidates.map((c) => `${c.shortcode}: ${c.name}`),
+    allowNone: true,
+    usage: {
+      db,
+      operation: "browser_context.fuzzy_recipe",
+    },
+  });
+  if (
+    decision.selectedIndex === null ||
+    decision.selectedIndex >= candidates.length ||
+    decision.probability === null ||
+    decision.probability < FUZZY_RECIPE_EXACT_MIN
+  ) {
     return null;
   }
+  const winner = candidates[decision.selectedIndex]!;
+  const winnerShortcode = parseShortcodeFor("recipe", winner.shortcode);
+  const today = householdLocalDate();
+  const [cooked] = await q
+    .select({
+      cookCount: sql<number>`count(DISTINCT ${meal.id})::int`,
+      lastCookedAt: sql<string | null>`max(${meal.date})`,
+    })
+    .from(mealRecipe)
+    .innerJoin(meal, eq(meal.id, mealRecipe.mealId))
+    .where(
+      and(
+        eq(mealRecipe.recipeId, winner.id as never),
+        isNull(mealRecipe.deletedAt),
+        isNull(meal.deletedAt),
+        lte(meal.date, today),
+      ),
+    );
+  return {
+    shortcode: winnerShortcode,
+    title: winner.name,
+    servings: winner.servings && winner.servings > 0 ? winner.servings : null,
+    cookCount: cooked?.cookCount ?? 0,
+    lastCookedAt: cooked?.lastCookedAt ?? null,
+    hasCover: Boolean(winner.hasCover),
+    confidence: decision.probability,
+  };
 }
 
 const purchaseOut = (
@@ -1130,6 +1073,44 @@ async function recentTargets(db: Database, member: CaptureMember) {
   };
 }
 
+const NO_MATCH: BrowserContextOut = {
+  purchase: null,
+  orderStatus: null,
+  product: null,
+  fuzzyProduct: null,
+  recipe: null,
+  fuzzyRecipe: null,
+  vendor: null,
+  vendorAccount: null,
+  orderListDiff: null,
+  recentProjects: [],
+};
+
+/** The slow part: Products and Recipes that may be the page's under another name. */
+async function matchSimilar(
+  db: Database,
+  member: CaptureMember,
+  input: BrowserContextInput,
+  title: string,
+  timing: PhaseLog,
+): Promise<
+  Pick<BrowserContextOut, "fuzzyProduct" | "fuzzyRecipe" | "similar">
+> {
+  const [found, dish] = await Promise.allSettled([
+    matchFuzzyProducts(db, member, input, title),
+    matchFuzzyRecipe(db, input, title),
+  ]);
+  timing.mark("similarMs");
+  return {
+    fuzzyProduct: found.status === "fulfilled" ? found.value : null,
+    fuzzyRecipe: dish.status === "fulfilled" ? dish.value : null,
+    similar:
+      found.status === "fulfilled" && dish.status === "fulfilled"
+        ? "checked"
+        : "failed",
+  };
+}
+
 /**
  * What Cubby already knows about the page the member opened the popup on:
  * the member's Purchase for the order at this Vendor (or its sibling), with
@@ -1141,8 +1122,8 @@ export async function lookupContext(
   db: Database,
   member: CaptureMember,
   input: BrowserContextInput,
-  options?: ContextLookupOptions,
 ): Promise<BrowserContextOut> {
+  const timing = phaseLog("context lookup");
   const settings = await readMemberSettings(db, member);
   const denied = effectiveDeniedDomains(settings);
   const host = normalizeBrowserDomain(input.url);
@@ -1164,6 +1145,18 @@ export async function lookupContext(
       "Cubby does not read pages on this site.",
     );
   }
+  timing.mark("settingsMs");
+  if (input.match === "similar") {
+    const similar = await matchSimilar(
+      db,
+      member,
+      input,
+      input.title?.trim() ?? "",
+      timing,
+    );
+    timing.done({ match: "similar" });
+    return { ...NO_MATCH, ...similar };
+  }
   const store: StoreResolution = await resolveStoreVendor(db, member, host);
   const resolved = store.kind === "resolved" ? store : null;
   const vendorIds = resolved?.vendor.vendorIds ?? [];
@@ -1174,28 +1167,37 @@ export async function lookupContext(
         vendorIds,
         exactVendorIds: resolved ? [resolved.vendor.vendorId] : [],
       }),
-      matchRecipe(db, input, options),
+      matchRecipe(db, input),
       computeOrderListDiff(db, member, vendorIds, input.visibleOrderIds),
       recentTargets(db, member),
     ]);
 
-  const shouldFuzzy =
-    !order.purchase && !productMatch && !recipeMatch && !orderListDiff;
-  const [fuzzyProducts, fuzzyRecipe] = shouldFuzzy
-    ? await Promise.all([
-        matchFuzzyProducts(db, member, input),
-        matchFuzzyRecipe(db, input, options),
-      ])
-    : [{ fuzzyProduct: null, similarProducts: [] }, null];
+  timing.mark("exactMs");
+  const title = input.title?.trim() ?? "";
+  // A page that names an order is that order, never a similar Product.
+  const wantsSimilar =
+    title.length >= 4 &&
+    !order.status &&
+    !order.purchase &&
+    !productMatch &&
+    !recipeMatch &&
+    !orderListDiff;
+  const similar =
+    wantsSimilar && input.match !== "exact"
+      ? await matchSimilar(db, member, input, title, timing)
+      : {
+          fuzzyProduct: null,
+          fuzzyRecipe: null,
+          ...(wantsSimilar ? { similar: "pending" as const } : {}),
+        };
+  timing.done({ match: input.match ?? "all" });
 
   return {
     purchase: order.purchase ? purchaseOut(order.purchase) : null,
     orderStatus: order.status,
     product: productMatch,
-    fuzzyProduct: fuzzyProducts.fuzzyProduct,
-    similarProducts: fuzzyProducts.similarProducts,
     recipe: recipeMatch,
-    fuzzyRecipe,
+    ...similar,
     vendor: resolved
       ? {
           vendorId: resolved.vendor.vendorShortcode,
