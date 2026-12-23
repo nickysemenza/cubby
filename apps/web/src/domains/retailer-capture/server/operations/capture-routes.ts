@@ -1538,7 +1538,10 @@ export function captureDepsForDatabase(
       if (input.action === "fill_charges") {
         const timing = phaseLog("fill charges");
         const work = fillCharges(db, grant, actor, input, timing).finally(() =>
-          timing.done(),
+          timing.done({
+            page: String(input.after?.page ?? 1),
+            ...(input.stopped && { stopped: input.stopped }),
+          }),
         );
         // iOS can close the popup, and with it this request, at any time.
         getExecutionCtx()?.waitUntil(Promise.allSettled([work]));

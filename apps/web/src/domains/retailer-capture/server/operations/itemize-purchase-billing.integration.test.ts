@@ -682,7 +682,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           expect(first.body).toEqual({
             ok: true,
             summary:
-              "Filled in 1 charge. Not filled in: Feb 3, 2026, $20.00. The next page could have another row of that day and amount. Not on this page: Dec 2025, Feb 2024. If the history has more pages, go to the next one and press the button again.",
+              "Filled in 1 charge. Not filled in: Feb 3, 2026, $20.00. The next page could have another row of that day and amount. Cubby has not read the next page. Once it shows, press the button again.",
             entityUrl: `/${march.shortcode}`,
             next: { page: 2, filled: [march.shortcode] },
           });
@@ -708,6 +708,42 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             entityUrl: `/${home.vendor.shortcode}`,
           });
           expect(await q().$count(run)).toBe(3);
+        });
+
+        it("says why it could not read on, and what it filled in until then", async () => {
+          const home = await household();
+          const { press } = capture();
+          const march = await bankPurchase(home, { date: "2026-03-03" });
+          const missing = await bankPurchase(home, { date: "2025-12-03" });
+          const more = { hasNext: true, stopped: "no_rows" };
+          const first = await press(pages.slice(0, 1), { hasNext: true });
+          const { next } = first.body;
+          const slow =
+            "The next page took too long to load. Once it shows, press the button again.";
+          const ended = await press(pages.slice(0, 1), {
+            ...more,
+            after: next,
+          });
+          expect(ended.body).toEqual({
+            ok: true,
+            summary: `Filled in 1 charge. ${slow}`,
+            entityUrl: `/${march.shortcode}`,
+          });
+          // Without a purchase to open, the popup shows it as a problem.
+          const nothing = await press(pages.slice(0, 1), {
+            ...more,
+            after: { page: 3, filled: [] },
+          });
+          expect(nothing.body).toEqual({
+            ok: true,
+            summary: `Cubby read 2 pages. ${slow}`,
+          });
+
+          // The page that was slow, read by a press of its own.
+          const second = await press([pages[1]!]);
+          expect(second.body).toMatchObject({
+            entityUrl: `/${missing.shortcode}`,
+          });
         });
 
         it("leaves a charge that the next page contradicts", async () => {

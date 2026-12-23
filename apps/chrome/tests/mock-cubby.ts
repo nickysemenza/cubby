@@ -480,14 +480,16 @@ export async function startMockCubby(): Promise<MockCubby> {
   const answerQuickAction = (path: string, body: unknown, send: Send) => {
     const action = accept(path, browserQuickActionInput, body, send);
     if (!action) return;
-    const isHistory = action.action === "fill_charges" && action.hasNext;
+    const stopped = action.action === "fill_charges" && action.stopped;
+    const isHistory =
+      action.action === "fill_charges" && action.hasNext && !stopped;
     const page = isHistory ? (action.after?.page ?? 1) : Infinity;
     return reply(
       path,
       browserQuickActionOut,
       {
         ok: true,
-        summary: "Saved this page.",
+        summary: stopped ? `Stopped: ${stopped}.` : "Saved this page.",
         entityUrl: "/PRJ-SYN23",
         ...(page <= state.pagesAsked && {
           next: { page: page + 1, filled: [] },

@@ -12,6 +12,7 @@
  * Nothing here keeps the worker alive on purpose; every feature resumes from
  * storage on the next event.
  */
+import type { BillingStop } from "@cubby/schemas/browser-companion";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import {
   bareUrl,
@@ -1192,30 +1193,50 @@ async function fillFromPages(
     const [injected] = await chrome.scripting
       .executeScript({ target: { tabId }, func: turnPage, args: [press] })
       .catch(() => []);
-    return injected?.result ?? false;
+    return injected?.result ?? "lost";
   };
+  const send = (extra: { hasNext: boolean; stopped?: BillingStop }) =>
+    popupPost<QuickActionResponse>(
+      "quick-action",
+      { ...action, ...extra },
+      expectedGrantId,
+      "Couldn’t save this. Try again.",
+    );
   let last: PopupResult<QuickActionResponse> = {
     ok: false,
     message: "The page changed. Open Capture again.",
   };
+  /** Cubby words the answer. Failing that, its last one says what is unread. */
+  const stop = async (stopped: BillingStop) => {
+    const done = last.ok ? await send({ hasNext: true, stopped }) : last;
+    return done.ok ? done : last;
+  };
   tellStep(tabId, "read");
-  for (;;) {
-    const bundle = await readBundle(tabId).catch(() => null);
-    if (bundle?.pageUrl !== action.url) return last;
-    action.tables.push(...bundle.tables);
-    const done = await popupPost<QuickActionResponse>(
-      "quick-action",
-      { ...action, hasNext: await turn(false) },
-      expectedGrantId,
-      "Couldn’t save this. Try again.",
-    );
-    if (!done.ok && last.ok)
-      return { ok: false, message: `${last.result.summary} ${done.message}` };
-    last = done;
-    if (!last.ok || !last.result.next) return last;
-    action.after = last.result.next;
-    tellStep(tabId, "read", action.after.page);
-    if (!(await turn(true))) return last;
+  // Safari unloads a worker that gets no event for 30 seconds, even while the
+  // popup waits for its answer, and the popup would then wait forever.
+  const awake = setInterval(
+    () => tellStep(tabId, "read", action.after?.page),
+    10_000,
+  );
+  try {
+    for (;;) {
+      const bundle = await readBundle(tabId).catch(() => null);
+      if (bundle?.pageUrl !== action.url)
+        return await stop(bundle ? "address" : "lost");
+      action.tables.push(...bundle.tables);
+      const done = await send({ hasNext: (await turn(false)) === "found" });
+      if (!done.ok && last.ok)
+        return { ok: false, message: `${last.result.summary} ${done.message}` };
+      last = done;
+      if (!last.ok || !last.result.next) return last;
+      action.after = last.result.next;
+      tellStep(tabId, "read", action.after.page);
+      const turned = await turn(true);
+      if (turned !== "turned")
+        return await stop(turned === "found" ? "lost" : turned);
+    }
+  } finally {
+    clearInterval(awake);
   }
 }
 
