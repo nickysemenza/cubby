@@ -578,6 +578,7 @@ async function writeItemization(
     const key = orderKeyAt(vendorId, member.ledgerPartyId, order.orderId!);
     return [key, `purchaseEvent:${key}`];
   });
+  orderSubjects.push(`purchase:${target.id}`);
   const before = await loadItemizationGraph(tx, target.id, orderSubjects);
   if (before.expenses.some((line) => line.lineBasis === "item_line"))
     refuse("already_itemized", "This purchase already has its items.");
@@ -860,7 +861,8 @@ async function moveMemberCategory(
     target.spendingCategoryOrigin === "source"
       ? null
       : target.spendingCategoryId;
-  if (own && own === placeholder.spendingCategoryId) return;
+  const isOther = own !== null && own !== placeholder.spendingCategoryId;
+  if (own && !isOther && target.spendingCategoryOrigin === "manual") return;
   const [chosen] = await repositoryQueries(tx)
     .select({ shortcode: spendingCategory.shortcode })
     .from(spendingCategory)
@@ -870,7 +872,7 @@ async function moveMemberCategory(
         notDeleted(spendingCategory),
       ),
     );
-  if (own || !chosen)
+  if (isOther || !chosen)
     return refuse(
       "needs_member",
       "The category a member chose for this charge was deleted, or the purchase has another.",

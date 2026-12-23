@@ -1,6 +1,10 @@
 import type { RunRepairWrite } from "@cubby/schemas/browser-repair";
 import type { ActorContext } from "@cubby/schemas/context";
-import { decisionChannel, decisionKind } from "@cubby/schemas/field-provenance";
+import {
+  decisionActorKind,
+  decisionChannel,
+  decisionKind,
+} from "@cubby/schemas/field-provenance";
 import {
   parseEntityId,
   parseShortcodeFor,
@@ -80,6 +84,10 @@ const decisionState = z.object({
   slot: z.string(),
   kind: decisionKind,
   value: z.json(),
+  /** Who decided one of the Purchase's own fields. */
+  by: z
+    .object({ actorKind: decisionActorKind, actorId: z.string().nullable() })
+    .optional(),
 });
 type DecisionState = z.output<typeof decisionState>;
 
@@ -141,7 +149,8 @@ async function loadExpenseDependents(
 
 /**
  * Everything live that hangs off one Purchase, as plain JSON without its
- * bookkeeping timestamps. `orderSubjects` names the order's decision subjects.
+ * bookkeeping timestamps. `orderSubjects` names the order's decision subjects,
+ * and the Purchase itself unless the receipt is older than its category's move.
  */
 export async function loadItemizationGraph(
   tx: Database,
@@ -173,10 +182,14 @@ export async function loadItemizationGraph(
         FROM (SELECT "emailId", kind, "eventId" FROM "EmailPurchaseLink" WHERE "purchaseId" = ${purchaseId}) t
       ), '[]'::jsonb),
       'decisions', coalesce((
-        SELECT jsonb_agg(jsonb_build_object('subject', t.subject, 'slot', t.slot, 'kind', t.kind, 'value', t.value) ORDER BY t.subject, t.slot)
+        SELECT jsonb_agg(jsonb_build_object('subject', t.subject, 'slot', t.slot, 'kind', t.kind, 'value', t.value)
+          || CASE WHEN t."subjectType" = ${"purchase"}
+            THEN jsonb_build_object('by', jsonb_build_object('actorKind', t."actorKind", 'actorId', t."actorId"))
+            ELSE '{}' END ORDER BY t.subject, t.slot)
         FROM "DecisionCurrentState" t
         WHERE t.channel = ${decisionChannel.enum.assignment} AND (
-          t.subject = ANY(${textArrayParam(orderSubjects)})
+          (t.subject = ANY(${textArrayParam(orderSubjects)})
+            AND (t."subjectType" <> ${"purchase"} OR t.slot IN (${"spendingCategoryId"}, ${"spendingCategoryOrigin"})))
           OR (t."subjectType" = ${"email"} AND t.slot LIKE ${`link:${purchaseId}:%`})
           OR (t.kind <> ${decisionKind.enum.release} AND t."subjectType" = ${"expense"} AND t."subjectKey" IN (SELECT id::text FROM line)))
       ), '[]'::jsonb)
@@ -676,14 +689,6 @@ export async function recordItemization(
     return null;
   const key = (state: DecisionState) => `${state.subject}\0${state.slot}`;
   const decided = new Map(before.decisions.map((state) => [key(state), state]));
-  const categorized = ["spendingCategoryId", "spendingCategoryOrigin"]
-    .filter((slot) => !same(before.purchase[slot], after.purchase[slot]))
-    .map((slot) => ({
-      subject: `purchase:${purchaseId}`,
-      slot,
-      kind: "set" as const,
-      value: null,
-    }));
   const receipt: ItemizationReceipt = {
     ...identity,
     receiptRef: `itemization_${crypto.randomUUID().replaceAll("-", "")}`,
@@ -707,7 +712,7 @@ export async function recordItemization(
         question,
       })),
     ),
-    decisionsBefore: [...after.decisions, ...categorized].flatMap((state) => {
+    decisionsBefore: after.decisions.flatMap((state) => {
       const was = decided.get(key(state));
       return state.subject.startsWith("expense:") || same(was, state)
         ? []
@@ -973,6 +978,7 @@ export async function undoPurchaseItemization(
         kind: state.kind ?? ("release" as const),
         value: state.value,
         ...by,
+        ...state.by,
       })),
       ...retired.map((id) => ({
         channel: "assignment" as const,

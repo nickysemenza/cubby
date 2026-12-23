@@ -884,12 +884,12 @@ export async function loadProtectedExpenseIds(
   if (expenseIds.length === 0) return new Set();
   const q = repositoryQueries(tx);
   const subjects = expenseIds.map((id) => `expense:${id}`);
-  // On the placeholder, a new name, a member's category and a line kind sent as
-  // it already was are no edit. Each field sent left a decision.
+  // On the placeholder, a member's name and category and a line kind sent as it
+  // already was are no edit. Each field sent left a decision.
   const harmless = sql`(SELECT d.slot FROM ${decisionCurrentState} d
-    WHERE d.channel = ${"assignment"} AND d.subject = ${`expense:${placeholderId}`} AND (d.slot = ${"name"}
-      OR (d.slot = ${"lineKind"} AND d.value #>> '{}' = ${"principal"})
-      OR (d.slot = ${"spendingCategoryId"} AND d.kind = ${"set"} AND d."actorKind" = ${"member"})))`;
+    WHERE d.channel = ${"assignment"} AND d.subject = ${`expense:${placeholderId}`} AND (
+      (d.slot = ${"lineKind"} AND d.value #>> '{}' = ${"principal"})
+      OR (d.slot IN (${"name"}, ${"spendingCategoryId"}) AND d.kind = ${"set"} AND d."actorKind" = ${"member"})))`;
   const [auditRows, decisionRows, claims] = await Promise.all([
     q
       .select({ entityId: auditLog.entityId })
