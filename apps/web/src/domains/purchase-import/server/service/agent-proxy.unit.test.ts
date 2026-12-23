@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  hideBlockedMessages,
   normalizeAgentJsonValue,
   purchaseAgentRequestIsWritable,
   createPurchaseAgentRequest,
@@ -86,6 +87,42 @@ describe("purchase-agent proxy mutation fence", () => {
     );
     expect(redactAgentEventLine("event: message")).toBe("event: message");
     expect(redactAgentEventLine("data: [DONE]")).toBe("data: [DONE]");
+  });
+
+  it("hides what a transcript says of a blocked site, and only that", () => {
+    const messages = [
+      {
+        id: "1",
+        role: "assistant" as const,
+        purpose: "coordinator",
+        display: "",
+        createdAt: "",
+        parts: [
+          { type: "text" as const, text: "See https://blocked.example/a." },
+          { type: "text" as const, text: "See https://notblocked.example/a" },
+          {
+            type: "tool" as const,
+            toolCallId: "call",
+            toolName: "browser_read",
+            state: "output-available" as const,
+            input: { url: "https://www.blocked.example/orders" },
+            output: { output: { text: "Synthetic order" } },
+          },
+        ],
+      },
+    ];
+    const read = (deniedDomains: string[]) =>
+      hideBlockedMessages(messages, { deniedDomains });
+    expect(read([])).toEqual(messages);
+    const [message] = read(["blocked.example"]);
+    expect(message?.parts).toMatchObject([
+      { type: "text", text: expect.stringContaining("block") },
+      { type: "text", text: "See https://notblocked.example/a" },
+      { type: "tool", toolCallId: "call", state: "output-available" },
+    ]);
+    expect(JSON.stringify(message)).not.toMatch(
+      /Synthetic|\/\/(?:www\.)?blocked/u,
+    );
   });
 
   it("drops undefined optional fields when normalizing overlaid browserState to JSON", () => {

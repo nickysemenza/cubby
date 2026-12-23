@@ -20,3 +20,15 @@ export function redactAgentValue(value: AgentJsonValue): AgentJsonValue {
     ]),
   );
 }
+
+export const jsonText = z
+  .string()
+  .transform((text, ctx) => {
+    try {
+      return z.json().parse(JSON.parse(text));
+    } catch {
+      ctx.addIssue({ code: "custom", message: "not JSON" });
+      return z.NEVER;
+    }
+  })
+  .pipe(z.json());
