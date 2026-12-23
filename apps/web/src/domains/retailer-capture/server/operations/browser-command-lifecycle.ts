@@ -82,6 +82,7 @@ import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image
 import { quietHoursEndAt } from "~/server/machinery/cron-gate/policy";
 import { createLogger } from "~/server/observability/log";
 
+import { onlyTheseCharges } from "../policy/billing-row";
 import {
   effectiveDeniedDomains,
   isAllowedBrowserHost,
@@ -102,6 +103,7 @@ import {
   withGrantFence,
 } from "../repo/grants";
 import { searchedPage, searchInput, searchStopped } from "../repo/history-walk";
+import { openCharges } from "../repo/open-charges";
 import { orderListings } from "../repo/order-listings";
 import { repairProductSources } from "../repo/product-evidence";
 import {
@@ -228,6 +230,32 @@ type BrowserTarget = {
   input: z.output<typeof purchaseRepairRunInput>;
   member: CaptureMember;
 };
+
+/** A page as a Run may keep it: of a billing history, only the rows of its
+ * purchases that still wait for what they were. */
+export async function withoutOtherCharges(
+  db: Database,
+  { input, member }: BrowserTarget,
+  page: BrowserCommandObservation,
+) {
+  if (onlyTheseCharges(page, []) === page) return page;
+  const target =
+    input.targetKind === "product"
+      ? sql`false`
+      : input.targetKind === "vendor_account"
+        ? and(
+            eq(
+              purchase.vendorAccountId,
+              parseEntityId("vendorAccount", input.vendorAccountId),
+            ),
+            purchaseWindow(input.reconciliation),
+          )
+        : eq(purchase.id, parseEntityId("purchase", input.purchaseId));
+  return onlyTheseCharges(
+    page,
+    await openCharges(db, and(target, memberOwnsPurchase(member))),
+  );
+}
 
 // A detail URL seen on a history page can name an order outside the
 // requested dates. Revisit and redirect paths must honor that binding too.
@@ -1652,6 +1680,13 @@ export async function claimNextBrowserCommand(
         kind: chosen.command.kind,
         url: chosen.command.url,
         expectedHost: chosen.command.expectedHost,
+        storeDomain: isUnattended(run)
+          ? undefined
+          : runInput.allowedOrigins
+              .filter((domain) =>
+                browserHostMatchesDomain(chosen.command.expectedHost, domain),
+              )
+              .toSorted((a, b) => a.length - b.length)[0],
         sectionHint: chosen.command.sectionHint,
         claimExpiresAt: claimExpiresAt.toISOString(),
         ...(isUnattended(run) &&
@@ -1833,7 +1868,8 @@ export async function reportBrowserCommandResult(
 
       const sanitizedObservation = {
         ...scopeObservationLinks(
-          (kept && kept.page) || input.observation,
+          (kept && kept.page) ||
+            (await withoutOtherCharges(tx, loaded, input.observation)),
           loaded.input.allowedOrigins,
           settings,
         ),

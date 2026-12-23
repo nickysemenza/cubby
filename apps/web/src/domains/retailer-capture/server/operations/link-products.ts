@@ -969,11 +969,13 @@ export function differ(statements: readonly string[]) {
     : null;
 }
 
-/** Digest the purchase and each person's cents, except the line's own link. */
-async function booksWithout(
+/** Digest the purchase and each person's cents, except the line's own link and
+ * what else of the line may change. */
+export async function booksWithout(
   tx: Database,
   purchaseId: PurchaseId,
   expenseId: string,
+  changing: Partial<Record<"name" | "lineBasis", string>> = {},
 ) {
   const graph = await loadItemizationGraph(tx, purchaseId, []);
   return digestValue({
@@ -982,7 +984,7 @@ async function booksWithout(
       ...graph,
       expenses: graph.expenses.map((row) =>
         row.id === expenseId
-          ? { ...row, productId: null, productQuantity: null }
+          ? { ...row, productId: null, productQuantity: null, ...changing }
           : row,
       ),
       decisions: graph.decisions.filter(
@@ -994,7 +996,7 @@ async function booksWithout(
 
 /** The line's Product and quantity decisions, which a link and its undo
  * both rewrite. */
-async function lineDecisions(tx: Database, expenseId: string) {
+export async function lineDecisions(tx: Database, expenseId: string) {
   const subject = `expense:${expenseId}`;
   const slots = ["productId", "productQuantity"];
   const rows = await repositoryQueries(tx)
@@ -1027,7 +1029,7 @@ async function lineDecisions(tx: Database, expenseId: string) {
   );
 }
 
-const decisionRevisions = async (tx: Database, expenseId: string) =>
+export const decisionRevisions = async (tx: Database, expenseId: string) =>
   (await lineDecisions(tx, expenseId)).map(({ decisionId }) => decisionId);
 
 /**

@@ -228,6 +228,7 @@ import {
 } from "../repo/unassigned-orders";
 import {
   scopeObservationLinks,
+  withoutOtherCharges,
   accountStartPage,
   accountSiteColumns,
   parseVerifiedBrowserUrl,
@@ -361,15 +362,19 @@ async function maybeInsertSeedObservationInTx(args: {
   userId: UserId;
   generation: string;
   targetGrantId?: string;
-  allowedOrigins: readonly string[];
+  input: PurchaseRepairRunInput;
   settings: Awaited<ReturnType<typeof readMemberSettings>>;
 }) {
-  const { seeded } = args;
+  const { seeded, input } = args;
   if (!seeded || seeded.challenge.detected || seeded.incomplete) return;
   const seedUrl = parseVerifiedBrowserUrl(seeded.finalUrl);
   if (
     !seedUrl ||
-    !isOriginAllowedForRun(seedUrl.hostname, args.allowedOrigins, args.settings)
+    !isOriginAllowedForRun(
+      seedUrl.hostname,
+      input.allowedOrigins,
+      args.settings,
+    )
   ) {
     return;
   }
@@ -389,7 +394,15 @@ async function maybeInsertSeedObservationInTx(args: {
     targetGrantId: args.targetGrantId ?? null,
     claimedByGrantId: args.targetGrantId ?? null,
     observation: {
-      ...scopeObservationLinks(seeded, args.allowedOrigins, args.settings),
+      ...scopeObservationLinks(
+        await withoutOtherCharges(
+          databaseForTransaction(args.tx),
+          { input, member: args },
+          seeded,
+        ),
+        input.allowedOrigins,
+        args.settings,
+      ),
       url: seedUrl.toString(),
       finalUrl: seedUrl.toString(),
       origin: seedUrl.origin,
@@ -974,7 +987,7 @@ export async function startPurchaseRepairRun(
       userId: actor.userId,
       generation: eventId,
       targetGrantId: options?.targetGrantId,
-      allowedOrigins: persistedRunInput.allowedOrigins,
+      input: persistedRunInput,
       settings,
     });
     return {
@@ -3463,6 +3476,8 @@ export async function undoLinkExpenseProductInTx(
     .select({
       productId: expense.productId,
       productQuantity: expense.productQuantity,
+      name: expense.name,
+      lineBasis: expense.lineBasis,
     })
     .from(expense)
     .where(eq(expense.id, parseEntityId("expense", expUuid)))
@@ -3481,6 +3496,15 @@ export async function undoLinkExpenseProductInTx(
       `${undo.expenseShortcode} quantity was modified after Pi linked it; undo skipped.`,
     );
   }
+  // Only a fill from a billing history changed these too.
+  const { name, lineBasis } = undo.after ?? {};
+  if (
+    name !== undefined &&
+    (expRow?.name !== name || expRow.lineBasis !== lineBasis)
+  )
+    constraintViolation(
+      `${undo.expenseShortcode} was changed after Pi named it. Undo is refused.`,
+    );
   // Lock and inspect any newly created Product BEFORE unlinking the expense,
   // because unlinking touches Product.updatedAt inside expense/crud.ts.
   let createdProdId: ProductId | null = null;
@@ -3568,6 +3592,10 @@ export async function undoLinkExpenseProductInTx(
       id: undo.expenseShortcode,
       data: {
         productId: restoreProductShortcode,
+        ...(name !== undefined && {
+          name: undo.before?.name,
+          lineBasis: undo.before?.lineBasis,
+        }),
         ...(restoreProductShortcode !== null &&
         undo.before?.productQuantity !== undefined
           ? { productQuantity: undo.before.productQuantity }

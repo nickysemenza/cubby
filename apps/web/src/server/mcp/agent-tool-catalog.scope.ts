@@ -19,6 +19,7 @@ import {
 import { itemizePurchaseRequest } from "@cubby/schemas/purchase-itemization";
 import {
   linkProductsRequest,
+  fillFromBillingRequest,
   saveOrderPageRequest,
   saveProductCoverRequest,
 } from "@cubby/schemas/repair-writes";
@@ -78,6 +79,7 @@ export function purchaseRepairReadBinding(
 
 const repairWriteRequests = {
   itemize_purchase: itemizePurchaseRequest,
+  fill_from_billing: fillFromBillingRequest,
   save_order_page: saveOrderPageRequest,
   link_products: linkProductsRequest,
   save_product_cover: saveProductCoverRequest,

@@ -57,6 +57,8 @@ import {
   repairWritesSwitch,
   linkProductsInput,
   linkProductsResult,
+  fillFromBillingInput,
+  fillFromBillingResult,
   saveOrderPageInput,
   saveOrderPageResult,
   saveProductCoverInput,
@@ -396,6 +398,13 @@ export const runContract = defineContract(
       output: itemizePurchaseResult,
       invalidates: ["runOnly", "purchase", "expense"],
     }),
+    fillFromBilling: mutation({
+      description:
+        "Turn the one bank charge of a repair Run's purchase into the item that the store's billing history names, from a page that Run already read. Members supply runId. Delegated repairs omit it. Requires repair mode. Cubby finds the row itself by the purchase's date and amount, so give no values. The row must be Paid, in US dollars, without a credit or tax, and any card it prints must be of the account that paid. Amount, date and payment stay as they are. The item gets the Product of an earlier charge of the same plan and price, when there is just one. A refusal changes nothing and names a reason. The receipt can be undone with undo_repair_write.",
+      input: fillFromBillingInput,
+      output: fillFromBillingResult,
+      invalidates: ["runOnly", "purchase", "expense"],
+    }),
     saveOrderPage: mutation({
       description:
         "Save a page a repair Run already read as the order page of its purchase, and add the order number when the purchase has none. Members supply runId. Delegated repairs omit it. Requires repair mode and a complete order page. The saved link is the page's own address. A new number needs a link saved earlier for this purchase. Otherwise the result is needs_choice. An existing number or link is never replaced. A page a member undid is not saved again until the member sets the number. A refusal changes nothing and names a reason. The receipt can be undone with undo_repair_write.",
@@ -419,7 +428,7 @@ export const runContract = defineContract(
     }),
     undoRepairWrite: mutation({
       description:
-        "Members only. Undo one change of a repair Run by the receiptRef that itemize_purchase, save_order_page, link_products or save_product_cover returned. Refuses when what it changed was changed again since. Undoing an itemization restores the placeholder, the purchase, any purchase it joined and their links, and removes the created lines. The order is then held, so only a new explicit request can itemize it again. Undoing an order page restores the prior number and link. Undoing a Product link clears it, removes a Product it created if nothing else uses it, and holds the line. Undoing a cover removes it, and no Run adds another.",
+        "Members only. Undo one change of a repair Run by the receiptRef that itemize_purchase, fill_from_billing, save_order_page, link_products or save_product_cover returned. Refuses when what it changed was changed again since. Undoing an itemization restores the placeholder, the purchase, any purchase it joined and their links, and removes the created lines. The order is then held, so only a new explicit request can itemize it again. Undoing a fill from a billing history restores the line's name and keeps automatic Product links off it. Undoing an order page restores the prior number and link. Undoing a Product link clears it, removes a Product it created if nothing else uses it, and holds the line. Undoing a cover removes it, and no Run adds another.",
       destructive: true,
       input: undoRepairWriteInput,
       output: undoRepairWriteResult,

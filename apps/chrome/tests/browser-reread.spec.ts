@@ -910,6 +910,110 @@ test("identical visible links keep the correct position after navigation reorder
   ]);
 });
 
+const BILLING_HEADER = ["Date", "Description", "Charge Amount", "Status"];
+const BILLING_ROWS = ["March 4, 2026", "April 4, 2026"].map((date) => [
+  date,
+  "Kiln Watch Plan",
+  "$12.00",
+  "Paid",
+  "View",
+]);
+const ariaTable = (role: string) => {
+  const rowOf = (cells: string[], cell: string) =>
+    `<div role="row">${cells
+      .map((text, index) =>
+        text === "View"
+          ? `<div role="${cell}"><a href="/billing/invoices/${index}">View</a></div>`
+          : `<div role="${cell}"><span>${text}</span></div>`,
+      )
+      .join("")}</div>`;
+  return `<div role="${role}"><div role="rowgroup">${rowOf([...BILLING_HEADER, "Invoice Details"], "columnheader")}</div>
+    <div role="rowgroup">${BILLING_ROWS.map((row) => rowOf(row, role === "grid" ? "gridcell" : "cell")).join("")}<div role="row" hidden><div role="cell">Hidden</div></div></div></div>`;
+};
+const BILLING_TABLE = {
+  rows: [[...BILLING_HEADER, "Invoice Details"], ...BILLING_ROWS],
+};
+
+test("tables made of ARIA roles are read behind the page's own tables", async ({
+  page,
+}) => {
+  await page.route("https://fixture.test/**", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<main>${ariaTable("table")}${ariaTable("grid")}
+        <table role="grid"><tr role="row"><td role="gridcell">Native</td></tr></table></main>`,
+    }),
+  );
+  await page.goto("https://fixture.test/billing");
+  const { tables } = await page.evaluate(compactPageBundle, {
+    text: 5_000,
+    recipeHtml: 0,
+    mode: "evidence" as const,
+    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+  });
+  expect(tables).toEqual([
+    { rows: [["Native"]] },
+    BILLING_TABLE,
+    BILLING_TABLE,
+  ]);
+});
+
+test("a commanded read follows its store to another host of the approved domain only", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  const start = "https://www.store.example/billing";
+  const visits = [
+    ["https://account.store.example/billing", "store.example"],
+    ["https://account.store.example/billing", undefined],
+    ["https://notstore.example/billing", "store.example"],
+  ] as const;
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    for (const [index, [landing, storeDomain]] of visits.entries()) {
+      await harness.serve(
+        landing,
+        `<title>Billing</title><main><h1>Billing history</h1>${ariaTable("table")}<p>${"Plan details ".repeat(30)}</p></main>`,
+      );
+      await harness.serve(
+        `${start}/${index}`,
+        `<script>location.replace(${JSON.stringify(landing)})</script>`,
+      );
+      mock.commands.push({
+        id: crypto.randomUUID(),
+        claimToken: crypto.randomUUID(),
+        runShortcode:
+          "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
+        kind: "read",
+        url: `${start}/${index}`,
+        expectedHost: "www.store.example",
+        ...(storeDomain && { storeDomain }),
+        sectionHint: null,
+        claimExpiresAt: new Date(Date.now() + 90_000).toISOString(),
+      });
+      if (!index) await connect(harness);
+      await expect
+        .poll(() => mock.results.length, { timeout: 20_000 })
+        .toBe(index + 1);
+    }
+    expect(mock.results).toMatchObject([
+      {
+        outcome: "completed",
+        observation: {
+          kind: "page",
+          finalUrl: "https://account.store.example/billing",
+          tables: [BILLING_TABLE],
+        },
+      },
+      { outcome: "failed", errorCode: "host_changed" },
+      { outcome: "failed", errorCode: "host_changed" },
+    ]);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
 test("a commanded read pairs sibling order details while refusing untrusted and unscoped siblings", async () => {
   const harness = await launch("consented");
   const { context, mock } = harness;

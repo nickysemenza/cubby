@@ -101,7 +101,7 @@ const MONTH_DAY = new RegExp(
 /** An order's day as 1/20 or 20260120, right after the words that say so. */
 const SHORT_ORDER_DAY =
   /\b(?:order date|date ordered|order placed|(?:placed|ordered|purchased) on)[:\s]*(?:(\d{1,2}\/\d{1,2})|(\d{4})(\d{2})(\d{2}))(?!\d|[-/.,]\d)/gu;
-const FOREIGN_CURRENCY =
+export const FOREIGN_CURRENCY =
   /[\u20AC\u00A3\u00A5\u20B9]|\b(?:cad|aud|nzd|sgd|hkd|mxn|eur|gbp|jpy)\b|(?:\bca|\bau|\bnz|\bhk|\bmx|(?<![\p{L}])[cas])\$/u;
 const OTHER_ORDER =
   /(?<!purchase )\border\s*(?:(?:number|no\.?|num|id)\b\s*[:#]*|[:#]+)\s*([\p{L}\p{N}][-\p{L}\p{N}_/.]{2,})/gu;
@@ -114,7 +114,7 @@ const CARD_ENDINGS = [
   /(?:[*\u2022\u00B7]{2,}|(?<![\p{L}\p{N}])x{3,}|\.{3})[\s-]*(\d{4})(?!\d)/gu,
 ];
 
-const cardEndingsIn = (text: string) =>
+export const cardEndingsIn = (text: string) =>
   CARD_ENDINGS.flatMap((pattern) =>
     [...text.matchAll(pattern)].map((match) => match[1]!),
   );
@@ -357,7 +357,7 @@ function refuseCues(page: BrowserCommandObservation) {
     );
 }
 
-const orderIdsIn = (text: string) =>
+export const orderIdsIn = (text: string) =>
   [...text.matchAll(OTHER_ORDER)].flatMap(([, id]) =>
     /\d/u.test(id!) ? [id!.replace(/[-_/.]+$/u, "")] : [],
   );

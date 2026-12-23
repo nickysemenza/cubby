@@ -71,6 +71,7 @@ export const PURCHASE_REPAIR_READ_ACTIONS = new Set<string>([
 export const PURCHASE_REPAIR_WRITE_TOOL = "run";
 export const PURCHASE_REPAIR_WRITES = [
   "itemize_purchase",
+  "fill_from_billing",
   "save_order_page",
   "link_products",
   "save_product_cover",

@@ -184,6 +184,8 @@ save what they prove and report the rest with citations.
    - When that page folds its items away (\`collapsedItems\`) or counts items it
      does not list, first follow its own link to the full item list, invoice or
      print view, and work from that page. Without such a link, report that.
+   - A store that charges for a plan has no order page. Its billing history
+     stands in for one. Follow the account's own links to it, and see step 5a.
    - Do not open a listing to link an item, check its variant or find its code.
      Cubby compares the order page with its own records.
    - Open listings only for a missing cover (step 5d), for a \`product\` target,
@@ -218,6 +220,12 @@ save what they prove and report the rest with citations.
       The \`inspect_target_purchase\` behind it gives the new Expense shortcodes.
       When it is refused and step 6 allows no correction, that is the result:
       skip b, and still do c and d.
+      A charge for a plan or subscription has no order. For that, call
+      \`fill_from_billing\` with the \`savedPageRef\` of the store's billing
+      history instead, also for a \`vendor_account\` target, once per purchase
+      with \`missing_items\`. Cubby finds the row and links the Product itself, so
+      skip b to d. It keeps only the rows that could be of these purchases: a
+      history without rows means that none fits, not that it is empty.
    b. Order page. When the order number or the order link is missing, call
       \`save_order_page\` with the printed \`orderId\`. Do this before linking: a
       purchase without a number cannot be linked. If

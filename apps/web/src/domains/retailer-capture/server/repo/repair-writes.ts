@@ -36,7 +36,12 @@ import { readRunAsks } from "./repair-ask";
 const SUBJECT = "repairWrite";
 const repairWrite = z.object({
   receiptRef: z.string(),
-  kind: z.enum(["save_order_page", "link_products", "save_product_cover"]),
+  kind: z.enum([
+    "fill_from_billing",
+    "save_order_page",
+    "link_products",
+    "save_product_cover",
+  ]),
   runId: z.string(),
   requestKey: z.string(),
   requestDigest: z.string(),
@@ -149,6 +154,8 @@ export async function readRunRepairWrites(
         ),
         undone,
       };
+      if (kind === "fill_from_billing")
+        return { kind, ...shared, itemCount: 1 as const };
       if (kind === "save_product_cover")
         return { kind, ...shared, productShortcode: productOf(receipt) };
       return kind === "link_products"

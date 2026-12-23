@@ -922,6 +922,26 @@ after a refusal. A listing that asks for a sign-in or a check stops these Runs
 from opening listings for that account, not from reading its orders. How often
 listings ask is not measured.
 
+### A charge named by the store's billing history · J1, G1, G2
+
+23 December 2026 · Baseline `138f7ab437`. A plan's monthly charge has no order
+page, so its Purchase kept a bank placeholder. Pi can now open the store's
+billing history and call one operation with that page. Cubby finds the row
+itself, so Pi reads and copies no value. Capture also reads tables made of ARIA
+roles, and follows a redirect inside the store's approved domain, where a visit
+used to stop. The models and the limits on Runs are the same.
+
+Unit tests cover each reason to leave a row. Postgres tests cover the write,
+the Product, the undo and what is stored of a page. A Chrome test reads a
+synthetic history made of ARIA roles after a redirect.
+
+**Proof gap.** No real billing history has been read. Its markup is unknown: one
+built of plain blocks would fill nothing, and would be stored whole. The first
+Runs must show that Pi finds the page from the account's links, that the table
+is recognized, and that the stored page has only the fitting rows. How often
+the printed day differs from the bank's is not measured, and such a charge
+is refused.
+
 ### Worker memory checkpoints
 
 Baseline `be50802e01`. The [memory investigation](../runbooks/worker-memory.md) uses a fresh local workerd isolate for each synthetic trial. Two runs per case with a scripted provider and stubbed Run services yielded the following retained JS heap after forced GC.

@@ -9552,6 +9552,71 @@ ending with 4242`.replaceAll("\n", "\r\n"),
     180000,
   );
 
+  it("stores no row of a billing history that a started Run may not fill", async () => {
+    const { party, env } = await services();
+    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+    const target = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic plan",
+    });
+    const url = "https://shop.example.com/billing";
+    const bindings = {
+      ...env,
+      BACKGROUND_QUEUE: fromPartial<Env["BACKGROUND_QUEUE"]>({
+        send: vi.fn(async () => {}),
+      }),
+    };
+    const header = ["Date", "Description", "Amount", "Status"];
+    const { runId } = await withCfEnv(bindings, () =>
+      startPurchaseRepairRun(
+        ctx.db,
+        { userId: ctx.actor.userId, name: party.name, email: null },
+        {
+          ...party,
+          shortcode: parseShortcodeFor("ledgerParty", party.shortcode),
+        },
+        {
+          mode: "repair",
+          productShortcode: parseShortcodeFor("product", target.shortcode),
+          url,
+        },
+        {
+          initialObservation: {
+            url,
+            finalUrl: url,
+            origin: new URL(url).origin,
+            kind: "page",
+            title: "Glaze Club",
+            text: "Glaze Club",
+            headings: [],
+            tables: [
+              {
+                rows: [
+                  header,
+                  ["March 4, 2026", "Glaze Club", "$12.00", "Paid"],
+                ],
+              },
+            ],
+            identifiers: {},
+            links: [],
+            images: [],
+            observedAt: new Date().toISOString(),
+            challenge: { detected: false },
+            truncated: false,
+          },
+        },
+      ),
+    );
+    const [seed] = await getDb(ctx.db)
+      .select()
+      .from(browserAgentCommand)
+      .where(eq(browserAgentCommand.runId, parseEntityId("run", runId)));
+    expect(seed!.observation).toMatchObject({
+      finalUrl: url,
+      tables: [{ rows: [header] }],
+    });
+    expect(JSON.stringify(seed)).not.toContain("Glaze");
+  });
+
   it("joins repeated Capture starts and reuses only the latest fresh observation in scope", async () => {
     const { party, env } = await services();
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);

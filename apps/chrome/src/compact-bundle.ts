@@ -911,18 +911,30 @@ export function compactPageBundle(
   };
 
   const tableAssets: NonNullable<PageBundle["tableAssets"]> = [];
+  /** What belongs to a table, or row, made of ARIA roles and no other one. */
+  const partsOf = (whole: Element, part: string, own: string) =>
+    [...whole.querySelectorAll<HTMLElement>(part)].filter(
+      (one) => one.parentElement?.closest(own) === whole,
+    );
   const readTables = (): BundleTable[] => {
     const tables: BundleTable[] = [];
-    for (const table of document.querySelectorAll("table")) {
+    const roles = "[role='table']:not(table),[role='grid']:not(table)";
+    for (const table of [
+      ...document.querySelectorAll("table"),
+      ...document.querySelectorAll<HTMLTableElement>(roles),
+    ]) {
       if (tables.length >= 5 || !visible(table) || table.closest(CART_SIDEBAR))
         continue;
       const rows: string[][] = [];
-      for (const row of table.rows) {
+      for (const row of table.rows ?? partsOf(table, "[role='row']", roles)) {
         if (rows.length >= 40) break;
         if (!visible(row)) continue;
         // Responsive tables can interleave hidden copies of each column.
         // Keep genuinely blank cells in place. Nested rows belong to their own table.
-        const cells = [...row.cells]
+        const cells = [
+          ...(row.cells ??
+            partsOf(row, "[role$='cell'],[role$='header']", "[role='row']")),
+        ]
           .filter(visible)
           .slice(0, 20)
           .map((cell) => sliceSafe(clean(walkText(cell)), 400));
@@ -932,7 +944,7 @@ export function compactPageBundle(
           "a[href]",
         )) {
           if (
-            anchor.closest("tr") !== row ||
+            anchor.closest("tr,[role='row']") !== row ||
             !navigationVisible(anchor) ||
             inactiveLink(anchor)
           )
