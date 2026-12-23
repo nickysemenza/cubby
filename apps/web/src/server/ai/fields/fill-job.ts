@@ -880,6 +880,7 @@ export async function runRecordAnalysisJob(
   if ((await storedAnswer(db, inputHash)) !== undefined)
     return { inputHash, produced: false };
   let model: string | null = null;
+  let tier: string = feature.tier;
   const produced = await runProduce(() =>
     runStructuredFeature<unknown>(
       // SAFETY: both analysis features answer a structured object.
@@ -894,6 +895,9 @@ export async function runRecordAnalysisJob(
         applicationCache: false,
         onAnswered: (answered) => {
           model = answered;
+        },
+        onProduced: (answered) => {
+          tier = answered.tier;
         },
       },
     ),
@@ -919,7 +923,7 @@ export async function runRecordAnalysisJob(
       model,
     }),
     model,
-    tier: feature.tier,
+    tier,
     costMicros: produced.costMicros,
     recordKey: recordScopeKey(input.entity, recordId),
   });
