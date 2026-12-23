@@ -1,6 +1,10 @@
 import type { RunRepairWrite } from "@cubby/schemas/browser-repair";
 import type { ActorContext } from "@cubby/schemas/context";
-import { decisionChannel, decisionKind } from "@cubby/schemas/field-provenance";
+import {
+  decisionActorKind,
+  decisionChannel,
+  decisionKind,
+} from "@cubby/schemas/field-provenance";
 import {
   parseEntityId,
   parseShortcodeFor,
@@ -8,6 +12,7 @@ import {
   type RunId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
+import { purchaseSpendingCategoryOrigin } from "@cubby/schemas/purchase-fields";
 import {
   holdForReview,
   importExtractionOutcome,
@@ -79,6 +84,10 @@ const decisionState = z.object({
   slot: z.string(),
   kind: decisionKind,
   value: z.json(),
+  /** Who decided one of the Purchase's own fields. */
+  by: z
+    .object({ actorKind: decisionActorKind, actorId: z.string().nullable() })
+    .optional(),
 });
 type DecisionState = z.output<typeof decisionState>;
 
@@ -140,7 +149,8 @@ async function loadExpenseDependents(
 
 /**
  * Everything live that hangs off one Purchase, as plain JSON without its
- * bookkeeping timestamps. `orderSubjects` names the order's decision subjects.
+ * bookkeeping timestamps. `orderSubjects` names the order's decision subjects,
+ * and the Purchase itself unless the receipt is older than its category's move.
  */
 export async function loadItemizationGraph(
   tx: Database,
@@ -172,10 +182,14 @@ export async function loadItemizationGraph(
         FROM (SELECT "emailId", kind, "eventId" FROM "EmailPurchaseLink" WHERE "purchaseId" = ${purchaseId}) t
       ), '[]'::jsonb),
       'decisions', coalesce((
-        SELECT jsonb_agg(jsonb_build_object('subject', t.subject, 'slot', t.slot, 'kind', t.kind, 'value', t.value) ORDER BY t.subject, t.slot)
+        SELECT jsonb_agg(jsonb_build_object('subject', t.subject, 'slot', t.slot, 'kind', t.kind, 'value', t.value)
+          || CASE WHEN t."subjectType" = ${"purchase"}
+            THEN jsonb_build_object('by', jsonb_build_object('actorKind', t."actorKind", 'actorId', t."actorId"))
+            ELSE '{}' END ORDER BY t.subject, t.slot)
         FROM "DecisionCurrentState" t
         WHERE t.channel = ${decisionChannel.enum.assignment} AND (
-          t.subject = ANY(${textArrayParam(orderSubjects)})
+          (t.subject = ANY(${textArrayParam(orderSubjects)})
+            AND (t."subjectType" <> ${"purchase"} OR t.slot IN (${"spendingCategoryId"}, ${"spendingCategoryOrigin"})))
           OR (t."subjectType" = ${"email"} AND t.slot LIKE ${`link:${purchaseId}:%`})
           OR (t.kind <> ${decisionKind.enum.release} AND t."subjectType" = ${"expense"} AND t."subjectKey" IN (SELECT id::text FROM line)))
       ), '[]'::jsonb)
@@ -256,6 +270,9 @@ const purchaseBefore = z.object({
   date: z.string().nullable(),
   purchaserOverrideId: z.string().nullable(),
   notes: z.string().nullable(),
+  // Absent from receipts older than the move of a member's category.
+  spendingCategoryId: z.string().nullable().optional(),
+  spendingCategoryOrigin: purchaseSpendingCategoryOrigin.optional(),
 });
 const ENRICHED_FIELDS = new Set(Object.keys(purchaseBefore.shape));
 
@@ -903,6 +920,11 @@ export async function undoPurchaseItemization(
         ? parseEntityId("ledgerParty", was.purchaserOverrideId)
         : null,
       notes: was.notes,
+      spendingCategoryId:
+        was.spendingCategoryId == null
+          ? was.spendingCategoryId
+          : parseEntityId("spendingCategory", was.spendingCategoryId),
+      spendingCategoryOrigin: was.spendingCategoryOrigin,
       updatedAt: now,
     });
 
@@ -956,6 +978,7 @@ export async function undoPurchaseItemization(
         kind: state.kind ?? ("release" as const),
         value: state.value,
         ...by,
+        ...state.by,
       })),
       ...retired.map((id) => ({
         channel: "assignment" as const,

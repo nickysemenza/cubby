@@ -405,6 +405,9 @@ export type ReconcilePurchaseOrderOptions = {
   /** Re-evaluate an existing charge review without starting any unrelated work.
    * An empty list refreshes choices only. */
   settlementReview?: { allocateCandidateIds: readonly string[]; probe?: true };
+  /** The bank placeholder the order's items may replace although a member
+   * renamed it or chose its category. */
+  placeholderId?: string;
 };
 
 /** The `noop` reason of an observation a member has not released yet. */
@@ -876,10 +879,17 @@ async function loadDistinctPurchaseIds(
 export async function loadProtectedExpenseIds(
   tx: Database,
   expenseIds: readonly ExpenseId[],
+  placeholderId = "",
 ): Promise<Set<string>> {
   if (expenseIds.length === 0) return new Set();
   const q = repositoryQueries(tx);
   const subjects = expenseIds.map((id) => `expense:${id}`);
+  // On the placeholder, a member's name and category and a line kind sent as it
+  // already was are no edit. Each field sent left a decision.
+  const harmless = sql`(SELECT d.slot FROM ${decisionCurrentState} d
+    WHERE d.channel = ${"assignment"} AND d.subject = ${`expense:${placeholderId}`} AND (
+      (d.slot = ${"lineKind"} AND d.value #>> '{}' = ${"principal"})
+      OR (d.slot IN (${"name"}, ${"spendingCategoryId"}) AND d.kind = ${"set"} AND d."actorKind" = ${"member"})))`;
   const [auditRows, decisionRows, claims] = await Promise.all([
     q
       .select({ entityId: auditLog.entityId })
@@ -893,6 +903,7 @@ export async function loadProtectedExpenseIds(
           // The kernel's own replacement of a bank lump, undone since, is not
           // a member edit. The undo leaves its own decision on the Expense.
           sql`NOT coalesce(jsonb_exists(${auditLog.changes}, 'replacedByItemization'), false)`,
+          sql`NOT (${auditLog.entityId}::text = ${placeholderId} AND coalesce(${auditLog.changes} - ARRAY${harmless} = '{}', false))`,
         ),
       ),
     q
@@ -903,6 +914,7 @@ export async function loadProtectedExpenseIds(
           eq(decisionCurrentState.channel, "assignment"),
           inArray(decisionCurrentState.subject, subjects),
           ne(decisionCurrentState.kind, "release"),
+          sql`NOT (${decisionCurrentState.subject} = ${`expense:${placeholderId}`} AND ${decisionCurrentState.slot} IN ${harmless})`,
         ),
       ),
     q
@@ -13718,6 +13730,7 @@ async function loadOrderCandidateGraph(
     provedChargeAnchors?: readonly ProvedChargeAnchor[];
     windowDays: number;
     siblingVendorIds: readonly VendorId[];
+    placeholderId?: string;
   },
 ) {
   const {
@@ -13824,6 +13837,7 @@ async function loadOrderCandidateGraph(
   const memberEditedExpenseIds = await loadProtectedExpenseIds(
     tx,
     allExpenses.map((e) => e.id),
+    input.placeholderId,
   );
 
   const vaIds = [
@@ -17600,6 +17614,7 @@ async function reconcileOrderObservationTarget(
   windowDays: number,
   /** Set when a bank charge, not the observation, started this reconcile. */
   bankTrigger?: { bankTransactionId: string },
+  placeholderId?: string,
 ): Promise<ReconcilePurchaseOrderResult> {
   const loaded = await loadReconcilableObservation(tx, observationId);
   if (loaded.kind === "noop") return loaded;
@@ -17657,6 +17672,7 @@ async function reconcileOrderObservationTarget(
     actor,
     windowDays,
     bankTrigger,
+    placeholderId,
   );
 }
 
@@ -18410,6 +18426,7 @@ async function reconcileRegularOrderObservationTarget(
   actor: ActorContext,
   windowDays: number,
   bankTrigger?: { bankTransactionId: string },
+  placeholderId?: string,
 ): Promise<ReconcilePurchaseOrderResult> {
   const {
     effectiveVendorId,
@@ -18506,6 +18523,7 @@ async function reconcileRegularOrderObservationTarget(
     provedChargeAnchors,
     windowDays,
     siblingVendorIds,
+    placeholderId,
   });
 
   const matchTotalMinor = await resolveOrderMatchTotalMinor(
@@ -18871,6 +18889,8 @@ export async function reconcilePurchaseOrder(
       target.observationId,
       actor,
       windowDays,
+      undefined,
+      options?.placeholderId,
     );
     if (
       "purchaseId" in result &&

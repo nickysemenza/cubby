@@ -348,6 +348,9 @@ A struck-out price or "You're saving" is no charge. For a weighed item the
 quantity is the final weight, not a count of pieces beside it. When a page folds
 its items away, Pi itemizes from the page's own item list, invoice or print
 view. A refund or cancellation on any page of the order this Run read refuses.
+A placeholder a member only renamed or put in a category is replaced too, and
+the Purchase takes over that category. Any other edit by a member still refuses,
+as does either of these on a charge whose tip was charged apart.
 
 The order then goes through ordinary settlement. It must match the Run's
 Purchase, and its total and each person's share must stay the same. Every

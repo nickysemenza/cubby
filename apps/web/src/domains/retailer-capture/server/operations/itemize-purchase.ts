@@ -12,7 +12,7 @@ import type {
   ItemizePurchaseResult,
 } from "@cubby/schemas/purchase-itemization";
 import { moneyToMinor } from "@cubby/schemas/values/money";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
@@ -41,6 +41,7 @@ import {
   type SettleOrderOutcome,
 } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import { sourceOrderKey } from "~/domains/purchase-money/server/repo/source-order-key";
+import { updatePurchase } from "~/domains/purchase/server/repo/purchase";
 import { executeLeasedOperation } from "~/domains/run/server/repo/operation";
 import { BROWSER_ORDER_EXTRACTION_FEATURE } from "~/server/ai/policy/features";
 import type {
@@ -49,9 +50,15 @@ import type {
 } from "~/server/ai/policy/prompts/browser-clip";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import type { Database } from "~/server/db";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { withRetriedMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { purchase, run as runTable } from "~/server/db/schema";
+import {
+  purchase,
+  run as runTable,
+  spendingCategory,
+} from "~/server/db/schema";
+import { AppError } from "~/server/errors/app-error";
 import { createLogger } from "~/server/observability/log";
 
 import {
@@ -571,6 +578,7 @@ async function writeItemization(
     const key = orderKeyAt(vendorId, member.ledgerPartyId, order.orderId!);
     return [key, `purchaseEvent:${key}`];
   });
+  orderSubjects.push(`purchase:${target.id}`);
   const before = await loadItemizationGraph(tx, target.id, orderSubjects);
   if (before.expenses.some((line) => line.lineBasis === "item_line"))
     refuse("already_itemized", "This purchase already has its items.");
@@ -764,12 +772,16 @@ async function writeItemization(
     if (await isOrderTakenBack(tx, { id, orderId: null }, order.orderId))
       refuse("needs_member", TAKEN_BACK);
 
-  const [outcome] = await settle(tx, [observation], { actor });
+  const [outcome] = await settle(tx, [observation], {
+    actor,
+    placeholderId: placeholderOf(before)?.id,
+  });
   const createdExpenseIds = settledLines(
     outcome,
     target.id,
     before.expenses.length === 0,
   );
+  await moveMemberCategory(tx, actor, dispatch.runId, target, before);
   for (const copy of holds)
     if (!heldPage.includes(copy))
       settled.push(
@@ -822,6 +834,71 @@ async function writeItemization(
     .set({ updated: sql`${runTable.updated} + 1` })
     .where(eq(runTable.id, dispatch.runId));
   return applied(target.shortcode, receipt, false, false);
+}
+
+/** A placeholder is its Purchase's only spending. */
+const placeholderOf = ({ expenses }: ItemizationGraph) =>
+  expenses.length === 1 ? expenses[0] : undefined;
+
+/** The category a member chose for the placeholder becomes its Purchase's own,
+ * which the items inherit. Settlement refused one that anyone else chose. The
+ * Run decides it, also when a member calls, so that undo can tell it from a
+ * choice the member makes later. */
+async function moveMemberCategory(
+  tx: Database,
+  actor: ActorContext,
+  runId: RunId,
+  target: typeof purchase.$inferSelect,
+  before: ItemizationGraph,
+) {
+  const placeholder = placeholderOf(before);
+  const isChosen = before.decisions.some(
+    ({ subject, slot, kind }) =>
+      subject === `expense:${placeholder?.id}` &&
+      slot === "spendingCategoryId" &&
+      kind === "set",
+  );
+  if (!placeholder || !isChosen) return;
+  // No item inherits a category that only a statement gave the Purchase.
+  const own =
+    target.spendingCategoryOrigin === "source"
+      ? null
+      : target.spendingCategoryId;
+  const isOther = own !== null && own !== placeholder.spendingCategoryId;
+  if (own && !isOther && target.spendingCategoryOrigin === "manual") return;
+  const [chosen] = await repositoryQueries(tx)
+    .select({ shortcode: spendingCategory.shortcode })
+    .from(spendingCategory)
+    .where(
+      and(
+        sql`${spendingCategory.id}::text = ${placeholder.spendingCategoryId}`,
+        notDeleted(spendingCategory),
+      ),
+    );
+  if (isOther || !chosen)
+    return refuse(
+      "needs_member",
+      "The category a member chose for this charge was deleted, or the purchase has another.",
+    );
+  try {
+    await updatePurchase(
+      tx,
+      parseShortcodeFor("purchase", target.shortcode),
+      {
+        spendingCategoryId: parseShortcodeFor(
+          "spendingCategory",
+          chosen.shortcode,
+        ),
+      },
+      { ...actor, runId: actor.runId ?? runId },
+    );
+  } catch (error) {
+    if (!(error instanceof AppError)) throw error;
+    refuse(
+      "needs_member",
+      `The category a member chose for this charge does not fit its items: ${error.message}`,
+    );
+  }
 }
 
 const heldSince = (copy: HeldCopy) =>
