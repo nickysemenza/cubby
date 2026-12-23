@@ -27,6 +27,7 @@ export async function recordedPayments(db: Database, purchaseId: PurchaseId) {
     .select({
       date: financialTransaction.transactionDate,
       postedDate: financialTransaction.postedDate,
+      status: financialTransaction.status,
       account: financialAccount,
       amountMinor: financialTransactionAllocation.amountMinor,
     })
@@ -45,10 +46,10 @@ export async function recordedPayments(db: Database, purchaseId: PurchaseId) {
         notDeleted(financialTransactionAllocation),
       ),
     );
-  return rows.map(({ account, date, postedDate, amountMinor }) => {
+  return rows.map(({ account, date, postedDate, status, amountMinor }) => {
     const paidAt = date ?? postedDate;
     const known = cardLastFoursOn(account.cardNumbers, paidAt);
-    return { account, paidAt, amountMinor, known };
+    return { account, paidAt, status, amountMinor, known };
   });
 }
 
@@ -100,7 +101,8 @@ export async function onAnothersCard(
  * so an account whose cards Cubby does not know cannot settle it.
  *
  * What the page leaves out, the recorded payment must supply on its own: the
- * whole total for a payment printed without its amount, and for a date
+ * whole total for a payment printed without its amount or a total labelled
+ * estimated, which a pending charge does not settle, and for a date
  * printed without its year also a day near it on that very card. For a mail,
  * itself of about that day, the card may stay unprinted. Where the
  * page alone shows whose login it is, `proof` says if both readings give its
@@ -120,6 +122,7 @@ export async function checkRecordedPayment(
     mailedOn,
     mailLinked,
     tenderInferred,
+    totalEstimated = false,
     proof,
   }: {
     cardEndings: string[];
@@ -129,6 +132,7 @@ export async function checkRecordedPayment(
     /** Whether the member or the import tied that mail to this purchase. */
     mailLinked?: boolean | undefined;
     tenderInferred: boolean;
+    totalEstimated?: boolean;
     proof: { cardAgreed: boolean; ledgerPartyId: LedgerPartyId } | null;
   },
   { orderedAt, totalMinor }: { orderedAt: string; totalMinor: bigint },
@@ -198,12 +202,15 @@ export async function checkRecordedPayment(
       "Cubby has no recorded payment for this mail, or only one from too long before or after it.",
     );
   if (
-    (yearInferred || tenderInferred) &&
-    (!payments.length || paid !== totalMinor)
+    (yearInferred || tenderInferred || totalEstimated) &&
+    (!payments.length ||
+      paid !== totalMinor ||
+      (totalEstimated &&
+        payments.some((one) => !/^(?:posted|observed)$/u.test(one.status))))
   )
     refuse(
       "needs_member",
-      "The page leaves out the year or the paid amount, and no recorded payment of the whole total supports it.",
+      "The page leaves out the year or the paid amount, or calls its total estimated, and no recorded payment of the whole total supports it.",
     );
   if (
     yearInferred &&

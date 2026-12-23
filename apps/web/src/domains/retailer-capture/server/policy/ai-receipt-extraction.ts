@@ -1134,13 +1134,22 @@ const withoutUnavailable = (order: BrowserExtractedOrder) => {
   return { ...order, lines, charges };
 };
 
+const ESTIMATE_LABEL =
+  /^(?=.*\bestimated\b)(?=.*\b(?:total|tax)\b)(?:[^\p{L}\d]|\b(?:order|grand|sales|total|tax|is|labell?ed|as|estimated|not final|to be collected)\b)+$/iu;
+/** The only doubt is how the page labels its total or tax. */
+export const isOnlyEstimated = (order: { warnings: readonly string[] }) =>
+  order.warnings.length > 0 &&
+  order.warnings.every((warning) => ESTIMATE_LABEL.test(warning));
+
 /** A sole payment printed without an amount paid the whole printed total. A
- * reader that calls such a card "not printed" means its amount. */
+ * reader that calls such a card "not printed" means its amount. The bank must
+ * show that total, which also settles an estimated one. */
 export const withWholePayment = (
   order: BrowserExtractedOrder,
 ): BrowserExtractedOrder =>
   normalizeCountedLineAmounts({
     ...withoutUnavailable(order),
+    ...(isOnlyEstimated(order) && { warnings: [], confidence: "high" }),
     tender:
       order.tender === "not_printed" &&
       order.payments.length === 1 &&
