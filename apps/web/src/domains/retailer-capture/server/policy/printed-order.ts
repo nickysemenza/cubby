@@ -884,6 +884,26 @@ const sameCharge = (left: string, right: string) => {
   );
 };
 
+/**
+ * A mail can print an item's option on the line of its name, right above the
+ * price: "Garden Bowl LARGE No onion". The claim must be that whole line, and
+ * the other reading its opening words. No other line may start with them, and
+ * a number in the rest can be a count or another item's size.
+ */
+const isNameOnLine = (
+  lines: readonly string[],
+  claimed: string,
+  read: string,
+  price: number | null,
+) =>
+  read !== "" &&
+  opens(read, claimed) &&
+  !/\d/u.test(claimed.slice(read.length)) &&
+  lines.map(tokens).every((line) => line === claimed || !opens(read, line)) &&
+  blocksAbove(lines, price).some(
+    ({ first, block }) => first === claimed && block.length === 1,
+  );
+
 type Payment = BrowserExtractedOrder["payments"][number];
 const endingsOf = ({ label, cardLastFour }: Payment) => [
   ...(cardLastFour ? [cardLastFour] : []),
@@ -956,7 +976,9 @@ export function checkReadingsAgree(
         sameTitle(lines, title, right.title) ||
         (lone &&
           sameBlock(lines, [title, right.title].map(tokens), amount) !==
-            undefined),
+            undefined) ||
+        (mailed &&
+          isNameOnLine(lines, tokens(title), tokens(right.title), amount)),
     ],
     ["count", (left, right) => count(left) === count(right)],
     ["unit", (left, right) => unit(left.unit) === unit(right.unit)],

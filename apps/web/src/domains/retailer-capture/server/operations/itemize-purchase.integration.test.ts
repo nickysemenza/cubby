@@ -6322,6 +6322,36 @@ Manage your subscription in your account settings.`,
       expect(await refusal(() => itemize(mail.cite))).toBe("sender_unproven");
     });
 
+    it("books a name with its option on one line, and undoes it exactly", async () => {
+      const home = await household();
+      const target = await bankPurchase(home, { orderId: ORDER });
+      const mail = await receive(home, target, {
+        text: pageText().replace(
+          "Pine mug\nQty: 2",
+          "Qty: 2\nPine mug  GLAZED   No handle",
+        ),
+      });
+      const order: Claim = {
+        ...claim,
+        lines: claim.lines.map((line, at) =>
+          at ? line : { ...line, title: "Pine mug GLAZED No handle" },
+        ),
+      };
+      const { itemize } = await repairRun(home, target);
+      const before = await stateOf(target.id);
+      expect(await itemize(mail.cite)).toMatchObject({
+        reason: "not_printed",
+        field: "lines",
+      });
+      const { receiptRef } = applied(await itemize({ ...mail.cite, order }));
+      expect(await lines(target.id)).toMatchObject([
+        ITEMS[0],
+        { ...ITEMS[1], name: "Pine mug GLAZED No handle" },
+      ]);
+      await undo(target.id, receiptRef);
+      expect(await stateOf(target.id)).toEqual(before);
+    });
+
     describe("through an ordering platform", () => {
       const fromPlatform = (
         domain = "toasttab.com",
