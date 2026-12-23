@@ -1021,9 +1021,10 @@ type UnsettledRuleResult =
 
 /**
  * The Vendor of an Email from a website domain that several Vendors share: the
- * one whose order it prints, when that order is the owner's only match and the
- * member's mail provider proved the sender. A subdomain can relay other
- * people's mail, so only the domain itself counts.
+ * one whose order it prints, when the member's mail provider proved the sender.
+ * The address may write for stores elsewhere too, so no other Purchase of any
+ * Vendor may have that number. A subdomain can relay other people's mail, so
+ * only the domain itself counts.
  */
 async function orderSenderProof(
   db: Database,
@@ -1038,12 +1039,10 @@ async function orderSenderProof(
     senderDoubt(mail, text)
   )
     return null;
-  const vendors = await senderWebsiteVendors(db, address);
-  const order = await readSoleOwnOrder(db, {
-    ledgerPartyId: mail.ledgerPartyId,
-    vendorIds: vendors.map(({ id }) => id),
-    orderKeys,
-  });
+  const [vendors, order] = await Promise.all([
+    senderWebsiteVendors(db, address, { shared: true }),
+    readSoleOwnOrder(db, { mail, orderKeys }),
+  ]);
   const vendor = vendors.find(({ id }) => id === order?.vendorId);
   return vendor ? { vendor, address, linkOnly: true } : null;
 }

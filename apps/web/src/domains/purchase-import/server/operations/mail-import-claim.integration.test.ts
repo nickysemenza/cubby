@@ -13,7 +13,7 @@
  */
 import type { ActorContext } from "@cubby/schemas/context";
 import { runEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
-import type { PurchaseId } from "@cubby/schemas/identifiers";
+import type { PurchaseId, VendorId } from "@cubby/schemas/identifiers";
 import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
 import { recoverMailTrackingInputSchema } from "@cubby/schemas/maintenance";
 import {
@@ -46,6 +46,8 @@ import {
   appendOrderEvidence,
   orderEventKey,
 } from "~/domains/purchase-money/server/repo/order-evidence";
+import { readSenderAttributions } from "~/domains/purchase-money/server/repo/sender-attribution-read";
+import { senderWebsiteVendors } from "~/domains/purchase-money/server/repo/sender-vendors";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
@@ -78,7 +80,7 @@ import { MAIL_IMPORT_RULE_REVISION } from "../service/mail-import-rule";
 import { preparePurchaseImport } from "./import-orders";
 import { claimMailImportWork } from "./mail-import-claim";
 import { readMail, resolveMail, settleMail } from "./mail-tool";
-import { retainedMailFixture } from "./order-import.fixtures";
+import { mailSource, retainedMailFixture } from "./order-import.fixtures";
 
 const mailboxId = "synthetic-rule-mailbox";
 const sender = "Synthetic Rule Shop <ship@rule-shop.example.test>";
@@ -145,7 +147,12 @@ describe("Mail import claim", () => {
         content: { snippet: null, bodyText, bodyHtml },
       });
     // An accepted import source: what makes a Purchase itemized for the rule.
-    const itemize = async (purchaseId: PurchaseId, orderKey: string) => {
+    // With a mail, its sender's address gains an accepted receipt of that Vendor.
+    const itemize = async (
+      purchaseId: PurchaseId,
+      orderKey: string,
+      receipt?: { mail: RetainedMail; vendorId: VendorId },
+    ) => {
       const imported = await insertWithShortcode(ctx.db, "run", {
         purpose: "file_import",
         status: "completed",
@@ -161,16 +168,19 @@ describe("Mail import claim", () => {
       const observations = await appendOrderEvidence(ctx.db, [
         {
           orderKey,
+          emailId: receipt?.mail.emailId,
           input: importWriterInput.parse({
             ledgerPartyId: party.id,
-            vendorId: seller.id,
-            vendorAccountId: account.id,
+            vendorId: receipt?.vendorId ?? seller.id,
+            vendorAccountId: receipt ? null : account.id,
             runId: imported.id,
-            source: {
-              kind: "vendor_export",
-              externalKey: orderKey,
-              checksum: await sha256Hex(orderKey),
-            },
+            source: receipt
+              ? mailSource(receipt.mail)
+              : {
+                  kind: "vendor_export",
+                  externalKey: orderKey,
+                  checksum: await sha256Hex(orderKey),
+                },
             extraction: {
               status: "ready",
               candidate: {
@@ -595,6 +605,16 @@ describe("Mail import claim", () => {
     ["prints two orders", { also: "SYN-7002" }],
     ["matches a sister store's order too", { sister: true }],
     ["matches another member's order", { anotherBuyer: true }],
+    ["comes from an address two stores use", { twoStores: true }],
+    [
+      "matches an order of the address's other store too",
+      { twoStores: true, elsewhere: true },
+    ],
+    [
+      "comes from an address the member ruled out",
+      { twoStores: true, excluded: true },
+    ],
+    ["matches only a much older order", { date: "2026-01-02" }],
   ] as const)(
     "offers a link for mail from a domain several stores share only when proven: it %s",
     async (_name, options) => {
@@ -605,6 +625,10 @@ describe("Mail import claim", () => {
         also,
         sister,
         anotherBuyer,
+        twoStores,
+        elsewhere,
+        excluded,
+        date = "2026-09-18",
       }: {
         auth?: string | null;
         forwarded?: boolean;
@@ -612,8 +636,12 @@ describe("Mail import claim", () => {
         also?: string;
         sister?: boolean;
         anotherBuyer?: boolean;
+        twoStores?: boolean;
+        elsewhere?: boolean;
+        excluded?: boolean;
+        date?: string;
       } = options;
-      const { party } = await world();
+      const { party, itemize } = await world();
       const [store, other] = await Promise.all(
         ["Synthetic Mall", "Synthetic Mall Books"].map((name) =>
           insertWithShortcode(ctx.db, "vendor", {
@@ -628,22 +656,64 @@ describe("Mail import claim", () => {
             kind: "member",
           })
         : party;
-      const place = async (vendor: NonNullable<typeof store>) => {
-        const account = await insertWithShortcode(ctx.db, "vendorAccount", {
-          vendorId: vendor.id,
-          ledgerPartyId: buyer.id,
+      const accounts = new Map<string, { shortcode: string }>();
+      const place = async (
+        vendor: NonNullable<typeof store>,
+        orderId = "SYN-7001",
+      ) => {
+        const account =
+          accounts.get(vendor.id) ??
+          (await insertWithShortcode(ctx.db, "vendorAccount", {
+            vendorId: vendor.id,
+            ledgerPartyId: buyer.id,
+          }));
+        accounts.set(vendor.id, account);
+        return createRepoIdentity(ctx, "purchase", {
+          vendorId: vendor.shortcode,
+          vendorAccountId: account.shortcode,
+          orderId,
+          date,
         });
-        return (
-          await createRepoIdentity(ctx, "purchase", {
-            vendorId: vendor.shortcode,
-            vendorAccountId: account.shortcode,
-            orderId: "SYN-7001",
-          })
-        ).output.id;
       };
-      const target = await place(store!);
+      const target = (await place(store!)).output.id;
       if (sister) await place(other!);
       const from = `Synthetic Mall <update@${host}>`;
+      if (twoStores) {
+        // Its accepted receipts name a store on another domain as well.
+        const grocer = await insertWithShortcode(ctx.db, "vendor", {
+          name: "Synthetic Grocer",
+          website: "https://grocer.example",
+          ...(excluded && {
+            orderEmailSenderPolicies: { [`update@${host}`]: "excluded" },
+          }),
+        });
+        const sellers = excluded ? [grocer] : [store!, grocer];
+        for (const [index, vendor] of sellers.entries()) {
+          const orderId = `SYN-710${index}`;
+          const bought = await place(vendor, orderId);
+          const mail = await retainedMailFixture(ctx.db, {
+            ledgerPartyId: party.id,
+            mailboxId,
+            messageId: `receipt-${index}`,
+            sender: from,
+            checksum: String(index + 1).repeat(64),
+          });
+          await itemize(bought.entityId, orderId, {
+            mail,
+            vendorId: vendor.id,
+          });
+        }
+        if (elsewhere) await place(grocer);
+      }
+      expect(
+        await readSenderAttributions(ctx.db, [`update@${host}`]),
+      ).toMatchObject([
+        { state: excluded ? "excluded" : twoStores ? "shared" : "unmapped" },
+      ]);
+      // A payment notice still cannot take its issuer from a shared address.
+      expect(await senderWebsiteVendors(ctx.db, from)).toHaveLength(
+        twoStores ? 0 : 2,
+      );
       const notice = await retainedMailFixture(ctx.db, {
         ledgerPartyId: party.id,
         mailboxId,
@@ -671,7 +741,7 @@ describe("Mail import claim", () => {
       });
       const { owner, pi } = await admit(party, [notice]);
       const work = await claimMailImportWork(ctx.db, owner.id);
-      const proven = Object.keys(options).length === 0;
+      const proven = ["", "twoStores"].includes(Object.keys(options).join());
       expect(work).toMatchObject({
         kind: "email",
         known: {

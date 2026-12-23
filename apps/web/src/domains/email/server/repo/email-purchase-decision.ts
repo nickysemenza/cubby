@@ -41,7 +41,6 @@ import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { settleableExpenseTotal } from "~/domains/financial-transaction/server/repo/financial-reconciliation";
 import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
 import { mailReadContent } from "~/domains/purchase-import/server/repo/gmail/read-content";
-import { ORDER_ID_REUSE_DAYS } from "~/domains/purchase-money/server/policy/order-identity";
 import { acceptedOrdersBoundToSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import {
   mailOutcomeOfEmailSql,
@@ -55,7 +54,6 @@ import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibli
 import { contradictsTotal } from "~/domains/retailer-capture/server/policy/printed-order";
 import { requireMemberControl } from "~/domains/run/server/repo/agent-capabilities";
 import { mapConcurrently } from "~/lib/concurrency-limiter";
-import { householdLocalDate, plainDateDaysBetween } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { withMoneyLock } from "~/server/db/money-lock";
@@ -434,22 +432,14 @@ export async function answeredPurchaseLink(
 ): Promise<PurchaseId | null> {
   const [siblings, sameSite] = await Promise.all([
     loadSiblingVendorIds(db, vendorId),
-    senderWebsiteVendors(db, mail.sender),
+    senderWebsiteVendors(db, mail.sender, { shared: true }),
   ]);
   const target = await readSoleOwnOrder(db, {
-    ledgerPartyId: mail.ledgerPartyId,
+    mail,
     vendorIds: [vendorId, ...siblings, ...sameSite.map(({ id }) => id)],
     orderKeys,
   });
-  if (
-    target?.vendorId !== vendorId ||
-    !target.date ||
-    !mail.receivedAt ||
-    Math.abs(
-      plainDateDaysBetween(target.date, householdLocalDate(mail.receivedAt)),
-    ) > ORDER_ID_REUSE_DAYS
-  )
-    return null;
+  if (target?.vendorId !== vendorId) return null;
   const links = emailLinkDecisionsReadForEmail(sql`${mail.emailId}::uuid`);
   const q = repositoryQueries(db);
   const orderId = sql`${orderKeys[0]}::text`;

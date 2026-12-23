@@ -1308,13 +1308,13 @@ type MailOrderPurchase = MailRuleCandidate & {
 /**
  * Every live Purchase at this Vendor whose normalized order id equals one of
  * the Email's normalized order keys. Another Vendor's equal number is never a
- * candidate.
+ * candidate. Without a Vendor, every Vendor's Purchases count.
  */
 export async function readKeyedOrderTargets(
   db: Database,
   input: {
     ledgerPartyId: LedgerPartyId;
-    vendorId: VendorId;
+    vendorId?: VendorId;
     orderKeys: readonly string[];
   },
 ): Promise<MailOrderPurchase[]> {
@@ -1354,7 +1354,7 @@ export async function readKeyedOrderTargets(
     )
     .where(
       and(
-        eq(purchase.vendorId, input.vendorId),
+        input.vendorId && eq(purchase.vendorId, input.vendorId),
         // The printed order id, a Shop identity retained on the Purchase or its
         // linked ShopOrder, or—when the Purchase has no orderId yet—a linked
         // Shipment's orderId so mail citing it converges on the same Purchase.
@@ -1438,22 +1438,37 @@ export async function readKeyedOrderTargets(
   );
 }
 
-/** The one Purchase of these Vendors with this one order number, when it is on the member's own account. */
+/**
+ * The one Purchase with the Email's one order number, among these Vendors or
+ * all of them, when it is on the owner's own account and dated near the Email.
+ */
 export async function readSoleOwnOrder(
   db: Database,
   input: {
-    ledgerPartyId: LedgerPartyId;
-    vendorIds: readonly VendorId[];
+    mail: Pick<RetainedMail, "ledgerPartyId" | "receivedAt">;
+    vendorIds?: readonly VendorId[];
     orderKeys: readonly string[];
   },
 ) {
-  const { ledgerPartyId, vendorIds, orderKeys } = input;
+  const { mail, vendorIds = [undefined], orderKeys } = input;
   if (orderKeys.length !== 1) return null;
   const found = await Promise.all(
     [...new Set(vendorIds)].map((vendorId) =>
-      readKeyedOrderTargets(db, { ledgerPartyId, vendorId, orderKeys }),
+      readKeyedOrderTargets(db, {
+        ledgerPartyId: mail.ledgerPartyId,
+        vendorId,
+        orderKeys,
+      }),
     ),
   );
   const [only, ...others] = found.flat();
-  return only?.ownAccount && !others.length ? only : null;
+  return only?.ownAccount &&
+    !others.length &&
+    only.date &&
+    mail.receivedAt &&
+    Math.abs(
+      plainDateDaysBetween(only.date, householdLocalDate(mail.receivedAt)),
+    ) <= ORDER_ID_REUSE_DAYS
+    ? only
+    : null;
 }
