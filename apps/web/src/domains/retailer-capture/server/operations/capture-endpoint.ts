@@ -2,7 +2,6 @@ import {
   browserClipInput,
   browserClipOut,
   browserCompanionConfig,
-  browserCompanionGrantStatus,
   browserCompanionHeartbeatInput,
   browserContextInput,
   browserContextOut,
@@ -21,7 +20,6 @@ import {
   type BrowserClipOut,
   type BrowserCompanionConfig,
   type BrowserCompanionErrorCode,
-  type BrowserCompanionGrantStatus,
   type BrowserCompanionHeartbeatInput,
   type BrowserContextInput,
   type BrowserContextOut,
@@ -185,7 +183,6 @@ const STATUS_BY_CODE: Record<BrowserCompanionErrorCode, number> = {
   grant_revoked: 401,
   binding_invalid: 403,
   origin_forbidden: 403,
-  retailer_mismatch: 403,
   domain_denied: 403,
   not_found: 404,
   account_conflict: 409,
@@ -605,37 +602,9 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     };
   }
 
-  /** `GET|DELETE /api/capture/grant`: this Chrome installation's status or disablement. */
-  const grant: HttpRouteHandlers<
-    Record<never, never>,
-    "GET" | "DELETE" | "OPTIONS"
-  > = {
+  /** `DELETE /api/capture/grant`: disable this Chrome installation. */
+  const grant: HttpRouteHandlers<Record<never, never>, "DELETE" | "OPTIONS"> = {
     OPTIONS: preflight,
-    GET: async ({ request }) => {
-      const headers = corsHeaders(request);
-      const found = await sessionInstanceLookup(request, headers, {
-        fresh: false,
-        autoRegister: true,
-      });
-      if (!found.ok) return found.refusal;
-      const { lookup } = found;
-      if (lookup.kind === "missing")
-        return refuse("unauthorized", "Browser instance not found.", headers);
-      if (lookup.kind === "binding_invalid")
-        return refuse(
-          "binding_invalid",
-          "This Cubby login is not bound to a household member.",
-          headers,
-        );
-      const body: BrowserCompanionGrantStatus = {
-        status: lookup.kind === "active" ? "active" : "revoked",
-        deviceLabel: await browserDisplayLabel(lookup.grant),
-        memberName: lookup.kind === "active" ? lookup.memberName : null,
-        lastCaptureAt: lookup.grant.lastCaptureAt?.toISOString() ?? null,
-        captureCount: lookup.grant.captureCount,
-      };
-      return json(browserCompanionGrantStatus.parse(body), 200, headers);
-    },
     DELETE: async ({ request }) => {
       const headers = corsHeaders(request);
       const expected = presentedExpectedGrantId(request.headers);

@@ -304,11 +304,9 @@ export async function startMockCubby(): Promise<MockCubby> {
       input.destination === "auto" ? "product" : input.destination;
     const attachedTo = input.targetProductId
       ? ("product" as const)
-      : input.targetProjectId
-        ? ("project" as const)
-        : input.targetPurchaseId
-          ? ("purchase" as const)
-          : null;
+      : input.targetPurchaseId
+        ? ("purchase" as const)
+        : null;
     const kind =
       resolved === "recipe"
         ? ("recipe" as const)

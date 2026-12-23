@@ -552,8 +552,6 @@ async function sendClip(
     ) {
       return failure("refused", "The Cubby connection changed.");
     }
-    if (!preState.config?.config.labelReview)
-      delete payload.labelEvidenceComplete;
     const { ok, status, body, revoked } = await cubby<ClipResponse>(
       connection,
       "clip",

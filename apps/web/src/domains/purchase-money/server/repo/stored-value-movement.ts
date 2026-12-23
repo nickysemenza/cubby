@@ -13,7 +13,7 @@ import {
   type VendorId,
 } from "@cubby/schemas/identifiers";
 import { minorToMoney } from "@cubby/schemas/values/money";
-import { and, eq, gte, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, isNull, lte, ne, sql } from "drizzle-orm";
 
 import { POSTING_WINDOW_DAYS } from "~/domains/financial-transaction/server/policy/settlement-window";
 import { financialSourceRefsFor } from "~/domains/financial-transaction/server/repo/financial-source-evidence";
@@ -49,17 +49,12 @@ export const giftCardDebitKey = (input: {
   orderKey: string;
 }) => `gift-card-debit:${input.ledgerPartyId}:${input.orderKey}`;
 
-/** The order's prefix shared by every confirmed gift card refund credit. */
-export const giftCardRefundKeyPrefix = (input: {
-  ledgerPartyId: string;
-  orderKey: string;
-}) => `gift-card-refund:${input.ledgerPartyId}:${input.orderKey}:`;
-
 export const giftCardRefundKey = (input: {
   ledgerPartyId: string;
   orderKey: string;
   reference: string;
-}) => `${giftCardRefundKeyPrefix(input)}${input.reference}`;
+}) =>
+  `gift-card-refund:${input.ledgerPartyId}:${input.orderKey}:${input.reference}`;
 
 export type SoleStoredValueAccount =
   | {
@@ -157,10 +152,9 @@ async function allocationsByTransaction(
 /** Live transactions holding a live receipt key under {@link RECEIPT_MOVEMENT_SOURCE}. */
 export async function receiptMovementsByKey(
   db: Database,
-  keys: { exact?: readonly string[]; prefix?: string },
+  keys: readonly string[],
 ): Promise<(MovementRow & { key: string })[]> {
-  const exact = keys.exact ?? [];
-  if (!exact.length && !keys.prefix) return [];
+  if (!keys.length) return [];
   const rows = await repositoryQueries(db)
     .select({
       movement: financialTransaction,
@@ -180,14 +174,7 @@ export async function receiptMovementsByKey(
         eq(financialEvidenceAlias.kind, "transaction_ref"),
         isNull(financialEvidenceAlias.deletedAt),
         notDeleted(financialTransaction),
-        or(
-          exact.length
-            ? inArray(financialEvidenceAlias.value, [...exact])
-            : undefined,
-          keys.prefix
-            ? sql`starts_with(${financialEvidenceAlias.value}, ${keys.prefix})`
-            : undefined,
-        ),
+        inArray(financialEvidenceAlias.value, [...keys]),
       ),
     );
   return rows.map(({ movement, key }) => ({ ...movement, key }));
@@ -276,7 +263,7 @@ export async function ensureStoredValueMovement(
     externalId: input.key,
   };
   const lookupKeys = [...new Set([input.key, ...(input.alternateKeys ?? [])])];
-  const keyedMatches = await receiptMovementsByKey(db, { exact: lookupKeys });
+  const keyedMatches = await receiptMovementsByKey(db, lookupKeys);
   const distinctKeyed = new Map(keyedMatches.map((row) => [row.id, row]));
   if (distinctKeyed.size > 1)
     return {

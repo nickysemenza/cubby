@@ -26,10 +26,7 @@ import {
 } from "~/server/db/schema";
 import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
 
-import {
-  readRetainedGiftCardMovements,
-  settleCapturedReceipt,
-} from "./settle-receipt";
+import { settleCapturedReceipt } from "./settle-receipt";
 
 // All parties, vendors, accounts, orders and amounts are synthetic.
 describe("settleCapturedReceipt", () => {
@@ -470,46 +467,23 @@ describe("settleCapturedReceipt", () => {
     );
     expect(credits.map((row) => row.amount)).toEqual([-500n, -500n]);
 
-    const retained = await readRetainedGiftCardMovements(ctx.db, {
-      vendorId: s.vendorId,
-      ledgerPartyId: s.memberId,
-      orderId: "SYN-1001",
-    });
+    const retained = await transactionsOn(s.giftCard!.entityId);
     expect(
       retained
-        .map(({ kind, reference, amount, date, purchaseIds }) => ({
-          kind,
-          reference,
-          amount,
-          date,
-          purchaseIds,
-        }))
-        .sort((a, b) => String(a.reference).localeCompare(String(b.reference))),
-    ).toEqual(
-      [
-        {
-          kind: "refund",
-          reference: "RFD-A",
-          amount: -5,
-          date: "2026-03-20",
-          purchaseIds: [settled.purchaseId],
-        },
-        {
-          kind: "refund",
-          reference: "RFD-B",
-          amount: -5,
-          date: "2026-03-21",
-          purchaseIds: [settled.purchaseId],
-        },
-        {
-          kind: "debit",
-          reference: null,
-          amount: 20,
-          date: "2026-03-10",
-          purchaseIds: [settled.purchaseId],
-        },
-      ].sort((a, b) => String(a.reference).localeCompare(String(b.reference))),
-    );
+        .map((row) => [row.transactionDate, row.kind, row.amount])
+        .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+    ).toEqual([
+      ["2026-03-10", "purchase", 2000n],
+      ["2026-03-20", "refund", -500n],
+      ["2026-03-21", "refund", -500n],
+    ]);
+    for (const row of retained)
+      expect(await allocationsOf(row.id)).toEqual([
+        expect.objectContaining({
+          purchaseId: settled.purchaseId,
+          amountMinor: row.amount,
+        }),
+      ]);
 
     const costs = await repositoryQueries(ctx.db)
       .select({ cost: expense.cost })

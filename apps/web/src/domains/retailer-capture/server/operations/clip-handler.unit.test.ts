@@ -412,20 +412,20 @@ describe("order clips", () => {
     expect(p.ledgerCorroborates).not.toHaveBeenCalled();
   });
 
-  it("holds when the server re-reads auto-settle off under lock", async () => {
+  it("holds when the save finds a reason under lock", async () => {
     const p = ports({
       ingestOrder: vi.fn(async () => ({
         kind: "ingested" as const,
         purchaseId: null,
         purchaseShortcode: null,
         stage: "needs_review" as const,
-        reviewReasons: ["auto_settle_disabled"],
+        reviewReasons: ["uncorroborated"],
       })),
     });
     expect(await run(input(), p)).toMatchObject({
       stage: "needs_review",
       entity: null,
-      reviewReasons: ["auto_settle_disabled"],
+      reviewReasons: ["uncorroborated"],
     });
   });
 
@@ -2948,40 +2948,6 @@ describe("round 2 containment", () => {
         recipeShortcode: "RCP-FUZZ",
         url: "https://blogs.example.test/mirror-sourdough",
       });
-
-      const pProject = ports({
-        pickHeroMedia: vi.fn(async () => winner),
-      });
-      const projectOut = await run(
-        input({
-          destination: "product",
-          pageUrl: "https://shop.example.test/products/lamp",
-          title: "Synthetic Brass Lamp",
-          targetProjectId: parseShortcodeFor("project", "PRJ-AAAA"),
-          stagedMediaKeys: [first, winner],
-        }),
-        pProject,
-      );
-      expect(projectOut.stage).toBe("attached");
-      expect(projectOut.attachedMedia).toEqual([winner]);
-      expect(pProject.attachStaged).toHaveBeenCalledTimes(1);
-
-      const pProjectRejected = ports({
-        pickHeroMedia: vi.fn(async () => null),
-      });
-      await expect(
-        run(
-          input({
-            destination: "product",
-            pageUrl: "https://shop.example.test/products/lamp",
-            title: "Synthetic Brass Lamp",
-            targetProjectId: parseShortcodeFor("project", "PRJ-AAAA"),
-            stagedMediaKeys: [first, winner],
-          }),
-          pProjectRejected,
-        ),
-      ).rejects.toMatchObject({ code: "invalid_payload" });
-      expect(pProjectRejected.attachStaged).not.toHaveBeenCalled();
     });
 
     it("keeps server v3 receiptFingerprint stable across relative-time chrome updates", async () => {

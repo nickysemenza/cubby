@@ -9,7 +9,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { buildEntity } from "tooling/factories/build";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
@@ -28,10 +28,7 @@ import { ingestRetailerCapture } from "~/domains/purchase-import/server/operatio
 import { orderObservationFactKeys } from "~/domains/purchase-money/server/policy/payment-keys";
 import { readPurchaseById } from "~/domains/purchase/server/repo/purchase";
 import { loadPurchaseSpending } from "~/domains/purchase/server/repo/purchase-spending";
-import {
-  readRetainedGiftCardMovements,
-  settleCapturedReceipt,
-} from "~/domains/retailer-capture/server/repo/settle-receipt";
+import { settleCapturedReceipt } from "~/domains/retailer-capture/server/repo/settle-receipt";
 import { readMemberRecordChecks } from "~/domains/work/server/service/work-queue-read";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
@@ -2386,26 +2383,33 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
         );
         expect(svNetMinor).toBe(0n);
 
-        // Retained gift card readback confirms 1 refund on order 1 and 1 debit on order 2.
-        const [retainedOrder1, retainedOrder2] = await Promise.all([
-          readRetainedGiftCardMovements(ctx.db, {
-            vendorId,
-            ledgerPartyId: memberAId,
-            orderId: order1Id,
-          }),
-          readRetainedGiftCardMovements(ctx.db, {
-            vendorId,
-            ledgerPartyId: memberAId,
-            orderId: order2Id,
-          }),
+        // The refund sits on order 1 and the redemption on order 2.
+        const svAllocations = await db
+          .select({
+            purchaseId: financialTransactionAllocation.purchaseId,
+            amount: financialTransactionAllocation.amountMinor,
+          })
+          .from(financialTransactionAllocation)
+          .where(
+            and(
+              inArray(
+                financialTransactionAllocation.transactionId,
+                svMovements.map((row) => row.id),
+              ),
+              notDeleted(financialTransactionAllocation),
+            ),
+          );
+        expect(svAllocations).toHaveLength(2);
+        expect(svAllocations).toEqual(
+          expect.arrayContaining([
+            { purchaseId: purchase1Id, amount: -1500n },
+            { purchaseId: redeemed.purchaseId, amount: 1500n },
+          ]),
+        );
+        expect(svMovements.map((row) => row.kind).sort()).toEqual([
+          "purchase",
+          "refund",
         ]);
-        expect(retainedOrder1).toHaveLength(1);
-        expect(retainedOrder1[0]).toMatchObject({
-          kind: "refund",
-          amount: -15,
-        });
-        expect(retainedOrder2).toHaveLength(1);
-        expect(retainedOrder2[0]).toMatchObject({ kind: "debit", amount: 15 });
 
         // Monthly & contribution readbacks: redemption is NOT double-counted as a second refund!
         // Purchase 1 net = $60 ($100 - $40), Purchase 2 = $15 -> combined net = $75.

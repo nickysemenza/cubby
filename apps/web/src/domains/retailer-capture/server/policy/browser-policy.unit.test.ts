@@ -262,7 +262,6 @@ describe("AI receipt gates", () => {
   });
 
   const clean: AutoSettleFacts = {
-    autoSettleEnabled: true,
     conservation: null,
     refundPresent: false,
     vendor: "resolved",
@@ -274,9 +273,6 @@ describe("AI receipt gates", () => {
 
   it("settles only when every gate passes", () => {
     expect(autoSettleDecision(clean)).toEqual({ settle: true, reasons: [] });
-    expect(
-      autoSettleDecision({ ...clean, autoSettleEnabled: false }).reasons,
-    ).toEqual(["auto_settle_disabled"]);
     expect(
       autoSettleDecision({
         ...clean,
@@ -853,7 +849,6 @@ describe("payment and refund gates", () => {
   it("holds an order that carries a refund", () => {
     expect(
       autoSettleDecision({
-        autoSettleEnabled: true,
         conservation: null,
         vendor: "resolved",
         tenderClean: true,

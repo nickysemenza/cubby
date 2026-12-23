@@ -9,7 +9,7 @@ import type {
 } from "@cubby/schemas/identifiers";
 import { minorToMoney, moneyToMinor } from "@cubby/schemas/values/money";
 import * as Sentry from "@sentry/tanstackstart-react";
-import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, desc, eq, ne, sql } from "drizzle-orm";
 
 import { classifyPurchaseExpenseSides } from "~/domains/financial-transaction/server/policy/expense-side";
 import { orderEventKey } from "~/domains/purchase-money/server/policy/payment-keys";
@@ -25,7 +25,6 @@ import {
   ensureStoredValueMovement,
   giftCardDebitKey,
   giftCardRefundKey,
-  giftCardRefundKeyPrefix,
   receiptMovementsByKey,
   soleStoredValueAccount,
   type StoredValueMovementOutcome,
@@ -625,7 +624,7 @@ async function settleGiftCardDebit(
   const allDebitKeys = [
     ...new Set([input.key, ...(input.alternateKeys ?? [])]),
   ];
-  const [keyed] = await receiptMovementsByKey(db, { exact: allDebitKeys });
+  const [keyed] = await receiptMovementsByKey(db, allDebitKeys);
   const keyedOnPurchase =
     keyed !== undefined &&
     books.allocations.some((row) => row.transactionId === keyed.id);
@@ -809,89 +808,4 @@ async function settleGiftCardRefund(
       accountId: input.movementBase.account.id,
     });
   return outcome;
-}
-
-export type RetainedGiftCardMovement = {
-  key: string;
-  kind: "debit" | "refund";
-  /** The refund's stable event reference; null for the debit. */
-  reference: string | null;
-  transactionId: string;
-  transactionShortcode: string;
-  amount: number;
-  date: string | null;
-  purchaseIds: PurchaseId[];
-};
-
-/**
- * Read back an order's retained receipt gift card movements: its debit and
- * every confirmed refund credit, keyed by the refund reference.
- */
-export async function readRetainedGiftCardMovements(
-  db: Database,
-  input: {
-    vendorId: VendorId;
-    ledgerPartyId: LedgerPartyId;
-    orderId: string;
-  },
-): Promise<RetainedGiftCardMovement[]> {
-  // Captures always carry an order id, so their order key is fixed by it.
-  const orderKey = sourceOrderKey({
-    vendorId: input.vendorId,
-    orderId: input.orderId,
-  });
-  const out: RetainedGiftCardMovement[] = [];
-
-  const keyInput = { ledgerPartyId: input.ledgerPartyId, orderKey };
-  const debitKey = giftCardDebitKey(keyInput);
-  const refundPrefix = giftCardRefundKeyPrefix(keyInput);
-  const [debits, refunds] = await Promise.all([
-    receiptMovementsByKey(db, { exact: [debitKey] }),
-    receiptMovementsByKey(db, { prefix: refundPrefix }),
-  ]);
-  const movements = [...debits, ...refunds];
-  const allocations = movements.length
-    ? await repositoryQueries(db)
-        .select({
-          transactionId: financialTransactionAllocation.transactionId,
-          amount: financialTransactionAllocation.amountMinor,
-          purchaseId: financialTransactionAllocation.purchaseId,
-        })
-        .from(financialTransactionAllocation)
-        .where(
-          and(
-            inArray(
-              financialTransactionAllocation.transactionId,
-              movements.map((row) => row.id),
-            ),
-            notDeleted(financialTransactionAllocation),
-          ),
-        )
-    : [];
-  for (const row of movements) {
-    if (
-      row.status !== "posted" ||
-      row.ledgerTransferId !== null ||
-      row.kind !== (row.key === debitKey ? "purchase" : "refund")
-    )
-      continue;
-    out.push({
-      key: row.key,
-      kind: row.key === debitKey ? "debit" : "refund",
-      reference:
-        row.key === debitKey ? null : row.key.slice(refundPrefix.length),
-      transactionId: row.id,
-      transactionShortcode: row.shortcode,
-      amount: minorToMoney(row.amount),
-      date: row.transactionDate ?? row.postedDate,
-      purchaseIds: allocations
-        .filter(
-          (allocation) =>
-            allocation.transactionId === row.id &&
-            allocation.amount === row.amount,
-        )
-        .map((allocation) => allocation.purchaseId),
-    });
-  }
-  return out;
 }

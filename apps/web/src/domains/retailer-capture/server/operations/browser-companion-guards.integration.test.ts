@@ -97,7 +97,6 @@ import {
 import { findUnreleasedHold, releaseHeldReceipt } from "../repo/held-receipts";
 import { readMemberPurchase } from "../repo/order-memory";
 import {
-  productEvidenceUrls,
   productsByEvidence,
   recordProductEvidence,
 } from "../repo/product-evidence";
@@ -815,14 +814,13 @@ describe("Browser Companion guards", () => {
     ).toMatchObject({
       purchaseCount: 0,
       lastPurchasedAt: null,
-      lastPrice: null,
     });
     expect(
       await matchProduct(db, b.key, {
         url: `https://${SHOP_HOST}/p/gadget`,
         title: "Synthetic shared gadget",
       }),
-    ).toMatchObject({ purchaseCount: 1, lastPrice: 42 });
+    ).toMatchObject({ purchaseCount: 1, lastPurchasedAt: "2026-04-01" });
 
     // The popup never names member B's Purchase to member A.
     const context = (who: Member) =>
@@ -833,6 +831,20 @@ describe("Browser Companion guards", () => {
     expect((await context(a)).body).toMatchObject({ purchase: null });
     expect((await context(b)).body).toMatchObject({
       purchase: { shortcode: theirs.shortcode },
+    });
+    // Popups older than 2026-12-22 read these lists without checking.
+    const page = await b.post(t.endpoint.context, "/api/capture/context", {
+      url: `https://${SHOP_HOST}/p/gadget`,
+      title: "Synthetic shared gadget",
+    });
+    expect(page.body).toMatchObject({
+      product: {
+        purchaseCount: 1,
+        lastPrice: null,
+        stockLocations: [],
+        maintenanceHistory: [],
+        projectTools: [],
+      },
     });
 
     // An explicit purchaser override moves ownership with it.
@@ -2377,10 +2389,13 @@ describe("Browser Companion guards", () => {
           attachedCoversCount: 0,
           queuedEnrichmentCount: 0,
         });
-        expect(await productEvidenceUrls(db, a.key, [jar.id])).toEqual(
-          new Map(),
-        );
         const q = repositoryQueries(db);
+        expect(
+          await q
+            .select()
+            .from(browserProductEvidence)
+            .where(eq(browserProductEvidence.productId, jar.id as never)),
+        ).toEqual([]);
         expect(
           await q
             .select({ productId: expense.productId, cost: expense.cost })
@@ -2776,9 +2791,6 @@ describe("Browser Companion guards", () => {
             sku: "SKU-PRIVATE",
           });
         expect(await record(a)).toBe(true);
-        expect(await productEvidenceUrls(db, b.key, [listed.id])).toEqual(
-          new Map(),
-        );
         const vendorIds = [parseEntityId("vendor", shop.id)];
         const scope = { vendorIds, exactVendorIds: vendorIds };
         expect(
