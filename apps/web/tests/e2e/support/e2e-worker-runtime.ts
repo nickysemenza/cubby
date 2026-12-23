@@ -1,10 +1,5 @@
 import { request, type APIRequestContext } from "@playwright/test";
 
-import {
-  harnessExplorerUrl,
-  sanitizeWorkerdLogs,
-  type WorkerdLog,
-} from "#web/tooling/e2e/e2e-workerd-logs.ts";
 import { scenarioControls } from "#web/tooling/e2e/purchase-agent-workerd-harness.ts";
 import { WORKERD_PROFILES } from "#web/tooling/workerd/workerd-harness.ts";
 import {
@@ -102,7 +97,7 @@ export async function createE2EWorkerRuntime({
     },
   );
   const { harness, origin: baseURL } = runtime;
-  const explorerUrl = harnessExplorerUrl(baseURL);
+  const explorerUrl = `${baseURL}/cdn-cgi/local/explorer`;
   console.log(
     `[E2E Worker ${parallelIndex}] ${runtime.databaseName} at ${baseURL} (explorer ${explorerUrl})`,
   );
@@ -121,8 +116,7 @@ export async function createE2EWorkerRuntime({
     storageState,
     /** Bindings, Durable Object, queue and R2 explorer of this live harness. */
     explorerUrl,
-    /** Sanitized workerd logs since the last `clearLogs()`. */
-    getLogs: (): WorkerdLog[] => sanitizeWorkerdLogs(harness.getLogs()),
+    getLogs: () => harness.getLogs(),
     clearLogs: () => harness.clearLogs(),
     close: runtime.close,
   };

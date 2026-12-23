@@ -2,7 +2,7 @@ import { expect } from "vite-plus/test";
 
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 
-export type StatementBudget = {
+type StatementBudget = {
   /** Upper bound on statements, including transaction control. */
   statements: number;
   /** Upper bound on bound parameters in any one statement. */

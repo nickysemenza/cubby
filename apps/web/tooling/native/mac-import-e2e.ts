@@ -444,7 +444,6 @@ async function main(): Promise<void> {
   const manifest = writeE2ERunBundle({
     repoRoot,
     outputDir: artifacts,
-    kind: "native",
     status,
     phase,
     command,

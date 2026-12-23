@@ -741,7 +741,6 @@ function finishE2ERun(failure: Error | undefined): Error | undefined {
       repoRoot,
       outputDir: artifacts,
       evidence: [resultsPath, ...scenarioEvidence],
-      kind: "native",
       status,
       command: ["pnpm", "test:e2e:sim", "--", ...rawFlags],
       cases: [{ name: lane, status, durationMs }],

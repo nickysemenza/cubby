@@ -4,10 +4,6 @@ import { deferredImport } from "./deferred-import";
 import { closeFixtureDb, openFixtureDb } from "../fixtures/core";
 
 import { retryStaleKeepAlive } from "#web/tooling/e2e/stale-keep-alive.ts";
-import {
-  WORKERD_EXPLORER_ANNOTATION,
-  WORKERD_LOGS_ATTACHMENT,
-} from "#web/tooling/e2e/e2e-workerd-logs.ts";
 import type { WorkerdProfile } from "#web/tooling/workerd/workerd-harness.ts";
 import type { E2EWorkerRuntime } from "./e2e-worker-runtime";
 
@@ -132,14 +128,12 @@ const test = base.extend<TestFixtures, WorkerFixtures>({
       e2eRuntime.clearLogs();
       await provide();
       if (testInfo.status === testInfo.expectedStatus) return;
-      // A structured attachment replaces the harness's stdout-only debug()
-      // dump; the run reporter copies it into the sanitized E2E bundle.
-      await testInfo.attach(WORKERD_LOGS_ATTACHMENT, {
+      await testInfo.attach("workerd-logs", {
         body: JSON.stringify(e2eRuntime.getLogs(), null, 2),
         contentType: "application/json",
       });
       testInfo.annotations.push({
-        type: WORKERD_EXPLORER_ANNOTATION,
+        type: "workerd-explorer",
         description: e2eRuntime.explorerUrl,
       });
     },

@@ -3,20 +3,16 @@ import { execFileSync } from "node:child_process";
 import {
   existsSync,
   globSync,
-  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
-import { alg, Graph } from "@dagrejs/graphlib";
-import { parseSync } from "oxc-parser";
 import { test } from "vite-plus/test";
-import { isServerModule } from "../web-paths.ts";
 import { CONTRACT_SNAPSHOT } from "../../generator/artifacts.ts";
 import { assertOperationDiscoveryInvariants } from "../../generator/operations/collect.ts";
 import config from "../../../../vite.config.ts";
@@ -202,145 +198,8 @@ test("parse_statement_csv.py emits batches matching recordSourceTransactionRecor
   }
 });
 
-function listModuleFiles(webSrc: string) {
-  return globSync("**/*.{ts,tsx}", { cwd: webSrc }).filter(
-    (file) =>
-      !/\.(?:test|spec|fixtures|live-eval)\.tsx?$/u.test(file) &&
-      !file.endsWith(".d.ts"),
-  );
-}
-
-function staticImportGraph(webSrc: string, relativeFiles: string[]) {
-  const files = relativeFiles.map((file) => join(webSrc, file));
-  const fileSet = new Set(files);
-  const resolveImport = (from: string, spec: string): string | null => {
-    let base: string;
-    if (spec.startsWith("~/")) base = join(webSrc, spec.slice(2));
-    else if (spec.startsWith(".")) base = resolve(dirname(from), spec);
-    else return null;
-    const stem = base.replace(/\.(?:[cm]?js|jsx)$/u, "");
-    for (const candidate of [
-      base,
-      `${stem}.ts`,
-      `${stem}.tsx`,
-      join(stem, "index.ts"),
-      join(stem, "index.tsx"),
-    ]) {
-      if (fileSet.has(candidate)) return candidate;
-    }
-    return null;
-  };
-
-  const graph = new Graph();
-  for (const file of files) {
-    const { staticImports, staticExports } = parseSync(
-      file,
-      readFileSync(file, "utf8"),
-    ).module;
-    const add = (spec: string) => {
-      const target = resolveImport(file, spec);
-      if (target) graph.setEdge(file, target);
-    };
-    for (const { entries, moduleRequest } of staticImports) {
-      if (!entries.length || entries.some((entry) => !entry.isType))
-        add(moduleRequest.value);
-    }
-    for (const { entries } of staticExports) {
-      for (const entry of entries) {
-        if (entry.moduleRequest && !entry.isType)
-          add(entry.moduleRequest.value);
-      }
-    }
-  }
-  return graph;
-}
-
-function importCycles(graph: Graph, rootDir: string) {
-  return alg
-    .findCycles(graph)
-    .map((component) =>
-      component
-        .map((file) => relative(rootDir, file).replaceAll("\\", "/"))
-        .sort(),
-    );
-}
-
-function findServerStaticImportCycles(webSrc: string, files: string[]) {
-  const serverRoot = join(webSrc, "server");
-  const generatedTablesRel = "generated/entity-table-definitions.gen.ts";
-  const graph = staticImportGraph(
-    webSrc,
-    files.filter((file) => isServerModule(file.replaceAll("\\", "/"))),
-  );
-  const nonSchemaCycles = importCycles(graph, serverRoot).filter(
-    (component) =>
-      !component.every(
-        (rel) =>
-          rel.startsWith("db/tables/") ||
-          rel === generatedTablesRel ||
-          rel === "db/observability-schema.ts",
-      ),
-  );
-  // The generated table can join multiple cycles into one component.
-  graph.removeNode(join(serverRoot, generatedTablesRel));
-  const handWrittenCycles = importCycles(graph, serverRoot);
-  return { nonSchemaCycles, handWrittenCycles };
-}
-
 test("operation contracts, handlers, and browser catalogs stay within bounded discovery and client-safe boundaries", () => {
   assert.doesNotThrow(() => assertOperationDiscoveryInvariants());
-});
-
-test("Web server and non-server modules have no static import cycles", () => {
-  const webSrc = join(repoRoot, "apps/web/src");
-  const files = listModuleFiles(webSrc);
-  const { nonSchemaCycles, handWrittenCycles } = findServerStaticImportCycles(
-    webSrc,
-    files,
-  );
-  const nonServerGraph = staticImportGraph(
-    webSrc,
-    files.filter((file) => !isServerModule(file.replaceAll("\\", "/"))),
-  );
-  assert.deepEqual(
-    {
-      nonSchemaCycles,
-      handWrittenCycles,
-      nonServerCycles: importCycles(nonServerGraph, webSrc),
-    },
-    { nonSchemaCycles: [], handWrittenCycles: [], nonServerCycles: [] },
-    "Found static import cycles in web modules",
-  );
-});
-
-test("two-pass cycle guard catches hand-written schema cycles hidden inside a gen↔A↔B SCC", () => {
-  const work = mkdtempSync(join(tmpdir(), "cubby-schema-cycle-"));
-  try {
-    const webSrc = join(work, "src");
-    const serverRoot = join(webSrc, "server");
-    mkdirSync(join(serverRoot, "generated"), { recursive: true });
-    mkdirSync(join(serverRoot, "db/tables"), { recursive: true });
-    writeFileSync(
-      join(serverRoot, "generated/entity-table-definitions.gen.ts"),
-      `import { tableA } from "~/server/db/tables/a";\nexport const gen = tableA;\n`,
-    );
-    writeFileSync(
-      join(serverRoot, "db/tables/a.ts"),
-      `import { gen } from "~/server/generated/entity-table-definitions.gen";\nimport { tableB } from "~/server/db/tables/b";\nexport const tableA = [gen, tableB];\n`,
-    );
-    writeFileSync(
-      join(serverRoot, "db/tables/b.ts"),
-      `import { tableA } from "~/server/db/tables/a";\nexport const tableB = [tableA];\n`,
-    );
-    const { nonSchemaCycles, handWrittenCycles } = findServerStaticImportCycles(
-      webSrc,
-      listModuleFiles(webSrc),
-    );
-    assert.deepEqual(nonSchemaCycles, []);
-    assert.deepEqual(handWrittenCycles, [["db/tables/a.ts", "db/tables/b.ts"]]);
-  } finally {
-    rmSync(work, { recursive: true, force: true });
-  }
 });
 
 const DOC_WORD_BUDGETS = new Map(

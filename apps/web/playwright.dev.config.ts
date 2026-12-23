@@ -18,10 +18,7 @@ export default defineConfig({
   retries: 0,
   // One persistent runtime and database: run serially rather than contend.
   workers: 1,
-  reporter: [
-    ["line"],
-    ["./tests/e2e/support/e2e-harness-reporter.ts", { lane: "hmr" }],
-  ],
+  reporter: "line",
   // A route's first visit compiles its module graph on demand.
   expect: { timeout: 15_000 },
   use: {

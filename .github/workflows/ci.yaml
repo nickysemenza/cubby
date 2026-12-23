@@ -519,10 +519,6 @@ jobs:
           name: playwright-${{ github.sha }}-purchase-import
           path: |
             apps/web/playwright-report/**
-            !apps/web/playwright-report/run-manifest.json
-            !apps/web/playwright-report/run-results.json
-            !apps/web/playwright-report/SHA256SUMS
-            !apps/web/playwright-report/workerd-logs/**
             apps/web/test-results/**/trace.zip
           if-no-files-found: warn
           retention-days: 7

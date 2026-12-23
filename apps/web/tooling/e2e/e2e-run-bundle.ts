@@ -5,30 +5,16 @@ import path from "node:path";
 import { readSourceIdentity, worktreeDirty } from "../workerd/source-identity";
 import { walkFiles } from "cubby/tooling/tree-digest";
 
-/**
- * The checkout a run tested. The build-cf task builds the Worker from this
- * content (its cache key), so a clean, unchanged checkout identifies the
- * build too.
- */
-export interface E2ERunIdentity {
-  commit: string;
-  branch: string;
-  dirty: boolean;
-}
-
-export interface E2ERunBundleInput {
+interface E2ERunBundleInput {
   repoRoot: string;
   outputDir: string;
   evidence: string[];
-  kind: "browser" | "native";
   status: string;
   command: string[];
   cases?: Array<{
     name: string;
     status: string;
     durationMs?: number;
-    /** Live explorer of the failed test's harness; only valid during the run. */
-    explorerUrl?: string;
   }>;
   runtime?: Record<string, string>;
   profile?: string;
@@ -37,8 +23,6 @@ export interface E2ERunBundleInput {
   fixtureVersion?: number;
   phase?: string;
   phases?: Array<{ name: string; durationMs: number }>;
-  /** Checkout observed before tests start, including watch/UI runs. */
-  started?: E2ERunIdentity;
   /** Lane-owned artifacts (native app binaries) beyond the task-built Worker. */
   build?: {
     fingerprint: string | null;
@@ -52,29 +36,11 @@ function sha256(data: Buffer | string): string {
   return createHash("sha256").update(data).digest("hex");
 }
 
-export function captureE2ERunIdentity(repoRoot: string): E2ERunIdentity {
-  const { commit, branch } = readSourceIdentity(repoRoot);
-  return { commit, branch, dirty: worktreeDirty(repoRoot) };
-}
-
-function runProvenance(input: E2ERunBundleInput) {
-  const source = input.started ?? captureE2ERunIdentity(input.repoRoot);
-  const ended = input.started
-    ? captureE2ERunIdentity(input.repoRoot)
-    : undefined;
-  // A commit or a first edit during the run means the final HEAD is not what
-  // was tested. Further edits to an already dirty checkout are invisible, but
-  // a dirty run is never replayable.
-  const changedDuringRun = Boolean(
-    ended && (ended.commit !== source.commit || ended.dirty !== source.dirty),
-  );
-  return { source, changedDuringRun, ended };
-}
-
 /** Leave a replayable, content-checked summary without copying env or DB data. */
 export function writeE2ERunBundle(input: E2ERunBundleInput): string {
   mkdirSync(input.outputDir, { recursive: true });
-  const { source, changedDuringRun, ended } = runProvenance(input);
+  const { commit, branch } = readSourceIdentity(input.repoRoot);
+  const source = { commit, branch, dirty: worktreeDirty(input.repoRoot) };
   const files = [
     ...new Set(input.evidence.flatMap((target) => walkFiles(target))),
   ]
@@ -92,20 +58,13 @@ export function writeE2ERunBundle(input: E2ERunBundleInput): string {
     });
   const manifest = {
     schemaVersion: 2,
-    kind: input.kind,
-    status: changedDuringRun ? "changed-during-run" : input.status,
+    kind: "native",
+    status: input.status,
     completedAt: new Date().toISOString(),
     source,
     build: input.build ?? null,
-    ...(input.started && {
-      testStatus: input.status,
-      changedDuringRun,
-      endSource: ended,
-    }),
     replayableFromCommit:
-      !changedDuringRun &&
-      !source.dirty &&
-      (input.build === undefined || input.build.matchesSource),
+      !source.dirty && (input.build === undefined || input.build.matchesSource),
     command: input.command.map((arg) =>
       /(?:password|secret|token|api[_-]?key)=/iu.test(arg) ? "[redacted]" : arg,
     ),
