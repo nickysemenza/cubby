@@ -233,7 +233,7 @@ describe("a ladder that keeps the requested tier on every source", () => {
     ],
     [
       FAST_MODEL,
-      { mode: "tier", funding: "plan-and-paid" },
+      { mode: "tier", funding: "subscription" },
       [`openai:subscription:${FAST_MODEL}`],
     ],
   ] as const satisfies readonly [
@@ -635,16 +635,30 @@ it.each([
     for (const provider of cubbyPiProviders(
       (_route, _unbilled, funding) => async () => {
         attempts.push(String(funding));
+        if (funding === "openai_credit")
+          return Response.json(
+            { error: { code: "credit_balance_exhausted" } },
+            { status: 429 },
+          );
+        if (funding === "subscriber_credit")
+          return Response.json(
+            { error: { message: "Your credit balance is too low" } },
+            { status: 400 },
+          );
         return Response.json(body, { status });
       },
-      { policy: { mode: "tier", funding: "plan-and-paid" } },
+      { policy: { mode: "tier" } },
     ))
       models.setProvider(provider);
     const model = models.getModel("openai", FAST_MODEL);
     if (!model) throw new Error("Missing Luna");
     const result = await models.completeSimple(model, syntheticContext);
     expect(result.stopReason).toBe("error");
-    expect(attempts).toEqual(["subscription"]);
+    expect(attempts).toEqual([
+      "openai_credit",
+      "subscriber_credit",
+      "subscription",
+    ]);
   },
 );
 

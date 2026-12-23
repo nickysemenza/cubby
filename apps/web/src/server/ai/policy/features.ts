@@ -38,10 +38,6 @@ import {
   mailFinancialEventModelOutput,
   type MailFinancialEventModelOutput,
 } from "@cubby/schemas/mailbox-research";
-import {
-  MEMBER_PI_TURN_FEATURE,
-  MEMBER_PI_EXTRACT_FEATURE,
-} from "@cubby/schemas/member-pi";
 import { merchantIdentityProposal } from "@cubby/schemas/merchant-identity";
 import {
   smsShipmentExtraction,
@@ -77,7 +73,6 @@ import {
   type AiChatRequest,
   defineFeature,
   IMAGE_DESCRIPTION_IDENTITY,
-  PRODUCT_IDENTITY_FEATURE,
   RECIPE_FLOW_IDENTITY,
   type AiAnalysisFeature,
   type AiDecisionFeature,
@@ -132,15 +127,10 @@ import {
   mealFoodEstimateModelOutputSchema,
 } from "./prompts/meal-food-estimate";
 import { merchantIdentityRequest } from "./prompts/merchant-identity";
-import {
-  purchaseExtractionPrompt,
-  purchaseReceiptRequest,
-  purchaseRepairPrompt,
-} from "./prompts/purchase-import";
+import { purchaseRepairPrompt } from "./prompts/purchase-import";
 import {
   purchaseLinePrompt,
   purchaseLinePrompts,
-  PRODUCT_IDENTITY_RULES,
 } from "./prompts/purchase-lines";
 import { buildRecipeFlowRequest } from "./prompts/recipe-flow";
 import {
@@ -451,17 +441,6 @@ export const MAIL_ATTACHMENT_PURPOSE_FEATURE = defineFeature({
   collectPayload: false,
 });
 
-/** The decision model's vote on a statement Transaction suggestion's kind. */
-const STATEMENT_TRANSACTION_KIND_FEATURE = defineFeature({
-  prompt: statementTransactionKindPrompt,
-  choices: statementTransactionKindChoices,
-  feature: "statement-transaction-kind",
-  promptVersion: "2026-11-12.1",
-  tier: "decision",
-  cache: true,
-  collectPayload: false,
-});
-
 /** A single funded answer supplies both independent votes for accepted bank history. */
 const STATEMENT_HISTORY_FEATURE = defineFeature({
   feature: "statement-history-classification",
@@ -548,17 +527,6 @@ export const historyFeatures = [
   HISTORY_SUPPORT_FEATURE,
   HISTORY_ESCROW_FEATURE,
 ];
-
-/** Person or business on the other side of a statement Transaction suggestion. */
-const STATEMENT_COUNTERPARTY_FEATURE = defineFeature({
-  prompt: statementCounterpartyPrompt,
-  choices: statementCounterpartyChoices,
-  feature: "statement-counterparty",
-  promptVersion: "2026-10-18.1",
-  tier: "decision",
-  cache: true,
-  collectPayload: false,
-});
 
 /** Gates automatic import: a forwarded copy alone never attributes a purchase to its recipient. */
 export const MAIL_ATTRIBUTION_FEATURE = defineFeature({
@@ -650,14 +618,6 @@ export const TOAST_RECEIPT_EXTRACTION_FEATURE = defineFeature({
   }),
   schema: toastReceiptExtraction,
 }) satisfies AiStructuredFeature<ToastReceiptExtraction>;
-
-const PURCHASE_IMPORT_PRODUCT_IDENTITY_FEATURE = defineFeature({
-  rules: PRODUCT_IDENTITY_RULES,
-  feature: "product-line-identity",
-  tier: "decision",
-  cache: true,
-  promptVersion: "2026-09-19.1",
-}) satisfies AiDecisionFeature;
 
 export const UPC_OFFER_COMPARABILITY_FEATURE = defineFeature({
   prompt: upcOfferComparabilityPrompt,
@@ -830,28 +790,6 @@ export const LOCATION_INVENTORY_DETECTION_FEATURE = defineFeature({
   analysisSchema: detectedInventoryAiResultSchema,
 }) satisfies AiStructuredFeature<DetectedInventoryAiResult> &
   AiAnalysisFeature<DetectedInventoryAiResult>;
-
-const PURCHASE_IMPORT_EXTRACTION_FEATURE = defineFeature({
-  request: purchaseExtractionPrompt,
-  feature: "purchase-import-extraction",
-  tier: "standard",
-  maxTokens: 4_000,
-  effort: "low",
-  cache: true,
-  promptVersion: "2026-12-10.1",
-  schema: importExtractionModelOutput,
-}) satisfies AiStructuredFeature<ImportExtractionModelOutput>;
-
-const PURCHASE_IMPORT_RECEIPT_FEATURE = defineFeature({
-  request: purchaseReceiptRequest,
-  feature: "purchase-import-receipt-extraction",
-  tier: "standard",
-  maxTokens: 4_000,
-  effort: "low",
-  cache: true,
-  promptVersion: "2026-12-10.1",
-  schema: importExtractionModelOutput,
-}) satisfies AiStructuredFeature<ImportExtractionModelOutput>;
 
 /**
  * Quality tier since 2026-10-06, when Sol was judged the better model.
@@ -1068,77 +1006,6 @@ export const SEARCH_RERANK_FEATURE = defineFeature({
   cache: true,
   promptVersion: "1",
 }) satisfies AiRerankerFeature;
-
-/** Typed runtime catalog: routing, schemas and pure request renderers.
- * Decision targets reuse the field/selection declarations rendered by decision-catalog.ts.
- * Embeddings have no authored prompt. */
-export const AI_FEATURES = [
-  MEMBER_PI_TURN_FEATURE,
-  MEMBER_PI_EXTRACT_FEATURE,
-  MERCHANT_IDENTITY_FEATURE,
-  MERCHANT_IDENTITY_SUPPORT_FEATURE,
-  MAILBOX_TRIAGE_FEATURE,
-  PARCEL_REVIEW_FEATURE,
-  MAILBOX_RELEVANCE_FEATURE,
-  MAIL_ATTACHMENT_PURPOSE_FEATURE,
-  MAIL_ATTRIBUTION_FEATURE,
-  MAIL_SOURCE_RELATION_FEATURE,
-  MAIL_FINANCIAL_EVENT_FEATURE,
-  TRACKING_PAGE_EXTRACTION_FEATURE,
-  SMS_SHIPMENT_EXTRACTION_FEATURE,
-  TOAST_RECEIPT_EXTRACTION_FEATURE,
-  STATEMENT_TRANSACTION_KIND_FEATURE,
-  ...historyFeatures,
-  LOAN_ESCROW_DISBURSEMENT_FEATURE,
-  STATEMENT_COUNTERPARTY_FEATURE,
-  UPC_OFFER_COMPARABILITY_FEATURE,
-  IMAGE_PROVENANCE_CLASSIFICATION_FEATURE,
-  PRODUCT_VARIANT_RELATION_FEATURE,
-  USDA_FOOD_SUGGEST_FEATURE,
-  INGREDIENT_MERGE_FEATURE,
-  RECIPE_PAGE_GATE_FEATURE,
-  SUB_RECIPE_MATCH_FEATURE,
-  COOKBOOK_SECTION_TRIAGE_FEATURE,
-  COOKBOOK_IMAGE_TRIAGE_FEATURE,
-  BROWSER_STAGED_IMAGE_VERIFY_FEATURE,
-  INCLUDED_COVER_FEATURE,
-  BROWSER_CONTEXT_MATCH_FEATURE,
-  BROWSER_CLIP_CLASSIFY_FEATURE,
-  BROWSER_HERO_PHOTO_PICK_FEATURE,
-  BROWSER_CLIP_EXTRACT_FEATURE,
-  COOKBOOK_CHUNK_QA_FEATURE,
-  FIELD_SUGGESTION_FEATURE,
-  PRODUCT_IDENTITY_FEATURE,
-  SETTLEMENT_CANDIDATE_RANK_FEATURE,
-  PURCHASE_IMPORT_PRODUCT_IDENTITY_FEATURE,
-  PURCHASE_IMPORT_EXPENSE_LINE_ROLE_FEATURE,
-  PURCHASE_IMPORT_KIT_DETECTION_FEATURE,
-  PURCHASE_IMPORT_PRODUCT_PROMOTION_FEATURE,
-  PURCHASE_IMPORT_REVERSAL_KIND_FEATURE,
-  SELECTION_OVERFLOW_FEATURE,
-  BROWSER_ORDER_EXTRACTION_FEATURE,
-  BROWSER_PRODUCT_EXTRACTION_FEATURE,
-  PRODUCT_IDENTIFICATION_FEATURE,
-  MEAL_FOOD_ESTIMATE_FEATURE,
-  IMAGE_IDENTIFICATION_FEATURE,
-  NUTRITION_FACTS_EXTRACTION_FEATURE,
-  LOCATION_INVENTORY_DETECTION_FEATURE,
-  PURCHASE_IMPORT_EXTRACTION_FEATURE,
-  PURCHASE_IMPORT_RECEIPT_FEATURE,
-  LOCATION_DESCRIPTION_FEATURE,
-  IMAGE_DESCRIPTION_FEATURE,
-  RECIPE_FLOW_PRIMARY_FEATURE,
-  RECIPE_EXTRACT_STRUCTURED_FEATURE,
-  RECIPE_EXTRACT_ESCALATION_FEATURE,
-  INGREDIENT_BATCH_PARSE_FEATURE,
-  COOKBOOK_EXTRACT_SPANS_FEATURE,
-  COOKBOOK_EXTRACT_SPANS_ESCALATION_FEATURE,
-  PURCHASE_IMPORT_REPAIR_FEATURE,
-  SEMANTIC_QUERY_FEATURE,
-  ENTITY_EMBEDDING_FEATURE,
-  PHOTO_EMBEDDING_FEATURE,
-  SEARCH_RERANK_FEATURE,
-] as const satisfies readonly AiFeature[];
 
 interface LocationAnalysisImageInput {
   id: string;
