@@ -460,6 +460,22 @@ const runUsageCursor = jsonCursor(
   { invalid: "Invalid AI usage cursor" },
 );
 
+/** The charged cost, in micros, of every call one Run recorded; unpriced calls add nothing. */
+export async function runChargedMicros(
+  db: Database,
+  runId: RunId,
+): Promise<number> {
+  const [row] = await getDb(db)
+    .select({
+      charged: sql<number>`coalesce(sum(${aiUsage.chargedCost}), 0)`.mapWith(
+        Number,
+      ),
+    })
+    .from(aiUsage)
+    .where(eq(aiUsage.runId, runId));
+  return Math.ceil((row?.charged ?? 0) * 1_000_000);
+}
+
 /**
  * Recorded calls attributed to a Run, its descendants and their image jobs.
  * Indexed membership sets deduplicate calls carrying both run and job lineage.
