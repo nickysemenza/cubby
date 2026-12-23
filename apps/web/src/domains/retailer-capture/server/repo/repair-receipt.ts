@@ -65,10 +65,20 @@ const noReceiptExclusion = sql`
  AND (${emailMemberClassificationSql()}) IS DISTINCT FROM ${mailboxClassification.enum.unrelated}
 `;
 
-export const unboundReceipt = sql`
+const unboundReceipt = sql`
  NOT EXISTS (SELECT 1 FROM (${emailLinkDecisionsForEmailSql(sql`"Email".id`)}) link WHERE link.active)
  AND NOT EXISTS (${emailAcceptedEvidenceSql(true, "ignore")})
  AND ${noReceiptExclusion}
+`;
+
+/** Nor linked to, or kept from, a Purchase that was deleted since. */
+export const freeReceipt = sql`
+ ${unboundReceipt}
+ -- includes-deleted: a choice made for a deleted Purchase still stands.
+ AND NOT EXISTS (
+   SELECT 1 FROM (${emailLinkDecisionsForEmailSql(sql`"Email".id`)}) link
+   JOIN "Purchase" p ON p.id=link."purchaseId" WHERE p."deletedAt" IS NOT NULL
+ )
 `;
 
 /** The import is done with this mail, and its text is still there to read. */

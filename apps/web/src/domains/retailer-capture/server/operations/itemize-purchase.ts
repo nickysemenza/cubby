@@ -515,29 +515,13 @@ async function checkRequest(
   };
 }
 
-/** What a reader says of a receipt that prints no grand total. */
-const NO_TOTAL =
-  /^(?:the )?(?:printed )?(?:grand |order )?total (?:is )?(?:missing|not (?:printed|shown))\.?$/iu;
-/** A receipt's one printed payment is its total when the items add up to it. */
-function withPaidTotal(read: BrowserExtractedOrder): BrowserExtractedOrder {
-  const [paid, ...more] = read.payments;
-  const order = { ...read, total: paid?.amount ?? null };
-  if (read.total !== null || more.length || conservationRefusal(order))
-    return read;
-  const warnings = read.warnings.filter((warning) => !NO_TOTAL.test(warning));
-  // Warnings are all that lowers this reader's confidence.
-  if (!warnings.length && read.warnings.length) order.confidence = "high";
-  if (read.tender === "not_printed") order.tender = "single_payment";
-  return { ...order, warnings };
-}
-
 /** The reader leaves out an invoice's number and a day not printed. The
  * recorded number, and the received day, stand for them. */
 const withMailFacts = (
   read: BrowserExtractedOrder,
   known: Pick<BrowserExtractedOrder, "orderId" | "orderedAt">,
 ) => ({
-  ...withPaidTotal(read),
+  ...read,
   orderId: read.orderId ?? known.orderId,
   orderedAt: read.orderedAt ?? known.orderedAt,
 });
@@ -609,10 +593,8 @@ async function writeItemization(
         cardEndings: facts.cardEndings,
         yearInferred: facts.yearInferred,
         mailedOn,
-        tenderInferred: [request.order, reading.order].some(
-          ({ total, payments }) =>
-            total === null ||
-            payments.some((payment) => payment.amount === null),
+        tenderInferred: [request.order, reading.order].some(({ payments }) =>
+          payments.some((payment) => payment.amount === null),
         ),
         proof: card
           ? {

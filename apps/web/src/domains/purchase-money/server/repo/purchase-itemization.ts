@@ -1,5 +1,6 @@
 import type { RunRepairWrite } from "@cubby/schemas/browser-repair";
 import type { ActorContext } from "@cubby/schemas/context";
+import { emailImportOutcome } from "@cubby/schemas/email-fields";
 import {
   decisionActorKind,
   decisionChannel,
@@ -27,6 +28,7 @@ import {
   getColumnTable,
   getTableColumns,
   inArray,
+  notInArray,
   sql,
   type AnyColumn,
 } from "drizzle-orm";
@@ -1011,9 +1013,12 @@ export async function undoPurchaseItemization(
       ),
     );
     if (receipt.mail) emailIds.add(receipt.mail.emailId);
-    // Booking it settled a mail the import still had open. Open it again.
-    if (receipt.mail?.status === emailStatus.enum.unsettled)
-      await q
+    for (const emailId of emailIds) await reconcileEmail(tx, emailId);
+    // Booking it settled a mail the import still had open. Open it again,
+    // unless something else has settled it since.
+    if (receipt.mail?.status === emailStatus.enum.unsettled) {
+      const { imported, linked, unrelated } = emailImportOutcome.enum;
+      const [open] = await q
         .update(email)
         .set({ status: receipt.mail.status, updatedAt: now })
         .where(
@@ -1021,9 +1026,13 @@ export async function undoPurchaseItemization(
             eq(email.id, parseEntityId("email", receipt.mail.emailId)),
             eq(email.checksum, receipt.mail.checksum),
             eq(email.status, emailStatus.enum.completed),
+            eq(email.classification, "related"),
+            notInArray(email.latestOutcome, [imported, linked, unrelated]),
           ),
-        );
-    for (const emailId of emailIds) await reconcileEmail(tx, emailId);
+        )
+        .returning({ id: email.id });
+      if (open) await reconcileEmail(tx, open.id);
+    }
 
     if (
       restorableDigest(await load(), new Set(receipt.retiredExpenseIds)) !==

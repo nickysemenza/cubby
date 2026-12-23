@@ -126,7 +126,11 @@ import {
   purchase,
   run,
   runOperation,
+  shipment,
   shipmentItem,
+  shipmentObservation,
+  shipmentSourceCapture,
+  shipmentSourcePackage,
   sourceOrderObservation,
   spendingCategory,
   vendor as vendorTable,
@@ -3059,7 +3063,11 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         importAttempts: { revision: "a".repeat(64), count: 2 },
       },
     } satisfies MailShape;
-    const giveUp = async (home: Household, emailId: EmailId) => {
+    const giveUp = async (
+      home: Household,
+      emailId: EmailId,
+      kind: "unresolved" | "unrelated" = "unresolved",
+    ) => {
       const importer = await insert(ctx.db, "run", {
         purpose: "mail_import",
         status: "completed",
@@ -3086,9 +3094,9 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             mailOutcome: {
               checksum: "a".repeat(64),
               judgment: {
-                kind: "unresolved",
+                kind,
                 reason: "No order in this mail.",
-                category: "unknown",
+                ...(kind === "unresolved" ? { category: "unknown" } : {}),
               },
             },
           },
@@ -3123,22 +3131,24 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       },
     );
 
+    const listed = async (runId: RunId) =>
+      (await loadPurchaseRepairContext(ctx.db, runId)).purchase!.emails;
+
     it("lists the unlinked receipts of a Run's purchase, and lets it read only those", async () => {
       const home = await household();
       const target = await bankPurchase(home);
-      const mail = await receive(home, target, GIVEN_UP);
+      const subject = "Your order".padEnd(300, "!");
+      const mail = await receive(home, target, { ...GIVEN_UP, subject });
       const forged = await receive(home, target, {
         ...GIVEN_UP,
         mark: "b",
         sender: "orders@forged.example",
       });
       const { run: active } = await repairRun(home, target);
-      const listed = async () =>
-        (await loadPurchaseRepairContext(ctx.db, active.id)).purchase!.emails;
-      expect(await listed()).toEqual([
+      expect(await listed(active.id)).toEqual([
         {
           shortcode: mail.cite.emailShortcode,
-          subject: "Your order",
+          subject: subject.slice(0, 240),
           receiptAvailable: true,
           unlinked: true,
         },
@@ -3172,69 +3182,287 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         .update(run)
         .set({ trigger: "scheduled" })
         .where(eq(run.id, active.id));
-      expect(await listed()).toEqual([]);
+      expect(await listed(active.id)).toEqual([]);
       await expect(read(mail.cite.emailShortcode)).rejects.toThrow(
         "This receipt is unavailable",
       );
     });
 
-    const paid = (
-      amount: number,
-      rest: Partial<Claim["payments"][number]> = {},
-    ) => ({ ...claim.payments[0]!, amount, ...rest });
-    it.each<[string, string, Reading]>([
-      ["applied", "one payment of the whole order", {}],
-      ["readings_disagree", "a partial payment", { payments: [paid(12)] }],
-      [
-        "readings_disagree",
-        "a gift card and a card",
-        {
-          payments: [
-            paid(8, {
-              tender: "gift_card",
-              label: "Gift card",
-              cardLastFour: null,
-            }),
-            paid(12),
-          ],
-        },
-      ],
-      [
-        "readings_disagree",
-        "a payment without an amount",
-        { payments: [paid(20, {})].map((p) => ({ ...p, amount: null })) },
-      ],
-      [
-        "order_unclear",
-        "another doubt",
-        { warnings: ["Grand total missing", "Order pending"] },
-      ],
-      [
-        "order_unclear",
-        "a doubt about what the total covers",
-        { warnings: ["An item is missing from the total"] },
-      ],
-    ])(
-      "answers %s for a mail without a grand total, with %s",
-      async (answer, _what, reading) => {
-        const home = await household();
-        const target = await bankPurchase(home);
-        const mail = await receive(home, target, {
-          text: pageText().replace("Grand total", "Subtotal"),
-        });
-        const { itemize } = await repairRun(home, target, {
-          reading: {
-            total: null,
-            confidence: "low",
-            warnings: ["Grand total is missing"],
-            tender: "not_printed",
-            ...reading,
+    /** A parcel notice in this mail, on a parcel of that purchase. */
+    const shipFrom = async (emailId: EmailId, purchaseId: PurchaseId) => {
+      const parcel = await insert(ctx.db, "shipment", {
+        name: "Synthetic parcel",
+        purpose: "incoming",
+      });
+      await q()
+        .update(shipment)
+        .set({ purchaseId })
+        .where(eq(shipment.id, parcel.id));
+      const [mail] = await q()
+        .select()
+        .from(email)
+        .where(eq(email.id, emailId));
+      const sourceKey = `email:${emailId}`;
+      const { checksum } = mail!;
+      const [capture] = await q()
+        .insert(shipmentSourceCapture)
+        .values({
+          sourceKey,
+          checksum,
+          emailId,
+          actorUserId: ctx.actor.userId,
+          source: {
+            kind: "email",
+            emailId: parseShortcodeFor("email", mail!.shortcode),
+            checksum,
           },
+        })
+        .returning();
+      const [pkg] = await q()
+        .insert(shipmentSourcePackage)
+        .values({ sourceKey, packageKey: "one", shipmentId: parcel.id })
+        .returning();
+      const seen = new Date(`${DAY}T21:00:00Z`);
+      await q()
+        .insert(shipmentObservation)
+        .values({
+          shipmentId: parcel.id,
+          sourceCaptureId: capture!.id,
+          sourceKey,
+          sourcePackageId: pkg!.id,
+          occurrenceKey: "one",
+          fingerprint: "synthetic",
+          event: {
+            sourceEventKey: null,
+            kind: "in_transit",
+            time: { kind: "date", value: DAY },
+            timeBasis: "stated_event",
+            rawStatus: "In transit",
+            location: null,
+            carrierId: null,
+            carrierName: null,
+            trackingNumber: "SYNTHETIC-TRACK-1",
+          },
+          firstSeenAt: seen,
+          lastSeenAt: seen,
         });
-        const result = await itemize(mail.cite);
+      await reconcileEmail(ctx.db, emailId);
+    };
+    it.each<
+      [
+        string,
+        string | undefined,
+        MailShape,
+        (home: Household) => Promise<{ id: PurchaseId }>,
+        ((emailId: EmailId, other: PurchaseId) => Promise<unknown>)?,
+      ]
+    >([
+      [
+        "on another purchase's parcel",
+        undefined,
+        {},
+        (home) => bankPurchase(home, { date: "2026-02-04" }),
+        shipFrom,
+      ],
+      [
+        "with another purchase's order number",
+        undefined,
+        {},
+        (home) => bankPurchase(home, { date: "2026-02-04", orderId: ORDER }),
+      ],
+      [
+        "for next month's renewal of its number",
+        ORDER,
+        { receivedAt: new Date("2026-03-05T20:00:00Z") },
+        (home) => bankPurchase(home, { date: "2026-03-05" }),
+      ],
+      ...(["linked", "dismissed", "distinct"] as const).map(
+        (decision) =>
+          [
+            `${decision} on a purchase deleted since`,
+            undefined,
+            { linked: true, decision },
+            (home: Household) => emptyPurchase(home),
+            (_mail: EmailId, other: PurchaseId) =>
+              q()
+                .update(purchase)
+                .set({ deletedAt: new Date() })
+                .where(eq(purchase.id, other)),
+          ] satisfies [string, ...unknown[]],
+      ),
+    ])(
+      "neither lists nor takes a mail %s",
+      async (_what, orderId, shape, another, after) => {
+        const home = await household();
+        const target = await bankPurchase(home, { orderId });
+        const other = await another(home);
+        const mail = await receive(home, other, { ...GIVEN_UP, ...shape });
+        await after?.(mail.emailId, other.id);
+        const { run: active, itemize } = await repairRun(home, target);
+        expect(await listed(active.id)).toEqual([]);
+        expect(await refusal(() => itemize(mail.cite))).toBe("wrong_store");
+      },
+    );
+
+    it("takes a mail that a parcel of this very purchase came from", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const mail = await receive(home, target, GIVEN_UP);
+      await shipFrom(mail.emailId, target.id);
+      const { itemize } = await repairRun(home, target);
+      applied(await itemize(mail.cite));
+      expect(await lines(target.id)).toMatchObject(ITEMS);
+    });
+
+    it.each([
+      [
+        "needs_member",
+        "a renewal a month later",
+        ORDER,
+        "2026-03-05",
+        "March 5",
+      ],
+      [
+        "needs_member",
+        "a month later, with the first order's day",
+        ORDER,
+        "2026-03-05",
+        "February 3",
+      ],
+      [
+        "needs_member",
+        "an order placed after the payment",
+        undefined,
+        "2026-02-13",
+        "February 13",
+      ],
+      ["applied", "at shipping", undefined, "2026-02-13", "February 3"],
+      ["applied", "at shipping, numbered", ORDER, "2026-02-13", "February 3"],
+    ])(
+      "answers %s for a linked mail of %s",
+      async (answer, _what, orderId, came, placed) => {
+        const home = await household();
+        const target = await bankPurchase(home, { orderId });
+        const mail = await receive(home, target, {
+          text: pageText().replace("February 3", placed),
+          receivedAt: new Date(`${came}T20:00:00Z`),
+        });
+        const orderedAt = placed === "February 3" ? DAY : came;
+        const { itemize } = await repairRun(home, target, {
+          reading: { orderedAt },
+        });
+        const result = await itemize({
+          ...mail.cite,
+          order: { ...claim, orderedAt },
+        });
         expect("reason" in result ? result.reason : result.status).toBe(answer);
       },
     );
+
+    it.each<[string, (home: Household, id: EmailId) => Promise<unknown>]>([
+      ["a later import", (home, id) => giveUp(home, id, "unrelated")],
+      [
+        "a member",
+        (_home, id) =>
+          q()
+            .update(email)
+            .set({
+              classification: "unrelated",
+              classificationStage: "resolution",
+            })
+            .where(eq(email.id, id)),
+      ],
+    ])(
+      "undo leaves a mail closed that %s closed since",
+      async (_who, close) => {
+        const home = await household();
+        const target = await bankPurchase(home);
+        const mail = await receive(home, target, GIVEN_UP);
+        await giveUp(home, mail.emailId);
+        const { itemize } = await repairRun(home, target);
+        const receipt = applied(await itemize(mail.cite));
+        await close(home, mail.emailId);
+        await undo(target.id, receipt.receiptRef);
+        expect((await mailState()).emails).toMatchObject([
+          { row: { status: "completed" } },
+        ]);
+      },
+    );
+
+    it("undo gives back the mail as it was when booked, not when read", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const mail = await receive(home, target, GIVEN_UP);
+      const { itemize } = await repairRun(home, target);
+      const read = async () => {
+        await q()
+          .update(email)
+          .set({ status: "completed" })
+          .where(eq(email.id, mail.emailId));
+        return readingOf();
+      };
+      const receipt = applied(await itemize(mail.cite, {}, { read }));
+      await undo(target.id, receipt.receiptRef);
+      expect((await mailState()).emails).toMatchObject([
+        { row: { status: "completed" } },
+      ]);
+    });
+
+    it("trusts a rival's order number only from its current text", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const mail = await receive(home, target);
+      await receive(home, target, {
+        ...GIVEN_UP,
+        mark: "b",
+        text: pageText().replace(ORDER, "TEST-1002"),
+      });
+      const { itemize } = await repairRun(home, target);
+      expect(await refusal(() => itemize(mail.cite))).toBe("several_matches");
+    });
+
+    it("takes a receipt that prints a tax and its card payment, but no total", async () => {
+      const home = await household();
+      const target = await bankPurchase(home, { orderId: ORDER });
+      const mail = await receive(home, target, {
+        ...GIVEN_UP,
+        text: `Order number ${ORDER}
+February 3, 2026
+Pine plan, monthly
+$18.00
+Subtotal
+$18.00
+Tax
+$2.00
+Visa •••• 4242
+$20.00`,
+      });
+      const order = {
+        ...claim,
+        subtotal: 18,
+        lines: [
+          {
+            title: "Pine plan, monthly",
+            quantity: null,
+            unit: null,
+            unitPrice: null,
+            amount: 18,
+          },
+        ],
+        charges: [{ kind: "tax" as const, label: "Tax", amount: 2 }],
+        payments: [{ ...claim.payments[0]!, label: "Visa" }],
+      };
+      const reading = claimAsExtraction(order);
+      const unsure = await repairRun(home, target, {
+        reading: { ...reading, total: null },
+      });
+      expect(await unsure.itemize({ ...mail.cite, order })).toMatchObject({
+        reason: "readings_disagree",
+        field: "total",
+      });
+      const { itemize } = await repairRun(home, target, { reading });
+      applied(await itemize({ ...mail.cite, order }));
+    });
 
     it("dates an order without a printed day by the day its mail came", async () => {
       const home = await household();

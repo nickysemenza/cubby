@@ -1922,20 +1922,19 @@ export async function loadPurchaseRepairContext(
       hasConnectedBrowser,
     },
   );
-  const emails = context.purchase?.emails ?? [];
-  const known = new Set(emails.map(({ shortcode }) => shortcode));
-  for (const { shortcode, subject } of await offeredMails(
-    db,
-    loaded,
-    input.purchaseId,
-  ))
-    if (!known.has(shortcode))
-      emails.push({
-        shortcode,
-        subject,
-        receiptAvailable: true,
-        unlinked: true,
-      });
+  if (context.purchase) {
+    const { emails } = context.purchase;
+    const known = new Set(emails.map(({ shortcode }) => shortcode));
+    const offered = await offeredMails(db, loaded, input.purchaseId);
+    for (const { shortcode, subject } of offered)
+      if (!known.has(shortcode))
+        emails.push({
+          shortcode,
+          subject,
+          receiptAvailable: true,
+          unlinked: true,
+        });
+  }
   if (
     !context.initialUrl &&
     !context.purchase?.orderUrl &&

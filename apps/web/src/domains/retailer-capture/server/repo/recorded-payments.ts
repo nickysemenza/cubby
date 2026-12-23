@@ -169,21 +169,28 @@ export async function checkRecordedPayment(
       "payments",
     );
   // Anyone can write a mail, and a stated total may come from this very one.
-  // One well before the payment only announces a charge.
+  // One well before the payment only announces a charge. One long after it, or
+  // of an order placed after it, is of a later order, such as a renewal.
   if (
     mailedOn &&
     !(
-      payments.length &&
       payments.every(
         ({ paidAt }) =>
           paidAt &&
-          plainDateDaysBetween(mailedOn, paidAt) <= POSTING_WINDOW_DAYS,
+          plainDateDaysBetween(mailedOn, paidAt) <= POSTING_WINDOW_DAYS &&
+          plainDateDaysBetween(paidAt, orderedAt) <= POSTING_WINDOW_DAYS,
+      ) &&
+      payments.some(
+        ({ paidAt }) =>
+          paidAt &&
+          plainDateDaysBetween(paidAt, mailedOn) <=
+            ORDER_BANK_MATCH_WINDOW_DAYS,
       )
     )
   )
     refuse(
       "needs_member",
-      "Cubby has no recorded payment for this mail, or only one from days after it came.",
+      "Cubby has no recorded payment for this mail, or only one from too long before or after it.",
     );
   if (
     (yearInferred || tenderInferred) &&
