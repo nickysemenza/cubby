@@ -108,6 +108,7 @@ import { databaseForTransaction, getDb } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import { acquireMoneyLock } from "~/server/db/money-lock";
 import {
+  catalogTable,
   financialTransaction,
   purchase,
   ledgerTransfer,
@@ -803,6 +804,14 @@ async function enrichUniverse(
       spendingCategoryId: categoryId,
     });
   }
+  // Its own category: with no row to measure, the probe picks any live one,
+  // including those bound to a behavior, which can never be deleted.
+  const catalogued = await insertWithShortcode(db, "productCategory", {
+    name: "Delete policy fixture catalogued category",
+  });
+  await getDb(db)
+    .insert(catalogTable)
+    .values({ categoryId: catalogued.id, title: "Synthetic fittings" });
   const image = await createImageFixture(db, "delete-policy");
   for (const code of shortcodeByPrefix.values()) {
     if (!attachableImageEntityId.safeParse(code).success) continue;
