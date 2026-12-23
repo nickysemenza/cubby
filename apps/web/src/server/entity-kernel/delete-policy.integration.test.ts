@@ -100,7 +100,6 @@ import {
   browserProductEvidence,
   browserRepairProposal,
   browserRunScreenshot,
-  memberBrowserCompanionSettings,
 } from "~/server/db/browser-companion-schema";
 import {
   INCOMING_EDGES,
@@ -1640,9 +1639,6 @@ async function seedDeletePolicyStagingRows(
         contentType: "image/png",
         byteLength: 1,
       });
-      await getDb(db)
-        .insert(memberBrowserCompanionSettings)
-        .values({ userId, ledgerPartyId });
       await getDb(db)
         .insert(browserOrderLocator)
         .values({

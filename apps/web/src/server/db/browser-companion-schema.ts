@@ -108,51 +108,6 @@ export const browserCompanionGrant = pgTable(
 );
 
 /**
- * A member's Browser Companion preferences (optional custom denied domains).
- * Everything else is on by default on every HTTPS site.
- */
-export const memberBrowserCompanionSettings = pgTable(
-  "MemberBrowserCompanionSettings",
-  {
-    id: pkUuid(),
-    userId: text("userId").notNull().$type<UserId>(),
-    ledgerPartyId: uuid("ledgerPartyId").notNull().$type<LedgerPartyId>(),
-    deniedDomains: jsonb("deniedDomains")
-      .$type<string[]>()
-      .notNull()
-      .default(sql`'[]'::jsonb`),
-    updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: fk("MemberBrowserCompanionSettings", "userId", getTableName(user)),
-      columns: [table.userId],
-      foreignColumns: [user.id],
-    }).onDelete("cascade"),
-    foreignKey({
-      name: fk(
-        "MemberBrowserCompanionSettings",
-        "ledgerPartyId",
-        getTableName(ledgerParty),
-      ),
-      columns: [table.ledgerPartyId],
-      foreignColumns: [ledgerParty.id],
-    }),
-    uniqueIndex("MemberBrowserCompanionSettings_member_key").on(
-      table.userId,
-      table.ledgerPartyId,
-    ),
-    index("MemberBrowserCompanionSettings_ledgerPartyId_idx").on(
-      table.ledgerPartyId,
-    ),
-    check(
-      "MemberBrowserCompanionSettings_domains_check",
-      sql`jsonb_typeof(${table.deniedDomains}) = 'array'`,
-    ),
-  ],
-);
-
-/**
  * One Browser Companion media upload Cubby presigned, bound to the member and
  * the browser key that asked for it. A clip may attach the staged file only
  * while it is this member's, from this key, and unconsumed; attaching consumes
@@ -221,16 +176,6 @@ export const browserMediaReservation = pgTable(
  * It holds no money: whether the order is captured, itemized or complete is
  * always read from the Purchase and its observations.
  */
-/** One staged Product-link proposal for an unlinked order line. */
-export type BrowserLineLinkProposal = {
-  expenseId: string;
-  title: string;
-  productUrl: string | null;
-  sku: string | null;
-  stagedMediaKey: string | null;
-  observedAt: string;
-};
-
 export const browserOrderLocator = pgTable(
   "BrowserOrderLocator",
   {
@@ -244,17 +189,6 @@ export const browserOrderLocator = pgTable(
     detailUrl: text("detailUrl"),
     verifiedAt: timestamp("verifiedAt", { mode: "date" }),
     receiptFingerprint: text("receiptFingerprint"),
-    fingerprintedAt: timestamp("fingerprintedAt", { mode: "date" }),
-    /**
-     * Staged, nonfinancial Product-link proposals for the order's item lines
-     * that have no Product yet: the browser-observed listing URL (and staged
-     * thumbnail key) of the one row paired to each line. Advisory only: no
-     * Expense, Purchase, allocation or settlement is ever written from them.
-     */
-    lineLinkProposals: jsonb("lineLinkProposals")
-      .$type<BrowserLineLinkProposal[]>()
-      .notNull()
-      .default(sql`'[]'::jsonb`),
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
     updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
   },
@@ -292,10 +226,6 @@ export const browserOrderLocator = pgTable(
     check(
       "BrowserOrderLocator_orderKey_check",
       sql`${table.orderKey} ~ '^(order|page):.+'`,
-    ),
-    check(
-      "BrowserOrderLocator_lineLinkProposals_check",
-      sql`jsonb_typeof(${table.lineLinkProposals}) = 'array'`,
     ),
     check(
       "BrowserOrderLocator_detailUrl_check",
@@ -456,8 +386,8 @@ export const browserAgentCommand = pgTable(
 /**
  * The report a `purchase_repair` Pi Run finished with. New rows hold findings
  * only. Older rows can also hold changes that a member approved or Cubby made
- * on its own, with what `applyResult` recorded to undo them. The approval
- * columns belong to those rows.
+ * on its own, with what `applyResult` recorded to undo them.
+ * `approvedActionIds` belongs to those rows.
  */
 export const browserRepairProposal = pgTable(
   "BrowserRepairProposal",
@@ -477,16 +407,10 @@ export const browserRepairProposal = pgTable(
       .$type<BrowserRepairProposalStatus>(),
     proposal: jsonb("proposal").$type<BrowserRepairProposalPayload>().notNull(),
     proposalHash: text("proposalHash").notNull(),
-    /** Canonical SHA-256 binding proposalHash + generation + purchaseId + sorted approvedActionIds. */
-    approvalHash: text("approvalHash"),
     approvedActionIds: jsonb("approvedActionIds").$type<string[] | null>(),
-    decisionNote: text("decisionNote"),
-    applyOperationId: text("applyOperationId"),
     applyResult: jsonb("applyResult").$type<BrowserRepairApplySummary | null>(),
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
     updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
-    decidedAt: timestamp("decidedAt", { mode: "date" }),
-    appliedAt: timestamp("appliedAt", { mode: "date" }),
   },
   (table): PgTableExtraConfigValue[] => [
     foreignKey({
@@ -545,10 +469,6 @@ export const browserRepairProposal = pgTable(
     check(
       "BrowserRepairProposal_proposalHash_check",
       sql`${table.proposalHash} ~ '^[a-f0-9]{64}$'`,
-    ),
-    check(
-      "BrowserRepairProposal_approvalHash_check",
-      sql`${table.approvalHash} IS NULL OR ${table.approvalHash} ~ '^[a-f0-9]{64}$'`,
     ),
   ],
 );

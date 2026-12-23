@@ -94,36 +94,6 @@ const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
-      column: "MemberBrowserCompanionSettings.ledgerPartyId",
-      from: "row:MemberBrowserCompanionSettings",
-      to: "ledgerParty",
-      ownership: {
-        kind: "excluded",
-        reason: "Member preferences, not a relationship between entities.",
-      },
-      toEnd: {
-        role: "history",
-        label: "browser companion settings",
-        description: "This member's Browser Companion capture defaults.",
-        liveness: {
-          kind: "allow-target-deleted",
-          reason: "Defaults of a deleted member are never read.",
-        },
-      },
-      order: 91,
-      onDelete: {
-        code: "preserve-browser-companion",
-        effect: "preserve",
-        description:
-          "Keep the member's defaults with the party they were chosen for.",
-      },
-      onMerge: {
-        code: "preserve-browser-companion",
-        effect: "preserve",
-        description: "Defaults stay with the party that chose them.",
-      },
-    }),
-    fkEdge({
       column: "BrowserMediaReservation.ledgerPartyId",
       from: "row:BrowserMediaReservation",
       to: "ledgerParty",

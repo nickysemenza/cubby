@@ -22,7 +22,6 @@ export {
   browserProductEvidence,
   browserRepairProposal,
   browserRunScreenshot,
-  memberBrowserCompanionSettings,
 } from "./browser-companion-schema";
 export {
   answer,

@@ -260,7 +260,7 @@ export async function overlayLiveBrowserRepairState(
 }
 
 // Recheck older offers against the cited generation, including conflicting
-// observations. Leave the stored proposal and its approval hash intact.
+// observations. Leave the stored proposal and its hash intact.
 export async function reviewedProposal(
   db: Database,
   runId: RunId,

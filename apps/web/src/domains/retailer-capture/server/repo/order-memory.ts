@@ -281,7 +281,6 @@ export async function recordOrderMemory(
       detailUrl,
       verifiedAt: detailUrl ? now : null,
       receiptFingerprint: input.fingerprint,
-      fingerprintedAt: input.fingerprint ? now : null,
     })
     .onConflictDoUpdate({
       target: [
@@ -295,7 +294,6 @@ export async function recordOrderMemory(
         detailUrl: sql`coalesce(excluded."detailUrl", ${browserOrderLocator.detailUrl})`,
         verifiedAt: sql`coalesce(excluded."verifiedAt", ${browserOrderLocator.verifiedAt})`,
         receiptFingerprint: sql`coalesce(excluded."receiptFingerprint", ${browserOrderLocator.receiptFingerprint})`,
-        fingerprintedAt: sql`coalesce(excluded."fingerprintedAt", ${browserOrderLocator.fingerprintedAt})`,
         updatedAt: now,
       },
     });
@@ -413,7 +411,6 @@ export async function upsertOrderLocatorForRepair(
         detailUrl,
         verifiedAt: now,
         receiptFingerprint: null,
-        fingerprintedAt: null,
       })
       .onConflictDoNothing({
         target: [

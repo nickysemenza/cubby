@@ -3843,7 +3843,6 @@ async function restoreOrderLocatorInTx(
       purchaseId: browserOrderLocator.purchaseId,
       orderId: browserOrderLocator.orderId,
       receiptFingerprint: browserOrderLocator.receiptFingerprint,
-      lineLinkProposals: browserOrderLocator.lineLinkProposals,
     })
     .from(browserOrderLocator)
     .where(where)
@@ -3885,14 +3884,10 @@ async function restoreOrderLocatorInTx(
       "Order locator was reverified after Pi saved it; undo skipped.",
     );
   }
-  const hasOtherEvidence = Boolean(
-    cur.receiptFingerprint ||
-    (Array.isArray(cur.lineLinkProposals) && cur.lineLinkProposals.length > 0),
-  );
-  if (undo.before?.locatorExisted || hasOtherEvidence) {
+  if (undo.before?.locatorExisted || cur.receiptFingerprint) {
     // Always UPDATE pre-existing rows or rows that later gained passive
-    // receiptFingerprint / lineLinkProposals, restoring URL, verifiedAt,
-    // purchaseId, and orderId from the exact locked pre-write snapshot.
+    // receiptFingerprint, restoring URL, verifiedAt, purchaseId, and orderId
+    // from the exact locked pre-write snapshot.
     const priorUrl = undo.before?.locatorDetailUrl ?? null;
     const priorVerifiedAt = priorUrl
       ? undo.before?.locatorVerifiedAt

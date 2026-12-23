@@ -505,10 +505,6 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
     classification: "metadata",
     reason: "restricts a Browser Companion key to its issuing member",
   },
-  "MemberBrowserCompanionSettings.ledgerPartyId": {
-    classification: "metadata",
-    reason: "scopes Browser Companion defaults to one member",
-  },
   "BrowserMediaReservation.ledgerPartyId": {
     classification: "metadata",
     reason:
