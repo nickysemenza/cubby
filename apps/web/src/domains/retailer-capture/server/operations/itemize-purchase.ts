@@ -663,6 +663,7 @@ async function checkRequest(
         tables: page.tables,
       }),
       readOn: page.observedAt.slice(0, 10),
+      ...(cited && { mail: true as const }),
     },
     grantId: read?.grantId ?? null,
     commandId: read?.commandId ?? null,

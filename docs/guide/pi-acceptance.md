@@ -743,6 +743,32 @@ charge that costs exactly what the discount takes off, a real discount looks
 included. Cubby refuses that when the charge has its own row below the subtotal.
 Totals never change.
 
+### A receipt mail that prints no date · J1, G1
+
+23 December 2026 · Baseline `a6ebed0cc2`. Shop builders' confirmation mails print
+no order date. Cubby takes the day the mail came, but the second reader called the
+missing date a doubt, which refused a right reading. The reader is now told that it
+reads a mail, and that a date not printed and a greeting such as "We're getting your
+order ready to be shipped" are no doubts there. Pi's claim has the same date rule.
+The instructions for a page are the same as before.
+
+| Invented mail, second reader (Luna)                                   | Runs | As wanted |
+| --------------------------------------------------------------------- | ---: | --------: |
+| Ten items, no date, read with a page's instructions: no warning       |   15 |         6 |
+| The same mail, read as a mail: no warning                             |   20 |        20 |
+| Its greeting says the order is being packed: no warning               |   15 |        15 |
+| No printed total: warns                                               |   20 |        20 |
+| Item or order cancelled, item not yet shipped, price missing: warns   |   35 |        35 |
+| Total labelled estimated: warns                                       |    5 |         5 |
+| Greeting says the order has not left the warehouse: warns, so refused |   15 |        15 |
+
+Pi's claim for a mail without a date was booked in 3 of 3 runs. An integration test
+books the ten-item mail against one posted charge and undoes it.
+
+**Proof gap.** The reader ran through the Codex CLI and not the Gateway. A first
+wording called such a mail "complete", and 4 of 20 runs then gave no warning for a
+missing total. Measure the missing total again after any change to these words.
+
 ### Worker memory checkpoints
 
 Baseline `be50802e01`. The [memory investigation](../runbooks/worker-memory.md) uses a fresh local workerd isolate for each synthetic trial. Two runs per case with a scripted provider and stubbed Run services yielded the following retained JS heap after forced GC.
