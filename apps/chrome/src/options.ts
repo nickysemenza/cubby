@@ -534,7 +534,7 @@ async function render() {
   evidenceControls.abort();
   evidenceControls = new AbortController();
   await Promise.all([
-    renderWaiting(ready && !question, version),
+    renderWaiting(ready && !question && !page?.detected?.challenge, version),
     renderAccess(state),
     renderEvidenceControls(
       state,
@@ -547,13 +547,12 @@ async function render() {
 }
 
 let waitingUrl = "";
-/** A sign-in page Cubby left open, unless its question already says so. */
+/** A sign-in page Cubby left open, unless the answer already speaks for it. */
 async function renderWaiting(wanted: boolean, version: number) {
-  const site = wanted
-    ? await sendToWorker<string | null>({ type: "waiting-site" }).catch(
-        () => null,
-      )
-    : null;
+  const except = isComplete(page?.context?.purchase) ? page!.url : null;
+  const ask = { type: "waiting-site", except } as const;
+  const site =
+    wanted && (await sendToWorker<string | null>(ask).catch(() => null));
   if (version !== revision) return;
   byId("waiting").hidden = !site;
   if (!site) return;
@@ -582,7 +581,7 @@ const primary = (id: string, label: string, go: Action["go"]): Action => ({
 type Answer = {
   title: string;
   detail?: string | null;
-  facts?: (string | null | false | undefined)[];
+  facts?: (string | null | false | undefined | 0)[] | null;
   actions?: Action[];
   link?: { href: string; text: string } | null;
   note?: Note | null;
@@ -743,7 +742,7 @@ function answerFor(
             text: summary || "Cubby finished checking this page.",
             link: runLink("See what changed"),
           }
-        : status
+        : status && !isComplete(info.context?.purchase)
           ? {
               text: `Cubby couldn’t finish this. ${summary}`.trim(),
               problem: true,
@@ -917,9 +916,8 @@ function pageAnswer(origin: string, info: PageInfo, known: boolean): Answer {
       title: "This product is in Cubby",
       detail: product.name,
       facts: [
-        product.purchaseCount
-          ? count(product.purchaseCount, "Bought once", "Bought # times")
-          : "Not bought yet",
+        count(product.purchaseCount, "Bought once", "Bought # times") ||
+          "Not bought yet",
         product.lastPurchasedAt &&
           `Last on ${shortDate(product.lastPurchasedAt)}`,
         names.length > 0 &&
@@ -939,9 +937,8 @@ function pageAnswer(origin: string, info: PageInfo, known: boolean): Answer {
       title: "This recipe is in Cubby",
       detail: recipe.title,
       facts: [
-        recipe.cookCount
-          ? count(recipe.cookCount, "Cooked once", "Cooked # times")
-          : "Not cooked yet",
+        count(recipe.cookCount, "Cooked once", "Cooked # times") ||
+          "Not cooked yet",
         recipe.lastCookedAt && `Last on ${shortDate(recipe.lastCookedAt)}`,
       ],
       actions: recipe.hasCover
@@ -973,35 +970,35 @@ function pageAnswer(origin: string, info: PageInfo, known: boolean): Answer {
 
 type Open = (path: string, text?: string) => { href: string; text: string };
 
+const isComplete = (purchase: PageContext["purchase"] | undefined) =>
+  purchase?.recommendedAction === "view" && !purchase.openGapCount;
+
 function purchaseAnswer(
   info: PageInfo,
   purchase: NonNullable<PageContext["purchase"]>,
   open: Open,
 ): Answer {
-  const { recommendedAction: next, openGapCount } = purchase;
+  const next = purchase.recommendedAction;
   const missing =
     next === "itemize"
       ? "Items missing"
-      : purchase.unlinkedItemCount > 0
-        ? count(
-            purchase.unlinkedItemCount,
-            "# item to match",
-            "# items to match",
-          )
-        : purchase.missingCoverCount > 0
-          ? count(
-              purchase.missingCoverCount,
-              "# photo missing",
-              "# photos missing",
-            )
-          : openGapCount > 0
-            ? count(openGapCount, "# detail missing", "# details missing")
-            : purchase.stage === "settled" && "Payment matches";
+      : count(
+          purchase.unlinkedItemCount,
+          "# item to match",
+          "# items to match",
+        ) ||
+        count(
+          purchase.missingCoverCount,
+          "# photo missing",
+          "# photos missing",
+        ) ||
+        count(purchase.openGapCount, "# detail missing", "# details missing") ||
+        (next === "view" && purchase.stage === "settled" && "Payment matches");
   const answer: Answer = {
     title:
       next === "review"
         ? "This order needs a check"
-        : next === "view" && openGapCount === 0
+        : isComplete(purchase)
           ? "This order is complete"
           : next === "view"
             ? "This order is in Cubby"
@@ -1044,22 +1041,18 @@ function orderListAnswer(info: PageInfo, open: Open): Answer {
         ? "Every order here is in Cubby"
         : `${diff.recordedCount} of ${diff.visibleCount} orders here are in Cubby`,
     detail: name ?? "Open an order to save it.",
-    facts: diff
-      ? [
-          diff.gapCount > 0 &&
-            count(
-              diff.gapCount,
-              "# order is missing details",
-              "# orders are missing details",
-            ),
-          diff.heldCount > 0 &&
-            count(
-              diff.heldCount,
-              "# receipt needs a check",
-              "# receipts need a check",
-            ),
-        ]
-      : [],
+    facts: diff && [
+      count(
+        diff.gapCount,
+        "# order is missing details",
+        "# orders are missing details",
+      ),
+      count(
+        diff.heldCount,
+        "# receipt needs a check",
+        "# receipts need a check",
+      ),
+    ],
     link: target ? open("/" + target, `Open ${name} in Cubby`) : null,
   };
   if (!vendorAccount || (diff && !diff.missingCount && !diff.gapCount))
@@ -1241,7 +1234,7 @@ let note:
       shortcode?: string | null;
     })
   | null = null;
-const actionNote = (info: PageInfo): Note | null =>
+const actionNote = (info: PageInfo) =>
   note?.url === info.url && note.connKey === info.connKey ? note : null;
 
 /** Lets go of what the last page was doing. */
@@ -1832,6 +1825,8 @@ type ActivityRow = {
   title: string;
   href: string | null;
   outcome: string;
+  /** About the open page, whose answer already says it. */
+  own: boolean;
   problem?: boolean;
   facts?: (string | null | undefined)[];
   /** A parcel check that stopped, to run again. */
@@ -1862,6 +1857,8 @@ function activityRows(
   session: SessionState,
 ): ActivityRow[] {
   const at = (path: string) => new URL(path, origin).href;
+  const { purchase, product, recipe, orderStatus } = page?.context ?? {};
+  const shown = [purchase, product, recipe, page && actionNote(page)];
   const saved = state.activity.map((record) => {
     const { entityShortcode: shortcode, orderId, retryOrigin } = record;
     return {
@@ -1873,6 +1870,9 @@ function activityRows(
           ? at("/search?q=" + encodeURIComponent(orderId))
           : null,
       outcome: outcomeLabel(record),
+      own: shortcode
+        ? shown.some((entry) => entry?.shortcode === shortcode)
+        : orderStatus === "held" && orderId === page?.detected?.orderId,
       problem: isProblem(record),
       facts: [
         shortDate(record.at),
@@ -1895,6 +1895,7 @@ function activityRows(
       at: run.startedAt,
       title: run.targetLabel,
       href: at(run.runUrl),
+      own: run === pageRun(session),
       outcome: isRunning(run)
         ? status?.pendingIntervention
           ? "Needs you"
@@ -1923,15 +1924,10 @@ function renderRecent(state: ExtensionState, session: SessionState) {
   byId("captures").replaceChildren(...rows.map(activityRow));
   byId("captures-empty").hidden = rows.length > 0;
   const [first] = rows;
-  const label = first && `${first.outcome} · ${first.title}`;
+  const label =
+    first && !first.own ? `Last: ${first.outcome} · ${first.title}` : "";
   byId("latest-activity").replaceChildren(
-    label
-      ? first.href
-        ? link(first.href, label)
-        : label
-      : connKey
-        ? "Nothing saved yet"
-        : "",
+    label && first?.href ? link(first.href, label) : label,
   );
 }
 

@@ -1391,7 +1391,7 @@ async function handle(
       return true;
     }
     case "waiting-site":
-      return waitingSite();
+      return waitingSite(request.except);
     case "check-now":
       await runnerReady;
       return request.grantId ? runAgentCommands(1, request) : null;

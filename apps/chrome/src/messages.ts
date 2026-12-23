@@ -80,7 +80,7 @@ export type WorkerRequest =
       expectedGrantId?: string;
     }
   | { type: "open-url-tab"; url: string }
-  | { type: "waiting-site" }
+  | { type: "waiting-site"; except: string | null }
   | { type: "sync-config" }
   | {
       type: "check-now";
