@@ -418,7 +418,7 @@ export function buildClairicRequest(args: {
     }
   }
   const images = args.images?.length
-    ? validateEmbeddedImages(args.images, "Clairic")
+    ? validateEmbeddedImages(args.images, { label: "Clairic", maxImages: 4 })
     : undefined;
   const request: ClairicRequest = {
     state: args.state,

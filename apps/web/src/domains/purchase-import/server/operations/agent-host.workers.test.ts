@@ -1656,7 +1656,7 @@ describe("coordinator idle settlement", () => {
     // remote subscriber_credit, google_credit, and paid 401 recorded 3 failed rows.
     // Note: pi-durable retry settings only retry retryable errors; 401 stops after 1 round.
     expect(nonFunding401.usageEvents).toEqual([
-      { provider: "anthropic", model: "claude-sonnet-5-5", status: "failed" },
+      { provider: "anthropic", model: "claude-sonnet-5-6", status: "failed" },
       {
         provider: "google-ai-studio",
         model: "gemini-4-carbon",
@@ -1677,7 +1677,7 @@ describe("coordinator idle settlement", () => {
       ),
     );
     expect(paid403BalanceEmpty.usageEvents).toEqual([
-      { provider: "anthropic", model: "claude-sonnet-5-5", status: "failed" },
+      { provider: "anthropic", model: "claude-sonnet-5-6", status: "failed" },
       {
         provider: "google-ai-studio",
         model: "gemini-4-carbon",

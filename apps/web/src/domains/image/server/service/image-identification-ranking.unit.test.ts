@@ -56,7 +56,7 @@ describe("visual identification coverage", () => {
   it("records a compared-but-rejected search apart from a missing reference", async () => {
     const result = await evaluate(
       [candidate("PRD-4K7M", "https://example.test/a.jpg")],
-      [0, null],
+      [null],
     );
     expect(result).toMatchObject({
       outcome: "no_match",
@@ -71,13 +71,37 @@ describe("visual identification coverage", () => {
         candidate("PRD-4K7M", null),
         candidate("PRD-4K7N", "https://example.test/b.jpg"),
       ],
-      [0, 0],
+      [0],
     );
     expect(result.outcome).toBe("suggestions");
     expect(result.candidates.map((entry) => entry.productId)).toEqual([
       "PRD-4K7N",
     ]);
     expect(result.coverage).toEqual({ retrieved: 2, referenced: 1 });
+  });
+
+  // The model answers by position, so a dropped reference must not shift Products.
+  it("keeps each answer on its own Product when a reference can't be read", async () => {
+    const result = await evaluateVisualProductCandidates({
+      source,
+      candidates: ["PRD-4K7M", "PRD-4K7N", "PRD-4K7P"].map((code) =>
+        candidate(code, `https://example.test/${code}.jpg`),
+      ),
+      decide: async ({ choices }) => {
+        expect(choices).toEqual([
+          "Image 2: Synthetic PRD-4K7N",
+          "Image 3: Synthetic PRD-4K7P",
+        ]);
+        return choice(1);
+      },
+      loadImage: async (url) => {
+        if (url.includes("PRD-4K7M")) throw new Error("Synthetic bad image");
+        return source;
+      },
+    });
+    expect(result.candidates.map((entry) => entry.productId)).toEqual([
+      "PRD-4K7P",
+    ]);
   });
 
   it("explains the retained coverage without claiming an exhaustive search", () => {

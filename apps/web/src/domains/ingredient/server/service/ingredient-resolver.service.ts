@@ -61,7 +61,8 @@ const log = createLogger("ingredient-resolver");
 const AUTO_LINK_THRESHOLD = 0.9;
 const ESCALATE_MIN_THRESHOLD = 0.4;
 const SUB_RECIPE_AUTO_LINK_THRESHOLD = 0.9;
-const DEFAULT_ESCALATION_MODEL: SupportedDecisionModel = "@cf/cloudflare/clef";
+const DEFAULT_ESCALATION_MODEL: SupportedDecisionModel =
+  "@cf/cloudflare/clef-2";
 const MAX_MERGE_CANDIDATES = INGREDIENT_MERGE_FEATURE.selection.maxCandidates;
 const MAX_SUB_RECIPE_CANDIDATES = 10;
 
@@ -228,7 +229,7 @@ export interface ResolveIngredientLinesOptions {
   owner?: AiCallOwner;
   /** Explicitly toggle AI gates (defaults to true whenever `owner` is supplied). */
   enableAi?: boolean;
-  /** Override Stage 2 escalation model (defaults to `@cf/cloudflare/clef`). */
+  /** Override Stage 2 escalation model (defaults to `@cf/cloudflare/clef-2`). */
   escalationModel?: SupportedDecisionModel;
   /** Optional cookbook cross-reference context (prefer same-book matches first). */
   cookbookContext?: ResolverCookbookContext;
@@ -991,7 +992,7 @@ async function resolveStage2HybridMerge(
  * - **Stage 2 (Hybrid lexical + semantic shortlist -> batched `typesafe/jev` merge gate)**:
  *   Retrieves top-20 lexical + Vectorize `@cf/google/embeddinggemma-2` candidates,
  *   auto-links at `p >= 0.90` (safely appending distinct `surfaceName` as alias),
- *   escalates once for `0.40 <= p < 0.90` to `@cf/cloudflare/clef` (or configured
+ *   escalates once for `0.40 <= p < 0.90` to `@cf/cloudflare/clef-2` (or configured
  *   escalation model), and otherwise creates a clean canonical `Ingredient`.
  * - **Alternates**: Resolves `items.slice(1)` for `items_relation === "alternate"`
  *   in the same batched passes.

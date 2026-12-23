@@ -697,7 +697,7 @@ describe("createCubbyGatewayFetch", () => {
       expectedAlias: null,
     },
     {
-      modelId: "claude-sonnet-5-5" as const,
+      modelId: "claude-sonnet-5-6" as const,
       funding: "subscriber_credit" as const,
       expectedPath: "/anthropic/v1/messages",
       expectedAlias: "subscriber-credit",

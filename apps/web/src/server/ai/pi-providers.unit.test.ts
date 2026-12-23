@@ -158,8 +158,8 @@ it("advances past a credit attempt the egress object refuses from its recorded r
 describe("a ladder that keeps the requested tier on every source", () => {
   it.each([
     ["gpt-6-luna", "claude-haiku-5-5"],
-    ["gpt-6.1-terra", "claude-sonnet-5-5"],
-    ["gpt-6.1-sol", "claude-sonnet-5-5"],
+    ["gpt-6.1-terra", "claude-sonnet-5-6"],
+    ["gpt-6.1-sol", "claude-sonnet-5-6"],
   ] as const)("funds %s as %s on Claude credit", async (requested, credit) => {
     const attempts: string[] = [];
     const local: boolean[] = [];
@@ -216,9 +216,9 @@ describe("a ladder that keeps the requested tier on every source", () => {
       ["openai:openai_credit:gpt-6-luna"],
     ],
     [
-      "claude-sonnet-5-5",
+      "claude-sonnet-5-6",
       { mode: "pinned", funding: "included" },
-      ["anthropic:subscriber_credit:claude-sonnet-5-5"],
+      ["anthropic:subscriber_credit:claude-sonnet-5-6"],
     ],
     [
       "gpt-6-luna",
@@ -265,7 +265,7 @@ it.each([
   },
   {
     route: "anthropic",
-    modelId: "claude-sonnet-5-5",
+    modelId: "claude-sonnet-5-6",
     fundingOrder: ["subscriber_credit", "paid"],
   },
   {
@@ -340,7 +340,7 @@ const anthropicStart = {
     type: "message",
     role: "assistant",
     content: [],
-    model: "claude-sonnet-5-5",
+    model: "claude-sonnet-5-6",
     stop_reason: null,
     usage: { input_tokens: 100, output_tokens: 0 },
   },
@@ -539,7 +539,7 @@ it("discards a partial tool call before falling through both included funding ro
   ]);
   expect(refused).toEqual([
     "gpt-6.1-sol",
-    "claude-sonnet-5-5",
+    "claude-sonnet-5-6",
     "gpt-6.1-sol",
     "gemini-4-carbon",
   ]);
@@ -705,7 +705,7 @@ it("sends PDF user content and nested tool results as Anthropic documents", asyn
     return anthropicStream(anthropicDone);
   }))
     models.setProvider(provider);
-  const model = models.getModel("anthropic", "claude-sonnet-5-5");
+  const model = models.getModel("anthropic", "claude-sonnet-5-6");
   if (!model) throw new Error("Missing Sonnet");
   const pdf = {
     type: "image",
@@ -1052,7 +1052,7 @@ describe("cubbyPiClassifierProviders", () => {
     const clef = models.getModelOfType(
       "classifier",
       "workers-ai",
-      "@cf/cloudflare/clef",
+      "@cf/cloudflare/clef-2",
     );
     const clefFlash = models.getModelOfType(
       "classifier",
@@ -1195,7 +1195,7 @@ describe("typed ChatAttemptOutcome and direct routing", () => {
     ]);
     expect(chatAttemptOutcome(result)).toEqual({
       route: "anthropic",
-      model: "claude-sonnet-5-5",
+      model: "claude-sonnet-5-6",
       funding: "subscriber_credit",
       status: 500,
       refusal: null,
@@ -1360,7 +1360,7 @@ describe("typed ChatAttemptOutcome and direct routing", () => {
       { policy: { mode: "direct", funding: "subscriber_credit" } },
     ))
       lateModels.setProvider(provider);
-    const sonnet = lateModels.getModel("anthropic", "claude-sonnet-5-5");
+    const sonnet = lateModels.getModel("anthropic", "claude-sonnet-5-6");
     if (!sonnet) throw new Error("Missing Sonnet");
     const lateRefusal = await lateModels.completeSimple(
       sonnet,

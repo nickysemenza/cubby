@@ -147,7 +147,10 @@ describe("runDecisionChoice", () => {
   });
 
   it.each<{ images: DecisionImage[]; error: RegExp }>([
-    { images: Array(5).fill("data:image/png;base64,AAAA"), error: /at most 4/ },
+    {
+      images: Array(10).fill("data:image/png;base64,AAAA"),
+      error: /at most 9/,
+    },
     { images: ["https://example.com/image.png"], error: /embedded/ },
     { images: ["data:image/gif;base64,AAAA"], error: /embedded/ },
     { images: ["data:image/png;base64,AA=A"], error: /invalid base64/ },
@@ -206,8 +209,8 @@ describe("runDecisionChoice", () => {
     });
     const body = JSON.parse(String(fetch.mock.calls[0]?.[1]?.body));
     expect(body).toMatchObject({
-      model: "@cf/cloudflare/clef",
-      input: { model: "clef", images },
+      model: "@cf/cloudflare/clef-2",
+      input: { model: "clef-2", images },
     });
   });
 
@@ -504,7 +507,7 @@ describe("runDecisionChoice", () => {
 
   it.each([
     { model: "typesafe/jev" as const, selector: undefined },
-    { model: "@cf/cloudflare/clef" as const, selector: "clef" },
+    { model: "@cf/cloudflare/clef-2" as const, selector: "clef-2" },
     { model: "@cf/cloudflare/clef-flash" as const, selector: "clef-flash" },
   ])(
     "passes the selected $model through shared egress",
@@ -562,7 +565,7 @@ describe("runDecisionChoice", () => {
 
   it.each([
     "typesafe/jev",
-    "@cf/cloudflare/clef",
+    "@cf/cloudflare/clef-2",
     "@cf/cloudflare/clef-flash",
   ] as const)(
     "refuses an included-only %s request before gateway transmission",
@@ -789,7 +792,7 @@ describe("runDecisionChoice", () => {
     await expect(
       request({
         ...base,
-        decisionModel: "@cf/cloudflare/clef",
+        decisionModel: "@cf/cloudflare/clef-2",
         choices: ["one"],
       }),
     ).rejects.toThrow("Decision model returned an invalid choice response.");
@@ -811,7 +814,7 @@ describe("runDecisionChoice", () => {
     }[] = [];
     await request({
       ...base,
-      decisionModel: "@cf/cloudflare/clef",
+      decisionModel: "@cf/cloudflare/clef-2",
       choices: ["one"],
       onTokenUsage: (usage) => tokens.push(usage),
     });
@@ -833,7 +836,7 @@ describe("runDecisionChoice", () => {
       return sent.length === 1
         ? new Response("Rate limited", { status: 429 })
         : Response.json(
-            model === "@cf/cloudflare/clef" ? answer : { result: answer },
+            model === "@cf/cloudflare/clef-2" ? answer : { result: answer },
           );
     });
     await Promise.all([
@@ -858,7 +861,9 @@ describe("runDecisionChoice", () => {
       sent.push(sentModel(init));
       const answer = answerFor("c0", { c0: 0.9, c1: 0.05, none: 0.05 });
       return Response.json(
-        sentModel(init) === "@cf/cloudflare/clef" ? answer : { result: answer },
+        sentModel(init) === "@cf/cloudflare/clef-2"
+          ? answer
+          : { result: answer },
       );
     });
     const input = {
@@ -880,7 +885,7 @@ describe("runDecisionChoice", () => {
     const sent: string[] = [];
     vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
       sent.push(sentModel(init));
-      const clef = sentModel(init) === "@cf/cloudflare/clef";
+      const clef = sentModel(init) === "@cf/cloudflare/clef-2";
       return Response.json(
         clef
           ? answerFor("c1", { c0: 0.05, c1: 0.9, none: 0.05 })
@@ -894,7 +899,7 @@ describe("runDecisionChoice", () => {
       choices: ["red", "blue"],
     };
     const jev = { ...input, decisionModel: "typesafe/jev" as const };
-    const clef = { ...input, decisionModel: "@cf/cloudflare/clef" as const };
+    const clef = { ...input, decisionModel: "@cf/cloudflare/clef-2" as const };
     expect((await request(jev)).selectedIndex).toBe(0);
     expect((await request(clef)).selectedIndex).toBe(1);
     expect((await request(jev)).selectedIndex).toBe(0);
@@ -1233,7 +1238,7 @@ describe("runDecisionChoices", () => {
       allowNone: false,
       decisionModel:
         index === 65
-          ? ("@cf/cloudflare/clef" as const)
+          ? ("@cf/cloudflare/clef-2" as const)
           : ("typesafe/jev" as const),
     }));
     expect(await runDecisionChoices(inputs)).toHaveLength(66);
@@ -1244,7 +1249,7 @@ describe("runDecisionChoices", () => {
     ).toEqual([64, 1]);
     expect(
       requests
-        .filter(({ model }) => model === "@cf/cloudflare/clef")
+        .filter(({ model }) => model === "@cf/cloudflare/clef-2")
         .map(({ count }) => count),
     ).toEqual([1]);
   });
@@ -1261,7 +1266,7 @@ describe("shared-image decision batches", () => {
     vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
       count++;
       const { model, input } = JSON.parse(String(init?.body));
-      expect(model).toBe("@cf/cloudflare/clef");
+      expect(model).toBe("@cf/cloudflare/clef-2");
       expect(input.images).toEqual([{ content_type: "image/png", base64 }]);
       expect(Object.keys(input.questions)).toHaveLength(2);
       return Response.json({
@@ -1318,7 +1323,7 @@ describe("shared-image decision batches", () => {
       ...base,
       subject,
       choices: ["one"],
-      decisionModel: "@cf/cloudflare/clef" as const,
+      decisionModel: "@cf/cloudflare/clef-2" as const,
     });
     const results = await runDecisionChoices([
       { ...make("first"), images: ["data:image/png;base64,AAAA"] },
@@ -1471,7 +1476,7 @@ describe("Clairic enum decision path", () => {
           },
         },
       });
-      expect(sent[0]?.model).not.toContain("clef");
+      expect(sent[0]?.model).not.toContain("clef-2");
       expect(sent[0]?.input).not.toHaveProperty("questions");
 
       // Null and high p_null answers abstain with null probability and low confidence.

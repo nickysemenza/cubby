@@ -132,7 +132,7 @@ it("reports the answering model to the caller", async () => {
         ...target,
         complete: async (context, options) => ({
           ...(await target.complete(context, options)),
-          model: "claude-sonnet-5-5",
+          model: "claude-sonnet-5-6",
         }),
       };
     },
@@ -150,9 +150,9 @@ it("reports the answering model to the caller", async () => {
     },
     answering,
   );
-  expect(answered).toEqual(["claude-sonnet-5-5"]);
+  expect(answered).toEqual(["claude-sonnet-5-6"]);
   expect(raw).toHaveLength(1);
-  expect(JSON.parse(raw[0]!)).toMatchObject({ model: "claude-sonnet-5-5" });
+  expect(JSON.parse(raw[0]!)).toMatchObject({ model: "claude-sonnet-5-6" });
 });
 
 // Regression: answers stored under one output schema replayed indefinitely
@@ -332,7 +332,7 @@ it("reports a laddered failure against its answering model, not a recovered refu
           content: [],
           api: "anthropic-messages" as const,
           provider: "anthropic",
-          model: "claude-sonnet-5-5",
+          model: "claude-sonnet-5-6",
           timestamp: Date.now(),
           usage: {
             input: 0,
@@ -385,7 +385,7 @@ it("reports a laddered failure against its answering model, not a recovered refu
     ports,
   );
   await expect(failure).rejects.toThrow(
-    /model: claude-sonnet-5-5, provider: anthropic.*: Synthetic invalid answer; recovered refusals: 429/u,
+    /model: claude-sonnet-5-6, provider: anthropic.*: Synthetic invalid answer; recovered refusals: 429/u,
   );
 });
 
@@ -795,7 +795,7 @@ describe("runStructuredFeature repair", () => {
 
     const overridden = {
       ...PRODUCT_IDENTIFICATION_FEATURE,
-      model: "claude-sonnet-5-5" as const,
+      model: "claude-sonnet-5-6" as const,
     };
     expect(
       planStructuredRun(overridden, {

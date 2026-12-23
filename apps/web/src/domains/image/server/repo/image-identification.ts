@@ -8,6 +8,7 @@ import {
   IMAGE_IDENTIFICATION_MODEL,
   IMAGE_IDENTIFICATION_PROMPT_REVISION,
   IMAGE_IDENTIFICATION_RESULT_SCHEMA_REVISION,
+  READABLE_IMAGE_IDENTIFICATION_MODELS,
   type ImageIdentificationResult,
 } from "@cubby/schemas/image-identification";
 import {
@@ -61,6 +62,7 @@ type RetainedIdentification = {
 async function loadCurrentIdentifications(
   db: Database | DrizzleTransaction,
   scope: SQL,
+  models: readonly string[] = READABLE_IMAGE_IDENTIFICATION_MODELS,
 ) {
   const rows = await unwrapDb(db)
     .select({
@@ -82,7 +84,7 @@ async function loadCurrentIdentifications(
         eq(aiAnalysis.entityKind, "image"),
         eq(aiAnalysis.feature, "image-identification"),
         eq(aiAnalysis.provider, "cloudflare"),
-        eq(aiAnalysis.model, IMAGE_IDENTIFICATION_MODEL),
+        inArray(aiAnalysis.model, [...models]),
         eq(
           aiAnalysis.promptVersion,
           String(IMAGE_IDENTIFICATION_PROMPT_REVISION),
@@ -146,6 +148,17 @@ export async function readImageIdentification(
   imageId: ImageId,
 ) {
   const rows = await loadCurrentIdentifications(db, eq(image.id, imageId));
+  return rows.values().next().value ?? null;
+}
+
+/** Only the current model's answer can stand in for running it again. */
+export async function readReusableImageIdentification(
+  db: Database,
+  imageId: ImageId,
+) {
+  const rows = await loadCurrentIdentifications(db, eq(image.id, imageId), [
+    IMAGE_IDENTIFICATION_MODEL,
+  ]);
   return rows.values().next().value ?? null;
 }
 

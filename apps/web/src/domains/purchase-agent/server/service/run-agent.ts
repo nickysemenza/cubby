@@ -118,7 +118,11 @@ import {
 import { readPiModelUsage } from "./model-usage";
 import { readCodeExtension } from "./read-code";
 import { RunSettlement, SETTLEMENT_POLL_MS } from "./run-settlement";
-import { readRunTracing, recordWorkerTrace } from "./run-tracing";
+import {
+  identifyCubbyTool,
+  readRunTracing,
+  recordWorkerTrace,
+} from "./run-tracing";
 import { renderSignal } from "./signals";
 import { createSnapshotStream } from "./snapshot-stream";
 import { CLAIM_IMPORT_WORK_TOOL } from "./tool-protocol";
@@ -633,6 +637,9 @@ export class PurchaseImportRunAgent
           : "PurchaseImportRunAgent";
       },
       conversationId: () => this.identity()?.runId ?? this.name,
+      identifyTool: identifyCubbyTool,
+      // Keeps the name of a call that a restart interrupts.
+      state: this.ctx.storage.kv,
       attributes: () => ({
         "cubby.run.id": this.identity()?.runId,
         "cubby.run.kind": this.identity()?.purpose,

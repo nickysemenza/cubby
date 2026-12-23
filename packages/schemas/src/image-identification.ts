@@ -1,7 +1,12 @@
 import { z } from "zod";
 import { productShortcode } from "./identifier-fields";
 
-export const IMAGE_IDENTIFICATION_MODEL = "@cf/cloudflare/clef";
+export const IMAGE_IDENTIFICATION_MODEL = "@cf/cloudflare/clef-2";
+/** Models whose stored suggestions stay readable. New work runs the current one. */
+export const READABLE_IMAGE_IDENTIFICATION_MODELS = [
+  IMAGE_IDENTIFICATION_MODEL,
+  "@cf/cloudflare/clef",
+] as const;
 export const IMAGE_IDENTIFICATION_PROMPT_REVISION = 3;
 export const IMAGE_IDENTIFICATION_RESULT_SCHEMA_REVISION = 3;
 

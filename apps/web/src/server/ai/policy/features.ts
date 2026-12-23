@@ -235,7 +235,7 @@ export const SUB_RECIPE_MATCH_FEATURE = defineFeature({
   promptVersion: "2026-12-05.1",
 }) satisfies AiDecisionFeature;
 
-/** Pre-extraction spine/section triage for cookbook extraction (`typesafe/jev` -> `@cf/cloudflare/clef`). */
+/** Pre-extraction spine/section triage for cookbook extraction (`typesafe/jev` -> `@cf/cloudflare/clef-2`). */
 export const COOKBOOK_SECTION_TRIAGE_FEATURE = defineFeature({
   prompt: cookbookSectionTriagePrompt,
   choices: COOKBOOK_SECTION_CLASSES,
@@ -299,7 +299,7 @@ export const BROWSER_CLIP_CLASSIFY_FEATURE = defineFeature({
   promptVersion: "2026-12-15.1",
 }) satisfies AiDecisionFeature;
 
-/** Clef-flash hero-photo selector for staged browser clip candidate images (`@cf/cloudflare/clef-flash` -> `@cf/cloudflare/clef`). */
+/** Clef-flash hero-photo selector for staged browser clip candidate images (`@cf/cloudflare/clef-flash` -> `@cf/cloudflare/clef-2`). */
 export const BROWSER_HERO_PHOTO_PICK_FEATURE = defineFeature({
   feature: "browser-hero-photo-pick",
   tier: "decision",
@@ -329,7 +329,7 @@ export const COOKBOOK_IMAGE_TRIAGE_FEATURE = {
   model: "classifier:gpt-6-luna" as const,
 } satisfies AiDecisionFeature;
 
-/** Post-extraction chunk QA gate for cookbook extraction (`typesafe/jev` -> `@cf/cloudflare/clef`). */
+/** Post-extraction chunk QA gate for cookbook extraction (`typesafe/jev` -> `@cf/cloudflare/clef-2`). */
 export const COOKBOOK_CHUNK_QA_FEATURE = defineFeature({
   prompt: cookbookChunkQaPrompt,
   choices: COOKBOOK_QA_VERDICTS,

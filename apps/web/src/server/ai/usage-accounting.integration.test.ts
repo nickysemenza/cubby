@@ -108,7 +108,7 @@ function stubInferenceFetch(inference: typeof fetch) {
           },
           "cloudflare-workers-ai": {
             models: {
-              "@cf/cloudflare/clef": { cost: decisionCost },
+              "@cf/cloudflare/clef-2": { cost: decisionCost },
               "@cf/google/embeddinggemma-2": {
                 cost: { input: 0.012, output: 0 },
               },
@@ -142,7 +142,7 @@ describe("AiUsage accounting", () => {
       billingReason: "standard",
     },
     {
-      model: "@cf/cloudflare/clef" as const,
+      model: "@cf/cloudflare/clef-2" as const,
       provider: "cloudflare",
       billingReason: "included",
     },

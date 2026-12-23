@@ -249,8 +249,8 @@ export default {
         "cloudflare-workers-ai": {
           id: "cloudflare-workers-ai",
           models: {
-            "@cf/cloudflare/clef": {
-              id: "@cf/cloudflare/clef",
+            "@cf/cloudflare/clef-2": {
+              id: "@cf/cloudflare/clef-2",
               cost: { input: 0.5, output: 0 },
               limit: { context: 10_000, input: 9_000, output: 0 },
             },
@@ -275,7 +275,7 @@ export default {
     const feature = requestFeature(request);
     if (
       url.pathname === "/workers-ai/run/typesafe/jev" ||
-      url.pathname === "/workers-ai/run/@cf/cloudflare/clef"
+      url.pathname === "/workers-ai/run/@cf/cloudflare/clef-2"
     ) {
       const choice = jevChoice(feature, await request.json());
       calls.push({
@@ -284,7 +284,7 @@ export default {
         model: url.pathname.slice("/workers-ai/run/".length),
       });
       return Response.json(
-        url.pathname.endsWith("/run/@cf/cloudflare/clef")
+        url.pathname.endsWith("/run/@cf/cloudflare/clef-2")
           ? choice.response
           : { result: choice.response },
       );

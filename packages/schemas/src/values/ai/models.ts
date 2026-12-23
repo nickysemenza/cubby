@@ -39,13 +39,13 @@ export const CHAT_PROVIDERS = {
     protocol: "messages",
     models: {
       fast: "claude-haiku-5-5",
-      standard: "claude-sonnet-5-5",
-      quality: "claude-sonnet-5-5",
+      standard: "claude-sonnet-5-6",
+      quality: "claude-sonnet-5-6",
     },
     paidEndpoint: ["v1/messages", "messages"],
     unifiedModelAliases: {
       "claude-haiku-5-5": "claude-haiku-5.5",
-      "claude-sonnet-5-5": "claude-sonnet-5.5",
+      "claude-sonnet-5-6": "claude-sonnet-5.6",
     },
   },
   "google-ai-studio": {
@@ -235,6 +235,16 @@ export const AI_MODELS = {
     gatewayProvider: "workers-ai",
     vision: false,
   },
+  "@cf/cloudflare/clef-2": {
+    role: "decision",
+    provider: "cloudflare",
+    catalogProvider: "cloudflare-workers-ai",
+    gatewayProvider: "workers-ai",
+    selector: "clef-2",
+    vision: true,
+    neuronsPerMillionInputTokens: 21_818,
+  },
+  // Nothing routes here now. Stored questions and usage rows still name it.
   "@cf/cloudflare/clef": {
     role: "decision",
     provider: "cloudflare",
@@ -418,7 +428,7 @@ export const DECISION_MODEL = "typesafe/jev" satisfies SupportedDecisionModel;
  * questions that carry images; text decisions always use {@link DECISION_MODEL}.
  */
 export const VISION_DECISION_MODEL =
-  "@cf/cloudflare/clef" satisfies SupportedDecisionModel;
+  "@cf/cloudflare/clef-2" satisfies SupportedDecisionModel;
 
 /** Fast low-cost Workers AI vision classifier (`@cf/cloudflare/clef-flash`). */
 export const FAST_VISION_DECISION_MODEL =

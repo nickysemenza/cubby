@@ -43,6 +43,7 @@ const PROVIDER_LIST_COSTS: Partial<Record<AiModelId, ModelCost>> = {
   // https://aistudio.google.com/docs/pricing#gemini-decision-2
   "gemini-decision-1": { input: 0.1, output: 0 },
   "gemini-decision-2": { input: 0.1, output: 0 },
+  "@cf/cloudflare/clef-2": { input: 0.24, output: 0 },
   "@cf/cloudflare/clef-flash": { input: 0.038, output: 0 },
   "@cf/cloudflare/clairic-flash": { input: 0.1, output: 0 },
   "@cf/cloudflare/clairic": { input: 0.24, output: 0 },

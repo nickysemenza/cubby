@@ -888,9 +888,9 @@ describe("runProviderGateway paid chat routing", () => {
     [
       "anthropic",
       "v1/messages?beta=true",
-      "claude-sonnet-5-5",
+      "claude-sonnet-5-6",
       "messages?beta=true",
-      "claude-sonnet-5.5",
+      "claude-sonnet-5.6",
     ],
   ])(
     "translates %s %s to its registered paid path",
@@ -924,7 +924,7 @@ describe("runProviderGateway paid chat routing", () => {
 
   it("rejects a paid route whose model belongs to another provider", async () => {
     await expect(
-      dispatch("openai", "responses", "claude-sonnet-5-5"),
+      dispatch("openai", "responses", "claude-sonnet-5-6"),
     ).rejects.toThrow(
       "Paid gateway model does not match its declared provider",
     );

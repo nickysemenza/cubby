@@ -1727,7 +1727,7 @@ describe("suggestFields with Clairic enum decision models", () => {
     expect(description).toContain("Gemini Decisions");
     expect(description).toContain("OpenAI Decisions");
     expect(description).not.toContain("typesafe/jev");
-    expect(description).not.toContain("@cf/cloudflare/clef");
+    expect(description).not.toContain("@cf/cloudflare/clef-2");
     expect(description).not.toContain("classifier:gpt-6-luna");
   });
 

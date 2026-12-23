@@ -244,7 +244,7 @@ it("never transmits paid frontier calls under the replay guard", async () => {
         "cf-aig-byok-alias": "subscriber-credit",
         "cf-aig-no-wholesale": "true",
       },
-      body: JSON.stringify({ model: "claude-sonnet-5-5" }),
+      body: JSON.stringify({ model: "claude-sonnet-5-6" }),
     }),
     { ...env, EVAL_BUDGET_URL: "http://127.0.0.1:9/synthetic" },
   );
@@ -416,7 +416,7 @@ it("admits authorized paid calls while retaining earlier full-window reservation
     new Request("https://model.test/anthropic/v1/messages", {
       method: "POST",
       headers: { "x-cubby-inference-funding": "paid" },
-      body: JSON.stringify({ model: "claude-sonnet-5-5" }),
+      body: JSON.stringify({ model: "claude-sonnet-5-6" }),
     }),
     peer.gatewayEnv,
   );

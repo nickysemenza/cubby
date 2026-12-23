@@ -14,12 +14,13 @@ import {
 import {
   IDENTIFICATION_RENDITION_EDGE,
   MAX_IDENTIFICATION_RENDITION_BYTES,
+  MAX_REFERENCE_RENDITION_BYTES,
 } from "~/domains/image-processing/server/service/cloud-limits";
 import { fetchAnalysisRendition } from "~/domains/image/server/repo/analysis-rendition";
 import {
   imageIdentificationCandidates,
   imageIdentificationCategories,
-  readImageIdentification,
+  readReusableImageIdentification,
   getVerifiedImageRendition,
 } from "~/domains/image/server/repo/image-identification";
 import { inspectImageFile } from "~/domains/image/server/repo/image-integrity";
@@ -59,20 +60,19 @@ import { findLexicalSearchCandidates } from "~/server/generic/search/service/sea
 import { evaluateVisualProductCandidates } from "./image-identification-ranking";
 
 /**
- * Clef accepts embedded images only; bounded renditions keep four-image
- * requests small. Used for the subject and every candidate reference image.
+ * Clef accepts embedded images only; bounded renditions keep a comparison of
+ * the subject and its references within one request's 8 MiB.
  */
 async function readImageIdentificationRendition(
   url: string,
-  fetcher?: typeof fetch,
+  maxBytes = MAX_IDENTIFICATION_RENDITION_BYTES,
 ) {
   const bytes = await fetchAnalysisRendition({
     sourceUrl: url,
     renditionUrl: analysisImageUrl(url, IDENTIFICATION_RENDITION_EDGE),
     sourceKey: extractKeyFromUrl(url) ?? undefined,
     maxEdge: IDENTIFICATION_RENDITION_EDGE,
-    maxBytes: MAX_IDENTIFICATION_RENDITION_BYTES,
-    fetcher,
+    maxBytes,
   });
   const inspected = await inspectImageFile(bytes, "image/jpeg");
   if (inspected.detectedContentType !== "image/jpeg")
@@ -85,6 +85,10 @@ async function readImageIdentificationRendition(
   };
   return { bytes, inspected, media };
 }
+
+const loadReferenceImage = async (url: string) =>
+  (await readImageIdentificationRendition(url, MAX_REFERENCE_RENDITION_BYTES))
+    .media;
 
 /** No identity writes: immutable observations are adopted only by the fenced job completion. */
 export async function identifyOriginalImage(
@@ -138,7 +142,7 @@ export async function identifyOriginalImage(
     promptRevision: IMAGE_IDENTIFICATION_PROMPT_REVISION,
     resultSchemaRevision: IMAGE_IDENTIFICATION_RESULT_SCHEMA_REVISION,
   });
-  const retained = await readImageIdentification(db, input.imageId);
+  const retained = await readReusableImageIdentification(db, input.imageId);
   await recordImageDescriptionInput(db, {
     attemptId: input.attemptId,
     sourceHash: source.sha256,
@@ -252,8 +256,7 @@ export async function identifyOriginalImage(
         // what had a reference image.
         candidates: visualRoster.candidates,
         decide,
-        loadImage: async (url) =>
-          (await readImageIdentificationRendition(url)).media,
+        loadImage: loadReferenceImage,
         preRankedByVision: true,
       });
       return {
@@ -311,8 +314,7 @@ export async function identifyOriginalImage(
     source: original.media,
     candidates: roster.candidates,
     decide,
-    loadImage: async (url) =>
-      (await readImageIdentificationRendition(url)).media,
+    loadImage: loadReferenceImage,
   });
   return {
     result: imageIdentificationResult.parse({

@@ -2517,7 +2517,7 @@ describe("mail research admission", () => {
     },
     {
       provider: "anthropic",
-      model: "claude-sonnet-5-5",
+      model: "claude-sonnet-5-6",
       endpoint: "v1/messages",
     },
   ] as const)(

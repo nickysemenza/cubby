@@ -72,7 +72,7 @@ function catalog(): ProviderMap {
       "typesafe/jev": { input: 0.042, output: 0, cache_read: 0 },
     }),
     "cloudflare-workers-ai": provider("cloudflare-workers-ai", {
-      "@cf/cloudflare/clef": { input: 0.24, output: 0 },
+      "@cf/cloudflare/clef-2": { input: 0.24, output: 0 },
     }),
     anthropic: provider("anthropic", {
       "claude-haiku-5-5": { input: 1, output: 5 },
@@ -108,17 +108,17 @@ describe("projectAiModelPricing", () => {
         model: "claude-haiku-5-5",
       })?.maxCostUsd,
     ).toBe(2.5);
-    expect(pricing["@cf/cloudflare/clef"]?.provider).toBe("cloudflare");
+    expect(pricing["@cf/cloudflare/clef-2"]?.provider).toBe("cloudflare");
   });
 
   it("leaves a model the catalog does not list unpriced, never free", () => {
-    expect(pricing["claude-sonnet-5-5"]).toEqual({
+    expect(pricing["claude-sonnet-5-6"]).toEqual({
       provider: "anthropic",
       cost: null,
       limit: null,
     });
     expect(
-      estimateAiUsageCost(pricing, "anthropic", "claude-sonnet-5-5", {
+      estimateAiUsageCost(pricing, "anthropic", "claude-sonnet-5-6", {
         inputTokens: 1000,
       }),
     ).toBeNull();
@@ -198,7 +198,7 @@ describe("projectAiModelPricing", () => {
     const providers = catalog();
     providers["cloudflare-workers-ai"]!.models["@cf/cloudflare/clairic-flash"] =
       {
-        ...providers["cloudflare-workers-ai"]!.models["@cf/cloudflare/clef"]!,
+        ...providers["cloudflare-workers-ai"]!.models["@cf/cloudflare/clef-2"]!,
         id: "@cf/cloudflare/clairic-flash",
         name: "@cf/cloudflare/clairic-flash",
         cost: { input: 0.12, output: 0 },
@@ -351,7 +351,7 @@ describe("estimateAiUsageCost", () => {
       }),
     ).toBeNull();
     expect(
-      estimateAiUsageCost(pricing, "typesafe", "@cf/cloudflare/clef", {
+      estimateAiUsageCost(pricing, "typesafe", "@cf/cloudflare/clef-2", {
         inputTokens: 1000,
       }),
     ).toBeNull();

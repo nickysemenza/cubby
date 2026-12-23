@@ -230,7 +230,7 @@ describe("cookbook-ai-transport.service", () => {
       expect(calls[0]?.usage.interactive).toBe(false);
     });
 
-    it("escalates probabilities in [0.40, 0.85] from typesafe/jev to @cf/cloudflare/clef", async () => {
+    it("escalates probabilities in [0.40, 0.85] from typesafe/jev to @cf/cloudflare/clef-2", async () => {
       const calls: DecisionChoiceArgs[] = [];
       const ports = createPorts({
         runDecisionChoice: vi.fn(async (args) => {
@@ -295,7 +295,7 @@ describe("cookbook-ai-transport.service", () => {
       expect(calls[0]?.usage.runId).toBe(SYNTHETIC_RUN_ID);
     });
 
-    it("falls back to @cf/cloudflare/clef-flash and then @cf/cloudflare/clef when primary fails, never typesafe/jev", async () => {
+    it("falls back to @cf/cloudflare/clef-flash and then @cf/cloudflare/clef-2 when primary fails, never typesafe/jev", async () => {
       const calls: DecisionChoiceArgs[] = [];
       const ports = createPorts({
         runDecisionChoice: vi.fn(async (args) => {
@@ -393,7 +393,7 @@ describe("cookbook-ai-transport.service", () => {
       titles: ["Roasted Carrots", "Herb Oil"],
     };
 
-    it("escalates ambiguous QA scores in [0.40, 0.85] from typesafe/jev to @cf/cloudflare/clef", async () => {
+    it("escalates ambiguous QA scores in [0.40, 0.85] from typesafe/jev to @cf/cloudflare/clef-2", async () => {
       const calls: DecisionChoiceArgs[] = [];
       const ports = createPorts({
         runDecisionChoice: vi.fn(async (args) => {

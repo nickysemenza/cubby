@@ -59,7 +59,7 @@ describe("gatewayFetch provider transport", () => {
         authorization: "Bearer placeholder",
         "content-length": "17",
       },
-      body: JSON.stringify({ model: "claude-sonnet-5-5" }),
+      body: JSON.stringify({ model: "claude-sonnet-5-6" }),
       signal: controller.signal,
     });
 
@@ -77,7 +77,7 @@ describe("gatewayFetch provider transport", () => {
       outbound,
     );
     expect(await sent?.json()).toEqual({
-      model: "anthropic/claude-sonnet-5.5",
+      model: "anthropic/claude-sonnet-5.6",
     });
     controller.abort();
     expect(sent?.signal.aborted).toBe(true);
@@ -179,7 +179,7 @@ describe("gatewayFetch transport selection", () => {
         `${gatewayBaseURL("anthropic")}/v1/messages`,
         {
           method: "POST",
-          body: JSON.stringify({ model: "claude-sonnet-5-5" }),
+          body: JSON.stringify({ model: "claude-sonnet-5-6" }),
         },
       ),
     ).rejects.toThrow(/allowance exhausted/);
@@ -403,7 +403,7 @@ describe("gatewayFetch response observation", () => {
       onResponse: (info) => observed.push(info),
     })(`${gatewayBaseURL("anthropic")}/v1/messages`, {
       method: "POST",
-      body: JSON.stringify({ model: "claude-sonnet-5-5" }),
+      body: JSON.stringify({ model: "claude-sonnet-5-6" }),
     });
 
     expect(observed).toEqual([
@@ -493,7 +493,7 @@ it("preserves sanitized provider headers through shared Gateway coordination", a
         "anthropic-beta": "synthetic-beta",
         "x-api-key": "synthetic-secret",
       },
-      body: JSON.stringify({ model: "claude-sonnet-5-5" }),
+      body: JSON.stringify({ model: "claude-sonnet-5-6" }),
     },
   );
   expect(await response.text()).toBe("synthetic stream");
