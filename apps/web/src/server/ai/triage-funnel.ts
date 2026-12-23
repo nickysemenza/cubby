@@ -13,11 +13,6 @@
 import type { RunId } from "@cubby/schemas/identifiers";
 import { sourceOccurrenceReviewState } from "@cubby/schemas/source-occurrence-fields";
 import { sourceTransactionRecordDisposition } from "@cubby/schemas/source-transaction-record-fields";
-import {
-  providerFor,
-  type SupportedChatModel,
-} from "@cubby/schemas/values/ai/models";
-import type { AiAvoidedUsage } from "@cubby/schemas/values/ai/pricing";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { inArray, sql } from "drizzle-orm";
@@ -36,7 +31,7 @@ import {
   type BankTriageJudge,
   type BankTriagePrompts,
 } from "~/server/ai/policy/triage-features";
-import { estimateAiUsageCostUsd } from "~/server/ai/pricing";
+import { runProduce } from "~/server/ai/produce-ledger";
 import { insertAnswer } from "~/server/ai/repo/model-answer";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import type { Database } from "~/server/db/database";
@@ -48,7 +43,6 @@ import { WorkDeferredError } from "~/server/errors/work-errors";
 
 export {
   DEFAULT_TRIAGE_MAX_COST_MICROS,
-  HIGH_CONFIDENCE_THRESHOLD,
   isAutoApplyEligible,
   NON_SPENDING_AUTO_APPLY_CAP_MINOR,
   SPENDING_AUTO_APPLY_CAP_MINOR,
@@ -57,7 +51,10 @@ export {
 /**
  * What one uncached fast-tier triage question is priced at before it runs:
  * a ~1k-token prompt and a short structured reply, rounded up. A live call
- * books its priced usage instead when the catalog can price it.
+ * books what its usage rows were charged instead, unless one has no price.
+ * Credit, plan and replayed calls charge nothing, so the ceiling does not
+ * bound them. A drain's cursor does: it passes each open head once, and a
+ * stored answer is never asked again.
  */
 const ESTIMATED_TRIAGE_CALL_COST_MICROS = 1_000;
 
@@ -125,7 +122,7 @@ export interface TriageFunnelPorts {
     costMicros: number;
     runId: RunId | null;
   }): Promise<void>;
-  /** One paid model call; `costMicros` is what it cost. */
+  /** One model call; `costMicros` is what it was charged. */
   call<T>(
     feature: TriageFeature<T>,
     subject: string,
@@ -205,39 +202,24 @@ function databasePorts(
       });
     },
     async call(feature, subject) {
-      const seen: { model?: SupportedChatModel; usage?: AiAvoidedUsage } = {};
-      const value = await runStructuredFeature(
-        feature,
-        feature.request(subject),
-        {
+      let model: string = feature.model;
+      const outcome = await runProduce(() =>
+        runStructuredFeature(feature, feature.request(subject), {
           db,
           operation: context.operation,
           runId: context.runId,
           ownAsk: true,
           interactive: false,
           onAnswered: (answered) => {
-            seen.model = answered;
+            model = answered;
           },
-          onUsage: (reported) => {
-            seen.usage = reported;
-          },
-        },
+        }),
       );
-      const answeredBy = seen.model ?? feature.model;
-      const usd = seen.usage
-        ? await estimateAiUsageCostUsd(
-            providerFor(answeredBy),
-            answeredBy,
-            seen.usage,
-          )
-        : null;
+      if (outcome.status === "failed") throw outcome.error;
       return {
-        value,
-        model: answeredBy,
-        costMicros:
-          usd === null
-            ? ESTIMATED_TRIAGE_CALL_COST_MICROS
-            : Math.ceil(usd * 1_000_000),
+        value: outcome.value,
+        model,
+        costMicros: outcome.costMicros ?? ESTIMATED_TRIAGE_CALL_COST_MICROS,
       };
     },
   };

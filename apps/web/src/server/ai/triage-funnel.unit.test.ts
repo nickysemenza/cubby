@@ -16,7 +16,6 @@ import {
   createTriageCallLimiter,
   DEFAULT_TRIAGE_CONCURRENCY,
   DEFAULT_TRIAGE_MAX_COST_MICROS,
-  HIGH_CONFIDENCE_THRESHOLD,
   isAutoApplyEligible,
   NON_SPENDING_AUTO_APPLY_CAP_MINOR,
   previewFinanceDrainAiCost,
@@ -101,7 +100,6 @@ describe("auto-apply gates", () => {
     expect(DEFAULT_TRIAGE_MAX_COST_MICROS).toBe(2_000_000);
     expect(SPENDING_AUTO_APPLY_CAP_MINOR).toBe(100_000n);
     expect(NON_SPENDING_AUTO_APPLY_CAP_MINOR).toBe(500_000n);
-    expect(HIGH_CONFIDENCE_THRESHOLD).toBe(0.85);
   });
 
   it("applies strictly under the spending cap and the non-spending cap", () => {

@@ -7,14 +7,12 @@
  * paid to a person is spending on the payment app's own Vendor, never on a
  * Vendor named for the person.
  */
+import { HIGH_CONFIDENCE_PROBABILITY } from "@cubby/schemas/ai-evaluation";
 import type { FinancialTransactionKind } from "@cubby/schemas/financial-transaction";
 
 import { withinPostingDateWindow } from "~/domains/financial-transaction/server/policy/settlement-window";
 import { plainDateDaysBetween } from "~/lib/household-date";
-import {
-  HIGH_CONFIDENCE_THRESHOLD,
-  isAutoApplyEligible,
-} from "~/server/ai/policy/triage-features";
+import { isAutoApplyEligible } from "~/server/ai/policy/triage-features";
 
 const PAYMENT_APPS = [
   { vendorName: "Venmo", pattern: /\bvenmo\b/iu },
@@ -352,7 +350,7 @@ export function planP2pBooking(input: {
       break;
     }
   }
-  const threshold = input.threshold ?? HIGH_CONFIDENCE_THRESHOLD;
+  const threshold = input.threshold ?? HIGH_CONFIDENCE_PROBABILITY;
   if (classification.confidence < threshold) {
     return {
       kind: "hold_for_review",
