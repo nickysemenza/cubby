@@ -1166,8 +1166,8 @@ export const withWholePayment = (
         : order.payments,
   });
 
-/** Whether all that is unclear about the tender is what its one card paid: the
- * page prints no payment, or one without an amount. */
+/** Whether at most what its one card paid is unclear about the tender: the page
+ * prints no payment, one without an amount, or one of the whole total. */
 export const lacksOnlyPaidAmount = (order: BrowserExtractedOrder): boolean => {
   const card = { tender: "card" as const, label: "", cardLastFour: null };
   const payments = order.payments.length
@@ -1175,6 +1175,13 @@ export const lacksOnlyPaidAmount = (order: BrowserExtractedOrder): boolean => {
     : [{ ...card, amount: null }];
   return tenderClean(withWholePayment({ ...order, payments }));
 };
+
+const RECORD_ANSWERS = new Set(["ambiguous_tender", "extraction_warnings"]);
+
+/** Whether a receipt is held only for doubts that a Purchase with its exact
+ * items, total and posted charge settles. */
+export const isAnsweredByRecord = (reasons: readonly string[]): boolean =>
+  reasons.length > 0 && reasons.every((reason) => RECORD_ANSWERS.has(reason));
 
 /**
  * The claim in the clip extraction's shape, for the shared receipt gates and

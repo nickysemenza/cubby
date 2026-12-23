@@ -33,6 +33,7 @@ import {
   hasOnlyRefundReturnCancelConflictCues,
   jsonLdConflicts,
   jsonLdOrderIds,
+  isAnsweredByRecord,
   lacksOnlyPaidAmount,
   normalizeCountedLineAmounts,
   normalizeExtractedDate,
@@ -99,6 +100,8 @@ export type ClipOrderMemory = {
   /** Several Purchases claim the order: nothing is guessed. */
   ambiguous: boolean;
   held: boolean;
+  /** Held once, for what the Purchase itself answers. */
+  holdAnswered?: boolean;
   /** The receipt fingerprint last recorded for this order or page. */
   fingerprint: string | null;
 };
@@ -1341,12 +1344,13 @@ async function readAndEnrichOrder(
   );
 }
 
-/** Whether the page leaves out only what was paid for an itemized Purchase of
- * the same order and total, so there may be nothing to review. */
+/** Whether the page leaves open only what an itemized Purchase of the same
+ * order and total may answer, so there may be nothing to review. */
 const addsNothingTo = (
   existing: ClipPurchase | null,
   order: BrowserExtractedOrder,
   gateReasons: readonly string[],
+  holdAnswered = false,
 ): existing is ClipPurchase =>
   !!existing?.orderId &&
   !!order.orderId &&
@@ -1355,7 +1359,7 @@ const addsNothingTo = (
   !existing.state.hasHeldEvidence &&
   existing.state.stage !== "needs_review" &&
   existing.totalMinor === BigInt(Math.round(order.total! * 100)) &&
-  gateReasons.join() === "ambiguous_tender" &&
+  (isAnsweredByRecord(gateReasons) || (holdAnswered && !gateReasons.length)) &&
   lacksOnlyPaidAmount(order);
 
 async function clipOrder(
@@ -1577,7 +1581,7 @@ async function clipOrder(
       fingerprint: effectiveFingerprint,
     });
   if (
-    addsNothingTo(existing, extracted, gateReasons) &&
+    addsNothingTo(existing, extracted, gateReasons, memory.holdAnswered) &&
     (await ports.isRecordedInFull(existing, extracted))
   ) {
     await remember(existing.id);

@@ -109,7 +109,7 @@ function pairLines(
   );
 }
 
-const itemLinesOf = (purchase: ClipPurchase) =>
+const itemLinesOf = (purchase: Pick<ClipPurchase, "id">) =>
   and(
     eq(expense.purchaseId, parseEntityId("purchase", purchase.id)),
     isNull(expense.deletedAt),
@@ -123,8 +123,15 @@ const itemLinesOf = (purchase: ClipPurchase) =>
  */
 export async function isRecordedInFull(
   db: Database,
-  purchase: ClipPurchase,
-  order: BrowserExtractedOrder,
+  purchase: Pick<ClipPurchase, "id">,
+  order: {
+    total: number | null;
+    lines: readonly Pick<
+      BrowserExtractedOrder["lines"][number],
+      "title" | "quantity" | "unit" | "amount"
+    >[];
+    payments: readonly { cardLastFour?: string | null | undefined }[];
+  },
 ): Promise<boolean> {
   const lines = await repositoryQueries(db)
     .select({ name: expense.name, cost: expense.cost })

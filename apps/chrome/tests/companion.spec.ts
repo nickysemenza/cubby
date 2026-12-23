@@ -229,7 +229,7 @@ test("the answer follows what Cubby knows: complete, held for review, or not sav
     await popupFor(options, order);
     await expect(
       answer.getByRole("link", { name: "Review in Cubby" }),
-    ).toHaveAttribute("href", `${harness.mock.origin}/work?tab=engineering`);
+    ).toHaveAttribute("href", `${harness.mock.origin}/${purchase().shortcode}`);
 
     // No Purchase yet: one click saves the order.
     harness.mock.contexts.delete(ORDER_URL);
