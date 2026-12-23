@@ -289,9 +289,8 @@ intact.
 
 Synthetic provider and Worker tests cover direct streaming, pinned model
 selection, tier fallback, hosted search, and Gemini's single-tool turns. They
-also check that quota prose on an outage does not park the Run, local holds
-produce no usage row, and only exact ChatGPT sharing refusals exempt a call
-from the produce ledger. J13 still needs a live outage and recovery observation
+also check that quota prose on an outage does not park the Run and local holds
+produce no usage row. J13 still needs a live outage and recovery observation
 with the deployed routing.
 
 ### Order history and parcel access
