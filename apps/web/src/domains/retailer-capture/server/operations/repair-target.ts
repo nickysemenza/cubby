@@ -10,7 +10,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import type { RepairRefusal } from "@cubby/schemas/repair-writes";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
-import { and, eq, ne, or, type SQL } from "drizzle-orm";
+import { and, eq, inArray, ne, or, type SQL } from "drizzle-orm";
 
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import {
@@ -26,7 +26,7 @@ import { browserOrderLocator } from "~/server/db/browser-companion-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { purchase, run as runTable } from "~/server/db/schema";
+import { purchase, run as runTable, vendorAccount } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 
 import { supportsOrderFinding } from "../policy/order-finding";
@@ -303,6 +303,9 @@ export async function purchaseStore(
     reason: "wrong_store" | "account_conflict",
     detail: string,
   ) => never,
+  /** Also a store where nobody in the household has an account, for a
+   * purchase whose purchaser is this member. */
+  { withoutAccount = false } = {},
 ) {
   const store = await resolveStoreVendor(tx, loaded.member, pageUrl);
   if (
@@ -311,6 +314,20 @@ export async function purchaseStore(
   )
     return refused("wrong_store", "The page is not on this purchase's store.");
   const { account, vendor } = store;
+  if (
+    withoutAccount &&
+    target.purchaserOverrideId === loaded.member.ledgerPartyId &&
+    !target.vendorAccountId &&
+    !loaded.run.vendorAccountId &&
+    !(await repositoryQueries(tx).$count(
+      vendorAccount,
+      and(
+        inArray(vendorAccount.vendorId, vendor.vendorIds),
+        notDeleted(vendorAccount),
+      ),
+    ))
+  )
+    return { account, vendor };
   if (
     !account ||
     (loaded.run.vendorAccountId &&

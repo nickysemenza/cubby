@@ -87,7 +87,6 @@ export type BundleOrderRow = {
 type BundlePassiveContext = {
   primaryOrderIds: string[];
   multiRecordView: boolean;
-  orderGrid?: boolean;
   hasTotalLine: boolean;
   hasTransactionContext: boolean;
 };
@@ -3655,7 +3654,6 @@ export function compactPageBundle(
     return {
       primaryOrderIds,
       multiRecordView,
-      ...(!isInboxTitle && gridRows >= 5 ? { orderGrid: true } : {}),
       hasTotalLine,
       hasTransactionContext: hasTransactionCue || hasReceiptTotals,
     };

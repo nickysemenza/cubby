@@ -355,7 +355,8 @@ async function readBrowserProgressFromAgent(runId: RunId) {
 
 // ---- Start a purchase_repair Run -----------------------------------------
 
-async function maybeInsertSeedObservationInTx(args: {
+export async function maybeInsertSeedObservationInTx(args: {
+  commandId?: string;
   tx: Parameters<Parameters<typeof withTransaction>[1]>[0];
   seeded: BrowserCommandObservation | undefined;
   runId: RunId;
@@ -381,7 +382,7 @@ async function maybeInsertSeedObservationInTx(args: {
   }
   const now = new Date();
   await args.tx.insert(browserAgentCommand).values({
-    id: crypto.randomUUID(),
+    id: args.commandId ?? crypto.randomUUID(),
     runId: args.runId,
     ledgerPartyId: args.ledgerPartyId,
     userId: args.userId,

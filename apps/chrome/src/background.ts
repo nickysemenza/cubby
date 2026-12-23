@@ -818,23 +818,17 @@ async function detect(tabId: number): Promise<Detected | null> {
       title: bundle.title,
       ...(multiRecord ? { multiRecord } : {}),
     };
-  // Only include a short text snippet for recognized commerce/recipe pages;
-  // generic web apps and multi-record views (mail, docs, portals, statements)
-  // never transmit snippets or auto-context payloads.
+  // Only recognized commerce and recipe pages need a short text snippet.
   const allowSnippet =
-    !multiRecord &&
-    (inspection.kind === "product" ||
-      inspection.kind === "recipe" ||
-      inspection.kind === "order" ||
-      inspection.identifiers.length > 0);
+    inspection.kind === "product" ||
+    inspection.kind === "recipe" ||
+    inspection.kind === "order" ||
+    inspection.identifiers.length > 0;
   const snippet = allowSnippet
     ? bundle.compactText.replace(/\s+/gu, " ").trim().slice(0, 600)
     : "";
   const visibleOrderIds =
-    inspection.kind === "order_list" &&
-    (!multiRecord ||
-      (bundle.passiveContext?.orderGrid &&
-        inspection.visibleOrders.length >= 2))
+    inspection.kind === "order_list"
       ? inspection.visibleOrders.map((row) => row.orderId).slice(0, 60)
       : [];
   return {
@@ -1376,13 +1370,24 @@ async function handle(
         request.expectedGrantId,
         "Couldn’t search Cubby. Try again.",
       );
-    case "quick-action":
+    case "quick-action": {
+      const { action } = request;
+      if (action.action === "fill_charges") {
+        const bundle = await readBundle(request.tabId).catch(() => null);
+        if (bundle?.pageUrl !== action.url)
+          return {
+            ok: false,
+            message: "The page changed. Open Capture again.",
+          };
+        action.tables = bundle.tables;
+      }
       return popupPost<QuickActionResponse>(
         "quick-action",
-        request.action,
+        action,
         request.expectedGrantId,
         "Couldn’t save this. Try again.",
       );
+    }
     case "open-url-tab": {
       // Without a live account there is no block list to check against.
       const bound = await popupGrant();

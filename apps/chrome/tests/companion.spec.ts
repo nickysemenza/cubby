@@ -689,7 +689,7 @@ test("an unseen page saves to a project or a task in two clicks, with a note", a
   }
 });
 
-test("a plain page offers a project or task, and a bank page offers nothing to save", async () => {
+test("a plain page and a bank page both offer a project or task", async () => {
   const harness = await launch("consented");
   try {
     const plain = "https://fixtures.example/reading-list";
@@ -715,8 +715,7 @@ test("a plain page offers a project or task, and a bank page offers nothing to s
     await expect(options.locator("#answer-title")).toHaveText(
       "Not in Cubby yet",
     );
-    await expect(options.locator("#answer").getByRole("button")).toHaveCount(0);
-    await expect(options.locator("#more")).toBeHidden();
+    await expect(options.getByText("Save this page")).toBeVisible();
   } finally {
     await harness.cleanup();
   }

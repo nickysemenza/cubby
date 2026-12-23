@@ -985,6 +985,61 @@ test("tables made of ARIA roles are read behind the page's own tables", async ({
   ]);
 });
 
+for (const [name, title, table] of [
+  ["HTML", "Billing", htmlTable],
+  ["ARIA", "Account activity", ariaTable("table")],
+  ["grid", "Billing", ariaTable("grid")],
+] as const)
+  test(`a billing page of ${name} rows gets one button, which sends them even when the popup closes`, async () => {
+    const harness = await launch("consented");
+    const { mock } = harness;
+    const url = "https://account.store.example/billing";
+    const charges = {
+      title: "2 charges here need details",
+      detail: "Open this store’s billing history to fill them in.",
+      button: "Fill in from this page",
+    };
+    try {
+      await harness.serve(
+        url,
+        `<title>${title}</title><main>${BILLING_TEXT}${table}</main>`,
+      );
+      mock.contexts.set(url, { charges });
+      const options = await connect(harness);
+      const tab = await visit(harness, url);
+      await popupFor(options, tab);
+      await expect(options.locator("#answer-title")).toHaveText(charges.title);
+      await expect(options.locator("#answer")).toContainText(charges.detail);
+      expect(mock.callsTo("context").at(-1)!.body).toMatchObject({
+        url,
+        title,
+        match: "exact",
+      });
+      expect(JSON.stringify(mock.calls)).not.toContain("Kiln");
+
+      const button = options.getByRole("button", { name: charges.button });
+      await button.click();
+      await expect(options.locator("#answer-note")).toContainText(
+        "Saved this page.",
+      );
+      const sent = {
+        action: "fill_charges",
+        url,
+        tables: [BILLING_TABLE],
+      };
+      const presses = () =>
+        mock.callsTo("quick-action").map((call) => call.body);
+      expect(presses()).toEqual([sent]);
+
+      await popupFor(options, tab);
+      await button.click();
+      await options.close();
+      await expect.poll(presses).toEqual([sent, sent]);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
 test("a commanded read follows its store to another host of the approved domain only", async () => {
   const harness = await launch("consented");
   const { mock } = harness;

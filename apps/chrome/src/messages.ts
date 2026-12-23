@@ -34,7 +34,7 @@ export type Detected = {
   snippet?: string;
   /** True when the page looks like a sign-in wall or CAPTCHA challenge. */
   challenge?: boolean;
-  /** True when the page looks like a multi-record inbox/workspace view (never auto-transmitted). */
+  /** True when the page looks like a multi-record inbox/workspace view (never saved by itself). */
   multiRecord?: boolean;
   /** Read before it had finished loading. */
   partial?: boolean;
@@ -79,6 +79,7 @@ export type WorkerRequest =
   | {
       type: "quick-action";
       action: QuickActionRequest;
+      tabId: number;
       expectedGrantId?: string;
     }
   | { type: "open-url-tab"; url: string }

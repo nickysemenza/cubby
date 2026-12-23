@@ -58,6 +58,7 @@ import {
   BROWSER_PRODUCT_EXTRACTION_FEATURE,
 } from "~/server/ai/policy/features";
 import { runStructuredFeature } from "~/server/ai/run-feature";
+import { getExecutionCtx } from "~/server/cf-env";
 import { deleteStoredObjects } from "~/server/clients/s3";
 import { db as productionDb, type Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -183,6 +184,7 @@ import {
   lookupContext,
   matchProduct,
 } from "./context-lookup";
+import { fillCharges } from "./fill-charges";
 import {
   enrichOrderLines,
   isRecordedInFull,
@@ -1569,6 +1571,12 @@ export function captureDepsForDatabase(
     },
     quickAction: async (grant, input, request) => {
       const actor = actorFor(grant.member, request);
+      if (input.action === "fill_charges") {
+        const work = fillCharges(db, grant, actor, input);
+        // iOS can close the popup, and with it this request, at any time.
+        getExecutionCtx()?.waitUntil(Promise.allSettled([work]));
+        return work;
+      }
       if (input.action === "save_product_to_wishlist") {
         const wishlistShortcode = await withGrantFence(db, grant, (tx) =>
           kernelCreate(tx, actor, "wishlistItem", {

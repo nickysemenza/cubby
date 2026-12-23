@@ -743,6 +743,15 @@ export const browserContextOut = z.object({
       heldCount: z.int().nonnegative(),
     })
     .nullable(),
+  /** What to say of the member's charges at this store without details, and
+   * the name of the button that fills them in from this page. */
+  charges: z
+    .object({
+      title: z.string(),
+      detail: z.string(),
+      button: z.string().optional(),
+    })
+    .optional(),
   recentProjects: z.array(pickerTarget),
   /** Live member + household parties the user can save a product wishlist item to. */
   wishlistParties: z.array(pickerTarget).optional(),
@@ -922,6 +931,12 @@ export const browserQuickActionInput = z.discriminatedUnion("action", [
     productShortcode,
     ledgerPartyId: ledgerPartyShortcode,
     note: z.string().trim().max(500).optional(),
+  }),
+  /** Fill in the member's charges at this store from its billing history. */
+  z.strictObject({
+    action: z.literal("fill_charges"),
+    url: httpsUrl,
+    tables: browserCommandObservation.shape.tables,
   }),
 ]);
 export type BrowserQuickActionInput = z.infer<typeof browserQuickActionInput>;

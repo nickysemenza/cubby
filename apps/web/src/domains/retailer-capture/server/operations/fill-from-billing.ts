@@ -96,7 +96,9 @@ async function writeFill(
     );
   const { date, amountMinor } = line;
   const { page, commandId } = await readRunPage(tx, scope, pageRef);
-  const { vendor } = await purchaseStore(tx, scope, page.finalUrl, refuse);
+  const { vendor } = await purchaseStore(tx, scope, page.finalUrl, refuse, {
+    withoutAccount: true,
+  });
   const q = repositoryQueries(tx);
   const atStore = inArray(purchase.vendorId, vendor.vendorIds);
   const alike = await q.$count(

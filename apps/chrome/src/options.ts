@@ -299,7 +299,7 @@ async function loadPage(
     return;
   }
   info.detected = detected;
-  if (!detected || skipPageContext(detected)) {
+  if (!detected || detected.challenge) {
     info.context = null;
     info.contextState = "unmatched";
     await render();
@@ -312,14 +312,6 @@ async function loadPage(
   if (rev !== pageRevision) return;
   await render();
   if (refreshWhenLoaded) await refreshCurrentPageAfterMutation();
-}
-
-function skipPageContext(detected: Detected) {
-  return Boolean(
-    detected.challenge ||
-    (detected.multiRecord &&
-      !(detected.kind === "order_list" && detected.visibleOrderIds?.length)),
-  );
 }
 
 /**
@@ -349,7 +341,7 @@ async function loadContext(info: PageInfo, rev = pageRevision) {
   const { detected } = info;
   if (
     !detected ||
-    skipPageContext(detected) ||
+    detected.challenge ||
     !isHttpsUrl(detected.pageUrl) ||
     isDenied(detected.pageUrl, state)
   ) {
@@ -937,11 +929,6 @@ function pageAnswer(origin: string, info: PageInfo, known: boolean): Answer {
       title: "This site needs you first",
       detail: "Sign in or finish its check, then open Capture again.",
     };
-  if (detected && skipPageContext(detected))
-    return {
-      title: "This page lists several records",
-      detail: "Open one of them to see it in Cubby.",
-    };
   if (context?.purchase) return purchaseAnswer(info, context.purchase, open);
   if (context?.orderListDiff || isOrderList())
     return orderListAnswer(info, open);
@@ -1009,7 +996,30 @@ function pageAnswer(origin: string, info: PageInfo, known: boolean): Answer {
       { targetRecipeId: context.fuzzyRecipe.shortcode },
       open("/" + context.fuzzyRecipe.shortcode, "Open the match in Cubby"),
     );
-  return newPageAnswer(info, open);
+  return chargesAnswer(info, newPageAnswer(info, open));
+}
+
+/** The server's own words for the member's charges at this store. */
+function chargesAnswer(info: PageInfo, plain: Answer): Answer {
+  const { context, detected } = info;
+  const charges = context?.charges;
+  if (!charges || detected?.kind !== "page") return plain;
+  const { title, detail, button } = charges;
+  const fill = () =>
+    quickAction(info, {
+      action: "fill_charges",
+      url: detected.pageUrl,
+      tables: [],
+    });
+  const save = plain.actions?.map((one) => ({ ...one, primary: false })) ?? [];
+  return {
+    title,
+    detail,
+    actions: [
+      ...(button ? [primary("fill-charges", button, fill)] : []),
+      ...save,
+    ],
+  };
 }
 
 type Open = (path: string, text?: string) => { href: string; text: string };
@@ -1164,10 +1174,9 @@ function hasRecordToSave(info: PageInfo) {
   if (!detected) return false;
   if (detected.kind !== "page") return true;
   return (
-    !isBankPage(info) &&
-    (Boolean(detected.orderId) ||
-      detected.candidateOrderIds.length > 0 ||
-      detected.passiveDecision?.action === "suggest")
+    Boolean(detected.orderId) ||
+    detected.candidateOrderIds.length > 0 ||
+    detected.passiveDecision?.action === "suggest"
   );
 }
 
@@ -1454,6 +1463,7 @@ function quickAction(info: PageInfo, action: QuickActionRequest) {
     >({
       type: "quick-action",
       action,
+      tabId: info.tab.id!,
       ...(info.grantId ? { expectedGrantId: info.grantId } : {}),
     });
     if (!res) return null;
@@ -1543,8 +1553,7 @@ function renderMore(state: ExtensionState) {
     detected.challenge === true ||
     !isHttpsUrl(detected.pageUrl) ||
     (info.contextState !== "matched" && info.contextState !== "unmatched") ||
-    ["order", "order_list", "pdf"].includes(kind) ||
-    isBankPage(info);
+    ["order", "order_list", "pdf"].includes(kind);
   if (box.hidden || !info) return;
   const { product, wishlistParties, recentProjects, currentPartyId } =
     info.context ?? {};
@@ -1775,44 +1784,6 @@ function effectivePageKind(info: PageInfo): PageKind {
   if (info.context?.orderListDiff) return "order_list";
   if (info.context?.purchase || info.context?.orderStatus) return "order";
   return detected.kind;
-}
-
-const BANK_PAGE_WORDS = [
-  "statement",
-  "transactions",
-  "activity",
-  "billing",
-  "cardmember",
-  "creditcard",
-  "credit-card",
-  "checking",
-  "bank",
-  "chase",
-  "amex",
-  "americanexpress",
-  "citi",
-  "capitalone",
-  "wellsfargo",
-  "bankofamerica",
-  "discover",
-  "schwab",
-  "fidelity",
-  "mercury",
-  "brex",
-  "monarch",
-  "applecard",
-] as const;
-
-/** Bank and card pages: Capture offers to save nothing from them. */
-function isBankPage(info: PageInfo): boolean {
-  if (info.detected?.challenge || effectivePageKind(info) !== "page")
-    return false;
-  const { hostname, pathname } = new URL(info.url);
-  const hostAndPath = `${hostname}${pathname}`.toLowerCase();
-  const title = (info.detected?.title ?? info.tab.title ?? "").toLowerCase();
-  return BANK_PAGE_WORDS.some(
-    (cue) => hostAndPath.includes(cue) || title.includes(cue),
-  );
 }
 
 const STAGE_LABELS: Record<Stage, string> = {

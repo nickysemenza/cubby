@@ -942,6 +942,9 @@ is recognized, and that the stored page has only the fitting rows. How often
 the printed day differs from the bank's is not measured, and such a charge
 is refused.
 
+A press in Capture now fills the same charges through the same operation, and
+starts no Pi. It is the way to read the first real history.
+
 ### Worker memory checkpoints
 
 Baseline `be50802e01`. The [memory investigation](../runbooks/worker-memory.md) uses a fresh local workerd isolate for each synthetic trial. Two runs per case with a scripted provider and stubbed Run services yielded the following retained JS heap after forced GC.
