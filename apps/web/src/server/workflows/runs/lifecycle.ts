@@ -106,7 +106,7 @@ function stopsRunPage(error: UnparsedError): boolean {
 }
 const MAIL_DISCOVERY_CONNECTION_FAILURE_LIMIT = 6;
 
-/** A live mailbox owner releases waiters directly. Repeated capacity denials back off with jitter. */
+/** A freed mailbox wakes no waiter, so each one checks again. Repeated denials back off with jitter. */
 const mailAdmissionRecoveryAt = (checks = 1): Date =>
   new Date(
     Date.now() +
@@ -731,7 +731,7 @@ export async function parkHistoricalMailDiscovery(
 export async function recheckRunningMailDiscoveryAdmission(
   db: Database,
   params: WorkflowRunParams,
-): Promise<Date | "vacancy" | null> {
+): Promise<Date | null> {
   const current = currentRunClaim(params);
   if (!current) return null;
   const runId = runEntityId.parse(params.runId);
@@ -811,7 +811,6 @@ export async function recheckRunningMailDiscoveryAdmission(
         .returning({ id: runTable.id });
       if (!queued) return null;
       await assertWorkflowEffect(tx);
-      if (conflict === "broad_busy") return "vacancy" as const;
       return mailAdmissionRecoveryAt(1);
     });
   } catch (error) {
@@ -971,7 +970,7 @@ export async function resumeClaimedWorkflowRun(
     | "funding_ready"
     | "mail_admission"
     | "ask_outcome" = "job_failed",
-): Promise<Date | "vacancy" | null> {
+): Promise<Date | null> {
   const current = currentRunClaim(params);
   if (!current || (reason === "job_failed" && !current.recovered)) return null;
   const runId = runEntityId.parse(params.runId);
@@ -1112,7 +1111,6 @@ export async function resumeClaimedWorkflowRun(
           .returning({ id: runTable.id });
         await assertWorkflowEffect(tx);
         if (!queued) return null;
-        if (decision === "broad_busy") return "vacancy" as const;
         const at =
           decision === "ask_outcome"
             ? nextMailCheck()

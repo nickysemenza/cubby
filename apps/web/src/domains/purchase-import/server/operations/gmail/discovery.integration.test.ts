@@ -29,9 +29,13 @@ import {
   orderMailAttachment,
   run,
 } from "~/server/db/schema";
-import { withTestRunExecution } from "~/server/testing/background-queue";
+import {
+  captureBackgroundQueue,
+  withTestRunExecution,
+} from "~/server/testing/background-queue";
 import { controlWorkflowRun } from "~/server/workflows/runs/control";
 import { launchWorkflowRun } from "~/server/workflows/runs/lifecycle";
+import { executeRunStepJob } from "~/server/workflows/runs/run-step-executor";
 
 import { GmailAuthorizationError } from "../../repo/gmail/tokens";
 import type { GmailProvider } from "../../repo/gmail/types";
@@ -108,7 +112,11 @@ const continueMailDiscovery = (
   );
 describe("scheduled Gmail discovery", () => {
   const ctx = withTestDb();
-  afterEach(() => setCfEnv(undefined));
+  afterEach(() => {
+    setCfEnv(undefined);
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
 
   const created = async () => {
     return (
@@ -462,6 +470,77 @@ describe("scheduled Gmail discovery", () => {
         backfillStep: true,
         scopedQueries: [{ query: result.selectedQueries[1] }],
       },
+    });
+  });
+  describe("a new-mail check behind a full mailbox crawl", () => {
+    /** The crawl runs, and the hourly check has queued behind it. */
+    const waitBehindCrawl = async () => {
+      // Routine steps wait out quiet hours, so pin the household day.
+      vi.useFakeTimers({
+        toFake: ["Date"],
+        now: new Date("2026-12-09T20:00:00Z"),
+      });
+      const { party, params } = await seed({ targeted: false });
+      const provider = ports(
+        gmail({ listMessages: async () => ({ messages: [] }) }),
+      );
+      await listMailDiscovery(ctx.db, params, provider);
+      await saveMailDiscoveryBatch(ctx.db, params, 0, provider);
+      await finishMailDiscovery(ctx.db, params);
+      await startMailDiscovery(ctx.db, {
+        target: {
+          ledgerPartyId: party.id,
+          userId: ctx.actor.userId,
+          mailboxId: "synthetic-google-subject",
+        },
+        requestedBy: ctx.actor,
+        broad: true,
+      });
+      const [crawl] = await getDb(ctx.db)
+        .select({ runId: run.id })
+        .from(run)
+        .where(eq(run.status, "running"));
+      if (!crawl) throw new Error("Synthetic crawl missing");
+      const queue = captureBackgroundQueue();
+      await startMailDiscovery(ctx.db);
+      const [check] = await getDb(ctx.db)
+        .select({ runId: run.id })
+        .from(run)
+        .where(eq(run.status, "paused"));
+      if (!check) throw new Error("Synthetic queued check missing");
+      const step = async () => {
+        const { runId, purpose } = queue.runStep(check.runId);
+        queue.messages.length = 0;
+        return executeRunStepJob(ctx.db, { runId, purpose });
+      };
+      return { crawl, check, queue, step };
+    };
+
+    it("completes by itself once the crawl ends", async () => {
+      const { crawl, check, step } = await waitBehindCrawl();
+      expect(await step()).toMatchObject({ status: "waiting" });
+      expect(await step()).toMatchObject({ status: "waiting" });
+      await getDb(ctx.db)
+        .update(run)
+        .set({ status: "completed", endedAt: new Date() })
+        .where(eq(run.id, crawl.runId));
+      const gmailProvider = await import("../../repo/gmail/provider");
+      vi.spyOn(gmailProvider, "gmailProviderForUser").mockResolvedValue(
+        gmail(),
+      );
+      while ((await readRun(check.runId)).status !== "completed")
+        expect((await step()).status).toMatch(/^(continued|terminal)$/u);
+    });
+
+    it("is relaunched by the hourly check only after its queue job was lost", async () => {
+      const { check, queue } = await waitBehindCrawl();
+      queue.messages.length = 0;
+      await startMailDiscovery(ctx.db);
+      expect(queue.messages).toEqual([]);
+      vi.setSystemTime(new Date("2026-12-09T23:00:00Z"));
+      await startMailDiscovery(ctx.db);
+      expect(queue.runStep(check.runId)).toBeDefined();
+      expect(await created()).toHaveLength(3);
     });
   });
   it("admits a targeted query while the mailbox history cursor waits on an Ask", async () => {

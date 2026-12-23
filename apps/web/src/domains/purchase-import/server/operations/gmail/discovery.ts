@@ -30,6 +30,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  lt,
   ne,
   or,
   sql,
@@ -358,6 +359,12 @@ async function canCreateBroadDiscovery(
 }
 
 /**
+ * A waiting Run checks its mailbox again within 66 minutes, or after a longer
+ * provider wait. One untouched this long lost its queue job.
+ */
+const LOST_ADMISSION_WAIT_MS = 2 * 60 * 60_000;
+
+/**
  * Planning reconciles the mailbox's roster once and checks for new mail
  * before any search. A continuation starts only the searches still pending.
  * Each execution owns only its selected position.
@@ -535,6 +542,20 @@ async function createDiscoveryPasses(
             .where(eq(runTable.id, runId));
           await launch(runId);
           scheduled.push(runId);
+        } else if (queued) {
+          const [lost] = await getDb(tx)
+            .select({ id: runTable.id })
+            .from(runTable)
+            .where(
+              and(
+                eq(runTable.id, queued),
+                lt(
+                  runTable.updatedAt,
+                  new Date(Date.now() - LOST_ADMISSION_WAIT_MS),
+                ),
+              ),
+            );
+          if (lost) await launch(lost.id);
         }
         break;
       }
