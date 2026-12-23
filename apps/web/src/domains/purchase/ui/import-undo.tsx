@@ -63,7 +63,7 @@ const WRITES: Record<
   fill_from_billing: {
     button: "Undo billing details",
     effect:
-      "Give this charge back the name it had before Cubby read the store’s billing history? A Product linked with it is unlinked. Amount, date and payment stay.",
+      "Give this charge back the name it had before Cubby read the store’s billing history? A Product linked with it is unlinked. Amount, date and payment stay. Capture won’t fill it in again.",
     confirm: "Restore charge",
     keep: "Keep details",
   },

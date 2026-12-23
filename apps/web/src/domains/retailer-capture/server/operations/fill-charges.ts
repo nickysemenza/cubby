@@ -98,13 +98,18 @@ export async function fillCharges(
       "This page has no list of charges Cubby can read. Open the store’s billing history, then try again.",
     );
   const store = await resolveStoreVendor(db, member, hostname);
-  const open =
+  const charges =
     store.kind === "resolved"
       ? await memberCharges(db, member, store.vendor.vendorIds)
       : [];
   timing.mark("chargesMs");
+  // A member's undo sticks. One they have named since needs no word about it.
+  const open = charges.filter(({ undoneName }) => undoneName === null);
+  const undone = charges.filter(
+    (charge) => charge.undoneName === charge.name && hasRowOf(page, charge),
+  );
   const listed = open.filter((charge) => hasRowOf(page, charge));
-  if (store.kind !== "resolved" || (!open.length && !after))
+  if (store.kind !== "resolved" || (!open.length && !undone.length && !after))
     throw new ClipRefusal(
       "conflict",
       "No charge of yours here needs details. If a charge has no purchaser, set who bought it in Cubby first.",
@@ -190,6 +195,13 @@ export async function fillCharges(
   const filled: string[] = [];
   const held = hasNext ? listed.filter((charge) => endsWith(page, charge)) : [];
   const doubts = new Map<string, string[]>();
+  if (undone.length)
+    doubts.set(
+      undone.length === 1
+        ? "You undid this before. Name it in Cubby if you want details."
+        : "You undid these before. Name them in Cubby if you want details.",
+      undone.map(chargeLabel),
+    );
   for (const charge of listed) {
     const result = held.includes(charge)
       ? {
