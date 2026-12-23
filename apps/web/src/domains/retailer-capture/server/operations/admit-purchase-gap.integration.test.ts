@@ -741,9 +741,9 @@ describe("a repair Run that Cubby starts by itself", () => {
           createdAt: new Date(Date.now() - 3 * 86_400_000),
         });
     };
-    await spend(10);
+    await spend(40);
     expect(await home.admit()).toBeNull();
-    await q().delete(run).where(eq(run.clientKey, "purchase-gap:synthetic-9"));
+    await q().delete(run).where(eq(run.clientKey, "purchase-gap:synthetic-39"));
     expect(await home.admit()).not.toBeNull();
   });
 
@@ -963,7 +963,7 @@ describe("a repair Run that Cubby starts by itself", () => {
       expect(await home.admit()).not.toBeNull();
     });
 
-    it("uses one of the day's three and of the ten", async () => {
+    it("uses one of the day's three and of the forty", async () => {
       const home = await household();
       const [older, newest] = [
         await home.order("SYN-1002", { daysAgo: 2 }),
@@ -981,7 +981,7 @@ describe("a repair Run that Cubby starts by itself", () => {
 
       await aDayPasses();
       expect(await work(home, older)).toMatch(SOON);
-      for (let i = 0; i < 7; i++)
+      for (let i = 0; i < 37; i++)
         await insert(ctx.db, "run", {
           actorUserId: ctx.actor.userId,
           actorName: "Synthetic member",
@@ -2087,7 +2087,7 @@ describe("a repair Run that Cubby starts by itself", () => {
       expect(await home.admit()).toBeNull();
     });
 
-    it.each([3, 10])(
+    it.each([3, 40])(
       "gives the last of %s starts to one of two members",
       async (cap) => {
         const home = await household();

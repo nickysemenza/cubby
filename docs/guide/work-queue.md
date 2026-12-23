@@ -598,7 +598,7 @@ Repairs still start there, as each page has to prove itself.
 A member's own Run at the account cancels a search under way there, and a site
 the member blocked is never searched.
 
-Cubby starts at most three a day and ten in total, never close to or in quiet
+Cubby starts at most three a day and forty in total, never close to or in quiet
 hours, and tries a Purchase again only when its evidence changes or no browser
 took its page. A Purchase whose items a member took back is never tried again.
 
