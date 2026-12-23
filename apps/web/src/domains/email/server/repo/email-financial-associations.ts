@@ -3,14 +3,11 @@ import {
   paymentNoticeMatch,
   type mailFinancialAssociation,
 } from "@cubby/schemas/mailbox-research";
-import { desc, eq } from "drizzle-orm";
+import { desc, eq, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 
-import {
-  emailFinancialAssociationsRead,
-  emailFinancialAssociationsReadFields,
-} from "~/domains/email/server/repo/email-decision-sql";
+import { emailFinancialAssociationsReadForEmail } from "~/domains/email/server/repo/email-decision-sql";
 import { type Database } from "~/server/db/database";
 import { type RepositoryQueryTransaction as DrizzleTransaction } from "~/server/db/repository-access.boundary";
 import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
@@ -24,6 +21,9 @@ export async function readEmailFinancialAssociations(
   db: Database | DrizzleTransaction,
   emailId: EmailId,
 ): Promise<z.infer<typeof mailFinancialAssociation>[]> {
+  const associations = emailFinancialAssociationsReadForEmail(
+    sql`${emailId}::uuid`,
+  );
   const currentAccount = alias(
     financialAccount,
     "currentEmailFinancialAccount",
@@ -31,29 +31,25 @@ export async function readEmailFinancialAssociations(
   // includes-deleted: immutable reviewed history retains both target identities.
   const rows = await unwrapDb(db)
     .select({
-      evidence: emailFinancialAssociationsReadFields,
+      evidence: associations._.selectedFields,
       transaction: financialTransaction,
       reviewedAccount: financialAccount,
       currentAccount,
     })
-    .from(emailFinancialAssociationsRead)
+    .from(associations)
     .innerJoin(
       financialTransaction,
-      eq(financialTransaction.id, emailFinancialAssociationsRead.transactionId),
+      eq(financialTransaction.id, associations.transactionId),
     )
     .innerJoin(
       financialAccount,
-      eq(financialAccount.id, emailFinancialAssociationsRead.accountId),
+      eq(financialAccount.id, associations.accountId),
     )
     .innerJoin(
       currentAccount,
       eq(currentAccount.id, financialTransaction.accountId),
     )
-    .where(eq(emailFinancialAssociationsRead.emailId, emailId))
-    .orderBy(
-      desc(emailFinancialAssociationsRead.createdAt),
-      emailFinancialAssociationsRead.id,
-    );
+    .orderBy(desc(associations.createdAt), associations.id);
   return rows.map(
     ({
       evidence,

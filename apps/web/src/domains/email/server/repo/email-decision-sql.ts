@@ -347,24 +347,29 @@ export const emailFinancialAssociationsForTargetSql = (
   field: "transactionId" | "accountId",
   id: SQL,
 ) => emailFinancialAssociationProjection(undefined, { field, id });
-const emailFinancialAssociationsFrom = sql`${emailFinancialAssociationProjection()} "EmailFinancialAssociation"`;
-export const emailFinancialAssociationsRead = new QueryBuilder()
-  .select({
-    ...decisionProjectionColumns(emailFinancialAssociationShape),
-    actorKind: sql<string>`"EmailFinancialAssociation"."actorKind"`.as(
-      "actorKind",
-    ),
-    accountId: sql<string>`"EmailFinancialAssociation"."accountId"`.as(
-      "accountId",
-    ),
-    fundingTransactionId: sql<
-      string | null
-    >`"EmailFinancialAssociation"."fundingTransactionId"`.as(
-      "fundingTransactionId",
-    ),
-    match: sql<unknown>`"EmailFinancialAssociation".match`.as("match"),
-  })
-  .from(emailFinancialAssociationsFrom)
-  .as("EmailFinancialAssociation");
-export const emailFinancialAssociationsReadFields =
-  emailFinancialAssociationsRead._.selectedFields;
+const emailFinancialAssociationsReadFrom = (projection: SQL) =>
+  new QueryBuilder()
+    .select({
+      ...decisionProjectionColumns(emailFinancialAssociationShape),
+      actorKind: sql<string>`"EmailFinancialAssociation"."actorKind"`.as(
+        "actorKind",
+      ),
+      accountId: sql<string>`"EmailFinancialAssociation"."accountId"`.as(
+        "accountId",
+      ),
+      fundingTransactionId: sql<
+        string | null
+      >`"EmailFinancialAssociation"."fundingTransactionId"`.as(
+        "fundingTransactionId",
+      ),
+      match: sql<unknown>`"EmailFinancialAssociation".match`.as("match"),
+    })
+    .from(sql`${projection} "EmailFinancialAssociation"`)
+    .as("EmailFinancialAssociation");
+export const emailFinancialAssociationsRead =
+  emailFinancialAssociationsReadFrom(emailFinancialAssociationProjection());
+/** Reviewed financial associations for one Email subject (`Decision_slot_idx`). */
+export const emailFinancialAssociationsReadForEmail = (emailId: SQL) =>
+  emailFinancialAssociationsReadFrom(
+    emailFinancialAssociationsForEmailSql(emailId),
+  );

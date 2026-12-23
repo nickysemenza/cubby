@@ -12,10 +12,10 @@ import {
   userId,
   type EmailId,
 } from "@cubby/schemas/identifiers";
-import { and, desc, eq, ne } from "drizzle-orm";
+import { and, desc, eq, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { emailFinancialAssociationsRead } from "~/domains/email/server/repo/email-decision-sql";
+import { emailFinancialAssociationsReadForEmail } from "~/domains/email/server/repo/email-decision-sql";
 import { decideEmailFinancialAssociation } from "~/domains/email/server/repo/email-financial-decisions";
 import { writeUnreconciledEmailStateWhere } from "~/domains/email/server/repo/email-state-mutations";
 import { paymentNoticePrefix } from "~/domains/financial-transaction/server/policy/bank-payment-notice";
@@ -176,15 +176,11 @@ async function checkNotice(db: Database, id: EmailId, admission: Admission) {
     )
   )
     return null;
+  const associations = emailFinancialAssociationsReadForEmail(sql`${id}::uuid`);
   const [association] = await q
-    .select({ id: emailFinancialAssociationsRead.id })
-    .from(emailFinancialAssociationsRead)
-    .where(
-      and(
-        eq(emailFinancialAssociationsRead.emailId, id),
-        eq(emailFinancialAssociationsRead.evidenceChecksum, admission.checksum),
-      ),
-    )
+    .select({ id: associations.id })
+    .from(associations)
+    .where(eq(associations.evidenceChecksum, admission.checksum))
     .limit(1);
   if (association) return null;
   const result = await previewBankPaymentNotice(

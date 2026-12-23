@@ -8,10 +8,10 @@ import {
   type PurchaseId,
 } from "@cubby/schemas/identifiers";
 import type { MailSettlementReview } from "@cubby/schemas/mailbox-research";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { z } from "zod";
 
-import { emailFinancialAssociationsRead } from "~/domains/email/server/repo/email-decision-sql";
+import { emailFinancialAssociationsReadForEmail } from "~/domains/email/server/repo/email-decision-sql";
 import { decideEmailFinancialAssociation } from "~/domains/email/server/repo/email-financial-decisions";
 import { allocationDollars } from "~/domains/financial-transaction/server/repo/allocation-money";
 import { transactionDollars } from "~/domains/financial-transaction/server/repo/transaction-money";
@@ -68,18 +68,21 @@ function requireAuthenticatedRefundReviewer(actor: ActorContext) {
 const reviewedRefundAssociations = (
   db: Database,
   input: { emailId: EmailId; checksum: string },
-) =>
-  getDb(db)
+) => {
+  const reviewed = emailFinancialAssociationsReadForEmail(
+    sql`${input.emailId}::uuid`,
+  );
+  return getDb(db)
     .select()
-    .from(emailFinancialAssociationsRead)
+    .from(reviewed)
     .where(
       and(
-        isNull(emailFinancialAssociationsRead.match),
-        inArray(emailFinancialAssociationsRead.actorKind, ["member", "agent"]),
-        eq(emailFinancialAssociationsRead.emailId, input.emailId),
-        eq(emailFinancialAssociationsRead.evidenceChecksum, input.checksum),
+        isNull(reviewed.match),
+        inArray(reviewed.actorKind, ["member", "agent"]),
+        eq(reviewed.evidenceChecksum, input.checksum),
       ),
     );
+};
 
 async function assertRefundAllocationsExplain(
   db: Database,
@@ -399,15 +402,13 @@ export async function recordMailFinancialEvidence(
     );
   let sourceAccountLabel: string;
   let reviewReason: string;
+  const recorded = emailFinancialAssociationsReadForEmail(
+    sql`${input.emailId}::uuid`,
+  );
   const associations = await tx
     .select()
-    .from(emailFinancialAssociationsRead)
-    .where(
-      and(
-        eq(emailFinancialAssociationsRead.emailId, input.emailId),
-        eq(emailFinancialAssociationsRead.evidenceChecksum, input.checksum),
-      ),
-    );
+    .from(recorded)
+    .where(eq(recorded.evidenceChecksum, input.checksum));
   const refund =
     transaction.kind === "refund" || input.event?.kind === "refund";
   const reviews = associations.filter(

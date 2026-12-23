@@ -523,6 +523,8 @@ async function readMailState(db: Database, emailId: EmailId) {
       .where(
         and(
           eq(runOperation.kind, "target_outcome"),
+          eq(runOperation.state, "completed"),
+          eq(runOperation.targetEntityKind, "email"),
           eq(runOperation.targetEntityId, emailId),
         ),
       )
