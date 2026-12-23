@@ -1,8 +1,7 @@
 /**
  * The web Worker's AI Gateway in the coupled workerd harness, bound as
  * `CUBBY_TEST_AI_GATEWAY` (see `getTestAiGateway`). It answers Cubby's own
- * structured features — the receipt/order extractor and the required import
- * audit — with scenario-configured outputs, so the server's extraction,
+ * structured features with scenario-configured outputs, so the server's
  * validation, writer, and audit code all run unmodified.
  */
 import {
@@ -22,16 +21,13 @@ const decisionFixture = z.object({
   label: z.string().min(1),
 });
 
-type Extraction = { match: string; output: unknown };
 export type Fixture = {
-  extractions: Extraction[];
   audit: unknown;
   decisions?: z.infer<typeof decisionFixture>[];
   imageDescription?: z.infer<typeof imageDescriptionResult>;
 };
 
 let fixture: Fixture = {
-  extractions: [],
   audit: { findings: [] },
 };
 let calls: Array<{ feature: string; matched: string | null; model?: string }> =
@@ -145,10 +141,6 @@ function respondWithMessages(output: unknown) {
 
 /** Known synthetic defaults for the closed-set features exercised by the harness. */
 const JEV_DEFAULT_LABEL = new Map([
-  ["kit-detection", "single"],
-  ["product-promotion", "promote"],
-  ["reversal-kind", "return"],
-  ["product-line-identity", "No listed choice is a suitable match."],
   ["field-suggestion", "No listed choice is a suitable match."],
   ["product-variant-relation", "color unknown; size unknown"],
   // Synthetic order mail is addressed to its own recipient unless a scenario says otherwise.
@@ -269,7 +261,6 @@ export default {
         .object({ decisions: z.array(decisionFixture).max(20).optional() })
         .parse(input).decisions;
       fixture = {
-        extractions: [],
         audit: { findings: [] },
         ...(input as Partial<Fixture>),
         decisions,
@@ -304,7 +295,6 @@ export default {
         status: 501,
       });
     }
-    const raw = await request.text();
     const respond = (output: unknown) =>
       url.pathname === "/anthropic/v1/messages"
         ? respondWithMessages(output)
@@ -319,16 +309,7 @@ export default {
       calls.push({ feature, matched: "image-description" });
       return respond(imageDescriptionResult.parse(fixture.imageDescription));
     }
-    if (
-      feature === "purchase-import-extraction" ||
-      feature === "purchase-import-repair"
-    ) {
-      const extraction = fixture.extractions.find(({ match }) =>
-        raw.includes(match),
-      );
-      calls.push({ feature, matched: extraction?.match ?? null });
-      if (extraction) return respond(extraction.output);
-    } else calls.push({ feature, matched: null });
+    calls.push({ feature, matched: null });
     return new Response(`Unscripted gateway feature ${feature}`, {
       status: 501,
     });

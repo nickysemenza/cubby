@@ -20,7 +20,6 @@ export type ScriptedScenario = {
     includes: string;
     steps: ScriptStep[];
   }>;
-  extractions?: Array<{ match: string; output: unknown }>;
   audit?: unknown;
   decisions?: GatewayFixture["decisions"];
   imageDescription?: GatewayFixture["imageDescription"];
@@ -69,9 +68,8 @@ export function scenarioControls(harness: TestHarness) {
       });
       const gatewayFixture: Pick<
         ScriptedScenario,
-        "extractions" | "audit" | "decisions" | "imageDescription"
+        "audit" | "decisions" | "imageDescription"
       > = {
-        extractions: scenario.extractions ?? [],
         decisions: scenario.decisions,
         imageDescription: scenario.imageDescription,
       };

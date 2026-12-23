@@ -476,10 +476,6 @@ function createSyntheticPrepareWebCheckout(root: string): void {
   write(".cubby-tasks/wasm-roots.json", "[]\n");
   write("apps/web/generator/main.ts", "export const gen = 1;\n");
   write("apps/web/src/routeTree.gen.ts", "// generated\n");
-  write(
-    "apps/web/src/server/ai/policy/prompts/purchase-import-prompt-text.gen.ts",
-    "// generated\n",
-  );
   write("apps/web/src/server/generated/playbooks.gen.ts", "// generated\n");
   write("apps/web/src/entity/generated/entity-routes.gen.ts", "// generated\n");
   write("apps/web/src/ui/icons/search.gen.ts", "// generated\n");
@@ -564,7 +560,6 @@ function createSyntheticPrepareWebCheckout(root: string): void {
   for (const rel of [
     "apps/web/generator/publish.ts",
     "apps/web/generator/artifacts.ts",
-    "apps/web/generator/agent-prompts.ts",
     "apps/web/generator/playbooks.ts",
     "apps/web/generator/playbook-skills.ts",
     "tools/ensure.ts",
@@ -588,13 +583,11 @@ function createSyntheticPrepareWebCheckout(root: string): void {
     `${JSON.stringify({
       artifactPaths: [
         "apps/web/src/routeTree.gen.ts",
-        "apps/web/src/server/ai/policy/prompts/purchase-import-prompt-text.gen.ts",
         "apps/web/src/server/generated/playbooks.gen.ts",
         "apps/web/src/entity/generated/entity-routes.gen.ts",
       ],
       outputDirs: [
         "apps/web/src",
-        "apps/web/src/server/ai/policy/prompts",
         "apps/web/src/server/generated",
         "apps/web/src/entity/generated",
       ],
@@ -1370,26 +1363,13 @@ test("publishContracts hits stamp on leaf UI edits and invalidates/repairs on sn
   for (const rel of [
     "apps/web/generator/publish.ts",
     "apps/web/generator/artifacts.ts",
-    "apps/web/generator/agent-prompts.ts",
     "apps/web/generator/playbooks.ts",
     "apps/web/generator/playbook-skills.ts",
     "tools/lib/artifact-stamp.ts",
   ]) {
     write(rel, "// stub\n");
   }
-  // Prompt and playbook inputs.
-  write(
-    ".agents/skills/purchase-import/references/extraction.md",
-    "# Extraction\n\n## Discounts and tender\nKeep discounts exact.\n\n## Next\nDone.\n",
-  );
-  write(
-    ".agents/skills/purchase-import/references/extraction-output.md",
-    "# Output\n",
-  );
-  write(
-    ".agents/skills/purchase-import/references/receipt-extraction.md",
-    "Follow [discounts and tender](extraction.md#discounts-and-tender).\n",
-  );
+  // Playbook inputs.
   write("README.md", "# Cubby README v1\n\nSee [web](apps/web) for the app.\n");
   for (const skill of PLAYBOOK_SKILLS) {
     const linked =
@@ -1476,16 +1456,16 @@ test("publishContracts hits stamp on leaf UI edits and invalidates/repairs on sn
   assert.equal(afterSnapshot.cached, false);
   assert.deepEqual(afterSnapshot.changed, [artifactRel]);
 
-  // 9. Skill reference change invalidates and updates prompt artifact.
+  // 9. Skill change invalidates and updates the playbook artifact.
   write(
-    ".agents/skills/purchase-import/references/extraction-output.md",
-    "# Output v2\n",
+    `.agents/skills/${PLAYBOOK_SKILLS[0]}/SKILL.md`,
+    `---\nname: ${PLAYBOOK_SKILLS[0]}\ndescription: Synthetic v2\n---\n# v2\n`,
   );
   const afterSkill = await publishContracts(root, {});
   assert.equal(afterSkill.cached, false);
   assert.ok(
     afterSkill.changed.includes(
-      "apps/web/src/server/ai/policy/prompts/purchase-import-prompt-text.gen.ts",
+      "apps/web/src/server/generated/playbooks.gen.ts",
     ),
   );
 

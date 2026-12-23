@@ -52,10 +52,6 @@ function createSyntheticCheckout(root: string): void {
   write("apps/web/package.json", '{"name":"@cubby/web"}\n');
   write("apps/web/tsconfig.json", "{}\n");
   write("apps/web/src/routeTree.gen.ts", "// generated\n");
-  write(
-    "apps/web/src/server/ai/policy/prompts/purchase-import-prompt-text.gen.ts",
-    "// generated\n",
-  );
   write("apps/web/src/server/generated/playbooks.gen.ts", "// generated\n");
   write("apps/web/src/app.ts", "export const app = 1;\n");
   write("packages/schemas/package.json", '{"name":"@cubby/schemas"}\n');
@@ -67,7 +63,6 @@ function createSyntheticCheckout(root: string): void {
   for (const rel of [
     "apps/web/generator/publish.ts",
     "apps/web/generator/artifacts.ts",
-    "apps/web/generator/agent-prompts.ts",
     "apps/web/generator/playbooks.ts",
     "apps/web/generator/playbook-skills.ts",
     "tools/ensure.ts",
@@ -91,14 +86,9 @@ function createSyntheticCheckout(root: string): void {
     `${JSON.stringify({
       artifactPaths: [
         "apps/web/src/routeTree.gen.ts",
-        "apps/web/src/server/ai/policy/prompts/purchase-import-prompt-text.gen.ts",
         "apps/web/src/server/generated/playbooks.gen.ts",
       ],
-      outputDirs: [
-        "apps/web/src",
-        "apps/web/src/server/ai/policy/prompts",
-        "apps/web/src/server/generated",
-      ],
+      outputDirs: ["apps/web/src", "apps/web/src/server/generated"],
       playbookInputFiles: [
         ".agents/skills/purchase-import/SKILL.md",
         "README.md",

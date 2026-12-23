@@ -345,10 +345,6 @@ export function buildPrepareWebStampSpec(
       contractsStamp,
       join(root, PUBLISH_MANIFEST_REL),
       join(root, "apps/web/src/routeTree.gen.ts"),
-      join(
-        root,
-        "apps/web/src/server/ai/policy/prompts/purchase-import-prompt-text.gen.ts",
-      ),
       join(root, "apps/web/src/server/generated/playbooks.gen.ts"),
       ...wasmModules,
     ],
