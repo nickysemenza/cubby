@@ -241,26 +241,24 @@ pub fn strip_footer_lines(body: &str) -> String {
         .join("\n")
 }
 
-/// Preheader padding (combining grapheme joiners, zero-width characters,
-/// soft hyphens) that renders as nothing; collapsed whitespace covers `&nbsp;`.
-fn clean(text: &str) -> String {
-    collapse(
-        &text
-            .chars()
-            .filter(|c| {
-                !matches!(
-                    c,
-                    '\u{034F}'
-                        | '\u{200B}'
-                        | '\u{200C}'
-                        | '\u{200D}'
-                        | '\u{2060}'
-                        | '\u{FEFF}'
-                        | '\u{00AD}'
-                )
-            })
-            .collect::<String>(),
+/// Prints nothing: preheader padding (combining grapheme joiners, zero-width
+/// characters, word joiners, soft hyphens) and text direction marks.
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
     )
+}
+
+/// Drops what prints nothing; collapsed whitespace covers `&nbsp;`.
+fn clean(text: &str) -> String {
+    collapse(&text.replace(is_invisible, ""))
 }
 
 fn is_quantity(cell: &str) -> bool {
@@ -644,7 +642,7 @@ fn trim_token(token: &str) -> &str {
         matches!(
             c,
             ':' | '#' | '.' | ',' | ';' | '(' | ')' | '[' | ']' | '"' | '\'' | '<' | '>'
-        )
+        ) || is_invisible(c)
     })
 }
 
@@ -826,8 +824,18 @@ fn identifiers(text: &str) -> Vec<&str> {
         if trim_token(&lower) != *keyword {
             continue;
         }
-        let candidate = (index + 1..tokens.len().min(index + 5))
-            .find(|&at| !ID_CONNECTORS.contains(&bare_word(tokens[at]).as_str()));
+        let connects = |at: usize| ID_CONNECTORS.contains(&bare_word(tokens[at]).as_str());
+        // `Order number | 123`: a table's label cell, then its value cell. A
+        // carrier's `Purchase order number` is the shipper's own.
+        let own_order = *keyword == "order"
+            && previous_word(&tokens, index).is_none_or(|word| bare_word(word) != "purchase");
+        let candidate = (index + 1..tokens.len().min(index + 5)).find(|&at| {
+            !connects(at)
+                && !(own_order
+                    && tokens[at] == "|"
+                    && at > index + 1
+                    && (index + 1..at).all(connects))
+        });
         if let Some(at) = candidate
             && let value = trim_token(tokens[at])
             && is_identifier(value)
@@ -1674,6 +1682,45 @@ mod tests {
         ] {
             assert_eq!(ids(text), expected, "{text}");
         }
+    }
+
+    #[test]
+    fn reads_an_order_number_past_invisible_marks_and_a_cell_break() {
+        for (text, expected) in [
+            ("Order # \u{202B}204-5550123-0009876", "204-5550123-0009876"),
+            ("Order #\u{200E}SYN-40217\u{200F}", "SYN-40217"),
+            (
+                "Order\u{200B} number: \u{2066}SYN-40217\u{2069}",
+                "SYN-40217",
+            ),
+            ("Order number \u{2060} SYN-40217", "SYN-40217"),
+            ("Order number | 880000000000000123", "880000000000000123"),
+            ("Order # | SYN-40217", "SYN-40217"),
+            ("Order ID: | SYN-40217 | Paid", "SYN-40217"),
+        ] {
+            let mut found = identifiers(text);
+            found.dedup();
+            assert_eq!(found, vec![expected], "{text:?}");
+        }
+        // A cell break is skipped only right after an order-number label.
+        for text in [
+            "Order | 5550123",
+            "Your order | 94110",
+            "Order details | 5550123",
+            "Tracking number | 5550123",
+            "Purchase order number: | 5550123",
+            "Confirmation | 415-555-0123",
+            "Order number | 12/03/2026",
+            "Order number | Date | 5550123",
+            "Order number | | 5550123",
+            "Order number | 201 W 11th St",
+        ] {
+            assert_eq!(identifiers(text), Vec::<&str>::new(), "{text}");
+        }
+        let email =
+            compact_email_html("<p>Order # <span>\u{202B}204-5550\u{200E}123-0009876</span></p>");
+        assert_eq!(email.text, "Order # 204-5550123-0009876");
+        assert_eq!(email.cues, vec!["204-5550123-0009876"]);
     }
 
     #[test]
