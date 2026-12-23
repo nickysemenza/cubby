@@ -53,4 +53,33 @@ describe("withDirectAnswer", () => {
     expect(await storedOutputs("synthetic-race")).toEqual([first]);
     expect(second).toEqual(first);
   });
+
+  it("supersedes a concurrent answer its caller cannot use", async () => {
+    const ask = (
+      text: string,
+      produceFirst?: () => Promise<unknown>,
+      accepts?: (output: { text: string }) => boolean,
+    ) =>
+      withDirectAnswer(
+        ctx.db,
+        {
+          ...spec("synthetic-rejected-race"),
+          produce: async () => {
+            await produceFirst?.();
+            return { output: { text } };
+          },
+        },
+        question,
+        { accepts },
+      );
+    const accepts = ({ text }: { text: string }) => text !== "rejected";
+
+    expect(await ask("accepted", () => ask("rejected"), accepts)).toEqual({
+      text: "accepted",
+    });
+    expect(await ask("never asked", undefined, accepts)).toEqual({
+      text: "accepted",
+    });
+    expect(await storedOutputs("synthetic-rejected-race")).toHaveLength(2);
+  });
 });

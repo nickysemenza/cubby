@@ -79,9 +79,7 @@ export async function withDirectAnswer<I, O>(
 
   // Re-resolve the query handle after `produce`: a long model send may have
   // released and closed the background pool via `withInvocationDbReleased`.
-  const saved = await insertAnswer(db, {
-    // An answer that is asked again stays stored; the new one supersedes it.
-    inputHash: existing ? correctionHashOf(existing.inputHash) : inputHash,
+  const row = {
     feature: spec.feature,
     producer: spec.producer,
     promptVersion: spec.promptVersion,
@@ -95,8 +93,21 @@ export async function withDirectAnswer<I, O>(
     tier: outcome.value.tier ?? spec.policy.tier ?? null,
     costMicros: outcome.costMicros,
     raw: retainedAnswerRaw(spec.feature, outcome.value.raw ?? null),
-  });
-  if (saved) return parsedOutput;
-  // A concurrent call can win the insert. Every caller returns the stored output.
-  return usable(await readNewestAnswer(db, inputHash))?.output ?? parsedOutput;
+  };
+  // An answer that is asked again stays stored; the new one supersedes it.
+  let superseded = existing;
+  for (;;) {
+    const saved = await insertAnswer(db, {
+      ...row,
+      inputHash: superseded
+        ? correctionHashOf(superseded.inputHash)
+        : inputHash,
+    });
+    if (saved) return parsedOutput;
+    // A concurrent call won the insert. Every caller returns the stored output,
+    // unless this caller cannot use it: then its own answer supersedes that one.
+    superseded = await readNewestAnswer(db, inputHash);
+    const winner = usable(superseded);
+    if (winner) return winner.output;
+  }
 }
