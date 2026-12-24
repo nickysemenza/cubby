@@ -788,9 +788,42 @@ describe("a confirmation's layout", () => {
     expect(states(ITEMS, TOTAL, payment)).toBe(false);
   });
 
+  it.each([
+    "Total paid $40.00\nRewards redemption: $15.00\n•••• 4242: $25.00",
+    "Total paid $40.00\nShopbux: $15.00\n•••• 4242: $25.00",
+    "Total paid $40.00\nShopbux: $15.00\n**** 4242\n$25.00",
+    "Total paid $40.00\nSNAP $15.00",
+    "Total paid $40.00\nCash $20.00\nxxxx 4242 $20.00",
+    "Total charged $40.00\nShopbux $12.00",
+    "Amount paid $40.00\nShopbux $12.00",
+    `Payment method: ${VISA_LINE}\n$0.00\nRewards redemption: $40.00`,
+    `Payment method: ${VISA_LINE}\n$0.00\nCash: $40.00`,
+    `Payment method: ${VISA_LINE}\n$0.00\nSNAP: $40.00`,
+    `${VISA_LINE}: $0.00\nShopbux: $40.00`,
+    "•••• 4242\n$0.00\nShopbux: $40.00",
+    `${VISA_LINE}\nShopbux $12.00`,
+    `Shopbux $12.00\n${VISA_LINE}\nTotal paid $40.00`,
+    `Shopbux $12.00\n${VISA_LINE}\nTotal paid\n$40.00`,
+  ])("asks when a price of the order can be a payment: %j", (payment) => {
+    const lines = [20, 15].map((amount) => ({
+      amount,
+      lineKind: "principal" as const,
+    }));
+    expect(
+      statesTotal(
+        `Shirt $20.00\nHat $15.00\nShipping $5.00\n${TOTAL}\n${payment}`,
+        40,
+        [...lines, { amount: 5, lineKind: "shipping" }],
+      ),
+    ).toBe(false);
+  });
+
   it("takes another price only beside a payment of the whole total", () => {
     const offer = "Workshop kit was $12.00";
     expect(states(ITEMS, TOTAL, offer)).toBe(false);
     expect(states(ITEMS, TOTAL, offer, `${VISA_LINE}\n$40.00`)).toBe(true);
+    expect(
+      states(ITEMS, TOTAL, offer, "•••• 4242\n9/20/26 1:05 PM\n$40.00"),
+    ).toBe(true);
   });
 });

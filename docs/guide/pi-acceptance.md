@@ -924,9 +924,11 @@ unitemized, at the Vendor the sender proves, within three days, for the one
 total the mail states. An estimated, signed, foreign, revised or competing
 total asks, and so does one that shares its line with other words. The subject
 counts too, and so does any line that names a sum Cubby cannot read. A mail
-that may show a part payment asks: a gift card, credit, deposit, refund or
-second tender, or any figure that is not the order's own unless a payment
-prints the whole total. An edit to the line, or to more than the Purchase's
+that may show a part payment asks: a gift card, credit, deposit or refund, or
+a payment beside any figure but the total, also zero or an item's price. So
+does any other figure that is not the order's own, unless one card or wallet
+prints the whole total. "Total paid" is a sum and proves no single payment. An
+edit to the line, or to more than the Purchase's
 owner, category, project or trade, still asks. So do a link refused for this
 mail, a parcel in the mail and the household stop. Commit checks again under
 the money lock and saves the receipt that "Undo itemization" uses. The undo
@@ -952,6 +954,12 @@ with
 **Proof gap.** One replay of each is not a rate. No live mail has filled a
 charge yet, and a refusal with several fits was not replayed. Why the typed
 question was refused is not known.
+
+**Known limit.** The text check knows common words for a payment, not every
+name. "Shopbux $15.00" and "Otherpay $25.00" can pass when the order also has
+prices of $15 and $25. The wrong charge is filled only when, in addition, a
+second order of the same total at the same store is the only one booked within
+three days. "Undo itemization" takes such a fill back.
 
 ### A product picture that loads late · J1, G4
 

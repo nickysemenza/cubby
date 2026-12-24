@@ -164,13 +164,14 @@ const PAID_LABEL = /\b(?:paid|charged|billed) ?:?$/u;
 const anyWord = (...words: string[]) =>
   new RegExp(`\\b(?:${words.join("|")})\\b`, "u");
 const PAID_WITH =
-  "paid|payments?|charged|billed|debited|captured|visa|master ?card|amex|american express|discover|paypal|venmo|klarna|affirm|afterpay|cards?|end(?:ing|s) in";
-/** A payment that was made. Printed with the whole total, it was the only one. */
+  "visa|master ?card|amex|american express|discover|paypal|venmo|klarna|affirm|afterpay|cards?|end(?:ing|s) in";
+/** What one payment was made with. "Total paid" is a sum of them instead. */
 const PAYMENT = anyWord(PAID_WITH);
 /** Any word for a payment or for what it was made with. */
 const TENDER = anyWord(
   PAID_WITH,
-  "pa(?:y|ys|ying|yable)|charges?|bill(?:s|ing)?|amounts?|tender(?:s|ed)?|debit|credits?|refunds?|wallet|cash|che(?:ck|que)s?",
+  "pa(?:y|ys|id|ying|yable|yments?)|charge[sd]?|bill(?:s|ed|ing)?|debited|captured|amounts?|tender(?:s|ed)?|debit|credits?|refunds?|wallet|cash|che(?:ck|que)s?",
+  "rewards?|points?|vouchers?|redemptions?|snap|ebt",
 );
 /** Says that no one charge paid the whole order, with or without a sum. */
 const PART_PAID = anyWord(
@@ -200,9 +201,9 @@ const ESTIMATED =
  * says nothing that could mean another one. Unlike {@link contradictsTotal} it
  * lets a write happen without a question, so what it cannot place refuses:
  * each line that names a sum must read as this one, there or on the next line.
- * Nor may it show that one charge paid only a part: by its words, by another
- * figure at a payment, or by two figures that make up the total. A figure that
- * is not the order's own asks too, unless a payment prints the whole total.
+ * Nor may it show that one charge paid only a part: by its words, or by another
+ * figure at a payment, also a price of the order or zero. Elsewhere a figure
+ * that is not the order's own asks, unless one payment prints the whole total.
  */
 export function statesTotal(
   text: string,
@@ -241,6 +242,24 @@ export function statesTotal(
       bare(below) || line.split(" ").length <= 8 ? below : "",
     ].flatMap((near = "") => amountsIn(near));
   };
+  // A masked number is a card as much as its name.
+  const masked = (line: string) => cardEndingsIn(line).length > 0;
+  // One payment of it all: its own figure, or a bare one up to two lines below.
+  // "Total paid" sums payments, and a figure above can be the order's total.
+  const paysTotal = (line: string, at: number) => {
+    const near = lines.slice(at, at + 3);
+    const read = near.slice(
+      0,
+      near.findIndex((next) => amountsIn(next).length) + 1,
+    );
+    const [figure = ""] = read.slice(-1);
+    return (
+      (PAYMENT.test(line) || masked(line)) &&
+      !read.some((next) => SUM_NAME.test(next)) &&
+      (figure === line || bare(figure)) &&
+      amountsIn(figure).includes(cents)
+    );
+  };
   // The order prints its lines, the price of one, and sums such as a subtotal.
   let sums = [0];
   const own = new Set([cents]);
@@ -258,17 +277,13 @@ export function statesTotal(
   const others = lines.flatMap(amountsIn).filter((amount) => !own.has(amount));
   return (
     !FOREIGN_CURRENCY.test(lines.join("\n")) &&
-    !others.some((part, at) => others.indexOf(cents - part, at + 1) > 0) &&
-    (!others.length ||
-      lines.some(
-        (line, at) => PAYMENT.test(line) && paidAt(line, at).includes(cents),
-      )) &&
+    (!others.length || lines.some(paysTotal)) &&
     !lines.some(
       (line, at) =>
         PART_PAID.test(line) ||
-        (TENDER.test(line) &&
+        ((TENDER.test(line) || masked(line)) &&
           (/^\d{1,3}$/u.test(lines[at + 1] ?? "") ||
-            paidAt(line, at).some((amount) => amount && amount !== cents))) ||
+            paidAt(line, at).some((amount) => amount !== cents))) ||
         ESTIMATED.test(line) ||
         REVISED.test(line) ||
         UNREAD_DOLLARS.test(rest(line)),
