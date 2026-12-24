@@ -46,7 +46,10 @@ import {
 import { refreshShipmentSellers } from "~/domains/shipment/server/repo/shipment-vendor";
 import { mergeTrackingRegistrations } from "~/domains/shipment/server/repo/tracking-registrations";
 import type { Database } from "~/server/db";
-import { columnArrayParam } from "~/server/db/helpers/array-param";
+import {
+  columnArrayParam,
+  textArrayParam,
+} from "~/server/db/helpers/array-param";
 import {
   boundTransaction,
   getDb,
@@ -322,12 +325,14 @@ async function writeShipmentEvidence(
       })),
     );
     const uniqueShortcodes = [...new Set(state.shipmentIds)];
-    if (emailId)
+    if (emailId) {
+      await dropParcelNumbersFromOrderKeys(tdb, emailId, uniqueShortcodes);
       await recordShipmentOrderId(tdb, {
         emailId,
         purchaseId,
         shipmentIds: uniqueShortcodes,
       });
+    }
     if (uniqueShortcodes.length > 0) {
       const touched = await getDb(tdb)
         .select({ id: shipment.id })
@@ -419,6 +424,32 @@ async function shipmentPurchaseIds(
       ),
     );
   return rows.flatMap((row) => (row.purchaseId ? [row.purchaseId] : []));
+}
+
+/**
+ * An Email is keyed before its parcels are known, so a tracking number no
+ * carrier format proves may be keyed as an order number. Once recorded on the
+ * Email's Shipment it stops counting as one, unless it is the only key.
+ */
+async function dropParcelNumbersFromOrderKeys(
+  db: Database,
+  emailId: EmailId,
+  shipmentIds: readonly ShortcodeFor<"shipment">[],
+) {
+  if (!shipmentIds.length) return;
+  await getDb(db).execute(sql`
+    UPDATE "Email" e SET "orderKeys" = kept.keys
+    FROM (
+      SELECT jsonb_agg(k.key ORDER BY k.position) AS keys
+      FROM "Email" m
+      CROSS JOIN LATERAL jsonb_array_elements_text(m."orderKeys") WITH ORDINALITY k(key, position)
+      WHERE m.id = ${emailId}::uuid AND NOT EXISTS (
+        SELECT FROM "ShipmentTrackingKey" t
+        JOIN "Shipment" s ON s.id = t."shipmentId" AND ${notDeleted("s")}
+        WHERE t."trackingKey" = k.key AND s.shortcode = ANY(${textArrayParam(shipmentIds)})
+      )
+    ) kept
+    WHERE e.id = ${emailId}::uuid AND kept.keys <> e."orderKeys"`);
 }
 
 /**

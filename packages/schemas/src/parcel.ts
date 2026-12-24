@@ -37,6 +37,7 @@ const parcelCarrierCode = z.enum([
   "aliex",
   "swiship",
   "amzlus",
+  "yanwen",
 ]);
 export type ParcelCarrierCode = z.infer<typeof parcelCarrierCode>;
 
@@ -61,6 +62,7 @@ const PARCEL_CARRIER_NAMES: Record<ParcelCarrierCode, string> = {
   aliex: "AliExpress",
   swiship: "Amazon Shipping",
   amzlus: "Amazon Logistics",
+  yanwen: "Yanwen",
 };
 
 /** The carrier name for a Parcel carrier code, or null for an unknown code. */
