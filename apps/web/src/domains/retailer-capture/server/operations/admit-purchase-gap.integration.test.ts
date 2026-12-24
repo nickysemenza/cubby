@@ -2383,15 +2383,12 @@ describe("a repair Run that Cubby starts by itself", () => {
       printed = `Visa${ending && ` ending in ${ending}`} $${20 + tip}.00`,
       /** Days from the order to the date Cubby recorded. */
       lag = 0,
-      unread = false,
       ...change
     }: {
       ending?: string;
       tip?: number;
       printed?: string;
       lag?: number;
-      /** Neither reading finds the payment. */
-      unread?: boolean;
       account?: "none";
       pinned?: boolean;
     } = {}) {
@@ -2400,12 +2397,7 @@ describe("a repair Run that Cubby starts by itself", () => {
       const day = shiftPlainDate(target.date!, -lag);
       const { card, charge } = await pay(home, target, day);
       if (tip) await chargedApart(home, target, charge, tip);
-      const read = await readPage(home, target, day, {
-        ending,
-        tip,
-        printed,
-        unread,
-      });
+      const read = await readPage(home, target, day, { ending, tip, printed });
       return { home, target, charge, card, ...read };
     }
 
@@ -2420,14 +2412,7 @@ describe("a repair Run that Cubby starts by itself", () => {
         tip,
         printed,
         orderId = "SYN-1001",
-        unread = false,
-      }: {
-        ending: string;
-        tip: number;
-        printed: string;
-        orderId?: string;
-        unread?: boolean;
-      },
+      }: { ending: string; tip: number; printed: string; orderId?: string },
     ) {
       const code = await home.admit();
       const active = await load(code);
@@ -2463,19 +2448,17 @@ ${printed}`;
         charges: tip
           ? [{ kind: "tip" as const, label: "Tip", amount: tip }]
           : [],
-        payments: unread
-          ? []
-          : [
-              {
-                tender: "card" as const,
-                label: ending ? `Visa ending in ${ending}` : "Visa",
-                amount: 20 + tip,
-                cardLastFour: ending || null,
-              },
-            ],
+        payments: [
+          {
+            tender: "card" as const,
+            label: ending ? `Visa ending in ${ending}` : "Visa",
+            amount: 20 + tip,
+            cardLastFour: ending || null,
+          },
+        ],
         refunds: [],
         tenderNotes: [],
-        tender: unread ? ("not_printed" as const) : ("single_payment" as const),
+        tender: "single_payment" as const,
         confidence: "high" as const,
         warnings: [],
       };
@@ -3011,7 +2994,6 @@ ${printed}`;
         ["unknown card", {}],
         ["another day", {}],
         ["a card only the readers give", { printed: "Visa $20.00" }],
-        ["a card neither reader finds", { unread: true }],
         [
           "digits that are no card's",
           { printed: "Visa $20.00\nContact phone ending in 4242" },

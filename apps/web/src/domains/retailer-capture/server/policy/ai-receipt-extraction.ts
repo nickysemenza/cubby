@@ -838,13 +838,28 @@ const PART_PAID =
 const NON_CARD_LABEL =
   /\b(cash|cheque|check|money ?order|cod|cash on delivery|pay on delivery)\b/iu;
 
-/** Whether a text can name money other than one card or bank payment. */
-export const namesOtherMoney = (text: string) =>
-  [TENDER_PATTERN, NON_CARD_LABEL, PART_PAID].some((other) => other.test(text));
+/** Any word on paying, also inside a longer one: "prepaid", "Gift-card". */
+const PAYING =
+  /pay|paid|card|visa|amex|american express|discover|maestro|diners|jcb|debit/iu;
 
-/** No payment found, and called not printed. */
-export const isTenderUnprinted = (order: BrowserExtractedOrder) =>
-  !order.payments.length && order.tender === "not_printed";
+/** Whether no reading finds a payment, or anything that could stand for one,
+ * on a page that says nothing of paying. If it does, they missed something.
+ * Only a number recorded before ties such a page to a charge. */
+export const isPaymentUnprinted = (
+  recordedOrderId: string | null,
+  readings: BrowserExtractedOrder[],
+  page: string,
+) =>
+  recordedOrderId !== null &&
+  readings.every(
+    ({ payments, tender, tenderNotes, lines, charges }) =>
+      payments.length + tenderNotes.length === 0 &&
+      tender === "not_printed" &&
+      [...lines, ...charges].every(({ amount }) => amount! >= 0),
+  ) &&
+  [PAYING, TENDER_PATTERN, NON_CARD_LABEL, PART_PAID].every(
+    (own) => !own.test(page),
+  );
 
 /**
  * Single plain tender, on positive evidence only: the page prints exactly one
@@ -853,21 +868,16 @@ export const isTenderUnprinted = (order: BrowserExtractedOrder) =>
  * `single_payment` label with no printed payment, or a payment with no
  * amount, is not evidence: the order is not clean. Once the bank shows that
  * this payment was the whole total, a label that misses it and a note that
- * names no other money ("Bought with Shop") say nothing, and an order that
- * prints no payment needs none.
+ * names no other money ("Bought with Shop") say nothing.
  */
 export function tenderClean(
   order: BrowserExtractedOrder,
   paidInFull = false,
 ): boolean {
   if (order.refunds.length || order.total === null) return false;
-  const payments =
-    paidInFull && isTenderUnprinted(order)
-      ? [{ tender: "card" as const, label: "", amount: order.total }]
-      : order.payments;
-  const [only] = payments;
+  const [only] = order.payments;
   if (
-    payments.length !== 1 ||
+    order.payments.length !== 1 ||
     !only ||
     !CLEAN_TENDERS.has(only.tender) ||
     TENDER_PATTERN.test(only.label) ||
@@ -882,7 +892,13 @@ export function tenderClean(
   return (
     (order.tender === "single_payment" ||
       (paidInFull && order.tender === "not_printed")) &&
-    order.tenderNotes.every((note) => paidInFull && !namesOtherMoney(note)) &&
+    order.tenderNotes.every(
+      (note) =>
+        paidInFull &&
+        ![TENDER_PATTERN, NON_CARD_LABEL, PART_PAID].some((other) =>
+          other.test(note),
+        ),
+    ) &&
     !order.warnings.some((warning) => TENDER_PATTERN.test(warning)) &&
     !order.charges.some((charge) => TENDER_PATTERN.test(charge.label)) &&
     !order.lines.some(isTenderLine)

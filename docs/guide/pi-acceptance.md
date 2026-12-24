@@ -517,11 +517,12 @@ wrongly refused orders, calls and input tokens against the proposal-only
 version. Then verify one installed-browser Run and its undo with independent
 readback. G1, G2, G4 and G7 stay open.
 
-**Receipts without a payment.** Some receipts print no payment at all. When
-both readings say so, one final bank charge of exactly the printed total has to
-be recorded for the purchase. Any page word that can name cash, stored value or
-a part payment refuses the order, even in an unrelated sentence. A Run that
-Cubby starts itself still needs the card on the order's page.
+**Receipts without a payment.** Some receipts print no payment at all. Cubby
+itemizes one only in the clear case. The Purchase had the order number before.
+Neither reading lists a payment, a note about one or an amount taken off. The
+page has no word on paying, a card or other money. One final bank charge of
+exactly the printed total is recorded. A page that says "Free card reader" is
+refused too.
 
 **Receipts without a total.** Some receipts print one card payment and no
 total or quantity. The repair prompt tells Pi to send that claim and leave

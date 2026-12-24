@@ -59,13 +59,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       amount,
       ...rest,
     });
-    const known = (last4: string) => ({
-      last4,
-      kind: "primary" as const,
-      validFrom: null,
-      validTo: null,
-      note: null,
-    });
     const plan: Claim = {
       ...claim,
       total: 11,
@@ -822,7 +815,13 @@ Manage your subscription in your account settings.`,
             await q()
               .update(financialAccount)
               .set({
-                cardNumbers: bank.cards.map(known),
+                cardNumbers: bank.cards.map((last4) => ({
+                  last4,
+                  kind: "primary",
+                  validFrom: null,
+                  validTo: null,
+                  note: null,
+                })),
               });
           const mail = await receive(home, target, { text });
           const before = await stateOf(target.id);
@@ -843,127 +842,109 @@ Manage your subscription in your account settings.`,
       );
     });
 
-    describe("when the mail prints no payment", () => {
-      // Items, a discount, shipping, tax and a total, and nothing on who paid.
-      const text = [
-        `Order # ${ORDER}`,
-        "Order placed February 3, 2026",
-        "Pine mug\nQty: 2\n$12.00",
-        "Oak tray\nQty: 1\n$8.00",
-        "Subtotal $20.00",
-        "Discount -$2.00",
-        "Shipping $3.00",
-        "Tax $1.50",
-        "Total $22.50",
-      ].join("\n");
+    describe("when the page prints no payment", () => {
+      // The item prices already contain the discount.
+      const text = `Order # ${ORDER}
+Order placed February 3, 2026
+Pine mug
+Qty: 2
+$12.00
+Oak tray
+Qty: 1
+$6.00
+Discount -$2.00
+Subtotal $18.00
+Shipping $3.00
+Tax $1.50
+Total $22.50`;
       const unpaid: Claim = {
         ...claim,
         total: 22.5,
-        subtotal: 20,
-        charges: [
-          charge("discount", "Discount", -2),
-          charge("shipping", "Shipping", 3),
-          charge("tax", "Tax", 1.5),
-        ],
+        subtotal: 18,
+        lines: [claim.lines[0]!, { ...claim.lines[1]!, amount: 6 }],
+        charges: [charge("shipping", "Shipping", 3), charge("tax", "Tax", 1.5)],
         payments: [],
         tender: "not_printed",
       };
-      const paid = { payments: [visa(22.5)] };
-      type Bank = {
+      /** Money taken off that both readers call a discount. */
+      const takenOff = (label: string) => ({
+        text: text
+          .replace("$6.00\nDiscount", `$8.00\n${label}`)
+          .replace("Subtotal $18.00", "Subtotal $20.00"),
+        order: {
+          subtotal: 20,
+          lines: claim.lines,
+          charges: [charge("discount", label, -2), ...unpaid.charges],
+        },
+      });
+      type Case = {
+        order?: Partial<Claim>;
+        reading?: Reading;
+        text?: string;
+        /** The browser's order page instead of a mail. */
+        browser?: boolean;
+        unnumbered?: boolean;
+        paidOn?: string;
         status?: BankStatus;
         /** The whole charge, where only part of it paid this purchase. */
         charge?: number;
-        cards?: string[];
         /** What each charge paid of it. */
         paid?: number[];
       };
-      const UNPROVEN = /Neither reading finds a payment .* no single final/u;
-      const OTHER_MONEY = /Neither reading finds a payment .* may name/u;
-      it.each<
-        [
-          string,
-          string,
-          {
-            order?: Partial<Claim>;
-            reading?: Reading;
-            bank?: Bank;
-            print?: string;
-            detail?: RegExp;
-          },
-        ]
-      >([
+      it.each<[string, string, Case]>([
         ["applied", "one posted charge of the total", {}],
+        ["applied", "the same on a browser page", { browser: true }],
+        ["applied", "an old charge never posted", { status: "observed" }],
+        // What the bank has to show.
+        ["needs_member", "no recorded payment", { paid: [] }],
+        ["needs_member", "a pending charge", { status: "pending" }],
+        ["order_unclear", "two charges", { paid: [20, 2.5] }],
+        ["order_unclear", "a charge for more than this", { charge: 30 }],
+        ["total_differs", "a part of the total", { paid: [15] }],
+        // A number that only this page gives.
+        ["readings_disagree", "no recorded number", { unnumbered: true }],
         [
-          "applied",
-          "an old charge the bank never posted",
-          { bank: { status: "observed" } },
+          "readings_disagree",
+          "an earlier charge of an unnumbered Purchase",
+          { browser: true, unnumbered: true, paidOn: "2026-01-20" },
+        ],
+        // What the page says.
+        ...[
+          "Visa ending in 4242",
+          "Payment Method: Visa (last digits: 1111)",
+          "VISA / 1111",
+          "Paid in full",
+          "Prepaid",
+          "Gift-card applied",
+          "500 points used",
+          "Cash $22.50",
+          "Account credit $5.00",
+          "Balance due $5.00",
+        ].map((print): [string, string, Case] => [
+          "readings_disagree",
+          `"${print}" on the page`,
+          { text: `${text}\n${print}` },
+        ]),
+        // What the readings say.
+        ...[
+          "Gift certificate applied",
+          "Gift-card applied",
+          "Deposit paid",
+          "Discount",
+        ].map((label): [string, string, Case] => [
+          "readings_disagree",
+          `"${label}" taken off by both readings`,
+          takenOff(label),
+        ]),
+        [
+          "readings_disagree",
+          "a gift certificate in the claim's notes",
+          { order: { tenderNotes: ["Gift certificate applied"] } },
         ],
         [
-          "applied",
-          "its known card on the page",
-          { print: "Visa ending in 4242" },
-        ],
-        [
-          "account_conflict",
-          "another card on the page",
-          { print: "Visa ending in 1111" },
-        ],
-        [
-          "needs_member",
-          "two known cards on the page",
-          {
-            bank: { cards: ["4242", "4343"] },
-            print: "Visa ending in 4242\nVisa ending in 4343",
-            detail: UNPROVEN,
-          },
-        ],
-        ["needs_member", "no recorded payment", { bank: { paid: [] } }],
-        [
-          "needs_member",
-          "a pending charge",
-          { bank: { status: "pending" }, detail: UNPROVEN },
-        ],
-        [
-          "needs_member",
-          "two charges",
-          { bank: { paid: [20, 2.5] }, detail: UNPROVEN },
-        ],
-        [
-          "needs_member",
-          "a charge for more than this",
-          { bank: { charge: 30 }, detail: UNPROVEN },
-        ],
-        ["total_differs", "a part of the total", { bank: { paid: [15] } }],
-        ["order_unclear", "a printed gift card", { print: "Gift card $5.00" }],
-        [
-          "order_unclear",
-          "printed points",
-          { print: "500 points used", detail: OTHER_MONEY },
-        ],
-        [
-          "order_unclear",
-          "printed cash",
-          { print: "Cash $22.50", detail: OTHER_MONEY },
-        ],
-        [
-          "order_unclear",
-          "a printed credit",
-          { print: "Account credit $5.00", detail: OTHER_MONEY },
-        ],
-        [
-          "order_unclear",
-          "a printed part payment",
-          { print: "Part paid earlier", detail: OTHER_MONEY },
-        ],
-        [
-          "order_unclear",
-          "a part payment in the claim",
-          { order: { tenderNotes: ["Paid partly by card"] } },
-        ],
-        [
-          "order_unclear",
-          "a gift card in the reading",
-          { reading: { tenderNotes: ["Gift card applied"] } },
+          "readings_disagree",
+          "a gift certificate in the reading's notes",
+          { reading: { tenderNotes: ["Gift certificate applied"] } },
         ],
         [
           "order_unclear",
@@ -971,40 +952,37 @@ Manage your subscription in your account settings.`,
           { order: { refunds: [{ label: "Returned", amount: 3 }] } },
         ],
         [
-          "order_unclear",
+          "readings_disagree",
           "a split in the reading",
           { reading: { tender: "split_or_stored_value" } },
         ],
         [
-          "order_unclear",
+          "readings_disagree",
           "a payment only the claim calls printed",
           {
             order: { tender: "single_payment" },
             reading: { tender: "not_printed" },
           },
         ],
-        ["readings_disagree", "a payment in the reading", { reading: paid }],
+        [
+          "readings_disagree",
+          "a payment in the reading",
+          { reading: { payments: [visa(22.5)] } },
+        ],
       ])(
         "answers %s for %s",
-        async (
-          answer,
-          _what,
-          { order, reading, bank = {}, print = "", detail = /./u },
-        ) => {
+        async (answer, _what, { order, reading, browser = false, ...bank }) => {
           const home = await household();
           const target = await bankPurchase(home, {
-            orderId: ORDER,
             amount: 22.5,
             status: bank.status,
+            ...(!bank.unnumbered && { orderId: ORDER }),
+            ...(bank.paidOn && { date: bank.paidOn }),
           });
           if (bank.charge)
             await q()
               .update(financialTransaction)
               .set({ amount: moneyToMinor(bank.charge) });
-          if (bank.cards)
-            await q()
-              .update(financialAccount)
-              .set({ cardNumbers: bank.cards.map(known) });
           if (bank.paid) {
             await q().delete(financialTransactionAllocation);
             for (const amount of bank.paid) {
@@ -1026,19 +1004,18 @@ Manage your subscription in your account settings.`,
                 });
             }
           }
-          const mail = await receive(home, target, {
-            text: `${text}\n${print}`,
-          });
+          const page = { text: bank.text ?? text };
+          const mail = browser ? null : await receive(home, target, page);
           const before = await stateOf(target.id);
           const claimed = { ...unpaid, ...order };
           const { itemize } = await repairRun(home, target, {
+            page,
             reading: { ...claimAsExtraction(claimed), ...reading },
           });
-          const result = await itemize({ ...mail.cite, order: claimed });
+          const result = await itemize({ ...mail?.cite, order: claimed });
           expect("reason" in result ? result.reason : result.status).toBe(
             answer,
           );
-          expect("detail" in result ? result.detail : "-").toMatch(detail);
           const booked = await lines(target.id);
           expect(booked.length > 1).toBe(answer === "applied");
           expect(booked.reduce((sum, { cost }) => sum + cost!, 0n)).toBe(2250n);

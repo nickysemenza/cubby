@@ -77,7 +77,7 @@ import {
   conservationRefusal,
   includedDiscount,
   isOnlyEstimated,
-  isTenderUnprinted,
+  isPaymentUnprinted,
   previewOnlyReasons,
   tenderClean,
   withWholePayment,
@@ -825,7 +825,12 @@ async function writeItemization(
     facts.lines,
     order.subtotal,
   );
-  checkReadingsAgree(order, read, facts, mail !== null);
+  const unprinted = isPaymentUnprinted(
+    target.orderId,
+    [claimAsExtraction(request.order), reading.order],
+    facts.lines.join(" "),
+  );
+  checkReadingsAgree(order, read, facts, mail !== null, unprinted);
 
   const orderSubjects = [
     ...new Set([...vendor.vendorIds, target.vendorId]),
@@ -855,8 +860,9 @@ async function writeItemization(
           [request.order, reading.order].some(({ payments }) =>
             payments.some((payment) => payment.amount === null),
           ),
-        tenderUnprinted: [order, read].every(isTenderUnprinted),
+        unprinted,
         totalEstimated:
+          unprinted ||
           (mail !== null && !printsTotal(facts, reading.order.total)) ||
           [request.order, stated].some(isOnlyEstimated),
         proof: card
@@ -891,7 +897,7 @@ async function writeItemization(
     ...autoSettleDecision({
       conservation: conservationRefusal(candidate),
       vendor: "resolved",
-      tenderClean: tenderClean(candidate, paidInFull),
+      tenderClean: unprinted ? paidInFull : tenderClean(candidate, paidInFull),
       corroboratedByLedger: corroborated,
       confidence: candidate.confidence,
       warnings: candidate.warnings,
