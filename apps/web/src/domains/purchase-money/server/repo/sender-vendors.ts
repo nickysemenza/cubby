@@ -238,13 +238,41 @@ async function disputedSenderVendor(
   return { vendor: { ...rest, ownSite }, address, byText: true as const };
 }
 
+/**
+ * A learned address without one accepted Email left proves what it did before
+ * Cubby learned it: the Vendor it was learned for, by that Vendor's own website.
+ */
+async function unlearnedSenderVendor(
+  db: Db,
+  { sender: address, vendors: [owner] }: SenderAttribution,
+) {
+  const [excluded] = await unwrapDb(db)
+    .select({ id: vendor.id })
+    .from(vendor)
+    .where(
+      and(
+        notDeleted(vendor),
+        sql`${vendor.orderEmailSenderPolicies} ->> ${address} = ${"excluded"}`,
+      ),
+    )
+    .limit(1);
+  if (excluded) return null;
+  const site = (await senderProofVendors(db, [address], [])).get(address);
+  return site?.shortcode === owner?.id && site
+    ? { vendor: site, address }
+    : null;
+}
+
 /** The Vendor this Email's sender proves, by its address or by its own text. */
 export async function mailProofVendor(db: Db, mail: Mail) {
   const address = senderAddress(mail.sender);
   if (!address) return null;
   const known = await readSenderAttributions(db, [address]);
-  if (known[0]?.state === "disputed")
-    return disputedSenderVendor(db, mail, known[0]);
+  const [sender] = known;
+  if (sender?.state === "disputed")
+    return sender.origin === "learned" && !sender.evidenceCount
+      ? unlearnedSenderVendor(db, sender)
+      : disputedSenderVendor(db, mail, sender);
   const vendor = (await senderProofVendors(db, [address], known)).get(address);
   return vendor ? { vendor, address } : null;
 }
