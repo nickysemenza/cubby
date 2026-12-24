@@ -6,29 +6,35 @@
  * same order undoes the undo.
  */
 import type { ActorContext } from "@cubby/schemas/context";
+import type { RunId } from "@cubby/schemas/identifiers";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { mailResearchRunInput } from "@cubby/schemas/run-fields";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { upsertNeedsYouQuestion } from "~/domains/needs-you/server/repo/needs-you";
+import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import { undoRepairWrite } from "~/domains/retailer-capture/server/operations/save-order-page";
 import { setRepairWritesSwitch } from "~/domains/retailer-capture/server/repo/itemization-switch";
 import { readUndoableWrites } from "~/domains/retailer-capture/server/repo/repair-writes";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
+import { unwithdrawnMailEventSql } from "~/server/db/helpers/mail-event";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   email as emailTable,
   expense,
   financialTransaction,
   financialTransactionAllocation,
+  needsYouQuestion,
   orderMailEvent,
   purchase,
+  sourceOrderObservation,
 } from "~/server/db/schema";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 
@@ -99,34 +105,33 @@ describe("an order mail whose charge is already booked", () => {
         receivedAt: new Date(`${DAY}T18:00:00Z`),
         sender,
       });
-      const run = await insertWithShortcode(ctx.db, "run", {
-        purpose: "mail_import",
-        coordinatorModel: coordinatorModelFor("mail_import"),
-        status: "running",
-        trigger: "discovery",
-        ledgerPartyId: party.id,
-        actorUserId: ctx.actor.userId,
-        actorName: party.name,
-        actorEmail: "synthetic@example.test",
-        actorLedgerPartyShortcode: party.shortcode,
-        actorLedgerPartyName: party.name,
-        actorLedgerPartyKind: "member",
-        input: mailResearchRunInput.parse({
-          kind: "mail_research",
-          sources: [
-            { orderMailId: retained.id, checksum: retained.rawChecksum },
-          ],
-        }),
-      });
-      await getDb(ctx.db)
-        .update(emailTable)
-        .set({ runId: run.id, status: "researching" })
-        .where(eq(emailTable.orderMailId, retained.id));
-      const pi: ActorContext = {
-        ...ctx.actor,
-        agentId: "pi:synthetic",
-        runId: run.id,
+      const start = async (): Promise<ActorContext & { runId: RunId }> => {
+        const run = await insertWithShortcode(ctx.db, "run", {
+          purpose: "mail_import",
+          coordinatorModel: coordinatorModelFor("mail_import"),
+          status: "running",
+          trigger: "discovery",
+          ledgerPartyId: party.id,
+          actorUserId: ctx.actor.userId,
+          actorName: party.name,
+          actorEmail: "synthetic@example.test",
+          actorLedgerPartyShortcode: party.shortcode,
+          actorLedgerPartyName: party.name,
+          actorLedgerPartyKind: "member",
+          input: mailResearchRunInput.parse({
+            kind: "mail_research",
+            sources: [
+              { orderMailId: retained.id, checksum: retained.rawChecksum },
+            ],
+          }),
+        });
+        await getDb(ctx.db)
+          .update(emailTable)
+          .set({ runId: run.id, status: "researching" })
+          .where(eq(emailTable.orderMailId, retained.id));
+        return { ...ctx.actor, agentId: "pi:synthetic", runId: run.id };
       };
+      let pi = await start();
       const candidate: ExtractedOrderCandidate = {
         orderId: ORDER,
         orderedAt: `${DAY}T18:00:00Z`,
@@ -145,7 +150,7 @@ describe("an order mail whose charge is already booked", () => {
         preparePurchaseImport(
           ctx.db,
           {
-            _runExecution: { runId: run.id, operationId: `p:${messageId}` },
+            _runExecution: { runId: pi.runId, operationId: `p:${messageId}` },
             orders: [
               {
                 stableOrderId: messageId,
@@ -177,7 +182,7 @@ describe("an order mail whose charge is already booked", () => {
           await commitPurchaseImport(
             ctx.db,
             {
-              _runExecution: { runId: run.id, operationId: `c:${messageId}` },
+              _runExecution: { runId: pi.runId, operationId: `c:${messageId}` },
               prepareOperationId: `p:${messageId}`,
               defaultTrade: "other",
               resolutions: lineIds.map((stableLineId) => ({
@@ -193,7 +198,12 @@ describe("an order mail whose charge is already booked", () => {
         await prepare();
         return commit();
       };
-      return { retained, prepare, commit, send };
+      /** The same mail, admitted again in a new Run. */
+      const again = async () => {
+        pi = await start();
+        return send();
+      };
+      return { retained, prepare, commit, send, again };
     };
     /** Everything a fill may touch, without its bookkeeping timestamps. */
     const books = async () => {
@@ -227,8 +237,28 @@ describe("an order mail whose charge is already booked", () => {
             .from(financialTransaction)
             .orderBy(asc(financialTransaction.id)),
         ),
+        questions: await db
+          .select({ id: needsYouQuestion.id, status: needsYouQuestion.status })
+          .from(needsYouQuestion)
+          .orderBy(asc(needsYouQuestion.id)),
       };
     };
+    /** What the mails themselves say about their order. */
+    const mails = async () => ({
+      emails: await getDb(ctx.db)
+        .select({
+          status: emailTable.status,
+          outcome: emailTable.latestOutcome,
+          link: emailTable.linkState,
+        })
+        .from(emailTable)
+        .orderBy(asc(emailTable.createdAt)),
+      /** The order numbers their events still prove. */
+      orders: await getDb(ctx.db)
+        .select({ orderId: orderMailEvent.orderId })
+        .from(orderMailEvent)
+        .where(unwithdrawnMailEventSql(sql`${orderMailEvent.id}`)),
+    });
     const undo = async (target: { shortcode: string }) => {
       const writes = await readUndoableWrites(
         ctx.db,
@@ -241,7 +271,7 @@ describe("an order mail whose charge is already booked", () => {
         receiptRef: writes[0]!.receiptRef,
       });
     };
-    return { party, vendor, charge, mail, books, undo };
+    return { party, vendor, charge, mail, books, mails, undo };
   }
 
   it("fills the one charge it fits and changes no money or date", async () => {
@@ -289,6 +319,59 @@ describe("an order mail whose charge is already booked", () => {
     expect(await w.books()).toEqual(before);
 
     await expect((await w.mail("later")).send()).rejects.toMatchObject(asks);
+    expect(await w.books()).toEqual(before);
+  });
+
+  it("takes back all the mail said, and reopens what the fill closed", async () => {
+    const w = await world();
+    const target = await w.charge();
+    const ask = (
+      dedupeKey: string,
+      kind: "world_anomaly" | "duplicate_or_conflict",
+    ) =>
+      upsertNeedsYouQuestion(ctx.db, {
+        dedupeKey,
+        kind,
+        urgency: "alert",
+        clusterKey: dedupeKey,
+        prompt: "Synthetic question?",
+        primaryEntity: "purchase",
+        primaryEntityId: target.id,
+        primaryShortcode: target.shortcode,
+        memberPartyId: w.party.id,
+        actions: [],
+      });
+    await ask("synthetic:open", "world_anomaly");
+    await ask("synthetic:answered", "duplicate_or_conflict");
+    await getDb(ctx.db)
+      .update(needsYouQuestion)
+      .set({ status: "dismissed" })
+      .where(eq(needsYouQuestion.dedupeKey, "synthetic:answered"));
+    const before = await w.books();
+    const order = await w.mail("order");
+    await order.send();
+    expect(await w.mails()).toEqual({
+      emails: [{ status: "completed", outcome: "imported", link: "linked" }],
+      orders: [{ orderId: ORDER }],
+    });
+
+    await w.undo(target);
+    const undone = {
+      emails: [{ status: "unsettled", outcome: "needs_member", link: "none" }],
+      orders: [],
+    };
+    expect(await w.books()).toEqual(before);
+    expect(await w.mails()).toEqual(undone);
+
+    // Nothing that looks again by itself fills it: not its kept evidence, and
+    // not the same mail in a new Run.
+    const evidence = await getDb(ctx.db).select().from(sourceOrderObservation);
+    expect(await settleOrderEvidence(ctx.db, evidence)).toMatchObject([
+      { status: "waiting" },
+    ]);
+    await expect(order.again()).rejects.toMatchObject({
+      reason: "MAIL_MEMBER_DECISION_REQUIRED",
+    });
     expect(await w.books()).toEqual(before);
   });
 

@@ -4,6 +4,7 @@ import { and, eq } from "drizzle-orm";
 
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
+import { watchNeedsYouQuestions } from "~/domains/needs-you/server/repo/needs-you";
 import { readCompleteMail } from "~/domains/purchase-import/server/repo/gmail/read-content";
 import { isOpenTotal } from "~/domains/purchase-money/server/policy/import-plan";
 import { orderEventKey } from "~/domains/purchase-money/server/repo/order-evidence";
@@ -160,6 +161,12 @@ async function beginBookedFill(
     return { graph, kept: `${products}:${await partyCents(tx, graph)}` };
   };
   const before = await read();
+  const closedQuestions = await watchNeedsYouQuestions(tx, [
+    purchaseId,
+    ...[...before.graph.expenses, ...before.graph.transactions].map(
+      ({ id }) => id,
+    ),
+  ]);
   return async (
     actor: ActorContext,
     run: { id: RunId; operationId: string },
@@ -187,7 +194,12 @@ async function beginBookedFill(
             requestDigest: digestValue(observation.extraction),
             pageRef: null,
             commandId: null,
-            mail: { emailId: mail.emailId, checksum: mail.rawChecksum },
+            mail: {
+              emailId: mail.emailId,
+              checksum: mail.rawChecksum,
+              imported: true,
+            },
+            closedQuestions: await closedQuestions(),
             claimModel: null,
             readerModel: fill.extractionRevision,
             readingDigest: digestValue(observation.extraction),
