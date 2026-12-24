@@ -1,0 +1,603 @@
+/**
+ * Failures: a mail books its order a second time beside the charge that paid
+ * it; it fills a charge when another could be meant, when a member changed or
+ * refused it, or when it is not the same member's; the fill moves money or a
+ * date; its undo does not restore the charge exactly, or a later mail of the
+ * same order undoes the undo.
+ */
+import type { ActorContext } from "@cubby/schemas/context";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
+import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
+import { mailResearchRunInput } from "@cubby/schemas/run-fields";
+import { moneyToMinor } from "@cubby/schemas/values/money";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
+import { asc, eq } from "drizzle-orm";
+import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
+import { withTestDb } from "tooling/test/test-setup";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
+import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { undoRepairWrite } from "~/domains/retailer-capture/server/operations/save-order-page";
+import { setRepairWritesSwitch } from "~/domains/retailer-capture/server/repo/itemization-switch";
+import { readUndoableWrites } from "~/domains/retailer-capture/server/repo/repair-writes";
+import type { DecisionPort } from "~/server/ai/decision-model";
+import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import {
+  email as emailTable,
+  expense,
+  financialTransaction,
+  financialTransactionAllocation,
+  orderMailEvent,
+  purchase,
+} from "~/server/db/schema";
+import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
+
+import { commitPurchaseImport, preparePurchaseImport } from "./import-orders";
+import {
+  mailSource,
+  memberImportWorld,
+  retainedMailFixture,
+} from "./order-import.fixtures";
+
+const DAY = "2026-09-20";
+const ORDER = "SYNTHETIC-7001";
+const asks = { reason: "ORDER_IDENTITY_CANDIDATE" };
+const attribution = vi.fn<DecisionPort>(async () => ({
+  answers: {
+    selection: {
+      type: "choice",
+      choice: "c0",
+      confidence: 0.97,
+      probabilities: { c0: 0.97, c1: 0.01, c2: 0.01 },
+    },
+  },
+}));
+
+describe("an order mail whose charge is already booked", () => {
+  const ctx = withTestDb();
+
+  async function world() {
+    const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
+    const card = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Synthetic card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: party.id,
+    });
+    const charge = async (
+      own: Partial<typeof purchase.$inferInsert> = {},
+      amount = 40,
+      date = DAY,
+    ) => {
+      const minor = moneyToMinor(amount);
+      const paid = await seedBankTransaction(ctx.db, {
+        accountId: card.id,
+        kind: "purchase",
+        status: "posted",
+        amount: minor,
+        transactionDate: date,
+        postedDate: date,
+        merchant: vendor.name,
+      });
+      const [target] = await createPurchaseEventRecords(
+        ctx.db,
+        "purchase",
+        [{ vendorId: vendor.id, date, purchaserOverrideId: party.id, ...own }],
+        ctx.actor,
+      );
+      await getDb(ctx.db).insert(financialTransactionAllocation).values({
+        transactionId: paid.id,
+        purchaseId: target!.id,
+        amountMinor: minor,
+      });
+      await createPurchaseEventRecords(
+        ctx.db,
+        "expense",
+        [
+          {
+            purchaseId: target!.id,
+            name: vendor.name,
+            cost: minor,
+            date,
+            lineBasis: "allocation",
+            lineKind: "principal",
+            costType: "materials",
+            trade: "other",
+            economicRole: "vendor",
+            bookingTransactionCode: paid.shortcode,
+          },
+        ],
+        ctx.actor,
+      );
+      return target!;
+    };
+    /** One order mail in its own delegated Run. */
+    const mail = async (
+      messageId: string,
+      {
+        order = {},
+        text = "Workshop admission $30.00\nWorkshop kit $10.00\nOrder total $40.00",
+        openTotal = false,
+        sender,
+        distinct,
+      }: {
+        order?: Partial<ExtractedOrderCandidate>;
+        text?: string;
+        openTotal?: boolean;
+        sender?: string;
+        distinct?: () => Parameters<
+          typeof preparePurchaseImport
+        >[1]["orders"][number]["distinctFromPurchases"];
+      } = {},
+    ) => {
+      const bodyText = `Synthetic ${messageId}\nOrder number: ${ORDER}\n${text}`;
+      const retained = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        messageId,
+        checksum: await sha256Hex(bodyText),
+        bodyText,
+        receivedAt: new Date(`${DAY}T18:00:00Z`),
+        sender,
+      });
+      const run = await insertWithShortcode(ctx.db, "run", {
+        purpose: "mail_import",
+        coordinatorModel: coordinatorModelFor("mail_import"),
+        status: "running",
+        trigger: "discovery",
+        ledgerPartyId: party.id,
+        actorUserId: ctx.actor.userId,
+        actorName: party.name,
+        actorEmail: "synthetic@example.test",
+        actorLedgerPartyShortcode: party.shortcode,
+        actorLedgerPartyName: party.name,
+        actorLedgerPartyKind: "member",
+        input: mailResearchRunInput.parse({
+          kind: "mail_research",
+          sources: [
+            { orderMailId: retained.id, checksum: retained.rawChecksum },
+          ],
+        }),
+      });
+      await getDb(ctx.db)
+        .update(emailTable)
+        .set({ runId: run.id, status: "researching" })
+        .where(eq(emailTable.orderMailId, retained.id));
+      const pi: ActorContext = {
+        ...ctx.actor,
+        agentId: "pi:synthetic",
+        runId: run.id,
+      };
+      const candidate: ExtractedOrderCandidate = {
+        orderId: ORDER,
+        orderedAt: `${DAY}T18:00:00Z`,
+        merchant: vendor.name,
+        currency: "USD",
+        printedGrandTotal: 40,
+        lines: [
+          { title: "Workshop admission", amount: 30, lineKind: "principal" },
+          { title: "Workshop kit", amount: 10, lineKind: "principal" },
+        ],
+        payments: [],
+        ...order,
+      };
+      const lineIds = candidate.lines.map((_, at) => `${messageId}:${at}`);
+      const prepare = () =>
+        preparePurchaseImport(
+          ctx.db,
+          {
+            _runExecution: { runId: run.id, operationId: `p:${messageId}` },
+            orders: [
+              {
+                stableOrderId: messageId,
+                itemOperationId: `i:${messageId}`,
+                vendorId: vendor.shortcode,
+                source: mailSource(retained),
+                evidenceChecksum: retained.rawChecksum,
+                extractionRevision: "synthetic@1",
+                extraction: openTotal
+                  ? {
+                      status: "needs_review",
+                      reason: "open_total",
+                      detail: "Synthetic items leave part of the total open.",
+                      candidate,
+                    }
+                  : { status: "ready", candidate },
+                lineIds,
+                distinctFromPurchases: distinct?.(),
+                primaryDocumentImageId: null,
+                screenshotImageId: null,
+              },
+            ],
+          },
+          pi,
+          attribution,
+        );
+      const commit = async () =>
+        (
+          await commitPurchaseImport(
+            ctx.db,
+            {
+              _runExecution: { runId: run.id, operationId: `c:${messageId}` },
+              prepareOperationId: `p:${messageId}`,
+              defaultTrade: "other",
+              resolutions: lineIds.map((stableLineId) => ({
+                stableOrderId: messageId,
+                stableLineId,
+                resolution: { kind: "expense_only" as const },
+              })),
+            },
+            pi,
+          )
+        ).items[0];
+      const send = async () => {
+        await prepare();
+        return commit();
+      };
+      return { retained, prepare, commit, send };
+    };
+    /** Everything a fill may touch, without its bookkeeping timestamps. */
+    const books = async () => {
+      const db = getDb(ctx.db);
+      const live = <T extends { updatedAt: unknown }>(rows: T[]) =>
+        rows.map((row) => ({ ...row, updatedAt: null as unknown }));
+      return {
+        purchases: live(
+          await db
+            .select()
+            .from(purchase)
+            .where(notDeleted(purchase))
+            .orderBy(asc(purchase.id)),
+        ),
+        expenses: live(
+          await db
+            .select()
+            .from(expense)
+            .where(notDeleted(expense))
+            .orderBy(asc(expense.id)),
+        ),
+        allocations: live(
+          await db
+            .select()
+            .from(financialTransactionAllocation)
+            .orderBy(asc(financialTransactionAllocation.id)),
+        ),
+        charges: live(
+          await db
+            .select()
+            .from(financialTransaction)
+            .orderBy(asc(financialTransaction.id)),
+        ),
+      };
+    };
+    const undo = async (target: { shortcode: string }) => {
+      const writes = await readUndoableWrites(
+        ctx.db,
+        party.id,
+        target.shortcode as Parameters<typeof readUndoableWrites>[2],
+      );
+      expect(writes).toHaveLength(1);
+      await undoRepairWrite(ctx.db, ctx.actor, party.id, {
+        purchaseShortcode: target.shortcode,
+        receiptRef: writes[0]!.receiptRef,
+      });
+    };
+    return { party, vendor, charge, mail, books, undo };
+  }
+
+  it("fills the one charge it fits and changes no money or date", async () => {
+    const w = await world();
+    const target = await w.charge();
+    const before = await w.books();
+    const order = await w.mail("order");
+
+    expect(await order.send()).toMatchObject({
+      outcome: "updated",
+      purchaseId: target.shortcode,
+    });
+    const filled = await w.books();
+    expect(filled.purchases).toEqual([
+      {
+        ...before.purchases[0],
+        orderId: ORDER,
+        statedTotal: 4000n,
+        vendorAccountId: expect.any(String),
+      },
+    ]);
+    expect(filled.expenses.map(({ name, cost }) => [name, cost])).toEqual(
+      expect.arrayContaining([
+        ["Workshop admission", 3000n],
+        ["Workshop kit", 1000n],
+      ]),
+    );
+    expect(filled.expenses).toHaveLength(2);
+    expect(filled.allocations).toEqual(before.allocations);
+    expect(filled.charges).toEqual(before.charges);
+
+    // The same order's next mail finds the order by its number.
+    expect(await (await w.mail("again")).send()).toMatchObject({
+      purchaseId: target.shortcode,
+    });
+    expect(await w.books()).toEqual(filled);
+  });
+
+  it("restores the charge exactly, and no later mail fills it again", async () => {
+    const w = await world();
+    const target = await w.charge();
+    const before = await w.books();
+    await (await w.mail("order")).send();
+    await w.undo(target);
+    expect(await w.books()).toEqual(before);
+
+    await expect((await w.mail("later")).send()).rejects.toMatchObject(asks);
+    expect(await w.books()).toEqual(before);
+  });
+
+  it("fills by an order without a number once, and asks after its undo", async () => {
+    const w = await world();
+    const target = await w.charge();
+    const before = await w.books();
+    const unnumbered = { order: { orderId: null } };
+    expect(await (await w.mail("order", unnumbered)).send()).toMatchObject({
+      outcome: "updated",
+      purchaseId: target.shortcode,
+    });
+    const filled = await w.books();
+    expect(filled.purchases).toMatchObject([{ id: target.id, orderId: null }]);
+    await expect(
+      (await w.mail("second", unnumbered)).send(),
+    ).rejects.toMatchObject(asks);
+    expect(await w.books()).toEqual(filled);
+    await w.undo(target);
+    await expect(
+      (await w.mail("third", unnumbered)).send(),
+    ).rejects.toMatchObject(asks);
+    expect(await w.books()).toEqual(before);
+  });
+
+  it("fills a charge whose owner a member set, and keeps that owner", async () => {
+    const w = await world();
+    const target = await w.charge();
+    await logAuditEntry(ctx.db, ctx.actor, {
+      entityKind: "purchase",
+      entityId: target.id,
+      action: "update",
+      changes: { purchaserOverrideId: { from: null, to: w.party.id } },
+    });
+    await (await w.mail("order")).send();
+    expect((await w.books()).purchases).toMatchObject([
+      { id: target.id, orderId: ORDER, purchaserOverrideId: w.party.id },
+    ]);
+  });
+
+  it("asks when only naming one of two equal charges distinct leaves one", async () => {
+    const w = await world();
+    await w.charge();
+    const other = await w.charge();
+    const before = await w.books();
+    const order = await w.mail("order", { distinct: () => [other.shortcode] });
+    await expect(order.prepare()).rejects.toMatchObject(asks);
+    expect(await w.books()).toEqual(before);
+  });
+
+  it("links a mail whose items leave the total open and keeps the charge's line", async () => {
+    const w = await world();
+    const target = await w.charge();
+    const before = await w.books();
+    const order = await w.mail("open", {
+      text: "Workshop admission $30.00\nOrder total $40.00",
+      openTotal: true,
+      order: {
+        lines: [
+          { title: "Workshop admission", amount: 30, lineKind: "principal" },
+        ],
+      },
+    });
+    expect(await order.send()).toMatchObject({ purchaseId: target.shortcode });
+    const linked = await w.books();
+    expect(linked.purchases).toMatchObject([{ orderId: ORDER }]);
+    expect(linked.expenses).toEqual(before.expenses);
+    await w.undo(target);
+    expect(await w.books()).toEqual(before);
+    await expect((await w.mail("later")).send()).rejects.toMatchObject(asks);
+    expect(await w.books()).toEqual(before);
+  });
+
+  type World = Awaited<ReturnType<typeof world>>;
+  const refusals: [
+    string,
+    (w: World) => Promise<unknown>,
+    Parameters<World["mail"]>[1]?,
+  ][] = [
+    [
+      "two equal charges",
+      async (w) => {
+        await w.charge();
+        await w.charge({}, 40, "2026-09-14");
+      },
+    ],
+    ["an ownerless charge", (w) => w.charge({ purchaserOverrideId: null })],
+    [
+      "another member's charge",
+      async (w) => {
+        const other = await insertWithShortcode(ctx.db, "ledgerParty", {
+          name: "Synthetic other member",
+          kind: "member",
+        });
+        await w.charge({ purchaserOverrideId: other.id });
+      },
+    ],
+    [
+      "a charge with another order number",
+      (w) => w.charge({ orderId: "SYNTHETIC-OTHER" }),
+    ],
+    [
+      "a charge outside the tight window",
+      (w) => w.charge({}, 40, "2026-09-14"),
+    ],
+    [
+      "a charge whose purchase a member edited",
+      async (w) => {
+        const { id } = await w.charge();
+        await logAuditEntry(ctx.db, ctx.actor, {
+          entityKind: "purchase",
+          entityId: id,
+          action: "update",
+          changes: { notes: { from: null, to: "Synthetic note" } },
+        });
+      },
+    ],
+    [
+      "a charge whose line a member edited",
+      async (w) => {
+        const { id } = await w.charge();
+        const [line] = await getDb(ctx.db)
+          .select({ id: expense.id })
+          .from(expense)
+          .where(eq(expense.purchaseId, id));
+        await logAuditEntry(ctx.db, ctx.actor, {
+          entityKind: "expense",
+          entityId: line!.id,
+          action: "update",
+          changes: { name: { from: "a", to: "b" } },
+        });
+      },
+    ],
+    [
+      "a charge that is still pending",
+      async (w) => {
+        await w.charge();
+        await getDb(ctx.db)
+          .update(financialTransaction)
+          .set({ status: "pending" });
+      },
+    ],
+    [
+      "a charge that paid for more than this purchase",
+      async (w) => {
+        await w.charge();
+        await getDb(ctx.db).update(financialTransaction).set({ amount: 9000n });
+      },
+    ],
+    [
+      "a mail that only says the order shipped",
+      (w) => w.charge(),
+      { order: { sourceEvent: "shipped" } },
+    ],
+    [
+      "a mail that labels a second total",
+      (w) => w.charge(),
+      { text: "Order total $40.00\nTotal paid $25.00" },
+    ],
+    [
+      "a sender that is not proven for the shop",
+      (w) => w.charge(),
+      { sender: "orders@relay.example" },
+    ],
+    [
+      "a total the mail does not print",
+      (w) => w.charge(),
+      { text: "Workshop admission $30.00\nWorkshop kit $10.00" },
+    ],
+    [
+      "a mail that also brings a parcel",
+      (w) => w.charge(),
+      {
+        order: {
+          shipments: [
+            {
+              shipmentId: null,
+              sourceShipmentKey: "synthetic-parcel",
+              distinctPackageEvidence: "Synthetic parcel 1",
+              carrierId: null,
+              carrierName: null,
+              trackingNumber: null,
+              extraTrackingNumbers: [],
+              purpose: "incoming",
+              observations: [
+                {
+                  sourceEventKey: null,
+                  kind: "label_created",
+                  time: { kind: "date", value: DAY },
+                  timeBasis: "stated_event",
+                  rawStatus: "Synthetic label created",
+                  location: null,
+                  carrierId: null,
+                  carrierName: null,
+                  trackingNumber: null,
+                },
+              ],
+            },
+          ],
+        },
+      },
+    ],
+    [
+      "a household that stopped automatic writes",
+      async (w) => {
+        await w.charge();
+        await setRepairWritesSwitch(ctx.db, { enabled: false }, w.party.id);
+      },
+    ],
+  ];
+  it.each(refusals)("still asks about %s", async (_, seed, input) => {
+    const w = await world();
+    await seed(w);
+    const before = await w.books();
+    await expect(
+      (await w.mail("order", input)).prepare(),
+    ).rejects.toMatchObject(asks);
+    expect(await w.books()).toEqual(before);
+  });
+
+  it("never fills a charge a member refused for this mail", async () => {
+    const w = await world();
+    const target = await w.charge();
+    const before = await w.books();
+    const order = await w.mail("order");
+    const [event] = await getDb(ctx.db)
+      .insert(orderMailEvent)
+      .values({
+        orderMailId: order.retained.id,
+        event: "placed",
+        orderId: null,
+        sourceKey: "synthetic-refused",
+      })
+      .returning();
+    await seedEmailLinkDecision(ctx.db, {
+      eventId: event!.id,
+      purchaseId: target.id,
+      decision: "dismissed",
+      evidenceChecksum: order.retained.rawChecksum,
+      decidedByUserId: ctx.actor.userId,
+      proposedBy: "member",
+    });
+    await expect(order.send()).rejects.toMatchObject(asks);
+    expect(await w.books()).toEqual(before);
+  });
+
+  it("asks when an equal charge arrives between prepare and commit", async () => {
+    const w = await world();
+    await w.charge();
+    const order = await w.mail("order");
+    await order.prepare();
+    await w.charge();
+    const before = await w.books();
+    await expect(order.commit()).rejects.toMatchObject(asks);
+    expect(await w.books()).toEqual(before);
+  });
+
+  it("fills a charge once when two mails of its order were prepared together", async () => {
+    const w = await world();
+    const target = await w.charge();
+    const [first, second] = [await w.mail("first"), await w.mail("second")];
+    await first.prepare();
+    await second.prepare();
+    await first.commit();
+    const filled = await w.books();
+    await second.commit().catch(() => undefined);
+    expect(await w.books()).toEqual(filled);
+    expect(filled.purchases.map(({ id }) => id)).toEqual([target.id]);
+  });
+});

@@ -8217,6 +8217,71 @@ const SHARED_DEFAULTS = [
   "purchaserOverrideId",
 ];
 
+/** The Purchases a member edited, counting no edit of only `ignored` fields. */
+async function loadEditedPurchaseIds(
+  tx: Database,
+  purchaseIds: readonly PurchaseId[],
+  ignored: readonly string[],
+): Promise<Set<string>> {
+  const q = repositoryQueries(tx);
+  const [updates, decisions] = await Promise.all([
+    q
+      .select({ entityId: auditLog.entityId })
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.entityKind, "purchase"),
+          inArray(auditLog.entityId, [...purchaseIds]),
+          eq(auditLog.action, "update"),
+          ne(auditLog.channel, "system"),
+          ignored.length
+            ? sql`coalesce(${auditLog.changes} - ${textArrayParam(ignored)} <> '{}'::jsonb, true)`
+            : undefined,
+        ),
+      ),
+    q
+      .select({ subject: decisionCurrentState.subject })
+      .from(decisionCurrentState)
+      .where(
+        and(
+          eq(decisionCurrentState.channel, "assignment"),
+          inArray(
+            decisionCurrentState.subject,
+            purchaseIds.map((id) => `purchase:${id}`),
+          ),
+          ne(decisionCurrentState.kind, "release"),
+          ignored.length
+            ? notInArray(decisionCurrentState.slot, [...ignored])
+            : undefined,
+        ),
+      ),
+  ]);
+  return new Set([
+    ...updates.map((row) => row.entityId),
+    ...decisions.map((row) => row.subject.slice("purchase:".length)),
+  ]);
+}
+
+/** Whether an order may replace this Purchase's one booked line: no member
+ * edited the line, or more of the Purchase than its shared defaults. */
+export async function isUneditedBankLump(
+  tx: Database,
+  purchaseId: PurchaseId,
+): Promise<boolean> {
+  const lines = await repositoryQueries(tx)
+    .select()
+    .from(expense)
+    .where(and(eq(expense.purchaseId, purchaseId), notDeleted(expense)));
+  const [edited, editedLines] = await Promise.all([
+    loadEditedPurchaseIds(tx, [purchaseId], SHARED_DEFAULTS),
+    loadProtectedExpenseIds(
+      tx,
+      lines.map((row) => row.id),
+    ),
+  ]);
+  return !edited.size && isReplaceableBankLumpPurchase(lines, editedLines);
+}
+
 /** Set, and not the value of the Purchase a part joins. */
 const ownValue = (value: string | null, joined: string | null | undefined) =>
   value !== null && value !== joined;
@@ -8321,17 +8386,13 @@ async function loadCandidateBankLumpGraphs(
         .filter((id): id is EntityId<"vendorAccount"> => id !== null),
     ),
   ];
-  const lumpPurchaseSubjects = candidateLumpPurchaseIds.map(
-    (id) => `purchase:${id}`,
-  );
   const [
     protectedIds,
     bookingFacts,
     lumpVas,
     reviewPairs,
     lumpPurchaseAttachments,
-    lumpPurchaseAuditUpdates,
-    lumpPurchaseDecisions,
+    purchaseMemberEditedSet,
     lumpShipments,
   ] = await Promise.all([
     loadProtectedExpenseIds(
@@ -8377,30 +8438,11 @@ async function loadCandidateBankLumpGraphs(
           notDeleted(entityAttachment),
         ),
       ),
-    q
-      .select({ entityId: auditLog.entityId })
-      .from(auditLog)
-      .where(
-        and(
-          eq(auditLog.entityKind, "purchase"),
-          inArray(auditLog.entityId, [...candidateLumpPurchaseIds]),
-          eq(auditLog.action, "update"),
-          ne(auditLog.channel, "system"),
-          joinInto &&
-            sql`coalesce(${auditLog.changes} - ${textArrayParam(SHARED_DEFAULTS)} <> '{}'::jsonb, true)`,
-        ),
-      ),
-    q
-      .select({ subject: decisionCurrentState.subject })
-      .from(decisionCurrentState)
-      .where(
-        and(
-          eq(decisionCurrentState.channel, "assignment"),
-          inArray(decisionCurrentState.subject, lumpPurchaseSubjects),
-          ne(decisionCurrentState.kind, "release"),
-          joinInto && notInArray(decisionCurrentState.slot, SHARED_DEFAULTS),
-        ),
-      ),
+    loadEditedPurchaseIds(
+      tx,
+      candidateLumpPurchaseIds,
+      joinInto ? SHARED_DEFAULTS : [],
+    ),
     q
       .select({ purchaseId: shipment.purchaseId })
       .from(shipment)
@@ -8417,14 +8459,6 @@ async function loadCandidateBankLumpGraphs(
   const purchaseAttachmentSet = new Set(
     lumpPurchaseAttachments.map((row) => row.purchaseId),
   );
-  const purchaseMemberEditedSet = new Set<string>(
-    lumpPurchaseAuditUpdates.map((row) => row.entityId),
-  );
-  for (const row of lumpPurchaseDecisions) {
-    if (row.subject.startsWith("purchase:")) {
-      purchaseMemberEditedSet.add(row.subject.slice("purchase:".length));
-    }
-  }
   const purchaseShipmentSet = new Set(
     lumpShipments
       .map((row) => row.purchaseId)

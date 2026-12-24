@@ -152,6 +152,14 @@ export function contradictsTotal(text: string, total: number) {
   return printed.length > 0 && !printed.includes(toCents(total));
 }
 
+/** Whether a text labels the order's total, and only ever as this one. */
+export function statesTotal(text: string, total: number) {
+  const printed = totalsIn(text.split("\n").map(words).filter(Boolean));
+  return (
+    printed.length > 0 && printed.every((cents) => cents === toCents(total))
+  );
+}
+
 /** Whether a page prints this total, or names one in some other way. */
 export function printsTotal({ lines }: PageFacts, total: number | null) {
   const printed = totalsIn(lines);

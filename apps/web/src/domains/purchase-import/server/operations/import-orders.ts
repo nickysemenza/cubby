@@ -77,6 +77,11 @@ import {
   titleNamesBrand,
   type PackageFields,
 } from "~/domains/product/server/repo/separate-package";
+import {
+  beginBookedFills,
+  type BookedFill,
+  mailFillsBooked,
+} from "~/domains/purchase-import/server/repo/fill-booked-charge";
 import { readCompleteMail } from "~/domains/purchase-import/server/repo/gmail/read-content";
 import {
   type ImportScope,
@@ -1681,6 +1686,11 @@ async function prepareInRun(
               candidate,
               mail: retainedMail.get(order) ?? null,
               distinctFrom: order.distinctFromPurchases ?? [],
+              fillsBooked: await mailFillsBooked(
+                transactionDb,
+                retainedMail.get(order) ?? null,
+                order.extraction,
+              ),
             });
           const evidenceFingerprint = await computeEvidenceFingerprint({
             source: order.source,
@@ -2362,6 +2372,7 @@ async function commitInRun(
           string,
           Awaited<ReturnType<typeof reviewOrderTarget>>["targetPurchaseId"]
         >();
+        const bookedFills: BookedFill[] = [];
         const receiptTargetOrders = new Set<string>();
         const retainedProductReviews = new Set<string>();
         const acceptedReplayObservations = new Set<string>();
@@ -2452,6 +2463,7 @@ async function commitInRun(
               original: retainedOriginal,
               targetPurchaseId,
               receiptTargetId,
+              bookedChargeId,
               orderKey,
             } = await reviewOrderTarget(database, {
               phase: "commit",
@@ -2465,12 +2477,21 @@ async function commitInRun(
               targetFingerprint: order.targetFingerprint,
               mail,
               distinctFrom: reviewed?.distinctFromPurchases ?? [],
+              fillsBooked: await mailFillsBooked(database, mail, extraction),
               batch: batchReceipts,
               stableOrderId: order.stableOrderId,
               promoteObservation: async (tx, sourceOrderId) =>
                 promoteHistoricalAcceptedObservation(tx, sourceOrderId),
             });
             orderTargets.set(order.id, targetPurchaseId);
+            if (bookedChargeId && mail)
+              bookedFills.push({
+                purchaseId: bookedChargeId,
+                mail,
+                vendorId,
+                extractionRevision: order.extractionRevision,
+                at: evidence.length,
+              });
             if (receiptTargetId) receiptTargetOrders.add(order.id);
             // The same bytes this member's accepted source already holds,
             // with its canonical Purchase live, only verify: no new binding
@@ -2975,6 +2996,11 @@ async function commitInRun(
             }
           }
         }
+        const recordFills = await beginBookedFills(
+          database,
+          bookedFills,
+          observations,
+        );
         await retainPreparedDecisions();
         const settlement = await commitOrderEvidence(database, actor, {
           observations,
@@ -3313,6 +3339,11 @@ async function commitInRun(
           await linkImportedMail(database, emailImport);
         // After the link: the old Run's settlement reads the completed Email.
         await settleReleasedMailRuns(database, released);
+        await recordFills(
+          actorInRun(actor, scope.runId),
+          { id: scope.runId, operationId: input._runExecution.operationId },
+          settlement.outcomes,
+        );
         if (
           importedMail.size &&
           items.some(
