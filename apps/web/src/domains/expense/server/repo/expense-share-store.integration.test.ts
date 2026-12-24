@@ -10,6 +10,7 @@ import { z } from "zod";
 import { expenseAnalytics } from "~/domains/expense/server/repo/analytics";
 import {
   executeExpenseDerivedBatch,
+  expenseDerivedBatchesSql,
   expenseDerivedReadSql,
   expenseProjectCandidateIdsSql,
   expenseProjectMembershipSql,
@@ -687,7 +688,7 @@ describe("expense-share-store diff-upsert and hoisted CTE parity", () => {
     expect(maxProductCatLoops).toBeLessThanOrEqual(2);
   });
 
-  it("discovers guest candidates inside the analytics MVCC snapshot when attribution moves concurrently", async () => {
+  it("discovers guest candidates and dirty scope inside one MVCC snapshot across concurrent unrefreshed moves", async () => {
     const db = ctx.db;
     const q = getDb(db);
 
@@ -729,29 +730,138 @@ describe("expense-share-store diff-upsert and hoisted CTE parity", () => {
       await prepareGuestBeneficiaryExclusionWeightsSql(db);
     expect(guestBeneficiaryWeightsSql).toBeDefined();
 
-    // Concurrent edit moves 100% guest attribution from expA to expB and refreshes.
+    // Concurrent edit moves 100% guest attribution from expA to expB WITHOUT
+    // refreshing ExpenseContribution (leaving both dirty in DerivedDirtyTarget).
     await q
       .update(expenseAttribution)
       .set({ expenseId: expB.id })
       .where(eq(expenseAttribution.expenseId, expA.id));
-    await refreshExpenseContributions(db, ids);
 
-    // Executing the already-prepared SQL must observe the post-move snapshot (net = $50, never $100).
+    // Executing the already-prepared SQL must read dirty state & candidates in the
+    // same MVCC snapshot: expA is household ($50), expB is guest ($0) => net = $50
+    // (never $0 from stale stored guest on expA + live guest on expB, and never $100).
     const whereClause = inArray(expense.id, ids);
+    const runSummary = async () => {
+      const { summary } = await executeExpenseDerivedBatch(
+        db,
+        {
+          scope: undefined,
+          where: whereClause,
+          expenseIds: expenseSelectionForWhere(whereClause),
+        },
+        (read) => ({
+          summary: read
+            .select({
+              net: sql<number>`coalesce(sum(${read.cost}), 0)::float8`,
+            })
+            .where(whereClause),
+        }),
+        { guestBeneficiaryWeightsSql },
+      );
+      return summary[0]?.net;
+    };
+
+    expect(await runSummary()).toBeCloseTo(50, 2);
+
+    // Also verify after refreshing ExpenseContribution (stored fast-path).
+    await refreshExpenseContributions(db, ids);
+    await drainStoredDerived(db);
+    expect(await runSummary()).toBeCloseTo(50, 2);
+  });
+
+  it("excludes a newly committed first guest party and short-circuits cleanly when zero guest parties exist", async () => {
+    const db = ctx.db;
+    const q = getDb(db);
+
+    const householdLine = await insertWithShortcode(db, "expense", {
+      name: "Synthetic Pre-Guest Line",
+      date: DATE,
+      cost: moneyToMinor(40),
+      costType: "materials",
+      lineKind: "principal",
+      future: false,
+    });
+    await drainStoredDerived(db);
+    await refreshExpenseShares(db, [householdLine.id]);
+    await refreshExpenseContributions(db, [householdLine.id]);
+
+    // Prepare guest weights SQL while ZERO guest LedgerParties exist in the database.
+    const guestBeneficiaryWeightsSql =
+      await prepareGuestBeneficiaryExclusionWeightsSql(db);
+    expect(guestBeneficiaryWeightsSql).toBeDefined();
+
+    // Verify EXPLAIN ANALYZE short-circuits with zero ExpenseContribution / ExpenseAttribution scans when 0 guest parties exist.
+    const preWhere = eq(expense.id, householdLine.id);
+    const preBatchSql = expenseDerivedBatchesSql(
+      db,
+      {
+        read: {
+          scope: undefined,
+          where: preWhere,
+          expenseIds: expenseSelectionForWhere(preWhere),
+        },
+      },
+      (reads) => ({
+        summary: reads
+          .read!.select({
+            net: sql<number>`coalesce(sum(${reads.read!.cost}), 0)::float8`,
+          })
+          .where(preWhere),
+      }),
+      { guestBeneficiaryWeightsSql },
+    );
+    const zeroGuestExplain = explainPlanSchema.parse(
+      await unwrapDb(db).execute(
+        sql`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${preBatchSql}`,
+        "objects",
+      ),
+    );
+    let contribLoops = 0;
+    const visitContrib = (node: z.infer<typeof planNodeSchema>) => {
+      if (node["Relation Name"] === "ExpenseContribution") {
+        contribLoops += node["Actual Loops"] ?? 0;
+      }
+      node.Plans?.forEach(visitContrib);
+    };
+    visitContrib(zeroGuestExplain[0]!["QUERY PLAN"][0]!.Plan);
+    expect(contribLoops).toBe(0);
+
+    // Now commit the VERY FIRST guest party + guest-only expense (without draining)
+    // and execute using the ALREADY-PREPARED guestBeneficiaryWeightsSql.
+    const firstGuest = await insertWithShortcode(db, "ledgerParty", {
+      name: "Synthetic Very First Guest",
+      kind: "guest",
+    });
+    const guestOnlyLine = await insertWithShortcode(db, "expense", {
+      name: "Synthetic First Guest Line",
+      date: DATE,
+      cost: moneyToMinor(75),
+      costType: "materials",
+      lineKind: "principal",
+      future: false,
+    });
+    await q.insert(expenseAttribution).values({
+      expenseId: guestOnlyLine.id,
+      role: "beneficiary",
+      ledgerPartyId: firstGuest.id,
+      weight: 1,
+    });
+
+    const guestOnlyWhere = eq(expense.id, guestOnlyLine.id);
     const { summary } = await executeExpenseDerivedBatch(
       db,
       {
         scope: undefined,
-        where: whereClause,
-        expenseIds: expenseSelectionForWhere(whereClause),
+        where: guestOnlyWhere,
+        expenseIds: expenseSelectionForWhere(guestOnlyWhere),
       },
       (read) => ({
         summary: read
           .select({ net: sql<number>`coalesce(sum(${read.cost}), 0)::float8` })
-          .where(whereClause),
+          .where(guestOnlyWhere),
       }),
       { guestBeneficiaryWeightsSql },
     );
-    expect(summary[0]?.net).toBeCloseTo(50, 2);
+    expect(summary[0]?.net).toBeCloseTo(0, 2);
   });
 });

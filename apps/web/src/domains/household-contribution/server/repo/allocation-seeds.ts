@@ -73,6 +73,8 @@ export type ExpenseAllocationRow = {
 
 export type ExpenseAllocationScope = {
   expenseIds?: readonly ExpenseId[];
+  /** Optional SQL subquery yielding `id` rows for same-statement MVCC scoping. */
+  expenseIdsSql?: SQL;
   /**
    * Also return every Expense sharing a Purchase with `expenseIds`. This widens
    * the output only: Purchase-wide evidence (`not_charged`, refund pairing) is
@@ -91,11 +93,15 @@ const scopeCondition = (
 ): SQL =>
   and(
     notDeleted(expense),
-    scope.expenseIds
+    scope.expenseIdsSql
       ? scope.expandPurchaseSiblings
-        ? sql`(${expense.id} = ANY(${uuidArrayParam(scope.expenseIds)}) OR ${expense.purchaseId} IN (SELECT DISTINCT target."purchaseId" FROM "Expense" target WHERE target.id = ANY(${uuidArrayParam(scope.expenseIds)}) AND target."purchaseId" IS NOT NULL))`
-        : sql`${expense.id} = ANY(${uuidArrayParam(scope.expenseIds)})`
-      : undefined,
+        ? sql`(${expense.id} IN (${scope.expenseIdsSql}) OR ${expense.purchaseId} IN (SELECT DISTINCT target."purchaseId" FROM "Expense" target WHERE target.id IN (${scope.expenseIdsSql}) AND target."purchaseId" IS NOT NULL))`
+        : sql`${expense.id} IN (${scope.expenseIdsSql})`
+      : scope.expenseIds
+        ? scope.expandPurchaseSiblings
+          ? sql`(${expense.id} = ANY(${uuidArrayParam(scope.expenseIds)}) OR ${expense.purchaseId} IN (SELECT DISTINCT target."purchaseId" FROM "Expense" target WHERE target.id = ANY(${uuidArrayParam(scope.expenseIds)}) AND target."purchaseId" IS NOT NULL))`
+          : sql`${expense.id} = ANY(${uuidArrayParam(scope.expenseIds)})`
+        : undefined,
     scope.since ? gte(expense.date, scope.since) : undefined,
     scope.asOf ? lte(expense.date, scope.asOf) : undefined,
     scope.includeFuture ? undefined : actualExpense(),
@@ -125,7 +131,10 @@ const foodProductCategoryIdsSql = (): SQL => {
  */
 export const expenseAllocationSeedsSql = (
   scope: ExpenseAllocationScope,
-  { includeUnpriced = false }: { includeUnpriced?: boolean } = {},
+  {
+    includeUnpriced = false,
+    includeProjectId = true,
+  }: { includeUnpriced?: boolean; includeProjectId?: boolean } = {},
 ): SQL => {
   const accountOwner = alias(ledgerParty, "account_owner");
   const nullableParty = alias(ledgerParty, "p");
@@ -187,7 +196,8 @@ export const expenseAllocationSeedsSql = (
     basis.enum.assumed_household,
   );
   const basisUnknown = sqlEnumConstant(basis, basis.enum.unknown);
-  const resolveEffectiveProject = !includeUnpriced && !scope.projectIds;
+  const resolveEffectiveProject =
+    includeProjectId && !includeUnpriced && !scope.projectIds;
   const effectiveProjectCtes = resolveEffectiveProject
     ? sql`live_projects AS MATERIALIZED (
       SELECT id, shortcode
@@ -214,7 +224,7 @@ export const expenseAllocationSeedsSql = (
           },
         })}
       END`
-    : includeUnpriced
+    : !includeProjectId || includeUnpriced
       ? sql`NULL::uuid`
       : sql`derived_cost."projectId"`;
   const effectiveProjectJoins = resolveEffectiveProject
