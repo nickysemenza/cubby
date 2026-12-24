@@ -293,7 +293,11 @@ export default defineConfig(
                   autoInstrumentMiddleware: false,
                   buildTimeInstrumentation: false,
                   bundleSizeOptimizations: {
-                    excludeTracing: true,
+                    // Both Worker (5%) and Browser (5% in prod) emit Sentry traces;
+                    // excludeTracing: true compiles __SENTRY_TRACING__=false, skips
+                    // Cloudflare's spanStreamingIntegration, and causes fetchIntegration
+                    // to record outbound fetches as client_discard:no_parent_span.
+                    excludeTracing: false,
                     excludeDebugStatements: true,
                   },
                   release: {

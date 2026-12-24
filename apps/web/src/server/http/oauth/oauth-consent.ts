@@ -179,13 +179,15 @@ export async function pruneOrphanedOAuthClients(
   return { deleted: deleted.map((row) => row.clientId) };
 }
 
-export async function countOrphanedOAuthClients(db: Database): Promise<number> {
+export async function countOrphanedOAuthClients(
+  db: Database,
+): Promise<{ count: number }> {
   const [row] = await unwrapDb(db)
     .select({ count: count() })
     .from(oauthClient)
     .where(orphanedClient);
 
-  return row?.count ?? 0;
+  return { count: row?.count ?? 0 };
 }
 
 /** Unowned, unconsented, and holding no tokens — safe to delete. */

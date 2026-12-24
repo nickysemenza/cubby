@@ -123,9 +123,12 @@ export const getRouter = () => {
         }
         return normalizeSentryFrames(event);
       },
-      // Request spans are owned by Cloudflare; Sentry captures errors only.
-      tracesSampler: () => 0,
-      integrations: [],
+      // Sample 5% of production pageloads and navigations; dev stays off so
+      // React 19's per-render performance.measure entries don't freeze the UI.
+      tracesSampleRate: isProd ? 0.05 : 0,
+      integrations: isProd
+        ? [Sentry.tanstackRouterBrowserTracingIntegration(router)]
+        : [],
       // Don't record console output as breadcrumbs in dev — capturing hundreds
       // of warnings per second is the work that balloons into the freeze.
       beforeBreadcrumb: isProd

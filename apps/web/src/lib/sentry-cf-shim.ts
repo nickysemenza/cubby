@@ -56,6 +56,14 @@ type SentryInitOptions = Parameters<SentryBrowserApi["init"]>[0];
 /** No-op: client-only, guarded by `!router.isServer` in router.tsx. */
 export function init(_options?: SentryInitOptions): void {}
 
+/** No-op: client-only, guarded by `isProd` and `!router.isServer` in router.tsx. */
+export function tanstackRouterBrowserTracingIntegration(
+  _router: unknown,
+  _options?: Record<string, unknown>,
+): { name: string; setup(): void } {
+  return { name: "BrowserTracing", setup() {} };
+}
+
 /** Identity: the worker's fetch is already wrapped by `withSentry`. */
 export function wrapFetchWithSentry<T>(handler: T): T {
   return handler;
