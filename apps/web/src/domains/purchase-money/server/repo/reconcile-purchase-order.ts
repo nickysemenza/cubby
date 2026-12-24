@@ -304,6 +304,7 @@ import {
   entityExternalId,
   entityIdentity,
   ledgerSourceClaim,
+  utilityBill,
 } from "~/server/db/retained-tables";
 import {
   auditLog,
@@ -5001,6 +5002,7 @@ async function hasUnsupportedDonorDependencies(
     donorEntityLinks,
     donorExternalIds,
     donorPaymentEvidence,
+    donorUtilityBills,
   ] = await Promise.all([
     q
       .select({ purchaseId: shipment.purchaseId })
@@ -5093,6 +5095,11 @@ async function hasUnsupportedDonorDependencies(
         ),
       )
       .limit(1),
+    q
+      .select({ purchaseId: utilityBill.purchaseId })
+      .from(utilityBill)
+      .where(inArray(utilityBill.purchaseId, [...lumpIds]))
+      .limit(1),
   ]);
   return (
     donorShipments.length > 0 ||
@@ -5103,7 +5110,8 @@ async function hasUnsupportedDonorDependencies(
     donorExpenseOffsets.length > 0 ||
     donorEntityLinks.length > 0 ||
     donorExternalIds.length > 0 ||
-    donorPaymentEvidence.length > 0
+    donorPaymentEvidence.length > 0 ||
+    donorUtilityBills.length > 0
   );
 }
 

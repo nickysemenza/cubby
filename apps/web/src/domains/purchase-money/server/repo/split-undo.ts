@@ -5,10 +5,11 @@ import {
   parseShortcodeFor,
   type ProductId,
 } from "@cubby/schemas/identifiers";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 
 import { deleteExpenses } from "~/domains/expense/server/repo/crud";
+import { validateLiveInheritedPolicies } from "~/domains/expense/server/repo/inheritance-validation";
 import { syncChangedEffectivePrices } from "~/domains/product/server/repo/price-sync";
 import { loadEffectiveProductPricesById } from "~/domains/product/server/repo/pricing";
 import {
@@ -18,9 +19,11 @@ import {
 import type { Database } from "~/server/db";
 import { unwrapDb, withTransactionOn } from "~/server/db/helpers/core";
 import { touchUpdatedAt } from "~/server/db/helpers/crud";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import {
   auditLog,
+  entityIdentity,
   expense,
   expenseAttribution,
   outing,
@@ -36,13 +39,61 @@ const refuse = (message: string) =>
   createAppError("RECORD_WORK_STALE", message);
 
 /**
+ * The parts may not have used what the original names, so its project, outing,
+ * category or a party could be gone, or the Purchase default it relied on.
+ */
+async function assertRestorable(
+  tx: Database,
+  original: typeof expense.$inferSelect,
+): Promise<void> {
+  const q = unwrapDb(tx);
+  const shares = await q
+    .select({ partyId: expenseAttribution.ledgerPartyId })
+    .from(expenseAttribution)
+    .where(
+      and(
+        eq(expenseAttribution.expenseId, original.id),
+        notDeleted(expenseAttribution),
+      ),
+    );
+  const named = uniq(
+    [
+      original.projectId,
+      original.productId,
+      original.outingId,
+      original.spendingCategoryId,
+      ...shares.map((share) => share.partyId),
+    ].filter((id) => id !== null),
+  );
+  if (named.length > 0) {
+    const live = await q
+      .select({ id: entityIdentity.id })
+      .from(entityIdentity)
+      .where(
+        and(
+          inArray(entityIdentity.id, named),
+          isNull(entityIdentity.deletedAt),
+        ),
+      );
+    if (live.length !== named.length)
+      throw refuse(
+        "This split cannot be undone because a record the original expense names was deleted or merged afterward.",
+      );
+  }
+  await validateLiveInheritedPolicies(tx, {
+    kind: "purchase",
+    ids: [original.purchaseId!],
+  });
+}
+
+/**
  * Put back the Expense one split replaced and remove its parts. The Purchase's
  * total and bank allocations are the same on both sides, so neither is
  * written. Refuses once any part was edited or something refers to it.
  */
 export async function undoExpenseSplit(
   db: Database,
-  { expenseId }: ExpenseSplitUndoInput,
+  { expenseId, splitId }: ExpenseSplitUndoInput,
   actor: ActorContext,
 ) {
   return withMoneyLock(db, async (tx) => {
@@ -63,8 +114,8 @@ export async function undoExpenseSplit(
         and(
           eq(auditLog.entityKind, "purchase"),
           eq(auditLog.entityId, purchaseId),
-          sql`(${auditLog.changes}->'expenseSplit'->'to'->>'originalId' = ${original.id}
-            OR ${auditLog.changes}->'undoExpenseSplit'->'to'->>'originalId' = ${original.id})`,
+          sql`(${auditLog.changes}->'expenseSplit'->'to'->>'splitId' = ${splitId}
+            OR ${auditLog.changes}->'undoExpenseSplit'->'to'->>'splitId' = ${splitId})`,
         ),
       )
       .orderBy(desc(auditLog.createdAt), desc(auditLog.id))
@@ -73,8 +124,8 @@ export async function undoExpenseSplit(
     const receipt = undone.success
       ? undone
       : splitReceipt.safeParse(entry?.changes?.expenseSplit?.to);
-    if (!receipt.success)
-      throw refuse("This expense has no split that can be undone.");
+    if (!receipt.success || receipt.data.originalId !== original.id)
+      throw refuse("This expense has no such split to undo.");
     const partIds = receipt.data.partIds.map((id) =>
       parseEntityId("expense", id),
     );
@@ -122,6 +173,7 @@ export async function undoExpenseSplit(
             ),
           ),
         );
+    await assertRestorable(tx, original);
     await touchUpdatedAt(tx, product, productIds);
     await touchUpdatedAt(tx, purchase, [purchaseId]);
     if (original.outingId)

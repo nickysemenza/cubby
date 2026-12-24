@@ -30,7 +30,9 @@ const DAYS: Record<
     return new Map(
       [...peak].flatMap(([date, value]) => {
         const all = total.get(date);
-        return all === undefined ? [] : [[date, all - value] as const];
+        return all === undefined
+          ? []
+          : [[date, Math.max(0, all - value)] as const];
       }),
     );
   },

@@ -26,6 +26,6 @@ day twice replaces it.
 - **Readings and bills:** write both with `utility.record`, dry run first, then
   read `utility_read.bills` to compare each bill with the readings. Split the
   payment's Expense by service with `finance.split_with_delta`;
-  `finance.undo_split` reverses it.
+  keep the `splitId` it returns, since `finance.undo_split` needs it.
 
 When a source gets a scheduled sync, remove its row.

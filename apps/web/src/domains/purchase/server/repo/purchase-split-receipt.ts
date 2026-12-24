@@ -9,6 +9,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   auditLog,
   dataExceptionRecord,
+  decisionCurrentState,
   expense,
   expenseAttribution,
   importSourceProduct,
@@ -21,6 +22,8 @@ import { jsonSnapshot, sha256CanonicalJson } from "~/server/lib/canonical-json";
 
 /** What one split wrote, kept in the Purchase's audit log for its undo. */
 export const splitReceipt = z.object({
+  /** Names this split, so a late retry can never undo a newer one. */
+  splitId: z.uuid(),
   originalId: z.uuid(),
   partIds: z.array(z.uuid()).min(2),
   /** The original's own party shares, which the split retired. */
@@ -30,8 +33,8 @@ export const splitReceipt = z.object({
 type SplitReceipt = z.output<typeof splitReceipt>;
 
 /**
- * Everything a split's undo depends on: the original, its parts and their
- * party shares. `touched` is true once anything else refers to a part or a
+ * Everything a split's undo depends on: the original, its parts, their party
+ * shares and any choice a member made on a part. `touched` is true once anything else refers to a part or a
  * part has been edited, even when the edit was reverted.
  */
 export async function readSplitEvidence(
@@ -50,6 +53,21 @@ export async function readSplitEvidence(
     .from(expenseAttribution)
     .where(inArray(expenseAttribution.expenseId, ids))
     .orderBy(asc(expenseAttribution.id));
+  // Confirming a value a part already has writes a choice and changes no row.
+  const choices = await q
+    .select({ id: decisionCurrentState.decisionId })
+    .from(decisionCurrentState)
+    .where(
+      and(
+        eq(decisionCurrentState.channel, "assignment"),
+        eq(decisionCurrentState.actorKind, "member"),
+        inArray(
+          decisionCurrentState.subject,
+          partIds.map((id) => `expense:${id}`),
+        ),
+      ),
+    )
+    .orderBy(asc(decisionCurrentState.decisionId));
   const references = await Promise.all([
     q
       .select({ id: auditLog.id })
@@ -115,6 +133,7 @@ export async function readSplitEvidence(
       jsonSnapshot.parse({
         lines: lines.map(stable),
         shares: shares.map(stable),
+        choices,
       }),
     ),
   };
@@ -130,8 +149,9 @@ export async function recordSplitReceipt(
     partIds: ExpenseId[];
     attributionIds: string[];
   },
-): Promise<void> {
+): Promise<string> {
   const { purchaseId, ...receipt } = split;
+  const splitId = crypto.randomUUID();
   const { digest } = await readSplitEvidence(tx, receipt);
   await logAuditEntry(tx, actor, {
     entityKind: "purchase",
@@ -140,8 +160,9 @@ export async function recordSplitReceipt(
     changes: {
       expenseSplit: {
         from: null,
-        to: { ...receipt, evidence: digest } satisfies SplitReceipt,
+        to: { splitId, ...receipt, evidence: digest } satisfies SplitReceipt,
       },
     },
   });
+  return splitId;
 }

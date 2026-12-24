@@ -74,6 +74,17 @@ it("reloads a period without duplicates and checks bills against complete readin
     (await readUtilityBills(ctx.db, {})).bills[0]!.lines[0]!.check,
   ).toMatchObject({ status: "differs", measured: 11 });
 
+  await expect(
+    recordUtility(
+      ctx.db,
+      input({
+        days: [{ stream: "electricity_peak", date: "2026-01-02", value: 8 }],
+        bills: [],
+        dryRun: true,
+      }),
+    ),
+  ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+
   const elsewhere = await createRepoEntity(ctx, "purchase", {
     vendorId: (
       await insertWithShortcode(ctx.db, "vendor", { name: "Synthetic Shop" })

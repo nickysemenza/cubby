@@ -37,6 +37,8 @@ const DECLARED_UUID_OUTPUT_PATHS = new Set([
   "entity_read.items[].product[].unitMappings[].id",
   "entity_read.items[].productSummaries[].unitMappings[].id",
   "entity_read.items[].unitMappings[].id",
+  // A split has no shortcode; finance.undo_split takes this exact handle.
+  "finance.splitId",
   // Image processing jobs are internal queue handles, not Image entity links.
   "image.jobIds[]",
   // A recipe line and its option child rows have no shortcode; nutrition.patch_line

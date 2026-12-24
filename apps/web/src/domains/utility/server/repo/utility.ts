@@ -14,11 +14,14 @@ import {
 } from "@cubby/schemas/utility";
 import { minorToMoney, moneyToMinor } from "@cubby/schemas/values/money";
 import { and, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { chunk, uniq } from "es-toolkit";
 import type { z } from "zod";
 
-import type { Database } from "~/server/db";
+import type { Database, DrizzleTransaction } from "~/server/db";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import {
   purchase,
   utilityBill,
@@ -61,32 +64,44 @@ type Resolved = {
 
 /** Resolve a batch's codes and refuse a payment made to another vendor. */
 async function resolveBills(
-  db: Database,
+  tx: DrizzleTransaction,
   bills: readonly UtilityBill[],
 ): Promise<Resolved> {
   const accountCodes = uniq(bills.map((bill) => bill.vendorAccountId));
   const purchaseCodes = uniq(
     bills.flatMap((bill) => (bill.purchaseId ? [bill.purchaseId] : [])),
   );
-  const accountIds = await resolveAllOrThrow(db, "vendorAccount", accountCodes);
-  const purchaseIds = await resolveAllOrThrow(db, "purchase", purchaseCodes);
+  // Share locks keep a delete or merge of these rows out until commit.
+  const accountIds = await resolveAllOrThrow(tx, "vendorAccount", accountCodes);
+  const purchaseIds = await resolveAllOrThrow(tx, "purchase", purchaseCodes);
   const accounts = new Map(
     accountCodes.map((code, index) => [code as string, accountIds[index]!]),
   );
   const purchases = new Map(
     purchaseCodes.map((code, index) => [code as string, purchaseIds[index]!]),
   );
-  if (purchaseIds.length > 0) {
-    const [accountRows, purchaseRows] = await Promise.all([
-      getDb(db)
+  const accountRows = accountIds.length
+    ? await tx
         .select({ id: vendorAccount.id, vendorId: vendorAccount.vendorId })
         .from(vendorAccount)
-        .where(inArray(vendorAccount.id, accountIds)),
-      getDb(db)
-        .select({ id: purchase.id, vendorId: purchase.vendorId })
-        .from(purchase)
-        .where(inArray(purchase.id, purchaseIds)),
-    ]);
+        .where(
+          and(inArray(vendorAccount.id, accountIds), notDeleted(vendorAccount)),
+        )
+        .orderBy(vendorAccount.id)
+        .for("share")
+    : [];
+  if (accountRows.length !== accountIds.length)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "A vendor account in this batch was deleted or merged.",
+    );
+  if (purchaseIds.length > 0) {
+    const purchaseRows = await tx
+      .select({ id: purchase.id, vendorId: purchase.vendorId })
+      .from(purchase)
+      .where(and(inArray(purchase.id, purchaseIds), notDeleted(purchase)))
+      .orderBy(purchase.id)
+      .for("share");
     const vendorOf = new Map<string, string | null>(
       [...accountRows, ...purchaseRows].map((row) => [row.id, row.vendorId]),
     );
@@ -107,18 +122,54 @@ async function resolveBills(
 const newCounts = () => ({ inserted: 0, changed: 0, unchanged: 0 });
 const digest = (value: unknown) => canonicalJson(jsonSnapshot.parse(value));
 
+/** Ends a dry run: it does everything a real load does, then rolls back. */
+class DryRunRollback extends Error {}
+
+/** Correcting one of the pair must not leave more peak use than use. */
+async function assertPeakWithinTotal(
+  tx: DrizzleTransaction,
+  dates: readonly string[],
+): Promise<void> {
+  for (const batch of chunk(dates, CHUNK)) {
+    const total = alias(utilityDay, "total");
+    const [bad] = await tx
+      .select({ date: utilityDay.date })
+      .from(utilityDay)
+      .innerJoin(
+        total,
+        and(eq(total.date, utilityDay.date), eq(total.stream, "electricity")),
+      )
+      .where(
+        and(
+          eq(utilityDay.stream, "electricity_peak"),
+          inArray(utilityDay.date, batch),
+          // Hourly values add up to a rounding error away from the total.
+          sql`${utilityDay.value} > ${total.value} + 0.001`,
+        ),
+      )
+      .limit(1);
+    if (bad)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `Peak electricity on ${bad.date} is more than that day's total.`,
+      );
+  }
+}
+
 /** Write only what differs, and report the same counts for a dry run. */
 export async function recordUtility(
   db: Database,
   { days, bills, dryRun }: RecordUtilityInput,
 ): Promise<z.output<typeof recordUtilityOut>> {
-  const { accounts, purchases } = await resolveBills(db, bills);
   const result = { dryRun, days: newCounts(), bills: newCounts() };
   await withTransaction(db, async (tx) => {
+    // The money lock comes first, as in every write that can move a Purchase.
+    if (bills.length > 0) await acquireMoneyLock(tx);
     // Two loads of the same period would otherwise both read, then both write.
     await tx.execute(
       sql`SELECT pg_advisory_xact_lock(hashtext(${"cubby:utility"}))`,
     );
+    const { accounts, purchases } = await resolveBills(tx, bills);
     for (const batch of chunk(days, CHUNK)) {
       const existing = await tx
         .select()
@@ -143,7 +194,7 @@ export async function recordUtility(
         result.days[kind] += 1;
         return kind !== "unchanged";
       });
-      if (dryRun || writes.length === 0) continue;
+      if (writes.length === 0) continue;
       await tx
         .insert(utilityDay)
         .values(writes)
@@ -152,6 +203,7 @@ export async function recordUtility(
           set: { value: sql`excluded."value"`, updatedAt: new Date() },
         });
     }
+    await assertPeakWithinTotal(tx, uniq(days.map((day) => day.date)));
     for (const bill of bills) {
       const row = {
         vendorAccountId: accounts.get(bill.vendorAccountId)!,
@@ -183,7 +235,7 @@ export async function recordUtility(
           ? "unchanged"
           : "changed";
       result.bills[kind] += 1;
-      if (dryRun || kind === "unchanged") continue;
+      if (kind === "unchanged") continue;
       await tx
         .insert(utilityBill)
         .values(row)
@@ -192,6 +244,9 @@ export async function recordUtility(
           set: { ...row, updatedAt: new Date() },
         });
     }
+    if (dryRun) throw new DryRunRollback();
+  }).catch((error: unknown) => {
+    if (!(error instanceof DryRunRollback)) throw error;
   });
   return result;
 }

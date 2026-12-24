@@ -114,9 +114,13 @@ describe("undoExpenseSplit", () => {
         }),
         ctx.actor,
       );
-    const undo = () =>
-      undoExpenseSplit(ctx.db, { expenseId: lump.id }, ctx.actor);
-    return { state, split, undo };
+    const undo = (splitId: string | null) =>
+      undoExpenseSplit(
+        ctx.db,
+        { expenseId: lump.id, splitId: splitId! },
+        ctx.actor,
+      );
+    return { id, lump, state, split, undo };
   }
 
   it("restores the original exactly, replays, and allows another split", async () => {
@@ -126,7 +130,7 @@ describe("undoExpenseSplit", () => {
     const partIds = first.items.map((part) => part.id);
     expect((await state()).line.deletedAt).not.toBeNull();
 
-    const undone = await undo();
+    const undone = await undo(first.splitId);
     expect(undone.replayed).toBe(false);
     expect([...undone.removedPartIds].sort()).toEqual([...partIds].sort());
     expect(await state()).toEqual(before);
@@ -136,20 +140,64 @@ describe("undoExpenseSplit", () => {
       .where(inArray(expense.shortcode, partIds));
     expect(parts.every((part) => part.deletedAt !== null)).toBe(true);
 
-    expect(await undo()).toMatchObject({ replayed: true });
+    expect(await undo(first.splitId)).toMatchObject({ replayed: true });
     expect(await state()).toEqual(before);
 
-    await split();
-    expect(await undo()).toMatchObject({ replayed: false });
+    // A late retry of the first undo leaves the second split alone.
+    const second = await split();
+    expect(await undo(first.splitId)).toMatchObject({ replayed: true });
+    expect((await state()).line.deletedAt).not.toBeNull();
+    expect(await undo(second.splitId)).toMatchObject({ replayed: false });
     expect(await state()).toEqual(before);
   });
 
   it("refuses once a part has changed and leaves everything in place", async () => {
     const { state, split, undo } = await fixture();
-    const { items } = await split();
+    const { items, splitId } = await split();
     await updateExpense(ctx.db, items[0]!.id, { notes: "edited" }, ctx.actor);
     const after = await state();
-    await expect(undo()).rejects.toMatchObject({ reason: "RECORD_WORK_STALE" });
+    await expect(undo(splitId)).rejects.toMatchObject({
+      reason: "RECORD_WORK_STALE",
+    });
     expect(await state()).toEqual(after);
+  });
+
+  it("refuses to bring back an original whose party is gone", async () => {
+    const { id, state, split, undo } = await fixture();
+    const { splitId } = await split();
+    const db = getDb(ctx.db);
+    const [share] = await db
+      .select({ partyId: expenseAttribution.ledgerPartyId })
+      .from(expenseAttribution)
+      .where(eq(expenseAttribution.expenseId, id));
+    await db
+      .update(entityIdentity)
+      .set({ deletedAt: new Date() })
+      .where(eq(entityIdentity.id, share!.partyId!));
+    const after = await state();
+    await expect(undo(splitId)).rejects.toMatchObject({
+      reason: "RECORD_WORK_STALE",
+    });
+    expect(await state()).toEqual(after);
+  });
+
+  it("refuses to split one side of a cancellation", async () => {
+    const { id, lump, split } = await fixture();
+    const { output: reversal } = await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic reversal",
+        cost: -100,
+        purchaseId: lump.purchaseId!,
+      }),
+    );
+    await getDb(ctx.db)
+      .update(expense)
+      .set({ offsetsExpenseId: id, lineKind: "principal" })
+      .where(eq(expense.shortcode, reversal.id));
+    await expect(split()).rejects.toMatchObject({
+      reason: "CONSTRAINT_VIOLATION",
+    });
   });
 });
