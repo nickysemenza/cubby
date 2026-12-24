@@ -1,5 +1,5 @@
 import type { DurableObjectState } from "@cloudflare/workers-types";
-import { and, eq, isNull, lte } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import {
   drizzle,
   type DrizzleSqliteDODatabase,
@@ -39,21 +39,8 @@ export class AiResponseCacheDurableObject
     void ctx.blockConcurrencyWhile(() => initializeResponseCache(ctx.storage));
   }
 
-  private cleanedExpiredClaims = false;
-
-  private cleanExpiredClaims(now = Date.now()) {
-    if (!this.cleanedExpiredClaims) {
-      this.db
-        .delete(responses)
-        .where(and(isNull(responses.value), lte(responses.leaseExpiresAt, now)))
-        .run();
-      this.cleanedExpiredClaims = true;
-    }
-  }
-
   readOrClaim(key: string, force: boolean): CacheClaim {
     const now = Date.now();
-    this.cleanExpiredClaims(now);
     const row = this.db
       .select()
       .from(responses)
@@ -89,7 +76,6 @@ export class AiResponseCacheDurableObject
   readOrClaimMany(
     requests: readonly { key: string; force: boolean }[],
   ): CacheClaim[] {
-    this.cleanExpiredClaims();
     if (requests.length > AI_RESPONSE_CACHE_BATCH_SIZE)
       throw new Error(
         `AI response cache batch supports at most ${AI_RESPONSE_CACHE_BATCH_SIZE} keys, got ${requests.length}`,
@@ -98,7 +84,6 @@ export class AiResponseCacheDurableObject
   }
 
   renew(key: string, token: string): boolean {
-    this.cleanExpiredClaims();
     return (
       this.db
         .update(responses)
@@ -110,7 +95,6 @@ export class AiResponseCacheDurableObject
   }
 
   publish(key: string, token: string, value: string): boolean {
-    this.cleanExpiredClaims();
     // No await: claim validation, chunks and the pointer update share the DO's
     // synchronous critical section and implicit storage transaction.
     if (
@@ -140,7 +124,6 @@ export class AiResponseCacheDurableObject
 
   /** A failed claim leaves no row; a failed regeneration keeps its prior answer. */
   release(key: string, token: string): void {
-    this.cleanExpiredClaims();
     this.db
       .delete(responses)
       .where(

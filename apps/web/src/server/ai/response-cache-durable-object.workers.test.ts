@@ -190,4 +190,58 @@ describe("AI response cache Durable Object", () => {
     expect(replacement.kind).toBe("claimed");
     expect(await stub.publish("key", abandoned.token, "late")).toBe(false);
   });
+
+  // Regression: cold wake must not full-table-scan expired claims, yet readOrClaim
+  // must still cleanly take over an expired lease after eviction.
+  it("skips cold-wake expired-claim scans while still reclaiming expired leases on readOrClaim", async () => {
+    const stub = env.AI_RESPONSE_CACHE.getByName(crypto.randomUUID());
+    const completed = await stub.readOrClaim("done", false);
+    if (completed.kind !== "claimed") throw new Error("claim missing");
+    await stub.publish("done", completed.token, "forever");
+
+    const expiredA = await stub.readOrClaim("expired-a", false);
+    const expiredB = await stub.readOrClaim("expired-b", false);
+    if (expiredA.kind !== "claimed" || expiredB.kind !== "claimed")
+      throw new Error("claims missing");
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        "UPDATE responses SET lease_expires_at = 0 WHERE key IN (?, ?)",
+        "expired-a",
+        "expired-b",
+      );
+    });
+
+    await evictDurableObject(stub);
+
+    // Cold wake on an unrelated key must not scan/delete other expired claims.
+    expect(await stub.readOrClaim("done", false)).toEqual({
+      kind: "hit",
+      value: "forever",
+    });
+    await runInDurableObject(stub, (_instance, state) => {
+      const remaining = state.storage.sql
+        .exec<{ key: string }>(
+          "SELECT key FROM responses WHERE value IS NULL ORDER BY key",
+        )
+        .toArray()
+        .map((row: { key: string }) => row.key);
+      expect(remaining).toEqual(["expired-a", "expired-b"]);
+    });
+
+    // readOrClaim on an expired key cleanly takes over the lease and rejects late publishers.
+    const reclaimed = await stub.readOrClaim("expired-a", false);
+    expect(reclaimed.kind).toBe("claimed");
+    if (reclaimed.kind !== "claimed") throw new Error("reclaim missing");
+    expect(reclaimed.token).not.toBe(expiredA.token);
+    expect(await stub.publish("expired-a", expiredA.token, "stale")).toBe(
+      false,
+    );
+    expect(await stub.publish("expired-a", reclaimed.token, "fresh")).toBe(
+      true,
+    );
+    expect(await stub.readOrClaim("expired-a", false)).toEqual({
+      kind: "hit",
+      value: "fresh",
+    });
+  });
 });

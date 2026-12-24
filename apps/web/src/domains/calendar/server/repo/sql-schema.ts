@@ -40,6 +40,8 @@ export const calendarResources = sqliteTable(
     /** The assignee's login for a per-user collection row. */
     ownerUserId: text("owner_user_id"),
     body: text("body").notNull(),
+    /** UTF-8 byte length of `body`, avoiding body/projection reads during PROPFIND. */
+    byteLength: integer("byte_length").notNull().default(0),
     etag: text("etag").notNull(),
     // Undated reminders have no bounds.
     start: text("start"),
@@ -62,6 +64,14 @@ export const calendarResources = sqliteTable(
       table.collection,
       table.start,
       table.end,
+    ),
+    index("calendar_resource_propfind").on(
+      table.generation,
+      table.collection,
+      table.filename,
+      table.ownerUserId,
+      table.etag,
+      table.byteLength,
     ),
   ],
 );
