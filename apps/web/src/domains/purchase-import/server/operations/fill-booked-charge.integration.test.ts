@@ -791,6 +791,17 @@ describe("an order mail whose charge is already booked", () => {
     },
   );
 
+  it("takes a charge marked distinct as refused, though another link to it stands", async () => {
+    const w = await world();
+    const target = await w.charge();
+    const order = await w.mail("order", { order: { orderId: null } });
+    await decide(order, target, "linked", "member");
+    await decide(order, target, "distinct", "member", "synthetic-second");
+    const before = await w.books();
+    await expect(order.send()).rejects.toMatchObject(asks);
+    expect(await w.books()).toEqual(before);
+  });
+
   it.each<
     [
       string,
@@ -811,6 +822,12 @@ describe("an order mail whose charge is already booked", () => {
     [
       "becomes a distinct choice",
       (order, first) => decide(order, first, "distinct", "member"),
+      false,
+    ],
+    [
+      "gets a distinct choice beside it",
+      (order, first) =>
+        decide(order, first, "distinct", "member", "synthetic-second"),
       false,
     ],
     [

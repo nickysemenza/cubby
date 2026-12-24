@@ -264,6 +264,8 @@ it.each([1440, 402])(
     );
     state.showProduct();
     fireEvent.click(clear);
+    // The loading table has the same role and no links, so wait for the row.
+    await screen.findByRole("link", { name: productName });
     const surface =
       width === 1440
         ? await screen.findByTestId("entity-card-grid")

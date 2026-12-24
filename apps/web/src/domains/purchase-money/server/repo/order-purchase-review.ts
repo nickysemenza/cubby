@@ -530,18 +530,21 @@ async function soleLinkedPurchase(
   if (target?.vendorId !== vendorId) return null;
   const links = emailLinkDecisionsReadForEmail(sql`${message.id}::uuid`);
   const byMember = await getDb(db)
-    .select({ id: links.id })
+    .select({ decision: links.decision })
     .from(links)
     .where(
       and(
         eq(links.active, true),
         eq(links.authority, "member"),
-        eq(links.decision, "linked"),
         eq(links.purchaseId, only.id),
       ),
-    )
-    .limit(1);
-  return { id: only.id, byMember: byMember.length > 0 };
+    );
+  // Marked distinct once, it is not this Email's, whatever else links them.
+  if (byMember.some(({ decision }) => decision === "distinct")) return null;
+  return {
+    id: only.id,
+    byMember: byMember.some(({ decision }) => decision === "linked"),
+  };
 }
 
 /**
