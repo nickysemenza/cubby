@@ -737,6 +737,8 @@ async function assertExistingOrdersReviewed(
       code: booked.id,
       date: receiptDate,
       totalMinor: moneyToMinor(total),
+      orderId,
+      memberChose: !!chosen && !!input.memberChooses,
     });
     if (fits)
       return { id: fits, others: possible.filter((id) => id !== booked.id) };
@@ -799,6 +801,8 @@ async function assertExistingOrdersReviewed(
  * A statement booking the order fills without a question: this member's own
  * unnumbered Purchase within the receipt window, paid by one whole posted
  * charge of the order's total, that no member edited or refused for this Email.
+ * Unless a member chose it, no other Purchase near the order may have its total:
+ * a later mail can split that total differently. Two different numbers part them.
  */
 async function fittingCharge(
   db: Database,
@@ -808,6 +812,8 @@ async function fittingCharge(
     code: ShortcodeFor<"purchase">;
     date: string;
     totalMinor: bigint;
+    orderId: string | null;
+    memberChose: boolean;
   },
 ): Promise<PurchaseId | null> {
   if (
@@ -818,6 +824,7 @@ async function fittingCharge(
   const links = emailLinkDecisionsReadForEmail(
     sql`${order.mail.emailId}::uuid`,
   );
+  const rival = alias(purchase, "rival");
   const [fits] = await getDb(db)
     .select({ id: purchase.id })
     .from(purchase)
@@ -848,6 +855,36 @@ async function fittingCharge(
         sql`(SELECT array_agg(CASE WHEN t.status = ${"posted"} AND t.kind = ${"purchase"} AND t."amountMinor" = a."amountMinor" THEN a."amountMinor" END)
           FROM ${financialTransactionAllocation} a JOIN ${financialTransaction} t ON t.id = a."transactionId" AND ${notDeleted("t")}
           WHERE a."purchaseId" = ${purchase.id} AND ${notDeleted("a")}) = ARRAY[${order.totalMinor}::bigint]`,
+        order.memberChose
+          ? undefined
+          : notExists(
+              getDb(db)
+                .select({ id: rival.id })
+                .from(rival)
+                .where(
+                  and(
+                    eq(rival.vendorId, order.vendorId),
+                    ne(rival.id, purchase.id),
+                    notDeleted(rival),
+                    between(
+                      rival.date,
+                      shiftPlainDate(order.date, -ORDER_BANK_MATCH_WINDOW_DAYS),
+                      shiftPlainDate(order.date, ORDER_BANK_MATCH_WINDOW_DAYS),
+                    ),
+                    order.orderId === null ? undefined : isNull(rival.orderId),
+                    sql`coalesce(${rival.statedTotal}, (${getDb(db)
+                      .select({ spent: sql`sum(${line.cost})` })
+                      .from(line)
+                      .where(
+                        and(
+                          eq(line.purchaseId, rival.id),
+                          notDeleted(line),
+                          eq(line.future, false),
+                        ),
+                      )})) = ${order.totalMinor}`,
+                  ),
+                ),
+            ),
         notExists(
           getDb(db)
             .select({ id: links.id })
