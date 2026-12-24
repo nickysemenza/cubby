@@ -527,9 +527,21 @@ async function soleLinkedPurchase(
     .from(purchase)
     .where(eq(purchase.id, only.id))
     .limit(1);
-  return target?.vendorId === vendorId
-    ? { id: only.id, shortcode: only.shortcode }
-    : null;
+  if (target?.vendorId !== vendorId) return null;
+  const links = emailLinkDecisionsReadForEmail(sql`${message.id}::uuid`);
+  const byMember = await getDb(db)
+    .select({ id: links.id })
+    .from(links)
+    .where(
+      and(
+        eq(links.active, true),
+        eq(links.authority, "member"),
+        eq(links.decision, "linked"),
+        eq(links.purchaseId, only.id),
+      ),
+    )
+    .limit(1);
+  return { id: only.id, byMember: byMember.length > 0 };
 }
 
 /**
@@ -1038,7 +1050,8 @@ type ReviewOrderInput = {
   /** The mail states this order's final total, so it may fill the one booked
    * charge it fits. */
   fillsBooked?: boolean;
-  /** A member names the target, not a delegated Run. */
+  /** A member named the target. An unnamed one is a member's only when a member
+   * linked it. */
   memberChooses?: boolean;
 } & (
   | { phase: "prepare"; requestedPurchase?: ShortcodeFor<"purchase"> | null }
@@ -1175,17 +1188,34 @@ async function assertWaitedTarget(
     );
 }
 
-export async function reviewOrderTarget(db: Database, input: ReviewOrderInput) {
-  const orderId = canonicalOrderId(input.candidate.orderId);
-  const requestedId =
-    input.phase === "commit"
-      ? input.targetPurchaseId
-      : input.requestedPurchase
-        ? await resolveOrThrow(db, "purchase", input.requestedPurchase)
-        : orderId === null
-          ? ((await soleLinkedPurchase(db, input.mail, input.vendorId))?.id ??
-            null)
-          : null;
+/** The Purchase this order is for before review, and whether a member chose it. */
+async function requestedTarget(
+  db: Database,
+  input: ReviewOrderInput,
+  orderId: string | null,
+): Promise<{ id: string | null; memberChooses?: boolean }> {
+  if (input.phase === "commit")
+    return { id: input.targetPurchaseId, memberChooses: input.memberChooses };
+  if (input.requestedPurchase)
+    return {
+      id: await resolveOrThrow(db, "purchase", input.requestedPurchase),
+      memberChooses: input.memberChooses,
+    };
+  const linked =
+    orderId === null
+      ? await soleLinkedPurchase(db, input.mail, input.vendorId)
+      : null;
+  return { id: linked?.id ?? null, memberChooses: linked?.byMember };
+}
+
+export async function reviewOrderTarget(db: Database, given: ReviewOrderInput) {
+  const orderId = canonicalOrderId(given.candidate.orderId);
+  const { id: requestedId, memberChooses } = await requestedTarget(
+    db,
+    given,
+    orderId,
+  );
+  const input = { ...given, memberChooses };
   const receiptTargetId = explicitReceiptTarget(
     input.sourceKind,
     (
@@ -1315,6 +1345,7 @@ export async function reviewOrderTarget(db: Database, input: ReviewOrderInput) {
       : undefined;
   return {
     targetPurchaseId: target?.id ?? null,
+    memberChooses,
     /** Prepare keeps the name, so that commit asks about the same charge. */
     preparedTargetId: target?.id ?? named?.id ?? null,
     targetPurchaseCode: target

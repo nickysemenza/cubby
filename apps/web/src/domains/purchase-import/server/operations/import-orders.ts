@@ -1238,7 +1238,7 @@ const orderObservation = z.object({
   vendorDistinctFrom: z.array(z.string()).default([]),
   distinctFromPurchases: z.array(z.string()).default([]),
   memberSelectedTarget: z.boolean().default(false),
-  /** A member prepared it, so its target is theirs whoever commits. */
+  /** Its target is a member's choice, whoever commits. */
   memberChooses: z.boolean().default(false),
 });
 const ORDER_OBSERVATIONS = "orderObservations";
@@ -1630,6 +1630,7 @@ async function prepareInRun(
         const sourceOrders = new Set<string>();
         /** Orders whose Vendor this preparation created. */
         const createdVendors = new Set<string>();
+        const memberChosen = new Set<string>();
         for (const order of input.orders) {
           const { vendorId, vendorCandidates, createdVendor } =
             await preparedOrderVendor(
@@ -1683,6 +1684,7 @@ async function prepareInRun(
             preparedTargetId,
             targetPurchaseCode,
             targetFingerprint,
+            memberChooses,
           } = await reviewOrderTarget(transactionDb, {
             phase: "prepare",
             ledgerPartyId: scope.ledgerPartyId,
@@ -1700,6 +1702,7 @@ async function prepareInRun(
               order.extraction,
             ),
           });
+          if (memberChooses) memberChosen.add(order.stableOrderId);
           const evidenceFingerprint = await computeEvidenceFingerprint({
             source: order.source,
             evidenceChecksum: order.evidenceChecksum,
@@ -1853,7 +1856,7 @@ async function prepareInRun(
                 ),
                 distinctFromPurchases: order.distinctFromPurchases ?? [],
                 memberSelectedTarget: order.targetPurchaseId != null,
-                memberChooses: !actor.runId,
+                memberChooses: memberChosen.has(order.stableOrderId),
               };
             }),
           }),

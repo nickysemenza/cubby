@@ -945,12 +945,13 @@ A target that names a booked charge passes the same checks and fills it with the
 same receipt and undo. Such an order used to be accepted without its items, and
 its Email read "imported" while a review was open. A charge that does not pass
 now asks and imports nothing. When two equal charges fit, only a member can name
-one, and a Run's choice stays the Run's when a member commits it. Another
-Purchase of the same total at that Vendor within 14 days also asks, however its
-lines split, unless both orders print different numbers. A cancellation or
-refund never books what the order bought. An Email with an open review of its
-order reads "Needs you" until the review closes or its Purchase is deleted. Any
-mail that prints the whole order can fill, also a late one.
+one, and a Run's choice stays the Run's when a member commits it. A link chooses
+only when a member made it. Another Purchase of the same total at that Vendor
+within 14 days also asks, however its lines split, unless both orders print
+different numbers. A cancellation or refund never books what the order bought.
+An Email with an open review of its order reads "Needs you" until the review
+closes or its Purchase is deleted. Any mail that prints the whole order can
+fill, also a late one.
 
 Postgres tests cover each condition, two mails of one order, two orders
 committed at the same time and an exact undo. In one local subscription replay
