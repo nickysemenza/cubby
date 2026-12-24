@@ -278,6 +278,8 @@ interface UnifiedCalendarProps {
   lockedKinds?: CalendarSourceKind[];
   /** Clears the Show filter; offered when it hides every kind. */
   onShowAllKinds?: () => void;
+  /** Switches orders from Mine to Everyone; offered in empty states when Mine hides orders. */
+  onShowAllOrders?: () => void;
   /** How the long periods shade their days; the host keeps it (the URL). */
   shade?: CalendarShade;
   onShadeChange?: (shade: CalendarShade) => void;
@@ -593,6 +595,7 @@ export function UnifiedCalendar({
   filterBar,
   lockedKinds,
   onShowAllKinds,
+  onShowAllOrders,
   onShowEveryone,
   schedule,
   shade: hostShade,
@@ -939,6 +942,7 @@ export function UnifiedCalendar({
                       changeSelection({ day: undefined, record: undefined });
                       setOpenRange(range);
                     }}
+                    onShowAllOrders={onShowAllOrders}
                     defaultCreate={defaultCreateKind(shownKinds[0])}
                   />
                 )}
@@ -1247,7 +1251,13 @@ function CalendarToolbar({
   );
 }
 
-function EmptyCalendarPeriod({ input }: { input: CalendarRangeInput }) {
+function EmptyCalendarPeriod({
+  input,
+  onShowAllOrders,
+}: {
+  input: CalendarRangeInput;
+  onShowAllOrders?: () => void;
+}) {
   const filtered =
     input.kinds ||
     input.kindsExclude ||
@@ -1258,11 +1268,31 @@ function EmptyCalendarPeriod({ input }: { input: CalendarRangeInput }) {
     input.includeTimed === false ||
     input.includeRecurring === false ||
     Object.keys(input.filters ?? {}).length > 0;
+  const mineOnly = !filtered && input.orders === "mine";
   return (
     <output className="text-sm text-muted-foreground">
-      {filtered
-        ? "No items match these filters in this period."
-        : "No items in this period."}
+      {filtered ? (
+        "No items match these filters in this period."
+      ) : mineOnly ? (
+        <>
+          Nothing shown in this period with orders set to Mine.
+          {onShowAllOrders ? (
+            <>
+              {" "}
+              <button
+                type="button"
+                className="inline-flex items-center underline hover:text-primary"
+                onClick={onShowAllOrders}
+              >
+                Show everyone’s orders
+              </button>
+              .
+            </>
+          ) : null}
+        </>
+      ) : (
+        "No items in this period."
+      )}
     </output>
   );
 }
@@ -1433,6 +1463,7 @@ type RangeProps = {
   onOpenSeason: (season: CalendarPlantingSeason) => void;
   onCreate: (request: EntityEditDialogRequest) => void;
   onOpenRange: (range: CalendarDayRange) => void;
+  onShowAllOrders?: () => void;
   /** The kind an empty agenda's "Add something" creates. */
   defaultCreate: CalendarCreatableKind;
 };
@@ -1450,6 +1481,7 @@ function OverviewRead({
   onOpenSeason,
   onCreate,
   onOpenRange,
+  onShowAllOrders,
 }: RangeProps & { period: CalendarLongPeriodKind }) {
   const { data, isError, error, refetch, isFetching } = useSuspenseQuery(
     calendar.overview.queryOptions(input),
@@ -1469,7 +1501,12 @@ function OverviewRead({
         <CalendarRangeError error={error} onRetry={() => void refetch()} />
       )}
       {!Object.values(summaries).some((day) => day.itemCount > 0) &&
-        !plantingSeasons?.length && <EmptyCalendarPeriod input={input} />}
+        !plantingSeasons?.length && (
+          <EmptyCalendarPeriod
+            input={input}
+            onShowAllOrders={onShowAllOrders}
+          />
+        )}
       <LateOverflowNotice count={rollForward?.overflowCount} />
       <CalendarLongPeriod
         period={period}
@@ -1522,6 +1559,7 @@ function DetailedRead({
   onInspect,
   onCreate,
   onOpenRange,
+  onShowAllOrders,
   defaultCreate,
 }: RangeProps & {
   surface: Exclude<CalendarSurface, { kind: "long" | "schedule" }>;
@@ -1781,11 +1819,20 @@ function DetailedRead({
           items={itemsOn(day)}
           summary={summary}
           today={today}
+          ordersMine={input.orders === "mine"}
           onOpen={(item) => onInspect(item, day)}
         />
       ) : null;
     },
-    [itemsOn, lateOverflow, rolled.date, onInspect, summaries, today],
+    [
+      input.orders,
+      itemsOn,
+      lateOverflow,
+      rolled.date,
+      onInspect,
+      summaries,
+      today,
+    ],
   );
 
   return (
@@ -1797,7 +1844,12 @@ function DetailedRead({
       {adaptive && <LateOverflowNotice count={lateOverflow} />}
       {surface.kind !== "agenda" &&
         !items.length &&
-        !plantingSeasons?.length && <EmptyCalendarPeriod input={input} />}
+        !plantingSeasons?.length && (
+          <EmptyCalendarPeriod
+            input={input}
+            onShowAllOrders={onShowAllOrders}
+          />
+        )}
       {surface.kind === "agenda" ? (
         <CalendarAgenda
           items={items}
@@ -1818,22 +1870,54 @@ function DetailedRead({
           showAllDays={
             surface.period !== "month" && surface.period !== "4-weeks"
           }
+          ordersMine={input.orders === "mine"}
           onPlanDinner={showsMeals ? planDinner : undefined}
           onDayClick={onSelectDay}
           onInspect={onInspect}
           emptyMessage={
             <Description>
-              Nothing planned this {PERIOD_NOUNS[surface.period]}.{" "}
-              <button
-                type="button"
-                className="inline-flex min-h-11 items-center underline hover:text-primary md:min-h-0"
-                onClick={() =>
-                  onCreate(calendarItemCreateRequest(defaultCreate))
-                }
-              >
-                Add something
-              </button>
-              .
+              {input.orders === "mine" ? (
+                <>
+                  Nothing shown this {PERIOD_NOUNS[surface.period]} with orders
+                  set to Mine.{" "}
+                  {onShowAllOrders ? (
+                    <>
+                      <button
+                        type="button"
+                        className="inline-flex min-h-11 items-center underline hover:text-primary md:min-h-0"
+                        onClick={onShowAllOrders}
+                      >
+                        Show everyone’s orders
+                      </button>
+                      {" or "}
+                    </>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="inline-flex min-h-11 items-center underline hover:text-primary md:min-h-0"
+                    onClick={() =>
+                      onCreate(calendarItemCreateRequest(defaultCreate))
+                    }
+                  >
+                    {onShowAllOrders ? "add something" : "Add something"}
+                  </button>
+                  .
+                </>
+              ) : (
+                <>
+                  Nothing planned this {PERIOD_NOUNS[surface.period]}.{" "}
+                  <button
+                    type="button"
+                    className="inline-flex min-h-11 items-center underline hover:text-primary md:min-h-0"
+                    onClick={() =>
+                      onCreate(calendarItemCreateRequest(defaultCreate))
+                    }
+                  >
+                    Add something
+                  </button>
+                  .
+                </>
+              )}
             </Description>
           }
         />

@@ -248,11 +248,19 @@ function ReadyCalendarBody() {
         onShowAllKinds={() =>
           onFilterChange({ kinds: undefined, kindsExclude: undefined })
         }
+        onShowAllOrders={
+          filters.orders === "mine"
+            ? () => onSearchChange({ orders: "everyone" })
+            : undefined
+        }
         filterBar={({ kindCounts }) => (
           <CalendarFilterBar
             search={filterBarSearch}
             onSearchChange={onFilterChange}
             mode={search.period === "schedule" ? "schedule" : "calendar"}
+            memberFilterActive={Boolean(
+              filters.members?.length || filters.membersExclude?.length,
+            )}
             kindCounts={kindCounts}
           />
         )}

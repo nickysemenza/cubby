@@ -119,6 +119,7 @@ export function CalendarAgenda({
   lateKeys,
   lateOverflow,
   showAllDays,
+  ordersMine,
   onPlanDinner,
   onDayClick,
   onInspect,
@@ -136,6 +137,8 @@ export function CalendarAgenda({
   lateOverflow: number;
   /** Week and 2 weeks show every day, even an empty one. */
   showAllDays: boolean;
+  /** True when Mine hides other members' orders. */
+  ordersMine?: boolean;
   /** Absent when meals are not shown. */
   onPlanDinner?: (day: string) => void;
   onDayClick: (day: string) => void;
@@ -179,6 +182,7 @@ export function CalendarAgenda({
       summary={summaries[day]}
       lateKeys={lateKeys}
       lateOverflow={day === today ? lateOverflow : 0}
+      ordersMine={ordersMine}
       onPlanDinner={onPlanDinner}
       onDayClick={onDayClick}
       onInspect={onInspect}
@@ -253,6 +257,7 @@ function AgendaDay({
   summary,
   lateKeys,
   lateOverflow,
+  ordersMine,
   onPlanDinner,
   onDayClick,
   onInspect,
@@ -263,6 +268,7 @@ function AgendaDay({
   summary: CalendarDaySummary | undefined;
   lateKeys: ReadonlySet<string>;
   lateOverflow: number;
+  ordersMine?: boolean;
   onPlanDinner?: (day: string) => void;
   onDayClick: (day: string) => void;
   onInspect: (item: CalendarItem, day: string) => void;
@@ -349,7 +355,7 @@ function AgendaDay({
         <CalendarDayList items={rest} renderItem={row} />
         {empty && (
           <span className="px-2 py-2 text-xs text-muted-foreground">
-            Nothing planned
+            {ordersMine ? "Nothing shown" : "Nothing planned"}
           </span>
         )}
       </div>

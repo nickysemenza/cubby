@@ -182,9 +182,13 @@ export function LateOverflowNotice({ count }: { count?: number }) {
 function daySummaryLine(
   items: readonly CalendarItem[],
   summary: CalendarDaySummary,
+  ordersMine?: boolean,
 ): string {
   const activeCount = items.filter((item) => !isOngoingItem(item)).length;
-  if (items.length === 0) return "Nothing recorded or planned yet";
+  if (items.length === 0)
+    return ordersMine
+      ? "Nothing shown (your orders only)"
+      : "Nothing recorded or planned yet";
   const parts: string[] = [];
   if (summary.actualSpend)
     parts.push(`${formatCurrency(summary.actualSpend)} spent`);
@@ -358,6 +362,7 @@ export function CalendarDayPanel({
   summary,
   today,
   lateOverflow,
+  ordersMine,
   status = { kind: "ready" },
   onDayChange,
   onClose,
@@ -369,6 +374,7 @@ export function CalendarDayPanel({
   summary: CalendarDaySummary;
   today: string;
   lateOverflow?: number;
+  ordersMine?: boolean;
   status?: CalendarPanelStatus;
   onDayChange: (day: string) => void;
   onClose: () => void;
@@ -388,7 +394,9 @@ export function CalendarDayPanel({
       <SidePanel
         label={dayLabel}
         eyebrow={
-          status.kind === "ready" ? daySummaryLine(items, summary) : undefined
+          status.kind === "ready"
+            ? daySummaryLine(items, summary, ordersMine)
+            : undefined
         }
         title={dayLabel}
         actions={
@@ -443,7 +451,11 @@ export function CalendarDayPanel({
         {status.kind !== "ready" || items.length === 0 ? (
           <PanelStatus
             status={status}
-            empty="Nothing planned or recorded for this day."
+            empty={
+              ordersMine
+                ? "Nothing shown for this day with orders set to Mine."
+                : "Nothing planned or recorded for this day."
+            }
           />
         ) : (
           <DayGroups items={items} today={today} onInspect={onInspect} />
@@ -463,6 +475,7 @@ export function CalendarRangePanel({
   days,
   today,
   lateOverflow,
+  ordersMine,
   status = { kind: "ready" },
   headerRow,
   onClose,
@@ -475,6 +488,7 @@ export function CalendarRangePanel({
   days: readonly { day: string; items: readonly CalendarItem[] }[];
   today: string;
   lateOverflow?: number;
+  ordersMine?: boolean;
   status?: CalendarPanelStatus;
   onClose: () => void;
   onInspect: (item: CalendarItem) => void;
@@ -494,7 +508,11 @@ export function CalendarRangePanel({
       {status.kind !== "ready" || filled.length === 0 ? (
         <PanelStatus
           status={status}
-          empty="Nothing planned or recorded on these days."
+          empty={
+            ordersMine
+              ? "Nothing shown on these days with orders set to Mine."
+              : "Nothing planned or recorded on these days."
+          }
         />
       ) : (
         <div data-calendar-entry-scope="">
@@ -534,6 +552,7 @@ export function CalendarDayPeekBody({
   items,
   summary,
   today,
+  ordersMine,
   onOpen,
   lateOverflow,
   expansion: hostExpansion,
@@ -541,6 +560,7 @@ export function CalendarDayPeekBody({
   items: readonly CalendarItem[];
   summary: CalendarDaySummary;
   today: string;
+  ordersMine?: boolean;
   /** Opens the full record; absent, entries only expand. */
   onOpen?: (item: CalendarItem) => void;
   /** Kept by a host that re-renders the body (a popover); else its own. */
@@ -557,7 +577,7 @@ export function CalendarDayPeekBody({
       className="flex min-w-0 flex-col gap-1.5"
     >
       <p className="text-xs text-muted-foreground">
-        {daySummaryLine(items, summary)}
+        {daySummaryLine(items, summary, ordersMine)}
       </p>
       <LateOverflowNotice count={lateOverflow} />
       {items.length > 0 ? (

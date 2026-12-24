@@ -640,10 +640,12 @@ const calendarMemberFields = valueListFilterFields(
  * Whether an item attributed to `itemMemberIds` (individual household member
  * shortcodes; empty = household-wide/unattributed) passes the member filter.
  *
- * Joint items involving 2+ members (e.g. a shared dinner or split expense) stay
- * visible whenever Shared OR any involved member is enabled — so soloing one
- * person keeps joint items they participate in while hiding the other person's
- * solo items and unassigned household items.
+ * Purchases, shipments and purchase-backed expenses are attributed to who
+ * bought them (empty / Shared when unknown), never who they are for. Joint
+ * items involving 2+ members (e.g. a shared dinner or a split standalone
+ * expense) stay visible whenever Shared OR any involved member is enabled — so
+ * soloing one person keeps joint items they participate in while hiding the
+ * other person's solo items and unassigned household items.
  */
 export function matchesCalendarMembers(
   itemMemberIds: readonly string[],
@@ -793,6 +795,7 @@ export const calendarWindowInput = z
     endDateExclusive: plainDate,
     ...calendarKindFields,
     ...calendarMemberFields,
+    orders: calendarFilterFields.orders,
     ...calendarEventFilterFields,
     rollForwardTo: plainDate
       .optional()
