@@ -928,8 +928,7 @@ that may show a part payment asks: a gift card, credit, deposit or refund, or
 a payment beside any figure but the total, also zero or an item's price. So
 does any other figure that is not the order's own, unless one card or wallet
 prints the whole total. "Total paid" is a sum and proves no single payment. An
-edit to the line, or to more than the Purchase's
-owner, category, project or trade, still asks. So do a link refused for this
+edit to the line, or to more than the Purchase's owner, category, project or trade, still asks. So do a link refused for this
 mail, a parcel in the mail and the household stop. Commit checks again under
 the money lock and saves the receipt that "Undo itemization" uses. The undo
 also reopens the questions the fill closed and leaves the mail waiting for a
@@ -940,6 +939,14 @@ distinct from a charge stays apart from it for later mails until the Purchase
 that holds the order is deleted or merged. The claim lists booked charges up to
 14 days from the order on either side, the window settlement uses. The model is
 the same. The playbook tells Pi to submit without a target.
+
+A target that names a booked charge passes the same checks and fills it with the
+same receipt and undo. Such an order used to be accepted without its items, and
+its Email read "imported" while a review was open. A charge that does not pass
+now asks and imports nothing. When two equal charges fit, only a member can name
+one. An Email with an open review of its order reads "Needs you" until the
+review closes. Any mail that prints the whole order can fill, also a late one,
+but no cancellation or refund.
 
 Postgres tests cover each condition, two mails of one order, two orders
 committed at the same time and an exact undo. In one local subscription replay
@@ -954,6 +961,10 @@ with
 **Proof gap.** One replay of each is not a rate. No live mail has filled a
 charge yet, and a refusal with several fits was not replayed. Why the typed
 question was refused is not known.
+
+On 177 live mails, two were refused only for amounts outside the order, such as
+offers below it. Their words alone tell an offer from an unknown payment, so
+these mails still ask.
 
 **Known limit.** The text check knows common words for a payment, not every
 name. "Shopbux $15.00" and "Otherpay $25.00" can pass when the order also has

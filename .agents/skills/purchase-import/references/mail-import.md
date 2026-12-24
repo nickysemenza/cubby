@@ -137,12 +137,13 @@ recovery when Code Mode is unavailable.
      to prepare for duplicate checks. Leave a missing order date null.
      Cubby can use the verified Email's received date.
 
-     For an order confirmation that labels its total, submit the order without
+     For a mail that prints the whole order and labels its total, submit it without
      a target even when a `statement_lump` has that amount. When exactly one of
      the member's own booked charges fits, Cubby fills it and the import returns
      that Purchase. When several could fit, or the Email's total is estimated,
      signed, foreign, revised or contradicted, or the Email may show a part
-     payment, prepare or commit refuses. Then ask.
+     payment, prepare or commit refuses. Then ask. Naming one of several charges
+     as the target does not settle it. Only a member can choose.
 
      Delegated Runs must omit `distinctFromPurchases`. Preserve member
      decisions. Link only a proven target after comparing accepted source,
