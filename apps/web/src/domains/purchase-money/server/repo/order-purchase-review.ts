@@ -155,6 +155,12 @@ const sortedAmounts = (values: readonly bigint[]) =>
 const itemized = (amounts: readonly bigint[]) =>
   amounts.filter((amount) => amount !== 0n).length >= 2;
 
+/** A Purchase's line amounts, or none when one is still unpriced. */
+const pricedLines = (lines: readonly (string | null)[] | null) => {
+  const priced = (lines ?? []).filter((amount) => amount !== null);
+  return priced.length === lines?.length ? priced.map(BigInt) : [];
+};
+
 const line = alias(expense, "candidate_line");
 
 /**
@@ -335,7 +341,7 @@ export async function readOrderReviewCandidates(
         ...fields,
         statedTotal: purchase.statedTotal,
         spent,
-        lines: sql<string[] | null>`(${database
+        lines: sql<(string | null)[] | null>`(${database
           .select({ costs: sql`array_agg(${line.cost}::text)` })
           .from(line)
           .where(incurredLines)})`,
@@ -407,13 +413,13 @@ export async function readOrderReviewCandidates(
         sameLines:
           receipt !== null &&
           receipt !== undefined &&
-          sortedAmounts((row.lines ?? []).map(BigInt)) ===
+          sortedAmounts(pricedLines(row.lines)) ===
             sortedAmounts(receipt.lineAmountsMinor),
         differentLines:
           !!receipt &&
-          (row.lines ?? []).length >= 2 &&
+          pricedLines(row.lines).length >= 2 &&
           receipt.lineAmountsMinor.length >= 2 &&
-          sortedAmounts((row.lines ?? []).map(BigInt)) !==
+          sortedAmounts(pricedLines(row.lines)) !==
             sortedAmounts(receipt.lineAmountsMinor),
         otherMember:
           row.accountPartyId !== null &&
