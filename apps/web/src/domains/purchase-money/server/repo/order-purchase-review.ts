@@ -844,11 +844,6 @@ async function assertExistingOrdersReviewed(
 }
 
 /**
- * A statement booking the order fills without a question: an unnumbered
- * Purchase of this member, or of nobody known, within the receipt window, paid
- * by one whole posted charge of the order's total, that no member edited or
- * refused for this Email. Without a known owner, its card must admit this
- * member that day, and a card only another member uses makes it theirs.
  * A booked charge that paid a part of this order would count twice beside it.
  * So ask about each one near the order for an amount below the total that the
  * mail prints or Pi read as a payment. Settlement pairs the charges itself only
@@ -897,9 +892,11 @@ async function assertNoPartBooked(
 }
 
 /**
- * A statement booking the order fills without a question: this member's own
- * unnumbered Purchase within the receipt window, paid by one whole posted
- * charge of the order's total, that no member edited or refused for this Email.
+ * A statement booking the order fills without a question: an unnumbered
+ * Purchase of this member, or of nobody known, within the receipt window, paid
+ * by one whole posted charge of the order's total, that no member edited or
+ * refused for this Email. Without a known owner, its card must admit this
+ * member that day, and a card only another member uses makes it theirs.
  * A member's link of this Email to another Purchase refuses it too.
  * Unless a member chose it, no other Purchase near the order may have its total:
  * a later mail can split that total differently. Two different numbers part them.
