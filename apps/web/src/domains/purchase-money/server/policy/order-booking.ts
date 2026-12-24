@@ -35,15 +35,27 @@ export const printedOrderDate = (ordered: string) =>
     : householdLocalDate(new Date(ordered));
 
 /**
- * A refund that prints what the order bought, not the money given back. It
- * proves its order and books nothing, whatever source it came from.
+ * What a refund prints, whatever source it came from. One that prints only what
+ * the order bought, and no money given back, proves its order and books
+ * nothing. One with both is an exchange: it may open its own Purchase, but
+ * never changes what another one bought.
  */
-const restatesOrder = (candidate: OrderExtraction["candidate"]) =>
-  candidate?.sourceEvent === "refunded" &&
-  ((candidate.printedGrandTotal ?? -1) >= 0 ||
-    candidate.lines.some(
+function refundKind(candidate: OrderExtraction["candidate"]) {
+  if (candidate?.sourceEvent !== "refunded") return null;
+  const { lines, payments, printedGrandTotal } = candidate;
+  const buys =
+    (printedGrandTotal ?? 0) > 0 ||
+    lines.some(
       ({ lineKind, amount }) => lineKind === "principal" && (amount ?? 0) > 0,
-    ));
+    );
+  const givesBack =
+    payments.some(({ amount }) => (amount ?? 0) < 0) ||
+    lines.some(
+      ({ lineKind, amount }) => lineKind !== "discount" && (amount ?? 0) < 0,
+    );
+  if (givesBack) return buys ? "exchange" : null;
+  return buys || printedGrandTotal === 0 ? "restated" : null;
+}
 
 /** Decode source wire amounts once, before the money reconciler runs. */
 export function orderBookingInput(
@@ -76,7 +88,8 @@ export function orderBookingInput(
       : null;
   const date =
     printedDate ?? (datable ? (context.purchaseDate ?? receivedDate) : null);
-  const restated = restatesOrder(candidate);
+  const refund = refundKind(candidate);
+  const restated = refund === "restated";
   const linePolicy = importLineWritePolicy(
     candidate && !candidate.orderedAt && date
       ? {
@@ -114,6 +127,7 @@ export function orderBookingInput(
     refund: candidate?.sourceEvent === "refunded",
     cancelled: candidate?.sourceEvent === "cancelled",
     restatesOrder: restated,
+    exchange: refund === "exchange",
     date,
     dateFromReceipt:
       !printedDate && !context.purchaseDate && receivedDate !== null,

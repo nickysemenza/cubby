@@ -937,6 +937,23 @@ describe("an order mail whose charge is already booked", () => {
     },
   );
 
+  it("asks about an exchange mail whose order it has not seen", async () => {
+    const w = await world();
+    const exchange = await w.mail("exchange", {
+      order: {
+        sourceEvent: "refunded",
+        printedGrandTotal: -11,
+        lines: [
+          { title: "Workshop kit", amount: 3, lineKind: "principal" },
+          { title: "Workshop apron", amount: -14, lineKind: "principal" },
+        ],
+      },
+      text: "Workshop kit $3.00\nWorkshop apron -$14.00\nRefund total -$11.00",
+    });
+    await expect(exchange.send()).rejects.toMatchObject(asks);
+    expect((await w.books()).expenses).toEqual([]);
+  });
+
   it("asks at commit about a charge only settlement matched", async () => {
     const w = await world();
     // Booked on the day the order says it was paid, far from order and mail.

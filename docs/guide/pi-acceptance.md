@@ -932,7 +932,10 @@ discount, and then the subtotal from before it and the discount itself. Pi claim
 both, was told that the amounts disagree, removed one of them and was refused
 again. The refusal now says in one message what to leave out. The playbook lets Pi
 follow it, and the second reading is treated alike. This needs one discount that is
-exactly the difference, printed only as a saving, with a total that then adds up.
+exactly the difference, always printed as taken off, with a total that then adds
+up. Every printed amount must belong to the claim, and an item's price may not be
+printed more often than the claim has it, since either could be a missed item. A
+receipt that also prints each item's price before the discount is refused.
 
 In the subscription replay with a fictional receipt and the server's own check, Pi
 failed 3 of 3 times on the baseline and succeeded with one correction 4 of 4 times
@@ -947,8 +950,13 @@ receipt yet.
 preparation and commit, the import ended with an untyped error that Pi could not
 act on. The order tool now prepares once more under new IDs and commits that. The
 new preparation passes every check again, so it can also ask. A second change ends
-the attempt. A `refunded` mail that prints what its order bought books no items,
-from any source. Refunds with a negative total and refund dates work as before.
+the attempt. If the worker stops after the server records the stale answer and
+before Pi's own result is saved, the import ends as
+`RUN_OPERATION_OUTCOME_UNCERTAIN`, with nothing written twice.
+
+A `refunded` original that prints only what its order bought books nothing, from
+any source. One that also prints money given back is booked or reviewed as before,
+but it never adds or raises an item on a Purchase that exists: that is a conflict.
 
 **Proof gap.** Unit and Postgres tests cover this. No production Run has met it yet.
 

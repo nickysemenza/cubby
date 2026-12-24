@@ -3017,6 +3017,18 @@ Visa ending in 4242 $61.39`;
         EARLY.replace("Subtotal", "Elm bowl $14.60\nSubtotal"),
         "not the subtotal of 66.00",
       ],
+      ...(
+        [
+          ["two missed items", "Elm bowl $10.00\nFir spoon $4.60"],
+          ["a missed item named like a saving", "Coupon book $14.60"],
+          ["the same, after a dash", "Coupon book - $14.60"],
+        ] as const
+      ).map(([what, missed]): [string, Claim, string, string] => [
+        `with ${what}`,
+        order([cut], early),
+        EARLY.replace("Subtotal", `${missed}\nSubtotal`),
+        "which is 14.60 less than the total",
+      ]),
       [
         "with a subtotal nothing explains",
         order([], { subtotal: 60 }),
@@ -3093,6 +3105,23 @@ Visa ending in 4242 $61.39`;
         order([], early),
         unclear,
         EARLY.replace("Subtotal", "Elm bowl $14.60\nSubtotal"),
+      ],
+      ...[
+        "Elm bowl $10.00\nFir spoon $4.60",
+        "Coupon book $14.60",
+        "Coupon book - $14.60",
+        "Oak tray $20.00",
+      ].map((missed): [string, Claim, unknown, string] => [
+        `the discount and both miss "${missed}"`,
+        order([cut], early),
+        differs,
+        EARLY.replace("Subtotal", `${missed}\nSubtotal`),
+      ]),
+      [
+        "a saving that is not taken off",
+        order([], early),
+        unclear,
+        EARLY.replace("-$14.60", "$14.60"),
       ],
       [
         "another item price",

@@ -3825,12 +3825,12 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
                 },
               ],
             });
-          const charge = () =>
+          const charge = (amount = 4500n) =>
             seedBankTransaction(ctx.db, {
               accountId: card.id,
               kind: "purchase",
               status: "posted",
-              amount: 4500n,
+              amount,
               transactionDate: DAY,
               postedDate: "2026-07-13",
               merchant,
@@ -3851,6 +3851,7 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
             )[0]!.purchaseId;
           return { vendor, send, refund, charge, lines, holder };
         }
+        type World = Awaited<ReturnType<typeof world>>;
 
         it("revises no line of an unpaid order a posted charge matches", async () => {
           const w = await world();
@@ -3888,6 +3889,105 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
             { name: "Synthetic plums", cost: 2800n },
           ]);
           expect(await w.holder(refund.observationId)).toBe(order.purchaseId);
+        });
+
+        const item = (title: string, amount: number) => ({
+          title,
+          amount,
+          lineKind: "principal" as const,
+        });
+        const paid = (amount: number) => ({
+          amount,
+          tender: "card" as const,
+          cardLastFour: "8811",
+          chargedAt: `${DAY}T14:00:00.000Z`,
+        });
+
+        it("books an exchange that has no order, and once", async () => {
+          const w = await world();
+          const exchange = {
+            sourceEvent: "refunded" as const,
+            printedGrandTotal: -11,
+            lines: [
+              item("Synthetic lid", 3),
+              item("Synthetic oil returned", -14),
+            ],
+            payments: [paid(-11)],
+          };
+          const booked = [
+            { name: "Synthetic lid", cost: 300n },
+            { name: "Synthetic oil returned", cost: -1400n },
+          ];
+          await w.send("exchange", [3, -14], exchange);
+          expect(await w.lines()).toEqual(booked);
+          await w.send("exchange copy", [3, -14], exchange);
+          expect(await w.lines()).toEqual(booked);
+        });
+
+        it.each<[string, Partial<ExtractedOrderCandidate>]>([
+          [
+            "an item",
+            {
+              printedGrandTotal: 28,
+              lines: [
+                item("Synthetic plums", 28),
+                item("Synthetic oil", 14),
+                item("Synthetic oil returned", -14),
+              ],
+              payments: [paid(-14)],
+            },
+          ],
+          ["a payment", { payments: [paid(-14)] }],
+        ])("asks about %s given back on a booked order", async (_, given) => {
+          const w = await world();
+          const order = await w.send("order", [28, 14]);
+          const before = await w.lines();
+          const refund = await w.send("refund", [28, 14], {
+            sourceEvent: "refunded",
+            ...given,
+          });
+          expect(refund.status).toBe("conflict");
+          expect(await w.lines()).toEqual(before);
+          expect(await w.holder(refund.observationId)).toBe(order.purchaseId);
+        });
+
+        it.each<[string, (w: World) => Promise<unknown>]>([
+          ["an unpaid order", (w) => w.send("order", [28, 14])],
+          [
+            "an order without lines",
+            (w) =>
+              insertFieldsFixture(ctx.db, "purchase", {
+                vendorId: w.vendor.id,
+                orderId: ORDER,
+                date: DAY,
+              }),
+          ],
+          [
+            "one booked charge",
+            async (w) =>
+              reconcilePurchaseOrder(ctx.db, {
+                kind: "transaction",
+                transactionId: (await w.charge(2800n)).id,
+              }),
+          ],
+        ])("adds and raises no item of %s", async (_, make) => {
+          const w = await world();
+          await make(w);
+          if (!(await getDb(ctx.db).$count(financialTransaction)))
+            await w.charge(2800n);
+          const before = await w.lines();
+          const refund = await w.send("refund", [28, 14], {
+            sourceEvent: "refunded",
+            printedGrandTotal: 28,
+            lines: [
+              item("Synthetic plums", 31),
+              item("Synthetic oil", 11),
+              item("Synthetic oil returned", -14),
+            ],
+            payments: [paid(28)],
+          });
+          expect(refund.status).toBe("conflict");
+          expect(await w.lines()).toEqual(before);
         });
       },
     );
