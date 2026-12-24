@@ -206,11 +206,12 @@ private struct CalendarContent: View {
         .onAppear { gridFocused = true }
         .onChange(of: appModel.navigator.section) { _, _ in
             // A tab keeps this view, its own or pushed, when another tab shows; the next visit
-            // starts on Mine, without a day open on another member's order.
-            guard model.orders != .mine else { return }
+            // starts on Mine.
             model.orders = .mine
-            detail = nil
-            detailPath = []
+        }
+        .onChange(of: model.orders) { _, orders in
+            // The day stays open on what Mine shows, but not on a record only Everyone showed.
+            if orders == .mine { detailPath = [] }
         }
     }
 
