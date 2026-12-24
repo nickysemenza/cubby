@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "10",
   "dialect": "postgres",
-  "id": "510b4508-e25b-4871-a451-a146cec4ade5",
+  "id": "7ca5634e-daa6-4fa1-bbc1-357f59e25c6a",
   "prevIds": [
     "47c1c3d2-9ebc-4ad8-a98f-24fb7a410dfd"
   ],
@@ -86,27 +86,6 @@
       "reads": [
         "n|tbl|public.Decision",
         "n|sch|public"
-      ]
-    },
-    {
-      "statementType": "create_index",
-      "statementTarget": [
-        "index",
-        "public",
-        "EmailClassificationObservation",
-        "EmailClassificationObservation_createdAt_id_idx"
-      ],
-      "writes": [
-        "s|idx|public.EmailClassificationObservation_createdAt_id_idx",
-        "n|idx|public.EmailClassificationObservation_createdAt_id_idx",
-        "e|idx|public.EmailClassificationObservation_createdAt_id_idx",
-        "n|rel|public.EmailClassificationObservation_createdAt_id_idx"
-      ],
-      "reads": [
-        "n|tbl|public.EmailClassificationObservation",
-        "n|sch|public",
-        "n|col|public.EmailClassificationObservation.createdAt",
-        "n|col|public.EmailClassificationObservation.id"
       ]
     }
   ],
@@ -212,36 +191,6 @@
         ],
         "isUnique": false,
         "where": "\"channel\" = 'assignment' AND \"field\" LIKE 'link:%' AND \"subject\" LIKE 'email:%'",
-        "with": "",
-        "method": "btree",
-        "entityType": "indexes"
-      }
-    },
-    {
-      "op": "create",
-      "row": {
-        "schema": "public",
-        "table": "EmailClassificationObservation",
-        "name": "EmailClassificationObservation_createdAt_id_idx",
-        "nameExplicit": true,
-        "columns": [
-          {
-            "value": "createdAt",
-            "isExpression": false,
-            "asc": true,
-            "nullsFirst": false,
-            "opclass": null
-          },
-          {
-            "value": "id",
-            "isExpression": false,
-            "asc": true,
-            "nullsFirst": false,
-            "opclass": null
-          }
-        ],
-        "isUnique": false,
-        "where": null,
         "with": "",
         "method": "btree",
         "entityType": "indexes"
