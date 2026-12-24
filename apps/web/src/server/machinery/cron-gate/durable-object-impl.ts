@@ -564,6 +564,17 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
     );
   }
 
+  private hasSettingTable(): boolean {
+    if (this.initialized) return true;
+    const rows = [
+      ...this.sql.exec<{ count: number }>(
+        `SELECT count(*) AS count FROM sqlite_master
+         WHERE type = 'table' AND name = 'household_setting'`,
+      ),
+    ];
+    return (rows[0]?.count ?? 0) === 1;
+  }
+
   private readSetting(key: CronGateSettingKey): string | null {
     const [row] = [
       ...this.sql.exec<{ value: string }>(
@@ -575,7 +586,7 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
   }
 
   async getSetting(key: CronGateSettingKey): Promise<string | null> {
-    this.ensureSchema();
+    if (!this.hasSettingTable()) return null;
     return this.readSetting(key);
   }
 

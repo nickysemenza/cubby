@@ -22,6 +22,7 @@ import type {
   CalendarFeedReadResult,
 } from "../repo/contracts";
 import type { CalendarSqlStore } from "../repo/sql-store";
+import type { CalDavHttpBackend } from "../service/caldav-http";
 import type { IcsFeed } from "../service/ics";
 
 type WriteResponse = Awaited<ReturnType<CalDavBackend["write"]>>;
@@ -34,7 +35,16 @@ type CalendarRuntime = {
   userId: typeof import("@cubby/schemas/identifiers").userId;
 };
 
-const DIRTY_DELAY_MS = 2_000;
+const DIRTY_DELAY_MS = 30_000;
+const FAST_DIRTY_DELAY_MS = 2_000;
+
+function dirtyDelayMs(reason: string): number {
+  return reason === "caldav-write" ||
+    reason === "initialize" ||
+    reason === "credential-created"
+    ? FAST_DIRTY_DELAY_MS
+    : DIRTY_DELAY_MS;
+}
 
 export class CalendarFeedDurableObject
   extends SqlDurableObject
@@ -51,7 +61,8 @@ export class CalendarFeedDurableObject
         const meta = store.meta();
         if (!meta.generation && env.APP_ORIGIN)
           await this.markDirty("initialize", env.APP_ORIGIN);
-        else if (meta.dirtyReason && meta.origin) await this.armDirtyAlarm();
+        else if (meta.dirtyReason && meta.origin)
+          await this.armDirtyAlarm(dirtyDelayMs(meta.dirtyReason));
         // Clean cutover: old subscription credentials and documents are disposable.
         await ctx.storage.delete([
           "calendar:meta",
@@ -101,7 +112,7 @@ export class CalendarFeedDurableObject
         "http.route": httpRouteTemplate(url.pathname),
       });
       const origin = new URL(request.url).origin;
-      const backend: CalDavBackend = {
+      const backend: CalDavHttpBackend = {
         authenticate: (authorization) =>
           withTrace("caldav.authenticate", async (authSpan) => {
             const actor = await authenticateCalendar(store, authorization);
@@ -112,8 +123,12 @@ export class CalendarFeedDurableObject
         ctag: () => store.ctag(),
         list: (collection, actorId, range) =>
           store.list(collection, actorId, range),
+        listMetadata: (collection, actorId) =>
+          store.listMetadata(collection, actorId),
         get: (collection, filename, actorId) =>
           store.get(collection, filename, actorId),
+        getMetadata: (collection, filename, actorId) =>
+          store.getMetadata(collection, filename, actorId),
         write: (input) =>
           this.serializePublication(() => this.write(input, origin)),
       };
@@ -242,13 +257,19 @@ export class CalendarFeedDurableObject
   async markDirty(reason: string, origin: string) {
     const { store } = await this.getRuntime();
     store.dirty(reason, origin);
-    await this.armDirtyAlarm();
+    await this.armDirtyAlarm(dirtyDelayMs(reason));
   }
-  private async armDirtyAlarm() {
+  private async armDirtyAlarm(delayMs = DIRTY_DELAY_MS) {
+    const now = Date.now();
+    const target = now + delayMs;
     const alarm = await this.ctx.storage.getAlarm();
-    // An interrupted delivery can retain an expired alarm; dirty work must wake again.
-    if (alarm === null || alarm <= Date.now())
-      await this.ctx.storage.setAlarm(Date.now() + DIRTY_DELAY_MS);
+    // An interrupted delivery can retain an expired alarm; dirty work must wake
+    // again, and fast writes (e.g. caldav-write) pull a slower alarm forward
+    // without disturbing quiet-hours deferrals for background mutations.
+    const pullForward =
+      delayMs < DIRTY_DELAY_MS && alarm !== null && alarm > target;
+    if (alarm === null || alarm <= now || pullForward)
+      await this.ctx.storage.setAlarm(target);
   }
   async refreshNow(reason: string, origin: string) {
     return this.serializePublication(async () => {
@@ -279,8 +300,9 @@ export class CalendarFeedDurableObject
           await this.ctx.storage.setAlarm(Date.now() + 30_000);
           throw error;
         }
-        if (store.meta().dirtyReason)
-          await this.ctx.storage.setAlarm(Date.now() + DIRTY_DELAY_MS);
+        const remainingReason = store.meta().dirtyReason;
+        if (remainingReason)
+          await this.armDirtyAlarm(dirtyDelayMs(remainingReason));
       },
       { "cubby.workload": "alarm" },
     );

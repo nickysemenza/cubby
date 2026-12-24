@@ -13,7 +13,7 @@ import {
   sql,
 } from "drizzle-orm";
 
-import { emailFinancialAssociationsRead } from "~/domains/email/server/repo/email-decision-sql";
+import { emailFinancialAssociationsReadForTargets } from "~/domains/email/server/repo/email-decision-sql";
 import { matchStatementAccount } from "~/domains/financial-transaction/server/policy/statement-account";
 import { normalizeEvidenceText } from "~/lib/evidence-text";
 import { shiftPlainDate } from "~/lib/household-date";
@@ -323,21 +323,14 @@ export async function provePaymentNotice(
         "The funding debit could pay more than one posted card credit.",
       );
   }
+  const claimedAssociations = emailFinancialAssociationsReadForTargets([
+    { field: "transactionId", ids: [card.id, funding.id] },
+    { field: "fundingTransactionId", id: sql`${funding.id}::uuid` },
+  ]);
   const [claimed] = await tx
-    .select({ id: emailFinancialAssociationsRead.id })
-    .from(emailFinancialAssociationsRead)
-    .where(
-      and(
-        or(
-          inArray(emailFinancialAssociationsRead.transactionId, [
-            card.id,
-            funding.id,
-          ]),
-          eq(emailFinancialAssociationsRead.fundingTransactionId, funding.id),
-        ),
-        ne(emailFinancialAssociationsRead.emailId, emailId),
-      ),
-    )
+    .select({ id: claimedAssociations.id })
+    .from(claimedAssociations)
+    .where(ne(claimedAssociations.emailId, emailId))
     .limit(1);
   if (claimed)
     return refusal(

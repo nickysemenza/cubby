@@ -56,6 +56,174 @@ export function projectAiModelPricing(providers: ProviderMap) {
 }
 export type AiModelPricing = Readonly<ReturnType<typeof projectAiModelPricing>>;
 
+const AI_MODEL_PRICING_SNAPSHOT_VERSION = 1 as const;
+/**
+ * How long a projected out-of-band snapshot stays usable across cold Worker
+ * isolates (spans overnight quiet hours and transient catalog hiccups while
+ * still expiring if background refresh stops for a full day).
+ */
+export const DEFAULT_AI_MODEL_PRICING_SNAPSHOT_MAX_AGE_MS = 24 * 60 * 60_000;
+
+interface AiModelFingerprintEntry {
+  provider: string;
+  catalogProvider: string;
+  listCost?: { readonly input: number; readonly output: number };
+}
+
+/**
+ * Deterministic fingerprint of the declared `AI_MODELS` projection inputs.
+ * Any added, removed, or reconfigured model produces a new hash so stale
+ * out-of-band snapshots invalidate immediately on deploy.
+ */
+export function aiModelPricingSetHash(
+  models: Readonly<Record<string, AiModelFingerprintEntry>> = AI_MODELS,
+): string {
+  const canonical = JSON.stringify([
+    `v${AI_MODEL_PRICING_SNAPSHOT_VERSION}`,
+    ...Object.keys(models)
+      .toSorted()
+      .map((id) => {
+        const entry = models[id]!;
+        return [
+          id,
+          entry.provider,
+          entry.catalogProvider,
+          entry.listCost ? [entry.listCost.input, entry.listCost.output] : null,
+        ];
+      }),
+  ]);
+  // 64-bit FNV-1a (synchronous, zero-dependency, identical across Node and Workers).
+  let hash = 0xcbf29ce484222325n;
+  const prime = 0x100000001b3n;
+  const mask = 0xffffffffffffffffn;
+  for (let index = 0; index < canonical.length; index++) {
+    hash ^= BigInt(canonical.charCodeAt(index));
+    hash = (hash * prime) & mask;
+  }
+  return hash.toString(16).padStart(16, "0");
+}
+
+/** Fingerprint for the currently declared `AI_MODELS` set. */
+export const AI_MODEL_PRICING_SET_HASH = aiModelPricingSetHash(AI_MODELS);
+
+const modelCostBaseSchema = z.object({
+  input: z.number().finite(),
+  output: z.number().finite(),
+  reasoning: z.number().finite().optional(),
+  cache_read: z.number().finite().optional(),
+  cache_write: z.number().finite().optional(),
+  input_audio: z.number().finite().optional(),
+  output_audio: z.number().finite().optional(),
+});
+
+const costTierSchema = modelCostBaseSchema.extend({
+  tier: z.object({
+    type: z.literal("context"),
+    size: z.number().finite(),
+  }),
+});
+
+const modelCostSchema = modelCostBaseSchema.extend({
+  context_over_200k: modelCostBaseSchema.optional(),
+  tiers: z.array(costTierSchema).optional(),
+});
+
+const modelLimitSchema = z.object({
+  context: z.number().finite(),
+  input: z.number().finite().optional(),
+  output: z.number().finite(),
+});
+
+const aiModelPriceRowSchema = z.object({
+  provider: z.string(),
+  cost: modelCostSchema.nullable(),
+  fallback: z.literal("provider_list").optional(),
+  limit: modelLimitSchema.nullable(),
+});
+
+const aiModelPricingSnapshotSchema = z.object({
+  version: z.literal(AI_MODEL_PRICING_SNAPSHOT_VERSION),
+  modelSetHash: z.string().min(1),
+  fetchedAt: z.number().finite(),
+  pricing: z.record(z.string(), aiModelPriceRowSchema),
+});
+
+/** Small (<5 KB) projected catalog snapshot shared across cold isolates. */
+export interface AiModelPricingSnapshot {
+  version: typeof AI_MODEL_PRICING_SNAPSHOT_VERSION;
+  modelSetHash: string;
+  fetchedAt: number;
+  pricing: AiModelPricing;
+}
+
+export function createAiModelPricingSnapshot(
+  pricing: AiModelPricing,
+  options?: { fetchedAt?: number; modelSetHash?: string },
+): AiModelPricingSnapshot {
+  return {
+    version: AI_MODEL_PRICING_SNAPSHOT_VERSION,
+    modelSetHash: options?.modelSetHash ?? AI_MODEL_PRICING_SET_HASH,
+    fetchedAt: options?.fetchedAt ?? Date.now(),
+    pricing,
+  };
+}
+
+/**
+ * Validates a serialized or parsed out-of-band pricing snapshot, verifying its
+ * schema, declared `modelSetHash`, optional max age, and exact per-model shape
+ * (preserving both `cost` and `limit`). Returns `null` on any mismatch.
+ */
+export function parseAiModelPricingSnapshot(
+  raw: unknown,
+  options?: {
+    expectedModelSetHash?: string;
+    maxAgeMs?: number;
+    now?: number;
+  },
+): AiModelPricingSnapshot | null {
+  let candidate = raw;
+  if (typeof raw === "string") {
+    try {
+      candidate = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  const parsed = aiModelPricingSnapshotSchema.safeParse(candidate);
+  if (!parsed.success) return null;
+  const expectedHash =
+    options?.expectedModelSetHash ?? AI_MODEL_PRICING_SET_HASH;
+  if (parsed.data.modelSetHash !== expectedHash) return null;
+  if (options?.maxAgeMs !== undefined) {
+    const now = options.now ?? Date.now();
+    if (now - parsed.data.fetchedAt > options.maxAgeMs) return null;
+  }
+
+  const declaredIds = recordKeys(AI_MODELS);
+  for (const id of declaredIds) {
+    if (!Object.hasOwn(parsed.data.pricing, id)) return null;
+    const row = parsed.data.pricing[id];
+    if (!row || row.provider !== AI_MODELS[id].provider) return null;
+  }
+
+  const pricing = mapRecord(declaredIds, (id): AiModelPrice => {
+    const row = parsed.data.pricing[id]!;
+    return {
+      provider: AI_MODELS[id].provider,
+      cost: row.cost,
+      ...(row.fallback ? { fallback: row.fallback } : {}),
+      limit: row.limit,
+    };
+  });
+
+  return {
+    version: parsed.data.version,
+    modelSetHash: parsed.data.modelSetHash,
+    fetchedAt: parsed.data.fetchedAt,
+    pricing,
+  };
+}
+
 function decisionTokenBounds(limit: Model["limit"]) {
   if (
     !Number.isSafeInteger(limit.context) ||
@@ -263,54 +431,157 @@ export function estimateAiUsageCost(
   );
 }
 
+/** Out-of-band storage for projected `<5 KB` pricing snapshots shared across cold isolates. */
+export interface AiModelPricingSnapshotStore {
+  /** Read a projected snapshot matching `modelSetHash`, or `null` on miss/expiry. */
+  read(modelSetHash: string): Promise<AiModelPricingSnapshot | null>;
+  /** Persist a newly projected snapshot after a successful catalog fetch. */
+  write(snapshot: AiModelPricingSnapshot): Promise<void>;
+}
+
 interface AiModelPricingOptions {
   /** Defaults to the global `fetch`. */
   fetch?: typeof globalThis.fetch;
   /** Diagnostics for a failed catalog read; the read itself resolves `null`. */
   onError: (error: Error) => void;
+  /** Diagnostics for non-fatal snapshot store read/write failures. */
+  onStoreError?: (error: Error) => void;
   timeoutMs?: number;
-  /** How long a successful projection is reused. */
+  /** How long a successful projection is reused in isolate memory. */
   ttlMs?: number;
   /** How long a failure is remembered before the next attempt. */
   failureBackoffMs?: number;
+  /** Maximum age of an out-of-band snapshot before a cold refresh is required. */
+  snapshotMaxAgeMs?: number;
+  /** Declared model-set fingerprint; defaults to {@link AI_MODEL_PRICING_SET_HASH}. */
+  modelSetHash?: string;
+  /** Optional out-of-band snapshot store checked on cold start before fetching models.dev. */
+  snapshotStore?: AiModelPricingSnapshotStore;
   now?: () => number;
 }
 
 /**
- * A cached live pricing source: one bounded catalog request at a time, a
- * successful projection reused for `ttlMs`, and a failure answered as `null`
- * (unknown) without another request for `failureBackoffMs`.
+ * A cached live pricing source: warm isolates answer from memory, cold
+ * isolates read a small projected snapshot from `snapshotStore` when available,
+ * and catalog reads stay single-flight with failure backoff returning `null`
+ * (unknown). Out-of-band callers can invoke `refresh()` to update the stored
+ * snapshot without waiting for an isolate miss.
  */
 export function createAiModelPricing(options: AiModelPricingOptions) {
   const client = Models.make({ fetch: options.fetch });
   const timeoutMs = options.timeoutMs ?? 5_000;
   const ttlMs = options.ttlMs ?? 60 * 60_000;
   const failureBackoffMs = options.failureBackoffMs ?? 5 * 60_000;
+  const snapshotMaxAgeMs =
+    options.snapshotMaxAgeMs ?? DEFAULT_AI_MODEL_PRICING_SNAPSHOT_MAX_AGE_MS;
+  const modelSetHash = options.modelSetHash ?? AI_MODEL_PRICING_SET_HASH;
+  const snapshotStore = options.snapshotStore;
   const now = options.now ?? Date.now;
   let cached: { pricing: AiModelPricing | null; until: number } | undefined;
   let inFlight: Promise<AiModelPricing | null> | undefined;
+  let inFlightRefresh: Promise<AiModelPricing | null> | undefined;
+
+  const toError = (error: unknown) =>
+    error instanceof Error
+      ? error
+      : new Error(getErrorMessage(error), { cause: error });
+
+  async function readStoredSnapshot(): Promise<{
+    snapshot: AiModelPricingSnapshot;
+    ageMs: number;
+  } | null> {
+    if (!snapshotStore) return null;
+    try {
+      const stored = await snapshotStore.read(modelSetHash);
+      if (!stored || stored.modelSetHash !== modelSetHash) return null;
+      const ageMs = Math.max(0, now() - stored.fetchedAt);
+      if (ageMs > snapshotMaxAgeMs) return null;
+      return { snapshot: stored, ageMs };
+    } catch (error) {
+      options.onStoreError?.(toError(error));
+      return null;
+    }
+  }
+
+  async function fetchAndStore(
+    fetchTimeoutMs: number,
+  ): Promise<AiModelPricing> {
+    // Decision models (Jev, Clef) are a specialized type the default
+    // request omits.
+    const providers = await client.providers({
+      modelTypes: "all",
+      signal: AbortSignal.timeout(fetchTimeoutMs),
+    });
+    const pricing = projectAiModelPricing(providers);
+    const fetchedAt = now();
+    if (snapshotStore) {
+      const snapshot = createAiModelPricingSnapshot(pricing, {
+        fetchedAt,
+        modelSetHash,
+      });
+      try {
+        await snapshotStore.write(snapshot);
+      } catch (error) {
+        options.onStoreError?.(toError(error));
+      }
+    }
+    cached = { pricing, until: fetchedAt + ttlMs };
+    return pricing;
+  }
 
   async function load(): Promise<AiModelPricing | null> {
     try {
-      // Decision models (Jev, Clef) are a specialized type the default
-      // request omits.
-      const providers = await client.providers({
-        modelTypes: "all",
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      const pricing = projectAiModelPricing(providers);
-      cached = { pricing, until: now() + ttlMs };
-      return pricing;
+      const stored = await readStoredSnapshot();
+      if (stored) {
+        const remainingMs = Math.min(
+          ttlMs,
+          Math.max(0, snapshotMaxAgeMs - stored.ageMs),
+        );
+        cached = {
+          pricing: stored.snapshot.pricing,
+          until: now() + remainingMs,
+        };
+        return stored.snapshot.pricing;
+      }
+      return await fetchAndStore(timeoutMs);
     } catch (error) {
-      options.onError(
-        error instanceof Error
-          ? error
-          : new Error(getErrorMessage(error), { cause: error }),
-      );
+      options.onError(toError(error));
       cached = { pricing: null, until: now() + failureBackoffMs };
       return null;
     } finally {
       inFlight = undefined;
+    }
+  }
+
+  async function runRefresh(refreshOptions?: {
+    timeoutMs?: number;
+    minAgeMs?: number;
+  }): Promise<AiModelPricing | null> {
+    try {
+      const minAgeMs = refreshOptions?.minAgeMs ?? 0;
+      if (minAgeMs > 0) {
+        const stored = await readStoredSnapshot();
+        if (stored && stored.ageMs < minAgeMs) {
+          const remainingMs = Math.min(
+            ttlMs,
+            Math.max(0, snapshotMaxAgeMs - stored.ageMs),
+          );
+          cached = {
+            pricing: stored.snapshot.pricing,
+            until: now() + remainingMs,
+          };
+          return stored.snapshot.pricing;
+        }
+      }
+      return await fetchAndStore(refreshOptions?.timeoutMs ?? timeoutMs);
+    } catch (error) {
+      options.onError(toError(error));
+      if (!cached || cached.pricing === null || now() >= cached.until) {
+        cached = { pricing: null, until: now() + failureBackoffMs };
+      }
+      return null;
+    } finally {
+      inFlightRefresh = undefined;
     }
   }
 
@@ -319,7 +590,19 @@ export function createAiModelPricing(options: AiModelPricingOptions) {
     current(): Promise<AiModelPricing | null> {
       if (cached && now() < cached.until)
         return Promise.resolve(cached.pricing);
+      if (inFlightRefresh) return inFlightRefresh;
       return (inFlight ??= load());
+    },
+    /**
+     * Out-of-band catalog refresh: fetches models.dev, updates the stored
+     * projected snapshot and isolate cache, and preserves any existing stored
+     * snapshot if the catalog is unreachable.
+     */
+    refresh(refreshOptions?: {
+      timeoutMs?: number;
+      minAgeMs?: number;
+    }): Promise<AiModelPricing | null> {
+      return (inFlightRefresh ??= runRefresh(refreshOptions));
     },
   };
 }

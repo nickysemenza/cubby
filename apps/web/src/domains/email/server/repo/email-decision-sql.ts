@@ -24,6 +24,7 @@ import {
 import { decisionProjectionColumns } from "~/domains/email/server/repo/decision-projection";
 import { emailLinkProjection } from "~/domains/email/server/repo/email-link-decision";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 
 /** Decoders for the named SQL projection. No physical table backs this shape. */
@@ -313,9 +314,36 @@ export const emailReviewsReadForIntent = (
       : emailReviewProjection(sql`d.subject='email:'||${emailId}`),
   );
 
+type EmailFinancialAssociationTargetField =
+  | "transactionId"
+  | "accountId"
+  | "fundingTransactionId";
+
+type EmailFinancialAssociationTarget =
+  | { field: EmailFinancialAssociationTargetField; id: SQL }
+  | { field: EmailFinancialAssociationTargetField; ids: readonly string[] };
+
+const emailFinancialAssociationTargetSql = (
+  field: EmailFinancialAssociationTargetField,
+) =>
+  field === "transactionId"
+    ? sql`d.value->>'transactionId'`
+    : field === "fundingTransactionId"
+      ? sql`d.value->>'fundingTransactionId'`
+      : sql`coalesce(d.value->>'reviewedAccountId',d.value->>'matchedAccountId')`;
+
+const emailFinancialAssociationTargetPredicate = (
+  target: EmailFinancialAssociationTarget,
+) => {
+  const column = emailFinancialAssociationTargetSql(target.field);
+  return "ids" in target
+    ? sql`(${column})::uuid = ANY(${uuidArrayParam(target.ids)})`
+    : sql`(${column})::uuid=${target.id}`;
+};
+
 const emailFinancialAssociationProjection = (
   emailId?: SQL,
-  target?: { field: "transactionId" | "accountId"; id: SQL },
+  targets?: readonly EmailFinancialAssociationTarget[],
 ) => sql`(
  SELECT d.id, substring(d.subject from 7)::uuid AS "emailId", r.*, coalesce(r."reviewedAccountId",r."matchedAccountId") AS "accountId", d."actorId" AS "decidedByUserId", d."actorKind", d.at AS "createdAt"
  FROM "Decision" d CROSS JOIN LATERAL jsonb_to_record(
@@ -324,12 +352,15 @@ const emailFinancialAssociationProjection = (
  WHERE d.channel=${"assignment"} AND d.field LIKE 'financial:%' AND d.kind=${"set"} AND d.subject LIKE 'email:%'
    ${emailId ? sql`AND d.subject='email:'||${emailId}` : sql``}
    ${
-     target
-       ? sql`AND (${
-           target.field === "transactionId"
-             ? sql`d.value->>'transactionId'`
-             : sql`coalesce(d.value->>'reviewedAccountId',d.value->>'matchedAccountId')`
-         })::uuid=${target.id}`
+     targets !== undefined
+       ? targets.length === 0
+         ? sql`AND false`
+         : targets.length === 1
+           ? sql`AND ${emailFinancialAssociationTargetPredicate(targets[0]!)}`
+           : sql`AND (${sql.join(
+               targets.map(emailFinancialAssociationTargetPredicate),
+               sql` OR `,
+             )})`
        : sql``
    }
    -- A member's correction takes precedence over the session match for this original.
@@ -344,9 +375,9 @@ const emailFinancialAssociationProjection = (
 export const emailFinancialAssociationsForEmailSql = (emailId: SQL) =>
   emailFinancialAssociationProjection(emailId);
 export const emailFinancialAssociationsForTargetSql = (
-  field: "transactionId" | "accountId",
+  field: EmailFinancialAssociationTargetField,
   id: SQL,
-) => emailFinancialAssociationProjection(undefined, { field, id });
+) => emailFinancialAssociationProjection(undefined, [{ field, id }]);
 const emailFinancialAssociationsReadFrom = (projection: SQL) =>
   new QueryBuilder()
     .select({
@@ -372,4 +403,14 @@ export const emailFinancialAssociationsRead =
 export const emailFinancialAssociationsReadForEmail = (emailId: SQL) =>
   emailFinancialAssociationsReadFrom(
     emailFinancialAssociationsForEmailSql(emailId),
+  );
+/** Reviewed financial associations matching one or more scoped target fields. */
+export const emailFinancialAssociationsReadForTargets = (
+  targets: readonly [
+    EmailFinancialAssociationTarget,
+    ...EmailFinancialAssociationTarget[],
+  ],
+) =>
+  emailFinancialAssociationsReadFrom(
+    emailFinancialAssociationProjection(undefined, targets),
   );

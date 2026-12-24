@@ -3,6 +3,7 @@ import type { z } from "zod";
 
 import { quietHoursEnd } from "~/lib/household-date";
 import { afterResponse } from "~/server/cf-env";
+import { boundedStaleDb, db as strongDb } from "~/server/db";
 import type { Database } from "~/server/db/database";
 import { getDatabaseFreshnessPort } from "~/server/db/freshness/client";
 import { observabilitySnapshot } from "~/server/db/observability-schema";
@@ -21,12 +22,44 @@ type StoredSnapshot = {
   dirty: boolean;
 };
 
+/**
+ * Snapshot reads and writes must never use the bounded-stale cached pool:
+ * `cubby_cached_read` is read-only (breaking snapshot upserts) and its 60s
+ * query cache can return a stale Postgres row that masks a fresher DO copy.
+ */
+function strongSnapshotDb(db: Database): Database {
+  return db === boundedStaleDb ? strongDb : db;
+}
+
+function parseComputedAtMs(computedAt: string): number {
+  const ms = Date.parse(computedAt);
+  return Number.isNaN(ms) ? Number.NEGATIVE_INFINITY : ms;
+}
+
+function pickFresherSnapshot(
+  pgSnap: StoredSnapshot | null,
+  doSnap: StoredSnapshot | null,
+): StoredSnapshot | null {
+  if (!pgSnap) return doSnap;
+  if (!doSnap) return pgSnap;
+  const pgMs = parseComputedAtMs(pgSnap.computedAt);
+  const doMs = parseComputedAtMs(doSnap.computedAt);
+  if (doMs > pgMs) return doSnap;
+  if (pgMs > doMs) return pgSnap;
+  // Equal computedAt: preserve dirty marks from either store (DatabaseFreshnessDO
+  // marks snapshots dirty on database mutations without updating Postgres).
+  return {
+    ...pgSnap,
+    dirty: pgSnap.dirty || doSnap.dirty,
+  };
+}
+
 async function readPostgresSnapshot(
   db: Database,
   key: string,
 ): Promise<StoredSnapshot | null> {
   try {
-    const [row] = await repositoryQueries(db)
+    const [row] = await repositoryQueries(strongSnapshotDb(db))
       .select({
         version: observabilitySnapshot.version,
         payload: observabilitySnapshot.payload,
@@ -49,6 +82,25 @@ async function readPostgresSnapshot(
   }
 }
 
+async function readDoSnapshot(
+  port: NonNullable<ReturnType<typeof getDatabaseFreshnessPort>>,
+  key: string,
+): Promise<StoredSnapshot | null> {
+  try {
+    const doSnap = await port.readObservabilitySnapshot(key);
+    if (!doSnap) return null;
+    return {
+      version: doSnap.version,
+      payload: doSnap.payload,
+      computedAt: doSnap.computedAt,
+      dirty: Boolean(doSnap.dirty),
+    };
+  } catch (error) {
+    log.warn("Observability DO snapshot read failed", { key, error });
+    return null;
+  }
+}
+
 async function writePostgresSnapshot(
   db: Database,
   key: string,
@@ -57,7 +109,7 @@ async function writePostgresSnapshot(
   computedAt: Date,
 ): Promise<void> {
   try {
-    await repositoryQueries(db)
+    await repositoryQueries(strongSnapshotDb(db))
       .insert(observabilitySnapshot)
       .values({
         key,
@@ -94,23 +146,15 @@ export async function readWithNightSnapshot<T>(
   const nightMode = until !== null;
   const serveNightSnapshot = nightMode && !(preferSnapshot && forceRefresh);
   const port = getDatabaseFreshnessPort();
+  const snapshotDb = db ? strongSnapshotDb(db) : undefined;
 
-  // Prefer the durable Postgres ObservabilitySnapshot table when db is supplied;
-  // fall back to DatabaseFreshnessDO for compatibility and during cold starts.
-  let snapshot: StoredSnapshot | null = db
-    ? await readPostgresSnapshot(db, key)
-    : null;
-  if (!snapshot && port) {
-    const doSnap = await port.readObservabilitySnapshot(key);
-    if (doSnap) {
-      snapshot = {
-        version: doSnap.version,
-        payload: doSnap.payload,
-        computedAt: doSnap.computedAt,
-        dirty: Boolean(doSnap.dirty),
-      };
-    }
-  }
+  // Read durable Postgres and DatabaseFreshnessDO copies in parallel and keep
+  // the fresher computedAt so a stale Postgres row never masks a newer DO copy.
+  const [pgSnap, doSnap] = await Promise.all([
+    snapshotDb ? readPostgresSnapshot(snapshotDb, key) : Promise.resolve(null),
+    port ? readDoSnapshot(port, key) : Promise.resolve(null),
+  ]);
+  const snapshot = pickFresherSnapshot(pgSnap, doSnap);
 
   const version = 1;
   let cached: T | null = null;
@@ -140,8 +184,10 @@ export async function readWithNightSnapshot<T>(
   const persistSnapshot = async (data: T, computedDate: Date) => {
     const computedAt = computedDate.toISOString();
     const writes: Promise<void>[] = [];
-    if (db)
-      writes.push(writePostgresSnapshot(db, key, version, data, computedDate));
+    if (snapshotDb)
+      writes.push(
+        writePostgresSnapshot(snapshotDb, key, version, data, computedDate),
+      );
     if (port) {
       writes.push(
         port
@@ -166,7 +212,7 @@ export async function readWithNightSnapshot<T>(
       !nightMode &&
       stale &&
       cached !== null &&
-      (db || port) &&
+      (snapshotDb || port) &&
       !refreshing.has(key) &&
       now.getTime() >= backoffUntil
     ) {
@@ -201,7 +247,7 @@ export async function readWithNightSnapshot<T>(
   const computedDate = now;
   const computedAt = computedDate.toISOString();
   // The response does not wait on the snapshot write.
-  if (db || port)
+  if (snapshotDb || port)
     await afterResponse(async () => {
       try {
         await persistSnapshot(data, computedDate);

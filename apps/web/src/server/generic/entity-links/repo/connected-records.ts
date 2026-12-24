@@ -25,6 +25,10 @@ import {
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
+import {
+  interactiveStatementTimeoutMs,
+  withOperationReadBudget,
+} from "~/server/db/interactive-read-budget";
 import { isStatementTimeout } from "~/server/errors/db-errors";
 import { labelSql } from "~/server/generic/entity-graph/repo/record-label";
 import { resolvePublicEntityDisplayImagesWithAvatars } from "~/server/generic/entity-links/repo/entity-media";
@@ -296,10 +300,59 @@ async function withCanonicalCovers<T extends ConnectedRecordsOutput>(
 const emptyPage = { totalCount: 0, items: [] };
 const emptyPageQuery = sql`SELECT 0::int AS "totalCount", '[]'::jsonb AS "items"`;
 const STATEMENT_BUDGET_MS = 5_000;
+// `withOperationReadBudget` subtracts its 1s diagnostic reserve from the
+// transport budget before computing the statement deadline.
+const INTERACTIVE_BUDGET_DIAGNOSTIC_RESERVE_MS = 1_000;
+
+const statementTimeoutError = () =>
+  Object.assign(new Error("canceling statement due to statement timeout"), {
+    code: "57014",
+  });
+
+async function raceStatementDeadline<T>(
+  pending: Promise<T>,
+  budgetMs: number,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      reject(statementTimeoutError());
+    }, budgetMs);
+  });
+  try {
+    return await Promise.race([pending, timeout]);
+  } finally {
+    clearTimeout(timer);
+    if (timedOut) {
+      // SILENT: the abandoned read settles after the timeout rejection.
+      void pending.catch(() => undefined);
+    }
+  }
+}
 
 async function executeConnectedRead(db: Database, query: SQL) {
   const nested = boundTransaction(db) !== undefined;
   try {
+    if (!nested) {
+      // Standalone reads stay in autocommit so Hyperdrive can cache them and
+      // avoid BEGIN / set_config / COMMIT round trips. The interactive read
+      // budget enforces the 5s deadline (client-side + client eviction on
+      // Hyperdrive; server-side SET LOCAL when origin has no timeout), with a
+      // direct deadline fallback when running outside an interactive budget.
+      const client = unwrapDb(db);
+      return await withOperationReadBudget(
+        true,
+        STATEMENT_BUDGET_MS + INTERACTIVE_BUDGET_DIAGNOSTIC_RESERVE_MS,
+        () => {
+          const pending = client.execute(query, "objects");
+          return interactiveStatementTimeoutMs() === undefined
+            ? raceStatementDeadline(pending, STATEMENT_BUDGET_MS)
+            : pending;
+        },
+      );
+    }
     return await withTransactionDatabase(
       db,
       async (tx) => {
@@ -314,12 +367,10 @@ async function executeConnectedRead(db: Database, query: SQL) {
         );
         const result = await client.execute(query, "objects");
         // Releasing a savepoint keeps SET LOCAL changes in the outer transaction.
-        if (nested) {
-          const { ms } = z.object({ ms: z.number() }).parse(timeout);
-          await client.execute(
-            sql`SELECT set_config('statement_timeout', ${String(ms)}, true)`,
-          );
-        }
+        const { ms } = z.object({ ms: z.number() }).parse(timeout);
+        await client.execute(
+          sql`SELECT set_config('statement_timeout', ${String(ms)}, true)`,
+        );
         return result;
       },
       { accessMode: "read only" },

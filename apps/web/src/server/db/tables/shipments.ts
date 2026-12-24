@@ -307,6 +307,10 @@ export const shipmentObservationCapture = pgTable(
       table.observationId,
       table.captureId,
     ),
+    index("ShipmentObservationCapture_capture_observation_idx").on(
+      table.captureId,
+      table.observationId,
+    ),
   ],
 );
 

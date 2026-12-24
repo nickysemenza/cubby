@@ -10,7 +10,7 @@ import { env } from "cloudflare:workers";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { migrate } from "drizzle-orm/durable-sqlite/migrator";
 import { createDAVClient } from "tsdav";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { renderCalDavResources } from "../service/caldav-ics";
 import {
@@ -861,7 +861,8 @@ describe("CalendarFeedDurableObject in workerd", () => {
       expect(store.meta().dirtyReason).toBe("test.newer-write");
       expect(store.list("tasks", OWNER)).toHaveLength(1);
       expect(store.list("tasks", OWNER)[0]).toMatchObject(replacement);
-      expect(store.document("all")?.revision).toBe(generation);
+      expect(store.ctag()).toBe("1-2");
+      expect(store.document("all")?.revision).toBe(1);
       expect(store.identityFor("vevent", resource.projection.id)?.uid).toBe(
         resource.uid,
       );
@@ -872,7 +873,10 @@ describe("CalendarFeedDurableObject in workerd", () => {
     });
     // The constructor's re-armed alarm must not refresh a now-clean generation.
     expect(await runDurableObjectAlarm(stub)).toBe(true);
-    expect((await stub.inspect(ORIGIN)).snapshot?.revision).toBe(2);
+    expect((await stub.inspect(ORIGIN)).snapshot).toMatchObject({
+      revision: 1,
+      changeSeq: 2,
+    });
   });
 
   it("keeps publication atomic and identities durable across the cutover reset", async () => {
@@ -936,8 +940,8 @@ describe("CalendarFeedDurableObject in workerd", () => {
           completed,
           reminder,
         ]);
-        expect(store.meta().generation).toBe(2);
-        expect(store.document("all")?.revision).toBe(2);
+        expect(store.meta().generation).toBe(1);
+        expect(store.document("all")?.revision).toBe(1);
         expect(store.ctag()).not.toBe(ctag);
         expect(store.uncertainWrites()).toEqual([]);
         expect(store.list("tasks", OWNER)).toEqual([]);
@@ -953,7 +957,215 @@ describe("CalendarFeedDurableObject in workerd", () => {
           .toArray()
           .map((row) => String(row.name));
         expect(indexes).toContain("calendar_resource_dates");
+        expect(indexes).toContain("calendar_resource_propfind");
       },
     );
+  });
+
+  it("skips writes and ctag bumps on unchanged refreshes and diffs only changed rows and documents", async () => {
+    const taskA = task("Task A", { dueDate: "2026-09-07", dueEndDate: null });
+    const taskB = task("Task B", { dueDate: "2026-09-08", dueEndDate: null });
+    const taskC = task("Task C", { dueDate: "2026-09-09", dueEndDate: null });
+    const initialResources = await rendered(taskA, taskB);
+    const stub = await seededStub(initialResources);
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const store = new CalendarSqlStore(state.storage);
+      const initialCtag = store.ctag();
+      expect(initialCtag).toBe("1-1");
+
+      // Unchanged resources + ICS documents differing only in DTSTAMP: 0 row writes, same ctag.
+      const baseDocs = documents();
+      const dtstampOnlyDocs = {
+        ...baseDocs,
+        all: {
+          ...baseDocs.all,
+          body: "BEGIN:VCALENDAR\r\nDTSTAMP:20260908T120000Z\r\nEND:VCALENDAR\r\n",
+          etag: '"all-dtstamp-only"',
+        },
+      };
+      const firstCount = state.storage.sql
+        .exec<{ total: number }>(
+          "SELECT COUNT(*) AS total FROM calendar_resources",
+        )
+        .one().total;
+      expect(firstCount).toBe(initialResources.length);
+
+      // Measure actual Cloudflare DO SQLite rowsWritten directly from sql.exec cursors.
+      const originalExec = state.storage.sql.exec.bind(state.storage.sql);
+      const executed: Array<{
+        query: string;
+        cursor: ReturnType<typeof originalExec>;
+      }> = [];
+      const execSpy = vi.spyOn(state.storage.sql, "exec").mockImplementation(((
+        query: string,
+        ...bindings: unknown[]
+      ) => {
+        const cursor = originalExec(query, ...bindings);
+        executed.push({ query, cursor });
+        return cursor;
+      }) as typeof state.storage.sql.exec);
+      const resetWrites = () => {
+        executed.length = 0;
+      };
+      const writeQueries = () =>
+        executed
+          .filter((entry) => entry.cursor.rowsWritten > 0)
+          .map((entry) => entry.query);
+      const totalRowsWritten = () =>
+        executed.reduce((sum, entry) => sum + entry.cursor.rowsWritten, 0);
+
+      try {
+        const noopGen = store.beginPublication();
+        store.stageResources(noopGen, initialResources);
+        store.publish(noopGen, dtstampOnlyDocs, ORIGIN);
+        expect(totalRowsWritten()).toBe(0);
+        expect(writeQueries()).toEqual([]);
+        expect(store.ctag()).toBe(initialCtag);
+        expect(store.document("all")?.etag).toBe('"all"');
+
+        // Update taskA (mark done -> moves tasks -> completed-tasks), drop taskB, add taskC,
+        // and change only the tasks ICS document.
+        resetWrites();
+        const taskADone: TaskProjection = {
+          ...taskA,
+          status: "done",
+          completedOn: "2026-09-08",
+        };
+        const nextResources = await rendered(taskADone, taskC);
+        const changedDocs = {
+          ...baseDocs,
+          tasks: {
+            ...baseDocs.tasks,
+            body: "BEGIN:VCALENDAR\r\nSUMMARY:Updated\r\nEND:VCALENDAR\r\n",
+            etag: '"tasks-v2"',
+            itemCount: 2,
+          },
+        };
+        const diffGen = store.beginPublication();
+        store.stageResources(diffGen, nextResources);
+        store.publish(diffGen, changedDocs, ORIGIN);
+
+        // Only tasks ICS document updated; meals/all/garden/outings untouched.
+        expect(
+          writeQueries().filter((q) => q.includes('"calendar_documents"')),
+        ).toHaveLength(1);
+        expect(totalRowsWritten()).toBeGreaterThan(0);
+        expect(store.document("tasks")?.etag).toBe('"tasks-v2"');
+        expect(store.document("tasks")?.revision).toBe(2);
+        expect(store.document("meals")?.revision).toBe(1);
+        expect(store.ctag()).toBe("1-2");
+        expect(store.list("completed-tasks", OWNER)).toHaveLength(1);
+        expect(
+          store.list("tasks", OWNER).map((item) => item.projection.id),
+        ).toEqual([taskC.id]);
+
+        // Updating just taskC's summary updates ONLY taskC's rows (taskADone untouched).
+        resetWrites();
+        const taskCRenamed: TaskProjection = {
+          ...taskC,
+          name: "Task C renamed",
+        };
+        const renamedResources = await rendered(taskADone, taskCRenamed);
+        const renameGen = store.beginPublication();
+        store.stageResources(renameGen, renamedResources);
+        store.publish(renameGen, changedDocs, ORIGIN);
+        expect(
+          writeQueries().filter((q) =>
+            q.startsWith('update "calendar_resources"'),
+          ),
+        ).toHaveLength(2); // vevent + reminders for taskC only
+        expect(
+          writeQueries().filter((q) => q.includes('"calendar_documents"')),
+        ).toHaveLength(0);
+        expect(store.ctag()).toBe("1-3");
+
+        // Another unchanged publish after the diff again performs 0 writes.
+        resetWrites();
+        const secondNoopGen = store.beginPublication();
+        store.stageResources(secondNoopGen, renamedResources);
+        store.publish(secondNoopGen, changedDocs, ORIGIN);
+        expect(totalRowsWritten()).toBe(0);
+        expect(writeQueries()).toEqual([]);
+        expect(store.ctag()).toBe("1-3");
+      } finally {
+        execSpy.mockRestore();
+      }
+    });
+  });
+
+  it("serves PROPFIND Depth: 1 from covering metadata index with exact UTF-8 byte lengths and zero projection parsing", async () => {
+    const emojiTask: CalDavResource = {
+      ...resource,
+      filename: "emoji.ics",
+      uid: "emoji-uid@calendar-test.example",
+      body: "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:emoji-uid@calendar-test.example\r\nSUMMARY:🌱 Garden & Filter <check>\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+      etag: '"emoji-etag"',
+    };
+    const stub = await seededStub([emojiTask]);
+    const credential = await seedCredential(stub);
+    const authorization = basic(credential.username, credential.password);
+
+    await runInDurableObject(stub, (_instance, state) => {
+      // Corrupt projection JSON directly in SQLite to prove PROPFIND never parses it.
+      state.storage.sql.exec(
+        "UPDATE calendar_resources SET projection = 'NOT_VALID_JSON' WHERE filename = ?",
+        emojiTask.filename,
+      );
+      const plan = state.storage.sql
+        .exec<{ detail: string }>(
+          "EXPLAIN QUERY PLAN SELECT filename, etag, byte_length FROM calendar_resources WHERE generation = 1 AND collection = 'tasks' ORDER BY filename",
+        )
+        .toArray()
+        .map((row: { detail: string }) => row.detail)
+        .join(" ");
+      expect(plan).toContain("COVERING INDEX calendar_resource_propfind");
+    });
+
+    const response = await stub.fetch(
+      request(
+        "/api/caldav/calendars/me/tasks/",
+        { method: "PROPFIND", headers: { depth: "1" } },
+        authorization,
+      ),
+    );
+    expect(response.status).toBe(207);
+    const xml = await response.text();
+    const expectedBytes = new TextEncoder().encode(emojiTask.body).byteLength;
+    expect(xml).toContain(
+      `/api/caldav/calendars/me/tasks/${emojiTask.filename}`,
+    );
+    expect(xml).toContain(`<D:getetag>${emojiTask.etag}</D:getetag>`);
+    expect(xml).toContain(
+      `<D:getcontentlength>${expectedBytes}</D:getcontentlength>`,
+    );
+  });
+
+  it("coalesces background mutations at 30s while keeping direct caldav-write fast at 2s", async () => {
+    const stub = await seededStub();
+    await runInDurableObject(stub, async (instance, state) => {
+      await state.storage.deleteAlarm();
+      const beforeBg = Date.now();
+      await instance.markDirty("task.update", ORIGIN);
+      const bgAlarm = await state.storage.getAlarm();
+      expect(bgAlarm).not.toBeNull();
+      expect(bgAlarm! - beforeBg).toBeGreaterThanOrEqual(25_000);
+      expect(bgAlarm! - beforeBg).toBeLessThanOrEqual(35_000);
+
+      // Quiet-hours deferral in the far future must not be pulled forward by a background markDirty.
+      const quietTarget = Date.now() + 3_600_000;
+      await state.storage.setAlarm(quietTarget);
+      await instance.markDirty("meal.update", ORIGIN);
+      expect(await state.storage.getAlarm()).toBe(quietTarget);
+
+      // Direct caldav-write pulls a slower alarm forward to ~2s.
+      const beforeWrite = Date.now();
+      await instance.markDirty("caldav-write", ORIGIN);
+      const writeAlarm = await state.storage.getAlarm();
+      expect(writeAlarm).not.toBeNull();
+      expect(writeAlarm! - beforeWrite).toBeGreaterThanOrEqual(1_000);
+      expect(writeAlarm! - beforeWrite).toBeLessThanOrEqual(5_000);
+      await state.storage.deleteAlarm();
+    });
   });
 });

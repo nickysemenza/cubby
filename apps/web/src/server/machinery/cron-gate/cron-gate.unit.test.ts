@@ -309,4 +309,27 @@ describe("CronGateDurableObjectImpl", () => {
       statements.filter((s) => /^(CREATE|INSERT|UPDATE|DELETE)/iu.test(s)),
     ).toEqual([]);
   });
+
+  it("reads an unset aiModelPricingSnapshot setting with zero write SQL and round-trips stored JSON", async () => {
+    const raw = createTestSqlStorage();
+    const statements: string[] = [];
+    const origExec = raw.exec.bind(raw);
+    raw.exec = ((query: string, ...bindings: unknown[]) => {
+      statements.push(query.trim());
+      return origExec(query, ...bindings);
+    }) as typeof raw.exec;
+    const gate = new CronGateDurableObjectImpl(raw);
+
+    expect(await gate.getSetting("aiModelPricingSnapshot")).toBeNull();
+    expect(
+      statements.filter((s) => /^(CREATE|INSERT|UPDATE|DELETE)/iu.test(s)),
+    ).toEqual([]);
+
+    const payload = JSON.stringify({ version: 1, modelSetHash: "abc" });
+    expect(await gate.setSetting("aiModelPricingSnapshot", payload)).toEqual({
+      applied: true,
+      value: payload,
+    });
+    expect(await gate.getSetting("aiModelPricingSnapshot")).toBe(payload);
+  });
 });
