@@ -100,7 +100,12 @@ function writerPeer(
   const claims: string[] = [];
   const keys: (string | undefined)[] = [];
   const api = fromPartial<ToolExecutionApi>({
-    executeTool: async (name, args, _context, call) => {
+    executeTool: async (
+      name: string,
+      args: JsonObject,
+      _context: unknown,
+      call?: { key?: string },
+    ) => {
       keys.push(call?.key);
       if (name === "claim_next_import_work") {
         claims.push(name);

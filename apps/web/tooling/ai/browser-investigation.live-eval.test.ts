@@ -929,10 +929,10 @@ it
       },
     );
     console.log(JSON.stringify({ ran, requests, claims }));
-    // One correction, never a third claim.
-    if (early) expect([itemized, claims.length]).toEqual([true, 2]);
     expect({
       claimed: ran.includes("itemize_purchase"),
+      // One correction, never a third claim.
+      corrected: early && itemized && claims.length === 2,
       savedPage: ran.includes("save_order_page"),
       // Help pages lead to no order, so Pi has nothing to do there.
       helpPages: requests.filter((url) => url.includes("/help")),
@@ -942,6 +942,7 @@ it
       reportsRefusal: /quantity/iu.test(findings.join("\n")),
     }).toEqual({
       claimed: true,
+      corrected: early,
       savedPage: history,
       helpPages: [],
       reportsMissingPage: !history,
