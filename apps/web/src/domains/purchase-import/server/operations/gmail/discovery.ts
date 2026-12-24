@@ -1262,6 +1262,7 @@ export async function saveMailDiscoveryBatch(
             eq(emailTable.ledgerPartyId, claimed.ledgerPartyId),
             eq(emailTable.mailboxId, claimed.input.mailboxId),
             inArray(emailTable.messageId, messageIds),
+            isNotNull(emailTable.threadId),
             notDeleted(emailTable),
           ),
         );

@@ -1120,6 +1120,13 @@ const { definition, readSchemas } = defineEntityModel({
         where: "{deletedAt} IS NULL",
       },
       {
+        // Same-thread lookups (`order-purchase-review`, `discovery`,
+        // `mail-claim-context`, email detail) probe live mail by party and thread.
+        name: "Email_party_thread_live_idx",
+        on: ["ledgerPartyId", "threadId"],
+        where: "{deletedAt} IS NULL",
+      },
+      {
         on: ["orderMailId"],
         unique: true,
         where: "{orderMailId} IS NOT NULL",

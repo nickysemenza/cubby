@@ -1,21 +1,13 @@
 import { runEntityId } from "@cubby/schemas/identifiers";
 import { agentImportRunPurpose } from "@cubby/schemas/import-run-agent";
 import { emailStatus } from "@cubby/schemas/mailbox-research";
-import {
-  and,
-  asc,
-  eq,
-  inArray,
-  isNotNull,
-  isNull,
-  lt,
-  ne,
-  sql,
-} from "drizzle-orm";
+import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
+import { and, asc, eq, isNotNull, isNull, lt, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { email, run as runTable } from "~/server/db/schema";
+import { sqlEnumConstant, sqlEnumList } from "~/server/db/sql-enum";
 /**
  * Coordinator disposal for settled terminal agent Runs. A Mail import
  * transcript holds the Email text the agent read. Disposal destroys that
@@ -165,8 +157,9 @@ export async function retireSettledCoordinatorsPage(
     .where(
       and(
         isNotNull(runTable.agentSessionId),
-        ne(runTable.purpose, "agent_work"),
-        inArray(runTable.status, [...TERMINAL]),
+        // SQL constants let generic plans match `Run_retirable_coordinator_updatedAt_idx`.
+        sql`${runTable.purpose} <> ${sqlEnumConstant(runPurpose, "agent_work")}`,
+        sql`${runTable.status} IN (${sqlEnumList(runStatus, TERMINAL)})`,
         isNull(runTable.retiredAt),
         lt(runTable.updatedAt, before),
         noResearchingEmail,

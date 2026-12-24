@@ -1405,6 +1405,14 @@ const { definition, readSchemas } = defineEntityModel({
           "{deletedAt} IS NULL AND {retiredAt} IS NULL AND {status} IN ('failed', 'dispatch_failed', 'paused_auth')",
       },
       {
+        // Settled coordinator disposal (`retireSettledCoordinatorsPage`) keysets
+        // unretired terminal agent Runs oldest-first without scanning Run.
+        name: "Run_retirable_coordinator_updatedAt_idx",
+        on: ["updatedAt", "id"],
+        where:
+          "{agentSessionId} IS NOT NULL AND {retiredAt} IS NULL AND {purpose} <> 'agent_work' AND {status} IN ('completed', 'failed', 'cancelled', 'dispatch_failed')",
+      },
+      {
         // Kernel health's stuck-Run probe: a later completed Run of the same
         // purpose and party (`NOT EXISTS`) resolves from the index.
         name: "Run_live_purpose_party_status_createdAt_idx",
