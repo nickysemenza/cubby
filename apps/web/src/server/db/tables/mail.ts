@@ -173,12 +173,6 @@ export const emailClassificationObservation = pgTable(
       foreignColumns: [aiUsage.id],
     }).onDelete("set null"),
     index("EmailClassificationObservation_email_idx").on(table.emailId),
-    // Superseded-observation retention walks old observations in bounded
-    // `(createdAt, id)` keyset pages without scanning the full table.
-    index("EmailClassificationObservation_createdAt_id_idx").on(
-      table.createdAt,
-      table.id,
-    ),
     // A Run's classification observations in creation order.
     index("EmailClassificationObservation_runId_createdAt_idx")
       .on(table.runId, table.createdAt, table.id)

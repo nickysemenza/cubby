@@ -3,7 +3,6 @@ import { retainedMailContent } from "@cubby/schemas/mailbox-research";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { ENDED_RUN_STATUSES } from "@cubby/schemas/run-work-progress";
 import { and, asc, eq, isNull, isNotNull, or, sql } from "drizzle-orm";
-import { z } from "zod";
 
 import { PURCHASE_AGENT_TURN_FEATURE } from "~/domains/run/server/repo/run-work-retirement";
 import {
@@ -21,11 +20,7 @@ import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import {
-  aiUsage,
-  appSettings,
-  shipmentSourceCapture,
-} from "~/server/db/schema";
+import { aiUsage, shipmentSourceCapture } from "~/server/db/schema";
 import type { ObjectBlobStorage } from "~/server/generic/blob-storage/repo/blob-storage";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -70,43 +65,6 @@ const MAIL_DISCOVERY_COMPACT_PROGRESS_KEYS = [
 const AGENT_TURN_ANSWER_RETENTION_DAYS = 7;
 
 const RETIRED_ANSWER_FEATURES = ["entity.embedding"] as const;
-
-// Random UUID for the rolling keyset cursor of `pruneSupersededClassificationObservations`.
-const OBSERVATION_PRUNE_CURSOR_SETTINGS_ID =
-  "9f3e7b14-6d2a-4c81-a5d3-8e4b19c0f726";
-const observationPruneCursorSchema = z.object({
-  createdAt: z.string(),
-  id: z.uuid(),
-});
-type ObservationPruneCursor = z.infer<typeof observationPruneCursorSchema>;
-
-async function readObservationPruneCursor(
-  db: Database,
-): Promise<ObservationPruneCursor | null> {
-  const [row] = await getDb(db)
-    .select({ metadata: appSettings.metadata })
-    .from(appSettings)
-    .where(eq(appSettings.id, OBSERVATION_PRUNE_CURSOR_SETTINGS_ID))
-    .limit(1);
-  const parsed = observationPruneCursorSchema.safeParse(row?.metadata);
-  return parsed.success ? parsed.data : null;
-}
-
-async function writeObservationPruneCursor(
-  db: Database,
-  cursor: ObservationPruneCursor | null,
-): Promise<void> {
-  const metadata: Record<string, string> = cursor
-    ? { createdAt: cursor.createdAt, id: cursor.id }
-    : {};
-  await getDb(db)
-    .insert(appSettings)
-    .values({ id: OBSERVATION_PRUNE_CURSOR_SETTINGS_ID, metadata })
-    .onConflictDoUpdate({
-      target: appSettings.id,
-      set: { metadata, updatedAt: new Date() },
-    });
-}
 
 const rawRetainingAnswerFeaturesSql = sql.join(
   RAW_RETAINING_ANSWER_FEATURES.map((value) =>
@@ -721,90 +679,58 @@ async function pruneEndedMailHandlingReceipts(
 }
 
 /**
- * Delete superseded classification observations older than 30 days. Kept:
+ * Delete superseded classification observations older than 14 days. Kept:
  * each Email's latest observation, any observation of the Email's current
  * checksum (the review-conflict and reconcile reads), any observation of a
  * Run still in flight, and any a Decision (`subjectId`, `observationId`) or
  * retained handling receipt (`observationId`) names.
- */
-/**
- * Delete superseded classification observations older than 14 days in bounded
- * `(createdAt, id)` keyset pages via `EmailClassificationObservation_createdAt_id_idx`.
- * Kept: each Email's latest observation, any observation of the Email's current
- * checksum (the review-conflict and reconcile reads), any observation of a
- * Run still in flight, and any a Decision (`subjectId`, `observationId`) or
- * retained handling receipt (`observationId`) names.
  *
- * A rolling cursor in `AppSettings` resumes across daily passes and wraps to
- * the beginning once it reaches `cutoff`, so a steady-state pass touches only
- * one bounded page while every eligible row is eventually pruned.
+ * Sundays only: finding a changed checksum reads both whole tables, and an
+ * Email's checksum rarely changes, so most passes delete nothing.
  */
 async function pruneSupersededClassificationObservations(
   db: Database,
   options: { now?: Date; batchSize?: number } = {},
 ): Promise<RetentionBatchOutcome> {
   const now = options.now ?? new Date();
+  if (now.getUTCDay() !== 0) return { affected: 0, more: false };
   const batchSize = options.batchSize ?? 1_000;
   const cutoff = new Date(
     now.getTime() - CLASSIFICATION_OBSERVATION_RETENTION_DAYS * DAY_MS,
   );
-  const after = await readObservationPruneCursor(db);
-  const { rows } = await getDb(db).execute<{
-    affected: number;
-    scanned: number;
-    lastCreatedAt: string | null;
-    lastId: string | null;
-  }>(sql`
-    WITH candidate_page AS MATERIALIZED (
-      SELECT
-        o.id,
-        o."emailId",
-        o.checksum,
-        o."createdAt",
-        o."runId",
-        o."createdAt"::text AS "cursorCreatedAt"
+  const { rows } = await getDb(db).execute<{ affected: number }>(sql`
+    WITH stale AS MATERIALIZED (
+      SELECT o.id, e."orderMailId"
       FROM "EmailClassificationObservation" o
+      JOIN "Email" e ON e.id = o."emailId"
       WHERE o."createdAt" < ${cutoff}
-        ${after ? sql`AND (o."createdAt", o.id) > (${after.createdAt}::timestamp, ${after.id}::uuid)` : sql``}
-      ORDER BY o."createdAt" ASC, o.id ASC
-      LIMIT ${batchSize}
-    ),
-    stale AS (
-      SELECT
-        c.id,
-        c."emailId",
-        c."createdAt",
-        c."runId",
-        e."orderMailId"
-      FROM candidate_page c
-      JOIN "Email" e ON e.id = c."emailId"
-      WHERE c.checksum IS DISTINCT FROM e.checksum
+        AND o.checksum IS DISTINCT FROM e.checksum
     ),
     doomed AS (
       SELECT o.id
-      FROM stale s
-      JOIN "EmailClassificationObservation" o ON o.id = s.id
+      FROM stale
+      JOIN "EmailClassificationObservation" o ON o.id = stale.id
       WHERE EXISTS (
           SELECT 1 FROM "EmailClassificationObservation" newer
-          WHERE newer."emailId" = s."emailId"
-            AND (newer."createdAt", newer.id) > (s."createdAt", s.id)
+          WHERE newer."emailId" = o."emailId"
+            AND (newer."createdAt", newer.id) > (o."createdAt", o.id)
         )
         -- includes-deleted: a soft-deleted Run is no longer in flight.
-        AND (s."runId" IS NULL OR EXISTS (
+        AND (o."runId" IS NULL OR EXISTS (
           SELECT 1 FROM "Run" r
-          WHERE r.id = s."runId" AND r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})
+          WHERE r.id = o."runId" AND r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})
         ))
         AND NOT EXISTS (
           SELECT 1 FROM "Decision" d
           WHERE d.channel = ${"assignment"}
             AND d.subject IN (
-              'email:' || s."emailId"::text,
-              'mailOriginal:' || coalesce(s."orderMailId"::text, '')
+              'email:' || o."emailId"::text,
+              'mailOriginal:' || coalesce(stale."orderMailId"::text, '')
             )
             AND jsonb_typeof(d.value) = 'object'
             AND (
-              d.value->>'subjectId' = s.id::text
-              OR d.value->>'observationId' = s.id::text
+              d.value->>'subjectId' = o.id::text
+              OR d.value->>'observationId' = o.id::text
             )
         )
         AND NOT EXISTS (
@@ -812,37 +738,24 @@ async function pruneSupersededClassificationObservations(
           WHERE d.channel = ${"assignment"}
             AND d.field = 'reimport-purchase'
             AND d.kind = ${"set"}
-            AND d.value->>'observationId' = s.id::text
+            AND d.value->>'observationId' = o.id::text
         )
         AND NOT EXISTS (
           SELECT 1 FROM "MailHandlingReceipt" m
-          WHERE m."runId" = s."runId"
+          WHERE m."runId" = o."runId"
             AND jsonb_typeof(m.receipt) = 'object'
-            AND m.receipt->>'observationId' = s.id::text
+            AND m.receipt->>'observationId' = o.id::text
         )
+      LIMIT ${batchSize}
       FOR UPDATE OF o SKIP LOCKED
     ),
     removed AS (
       DELETE FROM "EmailClassificationObservation" o USING doomed d WHERE o.id = d.id RETURNING o.id
     )
-    SELECT
-      (SELECT count(*)::int FROM removed) AS affected,
-      (SELECT count(*)::int FROM candidate_page) AS scanned,
-      (SELECT "cursorCreatedAt" FROM candidate_page ORDER BY "createdAt" DESC, id DESC LIMIT 1) AS "lastCreatedAt",
-      (SELECT id FROM candidate_page ORDER BY "createdAt" DESC, id DESC LIMIT 1) AS "lastId"
+    SELECT count(*)::int AS affected FROM removed
   `);
-  const row = rows[0];
-  const affected = row?.affected ?? 0;
-  const scanned = row?.scanned ?? 0;
-  const pageFull = scanned >= batchSize;
-  const nextCursor =
-    pageFull && row?.lastCreatedAt && row?.lastId
-      ? { createdAt: row.lastCreatedAt, id: row.lastId }
-      : null;
-  await writeObservationPruneCursor(db, nextCursor);
-  // Continue immediately while a page is actively pruning a backlog; stop after
-  // one bounded page when nothing in the slice was prunable.
-  return { affected, more: pageFull && affected > 0 };
+  const affected = rows[0]?.affected ?? 0;
+  return { affected, more: affected >= batchSize };
 }
 
 /** Retention drains each phase before the next starts. */

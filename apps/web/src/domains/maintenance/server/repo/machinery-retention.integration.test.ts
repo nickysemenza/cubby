@@ -1,17 +1,10 @@
-import { entitySchema } from "@cubby/schemas/entity";
 import { answerProducer } from "@cubby/schemas/field-provenance";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import {
-  emailStatus,
-  mailboxClassification,
-  mailboxClassificationStage,
   mailboxDiscoveryProgress,
   retainedMailContent,
 } from "@cubby/schemas/mailbox-research";
-import {
-  generateShortcode,
-  SHORTCODE_PREFIX,
-} from "@cubby/schemas/values/shortcode";
+import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -1105,7 +1098,7 @@ describe("machinery retention", () => {
     expect(second.shipmentCapturesOffloaded).toBe(0);
   });
 
-  it("clears unread Answer.raw and prunes superseded EmailClassificationObservations through indexes with exact eligibility", async () => {
+  it("clears unread Answer.raw and prunes superseded EmailClassificationObservations on Sundays with exact eligibility", async () => {
     const db = getDb(ctx.db);
     const party = await makeParty();
 
@@ -1176,58 +1169,6 @@ describe("machinery retention", () => {
         createdAt: daysAgo(20),
       },
     ]);
-
-    // 2. Seed 6,000 Emails + 6,000 non-prunable EmailClassificationObservations
-    // (~800B per row, matching production's ~1.2 KB heap density) so heap scans
-    // are realistically more expensive than index probes on a bounded page.
-    const emailPrefix = SHORTCODE_PREFIX.email;
-    await db.execute(sql`
-      WITH seeded AS (
-        SELECT
-          gen_random_uuid() AS id,
-          ${emailPrefix} || lpad(g::text, 7, '0') AS shortcode,
-          md5('syn-chk-' || g::text) || md5('syn-chk2-' || g::text) AS checksum,
-          g
-        FROM generate_series(1, 6000) AS g
-      ),
-      identities AS (
-        INSERT INTO "Entity" (id, kind, shortcode)
-        SELECT id, ${entitySchema.enum.email}, shortcode FROM seeded
-      ),
-      inserted_emails AS (
-        INSERT INTO "Email" (
-          id, shortcode, "ledgerPartyId", provider, "mailboxId", "messageId",
-          "threadId", sender, subject, checksum, status, "createdAt"
-        )
-        SELECT
-          id,
-          shortcode,
-          ${party.id}::uuid,
-          ${"gmail"},
-          'syn-mailbox',
-          'syn-bulk-msg-' || g::text,
-          'syn-bulk-thr-' || g::text,
-          'Sender <sender-' || (g % 200)::text || '@example.test>',
-          repeat(md5('subj-' || g::text), 25),
-          checksum,
-          ${emailStatus.enum.completed},
-          ${daysAgo(40)}::timestamp
-        FROM seeded
-        RETURNING id, checksum
-      )
-      INSERT INTO "EmailClassificationObservation" (
-        "emailId", checksum, classification, stage, application, reason, "createdAt"
-      )
-      SELECT
-        id,
-        checksum,
-        ${mailboxClassification.enum.unrelated},
-        ${mailboxClassificationStage.enum.model},
-        ${"applied"},
-        repeat(md5('reason-' || id::text), 25),
-        ${daysAgo(30)}::timestamp
-      FROM inserted_emails
-    `);
 
     const [endedRun, recentEndedRun, activeRun] = await insertEntityFixtures(
       ctx.db,
@@ -1548,8 +1489,6 @@ describe("machinery retention", () => {
     });
 
     await db.execute(sql`VACUUM ANALYZE "Answer"`);
-    await db.execute(sql`VACUUM ANALYZE "Email"`);
-    await db.execute(sql`VACUUM ANALYZE "EmailClassificationObservation"`);
 
     // Verify EXPLAIN for Answer raw-clear uses Answer_clearable_raw_createdAt_idx under generic plan.
     const answerCutoffIso = daysAgo(7).toISOString();
@@ -1584,80 +1523,20 @@ describe("machinery retention", () => {
       ),
     ).toBe(true);
 
-    // Verify EXPLAIN for bounded superseded ECO page uses EmailClassificationObservation_createdAt_id_idx
-    // and Email_pkey (no Seq Scan on Email or EmailClassificationObservation).
-    // Use a 50-row page on the 6,008-row seeded table (~0.8% selectivity,
-    // comparable to production's 1,000 / 229,000 = 0.44% page ratio).
-    const ecoExplained = await db.execute<{ "QUERY PLAN": unknown }>(sql`
-      EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
-      WITH candidate_page AS MATERIALIZED (
-        SELECT
-          o.id,
-          o."emailId",
-          o.checksum,
-          o."createdAt",
-          o."runId",
-          o."createdAt"::text AS "cursorCreatedAt"
-        FROM "EmailClassificationObservation" o
-        WHERE o."createdAt" < ${daysAgo(14)}::timestamp
-        ORDER BY o."createdAt" ASC, o.id ASC
-        LIMIT 50
-      ),
-      stale AS (
-        SELECT c.id, c."emailId", c."createdAt", c."runId", e."orderMailId"
-        FROM candidate_page c
-        JOIN "Email" e ON e.id = c."emailId"
-        WHERE c.checksum IS DISTINCT FROM e.checksum
-      )
-      SELECT o.id
-      FROM stale s
-      JOIN "EmailClassificationObservation" o ON o.id = s.id
-      WHERE EXISTS (
-        SELECT 1 FROM "EmailClassificationObservation" newer
-        WHERE newer."emailId" = s."emailId"
-          AND (newer."createdAt", newer.id) > (s."createdAt", s.id)
-      )
-    `);
-    const ecoPlanNodes = collectNodes(ecoExplained.rows);
-    expect(
-      ecoPlanNodes.some(
-        (n) =>
-          n["Node Type"] === "Seq Scan" &&
-          (n["Relation Name"] === "Email" ||
-            n["Relation Name"] === "EmailClassificationObservation"),
-      ),
-    ).toBe(false);
-    expect(
-      ecoPlanNodes.some(
-        (n) =>
-          n["Index Name"] === "EmailClassificationObservation_createdAt_id_idx",
-      ),
-    ).toBe(true);
-    expect(ecoPlanNodes.some((n) => n["Index Name"] === "Email_pkey")).toBe(
-      true,
-    );
-
-    // Run retention starting at answerRaw: Answer.raw clears immediately, while
-    // emailClassificationObservations scans bounded 1,000-row pages across passes
-    // until reaching the 3,000+ mark and eventually pruning the exact 2 eligible rows.
-    const firstPass = await runMachineryRetentionPage(ctx.db, {
+    // Observations wait for Sunday; `now` is a Saturday.
+    const saturday = await runMachineryRetentionPage(ctx.db, {
       now,
       cursor: { phase: "answerRaw" },
       budgetMs: 30_000,
     });
-    expect(firstPass.answerRawCleared).toBe(1);
-    expect(firstPass.classificationObservationsPruned).toBe(0);
-
-    let totalPruned = firstPass.classificationObservationsPruned;
-    for (let pass = 0; pass < 7; pass += 1) {
-      const next = await runMachineryRetentionPage(ctx.db, {
-        now,
-        cursor: { phase: "emailClassificationObservations" },
-        budgetMs: 30_000,
-      });
-      totalPruned += next.classificationObservationsPruned;
-    }
-    expect(totalPruned).toBe(2);
+    expect(saturday.answerRawCleared).toBe(1);
+    expect(saturday.classificationObservationsPruned).toBe(0);
+    const sunday = await runMachineryRetentionPage(ctx.db, {
+      now: new Date(now.getTime() + DAY_MS),
+      cursor: { phase: "emailClassificationObservations" },
+      budgetMs: 30_000,
+    });
+    expect(sunday.classificationObservationsPruned).toBe(2);
 
     const answerRawRows = new Map(
       (
