@@ -1011,10 +1011,14 @@ imports without a person has not been seen.
 23 December 2026 · Baseline `09a81871d8`. When the bank booked a charge before
 its order mail was read, prepare refused the order as a possible duplicate, and
 a delegated Run could only ask. Cubby now fills that Purchase when exactly one
-booked charge fits. It must be the member's own, posted, whole, unnumbered and
-unitemized, at the Vendor the sender proves, within three days, for the one
-total the mail states. An estimated, signed, foreign, revised or competing total
-asks, and so does one that shares its line with other words. The subject counts
+booked charge fits. It must be the member's own or have no known owner, and be
+posted, whole, unnumbered and unitemized, at the Vendor the sender proves,
+within three days, for the one total the mail states. A charge on a card that
+only another member uses is theirs. Without a known owner, the card must also
+admit the mail's member on the charge's day. The fill adds the member's account
+at the Vendor, which makes the order theirs, and the undo takes it off. Limit: a
+card ending the mail prints is not compared with the charge's card. An
+estimated, signed, foreign, revised or competing total asks, and so does one that shares its line with other words. The subject counts
 too, and so does any line that names a sum Cubby cannot read. A mail that may
 show a part payment asks: a gift card, credit, deposit or refund, or a payment
 beside any figure but the total, also zero or an item's price. So does any other

@@ -69,6 +69,7 @@ import {
   email as emailTable,
   expense,
   externalSource,
+  financialAccount,
   financialTransaction,
   financialTransactionAllocation,
   needsYouQuestion,
@@ -78,6 +79,7 @@ import {
   run,
   sourceOrderObservation,
   spendingCategory,
+  vendorAccount,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { AppError } from "~/server/errors/app-error";
@@ -109,6 +111,9 @@ const attribution = vi.fn<DecisionPort>(async () => ({
   },
 }));
 
+/** A charge nobody is named on. */
+const OWNERLESS = { purchaserOverrideId: null };
+
 describe("an order mail whose charge is already booked", () => {
   const ctx = withTestDb();
 
@@ -139,6 +144,7 @@ describe("an order mail whose charge is already booked", () => {
         target,
         member = false,
         cited = false,
+        by: reader = party,
         receivedAt = new Date(`${DAY}T18:00:00Z`),
       }: {
         order?: Partial<ExtractedOrderCandidate>;
@@ -154,13 +160,15 @@ describe("an order mail whose charge is already booked", () => {
         member?: boolean | "commits";
         /** Cubby's index found no order number in this mail. */
         cited?: boolean;
+        /** Whose mailbox it came to. */
+        by?: typeof party;
         receivedAt?: Date;
       } = {},
     ) => {
       const bodyText = `Synthetic ${messageId}\nOrder number: ${ORDER}\n${text}`;
       const { orderId = ORDER } = order;
       const retained = await retainedMailFixture(ctx.db, {
-        ledgerPartyId: party.id,
+        ledgerPartyId: reader.id,
         orderKeys: orderId && !cited ? [normalizeOrderKey(orderId)] : [],
         messageId,
         checksum: await sha256Hex(bodyText),
@@ -175,12 +183,12 @@ describe("an order mail whose charge is already booked", () => {
           coordinatorModel: coordinatorModelFor("mail_import"),
           status: "running",
           trigger: "discovery",
-          ledgerPartyId: party.id,
+          ledgerPartyId: reader.id,
           actorUserId: ctx.actor.userId,
-          actorName: party.name,
+          actorName: reader.name,
           actorEmail: "synthetic@example.test",
-          actorLedgerPartyShortcode: party.shortcode,
-          actorLedgerPartyName: party.name,
+          actorLedgerPartyShortcode: reader.shortcode,
+          actorLedgerPartyName: reader.name,
           actorLedgerPartyKind: "member",
           input: mailResearchRunInput.parse({
             kind: "mail_research",
@@ -394,7 +402,57 @@ describe("an order mail whose charge is already booked", () => {
         receiptRef: writes[0]!.receiptRef,
       });
     };
-    return { party, vendor, charge, mail, books, mails, undo };
+    /** Who owns every card, who holds it, and who else may use it. */
+    const cardOf = async (
+      owner: "household" | "another" | "this",
+      holder: "household" | "another" | "this" | null,
+      user?: "this" | "guest" | "third" | "unmatched",
+      validTo: string | null = null,
+    ) => {
+      const [another, household, guest, third] = [
+        await insertWithShortcode(ctx.db, "ledgerParty", {
+          name: "Synthetic other member",
+          kind: "member",
+        }),
+        await insertWithShortcode(ctx.db, "ledgerParty", {
+          name: "Synthetic household",
+          kind: "household",
+        }),
+        await insertWithShortcode(ctx.db, "ledgerParty", {
+          name: "Synthetic guest",
+          kind: "guest",
+        }),
+        await insertWithShortcode(ctx.db, "ledgerParty", {
+          name: "Synthetic third member",
+          kind: "member",
+        }),
+      ];
+      const parties = {
+        another,
+        household,
+        guest,
+        third,
+        this: party,
+        unmatched: { shortcode: parseShortcodeFor("ledgerParty", "LPY-ZZZZZ") },
+      };
+      await getDb(ctx.db)
+        .update(financialAccount)
+        .set({
+          ledgerPartyId: parties[owner].id,
+          primaryCardholderId: holder && parties[holder].id,
+          authorizedUsers: user
+            ? [
+                {
+                  ledgerPartyId: parties[user].shortcode,
+                  validFrom: null,
+                  validTo,
+                },
+              ]
+            : [],
+        });
+      return parties;
+    };
+    return { party, vendor, charge, cardOf, mail, books, mails, undo };
   }
 
   type World = Awaited<ReturnType<typeof world>>;
@@ -448,6 +506,71 @@ describe("an order mail whose charge is already booked", () => {
     await expect((await w.mail("later")).send()).rejects.toMatchObject(asks);
     expect(await w.books()).toEqual(before);
   });
+
+  it("fills a charge without an owner on a shared card, and restores it", async () => {
+    const w = await world();
+    const target = await w.charge(OWNERLESS);
+    await w.cardOf("household", "another", "this");
+    const before = await w.books();
+    expect(await (await w.mail("order")).send()).toMatchObject({
+      outcome: "updated",
+      purchaseId: target.shortcode,
+    });
+    const [filled] = (await w.books()).purchases;
+    expect(filled).toMatchObject({ orderId: ORDER, purchaserOverrideId: null });
+    const [account] = await getDb(ctx.db)
+      .select({ id: vendorAccount.id, member: vendorAccount.ledgerPartyId })
+      .from(vendorAccount);
+    expect(account).toEqual({
+      id: filled!.vendorAccountId,
+      member: w.party.id,
+    });
+    await w.undo(target);
+    expect(await w.books()).toEqual(before);
+  });
+
+  it.each<[string, Parameters<World["cardOf"]>]>([
+    ["another's card this member may use", ["another", "another", "this"]],
+    [
+      "another's card this member might use until that day",
+      ["another", "another", "this", DAY],
+    ],
+    ["this member's own card", ["this", "this"]],
+    ["the household's card", ["household", "household"]],
+    ["a household card without a holder", ["household", null]],
+  ])("fills a charge without an owner on %s", async (_, card) => {
+    const w = await world();
+    const target = await w.charge(OWNERLESS);
+    await w.cardOf(...card);
+    expect(await (await w.mail("order")).send()).toMatchObject({
+      outcome: "updated",
+      purchaseId: target.shortcode,
+    });
+  });
+
+  it.each(["before", "after"])(
+    "gives a charge without an owner to one member, when the other prepares %s",
+    async (when) => {
+      const w = await world();
+      const target = await w.charge(OWNERLESS);
+      const { another } = await w.cardOf("household", "another", "this");
+      const mine = await w.mail("mine");
+      const theirs = await w.mail("theirs", {
+        by: another,
+        order: { orderId: "SYNTHETIC-7002" },
+        text: "Order total $40.00",
+      });
+      if (when === "before") await theirs.prepare();
+      expect(await mine.send()).toMatchObject({
+        purchaseId: target.shortcode,
+      });
+      const filled = await w.books();
+      await expect(
+        when === "before" ? theirs.commit() : theirs.send(),
+      ).rejects.toMatchObject(asks);
+      expect(await w.books()).toEqual(filled);
+    },
+  );
 
   it("takes back all the mail said, and reopens what the fill closed", async () => {
     const w = await world();
@@ -953,8 +1076,11 @@ describe("an order mail whose charge is already booked", () => {
     ["another charge fits as well", (w) => w.charge()],
     ["its sender is not proven", async () => {}, "orders@elsewhere.example"],
     [
-      "it has no owner",
-      () => getDb(ctx.db).update(purchase).set({ purchaserOverrideId: null }),
+      "it has no owner and only another member uses its card",
+      async (w) => {
+        await getDb(ctx.db).update(purchase).set(OWNERLESS);
+        await w.cardOf("household", "another");
+      },
     ],
     [
       "its payment is pending",
@@ -1596,7 +1722,39 @@ describe("an order mail whose charge is already booked", () => {
         await w.charge({}, 40, "2026-09-14");
       },
     ],
-    ["an ownerless charge", (w) => w.charge({ purchaserOverrideId: null })],
+    [
+      "two equal charges without an owner",
+      async (w) => {
+        await w.charge(OWNERLESS);
+        await w.charge(OWNERLESS);
+        await w.cardOf("household", "another", "this");
+      },
+    ],
+    ...(["household", "another"] as const).map(
+      (owner): (typeof refusals)[number] => [
+        `a charge without an owner on the ${owner}'s card that only another member uses`,
+        async (w) => {
+          await w.charge(OWNERLESS);
+          await w.cardOf(owner, "another");
+        },
+      ],
+    ),
+    ...(["guest", "third", "unmatched"] as const).map(
+      (user): (typeof refusals)[number] => [
+        `a charge without an owner on another's card with a ${user} user`,
+        async (w) => {
+          await w.charge(OWNERLESS);
+          await w.cardOf("another", "another", user);
+        },
+      ],
+    ),
+    [
+      "a charge without an owner on another's card this member could use before",
+      async (w) => {
+        await w.charge(OWNERLESS);
+        await w.cardOf("another", "another", "this", "2026-09-19");
+      },
+    ],
     [
       "another member's charge",
       async (w) => {
@@ -1941,6 +2099,50 @@ describe("an order mail whose charge is already booked", () => {
         expect(await w.books()).toEqual(before);
       },
     );
+
+    it("about a charge without an owner, and fills it once linked", async () => {
+      const w = await world();
+      const target = await w.charge(OWNERLESS);
+      await w.cardOf("household", "another", "this");
+      const order = await w.mail("order");
+      await order.leaveOpen();
+      await answer(order, target, "linked");
+      expect(
+        await order.prepare("-2").then(() => order.commit("-2")),
+      ).toMatchObject({ outcome: "updated", purchaseId: target.shortcode });
+    });
+
+    it.each<[string, Parameters<World["cardOf"]>]>([
+      ["only another member uses", ["household", "another"]],
+      ["another shares with a guest", ["another", "another", "guest"]],
+      ["another shares with a third", ["another", "another", "third"]],
+      ["another shares with no one known", ["another", "another", "unmatched"]],
+    ])("nothing about a charge on a card that %s", async (_, card) => {
+      const w = await world();
+      await w.charge(OWNERLESS);
+      await w.cardOf(...card);
+      const order = await w.mail("order");
+      await order.leaveOpen();
+      expect((await states(order)).links).toEqual([]);
+    });
+
+    it("and does not fill a linked charge once its card is another's alone", async () => {
+      const w = await world();
+      const target = await w.charge(OWNERLESS);
+      const { another } = await w.cardOf("another", "another", "this");
+      const order = await w.mail("order");
+      await order.leaveOpen();
+      await answer(order, target, "linked");
+      await getDb(ctx.db)
+        .update(financialAccount)
+        .set({ authorizedUsers: [] })
+        .where(eq(financialAccount.ledgerPartyId, another.id));
+      const before = await w.books();
+      await expect(
+        order.prepare("-2").then(() => order.commit("-2")),
+      ).rejects.toMatchObject(asks);
+      expect(await w.books()).toEqual(before);
+    });
 
     it("nothing when no charge fits, and the mail waits as before", async () => {
       const w = await world();
