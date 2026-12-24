@@ -48,9 +48,12 @@ export async function mailFillsBooked(
   )
     return false;
   const { text, truncated } = readCompleteMail(mail.content);
+  // An order number is no sum, also not in "Order 1001 is paid".
+  const lines = [mail.subject, text].join("\n");
+  const printed = order.orderId ? lines.replaceAll(order.orderId, " ") : lines;
   return (
     !truncated &&
-    statesTotal(text, order.printedGrandTotal) &&
+    statesTotal(printed, order.printedGrandTotal) &&
     (await repairWritesEnabled(tx))
   );
 }

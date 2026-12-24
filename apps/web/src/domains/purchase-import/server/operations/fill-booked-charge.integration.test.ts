@@ -86,12 +86,14 @@ describe("an order mail whose charge is already booked", () => {
         text = "Workshop admission $30.00\nWorkshop kit $10.00\nOrder total $40.00",
         openTotal = false,
         sender,
+        subject,
         distinct,
       }: {
         order?: Partial<ExtractedOrderCandidate>;
         text?: string;
         openTotal?: boolean;
         sender?: string;
+        subject?: string;
         distinct?: () => Parameters<
           typeof preparePurchaseImport
         >[1]["orders"][number]["distinctFromPurchases"];
@@ -105,6 +107,7 @@ describe("an order mail whose charge is already booked", () => {
         bodyText,
         receivedAt: new Date(`${DAY}T18:00:00Z`),
         sender,
+        subject,
       });
       const start = async (): Promise<ActorContext & { runId: RunId }> => {
         const run = await insertWithShortcode(ctx.db, "run", {
@@ -678,11 +681,28 @@ describe("an order mail whose charge is already booked", () => {
       "Order total $40.00\nBalance due\n$25.00",
       "Order total $40.00\nBalance due\nUSD 25.00",
       "Order total $40.00\nNew sum: $60.00",
+      "Order total $40.00\nTotal due: USD 90",
+      "Order total $40.00\nTotal charged: USD 90",
+      "Order total $40.00\nTotal charged\nUSD 90",
+      "Order total $40.00\nTotal charged: ninety dollars",
+      "Order total $40.00\nTotal charged: $40.00, then USD 90",
+      "Order total $40.00\nYou paid 90 today",
+      "Order total $40.00\nHandling USD 90",
+      "Order total $40.00\nRevised amount $25.00",
+      "Order total $40.00\nNew amount $25.00",
+      "Order total $40.00\nFinal charge 25",
     ].map((text): (typeof refusals)[number] => [
       `a mail that prints ${JSON.stringify(text)}`,
       (w) => w.charge(),
       { text },
     ]),
+    ...["Revised order total $25.00", "You paid USD 90"].map(
+      (subject): (typeof refusals)[number] => [
+        `a mail with the subject ${JSON.stringify(subject)}`,
+        (w) => w.charge(),
+        { subject },
+      ],
+    ),
     [
       "a total the mail does not print",
       (w) => w.charge(),

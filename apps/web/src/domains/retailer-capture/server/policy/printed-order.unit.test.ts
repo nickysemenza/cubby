@@ -671,6 +671,7 @@ describe("a mail's own total", () => {
     "Total (3 items): US$40.00",
     "Subtotal $36.00\nTax $4.00\nTotal $40.00\nTotal paid $40.00",
     "Estimated delivery: Friday\nOrder total $40.00\nPaid with a synthetic card",
+    "Order is paid and confirmed\nTotal $40.00\nCharged to Visa ending in 4242",
   ])("is stated by %j", (text) => {
     expect(statesTotal(text, 40)).toBe(true);
   });

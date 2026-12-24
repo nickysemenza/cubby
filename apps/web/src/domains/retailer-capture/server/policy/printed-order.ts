@@ -156,8 +156,14 @@ export function contradictsTotal(text: string, total: number) {
 const STATED_TOTAL =
   /^(?:your )?(?:(?:order |grand )?total(?: (?:paid|charged))?|amount (?:paid|charged))(?: \((?:usd|\d+ items?)\))? ?:? ?(?:(?:us)?\$ ?[\d,]+(?:\.\d{2})?(?: usd)?|[\d,]+\.\d{2} usd)$/u;
 /** Any sum a mail can name for the whole order or its payment. */
-const SUM_NAME =
-  /(?<!\bsub[- ]?)\btotals?\b|\b(?:due|owed|balance|paid|charged|billed)\b/u;
+const SUM_NAME = /(?<!\bsub[- ]?)\btotals?\b|\b(?:due|owed|balance|sum)\b/u;
+/** Names a sum too, unless its line has no figure but a card's: "Paid by Visa". */
+const PAID = /\b(?:paid|charged|billed|amounts?|payments?|charges?)\b/u;
+const PAID_LABEL = /\b(?:paid|charged|billed) ?:?$/u;
+/** A sum that replaced another one. */
+const REVISED = /\b(?:revis|amend|adjust|correct)(?:ed|ion|ment)s?\b/u;
+/** Dollars that {@link MONEY} does not read, once what it reads is gone. */
+const UNREAD_DOLLARS = /(?:\$|\busd) ?\d|\d ?usd\b|\bdollars\b/u;
 const SIGNED =
   /[-+(] ?(?:us)?\$|\$ ?[-+(]|[-+(] ?\d[\d,]*\.\d{2}|\d ?(?:-$|\)|cr\b)/u;
 /** Anything estimated but the day of a delivery. */
@@ -167,20 +173,37 @@ const ESTIMATED =
 /**
  * Whether a text states the order's total as exactly this, in US dollars, and
  * says nothing that could mean another one. Unlike {@link contradictsTotal} it
- * lets a write happen without a question, so what it cannot place refuses.
+ * lets a write happen without a question, so what it cannot place refuses:
+ * each line that names a sum must read as this one, there or on the next line.
  */
 export function statesTotal(text: string, total: number) {
   const lines = text.split("\n").map(words).filter(Boolean);
   const cents = toCents(total);
+  const rest = (line: string) => line.replace(MONEY, " ");
   const isThis = (line: string) =>
-    !SIGNED.test(line) && amountsIn(line).every((amount) => amount === cents);
+    !SIGNED.test(line) &&
+    amountsIn(line).length > 0 &&
+    amountsIn(line).every((amount) => amount === cents) &&
+    !/\d/u.test(rest(line).replace(/\b\d+ items?\b/gu, ""));
+  const namesSum = (line: string) =>
+    SUM_NAME.test(line) ||
+    (PAID.test(line) &&
+      (PAID_LABEL.test(line) ||
+        /\d/u.test(
+          CARD_ENDINGS.reduce((text, card) => text.replace(card, " "), line),
+        )));
   return (
     !FOREIGN_CURRENCY.test(lines.join("\n")) &&
-    !lines.some((line) => ESTIMATED.test(line)) &&
+    !lines.some(
+      (line) =>
+        ESTIMATED.test(line) ||
+        REVISED.test(line) ||
+        UNREAD_DOLLARS.test(rest(line)),
+    ) &&
     lines.every((line) => amountsIn(line).every((amount) => amount <= cents)) &&
     lines.every(
       (line, at) =>
-        !SUM_NAME.test(line) ||
+        !namesSum(line) ||
         isThis(amountsIn(line).length ? line : (lines[at + 1] ?? "")),
     ) &&
     lines.some((line, at) =>
