@@ -1242,10 +1242,18 @@ describe("order source retraction and revision", () => {
       const w = await world(null);
       await w.charge(40, "SYNTHETIC REVISION VENDOR");
       const [made] = (await w.state()).purchases;
-      // As for any order, the importer names the Purchase it means.
-      await expect(open(w)).rejects.toThrow("may already hold this order");
-      await w.mail("open", openOrder, "open", undefined, {
+      const target = {
         targetPurchaseId: parseShortcodeFor("purchase", made!.shortcode),
+      };
+      // An Email that states no total proves nothing about the charge.
+      await expect(open(w)).rejects.toThrow("may already hold this order");
+      await expect(
+        w.mail("open", openOrder, "open", undefined, target),
+      ).rejects.toThrow("does not prove enough to fill it");
+      await w.mail("stated", openOrder, "stated", undefined, {
+        ...target,
+        bodyText:
+          "Workshop admission $25.00\nWorkshop kit $10.00\nOrder total $40.00",
       });
       const after = await w.state();
       expect(after.purchases.map((row) => row.id)).toEqual([made!.id]);

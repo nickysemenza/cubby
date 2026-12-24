@@ -1,6 +1,6 @@
 import { suggestionStatus } from "@cubby/schemas/ai";
 import type { LedgerPartyId, RunId } from "@cubby/schemas/identifiers";
-import { sql, type SQLWrapper } from "drizzle-orm";
+import { and, eq, inArray, sql, type SQLWrapper } from "drizzle-orm";
 import { QueryBuilder } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
@@ -8,7 +8,9 @@ import {
   decisionChannel,
   decisionKind,
 } from "~/server/ai/fields/repo/provenance-keys";
+import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { decision } from "~/server/db/tables/field-provenance";
 
@@ -114,6 +116,30 @@ export const importReviewHistory = importReviewRows(
 /** A gap has a live subject and its exclusive evidence deadline has not passed. */
 export const openImportReviewSql = (row: typeof importReviewGap) =>
   sql`(${row.active} AND ${withinReviewDeadline(row.expiresAt)})`;
+
+/** What an open review of any of these order sources asks, if one is open. */
+export async function openSourceReview(
+  db: Database,
+  ledgerPartyId: LedgerPartyId,
+  observationIds: string[],
+) {
+  if (!observationIds.length) return null;
+  const [open] = await repositoryQueries(db)
+    .select({ summary: importReviewGap.summary })
+    .from(importReviewGap)
+    .where(
+      and(
+        openImportReviewSql(importReviewGap),
+        eq(importReviewGap.ledgerPartyId, ledgerPartyId),
+        inArray(
+          sql`${importReviewGap.proposedFix}->>'observationId'`,
+          observationIds,
+        ),
+      ),
+    )
+    .limit(1);
+  return open?.summary ?? null;
+}
 
 export { findingHasExpired } from "./import-review-expiry";
 
