@@ -817,21 +817,33 @@ async function loadOwnedMailForDecision(
 
 /**
  * What a member's answer does to the question Cubby asked. Another charge it
- * asked about keeps the question open. Returns whether the answer closed it, so
- * the Email can be read again.
+ * asked about keeps the question open. An answer in place of their Dismiss
+ * counts as one to that question. Returns whether the answer closed it, so the
+ * Email can be read again.
  */
 async function settleLinkQuestion(
   db: Database,
   mail: typeof email.$inferSelect,
   { decision: answer, expectedChecksum }: EmailPurchaseDecisionInput,
   by: ReturnType<typeof decisionActor>,
-  hasOtherOffer: boolean,
+  {
+    hasOtherOffer,
+    wasDismissed,
+  }: Record<"hasOtherOffer" | "wasDismissed", boolean>,
 ) {
-  const asked = await pendingPurchaseLinkQuestion(
-    db,
-    mail.id,
-    expectedChecksum,
+  const history = await mailOutcomeHistory(db, mail.id);
+  const question = history.findIndex(
+    ({ checksum, judgment }) =>
+      checksum === expectedChecksum &&
+      judgment.kind === "unresolved" &&
+      judgment.question === "purchase_link",
   );
+  const asked =
+    question === 0 ||
+    (question > 0 &&
+      wasDismissed &&
+      answer !== "dismissed" &&
+      history[0]!.judgment.kind === "unresolved");
   if (asked && answer === "linked")
     await offerPurchases(db, mail.orderMailId!, []);
   if (asked ? answer !== "linked" && hasOtherOffer : answer !== "distinct")
@@ -1124,15 +1136,14 @@ export async function decideEmailPurchase(
           value: "related",
           ...by,
         });
-    const isAnswered = await settleLinkQuestion(
-      database,
-      mail.row,
-      input,
-      by,
-      currentEvidence.some(
+    const isAnswered = await settleLinkQuestion(database, mail.row, input, by, {
+      hasOtherOffer: currentEvidence.some(
         (link) => link.kind === "suggested" && link.purchaseId !== purchaseId,
       ),
-    );
+      wasDismissed: currentEvidence.some(
+        (link) => link.kind === "dismissed" && link.purchaseId === purchaseId,
+      ),
+    });
     await republishEmailRelationship(database, mail.row.id, actor);
     return {
       decided: emailPurchaseDecisionOut.parse({
