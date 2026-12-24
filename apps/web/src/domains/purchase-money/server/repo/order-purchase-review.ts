@@ -1224,7 +1224,10 @@ async function requestedTarget(
     input.phase === "commit" &&
     !(linked?.byMember && linked.id === input.targetPurchaseId)
   )
-    throw new Error("Prepared target or evidence changed before commit");
+    throw createAppError(
+      "PURCHASE_IMPORT_PREPARATION_STALE",
+      "Prepared target or evidence changed before commit",
+    );
   return { id: linked?.id ?? null, memberChooses: linked?.byMember };
 }
 
@@ -1350,7 +1353,10 @@ export async function reviewOrderTarget(db: Database, given: ReviewOrderInput) {
     }),
   );
   if (input.phase === "commit" && fingerprint !== input.targetFingerprint)
-    throw new Error("Prepared target or evidence changed before commit");
+    throw createAppError(
+      "PURCHASE_IMPORT_PREPARATION_STALE",
+      "Prepared target or evidence changed before commit",
+    );
   const fill = target
     ? null
     : (named ?? (await assertExistingOrdersReviewed(db, input)));

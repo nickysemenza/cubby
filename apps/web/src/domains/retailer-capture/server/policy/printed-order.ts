@@ -654,6 +654,31 @@ export function withoutIncluded(
 }
 
 /**
+ * The discount a claim's item prices already contain while its subtotal is from
+ * before it: the two differ by that discount, and the rest makes the total. An
+ * unclaimed one must be printed as a saving wherever its amount stands.
+ */
+function discountBeforeSubtotal(
+  { subtotal, charges }: BrowserExtractedOrder,
+  items: number,
+  off: number,
+  lines: readonly string[],
+) {
+  const discount = toCents(subtotal ?? 0) - items;
+  if (subtotal === null || discount <= 0) return null;
+  const claimed = charges.find(
+    ({ kind, amount }) => kind === "discount" && toCents(amount) === -discount,
+  );
+  const rows = lines.flatMap((line, at) =>
+    printedAmounts(line).has(discount) ? `${lines[at - 1] ?? ""} ${line}` : [],
+  );
+  const proven = claimed
+    ? off === -discount
+    : !off && rows.length > 0 && rows.every((row) => SAVED.test(tokens(row)));
+  return proven ? { amount: discount, label: claimed?.label } : null;
+}
+
+/**
  * Refuse a claim whose own amounts disagree, and say by how much. It tells the
  * agent nothing but its own numbers. A refund or a split tender can explain a
  * difference, so the gates before booking answer those.
@@ -672,10 +697,17 @@ function checkOwnSums(claim: ItemizedOrderClaim, lines: string[]) {
       field,
     );
   const items = sum(order.lines);
+  const all = items + sum(order.charges);
+  const off = all - cents(order.total);
+  const early = discountBeforeSubtotal(order, items, off, lines);
+  if (early)
+    refuse(
+      "does_not_add_up",
+      `The item prices already include ${early.label ? `"${early.label}"` : "a discount"} (${money(-early.amount)}), and the subtotal of ${money(cents(order.subtotal))} is from before it. The items and the ${early.label ? "other " : ""}charges make the total of ${money(cents(order.total))}. Send this claim again without ${early.label ? "that discount and without " : ""}the subtotal, and change nothing else.`,
+      "subtotal",
+    );
   switch (conservationRefusal(order)) {
     case "sum_mismatch": {
-      const all = items + sum(order.charges);
-      const off = all - cents(order.total);
       const extra = [
         ...order.lines.map((line) => ({ ...line, field: "lines" as const })),
         ...order.charges.map(({ label, amount }) => ({

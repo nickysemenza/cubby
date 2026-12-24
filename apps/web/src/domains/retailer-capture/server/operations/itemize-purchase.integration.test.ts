@@ -2992,6 +2992,67 @@ Visa ending in 4242 $61.39`;
       expect(await answer(claimed, read, text)).toEqual(result);
     });
 
+    // Its items have their lower price, its subtotal the price before.
+    const EARLY = page("Item discount -$14.60")
+      .replace("$51.40", "$66.00")
+      .replace("You saved $3.00", "");
+    const cut = charge("Item discount", -14.6, "discount");
+    const early = { subtotal: 66 };
+    it.each<[string, Claim, string, string]>([
+      [
+        "with the discount",
+        order([cut], early),
+        EARLY,
+        'The item prices already include "Item discount" (−14.60), and the subtotal of 66.00 is from before it. The items and the other charges make the total of 61.39. Send this claim again without that discount and without the subtotal, and change nothing else.',
+      ],
+      [
+        "with the subtotal alone",
+        order([], early),
+        EARLY,
+        "The item prices already include a discount (−14.60), and the subtotal of 66.00 is from before it. The items and the charges make the total of 61.39. Send this claim again without the subtotal, and change nothing else.",
+      ],
+      [
+        "with a missed item that was free",
+        order([], early),
+        EARLY.replace("Subtotal", "Elm bowl $14.60\nSubtotal"),
+        "not the subtotal of 66.00",
+      ],
+      [
+        "with a subtotal nothing explains",
+        order([], { subtotal: 60 }),
+        EARLY.replace("$66.00", "$60.00"),
+        "not the subtotal of 60.00",
+      ],
+      [
+        "with a discount that still comes off",
+        order([cut], { ...early, total: 60 }),
+        EARLY.replaceAll("61.39", "60.00"),
+        "which is 13.21 less than the total",
+      ],
+    ])(
+      "says what to leave out of a claim %s",
+      async (_, claimed, text, says) => {
+        const home = await household();
+        const target = await bankPurchase(home, { amount: claimed.total });
+        const { itemize } = await repairRun(home, target, {
+          page: { text: LAYOUTS[layout](text) },
+          reading: claimAsExtraction(claimed),
+        });
+        expect(await itemize({ order: claimed })).toMatchObject({
+          reason: "does_not_add_up",
+          detail: expect.stringContaining(says),
+        });
+      },
+    );
+
+    it.each<[string, Claim]>([
+      ["neither", bare([])],
+      ["the subtotal", order([], early)],
+      ["the discount and the subtotal", order([cut], early)],
+    ])("then books it when the reader gives %s", async (_, read) => {
+      expect(await answer(bare([]), read, EARLY)).toEqual(books(null));
+    });
+
     it("asks the reader once, and undoes the booking exactly", async () => {
       const home = await household();
       const target = await bankPurchase(home, { amount: 61.39 });

@@ -267,8 +267,9 @@ save what they prove and report the rest with citations.
      orderedAt, check \`detail\` against the same page or mail. If you misread
      something, correct only that and send the claim once more under a new
      \`requestKey\`. A printed note of what was saved is no charge when the items
-     already have their lower price. If you misread nothing, leave it refused:
-     never change a value to make a sum work. Cubby takes no third claim. For
+     already have their lower price. When \`detail\` names what to leave out, that
+     is your correction. If you misread nothing else, leave it refused: never
+     change a value to make a sum work. Cubby takes no third claim. For
      \`reader_unavailable\`, send the same request once more.
    - In investigate mode change nothing. Report what you would have changed.
 7. By \`targetKind\`:
