@@ -14,8 +14,13 @@ import {
   memberImportWorld,
   retainedMailFixture,
 } from "~/domains/purchase-import/server/operations/order-import.fixtures";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import * as moneyLock from "~/server/db/money-lock";
+import {
+  hasExclusiveMoneyLock,
+  MoneyLockUpgradeError,
+  withMoneyScope,
+} from "~/server/db/money-lock";
 import {
   orderMail,
   orderMailEvent,
@@ -555,5 +560,109 @@ describe("shipment convergence lock contention & revalidation", () => {
         ),
       );
     expect(obs2).toHaveLength(0);
+  });
+
+  it("acquires exclusive cubby:money before discovery inside a raw transaction and refuses upgrade under shared scope", async ({
+    onTestFinished,
+  }) => {
+    const { party, vendor: seller } = await memberImportWorld(
+      ctx.db,
+      ctx.actor,
+    );
+    const order = await createPurchaseEventRecord(
+      ctx.db,
+      "purchase",
+      { vendorId: seller.id, orderId: "SYN-RAW-TX-DELIV", date: "2026-07-05" },
+      ctx.actor,
+    );
+    await recordShipmentEvidence(
+      ctx.db,
+      {
+        source: {
+          kind: "tracking_page",
+          url: "https://carrier.example/track/RAW-TX-BOX-1",
+          externalKey: "raw-tx-box-1",
+          capturedAt: "2026-07-05T12:00:00Z",
+          content: "Tracking RAW-TX-BOX-1 in transit",
+        },
+        purchaseId: order.shortcode,
+        shipments: [
+          {
+            shipmentId: null,
+            sourceShipmentKey: "RAW-TX-BOX-1",
+            distinctPackageEvidence: null,
+            carrierId: null,
+            carrierName: "Synthetic Parcel Carrier",
+            trackingNumber: "RAW-TX-BOX-1",
+            extraTrackingNumbers: [],
+            purpose: "incoming",
+            observations: [
+              {
+                sourceEventKey: "raw-tx-box-1:transit",
+                kind: "in_transit",
+                time: { kind: "date", value: "2026-07-05" },
+                timeBasis: "stated_event",
+                rawStatus: "In transit",
+                location: null,
+                carrierId: null,
+                carrierName: "Synthetic Parcel Carrier",
+                trackingNumber: "RAW-TX-BOX-1",
+              },
+            ],
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    const mail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      vendorId: seller.id,
+      messageId: "msg-raw-tx-delivered",
+      checksum: "9".repeat(64),
+      subject: "Delivered order SYN-RAW-TX-DELIV",
+      bodyText: "Order SYN-RAW-TX-DELIV was delivered.",
+    });
+    const [event] = await getDb(ctx.db)
+      .insert(orderMailEvent)
+      .values({
+        orderMailId: mail.id,
+        event: "delivered",
+        orderId: "SYN-RAW-TX-DELIV",
+        sourceKey: "syn-raw-tx-deliv:delivered",
+      })
+      .returning();
+    await publishEmailLinkDecision(ctx.db, {
+      emailId: mail.emailId,
+      eventId: event!.id,
+      purchaseId: order.id,
+      decision: "linked",
+      evidenceChecksum: mail.rawChecksum,
+      proposedBy: "agent",
+      decidedByUserId: ctx.actor.userId,
+    });
+
+    // Under a shared money scope, convergeDeliveredOrderMail must refuse cleanly
+    // with MoneyLockUpgradeError rather than running unlocked discovery.
+    await withMoneyScope(ctx.db, [`purchase:${order.id}`], async (scopedTx) => {
+      await expect(
+        convergeDeliveredOrderMail(scopedTx, { purchaseIds: [order.id] }),
+      ).rejects.toBeInstanceOf(MoneyLockUpgradeError);
+    });
+
+    // Inside a raw non-locked transaction, convergeDeliveredOrderMail must
+    // acquire exclusive cubby:money before discovery and promote it onto the tx.
+    const lockSpy = vi.spyOn(moneyLock, "withMoneyLock");
+    onTestFinished(() => lockSpy.mockRestore());
+
+    const recorded = await withTransactionDatabase(ctx.db, async (rawTx) => {
+      expect(hasExclusiveMoneyLock(rawTx)).toBe(false);
+      const count = await convergeDeliveredOrderMail(rawTx, {
+        purchaseIds: [order.id],
+      });
+      expect(hasExclusiveMoneyLock(rawTx)).toBe(true);
+      return count;
+    });
+    expect(recorded).toBe(1);
+    expect(lockSpy).toHaveBeenCalled();
   });
 });

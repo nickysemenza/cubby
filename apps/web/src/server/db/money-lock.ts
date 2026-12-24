@@ -26,7 +26,9 @@ import { createLogger } from "~/server/observability/log";
 
 export { MoneyLockUpgradeError };
 
-const logger = createLogger("money-lock");
+const logger = createLogger("money-lock", {}, undefined, {
+  inheritContext: false,
+});
 
 const SLOW_MONEY_LOCK_WAIT_MS = 100;
 const SLOW_MONEY_LOCK_HOLD_MS = 250;
@@ -46,6 +48,13 @@ export class MoneyScopeStaleError extends Error {
   }
 }
 
+/** True when `db` already holds exclusive `cubby:money`. */
+export function hasExclusiveMoneyLock(
+  db: Database | Pick<RepositoryQueryTransaction, "execute">,
+): boolean {
+  return repositoryMoneyLockEntry(db)?.hold.mode === "exclusive";
+}
+
 /**
  * True when `db` already holds exclusive `cubby:money` or shared `cubby:money`
  * covering every key in `scopes`.
@@ -63,24 +72,19 @@ export function moneyLockCoversScopes(
   return true;
 }
 
-const logSlowMoneyLock = (fields: {
-  mode: "exclusive" | "shared";
-  waitMs: number;
-  holdMs: number;
-  scopeCount: number;
-  label?: string;
-}) => {
-  if (
-    fields.waitMs < SLOW_MONEY_LOCK_WAIT_MS &&
-    fields.holdMs < SLOW_MONEY_LOCK_HOLD_MS
-  )
-    return;
+const logSlowMoneyLock = (
+  mode: "exclusive" | "shared",
+  waitMs: number,
+  holdMs: number,
+  scopeCount: number,
+  label?: string,
+) => {
   logger.warn("slow money lock", {
-    mode: fields.mode,
-    waitMs: fields.waitMs,
-    holdMs: fields.holdMs,
-    scopeCount: fields.scopeCount,
-    ...(fields.label ? { label: fields.label } : {}),
+    mode,
+    waitMs,
+    holdMs,
+    scopeCount,
+    ...(label ? { label } : {}),
   });
 };
 
@@ -108,13 +112,10 @@ export async function acquireMoneyLock(
   const requestedAt = performance.now();
   const outcome = await repositoryAcquireExclusiveMoneyLock(tx);
   if (outcome === "acquired") {
-    logSlowMoneyLock({
-      mode: "exclusive",
-      waitMs: elapsedMs(requestedAt),
-      holdMs: 0,
-      scopeCount: 0,
-      label: "acquireMoneyLock",
-    });
+    const waitMs = elapsedMs(requestedAt);
+    if (waitMs >= SLOW_MONEY_LOCK_WAIT_MS) {
+      logSlowMoneyLock("exclusive", waitMs, 0, 0, "acquireMoneyLock");
+    }
   }
 }
 
@@ -192,13 +193,10 @@ export async function acquireMoneyScope(
   try {
     await tx.execute(moneyLockStatement(moneyScopeLockSql(keys)));
     reservation.commit();
-    logSlowMoneyLock({
-      mode: "shared",
-      waitMs: elapsedMs(requestedAt),
-      holdMs: 0,
-      scopeCount: keys.length,
-      label: "acquireMoneyScope",
-    });
+    const waitMs = elapsedMs(requestedAt);
+    if (waitMs >= SLOW_MONEY_LOCK_WAIT_MS) {
+      logSlowMoneyLock("shared", waitMs, 0, keys.length, "acquireMoneyScope");
+    }
   } catch (error) {
     reservation.cancel(error);
     throw error;
@@ -359,13 +357,18 @@ async function withMoneyHold<T>(
           ? elapsedMs(requestedAt)
           : Math.max(0, Math.round((lockedAt - requestedAt) * 1000) / 1000);
       const holdMs = lockedAt === undefined ? 0 : elapsedMs(lockedAt);
-      logSlowMoneyLock({
-        mode: request.mode,
-        waitMs,
-        holdMs,
-        scopeCount: request.mode === "shared" ? request.keys.length : 0,
-        label: options.label,
-      });
+      if (
+        waitMs >= SLOW_MONEY_LOCK_WAIT_MS ||
+        holdMs >= SLOW_MONEY_LOCK_HOLD_MS
+      ) {
+        logSlowMoneyLock(
+          request.mode,
+          waitMs,
+          holdMs,
+          request.mode === "shared" ? request.keys.length : 0,
+          options.label,
+        );
+      }
       onMetrics?.({
         waitMs,
         holdMs,

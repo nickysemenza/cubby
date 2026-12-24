@@ -123,8 +123,9 @@ const emit = (
   level: LogLevel,
   message: string,
   fields: LogFields | undefined,
+  inheritContext: boolean,
 ) => {
-  const contextFields = logContextStore.getStore();
+  const contextFields = inheritContext ? logContextStore.getStore() : undefined;
   const merged: LogFields = {
     ...contextFields,
     ...bound,
@@ -155,22 +156,30 @@ const emit = (
   }
 };
 
+export interface CreateLoggerOptions {
+  /** Merge implicit `withLogContext` fields into emitted records (default `true`). */
+  inheritContext?: boolean;
+}
+
 /** `sink` defaults to the global `console`, read at call time so tests can spy. */
 export function createLogger(
   scope: string,
   bound: LogFields = {},
   sink?: LogSink,
+  options?: CreateLoggerOptions,
 ): Logger {
+  const inheritContext = options?.inheritContext ?? true;
   const target = () => sink ?? console;
   const log =
     (level: LogLevel) =>
     (message: string, fields?: LogFields): void =>
-      emit(target(), scope, bound, level, message, fields);
+      emit(target(), scope, bound, level, message, fields, inheritContext);
   return {
     debug: log("debug"),
     info: log("info"),
     warn: log("warn"),
     error: log("error"),
-    child: (fields) => createLogger(scope, { ...bound, ...fields }, sink),
+    child: (fields) =>
+      createLogger(scope, { ...bound, ...fields }, sink, { inheritContext }),
   };
 }

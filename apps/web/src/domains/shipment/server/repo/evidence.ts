@@ -56,7 +56,7 @@ import {
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
-  hasActiveMoneyLockBoundary,
+  hasExclusiveMoneyLock,
   withMoneyLock,
   withMoneyScope,
 } from "~/server/db/money-lock";
@@ -580,23 +580,17 @@ export async function convergeDeliveredOrderMail(
   },
 ) {
   const deferred = !input.emailId || !input.actor;
-  const alreadyLocked =
-    hasActiveMoneyLockBoundary(db) ||
-    isTransaction(db) ||
-    boundTransaction(db) !== undefined;
   const preloadedFor = (orderMailId: string) =>
     input.preloadedMail?.id === orderMailId ? input.preloadedMail : undefined;
 
-  const pending = await pendingDeliveredOrderMail(db, {
-    purchaseIds: input.purchaseIds,
-    emailId: input.emailId,
-  });
-  if (!pending.length) return 0;
-
-  if (alreadyLocked) {
+  const runUnderExclusiveLock = async (lockedDb: Database) => {
+    const pending = await pendingDeliveredOrderMail(lockedDb, {
+      purchaseIds: input.purchaseIds,
+      emailId: input.emailId,
+    });
     let recorded = 0;
     for (const item of pending) {
-      const evidence = await deliveredOrderMailEvidence(db, item, {
+      const evidence = await deliveredOrderMailEvidence(lockedDb, item, {
         deferred,
         preloadedMail: preloadedFor(item.email.orderMailId),
       });
@@ -604,7 +598,7 @@ export async function convergeDeliveredOrderMail(
       const parsed = recordShipmentEvidenceInput.parse(evidence);
       if (!deferred && input.actor) {
         await writeShipmentEvidence(
-          db,
+          lockedDb,
           parsed,
           input.actor,
           input.discovery ? "discovery" : undefined,
@@ -616,7 +610,7 @@ export async function convergeDeliveredOrderMail(
       const ownerUserId = item.email.ownerUserId;
       if (!ownerUserId) continue;
       try {
-        await withTransactionDatabase(db, (savepoint) =>
+        await withTransactionDatabase(lockedDb, (savepoint) =>
           writeShipmentEvidence(
             savepoint,
             parsed,
@@ -631,11 +625,28 @@ export async function convergeDeliveredOrderMail(
       }
     }
     return recorded;
+  };
+
+  if (hasExclusiveMoneyLock(db)) {
+    return runUnderExclusiveLock(db);
+  }
+  if (isTransaction(db) || boundTransaction(db) !== undefined) {
+    // Raw transaction without exclusive `cubby:money` (or a shared money-scope
+    // tx, which refuses with `MoneyLockUpgradeError`): acquire exclusive lock
+    // before discovery so reads and writes share one locked view.
+    return withMoneyLock(db, runUnderExclusiveLock, {
+      label: "shipment.converge_delivered_mail",
+    });
   }
 
   // Pool handle: preflight pending pairs + R2 reads outside `cubby:money`,
   // then acquire `cubby:money` only for items with concrete evidence and
   // revalidate every predicate under lock before writing.
+  const pending = await pendingDeliveredOrderMail(db, {
+    purchaseIds: input.purchaseIds,
+    emailId: input.emailId,
+  });
+  if (!pending.length) return 0;
   const candidates: Array<{
     item: (typeof pending)[number];
     preloadedMail: RetainedMail;

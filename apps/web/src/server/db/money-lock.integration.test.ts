@@ -11,6 +11,7 @@ import {
 import {
   acquireMoneyLock,
   acquireMoneyScope,
+  hasExclusiveMoneyLock,
   moneyLockCoversScopes,
   MoneyLockUpgradeError,
   MoneyScopeStaleError,
@@ -30,6 +31,7 @@ import {
 } from "~/server/errors/db-errors";
 import {
   setLogObserver,
+  withLogContext,
   type ObservedLogEntry,
 } from "~/server/observability/log";
 
@@ -331,12 +333,14 @@ describe("two-tier money lock", () => {
   });
 
   it("reports scope coverage accurately for exclusive and shared holds", async () => {
+    expect(hasExclusiveMoneyLock(ctx.db)).toBe(false);
     expect(moneyLockCoversScopes(ctx.db, ["expense:synthetic-1"])).toBe(false);
 
     await withMoneyScope(
       ctx.db,
       ["expense:synthetic-1", "purchase:synthetic-2"],
       async (tx) => {
+        expect(hasExclusiveMoneyLock(tx)).toBe(false);
         expect(moneyLockCoversScopes(tx, ["expense:synthetic-1"])).toBe(true);
         expect(
           moneyLockCoversScopes(tx, [
@@ -354,6 +358,7 @@ describe("two-tier money lock", () => {
     );
 
     await withMoneyLock(ctx.db, async (tx) => {
+      expect(hasExclusiveMoneyLock(tx)).toBe(true);
       expect(
         moneyLockCoversScopes(tx, [
           "expense:synthetic-1",
@@ -365,7 +370,7 @@ describe("two-tier money lock", () => {
     expect(new MoneyScopeStaleError().name).toBe("MoneyScopeStaleError");
   });
 
-  it("emits a structured slow-lock warning only when wait >= 100ms or hold >= 250ms", async ({
+  it("emits a structured slow-lock warning only when wait >= 100ms or hold >= 250ms without leaking log context", async ({
     onTestFinished,
   }) => {
     const entries: ObservedLogEntry[] = [];
@@ -375,22 +380,39 @@ describe("two-tier money lock", () => {
     onTestFinished(() => setLogObserver(null));
 
     // Fast acquisition and release emits nothing.
-    await withMoneyScope(
-      ctx.db,
-      ["product:synthetic-fast"],
-      async () => undefined,
-      { label: "synthetic.fast" },
+    await withLogContext(
+      {
+        userId: "usr_synthetic_secret",
+        sessionId: "sess_synthetic_secret",
+        runId: "run_synthetic_secret",
+      },
+      () =>
+        withMoneyScope(
+          ctx.db,
+          ["product:synthetic-fast"],
+          async () => undefined,
+          { label: "synthetic.fast" },
+        ),
     );
     expect(entries).toHaveLength(0);
 
-    // Slow hold (>= 250ms) emits one warning with mode, waitMs, holdMs, scopeCount, label.
-    await withMoneyScope(
-      ctx.db,
-      ["product:synthetic-slow-hold"],
-      async () => {
-        await sleep(265);
+    // Slow hold (>= 250ms) inside a populated request log context emits ONLY
+    // allowlisted timing fields — never userId, sessionId, runId, or raw scope keys.
+    await withLogContext(
+      {
+        userId: "usr_synthetic_secret",
+        sessionId: "sess_synthetic_secret",
+        runId: "run_synthetic_secret",
       },
-      { label: "synthetic.slow_hold" },
+      () =>
+        withMoneyScope(
+          ctx.db,
+          ["product:synthetic-slow-hold"],
+          async () => {
+            await sleep(265);
+          },
+          { label: "synthetic.slow_hold" },
+        ),
     );
     expect(entries).toHaveLength(1);
     expect(entries[0]).toMatchObject({
@@ -403,8 +425,17 @@ describe("two-tier money lock", () => {
         label: "synthetic.slow_hold",
       },
     });
+    expect(Object.keys(entries[0]!.fields).sort()).toEqual([
+      "holdMs",
+      "label",
+      "mode",
+      "scopeCount",
+      "waitMs",
+    ]);
     expect(Number(entries[0]!.fields.holdMs)).toBeGreaterThanOrEqual(250);
-    // Must not contain raw scope keys or household PII.
+    expect(JSON.stringify(entries[0]!.fields)).not.toContain(
+      "synthetic_secret",
+    );
     expect(JSON.stringify(entries[0]!.fields)).not.toContain(
       "synthetic-slow-hold",
     );

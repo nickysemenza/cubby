@@ -156,7 +156,9 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
 import {
+  hasExclusiveMoneyLock,
   moneyLockCoversScopes,
+  moneyScopeKeys,
   MoneyScopeStaleError,
   withMoneyLock,
   withMoneyScope,
@@ -2651,27 +2653,53 @@ async function preloadShipmentResolveMail(
 }
 
 /**
- * Preflight Email scope key for non-graph `resolveMail` dispositions
- * (`unrelated`, `dismissed_non_actionable`, and `unresolved` when not
- * retracting an agent Purchase link). Returns `null` when exclusive
- * `cubby:money` is required or the Email cannot be pre-resolved.
+ * Shared predicate for the one `unresolved` disposition shape that can retract
+ * active automatic Email->Purchase links (`reopenAmbiguousAgentLink` ->
+ * `retractAutomaticEmailLinks`), which requires exclusive `cubby:money`.
+ * Checked conservatively without gating on `actor.runId` so non-mail-import
+ * Runs (such as `member_session`) never enter `reopenAmbiguousAgentLink` under
+ * shared `withMoneyScope`.
  */
-async function preflightResolveMailEmailScope(
-  db: Database,
-  input: MailResolveInput,
-  actor: ActorContext,
-  admissionsCount: number,
-): Promise<EmailId | null> {
-  const { disposition } = input;
-  const mayReopenAgentLink =
-    !actor.runId &&
+function canReopenAmbiguousAgentLinkInput(
+  input: Pick<MailResolveInput, "disposition" | "expected">,
+): boolean {
+  const { disposition, expected } = input;
+  return (
     disposition.kind === "unresolved" &&
     disposition.question === "purchase_link" &&
     disposition.category === "identity_ambiguity" &&
     disposition.waitingOn?.kind === "order" &&
     Boolean(disposition.waitingOn.vendorId) &&
-    input.expected?.status === "completed" &&
-    input.expected?.outcome === "linked";
+    expected?.status === "completed" &&
+    expected?.outcome === "linked"
+  );
+}
+
+const resolveMailScopes = (
+  emailId: string,
+  actorRunId: RunId | null,
+): readonly string[] =>
+  moneyScopeKeys([
+    `email:${emailId}`,
+    ...(actorRunId ? [`run:${actorRunId}`] : []),
+  ]);
+
+/**
+ * Preflight scope keys for non-graph `resolveMail` dispositions (`unrelated`,
+ * `dismissed_non_actionable`, and `unresolved` when not retracting an agent
+ * Purchase link). Includes `run:<actor.runId>` when present so concurrent
+ * resolutions sharing a Run serialize via advisory scope before taking
+ * `FOR SHARE` / `FOR UPDATE` row locks on the Run row. Returns `null` when
+ * exclusive `cubby:money` is required or the Email cannot be pre-resolved.
+ */
+async function preflightResolveMailScopes(
+  db: Database,
+  input: MailResolveInput,
+  actor: ActorContext,
+  admissionsCount: number,
+): Promise<readonly string[] | null> {
+  const { disposition } = input;
+  const mayReopenAgentLink = canReopenAmbiguousAgentLinkInput(input);
   const isNonGraphDisposition =
     (disposition.kind === "unrelated" ||
       disposition.kind === "dismissed_non_actionable" ||
@@ -2693,12 +2721,12 @@ async function preflightResolveMailEmailScope(
       ),
     )
     .limit(1);
-  return found?.id ?? null;
+  return found ? resolveMailScopes(found.id, actor.runId) : null;
 }
 
 async function runResolveWithLock<T>(
   db: Database,
-  preflightEmailId: EmailId | null,
+  preflightScopes: readonly string[] | null,
   dispositionKind: MailResolveInput["disposition"]["kind"],
   onMetrics: (metrics: {
     waitMs: number;
@@ -2711,14 +2739,9 @@ async function runResolveWithLock<T>(
     label: `mail.resolve:${dispositionKind}`,
     onMetrics,
   };
-  if (!preflightEmailId) return withMoneyLock(db, run, lockOptions);
+  if (!preflightScopes) return withMoneyLock(db, run, lockOptions);
   try {
-    return await withMoneyScope(
-      db,
-      [`email:${preflightEmailId}`],
-      run,
-      lockOptions,
-    );
+    return await withMoneyScope(db, preflightScopes, run, lockOptions);
   } catch (error) {
     if (!(error instanceof MoneyScopeStaleError)) throw error;
     return withMoneyLock(db, run, {
@@ -2834,7 +2857,7 @@ export async function resolveMail(
     actor,
     rule?.mail,
   );
-  const preflightEmailId = await preflightResolveMailEmailScope(
+  const preflightScopes = await preflightResolveMailScopes(
     db,
     input,
     actor,
@@ -2856,7 +2879,12 @@ export async function resolveMail(
         parties,
       });
       if (disposed) {
-        if (!moneyLockCoversScopes(tdb, [`email:${disposed.emailId}`]))
+        if (
+          !moneyLockCoversScopes(
+            tdb,
+            resolveMailScopes(disposed.emailId, actor.runId),
+          )
+        )
           throw new MoneyScopeStaleError();
         await assertNoMemberDistinctForStandaloneCompletion(tdb, disposed);
         // A model's disposed negative is not yet the member's reviewed decision.
@@ -2900,7 +2928,9 @@ export async function resolveMail(
               : undefined,
       },
     );
-    if (!moneyLockCoversScopes(tdb, [`email:${mail.emailId}`]))
+    if (
+      !moneyLockCoversScopes(tdb, resolveMailScopes(mail.emailId, actor.runId))
+    )
       throw new MoneyScopeStaleError();
     if (mail.rawChecksum !== input.checksum)
       throw createAppError(
@@ -2917,17 +2947,22 @@ export async function resolveMail(
       disposition.kind === "linked"
         ? null
         : await readPurchaseLinkResolutionHistory(tdb, mail, disposition);
-    const reopenedAgentLink =
+    let reopenedAgentLink = false;
+    if (
       !importRunId &&
       disposition.kind === "unresolved" &&
       history !== null &&
-      (await reopenAmbiguousAgentLink(tdb, {
+      canReopenAmbiguousAgentLinkInput(input)
+    ) {
+      if (!hasExclusiveMoneyLock(tdb)) throw new MoneyScopeStaleError();
+      reopenedAgentLink = await reopenAmbiguousAgentLink(tdb, {
         mail,
         expected: input.expected,
         disposition,
         actor,
         history,
-      }));
+      });
+    }
     if (!importRunId)
       await assertStandaloneResolvable(tdb, {
         mail,
@@ -3262,7 +3297,7 @@ export async function resolveMail(
   };
   const settled = await runResolveWithLock(
     db,
-    preflightEmailId,
+    preflightScopes,
     disposition.kind,
     ({ waitMs, holdMs, joined }) => {
       times.lockWaitMs = waitMs;

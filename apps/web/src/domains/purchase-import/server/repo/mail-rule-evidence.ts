@@ -412,8 +412,14 @@ export const retainedTrackingLinks = (
  * (Emails retained before keys existed, or changed since) are computed and
  * stored here, so existing Emails backfill as they are claimed or rechecked.
  */
-export async function readEmailMailKeys(db: Database, mail: KeyedMail) {
-  const evidence = (await readMailEvidenceForMails(db, [mail])).get(mail.id);
+export async function readEmailMailKeys(
+  db: Database,
+  mail: KeyedMail,
+  options?: { persist?: boolean },
+) {
+  const evidence = (await readMailEvidenceForMails(db, [mail], options)).get(
+    mail.id,
+  );
   if (!evidence) throw new Error("Mail evidence was not read");
   return evidence;
 }
@@ -515,9 +521,11 @@ export async function readEmailMailKeysForMails(
 async function readMailEvidenceForMails(
   db: Database,
   mails: readonly KeyedMail[],
+  options?: { persist?: boolean },
 ): Promise<
   Map<string, MailKeys & { structuredSignals: EmailStructuredSignals }>
 > {
+  const persist = options?.persist ?? true;
   const keys = new Map<
     string,
     MailKeys & { structuredSignals: EmailStructuredSignals }
@@ -570,6 +578,10 @@ async function readMailEvidenceForMails(
         ...(computed.structuredSignals.resolvedTracking ?? []),
       ];
       computed.structuredSignals.resolvedTracking = merged.slice(0, 50);
+    }
+    if (!persist) {
+      keys.set(mail.id, computed);
+      continue;
     }
     await withTransactionOn(db, async (tx) => {
       const updatedRows = await tx

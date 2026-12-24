@@ -1324,7 +1324,10 @@ async function preflightEvidenceWriteAdmission(
     const candidates = await readKeyedOrderTargets(db, {
       ledgerPartyId: partyId,
       vendorId: current.vendorUuid,
-      orderKeys: (await readEmailMailKeys(db, hydrated)).orderKeys,
+      // Derive in-memory only during preflight; persist strictly inside the
+      // locked `withEmailEvidenceWrite` transaction.
+      orderKeys: (await readEmailMailKeys(db, hydrated, { persist: false }))
+        .orderKeys,
     });
     if (
       !candidates.some(
