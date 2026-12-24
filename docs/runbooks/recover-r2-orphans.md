@@ -22,9 +22,11 @@ Recovery is a bucket listing, not a query:
    - `cubby/upc-images/*` (cached UPC thumbnails referenced by `UpcLookupCache`)
    - `vendors/*` (legacy vendor logos — active ones are tracked in `Image`;
      new vendor logos write under `cubby/images/*`)
-   - `order-mail-content/*`, `order-mail-attachment/*`, and
-     `shipment-source-capture/*` (internal blobs kept outside `cubby/` so they
-     do not trigger R2 event notifications or AI Search)
+   - `ai-response-cache/*`, `order-mail-content/*`, `order-mail-attachment/*`,
+     and `shipment-source-capture/*` (internal blobs kept outside `cubby/` so
+     they do not trigger R2 event notifications or AI Search;
+     `ai-response-cache/*` holds immutable versioned blobs referenced by
+     `AiResponseCacheDurableObject` SQLite pointers)
 
 The fastest existence check for one key is `curl -I $R2_PUBLIC_URL/<key>` — 200
 means the object is still there.

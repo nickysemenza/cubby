@@ -3,28 +3,77 @@ import CubbyKit
 import Foundation
 import Observation
 
-/// Row counts from `dashboard.counts`, loaded once per host. `nil` while loading or on
-/// failure, so a Browse row shows nothing on the right rather than a stale or fabricated number.
+/// Row counts from `dashboard.counts`, loaded once per host and shared across the app shell
+/// (Browse, Today, macOS sidebar). `nil` while loading or on failure, so a Browse row shows
+/// nothing on the right rather than a stale or fabricated number.
 @Observable
 package final class BrowseCountsModel {
     package private(set) var counts: EntityCounts?
     private var requestedHost: String?
+    @ObservationIgnored private var inFlight: (host: String, task: Task<Void, Never>)?
+    @ObservationIgnored private var generation = 0
 
     package init() {}
 
+    /// True when no load has completed or started for `host`.
+    package func needsLoad(for host: String) -> Bool {
+        requestedHost != host
+    }
+
     package func load(client: CubbyClient, host: String, force: Bool = false) async {
-        guard force || requestedHost != host else { return }
+        if !force {
+            if let active = inFlight, active.host == host {
+                await active.task.value
+                return
+            }
+            if requestedHost == host { return }
+        }
+        inFlight?.task.cancel()
+        generation += 1
+        let current = generation
         requestedHost = host
-        do {
-            let loaded = try await client.entityCounts()
-            guard requestedHost == host else { return }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let loaded = try await client.entityCounts()
+                guard generation == current, requestedHost == host else { return }
+                counts = loaded
+            } catch {
+                guard !error.isCancellation, generation == current, requestedHost == host else { return }
+                requestedHost = nil
+                counts = nil
+                Diagnostics.report(error, context: "browse.counts")
+            }
+            if generation == current { inFlight = nil }
+        }
+        inFlight = (host, task)
+        await task.value
+    }
+
+    /// Applies a `dashboard.counts` outcome fetched inside a batched launch read.
+    package func apply(_ result: Result<EntityCounts, any Error>, host: String) {
+        inFlight?.task.cancel()
+        inFlight = nil
+        generation += 1
+        switch result {
+        case .success(let loaded):
+            requestedHost = host
             counts = loaded
-        } catch {
-            guard requestedHost == host else { return }
+        case .failure(let error):
+            guard !error.isCancellation else { return }
             requestedHost = nil
             counts = nil
             Diagnostics.report(error, context: "browse.counts")
         }
+    }
+
+    /// Drops cached counts on sign-out so a later session starts clean.
+    package func reset() {
+        inFlight?.task.cancel()
+        inFlight = nil
+        generation += 1
+        requestedHost = nil
+        counts = nil
     }
 
     package func count(for key: EntityKey) -> Int? {

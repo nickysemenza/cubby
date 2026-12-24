@@ -54,6 +54,7 @@ import {
   placeProduct,
   productGroupAnswerHash,
   productGroupPorts,
+  regroupProducts,
   type ProductGroupPorts,
 } from "./product-groups";
 
@@ -777,6 +778,49 @@ describe("product groups", () => {
     expect(await productGroupPorts.split(ctx.db, set, null)).toEqual({
       split: value,
       answerHash,
+    });
+  });
+
+  it("narrows regroupProducts loads for brandIds and productIds filters", async () => {
+    const { brandId, small } = await three();
+    const otherBrand = await brand("Fennwick");
+    await item("Fennwick Twine, 4 oz", otherBrand);
+    await item("Fennwick Twine, 8 oz", otherBrand);
+
+    const byBrand = await regroupProducts(
+      ctx.db,
+      ctx.actor,
+      { dryRun: true, batchSize: 50, brandIds: [otherBrand] },
+      byItemName,
+    );
+    expect(byBrand.scanned).toBe(2);
+    expect(byBrand.remaining).toBe(0);
+
+    const byProduct = await regroupProducts(
+      ctx.db,
+      ctx.actor,
+      { dryRun: true, batchSize: 50, productIds: [small.id] },
+      byItemName,
+    );
+    // Compares the target against its own brand's peers only.
+    expect(byProduct.scanned).toBe(3);
+    expect(byProduct.remaining).toBe(0);
+
+    const filteredOut = await regroupProducts(
+      ctx.db,
+      ctx.actor,
+      {
+        dryRun: true,
+        batchSize: 50,
+        brandIds: [brandId < otherBrand ? brandId : otherBrand],
+        afterBrandId: brandId < otherBrand ? otherBrand : brandId,
+      },
+      byItemName,
+    );
+    expect(filteredOut).toMatchObject({
+      scanned: 0,
+      remaining: 0,
+      nextAfterBrandId: null,
     });
   });
 });

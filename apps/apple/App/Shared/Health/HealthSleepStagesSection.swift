@@ -43,11 +43,15 @@ final class HealthSleepStagesModel {
     }
 
     /// `member` nil reads the signed-in member, as `health.status` does.
-    func load(member: LedgerPartyShortcode?, client: CubbyClient, now: Date = .now) async {
+    func load(
+        member: LedgerPartyShortcode?, client: CubbyClient, forceRefreshCatalog: Bool = false,
+        now: Date = .now
+    ) async {
         generation += 1
         let current = generation
         do {
-            let catalog = try await client.plotCatalog(HealthScope(member: member))
+            let catalog = try await client.cachedPlotCatalog(
+                HealthScope(member: member), forceRefresh: forceRefreshCatalog)
             try Task.checkCancellation()
             guard current == generation else { return }
             guard catalog.healthAuthorized, catalog.metrics.contains(where: { $0.id == .healthSleepStages }),

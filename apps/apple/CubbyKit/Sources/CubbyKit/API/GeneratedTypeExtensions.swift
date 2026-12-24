@@ -197,6 +197,10 @@ extension CubbyClient {
 public struct EntityCounts: Sendable, Equatable {
     let fields: [String: JSONValue]
 
+    public init(fields: [String: JSONValue]) {
+        self.fields = fields
+    }
+
     public func count(for key: EntityKey) -> Int? {
         if key == .usdaFood, fields["usdaFoodsAvailable"] != .bool(true) { return nil }
         let field = key == .usdaFood ? "usdaFoods" : key.rawValue

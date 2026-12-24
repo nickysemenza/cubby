@@ -1864,4 +1864,59 @@ describe("coordinator idle settlement", () => {
     ]);
     expect(paid403BalanceEmpty.fundingUnavailable).toBe("op-funding-check");
   });
+
+  it("requests a page checkpoint at 16 remote service calls and clears idle ephemeral memory", async () => {
+    const runId = crypto.randomUUID();
+    const stub = env.PURCHASE_IMPORT_RUN.getByName(
+      importRunAgentIdentity(runId, "purchase_repair"),
+    );
+    await runInDurableObject(stub, async (instance, state) => {
+      const host = instance as unknown as {
+        agent?: Promise<PurchaseImportRunAgent>;
+        agentServices?: Promise<unknown>;
+        settledRepairSignals: () => Promise<unknown[]>;
+        sendsOut: () => boolean;
+        turns: { checkpointRequested: boolean };
+      };
+      host.settledRepairSignals = async () => [];
+      const releaseIdleMemory = vi.fn();
+      const fakeAgent = fromPartial<PurchaseImportRunAgent>({
+        __unsafe_ensureInitialized: async () => {},
+        alarm: async () => {},
+        waitUntilParked: async () => {
+          for (let i = 0; i < 15; i += 1) expect(host.sendsOut()).toBe(true);
+          expect(host.turns.checkpointRequested).toBe(false);
+          // The 16th remote call still runs remotely and requests a clean checkpoint
+          // before the next model turn so the page does not spill into local executor loads.
+          expect(host.sendsOut()).toBe(true);
+          expect(host.turns.checkpointRequested).toBe(true);
+          return { active: false };
+        },
+        settleIdleRun: async () => {},
+        flushTracing: async () => {},
+        releaseIdleMemory,
+      });
+      host.agent = Promise.resolve(fakeAgent);
+      host.agentServices = Promise.resolve(
+        fromPartial({
+          checkCoordinatorAndFenceDispatch: async () => ({ retired: false }),
+          fenceDispatch: async () => {},
+          runServicesFor: () =>
+            fromPartial({
+              coordinatorRetired: async () => false,
+              settledRepairSignals: async () => [],
+            }),
+        }),
+      );
+      const outcome = await instance.work({
+        mode: "run_actor",
+        token: "claim-checkpoint",
+        generation: "gen-checkpoint",
+        sendBefore: Date.now() + 60_000,
+      });
+      expect(outcome).toEqual({ state: "idle" });
+      expect(releaseIdleMemory).toHaveBeenCalledTimes(1);
+      await state.storage.deleteAlarm();
+    });
+  });
 });

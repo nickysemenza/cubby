@@ -69,6 +69,20 @@ final class TodayModel {
         _ = await (tasks, meals, events)
     }
 
+    /// Applies task-briefing and calendar-event outcomes fetched together in a launch `batch~`.
+    func applyBatched(
+        tasks tasksResult: Result<EntityReportOut, any Error>,
+        events eventsResult: Result<[CalendarEntry], any Error>,
+        calendarDay: EpochDay
+    ) {
+        if eventsDay != calendarDay {
+            events.reset()
+            eventsDay = calendarDay
+        }
+        tasks.apply(tasksResult)
+        events.apply(eventsResult)
+    }
+
     func refreshTasks() async {
         await tasks.refresh { [client] in try await client.todayBriefing() }
     }

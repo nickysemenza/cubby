@@ -34,6 +34,21 @@ final class TodayNeedsYouModel {
     var showsAlertsOrStatus: Bool { digest == nil || error != nil || (badgeCount ?? 0) > 0 }
     var hasMissingFacts: Bool { (digest?.missingFactCount ?? 0) > 0 }
 
+    func apply(_ result: Result<NeedsYouListResponse, any Error>) {
+        revision += 1
+        isRefreshing = false
+        loadingMore = false
+        switch result {
+        case .success(let page):
+            digest = page
+            groups = page.groups
+            error = nil
+        case .failure(let error):
+            guard !error.isCancellation else { return }
+            report(error)
+        }
+    }
+
     func refresh() async {
         isRefreshing = true
         revision += 1

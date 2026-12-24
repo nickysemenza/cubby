@@ -81,6 +81,26 @@ package final class RetainedLoad<Value> {
         return published
     }
 
+    /// Publishes an already-settled outcome (e.g. from a batched launch read) with the same
+    /// retained-value and diagnostic semantics as `refresh(_:)`.
+    package func apply(_ result: Result<Value, any Error>) {
+        supersede()
+        isLoading = false
+        switch result {
+        case .success(let loaded):
+            state = .loaded(loaded)
+            refreshError = nil
+        case .failure(let error):
+            guard !error.isCancellation else { return }
+            if value == nil {
+                state = .failed(error.userMessage)
+            } else {
+                refreshError = error.userMessage
+            }
+            Diagnostics.report(error, context: context)
+        }
+    }
+
     private func supersede() {
         request?.cancel()
         request = nil

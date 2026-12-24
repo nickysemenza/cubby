@@ -8,6 +8,7 @@ import { entityGraphInputSchema } from "@cubby/schemas/entity-graph";
 import { shortcodeEntities } from "@cubby/schemas/entity-roster";
 import { fieldExplanationInput } from "@cubby/schemas/field-explanation";
 import { anyShortcodeSchema } from "@cubby/schemas/identifiers";
+import { mailCoverageInput } from "@cubby/schemas/mail-coverage";
 import {
   mcpUsdaFoodListItemOut,
   recipeAvailabilityMcpOut,
@@ -63,6 +64,7 @@ import { mealContract } from "~/domains/meal/meal.contract";
 import { photoImportContract } from "~/domains/photo-import/photo-import.contract";
 import { plotContract } from "~/domains/plot/plot.contract";
 import { productContract } from "~/domains/product/product.contract";
+import { purchaseImportContract } from "~/domains/purchase-import/purchase-import.contract";
 import {
   recipeContract,
   recipeAvailabilityContract,
@@ -499,6 +501,32 @@ export const MCP_ACTION_OVERRIDES = {
   "photoImport.runContext": mcpActionOverride(
     photoImportContract.ops.runContext,
     { page: { items: "images" } },
+  ),
+  "purchaseImport.mailCoverage": mcpActionOverride(
+    purchaseImportContract.ops.mailCoverage,
+    {
+      input: z.strictObject({
+        mailboxId: mailCoverageInput.shape.mailboxId,
+        vendorId: mailCoverageInput.shape.vendorId,
+        view: mailCoverageInput.shape.view,
+        state: mailCoverageInput.shape.state,
+        search: mailCoverageInput.shape.search,
+        include: mailCoverageInput.shape.include,
+        detailLimit: z.number().int().min(0).max(50).default(25),
+        offset: z.number().int().min(0).default(0),
+        limit: z.number().int().min(1).max(100).default(25),
+      }),
+      mapInput: ({ include, detailLimit, offset, limit, ...filters }) => ({
+        ...filters,
+        // Omit bulky secondary sections by default on MCP so coverage reads
+        // stay well under the 100 KB response cap; summary reports full counts.
+        include: include ?? [],
+        detailLimit,
+        offset,
+        limit,
+      }),
+      page: { items: "rows", fullRows: true },
+    },
   ),
   "run.aiUsage": mcpActionOverride(runContract.ops.aiUsage, {
     page: { items: "records" },

@@ -94,6 +94,19 @@ extension PhotoLibraryStatus {
         case .indeterminate, .determinate, .warning: true
         }
     }
+
+    /// Coarse toolbar-visibility check that avoids observing fast-ticking counters (`library.count`,
+    /// `library.scannedCount`, `library.checked`, `matches.coverage`) so `CubbyPhotoPicker`'s
+    /// toolbar is not re-evaluated on every photo-library progress tick (CUBBY-APPLE-3E).
+    @MainActor static func showsRingLive(_ appModel: AppModel) -> Bool {
+        let library = appModel.photoLibrary
+        let matches = appModel.photoMatches
+        if matches.error != nil { return true }
+        if !library.isParticipating { return false }
+        if library.isLoadingLibrary { return true }
+        if !matches.hasIndex && matches.isLoading { return true }
+        return !appModel.backgroundActivity.slice(BackgroundActivity.Kind.photoLibrary).isEmpty
+    }
 }
 
 extension PhotoLibraryStages {
@@ -154,7 +167,9 @@ struct PhotoLibraryStatusRing: View {
         .accessibilityLabel(status.text ?? "Photo library status")
         .accessibilityValue(status.detail)
         .accessibilityIdentifier("photos.status")
-        .help(status.text ?? status.detail)
+        // Keep the tooltip on the coarser `status.text` rather than `status.detail` so macOS
+        // `NSToolbarItem` does not re-layout on every photo-count tick (CUBBY-APPLE-3E).
+        .help(status.text ?? "Photo library status")
         .popover(isPresented: $showsDetails) {
             PhotoLibraryStatusPopover()
                 .presentationCompactAdaptation(.popover)

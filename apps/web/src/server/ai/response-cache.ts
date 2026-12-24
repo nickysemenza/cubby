@@ -1,3 +1,4 @@
+import type { R2Bucket } from "@cloudflare/workers-types";
 import {
   type AiAvoidedUsage,
   aiAvoidedUsageSchema,
@@ -8,7 +9,7 @@ import { z } from "zod";
 
 import type { UnparsedError } from "~/lib/error-utils";
 import type { AiChatRequest } from "~/server/ai/policy/feature-identity";
-import { getAiResponseCacheNamespace } from "~/server/cf-env";
+import { getAiResponseCacheNamespace, getMediaBucket } from "~/server/cf-env";
 import { inWorkContext, WorkDeferredError } from "~/server/errors/work-errors";
 import {
   call,
@@ -39,6 +40,157 @@ const MAX_VALUE_BYTES = 16_000_000;
 const MAX_LOCAL_ENTRIES = 512;
 // Holds one answer at MAX_VALUE_BYTES: UTF-8 never has fewer bytes than UTF-16 units.
 const MAX_UNWRITTEN_CHARS = 16_000_000;
+/**
+ * Payloads above 32 KiB offload to immutable versioned R2 blobs under
+ * `ai-response-cache/` (outside `cubby/` so they never trigger media R2 events
+ * or AI Search; listed in `docs/runbooks/recover-r2-orphans.md`), leaving only
+ * a compact `r2:<key>:<sha256>` pointer in DO SQLite.
+ */
+export const AI_RESPONSE_CACHE_R2_PREFIX = "ai-response-cache";
+export const R2_OFFLOAD_THRESHOLD_BYTES = 32 * 1024;
+const R2_POINTER_PREFIX = "r2:";
+const R2_POINTER_PATTERN =
+  /^r2:(ai-response-cache\/[A-Za-z0-9._/-]+):([0-9a-f]{64})$/u;
+
+const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder();
+
+export function parseR2CachePointer(
+  value: string,
+): { key: string; sha256: string } | null {
+  if (!value.startsWith(R2_POINTER_PREFIX)) return null;
+  const match = R2_POINTER_PATTERN.exec(value);
+  if (!match) return null;
+  const key = match[1]!;
+  if (key.split("/").includes("..")) return null;
+  return { key, sha256: match[2]! };
+}
+
+class R2CacheRetrievalError extends Error {
+  override name = "R2CacheRetrievalError";
+}
+
+function r2ReadBucket(): R2Bucket | undefined {
+  const bucket = getMediaBucket() as R2Bucket | undefined;
+  return bucket && typeof bucket.get === "function" ? bucket : undefined;
+}
+
+function r2OffloadBucket(): R2Bucket | undefined {
+  if (!getAiResponseCacheNamespace()) return undefined;
+  const bucket = getMediaBucket() as R2Bucket | undefined;
+  return bucket &&
+    typeof bucket.put === "function" &&
+    typeof bucket.get === "function" &&
+    typeof bucket.head === "function"
+    ? bucket
+    : undefined;
+}
+
+async function uploadR2CacheBlob(
+  bucket: R2Bucket,
+  cacheKey: string,
+  bytes: Uint8Array,
+): Promise<{ pointer: string; objectKey: string }> {
+  const sha256 = await sha256Hex(bytes);
+  const objectKey = `${AI_RESPONSE_CACHE_R2_PREFIX}/${cacheKey}/${crypto.randomUUID()}.json`;
+  const uploaded = await bucket.put(objectKey, bytes, {
+    httpMetadata: { contentType: "application/json; charset=utf-8" },
+    sha256,
+    customMetadata: { cacheKey, sha256 },
+  });
+  if (!uploaded || uploaded.size !== bytes.byteLength) {
+    throw new Error(
+      `R2 upload verification failed for AI response cache key ${objectKey}.`,
+    );
+  }
+  const verified = await bucket.head(objectKey);
+  if (!verified || verified.size !== bytes.byteLength) {
+    throw new Error(
+      `R2 head verification failed for AI response cache key ${objectKey}.`,
+    );
+  }
+  return {
+    pointer: `${R2_POINTER_PREFIX}${objectKey}:${sha256}`,
+    objectKey,
+  };
+}
+
+async function resolveStoredValue(stored: string): Promise<string> {
+  if (!stored.startsWith(R2_POINTER_PREFIX)) return stored;
+  const pointer = parseR2CachePointer(stored);
+  if (!pointer) {
+    throw new R2CacheRetrievalError(
+      "Malformed R2 pointer stored in AI response cache.",
+    );
+  }
+  const bucket = r2ReadBucket();
+  if (!bucket) {
+    throw new R2CacheRetrievalError(
+      `MEDIA_BUCKET is unavailable to read offloaded AI response cache blob ${pointer.key}.`,
+    );
+  }
+  let object: Awaited<ReturnType<R2Bucket["get"]>>;
+  try {
+    object = await bucket.get(pointer.key);
+  } catch (error) {
+    throw new R2CacheRetrievalError(
+      `Failed to read offloaded AI response cache blob ${pointer.key}.`,
+      { cause: error },
+    );
+  }
+  if (!object) {
+    throw new R2CacheRetrievalError(
+      `Offloaded AI response cache blob is unavailable: ${pointer.key}.`,
+    );
+  }
+  let bytes: Uint8Array;
+  try {
+    bytes = new Uint8Array(await object.arrayBuffer());
+  } catch (error) {
+    throw new R2CacheRetrievalError(
+      `Failed to read body of offloaded AI response cache blob ${pointer.key}.`,
+      { cause: error },
+    );
+  }
+  const actualSha256 = await sha256Hex(bytes);
+  if (actualSha256 !== pointer.sha256) {
+    throw new R2CacheRetrievalError(
+      `Checksum mismatch for offloaded AI response cache blob ${pointer.key}.`,
+    );
+  }
+  return utf8Decoder.decode(bytes);
+}
+
+async function prepareStoredPayload(
+  cacheKey: string,
+  value: string,
+  bytes?: Uint8Array,
+): Promise<{
+  storedValue: string;
+  uploaded?: { bucket: R2Bucket; objectKey: string };
+}> {
+  const encoded = bytes ?? utf8Encoder.encode(value);
+  if (encoded.byteLength <= R2_OFFLOAD_THRESHOLD_BYTES) {
+    return { storedValue: value };
+  }
+  const bucket = r2OffloadBucket();
+  if (!bucket) {
+    return { storedValue: value };
+  }
+  const { pointer, objectKey } = await uploadR2CacheBlob(
+    bucket,
+    cacheKey,
+    encoded,
+  );
+  return { storedValue: pointer, uploaded: { bucket, objectKey } };
+}
+
+async function deleteUncommittedBlob(
+  uploaded: { bucket: R2Bucket; objectKey: string } | undefined,
+): Promise<void> {
+  if (!uploaded || typeof uploaded.bucket.delete !== "function") return;
+  await uploaded.bucket.delete(uploaded.objectKey).catch(() => undefined);
+}
 
 export type ApplicationCacheStatus = "hit" | "miss" | "none";
 const jsonSchema = z.json();
@@ -346,19 +498,40 @@ export async function withAiResponseCache<T>(args: {
                 value: result,
                 usage: usage.length ? sumUsage(usage) : null,
               });
-          const bytes = new TextEncoder().encode(value).byteLength;
+          const encoded = utf8Encoder.encode(value);
+          const bytes = encoded.byteLength;
           if (bytes > MAX_VALUE_BYTES)
             throw new Error(
               `AI answer ${key} is ${bytes} bytes, above the ${MAX_VALUE_BYTES}-byte response cache bound; it was not stored.`,
             );
-          return { result, value, kept };
+          return { result, value, encoded, kept };
         });
-        yield* call(() => store.publish(key, token, answer.value)).pipe(
+        const prepared = yield* call(() =>
+          prepareStoredPayload(key, answer.value, answer.encoded),
+        ).pipe(
+          Effect.mapError(({ thrown }) => {
+            log.error("r2 upload failed", { error: thrown });
+            keepUnwritten(key, token, answer.value);
+            return new Deferral(
+              "The AI answer could not be offloaded to R2; a retry in this Worker writes it without another model call.",
+              thrown,
+            );
+          }),
+        );
+        let claimExpired = false;
+        yield* call(() => store.publish(key, token, prepared.storedValue)).pipe(
           Effect.retry(
             Schedule.recurs(PUBLISH_ATTEMPTS - 1).pipe(
               Schedule.addDelay(({ attempt }) => Effect.succeed(250 * attempt)),
             ),
           ),
+          Effect.tap((written) => {
+            if (written) return Effect.void;
+            claimExpired = true;
+            return Effect.promise(() =>
+              deleteUncommittedBlob(prepared.uploaded),
+            );
+          }),
           Effect.filterOrFail(
             (written) => written,
             () =>
@@ -370,7 +543,14 @@ export async function withAiResponseCache<T>(args: {
           ),
           Effect.mapError(({ thrown }) => {
             log.error("publish failed", { error: thrown });
-            keepUnwritten(key, token, answer.value);
+            // Keep the verified pointer only when publish threw (the blob was
+            // not deleted); on claim expiry the uncommitted blob was deleted.
+            keepUnwritten(
+              key,
+              token,
+              answer.value,
+              claimExpired ? undefined : prepared.storedValue,
+            );
             return new Deferral(
               "The AI answer was not written to the response cache; a retry in this Worker writes it without another model call.",
               thrown,
@@ -411,10 +591,23 @@ export async function withAiResponseCache<T>(args: {
         }),
       );
       if (claim.kind === "hit") {
+        // An unavailable retained R2 blob is a retrieval failure and must NEVER
+        // fall through to a forced claim or paid regeneration.
+        const resolved = yield* call(() =>
+          resolveStoredValue(claim.value),
+        ).pipe(
+          Effect.mapError(({ thrown }) => {
+            log.error("r2 cache retrieval failed", { error: thrown });
+            return new Deferral(
+              "The retained AI response cache value is temporarily unavailable; no uncached model call was placed.",
+              thrown,
+            );
+          }),
+        );
         let result: T;
         let avoided: AiAvoidedUsage | null;
         try {
-          const entry = readEntry(claim.value);
+          const entry = readEntry(resolved);
           avoided = entry.usage;
           result = args.validate(entry.value);
         } catch (error) {
@@ -493,7 +686,10 @@ class Deferral implements Rejection {
  * Answers whose write failed, by key. A later call in this isolate writes
  * one instead of paying again; another isolate or a restart cannot see it.
  */
-const unwritten = new Map<string, { token: string; value: string }>();
+const unwritten = new Map<
+  string,
+  { token: string; value: string; storedValue?: string }
+>();
 let unwrittenChars = 0;
 
 function dropUnwritten(key: string) {
@@ -503,9 +699,14 @@ function dropUnwritten(key: string) {
   unwrittenChars -= kept.value.length;
 }
 
-function keepUnwritten(key: string, token: string, value: string) {
+function keepUnwritten(
+  key: string,
+  token: string,
+  value: string,
+  storedValue?: string,
+) {
   dropUnwritten(key);
-  unwritten.set(key, { token, value });
+  unwritten.set(key, { token, value, storedValue });
   unwrittenChars += value.length;
   // Oldest first, within the entry bound and about 32 MB of UTF-16.
   while (
@@ -518,7 +719,12 @@ function keepUnwritten(key: string, token: string, value: string) {
 function keptAnswer<T>(
   key: string,
   validate: (value: JsonValue) => T,
-): { result: T; value: string; avoided: AiAvoidedUsage | null } | null {
+): {
+  result: T;
+  value: string;
+  storedValue?: string;
+  avoided: AiAvoidedUsage | null;
+} | null {
   const kept = unwritten.get(key);
   if (!kept) return null;
   try {
@@ -526,6 +732,7 @@ function keptAnswer<T>(
     return {
       result: validate(entry.value),
       value: kept.value,
+      storedValue: kept.storedValue,
       avoided: entry.usage,
     };
   } catch (error) {
@@ -545,8 +752,16 @@ async function publishUnwritten<T>(
   const token = unwritten.get(key)?.token;
   const kept = token ? keptAnswer(key, validate) : null;
   if (!token || !kept) return null;
+  let uploaded: { bucket: R2Bucket; objectKey: string } | undefined;
   try {
-    if (!(await store.publish(key, token, kept.value))) return null;
+    const prepared = kept.storedValue
+      ? { storedValue: kept.storedValue }
+      : await prepareStoredPayload(key, kept.value);
+    uploaded = prepared.uploaded;
+    if (!(await store.publish(key, token, prepared.storedValue))) {
+      await deleteUncommittedBlob(uploaded);
+      return null;
+    }
   } catch (error) {
     // SILENT: The normal claim path retries the write once it reclaims the key.
     log.error("kept answer publish failed", { error });

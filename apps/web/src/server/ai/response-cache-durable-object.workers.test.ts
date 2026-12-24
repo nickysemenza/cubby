@@ -5,8 +5,15 @@ import { z } from "zod";
 
 import { sleep } from "~/lib/retry";
 import { setCfEnv } from "~/server/cf-env";
+import { WorkDeferredError } from "~/server/errors/work-errors";
 
-import { withAiResponseCache } from "./response-cache";
+import {
+  AI_RESPONSE_CACHE_R2_PREFIX,
+  aiResponseCacheKey,
+  parseR2CachePointer,
+  R2_OFFLOAD_THRESHOLD_BYTES,
+  withAiResponseCache,
+} from "./response-cache";
 
 describe("AI response cache Durable Object", () => {
   it("shares one model result through the Worker cache client", async () => {
@@ -243,5 +250,211 @@ describe("AI response cache Durable Object", () => {
       kind: "hit",
       value: "fresh",
     });
+  });
+
+  it("offloads large responses to immutable R2 blobs while keeping small and legacy chunked rows readable", async () => {
+    setCfEnv(env);
+    try {
+      const validate = z.object({ choice: z.string() }).parse;
+      const makeInput = (state: string) => ({
+        feature: "test-r2",
+        model: "test-model",
+        promptVersion: "1",
+        input: {
+          state,
+          questions: {
+            selection: {
+              type: "choice" as const,
+              instructions: "Choose one.",
+              criteria: { c0: "one" },
+            },
+          },
+        },
+      });
+
+      // 1. Small response stays inline in DO SQLite.
+      const smallInput = makeInput(`small-${crypto.randomUUID()}`);
+      const smallKey = await aiResponseCacheKey(smallInput);
+      const smallShard = `shard-${parseInt(smallKey.slice(0, 2), 16) % 64}`;
+      expect(
+        await withAiResponseCache({
+          enabled: true,
+          keyInput: smallInput,
+          validate,
+          compute: async () => ({ choice: "tiny" }),
+        }),
+      ).toEqual({ choice: "tiny" });
+      await runInDurableObject(
+        env.AI_RESPONSE_CACHE.getByName(smallShard),
+        (_instance, state) => {
+          const [row] = state.storage.sql
+            .exec<{ value: string }>(
+              "SELECT value FROM responses WHERE key = ?",
+              smallKey,
+            )
+            .toArray();
+          expect(row?.value).not.toMatch(/^r2:/u);
+        },
+      );
+
+      // 2. Large response (> 32 KiB) offloads to R2 with a compact pointer in SQLite and zero chunks.
+      const largeInput = makeInput(`large-${crypto.randomUUID()}`);
+      const largeKey = await aiResponseCacheKey(largeInput);
+      const largeShard = `shard-${parseInt(largeKey.slice(0, 2), 16) % 64}`;
+      const largeText = "R".repeat(R2_OFFLOAD_THRESHOLD_BYTES + 4_096);
+      expect(
+        await withAiResponseCache({
+          enabled: true,
+          keyInput: largeInput,
+          validate,
+          compute: async () => ({ choice: largeText }),
+        }),
+      ).toEqual({ choice: largeText });
+
+      const shardStub = env.AI_RESPONSE_CACHE.getByName(largeShard);
+      const storedPointer = await runInDurableObject(
+        shardStub,
+        (_instance, state) => {
+          const [row] = state.storage.sql
+            .exec<{ value: string }>(
+              "SELECT value FROM responses WHERE key = ?",
+              largeKey,
+            )
+            .toArray();
+          const chunks = state.storage.sql
+            .exec("SELECT seq FROM response_chunks WHERE key = ?", largeKey)
+            .toArray();
+          expect(chunks).toEqual([]);
+          return row?.value ?? "";
+        },
+      );
+      const pointer = parseR2CachePointer(storedPointer);
+      expect(pointer).not.toBeNull();
+      expect(
+        pointer!.key.startsWith(`${AI_RESPONSE_CACHE_R2_PREFIX}/${largeKey}/`),
+      ).toBe(true);
+      expect(await env.MEDIA_BUCKET.head(pointer!.key)).not.toBeNull();
+
+      // Survives DO eviction and never triggers paid compute on cache hit.
+      await evictDurableObject(shardStub);
+      let computeCalls = 0;
+      expect(
+        await withAiResponseCache({
+          enabled: true,
+          keyInput: largeInput,
+          validate,
+          compute: async () => {
+            computeCalls += 1;
+            return { choice: "should-not-run" };
+          },
+        }),
+      ).toEqual({ choice: largeText });
+      expect(computeCalls).toBe(0);
+
+      // 3. Forced regeneration preserves prior R2 pointer on failure and swaps atomically on success.
+      await expect(
+        withAiResponseCache({
+          enabled: true,
+          keyInput: largeInput,
+          force: true,
+          validate,
+          compute: async () => {
+            throw new Error("forced regen boom");
+          },
+        }),
+      ).rejects.toThrow("forced regen boom");
+      expect(
+        await withAiResponseCache({
+          enabled: true,
+          keyInput: largeInput,
+          validate,
+          compute: async () => {
+            computeCalls += 1;
+            return { choice: "should-not-run" };
+          },
+        }),
+      ).toEqual({ choice: largeText });
+      expect(computeCalls).toBe(0);
+
+      const refreshedText = "S".repeat(R2_OFFLOAD_THRESHOLD_BYTES + 4_096);
+      expect(
+        await withAiResponseCache({
+          enabled: true,
+          keyInput: largeInput,
+          force: true,
+          validate,
+          compute: async () => ({ choice: refreshedText }),
+        }),
+      ).toEqual({ choice: refreshedText });
+
+      const newPointer = await runInDurableObject(
+        shardStub,
+        (_instance, state) => {
+          const [row] = state.storage.sql
+            .exec<{ value: string }>(
+              "SELECT value FROM responses WHERE key = ?",
+              largeKey,
+            )
+            .toArray();
+          return parseR2CachePointer(row?.value ?? "");
+        },
+      );
+      expect(newPointer).not.toBeNull();
+      expect(newPointer!.key).not.toBe(pointer!.key);
+
+      // 4. Unavailable R2 blob fails cleanly as WorkDeferredError without calling compute.
+      await env.MEDIA_BUCKET.delete(newPointer!.key);
+      await expect(
+        withAiResponseCache({
+          enabled: true,
+          keyInput: largeInput,
+          validate,
+          compute: async () => {
+            computeCalls += 1;
+            return { choice: "must-not-regenerate" };
+          },
+        }),
+      ).rejects.toBeInstanceOf(WorkDeferredError);
+      expect(computeCalls).toBe(0);
+
+      // 5. Legacy chunked row in DO SQLite remains 100% readable via withAiResponseCache.
+      const legacyInput = makeInput(`legacy-chunked-${crypto.randomUUID()}`);
+      const legacyKey = await aiResponseCacheKey(legacyInput);
+      const legacyShard = `shard-${parseInt(legacyKey.slice(0, 2), 16) % 64}`;
+      const legacyStub = env.AI_RESPONSE_CACHE.getByName(legacyShard);
+      const legacyChoice = "C".repeat(600_000);
+      const legacyClaim = await legacyStub.readOrClaim(legacyKey, false);
+      if (legacyClaim.kind !== "claimed") throw new Error("claim missing");
+      await legacyStub.publish(
+        legacyKey,
+        legacyClaim.token,
+        JSON.stringify({ choice: legacyChoice }),
+      );
+      await evictDurableObject(legacyStub);
+      expect(
+        await withAiResponseCache({
+          enabled: true,
+          keyInput: legacyInput,
+          validate,
+          compute: async () => {
+            computeCalls += 1;
+            return { choice: "should-not-run" };
+          },
+        }),
+      ).toEqual({ choice: legacyChoice });
+      expect(computeCalls).toBe(0);
+
+      // 6. Malformed R2 pointer is rejected synchronously by publish().
+      const badStub = env.AI_RESPONSE_CACHE.getByName(crypto.randomUUID());
+      const badClaim = await badStub.readOrClaim("bad-pointer", false);
+      if (badClaim.kind !== "claimed") throw new Error("claim missing");
+      await runInDurableObject(badStub, (instance) => {
+        expect(() =>
+          instance.publish("bad-pointer", badClaim.token, "r2:../escape:dead"),
+        ).toThrow("Invalid R2 pointer");
+      });
+    } finally {
+      setCfEnv(undefined);
+    }
   });
 });

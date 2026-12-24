@@ -112,24 +112,38 @@ export async function syncPhotoEmbeddings(
       photoVectorHash: string;
     }> = [];
 
-    for (const row of pending) {
-      try {
-        const [media, hash] = await Promise.all([
-          port.fetchRendition(row.key),
-          photoEmbeddingHash({
-            sha256: row.sha256,
-            model: config.model,
-            dimensions: config.dimensions,
-          }),
-        ]);
-        loaded.push({ row, media, photoVectorHash: hash });
-      } catch (error) {
-        log.warn("Skipping photo embedding rendition fetch failure", {
-          imageId: row.id,
-          key: row.key,
-          error: getErrorMessage(error),
+    const fetched = await Promise.all(
+      pending.map(async (row) => {
+        try {
+          const [media, hash] = await Promise.all([
+            port.fetchRendition(row.key),
+            photoEmbeddingHash({
+              sha256: row.sha256,
+              model: config.model,
+              dimensions: config.dimensions,
+            }),
+          ]);
+          return { ok: true as const, row, media, photoVectorHash: hash };
+        } catch (error) {
+          log.warn("Skipping photo embedding rendition fetch failure", {
+            imageId: row.id,
+            key: row.key,
+            error: getErrorMessage(error),
+          });
+          return { ok: false as const, id: row.id };
+        }
+      }),
+    );
+
+    for (const entry of fetched) {
+      if (entry.ok) {
+        loaded.push({
+          row: entry.row,
+          media: entry.media,
+          photoVectorHash: entry.photoVectorHash,
         });
-        failedIds.push(row.id);
+      } else {
+        failedIds.push(entry.id);
       }
     }
 

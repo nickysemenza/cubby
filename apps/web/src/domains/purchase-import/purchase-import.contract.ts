@@ -17,7 +17,7 @@ import {
   reviewEmailEvidenceOut,
 } from "@cubby/schemas/email-decision-review";
 import { runShortcode } from "@cubby/schemas/identifiers";
-import { mailCoverage } from "@cubby/schemas/mail-coverage";
+import { mailCoverage, mailCoverageInput } from "@cubby/schemas/mail-coverage";
 import {
   controlledMailImportInput,
   controlledMailImportOutput,
@@ -251,8 +251,8 @@ export const purchaseImportContract = defineContract(
     }),
     mailCoverage: query({
       description:
-        "Vendor-by-mailbox search coverage, local scanned/classified/retained Email counts, linked Purchases and unlinked Shop email orders for a scoped Gmail backfill. Local counts are not Gmail totals; absent search identities and unknown historical match totals remain explicit.",
-      input: z.strictObject({}),
+        "Vendor-by-mailbox search coverage, local scanned/classified/retained Email counts, linked Purchases and unlinked Shop email orders for a scoped Gmail backfill. Filter by mailboxId, vendorId, view, state or search; MCP pages rows by cursor/pageSize (sorted by urgency) and omits bulky secondary arrays unless requested via include, while always returning mailboxes, discovery and summary counts. Local counts are not Gmail totals; absent search identities and unknown historical match totals remain explicit.",
+      input: mailCoverageInput,
       output: mailCoverage,
       cache: {
         tags: [

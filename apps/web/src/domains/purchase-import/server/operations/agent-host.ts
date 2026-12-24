@@ -85,6 +85,13 @@ const serviceLog = createLogger("run-service");
  * sandbox for each of six turns.
  */
 const MAX_SENT_CALLS_PER_PAGE = 23;
+/**
+ * Request a clean page checkpoint before the next model turn once remote
+ * `PurchaseRunServices` calls reach this threshold, so multi-turn pages start a
+ * fresh Worker request instead of spilling past `MAX_SENT_CALLS_PER_PAGE` and
+ * permanently loading ~26 MiB of Cubby executor modules into the coordinator DO.
+ */
+const PAGE_CALL_CHECKPOINT_THRESHOLD = 16;
 
 const AGENT_IDENTITY_PREFIXES = new Set([
   "import-run",
@@ -360,6 +367,14 @@ class PurchaseImportRunAgentHost
 
   private sendsOut(): boolean {
     this.pageCalls += 1;
+    if (this.pageCalls === PAGE_CALL_CHECKPOINT_THRESHOLD) {
+      this.turns.stopSendingAt(0);
+      memoryCheckpoint(
+        "service.checkpoint",
+        { pageCalls: this.pageCalls },
+        parseImportRunAgentIdentity(this.ctx.id.name),
+      );
+    }
     if (this.pageCalls === MAX_SENT_CALLS_PER_PAGE + 1)
       serviceLog.warn("run service calls stay in the coordinator", {
         runId: this.runId(),
@@ -1173,6 +1188,7 @@ class PurchaseImportRunAgentHost
             await this.settleIdleUnderClaim(agent, page.signal);
           await this.clearAdmission(claim.token, wake?.at);
           if (wake?.at !== undefined) return { state: "waiting", at: wake.at };
+          agent.releaseIdleMemory?.();
           return { state: "idle" };
         } finally {
           if (this.agent) {
