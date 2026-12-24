@@ -2,12 +2,15 @@ import { expect, it } from "vite-plus/test";
 import { purchaseRepairContextMcpResult } from "@cubby/schemas/purchase-agent-services";
 import { itemizePurchaseRequest } from "@cubby/schemas/purchase-itemization";
 import { fromPartial } from "@total-typescript/shoehorn";
+import { runSubscriptionStructured } from "tooling/e2e/subscription-replay";
 import { z } from "zod";
 import { cubbyMcpExtension } from "~/domains/purchase-agent/server/service/cubby-mcp";
+import { conservationRefusal } from "~/domains/retailer-capture/server/policy/ai-receipt-extraction";
 import {
   checkStoredPage,
   ItemizationRefused,
 } from "~/domains/retailer-capture/server/policy/printed-order";
+import { BROWSER_ORDER_EXTRACTION_FEATURE } from "~/server/ai/policy/features";
 import { purchaseAgentToolCatalog } from "~/server/mcp/agent-tool-catalog";
 import {
   preload,
@@ -950,4 +953,113 @@ it
     });
   },
   300000,
+);
+
+const cellLayout = (text: string) =>
+  text.replace(/(?<=\S) (?=\(?-?\$\d)/gu, "\n").replaceAll("\n", "\r\n\r\n");
+
+it.runIf(subscription)(
+  "second reader extracts early-subtotal and normal receipts",
+  async () => {
+    if (process.env.CI) throw new Error("Local subscription only");
+    const runs = Number(process.env.CUBBY_SECOND_READER_RUNS ?? 1);
+    const earlyText = (id: string, extra = "") =>
+      `Order details\nOrder # ${id}\nOrder placed February 3, 2026\nPine mug $31.40\nOak tray $20.00\n${extra}Subtotal $66.00\nItem discount -$14.60\nShipping $9.99\nTaxes $0.00\nTotal $61.39 USD\nPayment method\nVisa ending in 4242 $61.39`;
+    const receipts = [
+      {
+        name: "early-row",
+        text: earlyText("SYN-801"),
+        subtotal: null,
+        discounts: [] as number[],
+        total: 61.39,
+      },
+      {
+        name: "early-free",
+        text: earlyText("SYN-802", "Elm coaster $0.00\nWillow tag $0.00\n"),
+        subtotal: null,
+        discounts: [] as number[],
+        total: 61.39,
+      },
+      {
+        name: "early-cell",
+        text: cellLayout(earlyText("SYN-803")),
+        subtotal: null,
+        discounts: [] as number[],
+        total: 61.39,
+      },
+      {
+        name: "real-discount",
+        text: "Order details\nOrder # SYN-804\nOrder placed February 3, 2026\nPine mug $36.00\nOak tray $30.00\nSubtotal $66.00\nPromo discount -$14.60\nShipping $9.99\nTaxes $0.00\nTotal $61.39 USD\nPayment method\nVisa ending in 4242 $61.39",
+        subtotal: 66,
+        discounts: [-14.6],
+        total: 61.39,
+      },
+      {
+        name: "several-discounts",
+        text: "Order details\nOrder # SYN-805\nOrder placed February 3, 2026\nBirch bowl $40.00\nMaple spoon $28.00\nSubtotal $68.00\nSpring sale -$10.00\nMember coupon -$4.50\nShipping $6.50\nTaxes $0.00\nTotal $60.00 USD\nPayment method\nVisa ending in 4242 $60.00",
+        subtotal: 68,
+        discounts: [-10, -4.5],
+        total: 60,
+      },
+      {
+        name: "no-discount",
+        text: "Order details\nOrder # SYN-806\nOrder placed February 3, 2026\nSpruce cup $24.00\nAlder plate $18.50\nSubtotal $42.50\nShipping $5.50\nTax $3.40\nTotal $51.40 USD\nPayment method\nVisa ending in 4242 $51.40",
+        subtotal: 42.5,
+        discounts: [] as number[],
+        total: 51.4,
+      },
+    ];
+    const failures: unknown[] = [];
+    for (const receipt of receipts) {
+      const request = BROWSER_ORDER_EXTRACTION_FEATURE.request({
+        pageUrl: `https://mail.example/receipt/${receipt.name}`,
+        title: "Your receipt from Synthetic Goods",
+        compactText: receipt.text,
+        tables: "",
+        readOn: "2026-02-04",
+        mail: true,
+      });
+      const prompt = [
+        ...request.systemPrompts,
+        "Return the extracted order directly as JSON matching the output schema. Do not call any tools.",
+        String(request.messages[0]?.content ?? ""),
+      ].join("\n\n");
+      for (let run = 1; run <= runs; run++) {
+        const { value: order, model } = await runSubscriptionStructured({
+          synthetic: true,
+          model: BROWSER_ORDER_EXTRACTION_FEATURE.model,
+          effort: BROWSER_ORDER_EXTRACTION_FEATURE.effort,
+          schema: BROWSER_ORDER_EXTRACTION_FEATURE.schema,
+          prompt,
+        });
+        const discounts = order.charges
+          .filter((c) => c.kind === "discount")
+          .map((c) => c.amount)
+          .toSorted((a, b) => a - b);
+        const conservation = conservationRefusal(order);
+        const ok =
+          conservation === null &&
+          order.subtotal === receipt.subtotal &&
+          order.total === receipt.total &&
+          JSON.stringify(discounts) === JSON.stringify(receipt.discounts);
+        const row = {
+          receipt: receipt.name,
+          run,
+          model,
+          subtotal: order.subtotal,
+          discounts,
+          charges: order.charges.map((c) => `${c.kind}:${c.amount}`),
+          lines: order.lines.map((l) => `${l.title}:${l.amount}`),
+          total: order.total,
+          conservation,
+          warnings: order.warnings,
+          ok,
+        };
+        console.log(JSON.stringify(row));
+        if (!ok) failures.push(row);
+      }
+    }
+    expect(failures).toEqual([]);
+  },
+  600_000,
 );
