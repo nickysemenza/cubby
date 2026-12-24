@@ -1,3 +1,4 @@
+import { recomputeRecipesForPriceAffectedProducts } from "~/domains/expense/server/repo/price-affected-recipes";
 import { financialTransactionContract } from "~/domains/finance/finance.contract";
 import { financialTransactionSourceOptions } from "~/domains/financial-transaction/server/repo/financial-transaction";
 import { acceptFinancialTransferPair } from "~/domains/financial-transaction/server/repo/financial-transfer-accept";
@@ -22,6 +23,7 @@ import {
   undoFinancialAmountRevision,
 } from "~/domains/purchase-money/server/repo/financial-revision";
 import { applyFinancialSettlementAllocation } from "~/domains/purchase-money/server/repo/financial-settlement-allocation";
+import { undoExpenseSplit } from "~/domains/purchase-money/server/repo/split-undo";
 import { merchantVendorInferenceFor } from "~/domains/vendor/server/repo/merchant-vendor-inference";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
@@ -64,6 +66,21 @@ export const financialTransactionHandlers = implementOperationDomain(
       undoFinancialAmountRevision(context.db, input, context.actorContext),
     undoDuplicateFold: (context, input) =>
       undoDuplicateFold(context.db, input, context.actorContext),
+    undoSplit: async (context, input) => {
+      const { priceAffectedProductIds, ...result } = await undoExpenseSplit(
+        context.db,
+        input,
+        context.actorContext,
+      );
+      if (priceAffectedProductIds.length > 0)
+        await recomputeRecipesForPriceAffectedProducts(
+          context.db,
+          context.services.recipeCosting,
+          priceAffectedProductIds,
+          "purchase.split",
+        );
+      return result;
+    },
     sourceOptions: (context) => financialTransactionSourceOptions(context.db),
     vendorInference: (context, input) =>
       merchantVendorInferenceFor(context.db, input.merchant),

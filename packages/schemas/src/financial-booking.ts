@@ -387,6 +387,20 @@ export type FinancialAmountRevisionUndoResult = z.infer<
   typeof financialAmountRevisionUndoResult
 >;
 
+/** The Expense one split replaced; its parts are named by the split's receipt. */
+export const expenseSplitUndoInput = z.strictObject({
+  expenseId: expenseShortcode.describe(
+    "The original Expense that was split, not one of its parts.",
+  ),
+});
+export type ExpenseSplitUndoInput = z.infer<typeof expenseSplitUndoInput>;
+
+export const expenseSplitUndoResult = z.object({
+  expenseId: expenseShortcode,
+  removedPartIds: z.array(expenseShortcode),
+  replayed: z.boolean(),
+});
+
 /** One fold of duplicate bank bookings into their order, named by its receipt. */
 export const duplicateFoldUndoInput = z.strictObject({
   purchaseId: purchaseShortcode,

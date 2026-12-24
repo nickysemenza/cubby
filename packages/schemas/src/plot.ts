@@ -183,6 +183,13 @@ export const plotMetricIdSchema = z.enum([
   "health.hrv",
   "health.exercise_minutes",
   "health.body_fat",
+  // Utilities (backed by daily meter readings)
+  "utility.electricity",
+  "utility.electricity_peak",
+  "utility.electricity_off_peak",
+  "utility.gas",
+  "utility.water",
+  "utility.sewer",
   // Shipments (evidence-backed timeline & transit percentiles)
   ...SHIPMENT_TIMING_METRICS.map(({ id }) => id),
   // System / AI
@@ -699,6 +706,35 @@ const ENTITY_PLOT_METRICS: readonly PlotMetricDescriptor[] =
 
 const LOGGED_NUTRITION_ELIGIBILITY =
   "Complete or fasting coaching days only. Partial and unlogged days stay blank. Replay covers up to 3,650 days.";
+const UTILITY_METRIC: Pick<
+  PlotMetricDescriptor,
+  | "source"
+  | "domain"
+  | "missingPolicy"
+  | "defaultAggregation"
+  | "defaultChart"
+  | "additive"
+  | "countNoun"
+  | "supportedGranularities"
+  | "supportedGroupBys"
+  | "supportedFilters"
+  | "requiresHealthAccess"
+  | "supportsCompare"
+> = {
+  source: "utility",
+  domain: "household",
+  missingPolicy: "gap",
+  defaultAggregation: "sum",
+  defaultChart: "bar",
+  additive: true,
+  countNoun: ["day", "days"],
+  supportedGranularities: ["day", "week", "month"],
+  supportedGroupBys: [],
+  supportedFilters: [],
+  requiresHealthAccess: false,
+  supportsCompare: true,
+};
+
 const SLEEP_WINDOW = {
   grain: "Sleep night",
   timeBasis: { basis: "health_day", label: "Wake date (18:00–18:00 local)" },
@@ -1001,6 +1037,58 @@ const RAW_PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     supportedFilters: MEMBER_FILTERS,
     requiresHealthAccess: true,
     supportsCompare: false,
+  },
+  // Utilities provider
+  {
+    id: "utility.electricity",
+    ...UTILITY_METRIC,
+    label: "Electricity",
+    shortLabel: "Electricity",
+    description: "Electricity used each day (kWh).",
+    unit: "kilowatt_hours",
+  },
+  {
+    id: "utility.electricity_peak",
+    ...UTILITY_METRIC,
+    label: "Peak electricity",
+    shortLabel: "Peak power",
+    description:
+      "Electricity used in the rate plan's peak hours (kWh). Days with only a daily total stay blank.",
+    unit: "kilowatt_hours",
+  },
+  {
+    id: "utility.electricity_off_peak",
+    ...UTILITY_METRIC,
+    label: "Off-peak electricity",
+    shortLabel: "Off-peak power",
+    description:
+      "Electricity used outside the rate plan's peak hours (kWh). Days with only a daily total stay blank.",
+    unit: "kilowatt_hours",
+  },
+  {
+    id: "utility.gas",
+    ...UTILITY_METRIC,
+    label: "Gas",
+    shortLabel: "Gas",
+    description: "Gas used each day (therms).",
+    unit: "therms",
+  },
+  {
+    id: "utility.water",
+    ...UTILITY_METRIC,
+    label: "Water",
+    shortLabel: "Water",
+    description: "Water used each day (gallons).",
+    unit: "gallons",
+  },
+  {
+    id: "utility.sewer",
+    ...UTILITY_METRIC,
+    label: "Sewer",
+    shortLabel: "Sewer",
+    description:
+      "Sewer discharge as it is billed, 90% of metered water (gallons).",
+    unit: "gallons",
   },
   // HealthKit provider
   {
@@ -1414,6 +1502,37 @@ export const PLOT_PRESETS: readonly PlotPreset[] = [
     layout: "lanes",
     compare: "none",
     series: [{ metric: "health.resting_hr" }, { metric: "health.hrv" }],
+  },
+  {
+    id: "utility-usage",
+    title: "Electricity, gas & water",
+    subtitle: "Monthly use against the year before",
+    domain: "household",
+    featured: true,
+    defaultDays: 365,
+    granularity: "month",
+    layout: "lanes",
+    compare: "prior_year",
+    series: [
+      { metric: "utility.electricity" },
+      { metric: "utility.gas" },
+      { metric: "utility.water" },
+    ],
+  },
+  {
+    id: "utility-peak-power",
+    title: "Peak & off-peak electricity",
+    subtitle: "Weekly use inside and outside peak hours",
+    domain: "household",
+    featured: false,
+    defaultDays: 180,
+    granularity: "week",
+    layout: "overlay",
+    compare: "none",
+    series: [
+      { metric: "utility.electricity_peak" },
+      { metric: "utility.electricity_off_peak" },
+    ],
   },
   {
     id: "shipments-carrier-volume",

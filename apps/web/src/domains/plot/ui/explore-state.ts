@@ -114,6 +114,7 @@ export const EXPLORE_DATE_BASIS_LABELS: Record<ExploreDateBasis, string> = {
   shipment_delivery: "Delivery date cohort",
   health_day: "Health wake/activity day",
   coaching_day: "Coaching log day",
+  utility_day: "Day of use",
   ai_usage: "AI usage date",
   entity_record: "Record date",
 };

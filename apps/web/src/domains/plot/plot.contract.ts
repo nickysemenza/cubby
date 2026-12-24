@@ -136,6 +136,7 @@ export const plotContract = defineContract(
           ["ai", "usage"],
           ["health"],
           ["coaching"],
+          ["utility"],
         ],
         profile: "live-status",
       },

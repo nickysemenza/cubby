@@ -138,6 +138,14 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
     classification: "metadata",
     reason: "saved report outline and estimate revisions owned by one project",
   },
+  "UtilityBill.vendorAccountId": {
+    classification: "metadata",
+    reason: "billed use by service, read only through the utility contract",
+  },
+  "UtilityBill.purchaseId": {
+    classification: "metadata",
+    reason: "billed use by service, read only through the utility contract",
+  },
   "HealthConnection.installId": {
     classification: "metadata",
     reason: "binds health consent to the originating installation",

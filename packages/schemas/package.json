@@ -220,6 +220,7 @@
     "./project-fields": "./src/project-fields.ts",
     "./project-output-fields": "./src/project-output-fields.ts",
     "./project-report": "./src/project-report.ts",
+    "./utility": "./src/utility.ts",
     "./task-fields": "./src/task-fields.ts",
     "./vendor": "./src/vendor.ts",
     "./vendor-import-fields": "./src/vendor-import-fields.ts",

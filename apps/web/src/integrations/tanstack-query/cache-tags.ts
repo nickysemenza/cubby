@@ -530,6 +530,8 @@ export const ripple = {
 
   ranking: rippleTags([["ranking"]]),
 
+  utility: rippleTags([["utility"]]),
+
   /** A member's browser keys and capture defaults. */
   browserCompanion: exactRippleTags([["browserCompanion"]]),
 

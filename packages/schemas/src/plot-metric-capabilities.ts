@@ -14,6 +14,7 @@ export const plotDateBasisSchema = z.enum([
   "shipment_delivery",
   "health_day",
   "coaching_day",
+  "utility_day",
   "ai_usage",
   "entity_record",
 ]);
@@ -220,6 +221,15 @@ const SOURCE_CAPABILITY_RESOLVERS: Record<
       kind: "live_replay",
       label: "Live coaching replay",
     },
+  }),
+
+  utility: () => ({
+    grain: "Meter day",
+    timeBasis: { basis: "utility_day", label: "Day of use" },
+    eligibility:
+      "Daily meter readings loaded by hand. Days without a reading stay blank, so a period with gaps reads low.",
+    drill: { supported: false, kind: "none", supportsPivot: false },
+    freshness: { kind: "synced_archive", label: "Loaded meter readings" },
   }),
 
   ai: (metric) => ({

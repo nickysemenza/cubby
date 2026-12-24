@@ -258,6 +258,7 @@ import {
 } from "~/server/db/money-lock";
 import {
   entityAttachment,
+  dataExceptionRecord,
   expense,
   expenseAttribution,
   financialTransaction,
@@ -326,6 +327,7 @@ import {
   manualCancellationReceipt,
   undoManualCancellation,
 } from "./purchase-cancellation-undo";
+import { recordSplitReceipt } from "./purchase-split-receipt";
 
 /** Actual spend is always `SUM(Expense.cost)` over incurred lines, never `statedTotal`. */
 const purchaseExpenses = () =>
@@ -2951,6 +2953,7 @@ export const splitExpense = async (
       const [originalAttributions, sourceRefs] = await Promise.all([
         tx
           .select({
+            id: expenseAttribution.id,
             role: expenseAttribution.role,
             ledgerPartyId: expenseAttribution.ledgerPartyId,
             weight: expenseAttribution.weight,
@@ -3287,6 +3290,12 @@ export const splitExpense = async (
       // own shares and source references go with it.
       await removeExpenseChildren(tx, [expenseId]);
 
+      // Removal deletes these for good, so such a split has no undo.
+      const [exception] = await tx
+        .select({ entityId: dataExceptionRecord.entityId })
+        .from(dataExceptionRecord)
+        .where(eq(dataExceptionRecord.entityId, expenseId))
+        .limit(1);
       const auditEntries: AuditEntryInput[] = [];
       await cascadeRemoval(tx, {
         entity: "expense",
@@ -3314,6 +3323,14 @@ export const splitExpense = async (
       );
 
       await logAuditEntries(tx, actor, auditEntries);
+      // A foreign split may also have rewritten the Purchase's currency facts.
+      if (!splitSource && !exception)
+        await recordSplitReceipt(tx, actor, {
+          purchaseId: chargeId,
+          originalId: expenseId,
+          partIds: inserted,
+          attributionIds: originalAttributions.map(({ id }) => id),
+        });
 
       const priceAffectedProductIds = await syncChangedEffectivePrices(
         tx,
