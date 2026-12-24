@@ -18,7 +18,10 @@ import {
   findRunScopeByShortcode,
   recordRunControlEvent,
 } from "~/domains/run/server/repo/run-control";
-import { getPurchaseImportRunAgentNamespace } from "~/server/cf-env";
+import {
+  getPurchaseImportRunAgentNamespace,
+  runCoordinator,
+} from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import { delegatedRunHolds } from "~/server/http/authenticate";
 import type {
@@ -76,7 +79,7 @@ export async function readPurchaseAgentConversation(input: {
   const agents = getPurchaseImportRunAgentNamespace();
   if (!agents)
     throw new Error("Purchase Agent conversation service is unavailable");
-  const response = await agents.getByName(scope.public.agentId).fetch(
+  const response = await runCoordinator(agents, scope.public.agentId).fetch(
     new Request("https://purchase-agent.internal/transcript", {
       method: "GET",
     }),
@@ -171,9 +174,9 @@ export async function proxyPurchaseAgentRequest(input: {
     );
   }
 
-  const response = await agents
-    .getByName(scope.public.agentId)
-    .fetch(createPurchaseAgentRequest(input.request, suffix));
+  const response = await runCoordinator(agents, scope.public.agentId).fetch(
+    createPurchaseAgentRequest(input.request, suffix),
+  );
   if (response.ok && input.request.method === "POST") {
     await recordRunControlEvent(input.context.db, input.context.actorContext, {
       runPublicId: publicId,

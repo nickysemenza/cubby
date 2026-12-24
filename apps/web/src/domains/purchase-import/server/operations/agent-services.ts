@@ -54,7 +54,11 @@ import * as runOperationModule from "~/domains/run/server/repo/operation";
 import * as runControlModule from "~/domains/run/server/repo/run-control";
 import { retryWithBackoff } from "~/lib/retry";
 import { recordAiUsage } from "~/server/ai/usage";
-import { runWithExecutionCtx, withCfEnv } from "~/server/cf-env";
+import {
+  runCoordinator,
+  runWithExecutionCtx,
+  withCfEnv,
+} from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import { db, withInvocationDb } from "~/server/db";
 import { warmCaptureCommands } from "~/server/db/freshness/client";
@@ -420,7 +424,7 @@ export function coordinatorEnvironment(
   return {
     claim,
     run: (runId) => runServicesFor(env, ctx, runId),
-    coordinator: (agentId) => env.PURCHASE_IMPORT_RUN.getByName(agentId),
+    coordinator: (agentId) => runCoordinator(env.PURCHASE_IMPORT_RUN, agentId),
   };
 }
 

@@ -1,6 +1,7 @@
 import * as Sentry from "@sentry/cloudflare";
 import { WorkerEntrypoint } from "cloudflare:workers";
 
+import { logIsolateLocation } from "~/server/observability/isolate-activity";
 import { workerSentryOptions } from "~/server/observability/worker-sentry";
 
 import { executeRunServiceCall } from "./run-service-executor";
@@ -12,6 +13,7 @@ class PurchaseRunServicesEntrypoint
   implements RunServiceRpc
 {
   call(...args: Parameters<RunServiceRpc["call"]>) {
+    this.ctx.waitUntil(logIsolateLocation());
     return executeRunServiceCall(this.env, this.ctx, ...args);
   }
 }
