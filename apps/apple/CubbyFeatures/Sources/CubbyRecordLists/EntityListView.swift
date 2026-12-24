@@ -74,7 +74,13 @@ package struct EntityListView: View {
     @State private var model: GenericEntityListModel?
     @State private var prices = ListPrices()
     private var priceIDs: [String] {
-        key == .product ? model?.visibleRows.map(\.id) ?? [] : []
+        guard key == .product, let model else { return [] }
+        return model.visibleRows.flatMap { row -> [String] in
+            if row.groupFold != nil {
+                return model.expandedMembers(for: row.id).map(\.id)
+            }
+            return [row.id]
+        }
     }
     @State private var showingFilters = false
     @State private var creating = false
@@ -161,6 +167,12 @@ package struct EntityListView: View {
 
     private var presentationChoices: [PresentationChoice] {
         if !offersNativeTable {
+            let slots = renderableViews.compactMap { view -> PresentationChoice? in
+                guard case .slot = view else { return nil }
+                return PresentationChoice(
+                    id: view.id, label: view.label, symbol: Self.symbol(for: view), view: view,
+                    density: nil, browsePresentation: nil)
+            }
             return [
                 PresentationChoice(
                     id: "list", label: "List", symbol: .list,
@@ -168,7 +180,7 @@ package struct EntityListView: View {
                 PresentationChoice(
                     id: ListPresentationChoice.cards.rawValue, label: "Cards", symbol: .grid,
                     view: .shelf, density: .cards, browsePresentation: nil),
-            ]
+            ] + slots
         }
 
         let shared = renderableViews.filter { $0 == .shelf }
@@ -217,6 +229,7 @@ package struct EntityListView: View {
             let kind = id.split(separator: ".").last.map(String.init) ?? id
             switch kind {
             case "calendar": return .calendar
+            case "catalog": return .grid
             case "analytics": return .breakdown
             case "gallery": return .grid
             case "visualizations": return .breakdown
@@ -243,6 +256,7 @@ package struct EntityListView: View {
         .environment(\.logoPlate, key.showsLogo)
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
+                if let model { productsCatalogSwitch(model) }
                 resultMembershipStatus
                 // Both platforms show what is filtering the list; Mac otherwise hides it in View.
                 // Over a scrolling list on iOS the chips ride in the list itself instead: iOS 27's
@@ -420,11 +434,22 @@ package struct EntityListView: View {
     #endif
 
     /// The rows the visible list presents: search results while searching, else the base rows.
+    /// Folded Product group header rows cannot be bulk selected; expanded member rows are included.
     private var visibleListRows: [EntityRow] {
         guard let model else { return [] }
         if model.isSearching { return model.searchModel?.rows ?? [] }
         let hidden = model.collapsedRowIDs
-        return hidden.isEmpty ? model.rows : model.rows.filter { !hidden.contains($0.id) }
+        let base = hidden.isEmpty ? model.rows : model.rows.filter { !hidden.contains($0.id) }
+        guard model.foldsProductGroups else { return base }
+        var selectable: [EntityRow] = []
+        for row in base {
+            if row.groupFold != nil {
+                selectable.append(contentsOf: model.expandedMembers(for: row.id))
+            } else {
+                selectable.append(row)
+            }
+        }
+        return selectable
     }
 
     private var selectedRows: [EntityRow] {
@@ -1014,17 +1039,116 @@ package struct EntityListView: View {
         }
     }
 
+    private var catalogSlotView: ListView? {
+        guard key == .product else { return nil }
+        return renderableViews.first { view in
+            if case .slot(let id, _, _) = view { return id == "product.catalog" }
+            return false
+        }
+    }
+
+    @ViewBuilder
+    private func productsCatalogSwitch(_ model: GenericEntityListModel) -> some View {
+        #if os(iOS)
+            if !offersNativeTable, !selection.isSelecting, let catalogView = catalogSlotView {
+                let isCatalog: Bool = {
+                    if case .slot(let id, _, _) = model.view { return id == "product.catalog" }
+                    return false
+                }()
+                let switchSelection = Binding<String>(
+                    get: { isCatalog ? "catalog" : "list" },
+                    set: { choice in
+                        if choice == "catalog" {
+                            Task { await model.select(view: catalogView) }
+                        } else {
+                            browsePresentation = .list
+                            Task { await model.select(view: .table) }
+                        }
+                    }
+                )
+                HStack(spacing: 4) {
+                    productsSwitchSegment(
+                        title: "List", icon: .list, selected: switchSelection.wrappedValue == "list"
+                    ) {
+                        switchSelection.wrappedValue = "list"
+                    }
+                    .accessibilityIdentifier("browse.product.switch.list")
+
+                    productsSwitchSegment(
+                        title: "Catalog", icon: .grid, selected: switchSelection.wrappedValue == "catalog"
+                    ) {
+                        switchSelection.wrappedValue = "catalog"
+                    }
+                    .accessibilityIdentifier("browse.product.switch.catalog")
+                }
+                .padding(3)
+                .background(
+                    RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
+                        .fill(CubbyTokens.well)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
+                        .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
+                )
+                .padding(.horizontal, CubbyTokens.Space.md)
+                .padding(.vertical, CubbyTokens.Space.sm)
+                .background(CubbyTokens.canvas)
+            }
+        #endif
+    }
+
+    #if os(iOS)
+        private func productsSwitchSegment(
+            title: String, icon: CubbyIcon, selected: Bool, action: @escaping () -> Void
+        ) -> some View {
+            Button(action: action) {
+                HStack(spacing: 6) {
+                    Image(icon)
+                        .font(.subheadline)
+                        .accessibilityHidden(true)
+                    Text(title)
+                        .font(.subheadline.weight(selected ? .semibold : .medium))
+                }
+                .foregroundStyle(selected ? CubbyTokens.foreground : CubbyTokens.graphiteSecondary)
+                .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget - 6)
+                .background(
+                    RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
+                        .fill(selected ? CubbyTokens.surface : Color.clear)
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+        }
+    #endif
+
     @ViewBuilder
     private func specialistSlot(_ id: String, model: GenericEntityListModel) -> some View {
         let filters = specialistFilters(model)
         if let slot = ImplementedListSlotID(rawValue: id) {
-            ListSlotRegistry.view(slot, client: appModel.client, filters: filters)
+            ListSlotRegistry.view(slot, client: appModel.client, filters: filters) {
+                clearNonCategoryFilters(model)
+            }
         } else if let web = NativePresentationCoverage.listSlot(id).handoff {
             OpenOnWebButton(
                 target: .route(path: "/\(descriptor.basePath)", query: web.query), label: web.label)
         } else {
             ContentUnavailableView("View unavailable", systemImage: CubbyIcon.emptySlot.systemName)
         }
+    }
+
+    private func clearNonCategoryFilters(_ model: GenericEntityListModel) {
+        if !searchText.isEmpty { clearSearch() }
+        var kept = EntityFilterState()
+        let sentinels: Set<String> = ["__any__", "__none__", "__exact__", "__subtree__"]
+        let categories = (model.filters["categoryId"] ?? []).filter { !sentinels.contains($0) }
+        if categories.count == 1,
+            (model.filters["categoryIdExclude"] ?? []).isEmpty,
+            (model.filters["categoryIdPresenceFilter"] ?? []).isEmpty
+        {
+            kept.set(categories, for: "categoryId")
+        }
+        Task { await model.apply(filters: kept) }
     }
 
     private func specialistFilters(_ model: GenericEntityListModel) -> EntityFilterState {
@@ -2056,11 +2180,13 @@ package struct EntityListView: View {
         #if !os(macOS)
             if let meta = model.visibleSummary {
                 // The row's own trailing inset puts totals over the rail columns.
-                listSummary(meta: meta, filtered: !model.filters.isEmpty)
-                    .listRowInsets(
-                        EdgeInsets(
-                            top: CubbyTokens.Space.xs, leading: CubbyTokens.Space.md,
-                            bottom: CubbyTokens.Space.xs, trailing: CubbyTokens.Space.md))
+                listSummary(
+                    meta: meta, filtered: !model.filters.isEmpty, folded: model.foldsProductGroups
+                )
+                .listRowInsets(
+                    EdgeInsets(
+                        top: CubbyTokens.Space.xs, leading: CubbyTokens.Space.md,
+                        bottom: CubbyTokens.Space.xs, trailing: CubbyTokens.Space.md))
             }
         #endif
         if let sections = model.visibleSections {
@@ -2117,7 +2243,7 @@ package struct EntityListView: View {
                 }
             }
         } else {
-            listRows(roots, contextFields: contextFields)
+            listRows(roots, contextFields: contextFields, model: model)
         }
     }
 
@@ -2126,9 +2252,54 @@ package struct EntityListView: View {
         return Set(model.groupDimensions.map(\.key))
     }
 
-    private func listRows(_ rows: [EntityRow], contextFields: Set<String> = []) -> some View {
+    @ViewBuilder
+    private func listRows(
+        _ rows: [EntityRow], contextFields: Set<String> = [], model: GenericEntityListModel
+    ) -> some View {
         let columns = EntityRowPresentation.defaultColumns(descriptor: descriptor)
-        return ForEach(rows) { row in listRow(row, columns: columns, contextFields: contextFields) }
+        ForEach(rows) { row in
+            if model.foldsProductGroups, let fold = row.groupFold {
+                let isExpanded = model.expandedFoldedGroupIDs.contains(row.id)
+                FoldedProductGroupRow(row: row, fold: fold, expanded: isExpanded) {
+                    if isExpanded {
+                        let memberIDs = Set(model.expandedMembers(for: row.id).map(\.id))
+                        selection.selectedIDs.subtract(memberIDs)
+                    }
+                    Task { await model.toggleFoldedGroup(leaderID: row.id) }
+                }
+                .recordListRowInsets()
+                .selectionDisabled()
+
+                if isExpanded {
+                    switch model.foldedGroupMembers[row.id] {
+                    case .loading, nil:
+                        FoldedProductGroupStatusRow(state: .loading)
+                            .selectionDisabled()
+                    case .failed(let message):
+                        FoldedProductGroupStatusRow(
+                            state: .failed(
+                                message,
+                                retry: {
+                                    await model.retryFoldedGroup(leaderID: row.id)
+                                })
+                        )
+                        .selectionDisabled()
+                    case .loaded(let members):
+                        ForEach(members) { member in
+                            FoldedGroupMemberChrome(diff: member.groupDiff) {
+                                listRow(
+                                    member, columns: columns, contextFields: contextFields, model: model)
+                            }
+                            #if os(iOS)
+                                .tag(member.id)
+                            #endif
+                        }
+                    }
+                }
+            } else {
+                listRow(row, columns: columns, contextFields: contextFields, model: model)
+            }
+        }
     }
 
     @ViewBuilder
@@ -2170,11 +2341,12 @@ package struct EntityListView: View {
 
     /// The count with the entity's noun ("8 products"), then the summed rail columns' totals over
     /// their columns.
-    private func listSummary(meta: ListPageMeta, filtered: Bool) -> some View {
+    private func listSummary(meta: ListPageMeta, filtered: Bool, folded: Bool = false) -> some View {
         let noun = (meta.totalCount == 1 ? descriptor.singular : descriptor.plural).lowercased()
         let count = meta.totalCount == nil ? countSummary(meta) : "\(countSummary(meta)) \(noun)"
+        let tags = (filtered ? ["filtered"] : []) + (folded ? ["folded"] : [])
         return EntityListSummary(
-            text: ([count] + (filtered ? ["filtered"] : [])).joined(separator: " · "),
+            text: ([count] + tags).joined(separator: " · "),
             totals: EntityRowPresentation.railTotals(descriptor: descriptor, labels: meta.totalLabels))
     }
 

@@ -28,6 +28,8 @@ package enum Route: Hashable, Codable {
     /// The household calendar pushed on a stack (iPhone Library › Plan, Today's week strip, an
     /// entity calendar). On Mac and regular-width iPad it is a sidebar section instead.
     case calendar(CalendarRequest)
+    /// Standalone Catalog home across the `ProductCategory` tree (Library › Inventory › Catalog).
+    case catalogHome
 }
 
 /// What a link or entry point asked the calendar to show; every part is optional.

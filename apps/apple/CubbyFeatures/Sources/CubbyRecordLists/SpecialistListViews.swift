@@ -12,9 +12,18 @@ import SwiftUI
 enum ListSlotRegistry {
     @MainActor
     static func view(
-        _ slot: ImplementedListSlotID, client: CubbyClient, filters: EntityFilterState
+        _ slot: ImplementedListSlotID,
+        client: CubbyClient,
+        filters: EntityFilterState,
+        onClearOtherFilters: (@MainActor () -> Void)? = nil
     ) -> AnyView {
         switch slot {
+        case .productCatalog:
+            AnyView(
+                ProductCatalogListSlotView(
+                    filters: filters,
+                    onClearOtherFilters: onClearOtherFilters
+                ))
         case .mealCalendar: calendar(.meal, filters: filters)
         case .taskCalendar: calendar(.task, filters: filters)
         case .projectCalendar: calendar(.project, filters: filters)
@@ -34,6 +43,158 @@ enum ListSlotRegistry {
 
 private func wire(_ value: some Encodable) -> JSONValue {
     (try? JSONValue(encoding: value)) ?? .null
+}
+
+// MARK: - product.catalog
+
+/// Products › Catalog list slot: shows Catalog Home by default, drills inline into one category
+/// with an `< All categories` bar, and displays a filter-override notice whenever search or
+/// non-category filters are active on the Products list.
+package struct ProductCatalogListSlotView: View {
+    package let filters: EntityFilterState
+    package let onClearOtherFilters: (@MainActor () -> Void)?
+
+    @Environment(AppModel.self) private var appModel
+    @State private var selectedCategory: CatalogHomeNode?
+
+    private static let categorySentinels: Set<String> = [
+        "__any__", "__none__", "__exact__", "__subtree__",
+    ]
+
+    package init(
+        filters: EntityFilterState,
+        onClearOtherFilters: (@MainActor () -> Void)? = nil
+    ) {
+        self.filters = filters
+        self.onClearOtherFilters = onClearOtherFilters
+    }
+
+    private var filterSingleCategoryID: String? {
+        let included = (filters["categoryId"] ?? []).filter { !Self.categorySentinels.contains($0) }
+        let excluded = filters["categoryIdExclude"] ?? []
+        let presence = filters["categoryIdPresenceFilter"] ?? []
+        guard included.count == 1, excluded.isEmpty, presence.isEmpty else { return nil }
+        return included.first
+    }
+
+    private var activeCategoryID: String? {
+        selectedCategory?.id ?? filterSingleCategoryID
+    }
+
+    private var hasOtherFilters: Bool {
+        for (key, values) in filters.values where !values.isEmpty {
+            if key == "categoryId" {
+                if values.contains(where: { Self.categorySentinels.contains($0) }) { return true }
+                continue
+            }
+            if key == "includeSubProductCategories" { continue }
+            return true
+        }
+        return false
+    }
+
+    package var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+                if hasOtherFilters {
+                    otherFiltersBanner
+                }
+
+                if let categoryID = activeCategoryID {
+                    drilledCategoryView(categoryID: categoryID)
+                } else {
+                    CatalogHomeView(standalone: false) { category in
+                        selectedCategory = category
+                    }
+                }
+            }
+            .padding(.horizontal, CubbyTokens.Space.md)
+            .padding(.vertical, CubbyTokens.Space.sm)
+            .frame(maxWidth: 1120)
+            .frame(maxWidth: .infinity)
+        }
+        .background(CubbyTokens.canvas)
+        .accessibilityIdentifier("browse.product.catalogSlot")
+    }
+
+    private var otherFiltersBanner: some View {
+        SheetCard(padding: CubbyTokens.Space.md) {
+            HStack(alignment: .center, spacing: CubbyTokens.Space.md) {
+                Text(
+                    activeCategoryID != nil
+                        ? "Catalog shows the whole category, not active search or other filters."
+                        : "Catalog shows whole categories, not active search or other filters."
+                )
+                .font(.footnote)
+                .foregroundStyle(CubbyTokens.foregroundSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: CubbyTokens.Space.xs)
+                if let onClearOtherFilters {
+                    Button("Clear") {
+                        onClearOtherFilters()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .frame(minHeight: CubbyTokens.hitTarget)
+                    .accessibilityIdentifier("browse.product.catalog.clearFilters")
+                }
+            }
+        }
+    }
+
+    private func drilledCategoryView(categoryID: String) -> some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+            HStack(spacing: CubbyTokens.Space.sm) {
+                Button {
+                    selectedCategory = nil
+                    if filterSingleCategoryID != nil {
+                        onClearOtherFilters?()
+                    }
+                } label: {
+                    Label("All categories", icon: .back)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(CubbyTokens.interaction)
+                        .frame(minHeight: CubbyTokens.hitTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("browse.product.catalog.allCategories")
+
+                Spacer(minLength: CubbyTokens.Space.sm)
+
+                if let selected = selectedCategory {
+                    Button {
+                        appModel.navigator.openRecord(
+                            RecordSelection(key: .productCategory, id: selected.id))
+                    } label: {
+                        HStack(spacing: 4) {
+                            if let emoji = selected.emoji, !emoji.isEmpty {
+                                Text(emoji).font(.caption)
+                            }
+                            Text(selected.name)
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                            Image(.chevronRight)
+                                .font(.caption2)
+                        }
+                        .foregroundStyle(CubbyTokens.foreground)
+                        .frame(minHeight: CubbyTokens.hitTarget)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            CategoryCatalogView(
+                categoryId: categoryID,
+                groupOnly: selectedCategory?.groupOnly ?? false,
+                subtreeProductCount: selectedCategory?.productCount,
+                onSelectSubcategory: { child in
+                    selectedCategory = child
+                }
+            )
+        }
+    }
 }
 
 // MARK: - location.gallery

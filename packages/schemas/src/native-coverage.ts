@@ -630,10 +630,6 @@ export const nativeCoverage = {
     ),
   },
   listSlot: {
-    "product.catalog": handoff(
-      { query: { view: "catalog" }, label: "Open catalog on web" },
-      "Catalog tables are shown on web first; native support ships in a later slice.",
-    ),
     "task.maintenance": handoff(
       { query: { view: "maintenance" }, label: "Open Maintenance on web" },
       "Maintenance history and project spending are curated on web.",
@@ -647,6 +643,7 @@ export const nativeCoverage = {
       "Expense analytics are explored on web.",
     ),
     ...implemented([
+      "product.catalog",
       "location.gallery",
       "meal.calendar",
       "task.calendar",
