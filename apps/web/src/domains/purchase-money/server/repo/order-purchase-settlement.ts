@@ -53,6 +53,7 @@ export async function commitOrderEvidence(
     explicitReceiptObservationIds: readonly string[];
     applyDefaultTrade: boolean;
     distinctFrom?: ReadonlyMap<string, readonly PurchaseId[]>;
+    placeholderId?: string;
   },
 ) {
   const {
@@ -177,6 +178,7 @@ export async function commitOrderEvidence(
     settleOrderEvidence(database, observations, {
       actor,
       distinctFrom: input.distinctFrom,
+      placeholderId: input.placeholderId,
     }),
   );
   // The reconciler books one item Expense per accepted line, in line order.

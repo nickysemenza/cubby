@@ -691,6 +691,18 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect(await evidence()).toEqual(before);
     });
 
+    it("refuses when a member chose its project", async () => {
+      const { shortcode } = await insert(ctx.db, "project", {
+        name: "Synthetic project",
+      });
+      const { itemize } = await edited({
+        projectId: parseShortcodeFor("project", shortcode),
+      });
+      const before = await evidence();
+      expect(await refusal(itemize)).toBe("needs_member");
+      expect(await evidence()).toEqual(before);
+    });
+
     it("leaves out a category Cubby gave it when it was booked", async () => {
       const { id } = await supplies();
       const { target, line, itemize } = await edited({});

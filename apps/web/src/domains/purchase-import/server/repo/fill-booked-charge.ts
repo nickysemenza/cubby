@@ -1,12 +1,16 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import { expenseUpdateData } from "@cubby/schemas/entities/expense";
 import {
   parseEntityId,
+  parseShortcodeFor,
   type PurchaseId,
   type RunId,
+  userId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
 import { and, eq, gt, inArray, isNull, notExists, sql } from "drizzle-orm";
 
+import { updateExpenses } from "~/domains/expense/server/repo/crud";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
 import { watchNeedsYouQuestions } from "~/domains/needs-you/server/repo/needs-you";
@@ -22,6 +26,7 @@ import {
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import {
   AGGREGATE_TRANSFER,
+  loadCarriedChoices,
   loadDistinctPurchaseIds,
   openGroupedDuplicateSettlementReview,
 } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
@@ -39,7 +44,7 @@ import {
   sourceOrderObservation,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
-import { createAppError } from "~/server/errors/app-error";
+import { AppError, createAppError } from "~/server/errors/app-error";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 import { resolveShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
@@ -192,18 +197,20 @@ export async function beginMailSettlement(
   observations: readonly Observation[],
   distinctFrom: Awaited<ReturnType<typeof namedDistinct>>,
 ) {
-  const records: Awaited<ReturnType<typeof beginBookedFill>>[] = [];
+  const fills: Awaited<ReturnType<typeof beginBookedFill>>[] = [];
   for (const { bookedChargeId, ...order } of orders)
     if (bookedChargeId)
-      records.push(
+      fills.push(
         await beginBookedFill(tx, order, bookedChargeId, observations),
       );
   const bare = await bareCharges(
     tx,
     orders.flatMap(({ targetPurchaseId }) => targetPurchaseId ?? []),
   );
-  return async (...settled: Parameters<(typeof records)[number]>) => {
-    for (const record of records) await record(...settled);
+  const settleMailOrders = async (
+    ...settled: Parameters<(typeof fills)[number]["record"]>
+  ) => {
+    for (const { record } of fills) await record(...settled);
     for (const { at, targetPurchaseId, bookedChargeId } of orders) {
       const result = settled[2].find(
         (row) => row.observationId === observations[at]!.id,
@@ -274,6 +281,46 @@ export async function beginMailSettlement(
       await openGroupedDuplicateSettlementReview(tx, id);
     }
   };
+  return { settleMailOrders, placeholderId: fills[0]?.placeholderId };
+}
+
+/** The items take the category and project a member chose for the line they
+ * replace, as that member's choice. */
+async function carryChoices(
+  tx: Database,
+  actor: ActorContext,
+  choices: Awaited<ReturnType<typeof loadCarriedChoices>>,
+  createdIds: readonly string[],
+) {
+  const items = await repositoryQueries(tx)
+    .select({ shortcode: expense.shortcode })
+    .from(expense)
+    .where(
+      and(
+        inArray(
+          expense.id,
+          createdIds.map((id) => parseEntityId("expense", id)),
+        ),
+        eq(expense.lineKind, "principal"),
+      ),
+    );
+  for (const { slot, actorId, shortcode } of choices) {
+    const misfit = asks(
+      "The category or project a member chose for this charge was deleted or does not fit its items.",
+    );
+    if (!shortcode) throw misfit;
+    const data = expenseUpdateData.parse({ [slot]: shortcode });
+    await updateExpenses(
+      tx,
+      items.map((item) => ({
+        id: parseShortcodeFor("expense", item.shortcode),
+        data,
+      })),
+      { ...actor, userId: userId.parse(actorId), agentId: null, runId: null },
+    ).catch((error: unknown) => {
+      throw error instanceof AppError ? misfit : error;
+    });
+  }
 }
 
 async function beginBookedFill(
@@ -302,13 +349,15 @@ async function beginBookedFill(
     return { graph, kept: `${products}:${await partyCents(tx, graph)}` };
   };
   const before = await read();
+  const placeholderId = before.graph.expenses[0]!.id;
+  const choices = await loadCarriedChoices(tx, placeholderId);
   const closedQuestions = await watchNeedsYouQuestions(tx, [
     purchaseId,
     ...[...before.graph.expenses, ...before.graph.transactions].map(
       ({ id }) => id,
     ),
   ]);
-  return async (
+  const record = async (
     actor: ActorContext,
     run: { id: RunId; operationId: string },
     outcomes: readonly SettleOrderOutcome[],
@@ -322,6 +371,8 @@ async function beginBookedFill(
         : result?.kind === "noop" && result.reason === "incomplete_order_linked"
           ? []
           : null;
+    if (createdExpenseIds?.length)
+      await carryChoices(tx, actor, choices, createdExpenseIds);
     const after = await read();
     const receipt =
       createdExpenseIds &&
@@ -363,4 +414,5 @@ async function beginBookedFill(
         "A booked charge fits this order, but Cubby could not fill it in a way it can undo.",
       );
   };
+  return { record, placeholderId };
 }

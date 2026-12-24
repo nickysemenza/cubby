@@ -16,13 +16,16 @@ import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { mailResearchRunInput } from "@cubby/schemas/run-fields";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { reconcileEmails } from "~/domains/email/server/repo/reconcile-email";
-import { deleteExpensesWithPurchaseEffects } from "~/domains/expense/server/repo/crud";
+import {
+  deleteExpensesWithPurchaseEffects,
+  updateExpense,
+} from "~/domains/expense/server/repo/crud";
 import { upsertNeedsYouQuestion } from "~/domains/needs-you/server/repo/needs-you";
 import { reviewImportEvidence } from "~/domains/purchase-import/server/repo/findings";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
@@ -39,6 +42,7 @@ import {
 } from "~/domains/run/server/repo/import-review-read";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { getDb } from "~/server/db/helpers/core";
 import { unwithdrawnMailEventSql } from "~/server/db/helpers/mail-event";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -52,6 +56,7 @@ import {
   orderMailEvent,
   purchase,
   sourceOrderObservation,
+  spendingCategory,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
@@ -470,6 +475,162 @@ describe("an order mail whose charge is already booked", () => {
       { id: target.id, orderId: ORDER, ...kept },
     ]);
     await w.undo(target);
+    expect(await w.books()).toEqual(before);
+  });
+
+  /** A booked charge, and a member's edit of its one line. */
+  async function editedCharge() {
+    const w = await world();
+    const target = await w.charge();
+    const [line] = (await w.books()).expenses;
+    const category = await insertWithShortcode(ctx.db, "spendingCategory", {
+      name: "Synthetic hobbies",
+    });
+    const project = await insertWithShortcode(ctx.db, "project", {
+      name: "Synthetic project",
+    });
+    const choices = {
+      spendingCategoryId: parseShortcodeFor(
+        "spendingCategory",
+        category.shortcode,
+      ),
+      projectId: parseShortcodeFor("project", project.shortcode),
+    };
+    const change = (data: Parameters<typeof updateExpense>[2]) =>
+      updateExpense(
+        ctx.db,
+        parseShortcodeFor("expense", line!.shortcode),
+        data,
+        ctx.actor,
+      );
+    return { w, target, category, project, choices, change };
+  }
+
+  it.each([
+    ["category", ["spendingCategoryId"]],
+    ["project", ["projectId"]],
+    ["category and project", ["spendingCategoryId", "projectId"]],
+  ] as const)(
+    "gives every item the %s a member chose for the charge",
+    async (_what, fields) => {
+      const { w, target, category, project, choices, change } =
+        await editedCharge();
+      await change(
+        Object.fromEntries(fields.map((field) => [field, choices[field]])),
+      );
+      const before = await w.books();
+      const order = await w.mail("order", {
+        order: {
+          lines: [
+            { title: "Workshop admission", amount: 25, lineKind: "principal" },
+            { title: "Workshop kit", amount: 10, lineKind: "principal" },
+            { title: "Tax", amount: 5, lineKind: "tax" },
+          ],
+        },
+        text: "Workshop admission $25.00\nWorkshop kit $10.00\nTax $5.00\nOrder total $40.00",
+      });
+      expect(await order.send()).toMatchObject({
+        outcome: "updated",
+        purchaseId: target.shortcode,
+      });
+      const chosen = {
+        spendingCategoryId: category.id,
+        projectId: project.id,
+      };
+      const none = { spendingCategoryId: null, projectId: null };
+      const kept = Object.fromEntries(
+        fields.map((field) => [field, chosen[field]]),
+      );
+      const filled = await w.books();
+      expect(
+        filled.expenses
+          .map(({ name, spendingCategoryId, projectId }) => ({
+            name,
+            spendingCategoryId,
+            projectId,
+          }))
+          .toSorted((one, other) => one.name.localeCompare(other.name)),
+      ).toEqual([
+        { name: "Tax", ...none },
+        { name: "Workshop admission", ...none, ...kept },
+        { name: "Workshop kit", ...none, ...kept },
+      ]);
+      const decided = await getDb(ctx.db)
+        .select({ slot: decision.slot, by: decision.actorKind })
+        .from(decision)
+        .where(
+          inArray(
+            decision.subject,
+            filled.expenses.map(({ id }) => `expense:${id}`),
+          ),
+        );
+      expect(decided.toSorted((a, b) => a.slot.localeCompare(b.slot))).toEqual(
+        expect.arrayContaining(fields.map((slot) => ({ slot, by: "member" }))),
+      );
+      await w.undo(target);
+      expect(await w.books()).toEqual(before);
+      // The restored line still has the choice, and still says who made it.
+      await expect((await w.mail("later")).send()).rejects.toMatchObject(asks);
+      expect(await w.books()).toEqual(before);
+    },
+  );
+
+  it.each<
+    [string, (edited: Awaited<ReturnType<typeof editedCharge>>) => unknown]
+  >([
+    ["renamed too", ({ change }) => change({ name: "Synthetic gift" })],
+    [
+      "shared with someone",
+      ({ change, w }) =>
+        change({
+          beneficiaries: [
+            {
+              partyId: parseShortcodeFor("ledgerParty", w.party.shortcode),
+              weight: 1,
+            },
+          ],
+        }),
+    ],
+    [
+      "gave a category that became a group since",
+      ({ category }) =>
+        getDb(ctx.db)
+          .update(spendingCategory)
+          .set({ groupOnly: true })
+          .where(eq(spendingCategory.id, category.id)),
+    ],
+    [
+      "gave a category that was deleted since",
+      async ({ category }) => {
+        const deletedAt = new Date();
+        await getDb(ctx.db)
+          .update(spendingCategory)
+          .set({ deletedAt })
+          .where(eq(spendingCategory.id, category.id));
+        await getDb(ctx.db)
+          .update(entityIdentity)
+          .set({ deletedAt })
+          .where(eq(entityIdentity.id, category.id));
+      },
+    ],
+  ])("asks about a charge whose line a member %s", async (_what, act) => {
+    const edited = await editedCharge();
+    await edited.change({
+      spendingCategoryId: edited.choices.spendingCategoryId,
+    });
+    await act(edited);
+    const before = await edited.w.books();
+    await expect((await edited.w.mail("order")).send()).rejects.toMatchObject(
+      asks,
+    );
+    expect(await edited.w.books()).toEqual(before);
+  });
+
+  it("asks about a charge with a project no member chose", async () => {
+    const { w, project } = await editedCharge();
+    await getDb(ctx.db).update(expense).set({ projectId: project.id });
+    const before = await w.books();
+    await expect((await w.mail("order")).send()).rejects.toMatchObject(asks);
     expect(await w.books()).toEqual(before);
   });
 

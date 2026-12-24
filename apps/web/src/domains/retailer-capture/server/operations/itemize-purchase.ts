@@ -1016,7 +1016,7 @@ async function writeItemization(
     cardLastFour: facts.cardEndings.length === 1 ? facts.cardEndings[0]! : "",
   });
   if (parts && "refused" in parts) return refuse(parts.refused, parts.detail);
-  let placeholderId = placeholderOf(before)?.id;
+  let placeholderId = editablePlaceholder(before)?.id;
   if (parts) {
     ({ others, parties } = parts);
     ({ placeholderId } = parts.joined);
@@ -1100,6 +1100,12 @@ async function writeItemization(
 /** A placeholder is its Purchase's only spending. */
 const placeholderOf = ({ expenses }: ItemizationGraph) =>
   expenses.length === 1 ? expenses[0] : undefined;
+
+/** The items take over no project here, so a line that has one stays protected. */
+const editablePlaceholder = (graph: ItemizationGraph) => {
+  const placeholder = placeholderOf(graph);
+  return placeholder?.projectId ? undefined : placeholder;
+};
 
 /** The category a member chose for the placeholder becomes its Purchase's own,
  * which the items inherit. Settlement refused one that anyone else chose. The
