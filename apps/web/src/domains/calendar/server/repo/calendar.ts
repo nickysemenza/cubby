@@ -1571,7 +1571,7 @@ const richMemberFacts = (
       return {
         kind: item.kind,
         id: item.id,
-        purchaserId: purchaseParties.get(item.id) ?? item.purchaser?.id ?? null,
+        purchaserId: purchaseParties.get(item.id) ?? null,
       };
     case "shipment":
       return {
@@ -1702,10 +1702,7 @@ async function getCompactCalendarItems(
               ...base,
               occurrence: item.occurrence,
               ledgerAmount: item.ledgerAmount,
-              purchaserId:
-                sources.purchasePartiesByCode.get(item.id) ??
-                item.purchaser?.id ??
-                null,
+              purchaserId: sources.purchasePartiesByCode.get(item.id) ?? null,
             },
           ];
         case "project":
