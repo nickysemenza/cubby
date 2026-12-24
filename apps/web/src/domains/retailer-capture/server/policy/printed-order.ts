@@ -153,6 +153,27 @@ export function contradictsTotal(text: string, total: number) {
   return printed.length > 0 && !printed.includes(toCents(total));
 }
 
+/**
+ * What a mail says its order still costs. A total of zero beside a price is
+ * what is left after a gift card or points: no charge will come, and it does
+ * not say what the order cost. An order without a price above zero is free.
+ */
+export function printedDue(text: string): "unstated" | "nothing" | "stated" {
+  const lines = text
+    .split("\n")
+    .map((line) =>
+      words(line).replace(
+        /(?<![$\d.,])(\d[\d,]*(?:\.\d{1,2})?) usd\b/gu,
+        (_usd, amount: string) => `$${amount}`,
+      ),
+    )
+    .filter(Boolean);
+  const totals = totalsIn(lines);
+  if (!totals.length) return "unstated";
+  const priced = [...printedAmounts(lines.join("\n"))].some((one) => one > 0);
+  return priced && totals.every((total) => total === 0) ? "nothing" : "stated";
+}
+
 /** The order's total and nothing else on its line, in unsigned US dollars. */
 const STATED_TOTAL =
   /^(?:your )?(?:(?:order |grand )?total(?: (?:paid|charged))?|amount (?:paid|charged))(?: \((?:usd|\d+ items?)\))? ?:? ?(?:(?:us)?\$ ?[\d,]+(?:\.\d{2})?(?: usd)?|[\d,]+\.\d{2} usd)$/u;

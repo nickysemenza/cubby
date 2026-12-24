@@ -13,7 +13,7 @@ import {
   type FinancialBookingPreview,
 } from "@cubby/schemas/financial-booking";
 import { and, desc, eq, inArray } from "drizzle-orm";
-import { isEqual } from "es-toolkit";
+import { isEqual, sortBy } from "es-toolkit";
 
 import {
   commitFinancialBooking,
@@ -216,7 +216,11 @@ export async function commitFinancialBookingBatch(
         "cubby.booking_batch.size": items.length,
         "cubby.booking_batch.status": status,
       });
-    return financialBookingBatchResult.parse({ status, items: results, lock });
+    return financialBookingBatchResult.parse({
+      status,
+      items: sortBy(results, ["index"]),
+      lock,
+    });
   };
 
   try {
@@ -263,8 +267,14 @@ export async function commitFinancialBookingBatch(
             ),
           );
 
+        // Naming an order books the other charges that asked about it, so a
+        // booking that rejects the order goes first.
+        const queue = sortBy(
+          items.map((item, index) => ({ item, index })),
+          [({ item }) => (item.rejectedPurchaseIds?.length ? 0 : 1)],
+        );
         const committed: Item[] = [];
-        for (const [index, item] of items.entries()) {
+        for (const [position, { item, index }] of queue.entries()) {
           try {
             const saved = await commitFinancialBooking(tx, item, actor);
             committed.push(
@@ -288,11 +298,11 @@ export async function commitFinancialBookingBatch(
                 expenseId: done.outcome === "replayed" ? done.expenseId : null,
               })),
               outcome(item, index, { outcome: "refused", reason }),
-              ...items.slice(index + 1).map((rest, offset) =>
-                outcome(rest, index + 1 + offset, {
-                  outcome: "not_attempted",
-                }),
-              ),
+              ...queue
+                .slice(position + 1)
+                .map((rest) =>
+                  outcome(rest.item, rest.index, { outcome: "not_attempted" }),
+                ),
             ]);
           }
         }

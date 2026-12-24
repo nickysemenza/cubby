@@ -140,6 +140,7 @@ import {
 import { reconcilePurchaseOrder } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { readSenderAttributions } from "~/domains/purchase-money/server/repo/sender-attribution-read";
 import { senderProofVendor } from "~/domains/purchase-money/server/repo/sender-vendors";
+import { printedDue } from "~/domains/retailer-capture/server/policy/printed-order";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import {
   insertOperation,
@@ -1492,6 +1493,9 @@ async function linkOrderMail(
       event: input.event,
       orderId: chosen.orderId,
       sourceKey,
+      // `matchOpenOrder` then lets no charge join the order by itself.
+      ...(printedDue(readCompleteMail(input.mail.content).text) ===
+        "nothing" && { payload: { nothingDue: true } }),
     })
     .onConflictDoNothing()
     .returning();
@@ -2711,7 +2715,7 @@ async function answerableCharges(
   db: Database,
   { mailboxId, messageId, checksum, disposition }: MailResolveInput,
   actor: ActorContext,
-  unpriced: boolean,
+  unpriced: Parameters<typeof chargesToOffer>[3],
 ): Promise<PurchaseId[] | null> {
   if (
     disposition.kind !== "unresolved" ||
@@ -2867,7 +2871,9 @@ async function settleWithoutItems(
     return [];
   const { mail } = settling;
   // A booked charge near the mail may already be this order.
-  if (!unpriced || (await undecidedCharges(db, mail, unpriced.vendorId)).length)
+  if (!unpriced) return null;
+  const { vendorId, chargedFrom } = unpriced;
+  if ((await undecidedCharges(db, mail, vendorId, chargedFrom)).length)
     return null;
   const started = await startNoticeOrder(db, {
     ...unpriced,
@@ -3102,7 +3108,7 @@ export async function resolveMail(
     rule?.mail,
   );
   const unpriced = await prepareUnpricedOrder(db, input, actor);
-  const offers = await answerableCharges(db, input, actor, unpriced !== null);
+  const offers = await answerableCharges(db, input, actor, unpriced);
   const hasOffers = Boolean(offers?.length);
   const needsRetainedContent =
     disposition.kind === "linked" || disposition.kind === "shipment";

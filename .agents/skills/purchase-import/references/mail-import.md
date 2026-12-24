@@ -373,8 +373,9 @@ media, writes, and recovery when Code Mode is unavailable.
      Cubby itself starts the order's empty Purchase from that wait when a
      confirmation, shipping or delivery mail proves it: the result is then
      `completed` and names the Purchase. The store must verifiably have sent
-     the mail, which prints one order number and no total. Labels, returns,
-     refunds, cancellations, gifts, replacements and carrier mail start none.
+     the mail, which prints one order number and either no total or a total of
+     zero beside priced items: that is what a gift card or points left to pay,
+     not what the order cost. Labels, returns, refunds, cancellations, gifts, replacements and carrier mail start none.
      Beside one booked charge that may be the order, the member is asked.
      When another live Run holds the
      confirmation, `prepare` refuses with `MAIL_SOURCE_HELD_BY_RUN`: link the

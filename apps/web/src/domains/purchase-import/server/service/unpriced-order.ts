@@ -1,3 +1,4 @@
+import { POSTING_WINDOW_DAYS } from "~/domains/financial-transaction/server/policy/settlement-window";
 import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
 import {
   bareWord,
@@ -10,9 +11,9 @@ import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-
 import { readKeyedOrderTargets } from "~/domains/purchase-money/server/repo/order-purchase-review";
 import { mailProofVendor } from "~/domains/purchase-money/server/repo/sender-vendors";
 import { senderDoubt } from "~/domains/retailer-capture/server/policy/mail-authentication";
-import { contradictsTotal } from "~/domains/retailer-capture/server/policy/printed-order";
+import { printedDue } from "~/domains/retailer-capture/server/policy/printed-order";
 import { isCarrierVendor } from "~/domains/shipment/server/repo/shipment-vendor";
-import { householdLocalDate } from "~/lib/household-date";
+import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 
 /** A package that is not this member's own new order, whatever its subject says. */
@@ -35,8 +36,9 @@ export async function readUnpricedOrder(
     truncated ||
     !mail.receivedAt ||
     NOT_THEIR_ORDER.test(words.toLowerCase().replaceAll("’", "'")) ||
-    // Any total it labels: then the mail is an order to import.
-    contradictsTotal(text, -1) ||
+    // Any total it labels, but not one of zero beside a price: then the mail is
+    // an order to import.
+    printedDue(text) === "stated" ||
     senderDoubt(mail, text, true)
   )
     return null;
@@ -49,7 +51,13 @@ export async function readUnpricedOrder(
   const subject = (mail.subject ?? "")
     .split(/\s+/u)
     .filter((word) => normalizeOrderKey(bareWord(word)) !== orderKey);
-  const event = mailLifecycleEvent(subject.join(" "), text);
+  const event = mailLifecycleEvent(
+    // `Ordered: "Desk lamp"`: the words after it are only an item's.
+    /^\s*ordered:/iu.test(mail.subject ?? "")
+      ? "order confirmed"
+      : subject.join(" "),
+    text,
+  );
   if (
     !event ||
     !proof ||
@@ -68,10 +76,17 @@ export async function readUnpricedOrder(
     ).length
   )
     return null;
+  const day = householdLocalDate(mail.receivedAt);
   return {
     vendorId: proof.vendor.id,
     orderKey,
-    day: householdLocalDate(mail.receivedAt),
+    day,
     event,
+    /** The first day a charge can be this order's. A confirmation comes with
+     * its order, so an older charge paid for something else. */
+    chargedFrom:
+      event === "confirmation"
+        ? shiftPlainDate(day, -POSTING_WINDOW_DAYS)
+        : null,
   };
 }
