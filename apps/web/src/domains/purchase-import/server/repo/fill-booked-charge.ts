@@ -1,5 +1,10 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import type { PurchaseId, RunId, VendorId } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  type PurchaseId,
+  type RunId,
+  type VendorId,
+} from "@cubby/schemas/identifiers";
 import { and, eq } from "drizzle-orm";
 
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
@@ -7,19 +12,21 @@ import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
 import { watchNeedsYouQuestions } from "~/domains/needs-you/server/repo/needs-you";
 import { readCompleteMail } from "~/domains/purchase-import/server/repo/gmail/read-content";
 import { isOpenTotal } from "~/domains/purchase-money/server/policy/import-plan";
+import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-undo";
 import { orderEventKey } from "~/domains/purchase-money/server/repo/order-evidence";
-import type { OrderCommitDecision } from "~/domains/purchase-money/server/repo/order-purchase-settlement";
 import {
   loadItemizationGraph,
   partyCents,
   recordItemization,
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
+import { openGroupedDuplicateSettlementReview } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import type { SettleOrderOutcome } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import { statesTotal } from "~/domains/retailer-capture/server/policy/printed-order";
 import { repairWritesEnabled } from "~/domains/retailer-capture/server/repo/itemization-switch";
 import type { Database } from "~/server/db";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { entityLink, type sourceOrderObservation } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { createAppError } from "~/server/errors/app-error";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 import { resolveShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -70,28 +77,24 @@ export type ReviewedMailOrder = {
   distinctFrom: readonly string[];
 };
 
-/** The Purchases a mail order was named distinct from, for settlement. */
-export async function distinctOrderDecisions(
+/** By observation: the Purchases its order was named distinct from. */
+export async function namedDistinct(
   tx: Database,
   orders: readonly ReviewedMailOrder[],
   observations: readonly Observation[],
-): Promise<OrderCommitDecision[]> {
+): Promise<ReadonlyMap<string, readonly PurchaseId[]>> {
   const targets = await resolveShortcodes(
     tx,
     orders.flatMap(({ distinctFrom }) => distinctFrom),
   );
-  return orders.flatMap(({ at, distinctFrom }) =>
-    distinctFrom.flatMap((code) => {
-      const target = targets.get(code);
-      return target
-        ? {
-            channel: "identity" as const,
-            kind: "distinct" as const,
-            subject: `purchaseEvent:${orderEventKey(observations[at]!)}`,
-            field: `purchase:${target.id}`,
-          }
-        : [];
-    }),
+  return new Map(
+    orders.map(({ at, distinctFrom }) => [
+      observations[at]!.id,
+      distinctFrom.flatMap((code) => {
+        const target = targets.get(code);
+        return target ? [parseEntityId("purchase", target.id)] : [];
+      }),
+    ]),
   );
 }
 
@@ -107,11 +110,16 @@ const asks = (message: string) =>
  * filled exactly its own, records the undo receipt, and refuses any other
  * booked charge settlement matched by itself. A proven set of charges, one for
  * each payment the order prints, is settlement's own and has its own undo.
+ *
+ * An order that got its own new Purchase keeps that Purchase apart from the
+ * ones it was named distinct from, also for its next mail. The pair names the
+ * new Purchase, so it means nothing once that is deleted.
  */
 export async function beginMailSettlement(
   tx: Database,
   orders: readonly ReviewedMailOrder[],
   observations: readonly Observation[],
+  distinctFrom: Awaited<ReturnType<typeof namedDistinct>>,
 ) {
   const records: Awaited<ReturnType<typeof beginBookedFill>>[] = [];
   for (const { bookedChargeId, ...order } of orders)
@@ -135,6 +143,33 @@ export async function beginMailSettlement(
         throw asks(
           `${result.purchaseShortcode} is a booked charge that may be this order, and nobody chose it.`,
         );
+      const apart = distinctFrom.get(observations[at]!.id);
+      if (
+        targetPurchaseId ||
+        result?.kind !== "created_from_order" ||
+        !apart?.length
+      )
+        continue;
+      await repositoryQueries(tx)
+        .insert(decision)
+        .values(
+          apart.map((id) => {
+            const [subject, other] = [
+              `purchase:${id}`,
+              `purchase:${result.purchaseId}`,
+            ].toSorted();
+            return {
+              channel: "identity" as const,
+              kind: "distinct" as const,
+              subject: subject!,
+              slot: other!,
+              ...decisionActor(settled[0]),
+              other: other!,
+            };
+          }),
+        );
+      // Settlement asked whether they are one before it could read the choice.
+      await openGroupedDuplicateSettlementReview(tx, result.purchaseId);
     }
   };
 }

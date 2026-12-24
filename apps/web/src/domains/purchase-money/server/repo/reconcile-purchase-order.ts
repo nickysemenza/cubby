@@ -411,6 +411,8 @@ export type ReconcilePurchaseOrderOptions = {
   /** The bank placeholder the order's items may replace although a member
    * renamed it or chose its category. */
   placeholderId?: string;
+  /** Purchases a reviewer named as other orders than this one. */
+  distinctFrom?: readonly PurchaseId[];
 };
 
 /** The `noop` reason of an observation a member has not released yet. */
@@ -834,6 +836,8 @@ async function loadPurchaseIdentityDecisions(
       tx,
       peer.slice("purchase:".length),
     );
+    // Merged since then: a Purchase is not distinct from itself.
+    if (subjectSet.has(`purchase:${pid}`)) continue;
     if (!latestByPair.has(pid)) {
       latestByPair.set(pid, { kind: row.kind, at: row.at, id: row.id });
     }
@@ -8807,6 +8811,7 @@ async function loadOrderSettlementCandidates(
     kinds: readonly (typeof financialTransaction.$inferSelect)["kind"][];
     includeBankLumps: boolean;
     joinInto?: typeof purchase.$inferSelect;
+    distinctFrom?: readonly PurchaseId[];
   },
 ): Promise<{
   candidates: SettlementCandidateCharge[];
@@ -8992,7 +8997,7 @@ async function loadOrderSettlementCandidates(
   } = await loadCandidateBankLumpGraphs(
     tx,
     candidateLumpPurchaseIds,
-    distinctPurchaseIds,
+    new Set([...distinctPurchaseIds, ...(input.distinctFrom ?? [])]),
     input.joinInto,
   );
 
@@ -10942,6 +10947,7 @@ async function evaluateOrderSettlementSetForObservation(
       allocs: readonly (typeof financialTransactionAllocation.$inferSelect)[];
     } | null;
     requiredTransactionId?: string;
+    distinctFrom?: readonly PurchaseId[];
     /** The order's parts join this Purchase, which a repair Run itemizes. */
     joinInto?: typeof purchase.$inferSelect;
   },
@@ -11131,6 +11137,7 @@ async function evaluateOrderSettlementSetForObservation(
           kinds: ["purchase"],
           includeBankLumps: true,
           joinInto: input.joinInto,
+          distinctFrom: input.distinctFrom,
         })
       : emptyLoaded;
 
@@ -13765,6 +13772,7 @@ async function loadOrderCandidateGraph(
     windowDays: number;
     siblingVendorIds: readonly VendorId[];
     placeholderId?: string;
+    distinctFrom?: readonly PurchaseId[];
   },
 ) {
   const {
@@ -13967,6 +13975,7 @@ async function loadOrderCandidateGraph(
     purchaseRows.map((p) => [p.id, p]),
   );
 
+  for (const id of input.distinctFrom ?? []) distinctPurchaseIds.add(id);
   // Prevent distinct orderless receipts from heuristically collapsing onto
   // another orderless Purchase already owned by a different source observation.
   if (!canonOrderId && !linkedPurchaseId) {
@@ -17691,6 +17700,11 @@ async function reconcileShipmentInvoice(
   };
 }
 
+type ReviewedOrderOptions = Pick<
+  ReconcilePurchaseOrderOptions,
+  "placeholderId" | "distinctFrom"
+>;
+
 async function reconcileOrderObservationTarget(
   tx: Database,
   observationId: string,
@@ -17698,7 +17712,7 @@ async function reconcileOrderObservationTarget(
   windowDays: number,
   /** Set when a bank charge, not the observation, started this reconcile. */
   bankTrigger?: { bankTransactionId: string },
-  placeholderId?: string,
+  options: ReviewedOrderOptions = {},
 ): Promise<ReconcilePurchaseOrderResult> {
   const loaded = await loadReconcilableObservation(tx, observationId);
   if (loaded.kind === "noop") return loaded;
@@ -17756,7 +17770,7 @@ async function reconcileOrderObservationTarget(
     actor,
     windowDays,
     bankTrigger,
-    placeholderId,
+    options,
   );
 }
 
@@ -17901,6 +17915,7 @@ function mapBlockedMultiChargePlanOutcome(input: {
   const hasPlausibleBankLump = candidates.some(
     (c) =>
       c.allocation.kind === "bank_lump" &&
+      !c.allocation.lump.isDistinctFromOrder &&
       !c.isDistinctFromOrder &&
       !c.hasRemovedSettlement,
   );
@@ -18005,6 +18020,7 @@ async function tryReconcileMultiChargeOrderSettlementSet(
     windowDays: number;
     actor: ActorContext;
     bankTrigger?: { bankTransactionId: string };
+    distinctFrom?: readonly PurchaseId[];
   },
 ): Promise<ReconcilePurchaseOrderResult | null> {
   const {
@@ -18064,6 +18080,7 @@ async function tryReconcileMultiChargeOrderSettlementSet(
     purchaserId,
     existingSurvivor,
     requiredTransactionId: bankTrigger?.bankTransactionId,
+    distinctFrom: input.distinctFrom,
   });
 
   if (
@@ -18510,7 +18527,7 @@ async function reconcileRegularOrderObservationTarget(
   actor: ActorContext,
   windowDays: number,
   bankTrigger?: { bankTransactionId: string },
-  placeholderId?: string,
+  { placeholderId, distinctFrom }: ReviewedOrderOptions = {},
 ): Promise<ReconcilePurchaseOrderResult> {
   const {
     effectiveVendorId,
@@ -18608,6 +18625,7 @@ async function reconcileRegularOrderObservationTarget(
     windowDays,
     siblingVendorIds,
     placeholderId,
+    distinctFrom,
   });
 
   const matchTotalMinor = await resolveOrderMatchTotalMinor(
@@ -18708,6 +18726,7 @@ async function reconcileRegularOrderObservationTarget(
       windowDays,
       actor,
       bankTrigger,
+      distinctFrom,
     },
   );
   if (multiChargeOutcome) {
@@ -18975,7 +18994,7 @@ export async function reconcilePurchaseOrder(
       actor,
       windowDays,
       undefined,
-      options?.placeholderId,
+      options,
     );
     if (
       "purchaseId" in result &&

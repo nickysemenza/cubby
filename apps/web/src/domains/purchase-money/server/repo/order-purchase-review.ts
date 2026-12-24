@@ -1095,7 +1095,7 @@ async function resolveDocumentOwner(
         `An accepted document on ${unknown.map((row) => row.code).join(", ")} uses this order number. Link the evidence or review distinctFromPurchases.`,
       );
   }
-  return { resolution, replay };
+  return resolution;
 }
 
 export async function reviewOrderTarget(db: Database, input: ReviewOrderInput) {
@@ -1145,7 +1145,7 @@ export async function reviewOrderTarget(db: Database, input: ReviewOrderInput) {
       "ORDER_IDENTITY_CANDIDATE",
       "The selected Purchase and order identifiers disagree.",
     );
-  const { resolution, replay } = await resolveDocumentOwner(
+  const resolution = await resolveDocumentOwner(
     db,
     input,
     orderKey,
@@ -1157,7 +1157,7 @@ export async function reviewOrderTarget(db: Database, input: ReviewOrderInput) {
   if (resolution.kind === "review") {
     const messages = {
       ambiguous_order:
-        "Several Purchases of this Vendor carry this order ID. Choose a reviewed Purchase or review a source-order merge.",
+        "Several Purchases of this Vendor carry this order ID, or the chosen one does not carry it. Choose a Purchase that does, or merge them if they are one order.",
       target_conflict: resolution.candidates.length
         ? "The reviewed Purchase target has a different vendor or order identity."
         : "The reviewed Purchase target no longer exists.",
@@ -1174,14 +1174,10 @@ export async function reviewOrderTarget(db: Database, input: ReviewOrderInput) {
   }
   const target =
     resolution.kind === "existing" ? resolution.purchase : undefined;
-  if (
-    (aliasOwner || receiptTargetId || replay) &&
-    target &&
-    input.distinctFrom.includes(target.shortcode)
-  )
+  if (target && input.distinctFrom.includes(target.shortcode))
     throw createAppError(
       "ORDER_IDENTITY_CANDIDATE",
-      "The order identifier belongs to a Purchase marked distinct.",
+      `${target.shortcode} already holds this order, by its order number or by the chosen target, so it cannot be distinct from it. Prepare again without it in distinctFromPurchases.`,
     );
   if (target && claim && claim.purchaseId !== target.id)
     throw new Error("This source already belongs to a different Purchase.");

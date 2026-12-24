@@ -6,7 +6,11 @@
  * same order undoes the undo.
  */
 import type { ActorContext } from "@cubby/schemas/context";
-import { parseEntityId, type RunId } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type RunId,
+} from "@cubby/schemas/identifiers";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { mailResearchRunInput } from "@cubby/schemas/run-fields";
@@ -16,8 +20,13 @@ import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { deleteExpensesWithPurchaseEffects } from "~/domains/expense/server/repo/crud";
 import { upsertNeedsYouQuestion } from "~/domains/needs-you/server/repo/needs-you";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
+import {
+  deletePurchases,
+  mergePurchases,
+} from "~/domains/purchase/server/repo/purchase";
 import { undoRepairWrite } from "~/domains/retailer-capture/server/operations/save-order-page";
 import { setRepairWritesSwitch } from "~/domains/retailer-capture/server/repo/itemization-switch";
 import { readUndoableWrites } from "~/domains/retailer-capture/server/repo/repair-writes";
@@ -37,6 +46,7 @@ import {
   purchase,
   sourceOrderObservation,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 
 import { commitPurchaseImport, preparePurchaseImport } from "./import-orders";
@@ -88,6 +98,7 @@ describe("an order mail whose charge is already booked", () => {
         sender,
         subject,
         distinct,
+        target,
       }: {
         order?: Partial<ExtractedOrderCandidate>;
         text?: string;
@@ -97,6 +108,7 @@ describe("an order mail whose charge is already booked", () => {
         distinct?: () => Parameters<
           typeof preparePurchaseImport
         >[1]["orders"][number]["distinctFromPurchases"];
+        target?: Awaited<ReturnType<typeof charge>>;
       } = {},
     ) => {
       const bodyText = `Synthetic ${messageId}\nOrder number: ${ORDER}\n${text}`;
@@ -173,6 +185,8 @@ describe("an order mail whose charge is already booked", () => {
                   : { status: "ready", candidate },
                 lineIds,
                 distinctFromPurchases: distinct?.(),
+                targetPurchaseId:
+                  target && parseShortcodeFor("purchase", target.shortcode),
                 primaryDocumentImageId: null,
                 screenshotImageId: null,
               },
@@ -539,6 +553,125 @@ describe("an order mail whose charge is already booked", () => {
       "Workshop kit",
     ]);
     expect(folded.charges).toEqual(before.charges);
+  });
+
+  it("folds no payment whose Purchase it was named distinct from", async () => {
+    const w = await world();
+    const { booked, order } = await inTwoCharges(w);
+    const before = await w.books();
+    await (
+      await w.mail("order", {
+        order,
+        distinct: () => booked.map(({ shortcode }) => shortcode),
+      })
+    ).send();
+    const after = await w.books();
+    expect(after.purchases).toHaveLength(3);
+    expect(after.purchases).toEqual(expect.arrayContaining(before.purchases));
+  });
+
+  const identities = () =>
+    getDb(ctx.db).$count(decision, eq(decision.channel, "identity"));
+  /** An order booked as its own Purchase beside a charge it is not. */
+  const apart = async (w: World, order?: Partial<ExtractedOrderCandidate>) => {
+    const target = await w.charge();
+    // Else a mail without the distinct choice may fill the charge.
+    const mail = await w.mail("order", {
+      order,
+      sender: "orders@relay.example",
+      distinct: () => [target.shortcode],
+    });
+    const sent = await mail.send();
+    expect(sent).toMatchObject({ outcome: "created" });
+    return { target, mail, own: sent!.purchaseId! };
+  };
+
+  it("keeps a charge named distinct apart from the order's later evidence", async () => {
+    const w = await world();
+    const { mail, own } = await apart(w);
+    const settled = await w.books();
+    expect(settled.purchases).toHaveLength(2);
+
+    expect(await mail.again()).toMatchObject({ outcome: "replayed" });
+    expect(await w.books()).toEqual(settled);
+    expect(await (await w.mail("next")).send()).toMatchObject({
+      purchaseId: own,
+    });
+    const evidence = await getDb(ctx.db).select().from(sourceOrderObservation);
+    await settleOrderEvidence(ctx.db, evidence);
+    const after = await w.books();
+    expect(after.purchases.map(({ id }) => id)).toEqual(
+      settled.purchases.map(({ id }) => id),
+    );
+    expect(after.expenses).toEqual(settled.expenses);
+    expect(after.allocations).toEqual(settled.allocations);
+    expect(await identities()).toBe(1);
+  });
+
+  const removePurchase = async (code: string) => {
+    const lines = await getDb(ctx.db)
+      .select({ code: expense.shortcode })
+      .from(expense)
+      .innerJoin(purchase, eq(purchase.id, expense.purchaseId))
+      .where(eq(purchase.shortcode, code));
+    await deleteExpensesWithPurchaseEffects(
+      ctx.db,
+      lines.map((line) => parseShortcodeFor("expense", line.code)),
+      ctx.actor,
+    );
+    await deletePurchases(
+      ctx.db,
+      [parseShortcodeFor("purchase", code)],
+      ctx.actor,
+    );
+  };
+
+  it("lets go of a distinct choice with the order's own Purchase", async () => {
+    const w = await world();
+    const { target, own } = await apart(w);
+    await removePurchase(own);
+    const later = await w.mail("later", { order: { orderId: null } });
+    expect(await later.send()).toMatchObject({
+      outcome: "updated",
+      purchaseId: target.shortcode,
+    });
+  });
+
+  it("says how to change a distinct choice, and keeps the change", async () => {
+    const w = await world();
+    const { target, own } = await apart(w);
+    await expect((await w.mail("later", { target })).prepare()).rejects.toThrow(
+      /merge them/u,
+    );
+
+    await mergePurchases(
+      ctx.db,
+      {
+        keepId: parseShortcodeFor("purchase", own),
+        mergeIds: [parseShortcodeFor("purchase", target.shortcode)],
+      },
+      ctx.actor,
+    );
+    const merged = await w.books();
+    expect(merged.purchases).toHaveLength(1);
+    expect(merged.expenses).toHaveLength(2);
+    expect(await (await w.mail("next")).send()).toMatchObject({
+      purchaseId: own,
+    });
+    expect((await w.books()).purchases).toEqual(merged.purchases);
+  });
+
+  it("refuses to name distinct the Purchase that has this order's number", async () => {
+    const w = await world();
+    const target = await w.charge();
+    await (await w.mail("order")).send();
+    const filled = await w.books();
+    const later = await w.mail("later", {
+      distinct: () => [target.shortcode],
+    });
+    await expect(later.prepare()).rejects.toMatchObject(asks);
+    expect(await w.books()).toEqual(filled);
+    expect(await identities()).toBe(0);
   });
 
   it("links a mail whose items leave the total open and keeps the charge's line", async () => {

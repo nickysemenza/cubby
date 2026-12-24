@@ -79,8 +79,8 @@ import {
 } from "~/domains/product/server/repo/separate-package";
 import {
   beginMailSettlement,
-  distinctOrderDecisions,
   mailFillsBooked,
+  namedDistinct,
   type ReviewedMailOrder,
 } from "~/domains/purchase-import/server/repo/fill-booked-charge";
 import { readCompleteMail } from "~/domains/purchase-import/server/repo/gmail/read-content";
@@ -2887,10 +2887,7 @@ async function commitInRun(
             (row) => !boundBefore.some((bound) => bound.id === row.id),
           ),
         );
-        const decisions: OrderCommitDecision[] = [
-          ...reimports.decisions,
-          ...(await distinctOrderDecisions(database, mailOrders, observations)),
-        ];
+        const decisions: OrderCommitDecision[] = [...reimports.decisions];
         async function retainPreparedDecisions() {
           for (const prepared of preparation.acceptedOrders) {
             const observation = observations.find(
@@ -3002,10 +2999,16 @@ async function commitInRun(
             }
           }
         }
+        const distinctFrom = await namedDistinct(
+          database,
+          mailOrders,
+          observations,
+        );
         const settleMailOrders = await beginMailSettlement(
           database,
           mailOrders,
           observations,
+          distinctFrom,
         );
         await retainPreparedDecisions();
         const settlement = await commitOrderEvidence(database, actor, {
@@ -3018,6 +3021,7 @@ async function commitInRun(
               order.explicitReceiptTarget ? [order.observationId] : [],
           ),
           applyDefaultTrade: input.defaultTrade === undefined,
+          distinctFrom,
         });
         const { auditIds } = settlement;
         const accepted = await getDb(database)
