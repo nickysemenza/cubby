@@ -69,6 +69,12 @@ export const EMAIL_RELATIONSHIP_INPUTS: DerivedStoredInput[] = [
     where: { channel: "assignment" },
   },
   {
+    table: "Decision",
+    match: { value: "orderMailId" },
+    json: { key: "originalId" },
+    where: { channel: "assignment" },
+  },
+  {
     table: "SourceOrderObservation",
     match: { emailId: "id" },
     columns: ["emailId", "purchaseId", "ledgerPartyId", "vendorId"],
@@ -224,14 +230,25 @@ export const EMAIL_LINKED_QUALITY_INPUTS: DerivedStoredInput[] = [
       { table: "SourceOrderObservation", from: "id", to: "emailId" },
     ],
   },
-  // A link binds through its original; a member's link can outlive its event.
+  // A link binds through its original; a member's link can outlive its event,
+  // and appending a replacement row in the same slot can move its originalId
+  // from one Email to another.
   {
     table: "Decision",
-    match: { id: "orderMailId" },
+    match: { value: "orderMailId" },
+    json: { key: "originalId" },
+    where: { channel: "assignment" },
+  },
+  {
+    table: "Decision",
+    match: { value: "orderMailId" },
+    json: { key: "eventId" },
+    where: { channel: "assignment" },
     path: [
       {
         table: "Decision",
-        from: "id",
+        from: "value",
+        fromJsonKey: "eventId",
         to: "value",
         jsonKey: "originalId",
         where: { channel: "assignment" },

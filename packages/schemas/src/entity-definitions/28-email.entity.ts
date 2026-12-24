@@ -1433,7 +1433,6 @@ const { definition, readSchemas } = defineEntityModel({
           match: { orderMailId: "orderMailId" },
         },
         { table: "EmailCandidateObservation", match: { emailId: "id" } },
-        { table: "EmailClassificationObservation", match: { emailId: "id" } },
         ...EMAIL_LINKED_QUALITY_INPUTS,
         ...EMAIL_SHIPMENT_QUALITY_INPUTS,
         // A completed mail import names its originals in `input.sources`.

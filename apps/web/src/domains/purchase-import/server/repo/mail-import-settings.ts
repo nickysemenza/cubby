@@ -3,7 +3,12 @@ import {
   type MailImportSettings,
   type SetMailImportInput,
 } from "@cubby/schemas/mail-import-settings";
-import { eq, sql } from "drizzle-orm";
+import {
+  BROAD_MAIL_DEFERRED_REASON,
+  emailStatus,
+  mailboxClassification,
+} from "@cubby/schemas/mailbox-research";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import {
@@ -11,9 +16,19 @@ import {
   repositoryTransactionDatabase as withTransactionDatabase,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
-import { appSettings } from "~/server/db/retained-tables";
+import { appSettings, email } from "~/server/db/retained-tables";
+import {
+  requestDerivedRefresh,
+  requestTargetSweep,
+} from "~/server/generic/derived/repo/write-capture";
 
 const SETTINGS_ID = "00000000-0000-4000-8000-000000000078";
+const HISTORICAL_EMAIL_QUALITY_REFRESH_LIMIT = 250;
+const deferredHistoryStatuses = [
+  emailStatus.enum.pending,
+  emailStatus.enum.unsettled,
+  emailStatus.enum.completed,
+] as const;
 
 export async function readMailImportSettings(
   db: RepositoryQueryInput,
@@ -111,7 +126,7 @@ export async function setHistoricalMailImport(db: Database, enabled: boolean) {
     const historyEnabledAt = enabled
       ? (settings.historyEnabledAt ?? new Date().toISOString())
       : null;
-    if (historyEnabledAt !== settings.historyEnabledAt)
+    if (historyEnabledAt !== settings.historyEnabledAt) {
       await getDb(tx)
         .update(appSettings)
         .set({
@@ -119,6 +134,27 @@ export async function setHistoricalMailImport(db: Database, enabled: boolean) {
           updatedAt: new Date(),
         })
         .where(eq(appSettings.id, SETTINGS_ID));
+      const affected = await getDb(tx)
+        .select({ id: email.id })
+        .from(email)
+        .where(
+          and(
+            isNull(email.deletedAt),
+            inArray(email.status, deferredHistoryStatuses),
+            eq(email.classification, mailboxClassification.enum.uncertain),
+            eq(email.classificationReason, BROAD_MAIL_DEFERRED_REASON),
+          ),
+        )
+        .limit(HISTORICAL_EMAIL_QUALITY_REFRESH_LIMIT + 1);
+      if (affected.length > HISTORICAL_EMAIL_QUALITY_REFRESH_LIMIT) {
+        await requestTargetSweep(tx, "email.dataQuality");
+      } else if (affected.length > 0) {
+        await requestDerivedRefresh(tx, {
+          table: "Email",
+          ids: affected.map((row) => row.id),
+        });
+      }
+    }
   });
 }
 

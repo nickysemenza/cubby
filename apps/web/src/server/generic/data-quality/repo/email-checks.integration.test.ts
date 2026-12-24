@@ -1,6 +1,7 @@
 import { type QualityTerm, qualityStatusOf } from "@cubby/schemas/data-quality";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
+import { BROAD_MAIL_DEFERRED_REASON } from "@cubby/schemas/mailbox-research";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
@@ -10,16 +11,22 @@ import {
   publishEmailLinkDecision,
   retractAutomaticEmailLinks,
 } from "~/domains/email/server/repo/email-link-write";
+import {
+  setHistoricalMailImport,
+  setMailImport,
+} from "~/domains/purchase-import/server/repo/mail-import-settings";
 import { restoreFoldedPurchases } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import {
   deletePurchases,
   mergePurchases,
 } from "~/domains/purchase/server/repo/purchase";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { derivedCaptureTables } from "~/server/db/derived-capture";
 import { storedDerived } from "~/server/db/derived-declarations";
 import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import {
   email,
+  emailClassificationObservation,
   emailPurchaseLink,
   importSourceClaim,
   importSourceOrder,
@@ -41,6 +48,10 @@ import {
   derivedSink,
   isDerivedSink,
 } from "~/server/generic/derived/repo/compute";
+import {
+  readDerivedQueue,
+  readCapturedWrites,
+} from "~/server/generic/derived/repo/write-capture";
 import {
   resolveInputTargets,
   writtenInputs,
@@ -423,13 +434,16 @@ describe("Email data quality refresh scope", () => {
 
   const only = (...ids: string[]) => ({ emails: ids.sort(), broad: false });
 
-  const imported = async (id: string) => {
+  const checksOf = async (id: string) => {
     const [row] = await getDb(ctx.db)
       .select({ checks: qualitySnapshot.checks })
       .from(qualitySnapshot)
       .where(eq(qualitySnapshot.entityId, id));
-    return row?.checks.email_not_imported;
+    return row?.checks;
   };
+
+  const imported = async (id: string) =>
+    (await checksOf(id))?.email_not_imported;
 
   async function household() {
     const q = getDb(ctx.db);
@@ -855,6 +869,242 @@ describe("Email data quality refresh scope", () => {
     });
     expect(await drain()).toEqual(only(linked.id));
     expect(await imported(linked.id)).toBe("gap");
+  });
+
+  it("refreshes only history-deferred Emails when historical mail import toggles", async () => {
+    const home = await household();
+    const deferred = await insertWithShortcode(ctx.db, "email", {
+      ledgerPartyId: home.owner.id,
+      mailboxId: "synthetic-scope-mailbox",
+      messageId: "synthetic-deferred",
+      checksum: "d".repeat(64),
+      classification: "uncertain",
+      classificationReason: BROAD_MAIL_DEFERRED_REASON,
+      status: "pending",
+    });
+    const sibling = await home.message("synthetic-non-deferred");
+    await drain();
+    expect(await checksOf(deferred.id)).toMatchObject({
+      email_relevance_undecided: "not_applicable",
+      email_original_missing: "not_applicable",
+    });
+
+    await setHistoricalMailImport(ctx.db, true);
+    expect(await drain()).toEqual(only(deferred.id));
+    expect(await checksOf(deferred.id)).toMatchObject({
+      email_relevance_undecided: "gap",
+      email_original_missing: "gap",
+    });
+
+    // No-op toggle and unrelated mailbox toggle leave Emails untouched.
+    await setHistoricalMailImport(ctx.db, true);
+    await setMailImport(ctx.db, {
+      mailboxId: "synthetic-scope-mailbox",
+      enabled: true,
+    });
+    expect(await drain()).toEqual(only());
+
+    await setHistoricalMailImport(ctx.db, false);
+    expect(await drain()).toEqual(only(deferred.id));
+    expect(await checksOf(deferred.id)).toMatchObject({
+      email_relevance_undecided: "not_applicable",
+      email_original_missing: "not_applicable",
+    });
+    expect(sibling.id).not.toBe(deferred.id);
+  });
+
+  it("escalates historical mail import toggle to an Email quality sweep past 250 deferred Emails", async () => {
+    const home = await household();
+    for (let index = 0; index < 251; index++)
+      await insertWithShortcode(ctx.db, "email", {
+        ledgerPartyId: home.owner.id,
+        mailboxId: "synthetic-scope-mailbox",
+        messageId: `synthetic-deferred-bulk-${index}`,
+        checksum: "d".repeat(64),
+        classification: "uncertain",
+        classificationReason: BROAD_MAIL_DEFERRED_REASON,
+        status: "pending",
+      });
+    await drain();
+    queue.messages.length = 0;
+
+    await setHistoricalMailImport(ctx.db, true);
+    expect(
+      (await readCapturedWrites(ctx.db, 50)).filter(
+        (row) => row.table === "Email",
+      ),
+    ).toEqual([]);
+    expect((await readDerivedQueue(ctx.db)).sweeps).toEqual([
+      expect.objectContaining({ target: "email.dataQuality" }),
+    ]);
+    expect(queue.messages).toContainEqual(
+      expect.objectContaining({
+        kind: "derived_target_sweep",
+        target: "email.dataQuality",
+      }),
+    );
+  }, 60_000);
+
+  it("refreshes both Emails when a carried purchase link moves or loses its original", async () => {
+    const home = await household();
+    const q = getDb(ctx.db);
+    const order = await home.importedPurchase("SYN-CARRIED");
+    const first = await home.message("synthetic-carried-first");
+    const second = await home.message("synthetic-carried-second");
+    const sibling = await home.message("synthetic-carried-sibling");
+    const [event] = await q
+      .insert(orderMailEvent)
+      .values({
+        orderMailId: first.originalId,
+        event: "placed",
+        sourceKey: `synthetic-carried-${first.id}`,
+      })
+      .returning();
+    const published = await publishEmailLinkDecision(
+      ctx.db,
+      {
+        eventId: event!.id,
+        purchaseId: order.id,
+        decision: "linked",
+        evidenceChecksum: first.checksum,
+        decidedByUserId: ctx.actor.userId,
+        proposedBy: null,
+        emailId: first.id,
+      },
+      "member",
+    );
+    // Member links outlive their event.
+    await q.delete(orderMailEvent).where(eq(orderMailEvent.id, event!.id));
+    await q.delete(emailPurchaseLink);
+    await drain();
+    expect(await imported(first.id)).toBe("pass");
+    expect(await imported(second.id)).toBe("gap");
+
+    // Moving the OrderMail itself to another Email refreshes both Emails, and a
+    // subsequent Purchase edit refreshes only the Email now holding it.
+    await q
+      .update(email)
+      .set({ orderMailId: null })
+      .where(eq(email.id, first.id));
+    await q
+      .update(email)
+      .set({ orderMailId: first.originalId })
+      .where(eq(email.id, second.id));
+    await q.delete(emailPurchaseLink);
+    expect(await drain()).toEqual(only(first.id, second.id));
+    expect(await imported(first.id)).toBe("gap");
+    expect(await imported(second.id)).toBe("pass");
+
+    await q
+      .update(purchaseTable)
+      .set({ purchaserOverrideId: home.third.id })
+      .where(eq(purchaseTable.id, order.id));
+    expect(await drain()).toEqual(only(second.id));
+    expect(await imported(second.id)).toBe("gap");
+    expect(sibling.id).not.toBe(second.id);
+
+    // Move the original back so first holds first.originalId and second holds second.originalId.
+    await q
+      .update(email)
+      .set({ orderMailId: second.originalId })
+      .where(eq(email.id, second.id));
+    await q
+      .update(email)
+      .set({ orderMailId: first.originalId })
+      .where(eq(email.id, first.id));
+    await q
+      .update(purchaseTable)
+      .set({ purchaserOverrideId: null })
+      .where(eq(purchaseTable.id, order.id));
+    await drain();
+
+    // Appending a replacement Decision in the same slot with another Email's
+    // originalId refreshes both the prior Email and the new Email end-to-end.
+    const [priorRow] = await q
+      .select()
+      .from(decision)
+      .where(eq(decision.id, published.id));
+    const [replaced] = await q
+      .insert(decision)
+      .values({
+        channel: priorRow!.channel,
+        kind: priorRow!.kind,
+        subject: priorRow!.subject,
+        slot: priorRow!.slot,
+        field: priorRow!.field,
+        value: {
+          ...(priorRow!.value as Record<string, unknown>),
+          originalId: second.originalId,
+        },
+        other: null,
+        actorKind: priorRow!.actorKind,
+        actorId: priorRow!.actorId,
+      })
+      .returning();
+    expect(await drain()).toEqual(only(first.id, second.id));
+    expect(await imported(first.id)).toBe("gap");
+    expect(await imported(second.id)).toBe("pass");
+
+    // Capture must retain previous value.originalId so deletes reach the Email
+    // even when no sibling Decision or OrderMailEvent survives.
+    expect(derivedCaptureTables().get("Decision")?.previous).toContain(
+      "value.originalId",
+    );
+
+    const resolveTargets = async (
+      key: "dataQuality" | "emailProjection",
+      write: DerivedWrite,
+    ) => {
+      const rule = storedDerived("email", key)!;
+      const targets = await Promise.all(
+        writtenInputs(rule, write).map((input) =>
+          resolveInputTargets(ctx.db, rule, input, write, 20),
+        ),
+      );
+      return [...new Set(targets.flat())].sort();
+    };
+
+    // The email projection also reaches the Email now holding the original
+    // alongside value.emailId (which still names the prior Email).
+    expect(
+      await resolveTargets("emailProjection", {
+        table: "Decision",
+        ids: [replaced!.id],
+        columns: ["value"],
+      }),
+    ).toEqual([first.id, second.id].sort());
+
+    // Deleting the link Decisions when their event is gone still reaches the
+    // Email via previous value.originalId.
+    await q.delete(decision).where(eq(decision.id, priorRow!.id));
+    await q.delete(decision).where(eq(decision.id, replaced!.id));
+    expect(
+      await resolveTargets("dataQuality", {
+        table: "Decision",
+        ids: [replaced!.id],
+        columns: [],
+        created: true,
+        previous: { "value.originalId": [second.originalId] },
+      }),
+    ).toEqual([second.id]);
+  });
+
+  it("does not refresh Email data quality when EmailClassificationObservation changes", async () => {
+    const home = await household();
+    const mail = await home.message("synthetic-classification-obs");
+    await drain();
+
+    await getDb(ctx.db).insert(emailClassificationObservation).values({
+      emailId: mail.id,
+      checksum: mail.checksum,
+      classification: "related",
+      stage: "rule",
+      application: "observed",
+    });
+    expect(await drain()).toEqual(only());
+    expect(derivedCaptureTables().has("EmailClassificationObservation")).toBe(
+      false,
+    );
   });
 });
 
