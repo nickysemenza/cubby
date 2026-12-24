@@ -82,9 +82,6 @@ export type PartyEntity = keyof typeof recordParties;
 
 export const partyEntities = Object.keys(recordParties) as PartyEntity[];
 
-export const isPartyEntity = (entity: Entity): entity is PartyEntity =>
-  Object.hasOwn(recordParties, entity);
-
 export const recordPartySql = (entity: PartyEntity, id: SQL): PartySql =>
   recordParties[entity](id);
 
