@@ -615,7 +615,7 @@ export const compileFilterCodec = (
  * default.
  */
 export const FILTERS_KEY = "filters";
-export const FILTERS_CLEARED = "none";
+const FILTERS_CLEARED = "none";
 
 /**
  * The column filters a list opens with: the URL's own when it names any, else
