@@ -1,3 +1,4 @@
+import type { EvidenceRoute } from "@cubby/schemas/data-sources";
 import { parseEntityId, type PurchaseId } from "@cubby/schemas/identifiers";
 import {
   holdForReview,
@@ -106,6 +107,8 @@ type OrderEvidenceInput = {
   };
   orderKey: string;
   emailId?: string | null;
+  /** How a real entry point got this evidence. Never part of its identity. */
+  route?: EvidenceRoute | null;
   /** Stored instead, unless this is a replay of evidence already booked. */
   heldExtraction?: ImportExtractionOutcome;
   retainedSubject?: {
@@ -136,7 +139,8 @@ async function appendOrderEvidenceInTransaction(
   }));
   const scopeKeys = await resolveOrderScopeKeys(db, orders);
   const rows = await Promise.all(
-    inputs.map(async ({ input, orderKey, emailId, retainedSubject }, index) => {
+    inputs.map(async (entry, index) => {
+      const { input, orderKey, emailId, retainedSubject } = entry;
       const { extraction } = orders[index]!;
       const lineHashes = await Promise.all(
         (extraction.candidate?.lines ?? []).map((line) =>
@@ -190,6 +194,7 @@ async function appendOrderEvidenceInTransaction(
         primaryDocumentImageId: input.primaryDocumentImageId,
         screenshotImageId: input.screenshotImageId,
         contentFingerprint,
+        route: entry.route ?? null,
         createdAt: new Date(),
       };
       return {
@@ -223,7 +228,7 @@ async function appendOrderEvidenceInTransaction(
       (_, index) => inputs[index]!.input.productResolutions === undefined,
     ),
   );
-  const matches = (
+  const sameSource = (
     row: typeof sourceOrderObservation.$inferSelect,
     values: (typeof rows)[number],
   ) =>
@@ -234,18 +239,34 @@ async function appendOrderEvidenceInTransaction(
     (row.sourceExternalKey === values.sourceExternalKey ||
       (values.sourceClaimId != null &&
         row.sourceClaimId === values.sourceClaimId)) &&
-    row.checksum === values.checksum &&
+    row.checksum === values.checksum;
+  const sameContent = (
+    row: typeof sourceOrderObservation.$inferSelect,
+    values: (typeof rows)[number],
+  ) =>
+    canonicalJson(
+      jsonSnapshot.parse(withoutBrowserReviewHold(row.extraction)),
+    ) ===
+      canonicalJson(
+        jsonSnapshot.parse(withoutBrowserReviewHold(values.extraction)),
+      ) &&
+    row.primaryDocumentImageId === values.primaryDocumentImageId &&
+    row.screenshotImageId === values.screenshotImageId;
+  const matches = (
+    row: typeof sourceOrderObservation.$inferSelect,
+    values: (typeof rows)[number],
+  ) =>
+    sameSource(row, values) &&
     (row.contentFingerprint === values.contentFingerprint ||
-      (unboundInputs.has(values) &&
-        canonicalJson(
-          jsonSnapshot.parse(withoutBrowserReviewHold(row.extraction)),
-        ) ===
-          canonicalJson(
-            jsonSnapshot.parse(withoutBrowserReviewHold(values.extraction)),
-          ) &&
-        row.primaryDocumentImageId === values.primaryDocumentImageId &&
-        row.screenshotImageId === values.screenshotImageId));
+      (unboundInputs.has(values) && sameContent(row, values)));
   const previous = await readCandidates();
+  // Only the Products changed, so the evidence still came the way it first did.
+  for (const values of rows)
+    values.route ??=
+      previous.find(
+        (row) =>
+          row.route && sameSource(row, values) && sameContent(row, values),
+      )?.route ?? null;
   for (const [index, values] of rows.entries()) {
     const held = inputs[index]!.heldExtraction;
     if (held && !previous.find((row) => matches(row, values))?.purchaseId)

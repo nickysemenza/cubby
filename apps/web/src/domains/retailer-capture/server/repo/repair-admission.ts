@@ -307,7 +307,10 @@ export async function* repairableOrders(
         confirmation,
         admission: {
           ...admission,
-          ...(confirmation && { confirmation: confirmation.digest }),
+          ...(confirmation && {
+            confirmation: confirmation.digest,
+            confirmationEmailId: confirmation.mail.emailId,
+          }),
         },
         url: start.href,
       };

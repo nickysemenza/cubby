@@ -1,4 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import type { EvidenceRoute } from "@cubby/schemas/data-sources";
 import {
   parseEntityId,
   type EntityId,
@@ -223,6 +224,8 @@ export async function ingestRetailerCapture(
   memberPartyId: LedgerPartyId,
   input: IngestRetailerCaptureInput,
   deps?: {
+    /** How the caller got these orders; absent when it cannot prove it. */
+    route?: EvidenceRoute;
     appendOrderEvidence?: typeof appendOrderEvidence;
     decide?: (
       tx: Database,
@@ -497,6 +500,7 @@ export async function ingestRetailerCapture(
       prepared.map((item) => ({
         orderKey: item.orderKey,
         emailId: deps?.mail?.emailId,
+        route: deps?.route,
         heldExtraction: waiting.get(item),
         input: {
           orderLocator: item.raw.orderLocator ?? item.raw.source.externalKey,

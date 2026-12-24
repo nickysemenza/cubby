@@ -711,6 +711,8 @@ export const auditLog = pgTable(
     // Deliberately not an FK: revoking an OAuth client deletes it, while the
     // audit trail must keep the caller identity.
     oauthClientId: text("oauthClientId"),
+    /** The app name the client reported. An untrusted label, never authorization. */
+    clientName: text("clientName"),
     deviceId: uuid("deviceId")
       .$type<DeviceId>()
       .references(() => device.id, {

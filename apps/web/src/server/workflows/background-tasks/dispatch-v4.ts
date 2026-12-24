@@ -65,6 +65,10 @@ const discoverNutritionRepairs = lazyJob(
   () => import("~/domains/work/server/repo/nutrition-repair-discovery"),
   "discoverNutritionRepairs",
 );
+const reconcileOverdueSourceReminders = lazyJob(
+  () => import("~/domains/observability/server/repo/source-freshness"),
+  "reconcileOverdueSourceReminders",
+);
 const runRecordAnalysisJob = lazyJob(
   () => import("~/server/ai/fields/fill-job"),
   "runRecordAnalysisJob",
@@ -765,6 +769,7 @@ async function runScheduledJob(
           cursor: { phase: "recipe_totals" },
         });
         await enqueueBackgroundJob({ version: 4, kind: "derived_drain" });
+        await reconcileOverdueSourceReminders(db);
         const { USDAClient } = await import("~/server/clients/usda");
         const { requestUsdaRelease } =
           await import("~/domains/usda-release/server/service/client");

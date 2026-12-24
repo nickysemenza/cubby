@@ -1414,8 +1414,12 @@ async function replayBooking(
 export async function commitFinancialBooking(
   db: Database,
   review: FinancialBookingPreview,
-  actor: ActorContext,
+  member: ActorContext,
 ) {
+  // Only a charge that creates its own Purchase books one.
+  const actor: ActorContext = review.purchaseId
+    ? member
+    : { ...member, writeSource: "bank_booking" };
   return withMoneyLock(db, async (database) => {
     const id = await resolveOrThrow(
       database,

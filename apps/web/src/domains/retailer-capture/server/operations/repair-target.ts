@@ -29,6 +29,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { purchase, run as runTable, vendorAccount } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 
+import { pageRouteOf } from "../policy/browser-policy";
 import { supportsOrderFinding } from "../policy/order-finding";
 import { provenCard, provesTotal } from "../policy/printed-order";
 import { isUnattended } from "../policy/unattended-repair";
@@ -283,6 +284,8 @@ export async function readRunPage(
         page,
         grantId,
         commandId: row.id,
+        // The row names whoever asked first, also when the other joined.
+        route: pageRouteOf(row.piTaskId),
         pages: rows.flatMap(({ observation }) => observation ?? []),
       };
   }

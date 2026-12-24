@@ -20,7 +20,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { image as imageTable, run } from "~/server/db/schema";
 
-import { browserDisplayLabel } from "../policy/browser-policy";
+import { browserDisplayLabel, isMemberCommand } from "../policy/browser-policy";
 import type { CaptureMember } from "./grants";
 import { currentRepairTarget } from "./purchase-scope";
 import { readRunAsks } from "./repair-ask";
@@ -223,7 +223,7 @@ export async function overlayLiveBrowserRepairState(
             source:
               task === "seed"
                 ? "Capture"
-                : task.startsWith("member:")
+                : isMemberCommand(task)
                   ? "Member"
                   : ("Pi" as const),
           } as const;

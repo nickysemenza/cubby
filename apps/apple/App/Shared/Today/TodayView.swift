@@ -170,9 +170,14 @@ struct AuditEntryRow: View {
             symbol: EntityKey(rawValue: entry.entityKind.rawValue).map { EntityCatalog[$0].icon }
                 ?? .history
         ) {
-            Text(
+            let kind =
                 EntityKey(rawValue: entry.entityKind.rawValue).map { EntityCatalog[$0].singular }
-                    ?? entry.entityKind.rawValue)
+                ?? entry.entityKind.rawValue
+            if let writer = entry.writerText {
+                Text("\(kind) · \(writer)")
+            } else {
+                Text(kind)
+            }
         } rail: {
             Text(group.foldSummary ?? entry.action.rawValue.capitalized)
             #if os(iOS)

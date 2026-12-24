@@ -362,6 +362,7 @@ import {
   createAppError,
 } from "~/server/errors/app-error";
 import {
+  auditedInRun,
   computeChanges,
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
@@ -537,6 +538,15 @@ export type ReconcilePurchaseOrderResult =
       transactionId?: string;
       observationId?: string;
     };
+
+/**
+ * Cubby's own step inside another actor's write: never a member's edit, but
+ * part of the same Run.
+ */
+function internalStep({ runId, receiptRunId }: ActorContext): ActorContext {
+  const within = runId ?? receiptRunId;
+  return within ? auditedInRun(systemActor(), within) : systemActor();
+}
 
 function txEffectiveDate(
   row: Pick<
@@ -2246,8 +2256,8 @@ async function createPurchaseFromBankTransaction(
     >;
   },
 ): Promise<ReconcilePurchaseOrderResult> {
-  const { ft, resolvedVendor, purchaserId, txDate, actor, bookingDecisions } =
-    input;
+  const { ft, resolvedVendor, purchaserId, txDate, bookingDecisions } = input;
+  const actor = { ...input.actor, writeSource: "bank_booking" as const };
   const q = repositoryQueries(tx);
   const chargeName = (
     ft.merchant?.trim() ||
@@ -5747,14 +5757,14 @@ export async function applyGroupedDuplicateSettlementReconcile(
               // Retire the donor's replaceable bank-lump Expense before folding so
               // spend is never double-counted, then reuse `foldChargeInto` to
               // preserve member notes, attachments, email links, and merge redirects.
-              // Pass `systemActor()` for the internal lump-tombstone audit entry so
+              // Pass `internalStep` for the internal lump-tombstone audit entry so
               // undoing this reconciliation does not falsely flag the restored lump
               // Expense as member-edited.
               await retireMatchingBankLumpBeforeFold(
                 innerDb,
                 orderId,
                 donor.lumpRow.id,
-                systemActor(),
+                internalStep(actor),
                 { matchTotalMinor: donor.soleAlloc.amountMinor },
               );
               const remainingDonorExpenses = await innerQ
@@ -5853,7 +5863,7 @@ export async function applyGroupedDuplicateSettlementReconcile(
         await snapForeignPurchasesFxInTransaction(
           innerDb,
           fxPurchaseIds,
-          systemActor(),
+          internalStep(actor),
         );
         const orderExpensesBefore = await captureFxAffectedSurvivorExpenses(
           innerQ,
@@ -11498,7 +11508,7 @@ async function retireValidatedSettlementSetLumps(
   await withKernelApply(provenance, () =>
     Promise.all(
       lumpIds.map((lumpId) =>
-        logAuditEntry(tx, systemActor(), {
+        logAuditEntry(tx, internalStep(input.actor), {
           entityKind: "expense",
           entityId: lumpId,
           action: "update",
@@ -13448,7 +13458,11 @@ async function applyBankOrderSetFold(
   // 9. Snap any collected foreign-currency FX inside the transaction BEFORE
   // sealing `afterDigest`, dismiss NeedsYou on retired lumps, refresh snapshots,
   // record undo receipt, and audit.
-  await snapForeignPurchasesFxInTransaction(tx, fxPurchaseIds, systemActor());
+  await snapForeignPurchasesFxInTransaction(
+    tx,
+    fxPurchaseIds,
+    internalStep(actor),
+  );
   const survivorExpensesBefore = createdNewSurvivor
     ? undefined
     : await captureFxAffectedSurvivorExpenses(
@@ -19531,7 +19545,7 @@ export async function joinOrderParts(
     await refreshPurchaseReadSnapshots(inner, parts.purchaseIds);
   });
   for (const entityId of parts.expenseIds)
-    await logAuditEntry(tx, systemActor(), {
+    await logAuditEntry(tx, internalStep(actor), {
       entityKind: "expense",
       entityId,
       action: "update",

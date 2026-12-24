@@ -65,6 +65,40 @@ export async function sourceObservationOwnsPurchase(
   );
 }
 
+/** The first route recorded for this same evidence, or null when unknown. */
+export async function recordedEvidenceRoute(
+  tx: Pick<DrizzleTransaction, "select">,
+  evidence: Pick<
+    typeof sourceOrderObservation.$inferSelect,
+    | "ledgerPartyId"
+    | "orderKey"
+    | "sourceKind"
+    | "sourceExternalKey"
+    | "checksum"
+  >,
+) {
+  if (!evidence.ledgerPartyId) return null;
+  const [known] = await tx
+    .select({ route: sourceOrderObservation.route })
+    .from(sourceOrderObservation)
+    .where(
+      and(
+        eq(sourceOrderObservation.ledgerPartyId, evidence.ledgerPartyId),
+        eq(sourceOrderObservation.orderKey, evidence.orderKey),
+        eq(sourceOrderObservation.sourceKind, evidence.sourceKind),
+        eq(
+          sourceOrderObservation.sourceExternalKey,
+          evidence.sourceExternalKey,
+        ),
+        eq(sourceOrderObservation.checksum, evidence.checksum),
+        isNotNull(sourceOrderObservation.route),
+      ),
+    )
+    .orderBy(asc(sourceOrderObservation.createdAt))
+    .limit(1);
+  return known?.route ?? null;
+}
+
 export async function recordSourceOrderObservation(
   tx: DrizzleTransaction,
   identity: Pick<
@@ -180,6 +214,7 @@ export async function recordSourceOrderObservation(
         orderScopeKey,
         sourceClaimId: values.sourceClaimId ?? null,
       }),
+      route: await recordedEvidenceRoute(tx, values),
       id: observationId,
       createdAt: new Date(),
     })

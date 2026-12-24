@@ -113,8 +113,15 @@ async function operatorReportFor(
   const entity = entitySchema.parse(slot.split(".")[0]);
   const deep = await declaredBuilder(slot);
   const dependency = reportDependency(async (execution) => {
+    const viewer = await execution.request.viewer();
     const [baseline, report] = await Promise.all([
-      buildOperatorBaseline(execution.request.db, entity, execution.request.id),
+      buildOperatorBaseline(
+        execution.request.db,
+        entity,
+        execution.request.id,
+        Date.now(),
+        viewer?.id ?? null,
+      ),
       deep ? execution.read(deep) : Promise.resolve(null),
     ]);
     return composeOperatorReport(baseline, report);

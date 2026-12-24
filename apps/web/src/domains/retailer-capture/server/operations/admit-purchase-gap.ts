@@ -84,15 +84,15 @@ export async function admitPurchaseGap(
             "purchase-gap",
             "household",
           );
-          if (
-            (await closed(tx, grant, now)) ||
-            (
-              await nextCandidate(tx, grant, now, ({ digest }) =>
+          const locked = (await closed(tx, grant, now))
+            ? null
+            : await nextCandidate(tx, grant, now, ({ digest }) =>
                 sent.has(digest),
-              )
-            )?.scheduled.clientKey !== candidate.scheduled.clientKey
-          )
+              );
+          if (locked?.scheduled.clientKey !== candidate.scheduled.clientKey)
             throw new RepairNotAdmitted();
+          // Saved as it was verified here, not as it was first read.
+          candidate.scheduled.admission = locked.scheduled.admission;
         },
       },
     );

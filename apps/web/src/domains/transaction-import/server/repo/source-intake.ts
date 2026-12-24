@@ -2,6 +2,10 @@ import type { ActorContext } from "@cubby/schemas/context";
 import type { RecordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 
 import { loadLiveEnrichedAccounts } from "~/domains/financial-transaction/server/repo/reconcile-bank-transaction";
+import {
+  isReminderSource,
+  reconcileOverdueSourceReminderInTx,
+} from "~/domains/observability/server/repo/source-freshness";
 import { planSourceIntake } from "~/domains/transaction-import/server/policy/source-intake-plan";
 import type { Database } from "~/server/db";
 import {
@@ -41,6 +45,15 @@ export async function recordSourceTransactionRecords(
       const plan = planSourceIntake(input, prepared, { ...loaded, accounts });
       if (dryRun) return plan.receipt;
       const receipt = await applySourceIntake(tx, actor, plan);
+      if (
+        plan.writes.some((write) => write.kind === "complete_batch") &&
+        isReminderSource(input.import.source)
+      ) {
+        await reconcileOverdueSourceReminderInTx(
+          transaction,
+          input.import.source,
+        );
+      }
       if (session) await retainSessionStatementReceipt(transaction, session);
       return receipt;
     });

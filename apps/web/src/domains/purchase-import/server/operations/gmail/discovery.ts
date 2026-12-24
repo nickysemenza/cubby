@@ -445,6 +445,7 @@ async function createDiscoveryPasses(
             ...identity,
             from: coverage,
             to: merged,
+            polled: false,
           }))
         )
           throw new Error("Mailbox query roster changed before admission");
@@ -705,15 +706,15 @@ async function trySkipZeroWorkNewMail(
     ) {
       return false;
     }
-    if (JSON.stringify(page.nextCoverage) !== JSON.stringify(precheck)) {
-      await transaction((tx) =>
-        checkpointMailboxCoverage(tx, {
-          ...identity,
-          from: precheck,
-          to: page.nextCoverage,
-        }),
-      );
-    }
+    // Always checkpoint after a real empty Gmail poll so `lastPolledAt`
+    // distinguishes a quiet successful check from a rate-limited skip.
+    await transaction((tx) =>
+      checkpointMailboxCoverage(tx, {
+        ...identity,
+        from: precheck,
+        to: page.nextCoverage,
+      }),
+    );
     return true;
   } catch (error) {
     if (
@@ -1122,6 +1123,7 @@ export async function listMailDiscovery(
           mailboxId: claimed.input.mailboxId,
           from: coverage,
           to: merged,
+          polled: false,
         }))
       )
         return { kind: "relist" };

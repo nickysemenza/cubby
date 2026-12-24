@@ -19,6 +19,7 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { expenseCostDollarsSql } from "~/server/db/computed/expense-aggregate-sql";
 import { getDb } from "~/server/db/helpers/core";
 import {
+  auditLog,
   expense,
   financialTransaction,
   financialTransactionAllocation,
@@ -127,8 +128,16 @@ describe("reviewed booking category and refund capacity", () => {
       vendorId: vendor.shortcode,
       confirmsMerchant: false,
     });
+    const sources = () =>
+      getDb(ctx.db)
+        .selectDistinct({ source: auditLog.writeSource })
+        .from(auditLog)
+        .where(eq(auditLog.writeSource, "bank_booking"));
+    // The first charge joined a Purchase that was already there.
+    expect(await sources()).toEqual([]);
     const result = await commitFinancialBooking(ctx.db, preview, ctx.actor);
     expect(result.purchaseId).toBeTruthy();
+    expect(await sources()).toEqual([{ source: "bank_booking" }]);
     expect(
       await merchantVendorInferenceFor(ctx.db, "Booking fixture vendor"),
     ).toMatchObject({

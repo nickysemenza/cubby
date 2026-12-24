@@ -1,6 +1,11 @@
 import { auditLogActionSchema } from "@cubby/schemas/audit";
 import { scoredEntities, type ScoredEntity } from "@cubby/schemas/data-quality";
+import { evidenceRouteLabel } from "@cubby/schemas/data-sources";
 import { entitySchema, type Entity } from "@cubby/schemas/entity";
+import {
+  shortcodeEntities,
+  type ShortcodeEntity,
+} from "@cubby/schemas/entity-manifest";
 import type {
   EntityReportOut,
   OperatorHealth,
@@ -10,7 +15,8 @@ import type {
 } from "@cubby/schemas/entity-report";
 import { worseOperatorHealth } from "@cubby/schemas/entity-report";
 import { decisionActorKind } from "@cubby/schemas/field-provenance";
-import type { EntityId } from "@cubby/schemas/identifiers";
+import type { EntityId, LedgerPartyId } from "@cubby/schemas/identifiers";
+import type { RecordTrace } from "@cubby/schemas/observability";
 import {
   RUN_PURPOSE_LABEL,
   runPurpose,
@@ -31,6 +37,8 @@ import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { needsYouQuestionStatus } from "~/server/db/tables/needs-you";
+import { readRecordOriginHops } from "~/server/entity-kernel/plugins";
+import { automaticAuditRowSql } from "~/server/generic/audit-log/repo/audit-log";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 import { readPendingDerived } from "~/server/generic/derived/repo/read";
 import {
@@ -451,12 +459,49 @@ export type OperatorBaseline = {
   operator: OperatorSummary;
 };
 
+const SHORTCODE_ENTITIES = new Set<string>(shortcodeEntities);
+const isShortcodeEntity = (value: string): value is ShortcodeEntity =>
+  SHORTCODE_ENTITIES.has(value);
+
+function originHopRow(hop: RecordTrace["hops"][number]): ReportRecordRow {
+  const target = hop.record ?? hop.run ?? null;
+  const targetEntity =
+    target && entitySchema.safeParse(target.entity).success
+      ? target.entity
+      : null;
+  const badges: NonNullable<ReportRecordRow["badges"]> = [];
+  if (hop.route) {
+    badges.push({ label: evidenceRouteLabel(hop.route), tone: "muted" });
+  }
+  if (hop.link === "inferred") {
+    badges.push({ label: "Inferred", tone: "warning" });
+  }
+  const lines: NonNullable<ReportRecordRow["lines"]> = [];
+  if (hop.reason) lines.push({ text: hop.reason, tone: "muted" });
+  if (hop.fields.length) {
+    const shown = hop.fields.slice(0, 6).join(", ");
+    const more = hop.fields.length > 6 ? ` +${hop.fields.length - 6}` : "";
+    lines.push({ text: `${shown}${more}`, tone: "muted" });
+  }
+  return {
+    entity: targetEntity,
+    id: targetEntity && target ? target.shortcode : null,
+    key: `origin:${hop.key}`,
+    title: hop.label,
+    trailing: [hop.actor, hop.clientName].filter(Boolean).join(" · ") || null,
+    ...(hop.at ? { at: hop.at } : {}),
+    ...(badges.length ? { badges } : {}),
+    ...(lines.length ? { lines } : {}),
+  };
+}
+
 /** The baseline for one record; `code` is its public code (or a USDA FDC id). */
 export async function buildOperatorBaseline(
   db: Database,
   entity: Entity,
   code: string,
   now = Date.now(),
+  viewer: LedgerPartyId | null = null,
 ): Promise<OperatorBaseline> {
   const [identity] = await operatorRows(
     db,
@@ -491,6 +536,7 @@ export async function buildOperatorBaseline(
     [provenance],
     quality,
     pendingDerived,
+    origin,
   ] = await Promise.all([
     readRecordRuns(db, id),
     operatorRows(
@@ -531,10 +577,13 @@ export async function buildOperatorBaseline(
           (SELECT count(DISTINCT d.field) FROM "Decision" d WHERE d.subject = ${`${entity}:${id}`} AND d.field IS NOT NULL)::int AS "decidedFields",
           (SELECT count(*) FROM "Decision" d WHERE d.subject = ${`${entity}:${id}`} AND d."actorKind" = ${decisionActorKind.enum.member})::int AS "memberDecisions",
           (SELECT count(*) FROM "AuditLog" a WHERE a."entityId" = ${id}::uuid)::int AS changes,
-          (SELECT count(*) FROM "AuditLog" a WHERE a."entityId" = ${id}::uuid AND (a.provenance IS NOT NULL OR a."runId" IS NOT NULL))::int AS "automaticChanges"`,
+          (SELECT count(*) FROM "AuditLog" a WHERE a."entityId" = ${id}::uuid AND ${automaticAuditRowSql("a")})::int AS "automaticChanges"`,
     ),
     qualityBlock(db, entity, id),
     readPendingDerived(db, entity),
+    isShortcodeEntity(entity)
+      ? readRecordOriginHops(db, { entity, id, shortcode: code }, viewer)
+      : Promise.resolve(null),
   ]);
   // Web fetches are attributed by public shortcode, never the private UUID.
   const fetches = await readRecordFetches(entity, code);
@@ -616,6 +665,14 @@ export async function buildOperatorBaseline(
           : { kind: "running", label: "Pending" },
         badges: [],
       })),
+    });
+  if (origin)
+    blocks.push({
+      kind: "records",
+      key: "operator:origin",
+      title: "Origin",
+      empty: "No recorded origin or changes.",
+      rows: origin.hops.map(originHopRow),
     });
   blocks.push({
     kind: "records",

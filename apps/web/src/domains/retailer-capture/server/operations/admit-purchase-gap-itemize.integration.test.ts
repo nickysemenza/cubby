@@ -7,7 +7,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNotNull, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import {
   afterEach,
@@ -49,6 +49,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
 import { vendorAccount } from "~/server/db/schema";
 import {
+  auditLog,
   email,
   expense,
   financialAccount,
@@ -64,6 +65,7 @@ import { setDataException } from "~/server/generic/data-quality/repo/exceptions"
 
 import { signedInSince } from "../repo/browser-evidence";
 import { revokeMemberGrant } from "../repo/grants";
+import * as orderMails from "../repo/order-mail";
 import {
   purchaseGapFixture,
   today,
@@ -311,7 +313,11 @@ describe("a repair Run that Cubby starts by itself", () => {
         "saves its items and page when that %s, and undoes both after the charge",
         async (_what, change) => {
           const ready = await read(change);
-          const { home, target } = ready;
+          const { home, target, mail } = ready;
+          const started = await load(ready.code);
+          expect(started.input).toMatchObject({
+            admission: { confirmationEmailId: mail.emailId },
+          });
           expect(await linesOf(target.id)).toEqual(TOTAL);
           const receipt = await ready.itemize();
           if (receipt.status !== "applied")
@@ -350,6 +356,19 @@ describe("a repair Run that Cubby starts by itself", () => {
                 receiptRef,
               },
             );
+          expect(
+            await q()
+              .selectDistinct({
+                source: auditLog.writeSource,
+                runId: auditLog.runId,
+              })
+              .from(auditLog)
+              .where(isNotNull(auditLog.writeSource))
+              .orderBy(auditLog.writeSource),
+          ).toEqual([
+            { source: "pi_repair", runId: null },
+            { source: "repair_undo", runId: null },
+          ]);
           expect(await linesOf(target.id)).toEqual(TOTAL);
           expect(await paidFor(target.id)).toEqual([2000n]);
           await finish(ready.code);
@@ -435,6 +454,35 @@ describe("a repair Run that Cubby starts by itself", () => {
         await change?.(order);
         expect(await order.home.admit()).toBeNull();
         expect(await repairs()).toBe(0);
+      });
+
+      it("starts nothing when that mail's stored copy changes before its Run is locked", async () => {
+        const { home, mail } = await booked();
+        const { isSentByStore } = orderMails;
+        const check = vi
+          .spyOn(orderMails, "isSentByStore")
+          .mockImplementationOnce(async (confirmation) => {
+            const sent = await isSentByStore(confirmation);
+            const contentObjectKey = orderMailContentKey(
+              mail.id,
+              crypto.randomUUID(),
+            );
+            await putOrderMailContent(
+              productionOrderMailContentStorage,
+              contentObjectKey,
+              mail.content,
+            );
+            await q()
+              .update(orderMail)
+              .set({ contentObjectKey })
+              .where(eq(orderMail.id, mail.id));
+            return sent;
+          });
+        expect(await home.admit()).toBeNull();
+        expect(await check.mock.results[0]!.value).toBe(true);
+        expect(await repairs()).toBe(0);
+        // Nothing is spent, so its new copy is checked afresh.
+        expect(await home.admit()).not.toBeNull();
       });
 
       it("starts nothing on a mail in another member's mailbox", async () => {
@@ -576,6 +624,8 @@ describe("a repair Run that Cubby starts by itself", () => {
         const { code, itemize } = ready;
         const { input } = await load(code);
         expect(input).toMatchObject({ admission: { orderNumber: "SYN-1001" } });
+        // Its payment let it start, which is no one mail.
+        expect(JSON.stringify(input)).not.toContain("confirmationEmailId");
         const save = () => saveFrom(ready);
         await expect(save()).rejects.toThrow(/Itemize this purchase first/);
         expect(await itemize()).toMatchObject({ status: "applied" });

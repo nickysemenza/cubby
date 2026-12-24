@@ -12,6 +12,7 @@ import {
   parseEntityId,
   parseShortcodeFor,
   type LedgerPartyId,
+  type PurchaseId,
   type PurchaseShortcode,
   type RunId,
   type UserId,
@@ -27,6 +28,7 @@ import {
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { isoTimestampSql } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { decisionCurrentState, purchase, run } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
@@ -88,6 +90,25 @@ const repairWrite = z.object({
 });
 export type RepairWrite = z.output<typeof repairWrite>;
 
+const repairWriteScope = (where?: SQL) =>
+  and(
+    eq(decisionCurrentState.subjectType, SUBJECT),
+    eq(decisionCurrentState.channel, decisionChannel.enum.assignment),
+    eq(decisionCurrentState.field, SUBJECT),
+    where,
+  );
+
+const parseRepairWriteState = (row: {
+  kind: string;
+  value: unknown;
+  at: Date;
+}) => ({
+  receipt: repairWrite.parse(row.value),
+  undone: row.kind === decisionKind.enum.none,
+  /** When it was written or, once undone, undone. */
+  at: row.at,
+});
+
 async function findRepairWrite(tx: Database, where: SQL | undefined) {
   const rows = await repositoryQueries(tx)
     .select({
@@ -96,20 +117,9 @@ async function findRepairWrite(tx: Database, where: SQL | undefined) {
       at: decisionCurrentState.at,
     })
     .from(decisionCurrentState)
-    .where(
-      and(
-        eq(decisionCurrentState.subjectType, SUBJECT),
-        eq(decisionCurrentState.channel, decisionChannel.enum.assignment),
-        where,
-      ),
-    )
+    .where(repairWriteScope(where))
     .orderBy(desc(decisionCurrentState.at), desc(decisionCurrentState.slot));
-  return rows.map(({ kind, value, at }) => ({
-    receipt: repairWrite.parse(value),
-    undone: kind === "none",
-    /** When it was written or, once undone, undone. */
-    at,
-  }));
+  return rows.map(parseRepairWriteState);
 }
 
 /** The receipts with these values, such as a Run's own under a request key. */
@@ -132,6 +142,71 @@ export const findRepairWrites = (
       sql`${decisionCurrentState.value} @> ${JSON.stringify(values)}::jsonb`,
     ),
   );
+
+const repairHistoryRow = z.object({
+  kind: z.string(),
+  value: z.unknown(),
+  at: z.coerce.date(),
+  writtenAt: z.coerce.date(),
+  writtenBy: z.string().nullable(),
+  undoneAt: z.coerce.date().nullable(),
+  undoneBy: z.string().nullable(),
+});
+
+/**
+ * Every repair-write receipt for a Purchase (and absorbed Purchases when
+ * requested), with both its original write timestamp and any later undo from
+ * the append-only `"Decision"` log in one indexed statement.
+ */
+export async function readRepairWriteHistory(
+  tx: Database,
+  purchaseId: PurchaseId,
+  options?: { includeAbsorbed?: boolean },
+) {
+  const purchaseMatch = options?.includeAbsorbed
+    ? sql`("DecisionCurrentState".value->>'purchaseId') IN (
+        SELECT own.id::text FROM "Entity" own
+        WHERE own.id = ${purchaseId}::uuid OR own."mergedIntoId" = ${purchaseId}::uuid)`
+    : sql`("DecisionCurrentState".value->>'purchaseId') = ${purchaseId}::text`;
+  const rows = await repositoryQueries(tx).execute(
+    sql`WITH current_writes AS (
+      SELECT "DecisionCurrentState".subject, "DecisionCurrentState".channel,
+        "DecisionCurrentState".slot, "DecisionCurrentState".kind,
+        "DecisionCurrentState".value, "DecisionCurrentState".at,
+        "DecisionCurrentState"."actorId"
+      FROM "DecisionCurrentState"
+      WHERE ${repairWriteScope(purchaseMatch)}
+    )
+    SELECT c.kind, c.value, ${isoTimestampSql(sql`c.at`)} AS at,
+      ${isoTimestampSql(sql`coalesce(written.at, c.at)`)} AS "writtenAt",
+      coalesce(written."actorId", c."actorId") AS "writtenBy",
+      ${isoTimestampSql(sql`CASE WHEN c.kind = ${decisionKind.enum.none} THEN c.at END`)} AS "undoneAt",
+      CASE WHEN c.kind = ${decisionKind.enum.none} THEN c."actorId" END AS "undoneBy"
+    FROM current_writes c
+    LEFT JOIN LATERAL (
+      SELECT h.at, h."actorId" FROM "Decision" h
+      WHERE h.subject = c.subject AND h.channel = c.channel AND h.slot = c.slot
+        AND h.kind = ${decisionKind.enum.set}
+      ORDER BY h.at DESC, h.id DESC LIMIT 1
+    ) written ON true
+    ORDER BY coalesce(written.at, c.at) DESC, c.slot DESC`,
+    "objects",
+  );
+  return repairHistoryRow
+    .array()
+    .parse(rows)
+    .map((entry) => {
+      const state = parseRepairWriteState(entry);
+      return {
+        receipt: state.receipt,
+        at: entry.writtenAt,
+        actorId: entry.writtenBy,
+        undone: state.undone,
+        undoneAt: entry.undoneAt,
+        undoneBy: entry.undoneBy,
+      };
+    });
+}
 
 /** Everything a repair Run changed directly, for its member to undo. */
 export async function readRunRepairWrites(

@@ -160,6 +160,7 @@ export async function completedRunPages(
       userId: browserAgentCommand.userId,
       targetGrantId: browserAgentCommand.targetGrantId,
       id: browserAgentCommand.id,
+      piTaskId: browserAgentCommand.piTaskId,
       url: browserAgentCommand.url,
       observation: browserAgentCommand.observation,
     })

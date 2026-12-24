@@ -1,0 +1,110 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "d70c7c43-d376-495e-bfab-b217c4301603",
+  "prevIds": [
+    "89378898-58a6-4c22-a1c5-316b3e873820"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "AuditLog",
+        "clientName"
+      ],
+      "writes": [
+        "s|col|public.AuditLog.clientName",
+        "n|col|public.AuditLog.clientName",
+        "e|col|public.AuditLog.clientName"
+      ],
+      "reads": [
+        "n|tbl|public.AuditLog",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SourceOrderObservation",
+        "route"
+      ],
+      "writes": [
+        "s|col|public.SourceOrderObservation.route",
+        "n|col|public.SourceOrderObservation.route",
+        "e|col|public.SourceOrderObservation.route"
+      ],
+      "reads": [
+        "n|tbl|public.SourceOrderObservation",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "SourceOrderObservation"
+      ],
+      "writes": [
+        "s|ck|public.SourceOrderObservation.SourceOrderObservation_route_check",
+        "n|ck|public.SourceOrderObservation.SourceOrderObservation_route_check",
+        "e|ck|public.SourceOrderObservation.SourceOrderObservation_route_check",
+        "n|con|public.SourceOrderObservation.SourceOrderObservation_route_check"
+      ],
+      "reads": [
+        "n|tbl|public.SourceOrderObservation",
+        "n|sch|public",
+        "n|col|public.SourceOrderObservation.route"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "AuditLog",
+        "name": "clientName",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceOrderObservation",
+        "name": "route",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceOrderObservation",
+        "name": "SourceOrderObservation_route_check",
+        "value": "\"route\" IN ('order_export', 'browser_capture', 'pi_browser_read', 'agent_page', 'message_receipt')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

@@ -765,9 +765,9 @@ export function runServicesFor(
             await loadMcpIngress();
           return handleMcpHttpRequest(
             new Request(target, { method: request.method, headers, body }),
-            (req, progress) => {
+            (_request, progress) => {
               progress.authenticated();
-              return serveMcpWithPrincipal(req, progress, principal);
+              return serveMcpWithPrincipal(progress, principal);
             },
           );
         },

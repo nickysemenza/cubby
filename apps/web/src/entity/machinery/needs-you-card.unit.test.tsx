@@ -342,6 +342,65 @@ describe("NeedsYouCard bands", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("renders an overdue source reminder with only its dismiss action and no missing-fact badge", () => {
+    const onAnswer = vi.fn();
+    const reminder = needsYouQuestionWireSchema.parse({
+      id: "00000000-0000-4000-8000-000000000099",
+      clusterKey: "source-overdue:monarch",
+      clusterCount: 1,
+      kind: "triage_decision",
+      urgency: "missing_fact",
+      prompt: "Monarch has not been synced in 8 days.",
+      createdAt: "2026-12-24T15:30:00.000Z",
+      primaryRef: {
+        entity: "transactionImport",
+        id: "TIM-AAAA",
+        label: "Synthetic Monarch sync",
+      },
+      secondaryRef: null,
+      actions: [
+        {
+          id: "dismiss",
+          kind: "dismiss",
+          label: "Skip this time",
+          standing: false,
+        },
+      ],
+    });
+
+    render(
+      <NeedsYouCard
+        item={reminder}
+        showClusterReview={false}
+        onAnswer={onAnswer}
+      />,
+      { wrapper: harness.wrapper },
+    );
+
+    expect(
+      screen.getByText("Monarch has not been synced in 8 days."),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Synthetic Monarch sync")).toBeInTheDocument();
+    expect(screen.queryByTestId("needs-you-urgency")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("needs-you-missing-fact"),
+    ).not.toBeInTheDocument();
+
+    const buttons = screen.getAllByRole("button");
+    expect(buttons.map((button) => button.textContent)).toEqual([
+      "Skip this time",
+    ]);
+
+    fireEvent.click(buttons[0]!);
+    expect(onAnswer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "dismiss",
+        kind: "dismiss",
+        label: "Skip this time",
+      }),
+    );
+  });
+
   it("exposes all candidate groups and Keep all distinct actions on grouped duplicate-settlement cards", () => {
     const onAnswer = vi.fn();
     const grouped: NeedsYouQuestionWire = needsYouQuestionWireSchema.parse({

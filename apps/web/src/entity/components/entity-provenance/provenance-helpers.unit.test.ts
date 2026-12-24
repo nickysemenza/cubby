@@ -1,4 +1,5 @@
 import type { ProvenanceFactRow } from "@cubby/schemas/field-explanation";
+import type { RecordTrace } from "@cubby/schemas/observability";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -16,6 +17,7 @@ import {
 import {
   checksForFact,
   factContribution,
+  mapFactsToTraceValues,
   precedenceLayerOf,
   resolvePeeledFact,
   sourcesOf,
@@ -245,5 +247,191 @@ describe("score contribution grammar", () => {
         ],
       }).map((segment) => segment.state),
     ).toEqual(["pass", "exempt"]);
+  });
+});
+
+describe("mapFactsToTraceValues", () => {
+  const hops: RecordTrace["hops"] = [
+    {
+      key: "h1",
+      kind: "evidence",
+      at: "2026-12-02T17:14:00.000Z",
+      label: "Order email",
+      actor: null,
+      clientName: null,
+      route: null,
+      reason: null,
+      fields: [],
+      link: "none",
+    },
+    {
+      key: "h2",
+      kind: "creation",
+      at: "2026-12-02T17:15:00.000Z",
+      label: "Mail import",
+      actor: "Pi",
+      clientName: null,
+      route: null,
+      reason: null,
+      fields: ["vendorId", "statedTotal"],
+      link: "recorded",
+    },
+    {
+      key: "h3",
+      kind: "update",
+      at: "2026-12-02T18:04:00.000Z",
+      label: "Page read by Pi",
+      actor: "Pi",
+      clientName: null,
+      route: "pi_browser_read",
+      reason: "Scheduled repair",
+      fields: ["statedTotal"],
+      link: "inferred",
+    },
+  ];
+
+  const fieldHops: RecordTrace["fieldHops"] = [
+    {
+      field: "vendorId",
+      hop: "h2",
+      link: "inferred",
+      replaced: [],
+    },
+    {
+      field: "statedTotal",
+      hop: "h3",
+      link: "recorded",
+      replaced: [
+        { hop: "h2", text: "$84.20" },
+        { hop: null, text: "$80.00" },
+      ],
+    },
+    {
+      field: "orphanField",
+      hop: "h99",
+      link: "recorded",
+      replaced: [],
+    },
+  ];
+
+  it("joins facts to fieldHops by field key, labels policy facts as Rule, and never guesses", () => {
+    const facts: ProvenanceFactRow[] = [
+      {
+        id: "vendor",
+        label: "Vendor",
+        effectiveValue: "Example Hardware",
+        state: "resolved",
+        winningLayer: "order",
+        winningTier: "primary_evidence",
+        whyField: "vendorId",
+        candidates: [candidate("v1", "order", "won", "Example Hardware")],
+      },
+      {
+        id: "total",
+        label: "Total",
+        effectiveValue: "$86.15",
+        state: "resolved",
+        winningLayer: "policy",
+        winningTier: "derived_rule",
+        whyField: "statedTotal",
+        candidates: [candidate("t1", "policy", "won", "$86.15")],
+      },
+      {
+        id: "category",
+        label: "Category",
+        effectiveValue: "Tools",
+        state: "resolved",
+        winningLayer: "policy",
+        winningTier: "derived_rule",
+        whyField: "spendingCategoryId",
+        candidates: [
+          candidate("c1", "policy", "won", "Tools", {
+            entityKind: "vendor",
+            entityId: "VND-1A2B",
+          }),
+        ],
+      },
+      {
+        id: "notes",
+        label: "Notes",
+        effectiveValue: "Left by door",
+        state: "resolved",
+        winningLayer: "order",
+        winningTier: "primary_evidence",
+        whyField: "notes",
+        candidates: [candidate("n1", "order", "won", "Left by door")],
+      },
+      {
+        id: "orphan",
+        label: "Orphan",
+        effectiveValue: "Mystery",
+        state: "resolved",
+        winningLayer: "manual",
+        winningTier: "member_override",
+        whyField: "orphanField",
+        candidates: [candidate("o1", "manual", "won", "Mystery")],
+      },
+      {
+        id: "net-spend",
+        label: "Net spend",
+        effectiveValue: "$86.15",
+        state: "resolved",
+        winningLayer: "bank",
+        winningTier: "bank_settlement",
+        whyField: null,
+        candidates: [candidate("s1", "bank", "won", "$86.15")],
+      },
+      {
+        id: "unset-policy",
+        label: "Empty category",
+        effectiveValue: null,
+        state: "unset",
+        winningLayer: null,
+        winningTier: null,
+        whyField: "emptyField",
+        candidates: [candidate("u1", "policy", "unset", "Uncategorized")],
+      },
+    ];
+
+    const mapped = mapFactsToTraceValues(facts, hops, fieldHops);
+
+    expect(mapped[0]?.origin).toEqual({
+      kind: "step",
+      hopKey: "h2",
+      stepNumber: 2,
+      link: "inferred",
+      replaced: [],
+    });
+    expect(mapped[0]?.relatedHopKeys).toEqual(["h2"]);
+
+    // Matching fieldHop wins even when generic provenance tagged the fact as policy.
+    expect(mapped[1]?.origin).toEqual({
+      kind: "step",
+      hopKey: "h3",
+      stepNumber: 3,
+      link: "recorded",
+      replaced: [
+        { hopKey: "h2", stepNumber: 2, text: "$84.20" },
+        { hopKey: null, stepNumber: null, text: "$80.00" },
+      ],
+    });
+    expect(mapped[1]?.relatedHopKeys).toEqual(["h3", "h2"]);
+
+    // Default / inherited / computed without a fieldHop maps to Rule.
+    expect(mapped[2]?.origin).toEqual({ kind: "rule" });
+    expect(mapped[2]?.relatedHopKeys).toEqual([]);
+
+    // Non-policy fact without a fieldHop never guesses a step.
+    expect(mapped[3]?.origin).toEqual({ kind: "unrecorded" });
+    expect(mapped[3]?.relatedHopKeys).toEqual([]);
+
+    // A fieldHop pointing to a missing hop key does not guess.
+    expect(mapped[4]?.origin).toEqual({ kind: "unrecorded" });
+
+    // A value built from other records has no step of its own.
+    expect(mapped[5]?.origin).toEqual({ kind: "linked" });
+
+    // An unset fact is Not recorded, not Rule.
+    expect(mapped[6]?.origin).toEqual({ kind: "unrecorded" });
   });
 });

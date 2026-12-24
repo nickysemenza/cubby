@@ -27,6 +27,7 @@ import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
+  auditLog,
   email as emailTable,
   emailPurchaseLink,
   product,
@@ -118,6 +119,15 @@ it("retries a stored Shopify order once its seller can be distinguished from an 
   );
   const [booked] = await q.select().from(purchase);
   expect(booked).toMatchObject({ vendorId: seller.id });
+  // Cubby's own sync booked it, so its Run is named.
+  expect(
+    await q
+      .select({ runId: auditLog.runId })
+      .from(auditLog)
+      .where(
+        and(eq(auditLog.entityId, booked!.id), eq(auditLog.action, "create")),
+      ),
+  ).toEqual([{ runId: run }]);
   expect(task).toMatchObject({
     purchaseId: booked!.id,
     lines: expect.arrayContaining([

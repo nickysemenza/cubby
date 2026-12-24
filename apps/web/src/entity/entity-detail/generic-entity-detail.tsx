@@ -22,12 +22,15 @@ import {
   useQueryClient,
   type QueryClient,
 } from "@tanstack/react-query";
-import { useLocation, useSearch } from "@tanstack/react-router";
+import { useLocation, useNavigate, useSearch } from "@tanstack/react-router";
 import { type ReactNode, Suspense, useEffect, useMemo, useState } from "react";
 import { z } from "zod";
 
 import { EntityCover } from "~/entity/components/entity-cover";
-import { EntityProvenanceInspector } from "~/entity/components/entity-provenance/entity-provenance-inspector";
+import {
+  type CompositionLens,
+  EntityProvenanceInspector,
+} from "~/entity/components/entity-provenance/entity-provenance-inspector";
 import { isProvenanceSupportedEntity } from "~/entity/components/entity-provenance/provenance-helpers";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { MemberAvatar } from "~/entity/components/member-avatar";
@@ -142,6 +145,7 @@ import {
 import { QualitySectionChecks, RecordQualityProvider } from "./record-quality";
 import { connectionMapBand, similarBand } from "./record-relations";
 import { RecordGlance, RecordNeedsBar } from "./record-signals";
+import { isTracedEntity } from "./record-trace-strip";
 import type {
   EntitySummaryComponent,
   FullRecordBridgeItem,
@@ -738,12 +742,19 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
   page?: boolean;
 }) {
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const [provenanceLens, setProvenanceLens] = useState<CompositionLens | null>(
+    null,
+  );
   const { sections, renderedSections, renderedFields } = useRecordSections(
     entity,
     record,
     operations,
   );
   const bag = detailRecordSchema.parse(record);
+  useEffect(() => {
+    setProvenanceLens(null);
+  }, [bag.id]);
   const { detail } = presentationOf(queryClient, entity);
   const summary = page ? aiSummaryOf(queryClient, entity, record) : null;
   const map = connectionMapBand(queryClient, {
@@ -761,9 +772,11 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
     dataQuality.nullish(),
   );
   // Record composition & quality: the score strip draws from the record at
-  // once; the lenses load provenance and the explanation only when opened.
+  // once; the lenses load provenance, explanation and trace only when opened.
   const provenanceSection: IndexedSection | null =
-    isProvenanceSupportedEntity(entity) || recordQuality
+    isProvenanceSupportedEntity(entity) ||
+    recordQuality ||
+    isTracedEntity(entity)
       ? {
           id: "provenance",
           title: "Composition & quality",
@@ -772,10 +785,27 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
               entity={entity}
               id={bag.id}
               quality={recordQuality ?? null}
+              lens={provenanceLens}
+              onLensChange={setProvenanceLens}
             />
           ),
         }
       : null;
+  const onOpenTrace = () => {
+    setProvenanceLens("trace");
+    void navigate({
+      to: ".",
+      search: true,
+      hash: "provenance",
+      resetScroll: false,
+      hashScrollIntoView: false,
+    }).then(() => {
+      window.dispatchEvent(new Event("hashchange"));
+      document
+        .getElementById("provenance")
+        ?.scrollIntoView({ behavior: "instant", block: "start" });
+    });
+  };
   // On its own page the record's timeline is the dossier's Activity tab.
   const timeline =
     page &&
@@ -895,6 +925,7 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
               record={record}
               activity={!timeline}
               includeNeeds={page}
+              onOpenTrace={provenanceSection ? onOpenTrace : undefined}
             />
           }
           activity={

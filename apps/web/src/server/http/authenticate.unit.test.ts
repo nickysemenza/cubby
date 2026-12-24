@@ -13,6 +13,7 @@ import {
   isChallenge,
   MCP_AUTH,
   type Principal,
+  readForwardedMcpClient,
 } from "./authenticate";
 import { PINNED_CHROME_EXTENSION_ORIGIN } from "./capture-origin";
 import { handleDoorbellUpgrade } from "./doorbell";
@@ -228,8 +229,29 @@ describe("credential policy", () => {
 });
 
 describe("MCP tokens", () => {
-  const mcpRequest = () =>
-    request({ method: "POST", headers: { authorization: "Bearer jws" } });
+  const mcpRequest = (client?: string) =>
+    request({
+      method: "POST",
+      headers: {
+        authorization: "Bearer jws",
+        ...(client && { "x-forwarded-user-agent": client }),
+      },
+    });
+
+  it.each([
+    ["  claude-code\t /2.1  ", "claude-code /2.1"],
+    ["x".repeat(120), "x".repeat(96)],
+    ["   ", undefined],
+    [undefined, undefined],
+  ])("bounds the client name %j", (sent, name) => {
+    expect(
+      readForwardedMcpClient(
+        new Headers(
+          sent === undefined ? {} : { "x-forwarded-user-agent": sent },
+        ),
+      ),
+    ).toBe(name);
+  });
 
   it("mints an MCP principal with the tool budget and no delegation", async () => {
     ports.verifyMcpToken.mockResolvedValue({
@@ -238,7 +260,7 @@ describe("MCP tokens", () => {
       clientId: "client-fixture",
     });
     const minted: Principal = principal(
-      await authenticate(mcpRequest(), MCP_AUTH),
+      await authenticate(mcpRequest("synthetic-client/1.0"), MCP_AUTH),
     );
     expect(minted).toMatchObject({
       channel: "mcp",
@@ -249,6 +271,7 @@ describe("MCP tokens", () => {
     expect(minted.context.actorContext).toMatchObject({
       channel: "mcp",
       oauthClientId: "client-fixture",
+      clientName: "synthetic-client/1.0",
       runId: null,
     });
   });
@@ -279,15 +302,23 @@ describe("MCP tokens", () => {
       purchaseAgentPassToken: RUN_ID,
       purchaseAgentGeneration: "generation-1",
     });
-    expect(principal(await authenticate(mcpRequest(), MCP_AUTH))).toMatchObject(
-      {
-        delegation: {
-          runId: RUN_ID,
-          grantId: "grant-fixture",
-          generation: "generation-1",
-        },
-        context: { actorContext: { runId: RUN_ID } },
+    expect(
+      principal(
+        await authenticate(mcpRequest("synthetic-client/1.0"), MCP_AUTH),
+      ),
+    ).toMatchObject({
+      delegation: {
+        runId: RUN_ID,
+        grantId: "grant-fixture",
+        generation: "generation-1",
       },
+      context: { actorContext: { runId: RUN_ID } },
+    });
+    // A delegated Run is named by its Run, never by what its caller reports.
+    expect(ports.context).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        actor: expect.objectContaining({ runId: RUN_ID, clientName: null }),
+      }),
     );
     expect(currentParty).toHaveBeenCalledTimes(1);
     expect(ports.delegationHolds).toHaveBeenLastCalledWith(

@@ -201,27 +201,7 @@ async function jsonRpcFailure<TError>(failure: {
   );
 }
 
-const FORWARDED_CLIENT_MAX_LEN = 96;
-
-/**
- * Sanitize Cloudflare MCP Portal's `X-Forwarded-User-Agent` header for
- * diagnostic attribution only (never auth/authz; untrusted client-controlled).
- */
-export function readForwardedMcpClient(headers: Headers): string | undefined {
-  const raw = headers.get("x-forwarded-user-agent");
-  if (!raw) return undefined;
-  let cleaned = "";
-  for (const ch of raw) {
-    const code = ch.codePointAt(0) ?? 0;
-    cleaned += code < 0x20 || code === 0x7f ? " " : ch;
-  }
-  const normalized = cleaned.replaceAll(/\s+/gu, " ").trim();
-  if (!normalized) return undefined;
-  return normalized.slice(0, FORWARDED_CLIENT_MAX_LEN);
-}
-
 export async function serveMcpWithPrincipal(
-  request: Request,
   progress: McpRequestProgress,
   principal: import("~/server/http/authenticate").Principal,
 ): Promise<Response> {
@@ -236,9 +216,7 @@ export async function serveMcpWithPrincipal(
   const runId = principal.delegation?.runId;
   const clientId =
     actorContext.oauthClientId ?? actorContext.agentId ?? "unknown-client";
-  const forwardedClient = runId
-    ? undefined
-    : readForwardedMcpClient(request.headers);
+  const forwardedClient = actorContext.clientName;
   const traceCtx = parseMcpTraceContext(
     jsonRpcMeta.safeParse(parsedBody).data?.params._meta,
   );
@@ -293,5 +271,5 @@ async function serveAuthenticatedMcp(
     onVerified: progress.authenticated,
   });
   if (isChallenge(principal)) return unauthorizedResponse();
-  return serveMcpWithPrincipal(request, progress, principal);
+  return serveMcpWithPrincipal(progress, principal);
 }

@@ -364,7 +364,7 @@ async function seedImportsAndObservations(
         v."providerIdentity",
         v."factFingerprint",
         ${baseImportId}::uuid,
-        'monarch',
+        ${"monarch"}::text,
         'Synthetic bulk account',
         DATE '2026-05-04',
         100,

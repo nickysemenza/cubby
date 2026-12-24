@@ -62,6 +62,32 @@ struct AuditEntryFoldingTests {
         #expect(AuditEntryFolding.fold(entries).map { $0.entries.count } == [1, 2, 1, 1])
     }
 
+    @Test func separatesDifferentClientNamesAndFoldsNullWithMissing() throws {
+        var one = auditObject("0", minute: 0, channel: "mcp")
+        one["clientName"] = "Agent One"
+        var two = auditObject("1", minute: 1, channel: "mcp")
+        two["clientName"] = "Agent Two"
+        var explicitNull = auditObject("2", minute: 2, channel: "mcp")
+        explicitNull["clientName"] = .null
+        let missing = auditObject("3", minute: 3, channel: "mcp")
+        var matchingOAuth = auditObject("4", minute: 4, channel: "mcp")
+        matchingOAuth["oauthClient"] = ["id": "oauth-1", "name": "Same Client"]
+        matchingOAuth["clientName"] = "Same Client"
+        var differentOAuth = auditObject("5", minute: 5, channel: "mcp")
+        differentOAuth["oauthClient"] = ["id": "oauth-2", "name": "OAuth Client"]
+        differentOAuth["clientName"] = "Reported App"
+
+        let entries = try [one, two, explicitNull, missing, matchingOAuth, differentOAuth].map {
+            try JSONValue.object($0).decoded(AuditLogEntryOut.self)
+        }
+        #expect(AuditEntryFolding.fold(entries).map { $0.entries.count } == [1, 1, 2, 1, 1])
+        #expect(entries[0].writerText == "Agent One")
+        #expect(entries[2].writerText == nil)
+        #expect(entries[3].writerText == nil)
+        #expect(entries[4].writerText == "Same Client")
+        #expect(entries[5].writerText == "OAuth Client · Reported App")
+    }
+
     @Test func entriesWithProvenanceDoNotFold() throws {
         var rawA = auditObject("a", minute: 0)
         rawA["provenance"] = [

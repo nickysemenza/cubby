@@ -155,6 +155,36 @@ describe("getAuditLog — channel + time window", () => {
     ).toBe(true);
   });
 
+  it("keeps the client's reported name on single and batched changes", async () => {
+    const { logAuditEntry, logAuditEntries } = await import("./audit-log");
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic client vendor",
+    });
+    const event = {
+      entityKind: "vendor",
+      entityId: vendor.id,
+      action: "update",
+      changes: { name: { from: "Synthetic", to: "Synthetic shop" } },
+    } as const;
+    const named = {
+      ...ctx.actor,
+      channel: "mcp" as const,
+      clientName: "synthetic-client/1.0",
+    };
+    await logAuditEntry(ctx.db, named, event);
+    await logAuditEntries(ctx.db, named, [event]);
+    await logAuditEntry(ctx.db, { ...named, clientName: null }, event);
+    const { entries } = await listAuditLog(ctx.db, {
+      entityId: vendor.shortcode,
+      channel: "mcp",
+      limit: 10,
+    });
+    const names = entries.map(({ clientName }) => clientName);
+    expect(names).toHaveLength(3);
+    expect(names.filter((name) => name === named.clientName)).toHaveLength(2);
+    expect(names).toContain(null);
+  });
+
   it("shows a paid mail retry receipt only to the mailbox owner", async () => {
     const owner = await insertWithShortcode(ctx.db, "ledgerParty", {
       kind: "member",

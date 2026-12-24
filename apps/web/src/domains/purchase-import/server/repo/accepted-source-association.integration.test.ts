@@ -89,8 +89,13 @@ describe("reviewed accepted source Product association", () => {
       ledgerPartyId: world.party.id,
     });
     const inputs = (
-      ["mail_message", "vendor_export", "receipt_photo"] as const
-    ).map((kind) => ({
+      [
+        ["mail_message", null],
+        ["vendor_export", "browser_capture"],
+        ["receipt_photo", "message_receipt"],
+      ] as const
+    ).map(([kind, route]) => ({
+      route,
       orderKey: `${world.vendor.id}/SYNTHETIC-FIRST`,
       input: importWriterInput.parse({
         ledgerPartyId: world.party.id,
@@ -128,6 +133,55 @@ describe("reviewed accepted source Product association", () => {
       ),
     ).toBe(true);
     expect(await appendOrderEvidence(ctx.db, inputs)).toEqual(before);
+    const routes = (rows: typeof before) => rows.map(({ route }) => route);
+    expect(routes(before)).toEqual([
+      null,
+      "browser_capture",
+      "message_receipt",
+    ]);
+    // A replay by another route keeps the first one, also when it is unknown.
+    const rerouted = inputs.map((entry) => ({
+      ...entry,
+      route: "order_export" as const,
+    }));
+    expect(await appendOrderEvidence(ctx.db, rerouted)).toEqual(before);
+    // The route is no part of what the evidence is.
+    const elsewhere = await appendOrderEvidence(
+      ctx.db,
+      rerouted.map((entry) => ({
+        ...entry,
+        orderKey: `${world.vendor.id}/SYNTHETIC-SECOND`,
+      })),
+    );
+    const content = (rows: typeof before) =>
+      rows.map(({ checksum, contentFingerprint }) => ({
+        checksum,
+        contentFingerprint,
+      }));
+    expect(routes(elsewhere)).toEqual(Array(3).fill("order_export"));
+    expect(content(elsewhere)).toEqual(content(before));
+    // The same evidence bound to a Product still came the way it first did.
+    const item = await createProductFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic rebound service" }),
+      ctx.actor,
+    );
+    const rebound = await appendOrderEvidence(
+      ctx.db,
+      inputs.map(({ route: _route, ...entry }) => ({
+        ...entry,
+        input: importWriterInput.parse({
+          ...entry.input,
+          productResolutions: [
+            { kind: "existing", lineIndex: 0, productId: item.entityId },
+          ],
+        }),
+      })),
+    );
+    expect(
+      rebound.some((row) => before.some((stored) => stored.id === row.id)),
+    ).toBe(false);
+    expect(routes(rebound)).toEqual(routes(before));
     expect(await getDb(ctx.db).select().from(purchase)).toEqual([]);
     const owner = await repositoryQueries(ctx.db).execute<{
       userId: string | null;
@@ -1044,6 +1098,7 @@ describe("reviewed accepted source Product association", () => {
 
   it("reviews then links the same Expense and replays without money or stock effects", async () => {
     const w = await world();
+    await w.db.update(sourceOrderObservation).set({ route: "browser_capture" });
     const before = await w.snapshot();
     const review = await w.prepare();
     expect(review.spend).toEqual({ before: 40, after: 40, delta: 0 });
@@ -1063,6 +1118,12 @@ describe("reviewed accepted source Product association", () => {
     expect(after.stock).toEqual(before.stock);
     expect(after.findings).toEqual(before.findings);
     expect(after.observations[0]).toEqual(before.observations[0]);
+    expect(after.observations.length).toBeGreaterThan(
+      before.observations.length,
+    );
+    expect(new Set(after.observations.map(({ route }) => route))).toEqual(
+      new Set(["browser_capture"]),
+    );
     expect((await w.commit()).alreadyApplied).toBe(true);
     expect(await w.snapshot()).toEqual(after);
     // A replay revalidates the bound item itself, not a caller token.
@@ -1686,6 +1747,40 @@ describe("reviewed accepted source Product association", () => {
 
   // A later accepted repair stores its binding in the current observation;
   // unbinding the Expense does not erase that competing source ownership.
+  it.each(["browser_capture", null] as const)(
+    "observes retained evidence again by its recorded route: %s",
+    async (route) => {
+      const w = await world();
+      const [stored] = await w.db
+        .update(sourceOrderObservation)
+        .set({ route })
+        .returning();
+      if (!stored?.sourceClaimId || !stored.purchaseId)
+        throw new Error("Synthetic retained observation missing");
+      const { sourceClaimId, orderKey, purchaseId } = stored;
+      const again = await withTransaction(ctx.db, (tx) =>
+        recordSourceOrderObservation(
+          tx,
+          { sourceClaimId, orderKey, purchaseId },
+          {
+            runId: null,
+            vendorId: stored.vendorId,
+            source: {
+              kind: importSourceKind.parse(stored.sourceKind),
+              externalKey: stored.sourceExternalKey,
+              checksum: stored.checksum,
+            },
+            extraction: stored.extraction,
+            primaryDocumentImageId: null,
+            screenshotImageId: null,
+          },
+        ),
+      );
+      expect(again.id).not.toBe(stored.id);
+      expect(again).toMatchObject({ route, checksum: stored.checksum });
+    },
+  );
+
   it("refuses new Product repair beside a sibling current-observation-only binding without writes", async () => {
     const w = await world();
     const sibling = await addAcceptedSibling(

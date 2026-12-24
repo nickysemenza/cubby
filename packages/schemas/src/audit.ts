@@ -179,6 +179,8 @@ const auditLogEntryOut = z
     oauthClient: z
       .object({ id: z.string(), name: z.string().nullable() })
       .nullable(),
+    /** The app name the client reported: a label, never proof of identity. */
+    clientName: z.string().nullable().optional(),
     device: z
       .object({ id: deviceShortcode, name: z.string().nullable() })
       .nullable(),

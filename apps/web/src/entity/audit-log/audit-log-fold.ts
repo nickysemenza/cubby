@@ -13,6 +13,7 @@ export type FoldableAuditEntry = Pick<
   | "channel"
   | "writeSource"
   | "oauthClient"
+  | "clientName"
   | "device"
   | "runId"
   | "createdAt"
@@ -26,15 +27,17 @@ const sameWriter = (a: FoldableAuditEntry, b: FoldableAuditEntry) =>
   a.userId === b.userId &&
   a.channel === b.channel &&
   (a.writeSource ?? null) === (b.writeSource ?? null) &&
+  (a.clientName ?? null) === (b.clientName ?? null) &&
   a.oauthClient?.id === b.oauthClient?.id &&
   a.device?.id === b.device?.id &&
   a.runId === b.runId;
 
 /**
- * Consecutive updates to one record by the same writer (person, client,
- * device and run) within ten minutes of each other fold into one group, so a
- * burst of saves reads as one event. Every other entry stands alone. Entries
- * arrive newest first and keep that order.
+ * Consecutive updates to one record by the same writer (person, channel,
+ * write source, reported client name, OAuth client, device and run) within ten
+ * minutes of each other fold into one group, so a burst of saves reads as one
+ * event. Every other entry stands alone. Entries arrive newest first and keep
+ * that order.
  */
 export function foldAuditEntries<Entry extends FoldableAuditEntry>(
   entries: readonly Entry[],

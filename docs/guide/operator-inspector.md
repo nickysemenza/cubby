@@ -34,13 +34,22 @@ these blocks for every record:
 
 - **Waiting on you**: open Needs-you questions about the record.
 - **Data quality**: gaps and exceptions from the record's data-quality score.
+- **Origin**: the steps that brought in or changed the record (up to 40,
+  built by `record-trace-hops.ts` and `record-trace-hop-reads.ts`). When a step
+  carries an **Inferred** badge, Cubby worked out its link from time order
+  rather than a stored ID reference. Steps the viewer may not see are left
+  out, and no value is credited to an older step past one of them.
 - **Runs**: the Runs whose writes touched the record, with timings, status
   and Sentry links for failures.
 - **Provenance**: how many recorded changes came from members, Runs and
-  decisions.
+  decisions. **By Cubby** (`automaticAuditRowSql`) counts audit rows with
+  provenance or a non-`member_session` Run, so it excludes a member's own edits.
 - **Identity and convergence**: external IDs, with their source links, and
   the codes merged into this record.
 - **Change history**: the latest audit rows, folded.
+
+See [Evidence routes and sources](import-journey.md#evidence-routes-and-sources)
+for what each route value means and how to add a new source or route.
 
 Health comes from the Runs. A failure in the last 14 days is `error`. A
 running Run whose heartbeat has been quiet for 30 minutes is `stalled`. A

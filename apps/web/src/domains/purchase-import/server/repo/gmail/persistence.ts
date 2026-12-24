@@ -150,6 +150,8 @@ export async function checkpointMailboxCoverage(
     mailboxId: string;
     from: MailboxCoverage | null;
     to: MailboxCoverage;
+    /** False when only merging saved queries without contacting Gmail. */
+    polled?: boolean;
   },
 ): Promise<boolean> {
   return withTransaction(db, async (tx) => {
@@ -179,7 +181,7 @@ export async function checkpointMailboxCoverage(
       .set({
         coverage: input.to,
         historyId: input.to.history.historyId,
-        lastPolledAt: new Date(),
+        ...(input.polled === false ? {} : { lastPolledAt: new Date() }),
         updatedAt: new Date(),
       })
       .where(mailboxWhere(input));
