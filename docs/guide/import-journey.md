@@ -154,7 +154,9 @@ A shared platform or personal mail domain cannot identify the seller by itself. 
 an exact address on a Vendor to attribute its mail and search it; removing the
 attribution records an exclusion that automatic learning cannot reverse.
 Conflicting receipts mark a learned mapping disputed without rewriting earlier
-Purchases.
+Purchases. An Email from such an address still imports when nearly all of the
+address's accepted mail is the mapped Vendor's and the Email names only that
+Vendor.
 
 Mail coverage lists each Vendor once per mailbox, gaps first: purchase charges
 with no order, order Email Cubby kept but never linked to an order, Vendors
