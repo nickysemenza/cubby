@@ -2,7 +2,7 @@ import {
   plotCompareModeSchema,
   plotGranularitySchema,
   plotLayoutModeSchema,
-} from "@cubby/schemas/plot";
+} from "@cubby/schemas/plot-primitives";
 import { z } from "zod";
 
 import { plotFacetStateSchema } from "./plot-facets-state";

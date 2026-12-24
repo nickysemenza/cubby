@@ -436,6 +436,7 @@ export function precomputeMcpCatalogs(): Plugin {
     name: "cubby-mcp-catalogs",
     apply: "build",
     enforce: "pre",
+    applyToEnvironment: (environment) => environment.name === "ssr",
     configResolved() {
       // Kick off catalog resolution before the client build begins so fresh
       // builds finish off the critical path before the SSR load hook needs it.
@@ -443,16 +444,21 @@ export function precomputeMcpCatalogs(): Plugin {
         // Error is surfaced when the SSR load hook awaits `loadCatalogs()`.
       });
     },
-    async load(id) {
-      if (this.environment.name !== "ssr") return;
-      if (id.endsWith("/src/server/mcp/agent-tool-catalog.compile.ts")) {
-        const { agent } = await loadCatalogs();
-        return `export function compileAgentToolCatalog(){return JSON.parse(${JSON.stringify(agent)})}`;
-      }
-      if (id.endsWith("/src/server/mcp/tools/tool-list-data.ts")) {
-        const { listing } = await loadCatalogs();
-        return `export const packedToolList = ${JSON.stringify(listing)};`;
-      }
+    load: {
+      filter: {
+        id: /\/src\/server\/mcp\/(?:agent-tool-catalog\.compile|tools\/tool-list-data)\.ts$/,
+      },
+      async handler(id) {
+        if (this.environment.name !== "ssr") return;
+        if (id.endsWith("/src/server/mcp/agent-tool-catalog.compile.ts")) {
+          const { agent } = await loadCatalogs();
+          return `export function compileAgentToolCatalog(){return JSON.parse(${JSON.stringify(agent)})}`;
+        }
+        if (id.endsWith("/src/server/mcp/tools/tool-list-data.ts")) {
+          const { listing } = await loadCatalogs();
+          return `export const packedToolList = ${JSON.stringify(listing)};`;
+        }
+      },
     },
   };
 }

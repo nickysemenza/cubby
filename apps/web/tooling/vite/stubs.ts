@@ -21,11 +21,16 @@ export function cfWorkerStubs(): Plugin {
           return "\0agents-email-stub";
       },
     },
-    load(id) {
-      // Let pg fall back to JavaScript. Cloudflare rejects the unresolved optional import.
-      if (id === "\0pg-native-stub") return "export default null;";
-      if (id === "\0agents-email-stub")
-        return `export function createMimeMessage() { throw new Error("agents email replies are not bundled in the Worker"); }`;
+    load: {
+      filter: {
+        id: /^\0(?:pg-native-stub|agents-email-stub)$/,
+      },
+      handler(id) {
+        // Let pg fall back to JavaScript. Cloudflare rejects the unresolved optional import.
+        if (id === "\0pg-native-stub") return "export default null;";
+        if (id === "\0agents-email-stub")
+          return `export function createMimeMessage() { throw new Error("agents email replies are not bundled in the Worker"); }`;
+      },
     },
   };
 }

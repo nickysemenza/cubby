@@ -165,6 +165,7 @@
     "./garden-guide": "./src/garden-guide.ts",
     "./planting": "./src/planting.ts",
     "./plot": "./src/plot.ts",
+    "./plot-primitives": "./src/plot-primitives.ts",
     "./inventory": "./src/inventory.ts",
     "./inventory-fields": "./src/inventory-fields.ts",
     "./meal": "./src/meal.ts",

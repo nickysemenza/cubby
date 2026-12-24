@@ -107,9 +107,24 @@ export default defineConfig(
                 // Keep content hashes and Sentry maps without retaining the same
                 // descriptive filenames in every Worker isolate.
                 chunkFileNames: "assets/[hash:12].js",
-                // Inline small shared modules while bounding copies across lazy routes.
-                // The Worker relies on stable, individually named chunks.
+                // Keep immutable React and Sentry runtimes in their own cached
+                // chunks so routine app edits do not invalidate ~105 kB gzip of
+                // framework code, while inlining small shared modules across
+                // lazy routes. The Worker relies on stable, individually named
+                // chunks.
                 codeSplitting: {
+                  groups: [
+                    {
+                      name: "vendor-react",
+                      test: /[\\/]node_modules[\\/](?:react|react-dom|scheduler)[\\/]/,
+                      priority: 20,
+                    },
+                    {
+                      name: "vendor-sentry",
+                      test: /[\\/]node_modules[\\/]@sentry[\\/]/,
+                      priority: 15,
+                    },
+                  ],
                   experimentalInlineCommonChunks: {
                     maxSize: 8192,
                     maxDuplicatedSize: 8192,
