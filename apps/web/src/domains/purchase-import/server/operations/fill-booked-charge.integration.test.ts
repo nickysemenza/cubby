@@ -9,15 +9,12 @@ import type { ActorContext } from "@cubby/schemas/context";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { mailResearchRunInput } from "@cubby/schemas/run-fields";
-import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { asc, eq } from "drizzle-orm";
 import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
-import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { undoRepairWrite } from "~/domains/retailer-capture/server/operations/save-order-page";
 import { setRepairWritesSwitch } from "~/domains/retailer-capture/server/repo/itemization-switch";
 import { readUndoableWrites } from "~/domains/retailer-capture/server/repo/repair-writes";
@@ -37,6 +34,7 @@ import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 
 import { commitPurchaseImport, preparePurchaseImport } from "./import-orders";
 import {
+  bookedChargeFixture,
   mailSource,
   memberImportWorld,
   retainedMailFixture,
@@ -61,58 +59,18 @@ describe("an order mail whose charge is already booked", () => {
 
   async function world() {
     const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
-    const card = await insertWithShortcode(ctx.db, "financialAccount", {
-      name: "Synthetic card",
-      identity: { kind: "credit_card", network: "visa" },
-      ledgerPartyId: party.id,
-    });
-    const charge = async (
+    const charge = (
       own: Partial<typeof purchase.$inferInsert> = {},
       amount = 40,
       date = DAY,
-    ) => {
-      const minor = moneyToMinor(amount);
-      const paid = await seedBankTransaction(ctx.db, {
-        accountId: card.id,
-        kind: "purchase",
-        status: "posted",
-        amount: minor,
-        transactionDate: date,
-        postedDate: date,
-        merchant: vendor.name,
+    ) =>
+      bookedChargeFixture(ctx.db, ctx.actor, {
+        party,
+        vendor,
+        amount,
+        date,
+        own,
       });
-      const [target] = await createPurchaseEventRecords(
-        ctx.db,
-        "purchase",
-        [{ vendorId: vendor.id, date, purchaserOverrideId: party.id, ...own }],
-        ctx.actor,
-      );
-      await getDb(ctx.db).insert(financialTransactionAllocation).values({
-        transactionId: paid.id,
-        purchaseId: target!.id,
-        amountMinor: minor,
-      });
-      await createPurchaseEventRecords(
-        ctx.db,
-        "expense",
-        [
-          {
-            purchaseId: target!.id,
-            name: vendor.name,
-            cost: minor,
-            date,
-            lineBasis: "allocation",
-            lineKind: "principal",
-            costType: "materials",
-            trade: "other",
-            economicRole: "vendor",
-            bookingTransactionCode: paid.shortcode,
-          },
-        ],
-        ctx.actor,
-      );
-      return target!;
-    };
     /** One order mail in its own delegated Run. */
     const mail = async (
       messageId: string,
@@ -356,19 +314,34 @@ describe("an order mail whose charge is already booked", () => {
     expect(await w.books()).toEqual(before);
   });
 
-  it("fills a charge whose owner a member set, and keeps that owner", async () => {
+  it("fills a charge whose defaults a member set, and keeps them", async () => {
     const w = await world();
-    const target = await w.charge();
+    const project = await insertWithShortcode(ctx.db, "project", {
+      name: "Synthetic project",
+    });
+    const kept = {
+      purchaserOverrideId: w.party.id,
+      defaultProjectId: project.id,
+      defaultTrade: "plumbing" as const,
+    };
+    const target = await w.charge(kept);
     await logAuditEntry(ctx.db, ctx.actor, {
       entityKind: "purchase",
       entityId: target.id,
       action: "update",
-      changes: { purchaserOverrideId: { from: null, to: w.party.id } },
+      changes: {
+        purchaserOverrideId: { from: null, to: w.party.id },
+        defaultProjectId: { from: null, to: project.id },
+        defaultTrade: { from: "other", to: "plumbing" },
+      },
     });
+    const before = await w.books();
     await (await w.mail("order")).send();
     expect((await w.books()).purchases).toMatchObject([
-      { id: target.id, orderId: ORDER, purchaserOverrideId: w.party.id },
+      { id: target.id, orderId: ORDER, ...kept },
     ]);
+    await w.undo(target);
+    expect(await w.books()).toEqual(before);
   });
 
   it("asks when only naming one of two equal charges distinct leaves one", async () => {
