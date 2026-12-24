@@ -340,6 +340,33 @@ You're saving $9.95`;
     expect(() => see(line, ...hrefs)).toThrow(unclear);
   });
 
+  const HELP = "Need help with this order?";
+  it.each(["Request item refund", "Request a refund", "Request refund"])(
+    "looks past a help button on any page of the order: %s",
+    (button) => {
+      const text = `${HELP}\n${button}\nContact support\n${TEXT}`;
+      expect(check(text)).toEqual(["4242"]);
+      expect(ends(text)).toEqual(["4242"]);
+      expect(ends(`${TEXT}\n${button}`)).toEqual(["4242"]);
+    },
+  );
+  it.each([
+    "Request item refund\n$5.00",
+    "Request item refund\nApproved",
+    "Request item refund\nIn progress",
+    "Request item refund: approved",
+    "Request item refund $5.00",
+    "Request item refund - completed",
+    "Item refund requested",
+    "Request item refund\nContact support\nRefund issued",
+    "Request item refund\nContact support\nGift card applied $5.00",
+    "Request item refund\nContact support\nSplit payment",
+  ])("does not look past %j beside the help", (lines) => {
+    const text = `${HELP}\n${lines}\n${TEXT}`;
+    expect(() => check(text)).toThrow(unclear);
+    expect(() => ends(text)).toThrow(unclear);
+  });
+
   it.each([
     "Your plan renews each month until you cancel by the day before.",
     "You may contact support for a full refund within 9 days of a renewal.",
