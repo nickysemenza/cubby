@@ -1098,6 +1098,10 @@ struct EntityDetailContent: View {
                         FieldExplanationLabel(
                             field: field, subject: subject, labelOverride: section.title, emptyLabel: empty)
                     }
+                } else if section.title == nil, section.group == .standalone,
+                    NativePresentationCoverage.detailSlot(section.id) == .implemented
+                {
+                    view
                 } else {
                     ContinuousDetailSection(title: section.title ?? "") { view }
                 }

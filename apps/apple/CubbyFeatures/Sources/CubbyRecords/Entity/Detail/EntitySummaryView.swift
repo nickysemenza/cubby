@@ -38,6 +38,21 @@ struct EntitySummaryView: View {
                         busy: actionsBusy, perform: onAction)
                 }
                 layoutBody(facts)
+                if descriptor.key == .productCategory {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                        Text("Catalog")
+                            .font(.cubbyHeadline)
+                            .foregroundStyle(CubbyTokens.foreground)
+                            .accessibilityAddTraits(.isHeader)
+                        CategoryCatalogView(
+                            categoryId: row.id,
+                            groupOnly: row.raw.recordValue("groupOnly")?.boolValue ?? false,
+                            subtreeProductCount: row.raw.recordValue("productCount")?.doubleValue.map(
+                                Int.init)
+                        )
+                    }
+                    .padding(.top, CubbyTokens.Space.sm)
+                }
                 FullRecordBridgeFooterView(links: bridgeLinks) { openFullRecord($0.id) }
             }
             .padding(CubbyTokens.sheetInset)

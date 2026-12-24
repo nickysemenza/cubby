@@ -60,6 +60,8 @@ enum DetailSlotRegistry {
                 })
         case .purchaseReceiving:
             return AnyView(PurchaseReceivingSlot(purchaseID: row.id))
+        case .productCategoryCatalog:
+            return AnyView(ProductCategoryCatalogDetailSlot(row: row))
         // Native has no control command (resume and stop are web's), so a paused import says so
         // and hands off to web; other states have nothing to show.
         case .runImportControls:
@@ -166,6 +168,35 @@ enum DetailSlotRegistry {
                 ? handoff : nil
         default:
             return handoff
+        }
+    }
+}
+
+private struct ProductCategoryCatalogDetailSlot: View {
+    let row: EntityRow
+    @Environment(\.detailRefreshToken) private var detailRefreshToken
+
+    private var groupOnly: Bool {
+        row.raw.recordValue("groupOnly")?.boolValue ?? false
+    }
+
+    private var subtreeProductCount: Int? {
+        row.raw.recordValue("productCount")?.doubleValue.map(Int.init)
+    }
+
+    var body: some View {
+        Section {
+            CategoryCatalogView(
+                categoryId: row.id,
+                groupOnly: groupOnly,
+                subtreeProductCount: subtreeProductCount,
+                refreshToken: detailRefreshToken
+            )
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+        } header: {
+            Text("Catalog").detailContentsHeader()
         }
     }
 }

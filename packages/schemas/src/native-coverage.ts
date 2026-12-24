@@ -440,6 +440,7 @@ export const nativeCoverage = {
       "shipment.tracking",
       "purchase.runs",
       "location.ai-description",
+      "productCategory.catalog",
       // Read-only finance status: the same report view draws their `records` rows; a verb the
       // server offers there is classified under `sectionAction`.
       "purchase.project-allocation",
@@ -514,10 +515,6 @@ export const nativeCoverage = {
     "vendor.spending-classification": handoff(
       { section: "spending-classification", label: "Classify spending on web" },
       "A vendor's spending defaults change only after a historical-impact review, which web draws.",
-    ),
-    "productCategory.catalog": handoff(
-      { section: "catalog", label: "View catalog on web" },
-      "Catalog tables are shown on web first; native support ships in a later slice.",
     ),
     "productCategory.spending-classification": handoff(
       { section: "spending-classification", label: "Classify spending on web" },
