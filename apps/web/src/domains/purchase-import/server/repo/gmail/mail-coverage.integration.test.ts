@@ -169,8 +169,16 @@ describe("mail coverage bounding, pagination and filtering", () => {
         .where(eq(emailTable.id, retained.emailId));
     }
 
-    // 1. Default MCP call: bounded to 25 urgency-sorted rows, compact envelope, <100 KB.
-    const page1Raw = await callMcpCoverage();
+    // 1. Default MCP call: bounded to 25 urgency-sorted rows, compact envelope, <100 KB,
+    // and bounded SQL query count (no duplicate scans or omitted-section queries).
+    // Local Postgres has originStatementTimeoutMs=0 so interactive read budgeting wraps each
+    // logical statement in BEGIN / set_config / query / COMMIT (3 statements per query).
+    const { result: page1Raw, queryCount: mcpWireQueryCount } =
+      await withDatabaseOperationMetrics(async (metrics) => ({
+        result: await callMcpCoverage(),
+        queryCount: metrics.queryCount,
+      }));
+    expect(mcpWireQueryCount).toBeLessThanOrEqual(39);
     expect(page1Raw.isError).not.toBe(true);
     const page1Bytes = Buffer.byteLength(
       JSON.stringify(page1Raw.structuredContent),
@@ -248,8 +256,25 @@ describe("mail coverage bounding, pagination and filtering", () => {
       vendors[12]!.shortcode,
     ]);
 
-    // 4. Direct Web UI call (`readMailCoverage` with empty input) still returns
-    // full dashboard data cleanly with bounded SQL statement count.
+    // 4. Direct MCP-shaped and Web UI calls (`readMailCoverage`) stay within the
+    // consolidated logical SQL statement budget (<= 13 queries) and have exact
+    // summary parity.
+    const mcpDirect = await withDatabaseOperationMetrics(async (metrics) => ({
+      coverage: await readMailCoverage(
+        ctx.db,
+        ctx.actor.userId,
+        resolveVendorNames,
+        {
+          include: [],
+          offset: 0,
+          limit: 25,
+          detailLimit: 20,
+        },
+      ),
+      queryCount: metrics.queryCount,
+    }));
+    expect(mcpDirect.queryCount).toBeLessThanOrEqual(13);
+
     const full = await withDatabaseOperationMetrics(async (metrics) => ({
       coverage: await readMailCoverage(
         ctx.db,
@@ -263,6 +288,29 @@ describe("mail coverage bounding, pagination and filtering", () => {
     expect(full.coverage.orderCoverageLeads).toHaveLength(4);
     expect(full.coverage.unresolvedEmails).toHaveLength(3);
     expect(full.coverage.summary?.totalRows).toBe(60);
-    expect(full.queryCount).toBeLessThanOrEqual(20);
+    expect(full.queryCount).toBeLessThanOrEqual(13);
+    // Exact discovery & summary parity between MCP default and Web full.
+    expect(page1.summary.totalRows).toBe(full.coverage.summary?.totalRows);
+    expect(page1.summary.unmatchedMerchantCount).toBe(
+      full.coverage.summary?.unmatchedMerchantCount,
+    );
+    expect(page1.summary.orderCoverageLeadCount).toBe(
+      full.coverage.summary?.orderCoverageLeadCount,
+    );
+    expect(page1.summary.unresolvedEmailCount).toBe(
+      full.coverage.summary?.unresolvedEmailCount,
+    );
+    expect(mcpDirect.coverage.summary).toEqual(
+      full.coverage.summary && {
+        ...full.coverage.summary,
+        senderAttributionCount: null,
+        truncatedSections: [
+          "senderAttributions",
+          "unmatchedMerchants",
+          "orderCoverageLeads",
+          "unresolvedEmails",
+        ],
+      },
+    );
   });
 });

@@ -1169,6 +1169,55 @@ export {
   type MailSearchState,
 } from "./mail-search-fields";
 
+export type ScopedPositionIndex = {
+  readonly byKeyQuery: ReadonlyMap<string, MailboxScopedPosition>;
+  readonly completedByKeyQuery: ReadonlyMap<string, MailboxScopedPosition>;
+};
+
+const scopedPositionKey = (key: string, query: string) => `${key}\0${query}`;
+
+/** Pre-index `coverage.scoped` once for O(1) repeated `currentScopedPositionFromIndex` lookups. */
+export const indexScopedPositions = (
+  coverage: MailboxCoverage | null,
+): ScopedPositionIndex => {
+  const byKeyQuery = new Map<string, MailboxScopedPosition>();
+  const completedByKeyQuery = new Map<string, MailboxScopedPosition>();
+  for (const entry of coverage?.scoped ?? []) {
+    const composite = scopedPositionKey(entry.key, entry.query);
+    if (!byKeyQuery.has(composite)) byKeyQuery.set(composite, entry);
+    if (entry.completed && !completedByKeyQuery.has(composite))
+      completedByKeyQuery.set(composite, entry);
+  }
+  return { byKeyQuery, completedByKeyQuery };
+};
+
+/** Same semantics as `currentScopedPosition`, using a pre-built `ScopedPositionIndex`. */
+export const currentScopedPositionFromIndex = (
+  index: ScopedPositionIndex,
+  query: MailboxScopedQuery,
+  completedSearches?: ReadonlyMap<string, MailboxScopedPosition>,
+): MailboxScopedPosition | undefined => {
+  const position = index.byKeyQuery.get(
+    scopedPositionKey(query.key, query.query),
+  );
+  const receipt = completedSearches?.get(query.query);
+  if (
+    receipt &&
+    !(
+      position?.completedAt &&
+      position.completedAt > (receipt.completedAt ?? "")
+    )
+  ) {
+    const saved = index.completedByKeyQuery.get(
+      scopedPositionKey(receipt.key, query.query),
+    );
+    return saved && !saved.runId && receipt.runId
+      ? { ...saved, runId: receipt.runId }
+      : (saved ?? receipt);
+  }
+  return position;
+};
+
 /**
  * The stored position of a current search, or undefined. A changed query text
  * restarts the search (`mergeMailboxQueries`), so its old position is not it.
