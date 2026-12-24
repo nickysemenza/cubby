@@ -955,8 +955,46 @@ async function runQualitySweep(
   );
 }
 
+/**
+ * Queue the drain that a skipped one owes. Every wake during a burst skips, so
+ * a gate slot lets one of them queue it for the rest. The slot lapses halfway
+ * to that drain, so a wake that relies on it always looked at the queue first.
+ */
+async function recheckDrainLater(
+  gate: ReturnType<typeof getCronGateStub>,
+  { reason, ms }: { reason: string; ms: number },
+): Promise<void> {
+  const delaySeconds = Math.max(1, Math.ceil(ms / 1000));
+  const pool = `derived_drain:${reason}`;
+  const token = crypto.randomUUID();
+  // Without an answer from the gate, an extra drain is the safe side.
+  const slot = await acquireCronGateSlot(
+    gate,
+    pool,
+    SWEEP_SLOT_HOLDER_ID,
+    token,
+    { maxSlots: 1, leaseMs: delaySeconds * 500 },
+  ).catch(() => null);
+  if (slot && !slot.acquired) return;
+  try {
+    if (
+      !(await enqueueBackgroundJob(
+        { version: 4, kind: "derived_drain" },
+        { delaySeconds },
+      ))
+    )
+      throw new Error("Could not queue the derived drain's recheck.");
+  } catch (error) {
+    // This message retries, and must find the slot free to queue it then.
+    await releaseCronGateSlot(gate, pool, SWEEP_SLOT_HOLDER_ID, token);
+    throw error;
+  }
+}
+
 async function runDerivedDrainJob(db: Database): Promise<void> {
   const computes = await loadDerivedComputes();
+  // Rechecks coalesce through the gate. Without one (tests), each wake drains.
+  const gate = getCronGateStub();
   const loopStartedAt = Date.now();
   let pagesRun = 0;
   let anyNotSkipped = false;
@@ -965,6 +1003,7 @@ async function runDerivedDrainJob(db: Database): Promise<void> {
   while (true) {
     const outcome = await timedPage("derived.drain", () =>
       drainDerivedWrites(db, computes, {
+        groupBursts: gate !== null,
         reconcilers: {
           emailState: async (database, ids) => {
             await reconcileEmailStates(database, ids);
@@ -1005,7 +1044,9 @@ async function runDerivedDrainJob(db: Database): Promise<void> {
     throw lastOutcome.failure instanceof Error
       ? lastOutcome.failure
       : new Error(String(lastOutcome.failure), { cause: lastOutcome.failure });
-  if (lastOutcome?.more)
+  if (lastOutcome?.recheck) {
+    if (gate) await recheckDrainLater(gate, lastOutcome.recheck);
+  } else if (lastOutcome?.more)
     await enqueueBackgroundJob(
       { version: 4, kind: "derived_drain" },
       lastOutcome.fenced.length > 0
@@ -1013,7 +1054,6 @@ async function runDerivedDrainJob(db: Database): Promise<void> {
         : undefined,
     );
   else if (lastOutcome && !lastOutcome.skipped) {
-    const gate = getCronGateStub();
     await recoverStrandedSweeps(db, async (target) =>
       gate
         ? (await gate

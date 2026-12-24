@@ -25,6 +25,8 @@ export type DerivedWrite = {
   ids: readonly string[];
   columns: readonly string[];
   created?: boolean;
+  /** A statement too large to list its rows: any record of the table may have changed. */
+  broad?: boolean;
   /** Pre-write values of the written rows' match columns, by column. */
   previous?: Readonly<Record<string, readonly string[]>>;
 };
@@ -57,6 +59,32 @@ export function writtenInputs(
   return declaration.inputs.filter(
     (input) => input.table === write.table && inputReadsWrite(input, write),
   );
+}
+
+/**
+ * The part of `writes` that `input` reads, as one write: the IDs and pre-write
+ * values of just the writes whose columns it reads. Null when none do.
+ */
+export function writeReadBy(
+  input: StoredInput,
+  writes: readonly DerivedWrite[],
+): DerivedWrite | null {
+  const read = writes.filter(
+    (write) => write.table === input.table && inputReadsWrite(input, write),
+  );
+  if (read.length < 2) return read[0] ?? null;
+  const previous: Record<string, readonly string[]> = {};
+  for (const write of read)
+    for (const [name, values] of Object.entries(write.previous ?? {}))
+      previous[name] = [...new Set([...(previous[name] ?? []), ...values])];
+  return {
+    table: input.table,
+    ids: [...new Set(read.flatMap((write) => write.ids))],
+    columns: [...new Set(read.flatMap((write) => write.columns))],
+    created: read.some((write) => write.created),
+    broad: read.some((write) => write.broad),
+    previous,
+  };
 }
 
 /** The single source → target column pair an input matches on. */
@@ -196,10 +224,20 @@ function seedValues(
   );
 }
 
-/** Too many dependents: the write is left to the scheduled full rebuild. */
+/** Too many dependents to list by ID: the declaration sweeps its whole table. */
 export class BroadDerivedWrite extends Error {
   override name = "BroadDerivedWrite";
 }
+
+/** Names an input in logs: its table, and its first path step's table when it has one. */
+export const inputLabel = (input: StoredInput) =>
+  [
+    input.table,
+    ...(input.targetWhere ? ["(every record)"] : []),
+    ...pathsOf(input)[0]!
+      .slice(0, 1)
+      .map((step) => `via ${step.table}`),
+  ].join(" ");
 
 type DerivedDependency = EntityStoredDerivedDeclaration["dependsOn"][number];
 

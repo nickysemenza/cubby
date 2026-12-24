@@ -729,12 +729,12 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
       expect(during.rows[0]?.active).toBe(true);
       expect(during.rows[0]?.holder).not.toBeNull();
 
-      // A concurrent drain sees the held lease and skips cleanly.
-      const skippedDrain = await drainDerivedWrites(ctx.db, testComputes);
-      expect(skippedDrain.skipped).toBe(true);
-
       // A concurrent source write lands during compute; lease_only must not self-fence.
       await updateProjectCost(item.id, 700);
+
+      // A concurrent drain of that write sees the held lease and skips cleanly.
+      const skippedDrain = await drainDerivedWrites(ctx.db, testComputes);
+      expect(skippedDrain.skipped).toBe(true);
     } finally {
       const drainWakesBeforeResume = queue.messages.filter(
         (m) => m.version === 4 && m.kind === "derived_drain",
