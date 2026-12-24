@@ -50,6 +50,7 @@ same debit, leave the allocation open.
 | ------------------------------------------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
 | A card charge arrives first                       | Prioritize a receipt search in the permitted mailbox                                   | The order number and parcel identity remain unknown                 |
 | A confirmation matches the seller and exact order | Link the original to the Purchase. Derive the buyer from the verified retailer account | Keep any explicit purchaser decision                                |
+| A mail names an unknown order without its total   | Start the empty Purchase when the store's mail proves the order number                 | The total, lines and money remain unknown                           |
 | A shipping notice repeats that order              | Link the notice. Update a parcel only when the evidence identifies it                  | A repeated order number alone cannot identify one box among several |
 | A product page proves the variant                 | Fill the missing [Product identity](product-identity-journey.md)                       | The receipt total and delivery state stay the same                  |
 | A carrier check finds a milestone                 | Keep the verified result on the Run for the matching parcel                            | A browser observation alone does not edit the Shipment              |

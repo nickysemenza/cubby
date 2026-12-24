@@ -30,6 +30,7 @@ import {
   eq,
   inArray,
   exists,
+  isNotNull,
   isNull,
   ne,
   notExists,
@@ -112,6 +113,7 @@ import {
   vendorAccount,
   vendor,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
@@ -642,6 +644,8 @@ async function assertExistingOrdersReviewed(
     stableOrderId?: string;
     fillsBooked?: boolean;
     memberChooses?: boolean;
+    /** The empty Purchase that a notice started for this order. */
+    started?: string;
   },
   /** Asks only whether the order fills this one, and refuses nothing. */
   chosen?: string,
@@ -776,6 +780,8 @@ async function assertExistingOrdersReviewed(
   const plausible = candidates.filter(
     (candidate) =>
       !candidate.differentLines &&
+      // Settlement itself pairs a started order with its booked charge, or asks.
+      !(input.started && candidate.basis === "statement_lump") &&
       (candidate.basis === "thread"
         ? candidate.orderId === null ||
           orderId === null ||
@@ -878,10 +884,35 @@ async function assertExistingOrdersReviewed(
           ? ", created since this import was prepared"
           : ""
       }. Compare identifiers, lines, totals and dates, then ${
-        input.phase === "commit" ? "prepare again with " : "set "
-      }targetPurchaseId to the same order or name each in distinctFromPurchases. Matching amounts alone do not prove identity. If the originals confirm the same accepted order, link the Email instead of importing.`,
+        input.started
+          ? `merge the same order with ${input.started}`
+          : `${input.phase === "commit" ? "prepare again with " : "set "}targetPurchaseId to the same order`
+      } or name each in distinctFromPurchases. Matching amounts alone do not prove identity. If the originals confirm the same accepted order, link the Email instead of importing.`,
     );
   return null;
+}
+
+/** A notice started this order without money. Its first money is reviewed like a
+ * new order's, or an order entered without its number would count twice. */
+async function assertStartedOrderReviewed(
+  db: Database,
+  input: ReviewOrderInput,
+  { shortcode, orderId, statedTotal }: typeof purchase.$inferSelect,
+) {
+  const { sourceEvent } = input.candidate;
+  if (
+    orderId === null ||
+    statedTotal !== null ||
+    sourceEvent === "cancelled" ||
+    sourceEvent === "refunded"
+  )
+    return;
+  await assertExistingOrdersReviewed(db, {
+    ...input,
+    fillsBooked: false,
+    started: shortcode,
+    distinctFrom: [...input.distinctFrom, shortcode],
+  });
 }
 
 /**
@@ -1486,6 +1517,8 @@ export async function reviewOrderTarget(db: Database, given: ReviewOrderInput) {
       "PURCHASE_IMPORT_PREPARATION_STALE",
       "Prepared target or evidence changed before commit",
     );
+  if (target && !expenses.length)
+    await assertStartedOrderReviewed(db, input, target);
   const fill = target
     ? null
     : (named ??
@@ -1554,10 +1587,11 @@ async function restoreOrderOriginal(
 }
 
 /**
- * Create the empty Purchase a shipping or delivery notice names by its
- * Vendor order number, inside the caller's transaction, so the notice links
- * to it in the same commit. Null when any live Purchase at that Vendor already
- * holds the order number: that Purchase is the target, never a second one.
+ * Create the empty Purchase a notice names by its Vendor order number, inside
+ * the caller's transaction, so the notice links to it in the same commit. Null
+ * when any live Purchase at that Vendor already holds the order number: that
+ * Purchase is the target, never a second one. Null too when somebody deleted
+ * the Purchase of that number: no later notice brings it back.
  * The settlement lock serializes this with other order bookings.
  */
 export async function bookUnconfirmedOrder(
@@ -1569,7 +1603,6 @@ export async function bookUnconfirmedOrder(
     /** The notice's household-local day; the confirmation replaces it. */
     day: string;
     actor: ActorContext;
-    memberRequested: boolean;
   },
 ): Promise<ShortcodeFor<"purchase"> | null> {
   if (!input.actor.runId)
@@ -1583,6 +1616,26 @@ export async function bookUnconfirmedOrder(
     partyId: input.ledgerPartyId,
   });
   if (owner.kind !== "new") return null;
+  // includes-deleted: the deleted Purchase is the decision to respect.
+  const [removed] = await tx
+    .select({ id: purchase.id })
+    .from(purchase)
+    .innerJoin(
+      decision,
+      and(
+        eq(decision.channel, "rejection"),
+        eq(decision.subject, sql`'purchase:' || ${purchase.id}::text`),
+      ),
+    )
+    .where(
+      and(
+        eq(purchase.vendorId, input.vendorId),
+        vendorOrderIdsSql(purchase.orderId, [input.orderKey]),
+        isNotNull(purchase.deletedAt),
+      ),
+    )
+    .limit(1);
+  if (removed) return null;
   const created = await createPurchaseEventRecord(tx, "purchase", {
     vendorId: input.vendorId,
     // A shipping notice identifies the recipient, not a retailer account.

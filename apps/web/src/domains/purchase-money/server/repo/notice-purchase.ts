@@ -8,7 +8,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 
 /**
  * A Purchase waiting for its order details: no live Expense, no accepted
- * import source, and a linked shipping or delivery Email. A lifecycle notice
+ * import source, and a linked confirmation, shipping or delivery Email. A notice
  * creates it empty; the order's confirmation later itemizes the same Purchase.
  * It holds no money, so spending, settlement and data quality treat it as an
  * expected state rather than a gap.
@@ -24,5 +24,5 @@ export const awaitingOrderDetailsSql = (purchaseId: SQL): SQL<boolean> =>
     JOIN "OrderMailEvent" aod_event ON aod_event.id = aod_link."eventId"
     WHERE aod_link."purchaseId" = ${purchaseId} AND aod_link.active
       AND aod_link.decision = ${"linked" satisfies EmailPurchaseDecisionValue}
-      AND aod_event.event IN (${mailEvent.enum.shipped}, ${mailEvent.enum.delivered})
+      AND aod_event.event IN (${mailEvent.enum.confirmation}, ${mailEvent.enum.shipped}, ${mailEvent.enum.delivered})
   ))`;

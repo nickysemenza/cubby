@@ -1,0 +1,562 @@
+/** A mail names an order but not what it cost. The order starts from the mail,
+ * stays one Purchase, and does not come back once a member deleted it. */
+import type { ActorContext } from "@cubby/schemas/context";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
+import { mailResearchRunInput } from "@cubby/schemas/run-fields";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
+import { eq, isNull } from "drizzle-orm";
+import { withTestDb } from "tooling/test/test-setup";
+import { describe, expect, it } from "vite-plus/test";
+
+import { decideEmailPurchase } from "~/domains/email/server/repo/email-purchase-decision";
+import {
+  readEmailPurchaseEvidence,
+  readEmailPurchaseLinks,
+} from "~/domains/email/server/repo/email-purchase-links";
+import { convergeFinanceDuplicatesPage } from "~/domains/financial-transaction/server/operations/converge-finance-duplicates";
+import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
+import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import {
+  readLiveDuplicateFold,
+  undoDuplicateFold,
+} from "~/domains/purchase-money/server/repo/duplicate-fold";
+import { reconcilePurchaseOrder } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
+import {
+  deletePurchases,
+  mergePurchases,
+} from "~/domains/purchase/server/repo/purchase";
+import {
+  convergeShipmentsPage,
+  recordShipmentEvidence,
+} from "~/domains/shipment/server/repo/evidence";
+import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { getDb } from "~/server/db/helpers/core";
+import {
+  email as emailTable,
+  expense,
+  purchase,
+  shipment,
+} from "~/server/db/schema";
+
+import { claimMailImportWork } from "./mail-import-claim";
+import { resolveMail } from "./mail-tool";
+import {
+  bookedChargeFixture,
+  mailSource,
+  memberImport,
+  memberImportWorld,
+  retainedMailFixture,
+} from "./order-import.fixtures";
+
+const FROM = "orders@shop.example";
+const PROVED = "mx.google.com; dmarc=pass header.from=shop.example";
+
+describe("a mail that names an order without its total", () => {
+  const ctx = withTestDb();
+
+  async function world(seller?: Parameters<typeof memberImportWorld>[2]) {
+    const { party, vendor } = await memberImportWorld(
+      ctx.db,
+      ctx.actor,
+      seller,
+    );
+    let sent = 0;
+    /** Pi read this mail and found too little to import. */
+    const arrive = async (
+      subject: string,
+      bodyText: string,
+      proof: string = PROVED,
+      prepare?: (
+        mail: Awaited<ReturnType<typeof retainedMailFixture>>,
+        pi: ActorContext,
+      ) => Promise<unknown>,
+    ) => {
+      const mail = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        messageId: `synthetic-${++sent}`,
+        subject,
+        checksum: await sha256Hex(`${sent}${subject}${bodyText}`),
+        content: {
+          snippet: null,
+          bodyText,
+          bodyHtml: null,
+          headers: {
+            from: FROM,
+            to: "member@example.test",
+            "authentication-results": proof,
+          },
+        },
+      });
+      return read(mail, prepare);
+    };
+    /** Give the mail to a running import. */
+    const admit = async (
+      mail: Awaited<ReturnType<typeof retainedMailFixture>>,
+    ) => {
+      const run = await insertWithShortcode(ctx.db, "run", {
+        purpose: "mail_import",
+        coordinatorModel: coordinatorModelFor("mail_import"),
+        status: "running",
+        trigger: "discovery",
+        ledgerPartyId: party.id,
+        actorUserId: ctx.actor.userId,
+        actorName: party.name,
+        actorEmail: "synthetic@example.test",
+        actorLedgerPartyShortcode: party.shortcode,
+        actorLedgerPartyName: party.name,
+        actorLedgerPartyKind: "member",
+        input: mailResearchRunInput.parse({
+          kind: "mail_research",
+          sources: [{ orderMailId: mail.id, checksum: mail.rawChecksum }],
+        }),
+      });
+      await getDb(ctx.db)
+        .update(emailTable)
+        .set({
+          runId: run.id,
+          status: "researching",
+          classificationStage: "decision",
+        })
+        .where(eq(emailTable.orderMailId, mail.id));
+      return run.id;
+    };
+    const read = async (
+      mail: Awaited<ReturnType<typeof retainedMailFixture>>,
+      prepare?: Parameters<typeof arrive>[3],
+    ) => {
+      const pi: ActorContext = { ...ctx.actor, runId: await admit(mail) };
+      await prepare?.(mail, pi);
+      const out = await resolveMail(
+        ctx.db,
+        {
+          mailboxId: mail.mailboxId,
+          messageId: mail.messageId,
+          checksum: mail.rawChecksum,
+          disposition: {
+            kind: "unresolved",
+            category: "missing_evidence",
+            reason: "Synthetic mail without a total",
+            waitingOn: {
+              kind: "order",
+              orderId:
+                /SYN-\d+/u.exec(
+                  `${mail.subject}${mail.content.bodyText}`,
+                )?.[0] ?? "SYN-7001",
+              vendorId: parseShortcodeFor("vendor", vendor.shortcode),
+            },
+          },
+        },
+        pi,
+      );
+      const [row] = await getDb(ctx.db)
+        .select()
+        .from(emailTable)
+        .where(eq(emailTable.orderMailId, mail.id));
+      const links = await readEmailPurchaseEvidence(
+        ctx.db,
+        [row!.id],
+        null,
+        "respect",
+        "live",
+      );
+      return {
+        purchaseIds: out.purchaseIds,
+        status: row!.status,
+        links: links.map(({ kind }) => kind),
+        shortcode: row!.shortcode,
+        mail,
+        reread: () => read(mail),
+      };
+    };
+    /** The order's own mail, with its item and its total of 42.00. */
+    const confirm = async (distinct?: readonly string[]) => {
+      const key = `synthetic-${++sent}`;
+      const mail = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        messageId: key,
+        subject: "Your order SYN-7001 is confirmed",
+        checksum: await sha256Hex(key),
+        bodyText: "Order #SYN-7001\nSynthetic lamp $42.00\nTotal: $42.00",
+      });
+      const { committed } = await memberImport(ctx.db, ctx.actor, {
+        key,
+        orders: [
+          {
+            stableOrderId: key,
+            vendorId: parseShortcodeFor("vendor", vendor.shortcode),
+            distinctFromPurchases: distinct?.map((code) =>
+              parseShortcodeFor("purchase", code),
+            ),
+            source: mailSource(mail),
+            extraction: {
+              status: "ready",
+              candidate: {
+                orderId: "SYN-7001",
+                orderedAt: "2026-09-20",
+                merchant: vendor.name,
+                currency: "USD",
+                printedGrandTotal: 42,
+                lines: [
+                  {
+                    title: "Synthetic lamp",
+                    amount: 42,
+                    lineKind: "principal",
+                    costType: "services",
+                  },
+                ],
+                payments: [],
+                allShipmentsDelivered: false,
+              },
+            },
+          },
+        ],
+      });
+      return committed.items[0];
+    };
+    /** The claim rule settles this mail before Pi reads it. */
+    const claim = async (subject: string, bodyText: string) => {
+      const key = `synthetic-${++sent}`;
+      const mail = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        messageId: key,
+        subject,
+        checksum: await sha256Hex(key),
+        bodyText,
+      });
+      return claimMailImportWork(ctx.db, await admit(mail));
+    };
+    return { party, vendor, arrive, claim, confirm };
+  }
+
+  const purchases = () =>
+    getDb(ctx.db)
+      .select({
+        id: purchase.id,
+        shortcode: purchase.shortcode,
+        orderId: purchase.orderId,
+        total: purchase.statedTotal,
+      })
+      .from(purchase)
+      .where(isNull(purchase.deletedAt));
+
+  it.each([
+    ["Your order SYN-7001 is confirmed", "Order #SYN-7001. Thanks!"],
+    ["Your order SYN-7001 has shipped", "Order #SYN-7001 is on its way."],
+    ["Your order SYN-7001 was delivered", "Order #SYN-7001 is at your door."],
+  ])("starts the order from: %s", async (subject, body) => {
+    const w = await world();
+    const first = await w.arrive(subject, body);
+    const [order, ...others] = await purchases();
+    expect(others).toEqual([]);
+    expect(order).toMatchObject({ orderId: "SYN-7001", total: null });
+    expect(first).toMatchObject({
+      purchaseIds: [order!.shortcode],
+      status: "completed",
+      links: ["linked"],
+    });
+    expect(await getDb(ctx.db).select().from(expense)).toEqual([]);
+
+    await w.arrive("Your order SYN-7001 was delivered", "Order #SYN-7001");
+    expect(await purchases()).toEqual([order]);
+  });
+
+  it("gives the order the package its mail already recorded", async () => {
+    const w = await world();
+    await w.arrive(
+      "Your order SYN-7001 has shipped",
+      "Order #SYN-7001 is on its way.",
+      PROVED,
+      async (mail, pi) => {
+        const [row] = await getDb(ctx.db)
+          .select()
+          .from(emailTable)
+          .where(eq(emailTable.orderMailId, mail.id));
+        await recordShipmentEvidence(
+          ctx.db,
+          {
+            source: {
+              kind: "email",
+              emailId: parseShortcodeFor("email", row!.shortcode),
+              checksum: mail.rawChecksum,
+            },
+            purchaseId: null,
+            shipments: [
+              {
+                shipmentId: null,
+                sourceShipmentKey: null,
+                distinctPackageEvidence: null,
+                carrierId: null,
+                carrierName: "UPS",
+                trackingNumber: "1Z999AA10123456791",
+                extraTrackingNumbers: [],
+                purpose: "unknown",
+                observations: [
+                  {
+                    sourceEventKey: null,
+                    kind: "vendor_shipped",
+                    time: { kind: "date", value: "2026-09-20" },
+                    timeBasis: "notification_received",
+                    rawStatus: "shipped",
+                    location: null,
+                    carrierId: null,
+                    carrierName: "UPS",
+                    trackingNumber: "1Z999AA10123456791",
+                  },
+                ],
+              },
+            ],
+          },
+          pi,
+        );
+      },
+    );
+    await convergeShipmentsPage(ctx.db, null);
+    const [order] = await purchases();
+    expect(
+      await getDb(ctx.db).select({ on: shipment.purchaseId }).from(shipment),
+    ).toEqual([{ on: order!.id }]);
+  });
+
+  const shipped = "Your order SYN-7001 has shipped";
+  it.each([
+    ["a return label", shipped, "Print your return label for SYN-7001."],
+    ["a refund", "Your order SYN-7001 was refunded", "Order #SYN-7001"],
+    ["a cancellation", shipped, "Order #SYN-7001 was cancelled."],
+    ["a gift", shipped, "Order #SYN-7001. A friend sent you a gift!"],
+    ["a replacement", shipped, "Order #SYN-7001 is a replacement order."],
+    ["a printed total", shipped, "Order #SYN-7001\nOrder total: $42.00"],
+    ["no order number", "Your order has shipped", "It is on its way."],
+    ["no order event", "Rate your order SYN-7001", "Order #SYN-7001"],
+    [
+      "a sender nobody proved",
+      shipped,
+      "Order #SYN-7001",
+      "mx.google.com; dmarc=fail header.from=shop.example",
+    ],
+  ])(
+    "starts nothing from a mail with %s",
+    async (_case, subject, body, proof?: string) => {
+      const w = await world();
+      const mail = await w.arrive(subject, body, proof);
+      expect(mail).toMatchObject({ purchaseIds: [], status: "unsettled" });
+      expect(await purchases()).toEqual([]);
+    },
+  );
+
+  it("starts nothing from a carrier's mail", async () => {
+    const w = await world({ vendor: { name: "OnTrac" } });
+    await w.arrive(shipped, "Order #SYN-7001");
+    expect(await purchases()).toEqual([]);
+  });
+
+  it("starts nothing beside an order whose number the mail also prints", async () => {
+    const w = await world();
+    await createPurchaseEventRecords(ctx.db, "purchase", [
+      { vendorId: w.vendor.id, date: "2026-09-19", orderId: "99887766" },
+    ]);
+    await w.arrive(shipped, "Order #SYN-7001, reference 99887766.");
+    expect((await purchases()).map(({ orderId }) => orderId)).toEqual([
+      "99887766",
+    ]);
+  });
+
+  it("asks about the one booked charge near it, and starts nothing beside several", async () => {
+    const w = await world();
+    const booked = (date: string) =>
+      bookedChargeFixture(ctx.db, ctx.actor, {
+        party: w.party,
+        vendor: w.vendor,
+        amount: 42,
+        date,
+      });
+    await booked("2026-09-19");
+    const asked = await w.arrive(shipped, "Order #SYN-7001");
+    expect(asked).toMatchObject({ purchaseIds: [], links: ["suggested"] });
+
+    await booked("2026-09-18");
+    const waits = await w.arrive(
+      "Your order SYN-7002 has shipped",
+      "Order #SYN-7002",
+    );
+    expect(waits).toMatchObject({ status: "unsettled", links: [] });
+    expect((await purchases()).map(({ orderId }) => orderId)).toEqual([
+      null,
+      null,
+    ]);
+  });
+
+  it("takes its charge, and stays away once a member undid both", async () => {
+    const w = await world();
+    await w.arrive(shipped, "Order #SYN-7001");
+    const [order] = await purchases();
+    const code = parseShortcodeFor("purchase", order!.shortcode);
+    const card = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Synthetic card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: w.party.id,
+    });
+    const paid = await seedBankTransaction(ctx.db, {
+      accountId: card.id,
+      kind: "purchase",
+      status: "posted",
+      amount: 4200n,
+      transactionDate: "2026-09-21",
+      postedDate: "2026-09-22",
+      merchant: w.vendor.name,
+    });
+    const reconcile = () =>
+      reconcilePurchaseOrder(
+        ctx.db,
+        { kind: "transaction", transactionId: paid.id },
+        { actor: ctx.actor },
+      );
+    await reconcile();
+    expect(await purchases()).toEqual([order]);
+
+    // A held charge protects the order; the Undo frees it.
+    await expect(deletePurchases(ctx.db, [code], ctx.actor)).rejects.toThrow(
+      "purchase with live expenses cannot be deleted",
+    );
+    await undoDuplicateFold(
+      ctx.db,
+      {
+        purchaseId: code,
+        reconcileId: (await readLiveDuplicateFold(ctx.db, code))!,
+      },
+      ctx.actor,
+    );
+    await deletePurchases(ctx.db, [code], ctx.actor);
+    await reconcile();
+    const alone = await purchases();
+    expect(alone.map(({ orderId }) => orderId)).toEqual([null]);
+
+    // Far from the charge, so only the deletion can stop it.
+    await getDb(ctx.db)
+      .update(purchase)
+      .set({ date: "2026-07-01" })
+      .where(eq(purchase.id, alone[0]!.id));
+    const later = await w.arrive(
+      "Your order SYN-7001 was delivered",
+      "Order #SYN-7001",
+    );
+    expect(later).toMatchObject({ purchaseIds: [], status: "unsettled" });
+    expect(await purchases()).toEqual(alone);
+  });
+
+  it.each([
+    ["distinct", "the answered mail"],
+    ["dismissed", "the answered mail"],
+    ["distinct", "another notice before the answer"],
+    ["dismissed", "another notice before the answer"],
+    ["distinct", "another notice after the answer"],
+    ["dismissed", "another notice after the answer"],
+  ] as const)(
+    "keeps the order apart from a charge its member marked %s, started by %s",
+    async (decision, starter) => {
+      const w = await world();
+      const charge = await bookedChargeFixture(ctx.db, ctx.actor, {
+        party: w.party,
+        vendor: w.vendor,
+        amount: 42,
+        date: "2026-09-19",
+      });
+      const asked = await w.arrive(shipped, "Order #SYN-7001");
+      const anotherNotice = async () =>
+        expect(
+          await w.claim(
+            "Your order SYN-7001 was delivered",
+            "Order #SYN-7001. Tracking number: 1Z999AA10123456791",
+          ),
+        ).toEqual({ kind: "none" });
+      if (starter === "another notice before the answer") await anotherNotice();
+      const [email] = await getDb(ctx.db)
+        .select({ id: emailTable.id })
+        .from(emailTable)
+        .where(eq(emailTable.shortcode, asked.shortcode));
+      const [link] = (
+        await readEmailPurchaseLinks(ctx.db, [email!.id], null)
+      ).get(email!.id)!;
+      await decideEmailPurchase(
+        ctx.db,
+        {
+          id: parseShortcodeFor("email", asked.shortcode),
+          purchaseId: link!.purchaseId,
+          expectedChecksum: asked.mail.rawChecksum,
+          choiceBasis: link!.choiceBasis!,
+          decision,
+        },
+        ctx.actor,
+      );
+      if (starter === "another notice after the answer") await anotherNotice();
+      await asked.reread();
+      const started = (await purchases()).filter(({ orderId }) => orderId);
+      expect(started).toHaveLength(1);
+
+      expect(await w.confirm()).toMatchObject({
+        outcome: "updated",
+        purchaseId: started[0]!.shortcode,
+      });
+      expect(await convergeFinanceDuplicatesPage(ctx.db)).toMatchObject({
+        merged: 0,
+        questionsOpened: 0,
+      });
+      expect((await purchases()).map(({ id }) => id)).toContain(charge.id);
+    },
+  );
+
+  /** The member entered the order by hand, without its number. */
+  const enterByHand = async (w: Awaited<ReturnType<typeof world>>) => {
+    const [entered] = await createPurchaseEventRecords(ctx.db, "purchase", [
+      { vendorId: w.vendor.id, date: "2026-09-20", statedTotal: 4200n },
+    ]);
+    return parseShortcodeFor("purchase", entered!.shortcode);
+  };
+
+  it.each([
+    [false, "created"],
+    [true, "updated"],
+  ])(
+    "asks before the total of an order entered by hand books twice (started: %s)",
+    async (started, outcome) => {
+      const w = await world();
+      const entered = await enterByHand(w);
+      if (started) await w.arrive(shipped, "Order #SYN-7001");
+      const before = await purchases();
+      await expect(w.confirm()).rejects.toMatchObject({
+        reason: "ORDER_IDENTITY_CANDIDATE",
+        message: expect.stringContaining(entered),
+      });
+      expect(await purchases()).toEqual(before);
+
+      expect(await w.confirm([entered])).toMatchObject({ outcome });
+      // The answer stands for the order's next mail.
+      await w.confirm();
+      expect(await purchases()).toHaveLength(2);
+    },
+  );
+
+  it("counts an order entered by hand once after its merge with the started one", async () => {
+    const w = await world();
+    const entered = await enterByHand(w);
+    const { purchaseIds } = await w.arrive(shipped, "Order #SYN-7001");
+    await expect(w.confirm()).rejects.toThrow("merge the same order with");
+    await mergePurchases(
+      ctx.db,
+      {
+        keepId: entered,
+        mergeIds: purchaseIds.map((code) =>
+          parseShortcodeFor("purchase", code),
+        ),
+      },
+      ctx.actor,
+    );
+    expect(await w.confirm()).toMatchObject({ outcome: "updated" });
+    expect(await purchases()).toMatchObject([
+      { shortcode: entered, orderId: "SYN-7001", total: 4200n },
+    ]);
+    expect(await getDb(ctx.db).select().from(expense)).toMatchObject([
+      { cost: 4200n },
+    ]);
+  });
+});
