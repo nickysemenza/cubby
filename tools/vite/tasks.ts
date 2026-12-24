@@ -1,4 +1,3 @@
-import { availableParallelism, totalmem } from "node:os";
 import type { UserConfig } from "vite-plus";
 
 // Vite hashes ignored files too, including generated modules and WASM, so
@@ -63,19 +62,10 @@ const worker = [
   "apps/web/.cloudflare/sourcemaps",
 ];
 const web = ["contracts", "modules"];
-// Keep CI and smaller hosts bounded to 2 threads while letting 16+ GiB local
-// workstations use up to 4 threads for oxfmt without memory pressure.
-const checkThreads =
-  process.env.CI || totalmem() / 1024 ** 3 < 16
-    ? 2
-    : Math.min(4, Math.max(2, Math.floor(availableParallelism() / 2)));
-// Oxlint pairs its native/tsgolint thread pool with a single-threaded Node
-// JS-plugin runner. Leaving one performance core free for the JS runner avoids
-// preemption on 8-core local workstations; keep CI bounded to 2 threads.
-const lintThreads =
-  process.env.CI || totalmem() / 1024 ** 3 < 16
-    ? 2
-    : Math.min(3, Math.max(2, Math.floor(availableParallelism() / 2)));
+// Keep oxfmt and oxlint bounded to 2 threads so concurrent local worktrees and
+// CI runners do not oversubscribe CPU cores or preempt oxlint's Node JS runner.
+const checkThreads = 2;
+const lintThreads = 2;
 const checkCache = {
   input: [
     ...source,
