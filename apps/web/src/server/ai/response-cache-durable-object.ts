@@ -19,8 +19,17 @@ const LEASE_MS = 90_000;
 // UTF-16 units; at most three UTF-8 bytes each keeps a chunk row under
 // SQLite's 2 MB row bound.
 const CHUNK_CHARS = 500_000;
-// A stored value is client JSON, which never starts with this prefix.
+// A stored value is client JSON, which never starts with either prefix.
 const CHUNKED = "chunked:";
+const R2_POINTER = "r2:";
+const R2_POINTER_PATTERN =
+  /^r2:(ai-response-cache\/[A-Za-z0-9._/-]+):([0-9a-f]{64})$/u;
+
+function isValidR2Pointer(value: string): boolean {
+  const match = R2_POINTER_PATTERN.exec(value);
+  if (!match) return false;
+  return !match[1]!.split("/").includes("..");
+}
 
 /**
  * One of 64 shards; SQLite coordinates claims across Worker isolates.
@@ -97,6 +106,9 @@ export class AiResponseCacheDurableObject
   publish(key: string, token: string, value: string): boolean {
     // No await: claim validation, chunks and the pointer update share the DO's
     // synchronous critical section and implicit storage transaction.
+    if (value.startsWith(R2_POINTER) && !isValidR2Pointer(value)) {
+      throw new Error("Invalid R2 pointer value for AI response cache.");
+    }
     if (
       !this.db
         .select({ key: responses.key })

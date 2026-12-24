@@ -234,6 +234,128 @@ const ESCALATION_QUESTION_PROMPT = `You answer one question for a Mail import ag
  */
 const MAX_REQUESTS_PER_MAIL_SOURCE = 16;
 
+/**
+ * Live per-request text ceiling for `toolResult` messages sent to the model.
+ * Unseen results and the newest seen results stay verbatim; older already-seen
+ * oversized tool results are compacted in-memory for the outgoing request only
+ * (`pi_entries` retains all durable evidence untouched).
+ */
+export const MAX_LIVE_CONTEXT_TEXT_BYTES = 512 * 1024;
+const KEEP_RECENT_SEEN_TOOL_RESULTS = 4;
+const COMPACTED_TOOL_RESULT_MAX_CHARS = 4_000;
+const COMPACTED_HEAD_CHARS = 2_000;
+const COMPACTED_TAIL_CHARS = 1_000;
+
+function safeHeadSlice(text: string, limit: number): string {
+  if (limit >= text.length) return text;
+  const code = text.charCodeAt(limit - 1);
+  return code >= 0xd800 && code <= 0xdbff
+    ? text.slice(0, limit - 1)
+    : text.slice(0, limit);
+}
+
+function safeTailSlice(text: string, limit: number): string {
+  if (limit >= text.length) return text;
+  const start = text.length - limit;
+  const code = text.charCodeAt(start);
+  return code >= 0xdc00 && code <= 0xdfff
+    ? text.slice(start + 1)
+    : text.slice(start);
+}
+
+/**
+ * Bound in-memory `toolResult` text accumulation across long multi-turn Runs
+ * (especially `purchase_repair` account reconciliations with up to 64 browser
+ * reads and paginated context loads) without mutating stored `pi_entries`.
+ */
+export function compactOversizedContextMessages(
+  messages: readonly Message[],
+  options: {
+    maxTextBytes?: number;
+    keepRecentToolResults?: number;
+    maxCompactedTextChars?: number;
+  } = {},
+): {
+  messages: readonly Message[];
+  compactedResults: number;
+  savedChars: number;
+} {
+  const maxTextBytes = options.maxTextBytes ?? MAX_LIVE_CONTEXT_TEXT_BYTES;
+  const keepRecentToolResults =
+    options.keepRecentToolResults ?? KEEP_RECENT_SEEN_TOOL_RESULTS;
+  const maxCompactedTextChars =
+    options.maxCompactedTextChars ?? COMPACTED_TOOL_RESULT_MAX_CHARS;
+
+  let totalTextBytes = 0;
+  for (const message of messages) {
+    if (message.role !== "toolResult") continue;
+    for (const part of message.content) {
+      if (part.type === "text") totalTextBytes += Buffer.byteLength(part.text);
+    }
+  }
+  if (totalTextBytes <= maxTextBytes) {
+    return { messages, compactedResults: 0, savedChars: 0 };
+  }
+
+  const lastAssistantIndex = messages.findLastIndex(
+    (message) => message.role === "assistant",
+  );
+  const seenToolResultIndices: number[] = [];
+  for (let index = 0; index <= lastAssistantIndex; index += 1) {
+    if (messages[index]?.role === "toolResult")
+      seenToolResultIndices.push(index);
+  }
+  const compactableIndices = seenToolResultIndices.slice(
+    0,
+    Math.max(0, seenToolResultIndices.length - keepRecentToolResults),
+  );
+  if (compactableIndices.length === 0) {
+    return { messages, compactedResults: 0, savedChars: 0 };
+  }
+
+  let remainingBytes = totalTextBytes;
+  let compactedResults = 0;
+  let savedChars = 0;
+  let nextMessages: Message[] | undefined;
+
+  for (const index of compactableIndices) {
+    if (remainingBytes <= maxTextBytes) break;
+    const message = messages[index];
+    if (!message || message.role !== "toolResult") continue;
+    let messageChanged = false;
+    const nextContent = message.content.map((part) => {
+      if (
+        remainingBytes <= maxTextBytes ||
+        part.type !== "text" ||
+        part.text.length <= maxCompactedTextChars
+      )
+        return part;
+      const head = safeHeadSlice(part.text, COMPACTED_HEAD_CHARS);
+      const tail = safeTailSlice(part.text, COMPACTED_TAIL_CHARS);
+      const omitted = Math.max(0, part.text.length - head.length - tail.length);
+      if (omitted <= 0) return part;
+      const compacted = `${head}\n…[compacted ${omitted} earlier chars from ${message.toolName} to stay within coordinator memory; durable evidence remains in Cubby and can be re-read if needed]…\n${tail}`;
+      const beforeBytes = Buffer.byteLength(part.text);
+      const afterBytes = Buffer.byteLength(compacted);
+      if (afterBytes >= beforeBytes) return part;
+      remainingBytes -= beforeBytes - afterBytes;
+      savedChars += part.text.length - compacted.length;
+      messageChanged = true;
+      return { ...part, text: compacted };
+    });
+    if (!messageChanged) continue;
+    nextMessages ??= [...messages];
+    nextMessages[index] = { ...message, content: nextContent };
+    compactedResults += 1;
+  }
+
+  return {
+    messages: nextMessages ?? messages,
+    compactedResults,
+    savedChars,
+  };
+}
+
 /** Mutable per-run facts kept in this object's SQLite, beside pi's tables. */
 const STATE_KEYS = {
   identity: "identity",
@@ -296,6 +418,8 @@ export class PurchaseImportRunAgent
    * (and so out of its context cache) and shown to the model per request.
    */
   private readonly attachmentImages = new AttachmentImages();
+  /** Coalesces concurrent live `/stream` snapshot builds so viewers share one serialization peak. */
+  private inFlightSnapshotFrame: Promise<Uint8Array> | undefined;
 
   readonly harness = new PiHarness({
     harness: (input) => this.openPi(input),
@@ -449,6 +573,11 @@ export class PurchaseImportRunAgent
   /** Flush pending OTLP agent spans; safe when tracing is disabled or unopened. */
   flushTracing(): Promise<void> {
     return this.piTracer ? this.piTracer.flush() : Promise.resolve();
+  }
+
+  /** Drop ephemeral in-memory caches once a coordinator finishes idle. */
+  releaseIdleMemory(): void {
+    this.attachmentImages.retain([]);
   }
 
   private services(): RunServices {
@@ -611,9 +740,13 @@ export class PurchaseImportRunAgent
         // One call at a time, also when a repair's round holds several.
         toolExecution: "sequential" as const,
         retry: { maxRetries: 3 },
-        // pi caches an idle conversation's whole context read; a parked
-        // Mail Run must not hold it in the 128 MiB isolate for minutes.
-        contextRetentionMs: 15_000,
+        // Cloudflare Workers declines pi-durable's background expiry timers, so
+        // positive retention periods pin idle contexts and unobserved documents
+        // (`BrowserInvestigationDoc`, `ScriptAdmission`, etc.) in the 128 MiB
+        // isolate until eviction. `0` drops them immediately when inactive/idle
+        // while active conversations and watched documents stay cached normally.
+        contextRetentionMs: 0,
+        documentRetentionMs: 0,
       },
       onReport: (error: unknown) => this.report(error),
       // agents ≥0.32 / pi-durable ≥1.4: pass onWake so sleeps hibernate the DO
@@ -1200,12 +1333,19 @@ export class PurchaseImportRunAgent
                 ),
                 this.persistentInputs(request.messages),
               );
-              const messages =
+              const projected =
                 manifest.workItemContext === "current"
                   ? currentWorkItemMessages(
                       withInitialMail(requestMessages, initial),
                     )
                   : currentPhotoWorkItemMessages(requestMessages);
+              const { messages, compactedResults, savedChars } =
+                compactOversizedContextMessages(projected);
+              if (compactedResults > 0)
+                checkpoint("model.contextCompacted", {
+                  compactedResults,
+                  savedChars,
+                });
               this.attachmentImages.retain(messages);
               const settlementNotices: string[] = [];
               if (attemptLimitSettled)
@@ -1849,6 +1989,22 @@ export class PurchaseImportRunAgent
     };
   }
 
+  private buildSnapshotFrame(encoder: TextEncoder): Promise<Uint8Array> {
+    if (!this.inFlightSnapshotFrame) {
+      const pending = this.conversation()
+        .then((snapshot) =>
+          encoder.encode(`data: ${JSON.stringify(snapshot)}\n\n`),
+        )
+        .finally(() => {
+          if (this.inFlightSnapshotFrame === pending) {
+            this.inFlightSnapshotFrame = undefined;
+          }
+        });
+      this.inFlightSnapshotFrame = pending;
+    }
+    return this.inFlightSnapshotFrame;
+  }
+
   /**
    * Server-sent snapshots: one at connect, then one after each burst of
    * commits. Every frame is a whole snapshot, so a client that reconnects
@@ -1856,8 +2012,7 @@ export class PurchaseImportRunAgent
    */
   private async stream(request: Request): Promise<Response> {
     const encoder = new TextEncoder();
-    const frame = async () =>
-      encoder.encode(`data: ${JSON.stringify(await this.conversation())}\n\n`);
+    const frame = () => this.buildSnapshotFrame(encoder);
     // Enqueue never waits for a reader: a writer awaited before the Response
     // is returned deadlocks, because nothing can read until it is returned.
     if (!this.identity()) {
