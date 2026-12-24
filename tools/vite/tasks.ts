@@ -25,10 +25,11 @@ const source = [
   "**/.env*",
   ...noise,
 ];
-// What the Worker build reads under file tracking. Tailwind scans all of
-// apps/web, tests included, and the bundle embeds docs/guide, skill references
-// and WASM. Workflows, Chrome, Apple tooling and lint config stay out.
-const workerSource = [
+// What the Worker build reads under file tracking. Tailwind excludes tests and
+// non-UI tooling (see apps/web/src/styles.css), and the bundle embeds
+// docs/guide, skill references and WASM. Workflows, Chrome, Apple tooling and
+// lint config stay out.
+const webBase = [
   "apps/web/**",
   "packages/**",
   "tools/**",
@@ -41,6 +42,12 @@ const workerSource = [
   ".{gitignore,nvmrc}",
   "**/.env*",
   ...noise,
+];
+const workerSource = [
+  ...webBase,
+  "!apps/web/tests/**",
+  "!apps/web/tooling/{ai,e2e,factories,native,research,scenarios,test}/**",
+  "!apps/web/src/**/*.{integration,live-eval,unit,workers}.test.{ts,tsx}",
 ];
 const runtime = [
   "CI",
@@ -124,13 +131,21 @@ const typecheckRootCache = {
   env: runtime,
   output: [],
 };
-// Under file tracing, Postgres and Playwright shards read only Worker sources
-// and root configs (PostCSS probes the root). Workflows provision Node and
-// Chromium, the lockfile pins Postgres, and crates build their WASM.
-const testSource = [
-  "*.{ts,json,jsonc,yaml,toml}",
-  ".github/**",
-  ...workerSource,
+// Under file tracing, Postgres and Playwright shards read Worker sources,
+// root configs (PostCSS probes the root), and their own test inputs. Workflows
+// provision Node and Chromium, the lockfile pins Postgres, and crates build WASM.
+const testSource = ["*.{ts,json,jsonc,yaml,toml}", ".github/**", ...webBase];
+const integrationSource = [
+  ...testSource,
+  "!apps/web/tests/e2e/**/*.spec.ts",
+  "!apps/web/tests/e2e/support/**",
+  "!apps/web/src/**/*.{live-eval,preview,unit,workers}.test.{ts,tsx}",
+  "!apps/web/tooling/{ai,e2e,native,research,scenarios}/**",
+];
+const e2eSource = [
+  ...testSource,
+  "!apps/web/src/**/*.{integration,live-eval,preview,unit,workers}.test.{ts,tsx}",
+  "!apps/web/tooling/{ai,native,research,scenarios}/**",
 ];
 
 function test(
@@ -348,13 +363,21 @@ export const run: NonNullable<UserConfig["run"]> = {
     "vitest-integration": test(
       'test:postgres --shard="${CUBBY_VITEST_SHARD:-1/1}"',
       "CUBBY_VITEST_SHARD",
+      false,
+      integrationSource,
     ),
     e2e: test(
       'test:e2e:ci:desktop --workers=2 --shard="${CUBBY_E2E_SHARD:-1/1}"',
       "CUBBY_E2E_SHARD",
       true,
+      e2eSource,
     ),
-    "e2e-purchase-import": test("test:e2e:ci:purchase-import", undefined, true),
+    "e2e-purchase-import": test(
+      "test:e2e:ci:purchase-import",
+      undefined,
+      true,
+      e2eSource,
+    ),
   },
   cache: process.env.CUBBY_FRESH ? false : undefined,
 };
