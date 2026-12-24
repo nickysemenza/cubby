@@ -6,6 +6,7 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { runSubscriptionStructured } from "tooling/e2e/subscription-replay";
 import { z } from "zod";
 import { cubbyMcpExtension } from "~/domains/purchase-agent/server/service/cubby-mcp";
+import { ORDER_REREAD_FEATURE } from "~/domains/retailer-capture/server/operations/itemize-purchase";
 import {
   conservationRefusal,
   includedDiscount,
@@ -14,7 +15,6 @@ import {
   checkStoredPage,
   ItemizationRefused,
 } from "~/domains/retailer-capture/server/policy/printed-order";
-import { MODEL_FOR_TIER } from "~/server/ai/policy/feature-identity";
 import { BROWSER_ORDER_EXTRACTION_FEATURE } from "~/server/ai/policy/features";
 import { purchaseAgentToolCatalog } from "~/server/mcp/agent-tool-catalog";
 import {
@@ -1054,7 +1054,7 @@ it.runIf(subscription)(
         );
         const reread = !fixedModel && contradicts(first.value);
         const { value: order, model } = reread
-          ? await readWith(MODEL_FOR_TIER.standard)
+          ? await readWith(ORDER_REREAD_FEATURE.model)
           : first;
         const discounts = order.charges
           .filter((c) => c.kind === "discount")
