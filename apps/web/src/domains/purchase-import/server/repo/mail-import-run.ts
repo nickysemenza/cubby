@@ -315,7 +315,7 @@ async function endedHolderLeftUnsettled(
     !readmissibleHeldStatus(message.status, false)
   )
     return false;
-  // Only a holder whose newest outcome left it unresolved is done with it.
+  // An undo leaves an Email unsettled after its holder's last outcome.
   const [held] = await tx
     .select({ id: emailTable.id })
     .from(emailTable)
@@ -324,7 +324,7 @@ async function endedHolderLeftUnsettled(
       and(
         eq(emailTable.id, message.id),
         eq(run.id, owner.id),
-        sql`EXISTS (${newestUnresolvedOutcome})`,
+        heldUnsettledSql(),
       ),
     )
     .limit(1);

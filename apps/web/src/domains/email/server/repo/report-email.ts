@@ -861,7 +861,7 @@ function linkCommands(
     id: `distinct:${shortcode}:${link.purchaseId}`,
     label: "Mark distinct",
     prominent: false,
-    confirm: `Mark this Email as a separate order from ${link.purchaseId}? Cubby can then import it as its own Purchase, which adds its total to your spending. You can undo that import.`,
+    confirm: `Mark this Email as a separate order from ${link.purchaseId}? Cubby can then import it as its own Purchase, which adds its total to your spending. If that's wrong, delete that Purchase and its expenses.`,
     request: request("distinct"),
   };
   if (link.state === "suggested") return [link_, dismiss, distinct];

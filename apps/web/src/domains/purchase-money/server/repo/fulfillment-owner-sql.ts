@@ -31,7 +31,7 @@ export function purchaseOwnerMatchesPartySql(input: {
 /** A delivery notice may settle on a parcel without claiming another buyer's order. */
 export function otherMemberPurchaseSql(
   purchaseId: SQL | AnyPgColumn,
-  partyId: string,
+  partyId: string | SQL,
 ) {
   return sql<boolean>`EXISTS (
     SELECT 1 FROM "Purchase" held

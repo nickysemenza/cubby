@@ -40,7 +40,13 @@ export async function answerEmailPurchase(
       { items: [{ id: decided.id, expectedChecksum: input.expectedChecksum }] },
       actor,
       ports,
-    );
+    ).catch((error: unknown) => {
+      throw createAppError(
+        "WRITE_COMMITTED_READBACK_FAILED",
+        "Your answer is saved, but the import did not start. Press Reprocess email to start it.",
+        error,
+      );
+    });
   return decided;
 }
 

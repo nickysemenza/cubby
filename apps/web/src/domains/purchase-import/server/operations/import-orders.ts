@@ -1630,7 +1630,7 @@ async function prepareInRun(
                       order.targetPurchaseId,
                     ),
                   )
-                : null,
+                : undefined,
             });
         }
         const sourceOwners = await fenceOwnMailSources(

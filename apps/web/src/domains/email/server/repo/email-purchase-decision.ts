@@ -35,24 +35,31 @@ import {
 } from "~/domains/email/server/repo/email-purchase-links";
 import { writeEmailStateWhere } from "~/domains/email/server/repo/email-state-mutations";
 import { reopenMissingOriginalResearchForOrders } from "~/domains/email/server/repo/missing-original-disposition";
-import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
+import {
+  reconcileEmail,
+  reconcileEmails,
+} from "~/domains/email/server/repo/reconcile-email";
 import { settleableExpenseTotal } from "~/domains/financial-transaction/server/repo/financial-reconciliation";
 import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
 import { mailReadContent } from "~/domains/purchase-import/server/repo/gmail/read-content";
 import { acceptedOrdersBoundToSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
+import { otherMemberPurchaseSql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-undo";
 import {
   mailOutcomeOfEmailSql,
   storedMailOutcome,
+  outcomeDecision,
 } from "~/domains/purchase-money/server/repo/mail-outcome";
 import { findVendorOrderOwner } from "~/domains/purchase-money/server/repo/order-identity";
 import { matchingOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
 import { readSoleOwnOrder } from "~/domains/purchase-money/server/repo/order-purchase-review";
+import { undoneSinceSql } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { senderWebsiteVendors } from "~/domains/purchase-money/server/repo/sender-vendors";
 import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
 import { contradictsTotal } from "~/domains/retailer-capture/server/policy/printed-order";
 import { requireMemberControl } from "~/domains/run/server/repo/agent-capabilities";
 import type { Database } from "~/server/db";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
@@ -613,6 +620,8 @@ export async function readPurchaseLinkResolutionHistory(
   return history;
 }
 
+/** A link counts only while the Email's member may still see its Purchase, and
+ * until an undo of what was booked there. */
 async function memberTargets(
   db: Database,
   mail: MailLinkEvidence,
@@ -633,6 +642,9 @@ async function memberTargets(
         eq(links.authority, "member"),
         eq(links.decision, decided),
         eq(links.evidenceChecksum, mail.rawChecksum),
+        decided === "linked"
+          ? sql`NOT ${otherMemberPurchaseSql(purchase.id, sql`(SELECT "ledgerPartyId" FROM "Email" WHERE id = ${mail.emailId}::uuid)`)} AND NOT ${undoneSinceSql(purchase.id, links.createdAt)}`
+          : undefined,
       ),
     );
   return new Map(rows.map((row) => [row.purchaseId, row.code]));
@@ -690,12 +702,14 @@ export async function assertNoMemberDistinctForTargets(
     );
 }
 
-/** A historical Purchase-link wait can import as distinct only after the member names that target. */
+/** A historical Purchase-link wait can import as distinct only after the member
+ * names that target. A member's link permits only the import into that charge. */
 export async function assertMemberDistinctForImport(
   db: Database,
   input: {
     emailId: EmailId;
     checksum: string;
+    /** Null for a new Purchase; undefined before review chose. */
     targetPurchaseId?: PurchaseId | null;
   },
 ) {
@@ -707,23 +721,21 @@ export async function assertMemberDistinctForImport(
       entry.judgment.question === "purchase_link",
   );
   const latest = history[0];
+  if (!hadPurchaseLinkWait || latest?.checksum !== input.checksum) return;
+  const mail = { emailId: input.emailId, rawChecksum: input.checksum };
+  const linked = await memberChosenCharge(db, mail);
   if (
-    !hadPurchaseLinkWait ||
-    latest?.checksum !== input.checksum ||
-    latest.judgment.kind !== "unresolved"
+    linked &&
+    input.targetPurchaseId !== undefined &&
+    input.targetPurchaseId !== linked
   )
-    return;
-  const distinct = await memberDistinctTargets(db, {
-    emailId: input.emailId,
-    rawChecksum: input.checksum,
-  });
-  if (
-    !distinct.size &&
-    !(await memberChosenCharge(db, {
-      emailId: input.emailId,
-      rawChecksum: input.checksum,
-    }))
-  )
+    throw createAppError(
+      "MAIL_MEMBER_DECISION_REQUIRED",
+      "A member linked this Email to a charge, and this import would not fill that one. Leave the Email unresolved.",
+    );
+  if (latest.judgment.kind !== "unresolved") return;
+  const distinct = await memberDistinctTargets(db, mail);
+  if (!distinct.size && !linked)
     throw createAppError(
       "MAIL_MEMBER_DECISION_REQUIRED",
       "This Email has a Purchase-link question. A member must mark it distinct from the candidate before importing it as a new Purchase.",
@@ -802,28 +814,22 @@ async function settleLinkQuestion(
     subject: `email:${mail.id}`,
     ...by,
   };
-  const outcome = `outcome:${expectedChecksum}`;
   await repositoryQueries(db)
     .insert(decision)
     .values([
-      {
-        ...said,
-        slot: outcome,
-        field: outcome,
-        value: {
-          kind: "unresolved",
-          category:
-            answer === "dismissed" ? "missing_evidence" : "identity_ambiguity",
-          waitingOn: null,
-          reason: {
-            linked:
-              "A member linked this Email to its charge; read it again to add its items.",
-            distinct:
-              "A member marked this order distinct from the selected Purchase; resume research from the retained Email.",
-            dismissed: "A member dismissed the charge Cubby asked about.",
-          }[answer],
-        },
-      },
+      outcomeDecision({ emailId: mail.id, checksum: expectedChecksum }, by, {
+        kind: "unresolved",
+        category:
+          answer === "dismissed" ? "missing_evidence" : "identity_ambiguity",
+        waitingOn: null,
+        reason: {
+          linked:
+            "A member linked this Email to its charge; read it again to add its items.",
+          distinct:
+            "A member marked this order distinct from the selected Purchase; resume research from the retained Email.",
+          dismissed: "A member dismissed the charge Cubby asked about.",
+        }[answer],
+      }),
       {
         ...said,
         slot: "classification",
@@ -1004,7 +1010,9 @@ export async function decideEmailPurchase(
     const [target] = await q
       .select({
         row: purchase,
-        owner: vendorAccount.ledgerPartyId,
+        owner: sql<
+          string | null
+        >`coalesce(${purchase.purchaserOverrideId}, ${vendorAccount.ledgerPartyId})`,
         vendorId: vendorAccount.vendorId,
       })
       .from(purchase)
@@ -1158,4 +1166,61 @@ export async function reconcileEmailOrderInputs(
     await reconcileEmail(db, id);
   }
   return candidates.length;
+}
+
+/** Reconcile Emails, and close a question once the member may choose none of the
+ * charges it offered: the Email waits again. */
+export async function reconcileEmailStates(
+  db: Database,
+  emailIds: readonly string[],
+) {
+  const asked = await repositoryQueries(db)
+    .select({
+      emailId: email.id,
+      checksum: email.checksum,
+      original: orderMailEvent.orderMailId,
+    })
+    .from(email)
+    .innerJoin(
+      orderMailEvent,
+      eq(orderMailEvent.orderMailId, email.orderMailId),
+    )
+    .where(
+      and(
+        sql`${email.id} = ANY(${uuidArrayParam(emailIds)})`,
+        eq(email.latestOutcome, "needs_member"),
+        sql`jsonb_array_length(${orderMailEvent.payload}->'offeredPurchaseIds') > 0`,
+      ),
+    );
+  for (const { emailId, checksum, original } of asked)
+    await withMoneyLock(db, async (tx) => {
+      const links = await readEmailPurchaseEvidence(
+        tx,
+        [emailId],
+        null,
+        "respect",
+        "live",
+      );
+      if (
+        !checksum ||
+        links.some(({ kind }) => kind === "suggested") ||
+        !(await pendingPurchaseLinkQuestion(tx, emailId, checksum))
+      )
+        return;
+      await repositoryQueries(tx)
+        .insert(decision)
+        .values(
+          outcomeDecision(
+            { emailId, checksum },
+            { actorKind: "system", actorId: null },
+            {
+              kind: "unresolved",
+              reason: "The charges Cubby asked about are gone.",
+              category: "missing_evidence",
+            },
+          ),
+        );
+      await offerPurchases(tx, original, []);
+    });
+  await reconcileEmails(db, emailIds);
 }

@@ -21,6 +21,10 @@ import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import {
+  memberChosenCharge,
+  reconcileEmailStates,
+} from "~/domains/email/server/repo/email-purchase-decision";
 import { readEmailPurchaseLinks } from "~/domains/email/server/repo/email-purchase-links";
 import { reconcileEmails } from "~/domains/email/server/repo/reconcile-email";
 import {
@@ -30,6 +34,7 @@ import {
 import { upsertNeedsYouQuestion } from "~/domains/needs-you/server/repo/needs-you";
 import { answerEmailPurchase } from "~/domains/purchase-import/server/repo/email-actions";
 import { reviewImportEvidence } from "~/domains/purchase-import/server/repo/findings";
+import { importPendingEmails } from "~/domains/purchase-import/server/repo/mail-import-run";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import {
   deletePurchases,
@@ -58,6 +63,7 @@ import {
   needsYouQuestion,
   orderMailEvent,
   purchase,
+  run,
   sourceOrderObservation,
   spendingCategory,
 } from "~/server/db/schema";
@@ -285,7 +291,17 @@ describe("an order mail whose charge is already booked", () => {
       const readmit = async () => {
         pi = await start();
       };
-      return { retained, prepare, commit, send, again, leaveOpen, readmit };
+      const runId = () => pi.runId;
+      return {
+        retained,
+        prepare,
+        commit,
+        send,
+        again,
+        leaveOpen,
+        readmit,
+        runId,
+      };
     };
     /** Everything a fill may touch, without its bookkeeping timestamps. */
     const books = async () => {
@@ -1835,15 +1851,14 @@ describe("an order mail whose charge is already booked", () => {
         links: links.map((link) => [link.purchaseId, link.state]),
       };
     };
-    const answer = async (
+    const decideCharge = async (
       order: Mail,
       target: { shortcode: string },
       decision: "linked" | "distinct" | "dismissed",
-      rereads = 1,
+      ports?: Parameters<typeof answerEmailPurchase>[3],
     ) => {
       const { row, links } = await offers(order);
       const link = links.find((each) => each.purchaseId === target.shortcode)!;
-      const launch = vi.fn(async () => []);
       await answerEmailPurchase(
         ctx.db,
         {
@@ -1854,8 +1869,17 @@ describe("an order mail whose charge is already booked", () => {
           decision,
         },
         ctx.actor,
-        { launch },
+        ports,
       );
+    };
+    const answer = async (
+      order: Mail,
+      target: { shortcode: string },
+      decision: "linked" | "distinct" | "dismissed",
+      rereads = 1,
+    ) => {
+      const launch = vi.fn(async () => []);
+      await decideCharge(order, target, decision, { launch });
       expect(launch).toHaveBeenCalledTimes(rereads);
       if (rereads) await order.readmit();
     };
@@ -1996,6 +2020,235 @@ describe("an order mail whose charge is already booked", () => {
       ).rejects.toMatchObject(asks);
       await order.leaveOpen();
       expect((await states(order)).outcome).toBe("linked");
+      expect(await w.books()).toEqual(before);
+    });
+
+    const mustAsk = { reason: "MAIL_MEMBER_DECISION_REQUIRED" };
+    /** What the background does after a write. */
+    const settle = () =>
+      drainDerivedWrites(ctx.db, fixtureComputes, {
+        reconcilers: { emailState: reconcileEmailStates },
+      });
+    const endRun = (
+      order: Mail,
+      trigger: "discovery" | "foreground" = "discovery",
+    ) =>
+      getDb(ctx.db)
+        .update(run)
+        .set({ status: "completed", endedAt: new Date(), trigger })
+        .where(eq(run.id, order.runId()));
+    const vendorChanges = async (target: { id: PurchaseId }) => {
+      const other = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic Other Workshop",
+      });
+      await getDb(ctx.db)
+        .update(purchase)
+        .set({ vendorId: other.id, vendorAccountId: null })
+        .where(eq(purchase.id, target.id));
+    };
+    const goesToAnother = async (target: { id: PurchaseId }) => {
+      const other = await insertWithShortcode(ctx.db, "ledgerParty", {
+        name: "Synthetic Other Member",
+        kind: "member",
+      });
+      await getDb(ctx.db)
+        .update(purchase)
+        .set({ purchaserOverrideId: other.id })
+        .where(eq(purchase.id, target.id));
+    };
+
+    it.each([ORDER, null])(
+      "and their link never books order %s as another Purchase",
+      async (orderId) => {
+        const w = await world();
+        const target = await w.charge();
+        const order = await w.mail("order", { order: { orderId } });
+        await order.leaveOpen();
+        await answer(order, target, "linked");
+        await vendorChanges(target);
+        const before = await w.books();
+        const refuses = () =>
+          expect(
+            order.prepare("-2").then(() => order.commit("-2")),
+          ).rejects.toMatchObject(mustAsk);
+        await refuses();
+        await order.leaveOpen();
+        // Also not once the mail is closed as linked.
+        await order.readmit();
+        await expect(
+          order.prepare("-3").then(() => order.commit("-3")),
+        ).rejects.toMatchObject(mustAsk);
+        expect(await w.books()).toEqual(before);
+      },
+    );
+
+    it.each([ORDER, null])(
+      "again after each undo, also of a fill they chose (order %s)",
+      async (orderId) => {
+        const w = await world();
+        const target = await w.charge();
+        const before = await w.books();
+        const order = await w.mail("order", { order: { orderId } });
+        await order.leaveOpen();
+        for (const round of [1, 2]) {
+          await answer(order, target, "linked");
+          expect(
+            await order
+              .prepare(`-${round}`)
+              .then(() => order.commit(`-${round}`)),
+          ).toMatchObject({ outcome: "updated" });
+          await w.undo(target);
+          expect(await w.books()).toEqual(before);
+          expect(await states(order)).toEqual({
+            outcome: "needs_member",
+            links: [[target.shortcode, "suggested"]],
+          });
+          await order.readmit();
+          await expect(
+            order.prepare(`-${round}b`).then(() => order.commit(`-${round}b`)),
+          ).rejects.toMatchObject(mustAsk);
+          expect(await w.books()).toEqual(before);
+        }
+      },
+    );
+
+    it("and a mail booked apart stays gone once they delete its Purchase", async () => {
+      const w = await world();
+      const target = await w.charge();
+      const before = await w.books();
+      const order = await w.mail("order");
+      await order.leaveOpen();
+      await answer(order, target, "distinct");
+      const sent = await order.prepare("-2").then(() => order.commit("-2"));
+      expect(sent).toMatchObject({ outcome: "created" });
+      await endRun(order);
+      await removePurchase(sent!.purchaseId!);
+      await settle();
+      const live = async () => {
+        const { purchases, expenses, allocations } = await w.books();
+        return { purchases, expenses, allocations };
+      };
+      const { purchases, expenses, allocations } = before;
+      expect(await live()).toEqual({ purchases, expenses, allocations });
+      expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+      const { row } = await offers(order);
+      expect(row.runId).toBe(order.runId());
+      expect(await live()).toEqual({ purchases, expenses, allocations });
+    });
+
+    it.each([
+      ["linked", "discovery"],
+      ["distinct", "discovery"],
+      ["linked", "foreground"],
+      ["distinct", "foreground"],
+    ] as const)(
+      "and %s is read again though an ended %s Run filled the charge",
+      async (choice, trigger) => {
+        const w = await world();
+        const target = await w.charge();
+        const order = await w.mail("order");
+        await order.send();
+        await endRun(order, trigger);
+        await w.undo(target);
+        await decideCharge(order, target, choice);
+        const { row } = await offers(order);
+        expect(row.status).toBe("researching");
+        expect(row.runId).not.toBe(order.runId());
+      },
+    );
+
+    it("and says that their answer is saved when the import cannot start", async () => {
+      const w = await world();
+      const target = await w.charge();
+      const order = await w.mail("order");
+      await order.leaveOpen();
+      const launch = vi.fn(async () => {
+        throw new Error("Synthetic outage");
+      });
+      await expect(
+        decideCharge(order, target, "linked", { launch }),
+      ).rejects.toThrow(/answer is saved.*Reprocess email/su);
+      expect((await states(order)).links).toEqual([
+        [target.shortcode, "linked"],
+      ]);
+    });
+
+    it.each([
+      ["goes to another member", goesToAnother],
+      [
+        "is deleted",
+        async (target: { shortcode: string }) => {
+          await removePurchase(target.shortcode);
+        },
+      ],
+    ])("nothing more once the only charge %s", async (_, change) => {
+      const w = await world();
+      const target = await w.charge();
+      const order = await w.mail("order");
+      await order.leaveOpen();
+      const { row, links } = await offers(order);
+      await change(target);
+      await expect(
+        answerEmailPurchase(
+          ctx.db,
+          {
+            id: parseShortcodeFor("email", row.shortcode),
+            purchaseId: links[0]!.purchaseId,
+            expectedChecksum: order.retained.rawChecksum,
+            choiceBasis: links[0]!.choiceBasis!,
+            decision: "linked",
+          },
+          ctx.actor,
+        ),
+      ).rejects.toMatchObject({ name: "AppError" });
+      await settle();
+      // A wait that names no order; it shows as "Waiting".
+      expect(await states(order)).toEqual({
+        outcome: "needs_research",
+        links: [],
+      });
+      // The mail can be left open and asked about again.
+      const other = await w.charge();
+      await order.readmit();
+      await order.leaveOpen();
+      expect(await states(order)).toEqual({
+        outcome: "needs_member",
+        links: [[other.shortcode, "suggested"]],
+      });
+    });
+
+    it("still about the charge that is left", async () => {
+      const w = await world();
+      const [first, second] = [await w.charge(), await w.charge()];
+      const order = await w.mail("order");
+      await order.leaveOpen();
+      await goesToAnother(first);
+      await settle();
+      expect(await states(order)).toEqual({
+        outcome: "needs_member",
+        links: [[second.shortcode, "suggested"]],
+      });
+    });
+
+    it("and their link counts for nothing once another member holds the charge", async () => {
+      const w = await world();
+      const target = await w.charge();
+      const order = await w.mail("order");
+      await order.leaveOpen();
+      await answer(order, target, "linked");
+      await goesToAnother(target);
+      await settle();
+      const { row } = await offers(order);
+      expect(
+        await memberChosenCharge(ctx.db, {
+          emailId: parseEntityId("email", row.id),
+          rawChecksum: order.retained.rawChecksum,
+        }),
+      ).toBeNull();
+      const before = await w.books();
+      await expect(
+        order.prepare("-2").then(() => order.commit("-2")),
+      ).rejects.toMatchObject({ name: "AppError" });
       expect(await w.books()).toEqual(before);
     });
 
