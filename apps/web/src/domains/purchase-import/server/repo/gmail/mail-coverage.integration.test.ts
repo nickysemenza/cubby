@@ -1,0 +1,268 @@
+import { fromPartial } from "@total-typescript/shoehorn";
+import { eq } from "drizzle-orm";
+import { withTestDb } from "tooling/test/test-setup";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { z } from "zod";
+
+import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
+import { retainedMailFixture } from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import { resolveVendorNames } from "~/domains/vendor/server/repo/vendor";
+import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { setCfEnv } from "~/server/cf-env";
+import { account } from "~/server/db/auth.schema";
+import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
+import { getDb } from "~/server/db/helpers/core";
+import { email as emailTable } from "~/server/db/schema";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { requireActor } from "~/server/http/request-context";
+import { createMcpServer } from "~/server/mcp/server";
+import { callMcpTool } from "~/server/testing/mcp-test-utils";
+import { createTestRequestContext } from "~/server/testing/request-context";
+
+import { readMailCoverage } from "./mail-coverage";
+
+const mcpCoverageOut = z.looseObject({
+  mailboxes: z.array(z.looseObject({ mailboxId: z.string() })),
+  rows: z.array(
+    z.looseObject({
+      key: z.string(),
+      vendorId: z.string(),
+      vendorName: z.string(),
+      state: z.string(),
+      unallocatedCharges: z.looseObject({ count: z.number() }),
+    }),
+  ),
+  senderAttributions: z.array(z.unknown()),
+  senderCoverage: z.array(z.unknown()),
+  unmatchedMerchants: z.array(z.unknown()),
+  orderCoverageLeads: z.array(z.unknown()),
+  unresolvedEmails: z.array(z.unknown()),
+  summary: z.looseObject({
+    totalRows: z.number(),
+    unmatchedMerchantCount: z.number(),
+    orderCoverageLeadCount: z.number(),
+    unresolvedEmailCount: z.number(),
+    truncatedSections: z.array(z.string()),
+  }),
+  pageSize: z.number(),
+  nextCursor: z.string().nullable(),
+  totalCount: z.number(),
+});
+
+describe("mail coverage bounding, pagination and filtering", () => {
+  const ctx = withTestDb("mcp");
+  const mailboxId = "synthetic-coverage-mailbox";
+
+  beforeEach(() => {
+    setCfEnv(fromPartial<Env>({}));
+  });
+  afterEach(() => setCfEnv(undefined));
+
+  const callMcpCoverage = async (input: Record<string, unknown> = {}) => {
+    const request = requireActor(
+      createTestRequestContext(ctx.db, {
+        auth: { userId: ctx.actor.userId },
+      }),
+    );
+    return callMcpTool(
+      createMcpServer(),
+      "purchase_import_read",
+      { action: "mail_coverage", input },
+      request,
+      { entityKernel: entityKernelContextSchema.parse(request) },
+    );
+  };
+
+  it("bounds MCP mail_coverage under 100 KB with cursor pagination, filters, and full web parity", async () => {
+    const party = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic coverage member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    await getDb(ctx.db).insert(account).values({
+      id: "synthetic-google-account",
+      accountId: mailboxId,
+      providerId: "google",
+      userId: ctx.actor.userId,
+      accessToken: "synthetic-access",
+      refreshToken: "synthetic-refresh",
+    });
+    const bankAccount = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Synthetic Card",
+      identity: {
+        kind: "credit_card",
+        network: "visa",
+      },
+      ledgerPartyId: party.id,
+    });
+
+    // Seed 60 Vendors: first 2 have matching unallocated charges, some have
+    // website domains, rest have no search identity.
+    const vendors = [];
+    for (let i = 0; i < 60; i++) {
+      const padded = String(i).padStart(2, "0");
+      const v = await insertWithShortcode(ctx.db, "vendor", {
+        name: `Synthetic Vendor ${padded}`,
+        website: i % 3 === 0 ? `https://vendor${padded}.example` : null,
+      });
+      vendors.push(v);
+    }
+
+    // Two unallocated charges matching Synthetic Vendor 05 and Synthetic Vendor 12,
+    // plus 4 unmatched merchant charges.
+    await seedBankTransaction(ctx.db, {
+      accountId: bankAccount.id,
+      amount: 12_500n,
+      merchant: "Synthetic Vendor 05",
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-09-02",
+    });
+    await seedBankTransaction(ctx.db, {
+      accountId: bankAccount.id,
+      amount: 4_500n,
+      merchant: "Synthetic Vendor 12",
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-09-03",
+    });
+    for (let i = 0; i < 4; i++) {
+      await seedBankTransaction(ctx.db, {
+        accountId: bankAccount.id,
+        amount: BigInt(1_000 * (i + 1)),
+        merchant: `Synthetic Unmatched Merchant ${i}`,
+        kind: "purchase",
+        status: "posted",
+        transactionDate: "2026-09-04",
+      });
+    }
+
+    // Four unlinked shop order email leads.
+    for (let i = 0; i < 4; i++) {
+      await insertWithShortcode(ctx.db, "shopOrder", {
+        ledgerPartyId: party.id,
+        vendorId: vendors[i]!.id,
+        source: "email",
+        shopOrderId: `SYN-LEAD-${i}`,
+        displayName: vendors[i]!.name,
+        sellerName: vendors[i]!.name,
+        sellerDomain: `vendor0${i}.example`,
+        placedAt: new Date(`2026-09-0${i + 1}T12:00:00Z`),
+        rawPayload: {},
+      });
+    }
+
+    // Three retained related Emails with no resolved Vendor (sellerUnresolved).
+    for (let i = 0; i < 3; i++) {
+      const retained = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        mailboxId,
+        messageId: `synthetic-unresolved-${i}`,
+        checksum: String(i + 1).repeat(64),
+        sender: `orders@unknown-shop-${i}.example`,
+        subject: `Synthetic order #${i}`,
+        receivedAt: new Date(`2026-09-0${i + 1}T10:00:00Z`),
+      });
+      await getDb(ctx.db)
+        .update(emailTable)
+        .set({ classification: "related" })
+        .where(eq(emailTable.id, retained.emailId));
+    }
+
+    // 1. Default MCP call: bounded to 25 urgency-sorted rows, compact envelope, <100 KB.
+    const page1Raw = await callMcpCoverage();
+    expect(page1Raw.isError).not.toBe(true);
+    const page1Bytes = Buffer.byteLength(
+      JSON.stringify(page1Raw.structuredContent),
+      "utf8",
+    );
+    expect(page1Bytes).toBeLessThan(50_000);
+    const page1 = mcpCoverageOut.parse(page1Raw.structuredContent);
+    expect(page1.pageSize).toBe(25);
+    expect(page1.rows).toHaveLength(25);
+    expect(page1.totalCount).toBe(60);
+    expect(page1.nextCursor).toEqual(expect.any(String));
+    // Urgency sorting places unallocated-charge vendors at the very top of page 1.
+    expect(page1.rows[0]?.vendorId).toBe(vendors[5]!.shortcode);
+    expect(page1.rows[1]?.vendorId).toBe(vendors[12]!.shortcode);
+    // Bulky secondary arrays are omitted by default, while summary reports exact counts.
+    expect(page1.senderAttributions).toEqual([]);
+    expect(page1.senderCoverage).toEqual([]);
+    expect(page1.unmatchedMerchants).toEqual([]);
+    expect(page1.orderCoverageLeads).toEqual([]);
+    expect(page1.unresolvedEmails).toEqual([]);
+    expect(page1.summary).toMatchObject({
+      totalRows: 60,
+      unmatchedMerchantCount: 4,
+      orderCoverageLeadCount: 4,
+      unresolvedEmailCount: 3,
+    });
+    expect(page1.summary.truncatedSections).toEqual(
+      expect.arrayContaining([
+        "senderAttributions",
+        "unmatchedMerchants",
+        "orderCoverageLeads",
+        "unresolvedEmails",
+      ]),
+    );
+
+    // 2. Walk cursor pages until exhausted: every Vendor appears exactly once.
+    const seenVendorIds = new Set(page1.rows.map((row) => row.vendorId));
+    let cursor = page1.nextCursor;
+    let pages = 1;
+    while (cursor) {
+      const nextRaw = await callMcpCoverage({ cursor, pageSize: 25 });
+      expect(nextRaw.isError).not.toBe(true);
+      const next = mcpCoverageOut.parse(nextRaw.structuredContent);
+      for (const row of next.rows) seenVendorIds.add(row.vendorId);
+      cursor = next.nextCursor;
+      pages += 1;
+    }
+    expect(pages).toBe(3);
+    expect(seenVendorIds.size).toBe(60);
+
+    // 3. Targeted filters: vendorId, view="charges", include + detailLimit.
+    const singleVendorRaw = await callMcpCoverage({
+      vendorId: vendors[5]!.shortcode,
+      include: ["orderCoverageLeads", "unmatchedMerchants", "unresolvedEmails"],
+      detailLimit: 2,
+    });
+    expect(singleVendorRaw.isError).not.toBe(true);
+    const singleVendor = mcpCoverageOut.parse(
+      singleVendorRaw.structuredContent,
+    );
+    expect(singleVendor.rows).toHaveLength(1);
+    expect(singleVendor.rows[0]?.vendorId).toBe(vendors[5]!.shortcode);
+    expect(singleVendor.totalCount).toBe(1);
+    expect(singleVendor.nextCursor).toBeNull();
+    expect(singleVendor.unmatchedMerchants).toHaveLength(2);
+    expect(singleVendor.unresolvedEmails).toHaveLength(2);
+    expect(singleVendor.summary.unmatchedMerchantCount).toBe(4);
+    expect(singleVendor.summary.unresolvedEmailCount).toBe(3);
+
+    const chargesViewRaw = await callMcpCoverage({ view: "charges" });
+    const chargesView = mcpCoverageOut.parse(chargesViewRaw.structuredContent);
+    expect(chargesView.totalCount).toBe(2);
+    expect(chargesView.rows.map((row) => row.vendorId)).toEqual([
+      vendors[5]!.shortcode,
+      vendors[12]!.shortcode,
+    ]);
+
+    // 4. Direct Web UI call (`readMailCoverage` with empty input) still returns
+    // full dashboard data cleanly with bounded SQL statement count.
+    const full = await withDatabaseOperationMetrics(async (metrics) => ({
+      coverage: await readMailCoverage(
+        ctx.db,
+        ctx.actor.userId,
+        resolveVendorNames,
+      ),
+      queryCount: metrics.queryCount,
+    }));
+    expect(full.coverage.rows).toHaveLength(60);
+    expect(full.coverage.unmatchedMerchants).toHaveLength(4);
+    expect(full.coverage.orderCoverageLeads).toHaveLength(4);
+    expect(full.coverage.unresolvedEmails).toHaveLength(3);
+    expect(full.coverage.summary?.totalRows).toBe(60);
+    expect(full.queryCount).toBeLessThanOrEqual(20);
+  });
+});

@@ -4,7 +4,11 @@ import { z } from "zod";
 
 import { entityStoredDerivedDeclarations } from "~/server/db/derived-declarations";
 import type { RepositoryQueryInput } from "~/server/db/repository-access.boundary";
-import { loadCurrentAssignmentFacts } from "~/server/generic/derived/repo/assignment-read";
+import {
+  createPageReferenceShortcodeBridge,
+  loadCurrentAssignmentFacts,
+  withPageReferenceShortcodes,
+} from "~/server/generic/derived/repo/assignment-read";
 import {
   loadStoredDerived,
   type PageStoredMeta,
@@ -79,8 +83,18 @@ export async function withPageFields<Row>(
     demand.facts !== null &&
     demand.facts.assignments.length > 0 &&
     shortcodeEntity.success;
+  const shortcodeBridge = needsAssignments
+    ? createPageReferenceShortcodeBridge()
+    : undefined;
+  // Invoke `hydrate()` synchronously up to its first await inside the bridge
+  // scope so `list-projection.ts` claims its reference lookup UUIDs before
+  // `loadCurrentAssignmentFacts` checks whether an `"Entity"` query is needed.
+  const hydratePromise = (async () =>
+    shortcodeBridge
+      ? await withPageReferenceShortcodes(shortcodeBridge, hydrate)
+      : await hydrate())();
   const [data, storedRows, assignments] = await Promise.all([
-    hydrate(),
+    hydratePromise,
     demand.facts
       ? (started ??
         (needsStored
@@ -98,6 +112,7 @@ export async function withPageFields<Row>(
           rawRows,
           physicalColumns,
           demand.facts.assignments,
+          shortcodeBridge,
         )
       : Promise.resolve(new Map<string, CurrentReadFacts>()),
   ]);

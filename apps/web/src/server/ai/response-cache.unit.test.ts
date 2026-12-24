@@ -9,8 +9,11 @@ import {
 } from "~/server/errors/work-errors";
 
 import {
+  AI_RESPONSE_CACHE_R2_PREFIX,
   AiResponseCacheBatch,
   aiResponseCacheKey,
+  parseR2CachePointer,
+  R2_OFFLOAD_THRESHOLD_BYTES,
   withAiResponseCache,
 } from "./response-cache";
 
@@ -593,5 +596,303 @@ describe("AI response cache", () => {
     } finally {
       mock.mockRestore();
     }
+  });
+
+  describe("R2 offload for large payloads", () => {
+    type TestBucket = NonNullable<ReturnType<typeof cfEnv.getMediaBucket>>;
+    function createMemoryR2Bucket() {
+      const objects = new Map<string, Uint8Array>();
+      const bucket = fromPartial<TestBucket>({
+        put: vi.fn(
+          async (key: string, value: ArrayBuffer | Uint8Array | string) => {
+            const bytes =
+              typeof value === "string"
+                ? new TextEncoder().encode(value)
+                : value instanceof Uint8Array
+                  ? new Uint8Array(value)
+                  : new Uint8Array(value);
+            objects.set(key, bytes);
+            return fromPartial<
+              NonNullable<Awaited<ReturnType<TestBucket["put"]>>>
+            >({ key, size: bytes.byteLength });
+          },
+        ),
+        head: vi.fn(async (key: string) => {
+          const bytes = objects.get(key);
+          return bytes
+            ? fromPartial<NonNullable<Awaited<ReturnType<TestBucket["head"]>>>>(
+                { key, size: bytes.byteLength },
+              )
+            : null;
+        }),
+        get: vi.fn(async (key: string) => {
+          const bytes = objects.get(key);
+          if (!bytes) return null;
+          return fromPartial<
+            NonNullable<Awaited<ReturnType<TestBucket["get"]>>>
+          >({
+            key,
+            size: bytes.byteLength,
+            arrayBuffer: async () => bytes.slice().buffer,
+          });
+        }),
+        delete: vi.fn(async (key: string) => {
+          objects.delete(key);
+        }),
+      });
+      return { bucket, objects };
+    }
+
+    function createMemoryDoNamespace() {
+      const rows = new Map<
+        string,
+        { value: string | null; token: string | null }
+      >();
+      const stub = {
+        readOrClaim: vi.fn(async (key: string, force: boolean) => {
+          const row = rows.get(key);
+          if (row?.token) return { kind: "busy" as const };
+          if (!force && row?.value)
+            return { kind: "hit" as const, value: row.value };
+          const token = crypto.randomUUID();
+          rows.set(key, { value: row?.value ?? null, token });
+          return { kind: "claimed" as const, token };
+        }),
+        renew: vi.fn(async () => true),
+        publish: vi.fn(async (key: string, token: string, value: string) => {
+          const row = rows.get(key);
+          if (row?.token !== token) return false;
+          rows.set(key, { value, token: null });
+          return true;
+        }),
+        release: vi.fn(async (key: string, token: string) => {
+          const row = rows.get(key);
+          if (row?.token !== token) return;
+          if (row.value) row.token = null;
+          else rows.delete(key);
+        }),
+      };
+      const namespace = fromPartial<
+        NonNullable<ReturnType<typeof cfEnv.getAiResponseCacheNamespace>>
+      >({
+        getByName: () => fromPartial(stub),
+      });
+      return { namespace, rows, stub };
+    }
+
+    it("keeps small responses inline and offloads large responses to immutable R2 blobs with SHA-256 pointers", async () => {
+      const { bucket, objects } = createMemoryR2Bucket();
+      const { namespace, rows } = createMemoryDoNamespace();
+      const nsMock = vi
+        .spyOn(cfEnv, "getAiResponseCacheNamespace")
+        .mockReturnValue(namespace);
+      const r2Mock = vi.spyOn(cfEnv, "getMediaBucket").mockReturnValue(bucket);
+      try {
+        // Small response stays inline.
+        const smallKeyInput = input(`r2-small-${crypto.randomUUID()}`);
+        const smallKey = await aiResponseCacheKey(smallKeyInput);
+        await withAiResponseCache({
+          enabled: true,
+          keyInput: smallKeyInput,
+          validate,
+          compute: async () => ({ choice: "compact" }),
+        });
+        expect(rows.get(smallKey)?.value).not.toMatch(/^r2:/u);
+        expect(objects.size).toBe(0);
+
+        // Large response (> 32 KiB) offloads to immutable R2 blob.
+        const largeChoice = "L".repeat(R2_OFFLOAD_THRESHOLD_BYTES + 2_048);
+        const largeKeyInput = input(`r2-large-${crypto.randomUUID()}`);
+        const largeKey = await aiResponseCacheKey(largeKeyInput);
+        const first = await withAiResponseCache({
+          enabled: true,
+          keyInput: largeKeyInput,
+          validate,
+          compute: async () => ({ choice: largeChoice }),
+        });
+        expect(first).toEqual({ choice: largeChoice });
+        const storedPointer = rows.get(largeKey)?.value ?? "";
+        const parsed = parseR2CachePointer(storedPointer);
+        expect(parsed).not.toBeNull();
+        expect(
+          parsed?.key.startsWith(`${AI_RESPONSE_CACHE_R2_PREFIX}/${largeKey}/`),
+        ).toBe(true);
+        expect(objects.has(parsed!.key)).toBe(true);
+
+        // Cache hit reads from R2 without calling compute.
+        const compute = vi.fn();
+        expect(
+          await withAiResponseCache({
+            enabled: true,
+            keyInput: largeKeyInput,
+            validate,
+            compute,
+          }),
+        ).toEqual({ choice: largeChoice });
+        expect(compute).not.toHaveBeenCalled();
+      } finally {
+        nsMock.mockRestore();
+        r2Mock.mockRestore();
+      }
+    });
+
+    it("fails cleanly without triggering paid regeneration when an R2 blob is unavailable or corrupted", async () => {
+      const { bucket, objects } = createMemoryR2Bucket();
+      const { namespace, rows } = createMemoryDoNamespace();
+      const nsMock = vi
+        .spyOn(cfEnv, "getAiResponseCacheNamespace")
+        .mockReturnValue(namespace);
+      const r2Mock = vi.spyOn(cfEnv, "getMediaBucket").mockReturnValue(bucket);
+      try {
+        const largeChoice = "M".repeat(R2_OFFLOAD_THRESHOLD_BYTES + 1_024);
+        const keyInput = input(`r2-unavailable-${crypto.randomUUID()}`);
+        const key = await aiResponseCacheKey(keyInput);
+        await withAiResponseCache({
+          enabled: true,
+          keyInput,
+          validate,
+          compute: async () => ({ choice: largeChoice }),
+        });
+        const pointer = parseR2CachePointer(rows.get(key)!.value!)!;
+
+        // Tamper with blob bytes -> SHA-256 mismatch must fail cleanly without recomputing.
+        const originalBytes = objects.get(pointer.key)!;
+        objects.set(
+          pointer.key,
+          new TextEncoder().encode('{"choice":"tampered"}'),
+        );
+        const computeOnCorrupt = vi.fn();
+        await expect(
+          withAiResponseCache({
+            enabled: true,
+            keyInput,
+            validate,
+            compute: computeOnCorrupt,
+          }),
+        ).rejects.toBeInstanceOf(WorkDeferredError);
+        expect(computeOnCorrupt).not.toHaveBeenCalled();
+
+        // Missing R2 blob -> retrieval failure without recomputing.
+        objects.delete(pointer.key);
+        const computeOnMissing = vi.fn();
+        await expect(
+          withAiResponseCache({
+            enabled: true,
+            keyInput,
+            validate,
+            compute: computeOnMissing,
+          }),
+        ).rejects.toBeInstanceOf(WorkDeferredError);
+        expect(computeOnMissing).not.toHaveBeenCalled();
+
+        // Restoring original blob restores cache hits cleanly.
+        objects.set(pointer.key, originalBytes);
+        expect(
+          await withAiResponseCache({
+            enabled: true,
+            keyInput,
+            validate,
+            compute: vi.fn(),
+          }),
+        ).toEqual({ choice: largeChoice });
+      } finally {
+        nsMock.mockRestore();
+        r2Mock.mockRestore();
+      }
+    });
+
+    it("preserves prior R2 answer during failed forced regeneration and atomically swaps on success", async () => {
+      const { bucket, objects } = createMemoryR2Bucket();
+      const { namespace, rows } = createMemoryDoNamespace();
+      const nsMock = vi
+        .spyOn(cfEnv, "getAiResponseCacheNamespace")
+        .mockReturnValue(namespace);
+      const r2Mock = vi.spyOn(cfEnv, "getMediaBucket").mockReturnValue(bucket);
+      try {
+        const keyInput = input(`r2-regen-${crypto.randomUUID()}`);
+        const key = await aiResponseCacheKey(keyInput);
+        const firstChoice = "A".repeat(R2_OFFLOAD_THRESHOLD_BYTES + 512);
+        const secondChoice = "B".repeat(R2_OFFLOAD_THRESHOLD_BYTES + 512);
+        await withAiResponseCache({
+          enabled: true,
+          keyInput,
+          validate,
+          compute: async () => ({ choice: firstChoice }),
+        });
+        const firstPointer = rows.get(key)!.value!;
+
+        // Failed forced regeneration preserves the prior pointer & blob.
+        await expect(
+          withAiResponseCache({
+            enabled: true,
+            keyInput,
+            force: true,
+            validate,
+            compute: async () => {
+              throw new Error("upstream 503");
+            },
+          }),
+        ).rejects.toThrow("upstream 503");
+        expect(rows.get(key)!.value).toBe(firstPointer);
+        expect(
+          await withAiResponseCache({
+            enabled: true,
+            keyInput,
+            validate,
+            compute: vi.fn(),
+          }),
+        ).toEqual({ choice: firstChoice });
+
+        // Successful forced regeneration writes a new immutable versioned blob and swaps pointer.
+        await withAiResponseCache({
+          enabled: true,
+          keyInput,
+          force: true,
+          validate,
+          compute: async () => ({ choice: secondChoice }),
+        });
+        const secondPointer = rows.get(key)!.value!;
+        expect(secondPointer).not.toBe(firstPointer);
+        expect(objects.size).toBe(2);
+        expect(
+          await withAiResponseCache({
+            enabled: true,
+            keyInput,
+            validate,
+            compute: vi.fn(),
+          }),
+        ).toEqual({ choice: secondChoice });
+      } finally {
+        nsMock.mockRestore();
+        r2Mock.mockRestore();
+      }
+    });
+
+    it("deletes an uncommitted R2 blob when the claim expires before publish commits", async () => {
+      const { bucket, objects } = createMemoryR2Bucket();
+      const { namespace, stub } = createMemoryDoNamespace();
+      stub.publish.mockResolvedValueOnce(false);
+      const nsMock = vi
+        .spyOn(cfEnv, "getAiResponseCacheNamespace")
+        .mockReturnValue(namespace);
+      const r2Mock = vi.spyOn(cfEnv, "getMediaBucket").mockReturnValue(bucket);
+      try {
+        const keyInput = input(`r2-expired-claim-${crypto.randomUUID()}`);
+        const largeChoice = "E".repeat(R2_OFFLOAD_THRESHOLD_BYTES + 512);
+        await expect(
+          withAiResponseCache({
+            enabled: true,
+            keyInput,
+            validate,
+            compute: async () => ({ choice: largeChoice }),
+          }),
+        ).rejects.toBeInstanceOf(WorkDeferredError);
+        // Uncommitted blob was cleaned up because publish returned false.
+        expect(objects.size).toBe(0);
+      } finally {
+        nsMock.mockRestore();
+        r2Mock.mockRestore();
+      }
+    });
   });
 });

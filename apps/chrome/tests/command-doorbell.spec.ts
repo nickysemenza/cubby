@@ -1,6 +1,11 @@
 import { expect, test } from "@playwright/test";
 
 import {
+  DOORBELL_FALLBACK_POLL_MS,
+  lastCommandPollKey,
+  shouldPollCommandsOnTasksAlarm,
+} from "../src/background-tasks.ts";
+import {
   connect,
   fireAlarm,
   launch,
@@ -563,6 +568,140 @@ test("avoids noisy retries when doorbell is unsupported and preserves minute ala
     await disableTasksAlarm(harness);
     queueReadCommand(mock, ORDER_TWO);
     expect(mock.doorbell.ring()).toBe(1);
+    await expect.poll(() => mock.results.length).toBe(2);
+    expect(mock.results[1]?.outcome).toBe("completed");
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("shouldPollCommandsOnTasksAlarm gates idle polls on doorbell health and 15-minute fallback", () => {
+  const now = 1_700_000_000_000;
+  // Healthy doorbell skips idle polls within the 15-minute fallback window.
+  expect(
+    shouldPollCommandsOnTasksAlarm({
+      doorbellHealthy: true,
+      lastCommandPollAt: now - 60_000,
+      nowMs: now,
+    }),
+  ).toBe(false);
+  expect(
+    shouldPollCommandsOnTasksAlarm({
+      doorbellHealthy: true,
+      lastCommandPollAt: now - (DOORBELL_FALLBACK_POLL_MS - 1),
+      nowMs: now,
+    }),
+  ).toBe(false);
+  // Healthy doorbell runs the full fallback poll once 15 minutes have elapsed or never polled.
+  expect(
+    shouldPollCommandsOnTasksAlarm({
+      doorbellHealthy: true,
+      lastCommandPollAt: now - DOORBELL_FALLBACK_POLL_MS,
+      nowMs: now,
+    }),
+  ).toBe(true);
+  expect(
+    shouldPollCommandsOnTasksAlarm({
+      doorbellHealthy: true,
+      lastCommandPollAt: null,
+      nowMs: now,
+    }),
+  ).toBe(true);
+  // Disconnected or unhealthy doorbell polls immediately on the 1-minute alarm.
+  expect(
+    shouldPollCommandsOnTasksAlarm({
+      doorbellHealthy: false,
+      lastCommandPollAt: now - 1_000,
+      nowMs: now,
+    }),
+  ).toBe(true);
+});
+
+test("skips idle cubby-tasks commands/next while doorbell is healthy, polls immediately when disconnected, and runs 15-minute fallback", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+      config.trackingSites = [
+        { origin: "https://carrier.example", label: "Example Carrier" },
+      ];
+    });
+    let evidenceClaims = 0;
+    mock.setEvidence(() => {
+      evidenceClaims += 1;
+      return { action: "claim", version: 1, claim: null };
+    });
+    await harness.serve(ORDER_ONE, orderHtml("501234"));
+    await harness.serve(ORDER_TWO, orderHtml("501235"));
+
+    const options = await connect(harness);
+    await expect.poll(() => mock.doorbell.connections.length).toBe(1);
+    await expect
+      .poll(() => mock.callsTo("commands/next").length)
+      .toBeGreaterThanOrEqual(1);
+    await waitForIdleRunner(harness);
+    await options.close();
+
+    // The 1-minute cubby-tasks alarm stays registered.
+    const tasksAlarm = await harness.worker.evaluate(() =>
+      chrome.alarms.get("cubby-tasks"),
+    );
+    expect(tasksAlarm).toMatchObject({
+      name: "cubby-tasks",
+      periodInMinutes: 1,
+    });
+
+    // 1. Healthy doorbell + recent full poll: cubby-tasks skips idle commands/next.
+    const pollsWhileHealthy = mock.callsTo("commands/next").length;
+    await fireAlarm(harness, "cubby-tasks");
+    await quiet(700);
+    expect(mock.callsTo("commands/next").length).toBe(pollsWhileHealthy);
+
+    // 2. Healthy doorbell + 15 minutes elapsed: cubby-tasks runs the full fallback poll
+    //    (including evidence discovery) and then skips the next idle tick again.
+    const pollKey = lastCommandPollKey(mock.config.grant.id);
+    await harness.worker.evaluate(
+      async ({ key, staleAt }) => {
+        await chrome.storage.local.set({
+          [key]: staleAt,
+          "trackingChoice:https://carrier.example": "on",
+        });
+      },
+      { key: pollKey, staleAt: Date.now() - DOORBELL_FALLBACK_POLL_MS - 1_000 },
+    );
+    const evidenceBeforeFallback = evidenceClaims;
+    queueReadCommand(mock, ORDER_ONE);
+    await fireAlarm(harness, "cubby-tasks");
+    await expect.poll(() => mock.results.length).toBe(1);
+    expect(mock.results[0]?.outcome).toBe("completed");
+    await waitForIdleRunner(harness);
+
+    // Trigger one more fallback poll with no commands queued to prove evidence discovery runs.
+    await harness.worker.evaluate(
+      async ({ key, staleAt }) => {
+        await chrome.storage.local.set({ [key]: staleAt });
+      },
+      { key: pollKey, staleAt: Date.now() - DOORBELL_FALLBACK_POLL_MS - 1_000 },
+    );
+    await fireAlarm(harness, "cubby-tasks");
+    await expect
+      .poll(() => evidenceClaims)
+      .toBeGreaterThan(evidenceBeforeFallback);
+    await waitForIdleRunner(harness);
+
+    // Immediately after the fallback poll refreshed lastCommandPoll, idle tick skips again.
+    const pollsAfterFallback = mock.callsTo("commands/next").length;
+    await fireAlarm(harness, "cubby-tasks");
+    await quiet(700);
+    expect(mock.callsTo("commands/next").length).toBe(pollsAfterFallback);
+
+    // 3. Disconnected doorbell: cubby-tasks polls commands/next immediately without waiting 15m.
+    mock.doorbell.setRejectStatus(400);
+    mock.doorbell.connections[0]!.destroy();
+    await expect.poll(() => mock.doorbell.connections.length).toBe(0);
+    queueReadCommand(mock, ORDER_TWO);
+    await fireAlarm(harness, "cubby-tasks");
     await expect.poll(() => mock.results.length).toBe(2);
     expect(mock.results[1]?.outcome).toBe("completed");
   } finally {

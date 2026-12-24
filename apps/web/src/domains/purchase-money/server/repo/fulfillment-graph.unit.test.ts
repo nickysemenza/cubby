@@ -10,6 +10,7 @@ import { PgDialect } from "drizzle-orm/pg-core";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  carrierOnlyEmailTrackingRefBranchSql,
   chooseShipmentPurchase,
   extractShopPayloadOrderId,
   purchaseOwnerMatchesParty,
@@ -352,5 +353,40 @@ describe("chooseShipmentPurchase", () => {
         ...input,
       }),
     ).toBeNull();
+  });
+});
+
+describe("carrierOnlyEmailTrackingRefBranchSql", () => {
+  it("uses a single exact EmailTrackingRef lookup for non-USPS numbers", () => {
+    const branch = carrierOnlyEmailTrackingRefBranchSql("1Z999AA10123456789");
+    expect(branch).not.toBeNull();
+    const compiled = pgDialect.sqlToQuery(branch!);
+    expect(compiled.sql).toContain('FROM "EmailTrackingRef" tr');
+    expect(compiled.sql).toContain('tr."normalizedNumber" = $1::text');
+    expect(compiled.sql).not.toContain("'420'");
+    expect(compiled.params).toEqual(["1Z999AA10123456789"]);
+  });
+
+  it("unions exact and legacy 420-range EmailTrackingRef lookups for USPS numbers", () => {
+    const usps = "9400109206094434000015";
+    const branch = carrierOnlyEmailTrackingRefBranchSql(`42094110${usps}`);
+    expect(branch).not.toBeNull();
+    const compiled = pgDialect.sqlToQuery(branch!);
+    expect(compiled.sql).toContain('tr."normalizedNumber" = $1::text');
+    expect(compiled.sql).toContain("UNION");
+    expect(compiled.sql).toContain("tr.\"normalizedNumber\" >= '420'");
+    expect(compiled.sql).toContain("tr.\"normalizedNumber\" < '421'");
+    expect(compiled.params).toEqual([usps, usps]);
+  });
+
+  it("strips punctuation to match EmailTrackingRef normalization when >= 8 alphanumerics", () => {
+    const branch = carrierOnlyEmailTrackingRefBranchSql("AB-1234567");
+    expect(branch).not.toBeNull();
+    const compiled = pgDialect.sqlToQuery(branch!);
+    expect(compiled.params).toEqual(["AB1234567"]);
+  });
+
+  it("returns null when fewer than 8 alphanumeric characters remain (not stored in EmailTrackingRef)", () => {
+    expect(carrierOnlyEmailTrackingRefBranchSql("12-34-56")).toBeNull();
   });
 });

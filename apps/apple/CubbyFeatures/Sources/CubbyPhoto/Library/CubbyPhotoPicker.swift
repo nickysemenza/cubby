@@ -191,7 +191,7 @@ package struct CubbyPhotoPicker: View {
             }
             .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width = $0 }
             .refreshControl { await refreshMatching() }
-            .overlay { emptyGrid }
+            .overlay { PhotoEmptyGridOverlay(library: library, grid: model.grid) }
             .onAppear {
                 if let id = library.scrollID, model.mode.isLibrary { proxy.scrollTo(id, anchor: .center) }
             }
@@ -204,18 +204,6 @@ package struct CubbyPhotoPicker: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) { PhotoIndexErrorStrip() }
         .disabled(model.isPreparing && model.mode.commitsOnTap)
-    }
-
-    @ViewBuilder private var emptyGrid: some View {
-        if library.count == 0 && !library.isLoadingLibrary {
-            ContentUnavailableView(
-                "No photos", systemImage: CubbyIcon.image.systemName,
-                description: Text("Photos in your library appear here."))
-        } else if model.grid.snapshot.totalCount == 0 && library.count > 0 && model.grid.gridRevision > 0 {
-            ContentUnavailableView(
-                "No photos here", systemImage: CubbyIcon.filter.systemName,
-                description: Text("Try another filter, source or category."))
-        }
     }
 
     /// The member's grid size is a floor: wide windows add columns so tiles stay near the size
@@ -270,7 +258,7 @@ package struct CubbyPhotoPicker: View {
     }
 
     private var showsStatusRing: Bool {
-        PhotoLibraryStatus.live(appModel).showsRing || developerOverlays
+        PhotoLibraryStatus.showsRingLive(appModel) || developerOverlays
             || (model.mode.isLibrary && appModel.participation.answeredAt == nil)
     }
 
@@ -934,6 +922,25 @@ private struct PhotoIndexErrorStrip: View {
             .background(CubbyTokens.warningSurface)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("photos.indexError")
+        }
+    }
+}
+
+/// Isolated empty-state overlay so `library.count` batch ticks during enumeration do not
+/// re-evaluate `CubbyPhotoPicker.body` and its `.toolbar` (CUBBY-APPLE-3E).
+private struct PhotoEmptyGridOverlay: View {
+    let library: PhotoLibraryStore
+    let grid: PhotoGridSnapshotModel
+
+    var body: some View {
+        if library.count == 0 && !library.isLoadingLibrary {
+            ContentUnavailableView(
+                "No photos", systemImage: CubbyIcon.image.systemName,
+                description: Text("Photos in your library appear here."))
+        } else if grid.snapshot.totalCount == 0 && library.count > 0 && grid.gridRevision > 0 {
+            ContentUnavailableView(
+                "No photos here", systemImage: CubbyIcon.filter.systemName,
+                description: Text("Try another filter, source or category."))
         }
     }
 }

@@ -101,9 +101,14 @@ it("inspects each SQLite namespace and restricts data changes to one explicit wr
     rows: [["example"]],
   });
   await stub.readOrClaim("other", false);
-  expect(await query("SELECT key FROM responses")).toMatchObject({
+  // Cold wakes no longer full-scan to prune unrelated expired leases; expired
+  // rows are reclaimed on demand when their own key is claimed.
+  expect(await query("SELECT key FROM responses ORDER BY key")).toMatchObject({
     ok: true,
-    rows: [["other"]],
+    rows: [["example"], ["other"]],
+  });
+  expect(await stub.readOrClaim("example", false)).toMatchObject({
+    kind: "claimed",
   });
 
   const many = await query(
@@ -116,7 +121,7 @@ it("inspects each SQLite namespace and restricts data changes to one explicit wr
   expect(many.rows).toHaveLength(100);
   expect(await query("SELECT COUNT(*) FROM responses")).toMatchObject({
     ok: true,
-    rows: [[103]],
+    rows: [[104]],
   });
   expect(await query("SELECT zeroblob(16)")).toMatchObject({
     ok: true,

@@ -293,7 +293,7 @@ test("a Run rereads the loaded document and follows an observed link in its own 
     await expect.poll(runner).toBeUndefined();
     await page.bringToFront();
     queue("reread", detail, "RUN-BBBB");
-    await fireAlarm(harness, "cubby-tasks");
+    if (mock.doorbell.ring() === 0) await fireAlarm(harness, "cubby-tasks");
     await expect.poll(() => mock.results.length, { timeout: 12000 }).toBe(6);
     expect(visits).toEqual([url, earlier, detail, detail, detail]);
     await expect
@@ -3102,7 +3102,7 @@ test("a read nobody asked for leaves the page's pictures alone", async () => {
     // Capture looks for more work 350 ms after a read, then every 2.5 s. This
     // read alone takes about 9 s, so ring for it instead of racing that look.
     queueRead(mock, url, "store.example");
-    await fireAlarm(harness, "cubby-tasks");
+    if (mock.doorbell.ring() === 0) await fireAlarm(harness, "cubby-tasks");
     await expect.poll(() => mock.results.length, { timeout: 20_000 }).toBe(2);
     expect(mock.results[1]).toMatchObject({
       observation: {
@@ -3474,7 +3474,7 @@ test("a sign-in page stays open for the member, one per site", async () => {
   const read = async (path: string) => {
     const done = mock.results.length;
     queueRead(mock, shop + path, "shop.example.com");
-    await fireAlarm(harness, "cubby-tasks");
+    if (mock.doorbell.ring() === 0) await fireAlarm(harness, "cubby-tasks");
     await expect.poll(() => mock.results.length).toBe(done + 1);
     // The next claim waits for the runner, so this one has let go of its tab.
     await expect
@@ -3563,7 +3563,7 @@ test("an open popup shows a Run Cubby started and the sign-in it left", async ()
         label: "Synthetic shop",
       },
     });
-    await fireAlarm(harness, "cubby-tasks");
+    if (mock.doorbell.ring() === 0) await fireAlarm(harness, "cubby-tasks");
     await expect(popup.locator("#latest-activity")).toHaveText(
       "Last: Working · Synthetic shop",
     );
@@ -3671,7 +3671,7 @@ test("a worker that stops while reporting a sign-in leaves its page open", async
       };
     });
     queueRead(mock, url, "shop.example.com");
-    await fireAlarm(harness, "cubby-tasks");
+    if (mock.doorbell.ring() === 0) await fireAlarm(harness, "cubby-tasks");
     const session = (key: string) =>
       popup.evaluate(
         async (name) => (await chrome.storage.session.get(name))[name],
@@ -3706,7 +3706,7 @@ test("two stores on one shared platform each keep their sign-in page", async () 
     for (const [index, url] of urls.entries()) {
       await harness.serve(url, SIGN_IN);
       queueRead(mock, url, "shopify.com");
-      await fireAlarm(harness, "cubby-tasks");
+      if (mock.doorbell.ring() === 0) await fireAlarm(harness, "cubby-tasks");
       await expect.poll(() => mock.results.length).toBe(index + 1);
     }
     expect(mock.results).toMatchObject([

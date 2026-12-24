@@ -1,6 +1,8 @@
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import * as Sentry from "@sentry/cloudflare";
 
 import { householdLocalDate, quietHoursEnd } from "~/lib/household-date";
+import { refreshAiModelPricingSnapshot } from "~/server/ai/pricing";
 import { withCfEnv } from "~/server/cf-env";
 import { isMaintenanceMode } from "~/server/http/maintenance";
 import { retryDoCall } from "~/server/lib/do-retry";
@@ -91,6 +93,14 @@ async function runScheduledInvocation(
                   : undefined,
               );
             }
+            // Refresh the projected <5 KB models.dev pricing snapshot out of
+            // band on the hourly daytime cron so cold isolates read from
+            // caches.default / CronGateDO instead of downloading 7 MB.
+            await refreshAiModelPricingSnapshot().catch((error) => {
+              cronLog.warn("ai model pricing refresh failed", {
+                error: getErrorMessage(error),
+              });
+            });
           },
           {
             "cubby.workload": placed ? "scheduled.placed" : "scheduled",

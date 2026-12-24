@@ -166,8 +166,11 @@ recovery when Code Mode is unavailable.
      amounts ([extraction](extraction.md)). Never defer for missing prices.
      Target a matching `known.purchases` entry with `imported: false` and
      no Expenses to complete the notice's order.
-     Check the printed seller before using `known.senderVendor.id`. If absent
-     or contradicted, use the actual seller's `vendorId` from `search` or
+     When `known.senderVendor.ownSite` is true, use its ID even if the Email
+     prints another shop: a marketplace order belongs to the marketplace.
+     Only a payment notice for another merchant's order stays with that merchant.
+     Otherwise check the printed seller before using `known.senderVendor.id`.
+     If absent or contradicted, use the actual seller's `vendorId` from `search` or
      `entity_read`, or exact printed `vendor.name`. Accepted conflicting
      evidence suspends sender proof and preserves earlier Purchases.
      For an ordinary complete Email body without attachments or omitted content,

@@ -22,7 +22,6 @@ final class TodayTrendsModel {
     private(set) var shortLabels: [PlotMetricId: String] = [:]
 
     private let client: CubbyClient
-    private var catalog: PlotCatalogOutput?
 
     init(client: CubbyClient) {
         self.client = client
@@ -50,18 +49,12 @@ final class TodayTrendsModel {
         frame.lanes.filter { lane in lane.points.contains { $0.value != nil } }
     }
 
-    /// `reloadCatalog` re-reads Health access (scene activation, pull to refresh); a minute pulse
-    /// reuses the last answer.
+    /// `reloadCatalog` bypasses `CubbyClient`'s shared 15-minute `plot.catalog` TTL cache
+    /// (explicit pull-to-refresh); routine launches, activations, and minute pulses reuse it.
     func refresh(reloadCatalog: Bool = false, now: Date = .now) async {
         await load.refresh { [self] in
-            let catalog: PlotCatalogOutput
-            if let cached = self.catalog, !reloadCatalog {
-                catalog = cached
-            } else {
-                catalog = try await client.plotCatalog(HealthScope())
-            }
+            let catalog = try await client.cachedPlotCatalog(HealthScope(), forceRefresh: reloadCatalog)
             try Task.checkCancellation()
-            self.catalog = catalog
             shortLabels = Dictionary(
                 catalog.metrics.map { ($0.id, $0.shortLabel) }, uniquingKeysWith: { first, _ in first })
             guard let request = Self.request(catalog: catalog, today: HouseholdDay.string(for: now)) else {

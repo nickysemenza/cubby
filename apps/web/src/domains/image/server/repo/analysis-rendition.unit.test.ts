@@ -318,4 +318,85 @@ describe("fetchAnalysisRendition", () => {
     expect(fetcher).toHaveBeenCalledOnce();
     expect([...bytes]).toEqual([9, 8, 7]);
   });
+
+  it("logs structured error details for non-Error refusals, trips a per-binding circuit breaker on legacy billing, and retries after cooldown", async () => {
+    vi.useFakeTimers();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0]);
+      const inputSpy = vi.fn(() => ({
+        transform: () => ({
+          output: async () => {
+            // Simulate a plain workerd RPC error object (not an Error instance).
+            // oxlint-disable-next-line typescript/only-throw-error -- intentionally throwing a non-Error RPC object
+            throw {
+              code: 9432,
+              message:
+                "The Images Binding is not available using legacy billing",
+            };
+          },
+        }),
+      }));
+      const images = fromPartial<Env["IMAGES"]>({ input: inputSpy });
+      const readMediaObject = vi.fn(async () =>
+        fromPartial<R2ObjectBody>({
+          size: jpeg.byteLength,
+          body: new Response(jpeg).body!,
+        }),
+      );
+      const readStoredObject = vi.fn(async () => new Response(jpeg));
+      const fetcher = vi.fn(
+        async () => new Response(new Uint8Array([7, 7, 7]), { status: 200 }),
+      );
+
+      const call = () =>
+        fetchAnalysisRendition({
+          sourceUrl: SOURCE_URL,
+          renditionUrl: RENDITION_URL,
+          sourceKey: "cubby/images/billing-test.jpg",
+          maxEdge: 2048,
+          maxBytes: 4 * 1024 * 1024,
+          images,
+          readMediaObject,
+          readStoredObject,
+          fetcher,
+        });
+
+      expect([...(await call())]).toEqual([7, 7, 7]);
+      expect(readMediaObject).toHaveBeenCalledTimes(1);
+      expect(inputSpy).toHaveBeenCalledTimes(1);
+      expect(readStoredObject).not.toHaveBeenCalled();
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0]?.[0]).toMatchObject({
+        scope: "image-analysis-rendition",
+        sourceKey: "cubby/images/billing-test.jpg",
+        errorCode: 9432,
+        errorDetail:
+          "code 9432: The Images Binding is not available using legacy billing",
+        error: expect.objectContaining({
+          name: "Error",
+          message: expect.stringContaining(
+            "code 9432: The Images Binding is not available using legacy billing",
+          ),
+        }),
+      });
+
+      // Second call within cooldown bypasses R2, IMAGES binding, and warning log.
+      expect([...(await call())]).toEqual([7, 7, 7]);
+      expect(readMediaObject).toHaveBeenCalledTimes(1);
+      expect(inputSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+
+      // After the 15-minute cooldown expires, the isolate probes IMAGES again.
+      vi.advanceTimersByTime(15 * 60_000);
+      expect([...(await call())]).toEqual([7, 7, 7]);
+      expect(readMediaObject).toHaveBeenCalledTimes(2);
+      expect(inputSpy).toHaveBeenCalledTimes(2);
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      warnSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });

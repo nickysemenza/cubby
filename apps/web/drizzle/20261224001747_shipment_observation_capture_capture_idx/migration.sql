@@ -1,0 +1,1 @@
+CREATE INDEX "ShipmentObservationCapture_capture_observation_idx" ON "ShipmentObservationCapture" ("captureId","observationId");

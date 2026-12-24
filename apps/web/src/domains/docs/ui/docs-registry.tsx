@@ -1,12 +1,12 @@
 import { lazy, type ReactNode } from "react";
 
 import { docSlug } from "./doc-paths";
+import type { GuideSegment } from "./guide-segments";
 
-// This registry is imported by the eager route tree. Keep react-markdown
-// behind lazy imports and emit Markdown as static assets so guide text does
-// not enter executable client chunks. The server reads the same files as lazy
-// raw modules, so a guide streams as markup and the Worker loads its text only
-// when that guide renders.
+// This registry is imported by the eager route tree. Each Markdown guide is
+// pre-rendered at build/dev time by `docsPrerender()` into a lazy module of
+// static HTML + Mermaid segments, so neither the Worker nor browser runs
+// react-markdown/remark-gfm for docs and a guide loads only when opened.
 const ConceptsSection = lazy(() =>
   import("./sections/concepts-section").then((m) => ({
     default: m.ConceptsSection,
@@ -42,16 +42,10 @@ const referenceSections: DocSection[] = [
 ];
 
 const DOCS_PREFIX = "../../../../../../docs/guide/";
-const markdownModules = import.meta.glob<string>(
+const guideModules = import.meta.glob<readonly GuideSegment[]>(
   "../../../../../../docs/guide/**/*.md",
-  { query: "?url", import: "default" },
+  { query: "?cubby-guide", import: "default" },
 );
-const serverMarkdown = import.meta.env.SSR
-  ? import.meta.glob<string>("../../../../../../docs/guide/**/*.md", {
-      query: "?raw",
-      import: "default",
-    })
-  : undefined;
 
 function sectionTitle(filename: string): string {
   const title = filename.replace(/\.md$/i, "");
@@ -61,7 +55,7 @@ function sectionTitle(filename: string): string {
     .replace(/^\p{L}/u, (letter) => letter.toUpperCase());
 }
 
-const markdownSections: DocSection[] = Object.entries(markdownModules)
+const markdownSections: DocSection[] = Object.entries(guideModules)
   .sort(([left], [right]) => {
     const leftPath = left.slice(DOCS_PREFIX.length);
     const rightPath = right.slice(DOCS_PREFIX.length);
@@ -77,18 +71,12 @@ const markdownSections: DocSection[] = Object.entries(markdownModules)
     const sourcePath = modulePath.slice(DOCS_PREFIX.length);
     const parts = sourcePath.split("/");
     const GuideSection = lazy(async () => {
-      const [sourceUrl, { GuideDoc }] = await Promise.all([
+      const [segments, { GuideDoc }] = await Promise.all([
         load(),
         import("./components/guide-doc"),
       ]);
       return {
-        default: () => (
-          <GuideDoc
-            sourcePath={sourcePath}
-            sourceUrl={sourceUrl}
-            serverSource={serverMarkdown?.[modulePath]}
-          />
-        ),
+        default: () => <GuideDoc segments={segments} />,
       };
     });
 

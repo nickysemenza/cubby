@@ -116,10 +116,15 @@ export type CronGateStatus = {
 
 /**
  * Household-wide settings the singleton holds, one authoritative value each.
- * `parcelHouseholdDefaultPartyId`: the member whose Parcel account registers
- * Shipments that have no purchaser account of their own.
+ * - `parcelHouseholdDefaultPartyId`: the member whose Parcel account registers
+ *   Shipments that have no purchaser account of their own.
+ * - `aiModelPricingSnapshot`: out-of-band projected `<5 KB` JSON snapshot of
+ *   `models.dev` pricing (`cost` + `limit`), keyed by the declared `AI_MODELS`
+ *   fingerprint so cold Worker isolates skip downloading the 7 MB catalog.
  */
-export type CronGateSettingKey = "parcelHouseholdDefaultPartyId";
+export type CronGateSettingKey =
+  | "parcelHouseholdDefaultPartyId"
+  | "aiModelPricingSnapshot";
 
 export interface CronGateRpc {
   tick(scheduledTimeMs: number): Promise<CronGateTickResult>;

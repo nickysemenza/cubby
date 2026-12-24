@@ -49,6 +49,15 @@ export interface ReleaseSql {
 // object or a persistent R2 error surfaces instead of loading forever.
 export const MAX_SHARD_ATTEMPTS = 3;
 
+/**
+ * Maximum FTS5 candidate rows ranked per search query. Bounding candidates by
+ * FTS5 BM25 rank before evaluating multi-term `CASE` tie-breaks prevents broad
+ * searches over 543k foods from exhausting Worker CPU, and allows a single
+ * window-function query to return both the page and bounded count without a
+ * second full FTS5 scan.
+ */
+export const FTS_CANDIDATE_LIMIT = 500;
+
 const stateRow = z.object({
   release: z.string(),
   state: releaseStatus.shape.state,
@@ -62,6 +71,10 @@ const stateRow = z.object({
 type StateRow = z.infer<typeof stateRow>;
 
 const countRow = z.object({ count: z.number() });
+const searchPageRow = z.object({
+  summary: z.string(),
+  total_count: z.number(),
+});
 
 const MAX_SQL_VARIABLES = 100;
 
@@ -427,41 +440,96 @@ export class UsdaReleaseStore {
       args.dataTypes,
     );
     for (const value of types.values) dataTypeEnum.parse(value);
-    const where = `WHERE food_search MATCH ?${types.sql ? ` AND ${types.sql}` : ""}`;
-    const whereValues = [ftsQuery, ...types.values];
-    const from = "food_search JOIN food f ON f.fdc_id = food_search.rowid";
 
-    const orderValues: Array<string | number> = [];
+    // Bound candidates to top FTS5 BM25 hits before running multi-term CASE
+    // tie-breaks or reading `f.summary` JSON blobs. When no data_type filter
+    // applies, bound inside `food_search` directly before touching `food`.
+    const candidateCte = types.sql
+      ? `WITH candidates AS (
+          SELECT f.fdc_id, f.data_type, f.description, food_search.rank AS fts_rank
+          FROM food_search
+          JOIN food f ON f.fdc_id = food_search.rowid
+          WHERE food_search MATCH ? AND ${types.sql}
+          ORDER BY food_search.rank, f.fdc_id
+          LIMIT ?
+        )`
+      : `WITH fts_hits AS (
+          SELECT rowid AS fdc_id, rank AS fts_rank
+          FROM food_search
+          WHERE food_search MATCH ?
+          ORDER BY rank, rowid
+          LIMIT ?
+        ),
+        candidates AS (
+          SELECT f.fdc_id, f.data_type, f.description, h.fts_rank
+          FROM fts_hits h
+          JOIN food f ON f.fdc_id = h.fdc_id
+        )`;
+    const candidateBindings: SqlValue[] = [
+      ftsQuery,
+      ...types.values,
+      FTS_CANDIDATE_LIMIT,
+    ];
+
+    const orderValues: SqlValue[] = [];
     let order: string;
     if (args.orderBy === "relevance") {
       orderValues.push(...matchQualityBindings(args.nameFilter?.trim() ?? ""));
       // Textual fit leads, then whole/reference foods ahead of branded rows,
       // then FTS5 BM25 + description brevity + fine data-type priority; fdc_id
       // is the deterministic paging tie-break.
-      order = `${matchQualityCase("f.description")}, ${foodSourceTierCase("f.data_type")}, food_search.rank, LENGTH(f.description), ${dataTypePriorityCase("f.data_type")}, f.fdc_id`;
+      order = `${matchQualityCase("description")}, ${foodSourceTierCase("data_type")}, fts_rank, LENGTH(description), ${dataTypePriorityCase("data_type")}, fdc_id`;
     } else {
-      order = `f.${sqlOrderBy(args.orderBy)} ${sqlDirection(args.direction)}, f.fdc_id`;
+      order = `${sqlOrderBy(args.orderBy)} ${sqlDirection(args.direction)}, fdc_id`;
     }
 
+    const offset = args.pageIndex * args.pageSize;
     const rows = this.sql
       .exec(
-        `SELECT f.summary FROM ${from} ${where} ORDER BY ${order} LIMIT ? OFFSET ?`,
-        ...whereValues,
+        `${candidateCte},
+        ranked AS (
+          SELECT
+            fdc_id,
+            COUNT(*) OVER () AS total_count,
+            ROW_NUMBER() OVER (ORDER BY ${order}) AS sort_ord
+          FROM candidates
+          ORDER BY sort_ord
+          LIMIT ? OFFSET ?
+        )
+        SELECT f.summary, r.total_count
+        FROM ranked r
+        JOIN food f ON f.fdc_id = r.fdc_id
+        ORDER BY r.sort_ord`,
+        ...candidateBindings,
         ...orderValues,
         args.pageSize,
-        args.pageIndex * args.pageSize,
+        offset,
       )
       .toArray();
-    const [count] = this.sql
-      .exec(`SELECT count(*) AS count FROM ${from} ${where}`, ...whereValues)
-      .toArray();
+
+    let totalCount: number;
+    if (rows.length > 0) {
+      totalCount = searchPageRow.parse(rows[0]).total_count;
+    } else if (offset === 0) {
+      totalCount = 0;
+    } else {
+      // Paging past the end of a non-empty candidate set still reports the
+      // bounded candidate count so `search()` does not confuse it with an AND
+      // miss.
+      const [count] = this.sql
+        .exec(
+          `${candidateCte} SELECT count(*) AS count FROM candidates`,
+          ...candidateBindings,
+        )
+        .toArray();
+      totalCount = countRow.parse(count).count;
+    }
+
     return {
       data: rows.map((row) =>
-        toFoodSummaryCompact(
-          parseSummary(z.object({ summary: z.string() }).parse(row).summary),
-        ),
+        toFoodSummaryCompact(parseSummary(searchPageRow.parse(row).summary)),
       ),
-      count: countRow.parse(count).count,
+      count: totalCount,
     };
   }
 }

@@ -130,8 +130,13 @@ export const purchaseImportHandlers = implementOperationDomain(
       searchMail(context.db, input, context.actorContext),
     mailResolve: (context, input) =>
       resolveMail(context.db, input, context.actorContext),
-    mailCoverage: (context) =>
-      readMailCoverage(context.db, context.auth.userId, resolveVendorNames),
+    mailCoverage: (context, input) =>
+      readMailCoverage(
+        context.db,
+        context.auth.userId,
+        resolveVendorNames,
+        input,
+      ),
     mailMatchPreview: (context, input) =>
       previewControlledMailMatches(context.db, context.actorContext, input),
     controlledMailImport: async (context, input) => {

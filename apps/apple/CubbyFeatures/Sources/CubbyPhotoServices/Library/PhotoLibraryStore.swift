@@ -1,6 +1,7 @@
 import CoreGraphics
 import CubbyAppServices
 import CubbyKit
+import Dispatch
 import Foundation
 import Observation
 import Photos
@@ -71,16 +72,41 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
     @ObservationIgnored private var index = PhotoMonthIndex<PhotoLibraryAsset>()
     /// What `index` was enumerated from. Fixed: an album fetch must never land in `index`.
     private let indexedSource: PhotoLibrarySource = .allPhotos
-    /// The PhotoKit fetch result from the last full or incremental load — kept so a library-change
-    /// notification can ask PhotoKit for a diff (`changeDetails(for:)`) instead of falling back to
-    /// a full `refresh()`. Only ever written on the main actor (inside `refresh`/
-    /// `applyLibraryChange`); `photoLibraryDidChange` is a `nonisolated` delegate callback but only
-    /// reads it after hopping back to the main actor, so no concurrent access ever occurs.
-    @ObservationIgnored private var fetchResult: PHFetchResult<PHAsset>?
+    /// PhotoKit fetch-result ownership, `PHChange` queue, and diffing live on a dedicated serial
+    /// background queue so `PHChange.changeDetails(for:)`, `PHAsset` date faulting, and
+    /// `-[PHBatchFetchingArray dealloc]` never run on the main actor (CUBBY-APPLE-8G).
+    @ObservationIgnored private let changeWorker = PhotoLibraryChangeWorker<
+        PHFetchResult<PHAsset>, PHChange, PhotoLibraryAsset
+    > { current, change in
+        guard let details = change.changeDetails(for: current) else { return .noChanges }
+        guard details.hasIncrementalChanges else { return .requiresFullRefresh }
+        let removed = details.removedObjects
+        let inserted = details.insertedObjects
+        let changed = details.changedObjects
+        let invalidatedIDs = (changed + removed).map(\.localIdentifier)
+        let removedIDs = Set(removed.map(\.localIdentifier))
+        return .incremental(
+            next: details.fetchResultAfterChanges,
+            step: .init(
+                removed: removed.map(PhotoLibraryAsset.init),
+                inserted: inserted.map(PhotoLibraryAsset.init),
+                changed: changed.map(PhotoLibraryAsset.init),
+                invalidatedIDs: invalidatedIDs,
+                removedIDs: removedIDs))
+    }
+    /// Identifies the current `PHFetchResult` snapshot owned by `changeWorker`. Bumped only on
+    /// `refresh()` and `reset()` so `deactivate()`/`resume()` keeps diffing against it.
+    @ObservationIgnored private var fetchGeneration = UUID()
+    /// Whether `changeWorker` currently holds a live `PHFetchResult` for `fetchGeneration`.
+    @ObservationIgnored private var hasFetchResult = false
+    /// Whether `changeWorker` has queued `PHChange`s waiting for `applyLibraryChanges`.
+    @ObservationIgnored private var hasPendingLibraryChanges = false
+    /// Serializes `applyLibraryChanges` across the background diff `await`.
+    @ObservationIgnored private var isApplyingLibraryChanges = false
     /// Set only when a PhotoKit enumeration of the whole library runs to its end, cleared when a
-    /// new one starts. `fetchResult` arrives with the first batch, so an enumeration interrupted
-    /// mid-way (the tab left, a newer refresh) leaves a partial `index` behind a non-nil
-    /// `fetchResult`: pruning analysis rows against it, or resuming and applying deltas onto it,
+    /// new one starts. `hasFetchResult` arrives with the first batch, so an enumeration interrupted
+    /// mid-way (the tab left, a newer refresh) leaves a partial `index` behind a live
+    /// `PHFetchResult`: pruning analysis rows against it, or resuming and applying deltas onto it,
     /// would treat every photo not reached yet as deleted or never there. In memory, like `index`.
     @ObservationIgnored private var hasCompletedFullEnumeration = false
     @ObservationIgnored private var clients:
@@ -94,10 +120,6 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
     @ObservationIgnored package var matchHost: String?
     /// Set by an explicit refresh so the next reconcile ignores saved match results once.
     @ObservationIgnored private var forceRematch = false
-    /// PhotoKit changes not yet applied — a debounce window's burst, or everything delivered while
-    /// no Photos tab was active. Applied in order: each `changeDetails(for:)` is relative to the
-    /// fetch result the previous change produced, so none may be dropped.
-    @ObservationIgnored private var pendingLibraryChanges: [PHChange] = []
     package var hasFullAccess: Bool { authorization == .authorized }
 
     package var scanStatus: String {
@@ -233,12 +255,12 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
     /// A completed load for the same Photos access, kept current by the change observer while
     /// the tab was away.
     private var canResume: Bool {
-        hasCompletedFullEnumeration && fetchResult != nil && observing && hasFullAccess
+        hasCompletedFullEnumeration && hasFetchResult && observing && hasFullAccess
             && PHPhotoLibrary.authorizationStatus(for: .readWrite) == authorization
     }
 
     private func resume(matches: PhotoMatchStore, client: CubbyClient) async {
-        if !pendingLibraryChanges.isEmpty {
+        if hasPendingLibraryChanges {
             // Applies the deltas (or falls back to a full refresh) and re-arms the scan.
             await applyLibraryChanges(matches: matches, client: client)
             return
@@ -258,12 +280,15 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
 
     package func reset() {
         stopWork()
-        pendingLibraryChanges = []
+        fetchGeneration = UUID()
+        hasFetchResult = false
+        hasPendingLibraryChanges = false
+        changeWorker.clear(nextGeneration: fetchGeneration)
         for (id, pair) in clients { pair.0.release(id) }
         if observing { PHPhotoLibrary.shared().unregisterChangeObserver(self); observing = false }
         clients = [:]; checked = []; deferredCloudIDs = []
         selectedIDs = []; scrollID = nil; months = []; index = PhotoMonthIndex()
-        fetchResult = nil; hasCompletedFullEnumeration = false
+        hasCompletedFullEnumeration = false
         monthsRevision += 1
         thumbnailCache.removeAll()
         sourceTask?.cancel(); sourceTask = nil
@@ -285,7 +310,11 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         if forceRematch, !isAttachOnly { self.forceRematch = true }
         stopWork()
         // The fresh fetch below already reflects every change queued before it.
-        pendingLibraryChanges = []
+        let nextFetchGeneration = UUID()
+        fetchGeneration = nextFetchGeneration
+        hasFetchResult = false
+        hasPendingLibraryChanges = false
+        changeWorker.prepare(generation: nextFetchGeneration)
         let token = generation
         defer { if generation == token { isLoadingLibrary = false } }
         authorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
@@ -312,7 +341,8 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
             index = PhotoMonthIndex()
             months = []; monthsRevision += 1
             count = 0; totalAssetCount = nil; checked = []; deferredCloudIDs = []; selectedIDs = []
-            fetchResult = nil; hasCompletedFullEnumeration = false
+            hasFetchResult = false; hasCompletedFullEnumeration = false
+            changeWorker.clear(nextGeneration: nextFetchGeneration)
             thumbnailCache.removeAll()
             if observing { PHPhotoLibrary.shared().unregisterChangeObserver(self); observing = false }
             return
@@ -327,9 +357,15 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         hasCompletedFullEnumeration = false
         var clock = ContinuousClock.now
         var publishedFirstBatch = false
-        for await batch in Self.assetBatches(previous: previous) {
+        let worker = changeWorker
+        for await batch in Self.assetBatches(
+            previous: previous,
+            installFetchResult: { fetched in
+                worker.install(fetched, generation: nextFetchGeneration)
+            })
+        {
             guard generation == token, !Task.isCancelled else { return }
-            if let result = batch.fetchResult { fetchResult = result }
+            if batch.hasFetchResult { hasFetchResult = true }
             if let total = batch.totalCount { totalAssetCount = total }
             // Edited photos' cached thumbnails miss on their own: the key carries the revision.
             for id in batch.modifiedIDs {
@@ -891,9 +927,10 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
     }
 
     package nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) {
+        changeWorker.enqueue(changeInstance)
         Task { @MainActor [weak self] in
             guard let self else { return }
-            pendingLibraryChanges.append(changeInstance)
+            hasPendingLibraryChanges = true
             libraryChangeTask?.cancel()
             // Leave the scan running while iCloud sends bursts of library changes; with no
             // active Photos tab the queue simply waits for `resume`.
@@ -911,61 +948,81 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
     }
 
     /// Applies queued PhotoKit changes as deltas into `index` instead of a full `refresh()`, so an
-    /// iCloud sync burst on a 90k-photo library does not repeatedly reload everything. A change
-    /// that does not touch the image fetch (an album edit) is a no-op; one PhotoKit cannot diff,
-    /// or a queue too long to be worth replaying, falls back to a full `refresh()`.
+    /// iCloud sync burst on a 90k-photo library does not repeatedly reload everything. PhotoKit
+    /// diffing (`PHChange.changeDetails(for:)`), asset date extraction, and releasing the previous
+    /// `PHFetchResult` (`-[PHBatchFetchingArray dealloc]`) all run on `changeWorker`'s background
+    /// queue so `@MainActor` only applies lightweight value-type deltas.
     private func applyLibraryChanges(matches: PhotoMatchStore, client: CubbyClient) async {
-        let changes = pendingLibraryChanges
-        pendingLibraryChanges = []
-        // Mid-load, `index` is still being filled from the load's own snapshot: a delta applied
-        // now would be overwritten (removed assets re-appended by later batches), so restart. An
-        // interrupted load's partial `index` takes no deltas either.
-        guard !isLoadingLibrary, hasCompletedFullEnumeration, var current = fetchResult, changes.count <= 200
-        else {
-            await refresh(matches: matches, client: client)
-            return
-        }
+        guard !isApplyingLibraryChanges else { return }
+        isApplyingLibraryChanges = true
+        defer { isApplyingLibraryChanges = false }
+
         let token = generation
-        var applied = false
-        var invalidatedIDs: [String] = []
-        for change in changes {
-            guard let details = change.changeDetails(for: current) else { continue }
-            guard details.hasIncrementalChanges else {
-                await refresh(matches: matches, client: client)
-                return
+        while true {
+            var applied = false
+            var invalidatedIDs: [String] = []
+
+            while true {
+                // Mid-load, `index` is still being filled from the load's own snapshot: a delta
+                // applied now would be overwritten (removed assets re-appended by later batches),
+                // so restart. An interrupted load's partial `index` takes no deltas either.
+                guard !isLoadingLibrary, hasCompletedFullEnumeration, hasFetchResult else {
+                    await refresh(matches: matches, client: client)
+                    return
+                }
+                hasPendingLibraryChanges = false
+                let outcome = await changeWorker.drainPendingChanges(
+                    expectedGeneration: fetchGeneration, maxCount: 200)
+                guard generation == token, !Task.isCancelled else { return }
+                switch outcome {
+                case .noChanges:
+                    break
+                case .missingSnapshot, .requiresFullRefresh:
+                    hasFetchResult = false
+                    await refresh(matches: matches, client: client)
+                    return
+                case .incremental(let steps):
+                    for step in steps {
+                        for id in step.invalidatedIDs {
+                            checked.remove(id)
+                            deferredCloudIDs.remove(id)
+                            invalidatedIDs.append(id)
+                        }
+                        if !step.removedIDs.isEmpty {
+                            selectedIDs.removeAll { step.removedIDs.contains($0) }
+                        }
+                        index.apply(
+                            removed: step.removed,
+                            inserted: step.inserted,
+                            changed: step.changed)
+                    }
+                    applied = true
+                }
+                guard hasPendingLibraryChanges else { break }
             }
-            for asset in details.changedObjects + details.removedObjects {
-                checked.remove(asset.localIdentifier)
-                deferredCloudIDs.remove(asset.localIdentifier)
-                invalidatedIDs.append(asset.localIdentifier)
+
+            if applied {
+                try? await analysisStore?.clearDeferredCloudHashes(invalidatedIDs)
+                guard generation == token, !Task.isCancelled else { return }
+                count = index.count
+                totalAssetCount = index.count
+                publishMonths()
+                if !isAttachOnly, isParticipating, let analysisStore {
+                    await pruneMissingAnalysis(analysisStore)
+                    guard generation == token, !Task.isCancelled else { return }
+                    // Re-arm the scan for whatever is still unchecked (the newly inserted/changed
+                    // assets, plus anything a prior scan hadn't reached yet) rather than only the
+                    // delta itself — a changed asset's `checked` entry was already cleared above.
+                    let remaining = months.flatMap(\.assets).filter {
+                        !checked.contains($0.localIdentifier)
+                            && !deferredCloudIDs.contains($0.localIdentifier)
+                    }
+                    startScan(remaining: remaining, matches: matches, token: token)
+                }
             }
-            let removedIDs = Set(details.removedObjects.map(\.localIdentifier))
-            selectedIDs.removeAll { removedIDs.contains($0) }
-            // Deltas are small, so reading their dates here (on the main actor) is bounded.
-            index.apply(
-                removed: details.removedObjects.map(PhotoLibraryAsset.init),
-                inserted: details.insertedObjects.map(PhotoLibraryAsset.init),
-                changed: details.changedObjects.map(PhotoLibraryAsset.init))
-            current = details.fetchResultAfterChanges
-            applied = true
+
+            guard hasPendingLibraryChanges, generation == token, !Task.isCancelled else { return }
         }
-        fetchResult = current
-        guard applied else { return }
-        try? await analysisStore?.clearDeferredCloudHashes(invalidatedIDs)
-        guard generation == token, !Task.isCancelled else { return }
-        count = index.count
-        totalAssetCount = index.count
-        publishMonths()
-        guard !isAttachOnly, isParticipating, let analysisStore else { return }
-        await pruneMissingAnalysis(analysisStore)
-        guard generation == token, !Task.isCancelled else { return }
-        // Re-arm the scan for whatever is still unchecked (the newly inserted/changed assets,
-        // plus anything a prior scan hadn't reached yet) rather than only the delta itself — a
-        // changed asset's `checked` entry was already cleared above.
-        let remaining = months.flatMap(\.assets).filter {
-            !checked.contains($0.localIdentifier) && !deferredCloudIDs.contains($0.localIdentifier)
-        }
-        startScan(remaining: remaining, matches: matches, token: token)
     }
 
     /// `preloaded` is tri-state, from a batch `PhotoAnalysisStore.hashes(for:)` read: the outer
@@ -1080,16 +1137,15 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
 
     /// PhotoKit's fetch result is enumerated off the UI actor. The stream publishes 200 assets at
     /// a time so the main actor can render between batches instead of receiving one giant array.
-    /// `fetchResult` rides along on the first batch only — it is what `photoLibraryDidChange`
-    /// later diffs against instead of forcing a full reload.
+    /// The `PHFetchResult` itself is installed straight into `changeWorker` off the main actor so
+    /// it never enters or deallocates on `@MainActor`.
     private struct AssetBatch: @unchecked Sendable {
-        // `@unchecked Sendable`: `PHFetchResult`/`PHAsset` are not themselves annotated
-        // `Sendable` in this SDK, but Apple documents both as safe to use from any thread — this
-        // batch is produced once on a detached task and handed to a single `AsyncStream`
-        // consumer, never mutated or read concurrently.
+        // `@unchecked Sendable`: `PHAsset` is not itself annotated `Sendable` in this SDK, but
+        // Apple documents it as safe to use from any thread — this batch is produced once on a
+        // detached task and handed to a single `AsyncStream` consumer, never mutated concurrently.
         let assets: [PhotoLibraryAsset]
         let totalCount: Int?
-        let fetchResult: PHFetchResult<PHAsset>?
+        let hasFetchResult: Bool
         /// Assets the previous load held with a different `modificationDate`: edited photos.
         let modifiedIDs: [String]
     }
@@ -1106,7 +1162,10 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
     /// Every asset's dates are read here, off the main actor, into its `PhotoGridAssetItem`:
     /// reading `creationDate`/`modificationDate` on the main actor faulted every asset in from
     /// PhotoKit's store. `previous` is compared against those items, never against `PHAsset`s.
-    private static func assetBatches(previous: PhotoAssetsByID) -> AsyncStream<AssetBatch> {
+    private static func assetBatches(
+        previous: PhotoAssetsByID,
+        installFetchResult: @escaping @Sendable (PHFetchResult<PHAsset>) -> Void
+    ) -> AsyncStream<AssetBatch> {
         AsyncStream { continuation in
             let producer = Task.detached(priority: .userInitiated) {
                 func modifiedIDs(_ batch: [PhotoLibraryAsset]) -> [String] {
@@ -1120,6 +1179,7 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
                 let options = PHFetchOptions()
                 options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
                 let fetched = PHAsset.fetchAssets(with: .image, options: options)
+                installFetchResult(fetched)
                 let totalCount = fetched.count
                 var batch: [PhotoLibraryAsset] = []
                 var isFirstBatch = true
@@ -1130,7 +1190,7 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
                         continuation.yield(
                             AssetBatch(
                                 assets: batch, totalCount: isFirstBatch ? totalCount : nil,
-                                fetchResult: isFirstBatch ? fetched : nil, modifiedIDs: modifiedIDs(batch)))
+                                hasFetchResult: isFirstBatch, modifiedIDs: modifiedIDs(batch)))
                         isFirstBatch = false
                         batch.removeAll(keepingCapacity: true)
                     }
@@ -1139,11 +1199,178 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
                     continuation.yield(
                         AssetBatch(
                             assets: batch, totalCount: isFirstBatch ? totalCount : nil,
-                            fetchResult: isFirstBatch ? fetched : nil, modifiedIDs: modifiedIDs(batch)))
+                            hasFetchResult: isFirstBatch, modifiedIDs: modifiedIDs(batch)))
+                } else if isFirstBatch, !Task.isCancelled {
+                    // Empty library: still surface `hasFetchResult` so `canResume` can diff newly
+                    // added photos later without a full reload.
+                    continuation.yield(
+                        AssetBatch(
+                            assets: [], totalCount: totalCount,
+                            hasFetchResult: true, modifiedIDs: []))
                 }
                 continuation.finish()
             }
             continuation.onTermination = { _ in producer.cancel() }
+        }
+    }
+}
+
+/// Transfers a non-`Sendable` PhotoKit reference (`PHFetchResult` / `PHChange`) to the serial
+/// background queue that exclusively owns it.
+nonisolated private struct PhotoKitTransferBox<Value>: @unchecked Sendable {
+    let value: Value
+    init(_ value: Value) { self.value = value }
+}
+
+/// Owns the active `FetchResult` snapshot and queued `Change`s on a dedicated serial background
+/// queue so PhotoKit diffing (`PHChange.changeDetails(for:)`), asset metadata extraction, and
+/// `-[PHBatchFetchingArray dealloc]` never run on the main thread (CUBBY-APPLE-8G).
+nonisolated package final class PhotoLibraryChangeWorker<
+    FetchResult: AnyObject,
+    Change,
+    Asset: Sendable
+>: @unchecked Sendable {
+    package struct Step: Sendable {
+        package let removed: [Asset]
+        package let inserted: [Asset]
+        package let changed: [Asset]
+        package let invalidatedIDs: [String]
+        package let removedIDs: Set<String>
+
+        package init(
+            removed: [Asset], inserted: [Asset], changed: [Asset],
+            invalidatedIDs: [String], removedIDs: Set<String>
+        ) {
+            self.removed = removed
+            self.inserted = inserted
+            self.changed = changed
+            self.invalidatedIDs = invalidatedIDs
+            self.removedIDs = removedIDs
+        }
+    }
+
+    package enum StepOutcome {
+        case noChanges
+        case requiresFullRefresh
+        case incremental(next: FetchResult, step: Step)
+    }
+
+    package enum DiffOutcome: Sendable {
+        case noChanges
+        case missingSnapshot
+        case requiresFullRefresh
+        case incremental([Step])
+    }
+
+    package typealias DiffStep = @Sendable (FetchResult, Change) -> StepOutcome
+
+    private let queue: DispatchQueue
+    private let diffStep: DiffStep
+    // All mutable state below is accessed exclusively on `queue`.
+    private var expectedGeneration: UUID?
+    private var current: (generation: UUID, result: FetchResult)?
+    private var pendingChanges: [Change] = []
+
+    package init(
+        label: String = "com.cubby.photo-library-changes",
+        diffStep: @escaping DiffStep
+    ) {
+        self.queue = DispatchQueue(label: label, qos: .userInitiated)
+        self.diffStep = diffStep
+    }
+
+    deinit {
+        let oldSnapshot = current
+        let oldChanges = pendingChanges
+        current = nil
+        pendingChanges = []
+        if oldSnapshot != nil || !oldChanges.isEmpty {
+            let boxed = PhotoKitTransferBox((oldSnapshot, oldChanges))
+            // Guarantees `PHFetchResult` / `PHChange` deallocate off the main thread even when
+            // `PhotoLibraryStore` itself is released on `@MainActor`.
+            queue.async { _ = boxed.value }
+        }
+    }
+
+    /// Starts a new fetch generation, clearing any prior snapshot and queued changes off the
+    /// caller's thread.
+    package func prepare(generation: UUID) {
+        queue.async {
+            self.expectedGeneration = generation
+            self.current = nil
+            self.pendingChanges = []
+        }
+    }
+
+    /// Installs a freshly fetched snapshot if `generation` is still active; otherwise releases it
+    /// on the background queue.
+    package func install(_ result: FetchResult, generation: UUID) {
+        let boxed = PhotoKitTransferBox(result)
+        queue.async {
+            guard self.expectedGeneration == generation else { return }
+            self.current = (generation, boxed.value)
+        }
+    }
+
+    /// Releases the stored snapshot and queued changes on the background queue.
+    package func clear(nextGeneration: UUID) {
+        queue.async {
+            self.expectedGeneration = nextGeneration
+            self.current = nil
+            self.pendingChanges = []
+        }
+    }
+
+    /// Appends one incoming library change on the background queue without hopping to `@MainActor`.
+    package func enqueue(_ change: Change) {
+        let boxed = PhotoKitTransferBox(change)
+        queue.async {
+            self.pendingChanges.append(boxed.value)
+        }
+    }
+
+    /// Drains queued changes in FIFO order against the stored snapshot on the background queue.
+    /// Any replaced or discarded snapshot is released on `queue`, never on the main thread.
+    package func drainPendingChanges(expectedGeneration: UUID, maxCount: Int) async -> DiffOutcome {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                let changes = self.pendingChanges
+                self.pendingChanges = []
+                guard !changes.isEmpty else {
+                    continuation.resume(returning: .noChanges)
+                    return
+                }
+                guard changes.count <= maxCount else {
+                    self.current = nil
+                    continuation.resume(returning: .requiresFullRefresh)
+                    return
+                }
+                guard let stored = self.current, stored.generation == expectedGeneration else {
+                    continuation.resume(returning: .missingSnapshot)
+                    return
+                }
+                var active = stored.result
+                var steps: [Step] = []
+                for change in changes {
+                    switch self.diffStep(active, change) {
+                    case .noChanges:
+                        continue
+                    case .requiresFullRefresh:
+                        self.current = nil
+                        continuation.resume(returning: .requiresFullRefresh)
+                        return
+                    case .incremental(let next, let step):
+                        steps.append(step)
+                        active = next
+                    }
+                }
+                guard !steps.isEmpty else {
+                    continuation.resume(returning: .noChanges)
+                    return
+                }
+                self.current = (expectedGeneration, active)
+                continuation.resume(returning: .incremental(steps))
+            }
         }
     }
 }

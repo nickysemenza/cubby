@@ -19,8 +19,14 @@ import type {
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  AI_MODEL_PRICING_SET_HASH,
+  type AiModelPricingSnapshot,
+  type AiModelPricingSnapshotStore,
+  aiModelPricingSetHash,
   createAiModelPricing,
+  createAiModelPricingSnapshot,
   estimateAiUsageCost,
+  parseAiModelPricingSnapshot,
   projectAiModelPricing,
   priceAiUsage,
   quoteAiDecisionRequest as quote,
@@ -464,6 +470,196 @@ describe("createAiModelPricing", () => {
     });
     expect(await pricing.current()).toBeNull();
     expect(errors).toHaveLength(1);
+  });
+
+  it("reads a valid projected snapshot on cold start without fetching models.dev", async () => {
+    let now = 1_000_000;
+    const seeded = createAiModelPricingSnapshot(
+      projectAiModelPricing(catalog()),
+      { fetchedAt: now - 60_000 },
+    );
+    const read = vi.fn(async () => seeded);
+    const write = vi.fn(async () => {});
+    const { fetch } = catalogFetch(async () => Response.json(catalog()));
+    const pricing = createAiModelPricing({
+      fetch,
+      now: () => now,
+      ttlMs: 1_000,
+      snapshotMaxAgeMs: 100_000,
+      snapshotStore: { read, write },
+      onError: () => {},
+    });
+
+    const first = await pricing.current();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(read).toHaveBeenCalledWith(AI_MODEL_PRICING_SET_HASH);
+    expect(first?.[DECISION_MODEL]).toEqual({
+      provider: "typesafe",
+      cost: { input: 0.042, output: 0, cache_read: 0 },
+      limit: { context: 1_000_000, output: 100_000 },
+    });
+
+    // Warm isolate reuses memory without reading the store again.
+    now += 500;
+    await pricing.current();
+    expect(read).toHaveBeenCalledOnce();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("refreshes from models.dev when the stored snapshot hash mismatches or expires", async () => {
+    let now = 1_000_000;
+    let stored: AiModelPricingSnapshot | null = createAiModelPricingSnapshot(
+      projectAiModelPricing(catalog()),
+      { fetchedAt: now - 1_000, modelSetHash: "stale-hash" },
+    );
+    const store: AiModelPricingSnapshotStore = {
+      read: vi.fn(async (hash) =>
+        stored && stored.modelSetHash === hash ? stored : null,
+      ),
+      write: vi.fn(async (snapshot) => {
+        stored = snapshot;
+      }),
+    };
+    const { fetch } = catalogFetch(async () => Response.json(catalog()));
+    const pricing = createAiModelPricing({
+      fetch,
+      now: () => now,
+      ttlMs: 1_000,
+      snapshotMaxAgeMs: 10_000,
+      snapshotStore: store,
+      onError: () => {},
+    });
+
+    const loaded = await pricing.current();
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(store.write).toHaveBeenCalledOnce();
+    expect(stored?.modelSetHash).toBe(AI_MODEL_PRICING_SET_HASH);
+    expect(loaded?.[DECISION_MODEL]?.limit).toEqual({
+      context: 1_000_000,
+      output: 100_000,
+    });
+
+    // Advance past snapshotMaxAgeMs -> cold reload refetches and rewrites.
+    now += 20_000;
+    await pricing.current();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(store.write).toHaveBeenCalledTimes(2);
+  });
+
+  it("updates the stored snapshot on refresh() and keeps the prior snapshot on outage", async () => {
+    let now = 1_000_000;
+    const box: { stored: AiModelPricingSnapshot | null } = { stored: null };
+    const store: AiModelPricingSnapshotStore = {
+      read: vi.fn(async () => box.stored),
+      write: vi.fn(async (snapshot) => {
+        box.stored = snapshot;
+      }),
+    };
+    let shouldFail = false;
+    const errors: Error[] = [];
+    const { fetch } = catalogFetch(async () =>
+      shouldFail
+        ? new Response("outage", { status: 503 })
+        : Response.json(catalog()),
+    );
+    const pricing = createAiModelPricing({
+      fetch,
+      now: () => now,
+      ttlMs: 60_000,
+      snapshotStore: store,
+      onError: (error) => errors.push(error),
+    });
+
+    expect((await pricing.refresh())?.[DECISION_MODEL]?.cost?.input).toBe(
+      0.042,
+    );
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(box.stored?.fetchedAt).toBe(now);
+
+    // Within minAgeMs, refresh() reuses the stored snapshot without fetching.
+    now += 10_000;
+    await pricing.refresh({ minAgeMs: 30_000 });
+    expect(fetch).toHaveBeenCalledOnce();
+
+    // Past minAgeMs during an outage, refresh() returns null without clobbering stored data.
+    now += 30_000;
+    shouldFail = true;
+    expect(await pricing.refresh({ minAgeMs: 30_000 })).toBeNull();
+    expect(errors).toHaveLength(1);
+    expect(box.stored?.fetchedAt).toBe(1_000_000);
+    expect(store.write).toHaveBeenCalledOnce();
+  });
+});
+
+describe("aiModelPricingSetHash & parseAiModelPricingSnapshot", () => {
+  it("changes deterministically whenever declared models or projection inputs change", () => {
+    const base = {
+      "model-a": { provider: "openai", catalogProvider: "openai" },
+    };
+    const same = {
+      "model-a": { provider: "openai", catalogProvider: "openai" },
+    };
+    const added = {
+      ...base,
+      "model-b": { provider: "anthropic", catalogProvider: "anthropic" },
+    };
+    const changedCatalogProvider = {
+      "model-a": { provider: "openai", catalogProvider: "azure" },
+    };
+    const changedListCost = {
+      "model-a": {
+        provider: "openai",
+        catalogProvider: "openai",
+        listCost: { input: 0.1, output: 0 },
+      },
+    };
+
+    expect(aiModelPricingSetHash(base)).toBe(aiModelPricingSetHash(same));
+    expect(aiModelPricingSetHash(base)).not.toBe(aiModelPricingSetHash(added));
+    expect(aiModelPricingSetHash(base)).not.toBe(
+      aiModelPricingSetHash(changedCatalogProvider),
+    );
+    expect(aiModelPricingSetHash(base)).not.toBe(
+      aiModelPricingSetHash(changedListCost),
+    );
+  });
+
+  it("round-trips both cost and limit under 5 KB and rejects mismatched or expired snapshots", () => {
+    const providers = catalog();
+    providers["cloudflare-ai-gateway"]!.models[DECISION_MODEL]!.limit = {
+      context: 10_000,
+      input: 9_000,
+      output: 0,
+    };
+    const snapshot = createAiModelPricingSnapshot(
+      projectAiModelPricing(providers),
+      { fetchedAt: 500_000 },
+    );
+    const json = JSON.stringify(snapshot);
+    expect(json.length).toBeLessThan(5_000);
+
+    const parsed = parseAiModelPricingSnapshot(json, {
+      maxAgeMs: 60_000,
+      now: 530_000,
+    });
+    expect(parsed?.pricing[DECISION_MODEL]).toEqual({
+      provider: "typesafe",
+      cost: { input: 0.042, output: 0, cache_read: 0 },
+      limit: { context: 10_000, input: 9_000, output: 0 },
+    });
+    expect(parsed?.pricing[QUALITY_MODEL]?.cost?.tiers).toHaveLength(1);
+
+    // Mismatched hash, expired age, invalid JSON, or missing declared model row all reject.
+    expect(
+      parseAiModelPricingSnapshot(json, { expectedModelSetHash: "wrong-hash" }),
+    ).toBeNull();
+    expect(
+      parseAiModelPricingSnapshot(json, { maxAgeMs: 10_000, now: 530_000 }),
+    ).toBeNull();
+    expect(parseAiModelPricingSnapshot("{not-json")).toBeNull();
+    const missingRow = JSON.parse(json) as { pricing: Record<string, unknown> };
+    delete missingRow.pricing[DECISION_MODEL];
+    expect(parseAiModelPricingSnapshot(missingRow)).toBeNull();
   });
 });
 

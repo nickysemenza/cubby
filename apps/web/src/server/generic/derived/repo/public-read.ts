@@ -7,7 +7,10 @@ import {
   storedProjectionVersionsSchema,
   unwrapFieldEnvelope,
 } from "@cubby/schemas/field-envelope";
-import { fieldResolutionsSchema } from "@cubby/schemas/field-resolution";
+import {
+  fieldResolutionsSchema,
+  type FieldResolution,
+} from "@cubby/schemas/field-resolution";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 
@@ -33,8 +36,47 @@ type ReadRow = z.output<typeof rowRecord>;
 type ReadContainer = ReadRow | z.output<typeof rowArray>;
 const publicIdentity = z.object({ id: z.string() });
 const publicationVersion = z.object({ rulesVersion: z.number().int() });
-const scoredEntitySchema = z.enum(scoredEntities);
+const scoredEntitySet = new Set<string>(scoredEntities);
+const EMPTY_RESOLUTIONS: Readonly<Record<string, FieldResolution>> = {};
 const canonicalCode = (code: string) => parseShortcode(code)?.shortcode ?? code;
+
+const isScoredEntity = (
+  entity: Entity,
+): entity is (typeof scoredEntities)[number] => scoredEntitySet.has(entity);
+
+function isPlainRecord(value: unknown): value is ReadRow {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function asReadRow(value: unknown): ReadRow {
+  return isPlainRecord(value) ? value : rowRecord.parse(value);
+}
+
+function readRowId(row: ReadRow): string {
+  return typeof row.id === "string" ? row.id : publicIdentity.parse(row).id;
+}
+
+const readKeysByEntity = new Map<Entity, ReadonlyMap<string, string>>();
+function readKeyMapFor(entity: Entity): ReadonlyMap<string, string> {
+  let map = readKeysByEntity.get(entity);
+  if (!map) {
+    map = new Map(
+      entityFieldModels[entity].fields.map((field) => [
+        field.key,
+        field.readKey ?? field.key,
+      ]),
+    );
+    readKeysByEntity.set(entity, map);
+  }
+  return map;
+}
+
+function hasLiteralKind(option: unknown, expected: string): boolean {
+  if (!(option instanceof z.ZodObject)) return false;
+  const kind = option.shape.kind;
+  if (kind instanceof z.ZodLiteral) return kind.values.has(expected);
+  return kind instanceof z.ZodType && kind.safeParse(expected).success;
+}
 
 type EmbeddedBinding =
   (typeof entityFieldEnvelopeNested)[keyof typeof entityFieldEnvelopeNested][number];
@@ -87,43 +129,57 @@ function nestedReadChildren(
   return direct;
 }
 
+const nestedReadSchemaCache = new WeakMap<
+  z.ZodObject,
+  Map<string, z.core.$ZodType | undefined>
+>();
+
 /** Explicit embedded paths address raw producer slots, including governed containers. */
 function nestedReadSchema(
   schema: z.ZodObject,
   key: string,
 ): z.core.$ZodType | undefined {
-  if (schema.shape[key]) return schema.shape[key];
-  const fields = schema.shape.fields;
-  const envelope = unwrapFieldEnvelope(
-    fields instanceof z.ZodObject ? fields.shape[key] : undefined,
-  );
-  if (!envelope) return undefined;
-  const result =
-    envelope instanceof z.ZodObject ? envelope.shape.result : undefined;
-  if (!(result instanceof z.ZodDiscriminatedUnion))
-    throw new Error(`Nested ${key} requires a field result schema`);
-  const live = result.options.find(
-    (option) =>
-      option instanceof z.ZodObject &&
-      option.shape.kind.safeParse("live").success,
-  );
-  const decision =
-    live instanceof z.ZodObject ? live.shape.decision : undefined;
-  const outcome =
-    decision instanceof z.ZodObject ? decision.shape.outcome : undefined;
-  if (!(outcome instanceof z.ZodDiscriminatedUnion))
-    throw new Error(`Nested ${key} requires a field outcome schema`);
-  const value = outcome.options.find(
-    (option) =>
-      option instanceof z.ZodObject &&
-      option.shape.kind.safeParse("value").success,
-  );
-  if (
-    !(value instanceof z.ZodObject) ||
-    !(value.shape.value instanceof z.ZodType)
-  )
-    throw new Error(`Nested ${key} requires an effective value schema`);
-  return value.shape.value;
+  let byKey = nestedReadSchemaCache.get(schema);
+  if (byKey?.has(key)) return byKey.get(key);
+  let resolved: z.core.$ZodType | undefined;
+  if (schema.shape[key]) {
+    resolved = schema.shape[key];
+  } else {
+    const fields = schema.shape.fields;
+    const envelope = unwrapFieldEnvelope(
+      fields instanceof z.ZodObject ? fields.shape[key] : undefined,
+    );
+    if (envelope) {
+      const result =
+        envelope instanceof z.ZodObject ? envelope.shape.result : undefined;
+      if (!(result instanceof z.ZodDiscriminatedUnion))
+        throw new Error(`Nested ${key} requires a field result schema`);
+      const live = result.options.find((option) =>
+        hasLiteralKind(option, "live"),
+      );
+      const decision =
+        live instanceof z.ZodObject ? live.shape.decision : undefined;
+      const outcome =
+        decision instanceof z.ZodObject ? decision.shape.outcome : undefined;
+      if (!(outcome instanceof z.ZodDiscriminatedUnion))
+        throw new Error(`Nested ${key} requires a field outcome schema`);
+      const value = outcome.options.find((option) =>
+        hasLiteralKind(option, "value"),
+      );
+      if (
+        !(value instanceof z.ZodObject) ||
+        !(value.shape.value instanceof z.ZodType)
+      )
+        throw new Error(`Nested ${key} requires an effective value schema`);
+      resolved = value.shape.value;
+    }
+  }
+  if (!byKey) {
+    byKey = new Map();
+    nestedReadSchemaCache.set(schema, byKey);
+  }
+  byKey.set(key, resolved);
+  return resolved;
 }
 
 function prepareReadNode<S extends z.ZodObject>(
@@ -131,7 +187,7 @@ function prepareReadNode<S extends z.ZodObject>(
   schema: S,
   value: unknown,
 ): ReadNode<S> {
-  const row = rowRecord.parse(value);
+  const row = asReadRow(value);
   const children: ReadNode["children"] = [];
   const visit = (
     target: ShortcodeEntity,
@@ -150,13 +206,14 @@ function prepareReadNode<S extends z.ZodObject>(
       return;
     }
     if (childSchema instanceof z.ZodArray) {
-      for (const [index, item] of z.array(z.unknown()).parse(child).entries())
+      const items = Array.isArray(child) ? child : rowArray.parse(child);
+      for (const [index, item] of items.entries())
         visit(target, childSchema.element, item, remaining, [...path, index]);
       return;
     }
     if (childSchema instanceof z.ZodDiscriminatedUnion) {
       const discriminator = childSchema.def.discriminator;
-      const record = rowRecord.parse(child);
+      const record = asReadRow(child);
       const option = childSchema.options.find(
         (candidate) =>
           candidate instanceof z.ZodObject &&
@@ -185,7 +242,7 @@ function prepareReadNode<S extends z.ZodObject>(
     const next = nestedReadSchema(childSchema, key);
     // Selected projections need not expose every declared embedded path.
     if (!next) return;
-    const record = rowRecord.parse(child);
+    const record = asReadRow(child);
     visit(target, next, record[key], rest, [...path, key]);
   };
   for (const binding of embeddedBindings(entity))
@@ -201,11 +258,11 @@ function replaceNestedRead(
   const [key, ...rest] = path;
   if (key === undefined) return replacement;
   if (typeof key === "number") {
-    const values = z.array(z.unknown()).parse(value);
+    const values = Array.isArray(value) ? [...value] : rowArray.parse(value);
     values[key] = replaceNestedRead(values[key], rest, replacement);
     return values;
   }
-  const record = rowRecord.parse(value);
+  const record = asReadRow(value);
   return {
     ...record,
     [key]: replaceNestedRead(record[key], rest, replacement),
@@ -215,7 +272,7 @@ function replaceNestedRead(
 /** Stored reference ids and modes are retained; outward ids use existing hydration. */
 function currentAssignments(
   entity: Entity,
-  row: Readonly<ReadRow>,
+  resolutions: Readonly<Record<string, FieldResolution>>,
   raw: Readonly<ReadRow>,
 ) {
   const values = { ...raw };
@@ -223,11 +280,9 @@ function currentAssignments(
     const key = field.readKey ?? field.key;
     if (Object.hasOwn(raw, field.key)) values[key] = raw[field.key];
   }
-  const resolutions = fieldResolutionsSchema.parse(row.fieldResolutions ?? {});
+  const readKeys = readKeyMapFor(entity);
   for (const [key, resolution] of Object.entries(resolutions)) {
-    const readKey =
-      entityFieldModels[entity].fields.find((field) => field.key === key)
-        ?.readKey ?? key;
+    const readKey = readKeys.get(key) ?? key;
     if (!Object.hasOwn(values, readKey))
       values[readKey] = resolution.storedValue;
   }
@@ -249,11 +304,12 @@ export function publicFieldEnvelopeRow(
 ) {
   if (!(schema instanceof z.ZodObject))
     throw new Error("An entity field read requires an object schema");
-  const row = rowRecord.parse(value);
+  const row = asReadRow(value);
   const stored = new Map(context?.stored);
-  const versions = storedProjectionVersionsSchema.parse(
-    row.storedProjectionVersions,
-  );
+  const versions =
+    row.storedProjectionVersions === undefined
+      ? undefined
+      : storedProjectionVersionsSchema.parse(row.storedProjectionVersions);
   for (const field of entityFieldModels[entity].fields) {
     const readKey = field.readKey ?? field.key;
     if (!field.storedKey) continue;
@@ -269,17 +325,16 @@ export function publicFieldEnvelopeRow(
       );
   }
   const quality = stored.get("dataQuality");
-  const scored = scoredEntitySchema.safeParse(entity);
   const fields = schema.shape.fields;
   if (
     quality?.resultExists &&
-    scored.success &&
+    isScoredEntity(entity) &&
     fields instanceof z.ZodObject &&
     Object.hasOwn(fields.shape, "dataQuality")
   ) {
     const presented = presentPublishedQuality(
-      scored.data,
-      publicIdentity.parse(row).id,
+      entity,
+      readRowId(row),
       quality.value,
       dataQuality.parse(row.dataQuality),
     );
@@ -289,8 +344,7 @@ export function publicFieldEnvelopeRow(
       ...quality,
       stale:
         quality.stale ||
-        revision.data?.rulesVersion !==
-          storedEntryFor(scored.data).rulesVersion,
+        revision.data?.rulesVersion !== storedEntryFor(entity).rulesVersion,
       value: presented,
       ...(quality.decision?.outcome.kind === "value"
         ? {
@@ -302,12 +356,17 @@ export function publicFieldEnvelopeRow(
         : {}),
     });
   }
+  const resolutions =
+    row.fieldResolutions === undefined
+      ? EMPTY_RESOLUTIONS
+      : fieldResolutionsSchema.parse(row.fieldResolutions);
   const input = {
     schema,
     entity,
     row,
+    resolutions,
     stored,
-    assignments: currentAssignments(entity, row, context?.raw ?? {}),
+    assignments: currentAssignments(entity, resolutions, context?.raw ?? {}),
   } satisfies Parameters<typeof buildFieldEnvelopeRow>[0];
   const project = entityFieldEnvelopeProjectors[entity];
   return buildFieldEnvelopeRow({
@@ -413,7 +472,7 @@ export async function publicFieldEnvelopeBatch<
     if (demand?.facts) {
       needsFacts.add(node);
       const codes = requested.get(node.entity) ?? new Set<string>();
-      codes.add(canonicalCode(publicIdentity.parse(node.row).id));
+      codes.add(canonicalCode(readRowId(node.row)));
       requested.set(node.entity, codes);
       const keys = requestedFields.get(node.entity) ?? new Set<string>();
       for (const key of demand.envelope) keys.add(key);
@@ -447,12 +506,10 @@ export async function publicFieldEnvelopeBatch<
   const serialize = <N extends z.ZodObject>(node: ReadNode<N>): z.output<N> => {
     let row = node.row;
     for (const child of node.children)
-      row = rowRecord.parse(
+      row = asReadRow(
         replaceNestedRead(row, child.path, serialize(child.node)),
       );
-    const current = facts
-      .get(node.entity)
-      ?.get(canonicalCode(publicIdentity.parse(row).id));
+    const current = facts.get(node.entity)?.get(canonicalCode(readRowId(row)));
     const fields = node.schema.shape.fields;
     // An explicitly compact identity projection has no governed values or action facts.
     // Validate that leaf as declared rather than inventing an empty field envelope.
@@ -483,7 +540,7 @@ export async function publicFieldEnvelopeRows<S extends z.ZodType>({
     throw new Error("An entity field read requires an object schema");
   const serialized = await publicFieldEnvelopeBatch({
     db,
-    reads: rows.map((row) => ({ entity, schema, row: rowRecord.parse(row) })),
+    reads: rows.map((row) => ({ entity, schema, row: asReadRow(row) })),
     contexts: contexts ? new Map([[entity, contexts]]) : undefined,
   });
   // The batch validates each root with this schema after its envelope projector.

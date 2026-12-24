@@ -1,12 +1,6 @@
 import { userId, type UserId } from "@cubby/schemas/identifiers";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
-import {
-  DOMImplementation,
-  DOMParser,
-  XMLSerializer,
-  type Document,
-  type Element,
-} from "@xmldom/xmldom";
+import { DOMParser, type Document, type Element } from "@xmldom/xmldom";
 
 import { concatBytes } from "~/server/external-fetch";
 import { createLogger } from "~/server/observability/log";
@@ -30,7 +24,20 @@ import {
   type CalDavResource,
 } from "../repo/caldav-types";
 import { etagMatches } from "../repo/contracts";
+import type { CalDavResourceMetadata } from "../repo/sql-store";
 import { parseCalDavInput, todoCompletedAt } from "./caldav-ics";
+
+export type CalDavHttpBackend = CalDavBackend & {
+  listMetadata?(
+    collection: CalDavCollection,
+    actorId: UserId,
+  ): CalDavResourceMetadata[];
+  getMetadata?(
+    collection: CalDavCollection,
+    filename: string,
+    actorId: UserId,
+  ): CalDavResourceMetadata | null;
+};
 
 const log = createLogger("caldav");
 
@@ -42,26 +49,55 @@ const XML_HEADERS = {
   "Content-Type": "application/xml; charset=utf-8",
   "Cache-Control": "no-store",
 };
-const dom = new DOMImplementation();
-const serializer = new XMLSerializer();
+const MULTISTATUS_OPEN = `<D:multistatus xmlns:D="${DAV}" xmlns:C="${CALDAV}" xmlns:CS="${CS}" xmlns:A="${APPLE_ICAL}">`;
+const KNOWN_PREFIXES: Record<string, string> = {
+  [DAV]: "D",
+  [CALDAV]: "C",
+  [CS]: "CS",
+  [APPLE_ICAL]: "A",
+};
+const textEncoder = new TextEncoder();
+
 type Property = { namespace: string; name: string };
 type Selection = { mode: "all" | "names" | "selected"; properties: Property[] };
-type Props = (document: Document) => Element[];
-const ALL: Selection = { mode: "all", properties: [] };
-function element(
-  document: Document,
-  namespace: string,
-  name: string,
-  text?: string,
-): Element {
-  const node = document.createElementNS(namespace, name);
-  if (text !== undefined)
-    node.insertBefore(document.createTextNode(text), null);
-  return node;
+interface XmlProp {
+  namespace: string;
+  name: string;
+  xml: string;
+  emptyXml: string;
 }
-function append(parent: Element, ...children: Element[]): Element {
-  for (const child of children) parent.insertBefore(child, null);
-  return parent;
+const ALL: Selection = { mode: "all", properties: [] };
+
+function escapeXml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll("\r", "&#13;");
+}
+function escapeXmlAttr(value: string): string {
+  return escapeXml(value).replaceAll('"', "&quot;").replaceAll("'", "&apos;");
+}
+function emptyPropXml(namespace: string, name: string): string {
+  const prefix = KNOWN_PREFIXES[namespace];
+  if (prefix) return `<${prefix}:${name}/>`;
+  return namespace
+    ? `<${name} xmlns="${escapeXmlAttr(namespace)}"/>`
+    : `<${name} xmlns=""/>`;
+}
+function xmlProp(namespace: string, name: string, innerXml?: string): XmlProp {
+  const prefix = KNOWN_PREFIXES[namespace];
+  const tag = prefix ? `${prefix}:${name}` : name;
+  const emptyXml = emptyPropXml(namespace, name);
+  return {
+    namespace,
+    name,
+    emptyXml,
+    xml: innerXml !== undefined ? `<${tag}>${innerXml}</${tag}>` : emptyXml,
+  };
+}
+function textProp(namespace: string, name: string, text: string): XmlProp {
+  return xmlProp(namespace, name, escapeXml(text));
 }
 function documentRoot(document: Document): Element {
   if (!document.documentElement) throw new CalDavError(400, "Missing XML root");
@@ -75,185 +111,133 @@ function children(node: Element): Element[] {
 function is(node: Element, namespace: string, name: string): boolean {
   return node.namespaceURI === namespace && node.localName === name;
 }
-function xml(document: Document, status = 207): Response {
-  return new Response(serializer.serializeToString(document), {
+function xmlResponse(body: string, status = 207): Response {
+  return new Response(body, {
     status,
     headers: XML_HEADERS,
   });
 }
 function davError(status: number, tag: string, description: string): Response {
-  const document = dom.createDocument(DAV, "D:error", null);
-  const namespace = [
+  const isCalDavCondition = [
     "supported-filter",
     "supported-collation",
     "valid-filter",
     "valid-calendar-data",
     "no-uid-conflict",
-  ].includes(tag)
-    ? CALDAV
-    : DAV;
-  append(
-    documentRoot(document),
-    element(document, namespace, `E:${tag}`),
-    element(document, DAV, "D:responsedescription", description),
+  ].includes(tag);
+  const condition = isCalDavCondition
+    ? `<E:${tag} xmlns:E="${CALDAV}"/>`
+    : `<D:${tag}/>`;
+  return xmlResponse(
+    `<D:error xmlns:D="${DAV}">${condition}<D:responsedescription>${escapeXml(description)}</D:responsedescription></D:error>`,
+    status,
   );
-  return xml(document, status);
 }
-function multistatus(entries: Element[]): Response {
-  const document = dom.createDocument(DAV, "D:multistatus", null);
-  for (const entry of entries)
-    documentRoot(document).insertBefore(document.importNode(entry, true), null);
-  return xml(document);
+function multistatus(entries: readonly string[]): Response {
+  return xmlResponse(`${MULTISTATUS_OPEN}${entries.join("")}</D:multistatus>`);
 }
 function hrefFor(collection?: CalDavCollection, filename?: string): string {
   return collection
     ? `${CALDAV_BASE}/calendars/me/${collection}/${filename ? encodeURIComponent(filename) : ""}`
     : `${CALDAV_BASE}/`;
 }
-function statusResponse(href: string): Element {
-  const document = dom.createDocument(DAV, "D:response", null);
-  return append(
-    documentRoot(document),
-    element(document, DAV, "D:href", href),
-    element(document, DAV, "D:status", "HTTP/1.1 404 Not Found"),
-  );
+function statusResponse(href: string): string {
+  return `<D:response><D:href>${escapeXml(href)}</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response>`;
 }
 function propResponse(
   href: string,
-  props: Props,
+  props: readonly XmlProp[],
   selection: Selection,
-): Element {
-  const document = dom.createDocument(DAV, "D:response", null);
-  const root = append(
-    documentRoot(document),
-    element(document, DAV, "D:href", href),
-  );
-  const available = props(document);
-  const known: Element[] = [];
-  const unknown: Element[] = [];
+): string {
+  const known: string[] = [];
+  const unknown: string[] = [];
   if (selection.mode === "selected") {
     for (const requested of selection.properties) {
-      const found = available.find((node) =>
-        is(node, requested.namespace, requested.name),
+      const found = props.find(
+        (prop) =>
+          prop.namespace === requested.namespace &&
+          prop.name === requested.name,
       );
-      if (found) known.push(found);
-      else unknown.push(element(document, requested.namespace, requested.name));
+      if (found) known.push(found.xml);
+      else unknown.push(emptyPropXml(requested.namespace, requested.name));
     }
+  } else if (selection.mode === "names") {
+    for (const prop of props) known.push(prop.emptyXml);
   } else {
-    for (const node of available)
-      known.push(
-        selection.mode === "names"
-          ? element(document, node.namespaceURI ?? "", node.nodeName)
-          : node,
-      );
+    for (const prop of props) known.push(prop.xml);
   }
-  for (const [nodes, status] of [
-    [known, "200 OK"],
-    [unknown, "404 Not Found"],
-  ] as const) {
-    if (nodes.length)
-      append(
-        root,
-        append(
-          element(document, DAV, "D:propstat"),
-          append(element(document, DAV, "D:prop"), ...nodes),
-          element(document, DAV, "D:status", `HTTP/1.1 ${status}`),
-        ),
-      );
+  let out = `<D:response><D:href>${escapeXml(href)}</D:href>`;
+  if (known.length) {
+    out += `<D:propstat><D:prop>${known.join("")}</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>`;
   }
-  return root;
+  if (unknown.length) {
+    out += `<D:propstat><D:prop>${unknown.join("")}</D:prop><D:status>HTTP/1.1 404 Not Found</D:status></D:propstat>`;
+  }
+  out += "</D:response>";
+  return out;
 }
-function collectionProps(collection: CalDavCollection, ctag: string): Props {
-  return (document) => {
-    const component = element(document, CALDAV, "C:comp");
-    component.setAttribute(
-      "name",
-      CALDAV_COLLECTION_SPEC[collection].component.toUpperCase(),
-    );
-    const privilege = (name: string) =>
-      append(
-        element(document, DAV, "D:privilege"),
-        element(document, DAV, `D:${name}`),
-      );
-    const report = (name: string) =>
-      append(
-        element(document, DAV, "D:supported-report"),
-        append(
-          element(document, DAV, "D:report"),
-          element(document, CALDAV, `C:${name}`),
-        ),
-      );
-    return [
-      element(
-        document,
-        DAV,
-        "D:displayname",
-        CALDAV_COLLECTION_SPEC[collection].displayName,
-      ),
-      element(
-        document,
-        APPLE_ICAL,
-        "A:calendar-color",
-        CALDAV_COLLECTION_SPEC[collection].color,
-      ),
-      element(document, CS, "CS:getctag", ctag),
-      append(
-        element(document, DAV, "D:resourcetype"),
-        element(document, DAV, "D:collection"),
-        element(document, CALDAV, "C:calendar"),
-      ),
-      append(
-        element(document, CALDAV, "C:supported-calendar-component-set"),
-        component,
-      ),
-      append(
-        element(document, DAV, "D:current-user-privilege-set"),
-        ...[
-          "read",
-          "write-content",
-          "bind",
-          ...(CALDAV_METHODS.includes("DELETE") ? ["unbind"] : []),
-        ].map(privilege),
-      ),
-      append(
-        element(document, DAV, "D:supported-report-set"),
-        report("calendar-query"),
-        report("calendar-multiget"),
-      ),
-    ];
-  };
-}
-function resourceProps(resource: CalDavResource, calendarData = false): Props {
-  return (document) => [
-    element(document, DAV, "D:resourcetype"),
-    element(document, DAV, "D:getcontenttype", "text/calendar; charset=utf-8"),
-    element(document, DAV, "D:getetag", resource.etag),
-    element(
-      document,
-      DAV,
-      "D:getcontentlength",
-      String(new TextEncoder().encode(resource.body).byteLength),
+function collectionProps(
+  collection: CalDavCollection,
+  ctag: string,
+): XmlProp[] {
+  const spec = CALDAV_COLLECTION_SPEC[collection];
+  const privileges = [
+    "read",
+    "write-content",
+    "bind",
+    ...(CALDAV_METHODS.includes("DELETE") ? ["unbind"] : []),
+  ]
+    .map((name) => `<D:privilege><D:${name}/></D:privilege>`)
+    .join("");
+  const reports = ["calendar-query", "calendar-multiget"]
+    .map(
+      (name) =>
+        `<D:supported-report><D:report><C:${name}/></D:report></D:supported-report>`,
+    )
+    .join("");
+  return [
+    textProp(DAV, "displayname", spec.displayName),
+    textProp(APPLE_ICAL, "calendar-color", spec.color),
+    textProp(CS, "getctag", ctag),
+    xmlProp(DAV, "resourcetype", "<D:collection/><C:calendar/>"),
+    xmlProp(
+      CALDAV,
+      "supported-calendar-component-set",
+      `<C:comp name="${escapeXmlAttr(spec.component.toUpperCase())}"/>`,
     ),
-    ...(calendarData
-      ? [element(document, CALDAV, "C:calendar-data", resource.body)]
-      : []),
+    xmlProp(DAV, "current-user-privilege-set", privileges),
+    xmlProp(DAV, "supported-report-set", reports),
   ];
 }
-function principalProperties(document: Document): Element[] {
-  const hrefProperty = (namespace: string, name: string, href: string) =>
-    append(
-      element(document, namespace, name),
-      element(document, DAV, "D:href", href),
-    );
+function resourceMetadataProps(resource: CalDavResourceMetadata): XmlProp[] {
   return [
-    element(document, DAV, "D:displayname", "Cubby"),
-    hrefProperty(
-      DAV,
-      "D:current-user-principal",
-      `${CALDAV_BASE}/principals/me/`,
-    ),
-    hrefProperty(DAV, "D:principal-URL", `${CALDAV_BASE}/principals/me/`),
-    hrefProperty(CALDAV, "C:calendar-home-set", `${CALDAV_BASE}/calendars/me/`),
+    xmlProp(DAV, "resourcetype"),
+    textProp(DAV, "getcontenttype", "text/calendar; charset=utf-8"),
+    textProp(DAV, "getetag", resource.etag),
+    textProp(DAV, "getcontentlength", String(resource.byteLength)),
+  ];
+}
+function resourceProps(
+  resource: CalDavResource,
+  calendarData = false,
+): XmlProp[] {
+  const props = resourceMetadataProps({
+    filename: resource.filename,
+    etag: resource.etag,
+    byteLength: textEncoder.encode(resource.body).byteLength,
+  });
+  if (calendarData)
+    props.push(textProp(CALDAV, "calendar-data", resource.body));
+  return props;
+}
+function principalProperties(): XmlProp[] {
+  const hrefProp = (namespace: string, name: string, href: string) =>
+    xmlProp(namespace, name, `<D:href>${escapeXml(href)}</D:href>`);
+  return [
+    textProp(DAV, "displayname", "Cubby"),
+    hrefProp(DAV, "current-user-principal", `${CALDAV_BASE}/principals/me/`),
+    hrefProp(DAV, "principal-URL", `${CALDAV_BASE}/principals/me/`),
+    hrefProp(CALDAV, "calendar-home-set", `${CALDAV_BASE}/calendars/me/`),
   ];
 }
 function parseXml(body: string): Element {
@@ -516,7 +500,7 @@ async function requestBody(request: Request): Promise<string> {
 async function propfind(
   request: Request,
   target: CalDavTarget,
-  backend: CalDavBackend,
+  backend: CalDavHttpBackend,
   actorId: UserId,
 ): Promise<Response> {
   const depth = request.headers.get("depth") ?? "infinity";
@@ -539,37 +523,28 @@ async function propfind(
   )
     throw new CalDavError(400, "Invalid PROPFIND");
   const selection = root ? selectProperties(root) : ALL;
-  const entry = (href: string, props: Props) =>
+  const entry = (href: string, props: readonly XmlProp[]) =>
     propResponse(href, props, selection);
   switch (target.root) {
     case "base":
       return multistatus([
-        entry(hrefFor(), (document) => [
-          append(
-            element(document, DAV, "D:resourcetype"),
-            element(document, DAV, "D:collection"),
-          ),
+        entry(hrefFor(), [
+          xmlProp(DAV, "resourcetype", "<D:collection/>"),
           // Calendar.app requests home discovery directly on the account URL.
-          ...principalProperties(document),
+          ...principalProperties(),
         ]),
       ]);
     case "principal":
       return multistatus([
-        entry(`${CALDAV_BASE}/principals/me/`, (document) => [
-          ...principalProperties(document),
-          append(
-            element(document, DAV, "D:resourcetype"),
-            element(document, DAV, "D:principal"),
-          ),
+        entry(`${CALDAV_BASE}/principals/me/`, [
+          ...principalProperties(),
+          xmlProp(DAV, "resourcetype", "<D:principal/>"),
         ]),
       ]);
     case "home":
       return multistatus([
-        entry(`${CALDAV_BASE}/calendars/me/`, (document) => [
-          append(
-            element(document, DAV, "D:resourcetype"),
-            element(document, DAV, "D:collection"),
-          ),
+        entry(`${CALDAV_BASE}/calendars/me/`, [
+          xmlProp(DAV, "resourcetype", "<D:collection/>"),
         ]),
         ...(depth === "1"
           ? CALDAV_COLLECTION_NAMES.map((collection) =>
@@ -580,34 +555,57 @@ async function propfind(
             )
           : []),
       ]);
-    case "collection":
-      return multistatus([
+    case "collection": {
+      const entries = [
         entry(
           hrefFor(target.collection),
           collectionProps(target.collection, backend.ctag()),
         ),
-        ...(depth === "1"
-          ? (
-              await withTrace("caldav.lookup", async () =>
-                backend.list(target.collection, actorId),
-              )
-            ).map((resource) =>
-              entry(
-                hrefFor(target.collection, resource.filename),
-                resourceProps(resource),
-              ),
-            )
-          : []),
-      ]);
+      ];
+      if (depth === "1") {
+        const resources = await withTrace("caldav.lookup", async () =>
+          backend.listMetadata
+            ? backend.listMetadata(target.collection, actorId)
+            : backend.list(target.collection, actorId).map((resource) => ({
+                filename: resource.filename,
+                etag: resource.etag,
+                byteLength: textEncoder.encode(resource.body).byteLength,
+              })),
+        );
+        for (const resource of resources) {
+          entries.push(
+            entry(
+              hrefFor(target.collection, resource.filename),
+              resourceMetadataProps(resource),
+            ),
+          );
+        }
+      }
+      return multistatus(entries);
+    }
     case "resource": {
-      const resource = await withTrace("caldav.lookup", async () =>
-        backend.get(target.collection, target.filename, actorId),
-      );
+      const resource = await withTrace("caldav.lookup", async () => {
+        if (backend.getMetadata) {
+          return backend.getMetadata(
+            target.collection,
+            target.filename,
+            actorId,
+          );
+        }
+        const full = backend.get(target.collection, target.filename, actorId);
+        return full
+          ? {
+              filename: full.filename,
+              etag: full.etag,
+              byteLength: textEncoder.encode(full.body).byteLength,
+            }
+          : null;
+      });
       if (!resource) throw new CalDavError(404, "Resource does not exist");
       return multistatus([
         entry(
           hrefFor(target.collection, target.filename),
-          resourceProps(resource),
+          resourceMetadataProps(resource),
         ),
       ]);
     }
@@ -751,7 +749,7 @@ async function write(
 }
 /** The backend is DO-only; reads never open PostgreSQL. */
 export function createCalDavHandler(
-  backend: CalDavBackend,
+  backend: CalDavHttpBackend,
 ): (request: Request) => Promise<Response> {
   return async (request) => {
     try {

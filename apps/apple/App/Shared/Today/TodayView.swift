@@ -19,6 +19,18 @@ final class WorkHighlightsModel {
         self.error = error
     }
 
+    func apply(_ result: Result<AuditLogListOut, any Error>) {
+        switch result {
+        case .success(let page):
+            entries = page.entries
+            error = nil
+        case .failure(let error):
+            guard !error.isCancellation else { return }
+            self.error = error.userMessage
+            Diagnostics.report(error, context: "work.highlights")
+        }
+    }
+
     func refresh(client: CubbyClient) async {
         do {
             entries = try await client.auditHistory(limit: 6).entries
@@ -203,44 +215,41 @@ struct AuditChangeLines: View {
 }
 
 struct TodayView: View {
+    private enum SyncTrigger {
+        /// Initial mount or host change.
+        case initial
+        /// Routine 60-second foreground pulse (only fetches when the household day rolled over).
+        case pulse
+        /// Returning to `.active` (coalesced with an in-flight/just-finished launch sync).
+        case sceneActive
+        /// Explicit user pull-to-refresh or post-creation reload.
+        case explicit
+    }
+
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
     @State private var today: TodayModel?
     @State private var nutrition: MealNutritionModel?
     @State private var highlights = WorkHighlightsModel()
-    @State private var browseCounts = BrowseCountsModel()
     @State private var needsYou: TodayNeedsYouModel?
     @State private var trends: TodayTrendsModel?
     /// The host `today`, `nutrition`, `needsYou` and `trends` were built for.
     @State private var loadedHost: String?
     @State private var householdDay = HouseholdDay.string(for: .now)
     @State private var creation: TodayCreation?
+    @State private var activeSync: (host: String, day: String, task: Task<Void, Never>)?
+    @State private var lastSyncCompleted: (host: String, day: String, at: ContinuousClock.Instant)?
 
     var body: some View {
         Group {
             if let today {
-                let nutrition = nutrition
                 TodayContent(
                     dateText: displayDate,
                     today: today, nutrition: nutrition,
                     nutritionDay: householdDay,
-                    onRefresh: {
-                        async let changesRefresh: Void = highlights.refresh(client: model.client)
-                        async let countsRefresh: Void = browseCounts.load(
-                            client: model.client, host: model.host, force: true)
-                        async let needsYouRefresh: Void? = needsYou?.refresh()
-                        async let trendsRefresh: Void? = trends?.refresh(reloadCatalog: true)
-                        if let nutrition {
-                            async let todayRefresh: Void = today.refresh()
-                            async let nutritionRefresh: Void = nutrition.refresh()
-                            _ = await (todayRefresh, nutritionRefresh)
-                        } else {
-                            await today.refresh()
-                        }
-                        _ = await (changesRefresh, countsRefresh, needsYouRefresh, trendsRefresh)
-                    },
+                    onRefresh: { await synchronizeDay(trigger: .explicit) },
                     highlights: highlights,
-                    browseCounts: browseCounts,
+                    browseCounts: model.browseCounts,
                     needsYou: needsYou,
                     trends: trends,
                     onCreate: { creation = $0 }
@@ -286,7 +295,7 @@ struct TodayView: View {
                         ? ["due": .object(["start": .string(HouseholdDay.string(for: .now)), "end": .null])]
                         : [:])
             ) { _ in
-                Task { await synchronizeDay(forceRefresh: true) }
+                Task { await synchronizeDay(trigger: .explicit) }
             }
         }
         #if os(iOS)
@@ -308,50 +317,45 @@ struct TodayView: View {
             // refresh it only if the minute pulse would have. A new host starts clean.
             let hostChanged = loadedHost != model.host
             if hostChanged {
+                activeSync?.task.cancel()
+                activeSync = nil
+                lastSyncCompleted = nil
                 today = nil
                 nutrition = nil
                 needsYou = nil
                 trends = nil
                 loadedHost = model.host
             }
-            await synchronizeDay(forceRefresh: hostChanged)
+            await synchronizeDay(trigger: hostChanged ? .initial : .pulse)
             while !Task.isCancelled {
                 do {
                     try await Task.sleep(for: .seconds(60))
                 } catch {
                     return
                 }
-                await synchronizeDay()
+                await synchronizeDay(trigger: .pulse)
             }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 Task {
-                    await synchronizeDay(forceRefresh: true)
-                    await highlights.refresh(client: model.client)
+                    await synchronizeDay(trigger: .sceneActive)
                 }
             }
         }
         // Any write the app makes may settle or add a row; a task write also moves Next up.
+        // `AppModel.recordEntityMutation` already refreshes `model.browseCounts`.
         .onChange(of: model.entityMutationRevision) { _, _ in
             let tasksChanged = model.entityMutationKeys.contains(.task)
             Task {
                 async let report: Void? = needsYou?.refresh()
-                async let counts: Void = browseCounts.load(
-                    client: model.client, host: model.host, force: true)
                 if tasksChanged { await today?.refreshTasks() }
-                _ = await (report, counts)
+                _ = await report
             }
-        }
-        .task(id: model.host) {
-            await highlights.refresh(client: model.client)
-        }
-        .task(id: model.host) {
-            await browseCounts.load(client: model.client, host: model.host)
         }
         // Reconnects refresh Needs you only while the scene is active: a backgrounded app
         // (overnight, or a Mac left open) must not wake the database on every Wi-Fi flap.
-        // Returning to `.active` already refreshes through `synchronizeDay(forceRefresh:)`,
+        // Returning to `.active` already refreshes through `synchronizeDay(trigger: .sceneActive)`,
         // so a reconnect missed while inactive needs no pending replay.
         .task(id: scenePhase == .active ? model.host : nil) {
             guard scenePhase == .active else { return }
@@ -369,9 +373,12 @@ struct TodayView: View {
     }
 
     /// Keeps the visible day, nutrition query, and breakdown link on one household-day value.
-    /// The minute pulse handles an open foreground app; scene activation covers suspended time.
-    private func synchronizeDay(forceRefresh: Bool = false) async {
-        let currentDay = HouseholdDay.string(for: .now)
+    /// Coalesces overlapping launch triggers (`.task(id: model.host)` + `.onChange(of: scenePhase)`)
+    /// onto one in-flight `batch~` read, and reuses `CubbyClient`'s shared 15-minute
+    /// shared 15-minute `plot.catalog` cache on routine launches and activations.
+    private func synchronizeDay(trigger: SyncTrigger) async {
+        let now = Date.now
+        let currentDay = HouseholdDay.string(for: now)
         let dayChanged = currentDay != householdDay
         if dayChanged { householdDay = currentDay }
 
@@ -392,15 +399,89 @@ struct TodayView: View {
         }
         #if os(iOS)
             // The Home Screen pulse and delivery Live Activities follow Today's refreshes.
-            HouseholdPulseCoordinator.shared.refresh(force: forceRefresh)
+            HouseholdPulseCoordinator.shared.refresh(force: trigger != .pulse)
         #endif
-        guard dayChanged || forceRefresh, let today, let nutrition else { return }
-        async let todayRefresh: Void = today.refresh()
-        async let nutritionRefresh: Void = nutrition.refresh()
-        async let needsYouRefresh: Void? = needsYou?.refresh()
-        // A forced refresh (launch, a new host, returning to the app) re-reads Health access.
-        async let trendsRefresh: Void? = trends?.refresh(reloadCatalog: forceRefresh)
-        _ = await (todayRefresh, nutritionRefresh, needsYouRefresh, trendsRefresh)
+
+        guard dayChanged || trigger != .pulse,
+            let today, let nutrition, let needsYou, let trends
+        else { return }
+
+        let host = model.host
+        if trigger != .explicit, !dayChanged {
+            if let active = activeSync, active.host == host, active.day == currentDay {
+                await active.task.value
+                return
+            }
+            if trigger == .sceneActive,
+                let last = lastSyncCompleted,
+                last.host == host, last.day == currentDay,
+                ContinuousClock.now - last.at < .seconds(2)
+            {
+                return
+            }
+        }
+
+        let client = model.client
+        let calendarDay = CalendarDays.householdToday(now)
+        let reloadCatalog = trigger == .explicit
+        let includeCounts = trigger == .explicit || model.browseCounts.needsLoad(for: host)
+        let highlights = self.highlights
+        let browseCounts = model.browseCounts
+
+        let task = Task { @MainActor in
+            let includePlotCatalog: Bool
+            if reloadCatalog {
+                includePlotCatalog = true
+            } else {
+                includePlotCatalog = !(await client.hasFreshPlotCatalog(HealthScope()))
+            }
+            async let mealsRefresh: Void = today.refreshMeals()
+            let batchOutcome: Result<TodayBatchResult, any Error>
+            do {
+                batchOutcome = .success(
+                    try await client.fetchTodayBatch(
+                        day: currentDay,
+                        calendarDay: calendarDay,
+                        includeCounts: includeCounts,
+                        includePlotCatalog: includePlotCatalog))
+            } catch {
+                batchOutcome = .failure(error)
+            }
+
+            guard !Task.isCancelled else { return }
+            switch batchOutcome {
+            case .success(let batch):
+                today.applyBatched(
+                    tasks: batch.tasks, events: batch.events, calendarDay: calendarDay)
+                nutrition.apply(batch.nutrition)
+                needsYou.apply(batch.needsYou)
+                highlights.apply(batch.highlights)
+                if let countsOutcome = batch.counts {
+                    browseCounts.apply(countsOutcome, host: host)
+                }
+            case .failure(let error):
+                guard !error.isCancellation else { return }
+                today.applyBatched(
+                    tasks: .failure(error), events: .failure(error), calendarDay: calendarDay)
+                nutrition.apply(.failure(error))
+                needsYou.apply(.failure(error))
+                highlights.apply(.failure(error))
+                if includeCounts {
+                    browseCounts.apply(.failure(error), host: host)
+                }
+            }
+
+            // `fetchTodayBatch` already seeded `plotCatalogCache` when `plot.catalog` ran, so
+            // `trends.refresh(reloadCatalog: false)` proceeds directly to `plot.query`.
+            async let trendsRefresh: Void = trends.refresh(reloadCatalog: false, now: now)
+            _ = await (mealsRefresh, trendsRefresh)
+        }
+        activeSync = (host, currentDay, task)
+        await task.value
+        if activeSync?.task == task {
+            activeSync = nil
+            lastSyncCompleted = (host, currentDay, ContinuousClock.now)
+        }
     }
 }
 
@@ -913,8 +994,9 @@ extension View {
                 TodayGroupHeader(title: section.rawValue) { EmptyView() }
                 SheetCard(padding: 0, spacing: 0) {
                     Group(subviews: content) { rows in
-                        ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                            if index > 0 { SheetCardDivider() }
+                        let firstID = rows.first?.id
+                        ForEach(rows) { row in
+                            if row.id != firstID { SheetCardDivider() }
                             row
                                 .padding(.horizontal, CubbyTokens.Space.md)
                                 .padding(.vertical, CubbyTokens.Space.xs)
@@ -949,8 +1031,9 @@ extension View {
                 }
                 VStack(alignment: .leading, spacing: 0) {
                     Group(subviews: content) { rows in
-                        ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                            if index > 0 { Divider() }
+                        let firstID = rows.first?.id
+                        ForEach(rows) { row in
+                            if row.id != firstID { Divider() }
                             row.padding(.vertical, CubbyTokens.Space.xs)
                         }
                     }

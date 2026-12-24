@@ -328,6 +328,7 @@ describe("expense projection sweep and rebuild scope", () => {
     ids: readonly ExpenseId[],
     size: number,
     cursor: PageJson | null = null,
+    { allChanged = true }: { allChanged?: boolean } = {},
   ) => {
     const computes = computesWithPages(size);
     let afterId = "";
@@ -343,9 +344,14 @@ describe("expense projection sweep and rebuild scope", () => {
         cursor,
       );
       const after = await storedIds(table);
-      expect(await writtenIds(table)).toEqual(
-        page.filter((id) => after.has(id)),
-      );
+      const pageStored = page.filter((id) => after.has(id));
+      const written = await writtenIds(table);
+      if (allChanged) {
+        expect(written).toEqual(pageStored);
+      } else {
+        // Diff-before-write skips unchanged rows, so every written ID must stay within the page.
+        expect(written.filter((id) => !pageStored.includes(id))).toEqual([]);
+      }
       // No live expense outside the page loses rows, even for a moment.
       expect(
         ids.filter(
@@ -481,6 +487,7 @@ describe("expense projection sweep and rebuild scope", () => {
     const { ids, mixedLines } = await seed();
     await drainFixtureDerivedWrites(ctx.db);
     await refreshExpanding(ids);
+    await corruptStores(ids);
     // Linked mail has no write capture, so siblings that earlier pages passed
     // rely on this page.
     const last = [...mixedLines].sort().at(-1)!;
@@ -519,7 +526,8 @@ describe("expense projection sweep and rebuild scope", () => {
       expect((await storedIds(table)).has(mixedItem)).toBe(true);
 
     const live = ids.filter((id) => id !== mixedItem);
-    for (const store of stores) await sweep(store, live, 2);
+    for (const store of stores)
+      await sweep(store, live, 2, null, { allChanged: false });
 
     for (const { table } of stores)
       expect((await storedIds(table)).has(mixedItem)).toBe(false);
@@ -534,11 +542,12 @@ describe("expense projection sweep and rebuild scope", () => {
   });
 
   it("still updates siblings when a targeted refresh names one expense", async () => {
-    const { ids, mixedItem, mixedLines } = await seed();
+    const { ids, mixedItem, mixedTax, mixedLines } = await seed();
     await drainFixtureDerivedWrites(ctx.db);
     await refreshExpanding(ids);
 
-    // A publisher that says nothing about its pass expands.
+    // A publisher that says nothing about its pass expands to repair every corrupted sibling.
+    await corruptStores(ids);
     for (const { table, sink } of stores) {
       await stamp(table);
       await sink.publish(
@@ -550,14 +559,19 @@ describe("expense projection sweep and rebuild scope", () => {
       expect(await writtenIds(table)).toEqual([...mixedLines].sort());
     }
 
+    await refreshExpanding(ids);
     await getDb(ctx.db)
       .update(expense)
       .set({ cost: moneyToMinor(75) })
       .where(eq(expense.id, mixedItem));
     for (const { table } of stores) await stamp(table);
     await drainFixtureDerivedWrites(ctx.db);
-    for (const { table } of stores)
-      expect(await writtenIds(table)).toEqual([...mixedLines].sort());
+    // Diff-before-write touches only changed rows within the purchase's siblings.
+    const writtenShares = await writtenIds(expenseShare);
+    expect(writtenShares).toContain(mixedItem);
+    expect(writtenShares).toContain(mixedTax);
+    expect(writtenShares.filter((id) => !mixedLines.includes(id))).toEqual([]);
+    expect(await writtenIds(expenseContribution)).toEqual([mixedItem]);
     const drained = await readStores();
     expect(drained).toEqual(await refreshExpanding(ids));
     await expectReadersMatchLive(ids);

@@ -18,7 +18,11 @@ import {
   type ReleaseManifest,
   type ReleaseShardLine,
 } from "../../release";
-import { MAX_SHARD_ATTEMPTS, UsdaReleaseStore } from "../repo/store";
+import {
+  FTS_CANDIDATE_LIMIT,
+  MAX_SHARD_ATTEMPTS,
+  UsdaReleaseStore,
+} from "../repo/store";
 import { usdaReleaseObjectName } from "../service/client";
 import type { UsdaReleaseRpc } from "./rpc";
 
@@ -516,5 +520,42 @@ describe("USDA release Durable Object", () => {
       foodsByDataType: { sr_legacy_food: 1, branded_food: 1 },
       supersededCount: 1,
     });
+  });
+
+  it("bounds broad FTS5 searches to FTS_CANDIDATE_LIMIT and preserves non-zero count when paging past the end", async () => {
+    const total = FTS_CANDIDATE_LIMIT + 25;
+    const lines = Array.from({ length: total }, (_, i) =>
+      current({
+        fdc_id: 20_000 + i,
+        description:
+          i === total - 1
+            ? "Lentil"
+            : `Lentil blend synthetic variety ${String(i).padStart(4, "0")}`,
+      }),
+    );
+    const { stub } = await readyRelease(lines, 100);
+
+    const first = await stub.search({
+      nameFilter: "lentil",
+      orderBy: "relevance",
+      direction: "asc",
+      pageIndex: 0,
+      pageSize: 5,
+    });
+    expect(first.count).toBe(FTS_CANDIDATE_LIMIT);
+    expect(first.data).toHaveLength(5);
+    expect(first.data[0]?.foodInfo.description).toBe("Lentil");
+
+    // Paging past the end returns an empty page with the bounded candidate
+    // count rather than falling back as an AND miss.
+    const pastEnd = await stub.search({
+      nameFilter: "lentil",
+      orderBy: "relevance",
+      direction: "asc",
+      pageIndex: 100,
+      pageSize: 10,
+    });
+    expect(pastEnd.data).toEqual([]);
+    expect(pastEnd.count).toBe(FTS_CANDIDATE_LIMIT);
   });
 });

@@ -7,7 +7,12 @@
  * it would write, its entry or a correction naming it has changed since.
  */
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
-import type { ProductId, RunId, VendorId } from "@cubby/schemas/identifiers";
+import {
+  vendorId as vendorIdSchema,
+  type ProductId,
+  type RunId,
+  type VendorId,
+} from "@cubby/schemas/identifiers";
 import type { ProductGroupFactKey } from "@cubby/schemas/product-group";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { partition } from "es-toolkit";
@@ -415,6 +420,51 @@ function brandSets(
  * and writes nothing but the model's `Answer`s, so applying the same page asks
  * nothing new.
  */
+/**
+ * Load only the brands needed for a targeted regrouping call. Unfiltered
+ * catalog sweeps still load all branded Products because `remaining` and
+ * `nextAfterBrandId` count every remaining brand's candidate sets in JS.
+ */
+async function loadRegroupInputs(
+  db: Database,
+  input: {
+    brandIds?: readonly string[];
+    productIds?: readonly ProductId[];
+    afterBrandId?: VendorId;
+  },
+): Promise<GroupInput[]> {
+  if (input.brandIds) {
+    const brandIds = [
+      ...new Set(
+        input.brandIds.flatMap((id) => {
+          const parsed = vendorIdSchema.safeParse(id);
+          return parsed.success &&
+            (!input.afterBrandId || parsed.data > input.afterBrandId)
+            ? [parsed.data]
+            : [];
+        }),
+      ),
+    ];
+    return brandIds.length ? loadBrandInputs(db, brandIds) : [];
+  }
+  if (input.productIds) {
+    if (!input.productIds.length) return [];
+    const targetRows = await loadGroupInputs(db, input.productIds);
+    const brandIds = [
+      ...new Set(
+        targetRows.flatMap((row) =>
+          row.brandId &&
+          (!input.afterBrandId || row.brandId > input.afterBrandId)
+            ? [row.brandId]
+            : [],
+        ),
+      ),
+    ];
+    return brandIds.length ? loadBrandInputs(db, brandIds) : [];
+  }
+  return loadAllGroupInputs(db);
+}
+
 export async function regroupProducts(
   db: Database,
   actor: ActorContext,
@@ -429,7 +479,7 @@ export async function regroupProducts(
 ): Promise<RegroupPage> {
   const corrections = await loadGroupCorrections(db);
   const brands = new Map<VendorId, GroupInput[]>();
-  for (const row of await loadAllGroupInputs(db))
+  for (const row of await loadRegroupInputs(db, input))
     if (row.brandId)
       brands.set(row.brandId, [...(brands.get(row.brandId) ?? []), row]);
   const wantedBrands = input.brandIds && new Set(input.brandIds);

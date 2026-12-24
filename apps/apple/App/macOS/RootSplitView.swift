@@ -66,23 +66,20 @@ struct RootSplitView: View {
         .toolbar {
             if usesContentColumn {
                 ToolbarItem {
-                    Button(
-                        detailVisible ? "Hide Detail" : "Show Detail",
-                        systemImage: CubbyIcon.inspector.systemName
-                    ) {
-                        detailVisible.toggle()
-                    }
-                    .help("Show or hide detail (⌥⌘D)")
+                    RootDetailToggleToolbarButton(detailVisible: $detailVisible)
                 }
             }
             ToolbarItem {
-                Button("Refresh", systemImage: CubbyIcon.refresh.systemName) { refresh.refresh() }
-                    .disabled(!refresh.isEnabled)
-                    .help("Refresh (⌘R)")
+                RootRefreshToolbarButton(refresh: refresh)
+            }
+        }
+        .background {
+            RootRefreshFocusedValue(refresh: refresh)
+            if didRestoreSection, isBrowser, let browsing {
+                FirstRecordSelectionObserver(browsing: browsing)
             }
         }
         .environment(\.sceneRefresh, refresh)
-        .focusedSceneValue(\.nativeRefresh, refresh.action)
         .focusedSceneValue(
             \.detailVisibility,
             DetailVisibilityAction(
@@ -123,7 +120,6 @@ struct RootSplitView: View {
             {
                 columnVisibility = visibility
             }
-            selectFirstRecord()
         }
         .onChange(of: model.navigator.section) { _, value in storedSection = value.rawValue }
         .onChange(of: model.navigator.restoration) { _, value in
@@ -142,35 +138,9 @@ struct RootSplitView: View {
                 columnVisibility = .doubleColumn
             }
         }
-        .onChange(of: visibleRecords, initial: true) { _, _ in selectFirstRecord() }
-        .onChange(of: model.navigator.macDestination) { _, _ in selectFirstRecord() }
     }
 
     private var usesContentColumn: Bool { isBrowser || model.navigator.section == .activity }
-
-    private var visibleRecords: [RecordSelection] {
-        guard let browsing else { return [] }
-        if model.navigator.section == .search {
-            switch browsing.search.phase {
-            case .results(let groups):
-                return groups.flatMap { group in
-                    group.hits.map { RecordSelection(key: group.key, id: $0.id) }
-                }
-            case .idle:
-                return browsing.search.recents.map { RecordSelection(key: $0.key, id: $0.row.id) }
-            default: return []
-            }
-        }
-        guard model.navigator.section == .browse, let key = model.navigator.browseKey else { return [] }
-        let list = browsing.list(for: key)
-        let rows = list.isSearching ? list.searchModel?.rows ?? [] : list.rows
-        return rows.map { RecordSelection(key: key, id: $0.id) }
-    }
-
-    private func selectFirstRecord() {
-        guard didRestoreSection, isBrowser else { return }
-        model.navigator.selectFirstRecordIfNeeded(visibleRecords, in: model.navigator.section)
-    }
 
     private var sidebar: some View {
         List(
@@ -276,12 +246,7 @@ struct RootSplitView: View {
                     .foregroundStyle(domain.map { AppDomain($0).color } ?? .secondary)
             }
             Spacer(minLength: 4)
-            if destination.nativeDestination == .section(.activity), model.needsYouCount > 0 {
-                LiveCountBadge(count: model.needsYouCount, attention: true)
-                    .help("Needs you")
-            } else if let entity = destination.entity, let count = model.browseCounts.count(for: entity) {
-                NativeCountBadge(count: count)
-            }
+            SidebarRowBadge(destination: destination)
             if destination.nativeDestination == nil {
                 Image(.open)
                     .foregroundStyle(.secondary)
@@ -528,8 +493,12 @@ private struct DispatchStatusCard: View {
         .accessibilityIdentifier("sidebar.dispatch")
         // Refresh on host switch, local mutations, and window focus — never poll on a
         // background timer, so an idle Mac app cannot keep a scale-to-zero database awake.
+        // Skip while Today is visible: TodayView owns and updates `model.needsYouCount` via its
+        // batched launch/activation sync, avoiding a duplicate `machinery.needsYou` POST.
         .task(id: refreshKey) {
-            guard scenePhase == .active, controlActiveState == .key else { return }
+            guard scenePhase == .active, controlActiveState == .key,
+                model.navigator.section != .today
+            else { return }
             if let page = try? await model.client.todayNeedsYou() {
                 model.needsYouCount = page.badgeCount
             }
@@ -537,7 +506,7 @@ private struct DispatchStatusCard: View {
     }
 
     private var refreshKey: String {
-        "\(model.host)-\(model.entityMutationRevision)-\(scenePhase == .active)-\(controlActiveState == .key)"
+        "\(model.host)-\(model.entityMutationRevision)-\(scenePhase == .active)-\(controlActiveState == .key)-\(model.navigator.section == .today)"
     }
 
     private func statusLine(_ working: [BackgroundActivity]) -> String {
@@ -546,5 +515,97 @@ private struct DispatchStatusCard: View {
         case 1: working[0].title
         default: "\(working.count) running"
         }
+    }
+}
+
+/// Isolated toolbar toggle so `detailVisible` updates only this item instead of re-evaluating
+/// `RootSplitView.body` and rebuilding the macOS `NSToolbar` (CUBBY-APPLE-3E).
+private struct RootDetailToggleToolbarButton: View {
+    @Binding var detailVisible: Bool
+
+    var body: some View {
+        Button {
+            detailVisible.toggle()
+        } label: {
+            Label(detailVisible ? "Hide Detail" : "Show Detail", icon: .inspector)
+        }
+        .help("Show or hide detail (⌥⌘D)")
+    }
+}
+
+/// Isolated toolbar button so `SceneRefresh` membership/running ticks never invalidate
+/// `RootSplitView.body` or trigger `NSToolbarView` re-layout on every navigation (CUBBY-APPLE-3E).
+private struct RootRefreshToolbarButton: View {
+    let refresh: SceneRefresh
+
+    var body: some View {
+        Button {
+            refresh.refresh()
+        } label: {
+            Label("Refresh", icon: .refresh)
+        }
+        .disabled(!refresh.isEnabled)
+        .help("Refresh (⌘R)")
+    }
+}
+
+/// Keeps `focusedSceneValue(\.nativeRefresh, ...)` scoped off `RootSplitView.body`.
+private struct RootRefreshFocusedValue: View {
+    let refresh: SceneRefresh
+
+    var body: some View {
+        Color.clear
+            .focusedSceneValue(\.nativeRefresh, refresh.action)
+    }
+}
+
+/// Isolated sidebar badge so `browseCounts` and `needsYouCount` updates re-render only the
+/// affected row badge, never `RootSplitView.body` or its `.toolbar` (CUBBY-APPLE-3E).
+private struct SidebarRowBadge: View {
+    let destination: SidebarManifest.Destination
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if destination.nativeDestination == .section(.activity), model.needsYouCount > 0 {
+            LiveCountBadge(count: model.needsYouCount, attention: true)
+                .help("Needs you")
+        } else if let entity = destination.entity, let count = model.browseCounts.count(for: entity) {
+            NativeCountBadge(count: count)
+        }
+    }
+}
+
+/// Isolated observer for auto-selecting the first record in Browse/Search so list pagination and
+/// search updates never re-evaluate `RootSplitView.body` or its `.toolbar` (CUBBY-APPLE-3E).
+private struct FirstRecordSelectionObserver: View {
+    let browsing: NativeBrowserSession
+    @Environment(AppModel.self) private var model
+
+    private var visibleRecords: [RecordSelection] {
+        if model.navigator.section == .search {
+            switch browsing.search.phase {
+            case .results(let groups):
+                return groups.flatMap { group in
+                    group.hits.map { RecordSelection(key: group.key, id: $0.id) }
+                }
+            case .idle:
+                return browsing.search.recents.map { RecordSelection(key: $0.key, id: $0.row.id) }
+            default: return []
+            }
+        }
+        guard model.navigator.section == .browse, let key = model.navigator.browseKey else { return [] }
+        let list = browsing.list(for: key)
+        let rows = list.isSearching ? list.searchModel?.rows ?? [] : list.rows
+        return rows.map { RecordSelection(key: key, id: $0.id) }
+    }
+
+    var body: some View {
+        Color.clear
+            .onChange(of: visibleRecords, initial: true) { _, records in
+                model.navigator.selectFirstRecordIfNeeded(records, in: model.navigator.section)
+            }
+            .onChange(of: model.navigator.macDestination) { _, _ in
+                model.navigator.selectFirstRecordIfNeeded(visibleRecords, in: model.navigator.section)
+            }
     }
 }

@@ -1,0 +1,64 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "3c6ef6cd-b9f5-4580-b488-8befe28bd8f0",
+  "prevIds": [
+    "a46a2299-651c-405b-acaa-eb9461184d67"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ShipmentObservationCapture",
+        "ShipmentObservationCapture_capture_observation_idx"
+      ],
+      "writes": [
+        "s|idx|public.ShipmentObservationCapture_capture_observation_idx",
+        "n|idx|public.ShipmentObservationCapture_capture_observation_idx",
+        "e|idx|public.ShipmentObservationCapture_capture_observation_idx",
+        "n|rel|public.ShipmentObservationCapture_capture_observation_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservationCapture",
+        "n|sch|public",
+        "n|col|public.ShipmentObservationCapture.captureId",
+        "n|col|public.ShipmentObservationCapture.observationId"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentObservationCapture",
+        "name": "ShipmentObservationCapture_capture_observation_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "captureId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "observationId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

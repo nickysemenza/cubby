@@ -25,9 +25,10 @@ import {
   type ShipmentEvidenceSource,
 } from "@cubby/schemas/shipment-evidence";
 import type { ExtractedCaptureEvidence } from "@cubby/schemas/shipment-evidence";
-import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
 import {
   SHIPMENT_IDENTITY_PERIOD_DAYS,
+  USPS_TRACKING_NUMBER_PATTERN,
+  shipmentPurpose,
   shipmentTrackingComparisonKey,
   shipmentTrackingIdentityNumber,
 } from "@cubby/schemas/shipment-fields";
@@ -577,6 +578,43 @@ async function findTrackingLinkedPurchases(
 }
 
 /**
+ * Prefilters `"EmailTrackingRef"` for a canonical tracking identity number
+ * (`shipmentTrackingIdentityNumber`). Returns `null` when the alphanumeric
+ * comparison key is shorter than 8 characters (not stored in `EmailTrackingRef`).
+ *
+ * Uses separate `UNION` branches for the exact key and (for USPS numbers only)
+ * legacy `420`-prefixed rows so PostgreSQL can keep both on
+ * `EmailTrackingRef_number_email_idx` as Index-Only Scans. Callers must still
+ * union `"Email"."structuredSignals"->'resolvedTracking'` (not mirrored in
+ * `EmailTrackingRef`) and re-apply all exact `"Email"` predicates (carrier,
+ * order, ownership, window) because `EmailTrackingRef` collapses carriers with
+ * `min(carrier)` and strips punctuation.
+ */
+export function carrierOnlyEmailTrackingRefBranchSql(
+  trackingIdentityNumber: string,
+): SQL | null {
+  const refNumber = shipmentTrackingComparisonKey(trackingIdentityNumber);
+  if (refNumber.length < 8) return null;
+  const exactBranch = sql`
+    SELECT tr."emailId" AS id
+    FROM "EmailTrackingRef" tr
+    WHERE tr."normalizedNumber" = ${refNumber}::text
+  `;
+  if (!USPS_TRACKING_NUMBER_PATTERN.test(refNumber)) {
+    return exactBranch;
+  }
+  return sql`
+    ${exactBranch}
+    UNION
+    SELECT tr."emailId" AS id
+    FROM "EmailTrackingRef" tr
+    WHERE tr."normalizedNumber" >= '420'
+      AND tr."normalizedNumber" < '421'
+      AND ${shipmentTrackingComparisonKeySql(sql`tr."normalizedNumber"`)} = ${refNumber}::text
+  `;
+}
+
+/**
  * An address notification can establish a parcel, while a merchant Email
  * directly bound to its buyer's Purchase establishes ownership. Match one
  * primary number and require the Email and parcel to fit one identity period.
@@ -601,28 +639,73 @@ async function resolveCarrierOnlyPurchase(
     ? carrierFamilyName(input.carrierName)
     : null;
   const receivedDay = sql`("Email"."receivedAt" AT TIME ZONE 'UTC' AT TIME ZONE 'America/Los_Angeles')::date`;
+  const trackingRefBranch = carrierOnlyEmailTrackingRefBranchSql(number);
+  const candidatesCte = trackingRefBranch
+    ? sql`
+      candidate_ids AS MATERIALIZED (
+        ${trackingRefBranch}
+        UNION
+        SELECT e.id
+        FROM shipment_window w
+        JOIN "Email" e
+          ON e."receivedAt" >= w.received_from
+          AND e."receivedAt" < w.received_to
+        WHERE ${notDeleted("e")}
+          AND e."mailKeysChecksum" = e.checksum
+          AND e."structuredSignals" IS NOT NULL
+          AND e."structuredSignals" ? 'resolvedTracking'
+          AND e."structuredSignals"->'resolvedTracking' @> jsonb_build_array(jsonb_build_object('number', ${number}::text))
+      ),
+      candidates AS MATERIALIZED (
+        SELECT "Email".id, "Email"."ledgerPartyId",
+          coalesce("Email"."trackingKeys", '[]'::jsonb) || coalesce("Email"."structuredSignals"->'resolvedTracking', '[]'::jsonb) AS "trackingKeys",
+          w.first_day, w.last_day, ${receivedDay} AS received_day
+        FROM candidate_ids c
+        CROSS JOIN shipment_window w
+        JOIN "Email" ON "Email".id = c.id
+        WHERE "Email"."receivedAt" >= w.received_from
+          AND "Email"."receivedAt" < w.received_to
+          AND ${notDeleted("Email")}
+          AND "Email"."mailKeysChecksum" = "Email".checksum
+          AND "Email"."structuredSignals"->>'carrierFeed' IS NULL
+          AND NOT ${isNotificationSenderSql(sql`"Email"`)}
+          AND ("Email"."trackingKeys" @> jsonb_build_array(jsonb_build_object('number', ${number}::text))
+            OR "Email"."structuredSignals"->'resolvedTracking' @> jsonb_build_array(jsonb_build_object('number', ${number}::text)))
+      )
+    `
+    : sql`
+      candidates AS MATERIALIZED (
+        SELECT "Email".id, "Email"."ledgerPartyId",
+          coalesce("Email"."trackingKeys", '[]'::jsonb) || coalesce("Email"."structuredSignals"->'resolvedTracking', '[]'::jsonb) AS "trackingKeys",
+          w.first_day, w.last_day, ${receivedDay} AS received_day
+        FROM shipment_window w
+        JOIN "Email"
+          ON "Email"."receivedAt" >= w.received_from
+          AND "Email"."receivedAt" < w.received_to
+        WHERE ${notDeleted("Email")}
+          AND "Email"."mailKeysChecksum" = "Email".checksum
+          AND "Email"."structuredSignals"->>'carrierFeed' IS NULL
+          AND NOT ${isNotificationSenderSql(sql`"Email"`)}
+          AND ("Email"."trackingKeys" @> jsonb_build_array(jsonb_build_object('number', ${number}::text))
+            OR "Email"."structuredSignals"->'resolvedTracking' @> jsonb_build_array(jsonb_build_object('number', ${number}::text)))
+      )
+    `;
   const rows = await repositoryQueries(db).execute<{
     purchaseId: string;
     outgoing: boolean;
     compatible: boolean;
   }>(sql`
-    WITH candidates AS MATERIALIZED (
-      SELECT "Email".id, "Email"."ledgerPartyId",
-        coalesce("Email"."trackingKeys", '[]'::jsonb) || coalesce("Email"."structuredSignals"->'resolvedTracking', '[]'::jsonb) AS "trackingKeys",
-        w.first_day, w.last_day, ${receivedDay} AS received_day
+    WITH shipment_window AS MATERIALIZED (
+      SELECT
+        first_day,
+        last_day,
+        ((last_day - ${SHIPMENT_IDENTITY_PERIOD_DAYS}::int)::timestamp
+          AT TIME ZONE 'America/Los_Angeles' AT TIME ZONE 'UTC') AS received_from,
+        ((first_day + ${SHIPMENT_IDENTITY_PERIOD_DAYS + 1}::int)::timestamp
+          AT TIME ZONE 'America/Los_Angeles' AT TIME ZONE 'UTC') AS received_to
       FROM ${shipmentIdentityWindowSql(sql`${input.shipmentId}::uuid`)} w
-      JOIN "Email"
-        ON "Email"."receivedAt" >= ((w.last_day - ${SHIPMENT_IDENTITY_PERIOD_DAYS}::int)::timestamp
-          AT TIME ZONE 'America/Los_Angeles' AT TIME ZONE 'UTC')
-        AND "Email"."receivedAt" < ((w.first_day + ${SHIPMENT_IDENTITY_PERIOD_DAYS + 1}::int)::timestamp
-          AT TIME ZONE 'America/Los_Angeles' AT TIME ZONE 'UTC')
-      WHERE ${notDeleted("Email")}
-        AND "Email"."mailKeysChecksum" = "Email".checksum
-        AND "Email"."structuredSignals"->>'carrierFeed' IS NULL
-        AND NOT ${isNotificationSenderSql(sql`"Email"`)}
-        AND ("Email"."trackingKeys" @> jsonb_build_array(jsonb_build_object('number', ${number}::text))
-          OR "Email"."structuredSignals"->'resolvedTracking' @> jsonb_build_array(jsonb_build_object('number', ${number}::text)))
-    ), receipts AS (
+    ),
+    ${candidatesCte}, receipts AS (
     SELECT p.id AS "purchaseId", count(DISTINCT "Email".id) AS matched,
       bool_and(coalesce(${purchaseOwnerMatchesPartySql({
         purchaserOverrideId: sql`p."purchaserOverrideId"`,
@@ -714,7 +797,7 @@ async function resolveCarrierOnlyPurchase(
       JOIN "Purchase" p ON p.id = "SourceOrderObservation"."purchaseId" AND p."vendorId" = "SourceOrderObservation"."vendorId" AND ${notDeleted("p")}
       JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
       LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
-      CROSS JOIN ${shipmentIdentityWindowSql(sql`${input.shipmentId}::uuid`)} w
+      CROSS JOIN shipment_window w
       WHERE "SourceOrderObservation"."sourceKind" = ${importSourceKind.enum.vendor_export} AND "SourceOrderObservation"."ledgerPartyId" = ${input.mirrorOwner}::uuid
         AND ${purchaseOwnerMatchesPartySql({
           purchaserOverrideId: sql`p."purchaserOverrideId"`,

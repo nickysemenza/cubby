@@ -21,7 +21,6 @@ import {
   activeMoneyLockOwner,
   instrumentTransactionForMoneyLock,
   MoneyLockUpgradeError,
-  noteDirectMoneyLockHold,
   readDirectMoneyLockEntry,
   readMoneyLockParent,
   reserveMoneyLockHold,
@@ -195,21 +194,6 @@ export function repositoryMoneyLockEntry(
     client = parent ? repositoryQueries(parent) : undefined;
   }
   return undefined;
-}
-
-/** The money lock this handle's transaction (or an ancestor) already holds. */
-export function repositoryMoneyLockHold(
-  db: MoneyLockHandle,
-): MoneyLockHold | undefined {
-  return repositoryMoneyLockEntry(db)?.hold;
-}
-
-/** Record what the handle's own transaction now holds; pool handles hold nothing. */
-export function repositoryNoteMoneyLockHold(
-  db: MoneyLockHandle,
-  hold: MoneyLockHold,
-): void {
-  noteDirectMoneyLockHold(moneyLockClient(db), hold);
 }
 
 /** Synchronously reserve a money lock hold before issuing its SQL lock query. */

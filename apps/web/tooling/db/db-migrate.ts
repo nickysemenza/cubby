@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 
+import { entitySchema } from "@cubby/schemas/entity-core";
 import { expenseBeneficiaryEvidence } from "@cubby/schemas/expense-beneficiaries";
 import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
@@ -919,14 +920,16 @@ export async function refreshSearchedSpend(
       FROM "SearchDocument" d
       JOIN "Purchase" r ON r.id = d."entityId" AND r."deletedAt" IS NULL
       LEFT JOIN (SELECT "purchaseId" AS id, sum("costMinor") AS cents FROM line GROUP BY 1) t ON t.id = d."entityId"
-      WHERE d."deletedAt" IS NULL
+      WHERE d."entityKind" = ${entitySchema.enum.purchase}
+        AND d."deletedAt" IS NULL
         AND round(${shown("expenseTotal")} * 100) <> coalesce(t.cents, 0)
       UNION
       SELECT 'table:Vendor', d."entityId"
       FROM "SearchDocument" d
       JOIN "Vendor" r ON r.id = d."entityId" AND r."deletedAt" IS NULL
       LEFT JOIN (SELECT "vendorId" AS id, sum("costMinor") AS cents FROM line GROUP BY 1) t ON t.id = d."entityId"
-      WHERE d."deletedAt" IS NULL
+      WHERE d."entityKind" = ${entitySchema.enum.vendor}
+        AND d."deletedAt" IS NULL
         AND round(${shown("spend")} * 100) <> coalesce(t.cents, 0)
       UNION
       SELECT 'table:Vendor', s."vendorId"
