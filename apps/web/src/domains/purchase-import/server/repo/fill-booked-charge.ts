@@ -12,7 +12,10 @@ import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq, gt, inArray, isNull, notExists, sql } from "drizzle-orm";
 
 import { emailLinkDecisionsReadForEmail } from "~/domains/email/server/repo/email-decision-sql";
-import { memberChosenCharge } from "~/domains/email/server/repo/email-purchase-decision";
+import {
+  chargesNotOfOrder,
+  memberChosenCharge,
+} from "~/domains/email/server/repo/email-purchase-decision";
 import { updateExpenses } from "~/domains/expense/server/repo/crud";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import type {
@@ -111,7 +114,11 @@ export async function mailFillsBooked(
 }
 
 /** What a mail without a total says about its order's charge. */
-type UnpricedCharge = { nothingDue: boolean; chargedFrom: string | null };
+type UnpricedCharge = {
+  orderKey: string;
+  nothingDue: boolean;
+  chargedFrom: string | null;
+};
 
 /** The booked charges near a mail that its member did not decide on yet, none
  * from before `chargedFrom`, and none at all if the mail prints nothing due. */
@@ -137,7 +144,11 @@ export async function undecidedCharges(
     .from(decided)
     .innerJoin(purchase, eq(purchase.id, decided.purchaseId))
     .where(and(eq(decided.active, true), eq(decided.authority, "member")));
-  return charges.filter(({ id }) => !choices.some(({ code }) => code === id));
+  const settled = new Set<string>([
+    ...choices.map(({ code }) => code),
+    ...(unpriced ? await chargesNotOfOrder(tx, unpriced.orderKey) : []),
+  ]);
+  return charges.filter(({ id }) => !settled.has(id));
 }
 
 /**
