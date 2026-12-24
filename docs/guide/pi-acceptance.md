@@ -904,7 +904,7 @@ enough to dispute an address. Every later mail from it then asked a member for
 the Vendor. The claim now names the store the address is mapped to when that
 store has at least 9 in 10 of the address's accepted mails, and the mail prints
 its name. Any trace of another store the address wrote for, also in hidden text,
-a link or an address, still asks. Links that need no Pi keep the proof by address
+a coded link or an address, still asks. Links that need no Pi keep the proof by address
 alone. The address stays disputed, and
 search, payment notices and learning treat it as before. The write check already
 holds a Run to the Vendor its claim names. The tools, prompt and model are the
@@ -922,7 +922,8 @@ waits is not read again by itself when its sender becomes provable.
 rule. A mail for one that prints only the mapped store's name is booked there. A
 store named with a common word counts as printed where the word means something
 else, and so does a name inside quoted text. Both still need the 9 in 10 share
-and no trace of another store.
+and no trace of another store. Another store named only in a picture, a base64
+link or behind a redirect service leaves no trace.
 
 ### A marketplace order that names a shop · J1, G1
 

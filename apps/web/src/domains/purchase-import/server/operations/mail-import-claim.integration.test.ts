@@ -388,10 +388,20 @@ describe("Mail import claim", () => {
       [ours, "Write to help@lumora-pantry.example"],
       [ours, "https://shop.example/?store=Lumora%20Pantry"],
       [ours, "https://shop.example/?store=Lumora+Pantry"],
+      ...["%2520", "%252520", "%2526%2520"].map(
+        (space) =>
+          [
+            ours,
+            `100% off https://t.example/?next=https%3A%2F%2Fshop.example%2FLumora${space}Pantry`,
+          ] as const,
+      ),
       ...[
         "<p>Sold by Lumora Pantry</p>",
         "<p>Sold by <b>Lumora</b>&nbsp;<i>Pantry</i></p>",
         '<img alt="Lumora Pantry">',
+        '<img alt="L&aacute;rder Direct">',
+        '<p title="Sold by L&#97;rder Direct">Lamp</p>',
+        '<a href="https://t.example/?a=1&amp;next=Lumora&#37;2520Pantry">Track</a>',
         '<a href="https://larderdirect.example/">Track</a>',
         '<p style="display:none">Lumora Pantry</p>',
       ].map(

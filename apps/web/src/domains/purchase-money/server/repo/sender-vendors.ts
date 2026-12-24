@@ -19,6 +19,7 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { vendor } from "~/server/db/schema";
+import { htmlWasm } from "~/server/wasm-html";
 
 /**
  * Sender proof (terminology "Sender proof"): which Vendor an Email sender
@@ -167,12 +168,14 @@ const letters = (value: string) => words(value).replaceAll(" ", "");
 function allLetters({ subject, sender, content }: Mail, read: string[]) {
   const { headers, snippet, bodyText, bodyHtml } = content;
   const html = bodyHtml ?? "";
-  const text = [subject, sender, ...Object.values(headers ?? {}), snippet]
+  const all = [subject, sender, ...Object.values(headers ?? {}), snippet]
     .concat(bodyText, html, html.replace(/<[^>]*>/gu, " "), read)
-    .join(" ")
-    .replace(/&(?:#?\w+;)?/gu, " ");
-  // A link may spell a name in percent codes.
-  return letters(text + new URLSearchParams(`text=${text}`).get("text"));
+    .join(" ");
+  // A link may spell a name in percent codes, and a link inside it again.
+  const decode = (text: string) =>
+    new URLSearchParams(`t=${text.replace(/&(?:#?\w+;)?/gu, " ")}`).get("t")!;
+  const [once, twice] = [decode(all), decode(decode(all))];
+  return letters([all, once, twice, decode(twice)].join(" "));
 }
 
 /** Whether a reader sees this name as whole words; a link or an address is none. */
@@ -204,7 +207,12 @@ async function disputedSenderVendor(
   const seen = readCompleteMail(mail.content);
   // The HTML part too when the plain one is richer.
   const html = readCompleteMail({ ...mail.content, bodyText: null });
-  if (seen.truncated || html.truncated) return null;
+  // The reader decodes only text, so it gets the tags as text.
+  const tags = htmlWasm.compact_email_html(
+    (mail.content.bodyHtml ?? "").replace(/[<>]/gu, " "),
+  );
+  const reads = [seen, html, tags];
+  if (reads.some(({ truncated }) => truncated)) return null;
   const vendors = await unwrapDb(db)
     .select({ ...senderVendorColumns, website: vendor.website })
     .from(vendor)
@@ -212,7 +220,8 @@ async function disputedSenderVendor(
       sql`${vendor.shortcode} = ANY(${textArrayParam(accepted.map(({ vendorId }) => vendorId))})`,
     );
   const holder = vendors.find(({ shortcode }) => shortcode === owners[0]?.id);
-  const all = allLetters(mail, [seen.text, html.text, ...html.links]);
+  const texts = reads.map(({ text }) => text);
+  const all = allLetters(mail, [...texts, ...html.links]);
   const rival = vendors.some(
     (row) =>
       row !== holder &&
