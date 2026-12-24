@@ -19,6 +19,8 @@ const LINKED_ORDER =
   /orders?(?:[-_]?(?:id|no|num|number))?(?:[=/]|%(?:25)*(?:3D|2F))([A-Z0-9][A-Z0-9_-]*)/giu;
 const orderShape = (key: string) =>
   key.replace(/\d/gu, "0").replace(/[A-Z]/gu, "A");
+export const isOtherOrder = (number: string, orderKey: string) =>
+  number !== orderKey && orderShape(number) === orderShape(orderKey);
 
 /** Whether a link names an order other than this one, by a number of its form. */
 export const linksNameAnotherOrder = (
@@ -26,11 +28,22 @@ export const linksNameAnotherOrder = (
   orderKey: string,
 ) =>
   links.some(({ href }) =>
-    [...href.matchAll(LINKED_ORDER)].some(([, id]) => {
-      const linked = normalizeOrderKey(id!);
-      return linked !== orderKey && orderShape(linked) === orderShape(orderKey);
-    }),
+    [...href.matchAll(LINKED_ORDER)].some(([, id]) =>
+      isOtherOrder(normalizeOrderKey(id!), orderKey),
+    ),
   );
+
+/** The whole words with six digits or more. Fewer can be a price or a year. */
+export const printedNumbers = (text: string) => [
+  ...new Set(
+    text
+      .replace(/\p{Cf}/gu, "")
+      .split(/[\s()[\]<>|]+/u)
+      .map(bareWord)
+      .filter((word) => /^(?:\D*\d){6}/u.test(word) && word.length <= 40)
+      .map(normalizeOrderKey),
+  ),
+];
 
 const AROUND = /^["'“”‘’«»([{<#*]+|["'“”‘’«»)\]}>.,:*]+$/gu;
 export const bareWord = (word: string) =>
@@ -91,6 +104,7 @@ export function mailLinkTargets(
   known?: {
     senderVendor?: { id: string } | null;
     orderIds?: string[];
+    printedOrderId?: string;
     purchases?: {
       id: string;
       basis?: string;
@@ -102,7 +116,9 @@ export function mailLinkTargets(
 ) {
   const allowed = new Set(linked);
   const orders = new Set(
-    (known?.orderIds ?? []).map(normalizeOrderKey).filter(Boolean),
+    [...(known?.orderIds ?? []), known?.printedOrderId ?? ""]
+      .map(normalizeOrderKey)
+      .filter(Boolean),
   );
   const matches = known?.purchases?.filter(
     (p) =>

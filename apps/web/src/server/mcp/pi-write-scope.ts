@@ -384,6 +384,7 @@ async function checkMailScope(
             )
             .optional(),
           orderIds: z.array(z.string()).optional(),
+          printedOrderId: z.string().optional(),
           shipments: z
             .array(
               z.object({
@@ -401,7 +402,13 @@ async function checkMailScope(
   const candidateProducts = new Set(
     known?.products?.candidates.map((row) => row.productId),
   );
-  const targets = mailLinkTargets(purchaseCodes, known);
+  const targets = mailLinkTargets(purchaseCodes, {
+    ...known,
+    // It proves a link, never an import.
+    ...(action !== "purchase_import.mail_resolve" && {
+      printedOrderId: undefined,
+    }),
+  });
   const permittedOrderTarget = (code: string) => targets.has(code);
   const printed =
     claim?.read?.checksum === claimed.checksum ? claim.read.content : null;

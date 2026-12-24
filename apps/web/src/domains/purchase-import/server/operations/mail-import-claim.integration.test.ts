@@ -125,11 +125,12 @@ describe("Mail import claim", () => {
       vendorId: seller.id,
       ledgerPartyId: party.id,
     });
-    const order = async (orderId: string) => {
+    const order = async (orderId: string, date?: string) => {
       const created = await createRepoIdentity(ctx, "purchase", {
         vendorId: seller.shortcode,
         vendorAccountId: account.shortcode,
         orderId,
+        ...(date && { date }),
       });
       const [row] = await getDb(ctx.db)
         .select()
@@ -900,7 +901,7 @@ describe("Mail import claim", () => {
     };
   }
 
-  it.each([
+  const sharedStoreMail = [
     ["names the store by its own order", {}],
     ["fails the provider's check", { auth: "dmarc=fail" }],
     ["has no provider result", { auth: null }],
@@ -921,9 +922,15 @@ describe("Mail import claim", () => {
     ["matches only a much older order", { date: "2026-01-02" }],
     ["links to its own order", { linked: "SYN-7001" }],
     ["links to another order", { linked: "SYN-7002" }],
-  ] as const)(
-    "offers a link for mail from a domain several stores share only when proven: it %s",
-    async (_name, options) => {
+  ] as const;
+  it.each(
+    [true, false].flatMap((indexed) =>
+      sharedStoreMail.map(([name, options]) => ({ name, options, indexed })),
+    ),
+  )(
+    "offers a link for mail from a domain several stores share only when proven: it $name (indexed: $indexed)",
+    async ({ options, indexed }) => {
+      const number = (id: string) => (indexed ? id : `${id}00`);
       const {
         auth = "dmarc=pass",
         forwarded,
@@ -967,7 +974,7 @@ describe("Mail import claim", () => {
       const accounts = new Map<string, { shortcode: string }>();
       const place = async (
         vendor: NonNullable<typeof store>,
-        orderId = "SYN-7001",
+        orderId = number("SYN-7001"),
       ) => {
         const account =
           accounts.get(vendor.id) ??
@@ -1023,10 +1030,16 @@ describe("Mail import claim", () => {
         twoStores ? 0 : 2,
       );
       const bodyText = ["SYN-7001", also]
-        .flatMap((id) => (id ? [`Order #${id} was delivered.`] : []))
+        .flatMap((id) =>
+          id
+            ? [
+                `${indexed ? "Order #" : "Kettle, "}${number(id)} was delivered.`,
+              ]
+            : [],
+        )
         .join("\n");
       const track = encodeURIComponent(
-        `https://mall.example/track?orderId=${linked}`,
+        `https://mall.example/track?orderId=${number(linked ?? "")}`,
       );
       const notice = await retainedMailFixture(ctx.db, {
         ledgerPartyId: party.id,
@@ -1062,6 +1075,7 @@ describe("Mail import claim", () => {
         kind: "email",
         known: {
           senderVendor: proven ? { id: store!.shortcode } : null,
+          orderIds: indexed ? ["SYN-7001", also].filter(Boolean) : [],
           linkablePurchaseIds: proven ? [target] : [],
         },
       });
@@ -1107,6 +1121,109 @@ describe("Mail import claim", () => {
         email: { status: "completed" },
       });
       expect(await orders()).toEqual(before);
+    },
+  );
+
+  it.each([
+    ["prints it as a word", "Kettle [SYN-800100] delivered", {}, true],
+    ["prints it after a mark", "Kettle \u200eSYN-800100 delivered", {}, true],
+    ["prints a short number", "Kettle SYN-8001 delivered", {}, false],
+    ["prints a longer number", "Kettle 9-SYN-800100 delivered", {}, false],
+    [
+      "has it only in a link",
+      "Kettle https://rule-shop.example.test/orders/SYN-800100 delivered",
+      {},
+      false,
+    ],
+    [
+      "comes from a carrier",
+      "Kettle SYN-800100 delivered",
+      { from: "Synthetic Parcels <notice@carrier.example>" },
+      false,
+    ],
+    [
+      "fails the provider's check",
+      "Kettle SYN-800100 delivered",
+      { auth: "fail" },
+      false,
+    ],
+    [
+      "comes years after the order",
+      "Kettle SYN-800100 delivered",
+      { date: "2023-09-18" },
+      false,
+    ],
+    [
+      "prints two orders of different forms",
+      "Kettle SYN-800100 and 70-800300 delivered",
+      { second: "70-800300" },
+      false,
+    ],
+    [
+      "links to another order",
+      "Kettle SYN-800100 delivered",
+      { linked: "SYN-800200" },
+      false,
+    ],
+    [
+      "prints a number another store has too",
+      "Kettle SYN-800100 delivered",
+      { elsewhere: true },
+      false,
+    ],
+  ])(
+    "offers a link for a number outside the index only when the store's mail %s",
+    async (_name, bodyText, options, offered) => {
+      const { from, auth, date, linked, elsewhere, second } = {
+        from: sender,
+        auth: "pass",
+        date: "2026-09-18",
+        linked: "",
+        elsewhere: false,
+        second: "SYN-8001",
+        ...options,
+      };
+      const { party, order } = await world();
+      const target = await order("SYN-800100", date);
+      await order(second, date);
+      if (elsewhere) {
+        const other = await insertWithShortcode(ctx.db, "vendor", {
+          name: "Synthetic Other Shop",
+        });
+        await createRepoIdentity(ctx, "purchase", {
+          vendorId: other.shortcode,
+          orderId: "SYN-800100",
+          date,
+        });
+      }
+      const notice = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        mailboxId,
+        messageId: "unindexed-number",
+        sender: from,
+        subject: "Delivered: synthetic kettle",
+        checksum: "8".repeat(64),
+        content: {
+          snippet: null,
+          bodyText,
+          bodyHtml: linked
+            ? `<p>${bodyText}</p><a href="https://rule-shop.example.test/go?order=${linked}">Details</a>`
+            : null,
+          headers: {
+            from,
+            to: "member@mailbox.example",
+            "authentication-results": `mx.google.com; dmarc=${auth} header.from=${from.replace(/.*@|>/gu, "")}`,
+          },
+        },
+      });
+      const { owner } = await admit(party, [notice]);
+      const work = await claimMailImportWork(ctx.db, owner.id);
+      expect(work).toMatchObject({
+        known: {
+          orderIds: [],
+          linkablePurchaseIds: offered ? [target.shortcode] : [],
+        },
+      });
     },
   );
 

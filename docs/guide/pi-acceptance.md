@@ -247,9 +247,11 @@ Neither model booked a second Purchase. Astra also tried the Purchase-link
 question. Cubby refused it because the Email has no indexed number, so the
 member gets a reason without Link and Mark distinct.
 
-**Known gap.** When a Purchase already has the cited number, prepare accepts the
-next Email of that order and commit refuses it. In a Luna replay, Pi left that
-Email unresolved after several refused calls. No second Purchase was booked.
+**Existing orders.** When one live Purchase of the member already has the number,
+the claim offers it in `linkablePurchaseIds` for a link. Prepare can still accept
+that Email, and commit refuses it. In a Luna replay before this offer, Pi left
+such an Email unresolved after several refused calls. No replay has run since;
+tests cover the offer, its refusals and the write check.
 
 **Known limit.** The cited number must be a whole word of the visible body.
 Cubby cannot tell an order number from an item number, or from a tracking number
