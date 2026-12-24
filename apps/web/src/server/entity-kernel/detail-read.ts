@@ -126,17 +126,39 @@ export function defineEntityGet<
     }
     // `binding.repository.read` already validated each projected field through
     // `list-projection.ts`, and `publicFieldEnvelopeRows` validates the full
-    // outward boundary against `binding.schemas.detail`. Skip a redundant
-    // full-row `repositoryDetail.parse` in between.
-    const record = found.row;
+    // outward boundary against `binding.schemas.detail`. Project only top-level
+    // keys declared on `repositoryDetail` so list-only columns (e.g. Product's
+    // `unitPrice`) are stripped identically to `repositoryDetail.parse` without
+    // re-validating every nested field value.
+    const rawRecord = found.row;
     if (
-      typeof record !== "object" ||
-      record === null ||
-      Array.isArray(record)
+      typeof rawRecord !== "object" ||
+      rawRecord === null ||
+      Array.isArray(rawRecord)
     ) {
       throw new Error(
         `Entity ${binding.entity} detail read returned a non-object record`,
       );
+    }
+    let record: Record<string, unknown>;
+    if (binding.schemas.repositoryDetail instanceof z.ZodObject) {
+      const source = rawRecord as Record<string, unknown>;
+      record = {};
+      for (const key of Object.keys(binding.schemas.repositoryDetail.shape)) {
+        if (Object.hasOwn(source, key)) record[key] = source[key];
+      }
+    } else {
+      const parsed = binding.schemas.repositoryDetail.parse(rawRecord);
+      if (
+        typeof parsed !== "object" ||
+        parsed === null ||
+        Array.isArray(parsed)
+      ) {
+        throw new Error(
+          `Entity ${binding.entity} detail read returned a non-object record`,
+        );
+      }
+      record = parsed as Record<string, unknown>;
     }
     // The breadcrumb reads reference and placement fields, which media and field
     // envelopes never change, so start it immediately and overlap it with both

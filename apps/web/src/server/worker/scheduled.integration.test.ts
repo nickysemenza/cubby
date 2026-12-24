@@ -126,25 +126,10 @@ it("paginates purchase-discovery through all phases and backs off when mail_impo
       jobKey: "purchase-discovery",
       manual: true,
     });
-    expect(queued.length).toBe(1);
-    expect(queued[0]?.body).toMatchObject({
-      version: 4,
-      kind: "scheduled_job",
-      jobKey: "purchase-discovery",
-      manual: true,
-      // Mail admission ran first (nothing pending), then Shipment convergence paged.
-      cursor: { phase: "shipments", after: expect.any(String) },
-    });
-
-    // Drain remaining pages until the sweep finishes and releases its slot.
-    let pages = 1;
-    while (queued.length > 0 && pages < 12) {
-      const next = queued.shift()!;
-      pages += 1;
-      await executeBackgroundJobV4(ctx.db, next.body);
-    }
+    // Multi-page singleton sweep loops both shipment pages and remaining phases
+    // inside one queue delivery under a single CronGateDO lease.
     expect(queued).toEqual([]);
-    expect(pages).toBeGreaterThanOrEqual(2);
+    expect(acquireSlot).toHaveBeenCalledTimes(1);
     expect(releaseSlot).toHaveBeenCalledTimes(1);
 
     // Fill all 4 active mail_import Run slots and verify delayed backoff + cap.
