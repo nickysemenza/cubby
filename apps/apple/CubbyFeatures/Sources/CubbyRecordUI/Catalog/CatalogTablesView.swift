@@ -234,15 +234,30 @@ private struct CatalogTableSectionView: View {
     private func sectionTitleAndCount(processed: CatalogProcessedTable) -> some View {
         let label = countLabel(for: processed)
         if !hideHeading {
-            Text(table.title)
-                .font(.headline)
-                .foregroundStyle(CubbyTokens.foreground)
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
-                .accessibilityAddTraits(.isHeader)
-            Text(label)
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(CubbyTokens.graphiteSecondary)
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+            if usesStackedLayout {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(table.title)
+                        .font(.headline)
+                        .foregroundStyle(CubbyTokens.foreground)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(label)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                }
+            } else {
+                Text(table.title)
+                    .font(.headline)
+                    .foregroundStyle(CubbyTokens.foreground)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                    .accessibilityAddTraits(.isHeader)
+                Text(label)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+            }
         } else if !filters.isEmpty {
             Text(label)
                 .font(.caption.monospacedDigit())

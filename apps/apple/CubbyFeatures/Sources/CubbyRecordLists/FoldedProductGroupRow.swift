@@ -83,6 +83,7 @@ package struct FoldedProductGroupRow: View {
                     .frame(width: 24, height: CubbyTokens.touchTarget)
                     .accessibilityHidden(true)
             }
+            .padding(.vertical, CubbyTokens.Space.xs)
             .frame(minHeight: CubbyTokens.touchTarget)
             .contentShape(Rectangle())
         }

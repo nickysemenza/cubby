@@ -1141,12 +1141,12 @@ package struct EntityListView: View {
         if !searchText.isEmpty { clearSearch() }
         var kept = EntityFilterState()
         let sentinels: Set<String> = ["__any__", "__none__", "__exact__", "__subtree__"]
-        let categories = (model.filters["categoryId"] ?? []).filter { !sentinels.contains($0) }
+        let categories = (model.filters["categoryFilter"] ?? []).filter { !sentinels.contains($0) }
         if categories.count == 1,
-            (model.filters["categoryIdExclude"] ?? []).isEmpty,
-            (model.filters["categoryIdPresenceFilter"] ?? []).isEmpty
+            (model.filters["categoryExclude"] ?? []).isEmpty,
+            (model.filters["categoryPresenceFilter"] ?? []).isEmpty
         {
-            kept.set(categories, for: "categoryId")
+            kept.set(categories, for: "categoryFilter")
         }
         Task { await model.apply(filters: kept) }
     }

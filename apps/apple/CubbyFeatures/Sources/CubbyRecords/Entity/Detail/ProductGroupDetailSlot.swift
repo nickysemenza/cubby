@@ -106,7 +106,15 @@ package struct ProductGroupDetailSlot: View {
                 InlineLoadFailure(message: message) { await reload() }
             }
         } else {
-            EmptyView()
+            // Keep a zero-height mounted anchor so `.task(id:)` always runs on first mount
+            // (and stays alive to observe `entityMutationRevision` after "Same item as...").
+            Color.clear
+                .frame(width: 0, height: 0)
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                .environment(\.defaultMinListRowHeight, 0)
+                .accessibilityHidden(true)
         }
     }
 

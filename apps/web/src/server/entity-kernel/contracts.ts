@@ -104,6 +104,8 @@ const listFields = {
     .describe(
       "Entities with a list tree only: flat (default), roots, or the children of parentId; nested rows carry childCount",
     ),
+  foldGroups: z.boolean().optional(),
+  foldGroupLeaderId: z.string().min(1).optional(),
 };
 
 const resultDetail = mcpResultDetail;

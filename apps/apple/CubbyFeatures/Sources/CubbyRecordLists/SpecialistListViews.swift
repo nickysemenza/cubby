@@ -78,7 +78,7 @@ package struct ProductCatalogListSlotView: View {
     package static func clearingCategoryFilters(from filters: EntityFilterState) -> EntityFilterState {
         var next = filters
         for key in [
-            "categoryId", "categoryIdExclude", "categoryIdPresenceFilter", "includeSubProductCategories",
+            "categoryFilter", "categoryExclude", "categoryPresenceFilter", "includeSubProductCategories",
         ] {
             next.set([], for: key)
         }
@@ -86,9 +86,9 @@ package struct ProductCatalogListSlotView: View {
     }
 
     private var filterSingleCategoryID: String? {
-        let included = (filters["categoryId"] ?? []).filter { !Self.categorySentinels.contains($0) }
-        let excluded = filters["categoryIdExclude"] ?? []
-        let presence = filters["categoryIdPresenceFilter"] ?? []
+        let included = (filters["categoryFilter"] ?? []).filter { !Self.categorySentinels.contains($0) }
+        let excluded = filters["categoryExclude"] ?? []
+        let presence = filters["categoryPresenceFilter"] ?? []
         guard included.count == 1, excluded.isEmpty, presence.isEmpty else { return nil }
         return included.first
     }
@@ -99,7 +99,7 @@ package struct ProductCatalogListSlotView: View {
 
     private var hasOtherFilters: Bool {
         for (key, values) in filters.values where !values.isEmpty {
-            if key == "categoryId" {
+            if key == "categoryFilter" {
                 if values.contains(where: { Self.categorySentinels.contains($0) }) { return true }
                 continue
             }
