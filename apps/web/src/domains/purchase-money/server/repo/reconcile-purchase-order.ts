@@ -219,6 +219,7 @@ import { resolveCanonicalEntityId } from "~/domains/purchase-money/server/repo/c
 import { reclaimableLineRecords } from "~/domains/purchase-money/server/repo/deleted-purchase-reimport";
 import { loadCreditClaimDates } from "~/domains/purchase-money/server/repo/expense-claim-dates";
 import {
+  DUPLICATE_FOLD_FIELD,
   ITEMIZATION_UNDONE,
   matchUndoneOrder,
 } from "~/domains/purchase-money/server/repo/itemization-undo";
@@ -226,6 +227,11 @@ import {
   loadMerchantConfirmationContext,
   resolveAllocationConfirmsMerchant,
 } from "~/domains/purchase-money/server/repo/merchant-confirmation-policy";
+import {
+  joinedCharge,
+  matchOpenOrder,
+  recordOpenOrderJoin,
+} from "~/domains/purchase-money/server/repo/open-order-charge";
 import {
   purchaseForOrderAliases,
   retainOrderAliases,
@@ -4225,7 +4231,6 @@ async function tryRouteUniqueBankMatchThroughMultiLegPlanner(
 }
 
 const GROUPED_DUPLICATE_DEDUPE_PREFIX = "settlement:order-duplicates:";
-export const DUPLICATE_FOLD_FIELD = "grouped-duplicate-reconcile";
 const GROUPED_DUPLICATE_RECONCILE_SLOT_PREFIX = `${DUPLICATE_FOLD_FIELD}:`;
 
 export const groupedDuplicateDedupeKey = (
@@ -6575,6 +6580,67 @@ async function bankSettlementContext(
   };
 }
 
+/** Join the one order without a total this charge pays, ask when it is not the
+ * only fit, or return null to book the charge by itself when none is near. */
+async function settleOpenOrder(
+  tx: Database,
+  {
+    resolvedVendor,
+    distinctPurchaseIds,
+    candidates,
+    allocateSelected,
+    ...review
+  }: Pick<
+    Parameters<typeof offerSettlementChoices>[1],
+    "ft" | "txDate" | "purchaserId" | "candidateRows" | "settlementReview"
+  > & {
+    resolvedVendor: { id: VendorId } | null;
+    distinctPurchaseIds: ReadonlySet<string>;
+    candidates: readonly BankPurchaseMatchCandidate[];
+    allocateSelected: (
+      target: BankPurchaseMatchCandidate,
+    ) => Promise<ReconcilePurchaseOrderResult>;
+  },
+): Promise<ReconcilePurchaseOrderResult | null> {
+  const { ft, txDate, purchaserId, settlementReview } = review;
+  const none = settlementReview
+    ? { kind: "noop" as const, reason: "settlement_no_match" }
+    : null;
+  if (!resolvedVendor) return none;
+  const { joins, orders } = await matchOpenOrder(tx, {
+    id: ft.id,
+    kind: ft.kind,
+    amountMinor: ft.amount,
+    merchant: ft.merchant,
+    date: txDate,
+    vendorId: resolvedVendor.id,
+    purchaserId,
+    notThese: distinctPurchaseIds,
+  });
+  const open = candidates.filter(({ id }) =>
+    orders.some((order) => order.id === id),
+  );
+  const [only] = open;
+  if (!only) return none;
+  if (!joins)
+    return offerSettlementChoices(tx, {
+      ...review,
+      matchVendorId: resolvedVendor.id,
+      conflicting: false,
+      reviewChoices: open,
+    });
+  if (
+    settlementReview &&
+    !settlementReview.allocateCandidateIds.includes(only.id)
+  )
+    return {
+      kind: "noop",
+      reason: "settlement_review_unique",
+      purchaseId: only.id,
+    };
+  return allocateSelected(only);
+}
+
 async function reconcileBankTransactionTarget(
   tx: Database,
   transactionId: string,
@@ -6763,6 +6829,20 @@ async function reconcileBankTransactionTarget(
         });
       }
     }
+    // An order without a total holds no spending yet, so the charge brings it.
+    if (!target.capacity.lines.length && row.statedTotal === null) {
+      const joined = await reconcileExplicitPurchaseTarget(tx, {
+        ft,
+        txDate,
+        purchaseChoice: { kind: "set", value: row.id, at: new Date() },
+        bookingDecisions,
+        allocationHistory,
+        actor,
+      });
+      if (joined.kind === "allocated_existing")
+        await recordOpenOrderJoin(tx, actor, row.id);
+      return joined;
+    }
     const bankConfirmsMerchant = await bankTxConfirmsPurchaseMerchant(
       tx,
       ft,
@@ -6913,7 +6993,18 @@ async function reconcileBankTransactionTarget(
   )
     return { kind: "noop", reason: "awaiting_complete_payment_proof" };
 
-  if (settlementReview) return { kind: "noop", reason: "settlement_no_match" };
+  const openOrder = await settleOpenOrder(tx, {
+    ft,
+    txDate,
+    resolvedVendor,
+    purchaserId,
+    distinctPurchaseIds,
+    candidates,
+    candidateRows,
+    settlementReview,
+    allocateSelected,
+  });
+  if (openOrder) return openOrder;
   return createStandaloneBankPurchaseOrHoldRefund(tx, {
     ft,
     isRefundCredit,
@@ -15287,6 +15378,23 @@ const isOwnPlaceholder = async (
     sql`${financialTransaction.id} = ${paid.transactionId} AND ${financialTransaction.status} = ${"posted"}`,
   )) === 1;
 
+/** A charge joined this order before anything printed its total. The same
+ * number with exactly that total proves the pair; any other total asks. */
+const isOwnJoinedCharge = async (
+  tx: Database,
+  {
+    existingRow,
+    existingExpenses,
+    candidate,
+    orderTotalMinor,
+  }: ExistingOrderPurchaseInput,
+) =>
+  orderTotalMinor !== null &&
+  existingExpenses[0]?.cost === orderTotalMinor &&
+  canonicalOrderId(existingRow.orderId) ===
+    canonicalOrderId(candidate.orderId) &&
+  (await joinedCharge(tx, existingRow.id)) !== null;
+
 /** This order's own confirmation booked the aggregate and left its items open,
  * so a later source of the same order may list them, paid or not. */
 const isOwnOpenTotal = ({
@@ -15381,6 +15489,7 @@ async function handleAggregateLumpExistingOrderPurchase(
   if (
     !isReplaceableLump ||
     (!isOwnOpenTotal(input) &&
+      !(await isOwnJoinedCharge(tx, input)) &&
       ((hasExplicitTarget && !(await isOwnPlaceholder(tx, input))) ||
         existingAllocs.length === 0))
   ) {

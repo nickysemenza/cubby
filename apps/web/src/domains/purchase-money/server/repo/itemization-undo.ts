@@ -233,6 +233,9 @@ export async function releaseUndoneOrder(
     );
 }
 
+/** Names the receipt of a grouped fold, or of a charge that joined its order. */
+export const DUPLICATE_FOLD_FIELD = "grouped-duplicate-reconcile";
+
 export const decisionActor = (actor: ActorContext) => ({
   other: null,
   actorKind:

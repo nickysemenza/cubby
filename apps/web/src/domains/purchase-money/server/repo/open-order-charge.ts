@@ -1,0 +1,210 @@
+import type { ActorContext } from "@cubby/schemas/context";
+import type { EmailPurchaseDecisionValue } from "@cubby/schemas/email-fields";
+import {
+  expenseShortcode,
+  type FinancialTransactionId,
+  type LedgerPartyId,
+  parseEntityId,
+  type PurchaseId,
+  purchaseShortcode,
+  type VendorId,
+} from "@cubby/schemas/identifiers";
+import { compactStatementMerchantKey } from "@cubby/schemas/statement-answers";
+import { sql } from "drizzle-orm";
+import { z } from "zod";
+
+import { emailLinkDecisionsForPurchasesSql } from "~/domains/email/server/repo/email-decision-sql";
+import { POSTING_WINDOW_DAYS } from "~/domains/financial-transaction/server/policy/settlement-window";
+import {
+  arePurchasersCompatible,
+  DEFAULT_MATCH_WINDOW_DAYS,
+} from "~/domains/purchase-money/server/policy/order-match";
+import {
+  decisionActor,
+  DUPLICATE_FOLD_FIELD,
+} from "~/domains/purchase-money/server/repo/itemization-undo";
+import { shiftPlainDate } from "~/lib/household-date";
+import type { Database } from "~/server/db";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { decision } from "~/server/db/tables/field-provenance";
+
+const nearPurchase = z.object({
+  id: z.uuid().transform((id) => parseEntityId("purchase", id)),
+  shortcode: purchaseShortcode,
+  date: z.string(),
+  owner: z
+    .uuid()
+    .transform((id) => parseEntityId("ledgerParty", id))
+    .nullable(),
+  open: z.boolean(),
+});
+
+/** Whether another charge or refund in this window may belong to the Vendor:
+ * its statement label names the Vendor, or reads like this charge's own. */
+async function hasRivalCharge(
+  db: Database,
+  charge: {
+    id: FinancialTransactionId;
+    merchant: string | null;
+    vendorId: VendorId;
+  },
+  first: string,
+  last: string,
+) {
+  const { rows } = await repositoryQueries(db).execute<
+    Record<string, unknown>
+  >(sql`
+    SELECT v.aliases || v.name AS names,
+      ARRAY(SELECT DISTINCT label FROM "FinancialTransaction" t,
+          unnest(ARRAY[t.merchant, t."rawDescription"]) label
+        WHERE t.id <> ${charge.id} AND ${notDeleted("t")} AND t.status <> ${"void"}
+          AND coalesce(t."transactionDate", t."postedDate") BETWEEN ${first}::date AND ${last}::date
+          AND label IS NOT NULL
+          AND (t."amountMinor" < 0 OR NOT EXISTS (SELECT 1 FROM "FinancialTransactionAllocation" a
+            WHERE a."transactionId" = t.id AND ${notDeleted("a")}))) AS labels
+    FROM "Vendor" v WHERE v.id = ${charge.vendorId}`);
+  const [{ names, labels } = { names: [], labels: [] }] = z
+    .array(
+      z.object({ names: z.array(z.string()), labels: z.array(z.string()) }),
+    )
+    .parse(rows);
+  const own = new Set(
+    [...names, charge.merchant ?? ""]
+      .map(compactStatementMerchantKey)
+      .filter(Boolean),
+  );
+  return labels.some((label) => own.has(compactStatementMerchantKey(label)));
+}
+
+/**
+ * The open orders a new charge may pay: orders of its Vendor and member that
+ * have a number but no total, line or payment yet. Nothing prints what they
+ * cost, so an amount proves nothing. The charge joins only when one order fits,
+ * was placed first, and that member has no other Purchase, unbooked charge or
+ * refund at the Vendor within the match window. Otherwise somebody must choose.
+ */
+export async function matchOpenOrder(
+  db: Database,
+  charge: {
+    id: FinancialTransactionId;
+    kind: string;
+    amountMinor: bigint;
+    merchant: string | null;
+    date: string;
+    vendorId: VendorId;
+    purchaserId: LedgerPartyId | null;
+    notThese: ReadonlySet<string>;
+  },
+) {
+  if (charge.kind !== "purchase" || charge.amountMinor <= 0n)
+    return { joins: false, orders: [] };
+  const first = shiftPlainDate(charge.date, -DEFAULT_MATCH_WINDOW_DAYS);
+  const last = shiftPlainDate(charge.date, DEFAULT_MATCH_WINDOW_DAYS);
+  const { rows } = await repositoryQueries(db).execute<
+    Record<string, unknown>
+  >(sql`
+    SELECT p.id, p.shortcode, p.date::text AS date,
+      coalesce(p."purchaserOverrideId", account."ledgerPartyId", (
+        SELECT CASE WHEN count(DISTINCT mail."ledgerPartyId") = 1
+          THEN (array_agg(mail."ledgerPartyId"))[1] END
+        FROM ${emailLinkDecisionsForPurchasesSql(sql`SELECT p.id AS id`)} link
+        JOIN "Email" mail ON mail.id = link."emailId"
+        WHERE link."purchaseId" = p.id AND link.active
+          AND link.decision = ${"linked" satisfies EmailPurchaseDecisionValue}
+      )) AS owner,
+      (p."orderId" IS NOT NULL AND p."statedTotalMinor" IS NULL
+        AND p."sourceCurrency" IS NULL AND p."lifecycleDisposition" = ${"active"}
+        AND NOT EXISTS (SELECT 1 FROM "Expense" e WHERE e."purchaseId" = p.id AND ${notDeleted("e")})
+        AND NOT EXISTS (SELECT 1 FROM "FinancialTransactionAllocation" a WHERE a."purchaseId" = p.id
+          AND (${notDeleted("a")} OR a."transactionId" = ${charge.id}))) AS open
+    FROM "Purchase" p
+    LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
+    WHERE p."vendorId" = ${charge.vendorId} AND ${notDeleted("p")}
+      AND p.date BETWEEN ${first}::date AND ${last}::date
+    ORDER BY p.shortcode`);
+  const near = z
+    .array(nearPurchase)
+    .parse(rows)
+    .filter(({ owner }) => arePurchasersCompatible(charge.purchaserId, owner));
+  const orders = near.filter(
+    ({ id, open }) => open && !charge.notThese.has(id),
+  );
+  const [order] = orders;
+  return {
+    joins:
+      near.length === 1 &&
+      order !== undefined &&
+      charge.purchaserId !== null &&
+      order.owner === charge.purchaserId &&
+      charge.date >= shiftPlainDate(order.date, -POSTING_WINDOW_DAYS) &&
+      !(await hasRivalCharge(db, charge, first, last)),
+    orders,
+  };
+}
+
+export const openOrderRefusal = (codes: readonly string[]) =>
+  `This charge may pay an order that has no total yet: ${codes.join(", ")}. Set purchaseId to that order, or list each one in rejectedPurchaseIds if the charge is for something else.`;
+
+export const joinReceipt = z.object({
+  joinedExpenseId: z.uuid().transform((id) => parseEntityId("expense", id)),
+  joinedTransactionId: z
+    .uuid()
+    .transform((id) => parseEntityId("financialTransaction", id)),
+});
+
+/** The one charge that is all an order without a total holds, else null. */
+export async function joinedCharge(tx: Database, purchaseId: PurchaseId) {
+  const { rows } = await repositoryQueries(tx).execute<
+    Record<string, unknown>
+  >(sql`
+    SELECT e.id AS "joinedExpenseId", e.shortcode, a."transactionId" AS "joinedTransactionId"
+    FROM "Purchase" p
+    JOIN "Expense" e ON e."purchaseId" = p.id AND ${notDeleted("e")}
+    JOIN "FinancialTransactionAllocation" a ON a."purchaseId" = p.id AND ${notDeleted("a")}
+    WHERE p.id = ${purchaseId} AND ${notDeleted("p")}
+      AND p."orderId" IS NOT NULL AND p."statedTotalMinor" IS NULL
+      AND e."lineBasis" = ${"allocation"} AND e."costMinor" = a."amountMinor"
+      AND 1 = ALL (SELECT count(*) FROM "Expense" x WHERE x."purchaseId" = p.id AND ${notDeleted("x")}
+        UNION ALL SELECT count(*) FROM "FinancialTransactionAllocation" x WHERE x."purchaseId" = p.id AND ${notDeleted("x")})`);
+  return rows[0]
+    ? joinReceipt.extend({ shortcode: expenseShortcode }).parse(rows[0])
+    : null;
+}
+
+/** This charge does not pay this order, for every later pass. */
+export const keptApart = (
+  transactionId: FinancialTransactionId,
+  purchaseId: PurchaseId,
+) => ({
+  channel: "identity" as const,
+  kind: "distinct" as const,
+  subject: `financialTransaction:${transactionId}`,
+  slot: `purchase:${purchaseId}`,
+  field: `purchase:${purchaseId}`,
+  other: `purchase:${purchaseId}`,
+});
+
+/** Leave the receipt that lets a member take this charge off its order again. */
+export async function recordOpenOrderJoin(
+  tx: Database,
+  actor: ActorContext,
+  purchaseId: PurchaseId,
+) {
+  const joined = await joinedCharge(tx, purchaseId);
+  if (!joined) return false;
+  const reconcileId = crypto.randomUUID();
+  const { shortcode: _shortcode, ...receipt } = joined;
+  await repositoryQueries(tx)
+    .insert(decision)
+    .values({
+      channel: "assignment",
+      subject: `purchase:${purchaseId}`,
+      slot: `${DUPLICATE_FOLD_FIELD}:${reconcileId}`,
+      field: DUPLICATE_FOLD_FIELD,
+      kind: "set",
+      value: { reconcileId, ...receipt },
+      ...decisionActor(actor),
+    });
+  return true;
+}

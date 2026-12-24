@@ -28,6 +28,7 @@ import {
   decisionActor,
   releaseUndoneOrder,
 } from "~/domains/purchase-money/server/repo/itemization-undo";
+import { joinedCharge } from "~/domains/purchase-money/server/repo/open-order-charge";
 import { orderEventKey } from "~/domains/purchase-money/server/repo/order-evidence";
 import {
   fittingCharge,
@@ -239,6 +240,17 @@ export async function releaseAnsweredUndo(
 const isReversal = (order: Observation["extraction"]["candidate"]) =>
   order?.sourceEvent === "cancelled" || order?.sourceEvent === "refunded";
 
+/** The order already holds a charge that joined it, and this mail prints another
+ * total. It keeps its money, and the source review asks the member. */
+const asksAboutJoinedCharge = async (
+  tx: Database,
+  { extraction }: Observation,
+  { purchaseId }: { purchaseId?: string },
+) =>
+  purchaseId !== undefined &&
+  extraction.candidate?.currency === "USD" &&
+  (await joinedCharge(tx, parseEntityId("purchase", purchaseId))) !== null;
+
 const asks = (message: string) =>
   createAppError(
     "ORDER_IDENTITY_CANDIDATE",
@@ -344,7 +356,9 @@ export async function beginMailSettlement(
         );
       // Accepting it would close the mail and book none of its items.
       if (
-        (result?.kind === "conflict" && result.reason === AGGREGATE_TRANSFER) ||
+        (result?.kind === "conflict" &&
+          result.reason === AGGREGATE_TRANSFER &&
+          !(await asksAboutJoinedCharge(tx, observations[at]!, result))) ||
         (targetPurchaseId &&
           bare.has(targetPurchaseId) &&
           !(result?.kind === "merged_duplicate" && result.settlementFoldId))

@@ -20,6 +20,7 @@ import {
   previewFinancialBooking,
   previewFinancialBookings,
 } from "~/domains/purchase-money/server/repo/financial-booking";
+import { openOrderRefusal } from "~/domains/purchase-money/server/repo/open-order-charge";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { withMoneyLock, type MoneyLockMetrics } from "~/server/db/money-lock";
@@ -63,11 +64,13 @@ async function previewEach(
   db: Database,
   inputs: readonly FinancialBookingInput[],
 ): Promise<({ preview: FinancialBookingPreview } | { reason: string })[]> {
+  const outcomeOf = (preview: FinancialBookingPreview) =>
+    preview.openOrders
+      ? { reason: openOrderRefusal(preview.openOrders) }
+      : { preview };
   if (!inputs.length) return [];
   try {
-    return (await previewFinancialBookings(db, inputs)).map((preview) => ({
-      preview,
-    }));
+    return (await previewFinancialBookings(db, inputs)).map(outcomeOf);
   } catch (error) {
     refusalReason(error);
   }
@@ -75,7 +78,7 @@ async function previewEach(
     [];
   for (const input of inputs) {
     try {
-      results.push({ preview: await previewFinancialBooking(db, input) });
+      results.push(outcomeOf(await previewFinancialBooking(db, input)));
     } catch (error) {
       results.push({ reason: refusalReason(error) });
     }

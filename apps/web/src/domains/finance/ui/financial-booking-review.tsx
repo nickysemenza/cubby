@@ -335,18 +335,38 @@ export function FinancialBookingReview({
             review={review}
             vendorName={vendor?.name ?? identifiedVendor?.vendorName}
           />
+          {review.openOrders ? (
+            <Description>
+              This charge may pay an order that has no total yet:{" "}
+              {review.openOrders.map((id) => (
+                <EntityRefLink key={id} entity="purchase" id={id} />
+              ))}
+              . If so, go back and choose it as the existing purchase.
+            </Description>
+          ) : null}
           <Row gap="sm">
             <Button
               onClick={() =>
-                commit.mutate(review, { onSuccess: () => setReview(null) })
+                review.openOrders
+                  ? preview.mutate(
+                      {
+                        ...review,
+                        spendingCategoryId: review.categoryOverride,
+                        rejectedPurchaseIds: review.openOrders,
+                      },
+                      { onSuccess: setReview },
+                    )
+                  : commit.mutate(review, { onSuccess: () => setReview(null) })
               }
               disabled={busy}
             >
               {commit.isPending
                 ? "Recording…"
-                : review.action === "link_existing"
-                  ? "Link settlement"
-                  : "Record Expense"}
+                : review.openOrders
+                  ? "It’s for something else"
+                  : review.action === "link_existing"
+                    ? "Link settlement"
+                    : "Record Expense"}
             </Button>
             <Button
               variant="outline"

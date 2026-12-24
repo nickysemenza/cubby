@@ -1,3 +1,4 @@
+import { entitySchema } from "@cubby/schemas/entity";
 import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import { decisionChannel, decisionKind } from "@cubby/schemas/field-provenance";
 import {
@@ -83,11 +84,26 @@ export async function loadDistinctFinancePairs(
   for (const row of rows) {
     latest.set(identitySubjectPairKey(row.subject, row.slot), row.kind);
   }
-  return new Set(
+  const distinct = new Set(
     [...latest].flatMap(([key, kind]) =>
       kind === decisionKind.enum.distinct ? [key] : [],
     ),
   );
+  // A charge kept off a Purchase keeps the Purchase that holds it apart too.
+  const { rows: holders } = await repositoryQueries(db).execute<{
+    holder: string;
+    other: string;
+  }>(sql`
+    SELECT 'purchase:' || a."purchaseId" AS holder, d.slot AS other
+    FROM "DecisionCurrentState" d
+    JOIN "FinancialTransactionAllocation" a ON ${notDeleted("a")}
+      AND d."subjectKey" = a."transactionId"::text
+    WHERE d."subjectType" = ${entitySchema.enum.financialTransaction}
+      AND d.channel = ${decisionChannel.enum.identity}
+      AND d.kind = ${decisionKind.enum.distinct} AND d.slot LIKE 'purchase:%'`);
+  for (const { holder, other } of holders)
+    distinct.add(identitySubjectPairKey(holder, other));
+  return distinct;
 }
 
 /** The FinancialTransaction columns a twin read filters on, table or alias. */
