@@ -49,8 +49,10 @@ import {
   type RetainedMail,
 } from "~/domains/mail/server/repo/retained-mail";
 import {
+  isOtherOrder,
   linksNameAnotherOrder,
   mailLinkTargets,
+  printedNumbers,
 } from "~/domains/purchase-import/server/policy/mail-order-proof";
 import { readMailAttemptRecovery } from "~/domains/purchase-import/server/repo/mail-attempts";
 import {
@@ -151,6 +153,8 @@ type KnownForEmail = {
   /** `ownSite`: its orders stay with it whichever shop the Email prints. */
   senderVendor: { id: string; name: string; ownSite?: true } | null;
   orderIds: string[];
+  /** Outside `orderIds`: it proves a link to its Purchase and no import. */
+  printedOrderId?: string;
   purchases: Array<
     | {
         basis: "order_id";
@@ -1058,6 +1062,27 @@ async function orderSenderProof(
 }
 
 /**
+ * The number of the member's own order that an Email prints where the index
+ * reads none. The provider must have proved the sender, the Email may name no
+ * other order, and no other Purchase of any store or member may have the number.
+ */
+async function unindexedOrder(db: Database, mail: RetainedMail, text: string) {
+  if (senderDoubt(mail, text)) return null;
+  const numbers = printedNumbers(`${mail.subject ?? ""}\n${text}`);
+  const [found, ...others] = await readKeyedOrderTargets(db, {
+    ledgerPartyId: mail.ledgerPartyId,
+    orderKeys: numbers,
+  });
+  if (!found || others.length) return null;
+  const orderKey = normalizeOrderKey(found.orderId);
+  return !linksNameAnotherOrder(retainedLinks(mail), orderKey) &&
+    !numbers.some((number) => isOtherOrder(number, orderKey)) &&
+    (await readSoleOwnOrder(db, { mail, orderKeys: [orderKey] }))
+    ? orderKey
+    : null;
+}
+
+/**
  * `settled` when a rule settled the Email; otherwise it goes to the
  * coordinator with what the rule's evidence established (null when the
  * retained copy is gone or changed).
@@ -1080,18 +1105,26 @@ async function settleByRule(
   const keysPromise = cachedKeys
     ? Promise.resolve(cachedKeys)
     : readEmailMailKeys(db, mail);
+  const printedPromise = keysPromise.then(({ orderKeys }) =>
+    orderKeys.length || content.truncated
+      ? null
+      : unindexedOrder(db, mail, text),
+  );
+  const orderKeysPromise = Promise.all([keysPromise, printedPromise]).then(
+    ([{ orderKeys }, printed]) => (printed ? [printed] : orderKeys),
+  );
   const proofPromise = mailProofVendor(db, mail).then(
     async (proof) =>
-      proof ?? orderSenderProof(db, mail, text, (await keysPromise).orderKeys),
+      proof ?? orderSenderProof(db, mail, text, await orderKeysPromise),
   );
   // Order numbers repeat across Vendors; only the sender-proven Vendor's count.
-  const candidatesPromise = Promise.all([proofPromise, keysPromise]).then(
-    ([proof, keys]) =>
-      proof && keys.orderKeys.length
+  const candidatesPromise = Promise.all([proofPromise, orderKeysPromise]).then(
+    ([proof, orderKeys]) =>
+      proof && orderKeys.length
         ? readKeyedOrderTargets(db, {
             ledgerPartyId: mail.ledgerPartyId,
             vendorId: proof.vendor.id,
-            orderKeys: keys.orderKeys,
+            orderKeys,
           })
         : [],
   );
@@ -1143,6 +1176,7 @@ async function settleByRule(
   const [
     proof,
     keys,
+    printedOrderId,
     candidates,
     existingOrders,
     newest,
@@ -1151,6 +1185,7 @@ async function settleByRule(
   ] = await Promise.all([
     proofPromise,
     keysPromise,
+    printedPromise,
     candidatesPromise,
     existingOrdersPromise,
     newestPromise,
@@ -1175,6 +1210,7 @@ async function settleByRule(
         }
       : null,
     orderIds: keys.orderKeys,
+    ...(printedOrderId && { printedOrderId }),
     purchases: [
       ...candidates.slice(0, KNOWN_PURCHASES_MAX).map((candidate) => ({
         basis: "order_id" as const,

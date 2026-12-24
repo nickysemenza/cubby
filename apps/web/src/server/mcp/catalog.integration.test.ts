@@ -557,6 +557,14 @@ describe("MCP catalog", () => {
               orderIds: marketplaceMail.unindexed
                 ? []
                 : [marketplaceMail.orderId],
+              purchases: [
+                {
+                  id: target.shortcode,
+                  basis: "order_id",
+                  orderId,
+                  vendorId: vendor.shortcode,
+                },
+              ],
               ...marketplaceMail.unindexed?.known,
             }
           : {
@@ -735,6 +743,68 @@ describe("MCP catalog", () => {
       "is not proven by",
     );
   });
+
+  it.each([
+    ["with", { printedOrderId: "SYN-4091" }, true],
+    ["without", {}, false],
+  ])(
+    "links, and never imports, to the order of a claim %s a printed number",
+    async (_, known, linked) => {
+      const { call, source, vendor, target } = await liveMailClaim(undefined, {
+        orderId: "SYN-4091",
+        ownSite: true,
+        bodyText: "Paper lantern SYN-4091",
+        unindexed: { known },
+      });
+      const prepared = await call("purchase_import", "prepare", {
+        orders: [
+          {
+            itemOperationId: "synthetic-printed-order",
+            stableOrderId: "synthetic-printed-order",
+            evidenceChecksum: source.checksum,
+            extractionRevision: "synthetic",
+            lineIds: ["synthetic-line"],
+            vendorId: vendor.shortcode,
+            targetPurchaseId: target.shortcode,
+            source: {
+              kind: "mail_message",
+              externalKey: `gmail:${source.mailboxId}:${source.messageId}`,
+              checksum: source.checksum,
+            },
+            extraction: {
+              status: "ready",
+              candidate: {
+                orderId: null,
+                orderedAt: null,
+                merchant: "Synthetic claims shop",
+                currency: "USD",
+                printedGrandTotal: null,
+                lines: [
+                  { title: "Paper lantern", amount: 8, lineKind: "principal" },
+                ],
+                payments: [],
+              },
+            },
+          },
+        ],
+      });
+      expect(JSON.stringify(prepared)).toContain(
+        `targetPurchaseId ${target.shortcode} is not proven`,
+      );
+      const resolved = await call("purchase_import", "mail_resolve", {
+        ...source,
+        disposition: {
+          kind: "linked",
+          purchaseIds: [target.shortcode],
+          event: "delivered",
+        },
+      });
+      // Past the check, the link asks a model that this harness does not have.
+      expect(JSON.stringify(resolved)).toContain(
+        linked ? "AI_GATEWAY_UNAVAILABLE" : "is not an eligible Purchase",
+      );
+    },
+  );
 
   it.each([
     [true, "Set vendorId"],

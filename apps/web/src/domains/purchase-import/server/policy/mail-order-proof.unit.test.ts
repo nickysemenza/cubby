@@ -4,6 +4,7 @@ import {
   corroboratesOrderId,
   linksNameAnotherOrder,
   mailLinkTargets,
+  printedNumbers,
 } from "./mail-order-proof";
 const id = "SYN-1001";
 type Citation = [
@@ -122,6 +123,18 @@ it.each<[string, string | null, boolean, object?, string?]>([
   expect(cite(["", "Reference SYN-1001"], quote, order, line)).toBe(taken);
 });
 
+it.each([
+  ["a word", "Kettle SYN-700100 delivered", ["SYN-700100"]],
+  ["brackets", "Kettle [syn-700100]", ["SYN-700100"]],
+  ["a sentence's end", "It is SYN-700100.", ["SYN-700100"]],
+  ["an invisible mark", "Kettle \u200eSYN-\u200b700100", ["SYN-700100"]],
+  ["one number twice", "SYN-700100 SYN-700100", ["SYN-700100"]],
+  ["two numbers", "SYN-700100 SYN-700200", ["SYN-700100", "SYN-700200"]],
+  ["a short number", "Kettle SYN-7001, $40.00, 2026", []],
+])("reads the long numbers an Email prints: %s", (_, text, numbers) => {
+  expect(printedNumbers(text)).toEqual(numbers);
+});
+
 it("derives targets from live links, unique sender orders and parcel evidence only", () => {
   const order = {
     id: "a",
@@ -137,6 +150,11 @@ it("derives targets from live links, unique sender orders and parcel evidence on
     linkablePurchaseIds: ["stale"],
   };
   expect([...mailLinkTargets(["linked"], known)]).toEqual(["linked", "a", "b"]);
+  const unindexed = { ...known, orderIds: [], shipments: [] };
+  expect([
+    ...mailLinkTargets([], { ...unindexed, printedOrderId: "SYN-1001" }),
+  ]).toEqual(["a"]);
+  expect([...mailLinkTargets([], unindexed)]).toEqual([]);
   expect([
     ...mailLinkTargets([], { ...known, senderVendor: null, shipments: [] }),
   ]).toEqual([]);

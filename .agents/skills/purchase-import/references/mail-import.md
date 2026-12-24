@@ -129,6 +129,8 @@ media, writes, and recovery when Code Mode is unavailable.
      indexed IDs. When it is empty and `read` is complete, a single receipt
      can instead cite the exact ID its body prints. Use the sender Vendor ID, quote the line that
      prints the ID and the total without another amount, and omit targets and aliases.
+     `printedOrderId` is the exact number of a live order that the Email prints outside
+     the index. It proves a link to that Purchase, never an import.
      Keep unsupported IDs for review. Never drop an ID to force an import.
      In `known.purchases`, `basis: "order_id"` identifies
      up to five live matches. `imported` means already itemized by import.
