@@ -9,6 +9,7 @@ import {
   purchaseShortcode,
   type VendorId,
 } from "@cubby/schemas/identifiers";
+import { compactStatementMerchantKey } from "@cubby/schemas/statement-answers";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -37,8 +38,44 @@ const nearPurchase = z.object({
     .transform((id) => parseEntityId("ledgerParty", id))
     .nullable(),
   open: z.boolean(),
-  rival: z.boolean(),
 });
+
+/** Whether another charge or refund in this window may belong to the Vendor:
+ * its statement label names the Vendor, or reads like this charge's own. */
+async function hasRivalCharge(
+  db: Database,
+  charge: {
+    id: FinancialTransactionId;
+    merchant: string | null;
+    vendorId: VendorId;
+  },
+  first: string,
+  last: string,
+) {
+  const { rows } = await repositoryQueries(db).execute<
+    Record<string, unknown>
+  >(sql`
+    SELECT v.aliases || v.name AS names,
+      ARRAY(SELECT DISTINCT label FROM "FinancialTransaction" t,
+          unnest(ARRAY[t.merchant, t."rawDescription"]) label
+        WHERE t.id <> ${charge.id} AND ${notDeleted("t")} AND t.status <> ${"void"}
+          AND coalesce(t."transactionDate", t."postedDate") BETWEEN ${first}::date AND ${last}::date
+          AND label IS NOT NULL
+          AND (t."amountMinor" < 0 OR NOT EXISTS (SELECT 1 FROM "FinancialTransactionAllocation" a
+            WHERE a."transactionId" = t.id AND ${notDeleted("a")}))) AS labels
+    FROM "Vendor" v WHERE v.id = ${charge.vendorId}`);
+  const [{ names, labels } = { names: [], labels: [] }] = z
+    .array(
+      z.object({ names: z.array(z.string()), labels: z.array(z.string()) }),
+    )
+    .parse(rows);
+  const own = new Set(
+    [...names, charge.merchant ?? ""]
+      .map(compactStatementMerchantKey)
+      .filter(Boolean),
+  );
+  return labels.some((label) => own.has(compactStatementMerchantKey(label)));
+}
 
 /**
  * The open orders a new charge may pay: orders of its Vendor and member that
@@ -80,17 +117,8 @@ export async function matchOpenOrder(
         AND p."sourceCurrency" IS NULL AND p."lifecycleDisposition" = ${"active"}
         AND NOT EXISTS (SELECT 1 FROM "Expense" e WHERE e."purchaseId" = p.id AND ${notDeleted("e")})
         AND NOT EXISTS (SELECT 1 FROM "FinancialTransactionAllocation" a WHERE a."purchaseId" = p.id
-          AND (${notDeleted("a")} OR a."transactionId" = ${charge.id}))) AS open,
-      EXISTS (SELECT 1 FROM "FinancialTransaction" t
-        WHERE t.id <> ${charge.id} AND ${notDeleted("t")} AND t.status <> ${"void"}
-          AND coalesce(t."transactionDate", t."postedDate") BETWEEN ${first}::date AND ${last}::date
-          AND (t."amountMinor" < 0 OR NOT EXISTS (SELECT 1 FROM "FinancialTransactionAllocation" a
-            WHERE a."transactionId" = t.id AND ${notDeleted("a")}))
-          AND lower(btrim(t.merchant)) IN (SELECT lower(btrim(name))
-            FROM unnest(v.aliases || v.name || ${charge.merchant ?? ""}::text) name
-            WHERE btrim(name) <> '')) AS rival
+          AND (${notDeleted("a")} OR a."transactionId" = ${charge.id}))) AS open
     FROM "Purchase" p
-    JOIN "Vendor" v ON v.id = p."vendorId"
     LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
     WHERE p."vendorId" = ${charge.vendorId} AND ${notDeleted("p")}
       AND p.date BETWEEN ${first}::date AND ${last}::date
@@ -107,10 +135,10 @@ export async function matchOpenOrder(
     joins:
       near.length === 1 &&
       order !== undefined &&
-      !order.rival &&
       charge.purchaserId !== null &&
       order.owner === charge.purchaserId &&
-      charge.date >= shiftPlainDate(order.date, -POSTING_WINDOW_DAYS),
+      charge.date >= shiftPlainDate(order.date, -POSTING_WINDOW_DAYS) &&
+      !(await hasRivalCharge(db, charge, first, last)),
     orders,
   };
 }
@@ -144,6 +172,19 @@ export async function joinedCharge(tx: Database, purchaseId: PurchaseId) {
     : null;
 }
 
+/** This charge does not pay this order, for every later pass. */
+export const keptApart = (
+  transactionId: FinancialTransactionId,
+  purchaseId: PurchaseId,
+) => ({
+  channel: "identity" as const,
+  kind: "distinct" as const,
+  subject: `financialTransaction:${transactionId}`,
+  slot: `purchase:${purchaseId}`,
+  field: `purchase:${purchaseId}`,
+  other: `purchase:${purchaseId}`,
+});
+
 /** Leave the receipt that lets a member take this charge off its order again. */
 export async function recordOpenOrderJoin(
   tx: Database,
@@ -151,7 +192,7 @@ export async function recordOpenOrderJoin(
   purchaseId: PurchaseId,
 ) {
   const joined = await joinedCharge(tx, purchaseId);
-  if (!joined) return;
+  if (!joined) return false;
   const reconcileId = crypto.randomUUID();
   const { shortcode: _shortcode, ...receipt } = joined;
   await repositoryQueries(tx)
@@ -165,4 +206,5 @@ export async function recordOpenOrderJoin(
       value: { reconcileId, ...receipt },
       ...decisionActor(actor),
     });
+  return true;
 }

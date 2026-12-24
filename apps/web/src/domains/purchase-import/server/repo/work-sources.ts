@@ -2,6 +2,7 @@ import { entitySchema } from "@cubby/schemas/entity";
 import { workExecutor } from "@cubby/schemas/work-queue";
 import { and, sql, type SQL } from "drizzle-orm";
 
+import { DUPLICATE_FOLD_FIELD } from "~/domains/purchase-money/server/repo/itemization-undo";
 import {
   purchaseEvidenceAuthority,
   workAcceptedOrderOwners,
@@ -56,6 +57,8 @@ const compatibleIdentity = sql`NOT EXISTS (
     AND EXISTS (${unresolvedRivals(sql`review."entityId"`)})
 )`;
 
+/** An agent may research an order's first lines. When a charge joined the order
+ * before its total was known, a total that disagrees is the member's to judge. */
 const firstOrderResearch = sql`(review."proposedFix"->>'review' IS NULL AND EXISTS (
   SELECT FROM "SourceOrderObservation" original
   JOIN "Purchase" p ON p.id = review."entityId" AND ${notDeleted("p")}
@@ -65,6 +68,10 @@ const firstOrderResearch = sql`(review."proposedFix"->>'review' IS NULL AND EXIS
     AND original.checksum = review."proposedFix"#>>'{source,checksum}'
     AND original."sourceExternalKey" = review."proposedFix"#>>'{source,externalKey}'
     AND ${firstOrderItemisationSql(sql`p.id`)}
+    AND NOT EXISTS (SELECT FROM "DecisionCurrentState" d
+      WHERE d.channel = ${"assignment"} AND d.subject = 'purchase:' || p.id
+        AND d.field = ${DUPLICATE_FOLD_FIELD} AND d.kind = ${"set"}
+        AND d.value->>'joinedExpenseId' IS NOT NULL)
 ))`;
 
 /** Import reports retain the evidence. Current Purchase, stock and ownership decide the gap. */

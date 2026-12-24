@@ -27,9 +27,9 @@ import {
   isOpenNeedsYouQuestion,
   markNeedsYouAnswered,
   needsYouQuestionNow,
-  purchaseSettlementReviews,
 } from "~/domains/needs-you/server/repo/needs-you";
 import { mergeProducts } from "~/domains/product/server/repo/merge";
+import { reconcileSiblingSettlementReviews } from "~/domains/purchase-money/server/repo/duplicate-fold";
 import {
   applyGroupedDuplicateSettlementReconcile,
   openGroupedDuplicateSettlementReview,
@@ -575,35 +575,6 @@ export function mergesProductsDirectly(
   );
 }
 
-/** The caller holds the money lock and has already allocated the chosen purchase. */
-async function reconcileSiblingSettlementReviews(
-  tx: Database,
-  actor: ActorContext,
-  settledPurchaseId: string,
-): Promise<void> {
-  const siblings = await purchaseSettlementReviews(tx, settledPurchaseId);
-  for (const sibling of siblings) {
-    const offered = needsYouCandidates(sibling.metadata)
-      .filter((c) => c.entity === "purchase" && c.id !== settledPurchaseId)
-      .map((c) => c.id);
-    const result = await reconcilePurchaseOrder(
-      tx,
-      { kind: "transaction", transactionId: sibling.transactionId },
-      { actor, settlementReview: { allocateCandidateIds: offered } },
-    );
-    // Every offered target is now taken. Never book a new lump from this refresh.
-    if (
-      !offered.length &&
-      result.kind === "noop" &&
-      result.reason === "settlement_no_match"
-    )
-      await dismissNeedsYouByDedupeKey(
-        tx,
-        `settlement:purchase:${sibling.transactionId}`,
-      );
-  }
-}
-
 async function supersedeConflictingLinks(
   tx: Database,
   actor: ActorContext,
@@ -907,7 +878,11 @@ async function applyPairAction(
           "CONSTRAINT_VIOLATION",
           "The selected Purchase could not accept this settlement.",
         );
-      await reconcileSiblingSettlementReviews(tx, actor, target.id);
+      await reconcileSiblingSettlementReviews(
+        tx,
+        actor,
+        parseEntityId("purchase", target.id),
+      );
     }
   } else if (
     row.primaryEntity === "sourceOrderObservation" &&

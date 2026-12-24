@@ -52,9 +52,12 @@ import {
 import { loadLiveEnrichedAccounts } from "~/domains/financial-transaction/server/repo/reconcile-bank-transaction";
 import type { FinancialTransactionDollars } from "~/domains/financial-transaction/server/repo/transaction-money";
 import { transactionDollars } from "~/domains/financial-transaction/server/repo/transaction-money";
+import { dismissNeedsYouForRecord } from "~/domains/needs-you/server/repo/needs-you";
 import { acceptedOrdersBoundTo } from "~/domains/purchase-money/server/repo/accepted-order-read";
+import { reconcileSiblingSettlementReviews } from "~/domains/purchase-money/server/repo/duplicate-fold";
 import { loadCreditClaimDates } from "~/domains/purchase-money/server/repo/expense-claim-dates";
 import {
+  keptApart,
   matchOpenOrder,
   openOrderRefusal,
   recordOpenOrderJoin,
@@ -1474,9 +1477,21 @@ export async function commitFinancialBooking(
         actorKind,
         actorId,
       }));
-    if (choices.length) {
-      await getDb(database).insert(decision).values(choices);
-    }
+    const rejected = await resolveAllOrThrow(
+      database,
+      "purchase",
+      review.rejectedPurchaseIds ?? [],
+    );
+    await getDb(database)
+      .insert(decision)
+      .values([
+        ...choices,
+        ...rejected.map((purchaseId) => ({
+          ...keptApart(id, purchaseId),
+          actorKind,
+          actorId,
+        })),
+      ]);
     const [ft] = await getDb(database)
       .select()
       .from(financialTransaction)
@@ -1603,8 +1618,13 @@ export async function commitFinancialBooking(
         );
       }
     }
-    if (review.purchaseId && review.action === "create_aggregate")
-      await recordOpenOrderJoin(database, actor, purchaseUuid);
+    await dismissNeedsYouForRecord(database, "financialTransaction", id);
+    if (
+      review.purchaseId &&
+      review.action === "create_aggregate" &&
+      (await recordOpenOrderJoin(database, actor, purchaseUuid))
+    )
+      await reconcileSiblingSettlementReviews(database, actor, purchaseUuid);
     const saved = await readSettlementBooking(
       database,
       id,
