@@ -34,6 +34,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   entityLink,
   expense,
+  financialTransactionAllocation,
   purchase,
   sourceOrderObservation,
 } from "~/server/db/schema";
@@ -131,6 +132,13 @@ async function bareCharges(tx: Database, ids: readonly PurchaseId[]) {
     .innerJoin(
       expense,
       and(eq(expense.purchaseId, purchase.id), notDeleted(expense)),
+    )
+    .innerJoin(
+      financialTransactionAllocation,
+      and(
+        eq(financialTransactionAllocation.purchaseId, purchase.id),
+        notDeleted(financialTransactionAllocation),
+      ),
     )
     .where(
       and(
