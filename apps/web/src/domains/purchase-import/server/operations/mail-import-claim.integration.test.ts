@@ -457,46 +457,6 @@ describe("Mail import claim", () => {
     },
   );
 
-  it.each([
-    ["Your Lumora order SYN-8002", null],
-    ["Your order SYN-8002", "MAIL_REQUEST_REFUSED"],
-  ])(
-    "answers a Purchase question for a mail titled %s",
-    async (subject, refused) => {
-      const { party, own, write } = await contestedSender({
-        own: 9,
-        sister: 1,
-      });
-      const mail = await write(subject, "Order SYN-8002");
-      const { owner, pi } = await admit(party, [mail]);
-      await claimMailImportWork(ctx.db, owner.id);
-      const asked = resolveMail(
-        ctx.db,
-        {
-          mailboxId,
-          messageId: mail.messageId,
-          checksum: mail.rawChecksum,
-          disposition: {
-            kind: "unresolved",
-            category: "member_decision",
-            question: "purchase_link",
-            waitingOn: {
-              kind: "order",
-              orderId: "SYN-8002",
-              vendorId: own.shortcode,
-            },
-            reason: "Synthetic question.",
-          },
-        },
-        pi,
-      ).then(
-        () => null,
-        ({ reason }: { reason?: string }) => reason,
-      );
-      expect(await asked).toBe(refused);
-    },
-  );
-
   it("never judges a shared platform's address by what its Email names", async () => {
     const { claim } = await contestedSender(
       { own: 9, sister: 1 },

@@ -908,13 +908,13 @@ search, payment notices and learning treat it as before. The write check already
 holds a Run to the Vendor its claim names. The tools, prompt and model are the
 same.
 
-Postgres tests cover the share, sister names, aliases, links, shared platforms,
-the fill of a booked charge and Pi's Purchase question. In a read-only live
-sample, the rule refused every accepted mail of another store and named the
-store in nearly all others.
+Postgres tests cover the share, sister names, aliases, links, shared platforms
+and the fill of a booked charge. In a read-only live sample, the rule refused
+every accepted mail of another store and named the store in nearly all others.
 
-**Proof gap.** No Pi Run has imported such a mail yet. A mail that already waits
-is not read again by itself when its sender becomes provable.
+**Proof gap.** No Pi Run has imported such a mail yet. Pi's typed Purchase
+question still needs a Vendor the address alone proves. A mail that already
+waits is not read again by itself when its sender becomes provable.
 
 **Known limit.** A store the address has never written for is unknown to the
 rule. A mail for one that prints only the mapped store's name is booked there.
