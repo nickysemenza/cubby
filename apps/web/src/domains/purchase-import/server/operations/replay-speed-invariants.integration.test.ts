@@ -10,11 +10,12 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { productionOrderMailContentStorage } from "~/domains/mail/server/repo/order-mail-content-storage";
+import { resolveVendorProductIdentifierSource } from "~/domains/product/server/repo/product-identifier-source";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { withPiWriteScope } from "~/server/db/pi-write-context";
-import { email as emailTable } from "~/server/db/schema";
+import { email as emailTable, entityExternalId } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 
 import { startMailImport } from "../repo/mail-import-run";
@@ -372,5 +373,107 @@ describe("Wave P3-Speed replay invariants", () => {
     expect(first.get(lines[0]!)?.[0]?.productId).toBe(mug.shortcode);
     expect(first.get(lines[1]!)?.[0]?.productId).toBe(towel.shortcode);
     expect([...first.values()]).toEqual([...second.values()]);
+  });
+
+  it("marks the Products a delegated Mail commit accepts", async () => {
+    const { seller } = await seedWorld();
+    const brand = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Northwind",
+    });
+    const mug = await insertWithShortcode(ctx.db, "product", {
+      name: "Northwind MUG742 ceramic mug 350 ml cobalt",
+      brandId: brand.id,
+      model: "MUG742",
+      size: "350 ml",
+      color: "cobalt",
+    });
+    const plain = {
+      amount: 12,
+      quantity: 1,
+      lineKind: "principal" as const,
+      costType: "materials" as const,
+    };
+    const productUrl = "https://northwind.example/mug";
+    const proven = {
+      ...plain,
+      title: "Northwind MUG742 ceramic mug 350 ml cobalt",
+      brand: "Northwind",
+      model: "MUG742",
+      size: "350 ml",
+      color: "cobalt",
+      productUrl,
+    };
+    const similar = {
+      ...plain,
+      title: "Northwind ceramic mug cobalt",
+      productUrl,
+    };
+    const { productUrl: _url, ...unkeyed } = similar;
+    // Its own number may belong to a Product this preparation did not look up.
+    const numbered = { ...proven, itemNumber: "NW-7" };
+    const marks = await prepareProductCandidates(ctx.db, seller.id, [
+      proven,
+      similar,
+      unkeyed,
+      numbered,
+    ]);
+    const accepts = [proven, similar, unkeyed, numbered].map(
+      (line) =>
+        marks.get(line)?.find(({ productId }) => productId === mug.shortcode)
+          ?.mailCommitAccepts,
+    );
+    expect(accepts).toEqual([true, false, true, false]);
+  });
+
+  it("marks only the Product that owns a line's SKU", async () => {
+    const { seller } = await seedWorld();
+    const brand = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Northwind",
+    });
+    const name = "Northwind LIN936 cotton tea towel 40x60 cm sage";
+    const identity = {
+      brandId: brand.id,
+      model: "LIN936",
+      size: "40x60 cm",
+      color: "sage",
+    };
+    const owner = await insertWithShortcode(ctx.db, "product", {
+      name: "Northwind tea towel",
+      brandId: brand.id,
+    });
+    const rival = await insertWithShortcode(ctx.db, "product", {
+      name,
+      ...identity,
+    });
+    const line = {
+      title: name,
+      amount: 9,
+      quantity: 1,
+      sku: "NWTOWEL936",
+      lineKind: "principal" as const,
+      costType: "materials" as const,
+    };
+    const source = await resolveVendorProductIdentifierSource(ctx.db, {
+      vendorId: seller.id,
+      urls: [],
+    });
+    await getDb(ctx.db).transaction((tx) =>
+      tx.insert(entityExternalId).values({
+        entityId: owner.id,
+        entityKind: "product",
+        source,
+        kind: "retailer_sku",
+        externalId: line.sku,
+        isPrimary: true,
+      }),
+    );
+    const candidates = (
+      await prepareProductCandidates(ctx.db, seller.id, [line])
+    ).get(line);
+    const mark = (code: string) =>
+      candidates?.find(({ productId }) => productId === code)
+        ?.mailCommitAccepts;
+    expect(mark(owner.shortcode)).toBe(true);
+    expect(mark(rival.shortcode)).toBe(false);
   });
 });

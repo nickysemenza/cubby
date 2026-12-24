@@ -11,7 +11,7 @@ import {
   PRODUCT_DECISION_REASON_MAX,
 } from "@cubby/schemas/values/client-constants";
 import { tradeSchema } from "./task-fields";
-import { compact, partition, union } from "es-toolkit";
+import { compact, isEqual, partition, union } from "es-toolkit";
 import { z } from "zod";
 import { agentImportRunPurpose } from "./import-run-agent";
 import { plainDate } from "./base-entity";
@@ -506,26 +506,54 @@ export function withoutBrowserReviewHold(
 const quote = extractionQuote.describe(
   "One verbatim contiguous Email excerpt for this row, including the printed quantity and amount where present.",
 );
-const citedCandidate = extractedOrderCandidate
-  .extend({
-    sourceReferences: orderSourceReferences
-      .omit({ lines: true, payments: true })
-      .strict(),
-    lines: z.array(extractedPurchaseLine.extend({ quote })).max(500),
-    payments: z.array(extractedPaymentEvidence.extend({ quote })).max(100),
-  })
-  .transform((candidate) => ({
-    ...candidate,
-    sourceReferences: {
-      ...candidate.sourceReferences,
-      lines: candidate.lines.map((line) => line.quote),
-      payments: candidate.payments.map((payment) => payment.quote),
-    },
-    lines: candidate.lines.map(({ quote: _quote, ...line }) => line),
-    payments: candidate.payments.map(
-      ({ quote: _quote, ...payment }) => payment,
-    ),
-  }));
+export const citedOrderCandidate = extractedOrderCandidate.extend({
+  sourceReferences: orderSourceReferences
+    .omit({ lines: true, payments: true })
+    .strict(),
+  lines: z.array(extractedPurchaseLine.extend({ quote })).max(500),
+  payments: z.array(extractedPaymentEvidence.extend({ quote })).max(100),
+});
+const citedCandidate = citedOrderCandidate.transform((candidate) => ({
+  ...candidate,
+  sourceReferences: {
+    ...candidate.sourceReferences,
+    lines: candidate.lines.map((line) => line.quote),
+    payments: candidate.payments.map((payment) => payment.quote),
+  },
+  lines: candidate.lines.map(({ quote: _quote, ...line }) => line),
+  payments: candidate.payments.map(({ quote: _quote, ...payment }) => payment),
+}));
+
+const quotedRows = z.array(z.looseObject({ quote: z.string() }));
+const quotedCandidate = z.looseObject({
+  sourceReferences: z.record(z.string(), z.json()),
+  lines: quotedRows,
+  payments: quotedRows,
+});
+
+/**
+ * An unvalidated candidate with its inline quotes moved to `sourceReferences`.
+ * Undefined, so the writer sees and refuses what was sent, when a row lacks a
+ * quote or a quote differs from a supplied reference.
+ */
+export function withStoredQuotes(candidate: unknown) {
+  const quoted = quotedCandidate.safeParse(candidate).data;
+  if (!quoted) return;
+  const quotes = {
+    lines: quoted.lines.map((row) => row.quote),
+    payments: quoted.payments.map((row) => row.quote),
+  };
+  const references = { ...quoted.sourceReferences, ...quotes };
+  if (!isEqual({ ...references, ...quoted.sourceReferences }, references))
+    return;
+  const unquoted = ({ quote: _quote, ...row }: { quote: string }) => row;
+  return z.json().parse({
+    ...quoted,
+    sourceReferences: references,
+    lines: quoted.lines.map(unquoted),
+    payments: quoted.payments.map(unquoted),
+  });
+}
 
 // A queued turn may predate inline quotes. Never discard one of two
 // competing representations by letting an object parser strip it.
@@ -1069,6 +1097,12 @@ export const preparedProductCandidate = z.object({
   proofTier: productIdentityProofTier.optional(),
   /** The evidence that proved the match when `proofTier` is `proven`. */
   provenBasis: productIdentityProvenBasis.nullable().optional(),
+  mailCommitAccepts: z
+    .boolean()
+    .optional()
+    .describe(
+      "Whether a delegated Mail commit accepts this Product for the line. Commit proves it again.",
+    ),
 });
 
 /** An existing Vendor an order's named seller might be (see `vendor.distinctFrom`). */
