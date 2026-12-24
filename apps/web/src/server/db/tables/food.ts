@@ -143,7 +143,7 @@ export const productConversionCoverage = pgTable(
 
 /**
  * McMaster-style catalog table layout for one ProductCategory: a rebuildable
- * projection of 1-8 tables and their ordered spec columns.
+ * projection of 1-16 tables and their ordered spec columns.
  */
 export const catalogTable = pgTable(
   "CatalogTable",
