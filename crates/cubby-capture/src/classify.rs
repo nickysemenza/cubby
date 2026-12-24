@@ -272,11 +272,24 @@ lazy_regex!(STATUS_CUE, STATUS_CUE_SOURCE);
 pub(crate) const BOILERPLATE_CONFLICT_SOURCE: &str = r"(?i)(?-u:\b)(?:(?:refund|return|cancellation)s?[ \t]+polic(?:y|ies)|no[ \t]+(?:refunds?|returns?(?:[ \t]+or[ \t]+exchanges?)?(?:[ \t]+(?:accepted|allowed|permitted))?)|non-?refundable|(?:will|shall|may)[ \t]+not[ \t]+be[ \t]+refunded|(?:eligible|qualify|qualifies)[ \t]+for[ \t]+a[ \t]+(?:full[ \t]+)?refund|full[ \t]+refund[ \t]+(?:if|when|within)|money-?back[ \t]+guarantee|buyer[ \t]+protection|request[ \t]+a[ \t]+return)(?-u:\b)";
 lazy_regex!(BOILERPLATE_CONFLICT, BOILERPLATE_CONFLICT_SOURCE);
 
+/// Points that paid: "points used", or their own row with money taken off,
+/// "Rewards Points: -$5.00". Points earned, a row of zero and a discount for
+/// members ("Reward Savings -$4.00") do not match.
+macro_rules! points_paid {
+    () => {
+        r"(?:points|pts|rewards) (?:applied|used|redeemed)|(?:rewards?|points|pts)(?:[ \t]+(?:points|pts|credits?|payment|redemption))*(?:[ \t]*\([^)\n]{0,30}\))?[ \t]*:?[ \t\n\u{a0}]*(?:[-−–(][ \t]*(?:US|CA|AU)?[$€£]|(?:US|CA|AU)?[$€£][ \t]*[-−–])[ \t]*[0-9,.]*[1-9][0-9]*"
+    };
+}
+
 /// Lifecycle, refund and tender words a receipt page should not carry clean.
 /// Matches singular `gift card` as well as plural `gift cards` when followed
 /// by a payment/redemption verb or a monetary amount (`Gift Cards: -$5.00`),
 /// while letting bare plural site-nav links like `"Gift Cards"` pass clean.
-pub(crate) const PAGE_CONFLICT_SOURCE: &str = r"(?i)(?-u:\b)(?:cancel(?:l)?ed|cancellations?|refund(?:ed|s)?|returned|returns? (?:started|initiated|received|processed)|void(?:ed)?|charge ?back|gift ?card|gift ?cards(?:[ \t]+(?:applied|used|redeemed|balance|payment|credit)|[ \t]*:?[ \t]*-?[ \t]*(?:(?:[$€£]|(?:US|CA|AU)\$)[ \t]*[0-9]+|[0-9][0-9,]*\.[0-9]{2}))|e-?gift|store ?credit|split (?:payment|tender)|promo(?:tional)? credit|reward points|points (?:applied|redeemed)|balance (?:applied|used)|additional charges?|price adjustment)(?-u:\b)";
+pub(crate) const PAGE_CONFLICT_SOURCE: &str = concat!(
+    r"(?i)(?-u:\b)(?:cancel(?:l)?ed|cancellations?|refund(?:ed|s)?|returned|returns? (?:started|initiated|received|processed)|void(?:ed)?|charge ?back|gift ?card|gift ?cards(?:[ \t]+(?:applied|used|redeemed|balance|payment|credit)|[ \t]*:?[ \t]*-?[ \t]*(?:(?:[$€£]|(?:US|CA|AU)\$)[ \t]*[0-9]+|[0-9][0-9,]*\.[0-9]{2}))|e-?gift|store ?credit|split (?:payment|tender)|promo(?:tional)? credit|reward points|",
+    points_paid!(),
+    r"|balance (?:applied|used)|additional charges?|price adjustment)(?-u:\b)"
+);
 lazy_regex!(PAGE_CONFLICT, PAGE_CONFLICT_SOURCE);
 
 /// Each cue kind and the words that print it.
@@ -290,7 +303,10 @@ static CUE_KINDS: LazyLock<Vec<(&'static str, crate::StaticRegex)>> = LazyLock::
         ("split_tender", r"split (?:payment|tender)"),
         ("gift_card", r"gift ?cards?|e-?gift"),
         ("store_credit", r"store ?credit|promo(?:tional)? credit|credit(?:ed)?"),
-        ("points", r"reward points|points (?:applied|redeemed)|balance (?:applied|used)"),
+        (
+            "points",
+            concat!(r"reward points|", points_paid!(), r"|balance (?:applied|used)"),
+        ),
         (
             "adjustment",
             r"additional charges?|price adjustment|substitut(?:ed|ion)|adjust(?:ed|ment)s?|replace(?:d|ment)",
@@ -1556,6 +1572,37 @@ mod tests {
         assert!(detect_settlement_cues("Gift Cards: -$5.00", &[]).conflict);
         assert!(detect_settlement_cues("Gift Cards -$5.00", &[]).conflict);
         assert!(detect_settlement_cues("Refund issued $12.00", &[]).conflict);
+    }
+
+    #[test]
+    fn points_that_paid_conflict() {
+        for paid in [
+            "Rewards Points:\n-$5.00",
+            "Rewards Points: -$20.00",
+            "Points (500 pts): \u{2212}$0.50",
+            "Rewards ($5.00)",
+            "Reward credit $-5.00",
+            "500 points used",
+            "Rewards redeemed",
+        ] {
+            let found = detect_settlement_cues(paid, &[]);
+            assert!(found.conflict, "{paid}");
+            assert!(found.cues.contains(&"points".to_owned()), "{paid}");
+        }
+        for plain in [
+            "Earn 3% rewards on this order - $20.00 minimum",
+            "You will earn 40 points\n$20.00",
+            "Points earned: 40\nRewards Hub",
+            "Rewards Points: $0.00",
+            "Rewards Points: -$0.00\n5 items",
+            "Reward Savings -$4.00",
+            "Rewards Promotion\n-$3.00",
+            "Points Tray\n-$2.00",
+            "6 points\n(2377)",
+            "29 pts\n-38%\n$12.00",
+        ] {
+            assert!(!detect_settlement_cues(plain, &[]).conflict, "{plain}");
+        }
     }
 
     #[test]

@@ -199,6 +199,17 @@ describe("order clips", () => {
     );
   });
 
+  it.each(["Earn 3% rewards on this order", "You will earn 40 points"])(
+    "settles a paid order that prints %j",
+    async (line) => {
+      const clip = input({ compactText: `${input().compactText}\n${line}` });
+      expect(await run(clip, ports())).toMatchObject({
+        stage: "settled",
+        reviewReasons: [],
+      });
+    },
+  );
+
   it("never settles on a printed order id alone", async () => {
     const p = ports({ ledgerCorroborates: vi.fn(async () => false) });
     const out = await run(input(), p);
@@ -1333,6 +1344,8 @@ describe("round 2 containment", () => {
       "Payment voided",
       "Split payment",
       "Store credit applied",
+      "Rewards Points: -$12.50 Grand total $0.00",
+      "Rewards Points:\n-$5.00\nGrand total $7.50",
     ])("never lets a clean model read clear the cue %j", async (cue) => {
       const p = ports();
       const out = await run(
