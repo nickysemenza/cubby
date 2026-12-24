@@ -17,7 +17,7 @@ import {
   type RecordShipmentEvidenceInput,
 } from "@cubby/schemas/shipment-evidence";
 import { type ShipmentExtraTrackingNumberRemovals } from "@cubby/schemas/shipment-fields";
-import { and, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { readEmailAcceptedSourceOrders } from "~/domains/email/server/repo/email-purchase-associations";
@@ -102,7 +102,6 @@ import {
 import {
   deliveredOrderMailEvidence,
   pendingDeliveredOrderMail,
-  pendingDeliveredPurchaseIdsSql,
   resolveDeliveredOrderMailEvidence,
 } from "./delivered-mail";
 import {
@@ -757,41 +756,37 @@ export async function convergeDeliveredOrderMail(
 }
 
 /**
- * One bounded catch-up page by Shipment UUID over only the live Shipments
- * with convergence work: unlinked, unreviewed ones join through the one
- * authoritative linker, and linked ones whose Purchase has a pending
- * `delivered` order Email (`pendingDeliveredPurchaseIdsSql`) record it. A
- * page may still converge nothing; the cursor advances past it.
+ * One bounded catch-up page by Shipment UUID over live Shipments: unlinked,
+ * unreviewed ones join through the one authoritative linker, and linked ones
+ * (plus any newly linked on this page) record pending `delivered` order Emails.
+ * Pages `"Shipment"` by primary key first so per-page cost stays proportional
+ * to the page rather than rebuilding a household-wide delivered-mail set. A
+ * page may converge nothing (or contain only ineligible rows); the cursor
+ * advances past it until the end of the live Shipment table.
  */
 export async function convergeShipmentsPage(
   db: Database,
   after: ShipmentId | null,
 ) {
   const size = 50;
-  // Candidates load without the lock; each chunk preflights outside
-  // `cubby:money` and takes the lock only for Shipments/Emails that resolve
-  // to concrete work, then revalidates under lock before writing.
-  const page = await getDb(db)
-    .select({ id: shipment.id, purchaseId: shipment.purchaseId })
+  // Page live Shipments by primary key (`Shipment_pkey`) before testing
+  // convergence work on only this page's rows; read one extra row so
+  // end-of-list is exact even when a page has zero eligible rows or total
+  // live rows is an exact multiple of `size`.
+  const rows = await getDb(db)
+    .select({
+      id: shipment.id,
+      purchaseId: shipment.purchaseId,
+      purchaseAssociationReviewed: shipment.purchaseAssociationReviewed,
+    })
     .from(shipment)
     .where(
-      and(
-        notDeleted(shipment),
-        or(
-          and(
-            isNull(shipment.purchaseId),
-            eq(shipment.purchaseAssociationReviewed, false),
-          ),
-          and(
-            isNotNull(shipment.purchaseId),
-            sql`${shipment.purchaseId} IN (${pendingDeliveredPurchaseIdsSql()})`,
-          ),
-        ),
-        after ? gt(shipment.id, after) : undefined,
-      ),
+      and(notDeleted(shipment), after ? gt(shipment.id, after) : undefined),
     )
     .orderBy(shipment.id)
-    .limit(size);
+    .limit(size + 1);
+  const hasMore = rows.length > size;
+  const page = hasMore ? rows.slice(0, size) : rows;
   // Two-phase chunking: finish every unlinked Shipment on this page before
   // resolving delivered order mail, so two packages of one Purchase in
   // different chunks are both linked before delivery checks run.
@@ -799,7 +794,9 @@ export async function convergeShipmentsPage(
     page.flatMap((row) => (row.purchaseId ? [row.purchaseId] : [])),
   );
   const unlinkedIds = page
-    .filter((row) => row.purchaseId === null)
+    .filter(
+      (row) => row.purchaseId === null && !row.purchaseAssociationReviewed,
+    )
     .map((row) => row.id);
   for (let start = 0; start < unlinkedIds.length; start += CONVERGE_CHUNK) {
     const chunk = unlinkedIds.slice(start, start + CONVERGE_CHUNK);
@@ -819,7 +816,7 @@ export async function convergeShipmentsPage(
     const chunk = purchaseIds.slice(start, start + CONVERGE_CHUNK);
     await convergeDeliveredOrderMail(db, { purchaseIds: chunk });
   }
-  return page.length === size ? page.at(-1)!.id : null;
+  return hasMore ? page.at(-1)!.id : null;
 }
 
 /** Shipments one `convergeShipmentsPage` lock hold converges. */
