@@ -9,17 +9,20 @@ extension CubbyClient {
     /// One window of the household calendar. `rollForwardTo` is the household's today when the
     /// window contains it: late open Tasks and unpaid planned Expenses then bucket on that day,
     /// keeping their true dates (`calendar.range`). Day buckets and totals come only from here.
+    /// `orders` narrows purchases, expenses and shipments; the server decides whose each one is.
     public func calendarRange(
         _ window: DayRange, kinds: [CalendarSourceKind]? = nil, rollForwardTo: EpochDay? = nil,
-        calendarsExclude: [String]? = nil, includeTimed: Bool? = nil, includeRecurring: Bool? = nil
+        calendarsExclude: [String]? = nil, includeTimed: Bool? = nil, includeRecurring: Bool? = nil,
+        orders: OrderScope = .everyone
     ) async throws -> CalendarRangeOut {
-        try await native_calendar_range(
-            body: CalendarWindowInput(
-                startDate: PlainDate(rawValue: CalendarDays.plainDate(window.start)),
-                endDateExclusive: PlainDate(rawValue: CalendarDays.plainDate(window.end)),
-                kinds: kinds, calendarsExclude: calendarsExclude, includeTimed: includeTimed,
-                includeRecurring: includeRecurring,
-                rollForwardTo: rollForwardTo.map { PlainDate(rawValue: CalendarDays.plainDate($0)) }))
+        var input = CalendarWindowInput(
+            startDate: PlainDate(rawValue: CalendarDays.plainDate(window.start)),
+            endDateExclusive: PlainDate(rawValue: CalendarDays.plainDate(window.end)),
+            kinds: kinds, calendarsExclude: calendarsExclude, includeTimed: includeTimed,
+            includeRecurring: includeRecurring,
+            rollForwardTo: rollForwardTo.map { PlainDate(rawValue: CalendarDays.plainDate($0)) })
+        input.orders = .init(rawValue: orders.rawValue)
+        return try await native_calendar_range(body: input)
     }
 
     public func listGoogleCalendars() async throws -> GoogleCalendarList {

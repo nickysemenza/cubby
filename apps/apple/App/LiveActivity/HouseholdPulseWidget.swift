@@ -17,7 +17,7 @@ struct HouseholdPulseWidget: Widget {
                 .containerBackground(for: .widget) { Color(uiColor: .systemBackground) }
         }
         .configurationDisplayName("Household Pulse")
-        .description("What needs you, packages arriving, and whether the household is caught up.")
+        .description("What needs you, your packages arriving, and whether the household is caught up.")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }

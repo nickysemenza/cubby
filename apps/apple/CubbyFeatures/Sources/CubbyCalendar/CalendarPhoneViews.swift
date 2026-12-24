@@ -639,33 +639,31 @@ struct CalendarMonthDots: View {
         @Environment(AppModel.self) private var appModel
         @Environment(\.horizontalSizeClass) private var sizeClass
         @State private var model: CalendarModel?
+        @Binding var orders: OrderScope
 
-        package init() {}
+        /// Today owns `orders`, which its recent changes follow too.
+        package init(orders: Binding<OrderScope>) {
+            _orders = orders
+        }
 
         package var body: some View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("This week")
-                        .font(.cubbyTitle)
-                        .foregroundStyle(CubbyTokens.foreground)
-                        .accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: CubbyTokens.Space.sm)
-                    Button {
-                        open(nil)
-                    } label: {
-                        HStack(spacing: CubbyTokens.Space.xs) {
-                            Text("Calendar")
-                            Image(.chevronRight)
-                                .font(.caption.weight(.semibold))
-                        }
-                        .font(.subheadline)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .frame(minHeight: CubbyTokens.touchTarget, alignment: .leading)
-                        .contentShape(Rectangle())
+                // Larger text moves the switch under the heading.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: CubbyTokens.Space.sm) {
+                        heading
+                        OrderScopePicker(selection: $orders)
+                        Spacer(minLength: 0)
+                        openCalendar
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(CubbyTokens.interaction)
-                    .accessibilityLabel("Open calendar")
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack(spacing: CubbyTokens.Space.sm) {
+                            heading
+                            Spacer(minLength: 0)
+                            openCalendar
+                        }
+                        OrderScopePicker(selection: $orders)
+                    }
                 }
                 .padding(.horizontal, CubbyTokens.Space.xs)
                 if let model {
@@ -682,12 +680,43 @@ struct CalendarMonthDots: View {
                 }
             }
             .task(id: appModel.host) {
-                model = CalendarModel(client: appModel.client, period: .week)
+                model = CalendarModel(client: appModel.client, period: .week, orders: orders)
+            }
+            .onChange(of: orders) { _, orders in
+                guard let model else { return }
+                model.orders = orders
+                Task { await model.load(prefetchingNeighbours: false) }
             }
             .refreshesCalendarDay(model, prefetchingNeighbours: false)
             .onChange(of: appModel.entityMutationRevision) { _, _ in
                 Task { await model?.handleMutation(of: appModel.entityMutationKeys) }
             }
+        }
+
+        private var heading: some View {
+            Text("This week")
+                .font(.cubbyTitle)
+                .foregroundStyle(CubbyTokens.foreground)
+                .accessibilityAddTraits(.isHeader)
+        }
+
+        private var openCalendar: some View {
+            Button {
+                open(nil)
+            } label: {
+                HStack(spacing: CubbyTokens.Space.xs) {
+                    Text("Calendar")
+                    Image(.chevronRight)
+                        .font(.caption.weight(.semibold))
+                }
+                .font(.subheadline)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minHeight: CubbyTokens.touchTarget, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(CubbyTokens.interaction)
+            .accessibilityLabel("Open calendar")
         }
 
         private func open(_ day: EpochDay?) {

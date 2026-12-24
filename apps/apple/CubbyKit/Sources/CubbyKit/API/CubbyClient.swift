@@ -367,9 +367,14 @@ public actor CubbyClient {
         return try await descriptor.setImageOrder(ids, on: id, client: self)
     }
 
-    /// Household-wide audit entries, newest first. The opaque cursor is passed back unchanged.
-    public func auditHistory(cursor: String? = nil, limit: Int = 50) async throws -> AuditLogListOut {
-        return try await native_auditLog_list(body: .init(limit: Double(limit), cursor: cursor))
+    /// Audit entries, newest first: the household's, or the member's own plus what belongs to
+    /// nobody. The opaque cursor is passed back unchanged.
+    public func auditHistory(
+        cursor: String? = nil, limit: Int = 50, orders: OrderScope = .everyone
+    ) async throws -> AuditLogListOut {
+        return try await native_auditLog_list(
+            body: .init(
+                orders: .init(rawValue: orders.rawValue), limit: Double(limit), cursor: cursor))
     }
 
     /// The device-run local analysis persisted at import time (`photo-local-analysis`), or `nil`

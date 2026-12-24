@@ -13,31 +13,38 @@ import SwiftUI
 final class WorkHighlightsModel {
     private(set) var entries: [AuditLogEntryOut] = []
     private(set) var error: String?
+    /// Whose changes the screen asks for; a read for the other scope that lands late is dropped.
+    private(set) var orders = OrderScope.mine
+    private var loadedOrders = OrderScope.mine
 
     init(entries: [AuditLogEntryOut] = [], error: String? = nil) {
         self.entries = entries
         self.error = error
     }
 
-    func apply(_ result: Result<AuditLogListOut, any Error>) {
+    func apply(_ result: Result<AuditLogListOut, any Error>, for orders: OrderScope) {
+        guard orders == self.orders else { return }
         switch result {
         case .success(let page):
             entries = page.entries
+            loadedOrders = orders
             error = nil
         case .failure(let error):
             guard !error.isCancellation else { return }
+            // The other scope's changes never stand in for the ones that failed to load.
+            if loadedOrders != orders { entries = [] }
             self.error = error.userMessage
             Diagnostics.report(error, context: "work.highlights")
         }
     }
 
-    func refresh(client: CubbyClient) async {
+    func show(_ orders: OrderScope, client: CubbyClient) async {
+        guard orders != self.orders else { return }
+        self.orders = orders
         do {
-            entries = try await client.auditHistory(limit: 6).entries
-            error = nil
+            apply(.success(try await client.auditHistory(limit: 6, orders: orders)), for: orders)
         } catch {
-            self.error = error.userMessage
-            Diagnostics.report(error, context: "work.highlights")
+            apply(.failure(error), for: orders)
         }
     }
 }
@@ -231,6 +238,8 @@ struct TodayView: View {
     @State private var today: TodayModel?
     @State private var nutrition: MealNutritionModel?
     @State private var highlights = WorkHighlightsModel()
+    /// Whose orders This week and Recent changes show, for as long as Today is open.
+    @State private var orders = OrderScope.mine
     @State private var needsYou: TodayNeedsYouModel?
     @State private var trends: TodayTrendsModel?
     /// The host `today`, `nutrition`, `needsYou` and `trends` were built for.
@@ -248,6 +257,7 @@ struct TodayView: View {
                     today: today, nutrition: nutrition,
                     nutritionDay: householdDay,
                     onRefresh: { await synchronizeDay(trigger: .explicit) },
+                    orders: $orders,
                     highlights: highlights,
                     browseCounts: model.browseCounts,
                     needsYou: needsYou,
@@ -335,6 +345,14 @@ struct TodayView: View {
                 }
                 await synchronizeDay(trigger: .pulse)
             }
+        }
+        .onChange(of: orders) { _, orders in
+            Task { await highlights.show(orders, client: model.client) }
+        }
+        .onDisappear {
+            // A tab keeps this view while another shows; the next visit starts on Mine. A record
+            // pushed over Today is still the same visit.
+            if model.navigator.section != .today { orders = .mine }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
@@ -426,6 +444,7 @@ struct TodayView: View {
         let reloadCatalog = trigger == .explicit
         let includeCounts = trigger == .explicit || model.browseCounts.needsLoad(for: host)
         let highlights = self.highlights
+        let orders = self.orders
         let browseCounts = model.browseCounts
 
         let task = Task { @MainActor in
@@ -443,7 +462,8 @@ struct TodayView: View {
                         day: currentDay,
                         calendarDay: calendarDay,
                         includeCounts: includeCounts,
-                        includePlotCatalog: includePlotCatalog))
+                        includePlotCatalog: includePlotCatalog,
+                        orders: orders))
             } catch {
                 batchOutcome = .failure(error)
             }
@@ -455,7 +475,7 @@ struct TodayView: View {
                     tasks: batch.tasks, events: batch.events, calendarDay: calendarDay)
                 nutrition.apply(batch.nutrition)
                 needsYou.apply(batch.needsYou)
-                highlights.apply(batch.highlights)
+                highlights.apply(batch.highlights, for: orders)
                 if let countsOutcome = batch.counts {
                     browseCounts.apply(countsOutcome, host: host)
                 }
@@ -465,7 +485,7 @@ struct TodayView: View {
                     tasks: .failure(error), events: .failure(error), calendarDay: calendarDay)
                 nutrition.apply(.failure(error))
                 needsYou.apply(.failure(error))
-                highlights.apply(.failure(error))
+                highlights.apply(.failure(error), for: orders)
                 if includeCounts {
                     browseCounts.apply(.failure(error), host: host)
                 }
@@ -491,6 +511,7 @@ struct TodayContent: View {
     let nutrition: MealNutritionModel?
     let nutritionDay: String
     let onRefresh: @Sendable () async -> Void
+    @Binding var orders: OrderScope
     var highlights: WorkHighlightsModel?
     var browseCounts: BrowseCountsModel?
     var needsYou: TodayNeedsYouModel?
@@ -556,7 +577,7 @@ struct TodayContent: View {
         private var iOSList: some View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
-                    CalendarWeekGlance()
+                    CalendarWeekGlance(orders: $orders)
                     if let needsYou, needsYou.showsAlertsOrStatus { needsYouGroup(needsYou) }
                     TodayGroup(section: .tasks) { taskContent }
                     if let needsYou, !needsYou.showsAlertsOrStatus, needsYou.hasMissingFacts {
@@ -571,7 +592,7 @@ struct TodayContent: View {
                     if !browseEntities.isEmpty {
                         TodayGroup(section: .browse) { browseRecordsContent }
                     }
-                    TodayGroup(section: .changes) { recentChanges }
+                    TodayGroup(section: .changes, orders: $orders) { recentChanges }
                     if !pinned.isEmpty {
                         TodayGroup(section: .views) { pinnedViewLinks }
                     }
@@ -862,7 +883,7 @@ struct TodayContent: View {
                 }
                 MacTodayGroup(title: TodaySection.meals.rawValue) { mealContent }
                 MacTodayGroup(title: TodaySection.nutrition.rawValue) { nutritionContent }
-                MacTodayGroup(title: "Recent changes") { recentChanges }
+                MacTodayGroup(title: "Recent changes", orders: $orders) { recentChanges }
             }
         }
 
@@ -987,11 +1008,15 @@ extension View {
     /// rows part on hairlines, sitting directly on the canvas (no tray around the sheet).
     private struct TodayGroup<Content: View>: View {
         let section: TodaySection
+        /// Set where the section shows someone's orders, for the Mine and Everyone switch.
+        var orders: Binding<OrderScope>?
         @ViewBuilder let content: Content
 
         var body: some View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                TodayGroupHeader(title: section.rawValue) { EmptyView() }
+                TodayGroupHeader(title: section.rawValue) {
+                    if let orders { OrderScopePicker(selection: orders) }
+                }
                 SheetCard(padding: 0, spacing: 0) {
                     Group(subviews: content) { rows in
                         let firstID = rows.first?.id
@@ -1015,6 +1040,8 @@ extension View {
     private struct MacTodayGroup<Content: View>: View {
         let title: String
         var detail: [ReportPresentation.Figure] = []
+        /// Set where the section shows someone's orders, for the Mine and Everyone switch.
+        var orders: Binding<OrderScope>?
         @ViewBuilder let content: Content
 
         var body: some View {
@@ -1028,6 +1055,7 @@ extension View {
                             .font(.subheadline.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
+                    if let orders { OrderScopePicker(selection: orders) }
                 }
                 VStack(alignment: .leading, spacing: 0) {
                     Group(subviews: content) { rows in

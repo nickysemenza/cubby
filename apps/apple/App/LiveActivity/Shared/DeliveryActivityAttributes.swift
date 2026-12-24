@@ -41,7 +41,7 @@ nonisolated struct DeliveryActivityAttributes: Codable {
     nonisolated struct ContentState: Codable, Hashable, Sendable {
         /// Up to three visible packages arriving today, ordered by urgency.
         let items: [Item]
-        /// Total packages arriving today (or delivered today) across the household.
+        /// The member's packages arriving today (or delivered today), including those not listed.
         let totalCount: Int
         /// Count currently out for delivery today. Optional so earlier Activities still decode.
         var outForDeliveryCount: Int? = nil

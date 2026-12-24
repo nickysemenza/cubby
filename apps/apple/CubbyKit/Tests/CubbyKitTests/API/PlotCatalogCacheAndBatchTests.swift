@@ -118,7 +118,8 @@ struct PlotCatalogCacheAndBatchTests {
             day: "2026-12-17",
             calendarDay: day,
             includeCounts: true,
-            includePlotCatalog: true)
+            includePlotCatalog: true,
+            orders: .mine)
 
         #expect(requestPaths.withLock { $0.count } == 1)
         if case .success(let report) = batch.tasks {

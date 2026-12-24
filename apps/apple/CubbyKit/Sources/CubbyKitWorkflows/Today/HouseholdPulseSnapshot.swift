@@ -230,7 +230,7 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
     public var statusTone: Tone
     public var needsYouCount: Int
     public var arrivingCount: Int
-    /// Every arriving shipment, in server order; `today(on:)` picks and orders today's.
+    /// The member's arriving shipments, in server order; `today(on:)` picks and orders today's.
     public var deliveries: [Delivery]
     public var quietHoursActive: Bool
     public var quietHoursUntil: Date?

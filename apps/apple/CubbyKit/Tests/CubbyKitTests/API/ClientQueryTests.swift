@@ -223,7 +223,7 @@ struct ClientQueryTests {
             returning: Data(#"{"entries":[],"nextCursor":"page-3"}"#.utf8)
         ) {
             client in
-            let page = try await client.auditHistory(cursor: "page-2", limit: 7)
+            let page = try await client.auditHistory(cursor: "page-2", limit: 7, orders: .mine)
             #expect(page.entries.isEmpty)
             #expect(page.nextCursor == "page-3")
         }
@@ -231,6 +231,7 @@ struct ClientQueryTests {
         #expect(request.url?.query == nil)
         #expect(body["cursor"] == "page-2")
         #expect(body["limit"] == 7)
+        #expect(body["orders"] == "mine")
     }
 
     /// An attach patch's `data` carries only `pendingImageIds`: an omitted field means "leave as

@@ -2,7 +2,7 @@ import CubbyDesignSystem
 import CubbyKitCore
 import SwiftUI
 
-/// Layer 6 — Domain specimens (`DomainMark`, `CurrentDeviceBadge`, `ErrorReportSheet`).
+/// Layer 6 — Domain specimens (`DomainMark`, `CurrentDeviceBadge`, `OrderScopePicker`, `ErrorReportSheet`).
 enum KitchenSinkDomainSection {
     static let entries: [DesignSystemCatalogEntry] = [
         .rendered(
@@ -20,6 +20,13 @@ enum KitchenSinkDomainSection {
             files: ["Domain/CurrentDeviceBadge.swift"],
             summary: "Interaction-tinted compact pill identifying This device or This app."
         ) { CurrentDeviceBadgeSpecimen(config: $0) },
+        .rendered(
+            "orderScopePicker",
+            layer: .domain,
+            title: "OrderScopePicker",
+            files: ["Domain/OrderScopePicker.swift"],
+            summary: "Mine or Everyone, as a switch beside a heading or a choice inside a filter menu."
+        ) { _ in OrderScopePickerSpecimen() },
         .rendered(
             "errorReportSheet",
             layer: .domain,
@@ -66,6 +73,17 @@ enum KitchenSinkDomainSection {
             reason: "Static Nuke memory and disk cache reset helper called on sign-out and server switch."
         ),
     ]
+}
+
+private struct OrderScopePickerSpecimen: View {
+    @State private var orders = OrderScope.mine
+
+    var body: some View {
+        HStack(spacing: CubbyTokens.Space.lg) {
+            OrderScopePicker(selection: $orders)
+            Menu("Show") { OrderScopePicker(selection: $orders, style: .menu) }
+        }
+    }
 }
 
 private struct DomainMarkSpecimen: View {
