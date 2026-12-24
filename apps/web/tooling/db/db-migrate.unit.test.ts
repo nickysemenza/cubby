@@ -17,7 +17,7 @@ import { Client } from "pg";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
-import { migrateDatabase } from "./db-migrate";
+import { migrateDatabase, refreshSearchedSpend } from "./db-migrate";
 
 // Runner failures: applying the contract past an expand boundary, skipping a
 // pending predecessor, accepting changed hashes/unknown receipts, or mutating a
@@ -329,4 +329,32 @@ it("loads without transitive generated-file imports so db:migrate runs before co
   }
 
   expect(generatedChains).toEqual([]);
+});
+
+it("scopes both SearchDocument branches in refreshSearchedSpend by entityKind to avoid full table scans", async () => {
+  const executed: Array<{ text: string; values: unknown[] }> = [];
+  const client = new Client();
+  client.query = vi.fn(async (...args: unknown[]) => {
+    const parsed = z
+      .object({ text: z.string(), values: z.array(z.unknown()).optional() })
+      .parse(args[0]);
+    const values =
+      parsed.values ?? (Array.isArray(args[1]) ? (args[1] as unknown[]) : []);
+    executed.push({ text: parsed.text, values });
+    return { rows: [], rowCount: 0, command: "", oid: 0, fields: [] };
+  });
+  const db = drizzle({ client, paramsInErrors: true });
+
+  await refreshSearchedSpend(db);
+
+  expect(executed).toHaveLength(1);
+  const { text, values } = executed[0]!;
+  const entityKindPredicates = [
+    ...text.matchAll(/d\."entityKind" = \$(\d+)/gu),
+  ];
+  expect(entityKindPredicates).toHaveLength(2);
+  const boundKinds = entityKindPredicates.map(
+    (match) => values[Number(match[1]) - 1],
+  );
+  expect(boundKinds).toEqual(["purchase", "vendor"]);
 });

@@ -173,18 +173,49 @@ export async function enumerateOutdatedQuality(
   return withBackgroundStatementTimeout(db, async (tx) => {
     for (const kind of scoredEntities.slice(scoredEntities.indexOf(start))) {
       const { rulesVersion } = storedEntryFor(kind);
-      const result = await getDb(tx).execute<{ id: string }>(sql`
-        SELECT e.id FROM "Entity" e
-        LEFT JOIN "QualitySnapshot" q ON q."entityId" = e.id AND q.kind = e.kind
-        WHERE e.kind = ${kind} AND ${notDeleted("e")} AND e."mergedIntoId" IS NULL
-          ${kind === start && after ? sql`AND e.id > ${after}::uuid` : sql``}
-          AND (q."entityId" IS NULL OR q."rulesVersion" < ${rulesVersion})
-        ORDER BY e.id LIMIT ${limit}`);
-      if (
-        result.rows.length ||
-        (deadline !== undefined && Date.now() >= deadline)
-      )
-        return { kind, ids: result.rows.map((row) => row.id) };
+      const afterId = kind === start ? after : undefined;
+      const outdated = await getDb(tx).execute<{ id: string }>(sql`
+        SELECT q."entityId" AS id
+        FROM "QualitySnapshot" q
+        JOIN "Entity" e ON e.id = q."entityId" AND e.kind = q.kind
+        WHERE q.kind = ${kind}
+          AND q."rulesVersion" < ${rulesVersion}
+          AND ${notDeleted("e")}
+          AND e."mergedIntoId" IS NULL
+          ${afterId ? sql`AND q."entityId" > ${afterId}::uuid AND e.id > ${afterId}::uuid` : sql``}
+        ORDER BY q."entityId"
+        LIMIT ${limit}`);
+      let ids = outdated.rows.map((row) => row.id);
+      if (ids.length < limit) {
+        // Exact anti-join for missing live unmerged rows: never skip on equal
+        // row counts, because soft-deleted entities can retain stale snapshots
+        // that offset missing live rows. QualitySnapshot_entity_fk guarantees
+        // (entityId, kind) matches Entity, so probing entityId uses the PK index.
+        const missing = await getDb(tx).execute<{ id: string }>(sql`
+          SELECT e.id
+          FROM "Entity" e
+          WHERE e.kind = ${kind}
+            AND ${notDeleted("e")}
+            AND e."mergedIntoId" IS NULL
+            ${afterId ? sql`AND e.id > ${afterId}::uuid` : sql``}
+            AND NOT EXISTS (
+              SELECT 1
+              FROM "QualitySnapshot" q
+              WHERE q."entityId" = e.id
+            )
+          ORDER BY e.id
+          LIMIT ${limit}`);
+        if (missing.rows.length) {
+          ids =
+            ids.length === 0
+              ? missing.rows.map((row) => row.id)
+              : [...new Set([...ids, ...missing.rows.map((row) => row.id)])]
+                  .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+                  .slice(0, limit);
+        }
+      }
+      if (ids.length || (deadline !== undefined && Date.now() >= deadline))
+        return { kind, ids };
     }
     return null;
   });
@@ -203,7 +234,7 @@ export async function enumerateSnapshotPage(
       id: string;
     }>(sql`SELECT source.id FROM ${sql.identifier(declaration.table)} source
     JOIN "Entity" identity ON identity.id = source.id AND identity.kind = ${declaration.entity}
-    WHERE ${notDeleted("identity")} ${afterId ? sql`AND source.id > ${afterId}::uuid` : sql``}
+    WHERE ${notDeleted("identity")} ${afterId ? sql`AND source.id > ${afterId}::uuid AND identity.id > ${afterId}::uuid` : sql``}
     ${
       unpublishedSince
         ? sql`AND identity."createdAt" >= ${unpublishedSince}::timestamptz
@@ -536,28 +567,34 @@ export async function enumerateUnindexedSearchEntities(
   table: string,
   skippedIds: readonly string[],
   limit: number,
+  afterId?: string | null,
 ): Promise<string[]> {
-  const { rows } = await getDb(db).execute<{ id: string }>(sql`
-    SELECT source.id::text AS id
-    FROM ${sql.identifier(table)} source
-    JOIN "Entity" e ON e.id = source.id AND e.kind = ${entity}
-    WHERE ${notDeleted("source")}
-      AND ${notDeleted("e")}
-      AND e."mergedIntoId" IS NULL
-      ${
-        skippedIds.length > 0
-          ? sql`AND source.id <> ALL(${uuidArrayParam(skippedIds)})`
-          : sql``
-      }
-      AND NOT EXISTS (
-        SELECT 1
-        FROM "SearchDocument" sd
-        WHERE sd."entityKind" = ${entity}
-          AND sd."entityId" = source.id
-          AND ${notDeleted("sd")}
-      )
-    LIMIT ${limit}
-  `);
+  const { rows } = await withBackgroundStatementTimeout(db, (tx) =>
+    getDb(tx).execute<{ id: string }>(sql`
+      SELECT e.id::text AS id
+      FROM "Entity" e
+      JOIN ${sql.identifier(table)} source ON source.id = e.id
+      WHERE e.kind = ${entity}
+        AND ${notDeleted("e")}
+        AND e."mergedIntoId" IS NULL
+        AND ${notDeleted("source")}
+        ${afterId ? sql`AND e.id > ${afterId}::uuid AND source.id > ${afterId}::uuid` : sql``}
+        ${
+          skippedIds.length > 0
+            ? sql`AND e.id <> ALL(${uuidArrayParam(skippedIds)})`
+            : sql``
+        }
+        AND NOT EXISTS (
+          SELECT 1
+          FROM "SearchDocument" sd
+          WHERE sd."entityKind" = ${entity}
+            AND sd."entityId" = e.id
+            AND ${notDeleted("sd")}
+        )
+      ORDER BY e.id
+      LIMIT ${limit}
+    `),
+  );
   return rows.map((row) => row.id);
 }
 

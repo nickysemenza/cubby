@@ -237,9 +237,10 @@ export const observabilityHandlers = implementOperationDomain(
         qualityOverviewData,
         () => readQualityOverview(ctx.db),
         input?.forceRefresh,
-        // Only explicit snapshot consumers accept stale daytime data.
+        // Default to stale-while-revalidate so daytime reads return immediately
+        // and refresh in the background unless callers explicitly opt out.
         // A manual refresh still overrides quiet hours.
-        input?.preferSnapshot || input?.forceRefresh,
+        (input?.preferSnapshot ?? true) || Boolean(input?.forceRefresh),
         ctx.db,
       ),
     projectionFreshness: (ctx) => readProjectionFreshness(ctx.db),
