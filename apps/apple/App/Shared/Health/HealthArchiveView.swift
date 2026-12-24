@@ -90,7 +90,8 @@ struct HealthArchiveView: View {
             }
         }
         .refreshable {
-            async let stages: Void = sleepStages.load(member: member, client: model.client)
+            async let stages: Void = sleepStages.load(
+                member: member, client: model.client, forceRefreshCatalog: true)
             await refresh(silent: false)
             await stages
         }
@@ -349,6 +350,7 @@ struct HealthArchiveView: View {
         defer { busy = false }
         do {
             _ = try await model.client.disconnectHealth(.init(erase: erase))
+            await model.client.invalidatePlotCatalogCache()
             #if os(iOS)
                 await HealthSyncCoordinator.shared.stop()
             #endif

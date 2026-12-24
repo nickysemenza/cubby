@@ -488,6 +488,7 @@ package final class AppModel {
         accountID = nil
         if let account = login.accountID { adoptCredentialWork(into: account) }
         phase = .signedIn
+        Task { await client.invalidatePlotCatalogCache() }
         _ = photoCommits
         warmBrowseCounts()
         recoverPhotoImports()
@@ -722,6 +723,8 @@ package final class AppModel {
         storedLibraryMetadataSync?.setSignedIn(false)
         photoMatches.reset()
         photoLibrary.reset()
+        browseCounts.reset()
+        Task { await client.invalidatePlotCatalogCache() }
         PhotoImportNotificationCoordinator.shared.endSession()
         // Named by the server but not yet applied: finish the hand-over once nothing can write.
         let unapplied = accountID == nil && reason == .expired ? namedAccount : nil

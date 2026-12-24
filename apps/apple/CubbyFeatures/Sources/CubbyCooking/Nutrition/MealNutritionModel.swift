@@ -19,6 +19,10 @@ package final class MealNutritionModel {
         self.client = client
     }
 
+    package func apply(_ result: Result<MealNutritionOut, any Error>) {
+        load.apply(result)
+    }
+
     package func refresh() async {
         await load.refresh { [query, client] in
             switch query {

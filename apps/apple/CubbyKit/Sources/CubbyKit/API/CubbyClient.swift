@@ -13,6 +13,7 @@ public actor CubbyClient {
     public let baseURL: URL
     public let credentials: CredentialProvider
     let nativeTransport: NativeHTTPTransport
+    let plotCatalogCache: PlotCatalogCache
 
     public init(
         baseURL: URL, credentials: CredentialProvider, identity: ClientIdentity = .unknown,
@@ -24,6 +25,7 @@ public actor CubbyClient {
         self.nativeTransport = NativeHTTPTransport(
             baseURL: baseURL, credentials: credentials, identity: identity, session: session,
             observer: requestObserver)
+        self.plotCatalogCache = PlotCatalogCache()
     }
 
     // MARK: - Products
