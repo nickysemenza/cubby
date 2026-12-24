@@ -180,6 +180,69 @@ export function buildSenderAttributions(
   });
 }
 
+/** Each accepted receipt's sender, Email, live Purchase and Vendor. */
+export function acceptedSenderEvidence(
+  client: ReturnType<typeof unwrapDb>,
+  requested?: readonly string[],
+) {
+  // For small batches (e.g. a single email or SERIALIZABLE page), scope
+  // SourceOrderObservation through `Email_sender_address_idx` ->
+  // `SourceOrderObservation_email_idx`. For large address sets (>50), scanning
+  // SourceOrderObservation directly avoids probing thousands of unrelated
+  // Email rows for every sender.
+  const acceptedSource =
+    requested && requested.length <= SCOPED_EMAIL_INDEX_THRESHOLD
+      ? acceptedOrdersForEmailIdsSql(
+          sql`SELECT e.id FROM "Email" e WHERE ${notDeleted("e")} AND ${senderAddressSql(sql`e.sender`)} = ANY(${textArrayParam(requested)})`,
+        )
+      : acceptedOrderPurchasesSql;
+  return client
+    .selectDistinct({
+      sender: sql<string>`${normalizedSender}`.as("sender"),
+      emailId: sql<string>`${email.shortcode}`.as("emailId"),
+      purchaseId: sql<string>`${purchase.shortcode}`.as("purchaseId"),
+      vendorId: sql<string>`${vendor.shortcode}`.as("vendorId"),
+      vendorName: sql<string>`${vendor.name}`.as("vendorName"),
+    })
+    .from(sql`${acceptedSource} accepted`)
+    .innerJoin(
+      email,
+      and(
+        sql`${email.id} = accepted."emailId"`,
+        sql`${email.ledgerPartyId} = accepted."ledgerPartyId"`,
+        sql`accepted.checksum IS NOT DISTINCT FROM ${email.checksum}`,
+        notDeleted(email),
+      ),
+    )
+    .innerJoin(
+      purchase,
+      and(
+        sql`${purchase.id} = accepted."boundPurchaseId"`,
+        notDeleted(purchase),
+      ),
+    )
+    .leftJoin(
+      vendorAccount,
+      and(
+        eq(vendorAccount.id, purchase.vendorAccountId),
+        notDeleted(vendorAccount),
+      ),
+    )
+    .innerJoin(
+      vendor,
+      and(eq(vendor.id, purchase.vendorId), notDeleted(vendor)),
+    )
+    .where(
+      and(
+        sql`accepted."emailId" IS NOT NULL`,
+        sql`(${vendorAccount.ledgerPartyId} IS NULL OR ${vendorAccount.ledgerPartyId} = ${email.ledgerPartyId})`,
+        requested
+          ? sql`${normalizedSender} = ANY(${textArrayParam(requested)})`
+          : sql`${normalizedSender} IS NOT NULL`,
+      ),
+    );
+}
+
 /** Whole accepted-source population establishes conflicts; only the evidence preview is capped. */
 export async function readSenderAttributions(
   db: Db,
@@ -215,64 +278,9 @@ export async function readSenderAttributions(
           : undefined,
       ),
     );
-  // For small batches (e.g. a single email or SERIALIZABLE page), scope
-  // SourceOrderObservation through `Email_sender_address_idx` ->
-  // `SourceOrderObservation_email_idx`. For large address sets (>50), scanning
-  // SourceOrderObservation directly avoids probing thousands of unrelated
-  // Email rows for every sender.
-  const acceptedSource =
-    requested && requested.length <= SCOPED_EMAIL_INDEX_THRESHOLD
-      ? acceptedOrdersForEmailIdsSql(
-          sql`SELECT e.id FROM "Email" e WHERE ${notDeleted("e")} AND ${senderAddressSql(sql`e.sender`)} = ANY(${textArrayParam(requested)})`,
-        )
-      : acceptedOrderPurchasesSql;
-  const distinctEvidence = client.$with("distinct_evidence").as(
-    client
-      .selectDistinct({
-        sender: sql<string>`${normalizedSender}`.as("sender"),
-        emailId: sql<string>`${email.shortcode}`.as("emailId"),
-        purchaseId: sql<string>`${purchase.shortcode}`.as("purchaseId"),
-        vendorId: sql<string>`${vendor.shortcode}`.as("vendorId"),
-        vendorName: sql<string>`${vendor.name}`.as("vendorName"),
-      })
-      .from(sql`${acceptedSource} accepted`)
-      .innerJoin(
-        email,
-        and(
-          sql`${email.id} = accepted."emailId"`,
-          sql`${email.ledgerPartyId} = accepted."ledgerPartyId"`,
-          sql`accepted.checksum IS NOT DISTINCT FROM ${email.checksum}`,
-          notDeleted(email),
-        ),
-      )
-      .innerJoin(
-        purchase,
-        and(
-          sql`${purchase.id} = accepted."boundPurchaseId"`,
-          notDeleted(purchase),
-        ),
-      )
-      .leftJoin(
-        vendorAccount,
-        and(
-          eq(vendorAccount.id, purchase.vendorAccountId),
-          notDeleted(vendorAccount),
-        ),
-      )
-      .innerJoin(
-        vendor,
-        and(eq(vendor.id, purchase.vendorId), notDeleted(vendor)),
-      )
-      .where(
-        and(
-          sql`accepted."emailId" IS NOT NULL`,
-          sql`(${vendorAccount.ledgerPartyId} IS NULL OR ${vendorAccount.ledgerPartyId} = ${email.ledgerPartyId})`,
-          requested
-            ? sql`${normalizedSender} = ANY(${textArrayParam(requested)})`
-            : sql`${normalizedSender} IS NOT NULL`,
-        ),
-      ),
-  );
+  const distinctEvidence = client
+    .$with("distinct_evidence")
+    .as(acceptedSenderEvidence(client, requested));
   // Reduce in SQL to one row per sender: full distinct vendor set for conflict
   // detection, exact distinct evidence count, and a capped deterministic
   // preview. The window sort key matches the 5-column DISTINCT key so Postgres

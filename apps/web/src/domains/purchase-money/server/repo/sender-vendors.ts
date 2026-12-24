@@ -1,7 +1,13 @@
 import type { VendorId } from "@cubby/schemas/identifiers";
+import type { SenderAttribution } from "@cubby/schemas/mail-coverage";
 import { and, ilike, or, sql } from "drizzle-orm";
 
-import { readSenderAttributions } from "~/domains/purchase-money/server/repo/sender-attribution-read";
+import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
+import { readCompleteMail } from "~/domains/purchase-import/server/repo/gmail/read-content";
+import {
+  acceptedSenderEvidence,
+  readSenderAttributions,
+} from "~/domains/purchase-money/server/repo/sender-attribution-read";
 import {
   distinctSenderDomain,
   senderAddress,
@@ -13,6 +19,7 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { vendor } from "~/server/db/schema";
+import { htmlWasm } from "~/server/wasm-html";
 
 /**
  * Sender proof (terminology "Sender proof"): which Vendor an Email sender
@@ -64,6 +71,7 @@ export async function senderWebsiteVendors(
 export async function senderProofVendors(
   db: Db,
   senders: readonly (string | null)[],
+  known?: SenderAttribution[],
 ) {
   const addresses = [
     ...new Set(
@@ -86,7 +94,7 @@ export async function senderProofVendors(
   >();
   if (!addresses.length) return result;
 
-  const attributions = await readSenderAttributions(db, addresses);
+  const attributions = known ?? (await readSenderAttributions(db, addresses));
   const byAddress = new Map(attributions.map((row) => [row.sender, row]));
   const eligible = addresses.filter((address) => {
     const state = byAddress.get(address)?.state;
@@ -136,5 +144,107 @@ export async function senderProofVendor(db: Db, sender: string | null) {
   const address = senderAddress(sender);
   if (!address) return null;
   const vendor = (await senderProofVendors(db, [address])).get(address);
+  return vendor ? { vendor, address } : null;
+}
+
+/**
+ * The share of an address's accepted Emails its own Vendor must have. A
+ * marketplace writes for sellers Cubby has never seen, naming only itself.
+ */
+const OWN_MAIL_SHARE = 0.9;
+
+type Mail = Pick<RetainedMail, "sender" | "subject" | "content">;
+
+const words = (value: string) =>
+  value
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+const letters = (value: string) => words(value).replaceAll(" ", "");
+
+/** Every letter an Email has, also of hidden text, links and addresses. */
+function allLetters({ subject, sender, content }: Mail, read: string[]) {
+  const { headers, snippet, bodyText, bodyHtml } = content;
+  const html = bodyHtml ?? "";
+  const all = [subject, sender, ...Object.values(headers ?? {}), snippet]
+    .concat(bodyText, html, html.replace(/<[^>]*>/gu, " "), read)
+    .join(" ");
+  // A link may spell a name in percent codes, and a link inside it again.
+  const decode = (text: string) =>
+    new URLSearchParams(`t=${text.replace(/&(?:#?\w+;)?/gu, " ")}`).get("t")!;
+  const [once, twice] = [decode(all), decode(decode(all))];
+  return letters([all, once, twice, decode(twice)].join(" "));
+}
+
+/** Whether a reader sees this name as whole words; a link or an address is none. */
+function printsName(text: string, name: string) {
+  const read = text
+    .split(/\s+/u)
+    .filter((word) => !/[/@]|[\p{L}\p{N}]\.[\p{L}\p{N}]/u.test(word));
+  return (
+    !!words(name) && ` ${words(read.join(" "))} `.includes(` ${words(name)} `)
+  );
+}
+
+/**
+ * The one Vendor that holds a disputed address, for an Email that prints its
+ * name and has no trace of another Vendor the address has accepted orders of.
+ */
+async function disputedSenderVendor(
+  db: Db,
+  mail: Mail,
+  { sender: address, vendors: owners }: SenderAttribution,
+) {
+  const domain = distinctSenderDomain(address);
+  if (!domain || owners.length !== 1) return null;
+  const accepted = await acceptedSenderEvidence(unwrapDb(db), [address]);
+  const count = (rows: typeof accepted) =>
+    new Set(rows.map(({ emailId }) => emailId)).size;
+  const own = accepted.filter(({ vendorId }) => vendorId === owners[0]?.id);
+  if (!own.length || count(own) < count(accepted) * OWN_MAIL_SHARE) return null;
+  const seen = readCompleteMail(mail.content);
+  // The HTML part too when the plain one is richer.
+  const html = readCompleteMail({ ...mail.content, bodyText: null });
+  // The reader decodes only text, so it gets the tags as text.
+  const tags = htmlWasm.compact_email_html(
+    (mail.content.bodyHtml ?? "").replace(/[<>]/gu, " "),
+  );
+  const reads = [seen, html, tags];
+  if (reads.some(({ truncated }) => truncated)) return null;
+  const vendors = await unwrapDb(db)
+    .select({ ...senderVendorColumns, website: vendor.website })
+    .from(vendor)
+    .where(
+      sql`${vendor.shortcode} = ANY(${textArrayParam(accepted.map(({ vendorId }) => vendorId))})`,
+    );
+  const holder = vendors.find(({ shortcode }) => shortcode === owners[0]?.id);
+  const texts = reads.map(({ text }) => text);
+  const all = allLetters(mail, [...texts, ...html.links]);
+  const rival = vendors.some(
+    (row) =>
+      row !== holder &&
+      [row.name, ...row.aliases].some((name) => all.includes(letters(name))),
+  );
+  if (
+    !holder ||
+    rival ||
+    !printsName(`${mail.subject ?? ""} ${seen.text}`, holder.name)
+  )
+    return null;
+  const { website, ...rest } = holder;
+  const ownSite = wholeSiteDomain(website) === domain;
+  return { vendor: { ...rest, ownSite }, address, byText: true as const };
+}
+
+/** The Vendor this Email's sender proves, by its address or by its own text. */
+export async function mailProofVendor(db: Db, mail: Mail) {
+  const address = senderAddress(mail.sender);
+  if (!address) return null;
+  const known = await readSenderAttributions(db, [address]);
+  if (known[0]?.state === "disputed")
+    return disputedSenderVendor(db, mail, known[0]);
+  const vendor = (await senderProofVendors(db, [address], known)).get(address);
   return vendor ? { vendor, address } : null;
 }

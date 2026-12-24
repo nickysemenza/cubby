@@ -897,6 +897,34 @@ sender's address or the number's proof was not read. Live, 22 of 22 waiting mail
 from an address two stores share were linked to their Purchase. Mails whose number
 the member had set were linked too. These Runs were requested by hand.
 
+### An address that wrote for two stores · J1, G1
+
+23 December 2026 · Baseline `a75d4a564c`. One receipt of a sister store was
+enough to dispute an address. Every later mail from it then asked a member for
+the Vendor. The claim now names the store the address is mapped to when that
+store has at least 9 in 10 of the address's accepted mails, and the mail prints
+its name. Any trace of another store the address wrote for, also in hidden text,
+a coded link or an address, still asks. Links that need no Pi keep the proof by address
+alone. The address stays disputed, and
+search, payment notices and learning treat it as before. The write check already
+holds a Run to the Vendor its claim names. The tools, prompt and model are the
+same.
+
+Postgres tests cover the share, sister names, aliases, links, HTML, shared
+platforms, notices and the fill of a booked charge. In a read-only live sample, the rule refused
+every accepted mail of another store and named the store in nearly all others.
+
+**Proof gap.** No Pi Run has imported such a mail yet. Pi's typed Purchase
+question still needs a Vendor the address alone proves. A mail that already
+waits is not read again by itself when its sender becomes provable.
+
+**Known limits.** A store the address has never written for is unknown to the
+rule. A mail for one that prints only the mapped store's name is booked there. A
+store named with a common word counts as printed where the word means something
+else, and so does a name inside quoted text. Both still need the 9 in 10 share
+and no trace of another store. Another store named only in a picture, a base64
+link or behind a redirect service leaves no trace.
+
 ### A marketplace order that names a shop · J1, G1
 
 23 December 2026 · Baseline `3f8cdef22e`. The order tool and playbook told Pi to

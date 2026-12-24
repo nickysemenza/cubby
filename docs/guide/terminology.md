@@ -1019,7 +1019,7 @@ A member's purchasing relationship with one Vendor, including guest checkout and
 _Avoid_: vendor login, payment account
 
 **Sender proof**:
-An undisputed exact address assigned to one Vendor identifies that seller and defines its mailbox search scope. Accepted receipt evidence can establish a mapping; member confirmations and exclusions retain precedence. Conflicting seller evidence suspends sender proof without changing the saved decision or historical Purchases. Known generic addresses never identify one seller. A sender at the distinct registrable website domain of exactly one Vendor can also identify it; a shared domain alone never does. An order sent from the Vendor's own site belongs to that Vendor even when the Email prints another shop.
+An undisputed exact address assigned to one Vendor identifies that seller and defines its mailbox search scope. Accepted receipt evidence can establish a mapping; member confirmations and exclusions retain precedence. Conflicting seller evidence suspends sender proof without changing the saved decision or historical Purchases. An Email can still prove the one Vendor that holds such an address when that Vendor has at least 9 in 10 of the address's accepted Emails, the Email prints its name, and no text, link or address in the Email mentions another Vendor the address has written for. That proof lets the Email import; it never links or books a notice by itself. Known generic addresses never identify one seller. A sender at the distinct registrable website domain of exactly one Vendor can also identify it; a shared domain alone never does. An order sent from the Vendor's own site belongs to that Vendor even when the Email prints another shop.
 _Avoid_: domain match
 
 **Research queue**:

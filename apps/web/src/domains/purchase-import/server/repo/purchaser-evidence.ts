@@ -17,7 +17,7 @@ import {
   type RetainedMail,
 } from "~/domains/mail/server/repo/retained-mail";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
-import { senderProofVendor } from "~/domains/purchase-money/server/repo/sender-vendors";
+import { mailProofVendor } from "~/domains/purchase-money/server/repo/sender-vendors";
 import {
   distinctWebsiteDomain,
   vendorWebsiteDomain,
@@ -431,7 +431,7 @@ export async function readPurchaserGroup(
     )
   )
     return;
-  const seller = await senderProofVendor(db, mail.sender);
+  const seller = await mailProofVendor(db, mail);
   return provePurchaserGroup(mail, members, seller?.vendor.id, htmlText);
 }
 
