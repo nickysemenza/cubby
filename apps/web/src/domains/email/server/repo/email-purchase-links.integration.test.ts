@@ -207,7 +207,11 @@ describe("Email Purchase link decisions", () => {
       if (choice !== "unanswered") {
         await decideEmailPurchase(
           ctx.db,
-          { ...(await command(f, "dismissed")), decision: choice },
+          {
+            ...(await command(f, "dismissed")),
+            choiceBasis: (await facts(mail.id)).purchaseLinks[0]!.choiceBasis!,
+            decision: choice,
+          },
           ctx.actor,
         );
       }

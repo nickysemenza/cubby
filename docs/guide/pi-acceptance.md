@@ -1068,9 +1068,11 @@ When a Run leaves an Email open, Cubby now looks for charges to ask about: whole
 posted charges of the Email's proven Vendor within three days of it, for an
 amount it prints. Each appears on the Email with Link and Mark distinct. The
 answer reads the Email again. Link fills the charge under the checks above, or
-only links it when the total is not clear. Once every offered charge is distinct,
-the Email can import as its own Purchase. A fill that a member takes back asks
-the same way. An Email with several order numbers is not asked about.
+only links it when the total is not clear or an edit of the charge blocks the
+fill. Once every offered charge is distinct, the Email can import as its own
+Purchase. A fill that a member takes back asks the same way. An Email with
+several order numbers is not asked about. When Pi asks which Purchase an Email
+belongs to and Cubby has none to show, the Email waits without a question.
 
 **Proof gap.** Postgres tests cover the question, each answer and both undos. How
 often Pi submits the order again after a Link is not measured.

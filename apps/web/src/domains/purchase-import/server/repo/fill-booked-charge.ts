@@ -117,7 +117,8 @@ export async function mailFillsBooked(
 /**
  * The booked charges to ask a member about: each of the mail's proven Vendor,
  * near its day, for an amount it prints, that they did not decide on yet. An
- * answer only links. The fill still needs `mailFillsBooked`.
+ * answer only links, so also a charge that someone edited, which no order
+ * fills. The fill still needs `mailFillsBooked`.
  */
 export async function chargesToOffer(
   tx: Database,

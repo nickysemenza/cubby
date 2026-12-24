@@ -846,7 +846,7 @@ function linkCommands(
     confirm: replaces
       ? `Link this Email to ${link.purchaseId}? This replaces its link to ${replaces}.`
       : isAsked
-        ? `Link this Email to ${link.purchaseId}? Cubby reads it again and adds its items to that charge. The amount and date stay. If the Email's total isn't clear, Cubby only links it.`
+        ? `Link this Email to ${link.purchaseId}? Cubby reads it again and adds its items to that charge. The amount and date stay. If the Email's total isn't clear, or the charge was edited, Cubby only links it.`
         : null,
     request: request("linked"),
   };
@@ -866,7 +866,7 @@ function linkCommands(
   };
   if (link.state === "suggested") return [link_, dismiss, distinct];
   if (link.state === "distinct") return [link_];
-  if (link.state === "dismissed") return [link_];
+  if (link.state === "dismissed") return [link_, distinct];
   // An import-accepted source is corrected through reconciliation instead.
   return link.accepted ? [] : [dismiss, distinct];
 }

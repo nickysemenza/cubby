@@ -14,7 +14,10 @@ import {
 } from "@cubby/schemas/identifiers";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
-import { mailResearchRunInput } from "@cubby/schemas/run-fields";
+import {
+  mailResearchRunInput,
+  MAIL_IMPORT_SKILL_REVISION,
+} from "@cubby/schemas/run-fields";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
@@ -25,8 +28,12 @@ import {
   memberChosenCharge,
   reconcileEmailStates,
 } from "~/domains/email/server/repo/email-purchase-decision";
-import { readEmailPurchaseLinks } from "~/domains/email/server/repo/email-purchase-links";
+import {
+  offerPurchases,
+  readEmailPurchaseLinks,
+} from "~/domains/email/server/repo/email-purchase-links";
 import { reconcileEmails } from "~/domains/email/server/repo/reconcile-email";
+import { emailReviewReport } from "~/domains/email/server/repo/report-email";
 import {
   deleteExpensesWithPurchaseEffects,
   updateExpense,
@@ -36,6 +43,7 @@ import { corroboratesOrderId } from "~/domains/purchase-import/server/policy/mai
 import { answerEmailPurchase } from "~/domains/purchase-import/server/repo/email-actions";
 import { reviewImportEvidence } from "~/domains/purchase-import/server/repo/findings";
 import { importPendingEmails } from "~/domains/purchase-import/server/repo/mail-import-run";
+import { setMailImport } from "~/domains/purchase-import/server/repo/mail-import-settings";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import {
@@ -57,12 +65,14 @@ import { getDb } from "~/server/db/helpers/core";
 import { unwithdrawnMailEventSql } from "~/server/db/helpers/mail-event";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
+  account,
   email as emailTable,
   expense,
   externalSource,
   financialTransaction,
   financialTransactionAllocation,
   needsYouQuestion,
+  orderMail,
   orderMailEvent,
   purchase,
   run,
@@ -274,6 +284,7 @@ describe("an order mail whose charge is already booked", () => {
           | "missing_evidence"
           | "member_decision"
           | "transient_failure" = "member_decision",
+        question?: "purchase_link",
       ) =>
         resolveMail(
           ctx.db,
@@ -285,7 +296,8 @@ describe("an order mail whose charge is already booked", () => {
               kind: "unresolved",
               category,
               reason: "Synthetic: the import was refused.",
-              ...(category === "missing_evidence" && {
+              question,
+              ...((category === "missing_evidence" || question) && {
                 waitingOn: {
                   kind: "order" as const,
                   orderId: ORDER,
@@ -1859,27 +1871,34 @@ describe("an order mail whose charge is already booked", () => {
         links: links.map((link) => [link.purchaseId, link.state]),
       };
     };
+    /** What the member's button for this charge sends now. */
+    const press = async (
+      order: Mail,
+      target: { shortcode: string },
+      decision: "linked" | "distinct" | "dismissed",
+    ) => {
+      const { row, links } = await offers(order);
+      const link = links.find((each) => each.purchaseId === target.shortcode)!;
+      return {
+        id: parseShortcodeFor("email", row.shortcode),
+        purchaseId: link.purchaseId,
+        expectedChecksum: order.retained.rawChecksum,
+        choiceBasis: link.choiceBasis!,
+        decision,
+      };
+    };
     const decideCharge = async (
       order: Mail,
       target: { shortcode: string },
       decision: "linked" | "distinct" | "dismissed",
       ports?: Parameters<typeof answerEmailPurchase>[3],
-    ) => {
-      const { row, links } = await offers(order);
-      const link = links.find((each) => each.purchaseId === target.shortcode)!;
-      await answerEmailPurchase(
+    ) =>
+      answerEmailPurchase(
         ctx.db,
-        {
-          id: parseShortcodeFor("email", row.shortcode),
-          purchaseId: link.purchaseId,
-          expectedChecksum: order.retained.rawChecksum,
-          choiceBasis: link.choiceBasis!,
-          decision,
-        },
+        await press(order, target, decision),
         ctx.actor,
         ports,
       );
-    };
     const answer = async (
       order: Mail,
       target: { shortcode: string },
@@ -2045,6 +2064,24 @@ describe("an order mail whose charge is already booked", () => {
         .update(run)
         .set({ status: "completed", endedAt: new Date(), trigger })
         .where(eq(run.id, order.runId()));
+    /** The sweep that admits mail; it reads only a connected mailbox. */
+    const sweep = async (order: Mail) => {
+      const { mailboxId } = order.retained;
+      await getDb(ctx.db)
+        .insert(account)
+        .values({
+          id: mailboxId,
+          accountId: mailboxId,
+          providerId: "google",
+          userId: ctx.actor.userId,
+          updatedAt: new Date(),
+        })
+        .onConflictDoNothing();
+      await setMailImport(ctx.db, { mailboxId, enabled: true });
+      await settle();
+      expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+      return (await offers(order)).row.runId;
+    };
     const vendorChanges = async (target: { id: PurchaseId }) => {
       const other = await insertWithShortcode(ctx.db, "vendor", {
         name: "Synthetic Other Workshop",
@@ -2138,9 +2175,7 @@ describe("an order mail whose charge is already booked", () => {
       };
       const { purchases, expenses, allocations } = before;
       expect(await live()).toEqual({ purchases, expenses, allocations });
-      expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
-      const { row } = await offers(order);
-      expect(row.runId).toBe(order.runId());
+      expect(await sweep(order)).toBe(order.runId());
       expect(await live()).toEqual({ purchases, expenses, allocations });
     });
 
@@ -2290,6 +2325,224 @@ describe("an order mail whose charge is already booked", () => {
         ).toMatchObject({ outcome });
       },
     );
+
+    it("and a late repeat of their first Link answers nothing after its undo", async () => {
+      const w = await world();
+      const target = await w.charge();
+      const order = await w.mail("order");
+      await order.leaveOpen();
+      const first = await press(order, target, "linked");
+      await answer(order, target, "linked");
+      await order.prepare("-2").then(() => order.commit("-2"));
+      await w.undo(target);
+      await expect(
+        answerEmailPurchase(ctx.db, first, ctx.actor),
+      ).rejects.toMatchObject({ reason: "MAIL_EVIDENCE_STALE" });
+      expect(await states(order)).toEqual({
+        outcome: "needs_member",
+        links: [[target.shortcode, "suggested"]],
+      });
+    });
+
+    it.each(["member", "agent"] as const)(
+      "and an undo also ends the older %s link of the order's other mail",
+      async (proposedBy) => {
+        const w = await world();
+        const target = await w.charge();
+        const unnumbered = { order: { orderId: null } };
+        const older = await w.mail("older", unnumbered);
+        if (proposedBy === "agent")
+          await decide(older, target, "linked", proposedBy);
+        else {
+          await older.leaveOpen();
+          await answer(older, target, "linked");
+          // It fits nothing for a moment, so the mail closes without items.
+          await vendorChanges(target);
+          await older.leaveOpen();
+          await getDb(ctx.db)
+            .update(purchase)
+            .set({ vendorId: w.vendor.id })
+            .where(eq(purchase.id, target.id));
+        }
+        expect((await states(older)).links).toEqual([
+          [target.shortcode, "linked"],
+        ]);
+        const before = await w.books();
+        expect(await (await w.mail("newer", unnumbered)).send()).toMatchObject({
+          outcome: "updated",
+          purchaseId: target.shortcode,
+        });
+        await w.undo(target);
+        expect(await w.books()).toEqual(before);
+        await older.readmit();
+        await expect(
+          older.prepare("-2").then(() => older.commit("-2")),
+        ).rejects.toMatchObject(asks);
+        expect(await w.books()).toEqual(before);
+      },
+    );
+
+    it("nothing about a charge that was deleted, and the mail imports", async () => {
+      const w = await world();
+      const target = await w.charge();
+      const order = await w.mail("order");
+      await order.leaveOpen();
+      await removePurchase(target.shortcode);
+      await settle();
+      await order.readmit();
+      expect(await order.send()).toMatchObject({ outcome: "created" });
+    });
+
+    it("nothing about a charge that went to another member, and only the import rules hold the mail", async () => {
+      const w = await world();
+      const target = await w.charge();
+      const code = parseShortcodeFor("purchase", target.shortcode);
+      const named: (typeof code)[] = [];
+      const order = await w.mail("order", { distinct: () => named });
+      await order.leaveOpen();
+      await goesToAnother(target);
+      await settle();
+      await order.readmit();
+      await expect(order.prepare("-2")).rejects.toMatchObject(asks);
+      named.push(code);
+      expect(
+        await order.prepare("-3").then(() => order.commit("-3")),
+      ).toMatchObject({ outcome: "created" });
+    });
+
+    it("before an undone mail imports, also once its question names no charge", async () => {
+      const w = await world();
+      const target = await w.charge();
+      const order = await w.mail("order");
+      await order.send();
+      await w.undo(target);
+      await offerPurchases(ctx.db, order.retained.id, []);
+      await order.readmit();
+      await expect(order.prepare("-2")).rejects.toMatchObject(mustAsk);
+    });
+
+    /** A charge that no order fills: an agent chose its project and total. */
+    const agentEdited = async () => {
+      const { w, target, project } = await editedCharge();
+      await getDb(ctx.db).update(expense).set({ projectId: project.id });
+      await getDb(ctx.db)
+        .insert(decision)
+        .values({
+          channel: "assignment",
+          kind: "set",
+          subject: `purchase:${target.id}`,
+          slot: "statedTotal",
+          field: "statedTotal",
+          value: 4000,
+          actorKind: "agent",
+          actorId: "synthetic-agent",
+        });
+      return { w, target, before: await w.books() };
+    };
+
+    it("about a charge an agent edited, and their link changes nothing on it", async () => {
+      const { w, target, before } = await agentEdited();
+      const order = await w.mail("order");
+      await order.leaveOpen();
+      expect(await states(order)).toEqual({
+        outcome: "needs_member",
+        links: [[target.shortcode, "suggested"]],
+      });
+      await answer(order, target, "linked");
+      expect(await w.books()).toEqual(before);
+      await expect(
+        order.prepare("-2").then(() => order.commit("-2")),
+      ).rejects.toMatchObject(asks);
+      await order.leaveOpen();
+      expect((await states(order)).outcome).toBe("linked");
+      await order.readmit();
+      await expect(
+        order.prepare("-3").then(() => order.commit("-3")),
+      ).rejects.toMatchObject(asks);
+      await expect((await w.mail("later")).send()).rejects.toMatchObject(asks);
+      expect(await w.books()).toEqual(before);
+    });
+
+    it("about a charge an agent edited, and distinct books the mail apart", async () => {
+      const { w, target, before } = await agentEdited();
+      const order = await w.mail("order");
+      await order.leaveOpen();
+      await answer(order, target, "distinct");
+      expect(
+        await order.prepare("-2").then(() => order.commit("-2")),
+      ).toMatchObject({ outcome: "created" });
+      const { purchases, expenses, allocations } = await w.books();
+      expect(purchases).toEqual(expect.arrayContaining(before.purchases));
+      expect(expenses).toEqual(expect.arrayContaining(before.expenses));
+      expect(allocations).toEqual(before.allocations);
+    });
+
+    it("about one of two equal charges, and not about the other once linked", async () => {
+      const { w, target } = await agentEdited();
+      await w.charge();
+      const order = await w.mail("order");
+      await order.leaveOpen();
+      await answer(order, target, "linked");
+      await order.leaveOpen();
+      expect((await states(order)).outcome).toBe("linked");
+    });
+
+    it("nothing they cannot answer, and no sweep reads that mail again", async () => {
+      const w = await world();
+      // The number's own Purchase; nothing links the mail to it.
+      await w.charge({ orderId: ORDER }, 99);
+      const order = await w.mail("order");
+      await getDb(ctx.db)
+        .update(emailTable)
+        .set({
+          orderKeys: [ORDER],
+          mailKeysChecksum: order.retained.rawChecksum,
+        })
+        .where(eq(emailTable.orderMailId, order.retained.id));
+      await getDb(ctx.db)
+        .update(orderMail)
+        .set({ vendorId: w.vendor.id })
+        .where(eq(orderMail.id, order.retained.id));
+      await order.leaveOpen("member_decision", "purchase_link");
+      const { row, links } = await offers(order);
+      expect(row).toMatchObject({
+        status: "unsettled",
+        latestOutcome: "needs_research",
+        latestOutcomeDetail: { waitingOn: null },
+      });
+      expect(links).toEqual([]);
+      const first = order.runId();
+      await endRun(order);
+      const readBy = (skillRevision: string) =>
+        getDb(ctx.db)
+          .update(run)
+          .set({ skillRevision })
+          .where(eq(run.id, first));
+      await readBy(MAIL_IMPORT_SKILL_REVISION);
+      expect(await sweep(order)).toBe(first);
+      expect(await sweep(order)).toBe(first);
+      // A newer importer may know more.
+      await readBy("purchase-import@0");
+      expect(await sweep(order)).not.toBe(first);
+    });
+
+    it("and may still mark a charge distinct that they dismissed", async () => {
+      const w = await world();
+      const target = await w.charge();
+      const order = await w.mail("order");
+      await order.leaveOpen();
+      await answer(order, target, "dismissed", 0);
+      const { row } = await offers(order);
+      const report = JSON.stringify(
+        await emailReviewReport(ctx.db, row.shortcode, null, ctx.actor),
+      );
+      expect(report).toContain(`distinct:${row.shortcode}:${target.shortcode}`);
+      await answer(order, target, "distinct", 0);
+      await order.readmit();
+      expect(
+        await order.prepare("-2").then(() => order.commit("-2")),
+      ).toMatchObject({ outcome: "created" });
+    });
   });
 
   describe("an order whose number Pi only cites", () => {
