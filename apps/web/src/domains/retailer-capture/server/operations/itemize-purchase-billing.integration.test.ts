@@ -684,9 +684,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           await undoWrite(home, id, await receiptOf(id));
         expect(await states()).toEqual(before);
         expect((await look()).charges).toMatchObject({
-          title: "4 charges here need details",
-          detail:
-            "Open this store’s billing history to fill them in, and keep Capture open until it is done.",
+          title: "2 charges here need details",
         });
       });
 
@@ -815,6 +813,64 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
               "Cubby read 8 pages, and this page is now on the last of them. Not on these pages: Feb 2024. If the history has more pages, go to the next one and press the button again.",
           });
         });
+      });
+
+      it("leaves a charge alone once its fill was undone", async () => {
+        const home = await household();
+        const { look, press } = capture();
+        const february = await bankPurchase(home);
+        await bankPurchase(home, { date: "2026-03-03" });
+        await press();
+        await undoWrite(home, february.id, await receiptOf(february.id));
+        const before = await stateOf(february.id);
+        const undid =
+          "Not filled in: Feb 3, 2026, $20.00. You undid this before. Name it in Cubby if you want details.";
+
+        // Alone it is no reason to offer the button or to turn a page.
+        expect((await look()).charges).toEqual({
+          title: "Your charges here have details",
+          detail: "Cubby filled in 1 here in the last day. No other needs any.",
+        });
+        expect(await press(undefined, { hasNext: true })).toMatchObject({
+          status: 409,
+          body: { message: undid },
+        });
+
+        const without = [{ rows: [PRINTED, MONTHS[11]!] }];
+        expect(await press(without, { hasNext: true })).toMatchObject({
+          status: 409,
+          body: { message: expect.stringMatching(/^No charge of yours here/u) },
+        });
+
+        // Another one of that day and amount is filled in as before.
+        const twin = await bankPurchase(home);
+        expect((await look()).charges).toMatchObject({
+          title: "1 charge here needs details",
+        });
+        const rows = [PRINTED, MONTHS[4]!, MONTHS[4]!, MONTHS[5]!];
+        expect((await press([{ rows }], { hasNext: true })).body).toEqual({
+          ok: true,
+          summary: `Filled in 1 charge. ${undid}`,
+          entityUrl: `/${twin.shortcode}`,
+        });
+        expect(await stateOf(february.id)).toEqual(before);
+
+        // Named by hand it stays as it is, without a word.
+        const [line] = await q()
+          .select({ shortcode: expense.shortcode })
+          .from(expense)
+          .where(eq(expense.purchaseId, february.id));
+        await updateExpense(
+          ctx.db,
+          parseShortcodeFor("expense", line!.shortcode),
+          { name: "Kiln plan" },
+          ctx.actor,
+        );
+        expect(await press()).toMatchObject({
+          status: 409,
+          body: { message: expect.stringMatching(/^No charge of yours here/u) },
+        });
+        expect((await lineOf(february.id)).name).toBe("Kiln plan");
       });
 
       it("offers the button where an amount recurs, also after a new price", async () => {

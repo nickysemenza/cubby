@@ -26,6 +26,13 @@ import { decisionCurrentState, expense, purchase } from "~/server/db/schema";
 import type { CaptureMember } from "./grants";
 import { memberOwnsPurchase } from "./purchase-scope";
 
+/** A Purchase's receipts of a fill from a billing history. */
+const fillsOf = (kind: "set" | "none") =>
+  sql`FROM ${decisionCurrentState} fill
+    WHERE fill."subjectType" = 'repairWrite' AND fill.kind = ${decisionKind.enum[kind]}
+      AND fill.value->>'kind' = 'fill_from_billing'
+      AND fill.value->>'purchaseId' = ${outer(purchase.id)}::text`;
+
 /** The lines of Purchases that are one charge in US dollars, paid at once and
  * without an order, of which Cubby does not yet know what it was for. */
 export async function openCharges(db: Database, where: SQL | undefined) {
@@ -41,6 +48,11 @@ export async function openCharges(db: Database, where: SQL | undefined) {
       held: productLinkHeld(sql`${expense.id}`),
       date: purchase.date,
       amountMinor: expense.cost,
+      /** The name a member's undo of such a fill gave back. */
+      undoneName: sql<
+        string | null
+      >`(SELECT fill.value->'undo'->'before'->>'name' ${fillsOf("none")}
+        ORDER BY fill.at DESC LIMIT 1)`,
     })
     .from(purchase)
     .innerJoin(expense, eq(expense.purchaseId, purchase.id))
@@ -117,11 +129,7 @@ export const filledLately = (
       and(
         ownAtStore(member, vendorIds),
         notDeleted(purchase),
-        sql`EXISTS (SELECT 1 FROM ${decisionCurrentState} fill
-          WHERE fill."subjectType" = 'repairWrite' AND fill.kind = ${decisionKind.enum.set}
-            AND fill.value->>'kind' = 'fill_from_billing'
-            AND fill.value->>'purchaseId' = ${outer(purchase.id)}::text
-            AND fill.at > now() - interval '1 day')`,
+        sql`EXISTS (SELECT 1 ${fillsOf("set")} AND fill.at > now() - interval '1 day')`,
       ),
     );
 
@@ -133,10 +141,12 @@ export async function chargesNotice(
   vendorIds: VendorId[],
 ): Promise<BrowserContextOut["charges"]> {
   if (!vendorIds.length) return undefined;
-  const [open, filled] = await Promise.all([
+  const [charges, filled] = await Promise.all([
     memberCharges(db, member, vendorIds),
     filledLately(db, member, vendorIds),
   ]);
+  // A press leaves one alone whose fill the member undid.
+  const open = charges.filter(({ undoneName }) => undoneName === null);
   const recent = filled.length
     ? `Cubby filled in ${filled.length} here in the last day. `
     : "";

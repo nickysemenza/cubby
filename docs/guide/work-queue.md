@@ -426,7 +426,9 @@ says how many of the member's charges at that store need details. One press
 sends the page's address and tables, and Cubby fills in every charge that a row
 fits. Each charge gets its own Run, which starts and completes with the fill, so
 each has its own receipt and undo. The popup says how many were filled in and
-why any was not. The button shows only where an open charge's amount was paid
+why any was not. A press leaves a charge alone whose fill the member undid, and
+says so. The member can still name it by hand or ask for a repair Run. The
+button shows only where an open charge's amount was paid
 in another month too.
 
 While charges are missing and the page has a next page, the answer asks for it.
