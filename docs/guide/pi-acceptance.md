@@ -916,6 +916,14 @@ limits are the same. Tests cover each condition and the undo.
 Two production Runs were refused this way. After the change, new Runs on the same
 two purchases filled both.
 
+24 December 2026 · Baseline `c5e1cab7fa`. On a store's page the second reader cut a
+long name at a printed bar, "Oat Rings, 12 oz | 9g of Fiber". Pages now follow
+the same rule, but only when the reader's words end at such a bar. The rest can then
+have a number, and the item's count can stand above the price. Tests cover each
+condition.
+
+**Proof gap.** No live Run has used the rule for a bar yet.
+
 ### An order's page read before its charge · J1, G1
 
 23 December 2026 · Baseline `471c500b2a`. An order booked from its confirmation
