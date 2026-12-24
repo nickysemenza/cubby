@@ -204,10 +204,10 @@ private struct CalendarContent: View {
             }
         }
         .onAppear { gridFocused = true }
-        .onChange(of: appModel.navigator.section) { _, section in
-            // An iPad tab keeps this view when another tab shows; the next visit starts on Mine,
-            // without a day card that may be open on another member's order.
-            guard case .section = host, section != .calendar, model.orders != .mine else { return }
+        .onChange(of: appModel.navigator.section) { _, _ in
+            // A tab keeps this view, its own or pushed, when another tab shows; the next visit
+            // starts on Mine, without a day open on another member's order.
+            guard model.orders != .mine else { return }
             model.orders = .mine
             detail = nil
             detailPath = []
