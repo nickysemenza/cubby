@@ -79,6 +79,14 @@ export const financialBookingInput = z.object({
   economicRole: expenseEconomicRoleSchema.default("vendor"),
   purchaserId: ledgerPartyShortcode.nullable().default(null),
   beneficiaries: ledgerAttributions.optional(),
+  /** Optional so stored receipts keep their exact parsed bytes. */
+  rejectedPurchaseIds: z
+    .array(purchaseShortcode)
+    .max(50)
+    .optional()
+    .describe(
+      "Open orders at this Vendor, named by a refusal, that this charge does not pay. Their absence never books beside one.",
+    ),
 });
 export const financialBookingPreview = financialBookingInput.extend({
   purchaserSnapshot: z.string(),
@@ -105,6 +113,8 @@ export const financialBookingPreview = financialBookingInput.extend({
   amount: wholeCentAmount,
   date: z.string(),
   name: z.string(),
+  /** Orders without a total this charge may pay. While any is listed, commit refuses. */
+  openOrders: z.array(purchaseShortcode).optional(),
 });
 export const financialBookingResult = z.object({
   purchaseId: purchaseShortcode,

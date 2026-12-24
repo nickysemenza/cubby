@@ -8,7 +8,11 @@ import {
 } from "@cubby/schemas/financial-booking";
 import { purchaseSettlementKinds } from "@cubby/schemas/financial-transaction";
 import { financialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
-import { parseShortcodeFor, type VendorId } from "@cubby/schemas/identifiers";
+import {
+  type LedgerPartyId,
+  parseShortcodeFor,
+  type VendorId,
+} from "@cubby/schemas/identifiers";
 import {
   cents,
   moneyToMinor,
@@ -50,6 +54,12 @@ import type { FinancialTransactionDollars } from "~/domains/financial-transactio
 import { transactionDollars } from "~/domains/financial-transaction/server/repo/transaction-money";
 import { acceptedOrdersBoundTo } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { loadCreditClaimDates } from "~/domains/purchase-money/server/repo/expense-claim-dates";
+import {
+  matchOpenOrder,
+  openOrderRefusal,
+  recordOpenOrderJoin,
+} from "~/domains/purchase-money/server/repo/open-order-charge";
+import { loadDistinctPurchaseIds } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import { unpricedForeignExpenseSql } from "~/domains/purchase-money/server/repo/writer-policy";
 import { resolveRawDescription } from "~/domains/transaction-import/server/policy/source-intake-plan";
@@ -798,6 +808,35 @@ async function liveBookingCategories(
   );
 }
 
+/** The orders without a total this charge may pay instead of a new Purchase. A
+ * commit is refused until the reviewer says which of the two it is. */
+async function openOrdersBeside(
+  db: Database,
+  input: FinancialBookingInput,
+  row: FinancialTransactionDollars,
+  vendorId: VendorId,
+  purchaserId: LedgerPartyId | null,
+) {
+  const date = row.transactionDate ?? row.postedDate;
+  if (!date || input.economicRole !== "vendor") return [];
+  const { orders } = await matchOpenOrder(db, {
+    id: row.id,
+    kind: row.kind,
+    amountMinor: moneyToMinor(row.amount),
+    merchant: row.merchant,
+    date,
+    vendorId,
+    purchaserId,
+    notThese: await loadDistinctPurchaseIds(db, [
+      `financialTransaction:${row.id}`,
+      `purchaseEvent:${row.id}`,
+    ]),
+  });
+  return orders
+    .map(({ shortcode }) => shortcode)
+    .filter((code) => !input.rejectedPurchaseIds?.includes(code));
+}
+
 /** Each purchaser override's party id, and the live parties by id. */
 async function bookingPurchasers(
   db: Database,
@@ -1067,6 +1106,7 @@ async function prepareBookingPreviews(
     dated.map(({ account }) => account),
     loanEscrowIds,
   );
+  const openOrders: Awaited<ReturnType<typeof openOrdersBeside>>[] = [];
   for (const [index, input] of inputs.entries()) {
     const refusal = assignBookingPurchaser(
       input,
@@ -1077,6 +1117,23 @@ async function prepareBookingPreviews(
       escrowIds,
     );
     if (refusal) return constraintViolation(refusal);
+    const vendorId = vendorIds[index];
+    const { account } = dated[index]!;
+    openOrders.push(
+      vendorId && !purchaseIds[index]
+        ? await openOrdersBeside(
+            db,
+            input,
+            rows[index]!,
+            vendorId,
+            purchaserIds[index] ??
+              (account &&
+                financialAccountPurchaser(account, purchaserProofs[index])
+                  ?.id) ??
+              null,
+          )
+        : [],
+    );
   }
   const classificationRevisions = await bookingClassificationRevisions(
     db,
@@ -1134,6 +1191,7 @@ async function prepareBookingPreviews(
         amount: row.amount,
         date: row.transactionDate ?? row.postedDate,
         name: names[index]!,
+        ...(openOrders[index]!.length ? { openOrders: openOrders[index] } : {}),
       }),
     );
   }
@@ -1387,6 +1445,8 @@ export async function commitFinancialBooking(
       return constraintViolation(
         "Booking changed after review; preview it again",
       );
+    if (fresh.openOrders)
+      return constraintViolation(openOrderRefusal(fresh.openOrders));
     const actorKind =
       actor.channel === "system"
         ? ("system" as const)
@@ -1543,6 +1603,8 @@ export async function commitFinancialBooking(
         );
       }
     }
+    if (review.purchaseId && review.action === "create_aggregate")
+      await recordOpenOrderJoin(database, actor, purchaseUuid);
     const saved = await readSettlementBooking(
       database,
       id,
