@@ -1915,6 +1915,36 @@ describe("Parcel add outcomes and connections", () => {
     ).toMatchObject({ status: "ineligible" });
   });
 
+  it("adds a package once its carrier becomes known", async () => {
+    await memberImportWorld(ctx.db, ctx.actor);
+    const late = await seedUpsShipment(ctx.db, ctx.actor, upsNumber(409), [
+      { event: "Arrived at Facility", date: isoLike(1) },
+    ]);
+    const setCarrier = (carrierId: typeof shipment.$inferSelect.carrierId) =>
+      getDb(ctx.db)
+        .update(shipment)
+        .set({
+          trackingNumber: "SYNTHETIC-LATE-CARRIER-1",
+          carrierId,
+          updatedAt: new Date(),
+        })
+        .where(eq(shipment.id, late.id));
+    const carrier = await insertWithShortcode(ctx.db, "vendor", {
+      name: "UPS",
+    });
+    await setCarrier(null);
+    const { ports, added } = parcelPorts(() => []);
+    await runParcelSync(ctx.db, "hourly", {}, ports);
+    expect(added).toEqual([]);
+    await setCarrier(carrier.id);
+    await runParcelSync(ctx.db, "hourly", {}, ports);
+    expect(added).toHaveLength(1);
+    expect(await registrationFor(ctx.db, late.shortcode)).toMatchObject({
+      status: "registered",
+      carrierCode: "ups",
+    });
+  });
+
   it("only adds under the member a member-scoped sync pulled", async () => {
     const world = await memberImportWorld(ctx.db, ctx.actor);
     const otherUserId = testUserId("synthetic-second-parcel-member");

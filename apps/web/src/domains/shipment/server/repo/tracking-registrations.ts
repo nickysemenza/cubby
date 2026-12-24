@@ -75,8 +75,9 @@ const CLAIM_TTL_MS = 10 * 60_000;
 const activeStatus = () =>
   sql`${shipmentTrackingRegistration.status} IN (${sqlEnumList(shipmentTrackingRegistrationStatus, ACTIVE_TRACKING_REGISTRATION_STATUSES)})`;
 
+/** `trackingRegistrationCandidates` decides when an `unsupported` one is tried again. */
 const retryable = () =>
-  sql`${shipmentTrackingRegistration.status} IN (${sqlEnumList(shipmentTrackingRegistrationStatus, RETRYABLE_STATUSES)})`;
+  sql`${shipmentTrackingRegistration.status} IN (${sqlEnumList(shipmentTrackingRegistrationStatus, [...RETRYABLE_STATUSES, "unsupported"])})`;
 
 export const parcelDescriptionPrefix = "Cubby ";
 
@@ -544,7 +545,7 @@ export async function recordTrackingRegistrationUnsupported(
         updatedAt: input.at,
       },
       setWhere: and(
-        sql`${shipmentTrackingRegistration.status} IN (${sqlEnumList(shipmentTrackingRegistrationStatus, [...RETRYABLE_STATUSES, "unsupported"])})`,
+        retryable(),
         isNull(shipmentTrackingRegistration.claimToken),
       ),
     });
