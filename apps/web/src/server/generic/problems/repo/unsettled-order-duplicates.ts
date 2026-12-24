@@ -123,6 +123,9 @@ export type DuplicateSettlementBankLumpInput = {
   transactionIds: readonly string[];
   accountId?: string | null;
   accountCardLastFours?: readonly string[];
+  /** The bank never gave this charge a status, so only an exact match at the
+   * same Vendor is worth a question. */
+  exactOnly?: boolean;
   statedTotalMinor?: number | null;
   updatedAt?: string | null;
   expenses?: readonly OrderExpenseDigestEvidence[];
@@ -620,7 +623,7 @@ function collectEligibleLumpsForOrder(
     // corroboration) before being offered as duplicate-settlement candidates.
     if (
       vendorRelation === "cross_vendor" &&
-      !hasCrossVendorCorroboration(preparedOrder, lump)
+      (lump.exactOnly || !hasCrossVendorCorroboration(preparedOrder, lump))
     ) {
       continue;
     }
@@ -745,11 +748,9 @@ function searchPoolSubsets(
       if (picked.length >= 2) {
         const subsetDelayed = picked.some((item) => item.isDelayed);
         const subsetRelation = subsetVendorRelation(picked);
-        const subsetTolerance = toleranceFor(
-          remainingCapacityMinor,
-          subsetRelation,
-          subsetDelayed,
-        );
+        const subsetTolerance = picked.some((item) => item.exactOnly)
+          ? 0
+          : toleranceFor(remainingCapacityMinor, subsetRelation, subsetDelayed);
         if (Math.abs(runningSum - remainingCapacityMinor) <= subsetTolerance) {
           const built = buildCandidate(order, remainingCapacityMinor, picked);
           candidateMap.set(built.candidate.candidateKey, built);
@@ -946,11 +947,13 @@ export function buildGroupedDuplicateSettlementCandidates(
     const overflowLumpById = new Map<string, EligibleLump>();
 
     for (const lump of eligibleLumps) {
-      const tolerance = toleranceFor(
-        remainingCapacityMinor,
-        lump.vendorRelation,
-        lump.isDelayed,
-      );
+      const tolerance = lump.exactOnly
+        ? 0
+        : toleranceFor(
+            remainingCapacityMinor,
+            lump.vendorRelation,
+            lump.isDelayed,
+          );
       if (Math.abs(lump.bankTotalMinor - remainingCapacityMinor) <= tolerance) {
         const built = buildCandidate(order, remainingCapacityMinor, [lump]);
         candidateMap.set(built.candidate.candidateKey, built);
@@ -1738,6 +1741,7 @@ async function loadEligibleBankLumps(
       bankTotalMinor: Number(soleAlloc.amountMinor),
       accountId: linkedTx.accountId,
       accountCardLastFours: accountCards,
+      exactOnly: linkedTx.status !== financialTransactionStatus.enum.posted,
       statedTotalMinor:
         row.statedTotalMinor === null ? null : Number(row.statedTotalMinor),
       updatedAt:
