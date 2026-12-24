@@ -34,6 +34,29 @@ export const printedOrderDate = (ordered: string) =>
     ? ordered
     : householdLocalDate(new Date(ordered));
 
+/**
+ * What a refund prints, whatever source it came from. One that prints only what
+ * the order bought, and no money given back, proves its order and books
+ * nothing. One with both is an exchange: it may open its own Purchase, but
+ * never changes what another one bought.
+ */
+function refundKind(candidate: OrderExtraction["candidate"]) {
+  if (candidate?.sourceEvent !== "refunded") return null;
+  const { lines, payments, printedGrandTotal } = candidate;
+  const buys =
+    (printedGrandTotal ?? 0) > 0 ||
+    lines.some(
+      ({ lineKind, amount }) => lineKind === "principal" && (amount ?? 0) > 0,
+    );
+  const givesBack =
+    payments.some(({ amount }) => (amount ?? 0) < 0) ||
+    lines.some(
+      ({ lineKind, amount }) => lineKind !== "discount" && (amount ?? 0) < 0,
+    );
+  if (givesBack) return buys ? "exchange" : null;
+  return buys || printedGrandTotal === 0 ? "restated" : null;
+}
+
 /** Decode source wire amounts once, before the money reconciler runs. */
 export function orderBookingInput(
   observation: typeof sourceOrderObservation.$inferSelect & {
@@ -65,7 +88,9 @@ export function orderBookingInput(
       : null;
   const date =
     printedDate ?? (datable ? (context.purchaseDate ?? receivedDate) : null);
-  const policy = importLineWritePolicy(
+  const refund = refundKind(candidate);
+  const restated = refund === "restated";
+  const linePolicy = importLineWritePolicy(
     candidate && !candidate.orderedAt && date
       ? {
           ...observation.extraction,
@@ -73,6 +98,14 @@ export function orderBookingInput(
         }
       : observation.extraction,
   );
+  const policy = {
+    ...linePolicy,
+    writesLines: linePolicy.writesLines && !restated,
+  };
+  const totalMinor =
+    candidate?.currency !== "USD" || candidate.printedGrandTotal == null
+      ? null
+      : moneyToMinor(candidate.printedGrandTotal);
   // A priced foreign order books its source amounts; its USD stays unknown
   // here and is filled by the FX layer (estimated, then settled).
   const sourceCurrency =
@@ -93,14 +126,14 @@ export function orderBookingInput(
     policy,
     refund: candidate?.sourceEvent === "refunded",
     cancelled: candidate?.sourceEvent === "cancelled",
+    restatesOrder: restated,
+    exchange: refund === "exchange",
     date,
     dateFromReceipt:
       !printedDate && !context.purchaseDate && receivedDate !== null,
-    totalMinor:
-      candidate?.currency !== "USD" || candidate.printedGrandTotal == null
-        ? null
-        : moneyToMinor(candidate.printedGrandTotal),
-    lines: (policy.openTotal ? [] : (candidate?.lines ?? [])).map(
+    // Money given back still dates its refund.
+    totalMinor: restated && (totalMinor ?? 0n) >= 0n ? null : totalMinor,
+    lines: (policy.openTotal || restated ? [] : (candidate?.lines ?? [])).map(
       (line, lineIndex) => ({
         ...line,
         lineIndex,

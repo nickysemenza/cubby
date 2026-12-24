@@ -15,6 +15,7 @@ import { sha256Hex } from "@cubby/schemas/values/sha256";
 import {
   defineTool,
   type NestedToolExecutionResult,
+  type ToolExecutionResult,
 } from "@earendil-works/pi-durable";
 import { z } from "zod";
 
@@ -138,7 +139,13 @@ export function importExtractedOrderTool(
       maxBytes: MAIL_READ_RESPONSE_MAX_BYTES * 2,
       maxLines: 10_000,
     },
-    execute: async (raw, api, context) => {
+    // `again` marks the one new preparation after a stale one, for its own IDs.
+    execute: async function importOrder(
+      raw,
+      api,
+      context,
+      again = "",
+    ): Promise<ToolExecutionResult> {
       const finish = (
         value: z.infer<typeof output>,
         diagnostics?: NestedToolExecutionResult["diagnostics"],
@@ -207,7 +214,7 @@ export function importExtractedOrderTool(
       if (issue) return finish({ kind: "incomplete", reason: issue });
       // Writer operation IDs belong to this Run; canonical source identity
       // preserves earlier effects when identical facts replay in a successor.
-      const identity = await sha256Hex(
+      const digest = await sha256Hex(
         JSON.stringify({
           runId,
           ...extractionSourceDigestFields(args.source),
@@ -218,6 +225,7 @@ export function importExtractedOrderTool(
           extraction: args.extraction,
         }),
       );
+      const identity = digest + again;
       const stableOrderId = `mail:${identity}`;
       const lineIds = candidate.lines.map((_, index) => `line-${index + 1}`);
       const mailProvider = claimed.provider ?? "gmail";
@@ -258,7 +266,7 @@ export function importExtractedOrderTool(
         "mcp__cubby__purchase_import",
         prepareArguments,
         context,
-        { key: "prepare" },
+        { key: `prepare${again}` },
       );
       let prepared = nestedValue(preparedResult, preparePurchaseImportOut);
       if (
@@ -269,7 +277,7 @@ export function importExtractedOrderTool(
           "mcp__cubby__purchase_import",
           prepareArguments,
           context,
-          { key: "prepare-receipt-recovery" },
+          { key: `prepare-receipt-recovery${again}` },
         );
         prepared = nestedValue(preparedResult, preparePurchaseImportOut);
       }
@@ -348,7 +356,7 @@ export function importExtractedOrderTool(
         "mcp__cubby__purchase_import",
         commitArguments,
         context,
-        { key: "commit" },
+        { key: `commit${again}` },
       );
       let committed = nestedValue(committedResult, commitPurchaseImportOut);
       if (
@@ -364,10 +372,17 @@ export function importExtractedOrderTool(
           "mcp__cubby__purchase_import",
           commitArguments,
           context,
-          { key: "commit-receipt-recovery" },
+          { key: `commit-receipt-recovery${again}` },
         );
         committed = nestedValue(committedResult, commitPurchaseImportOut);
       }
+      if (
+        !again &&
+        committedResult.diagnostics?.some(
+          ({ code }) => code === "cubby:PURCHASE_IMPORT_PREPARATION_STALE",
+        )
+      )
+        return importOrder(raw, api, context, ":again");
       if (committedResult.isError || !committed.success)
         return finish(
           {

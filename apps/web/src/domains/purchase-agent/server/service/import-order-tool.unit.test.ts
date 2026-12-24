@@ -90,6 +90,7 @@ function writerPeer(
     conflict?: boolean;
     unknownCommit?: boolean;
     uncertainCommit?: boolean;
+    staleCommits?: number;
     refusal?: string;
     next?: object;
   } = {},
@@ -97,8 +98,15 @@ function writerPeer(
   const effects: { action: string; operation: string }[] = [];
   const commits: string[] = [];
   const claims: string[] = [];
+  const keys: (string | undefined)[] = [];
   const api = fromPartial<ToolExecutionApi>({
-    executeTool: async (name: string, args: JsonObject) => {
+    executeTool: async (
+      name: string,
+      args: JsonObject,
+      _context: unknown,
+      call?: { key?: string },
+    ) => {
+      keys.push(call?.key);
       if (name === "claim_next_import_work") {
         claims.push(name);
         return fromPartial({
@@ -136,7 +144,7 @@ function writerPeer(
           diagnostics: [],
           structuredOutput: JSON.stringify({
             runId: "RUN-2222",
-            operationId: "canonical-prepared-receipt",
+            operationId: `canonical-prepared-receipt${options.staleCommits ? commits.length : ""}`,
             status: "running",
             orders: [
               {
@@ -190,6 +198,16 @@ function writerPeer(
             },
           ],
         });
+      if (commits.length <= (options.staleCommits ?? 0))
+        return fromPartial({
+          isError: true,
+          diagnostics: [
+            {
+              code: "cubby:PURCHASE_IMPORT_PREPARATION_STALE",
+              message: "Synthetic change before commit",
+            },
+          ],
+        });
       if (options.unknownCommit && commits.length === 1)
         return fromPartial({
           isError: true,
@@ -219,7 +237,7 @@ function writerPeer(
       });
     },
   });
-  return { api, effects, commits, claims };
+  return { api, effects, commits, claims, keys };
 }
 
 // Optional fields must pass through the same JSON boundary as MCP transport.
@@ -451,6 +469,29 @@ describe("ordinary Email extraction", () => {
     ]);
     expect(uncertain.claims).toEqual([]);
   });
+
+  it.each([
+    [1, "commit_result"],
+    [2, "writer_refusal"],
+  ])(
+    "prepares once more when a commit was stale %i times",
+    async (staleCommits, kind) => {
+      const peer = writerPeer({ staleCommits });
+      const result = await importExtractedOrderTool(
+        runId,
+        () => ordinaryMail,
+      ).execute(extraction, peer.api, BACKGROUND_CONTEXT);
+      expect(result.structuredOutput).toMatchObject({ kind });
+      expect(peer.effects.map(({ action }) => action)).toEqual([
+        "prepare",
+        "commit",
+        "prepare",
+        "commit",
+      ]);
+      expect(new Set(peer.effects.map((row) => row.operation)).size).toBe(4);
+      expect(new Set(peer.keys).size).toBe(peer.keys.length);
+    },
+  );
 
   it.each([
     { kind: "new" },

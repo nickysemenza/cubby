@@ -653,6 +653,38 @@ export function withoutIncluded(
   return { ...order, charges, included };
 }
 
+const sumOf = (rows: readonly { amount: number | null }[]) =>
+  rows.reduce((total, { amount }) => total + toCents(amount ?? 0), 0);
+
+/**
+ * The one discount the item prices already contain while the subtotal is from
+ * before it: the two differ by exactly that, the page prints it only as a
+ * saving, and the items and the other charges make the total. It only words a
+ * refusal: a missed item can look the same, and the second reading settles it.
+ */
+function discountBeforeSubtotal(
+  { subtotal, total, lines: items, charges: all }: BrowserExtractedOrder,
+  lines: readonly string[],
+) {
+  const amount = toCents(subtotal ?? 0) - sumOf(items);
+  const own = all.filter(
+    (charge) =>
+      charge.kind === "discount" && toCents(charge.amount) === -amount,
+  );
+  const charges = all.filter((charge) => !own.includes(charge));
+  const says = (line = "") => tokens(line.replace(MONEY, " "));
+  const rows = lines.flatMap((line, at) =>
+    printedAmounts(line).has(amount) ? says(line) || says(lines[at - 1]) : [],
+  );
+  return amount > 0 &&
+    own.length < 2 &&
+    rows.length > 0 &&
+    rows.every((row) => SAVED.test(row)) &&
+    sumOf(items) + sumOf(charges) === toCents(total ?? 0)
+    ? { amount, label: own[0]?.label }
+    : null;
+}
+
 /**
  * Refuse a claim whose own amounts disagree, and say by how much. It tells the
  * agent nothing but its own numbers. A refund or a split tender can explain a
@@ -662,8 +694,6 @@ function checkOwnSums(claim: ItemizedOrderClaim, lines: string[]) {
   const order = withoutIncluded(claimAsExtraction(claim), lines);
   if (order.refunds.length || order.tender === "split_or_stored_value") return;
   const cents = (value: number | null) => toCents(value ?? 0);
-  const sum = (rows: readonly { amount: number | null }[]) =>
-    rows.reduce((total, { amount }) => total + cents(amount), 0);
   const money = (value: number) => formatDecimal(value / 100, 2);
   const wrong = (field: ItemizationField, what: string) =>
     refuse(
@@ -671,11 +701,18 @@ function checkOwnSums(claim: ItemizedOrderClaim, lines: string[]) {
       `The claim's own amounts disagree: ${what} Check them against the page and change only what you misread.`,
       field,
     );
-  const items = sum(order.lines);
+  const items = sumOf(order.lines);
+  const all = items + sumOf(order.charges);
+  const off = all - cents(order.total);
+  const early = discountBeforeSubtotal(order, lines);
+  if (early)
+    refuse(
+      "does_not_add_up",
+      `The item prices already include ${early.label ? `"${early.label}"` : "a discount"} (${money(-early.amount)}), and the subtotal of ${money(cents(order.subtotal))} is from before it. The items and the ${early.label ? "other " : ""}charges make the total of ${money(cents(order.total))}. Send this claim again without ${early.label ? "that discount and without " : ""}the subtotal, and change nothing else.`,
+      "subtotal",
+    );
   switch (conservationRefusal(order)) {
     case "sum_mismatch": {
-      const all = items + sum(order.charges);
-      const off = all - cents(order.total);
       const extra = [
         ...order.lines.map((line) => ({ ...line, field: "lines" as const })),
         ...order.charges.map(({ label, amount }) => ({

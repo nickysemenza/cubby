@@ -3740,6 +3740,258 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
       expect(protectedRoast?.cost).toBe(5800n);
     });
 
+    describe.each(["mail_message", "vendor_export"] as const)(
+      "a refund from %s that prints what the order bought",
+      (sourceKind) => {
+        const DAY = "2026-07-12";
+        const ORDER = "SYN-M8-REFUND-RESTATES";
+        const merchant = "Synthetic M8 Refund Market";
+
+        async function world() {
+          const db = getDb(ctx.db);
+          const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
+            name: "Synthetic M8 Refund Member",
+            kind: "member",
+            userId: ctx.actor.userId,
+          });
+          const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+            name: merchant,
+          });
+          const card = await insertFieldsFixture(ctx.db, "financialAccount", {
+            name: "Synthetic M8 Refund Card",
+            identity: { kind: "credit_card", network: "amex" },
+            ledgerPartyId: member.id,
+            primaryCardholderId: member.id,
+            cardNumbers: [
+              {
+                last4: "8811",
+                kind: "primary",
+                note: null,
+                validFrom: null,
+                validTo: null,
+              },
+            ],
+          });
+          const send = async (
+            seed: string,
+            prices: [number, number],
+            more: Partial<ExtractedOrderCandidate> = {},
+          ) => {
+            const total = prices[0] + prices[1];
+            const saved = await saveOrderObservation({
+              vendorId: vendor.id,
+              ledgerPartyId: member.id,
+              orderKey: ORDER,
+              purchaseId: null,
+              sourceKind,
+              sourceExternalKey: `synthetic:${seed}`,
+              checksumSeed: seed,
+              candidate: {
+                orderId: ORDER,
+                merchant,
+                orderedAt: DAY,
+                currency: "USD",
+                printedGrandTotal: total,
+                lines: [
+                  {
+                    title: "Synthetic plums",
+                    amount: prices[0],
+                    lineKind: "principal",
+                  },
+                  {
+                    title: "Synthetic oil",
+                    amount: prices[1],
+                    lineKind: "principal",
+                  },
+                ],
+                payments: [],
+                ...more,
+              },
+            });
+            const [settled] = await settleOrderEvidence(ctx.db, [saved], {
+              actor: ctx.actor,
+            });
+            return { ...settled!, observationId: saved.id };
+          };
+          const refund = () =>
+            send("restates", [31, 14], {
+              sourceEvent: "refunded",
+              payments: [
+                {
+                  amount: 45,
+                  tender: "card",
+                  cardLastFour: "8811",
+                  chargedAt: `${DAY}T14:00:00.000Z`,
+                },
+              ],
+            });
+          const charge = (amount = 4500n) =>
+            seedBankTransaction(ctx.db, {
+              accountId: card.id,
+              kind: "purchase",
+              status: "posted",
+              amount,
+              transactionDate: DAY,
+              postedDate: "2026-07-13",
+              merchant,
+            });
+          const lines = async () =>
+            (
+              await db
+                .select({ name: expense.name, cost: expense.cost })
+                .from(expense)
+                .where(notDeleted(expense))
+            ).toSorted((a, b) => a.name.localeCompare(b.name));
+          const holder = async (id: string) =>
+            (
+              await db
+                .select({ purchaseId: sourceOrderObservation.purchaseId })
+                .from(sourceOrderObservation)
+                .where(eq(sourceOrderObservation.id, id))
+            )[0]!.purchaseId;
+          return { vendor, send, refund, charge, lines, holder };
+        }
+        type World = Awaited<ReturnType<typeof world>>;
+
+        it("revises no line of an unpaid order a posted charge matches", async () => {
+          const w = await world();
+          const order = await w.send("order", [28, 14]);
+          await w.charge();
+          const before = await w.lines();
+          const refund = await w.refund();
+          expect(await w.lines()).toEqual(before);
+          expect(await w.holder(refund.observationId)).toBe(order.purchaseId);
+        });
+
+        it("adds no line to an order that has none", async () => {
+          const w = await world();
+          const order = await insertFieldsFixture(ctx.db, "purchase", {
+            vendorId: w.vendor.id,
+            orderId: ORDER,
+            date: DAY,
+          });
+          const refund = await w.refund();
+          expect(await w.lines()).toEqual([]);
+          expect(await w.holder(refund.observationId)).toBe(order.id);
+        });
+
+        it("waits for its order, which then books only its own lines", async () => {
+          const w = await world();
+          await w.charge();
+          const refund = await w.refund();
+          expect(refund).toMatchObject({ status: "waiting", purchaseId: null });
+          expect(await w.lines()).toEqual([]);
+          expect(await getDb(ctx.db).$count(purchase)).toBe(0);
+
+          const order = await w.send("order", [28, 14]);
+          expect(await w.lines()).toEqual([
+            { name: "Synthetic oil", cost: 1400n },
+            { name: "Synthetic plums", cost: 2800n },
+          ]);
+          expect(await w.holder(refund.observationId)).toBe(order.purchaseId);
+        });
+
+        const item = (title: string, amount: number) => ({
+          title,
+          amount,
+          lineKind: "principal" as const,
+        });
+        const paid = (amount: number) => ({
+          amount,
+          tender: "card" as const,
+          cardLastFour: "8811",
+          chargedAt: `${DAY}T14:00:00.000Z`,
+        });
+
+        it("books an exchange that has no order, and once", async () => {
+          const w = await world();
+          const exchange = {
+            sourceEvent: "refunded" as const,
+            printedGrandTotal: -11,
+            lines: [
+              item("Synthetic lid", 3),
+              item("Synthetic oil returned", -14),
+            ],
+            payments: [paid(-11)],
+          };
+          const booked = [
+            { name: "Synthetic lid", cost: 300n },
+            { name: "Synthetic oil returned", cost: -1400n },
+          ];
+          await w.send("exchange", [3, -14], exchange);
+          expect(await w.lines()).toEqual(booked);
+          await w.send("exchange copy", [3, -14], exchange);
+          expect(await w.lines()).toEqual(booked);
+        });
+
+        it.each<[string, Partial<ExtractedOrderCandidate>]>([
+          [
+            "an item",
+            {
+              printedGrandTotal: 28,
+              lines: [
+                item("Synthetic plums", 28),
+                item("Synthetic oil", 14),
+                item("Synthetic oil returned", -14),
+              ],
+              payments: [paid(-14)],
+            },
+          ],
+          ["a payment", { payments: [paid(-14)] }],
+        ])("asks about %s given back on a booked order", async (_, given) => {
+          const w = await world();
+          const order = await w.send("order", [28, 14]);
+          const before = await w.lines();
+          const refund = await w.send("refund", [28, 14], {
+            sourceEvent: "refunded",
+            ...given,
+          });
+          expect(refund.status).toBe("conflict");
+          expect(await w.lines()).toEqual(before);
+          expect(await w.holder(refund.observationId)).toBe(order.purchaseId);
+        });
+
+        it.each<[string, (w: World) => Promise<unknown>]>([
+          ["an unpaid order", (w) => w.send("order", [28, 14])],
+          [
+            "an order without lines",
+            (w) =>
+              insertFieldsFixture(ctx.db, "purchase", {
+                vendorId: w.vendor.id,
+                orderId: ORDER,
+                date: DAY,
+              }),
+          ],
+          [
+            "one booked charge",
+            async (w) =>
+              reconcilePurchaseOrder(ctx.db, {
+                kind: "transaction",
+                transactionId: (await w.charge(2800n)).id,
+              }),
+          ],
+        ])("adds and raises no item of %s", async (_, make) => {
+          const w = await world();
+          await make(w);
+          if (!(await getDb(ctx.db).$count(financialTransaction)))
+            await w.charge(2800n);
+          const before = await w.lines();
+          const refund = await w.send("refund", [28, 14], {
+            sourceEvent: "refunded",
+            printedGrandTotal: 28,
+            lines: [
+              item("Synthetic plums", 31),
+              item("Synthetic oil", 11),
+              item("Synthetic oil returned", -14),
+            ],
+            payments: [paid(28)],
+          });
+          expect(refund.status).toBe("conflict");
+          expect(await w.lines()).toEqual(before);
+        });
+      },
+    );
+
     it("supports reversible receiptless standalone card spend AND converges late receipt arrival to ONE spend contribution with zero double-counting", async () => {
       const db = getDb(ctx.db);
       const merchant = "Synthetic M8 Standalone Hardware";

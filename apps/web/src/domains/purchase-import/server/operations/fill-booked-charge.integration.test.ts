@@ -69,6 +69,7 @@ import {
 const DAY = "2026-09-20";
 const ORDER = "SYNTHETIC-7001";
 const asks = { reason: "ORDER_IDENTITY_CANDIDATE" };
+const stale = { reason: "PURCHASE_IMPORT_PREPARATION_STALE" };
 const attribution = vi.fn<DecisionPort>(async () => ({
   answers: {
     selection: {
@@ -178,15 +179,19 @@ describe("an order mail whose charge is already booked", () => {
         ...order,
       };
       const lineIds = candidate.lines.map((_, at) => `${messageId}:${at}`);
-      const prepare = () =>
+      // A Run prepares a stale order again under its own IDs, marked `anew`.
+      const prepare = (anew = "") =>
         preparePurchaseImport(
           ctx.db,
           {
-            _runExecution: { runId: pi.runId, operationId: `p:${messageId}` },
+            _runExecution: {
+              runId: pi.runId,
+              operationId: `p:${messageId}${anew}`,
+            },
             orders: [
               {
-                stableOrderId: messageId,
-                itemOperationId: `i:${messageId}`,
+                stableOrderId: messageId + anew,
+                itemOperationId: `i:${messageId}${anew}`,
                 vendorId: vendor.shortcode,
                 source: mailSource(retained),
                 evidenceChecksum: retained.rawChecksum,
@@ -211,16 +216,19 @@ describe("an order mail whose charge is already booked", () => {
           by("prepares"),
           attribution,
         );
-      const commit = async () =>
+      const commit = async (anew = "") =>
         (
           await commitPurchaseImport(
             ctx.db,
             {
-              _runExecution: { runId: pi.runId, operationId: `c:${messageId}` },
-              prepareOperationId: `p:${messageId}`,
+              _runExecution: {
+                runId: pi.runId,
+                operationId: `c:${messageId}${anew}`,
+              },
+              prepareOperationId: `p:${messageId}${anew}`,
               defaultTrade: "other",
               resolutions: lineIds.map((stableLineId) => ({
-                stableOrderId: messageId,
+                stableOrderId: messageId + anew,
                 stableLineId,
                 resolution: { kind: "expense_only" as const },
               })),
@@ -661,8 +669,27 @@ describe("an order mail whose charge is already booked", () => {
     await order.prepare();
     await w.charge();
     const before = await w.books();
-    await expect(order.commit()).rejects.toThrow(/changed before commit/u);
+    await expect(order.commit()).rejects.toMatchObject(stale);
     expect(await w.books()).toEqual(before);
+    await order.prepare(":again");
+    await expect(order.commit(":again")).rejects.toMatchObject(asks);
+  });
+
+  it("links an order whose purchase changed since, once prepared again", async () => {
+    const w = await world();
+    const first = await (await w.mail("order")).send();
+    const copy = await w.mail("copy");
+    await copy.prepare();
+    await getDb(ctx.db)
+      .update(purchase)
+      .set({ notes: "Synthetic note", updatedAt: new Date() });
+    const before = await w.books();
+    await expect(copy.commit()).rejects.toMatchObject(stale);
+    expect(await w.books()).toEqual(before);
+    await copy.prepare(":again");
+    expect(await copy.commit(":again")).toMatchObject({
+      purchaseId: first?.purchaseId,
+    });
   });
 
   it.each<[string, (w: World) => Promise<unknown>, string?]>([
@@ -926,6 +953,38 @@ describe("an order mail whose charge is already booked", () => {
       );
     },
   );
+
+  it("asks about an exchange mail whose order it has not seen", async () => {
+    const w = await world();
+    const exchange = await w.mail("exchange", {
+      order: {
+        sourceEvent: "refunded",
+        printedGrandTotal: -11,
+        lines: [
+          { title: "Workshop kit", amount: 3, lineKind: "principal" },
+          { title: "Workshop apron", amount: -14, lineKind: "principal" },
+        ],
+      },
+      text: "Workshop kit $3.00\nWorkshop apron -$14.00\nRefund total -$11.00",
+    });
+    await expect(exchange.send()).rejects.toMatchObject(asks);
+    expect((await w.books()).expenses).toEqual([]);
+  });
+
+  it("asks about a refund mail that prices only its order's total", async () => {
+    const w = await world();
+    const refund = await w.mail("refund", {
+      order: {
+        sourceEvent: "refunded",
+        lines: [{ title: "Workshop kit", amount: null, lineKind: "principal" }],
+        payments: [{ amount: -11, chargedAt: `${DAY}T20:00:00Z` }],
+      },
+      openTotal: "unpriced_itemization",
+      text: "Workshop kit\nOrder total $40.00\nRefunded -$11.00",
+    });
+    await expect(refund.send()).rejects.toMatchObject(asks);
+    expect((await w.books()).expenses).toEqual([]);
+  });
 
   it("asks at commit about a charge only settlement matched", async () => {
     const w = await world();

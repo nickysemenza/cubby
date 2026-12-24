@@ -427,6 +427,19 @@ export const BROWSER_REVIEW_HOLD =
 export const CANCELLED_ORDER_WITHOUT_PURCHASE =
   "cancelled_order_without_purchase";
 
+/** A cancellation or refund may not book the order it names, so it waits. */
+async function awaitOrderPurchase(
+  tx: Database,
+  observation: typeof sourceOrderObservation.$inferSelect,
+  effectiveVendorId: VendorId,
+): Promise<ReconcilePurchaseOrderResult> {
+  await syncObservationFactKeys(tx, observation, {
+    effectiveVendorId,
+    purchaseId: null,
+  });
+  return { kind: "noop", reason: CANCELLED_ORDER_WITHOUT_PURCHASE };
+}
+
 export type ReconcilePurchaseOrderResult =
   | {
       kind: "noop";
@@ -14318,13 +14331,8 @@ async function handleOrderCancellation(
     actor,
   } = input;
 
-  if (!existingRow) {
-    await syncObservationFactKeys(tx, observation, {
-      effectiveVendorId,
-      purchaseId: null,
-    });
-    return { kind: "noop", reason: CANCELLED_ORDER_WITHOUT_PURCHASE };
-  }
+  if (!existingRow)
+    return awaitOrderPurchase(tx, observation, effectiveVendorId);
 
   const holdConflict = async (
     hold: OrderCancellationHold,
@@ -14628,7 +14636,10 @@ async function attachOrderPaymentsWhenUnallocated(
  */
 async function linkConflictingOrderSource(
   tx: Database,
-  input: ExistingOrderPurchaseInput,
+  input: Pick<
+    ExistingOrderPurchaseInput,
+    "observation" | "effectiveVendorId" | "existingRow"
+  >,
 ): Promise<ReconcilePurchaseOrderResult> {
   const { observation, effectiveVendorId, existingRow } = input;
   await linkObservationToPurchase(
@@ -16517,7 +16528,11 @@ async function handleExistingOrderPurchase(
 
   // Case A: Existing Purchase is currently cancelled.
   if (existingRow.lifecycleDisposition === "cancelled") {
-    return handleCancelledExistingOrderPurchase(tx, input, incomplete);
+    return handleCancelledExistingOrderPurchase(
+      tx,
+      input,
+      incomplete || booking.exchange,
+    );
   }
 
   // Case A0: Already superseded by a newer source-head observation on this Purchase.
@@ -16601,7 +16616,8 @@ async function handleExistingOrderPurchase(
     }>(sql`
       SELECT line."expenseId" FROM ${acceptedOrderLinesBoundToSql((id) => sql`${id} = ${existingRow.id}`)} line
       WHERE line."expenseId" IS NOT NULL LIMIT 1`);
-    if (rows.length) return linkConflictingOrderSource(tx, input);
+    if (rows.length || booking.exchange)
+      return linkConflictingOrderSource(tx, input);
     return handleZeroExpenseExistingOrderPurchase(tx, input, provenance);
   }
 
@@ -16635,6 +16651,15 @@ async function handleExistingOrderPurchase(
     hasPendingNewProductChoice,
   });
   if (reviewedResult) return reviewedResult;
+
+  if (booking.exchange)
+    return (
+      (await tryHandleReplayOrCosmeticOrderSource(tx, input, {
+        provenance,
+        priorOtherObs,
+        hasPendingNewProductChoice,
+      })) ?? linkConflictingOrderSource(tx, input)
+    );
 
   // Money returned after the order (receipt- or statement-first refund
   // credits) is neither an order line nor its aggregate, so later sources
@@ -16916,6 +16941,9 @@ async function createNewPurchaseFromOrder(
     reimport,
     actor,
   } = input;
+
+  if (booking.cancelled || booking.restatesOrder)
+    return awaitOrderPurchase(tx, observation, effectiveVendorId);
 
   const incomplete = isIncompleteOrderBooking(booking);
 
@@ -18047,6 +18075,7 @@ async function tryReconcileMultiChargeOrderSettlementSet(
   if (
     candidate.payments.length < 2 ||
     booking.cancelled ||
+    booking.exchange ||
     isIncompleteOrderBooking(booking) ||
     booking.policy.unpriced ||
     isForeignCurrency(booking.sourceCurrency) ||
@@ -18251,7 +18280,7 @@ async function replayWaitingOrderCancellations(
       and(
         isNull(sourceOrderObservation.purchaseId),
         ne(sourceOrderObservation.id, input.excludeObservationId),
-        sql`${sourceOrderObservation.extraction}->'candidate'->>'sourceEvent' = ${mailEvent.enum.cancelled}`,
+        sql`${sourceOrderObservation.extraction}->'candidate'->>'sourceEvent' IN (${mailEvent.enum.cancelled}, ${mailEvent.enum.refunded})`,
         or(
           arrayOverlaps(sourceOrderObservation.factKeys, scopeKeys),
           and(
@@ -18800,6 +18829,16 @@ async function reconcileRegularOrderObservationTarget(
   }
 
   const result = await (async (): Promise<ReconcilePurchaseOrderResult> => {
+    if (
+      booking.exchange &&
+      matchedPurchaseRow &&
+      match.kind !== "existing_order"
+    )
+      return linkConflictingOrderSource(tx, {
+        observation,
+        effectiveVendorId,
+        existingRow: matchedPurchaseRow,
+      });
     switch (match.kind) {
       case "merge_bank_into_itemized": {
         const survivorRow = graph.purchaseRowById.get(match.survivor.id)!;

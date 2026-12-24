@@ -269,6 +269,9 @@ export const AppErrors = {
   // A live Purchase that may hold this order appeared since preparation; the
   // message names it. Review it as the target or in distinctFromPurchases.
   ORDER_IDENTITY_CANDIDATE: "CONFLICT",
+  // The target, its charge or the member's link changed since preparation, so
+  // what was reviewed is not what would be written. Prepare again.
+  PURCHASE_IMPORT_PREPARATION_STALE: "CONFLICT",
   // A primary document whose bytes are only an empty browser page; the image
   // stays retained and the message names it. Recapture or omit the document.
   ORDER_PRIMARY_DOCUMENT_BLANK: "BAD_REQUEST",

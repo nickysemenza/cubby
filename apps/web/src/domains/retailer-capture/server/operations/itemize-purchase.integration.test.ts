@@ -2992,6 +2992,162 @@ Visa ending in 4242 $61.39`;
       expect(await answer(claimed, read, text)).toEqual(result);
     });
 
+    // Its items have their lower price, its subtotal the price before.
+    const EARLY = page("Item discount -$14.60")
+      .replace("$51.40", "$66.00")
+      .replace("You saved $3.00", "");
+    const cut = charge("Item discount", -14.6, "discount");
+    const early = { subtotal: 66 };
+    it.each<[string, Claim, string, string]>([
+      [
+        "with the discount",
+        order([cut], early),
+        EARLY,
+        'The item prices already include "Item discount" (−14.60), and the subtotal of 66.00 is from before it. The items and the other charges make the total of 61.39. Send this claim again without that discount and without the subtotal, and change nothing else.',
+      ],
+      [
+        "with the subtotal alone",
+        order([], early),
+        EARLY,
+        "The item prices already include a discount (−14.60), and the subtotal of 66.00 is from before it. The items and the charges make the total of 61.39. Send this claim again without the subtotal, and change nothing else.",
+      ],
+      [
+        "with a missed item that was free",
+        order([], early),
+        EARLY.replace("Subtotal", "Elm bowl $14.60\nSubtotal"),
+        "not the subtotal of 66.00",
+      ],
+      // The advice alone books none of these: the reader still has to agree.
+      ...(
+        [
+          ["two missed items", "Elm bowl $10.00\nFir spoon $4.60"],
+          ["a missed item named like a saving", "Coupon book $14.60"],
+          ["the same, after a dash", "Coupon book - $14.60"],
+        ] as const
+      ).map(([what, missed]): [string, Claim, string, string] => [
+        `with ${what}`,
+        order([cut], early),
+        EARLY.replace("Subtotal", `${missed}\nSubtotal`),
+        "Send this claim again without that discount and without the subtotal",
+      ]),
+      [
+        "with a subtotal nothing explains",
+        order([], { subtotal: 60 }),
+        EARLY.replace("$66.00", "$60.00"),
+        "not the subtotal of 60.00",
+      ],
+      [
+        "with a discount that still comes off",
+        order([cut], { ...early, total: 60 }),
+        EARLY.replaceAll("61.39", "60.00"),
+        "which is 13.21 less than the total",
+      ],
+    ])(
+      "says what to leave out of a claim %s",
+      async (_, claimed, text, says) => {
+        const home = await household();
+        const target = await bankPurchase(home, { amount: claimed.total });
+        const { itemize } = await repairRun(home, target, {
+          page: { text: LAYOUTS[layout](text) },
+          reading: claimAsExtraction(claimed),
+        });
+        expect(await itemize({ order: claimed })).toMatchObject({
+          reason: "does_not_add_up",
+          detail: expect.stringContaining(says),
+        });
+      },
+    );
+
+    it("then books it when the reader leaves out the same", async () => {
+      expect(await answer(bare([]), bare([]), EARLY)).toEqual(books(null));
+    });
+
+    const part = (label: string, amount: number) =>
+      charge(label, amount, "discount");
+    const PARTS = "Item discount -$10.00\nMember discount -$4.60";
+    const unclear = "order_unclear";
+    const differs = "readings_disagree";
+    it.each<[string, Claim, unknown, string?]>([
+      ["the subtotal", order([], early), unclear],
+      ["the discount and the subtotal", order([cut], early), differs],
+      ["a subtotal one cent off", order([], { subtotal: 66.01 }), unclear],
+      ["both, one cent off", order([cut], { subtotal: 66.01 }), differs],
+      [
+        "a discount one cent off",
+        order([part("Item discount", -14.61)], { subtotal: 66.01 }),
+        differs,
+      ],
+      [
+        "two discounts",
+        order(
+          [part("Item discount", -10), part("Member discount", -4.6)],
+          early,
+        ),
+        differs,
+        EARLY.replace("Item discount -$14.60", PARTS),
+      ],
+      [
+        "the sum of two discounts",
+        order([], early),
+        unclear,
+        EARLY.replace("Item discount -$14.60", PARTS),
+      ],
+      ["one discount twice", order([cut, cut], early), differs],
+      [
+        "a deduction that is no saving",
+        order([part("Points", -14.6)], early),
+        differs,
+        EARLY.replace("Item discount", "Points"),
+      ],
+      [
+        "an item both miss",
+        order([], early),
+        unclear,
+        EARLY.replace("Subtotal", "Elm bowl $14.60\nSubtotal"),
+      ],
+      ...[
+        "Elm bowl $10.00\nFir spoon $4.60",
+        "Coupon book $14.60",
+        "Coupon book - $14.60",
+        "Oak tray $20.00",
+        "Elm bowl $9.99\nFir spoon $9.99",
+      ].map((missed): [string, Claim, unknown, string] => [
+        `the discount and both miss "${missed}"`,
+        order([cut], early),
+        differs,
+        EARLY.replace("Subtotal", `${missed}\nSubtotal`),
+      ]),
+      [
+        "a saving that is not taken off",
+        order([], early),
+        unclear,
+        EARLY.replace("-$14.60", "$14.60"),
+      ],
+      [
+        "another item price",
+        order([cut], { ...early, subtotal: 65, oak: 19 }),
+        differs,
+      ],
+      [
+        "a discount that comes off the order",
+        order([cut], { total: 46.79 }),
+        differs,
+        page("Item discount -$14.60").replace("You saved $3.00", ""),
+      ],
+    ])(
+      "still refuses when the reader gives %s",
+      async (_, read, reason, text) => {
+        expect(await answer(bare([]), read, text ?? EARLY)).toBe(reason);
+      },
+    );
+
+    it("refuses a claim that leaves out a discount that comes off the order", async () => {
+      const read = order([cut], { total: 46.79 });
+      const text = page("Item discount -$14.60", "46.79");
+      const claimed = { ...read, subtotal: null, charges: [shipping] };
+      expect(await answer(claimed, read, text)).toBe("does_not_add_up");
+    });
+
     it("asks the reader once, and undoes the booking exactly", async () => {
       const home = await household();
       const target = await bankPurchase(home, { amount: 61.39 });
