@@ -77,6 +77,7 @@ import {
   conservationRefusal,
   includedDiscount,
   isOnlyEstimated,
+  isTenderUnprinted,
   previewOnlyReasons,
   tenderClean,
   withWholePayment,
@@ -854,6 +855,7 @@ async function writeItemization(
           [request.order, reading.order].some(({ payments }) =>
             payments.some((payment) => payment.amount === null),
           ),
+        tenderUnprinted: [order, read].every(isTenderUnprinted),
         totalEstimated:
           (mail !== null && !printsTotal(facts, reading.order.total)) ||
           [request.order, stated].some(isOnlyEstimated),

@@ -18,8 +18,10 @@ import {
   claimAsExtraction,
   conservationRefusal,
   includedDiscount,
+  isTenderUnprinted,
   jsonLdConflicts,
   jsonLdOrderIds,
+  namesOtherMoney,
   orderFromJsonLd,
   pageConflictCues,
 } from "./ai-receipt-extraction";
@@ -1123,7 +1125,8 @@ export const readingsGiveCard = (
       }),
   );
 
-/** Refuse unless both readings are one order, paid with a card on the page. */
+/** Refuse unless both readings are one order, with the same payments or none,
+ * and any card on the page. */
 export function checkReadingsAgree(
   claimed: BrowserExtractedOrder,
   read: BrowserExtractedOrder,
@@ -1213,17 +1216,25 @@ export function checkReadingsAgree(
   const tender = (value: string) => (value === "wallet" ? "card" : value);
   agree(
     "payments",
-    claimed.payments.length > 0 &&
-      sameEntries(
-        claimed.payments,
-        read.payments,
-        (left, right) =>
-          tender(left.tender) === tender(right.tender) &&
-          cents(left.amount, right.amount) &&
-          left.cardLastFour === right.cardLastFour &&
-          new Set([...endingsOf(left), ...endingsOf(right)]).size <= 1,
-      ),
+    sameEntries(
+      claimed.payments,
+      read.payments,
+      (left, right) =>
+        tender(left.tender) === tender(right.tender) &&
+        cents(left.amount, right.amount) &&
+        left.cardLastFour === right.cardLastFour &&
+        new Set([...endingsOf(left), ...endingsOf(right)]).size <= 1,
+    ),
   );
+  if (
+    [claimed, read].every(isTenderUnprinted) &&
+    namesOtherMoney(lines.join(" "))
+  )
+    refuse(
+      "order_unclear",
+      "Neither reading finds a payment on the page, and its words may name cash, stored value or a part payment.",
+      "payments",
+    );
   for (const payment of [...claimed.payments, ...read.payments])
     if (endingsOf(payment).some((ending) => !cardEndings.includes(ending)))
       missing("payments", "the stated card's last digits");

@@ -116,7 +116,8 @@ export async function onAnothersCard(
  *
  * Returns whether that card is the member's alone, as only then it shows whose
  * store account this is, and whether one final charge of the whole total on the
- * page's one card is all that was paid.
+ * page's one card is all that was paid. When neither reading finds a payment,
+ * that charge has to be there, and the card may stay unprinted.
  */
 export async function checkRecordedPayment(
   tx: Database,
@@ -127,6 +128,7 @@ export async function checkRecordedPayment(
     mailedOn,
     mailLinked,
     tenderInferred,
+    tenderUnprinted = false,
     totalEstimated = false,
     proof,
   }: {
@@ -137,6 +139,7 @@ export async function checkRecordedPayment(
     /** Whether the member or the import tied that mail to this purchase. */
     mailLinked?: boolean | undefined;
     tenderInferred: boolean;
+    tenderUnprinted?: boolean;
     totalEstimated?: boolean;
     proof: { cardAgreed: boolean; ledgerPartyId: LedgerPartyId } | null;
   },
@@ -164,11 +167,12 @@ export async function checkRecordedPayment(
   );
   const paidInFull =
     isFinal &&
-    cardEndings.length === 1 &&
+    cardEndings.length <= 1 &&
     payments.length === 1 &&
     payments.every(
       ({ known, chargeMinor }) =>
-        paidByCard(known) && chargeMinor === totalMinor,
+        (paidByCard(known) || (tenderUnprinted && !cardEndings.length)) &&
+        chargeMinor === totalMinor,
     ) &&
     paid === totalMinor;
   // The day a mail came says less about the order's day than a printed one.
@@ -218,6 +222,12 @@ export async function checkRecordedPayment(
     refuse(
       "needs_member",
       "Cubby has no recorded payment for this mail, or only one from too long before or after it.",
+    );
+  if (tenderUnprinted && !paidInFull)
+    refuse(
+      "needs_member",
+      "Neither reading finds a payment on the page, and no single final charge of exactly this total, on a card the page may name, is recorded for this purchase.",
+      "payments",
     );
   if (
     (yearInferred || tenderInferred || totalEstimated) &&

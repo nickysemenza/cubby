@@ -838,6 +838,14 @@ const PART_PAID =
 const NON_CARD_LABEL =
   /\b(cash|cheque|check|money ?order|cod|cash on delivery|pay on delivery)\b/iu;
 
+/** Whether a text can name money other than one card or bank payment. */
+export const namesOtherMoney = (text: string) =>
+  [TENDER_PATTERN, NON_CARD_LABEL, PART_PAID].some((other) => other.test(text));
+
+/** No payment found, and called not printed. */
+export const isTenderUnprinted = (order: BrowserExtractedOrder) =>
+  !order.payments.length && order.tender === "not_printed";
+
 /**
  * Single plain tender, on positive evidence only: the page prints exactly one
  * card, wallet or bank payment whose printed amount is the whole total, and
@@ -845,16 +853,21 @@ const NON_CARD_LABEL =
  * `single_payment` label with no printed payment, or a payment with no
  * amount, is not evidence: the order is not clean. Once the bank shows that
  * this payment was the whole total, a label that misses it and a note that
- * names no other money ("Bought with Shop") say nothing.
+ * names no other money ("Bought with Shop") say nothing, and an order that
+ * prints no payment needs none.
  */
 export function tenderClean(
   order: BrowserExtractedOrder,
   paidInFull = false,
 ): boolean {
   if (order.refunds.length || order.total === null) return false;
-  const [only] = order.payments;
+  const payments =
+    paidInFull && isTenderUnprinted(order)
+      ? [{ tender: "card" as const, label: "", amount: order.total }]
+      : order.payments;
+  const [only] = payments;
   if (
-    order.payments.length !== 1 ||
+    payments.length !== 1 ||
     !only ||
     !CLEAN_TENDERS.has(only.tender) ||
     TENDER_PATTERN.test(only.label) ||
@@ -869,13 +882,7 @@ export function tenderClean(
   return (
     (order.tender === "single_payment" ||
       (paidInFull && order.tender === "not_printed")) &&
-    order.tenderNotes.every(
-      (note) =>
-        paidInFull &&
-        ![TENDER_PATTERN, NON_CARD_LABEL, PART_PAID].some((other) =>
-          other.test(note),
-        ),
-    ) &&
+    order.tenderNotes.every((note) => paidInFull && !namesOtherMoney(note)) &&
     !order.warnings.some((warning) => TENDER_PATTERN.test(warning)) &&
     !order.charges.some((charge) => TENDER_PATTERN.test(charge.label)) &&
     !order.lines.some(isTenderLine)

@@ -3,10 +3,12 @@ import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import {
   expense,
   financialAccount,
   financialTransaction,
+  financialTransactionAllocation,
 } from "~/server/db/schema";
 
 import { claimAsExtraction } from "../policy/ai-receipt-extraction";
@@ -56,6 +58,13 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ...claim.payments[0]!,
       amount,
       ...rest,
+    });
+    const known = (last4: string) => ({
+      last4,
+      kind: "primary" as const,
+      validFrom: null,
+      validTo: null,
+      note: null,
     });
     const plan: Claim = {
       ...claim,
@@ -813,13 +822,7 @@ Manage your subscription in your account settings.`,
             await q()
               .update(financialAccount)
               .set({
-                cardNumbers: bank.cards.map((last4) => ({
-                  last4,
-                  kind: "primary",
-                  validFrom: null,
-                  validTo: null,
-                  note: null,
-                })),
+                cardNumbers: bank.cards.map(known),
               });
           const mail = await receive(home, target, { text });
           const before = await stateOf(target.id);
@@ -834,6 +837,211 @@ Manage your subscription in your account settings.`,
           expect(await lines(target.id)).toMatchObject(
             answer === "applied" ? ITEMS : [{}],
           );
+          if ("receiptRef" in result) await undo(target.id, result.receiptRef);
+          expect(await stateOf(target.id)).toEqual(before);
+        },
+      );
+    });
+
+    describe("when the mail prints no payment", () => {
+      // Items, a discount, shipping, tax and a total, and nothing on who paid.
+      const text = [
+        `Order # ${ORDER}`,
+        "Order placed February 3, 2026",
+        "Pine mug\nQty: 2\n$12.00",
+        "Oak tray\nQty: 1\n$8.00",
+        "Subtotal $20.00",
+        "Discount -$2.00",
+        "Shipping $3.00",
+        "Tax $1.50",
+        "Total $22.50",
+      ].join("\n");
+      const unpaid: Claim = {
+        ...claim,
+        total: 22.5,
+        subtotal: 20,
+        charges: [
+          charge("discount", "Discount", -2),
+          charge("shipping", "Shipping", 3),
+          charge("tax", "Tax", 1.5),
+        ],
+        payments: [],
+        tender: "not_printed",
+      };
+      const paid = { payments: [visa(22.5)] };
+      type Bank = {
+        status?: BankStatus;
+        /** The whole charge, where only part of it paid this purchase. */
+        charge?: number;
+        cards?: string[];
+        /** What each charge paid of it. */
+        paid?: number[];
+      };
+      const UNPROVEN = /Neither reading finds a payment .* no single final/u;
+      const OTHER_MONEY = /Neither reading finds a payment .* may name/u;
+      it.each<
+        [
+          string,
+          string,
+          {
+            order?: Partial<Claim>;
+            reading?: Reading;
+            bank?: Bank;
+            print?: string;
+            detail?: RegExp;
+          },
+        ]
+      >([
+        ["applied", "one posted charge of the total", {}],
+        [
+          "applied",
+          "an old charge the bank never posted",
+          { bank: { status: "observed" } },
+        ],
+        [
+          "applied",
+          "its known card on the page",
+          { print: "Visa ending in 4242" },
+        ],
+        [
+          "account_conflict",
+          "another card on the page",
+          { print: "Visa ending in 1111" },
+        ],
+        [
+          "needs_member",
+          "two known cards on the page",
+          {
+            bank: { cards: ["4242", "4343"] },
+            print: "Visa ending in 4242\nVisa ending in 4343",
+            detail: UNPROVEN,
+          },
+        ],
+        ["needs_member", "no recorded payment", { bank: { paid: [] } }],
+        [
+          "needs_member",
+          "a pending charge",
+          { bank: { status: "pending" }, detail: UNPROVEN },
+        ],
+        [
+          "needs_member",
+          "two charges",
+          { bank: { paid: [20, 2.5] }, detail: UNPROVEN },
+        ],
+        [
+          "needs_member",
+          "a charge for more than this",
+          { bank: { charge: 30 }, detail: UNPROVEN },
+        ],
+        ["total_differs", "a part of the total", { bank: { paid: [15] } }],
+        ["order_unclear", "a printed gift card", { print: "Gift card $5.00" }],
+        [
+          "order_unclear",
+          "printed points",
+          { print: "500 points used", detail: OTHER_MONEY },
+        ],
+        [
+          "order_unclear",
+          "printed cash",
+          { print: "Cash $22.50", detail: OTHER_MONEY },
+        ],
+        [
+          "order_unclear",
+          "a printed credit",
+          { print: "Account credit $5.00", detail: OTHER_MONEY },
+        ],
+        [
+          "order_unclear",
+          "a printed part payment",
+          { print: "Part paid earlier", detail: OTHER_MONEY },
+        ],
+        [
+          "order_unclear",
+          "a part payment in the claim",
+          { order: { tenderNotes: ["Paid partly by card"] } },
+        ],
+        [
+          "order_unclear",
+          "a gift card in the reading",
+          { reading: { tenderNotes: ["Gift card applied"] } },
+        ],
+        [
+          "order_unclear",
+          "a refund in both readings",
+          { order: { refunds: [{ label: "Returned", amount: 3 }] } },
+        ],
+        [
+          "order_unclear",
+          "a split in the reading",
+          { reading: { tender: "split_or_stored_value" } },
+        ],
+        [
+          "order_unclear",
+          "a payment only the claim calls printed",
+          {
+            order: { tender: "single_payment" },
+            reading: { tender: "not_printed" },
+          },
+        ],
+        ["readings_disagree", "a payment in the reading", { reading: paid }],
+      ])(
+        "answers %s for %s",
+        async (
+          answer,
+          _what,
+          { order, reading, bank = {}, print = "", detail = /./u },
+        ) => {
+          const home = await household();
+          const target = await bankPurchase(home, {
+            orderId: ORDER,
+            amount: 22.5,
+            status: bank.status,
+          });
+          if (bank.charge)
+            await q()
+              .update(financialTransaction)
+              .set({ amount: moneyToMinor(bank.charge) });
+          if (bank.cards)
+            await q()
+              .update(financialAccount)
+              .set({ cardNumbers: bank.cards.map(known) });
+          if (bank.paid) {
+            await q().delete(financialTransactionAllocation);
+            for (const amount of bank.paid) {
+              const part = await seedBankTransaction(ctx.db, {
+                accountId: home.card.id,
+                kind: "purchase",
+                status: "posted",
+                amount: moneyToMinor(amount),
+                transactionDate: DAY,
+                postedDate: DAY,
+                merchant: "Synthetic ceramics",
+              });
+              await q()
+                .insert(financialTransactionAllocation)
+                .values({
+                  transactionId: part.id,
+                  purchaseId: target.id,
+                  amountMinor: moneyToMinor(amount),
+                });
+            }
+          }
+          const mail = await receive(home, target, {
+            text: `${text}\n${print}`,
+          });
+          const before = await stateOf(target.id);
+          const claimed = { ...unpaid, ...order };
+          const { itemize } = await repairRun(home, target, {
+            reading: { ...claimAsExtraction(claimed), ...reading },
+          });
+          const result = await itemize({ ...mail.cite, order: claimed });
+          expect("reason" in result ? result.reason : result.status).toBe(
+            answer,
+          );
+          expect("detail" in result ? result.detail : "-").toMatch(detail);
+          const booked = await lines(target.id);
+          expect(booked.length > 1).toBe(answer === "applied");
+          expect(booked.reduce((sum, { cost }) => sum + cost!, 0n)).toBe(2250n);
           if ("receiptRef" in result) await undo(target.id, result.receiptRef);
           expect(await stateOf(target.id)).toEqual(before);
         },
