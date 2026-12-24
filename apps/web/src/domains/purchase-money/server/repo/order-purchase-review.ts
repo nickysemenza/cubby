@@ -813,6 +813,7 @@ async function assertExistingOrdersReviewed(
  * A statement booking the order fills without a question: this member's own
  * unnumbered Purchase within the receipt window, paid by one whole posted
  * charge of the order's total, that no member edited or refused for this Email.
+ * A member's link of this Email to another Purchase refuses it too.
  * Unless a member chose it, no other Purchase near the order may have its total:
  * a later mail can split that total differently. Two different numbers part them.
  */
@@ -903,9 +904,22 @@ async function fittingCharge(
             .from(links)
             .where(
               and(
-                eq(links.purchaseId, purchase.id),
-                eq(links.decision, "dismissed"),
                 eq(links.active, true),
+                or(
+                  and(
+                    eq(links.purchaseId, purchase.id),
+                    order.memberChose
+                      ? eq(links.decision, "dismissed")
+                      : inArray(links.decision, ["dismissed", "distinct"]),
+                  ),
+                  order.memberChose
+                    ? undefined
+                    : and(
+                        ne(links.purchaseId, purchase.id),
+                        eq(links.decision, "linked"),
+                        eq(links.authority, "member"),
+                      ),
+                ),
               ),
             ),
         ),
@@ -1194,9 +1208,12 @@ async function requestedTarget(
   input: ReviewOrderInput,
   orderId: string | null,
 ): Promise<{ id: string | null; memberChooses?: boolean }> {
-  if (input.phase === "commit")
+  if (
+    input.phase === "commit" &&
+    (input.memberSelectedTarget || !input.memberChooses)
+  )
     return { id: input.targetPurchaseId, memberChooses: input.memberChooses };
-  if (input.requestedPurchase)
+  if (input.phase === "prepare" && input.requestedPurchase)
     return {
       id: await resolveOrThrow(db, "purchase", input.requestedPurchase),
       memberChooses: input.memberChooses,
@@ -1205,6 +1222,12 @@ async function requestedTarget(
     orderId === null
       ? await soleLinkedPurchase(db, input.mail, input.vendorId)
       : null;
+  // The member's link chose it, so it counts only while that link stands.
+  if (
+    input.phase === "commit" &&
+    !(linked?.byMember && linked.id === input.targetPurchaseId)
+  )
+    throw new Error("Prepared target or evidence changed before commit");
   return { id: linked?.id ?? null, memberChooses: linked?.byMember };
 }
 

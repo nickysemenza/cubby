@@ -738,6 +738,37 @@ describe("an order mail whose charge is already booked", () => {
     },
   );
 
+  /** A decision that this mail belongs, or not, to that Purchase. */
+  const decide = async (
+    order: Awaited<ReturnType<World["mail"]>>,
+    target: { id: PurchaseId },
+    choice: "linked" | "dismissed" | "distinct",
+    proposedBy: "member" | "agent" | "heuristic",
+    sourceKey = "synthetic-decided",
+  ) => {
+    const [event] = await getDb(ctx.db)
+      .insert(orderMailEvent)
+      .values({
+        orderMailId: order.retained.id,
+        event: "placed",
+        orderId: null,
+        sourceKey,
+      })
+      .onConflictDoUpdate({
+        target: [orderMailEvent.orderMailId, orderMailEvent.sourceKey],
+        set: { event: "placed" },
+      })
+      .returning();
+    await seedEmailLinkDecision(ctx.db, {
+      eventId: event!.id,
+      purchaseId: target.id,
+      decision: choice,
+      evidenceChecksum: order.retained.rawChecksum,
+      decidedByUserId: ctx.actor.userId,
+      proposedBy,
+    });
+  };
+
   it.each([
     ["agent", asks.reason],
     ["heuristic", asks.reason],
@@ -759,6 +790,69 @@ describe("an order mail whose charge is already booked", () => {
       expect(reason).toBe(refused);
     },
   );
+
+  it.each<
+    [
+      string,
+      (
+        order: Awaited<ReturnType<World["mail"]>>,
+        first: { id: PurchaseId },
+        second: { id: PurchaseId },
+      ) => Promise<unknown>,
+      boolean,
+    ]
+  >([
+    ["stays", async () => {}, true],
+    [
+      "moves to the other charge",
+      (order, _, second) => decide(order, second, "linked", "member"),
+      false,
+    ],
+    [
+      "becomes a distinct choice",
+      (order, first) => decide(order, first, "distinct", "member"),
+      false,
+    ],
+    [
+      "gets a second one beside it",
+      (order, _, second) =>
+        decide(order, second, "linked", "member", "synthetic-second"),
+      false,
+    ],
+  ])(
+    "commits a Run's preparation by a member's link only while it %s",
+    async (_, change, fills) => {
+      const w = await world();
+      const [first, second] = [await w.charge(), await w.charge()];
+      const order = await w.mail("order", { order: { orderId: null } });
+      await decide(order, first, "linked", "member");
+      await order.prepare();
+      await change(order, first, second);
+      const before = await w.books();
+      const sent = await order.commit().then(
+        (done) => done?.outcome,
+        (error: Error) => error.message,
+      );
+      expect(sent).toMatch(fills ? /^updated$/u : /changed before commit/u);
+      expect((await w.books()).expenses.length).toBe(
+        before.expenses.length + (fills ? 1 : 0),
+      );
+    },
+  );
+
+  it.each([
+    ["linked the mail to another Purchase", "linked"],
+    ["marked that charge distinct", "distinct"],
+  ] as const)("never fills by itself once a member %s", async (_, choice) => {
+    const w = await world();
+    const [fits, other] = [await w.charge(), await w.charge({}, 25)];
+    const order = await w.mail("order");
+    await order.prepare();
+    await decide(order, choice === "linked" ? other : fits, choice, "member");
+    const before = await w.books();
+    await expect(order.commit()).rejects.toMatchObject(asks);
+    expect(await w.books()).toEqual(before);
+  });
 
   it.each([
     ["open_total", true, 30],
@@ -1353,32 +1447,6 @@ describe("an order mail whose charge is already booked", () => {
     ).rejects.toMatchObject(asks);
     expect(await w.books()).toEqual(before);
   });
-
-  /** A decision that this mail belongs, or not, to that Purchase. */
-  const decide = async (
-    order: Awaited<ReturnType<World["mail"]>>,
-    target: { id: PurchaseId },
-    choice: "linked" | "dismissed",
-    proposedBy: "member" | "agent" | "heuristic",
-  ) => {
-    const [event] = await getDb(ctx.db)
-      .insert(orderMailEvent)
-      .values({
-        orderMailId: order.retained.id,
-        event: "placed",
-        orderId: null,
-        sourceKey: "synthetic-decided",
-      })
-      .returning();
-    await seedEmailLinkDecision(ctx.db, {
-      eventId: event!.id,
-      purchaseId: target.id,
-      decision: choice,
-      evidenceChecksum: order.retained.rawChecksum,
-      decidedByUserId: ctx.actor.userId,
-      proposedBy,
-    });
-  };
 
   it("never fills a charge a member refused for this mail", async () => {
     const w = await world();
