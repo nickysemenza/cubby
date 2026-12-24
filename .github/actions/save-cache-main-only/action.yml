@@ -23,9 +23,13 @@ inputs:
     description: "steps.<id>.outputs.cache-matched-key from the restore step"
     required: true
   prune-prefix:
-    description: "Optional cache key prefix to prune on main after saving, retaining the newest two entries"
+    description: "Optional cache key prefix to prune on main after saving, retaining the newest retain-count entries"
     required: false
     default: ""
+  retain-count:
+    description: "Number of newest entries under prune-prefix to retain on main"
+    required: false
+    default: "2"
 
 runs:
   using: "composite"
@@ -48,10 +52,24 @@ runs:
       env:
         GH_TOKEN: ${{ github.token }}
         PRUNE_PREFIX: ${{ inputs.prune-prefix }}
+        PRIMARY_KEY: ${{ inputs.key }}
+        RETAIN_COUNT: ${{ inputs.retain-count }}
       run: |
         set -euo pipefail
+        if [[ ! "$RETAIN_COUNT" =~ ^[1-9][0-9]*$ ]]; then
+          echo "::error::retain-count must be a positive integer, got: $RETAIN_COUNT"
+          exit 1
+        fi
+        # Confirm the replacement cache exists before pruning older entries so
+        # a transient save failure never leaves the prefix empty.
+        saved="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?key=$PRIMARY_KEY" \
+          | jq -s --arg key "$PRIMARY_KEY" '[.[].actions_caches[] | select(.key == $key)] | length')"
+        if [[ "$saved" -eq 0 ]]; then
+          echo "::notice::Skipping prune for $PRUNE_PREFIX because replacement key $PRIMARY_KEY was not found."
+          exit 0
+        fi
         ids="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?key=$PRUNE_PREFIX&sort=created_at&direction=desc" \
-          --jq '.actions_caches[].id' | tail -n +3)"
+          --jq '.actions_caches[].id' | tail -n +"$((RETAIN_COUNT + 1))")"
         for id in $ids; do
           gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" || true
         done

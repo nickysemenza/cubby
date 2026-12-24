@@ -365,6 +365,9 @@ jobs:
           cache-hit: ${{ steps.release-cache.outputs.cache-hit }}
           matched-key: ${{ steps.release-cache.outputs.cache-matched-key }}
           prune-prefix: xcode-release-v2-${{ matrix.platform }}-
+          # TestFlight is serialized workflow-wide; keeping one entry per
+          # platform frees ~4.3 GB of the 10 GB repo cache budget.
+          retain-count: "1"
 
       # Dependency clones are advisory and can be reused after an archive
       # failure. This is not a compiled-output cache. A concurrent save of
