@@ -355,15 +355,20 @@ export async function findPurchaseForShopOrderViaShipment(
     confirmedByCapture.rows.map((r) => `${r.shipmentId}:${r.purchaseId}`),
   );
 
-  if (trackingNums.length > 0) {
+  const trackingRefBranch = emailTrackingRefCandidatesSql(trackingNums);
+  if (trackingRefBranch) {
     const confirmedByTracking = await q.execute<{
       trackingNumber: string;
       purchaseId: string;
     }>(sql`
+      WITH candidate_emails AS MATERIALIZED (
+        ${trackingRefBranch}
+      )
       SELECT DISTINCT
         ${shipmentTrackingComparisonKeySql(sql`tk->>'number'`)} AS "trackingNumber",
         assoc."purchaseId"
-      FROM "Email"
+      FROM candidate_emails c
+      JOIN "Email" ON "Email".id = c.id
       CROSS JOIN LATERAL jsonb_array_elements(
         CASE WHEN jsonb_typeof("Email"."trackingKeys") = 'array' THEN "Email"."trackingKeys" ELSE '[]'::jsonb END
       ) tk
@@ -524,6 +529,46 @@ export function chooseShipmentPurchase(input: {
 }
 
 /**
+ * Prefilters `"EmailTrackingRef"` for normalized tracking comparison keys
+ * (`shipmentTrackingComparisonKey`, length >= 8). Uses separate `UNION`
+ * branches for exact matches and (only when a key matches USPS format) legacy
+ * `420`-prefixed rows so PostgreSQL keeps both on
+ * `EmailTrackingRef_number_email_idx` as Index-Only Scans. Callers must still
+ * re-apply exact `"Email"."trackingKeys"` and ownership/window predicates.
+ */
+export function emailTrackingRefCandidatesSql(
+  trackingNumbers: readonly string[],
+): SQL | null {
+  const keys = [
+    ...new Set(
+      trackingNumbers
+        .map((value) => shipmentTrackingComparisonKey(value))
+        .filter((key) => key.length >= 8),
+    ),
+  ];
+  if (keys.length === 0) return null;
+  const exactBranch = sql`
+    SELECT tr."emailId" AS id
+    FROM "EmailTrackingRef" tr
+    WHERE tr."normalizedNumber" = ANY(${textArrayParam(keys)})
+  `;
+  const uspsKeys = keys.filter((key) => USPS_TRACKING_NUMBER_PATTERN.test(key));
+  if (uspsKeys.length === 0) {
+    return exactBranch;
+  }
+  return sql`
+    ${exactBranch}
+    UNION
+    SELECT tr."emailId" AS id
+    FROM "EmailTrackingRef" tr
+    WHERE tr."normalizedNumber" >= '420'
+      AND tr."normalizedNumber" < '421'
+      AND ${shipmentTrackingComparisonKeySql(sql`tr."normalizedNumber"`)}
+        = ANY(${textArrayParam(uspsKeys)})
+  `;
+}
+
+/**
  * Live Purchases directly linked (accepted order, active link decision) to a
  * live Email of one of the Shipment's source owners that prints one of the
  * Shipment's tracking numbers within the Shipment's identity period (carriers
@@ -540,18 +585,26 @@ async function findTrackingLinkedPurchases(
   },
 ): Promise<TrackingLinkedPurchase[]> {
   if (!input.trackingNumbers.length || !input.ownerIds.length) return [];
+  const trackingRefBranch = emailTrackingRefCandidatesSql(
+    input.trackingNumbers,
+  );
+  if (!trackingRefBranch) return [];
   const rows = await repositoryQueries(db).execute<{
     purchaseId: string;
     vendorId: string | null;
     purchaserOverrideId: string | null;
     accountPartyId: string | null;
   }>(sql`
+    WITH candidate_emails AS MATERIALIZED (
+      ${trackingRefBranch}
+    )
     SELECT DISTINCT
       p.id AS "purchaseId",
       p."vendorId",
       p."purchaserOverrideId",
       account."ledgerPartyId" AS "accountPartyId"
-    FROM "Email"
+    FROM candidate_emails c
+    JOIN "Email" ON "Email".id = c.id
     CROSS JOIN LATERAL (${directEmailPurchaseAssociationsSql()}) linked
     JOIN "Purchase" p ON p.id = linked."purchaseId" AND ${notDeleted("p")}
     LEFT JOIN "VendorAccount" account

@@ -12,6 +12,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   carrierOnlyEmailTrackingRefBranchSql,
   chooseShipmentPurchase,
+  emailTrackingRefCandidatesSql,
   extractShopPayloadOrderId,
   purchaseOwnerMatchesParty,
   purchaseOwnerMatchesPartySql,
@@ -388,5 +389,36 @@ describe("carrierOnlyEmailTrackingRefBranchSql", () => {
 
   it("returns null when fewer than 8 alphanumeric characters remain (not stored in EmailTrackingRef)", () => {
     expect(carrierOnlyEmailTrackingRefBranchSql("12-34-56")).toBeNull();
+  });
+});
+
+describe("emailTrackingRefCandidatesSql", () => {
+  it("uses a single exact ANY lookup when no USPS numbers are present", () => {
+    const branch = emailTrackingRefCandidatesSql([
+      "1Z999AA10123456789",
+      "AB-1234567",
+    ]);
+    expect(branch).not.toBeNull();
+    const compiled = pgDialect.sqlToQuery(branch!);
+    expect(compiled.sql).toContain('FROM "EmailTrackingRef" tr');
+    expect(compiled.sql).not.toContain("UNION");
+    expect(compiled.sql).not.toContain("'420'");
+  });
+
+  it("unions exact and 420-range lookups when a USPS number is present", () => {
+    const usps = "9400109206094434000015";
+    const branch = emailTrackingRefCandidatesSql([
+      "1Z999AA10123456789",
+      `42094110${usps}`,
+    ]);
+    expect(branch).not.toBeNull();
+    const compiled = pgDialect.sqlToQuery(branch!);
+    expect(compiled.sql).toContain("UNION");
+    expect(compiled.sql).toContain("tr.\"normalizedNumber\" >= '420'");
+    expect(compiled.sql).toContain("tr.\"normalizedNumber\" < '421'");
+  });
+
+  it("returns null when all inputs are shorter than 8 alphanumerics", () => {
+    expect(emailTrackingRefCandidatesSql(["12-34-56", ""])).toBeNull();
   });
 });
