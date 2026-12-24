@@ -13,13 +13,13 @@ Start with synthetic component tests. Neither needs a server.
 
 - Web: start one watcher with `pnpm --dir apps/web exec vp test --watch --project preview src/entity/fields/field-explanation.preview.test.tsx`, substituting the preview file. Keep it running across edits (`r` reruns all, `q` quits); relaunching pays Chromium and Vite startup again.
 - Chromium capability specs: routine `pnpm test` skips the required specs listed in `requiredCapabilityTests` (`apps/web/vitest.config.ts`). CI and `pnpm verify:local` still run them. After a change to rendering, layout or a component those specs cover, run `pnpm --dir apps/web exec vp test run --project capability`.
-- SwiftUI: `swift test --package-path apps/apple/CubbyFeatures --filter CheckOutcomeTests` renders marks and wrapping on the host. Verify gestures, appearance and accessibility on device.
+- SwiftUI: `swift test -j 2 --package-path apps/apple/CubbyFeatures --filter CheckOutcomeTests` checks marks and wrapping (use `pnpm apple test` for locked package runs). Verify gestures, appearance and accessibility on device.
 
 Run affected journeys for cross-screen changes, writes, permissions, persistence and platform integration.
 
 ## Type-check loop
 
-In a fresh checkout, run `node tools/ensure.ts web` (prepares contracts and WASM). Check web edits directly with `node tools/tsc.ts --noEmit -p apps/web/tsconfig.json`, skipping task prep. Run `pnpm generate` after route, entity, operation, schema or contract changes. Finish with `pnpm check`.
+In a fresh checkout, run `node tools/ensure.ts web` (prepares contracts and cached WASM). Check web edits with `node tools/tsc.ts --noEmit -p apps/web/tsconfig.json`. Run `pnpm generate` after route, entity, operation, schema or contract edits. Skip bare `vp check` (bypasses `pnpm check` caps); keep parallel slices on targeted `tsc.ts`/`vp test` runs and run `pnpm check` once on integration.
 
 ## Launch
 
@@ -59,8 +59,8 @@ Production runs at `https://cubby.nickysemenza.com`. Nothing launches locally. T
 
 - Against a running local web instance: run `CUBBY_DEV_INSTANCE=verify pnpm dev sim` (or `pnpm apple sim --server <local-origin>`).
 - Scripted iOS E2E: export `CUBBY_E2E_AGENT_DEVICE` with the JSON `{ "command": ..., "targetArgs": [...] }` from `device_open`, then run `pnpm test:e2e:sim` (modes: default smoke, `--extended-journey`, `--product-clarity`, `--input-journey`, `--qa [--hold] [--journey ids]`, `--headless [--photo [--purchase]]`). `apps/web/tooling/native/shared-device-command.ts` routes simulator commands through the open T3 session without closing it.
-- Keep simulator memory and CPU low with `simslim`: run `simslim list --booted`, slim a booted device with `simslim on <udid> --no-reboot` (or persist disables with `simslim on <udid>`), and check required daemons with `simslim doctor <udid>`.
-- Before CI or deployment waits, release your session with T3 `device_close`.
+- Keep simulator memory and CPU low with `simslim`: run `simslim list --booted`, slim a booted device with `simslim on <udid> --no-reboot` (or `simslim on <udid>` to persist), and check daemons with `simslim doctor <udid>`.
+- Release your session with T3 `device_close` before CI or deploy waits.
 
 ### Isolation rules
 
@@ -124,10 +124,10 @@ Write ad-hoc verification proof outside the worktree at `/tmp/cubby-verify/<run-
 
 Every proof must meet four rules:
 
-- Exercise the real user path. Do not call internal setters or test-only endpoints except `/__dev/login` for local authentication.
-- Capture both the action and the resulting state. For UI checks, save an accessibility snapshot or response readout alongside a PNG screenshot that shows the URL or app identity.
-- Verify persistence from a second read-only view, such as reloading the page, opening the list view, or reading back through `/api/operations/<operation>` or `cubby_entity_read`.
-- Verify dry-runs (`activity_read.dry_run_reparse`, `activity_read.dry_run_prune_aliases`, `pnpm apple clean`) by confirming no stored rows or files changed.
+- Exercise the real user path without internal setters or test-only endpoints except `/__dev/login`.
+- Capture both action and resulting state: pair each UI PNG screenshot (showing URL or app identity) with an accessibility snapshot or readout.
+- Confirm persistence from a second read-only view (reload, list view, `/api/operations/<operation>`, or `cubby_entity_read`).
+- Verify dry-runs (`activity_read.dry_run_reparse`, `activity_read.dry_run_prune_aliases`, `pnpm apple clean`) changed zero rows or files.
 
 Report any skipped or unreachable entry point with its attempted command and unmet precondition. Never mark a skipped path verified through a different route.
 
