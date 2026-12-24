@@ -307,7 +307,7 @@ describe("Mail import claim", () => {
    * store. Claims one new Email from it and returns what the Email proves.
    */
   async function contestedSender(
-    receipts: { own: number; sister: number },
+    receipts: { own: number; sister: number; both?: number },
     policy: "learned" | "confirmed" = "learned",
     address = "orders@lumora.example",
   ) {
@@ -323,27 +323,30 @@ describe("Mail import claim", () => {
       name: "Lumora Pantry",
       aliases: ["Larder Direct"],
     });
-    for (const [store, count] of [
-      [own, receipts.own],
-      [sister, receipts.sister],
+    for (const [kind, stores] of [
+      ["own", [own]],
+      ["sister", [sister]],
+      ["both", [own, sister]],
     ] as const)
-      for (let index = 0; index < count; index++) {
-        const key = `${store.shortcode}-${index}`;
-        const bought = await createRepoIdentity(ctx, "purchase", {
-          vendorId: store.shortcode,
-          orderId: key,
-        });
-        const mail = await retain(key, "Receipt", key, from);
-        await itemize(bought.entityId, key, { mail, vendorId: store.id });
+      for (let index = 0; index < (receipts[kind] ?? 0); index++) {
+        const mail = await retain(`${kind}-${index}`, "Receipt", kind, from);
+        for (const store of stores) {
+          const key = `${store.shortcode}-${kind}-${index}`;
+          const bought = await createRepoIdentity(ctx, "purchase", {
+            vendorId: store.shortcode,
+            orderId: key,
+          });
+          await itemize(bought.entityId, key, { mail, vendorId: store.id });
+        }
       }
     expect(await readSenderAttributions(ctx.db, [address])).toMatchObject([
       { state: "disputed" },
     ]);
     let sent = 0;
-    const write = (subject: string, text: string) =>
-      retain(`new-${++sent}`, subject, text, from);
-    const claim = async (subject: string, text: string) => {
-      const mail = await write(subject, text);
+    const write = (subject: string, text: string, html?: string) =>
+      retain(`new-${++sent}`, subject, text, from, html);
+    const claim = async (subject: string, text: string, html?: string) => {
+      const mail = await write(subject, text, html);
       const { owner } = await admit(party, [mail]);
       const work = z
         .object({
@@ -367,25 +370,71 @@ describe("Mail import claim", () => {
     const { address, claim } = await contestedSender({ own: 9, sister: 1 });
     expect(await claim("Your Lumora order", "Lamp $15.00")).toEqual(proven);
     expect(await claim("Your order", "Thanks from LUMORA!")).toEqual(proven);
-    for (const [subject, text] of [
-      // The longest name wins, however often and however it is printed.
-      ["Lumora Pantry", "Lumora Pantry Lumora Pantry order"],
-      ["Your Lumora order", "Packed by Lumora Pantry"],
-      ["Your Lumora order", "Packed by LumoraPantry"],
-      ["Your Lumora order", "Packed by Larder Direct"],
-      ["Your order", "Lamp $15.00"],
-      // Neither an alias nor a link names the store.
-      ["Your order", "Welcome to LumoraClub"],
-      ["Your order", "Write to help@lumora.example or https://lumora.example"],
-    ] as const)
-      expect([subject, text, await claim(subject, text)]).toEqual([
-        subject,
-        text,
-        unproven,
-      ]);
     // The address itself still proves nobody.
     expect(await senderProofVendor(ctx.db, address)).toBeNull();
     expect(await senderWebsiteVendors(ctx.db, address)).toEqual([]);
+  });
+
+  it("asks when a mail from a contested address has any trace of a sister store", async () => {
+    const { claim } = await contestedSender({ own: 9, sister: 1 });
+    const ours = "Your Lumora order";
+    for (const [subject, text, html] of [
+      ["Lumora Pantry", "Lumora Pantry Lumora Pantry order"],
+      ["Lumora Pantry's order confirmation", "Lamp $15.00"],
+      [ours, "Packed by LumoraPantry"],
+      [ours, "Packed by L\u00famora-Pantry"],
+      [ours, "Packed by Larder Direct's team"],
+      [ours, "From Lumora Pantry<help@shop.example>"],
+      [ours, "Write to help@lumora-pantry.example"],
+      [ours, "https://shop.example/?store=Lumora%20Pantry"],
+      [ours, "https://shop.example/?store=Lumora+Pantry"],
+      ...[
+        "<p>Sold by Lumora Pantry</p>",
+        "<p>Sold by <b>Lumora</b>&nbsp;<i>Pantry</i></p>",
+        '<img alt="Lumora Pantry">',
+        '<a href="https://larderdirect.example/">Track</a>',
+        '<p style="display:none">Lumora Pantry</p>',
+      ].map(
+        (html) =>
+          [ours, `Lamp $15.00\n${"Thank you. ".repeat(40)}`, html] as const,
+      ),
+    ] as const)
+      expect([subject, text, html, await claim(subject, text, html)]).toEqual([
+        subject,
+        text,
+        html,
+        unproven,
+      ]);
+  });
+
+  it("asks when a mail from a contested address only links to its store", async () => {
+    const { claim } = await contestedSender({ own: 9, sister: 1 });
+    for (const text of [
+      "Lamp $15.00",
+      "Welcome to LumoraClub",
+      "Write to help@lumora.example or https://lumora.example",
+      "See www.lumora.example/help",
+      "See //lumora.example/invoice/123",
+      "See lumora.example",
+    ])
+      expect([text, await claim("Your order", text)]).toEqual([text, unproven]);
+  });
+
+  it("counts an Email with orders at both stores once", async () => {
+    const { claim } = await contestedSender({ own: 8, sister: 1, both: 1 });
+    expect(await claim("Your Lumora order", "Lamp $15.00")).toEqual(proven);
+  });
+
+  it("books no notice by what its text alone proves", async () => {
+    const { claim } = await contestedSender({ own: 9, sister: 1 });
+    const before = await getDb(ctx.db).$count(purchase);
+    expect(
+      await claim(
+        "Your Lumora order has shipped",
+        "Order #SYN-7788 is on its way via UPS. Tracking number: 1Z999AA10123456784",
+      ),
+    ).toEqual(proven);
+    expect(await getDb(ctx.db).$count(purchase)).toBe(before);
   });
 
   it.each([

@@ -181,7 +181,7 @@ export function buildSenderAttributions(
 }
 
 /** Each accepted receipt's sender, Email, live Purchase and Vendor. */
-function acceptedSenderEvidence(
+export function acceptedSenderEvidence(
   client: ReturnType<typeof unwrapDb>,
   requested?: readonly string[],
 ) {
@@ -241,20 +241,6 @@ function acceptedSenderEvidence(
           : sql`${normalizedSender} IS NOT NULL`,
       ),
     );
-}
-
-/** How many accepted Emails from an address each Vendor's live Purchases have. */
-export async function readSenderVendorMails(db: Db, address: string) {
-  const evidence = acceptedSenderEvidence(unwrapDb(db), [address]).as(
-    "evidence",
-  );
-  return unwrapDb(db)
-    .select({
-      vendorId: evidence.vendorId,
-      mails: sql<number>`count(DISTINCT ${evidence.emailId})::int`,
-    })
-    .from(evidence)
-    .groupBy(evidence.vendorId);
 }
 
 /** Whole accepted-source population establishes conflicts; only the evidence preview is capped. */

@@ -1,11 +1,12 @@
 import type { VendorId } from "@cubby/schemas/identifiers";
+import type { SenderAttribution } from "@cubby/schemas/mail-coverage";
 import { and, ilike, or, sql } from "drizzle-orm";
 
 import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
 import { readCompleteMail } from "~/domains/purchase-import/server/repo/gmail/read-content";
 import {
+  acceptedSenderEvidence,
   readSenderAttributions,
-  readSenderVendorMails,
 } from "~/domains/purchase-money/server/repo/sender-attribution-read";
 import {
   distinctSenderDomain,
@@ -69,6 +70,7 @@ export async function senderWebsiteVendors(
 export async function senderProofVendors(
   db: Db,
   senders: readonly (string | null)[],
+  known?: SenderAttribution[],
 ) {
   const addresses = [
     ...new Set(
@@ -91,7 +93,7 @@ export async function senderProofVendors(
   >();
   if (!addresses.length) return result;
 
-  const attributions = await readSenderAttributions(db, addresses);
+  const attributions = known ?? (await readSenderAttributions(db, addresses));
   const byAddress = new Map(attributions.map((row) => [row.sender, row]));
   const eligible = addresses.filter((address) => {
     const state = byAddress.get(address)?.state;
@@ -152,81 +154,88 @@ const OWN_MAIL_SHARE = 0.9;
 
 type Mail = Pick<RetainedMail, "sender" | "subject" | "content">;
 
-const nameWords = (value: string) =>
+const words = (value: string) =>
   value
     .normalize("NFKD")
-    .replace(/[\p{M}'’]/gu, "")
+    .replace(/\p{M}/gu, "")
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
+const letters = (value: string) => words(value).replaceAll(" ", "");
 
-/** Whose names a text prints; the longest name at a place is the one meant. */
-function namedIn(text: string, names: readonly { of: string; name: string }[]) {
-  const owners = new Map<string, Set<string>>();
-  for (const { of, name } of names) {
-    const words = nameWords(name);
-    for (const form of new Set([words, words.replaceAll(" ", "")]))
-      if (form) owners.set(form, (owners.get(form) ?? new Set()).add(of));
-  }
-  const named = new Set<string>();
-  // A link or an address is no name.
-  let rest = nameWords(text.replace(/https?:\S+|\S+@\S+/giu, " "));
-  for (const [form, of] of [...owners].sort(
-    ([a], [b]) => b.length - a.length,
-  )) {
-    const without = rest.replace(
-      new RegExp(`(?<![^ ])${form}(?![^ ])`, "gu"),
-      "|",
-    );
-    if (without !== rest) for (const owner of of) named.add(owner);
-    rest = without;
-  }
-  return named;
+/** Every letter an Email has, also of hidden text, links and addresses. */
+function allLetters({ subject, sender, content }: Mail, read: string[]) {
+  const { headers, snippet, bodyText, bodyHtml } = content;
+  const html = bodyHtml ?? "";
+  const text = [subject, sender, ...Object.values(headers ?? {}), snippet]
+    .concat(bodyText, html, html.replace(/<[^>]*>/gu, " "), read)
+    .join(" ")
+    .replace(/&(?:#?\w+;)?/gu, " ");
+  // A link may spell a name in percent codes.
+  return letters(text + new URLSearchParams(`text=${text}`).get("text"));
+}
+
+/** Whether a reader sees this name as whole words; a link or an address is none. */
+function printsName(text: string, name: string) {
+  const read = text
+    .split(/\s+/u)
+    .filter((word) => !/[/@]|[\p{L}\p{N}]\.[\p{L}\p{N}]/u.test(word));
+  return (
+    !!words(name) && ` ${words(read.join(" "))} `.includes(` ${words(name)} `)
+  );
 }
 
 /**
- * The one Vendor that holds a disputed address, for an Email that names it and
- * no other Vendor the address has accepted orders of.
+ * The one Vendor that holds a disputed address, for an Email that prints its
+ * name and has no trace of another Vendor the address has accepted orders of.
  */
-async function disputedSenderVendor(db: Db, mail: Mail) {
-  const address = senderAddress(mail.sender);
-  const domain = address && distinctSenderDomain(address);
-  if (!domain) return null;
-  const [attribution] = await readSenderAttributions(db, [address]);
-  const [owner, ...others] = attribution?.vendors ?? [];
-  if (attribution?.state !== "disputed" || !owner || others.length) return null;
-  const sellers = await readSenderVendorMails(db, address);
-  const all = sellers.reduce((sum, { mails }) => sum + mails, 0);
-  const own = sellers.find(({ vendorId }) => vendorId === owner.id)?.mails;
-  if (!own || own < all * OWN_MAIL_SHARE) return null;
-  const { text, truncated } = readCompleteMail(mail.content);
-  if (truncated) return null;
+async function disputedSenderVendor(
+  db: Db,
+  mail: Mail,
+  { sender: address, vendors: owners }: SenderAttribution,
+) {
+  const domain = distinctSenderDomain(address);
+  if (!domain || owners.length !== 1) return null;
+  const accepted = await acceptedSenderEvidence(unwrapDb(db), [address]);
+  const count = (rows: typeof accepted) =>
+    new Set(rows.map(({ emailId }) => emailId)).size;
+  const own = accepted.filter(({ vendorId }) => vendorId === owners[0]?.id);
+  if (!own.length || count(own) < count(accepted) * OWN_MAIL_SHARE) return null;
+  const seen = readCompleteMail(mail.content);
+  // The HTML part too when the plain one is richer.
+  const html = readCompleteMail({ ...mail.content, bodyText: null });
+  if (seen.truncated || html.truncated) return null;
   const vendors = await unwrapDb(db)
     .select({ ...senderVendorColumns, website: vendor.website })
     .from(vendor)
     .where(
-      sql`${vendor.shortcode} = ANY(${textArrayParam(sellers.map(({ vendorId }) => vendorId))})`,
+      sql`${vendor.shortcode} = ANY(${textArrayParam(accepted.map(({ vendorId }) => vendorId))})`,
     );
-  // Only its own name proves the holder; an alias rules another Vendor in.
-  const named = namedIn(
-    `${mail.subject ?? ""}\n${text}`,
-    vendors.flatMap(({ shortcode: of, name, aliases }) =>
-      (of === owner.id ? [name] : [name, ...aliases]).map((name) => ({
-        of,
-        name,
-      })),
-    ),
+  const holder = vendors.find(({ shortcode }) => shortcode === owners[0]?.id);
+  const all = allLetters(mail, [seen.text, html.text, ...html.links]);
+  const rival = vendors.some(
+    (row) =>
+      row !== holder &&
+      [row.name, ...row.aliases].some((name) => all.includes(letters(name))),
   );
-  const holder = vendors.find(({ shortcode }) => shortcode === owner.id);
-  if (!holder || named.size !== 1 || !named.has(owner.id)) return null;
+  if (
+    !holder ||
+    rival ||
+    !printsName(`${mail.subject ?? ""} ${seen.text}`, holder.name)
+  )
+    return null;
   const { website, ...rest } = holder;
-  return {
-    vendor: { ...rest, ownSite: wholeSiteDomain(website) === domain },
-    address,
-  };
+  const ownSite = wholeSiteDomain(website) === domain;
+  return { vendor: { ...rest, ownSite }, address, byText: true as const };
 }
 
 /** The Vendor this Email's sender proves, by its address or by its own text. */
-export const mailProofVendor = async (db: Db, mail: Mail) =>
-  (await senderProofVendor(db, mail.sender)) ??
-  (await disputedSenderVendor(db, mail));
+export async function mailProofVendor(db: Db, mail: Mail) {
+  const address = senderAddress(mail.sender);
+  if (!address) return null;
+  const known = await readSenderAttributions(db, [address]);
+  if (known[0]?.state === "disputed")
+    return disputedSenderVendor(db, mail, known[0]);
+  const vendor = (await senderProofVendors(db, [address], known)).get(address);
+  return vendor ? { vendor, address } : null;
+}

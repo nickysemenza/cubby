@@ -1312,7 +1312,9 @@ async function settleByRule(
       if (existing.settled) return "settled";
     }
     // Before spending a coordinator, an exact and unambiguous link settles a
-    // lifecycle notice of a Purchase Cubby already holds.
+    // lifecycle notice of a Purchase Cubby already holds. What an Email's own
+    // text proves is for the coordinator alone.
+    const exact = proof && !("byText" in proof) ? proof : null;
     if (
       !memberSelected &&
       retainedAttachments === 0 &&
@@ -1326,8 +1328,8 @@ async function settleByRule(
         links: content.links.map((link) => link.href),
         keys,
         signals: keys.structuredSignals,
-        senderVendorId: proof?.vendor.id ?? null,
-        candidates,
+        senderVendorId: exact?.vendor.id ?? null,
+        candidates: exact ? candidates : [],
         actor,
         memberSelected,
         mail,
