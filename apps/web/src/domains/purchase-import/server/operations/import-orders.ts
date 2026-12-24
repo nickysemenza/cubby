@@ -78,9 +78,10 @@ import {
   type PackageFields,
 } from "~/domains/product/server/repo/separate-package";
 import {
-  beginBookedFills,
-  type BookedFill,
+  beginMailSettlement,
+  distinctOrderDecisions,
   mailFillsBooked,
+  type ReviewedMailOrder,
 } from "~/domains/purchase-import/server/repo/fill-booked-charge";
 import { readCompleteMail } from "~/domains/purchase-import/server/repo/gmail/read-content";
 import {
@@ -2372,7 +2373,7 @@ async function commitInRun(
           string,
           Awaited<ReturnType<typeof reviewOrderTarget>>["targetPurchaseId"]
         >();
-        const bookedFills: BookedFill[] = [];
+        const mailOrders: ReviewedMailOrder[] = [];
         const receiptTargetOrders = new Set<string>();
         const retainedProductReviews = new Set<string>();
         const acceptedReplayObservations = new Set<string>();
@@ -2484,13 +2485,15 @@ async function commitInRun(
                 promoteHistoricalAcceptedObservation(tx, sourceOrderId),
             });
             orderTargets.set(order.id, targetPurchaseId);
-            if (bookedChargeId && mail)
-              bookedFills.push({
-                purchaseId: bookedChargeId,
+            if (mail)
+              mailOrders.push({
                 mail,
                 vendorId,
                 extractionRevision: order.extractionRevision,
                 at: evidence.length,
+                targetPurchaseId,
+                bookedChargeId,
+                distinctFrom: reviewed?.distinctFromPurchases ?? [],
               });
             if (receiptTargetId) receiptTargetOrders.add(order.id);
             // The same bytes this member's accepted source already holds,
@@ -2884,7 +2887,10 @@ async function commitInRun(
             (row) => !boundBefore.some((bound) => bound.id === row.id),
           ),
         );
-        const decisions: OrderCommitDecision[] = [...reimports.decisions];
+        const decisions: OrderCommitDecision[] = [
+          ...reimports.decisions,
+          ...(await distinctOrderDecisions(database, mailOrders, observations)),
+        ];
         async function retainPreparedDecisions() {
           for (const prepared of preparation.acceptedOrders) {
             const observation = observations.find(
@@ -2996,9 +3002,9 @@ async function commitInRun(
             }
           }
         }
-        const recordFills = await beginBookedFills(
+        const settleMailOrders = await beginMailSettlement(
           database,
-          bookedFills,
+          mailOrders,
           observations,
         );
         await retainPreparedDecisions();
@@ -3339,7 +3345,7 @@ async function commitInRun(
           await linkImportedMail(database, emailImport);
         // After the link: the old Run's settlement reads the completed Email.
         await settleReleasedMailRuns(database, released);
-        await recordFills(
+        await settleMailOrders(
           actorInRun(actor, scope.runId),
           { id: scope.runId, operationId: input._runExecution.operationId },
           settlement.outcomes,

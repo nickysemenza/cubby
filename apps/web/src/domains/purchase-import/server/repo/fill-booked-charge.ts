@@ -7,6 +7,7 @@ import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
 import { readCompleteMail } from "~/domains/purchase-import/server/repo/gmail/read-content";
 import { isOpenTotal } from "~/domains/purchase-money/server/policy/import-plan";
 import { orderEventKey } from "~/domains/purchase-money/server/repo/order-evidence";
+import type { OrderCommitDecision } from "~/domains/purchase-money/server/repo/order-purchase-settlement";
 import {
   loadItemizationGraph,
   partyCents,
@@ -20,6 +21,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { entityLink, type sourceOrderObservation } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
+import { resolveShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 type Observation = typeof sourceOrderObservation.$inferSelect;
 
@@ -52,36 +54,94 @@ export async function mailFillsBooked(
   );
 }
 
-/** A booked charge this commit must fill from its evidence at `at`. */
-export type BookedFill = {
-  purchaseId: PurchaseId;
+/** What review chose for the mail order whose evidence stands at `at`. */
+export type ReviewedMailOrder = {
   mail: RetainedMail;
   vendorId: VendorId;
   extractionRevision: string;
   at: number;
+  targetPurchaseId: PurchaseId | null;
+  /** The booked charge this commit must fill, chosen without a question. */
+  bookedChargeId: PurchaseId | null;
+  distinctFrom: readonly string[];
 };
 
-/** Read what the booked charges hold before settlement. The returned step
- * proves each order filled exactly its own and records the undo receipt. */
-export async function beginBookedFills(
+/** The Purchases a mail order was named distinct from, for settlement. */
+export async function distinctOrderDecisions(
   tx: Database,
-  fills: readonly BookedFill[],
+  orders: readonly ReviewedMailOrder[],
+  observations: readonly Observation[],
+): Promise<OrderCommitDecision[]> {
+  const targets = await resolveShortcodes(
+    tx,
+    orders.flatMap(({ distinctFrom }) => distinctFrom),
+  );
+  return orders.flatMap(({ at, distinctFrom }) =>
+    distinctFrom.flatMap((code) => {
+      const target = targets.get(code);
+      return target
+        ? {
+            channel: "identity" as const,
+            kind: "distinct" as const,
+            subject: `purchaseEvent:${orderEventKey(observations[at]!)}`,
+            field: `purchase:${target.id}`,
+          }
+        : [];
+    }),
+  );
+}
+
+const asks = (message: string) =>
+  createAppError(
+    "ORDER_IDENTITY_CANDIDATE",
+    `${message} Compare them, then prepare again with targetPurchaseId set to that Purchase if it is this order, or name it in distinctFromPurchases if it is another.`,
+  );
+
+/**
+ * A mail order fills a booked charge only when review chose it. Read what the
+ * chosen charges hold before settlement. The returned step proves each order
+ * filled exactly its own, records the undo receipt, and refuses any other
+ * booked charge settlement matched by itself.
+ */
+export async function beginMailSettlement(
+  tx: Database,
+  orders: readonly ReviewedMailOrder[],
   observations: readonly Observation[],
 ) {
   const records: Awaited<ReturnType<typeof beginBookedFill>>[] = [];
-  for (const fill of fills)
-    records.push(await beginBookedFill(tx, fill, observations[fill.at]!));
+  for (const { bookedChargeId, ...order } of orders)
+    if (bookedChargeId)
+      records.push(
+        await beginBookedFill(tx, order, bookedChargeId, observations),
+      );
   return async (...settled: Parameters<(typeof records)[number]>) => {
     for (const record of records) await record(...settled);
+    for (const { at, targetPurchaseId, bookedChargeId } of orders) {
+      const result = settled[2].find(
+        (row) => row.observationId === observations[at]!.id,
+      )?.result;
+      if (
+        (result?.kind === "enriched_bank_purchase" ||
+          result?.kind === "merged_duplicate" ||
+          (result?.kind === "noop" &&
+            result.reason === "incomplete_order_linked")) &&
+        result.purchaseId !== (bookedChargeId ?? targetPurchaseId)
+      )
+        throw asks(
+          `${result.purchaseShortcode} is a booked charge that may be this order, and nobody chose it.`,
+        );
+    }
   };
 }
 
 async function beginBookedFill(
   tx: Database,
-  fill: BookedFill,
-  observation: Observation,
+  fill: Omit<ReviewedMailOrder, "bookedChargeId">,
+  purchaseId: PurchaseId,
+  observations: readonly Observation[],
 ) {
-  const { purchaseId, mail } = fill;
+  const { mail } = fill;
+  const observation = observations[fill.at]!;
   const event = orderEventKey(observation);
   const orderSubjects = [
     event,
@@ -146,9 +206,8 @@ async function beginBookedFill(
           })
         : null;
     if (!receipt)
-      throw createAppError(
-        "ORDER_IDENTITY_CANDIDATE",
-        "A booked charge fits this order, but Cubby could not fill it in a way it can undo. Compare them, then prepare again with targetPurchaseId set to its Purchase or name it in distinctFromPurchases.",
+      throw asks(
+        "A booked charge fits this order, but Cubby could not fill it in a way it can undo.",
       );
   };
 }

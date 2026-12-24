@@ -368,6 +368,33 @@ describe("an order mail whose charge is already booked", () => {
     expect(await w.books()).toEqual(before);
   });
 
+  it.each([
+    ["automatic writes stopped", undefined],
+    ["an unproven sender", "orders@relay.example"],
+  ])(
+    "never settles onto a charge named distinct, with %s",
+    async (_, sender) => {
+      const w = await world();
+      const target = await w.charge();
+      if (!sender)
+        await setRepairWritesSwitch(ctx.db, { enabled: false }, w.party.id);
+      const before = await w.books();
+      const order = await w.mail("order", {
+        sender,
+        distinct: () => [target.shortcode],
+      });
+      expect(await order.send()).toMatchObject({ outcome: "created" });
+      const after = await w.books();
+      expect(after.purchases).toHaveLength(2);
+      expect(after.purchases).toEqual(
+        expect.arrayContaining([before.purchases[0]]),
+      );
+      expect(after.expenses).toEqual(
+        expect.arrayContaining([before.expenses[0]]),
+      );
+    },
+  );
+
   it("links a mail whose items leave the total open and keeps the charge's line", async () => {
     const w = await world();
     const target = await w.charge();
@@ -605,6 +632,42 @@ describe("an order mail whose charge is already booked", () => {
     const before = await w.books();
     await expect(order.commit()).rejects.toMatchObject(asks);
     expect(await w.books()).toEqual(before);
+  });
+
+  it("asks at commit about a charge only settlement matched", async () => {
+    const w = await world();
+    // Near the order's day, but long before the mail came.
+    await w.charge({}, 40, "2026-08-22");
+    const before = await w.books();
+    const order = await w.mail("order", {
+      order: { orderedAt: "2026-09-01" },
+    });
+    await order.prepare();
+    await expect(order.commit()).rejects.toMatchObject(asks);
+    expect(await w.books()).toEqual(before);
+  });
+
+  it("fills a charge once when two orders commit at the same time", async () => {
+    const w = await world();
+    const target = await w.charge();
+    const orders = [
+      await w.mail("first"),
+      await w.mail("second", { order: { orderId: null } }),
+    ];
+    for (const order of orders) await order.prepare();
+    const results = await Promise.allSettled(
+      orders.map((order) => order.commit()),
+    );
+    expect(results.map(({ status }) => status).toSorted()).toEqual([
+      "fulfilled",
+      "rejected",
+    ]);
+    const filled = await w.books();
+    expect(filled.purchases.map(({ id }) => id)).toEqual([target.id]);
+    expect(filled.expenses).toHaveLength(2);
+    expect(
+      await readUndoableWrites(ctx.db, w.party.id, target.shortcode),
+    ).toHaveLength(1);
   });
 
   it("fills a charge once when two mails of its order were prepared together", async () => {
