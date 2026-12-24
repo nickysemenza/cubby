@@ -363,6 +363,8 @@ describe("ordinary Email extraction", () => {
       kind: "needs_resolution",
       preparation: { operationId: "canonical-prepared-receipt" },
     });
+    // Commit takes only the preparation's ID; Pi once sent the order's.
+    expect(JSON.stringify(result)).not.toContain("itemOperationId");
     expect(mailAttemptOutcome(EXTRACT_ORDER_TOOL, result)).toBe("complete");
     expect(peer.effects.map((effect) => effect.action)).toEqual(["prepare"]);
     expect(peer.claims).toEqual([]);

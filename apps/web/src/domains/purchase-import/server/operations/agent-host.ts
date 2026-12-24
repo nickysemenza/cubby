@@ -45,7 +45,6 @@ import {
   isolateActivity,
   memoryCheckpoint,
   withWorkerInvocation,
-  logIsolateLocation,
 } from "~/server/observability/isolate-activity";
 import { createLogger } from "~/server/observability/log";
 import { activeWorkerTrace } from "~/server/observability/tracing";
@@ -1243,7 +1242,6 @@ class PurchaseImportRunAgentHost
           claim,
           async () => {
             memoryCheckpoint("agent.dispatch.start");
-            this.ctx.waitUntil(logIsolateLocation());
             const agent = await this.loaded();
             await agent.__unsafe_ensureInitialized();
             const dispatchTrace = recordWorkerTrace(
