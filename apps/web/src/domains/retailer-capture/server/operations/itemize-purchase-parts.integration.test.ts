@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { updateExpense } from "~/domains/expense/server/repo/crud";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
+import { upsertNeedsYouQuestion } from "~/domains/needs-you/server/repo/needs-you";
 import { mergePurchases } from "~/domains/purchase/server/repo/purchase";
 import { confirmPurchaseAcquisition } from "~/domains/purchase/server/repo/purchase-products";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
@@ -33,6 +34,7 @@ import {
   vendor as vendorTable,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
+import { needsYouQuestion } from "~/server/db/tables/needs-you";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 
 import { claimAsExtraction } from "../policy/ai-receipt-extraction";
@@ -231,6 +233,58 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         replayed: true,
       });
       expect(await evidence()).toEqual(undone);
+    });
+
+    it.each([
+      [
+        "the purchase",
+        async () => {
+          const home = await household();
+          const target = await bankPurchase(home);
+          const { itemize } = await repairRun(home, target);
+          return { home, target, itemize };
+        },
+      ],
+      [
+        "the purchase it joins a part to",
+        async () => {
+          const { home, order, itemize } = await tippedOrder();
+          return { home, target: order, itemize };
+        },
+      ],
+    ])("opens again on undo what it closed about %s", async (_, make) => {
+      const { home, target, itemize } = await make();
+      for (const status of ["open", "dismissed"] as const) {
+        const dedupeKey = `synthetic:${status}`;
+        await upsertNeedsYouQuestion(ctx.db, {
+          dedupeKey,
+          clusterKey: dedupeKey,
+          kind: "world_anomaly",
+          urgency: "alert",
+          primaryEntity: "purchase",
+          primaryEntityId: target.id,
+          primaryShortcode: target.shortcode,
+          memberPartyId: home.party.id,
+          prompt: "Synthetic question?",
+          actions: [],
+        });
+        await q()
+          .update(needsYouQuestion)
+          .set({ status })
+          .where(eq(needsYouQuestion.dedupeKey, dedupeKey));
+      }
+      const open = async () =>
+        (
+          await q()
+            .select({ key: needsYouQuestion.dedupeKey })
+            .from(needsYouQuestion)
+            .where(eq(needsYouQuestion.status, "open"))
+        ).map(({ key }) => key);
+
+      const receipt = applied(await itemize());
+      expect(await open()).toEqual([]);
+      await undo(target.id, receipt.receiptRef);
+      expect(await open()).toEqual(["synthetic:open"]);
     });
 
     /** Three charges of one order, whose purchases a member merged. */

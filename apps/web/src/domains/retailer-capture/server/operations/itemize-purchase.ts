@@ -19,6 +19,7 @@ import { z } from "zod";
 
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
+import { watchNeedsYouQuestions } from "~/domains/needs-you/server/repo/needs-you";
 import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
 import { assertCoordinatorSend } from "~/domains/purchase-import/server/service/execution-transport";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
@@ -976,6 +977,7 @@ async function writeItemization(
   if (undone) await releaseUndoneItemization(tx, actor, undone.receipt);
   await releaseUndoneOrder(tx, actor, undoneScope);
 
+  const closedQuestions = await watchNeedsYouQuestions(tx, [target.id]);
   let [others, parties] = await Promise.all([
     digestOtherPurchases(tx, target.id),
     partyCents(tx, before),
@@ -1073,6 +1075,7 @@ async function writeItemization(
     createdExpenseIds: [...createdExpenseIds],
     purchaseId: target.id,
     heldCopies: settled,
+    closedQuestions: await closedQuestions(),
     closedReviews: await closeOrderSourceReviews(tx, target.id, {
       externalKey: observation.sourceExternalKey,
       checksum: observation.checksum,
