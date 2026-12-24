@@ -205,6 +205,9 @@ jobs:
           wasm: toolchain
       - name: Validate workspace
         run: pnpm check && pnpm --filter @cubby/web types:check && bash apps/apple/tooling/apple-check.sh lint
+      - name: Database schema check
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: pnpm --dir apps/web db:check
       - name: Check generated Apple directories
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: node apps/apple/tooling/apple-release.ts hash-generated
@@ -240,15 +243,15 @@ jobs:
     needs: wasm
     if: ${{ !cancelled() && (needs.wasm.result == 'success' || needs.wasm.result == 'skipped') }}
     permissions: *cache-writer
-    name: Vitest (${{ (matrix.shard == 'node' || matrix.shard == 'ui' || matrix.shard == 'browser') && matrix.shard || format('{0}/4', matrix.shard) }})
+    name: Vitest (${{ (matrix.shard == 'node' || matrix.shard == 'ui' || matrix.shard == 'browser') && matrix.shard || format('{0}/6', matrix.shard) }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        # Four integration shards plus three parallel non-integration lanes
+        # Six integration shards plus three parallel non-integration lanes
         # (`node`: unit/mcp-contract/scripts/packages, `ui`: jsdom, `browser`: workers/capability).
-        shard: [1, 2, 3, 4, node, ui, browser]
+        shard: [1, 2, 3, 4, 5, 6, node, ui, browser]
     env: &test-env
       VP_REMOTE_CACHE: *publish-cache
       NODE_OPTIONS: "--max-old-space-size=4096"
@@ -271,7 +274,7 @@ jobs:
       - name: Run Vitest shard
         env:
           VP_REMOTE_CACHE: ${{ inputs.fresh-tests && 'off' || env.VP_REMOTE_CACHE }}
-          CUBBY_VITEST_SHARD: ${{ (matrix.shard != 'node' && matrix.shard != 'ui' && matrix.shard != 'browser') && format('{0}/4', matrix.shard) || '' }}
+          CUBBY_VITEST_SHARD: ${{ (matrix.shard != 'node' && matrix.shard != 'ui' && matrix.shard != 'browser') && format('{0}/6', matrix.shard) || '' }}
         run: pnpm exec vp run vitest-${{ (matrix.shard == 'node' || matrix.shard == 'ui' || matrix.shard == 'browser') && matrix.shard || 'integration' }}
       - name: Upload Vitest failure diagnostics
         if: failure()
@@ -284,10 +287,6 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 7
-      # On the shortest shard. Keeps its own result even after the shard's tests fail.
-      - name: Database schema check
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.shard == 2 }}
-        run: pnpm --dir apps/web db:check
 
   # Warm the Worker cache once on trusted PRs. Main usually restores the
   # PR build. Every shard can still build on a miss, including on forks.

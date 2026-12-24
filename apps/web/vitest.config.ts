@@ -7,6 +7,7 @@ import { readR2PublicUrl } from "./tooling/workerd/cloudflare-public-config.ts";
 import { browserPlugins } from "./tooling/test/vitest-browser-plugins.ts";
 import { hangReporter } from "./tooling/test/hang-reporter.ts";
 import { workersPlugin } from "./tooling/test/vitest-workers-plugin.ts";
+import { WeightedShardSequencer } from "./tooling/test/weighted-shard-sequencer.ts";
 
 // Direct Vitest runs (including editor tests) and Knip load this config
 // independently. Prepare generated files and the @cubby/recipebridge WASM
@@ -184,6 +185,8 @@ export default defineConfig({
     // tracing. Printing those expected messages dominates terminal I/O in the
     // shared-graph suite; failed tests still retain their console output.
     silent: "passed-only",
+    // Vitest reads the sequencer only from this root config, never a project's.
+    sequence: { sequencer: WeightedShardSequencer },
     // CI runners are slower than local dev machines but should still fail
     // fast on a genuinely hung test; local runs keep Vitest's own default.
     testTimeout: process.env.CI ? 10_000 : 5000,
