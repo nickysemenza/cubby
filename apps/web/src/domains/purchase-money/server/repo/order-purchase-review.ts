@@ -83,6 +83,7 @@ import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibli
 import { resolveImportSourceOrder } from "~/domains/purchase-money/server/repo/source-claim-family";
 import { sourceObservationIdentityMatches } from "~/domains/purchase-money/server/repo/source-observation-identity";
 import { sourceOrderKey } from "~/domains/purchase-money/server/repo/source-order-key";
+import { purchasePurchaserSql } from "~/domains/purchase/server/repo/purchase-purchaser";
 import {
   householdLocalDate,
   plainDateDaysBetween,
@@ -99,6 +100,7 @@ import {
   expense,
   financialTransaction,
   financialTransactionAllocation,
+  ledgerParty,
   purchase,
   sourceOrderObservation,
   vendorAccount,
@@ -837,9 +839,10 @@ async function assertExistingOrdersReviewed(
 }
 
 /**
- * A statement booking the order fills without a question: this member's own
- * unnumbered Purchase within the receipt window, paid by one whole posted
- * charge of the order's total, that no member edited or refused for this Email.
+ * A statement booking the order fills without a question: an unnumbered
+ * Purchase of this member, or of nobody known, within the receipt window, paid
+ * by one whole posted charge of the order's total, that no member edited or
+ * refused for this Email. A card only another member uses makes it theirs.
  * A member's link of this Email to another Purchase refuses it too.
  * Unless a member chose it, no other Purchase near the order may have its total:
  * a later mail can split that total differently. Two different numbers part them.
@@ -885,9 +888,9 @@ export async function fittingCharge(
         ),
         purchaseOwnerMatchesPartySql({
           purchaserOverrideId: purchase.purchaserOverrideId,
-          accountPartyId: vendorAccount.ledgerPartyId,
+          accountPartyId: sql`coalesce(${vendorAccount.ledgerPartyId}, (SELECT buyer.id
+            FROM ${ledgerParty} buyer WHERE buyer.shortcode = ${purchasePurchaserSql}))`,
           partyId: sql`${order.mail.ledgerPartyId}::uuid`,
-          mode: "requireKnownOwner",
         }),
         sql`(SELECT array_agg(CASE WHEN t.status = ${"posted"} AND t.kind = ${"purchase"} AND t."amountMinor" = a."amountMinor" THEN a."amountMinor" END)
           FROM ${financialTransactionAllocation} a JOIN ${financialTransaction} t ON t.id = a."transactionId" AND ${notDeleted("t")}

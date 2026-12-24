@@ -142,9 +142,9 @@ media, writes, and recovery when Code Mode is unavailable.
 
      For a mail that prints the whole order and labels its total, submit it
      without a target even when a `statement_lump` has that amount. When
-     exactly one of the member's own booked charges fits, Cubby fills it and
-     the import returns that Purchase. When several could fit, another Purchase
-     near the order has its total, or the Email's total is estimated, signed,
+     exactly one booked charge of the member, or of nobody known, fits, Cubby
+     fills it and the import returns that Purchase. When several could
+     fit, another Purchase near the order has its total, or the Email's total is estimated, signed,
      foreign, revised or contradicted, or the Email may show a part payment,
      prepare or commit refuses. Then leave the Email `unresolved` and say why.
      Cubby offers the member each booked charge that fits, also when the Email
