@@ -60,13 +60,17 @@ const PENDING_UPLOAD_HOURS = 24;
 /** Pause briefly and yield the next page when another writer holds the household gate. */
 const GATE_BUSY_WAIT_SECONDS = 15;
 const MAX_GATE_BUSY_RETRIES = 12;
-// Automatic retirement is disabled; the member must explicitly authorize disposal.
-const RETIRE_COORDINATORS_AFTER_MS: number | null = null;
+/** 30-day retention enabled: retire settled terminal coordinator Durable Objects older than 30 days. */
+export const RETIRE_COORDINATORS_AFTER_MS = 30 * 24 * 60 * 60 * 1000;
+const COORDINATOR_RETIREMENT_PAGE_LIMIT = 200;
+const COORDINATOR_RETIREMENT_PAGE_BUDGET_MS = 15_000;
+const COORDINATOR_RETIREMENT_CONCURRENCY = 5;
 
 /** External seams a test replaces; everything else runs for real. */
 export type MaintenancePorts = {
   metadata?: ExtractImageMetadataPorts;
-  pageSize?: { exif?: number };
+  pageSize?: { exif?: number; coordinators?: number };
+  coordinatorBudgetMs?: number;
 };
 
 const failureText = (error: unknown) =>
@@ -739,6 +743,67 @@ function originalDisposalStep(): StepDriver {
   };
 }
 
+const coordinatorsStepCursor = z
+  .object({
+    before: z.iso.datetime(),
+    after: expireRunsCursor.nullable().default(null),
+  })
+  .nullable();
+
+function coordinatorsStep(ports: MaintenancePorts): StepDriver {
+  const limit =
+    ports.pageSize?.coordinators ?? COORDINATOR_RETIREMENT_PAGE_LIMIT;
+  const budgetMs =
+    ports.coordinatorBudgetMs ?? COORDINATOR_RETIREMENT_PAGE_BUDGET_MS;
+  return {
+    page: async ({ db, step }) => {
+      try {
+        const state = coordinatorsStepCursor.parse(step.cursor ?? null);
+        const beforeIso =
+          state?.before ??
+          new Date(Date.now() - RETIRE_COORDINATORS_AFTER_MS).toISOString();
+        const result = await retireCoordinators(db, new Date(beforeIso), {
+          limit,
+          after: state?.after ?? null,
+          budgetMs,
+          concurrency: COORDINATOR_RETIREMENT_CONCURRENCY,
+        });
+        if (!result) {
+          return {
+            kind: "progress",
+            delta: { done: 0 },
+            cursor: null,
+            done: true,
+          };
+        }
+        const errors = result.failures.map((entry) =>
+          failure(
+            `Coordinator retirement failed: ${entry.error}`,
+            `run:${entry.runId}`,
+          ),
+        );
+        return {
+          kind: "progress",
+          delta: { done: result.retired, failed: errors.length },
+          ...(errors.length && { errors }),
+          cursor: result.more
+            ? { before: beforeIso, after: result.nextAfter }
+            : null,
+          done: !result.more,
+        };
+      } catch (error) {
+        const errors = failuresOf(error);
+        return {
+          kind: "progress",
+          delta: { failed: errors.length },
+          errors,
+          done: true,
+        };
+      }
+    },
+  };
+}
+
 /** One driver per declared maintenance step; the manifest owns their order. */
 export function maintenanceStepDrivers(
   ports: MaintenancePorts = {},
@@ -787,14 +852,7 @@ export function maintenanceStepDrivers(
     "photo-runs": onceStep(async ({ db }) => {
       return { done: await advanceWaitingPhotoRuns(db) };
     }),
-    coordinators: onceStep(async ({ db }) => {
-      if (RETIRE_COORDINATORS_AFTER_MS === null) return { done: 0 };
-      const retired = await retireCoordinators(
-        db,
-        new Date(Date.now() - RETIRE_COORDINATORS_AFTER_MS),
-      );
-      return { done: retired?.retired ?? 0 };
-    }),
+    coordinators: coordinatorsStep(ports),
     runs: runsStep(),
     "mail-keys": {
       page: async ({ db, step }) => {

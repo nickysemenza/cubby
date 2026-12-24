@@ -479,11 +479,12 @@ export const RUN_KINDS = {
       },
       {
         key: "coordinators",
-        scope: "Preserves coordinator transcripts until explicit retirement.",
-        label: "Coordinator retention",
+        scope:
+          "Retires Durable Object coordinators for terminal settled Runs older than 30 days; keeps needs_review, active, and researching Runs intact.",
+        label: "Coordinator retirement",
         purpose:
-          "Automatic retirement is disabled; retirement requires an explicit member decision.",
-        action: "Preserving coordinator transcripts",
+          "Disposes coordinator transcripts for terminal settled Runs after 30 days.",
+        action: "Retiring settled coordinators",
         unit: "coordinators",
         input: once,
       },
