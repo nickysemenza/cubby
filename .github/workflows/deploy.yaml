@@ -94,8 +94,109 @@ jobs:
           PRODUCTION_DIRECT_DATABASE_URL: ${{ secrets.PRODUCTION_DIRECT_DATABASE_URL }}
         run: pnpm --filter @cubby/web db:migrate --target=production --after-deploy
 
+  # Advisory release-checkpoint check on ubuntu-slim so pushes that touch
+  # neither Chrome updater nor extension inputs skip macos-latest and
+  # deploy-chrome completely. Both downstream jobs still re-verify against
+  # chrome-latest inside their own concurrency groups before publishing.
+  plan-chrome:
+    name: Check Chrome release inputs
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    outputs:
+      build_updater: ${{ steps.plan.outputs.build_updater }}
+      check_chrome: ${{ steps.plan.outputs.check_chrome }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Compare against chrome-latest checkpoints
+        id: plan
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          current="$(git ls-remote origin refs/heads/main | cut -f1)"
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            echo "build_updater=false" >> "$GITHUB_OUTPUT"
+            echo "check_chrome=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping stale Chrome check for $GITHUB_SHA; main is $current"
+            exit 0
+          fi
+
+          http_code="$(curl -sS -o /tmp/release-meta.json -w '%{http_code}' \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/chrome-latest")"
+          if [[ "$http_code" == "404" ]]; then
+            echo "build_updater=true" >> "$GITHUB_OUTPUT"
+            echo "check_chrome=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          elif [[ "$http_code" != "200" ]]; then
+            echo "::error::Failed to query chrome-latest release (HTTP ${http_code})"
+            exit 1
+          fi
+
+          has_bin="$(jq '[.assets[] | select(.name == "cubby-capture-updater")] | length' /tmp/release-meta.json)"
+          prev_updater_commit=""
+          if [[ "$has_bin" != "0" ]]; then
+            has_commit="$(jq '[.assets[] | select(.name == "updater-commit.txt")] | length' /tmp/release-meta.json)"
+            if [[ "$has_commit" != "0" ]]; then
+              gh release download chrome-latest --pattern updater-commit.txt --output /tmp/updater-commit.txt
+              prev_updater_commit="$(tr -d '[:space:]' < /tmp/updater-commit.txt)"
+            fi
+          fi
+
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" || "$has_bin" == "0" || -z "$prev_updater_commit" ]]; then
+            build_updater="true"
+          elif git cat-file -e "${prev_updater_commit}^{commit}" 2>/dev/null && git diff --quiet "$prev_updater_commit" "$GITHUB_SHA" -- \
+            apps/chrome/updater/CubbyCaptureUpdater.swift \
+            apps/chrome/updater/build.sh; then
+            build_updater="false"
+          else
+            build_updater="true"
+          fi
+
+          prev_commit=""
+          has_latest="$(jq '[.assets[] | select(.name == "latest.json")] | length' /tmp/release-meta.json)"
+          if [[ "$has_latest" != "0" ]]; then
+            gh release download chrome-latest --pattern latest.json --output /tmp/prev-latest.json
+            prev_commit="$(jq -r '.commit // ""' /tmp/prev-latest.json)"
+          fi
+
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" || "$has_bin" == "0" || -z "$prev_commit" ]]; then
+            check_chrome="true"
+          elif git cat-file -e "${prev_commit}^{commit}" 2>/dev/null && git diff --quiet "$prev_commit" "$GITHUB_SHA" -- \
+            apps/chrome/manifest.json \
+            apps/chrome/package.json \
+            apps/chrome/scripts/ \
+            apps/chrome/src/ \
+            crates/cubby-capture/ \
+            packages/wasm/package.json \
+            packages/schemas/src/browser-evidence.ts \
+            packages/schemas/src/identifier-fields.ts \
+            packages/design-tokens/orchard.css \
+            packages/schemas/src/values/browser-domains.ts \
+            packages/schemas/src/values/browser-capture.ts \
+            packages/schemas/src/values/browser-order.ts \
+            packages/schemas/src/values/repository.ts \
+            packages/schemas/src/values/safe-page-url.ts \
+            packages/schemas/src/values/sha256.ts \
+            packages/schemas/src/values/apple-client-version.ts \
+            packages/design-tokens/brand.css; then
+            check_chrome="false"
+          else
+            check_chrome="true"
+          fi
+
+          echo "build_updater=${build_updater}" >> "$GITHUB_OUTPUT"
+          echo "check_chrome=${check_chrome}" >> "$GITHUB_OUTPUT"
+
   deploy-chrome-updater:
     name: Build macOS Chrome updater binary
+    needs: [plan-chrome]
+    if: ${{ !cancelled() && needs.plan-chrome.outputs.build_updater == 'true' }}
     runs-on: macos-latest
     timeout-minutes: 15
     permissions:
@@ -182,9 +283,10 @@ jobs:
     name: Publish Chrome extension release
     # Capture can subscribe as soon as it reloads. An older Worker can refuse
     # that first subscription until the next config refresh.
-    needs: [deploy-web, deploy-chrome-updater]
+    needs: [plan-chrome, deploy-web, deploy-chrome-updater]
     if: >-
-      !cancelled() && needs.deploy-web.result == 'success' &&
+      !cancelled() && needs.plan-chrome.outputs.check_chrome == 'true' &&
+      needs.deploy-web.result == 'success' &&
       needs.deploy-web.outputs.deployed == 'true' &&
       (needs.deploy-chrome-updater.result == 'success' || needs.deploy-chrome-updater.result == 'skipped')
     runs-on: ubuntu-latest
@@ -267,6 +369,9 @@ jobs:
               packages/design-tokens/orchard.css \
               packages/schemas/src/values/browser-domains.ts \
               packages/schemas/src/values/browser-capture.ts \
+              packages/schemas/src/values/browser-order.ts \
+              packages/schemas/src/values/repository.ts \
+              packages/schemas/src/values/safe-page-url.ts \
               packages/schemas/src/values/sha256.ts \
               packages/schemas/src/values/apple-client-version.ts \
               packages/design-tokens/brand.css; then
