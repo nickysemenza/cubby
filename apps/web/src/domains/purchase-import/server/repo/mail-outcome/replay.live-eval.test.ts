@@ -632,6 +632,8 @@ const hostedReceipt = {
 const bookedOrder = {
   ...syntheticOwnOrder,
   subject: "Your Synthetic Shop order SYN-1001 is paid and confirmed",
+  // A fill needs the total alone on its line.
+  bodyText: syntheticOwnOrder.bodyText.replace(", charged to", "\nCharged to"),
 };
 const handoffOrder = {
   ...deferredOrder,

@@ -921,26 +921,30 @@ its order mail was read, prepare refused the order as a possible duplicate, and
 a delegated Run could only ask. Cubby now fills that Purchase when exactly one
 booked charge fits. It must be the member's own, posted, whole, unnumbered and
 unitemized, at the Vendor the sender proves, within three days, for the one
-total the mail states. An estimated, signed, foreign or competing total asks. An
-edit to the line, or to more than the Purchase's owner, category, project or
-trade, still asks. So do a link refused for this mail, a parcel in the mail and
-the household stop. Commit checks again under the money lock and saves the
-receipt that "Undo itemization" uses. The undo also reopens the questions the
-fill closed and leaves the mail waiting for a member. A mail import now fills
-one booked charge only when review or an explicit target chose it. If settlement
-matches another, commit asks. The claim lists booked charges up to 14 days from the
-order on either side, the window settlement uses. The model is the same. The
-playbook tells Pi to submit without a target.
+total the mail states. An estimated, signed, foreign or competing total asks,
+and so does one that shares its line with other words. An edit to the line, or
+to more than the Purchase's owner, category, project or trade, still asks. So do
+a link refused for this mail, a parcel in the mail and the household stop.
+Commit checks again under the money lock and saves the receipt that "Undo
+itemization" uses. The undo also reopens the questions the fill closed and
+leaves the mail waiting for a member. A mail import now fills one booked charge
+only when review or an explicit target chose it. If settlement matches another,
+commit asks. The claim lists booked charges up to 14 days from the order on
+either side, the window settlement uses. The model is the same. The playbook
+tells Pi to submit without a target.
 
 Postgres tests cover each condition, two mails of one order, two orders
 committed at the same time and an exact undo. In one local subscription replay
 with invented data, Astra submitted the order without a target. Cubby filled the
-booked Purchase and saved one receipt, in one turn and 15 seconds after
-dispatch. Repeat it with
+booked Purchase and saved one receipt, in one turn and 13 seconds after
+dispatch. In another, the total shared its line with the payment. Prepare
+refused, and Pi left the Email open as an ambiguous identity without a second
+Purchase. Its first question lacked the Vendor and was refused. Repeat the fill
+with
 `pnpm --dir apps/web test:pi-mail:subscription -t "booked charge"`.
 
-**Proof gap.** One replay is not a rate. No live mail has filled a charge yet,
-and Pi's question after a refusal with several fits was not replayed.
+**Proof gap.** One replay of each is not a rate. No live mail has filled a
+charge yet, and a refusal with several fits was not replayed.
 
 ### A product picture that loads late · J1, G4
 
