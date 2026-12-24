@@ -1,7 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { drizzle } from "drizzle-orm/node-postgres";
 import { Client } from "pg";
-import { migrateDatabase } from "../db/db-migrate";
 import {
   databaseIdentifier,
   databaseUrl,
@@ -9,7 +7,17 @@ import {
   prepareDatabaseTemplate,
   withPostgresClient,
 } from "../db/schema-template";
-import { testServiceConfig } from "./test-service-config";
+import { testServiceConfig, validateTestAdminUrl } from "./test-service-config";
+
+async function runMigrations(targetUrl: string): Promise<void> {
+  const [{ drizzle }, { migrateDatabase }] = await Promise.all([
+    import("drizzle-orm/node-postgres"),
+    import("../db/db-migrate"),
+  ]);
+  await withPostgresClient(targetUrl, (client) =>
+    migrateDatabase(drizzle({ client, paramsInErrors: true })),
+  );
+}
 
 type TemplateNamespace = "vitest" | "browser" | "migration";
 
@@ -25,11 +33,17 @@ export async function prepareTemplate(
 ): Promise<string> {
   const { url, prefix } = testServiceConfig();
   const name = `${prefix}${namespace}`;
-  await prepareDatabaseTemplate(url, name, (target) =>
-    withPostgresClient(target, (client) =>
-      migrateDatabase(drizzle({ client, paramsInErrors: true })),
-    ),
-  );
+  const preMigrated = process.env.CUBBY_TEST_PREMIGRATED_TEMPLATE;
+  if (preMigrated) {
+    await prepareDatabaseTemplate(
+      url,
+      name,
+      async () => {},
+      databaseIdentifier(preMigrated).slice(1, -1),
+    );
+    return name;
+  }
+  await prepareDatabaseTemplate(url, name, runMigrations);
   return name;
 }
 
@@ -107,4 +121,19 @@ export async function withMigrationDatabase<T>(
       await lease.close();
     }
   }
+}
+
+if (import.meta.main && process.argv[2] === "--seal-template") {
+  const templateName = process.argv[3];
+  const adminUrl = process.env.CUBBY_TEST_DATABASE_URL;
+  if (!templateName || !adminUrl) {
+    throw new Error(
+      "Usage: CUBBY_TEST_DATABASE_URL=... test-database-lease.ts --seal-template <name>",
+    );
+  }
+  await prepareDatabaseTemplate(
+    validateTestAdminUrl(adminUrl),
+    templateName,
+    runMigrations,
+  );
 }
