@@ -756,48 +756,36 @@ export async function convergeDeliveredOrderMail(
 }
 
 /**
- * One bounded catch-up page by Shipment UUID over live Shipments: unlinked,
- * unreviewed ones join through the one authoritative linker, and linked ones
- * (plus any newly linked on this page) record pending `delivered` order Emails.
- * Pages `"Shipment"` by primary key first so per-page cost stays proportional
- * to the page rather than rebuilding a household-wide delivered-mail set. A
- * page may converge nothing (or contain only ineligible rows); the cursor
- * advances past it until the end of the live Shipment table.
+ * One bounded catch-up page by Shipment UUID over unlinked, unreviewed live
+ * Shipments (`purchaseId IS NULL AND purchaseAssociationReviewed = false`).
+ * Links them through the one authoritative linker without recording any
+ * delivered order mail, so multi-package orders finish linking across the
+ * whole keyset before `convergeShipmentDeliveriesPage` evaluates `sole_open`.
  */
 export async function convergeShipmentsPage(
   db: Database,
   after: ShipmentId | null,
 ) {
   const size = 50;
-  // Page live Shipments by primary key (`Shipment_pkey`) before testing
-  // convergence work on only this page's rows; read one extra row so
-  // end-of-list is exact even when a page has zero eligible rows or total
-  // live rows is an exact multiple of `size`.
+  // Page unlinked, unreviewed live Shipments by primary key (`Shipment_pkey`),
+  // reading one extra row so end-of-list is exact even when a page links zero
+  // rows or total matching rows is an exact multiple of `size`.
   const rows = await getDb(db)
-    .select({
-      id: shipment.id,
-      purchaseId: shipment.purchaseId,
-      purchaseAssociationReviewed: shipment.purchaseAssociationReviewed,
-    })
+    .select({ id: shipment.id })
     .from(shipment)
     .where(
-      and(notDeleted(shipment), after ? gt(shipment.id, after) : undefined),
+      and(
+        notDeleted(shipment),
+        isNull(shipment.purchaseId),
+        eq(shipment.purchaseAssociationReviewed, false),
+        after ? gt(shipment.id, after) : undefined,
+      ),
     )
     .orderBy(shipment.id)
     .limit(size + 1);
   const hasMore = rows.length > size;
   const page = hasMore ? rows.slice(0, size) : rows;
-  // Two-phase chunking: finish every unlinked Shipment on this page before
-  // resolving delivered order mail, so two packages of one Purchase in
-  // different chunks are both linked before delivery checks run.
-  const deliveryPurchaseIds = new Set<PurchaseId>(
-    page.flatMap((row) => (row.purchaseId ? [row.purchaseId] : [])),
-  );
-  const unlinkedIds = page
-    .filter(
-      (row) => row.purchaseId === null && !row.purchaseAssociationReviewed,
-    )
-    .map((row) => row.id);
+  const unlinkedIds = page.map((row) => row.id);
   for (let start = 0; start < unlinkedIds.length; start += CONVERGE_CHUNK) {
     const chunk = unlinkedIds.slice(start, start + CONVERGE_CHUNK);
     const matched = await preflightUnlinkedShipments(db, chunk);
@@ -805,13 +793,46 @@ export async function convergeShipmentsPage(
     await withMoneyLock(
       db,
       async (tx) => {
-        const linked = await convergeUnlinkedShipments(tx, matched);
-        for (const purchaseId of linked) deliveryPurchaseIds.add(purchaseId);
+        await convergeUnlinkedShipments(tx, matched);
       },
       { label: "shipment.converge_unlinked" },
     );
   }
-  const purchaseIds = [...deliveryPurchaseIds];
+  return hasMore ? page.at(-1)!.id : null;
+}
+
+/**
+ * One bounded catch-up page by Shipment UUID over live linked Shipments
+ * (`purchaseId IS NOT NULL`), recording pending `delivered` order Emails for
+ * their Purchases. Runs in its own discovery phase after `convergeShipmentsPage`
+ * finishes the whole keyset so two packages of one Purchase are both linked
+ * before `sole_open` delivery attribution runs.
+ */
+export async function convergeShipmentDeliveriesPage(
+  db: Database,
+  after: ShipmentId | null,
+) {
+  const size = 50;
+  const rows = await getDb(db)
+    .select({
+      id: shipment.id,
+      purchaseId: shipment.purchaseId,
+    })
+    .from(shipment)
+    .where(
+      and(
+        notDeleted(shipment),
+        isNotNull(shipment.purchaseId),
+        after ? gt(shipment.id, after) : undefined,
+      ),
+    )
+    .orderBy(shipment.id)
+    .limit(size + 1);
+  const hasMore = rows.length > size;
+  const page = hasMore ? rows.slice(0, size) : rows;
+  const purchaseIds = [
+    ...new Set(page.flatMap((row) => (row.purchaseId ? [row.purchaseId] : []))),
+  ];
   for (let start = 0; start < purchaseIds.length; start += CONVERGE_CHUNK) {
     const chunk = purchaseIds.slice(start, start + CONVERGE_CHUNK);
     await convergeDeliveredOrderMail(db, { purchaseIds: chunk });
@@ -819,7 +840,7 @@ export async function convergeShipmentsPage(
   return hasMore ? page.at(-1)!.id : null;
 }
 
-/** Shipments one `convergeShipmentsPage` lock hold converges. */
+/** Shipments one `convergeShipmentsPage` / `convergeShipmentDeliveriesPage` lock hold converges. */
 const CONVERGE_CHUNK = 10;
 
 export async function editShipmentObservation(

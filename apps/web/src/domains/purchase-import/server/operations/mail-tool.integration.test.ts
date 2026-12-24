@@ -78,6 +78,7 @@ import {
   startMemberSession,
 } from "~/domains/run/server/repo/member-session";
 import {
+  convergeShipmentDeliveriesPage,
   convergeShipmentsPage,
   recordShipmentEvidence,
 } from "~/domains/shipment/server/repo/evidence";
@@ -97,6 +98,7 @@ import {
   sourceOrderObservation,
   mailboxCursor,
   email as emailTable,
+  emailTrackingRef,
   orderMail,
   purchase,
   orderMailAttachment,
@@ -2795,15 +2797,16 @@ describe("public mail tool", () => {
       // Replaying either side and the catch-up sweep records nothing new.
       await resolveMail(ctx.db, shippedInput, ctx.actor);
       expect(await convergeShipmentsPage(ctx.db, null)).toBeNull();
+      expect(await convergeShipmentDeliveriesPage(ctx.db, null)).toBeNull();
       expect(await observed()).toHaveLength(2);
       const [box] = await getDb(ctx.db).select().from(shipment);
       expect(box?.purchaseId).toBe(target.id);
     });
 
-    // The catch-up walk pages only Shipments with work: a linked box whose
-    // Purchase has a pending delivered Email and an unlinked unreviewed box,
-    // never the settled linked boxes that used to fill every page.
-    it("pages only Shipments with convergence work and records a pending delivered Email", async () => {
+    // Linking pages only unlinked, unreviewed Shipments, then delivery
+    // convergence pages live linked Shipments until its cursor ends: settled
+    // linked boxes never stop the walk from recording a lost delivery again.
+    it("walks shipment linking and delivery convergence to completion and records a lost delivered Email", async () => {
       const party = await member();
       const vendor = await insertWithShortcode(ctx.db, "vendor", {
         name: "Synthetic Narrow Walk Shop",
@@ -2895,8 +2898,25 @@ describe("public mail tool", () => {
       await insertWithShortcode(ctx.db, "shipment", {
         name: "Synthetic loose box",
       });
-      // Two eligible Shipments make one short page: no continuation cursor.
-      expect(await convergeShipmentsPage(ctx.db, null)).toBeNull();
+      // Linking sees only the single loose box (1 short page) and records no
+      // deliveries; delivery convergence then walks every linked box to null
+      // and restores the lost delivery despite the 50 settled linked boxes.
+      const linkAfter = await convergeShipmentsPage(ctx.db, null);
+      expect(linkAfter).toBeNull();
+      expect(await recorded()).toBe(0);
+
+      let deliveryAfter = await convergeShipmentDeliveriesPage(ctx.db, null);
+      let deliveryPages = 1;
+      while (deliveryAfter !== null) {
+        deliveryAfter = await convergeShipmentDeliveriesPage(
+          ctx.db,
+          deliveryAfter,
+        );
+        deliveryPages += 1;
+        expect(deliveryPages).toBeLessThanOrEqual(5);
+      }
+      expect(deliveryAfter).toBeNull();
+      expect(deliveryPages).toBe(2);
       expect(await recorded()).toBe(1);
     });
 
@@ -2962,11 +2982,25 @@ describe("public mail tool", () => {
         }),
         ctx.actor,
       );
-      // Synthetic numbers carry no carrier format, so state the printed key.
-      await getDb(ctx.db)
+      // Synthetic numbers carry no carrier format, so state the printed key
+      // and its normalized EmailTrackingRef row (as mail-rule-evidence writes).
+      const updatedEmails = await getDb(ctx.db)
         .update(emailTable)
         .set({ trackingKeys: [{ carrier: null, number: "SYN-PREFIX-BOX" }] })
-        .where(eq(emailTable.orderMailId, merchant.id));
+        .where(eq(emailTable.orderMailId, merchant.id))
+        .returning({ id: emailTable.id });
+      await getDb(ctx.db)
+        .insert(emailTrackingRef)
+        .values(
+          updatedEmails.map((row) => ({
+            emailId: row.id,
+            normalizedNumber: "SYN-PREFIX-BOX"
+              .replace(/[^A-Za-z0-9]/g, "")
+              .toUpperCase(),
+            carrier: null,
+          })),
+        )
+        .onConflictDoNothing();
       const read = async () =>
         (
           await getDb(ctx.db)

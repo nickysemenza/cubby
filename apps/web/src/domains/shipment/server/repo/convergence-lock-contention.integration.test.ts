@@ -30,6 +30,7 @@ import {
 
 import {
   convergeDeliveredOrderMail,
+  convergeShipmentDeliveriesPage,
   convergeShipmentsPage,
   recordShipmentEvidence,
 } from "./evidence";
@@ -166,6 +167,7 @@ describe("shipment convergence lock contention & revalidation", () => {
     onTestFinished(() => lockSpy.mockRestore());
 
     await convergeShipmentsPage(ctx.db, null);
+    await convergeShipmentDeliveriesPage(ctx.db, null);
     expect(lockSpy).not.toHaveBeenCalled();
 
     const recorded = await convergeDeliveredOrderMail(ctx.db, {

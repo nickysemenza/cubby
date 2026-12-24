@@ -21,9 +21,13 @@ import {
   shipmentObservation,
 } from "~/server/db/schema";
 
-import { convergeShipmentsPage, recordShipmentEvidence } from "./evidence";
+import {
+  convergeShipmentDeliveriesPage,
+  convergeShipmentsPage,
+  recordShipmentEvidence,
+} from "./evidence";
 
-describe("convergeShipmentsPage keyset pagination and equivalence", () => {
+describe("convergeShipmentsPage and convergeShipmentDeliveriesPage keyset pagination", () => {
   const ctx = withTestDb();
 
   it("returns null immediately on an empty table or when all Shipments are deleted", async ({
@@ -33,6 +37,7 @@ describe("convergeShipmentsPage keyset pagination and equivalence", () => {
     onTestFinished(() => lockSpy.mockRestore());
 
     expect(await convergeShipmentsPage(ctx.db, null)).toBeNull();
+    expect(await convergeShipmentDeliveriesPage(ctx.db, null)).toBeNull();
 
     const deletedAt = new Date("2026-07-01T00:00:00Z");
     const deleted = await insertFieldsFixture(ctx.db, "shipment", {
@@ -44,10 +49,11 @@ describe("convergeShipmentsPage keyset pagination and equivalence", () => {
       .where(eq(shipment.id, deleted.id));
     expect(deleted.id).toBeTruthy();
     expect(await convergeShipmentsPage(ctx.db, null)).toBeNull();
+    expect(await convergeShipmentDeliveriesPage(ctx.db, null)).toBeNull();
     expect(lockSpy).not.toHaveBeenCalled();
   });
 
-  it("advances past a full page of ineligible Shipments without skipping or repeating later eligible rows", async ({
+  it("advances each split phase past a full page of ineligible Shipments without skipping or repeating later eligible rows", async ({
     onTestFinished,
   }) => {
     const q = getDb(ctx.db);
@@ -56,11 +62,10 @@ describe("convergeShipmentsPage keyset pagination and equivalence", () => {
       ctx.actor,
     );
 
-    // Seed 54 live Shipments + 5 deleted Shipments, then sort the live UUIDs
-    // ascending so the first 50 (all of page 1) are guaranteed ineligible
-    // (mix of reviewed unlinked + linked to fillerOrder with no pending mail),
-    // and two rows on page 2 are eligible (one unlinked matching `lateOrder`
-    // and one linked to `deliveredOrder` with a pending `delivered` Email).
+    // Seed 50 unlinked non-matching Shipments + 1 later matching unlinked
+    // Shipment (for convergeShipmentsPage), 50 linked filler Shipments + 1
+    // later linked Shipment with pending delivered mail (for
+    // convergeShipmentDeliveriesPage), plus reviewed and deleted Shipments.
     const fillerOrder = await createPurchaseEventRecord(
       ctx.db,
       "purchase",
@@ -80,19 +85,38 @@ describe("convergeShipmentsPage keyset pagination and equivalence", () => {
       ctx.actor,
     );
 
-    const poolRows: Array<{
+    const unlinkedPool: Array<{
       id: ShipmentId;
       shortcode: ShortcodeFor<"shipment">;
     }> = [];
-    for (let i = 0; i < 53; i++) {
+    for (let i = 0; i < 51; i++) {
       const row = await insertFieldsFixture(ctx.db, "shipment", {
-        name: `Synthetic pool ${i + 1}`,
+        name: `Synthetic unlinked pool ${i + 1}`,
         purpose: "incoming",
       });
-      poolRows.push({ id: row.id, shortcode: row.shortcode });
+      unlinkedPool.push({ id: row.id, shortcode: row.shortcode });
+    }
+    const linkedPool: Array<{
+      id: ShipmentId;
+      shortcode: ShortcodeFor<"shipment">;
+    }> = [];
+    for (let i = 0; i < 51; i++) {
+      const row = await insertFieldsFixture(ctx.db, "shipment", {
+        name: `Synthetic linked pool ${i + 1}`,
+        purpose: "incoming",
+        purchaseId: fillerOrder.id,
+      });
+      linkedPool.push({ id: row.id, shortcode: row.shortcode });
+    }
+    // Reviewed and deleted Shipments must be ignored by both phases.
+    for (let i = 0; i < 3; i++) {
+      await insertFieldsFixture(ctx.db, "shipment", {
+        name: `Synthetic reviewed ${i + 1}`,
+        purchaseAssociationReviewed: true,
+      });
     }
     const deletedAt = new Date("2026-07-01T00:00:00Z");
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 3; i++) {
       const delRow = await insertFieldsFixture(ctx.db, "shipment", {
         name: `Synthetic deleted ${i + 1}`,
       });
@@ -102,33 +126,16 @@ describe("convergeShipmentsPage keyset pagination and equivalence", () => {
         .where(eq(shipment.id, delRow.id));
     }
 
-    poolRows.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-    const page1Rows = poolRows.slice(0, 50);
-    const page2Rows = poolRows.slice(50);
-    for (const [idx, row] of page1Rows.entries()) {
-      await q
-        .update(shipment)
-        .set(
-          idx % 2 === 0
-            ? { purchaseAssociationReviewed: true }
-            : { purchaseId: fillerOrder.id },
-        )
-        .where(eq(shipment.id, row.id));
-    }
-    // Mark page2Rows[0] ineligible too; make page2Rows[1] unlinkedLate and
-    // page2Rows[2] the open linked Shipment for deliveredOrder.
-    await q
-      .update(shipment)
-      .set({ purchaseAssociationReviewed: true })
-      .where(eq(shipment.id, page2Rows[0]!.id));
+    unlinkedPool.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    linkedPool.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
-    const unlinkedLate = page2Rows[1]!;
+    const unlinkedLate = unlinkedPool[50]!;
     await q
       .update(shipment)
       .set({ orderId: "SYN-PAGE2-LINK" })
       .where(eq(shipment.id, unlinkedLate.id));
 
-    const delivTarget = page2Rows[2]!;
+    const delivTarget = linkedPool[50]!;
     await q
       .update(shipment)
       .set({ purchaseId: deliveredOrder.id })
@@ -204,29 +211,14 @@ describe("convergeShipmentsPage keyset pagination and equivalence", () => {
     const lockSpy = vi.spyOn(moneyLock, "withMoneyLock");
     onTestFinished(() => lockSpy.mockRestore());
 
-    // Page 1 contains ONLY the 50 ineligible Shipments, yet must return a
-    // non-null cursor at page1Rows[49].id and take zero locks!
-    const cursor1 = await convergeShipmentsPage(ctx.db, null);
-    expect(cursor1).toBe(page1Rows[49]!.id);
+    // Linking phase page 1 contains ONLY the 50 non-matching unlinked Shipments:
+    // returns cursor at unlinkedPool[49].id with zero locks.
+    const linkCursor1 = await convergeShipmentsPage(ctx.db, null);
+    expect(linkCursor1).toBe(unlinkedPool[49]!.id);
     expect(lockSpy).not.toHaveBeenCalled();
 
-    // Walk remaining pages until end-of-list, verifying strict keyset progression.
-    let cursor: ShipmentId | null = cursor1;
-    const cursors: ShipmentId[] = cursor1 ? [cursor1] : [];
-    let pages = 1;
-    while (cursor !== null) {
-      const next = await convergeShipmentsPage(ctx.db, cursor);
-      if (next !== null) cursors.push(next);
-      cursor = next;
-      pages += 1;
-      expect(pages).toBeLessThanOrEqual(4);
-    }
-    expect(pages).toBe(2);
-    expect(
-      cursors.every((id, index) => index === 0 || id > cursors[index - 1]!),
-    ).toBe(true);
-
-    // Both late eligible Shipments converged!
+    // Page 2 links unlinkedLate and terminates without recording delivered mail.
+    expect(await convergeShipmentsPage(ctx.db, linkCursor1)).toBeNull();
     const [linkedAfter] = await q
       .select({ purchaseId: shipment.purchaseId })
       .from(shipment)
@@ -237,29 +229,70 @@ describe("convergeShipmentsPage keyset pagination and equivalence", () => {
       .select({ shortcode: email.shortcode })
       .from(email)
       .where(eq(email.id, deliveredMail.emailId));
+    const deliveredKey = `${deliveredEmailRow!.shortcode}:delivered`;
+    expect(
+      await q
+        .select({ id: shipmentObservation.id })
+        .from(shipmentObservation)
+        .where(
+          and(
+            eq(shipmentObservation.shipmentId, delivTarget.id),
+            eq(shipmentObservation.sourceEventKey, deliveredKey),
+          ),
+        ),
+    ).toHaveLength(0);
+
+    // Delivery phase walks linked Shipments (now 52 including unlinkedLate):
+    // page 1 takes zero locks; remaining page(s) converge delivTarget.
+    lockSpy.mockClear();
+    let delivCursor = await convergeShipmentDeliveriesPage(ctx.db, null);
+    expect(delivCursor).not.toBeNull();
+    expect(lockSpy).not.toHaveBeenCalled();
+    const cursors: ShipmentId[] = delivCursor ? [delivCursor] : [];
+    let delivPages = 1;
+    while (delivCursor !== null) {
+      const next = await convergeShipmentDeliveriesPage(ctx.db, delivCursor);
+      if (next !== null) cursors.push(next);
+      delivCursor = next;
+      delivPages += 1;
+      expect(delivPages).toBeLessThanOrEqual(4);
+    }
+    expect(delivPages).toBe(2);
+    expect(
+      cursors.every((id, index) => index === 0 || id > cursors[index - 1]!),
+    ).toBe(true);
+
     const delivObs = await q
       .select({ id: shipmentObservation.id })
       .from(shipmentObservation)
       .where(
         and(
           eq(shipmentObservation.shipmentId, delivTarget.id),
-          eq(
-            shipmentObservation.sourceEventKey,
-            `${deliveredEmailRow!.shortcode}:delivered`,
-          ),
+          eq(shipmentObservation.sourceEventKey, deliveredKey),
         ),
       );
     expect(delivObs).toHaveLength(1);
   });
 
-  it("terminates on an exact 50-row boundary without a trailing empty page", async () => {
+  it("terminates on an exact 50-row boundary without a trailing empty page for both phases", async () => {
+    const { vendor: seller } = await memberImportWorld(ctx.db, ctx.actor);
+    const fillerOrder = await createPurchaseEventRecord(
+      ctx.db,
+      "purchase",
+      { vendorId: seller.id, orderId: "SYN-EXACT-50", date: "2026-07-01" },
+      ctx.actor,
+    );
     for (let i = 0; i < 50; i++) {
       await insertFieldsFixture(ctx.db, "shipment", {
-        name: `Synthetic exact-50 ${i + 1}`,
-        purchaseAssociationReviewed: true,
+        name: `Synthetic exact-50 unlinked ${i + 1}`,
+      });
+      await insertFieldsFixture(ctx.db, "shipment", {
+        name: `Synthetic exact-50 linked ${i + 1}`,
+        purchaseId: fillerOrder.id,
       });
     }
     expect(await convergeShipmentsPage(ctx.db, null)).toBeNull();
+    expect(await convergeShipmentDeliveriesPage(ctx.db, null)).toBeNull();
   });
 
   it("converges pending delivered order mail whose link decision targeted an absorbed merged Purchase", async () => {
@@ -366,7 +399,7 @@ describe("convergeShipmentsPage keyset pagination and equivalence", () => {
       .set({ mergedIntoId: survivorOrder.id, deletedAt: mergedAt })
       .where(eq(entityIdentity.id, absorbedOrder.id));
 
-    expect(await convergeShipmentsPage(ctx.db, null)).toBeNull();
+    expect(await convergeShipmentDeliveriesPage(ctx.db, null)).toBeNull();
 
     const [mergedEmailRow] = await q
       .select({ shortcode: email.shortcode })
@@ -387,7 +420,7 @@ describe("convergeShipmentsPage keyset pagination and equivalence", () => {
     expect(obs).toHaveLength(1);
   });
 
-  it("links an unlinked Shipment and converges its Purchase's pending delivered mail in the same page", async () => {
+  it("links an unlinked Shipment in convergeShipmentsPage without recording delivered mail until convergeShipmentDeliveriesPage runs", async () => {
     const q = getDb(ctx.db);
     const { party, vendor: seller } = await memberImportWorld(
       ctx.db,
@@ -487,6 +520,21 @@ describe("convergeShipmentsPage keyset pagination and equivalence", () => {
       .select({ shortcode: email.shortcode })
       .from(email)
       .where(eq(email.id, deliveredMail.emailId));
+    const obsBeforeDeliveryPhase = await q
+      .select({ id: shipmentObservation.id })
+      .from(shipmentObservation)
+      .where(
+        and(
+          eq(shipmentObservation.shipmentId, ship!.id),
+          eq(
+            shipmentObservation.sourceEventKey,
+            `${mailRow!.shortcode}:delivered`,
+          ),
+        ),
+      );
+    expect(obsBeforeDeliveryPhase).toHaveLength(0);
+
+    expect(await convergeShipmentDeliveriesPage(ctx.db, null)).toBeNull();
     const obs = await q
       .select({ id: shipmentObservation.id })
       .from(shipmentObservation)

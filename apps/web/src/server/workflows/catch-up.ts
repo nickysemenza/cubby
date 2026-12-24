@@ -26,7 +26,10 @@ import {
 } from "~/domains/purchase-import/server/repo/run-retirement";
 import { dirtyUnsettledEmailsForLinkedShipmentsPage } from "~/domains/purchase-money/server/repo/fulfillment-graph";
 import { expireBrowserEvidenceApprovals } from "~/domains/retailer-capture/server/repo/browser-evidence";
-import { convergeShipmentsPage } from "~/domains/shipment/server/repo/evidence";
+import {
+  convergeShipmentDeliveriesPage,
+  convergeShipmentsPage,
+} from "~/domains/shipment/server/repo/evidence";
 import { relinkUnlinkedShopOrdersPage } from "~/domains/shop/server/operations/order-intake";
 import {
   getPurchaseImportRunAgentNamespace,
@@ -260,6 +263,7 @@ const discoveryPhase = z.enum([
   "pending_emails",
   "unsettled_emails",
   "shipments",
+  "shipment_deliveries",
   "shop_orders",
   "shipment_emails",
   "photo_proposals",
@@ -339,6 +343,7 @@ type GatedPhase = z.infer<typeof gatedPhase>;
 
 type ConvergencePhase =
   | "shipments"
+  | "shipment_deliveries"
   | "shop_orders"
   | "shipment_emails"
   | "photo_proposals"
@@ -357,7 +362,8 @@ async function runConvergencePhase(
   pageSteps: number,
 ): Promise<StepOutcome> {
   const nextPhaseMap: Record<ConvergencePhase, DiscoveryCursor["phase"]> = {
-    shipments: "shop_orders",
+    shipments: "shipment_deliveries",
+    shipment_deliveries: "shop_orders",
     shop_orders: "shipment_emails",
     shipment_emails: "photo_proposals",
     photo_proposals: "photo_duplicates",
@@ -395,6 +401,24 @@ async function runConvergencePhase(
             kind: "return",
             next: {
               ...startPhase("shipments", cursor.deferredMail, sweep),
+              after,
+            },
+          }
+        : {
+            kind: "continue",
+            next: startPhase(nextPhase, cursor.deferredMail, sweep),
+          };
+    }
+    case "shipment_deliveries": {
+      const after = await convergeShipmentDeliveriesPage(
+        db,
+        cursor.after ? parseEntityId("shipment", cursor.after) : null,
+      );
+      return after
+        ? {
+            kind: "return",
+            next: {
+              ...startPhase("shipment_deliveries", cursor.deferredMail, sweep),
               after,
             },
           }
@@ -646,6 +670,7 @@ export async function discoverPurchases(
         break;
       }
       case "shipments":
+      case "shipment_deliveries":
       case "shop_orders":
       case "shipment_emails":
       case "photo_proposals":

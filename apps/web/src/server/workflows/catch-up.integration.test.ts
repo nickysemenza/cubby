@@ -2,10 +2,11 @@ import { entitySchema } from "@cubby/schemas/entity";
 import {
   parseShortcodeFor,
   type LedgerPartyId,
+  type ShortcodeFor,
 } from "@cubby/schemas/identifiers";
 import { emailStatus } from "@cubby/schemas/mailbox-research";
 import { runPurpose, runStatus, runTrigger } from "@cubby/schemas/run-fields";
-import { eq, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { Client } from "pg";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -566,6 +567,197 @@ describe("purchase discovery sweep", () => {
     expect(reads.some(({ text }) => text.includes("EmailTrackingRef"))).toBe(
       true,
     );
+  });
+
+  const runSplitPackageSweep = async (scenario: {
+    prefixCount: number;
+    prefixKind: "reviewed_or_linked" | "unlinked";
+    orderId: string;
+    trackingPrefix: string;
+    checksumChar: string;
+  }) => {
+    const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
+    const db = getDb(ctx.db);
+    const fillerOrder =
+      scenario.prefixKind === "reviewed_or_linked"
+        ? await insert(ctx.db, "purchase", {
+            vendorId: vendor.id,
+            purchaserOverrideId: party.id,
+            orderId: `${scenario.orderId}-FILLER`,
+            date: "2026-07-01",
+          })
+        : null;
+
+    const total = scenario.prefixCount + 2;
+    const pool: Array<{
+      id: typeof shipment.$inferSelect.id;
+      shortcode: ShortcodeFor<"shipment">;
+    }> = [];
+    for (let i = 0; i < total; i += 1) {
+      const row = await insert(ctx.db, "shipment", {
+        name: `Synthetic split pool ${i + 1}`,
+        purpose: "incoming",
+      });
+      pool.push({
+        id: row.id,
+        shortcode: parseShortcodeFor("shipment", row.shortcode),
+      });
+    }
+    pool.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+
+    const prefixRows = pool.slice(0, scenario.prefixCount);
+    if (scenario.prefixKind === "reviewed_or_linked") {
+      for (const [idx, row] of prefixRows.entries()) {
+        await db
+          .update(shipment)
+          .set(
+            idx % 2 === 0
+              ? { purchaseAssociationReviewed: true }
+              : { purchaseId: fillerOrder!.id },
+          )
+          .where(eq(shipment.id, row.id));
+      }
+    }
+
+    const pkgA = pool[scenario.prefixCount]!;
+    const pkgB = pool[scenario.prefixCount + 1]!;
+    for (const [label, pkg] of [
+      ["A", pkgA],
+      ["B", pkgB],
+    ] as const) {
+      const tracking = `${scenario.trackingPrefix}-${label}`;
+      await recordShipmentEvidence(
+        ctx.db,
+        {
+          source: {
+            kind: "tracking_page",
+            url: `https://carrier.example/track/${tracking}`,
+            externalKey: tracking,
+            capturedAt: "2026-07-01T12:00:00Z",
+            content: `Tracking ${tracking} in transit`,
+          },
+          purchaseId: null,
+          shipments: [
+            {
+              shipmentId: pkg.shortcode,
+              sourceShipmentKey: tracking,
+              distinctPackageEvidence: null,
+              carrierId: null,
+              carrierName: "Synthetic Parcel Carrier",
+              trackingNumber: tracking,
+              extraTrackingNumbers: [],
+              purpose: "incoming",
+              observations: [
+                {
+                  sourceEventKey: `${tracking}:transit`,
+                  kind: "in_transit",
+                  time: { kind: "date", value: "2026-07-01" },
+                  timeBasis: "stated_event",
+                  rawStatus: "In transit",
+                  location: null,
+                  carrierId: null,
+                  carrierName: "Synthetic Parcel Carrier",
+                  trackingNumber: tracking,
+                },
+              ],
+            },
+          ],
+        },
+        ctx.actor,
+      );
+      await db
+        .update(shipment)
+        .set({ orderId: scenario.orderId })
+        .where(eq(shipment.id, pkg.id));
+    }
+
+    const order = await insert(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      purchaserOverrideId: party.id,
+      orderId: scenario.orderId,
+      date: "2026-07-01",
+    });
+    const delivered = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      vendorId: vendor.id,
+      messageId: `msg-${scenario.orderId.toLowerCase()}`,
+      checksum: scenario.checksumChar.repeat(64),
+      subject: `Your order ${scenario.orderId} was delivered`,
+      receivedAt: new Date("2026-07-03T12:00:00Z"),
+      bodyText: `Order ${scenario.orderId} has been delivered.`,
+    });
+    const [event] = await db
+      .insert(orderMailEvent)
+      .values({
+        orderMailId: delivered.id,
+        event: "delivered",
+        orderId: scenario.orderId,
+        sourceKey: `${scenario.orderId.toLowerCase()}:delivered`,
+      })
+      .returning();
+    await publishEmailLinkDecision(ctx.db, {
+      emailId: delivered.emailId,
+      eventId: event!.id,
+      purchaseId: order.id,
+      decision: "linked",
+      evidenceChecksum: delivered.rawChecksum,
+      proposedBy: "agent",
+      decidedByUserId: ctx.actor.userId,
+    });
+
+    await sweep();
+
+    const linkedRows = await db
+      .select({ id: shipment.id, purchaseId: shipment.purchaseId })
+      .from(shipment)
+      .where(inArray(shipment.id, [pkgA.id, pkgB.id]));
+    const byId = new Map(linkedRows.map((row) => [row.id, row.purchaseId]));
+    const deliveredObs = (
+      await db
+        .select({
+          shipmentId: shipmentObservation.shipmentId,
+          event: shipmentObservation.event,
+        })
+        .from(shipmentObservation)
+        .where(inArray(shipmentObservation.shipmentId, [pkgA.id, pkgB.id]))
+    ).filter((row) => row.event.kind === "delivered");
+
+    return {
+      orderId: order.id,
+      pkgAPurchaseId: byId.get(pkgA.id),
+      pkgBPurchaseId: byId.get(pkgB.id),
+      deliveredObs,
+    };
+  };
+
+  it("links both unlinked packages before evaluating delivered mail after 50+ reviewed or linked Shipments", async () => {
+    const res = await runSplitPackageSweep({
+      // 99 unrelated reviewed/linked rows place pkgA at index 99 (end of page 2)
+      // and pkgB at index 100 (start of page 3) under a combined 50-row Shipment scan.
+      prefixCount: 99,
+      prefixKind: "reviewed_or_linked",
+      orderId: "SYN-SPLIT-REVIEWED-1",
+      trackingPrefix: "SYN-SPLIT-REV",
+      checksumChar: "e",
+    });
+    expect(res.pkgAPurchaseId).toBe(res.orderId);
+    expect(res.pkgBPurchaseId).toBe(res.orderId);
+    expect(res.deliveredObs).toEqual([]);
+  });
+
+  it("links both unlinked packages across an unlinked page boundary before evaluating delivered mail", async () => {
+    const res = await runSplitPackageSweep({
+      // 49 unrelated unlinked rows place pkgA at index 49 (end of unlinked page 1)
+      // and pkgB at index 50 (start of unlinked page 2).
+      prefixCount: 49,
+      prefixKind: "unlinked",
+      orderId: "SYN-SPLIT-UNLINKED-1",
+      trackingPrefix: "SYN-SPLIT-UNL",
+      checksumChar: "f",
+    });
+    expect(res.pkgAPurchaseId).toBe(res.orderId);
+    expect(res.pkgBPurchaseId).toBe(res.orderId);
+    expect(res.deliveredObs).toEqual([]);
   });
 });
 
