@@ -86,6 +86,13 @@ export async function resolveCurrentMemberLedgerParty(
   return currentMemberLedgerParty(db, actorContext);
 }
 
+/** Lazy loader for the "Mine" rule background alerts are told by. */
+export async function loadRecordPartyHooks() {
+  const { isMine, loadRecordParties } =
+    await import("~/domains/ledger-party/server/repo/record-party");
+  return { isMine, loadRecordParties };
+}
+
 /** Promote staged R2 uploads before a gallery write transaction opens. */
 export async function runWithStagedUploads<T>(
   db: Database,
