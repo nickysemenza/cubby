@@ -6,6 +6,7 @@ import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { convergeFinanceDuplicatesPage } from "~/domains/financial-transaction/server/operations/converge-finance-duplicates";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { answerNeedsYouQuestion } from "~/domains/needs-you/server/repo/answer-needs-you";
@@ -166,18 +167,21 @@ describe("duplicate fold of charges without a bank status", () => {
     return { order, charges, books };
   }
 
-  async function openCard(orderId: string) {
+  async function openCard(
+    orderId: string,
+    choice: "merge_same" | "keep_distinct" = "merge_same",
+  ) {
     const opened = await openGroupedDuplicateSettlementReview(ctx.db, orderId);
     expect(opened.kind).toBe("review_opened");
     const [card] = await getDb(ctx.db)
       .select()
       .from(needsYouQuestion)
       .where(eq(needsYouQuestion.status, "open"));
-    const same = card!.actions.find(({ kind }) => kind === "merge_same")!;
+    const action = card!.actions.find(({ kind }) => kind === choice)!;
     return () =>
       answerNeedsYouQuestion(ctx.db, ctx.actor, {
         questionId: card!.id,
-        actionId: same.id,
+        actionId: action.id,
       });
   }
 
@@ -229,6 +233,55 @@ describe("duplicate fold of charges without a bank status", () => {
     expect((await undo({ ...input, reconcileId: randomUUID() })).isError).toBe(
       true,
     );
+  });
+
+  const questions = async () =>
+    (
+      await getDb(ctx.db)
+        .select()
+        .from(needsYouQuestion)
+        .orderBy(asc(needsYouQuestion.createdAt))
+    ).map(({ status }) => status);
+
+  it("asks about the same charges again after each Undo", async () => {
+    const { order, books } = await seed(40);
+    const before = await books();
+    let answer = await openCard(order.id);
+    for (const answered of [["answered"], ["answered", "answered"]]) {
+      await answer();
+      expect(await questions()).toEqual(answered);
+      const reconcileId = await readLiveDuplicateFold(ctx.db, order.shortcode);
+      await undo({ purchaseId: order.shortcode, reconcileId: reconcileId! });
+      expect(await books()).toEqual(before);
+      expect(await questions()).toEqual([...answered, "open"]);
+      // The next pass keeps that question and adds none.
+      await convergeFinanceDuplicatesPage(ctx.db);
+      expect(await questions()).toEqual([...answered, "open"]);
+      answer = await openCard(order.id);
+    }
+  });
+
+  it("asks on the next pass about a pair undone without a new question", async () => {
+    const { order } = await seed(40);
+    await (
+      await openCard(order.id)
+    )();
+    const reconcileId = await readLiveDuplicateFold(ctx.db, order.shortcode);
+    await undo({ purchaseId: order.shortcode, reconcileId: reconcileId! });
+    await getDb(ctx.db)
+      .delete(needsYouQuestion)
+      .where(eq(needsYouQuestion.status, "open"));
+    await convergeFinanceDuplicatesPage(ctx.db);
+    expect(await questions()).toEqual(["answered", "open"]);
+  });
+
+  it("leaves Keep distinct answered", async () => {
+    const { order } = await seed(40);
+    await (
+      await openCard(order.id, "keep_distinct")
+    )();
+    await convergeFinanceDuplicatesPage(ctx.db);
+    expect(await questions()).toEqual(["answered"]);
   });
 
   it.each(["charge", "order"] as const)(

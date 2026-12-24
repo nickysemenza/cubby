@@ -6203,6 +6203,9 @@ export async function undoGroupedDuplicateSettlementReconcile(
         actorId: actor.userId ?? actor.agentId ?? null,
       });
 
+      // The pair counts twice again, so ask now instead of at the next sweep.
+      await openGroupedDuplicateSettlementReview(innerDb, orderId);
+
       return { ...result, replayed: false };
     }),
   );
