@@ -1,4 +1,6 @@
 import type { FinancialAccountId } from "@cubby/schemas/identifiers";
+import type { purchaseLifecycleDisposition } from "@cubby/schemas/purchase-fields";
+import type { z } from "zod";
 
 type Points = {
   pointsAccountId: FinancialAccountId | null;
@@ -18,12 +20,29 @@ export const purchaseDigestRow = <T extends Points>({
   ...(pointsUsed === null ? {} : { pointsAccountId, pointsUsed }),
 });
 
-/** Two Purchases that spent different points cannot fold: a row holds one program. */
-export const pointsConflict = (left: Points, right: Points): boolean =>
-  left.pointsUsed !== null &&
-  right.pointsUsed !== null &&
-  (left.pointsUsed !== right.pointsUsed ||
-    left.pointsAccountId !== right.pointsAccountId);
+type Spender = Points & {
+  lifecycleDisposition: z.infer<typeof purchaseLifecycleDisposition>;
+};
+
+/**
+ * Two Purchases whose points cannot share one row: they spent different ones,
+ * or one is cancelled, so folding would spend returned points again or hide
+ * points that stayed spent.
+ */
+export const pointsConflict = (left: Spender, right: Spender): boolean => {
+  if (left.pointsUsed === null && right.pointsUsed === null) return false;
+  if (
+    (left.lifecycleDisposition === "cancelled") !==
+    (right.lifecycleDisposition === "cancelled")
+  )
+    return true;
+  return (
+    left.pointsUsed !== null &&
+    right.pointsUsed !== null &&
+    (left.pointsUsed !== right.pointsUsed ||
+      left.pointsAccountId !== right.pointsAccountId)
+  );
+};
 
 /** Program and number move together, and only onto a Purchase that has neither. */
 export const carryPoints = (survivor: Points, dead: Points): Partial<Points> =>

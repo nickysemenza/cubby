@@ -1,12 +1,15 @@
 /** Points and miles spent on a Purchase: a number per program, never money. */
 import { buildFiltersFromManifest } from "@cubby/schemas/entity-definitions/list-filters";
+import type { PurchaseId } from "@cubby/schemas/identifiers";
 import type { PlotDrillTarget } from "@cubby/schemas/plot";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { updateFinancialAccount } from "~/domains/financial-account/server/repo/financial-account";
 import { executePlotQuery } from "~/domains/plot/server/engine";
 import { drillListFilters } from "~/domains/plot/ui/plot-format";
+import { loadItemizationGraph } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { foldChargeInto } from "~/domains/purchase/server/repo/purchase-fold";
 import { generatedEntityFilterCodecs } from "~/entity/generated/entity-filter-codecs.gen";
 import { parseEntityListInput } from "~/entity/model/list-contracts";
@@ -102,6 +105,41 @@ describe("points used on a Purchase", () => {
       .where(eq(purchase.id, order.id));
     expect(kept).toMatchObject(spent);
     await expect(fold(second)).rejects.toThrow(/different points used/u);
+    const returned = await buy({ ...spent, lifecycleDisposition: "cancelled" });
+    const empty = await buy();
+    await expect(
+      withTransaction(ctx.db, (tx) =>
+        foldChargeInto(tx, returned.id, empty.id, ctx.actor),
+      ),
+    ).rejects.toThrow(/only one is cancelled/u);
+  });
+
+  it("hashes a Purchase without points as it did before the columns existed", async () => {
+    const { buy, miles } = await world();
+    const digested = async (row: { id: PurchaseId }) =>
+      (await loadItemizationGraph(ctx.db, row.id, [])).purchase;
+    const plain = await digested(await buy());
+    expect(plain).not.toHaveProperty("pointsUsed");
+    expect(plain).not.toHaveProperty("pointsAccountId");
+    expect(
+      await digested(
+        await buy({ pointsAccountId: miles.id, pointsUsed: 35_000 }),
+      ),
+    ).toMatchObject({ pointsAccountId: miles.id, pointsUsed: 35_000 });
+  });
+
+  it("keeps a program with points spent from becoming a loan", async () => {
+    const { buy, miles, points } = await world();
+    await buy({ pointsAccountId: miles.id, pointsUsed: 35_000 });
+    const lend = (account: typeof miles) =>
+      updateFinancialAccount(
+        ctx.db,
+        account.shortcode,
+        { identity: { kind: "loan" } },
+        ctx.actor,
+      );
+    await expect(lend(miles)).rejects.toThrow(/cannot become a loan/u);
+    await lend(points);
   });
 
   it("adds up points by program and opens the purchases behind them", async () => {

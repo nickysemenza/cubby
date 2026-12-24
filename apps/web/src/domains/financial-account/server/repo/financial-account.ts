@@ -53,6 +53,7 @@ import {
   financialAccount,
   financialTransaction,
   ledgerParty,
+  purchase,
   sourceTransactionRecord,
   vendor,
 } from "~/server/db/schema";
@@ -652,6 +653,20 @@ export const updateFinancialAccount = defineMutationWriter({
           "CONSTRAINT_VIOLATION",
           `An account's identity kind is fixed at creation (this account is ${beforeIdentity.kind}); create a new account for a ${data.identity.kind}.`,
         );
+      if (data.identity?.kind === "loan" && beforeIdentity.kind !== "loan") {
+        const [spent] = await tx
+          .select({ id: purchase.id })
+          .from(purchase)
+          .where(
+            and(eq(purchase.pointsAccountId, accountId), notDeleted(purchase)),
+          )
+          .limit(1);
+        if (spent)
+          throw createAppError(
+            "CONSTRAINT_VIOLATION",
+            "Purchases spent points from this account, so it cannot become a loan.",
+          );
+      }
       const identity = withCardIdentityFields(
         data.identity ?? beforeIdentity,
         data,

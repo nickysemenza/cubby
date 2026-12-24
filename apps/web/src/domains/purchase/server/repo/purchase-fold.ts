@@ -232,6 +232,7 @@ const carryChargeMetadata = async (
     fxRateDate: purchase.fxRateDate,
     pointsAccountId: purchase.pointsAccountId,
     pointsUsed: purchase.pointsUsed,
+    lifecycleDisposition: purchase.lifecycleDisposition,
   };
   const [dead] = await tx
     .select(selection)
@@ -330,7 +331,7 @@ const carryChargeMetadata = async (
   if (pointsConflict(survivor, dead))
     throw createAppError(
       "CONSTRAINT_VIOLATION",
-      "These Purchases name different points used. Correct one before merging.",
+      "These Purchases name different points used, or only one is cancelled. Correct the points before merging.",
     );
   const notes =
     options.notes === undefined

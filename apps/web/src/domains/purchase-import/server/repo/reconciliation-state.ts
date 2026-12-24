@@ -22,6 +22,7 @@ import {
 } from "~/domains/purchase-money/server/repo/source-claim-family";
 import { sourceObservationIdentitySql } from "~/domains/purchase-money/server/repo/source-observation-identity";
 import { unpricedForeignExpenseSql } from "~/domains/purchase-money/server/repo/writer-policy";
+import { purchaseDigestRow } from "~/domains/purchase/server/policy/purchase-points";
 import { lockImportReview } from "~/domains/run/server/repo/import-review-gaps";
 import { importReviewHistory as runFinding } from "~/domains/run/server/repo/import-review-read";
 import { normalizeEvidenceText } from "~/lib/evidence-text";
@@ -548,6 +549,7 @@ export async function sourceReconciliationStateFingerprint(
 ) {
   return reconciliationFingerprint({
     ...state,
+    target: purchaseDigestRow(state.target),
     proposal: {
       source: proposal.source,
       orderKey: proposal.orderKey,

@@ -94,6 +94,7 @@ import {
 } from "~/domains/purchase-money/server/repo/source-observation-identity";
 import type { LineIdentityDecision } from "~/domains/purchase-money/server/repo/writer-decisions";
 import { unpricedForeignExpenseSql } from "~/domains/purchase-money/server/repo/writer-policy";
+import { purchaseDigestRow } from "~/domains/purchase/server/policy/purchase-points";
 import {
   importReviewColumns,
   importReviewHistory as runFinding,
@@ -2724,7 +2725,7 @@ function acceptedFingerprint(state: Awaited<ReturnType<typeof acceptedState>>) {
     jsonSnapshot.parse({
       ...state,
       target: {
-        ...state.target,
+        ...purchaseDigestRow(state.target),
         statedTotal: state.target.statedTotal?.toString() ?? null,
       },
       expenses: state.expenses.map((row) => ({

@@ -17,6 +17,8 @@ const other = parseEntityId(
 );
 const none = { pointsAccountId: null, pointsUsed: null };
 const miles = { pointsAccountId: program, pointsUsed: 35_000 };
+const active = { lifecycleDisposition: "active" as const };
+const cancelled = { lifecycleDisposition: "cancelled" as const };
 
 describe("purchase points", () => {
   it("leaves empty points out of an undo digest, so older receipts still match", () => {
@@ -37,11 +39,22 @@ describe("purchase points", () => {
   });
 
   it("refuses to fold two different points payments", () => {
-    expect(pointsConflict(miles, none)).toBe(false);
-    expect(pointsConflict(miles, miles)).toBe(false);
-    expect(pointsConflict(miles, { ...miles, pointsUsed: 1 })).toBe(true);
-    expect(pointsConflict(miles, { ...miles, pointsAccountId: other })).toBe(
+    const spent = { ...miles, ...active };
+    expect(pointsConflict(spent, { ...none, ...active })).toBe(false);
+    expect(pointsConflict(spent, spent)).toBe(false);
+    expect(pointsConflict(spent, { ...spent, pointsUsed: 1 })).toBe(true);
+    expect(pointsConflict(spent, { ...spent, pointsAccountId: other })).toBe(
       true,
     );
+  });
+
+  it("refuses to fold points across a cancellation, either way round", () => {
+    const returned = { ...miles, ...cancelled };
+    expect(pointsConflict({ ...none, ...active }, returned)).toBe(true);
+    expect(pointsConflict(returned, { ...none, ...active })).toBe(true);
+    expect(pointsConflict(returned, { ...none, ...cancelled })).toBe(false);
+    expect(
+      pointsConflict({ ...none, ...active }, { ...none, ...cancelled }),
+    ).toBe(false);
   });
 });

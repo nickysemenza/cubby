@@ -45,6 +45,7 @@ import { restoreSettlementAllocations } from "~/domains/financial-transaction/se
 import { loadExpenseAllocations } from "~/domains/household-contribution/server/repo/allocation";
 import { reopenNeedsYouQuestion } from "~/domains/needs-you/server/repo/needs-you";
 import { outcomeDecision } from "~/domains/purchase-money/server/repo/mail-outcome";
+import { purchaseDigestJsonSql } from "~/domains/purchase/server/repo/purchase-digest-sql";
 import { updatePurchaseRowWithOrderIdentity } from "~/domains/purchase/server/repo/purchase-order-identity";
 import { refreshPurchaseReadSnapshots } from "~/domains/purchase/server/repo/purchase-read-snapshot";
 import {
@@ -185,7 +186,7 @@ export async function loadItemizationGraph(
       SELECT id FROM "Expense" t WHERE t."purchaseId" = ${purchaseId} AND ${notDeleted("t")}
     )
     SELECT jsonb_build_object(
-      'purchase', (SELECT to_jsonb(t) - 'updatedAt' FROM "Purchase" t WHERE t.id = ${purchaseId}),
+      'purchase', (SELECT ${purchaseDigestJsonSql("t")} - 'updatedAt' FROM "Purchase" t WHERE t.id = ${purchaseId}),
       'expenses', ${all(sql`"Expense" t WHERE t.id IN (SELECT id FROM line)`)},
       'attributions', ${all(sql`"ExpenseAttribution" t WHERE t."expenseId" IN (SELECT id FROM line) AND ${notDeleted("t")}`)},
       'allocations', ${all(sql`"FinancialTransactionAllocation" t WHERE t."purchaseId" = ${purchaseId} AND ${notDeleted("t")}`)},

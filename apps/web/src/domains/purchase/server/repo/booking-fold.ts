@@ -44,6 +44,7 @@ type PurchaseHeader = Pick<
   | "fxRateDate"
   | "pointsAccountId"
   | "pointsUsed"
+  | "lifecycleDisposition"
 >;
 type Allocation = { transactionId: string; amountMinor: bigint };
 type Booking = PurchaseHeader & {
@@ -80,6 +81,7 @@ export async function readPurchaseBookings(
       fxRateDate: purchase.fxRateDate,
       pointsAccountId: purchase.pointsAccountId,
       pointsUsed: purchase.pointsUsed,
+      lifecycleDisposition: purchase.lifecycleDisposition,
     })
     .from(purchase)
     .where(and(inArray(purchase.id, ids), notDeleted(purchase)));
@@ -388,7 +390,9 @@ export function planFold(
   if (differs(survivor.purchaserOverrideId, absorbed.purchaserOverrideId))
     reasons.push("The Purchases have conflicting purchaser overrides.");
   if (pointsConflict(survivor, absorbed))
-    reasons.push("The Purchases name different points used.");
+    reasons.push(
+      "The Purchases name different points used, or only one is cancelled.",
+    );
   const dates = [...survivor.dates, ...absorbed.dates];
   if (
     survivor.dates.some((left) =>
