@@ -196,6 +196,12 @@ export const getCalendarFeedNamespace = () => currentEnv()?.CALENDAR_FEED;
 export const getPurchaseImportRunAgentNamespace = () =>
   currentEnv()?.PURCHASE_IMPORT_RUN;
 
+/** One Run's coordinator. The first call for a name decides where it lives, so every caller asks for the database's region (ADR 0034). */
+export const runCoordinator = (
+  namespace: Env["PURCHASE_IMPORT_RUN"],
+  agentId: string,
+) => namespace.getByName(agentId, { locationHint: "wnam" });
+
 /** USDA release Durable Objects and the active release name (`domains/usda-release/server`). */
 export const getUsdaReleaseEnv = ():
   | Pick<Env, "USDA_RELEASE" | "USDA_ACTIVE_RELEASE">

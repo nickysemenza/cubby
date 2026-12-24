@@ -120,7 +120,10 @@ import {
   BROWSER_STAGED_IMAGE_VERIFY_FEATURE,
 } from "~/server/ai/policy/features";
 import { runStructuredFeature } from "~/server/ai/run-feature";
-import { getPurchaseImportRunAgentNamespace } from "~/server/cf-env";
+import {
+  getPurchaseImportRunAgentNamespace,
+  runCoordinator,
+} from "~/server/cf-env";
 import { getS3Object, getS3ObjectRange } from "~/server/clients/s3";
 import type { Database } from "~/server/db";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
@@ -330,7 +333,8 @@ const browserProgress = z.object({
 async function readBrowserProgressFromAgent(runId: RunId) {
   const agents = getPurchaseImportRunAgentNamespace();
   if (!agents) return null;
-  const stub = agents.getByName(
+  const stub = runCoordinator(
+    agents,
     importRunAgentIdentity(runId, "purchase_repair"),
   );
   const response = await stub.fetch(

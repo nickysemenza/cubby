@@ -54,7 +54,10 @@ import { releaseUnusedBrowserUploads } from "~/domains/image/server/repo/image-s
 import { itemizedByRun } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { scheduleCoordinatorExecution } from "~/domains/run/server/repo/run-control";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
-import { getPurchaseImportRunAgentNamespace } from "~/server/cf-env";
+import {
+  getPurchaseImportRunAgentNamespace,
+  runCoordinator,
+} from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import {
   browserAgentCommand,
@@ -674,7 +677,8 @@ export async function deliverPurchaseRepairSignal(input: {
 }): Promise<{ ok: boolean; status: number; error?: string }> {
   const agents = getPurchaseImportRunAgentNamespace();
   if (!agents) return { ok: false, status: 503, error: "Agent unavailable" };
-  const stub = agents.getByName(
+  const stub = runCoordinator(
+    agents,
     importRunAgentIdentity(input.runId, "purchase_repair"),
   );
   const delays = [0, 150, 400];

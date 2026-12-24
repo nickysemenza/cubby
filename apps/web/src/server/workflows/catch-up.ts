@@ -30,6 +30,7 @@ import { convergeShipmentsPage } from "~/domains/shipment/server/repo/evidence";
 import { relinkUnlinkedShopOrdersPage } from "~/domains/shop/server/operations/order-intake";
 import {
   getPurchaseImportRunAgentNamespace,
+  runCoordinator,
   isCloudflareRuntime,
 } from "~/server/cf-env";
 import type { Database } from "~/server/db";
@@ -271,7 +272,7 @@ export async function retireCoordinators(
   }
   return retireSettledCoordinatorsPage(
     db,
-    (agentId) => coordinators.getByName(agentId),
+    (agentId) => runCoordinator(coordinators, agentId),
     before,
     options,
   );
