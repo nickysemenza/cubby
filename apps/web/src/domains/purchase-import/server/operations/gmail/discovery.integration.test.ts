@@ -475,11 +475,6 @@ describe("scheduled Gmail discovery", () => {
   describe("a new-mail check behind a full mailbox crawl", () => {
     /** The crawl runs, and the hourly check has queued behind it. */
     const waitBehindCrawl = async () => {
-      // Routine steps wait out quiet hours, so pin the household day.
-      vi.useFakeTimers({
-        toFake: ["Date"],
-        now: new Date("2026-12-09T20:00:00Z"),
-      });
       const { party, params } = await seed({ targeted: false });
       const provider = ports(
         gmail({ listMessages: async () => ({ messages: [] }) }),
@@ -518,8 +513,9 @@ describe("scheduled Gmail discovery", () => {
 
     it("completes by itself once the crawl ends", async () => {
       const { crawl, check, step } = await waitBehindCrawl();
-      expect(await step()).toMatchObject({ status: "waiting" });
-      expect(await step()).toMatchObject({ status: "waiting" });
+      const queued = { status: "waiting", detail: "mail_admission" };
+      expect(await step()).toMatchObject(queued);
+      expect(await step()).toMatchObject(queued);
       await getDb(ctx.db)
         .update(run)
         .set({ status: "completed", endedAt: new Date() })
@@ -537,7 +533,11 @@ describe("scheduled Gmail discovery", () => {
       queue.messages.length = 0;
       await startMailDiscovery(ctx.db);
       expect(queue.messages).toEqual([]);
-      vi.setSystemTime(new Date("2026-12-09T23:00:00Z"));
+      // The harness holds the household clock at midday; only move it on.
+      vi.useFakeTimers({
+        toFake: ["Date"],
+        now: Date.now() + 3 * 60 * 60_000,
+      });
       await startMailDiscovery(ctx.db);
       expect(queue.runStep(check.runId)).toBeDefined();
       expect(await created()).toHaveLength(3);
