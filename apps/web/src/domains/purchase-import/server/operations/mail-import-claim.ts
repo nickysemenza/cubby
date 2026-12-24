@@ -147,7 +147,8 @@ const KNOWN_PURCHASES_MAX = 5;
 type KnownForEmail = {
   linkablePurchaseIds: string[];
   products: MailProductEvidence;
-  senderVendor: { id: string; name: string } | null;
+  /** `ownSite`: its orders stay with it whichever shop the Email prints. */
+  senderVendor: { id: string; name: string; ownSite?: true } | null;
   orderIds: string[];
   purchases: Array<
     | {
@@ -1050,7 +1051,9 @@ async function orderSenderProof(
     readSoleOwnOrder(db, { mail, orderKeys }),
   ]);
   const vendor = vendors.find(({ id }) => id === order?.vendorId);
-  return vendor ? { vendor, address, linkOnly: true } : null;
+  return vendor
+    ? { vendor: { ...vendor, ownSite: false }, address, linkOnly: true }
+    : null;
 }
 
 /**
@@ -1164,7 +1167,11 @@ async function settleByRule(
   const purchaseIds = ownTargets.map((candidate) => candidate.purchaseId);
   const known: Omit<KnownForEmail, "products" | "linkablePurchaseIds"> = {
     senderVendor: proof
-      ? { id: proof.vendor.shortcode, name: proof.vendor.name }
+      ? {
+          id: proof.vendor.shortcode,
+          name: proof.vendor.name,
+          ...(proof.vendor.ownSite && { ownSite: true as const }),
+        }
       : null,
     orderIds: keys.orderKeys,
     purchases: [

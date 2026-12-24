@@ -958,7 +958,7 @@ const preparedImportOrderInput = z
       })
       .optional()
       .describe(
-        "The seller as the source names it, never the platform that sent the Email. Cubby reuses the Vendor its exact sender proves, the one Vendor whose website domain sent the Email (shared mail, storefront, payment and relay domains never count), an exact name/alias, or the one Vendor with the researched website's domain or the same normalized spelling (learning this name as an alias); a new Vendor beside a similar-name or same-domain candidate needs distinctFrom.",
+        "Omit when the claim marks known.senderVendor ownSite, and set its vendorId: the order belongs to that store whichever shop the Email prints. Otherwise the seller as the source names it, never the platform that sent the Email. Cubby reuses the Vendor its exact sender proves, the one Vendor whose website domain sent the Email (shared mail, storefront, payment and relay domains never count), an exact name/alias, or the one Vendor with the researched website's domain or the same normalized spelling (learning this name as an alias); a new Vendor beside a similar-name or same-domain candidate needs distinctFrom.",
       ),
     targetPurchaseId: purchaseShortcode.nullable().optional(),
     distinctFromPurchases: z

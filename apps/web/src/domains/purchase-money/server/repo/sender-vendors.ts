@@ -6,6 +6,7 @@ import {
   distinctSenderDomain,
   senderAddress,
   vendorWebsiteDomain,
+  wholeSiteDomain,
 } from "~/lib/vendor/domains";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -79,6 +80,8 @@ export async function senderProofVendors(
       shortcode: string;
       name: string;
       aliases: string[];
+      /** The address is on the Vendor's own site, not a relay or storefront. */
+      ownSite: boolean;
     }
   >();
   if (!addresses.length) return result;
@@ -122,7 +125,8 @@ export async function senderProofVendors(
     const match = proven || (matches.length === 1 ? matches[0] : undefined);
     if (match) {
       const { id, shortcode, name, aliases } = match;
-      result.set(address, { id, shortcode, name, aliases });
+      const ownSite = !!domain && wholeSiteDomain(match.website) === domain;
+      result.set(address, { id, shortcode, name, aliases, ownSite });
     }
   }
   return result;
