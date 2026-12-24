@@ -30,13 +30,10 @@ import type { TimelineEntity } from "~/entity/generated/entity-timelines.gen";
 import { scopedChangeIds } from "~/lib/doorbell";
 import { deleteStoredObjects } from "~/server/clients/s3";
 import {
-  boundTransaction,
-  isTransaction,
   runAfterCommit,
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
 import {
-  hasActiveMoneyLockBoundary,
   isMoneyEntity,
   MoneyScopeStaleError,
   withEntityWrite,
@@ -456,12 +453,8 @@ const buildUpdateOperation =
       Object.values(validatedRecord).some((value) => isCollectionPatch(value));
     let preflightId: EntityInternalId<E> | null = null;
     let moneyScopes: readonly string[] | undefined;
-    const inRawCallerTransaction =
-      !hasActiveMoneyLockBoundary(context.db) &&
-      (isTransaction(context.db) || boundTransaction(context.db) !== undefined);
     if (
       !alreadyGated &&
-      !inRawCallerTransaction &&
       isMoneyEntity(binding.entity) &&
       binding.repository.updateMoneyScopes &&
       (!validatedRecord ||

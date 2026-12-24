@@ -527,7 +527,9 @@ export const expenseUpdateMoneyScopes = async (
   if (
     expenseNeedsChargeResolution(data) ||
     data.purchaseId !== undefined ||
-    !db
+    !db ||
+    (!hasActiveMoneyLockBoundary(db) &&
+      (isTransaction(db) || boundTransaction(db) !== undefined))
   )
     return undefined;
   const [current] = await getDb(db)
