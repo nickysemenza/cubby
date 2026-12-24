@@ -61,7 +61,7 @@ import {
   assertNoMemberDistinctForTargets,
   assertPurchaseLinkQuestion,
   answeredPurchaseLink,
-  memberChosenCharge,
+  numberChosenCharge,
   readPurchaseLinkResolutionHistory,
   reopenAmbiguousAgentLink,
 } from "~/domains/email/server/repo/email-purchase-decision";
@@ -2733,19 +2733,25 @@ async function answerableCharges(
     : null;
 }
 
-/** Before the money lock: the order a Run's Email may start although it says
- * too little to import, with what its link needs; null when it proves none. */
+/** Before the money lock: the order a Run's Email may start, or whose number
+ * its member's charge takes, although it says too little to import, with what
+ * its link needs; null when it proves none. */
 async function prepareUnpricedOrder(
   db: Database,
   input: MailResolveInput,
   actor: ActorContext,
 ) {
   const { disposition } = input;
+  const waitingOn =
+    disposition.kind === "unresolved" ? disposition.waitingOn : undefined;
   if (
-    disposition.kind !== "unresolved" ||
-    disposition.category !== "missing_evidence" ||
-    disposition.question === "purchaser" ||
-    (disposition.waitingOn && disposition.waitingOn.kind !== "order") ||
+    !(
+      (disposition.kind === "unresolved" &&
+        disposition.category === "missing_evidence" &&
+        disposition.question !== "purchaser") ||
+      (disposition.kind === "linked" && disposition.purchaseIds.length === 1)
+    ) ||
+    (waitingOn && waitingOn.kind !== "order") ||
     boundTransaction(db) ||
     !(await mailImportRun(db, actor.runId))
   )
@@ -2756,11 +2762,7 @@ async function prepareUnpricedOrder(
     messageId: input.messageId,
   });
   if (mail?.rawChecksum !== input.checksum) return null;
-  const order = await readUnpricedOrder(
-    db,
-    mail,
-    disposition.waitingOn ?? null,
-  );
+  const order = await readUnpricedOrder(db, mail, waitingOn ?? null);
   return (
     order && {
       ...order,
@@ -2839,11 +2841,12 @@ async function settleOnChosenCharge(
     "importRunId" | "receiptRunId" | "memberSessionReceipt"
   > & { mail: RetainedMail },
   offers: readonly PurchaseId[] | null,
+  unpriced: Parameters<typeof numberChosenCharge>[2],
   reason: string,
   actor: ActorContext,
 ) {
   if (!settling.importRunId || !offers) return false;
-  const chosen = await memberChosenCharge(db, settling.mail);
+  const chosen = await numberChosenCharge(db, settling.mail, unpriced, actor);
   if (!chosen) return false;
   await settleMail(
     db,
@@ -2871,7 +2874,8 @@ async function settleWithoutItems(
   input: { ref: MailMessageRef & { checksum: string }; reason: string },
   actor: ActorContext,
 ): Promise<ShortcodeFor<"purchase">[] | null> {
-  if (await settleOnChosenCharge(db, settling, offers, input.reason, actor))
+  const { reason } = input;
+  if (await settleOnChosenCharge(db, settling, offers, unpriced, reason, actor))
     return [];
   const { mail } = settling;
   // A booked charge near the mail may already be this order.
@@ -3239,6 +3243,7 @@ export async function resolveMail(
           "MAIL_REQUEST_REFUSED",
           "Purchase links must resolve to distinct Purchases.",
         );
+      await numberChosenCharge(tdb, mail, unpriced, actor);
       const targets = await lockOrderLinkTargets(tdb, ids);
       await assertNoMemberDistinctForTargets(tdb, mail, ids);
       const controlled = actor.runId

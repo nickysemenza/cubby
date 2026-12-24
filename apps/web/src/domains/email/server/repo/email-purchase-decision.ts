@@ -18,11 +18,13 @@ import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
+  emailLinkDecisionsForPurchasesSql,
   emailLinkDecisionsReadForEmail,
   emailLinkDecisionHistoryReadForEmail,
 } from "~/domains/email/server/repo/email-decision-sql";
 import { readEmailFinancialAssociations } from "~/domains/email/server/repo/email-financial-associations";
 import {
+  emailLinkWithdrawals,
   publishEmailLinkDecision,
   retractAutomaticEmailLinks,
 } from "~/domains/email/server/repo/email-link-write";
@@ -51,15 +53,22 @@ import {
   storedMailOutcome,
   outcomeDecision,
 } from "~/domains/purchase-money/server/repo/mail-outcome";
-import { findVendorOrderOwner } from "~/domains/purchase-money/server/repo/order-identity";
+import {
+  findVendorOrderOwner,
+  vendorOrderIdsSql,
+} from "~/domains/purchase-money/server/repo/order-identity";
 import { matchingOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
 import { readSoleOwnOrder } from "~/domains/purchase-money/server/repo/order-purchase-review";
 import { undoneSinceSql } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { senderWebsiteVendors } from "~/domains/purchase-money/server/repo/sender-vendors";
 import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
+import { renameChargeOrderId } from "~/domains/purchase/server/repo/order-number-correction";
 import { contradictsTotal } from "~/domains/retailer-capture/server/policy/printed-order";
 import { requireMemberControl } from "~/domains/run/server/repo/agent-capabilities";
+import { updateShipmentWhere } from "~/domains/shipment/server/repo/shipment-mutations";
 import type { Database } from "~/server/db";
+import { boundTransaction } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -72,6 +81,7 @@ import {
   purchase,
   run as runTable,
   runOperation,
+  shipment,
   vendorAccount,
 } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
@@ -666,6 +676,142 @@ export async function memberChosenCharge(db: Database, mail: MailLinkEvidence) {
   return chosen && !others.length ? chosen : null;
 }
 
+const MAIL_NUMBER = "mailOrderNumber";
+const mailNumberSlot = (purchaseId: PurchaseId) => ({
+  channel: "assignment" as const,
+  subject: `purchase:${purchaseId}`,
+  slot: MAIL_NUMBER,
+  field: MAIL_NUMBER,
+});
+
+/** The charge its member chose for this Email, with the order number the Email
+ * proves if it had none. The receipt names the Email, whose next answer takes
+ * the number back. */
+export async function numberChosenCharge(
+  db: Database,
+  mail: MailLinkEvidence,
+  proven: { vendorId: VendorId; orderKey: string } | null,
+  actor: ActorContext,
+) {
+  const chosen = await memberChosenCharge(db, mail);
+  const tx = boundTransaction(db);
+  if (!chosen || !proven || !tx) return chosen;
+  const isUnnumbered = await repositoryQueries(db).$count(
+    purchase,
+    and(
+      eq(purchase.id, chosen),
+      eq(purchase.vendorId, proven.vendorId),
+      isNull(purchase.orderId),
+      isNull(purchase.statedTotal),
+    ),
+  );
+  if (
+    isUnnumbered &&
+    (await renameChargeOrderId(tx, chosen, proven.orderKey, actor))
+  )
+    await tx.insert(decision).values({
+      ...mailNumberSlot(chosen),
+      ...decisionActor(actor),
+      kind: "set",
+      value: { emailId: mail.emailId, orderKey: proven.orderKey },
+    });
+  return chosen;
+}
+
+/**
+ * The member took back the link that gave this charge its order number: the
+ * number goes, with the parcels and Emails that followed it. The charge and its
+ * line stay as they are. An order imported there proves the number itself, so
+ * then nothing happens.
+ */
+async function takeMailNumberBack(
+  db: Database,
+  actor: ActorContext,
+  purchaseId: PurchaseId,
+  emailId: string,
+) {
+  const tx = boundTransaction(db);
+  const q = repositoryQueries(db);
+  const { value, ...state } = decisionCurrentState;
+  const [held] = await q
+    .select({
+      orderId: sql<string>`${purchase.orderId}`,
+      vendorId: purchase.vendorId,
+    })
+    .from(decisionCurrentState)
+    .innerJoin(purchase, eq(purchase.id, purchaseId))
+    .where(
+      and(
+        eq(state.channel, "assignment"),
+        eq(state.subject, `purchase:${purchaseId}`),
+        eq(state.slot, MAIL_NUMBER),
+        eq(state.kind, "set"),
+        sql`${value} = jsonb_build_object('emailId', ${emailId}::text, 'orderKey', ${purchase.orderId})`,
+        sql`NOT EXISTS (SELECT 1 FROM "SourceOrderObservation" o WHERE o."purchaseId" = ${purchase.id})`,
+      ),
+    );
+  if (!tx || !held) return false;
+  const { orderId, vendorId } = held;
+  await renameChargeOrderId(tx, purchaseId, null, actor);
+  await updateShipmentWhere(
+    db,
+    { purchaseId: null },
+    and(
+      eq(shipment.purchaseId, purchaseId),
+      eq(shipment.purchaseAssociationReviewed, false),
+      vendorOrderIdsSql(shipment.orderId, [orderId]),
+      notDeleted(shipment),
+    ),
+  );
+  const { rows } = await q.execute<{
+    id: string;
+    originalId: string;
+    checksum: string;
+    eventId: string;
+  }>(sql`
+    SELECT mail.id, mail."orderMailId" AS "originalId", mail.checksum, link."eventId"
+    FROM ${emailLinkDecisionsForPurchasesSql(sql`SELECT ${purchaseId}::uuid AS id`)} link
+    JOIN "Email" mail ON mail.id = link."emailId"
+    JOIN "OrderMailEvent" event ON event.id = link."eventId"
+    WHERE link."purchaseId" = ${purchaseId} AND link.active AND link.decision = ${"linked"}
+      AND (mail.id = ${emailId}::uuid OR (link.authority = ${"automatic"}
+        AND ${vendorOrderIdsSql(sql`event."orderId"`, [orderId])}))`);
+  const others = rows.filter(({ id }) => id !== emailId);
+  await tx.insert(decision).values([
+    {
+      ...mailNumberSlot(purchaseId),
+      ...decisionActor(actor),
+      kind: "none",
+      value: null,
+    },
+    ...rows.flatMap((mail) => {
+      const field = `link:${purchaseId}:${mail.eventId}`;
+      const link = { subject: `email:${mail.id}`, field };
+      return emailLinkWithdrawals([link], mail, actor.userId);
+    }),
+    // These wait until the order starts again without the charge.
+    ...others.map(({ id, checksum }) =>
+      outcomeDecision(
+        { emailId: id, checksum },
+        { actorKind: "system", actorId: null },
+        {
+          kind: "unresolved",
+          category: "missing_evidence",
+          reason: "A member took this order's number off its charge.",
+          waitingOn: { kind: "order", orderId, vendorId },
+        },
+      ),
+    ),
+  ]);
+  if (others.length)
+    await writeEmailStateWhere(
+      db,
+      { status: "unsettled" },
+      sql`${email.id} = ANY(${uuidArrayParam(others.map(({ id }) => id))})`,
+    );
+  return true;
+}
+
 /** Purchases named distinct, at prepare also by the Email's member, but none
  * that this member links it to now. */
 export async function distinctPurchases(
@@ -829,7 +975,8 @@ async function settleLinkQuestion(
   {
     hasOtherOffer,
     wasDismissed,
-  }: Record<"hasOtherOffer" | "wasDismissed", boolean>,
+    tookNumberBack,
+  }: Record<"hasOtherOffer" | "wasDismissed" | "tookNumberBack", boolean>,
 ) {
   const history = await mailOutcomeHistory(db, mail.id);
   const question = history.findIndex(
@@ -840,6 +987,7 @@ async function settleLinkQuestion(
   );
   const asked =
     question === 0 ||
+    tookNumberBack ||
     (question > 0 &&
       wasDismissed &&
       answer !== "dismissed" &&
@@ -1118,6 +1266,9 @@ export async function decideEmailPurchase(
           }
         : undefined,
     );
+    const tookNumberBack =
+      input.decision !== "linked" &&
+      (await takeMailNumberBack(database, actor, purchaseId, mail.row.id));
     if (input.decision === "linked" && target.row.orderId && target.vendorId)
       await reopenMissingOriginalResearchForOrders(database, {
         ledgerPartyId: mail.row.ledgerPartyId,
@@ -1143,6 +1294,7 @@ export async function decideEmailPurchase(
       wasDismissed: currentEvidence.some(
         (link) => link.kind === "dismissed" && link.purchaseId === purchaseId,
       ),
+      tookNumberBack,
     });
     await republishEmailRelationship(database, mail.row.id, actor);
     return {

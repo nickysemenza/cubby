@@ -7,13 +7,14 @@ import { mailResearchRunInput } from "@cubby/schemas/run-fields";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { eq, isNull } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { decideEmailPurchase } from "~/domains/email/server/repo/email-purchase-decision";
 import {
   readEmailPurchaseEvidence,
   readEmailPurchaseLinks,
 } from "~/domains/email/server/repo/email-purchase-links";
+import { updateExpense } from "~/domains/expense/server/repo/crud";
 import { convergeFinanceDuplicatesPage } from "~/domains/financial-transaction/server/operations/converge-finance-duplicates";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
@@ -30,6 +31,7 @@ import {
   convergeShipmentsPage,
   recordShipmentEvidence,
 } from "~/domains/shipment/server/repo/evidence";
+import type { DecisionPort } from "~/server/ai/decision-model";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import {
@@ -52,6 +54,17 @@ import {
 
 const FROM = "orders@shop.example";
 const PROVED = "mx.google.com; dmarc=pass header.from=shop.example";
+
+const recipient = vi.fn<DecisionPort>(async () => ({
+  answers: {
+    selection: {
+      type: "choice",
+      choice: "c0",
+      confidence: 0.97,
+      probabilities: { c0: 0.97, c1: 0.01, c2: 0.01 },
+    },
+  },
+}));
 
 describe("a mail that names an order without its total", () => {
   const ctx = withTestDb();
@@ -125,6 +138,8 @@ describe("a mail that names an order without its total", () => {
     const read = async (
       mail: Awaited<ReturnType<typeof retainedMailFixture>>,
       prepare?: Parameters<typeof arrive>[3],
+      /** Pi links the mail to this Purchase instead of leaving it open. */
+      linkTo?: string,
     ) => {
       const pi: ActorContext = { ...ctx.actor, runId: await admit(mail) };
       await prepare?.(mail, pi);
@@ -134,19 +149,25 @@ describe("a mail that names an order without its total", () => {
           mailboxId: mail.mailboxId,
           messageId: mail.messageId,
           checksum: mail.rawChecksum,
-          disposition: {
-            kind: "unresolved",
-            category: "missing_evidence",
-            reason: "Synthetic mail without a total",
-            waitingOn: {
-              kind: "order",
-              orderId:
-                /SYN-\d+/u.exec(
-                  `${mail.subject}${mail.content.bodyText}`,
-                )?.[0] ?? "SYN-7001",
-              vendorId: parseShortcodeFor("vendor", vendor.shortcode),
-            },
-          },
+          disposition: linkTo
+            ? {
+                kind: "linked",
+                purchaseIds: [parseShortcodeFor("purchase", linkTo)],
+                event: "shipped",
+              }
+            : {
+                kind: "unresolved",
+                category: "missing_evidence",
+                reason: "Synthetic mail without a total",
+                waitingOn: {
+                  kind: "order",
+                  orderId:
+                    /SYN-\d+/u.exec(
+                      `${mail.subject}${mail.content.bodyText}`,
+                    )?.[0] ?? "SYN-7001",
+                  vendorId: parseShortcodeFor("vendor", vendor.shortcode),
+                },
+              },
           // As Pi sends it: the call is one operation of its Run.
           _runExecution: {
             runId: pi.runId!,
@@ -154,6 +175,8 @@ describe("a mail that names an order without its total", () => {
           },
         },
         pi,
+        undefined,
+        recipient,
       );
       const [row] = await getDb(ctx.db)
         .select()
@@ -172,7 +195,7 @@ describe("a mail that names an order without its total", () => {
         links: links.map(({ kind }) => kind),
         shortcode: row!.shortcode,
         mail,
-        reread: () => read(mail),
+        reread: (linkTo?: string) => read(mail, undefined, linkTo),
       };
     };
     /** The order's own mail, with its item and its total of 42.00. */
@@ -272,55 +295,60 @@ describe("a mail that names an order without its total", () => {
     expect(await purchases()).toEqual([order]);
   });
 
+  /** Pi records the mail's package before it resolves the mail. */
+  const recordPackage: NonNullable<
+    Parameters<Awaited<ReturnType<typeof world>>["arrive"]>[3]
+  > = async (mail, pi) => {
+    const [row] = await getDb(ctx.db)
+      .select()
+      .from(emailTable)
+      .where(eq(emailTable.orderMailId, mail.id));
+    await recordShipmentEvidence(
+      ctx.db,
+      {
+        source: {
+          kind: "email",
+          emailId: parseShortcodeFor("email", row!.shortcode),
+          checksum: mail.rawChecksum,
+        },
+        purchaseId: null,
+        shipments: [
+          {
+            shipmentId: null,
+            sourceShipmentKey: null,
+            distinctPackageEvidence: null,
+            carrierId: null,
+            carrierName: "UPS",
+            trackingNumber: "1Z999AA10123456791",
+            extraTrackingNumbers: [],
+            purpose: "unknown",
+            observations: [
+              {
+                sourceEventKey: null,
+                kind: "vendor_shipped",
+                time: { kind: "date", value: "2026-09-20" },
+                timeBasis: "notification_received",
+                rawStatus: "shipped",
+                location: null,
+                carrierId: null,
+                carrierName: "UPS",
+                trackingNumber: "1Z999AA10123456791",
+              },
+            ],
+          },
+        ],
+      },
+      pi,
+    );
+  };
+
   it("gives the order the package its mail already recorded", async () => {
     const w = await world();
     await w.arrive(
       "Your order SYN-7001 has shipped",
       "Order #SYN-7001 is on its way.",
       PROVED,
-      async (mail, pi) => {
-        const [row] = await getDb(ctx.db)
-          .select()
-          .from(emailTable)
-          .where(eq(emailTable.orderMailId, mail.id));
-        await recordShipmentEvidence(
-          ctx.db,
-          {
-            source: {
-              kind: "email",
-              emailId: parseShortcodeFor("email", row!.shortcode),
-              checksum: mail.rawChecksum,
-            },
-            purchaseId: null,
-            shipments: [
-              {
-                shipmentId: null,
-                sourceShipmentKey: null,
-                distinctPackageEvidence: null,
-                carrierId: null,
-                carrierName: "UPS",
-                trackingNumber: "1Z999AA10123456791",
-                extraTrackingNumbers: [],
-                purpose: "unknown",
-                observations: [
-                  {
-                    sourceEventKey: null,
-                    kind: "vendor_shipped",
-                    time: { kind: "date", value: "2026-09-20" },
-                    timeBasis: "notification_received",
-                    rawStatus: "shipped",
-                    location: null,
-                    carrierId: null,
-                    carrierName: "UPS",
-                    trackingNumber: "1Z999AA10123456791",
-                  },
-                ],
-              },
-            ],
-          },
-          pi,
-        );
-      },
+      recordPackage,
     );
     await convergeShipmentsPage(ctx.db, null);
     const [order] = await purchases();
@@ -582,6 +610,184 @@ describe("a mail that names an order without its total", () => {
     expect(await purchases()).toEqual(alone);
   });
 
+  /** The member answers Cubby's question about this mail's one charge. */
+  const answer = async (
+    asked: Awaited<ReturnType<Awaited<ReturnType<typeof world>>["arrive"]>>,
+    decision: "linked" | "distinct" | "dismissed",
+  ) => {
+    const [email] = await getDb(ctx.db)
+      .select({ id: emailTable.id })
+      .from(emailTable)
+      .where(eq(emailTable.shortcode, asked.shortcode));
+    const [link] = (
+      await readEmailPurchaseLinks(ctx.db, [email!.id], null)
+    ).get(email!.id)!;
+    await decideEmailPurchase(
+      ctx.db,
+      {
+        id: parseShortcodeFor("email", asked.shortcode),
+        purchaseId: link!.purchaseId,
+        expectedChecksum: asked.mail.rawChecksum,
+        choiceBasis: link!.choiceBasis!,
+        decision,
+      },
+      ctx.actor,
+    );
+  };
+
+  const parcelOn = async () =>
+    (
+      await getDb(ctx.db).select({ on: shipment.purchaseId }).from(shipment)
+    ).map((row) => row.on);
+  /** A booked charge its member linked to the order's shipping mail. */
+  const numbered = async (links = false) => {
+    const w = await world();
+    const charge = await bookedChargeFixture(ctx.db, ctx.actor, {
+      party: w.party,
+      vendor: w.vendor,
+      amount: 42,
+      date: "2026-09-19",
+    });
+    const asked = await w.arrive(
+      shipped,
+      "Order #SYN-7001 is on its way.",
+      PROVED,
+      recordPackage,
+    );
+    await answer(asked, "linked");
+    expect(
+      await asked.reread(links ? charge.shortcode : undefined),
+    ).toMatchObject({ status: "completed" });
+    expect(await purchases()).toMatchObject([
+      { id: charge.id, orderId: "SYN-7001" },
+    ]);
+    return { w, charge, asked };
+  };
+
+  it.each([
+    ["leaves the mail open", false, "distinct"],
+    ["leaves the mail open", false, "dismissed"],
+    ["links the mail", true, "distinct"],
+    ["links the mail", true, "dismissed"],
+  ] as const)(
+    "gives a linked charge its number and parcel when Pi %s (%s), and the answer %s takes them back in place",
+    async (_case, links, taken) => {
+      const { w, charge, asked } = await numbered(links);
+      await convergeShipmentsPage(ctx.db, null);
+      expect(await parcelOn()).toEqual([charge.id]);
+      const next = await w.arrive(
+        "Your order SYN-7001 was delivered",
+        "Order #SYN-7001",
+      );
+      if (next.status !== "completed") await next.reread(charge.shortcode);
+      const lines = () => getDb(ctx.db).select().from(expense);
+      const [line] = await lines();
+      await updateExpense(
+        ctx.db,
+        parseShortcodeFor("expense", line!.shortcode),
+        { notes: "Synthetic note" },
+        ctx.actor,
+      );
+      const before = await lines();
+      /** Mails linked to the charge, and what the order's next notice says. */
+      const mails = async () => {
+        const rows = await getDb(ctx.db)
+          .select({
+            id: emailTable.id,
+            code: emailTable.shortcode,
+            outcome: emailTable.latestOutcome,
+          })
+          .from(emailTable);
+        const links = await readEmailPurchaseEvidence(
+          ctx.db,
+          rows.map(({ id }) => id),
+          null,
+          "respect",
+          "live",
+        );
+        return {
+          linked: new Set(
+            links.flatMap((link) =>
+              link.kind === "linked" && link.purchaseId === charge.id
+                ? [link.emailId]
+                : [],
+            ),
+          ).size,
+          next: rows.find(({ code }) => code !== asked.shortcode)!.outcome,
+        };
+      };
+      expect(await mails()).toEqual({ linked: 2, next: "linked" });
+
+      await answer(asked, taken);
+      expect(await mails()).toEqual({ linked: 0, next: "waiting" });
+      expect(await purchases()).toMatchObject([
+        { id: charge.id, orderId: null },
+      ]);
+      expect(await lines()).toEqual(before);
+      expect(await parcelOn()).toEqual([null]);
+
+      // The order now starts beside the charge, with its parcel.
+      await asked.reread();
+      await convergeShipmentsPage(ctx.db, null);
+      const order = (await purchases()).find(({ orderId }) => orderId);
+      expect(order).toMatchObject({ orderId: "SYN-7001" });
+      expect(order!.id).not.toBe(charge.id);
+      expect(await parcelOn()).toEqual([order!.id]);
+      expect(await lines()).toEqual(before);
+    },
+  );
+
+  it("keeps the number once the order itself was imported there", async () => {
+    const { w, charge, asked } = await numbered();
+    expect(await w.confirm()).toMatchObject({ purchaseId: charge.shortcode });
+    await answer(asked, "distinct");
+    expect(await purchases()).toMatchObject([
+      { id: charge.id, orderId: "SYN-7001" },
+    ]);
+  });
+
+  it("does not number a charge at another shop", async () => {
+    const w = await world();
+    const charge = await bookedChargeFixture(ctx.db, ctx.actor, {
+      party: w.party,
+      vendor: w.vendor,
+      amount: 42,
+      date: "2026-09-19",
+    });
+    const asked = await w.arrive(shipped, "Order #SYN-7001");
+    await answer(asked, "linked");
+    const other = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic other shop",
+    });
+    await getDb(ctx.db)
+      .update(purchase)
+      .set({ vendorId: other.id })
+      .where(eq(purchase.id, charge.id));
+    await asked.reread();
+    expect(
+      (await purchases()).find(({ id }) => id === charge.id),
+    ).toMatchObject({ orderId: null });
+  });
+
+  it("leaves the number with the order that already has it", async () => {
+    const w = await world();
+    const charge = await bookedChargeFixture(ctx.db, ctx.actor, {
+      party: w.party,
+      vendor: w.vendor,
+      amount: 42,
+      date: "2026-09-19",
+    });
+    const asked = await w.arrive(shipped, "Order #SYN-7001");
+    await answer(asked, "linked");
+    await createPurchaseEventRecords(ctx.db, "purchase", [
+      { vendorId: w.vendor.id, date: "2026-09-20", orderId: "SYN-7001" },
+    ]);
+    await asked.reread();
+    expect(
+      (await purchases()).find(({ id }) => id === charge.id),
+    ).toMatchObject({ orderId: null });
+  });
+
   it.each([
     ["distinct", "the answered mail"],
     ["dismissed", "the answered mail"],
@@ -608,24 +814,7 @@ describe("a mail that names an order without its total", () => {
           ),
         ).toEqual({ kind: "none" });
       if (starter === "another notice before the answer") await anotherNotice();
-      const [email] = await getDb(ctx.db)
-        .select({ id: emailTable.id })
-        .from(emailTable)
-        .where(eq(emailTable.shortcode, asked.shortcode));
-      const [link] = (
-        await readEmailPurchaseLinks(ctx.db, [email!.id], null)
-      ).get(email!.id)!;
-      await decideEmailPurchase(
-        ctx.db,
-        {
-          id: parseShortcodeFor("email", asked.shortcode),
-          purchaseId: link!.purchaseId,
-          expectedChecksum: asked.mail.rawChecksum,
-          choiceBasis: link!.choiceBasis!,
-          decision,
-        },
-        ctx.actor,
-      );
+      await answer(asked, decision);
       if (starter === "another notice after the answer") await anotherNotice();
       await asked.reread();
       const started = (await purchases()).filter(({ orderId }) => orderId);
