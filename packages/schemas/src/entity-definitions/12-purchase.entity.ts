@@ -148,6 +148,28 @@ const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
+      column: "UtilityBill.purchaseId",
+      from: "row:UtilityBill",
+      to: "purchase",
+      ownership: { kind: "column", column: "UtilityBill.vendorAccountId" },
+      toEnd: {
+        role: "metadata",
+        label: "utility bills",
+        description: "The utility bill this purchase paid.",
+      },
+      order: 12,
+      onDelete: {
+        code: "detach-utility-bill",
+        effect: "detach",
+        description: "The bill stays, as one that has no booked payment.",
+      },
+      onMerge: {
+        code: "repoint-utility-bill",
+        effect: "repoint",
+        description: "The bill names the surviving purchase as its payment.",
+      },
+    }),
+    fkEdge({
       column: "Expense.purchaseId",
       from: "expense",
       to: "purchase",

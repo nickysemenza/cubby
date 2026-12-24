@@ -136,6 +136,7 @@ import {
   photoGroupProposal,
   photoRunImage,
   projectReportDraft,
+  utilityBill,
   sourceTransactionRecord,
   healthConnection,
   coachingProgram,
@@ -1775,6 +1776,16 @@ async function seedDeletePolicyStagingRows(
         revision: 1,
         content: { lead: "Synthetic outline", phases: [] },
       });
+  const accountId = await resolve("vendorAccount", "VACCT-");
+  const purchaseId = await resolve("purchase", "PUR-");
+  if (accountId && purchaseId)
+    await getDb(db).insert(utilityBill).values({
+      vendorAccountId: accountId,
+      purchaseId,
+      statementDate: "2026-01-05",
+      amountMinor: 1000n,
+      lines: [],
+    });
 }
 
 describe("entity delete policy — declared dispositions at the DB boundary", () => {

@@ -83,7 +83,11 @@ export async function splitExpenseWorkflow(
       "purchase.split",
     );
   }
-  return { items: split.items, conservation: split.conservation };
+  return {
+    items: split.items,
+    conservation: split.conservation,
+    splitId: split.splitId,
+  };
 }
 
 async function readPurchase(context: EntityKernelContext, row: RawPurchaseOut) {
@@ -256,8 +260,15 @@ export const purchaseHandlers = implementOperationDomain(purchaseContract, {
     return result.result;
   },
   splitWithDelta: async (context, input) => {
-    const { items, conservation } = await splitExpenseWorkflow(context, input);
-    return { items: await readSplitExpenses(context, items), ...conservation };
+    const { items, conservation, splitId } = await splitExpenseWorkflow(
+      context,
+      input,
+    );
+    return {
+      items: await readSplitExpenses(context, items),
+      ...conservation,
+      splitId,
+    };
   },
   reclassifyDocument: async (context, input) =>
     readPurchase(

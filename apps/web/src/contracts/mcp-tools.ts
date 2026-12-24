@@ -336,6 +336,14 @@ export const MCP_TOOL_DESCRIPTIONS = {
     description:
       "Record or void pairwise ranking comparisons for attended outing sets and eaten recipes.",
   },
+  utility_read: {
+    description:
+      "Read utility bills by service with a check of each against the meter's daily readings. Graph the readings with plot.query `utility.*` measures.",
+  },
+  utility: {
+    description:
+      "Record daily electricity, gas and water readings, and utility bills. Use a dry run before writing.",
+  },
 } as const;
 
 const photoProposalSummary = z.object({

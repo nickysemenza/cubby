@@ -79,6 +79,28 @@ const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
+      column: "UtilityBill.vendorAccountId",
+      from: "row:UtilityBill",
+      to: "vendorAccount",
+      ownership: { kind: "column", column: "UtilityBill.vendorAccountId" },
+      toEnd: {
+        role: "metadata",
+        label: "utility bills",
+        description: "Bills issued to this account, with use by service.",
+      },
+      order: 3,
+      onDelete: {
+        code: "block-utility-bills",
+        effect: "block",
+        description: "Utility bills name the account they were issued to.",
+      },
+      onMerge: {
+        code: "repoint-utility-bills",
+        effect: "repoint",
+        description: "Utility bills move to the surviving account.",
+      },
+    }),
+    fkEdge({
       column: "Run.vendorAccountId",
       from: "run",
       to: "vendorAccount",

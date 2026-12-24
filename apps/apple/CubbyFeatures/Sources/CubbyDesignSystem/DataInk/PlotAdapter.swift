@@ -312,6 +312,9 @@ nonisolated package enum PlotAdapter {
         case .bpm: return "\(ValueFormat.count(value)) bpm"
         case .ms: return "\(ValueFormat.count(value)) ms"
         case .percent: return "\(ValueFormat.count(value, maxFractionDigits: 1))%"
+        case .kilowattHours: return "\(ValueFormat.count(value, maxFractionDigits: 1)) kWh"
+        case .therms: return "\(ValueFormat.count(value, maxFractionDigits: 1)) therms"
+        case .gallons: return "\(ValueFormat.count(value.rounded())) gal"
         case .unrecognized: return ValueFormat.count(value, maxFractionDigits: 2)
         }
     }

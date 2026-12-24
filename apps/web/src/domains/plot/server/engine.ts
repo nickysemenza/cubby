@@ -27,6 +27,7 @@ import { runEntityPlotSource } from "./sources/entity-measures";
 import { runExpensePlotSource } from "./sources/expense";
 import { runHealthPlotSource } from "./sources/health";
 import { runShipmentPlotSource } from "./sources/shipment";
+import { runUtilityPlotSource } from "./sources/utility";
 import { buildTimeSpine, computeCompareRange } from "./spine";
 import type {
   PlotSourceContext,
@@ -203,6 +204,7 @@ export async function executePlotQuery(
     shipment: runShipmentPlotSource,
     health: runHealthPlotSource,
     coaching: (ctx) => runCoachingPlotSource(ctx, deps.loadCoachingOverview),
+    utility: runUtilityPlotSource,
     ai: runAiPlotSource,
   };
 

@@ -23,7 +23,13 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { vendorAccountLabelSql } from "~/server/db/computed/vendor-account-label";
 import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { ledgerParty, purchase, run, vendorAccount } from "~/server/db/schema";
+import {
+  ledgerParty,
+  purchase,
+  run,
+  utilityBill,
+  vendorAccount,
+} from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { patchEntityRows } from "~/server/entity-kernel/repo/entity-patch";
 import {
@@ -117,6 +123,19 @@ export async function foldVendorAccountsInto(
       throw createAppError(
         "CONSTRAINT_VIOLATION",
         `Both vendor accounts ${survivor.shortcode} and ${account.shortcode} have an active import Run; finish or stop one before merging their vendors.`,
+      );
+    // `UtilityBill_account_statement_uidx`: one bill per account and date.
+    const [shared] = await tx
+      .select({ date: utilityBill.statementDate })
+      .from(utilityBill)
+      .where(inArray(utilityBill.vendorAccountId, [survivor.id, account.id]))
+      .groupBy(utilityBill.statementDate)
+      .having(sql`count(*) > 1`)
+      .limit(1);
+    if (shared)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `Vendor accounts ${survivor.shortcode} and ${account.shortcode} both have a utility bill dated ${shared.date}; correct one before merging their vendors.`,
       );
     await applyMergePolicy(tx, {
       entity: "vendorAccount",

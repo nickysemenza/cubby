@@ -97,6 +97,7 @@ export type RippleKey =
   | "place"
   | "outing"
   | "ranking"
+  | "utility"
   | "browserCompanion"
   | "problems";
 

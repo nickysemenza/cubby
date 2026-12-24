@@ -29,6 +29,7 @@ export {
 } from "./tables/field-provenance";
 export { needsYouQuestion } from "./tables/needs-you";
 export { projectReportDraft } from "./tables/project-report";
+export { utilityBill, utilityDay } from "./tables/utility";
 export { standingRule } from "./tables/standing-rules";
 import { type AiAnalysisRuntime } from "@cubby/schemas/ai";
 import {

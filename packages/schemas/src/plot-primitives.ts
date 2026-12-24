@@ -30,6 +30,9 @@ export const plotUnitSchema = z.enum([
   "steps",
   "percent",
   "usd",
+  "kilowatt_hours",
+  "therms",
+  "gallons",
 ]);
 export type PlotUnit = z.infer<typeof plotUnitSchema>;
 
@@ -78,6 +81,7 @@ export const plotSourceIdSchema = z.enum([
   "shipment",
   "health",
   "coaching",
+  "utility",
   "ai",
 ]);
 export type PlotSourceId = z.infer<typeof plotSourceIdSchema>;

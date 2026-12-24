@@ -73,6 +73,12 @@ export function plotUnitLabel(unit: PlotUnit): string {
       return "steps";
     case "percent":
       return "%";
+    case "kilowatt_hours":
+      return "kWh";
+    case "therms":
+      return "therms";
+    case "gallons":
+      return "gal";
   }
 }
 
@@ -127,6 +133,12 @@ export function formatPlotValue(
       return `${fmtNum(value, 0)} ms`;
     case "percent":
       return formatPercent(value / 100, { maximumFractionDigits: 1 });
+    case "kilowatt_hours":
+      return `${fmtNum(value, 1)} kWh`;
+    case "therms":
+      return `${fmtNum(value, 1)} therms`;
+    case "gallons":
+      return `${formatCount(Math.round(value))} gal`;
   }
 }
 
@@ -163,6 +175,11 @@ export function formatPlotAxisTick(value: number, unit: PlotUnit): string {
         : fmtNum(value, 0);
     case "percent":
       return `${fmtNum(value, 0)}%`;
+    case "kilowatt_hours":
+    case "therms":
+      return fmtNum(value, 1);
+    case "gallons":
+      return formatCount(Math.round(value));
     case "count":
       return formatCount(Math.round(value));
   }

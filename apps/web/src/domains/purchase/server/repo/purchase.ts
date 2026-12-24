@@ -258,6 +258,7 @@ import {
 } from "~/server/db/money-lock";
 import {
   entityAttachment,
+  dataExceptionRecord,
   expense,
   expenseAttribution,
   financialTransaction,
@@ -326,6 +327,7 @@ import {
   manualCancellationReceipt,
   undoManualCancellation,
 } from "./purchase-cancellation-undo";
+import { recordSplitReceipt } from "./purchase-split-receipt";
 
 /** Actual spend is always `SUM(Expense.cost)` over incurred lines, never `statedTotal`. */
 const purchaseExpenses = () =>
@@ -2852,6 +2854,8 @@ export const splitExpense = async (
   items: RawExpenseOut[];
   conservation: ReturnType<typeof splitExpenseDelta>;
   priceAffectedProductIds: ProductId[];
+  /** Names the split for `undoExpenseSplit`; null when it cannot be undone. */
+  splitId: string | null;
 }> => {
   const { attributionPolicy, parts: requestedParts } = input;
   const expenseId = await resolveOrThrow(db, "expense", input.expenseId);
@@ -2897,7 +2901,7 @@ export const splitExpense = async (
   }
 
   const chargeId = originalPreflight.purchaseId;
-  const { createdIds, priceAffectedProductIds, conservation } =
+  const { createdIds, priceAffectedProductIds, conservation, splitId } =
     await withTransaction(db, async (tx) => {
       await acquireMoneyLock(tx);
       // Use the same parent-before-line lock order as receipt replacement.
@@ -2951,6 +2955,7 @@ export const splitExpense = async (
       const [originalAttributions, sourceRefs] = await Promise.all([
         tx
           .select({
+            id: expenseAttribution.id,
             role: expenseAttribution.role,
             ledgerPartyId: expenseAttribution.ledgerPartyId,
             weight: expenseAttribution.weight,
@@ -2978,6 +2983,19 @@ export const splitExpense = async (
         throw createAppError(
           "CONSTRAINT_VIOLATION",
           "Imported Expenses cannot be split because one external source row cannot identify multiple replacement Expenses.",
+        );
+      }
+      const [offset] = await tx
+        .select({ id: expense.id })
+        .from(expense)
+        .where(
+          and(eq(expense.offsetsExpenseId, expenseId), notDeleted(expense)),
+        )
+        .limit(1);
+      if (offset || original.offsetsExpenseId !== null) {
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "This expense is one side of a cancellation. Undo the cancellation before splitting it.",
         );
       }
       if (originalAttributions.length > 0 && attributionPolicy === undefined) {
@@ -3287,6 +3305,12 @@ export const splitExpense = async (
       // own shares and source references go with it.
       await removeExpenseChildren(tx, [expenseId]);
 
+      // Removal deletes these for good, so such a split has no undo.
+      const [exception] = await tx
+        .select({ entityId: dataExceptionRecord.entityId })
+        .from(dataExceptionRecord)
+        .where(eq(dataExceptionRecord.entityId, expenseId))
+        .limit(1);
       const auditEntries: AuditEntryInput[] = [];
       await cascadeRemoval(tx, {
         entity: "expense",
@@ -3314,13 +3338,29 @@ export const splitExpense = async (
       );
 
       await logAuditEntries(tx, actor, auditEntries);
+      // A foreign split may also have rewritten the Purchase's currency facts,
+      // and undoing an unpriced one would take its parts' cost off the books.
+      const splitId =
+        splitSource || exception || original.cost === null
+          ? null
+          : await recordSplitReceipt(tx, actor, {
+              purchaseId: chargeId,
+              originalId: expenseId,
+              partIds: inserted,
+              attributionIds: originalAttributions.map(({ id }) => id),
+            });
 
       const priceAffectedProductIds = await syncChangedEffectivePrices(
         tx,
         pricesBefore,
       );
 
-      return { createdIds: inserted, priceAffectedProductIds, conservation };
+      return {
+        createdIds: inserted,
+        priceAffectedProductIds,
+        conservation,
+        splitId,
+      };
     });
 
   const created = await expenseScaffold.getByIds(db, createdIds);
@@ -3328,6 +3368,7 @@ export const splitExpense = async (
     items: created.data.map((row) => rawExpenseOut.parse(row)),
     priceAffectedProductIds,
     conservation,
+    splitId,
   };
 };
 

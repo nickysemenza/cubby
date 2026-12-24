@@ -618,6 +618,8 @@ describe("MCP catalog schemas", () => {
       "machinery.decide_cluster.questionIds",
       // A duplicate fold is a Decision receipt; the audit log names it.
       "finance.undo_duplicate_fold.reconcileId",
+      // A split has no shortcode; the split returns the id its undo takes.
+      "finance.undo_split.splitId",
       // run_now takes the same Background Work md5 handle.
       "machinery.run_now.itemId",
       // A StandingRule is a retained machinery table, not a kernel entity;

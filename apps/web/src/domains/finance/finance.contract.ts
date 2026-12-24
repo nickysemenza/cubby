@@ -5,6 +5,8 @@ import {
 import {
   duplicateFoldUndoInput,
   duplicateFoldUndoResult,
+  expenseSplitUndoInput,
+  expenseSplitUndoResult,
   financialAmountRevisionInput,
   financialAmountRevisionPreview,
   financialAmountRevisionResult,
@@ -235,6 +237,14 @@ export const financialTransactionContract = defineContract(
       input: duplicateFoldUndoInput,
       output: duplicateFoldUndoResult,
       invalidates: ["financialTransaction", "purchase", "expense"],
+    }),
+    undoSplit: mutation({
+      description:
+        "Undo one Expense split: restores the original Expense with its party shares and removes the parts, leaving the Purchase's total and bank allocations as they are. Name the original Expense, not a part, and the splitId the split returned. Refuses when any part was edited, or anything refers to a part, since the split. Refuses too when the original's project, outing or another record it names is gone. A split that returned no splitId cannot be undone. Replays an identical Undo.",
+      command: { label: "Undo split", confirmation: null },
+      input: expenseSplitUndoInput,
+      output: expenseSplitUndoResult,
+      invalidates: ["expense", "purchase"],
     }),
     sourceOptions: query({
       exposure: "view",
