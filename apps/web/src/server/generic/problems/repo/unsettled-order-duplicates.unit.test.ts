@@ -302,6 +302,36 @@ describe("buildGroupedDuplicateSettlementCandidates", () => {
     ).toEqual([]);
   });
 
+  it("offers another Vendor's charge only when one charge pays the whole amount", () => {
+    const service = {
+      vendorId: "10000000-0000-4000-8000-000000000005",
+      vendorShortcode: "VEN-FF55",
+      vendorName: "Example Pay",
+      merchantLabels: ["Robin Example"],
+    };
+    const candidates = (
+      order: Partial<DuplicateSettlementOrderInput>,
+      ...amounts: number[]
+    ) =>
+      buildGroupedDuplicateSettlementCandidates({
+        orders: [makeOrder(order)],
+        bankLumps: amounts.map((bankTotalMinor, index) =>
+          makeLump(index + 1, { ...service, bankTotalMinor }),
+        ),
+        distinctPurchasePairs: new Set(),
+      }).flatMap(({ item }) => item.candidates.map((c) => c.bankPurchaseIds));
+
+    expect(candidates({}, 4000)).toEqual([["PUR-BB22"]]);
+    // A gift card can pay a part; the service then bills exactly the rest.
+    expect(candidates({ settledMinor: 1000 }, 3000)).toEqual([["PUR-BB22"]]);
+    // Near the amount, and two charges that add up near it or exactly to it.
+    expect(candidates({}, 3999)).toEqual([]);
+    expect(candidates({}, 2500, 1600)).toEqual([]);
+    expect(candidates({}, 2500, 1500)).toEqual([]);
+    // Many small charges raise no question about an unfinished search either.
+    expect(candidates({}, 500, 501, 502, 503, 504, 505, 506, 507)).toEqual([]);
+  });
+
   it("offers a charge without a bank status only for an exact sum at the same Vendor", () => {
     const candidates = (...lumps: DuplicateSettlementBankLumpInput[]) =>
       buildGroupedDuplicateSettlementCandidates({
@@ -703,7 +733,7 @@ describe("buildGroupedDuplicateSettlementCandidates", () => {
     );
   });
 
-  it("produces identical output regardless of input bankLumps order, including cross-vendor subset overflow", () => {
+  it("produces identical output regardless of input bankLumps order, including subset overflow", () => {
     const order = makeOrder({
       vendorId: "10000000-0000-4000-8000-000000000001",
       vendorName: "Primary Retailer",
@@ -712,50 +742,26 @@ describe("buildGroupedDuplicateSettlementCandidates", () => {
     });
     const lumps = [
       makeLump(1, {
-        vendorId: "10000000-0000-4000-8000-000000000002",
-        vendorShortcode: "VEN-CC22",
-        vendorName: "Vendor One",
-        merchantLabels: ["Vendor One"],
         date: "2026-08-11",
         bankTotalMinor: 4000,
       }),
       makeLump(2, {
-        vendorId: "10000000-0000-4000-8000-000000000002",
-        vendorShortcode: "VEN-CC22",
-        vendorName: "Vendor One",
-        merchantLabels: ["Vendor One"],
         date: "2026-08-12",
         bankTotalMinor: 6000,
       }),
       makeLump(3, {
-        vendorId: "10000000-0000-4000-8000-000000000003",
-        vendorShortcode: "VEN-DD33",
-        vendorName: "Vendor Two",
-        merchantLabels: ["Vendor Two"],
         date: "2026-08-10",
         bankTotalMinor: 5000,
       }),
       makeLump(4, {
-        vendorId: "10000000-0000-4000-8000-000000000003",
-        vendorShortcode: "VEN-DD33",
-        vendorName: "Vendor Two",
-        merchantLabels: ["Vendor Two"],
         date: "2026-08-13",
         bankTotalMinor: 5000,
       }),
       makeLump(5, {
-        vendorId: "10000000-0000-4000-8000-000000000004",
-        vendorShortcode: "VEN-EE44",
-        vendorName: "Vendor Three",
-        merchantLabels: ["Vendor Three"],
         date: "2026-08-09",
         bankTotalMinor: 2500,
       }),
       makeLump(6, {
-        vendorId: "10000000-0000-4000-8000-000000000004",
-        vendorShortcode: "VEN-EE44",
-        vendorName: "Vendor Three",
-        merchantLabels: ["Vendor Three"],
         date: "2026-08-14",
         bankTotalMinor: 7500,
       }),
@@ -779,6 +785,7 @@ describe("buildGroupedDuplicateSettlementCandidates", () => {
       }));
 
     const baseline = run(lumps);
+    expect(baseline[0]?.item.subsetSearchOverflow).toBe(true);
     const reversed = run([...lumps].reverse());
     const rotated = run([
       lumps[4]!,

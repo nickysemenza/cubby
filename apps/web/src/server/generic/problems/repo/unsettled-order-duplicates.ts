@@ -195,27 +195,6 @@ function sameVendorToleranceMinor(remainingCapacityMinor: number): number {
   return Math.max(200, Math.round(Math.abs(remainingCapacityMinor) * 0.15));
 }
 
-function crossVendorToleranceMinor(
-  remainingCapacityMinor: number,
-  isDelayed: boolean,
-): number {
-  if (isDelayed) return 0;
-  return Math.min(
-    200,
-    Math.max(1, Math.round(Math.abs(remainingCapacityMinor) * 0.05)),
-  );
-}
-
-function toleranceFor(
-  remainingCapacityMinor: number,
-  vendorRelation: VendorRelation,
-  isDelayed: boolean,
-): number {
-  return vendorRelation === "cross_vendor"
-    ? crossVendorToleranceMinor(remainingCapacityMinor, isDelayed)
-    : sameVendorToleranceMinor(remainingCapacityMinor);
-}
-
 type PreparedOrder = {
   input: DuplicateSettlementOrderInput;
   compactKeys: ReadonlySet<string>;
@@ -536,18 +515,12 @@ function bankWindow(
   delayedForwardWindowDays: number,
 ) {
   const capacity = order.orderTotalMinor - order.settledMinor;
-  // All donors are positive. No single or subset can use a larger donor,
-  // including the widest tolerance across vendor relations.
+  // All donors are positive. No single or subset can use a larger donor.
   return {
     earliest: shiftPlainDate(order.date, -standardWindowDays),
     latest: shiftPlainDate(order.date, delayedForwardWindowDays),
     purchaser: order.effectivePurchaserId,
-    ceiling:
-      capacity +
-      Math.max(
-        sameVendorToleranceMinor(capacity),
-        crossVendorToleranceMinor(capacity, false),
-      ),
+    ceiling: capacity + sameVendorToleranceMinor(capacity),
   };
 }
 
@@ -618,12 +591,15 @@ function collectEligibleLumpsForOrder(
       distinctVendorPairs,
     );
     const isDelayed = dayOffset > config.standardWindowDays;
-    // Unrelated cross-Vendor charges require corroborating evidence (compatible
-    // non-null purchaser, payment card last-4/account match, or order/portal
-    // corroboration) before being offered as duplicate-settlement candidates.
+    // A payment service, marketplace or portal can bill for the store under its
+    // own name, and then bills the whole amount once. A near amount or a sum of
+    // several charges of another Vendor is a coincidence. An exact one still
+    // needs a matching purchaser, card, account or order reference.
     if (
       vendorRelation === "cross_vendor" &&
-      (lump.exactOnly || !hasCrossVendorCorroboration(preparedOrder, lump))
+      (lump.exactOnly ||
+        lump.bankTotalMinor !== order.orderTotalMinor - order.settledMinor ||
+        !hasCrossVendorCorroboration(preparedOrder, lump))
     ) {
       continue;
     }
@@ -637,56 +613,10 @@ function collectEligibleLumpsForOrder(
   return eligible;
 }
 
-function buildVendorPools(
-  eligibleLumps: readonly EligibleLump[],
-): { relation: VendorRelation; lumps: EligibleLump[] }[] {
-  const pools: { relation: VendorRelation; lumps: EligibleLump[] }[] = [];
-  const sameOrCompact = eligibleLumps.filter(
-    (lump) =>
-      lump.vendorRelation === "same_vendor" ||
-      lump.vendorRelation === "compact_name_collision",
-  );
-  if (sameOrCompact.length >= 2) {
-    pools.push({ relation: "same_vendor", lumps: sameOrCompact });
-  }
-  const crossByVendor = new Map<string, EligibleLump[]>();
-  for (const lump of eligibleLumps) {
-    if (lump.vendorRelation !== "cross_vendor") continue;
-    const group = crossByVendor.get(lump.vendorId) ?? [];
-    group.push(lump);
-    crossByVendor.set(lump.vendorId, group);
-  }
-  const crossVendors = [...crossByVendor.entries()].toSorted(([a], [b]) =>
-    a < b ? -1 : a > b ? 1 : 0,
-  );
-  for (const [, group] of crossVendors) {
-    if (group.length >= 2) {
-      pools.push({ relation: "cross_vendor", lumps: group });
-    }
-  }
-  return pools;
-}
-
-function subsetVendorRelation(picked: readonly EligibleLump[]): VendorRelation {
-  if (picked.every((item) => item.vendorRelation === "same_vendor")) {
-    return "same_vendor";
-  }
-  if (
-    picked.every(
-      (item) =>
-        item.vendorRelation === "same_vendor" ||
-        item.vendorRelation === "compact_name_collision",
-    )
-  ) {
-    return "compact_name_collision";
-  }
-  return "cross_vendor";
-}
-
 function searchPoolSubsets(
   order: DuplicateSettlementOrderInput,
   remainingCapacityMinor: number,
-  pools: readonly { relation: VendorRelation; lumps: EligibleLump[] }[],
+  lumps: readonly EligibleLump[],
   config: ResolvedDuplicateConfig,
   candidateMap: Map<
     string,
@@ -698,103 +628,100 @@ function searchPoolSubsets(
   let subsetSearchOverflow = false;
   let statesVisited = 0;
 
-  for (const pool of pools) {
-    const maxTolerance =
-      pool.relation === "cross_vendor"
-        ? crossVendorToleranceMinor(remainingCapacityMinor, false)
-        : sameVendorToleranceMinor(remainingCapacityMinor);
-    const upperBound = remainingCapacityMinor + maxTolerance;
-    const lowerBound = Math.max(0, remainingCapacityMinor - maxTolerance);
-    const filtered = pool.lumps
-      .filter((lump) => lump.bankTotalMinor < upperBound)
-      .toSorted(
-        (a, b) =>
-          Math.abs(a.dayOffsetFromOrder) - Math.abs(b.dayOffsetFromOrder) ||
-          a.bankTotalMinor - b.bankTotalMinor ||
-          a.shortcode.localeCompare(b.shortcode),
-      );
-    if (filtered.length < 2) continue;
-
-    let poolOverflowed = false;
-    let bounded = filtered;
-    if (filtered.length > config.maxSubsetPoolSize) {
-      poolOverflowed = true;
-      subsetSearchOverflow = true;
-      bounded = filtered.slice(0, config.maxSubsetPoolSize);
-    }
-
-    const searchPool = bounded.toSorted(
+  const maxTolerance = sameVendorToleranceMinor(remainingCapacityMinor);
+  const upperBound = remainingCapacityMinor + maxTolerance;
+  const lowerBound = Math.max(0, remainingCapacityMinor - maxTolerance);
+  const filtered = lumps
+    .filter(
+      (lump) =>
+        lump.vendorRelation !== "cross_vendor" &&
+        lump.bankTotalMinor < upperBound,
+    )
+    .toSorted(
       (a, b) =>
+        Math.abs(a.dayOffsetFromOrder) - Math.abs(b.dayOffsetFromOrder) ||
         a.bankTotalMinor - b.bankTotalMinor ||
         a.shortcode.localeCompare(b.shortcode),
     );
-    const suffixSum: number[] = Array.from(
-      { length: searchPool.length + 1 },
-      () => 0,
-    );
-    for (let i = searchPool.length - 1; i >= 0; i--) {
-      suffixSum[i] = suffixSum[i + 1]! + searchPool[i]!.bankTotalMinor;
+  if (filtered.length < 2) return false;
+
+  let poolOverflowed = false;
+  let bounded = filtered;
+  if (filtered.length > config.maxSubsetPoolSize) {
+    poolOverflowed = true;
+    subsetSearchOverflow = true;
+    bounded = filtered.slice(0, config.maxSubsetPoolSize);
+  }
+
+  const searchPool = bounded.toSorted(
+    (a, b) =>
+      a.bankTotalMinor - b.bankTotalMinor ||
+      a.shortcode.localeCompare(b.shortcode),
+  );
+  const suffixSum: number[] = Array.from(
+    { length: searchPool.length + 1 },
+    () => 0,
+  );
+  for (let i = searchPool.length - 1; i >= 0; i--) {
+    suffixSum[i] = suffixSum[i + 1]! + searchPool[i]!.bankTotalMinor;
+  }
+
+  const picked: EligibleLump[] = [];
+  const dfs = (startIndex: number, runningSum: number) => {
+    if (statesVisited >= config.maxSubsetStates) {
+      poolOverflowed = true;
+      subsetSearchOverflow = true;
+      return;
+    }
+    statesVisited++;
+
+    if (picked.length >= 2) {
+      const subsetTolerance = picked.some((item) => item.exactOnly)
+        ? 0
+        : maxTolerance;
+      if (Math.abs(runningSum - remainingCapacityMinor) <= subsetTolerance) {
+        const built = buildCandidate(order, remainingCapacityMinor, picked);
+        candidateMap.set(built.candidate.candidateKey, built);
+        for (const lump of picked) {
+          lumpUuidsByShortcode.set(lump.shortcode, lump.id);
+        }
+      }
     }
 
-    const picked: EligibleLump[] = [];
-    const dfs = (startIndex: number, runningSum: number) => {
+    if (picked.length >= config.maxSubsetSize) {
+      // Flag depth overflow whenever remaining candidates could still reach
+      // the target window [lowerBound, upperBound] at deeper cardinality.
+      if (
+        startIndex < searchPool.length &&
+        runningSum + searchPool[startIndex]!.bankTotalMinor <= upperBound &&
+        runningSum + suffixSum[startIndex]! >= lowerBound
+      ) {
+        poolOverflowed = true;
+        subsetSearchOverflow = true;
+      }
+      return;
+    }
+    for (let i = startIndex; i < searchPool.length; i++) {
       if (statesVisited >= config.maxSubsetStates) {
         poolOverflowed = true;
         subsetSearchOverflow = true;
         return;
       }
-      statesVisited++;
+      const next = searchPool[i]!;
+      const nextSum = runningSum + next.bankTotalMinor;
+      if (nextSum > upperBound) break;
+      picked.push(next);
+      dfs(i + 1, nextSum);
+      picked.pop();
+    }
+  };
 
-      if (picked.length >= 2) {
-        const subsetDelayed = picked.some((item) => item.isDelayed);
-        const subsetRelation = subsetVendorRelation(picked);
-        const subsetTolerance = picked.some((item) => item.exactOnly)
-          ? 0
-          : toleranceFor(remainingCapacityMinor, subsetRelation, subsetDelayed);
-        if (Math.abs(runningSum - remainingCapacityMinor) <= subsetTolerance) {
-          const built = buildCandidate(order, remainingCapacityMinor, picked);
-          candidateMap.set(built.candidate.candidateKey, built);
-          for (const lump of picked) {
-            lumpUuidsByShortcode.set(lump.shortcode, lump.id);
-          }
-        }
-      }
+  dfs(0, 0);
 
-      if (picked.length >= config.maxSubsetSize) {
-        // Flag depth overflow whenever remaining candidates could still reach
-        // the target window [lowerBound, upperBound] at deeper cardinality.
-        if (
-          startIndex < searchPool.length &&
-          runningSum + searchPool[startIndex]!.bankTotalMinor <= upperBound &&
-          runningSum + suffixSum[startIndex]! >= lowerBound
-        ) {
-          poolOverflowed = true;
-          subsetSearchOverflow = true;
-        }
-        return;
-      }
-      for (let i = startIndex; i < searchPool.length; i++) {
-        if (statesVisited >= config.maxSubsetStates) {
-          poolOverflowed = true;
-          subsetSearchOverflow = true;
-          return;
-        }
-        const next = searchPool[i]!;
-        const nextSum = runningSum + next.bankTotalMinor;
-        if (nextSum > upperBound) break;
-        picked.push(next);
-        dfs(i + 1, nextSum);
-        picked.pop();
-      }
-    };
-
-    dfs(0, 0);
-
-    if (poolOverflowed) {
-      for (const lump of filtered) {
-        overflowLumpById.set(lump.id, lump);
-        lumpUuidsByShortcode.set(lump.shortcode, lump.id);
-      }
+  if (poolOverflowed) {
+    for (const lump of filtered) {
+      overflowLumpById.set(lump.id, lump);
+      lumpUuidsByShortcode.set(lump.shortcode, lump.id);
     }
   }
 
@@ -947,13 +874,10 @@ export function buildGroupedDuplicateSettlementCandidates(
     const overflowLumpById = new Map<string, EligibleLump>();
 
     for (const lump of eligibleLumps) {
-      const tolerance = lump.exactOnly
-        ? 0
-        : toleranceFor(
-            remainingCapacityMinor,
-            lump.vendorRelation,
-            lump.isDelayed,
-          );
+      const tolerance =
+        lump.exactOnly || lump.vendorRelation === "cross_vendor"
+          ? 0
+          : sameVendorToleranceMinor(remainingCapacityMinor);
       if (Math.abs(lump.bankTotalMinor - remainingCapacityMinor) <= tolerance) {
         const built = buildCandidate(order, remainingCapacityMinor, [lump]);
         candidateMap.set(built.candidate.candidateKey, built);
@@ -964,7 +888,7 @@ export function buildGroupedDuplicateSettlementCandidates(
     let subsetSearchOverflow = searchPoolSubsets(
       order,
       remainingCapacityMinor,
-      buildVendorPools(eligibleLumps),
+      eligibleLumps,
       config,
       candidateMap,
       lumpUuidsByShortcode,
