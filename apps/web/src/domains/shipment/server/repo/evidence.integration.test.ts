@@ -3235,7 +3235,7 @@ describe("Shipment retained evidence", () => {
           orderId: "SYN-CHUNK-7",
         }),
       );
-    expect(await convergeShipmentsPage(ctx.db, null)).toBeNull();
+    expect((await convergeShipmentsPage(ctx.db, null)).after).toBeNull();
     const rows = await getDb(ctx.db)
       .select({ purchaseId: shipment.purchaseId })
       .from(shipment)

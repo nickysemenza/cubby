@@ -42,7 +42,6 @@ export const memberStartedSince = (at: SQL, member: SQL, store: SQL) =>
 export type StoppedAccountScope = {
   accountId: SQL | string;
   ledgerPartyId?: SQL | string;
-  vendorId?: SQL | string;
 };
 
 /**
@@ -62,7 +61,8 @@ export type StoppedAccountScope = {
  * missing photo is worth less than the next order.
  *
  * Pass `scope` when asking about a single account so Postgres narrows to that
- * account, member, and store before probing `BrowserAgentCommand` and `Run`.
+ * account and member before probing `BrowserAgentCommand` and `Run`. A caller's
+ * store may be stale after a merge, and would hide the account's stop.
  */
 export const stoppedAccounts = (
   forListings = false,
@@ -86,7 +86,6 @@ export const stoppedAccounts = (
     WHERE ${notDeleted("account")}
       ${scope ? sql`AND account.id = ${scope.accountId}` : sql``}
       ${scope?.ledgerPartyId ? sql`AND account."ledgerPartyId" = ${scope.ledgerPartyId}` : sql``}
-      ${scope?.vendorId ? sql`AND account."vendorId" = ${scope.vendorId}` : sql``}
   ),
   candidate_stops AS (
     SELECT

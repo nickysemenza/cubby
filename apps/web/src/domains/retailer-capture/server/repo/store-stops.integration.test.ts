@@ -675,10 +675,7 @@ describe("store-stops old-versus-new parity and buffer reduction", () => {
               ledgerPartyId: item.member.id,
             },
           },
-          {
-            vendorAccountId: item.account.id,
-            vendorId: item.store.id,
-          },
+          { vendorAccountId: item.account.id },
           forListings,
         );
         expect(
@@ -827,7 +824,6 @@ describe("store-stops old-versus-new parity and buffer reduction", () => {
         AND NOT EXISTS (SELECT 1 FROM ${stoppedAccounts(false, {
           accountId: accountA.id,
           ledgerPartyId: memberA.id,
-          vendorId: storeA.id,
         })} stopped)
     `;
 

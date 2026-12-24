@@ -563,6 +563,23 @@ describe("derived sweeps by ID", () => {
       expect(ids.map((id) => stored.get(id))).toEqual([100, 100, 100, 100]);
     });
 
+    it("fail once a single record is too slow, and keep its request", async () => {
+      const item = await project("slow");
+      await settle();
+      await requestTargetSweep(ctx.db, ROLLUPS, undefined, [item.id]);
+      const requested = await latestSweepMarker(ctx.db, ROLLUPS);
+      await expect(
+        sweepDerivedTargetPage(
+          ctx.db,
+          interrupted(async () => stall()),
+          ROLLUPS,
+          { latePages: 20 },
+        ),
+      ).rejects.toThrow("took over");
+      vi.restoreAllMocks();
+      expect(await latestSweepMarker(ctx.db, ROLLUPS)).toBe(requested);
+    });
+
     it("publish nothing through a sink either", async () => {
       await insertFieldsFixture(ctx.db, "expense", {
         name: "Synthetic late line",

@@ -761,11 +761,13 @@ export async function convergeDeliveredOrderMail(
  * Links them through the one authoritative linker without recording any
  * delivered order mail, so multi-package orders finish linking across the
  * whole keyset before `convergeShipmentDeliveriesPage` evaluates `sole_open`.
+ * `linked` says this page joined a Shipment: a package can resolve through a
+ * linked sibling, so the caller walks the keyset again until a walk links none.
  */
 export async function convergeShipmentsPage(
   db: Database,
   after: ShipmentId | null,
-) {
+): Promise<{ after: ShipmentId | null; linked: boolean }> {
   const size = 50;
   // Page unlinked, unreviewed live Shipments by primary key (`Shipment_pkey`),
   // reading one extra row so end-of-list is exact even when a page links zero
@@ -786,6 +788,7 @@ export async function convergeShipmentsPage(
   const hasMore = rows.length > size;
   const page = hasMore ? rows.slice(0, size) : rows;
   const unlinkedIds = page.map((row) => row.id);
+  let linked = false;
   for (let start = 0; start < unlinkedIds.length; start += CONVERGE_CHUNK) {
     const chunk = unlinkedIds.slice(start, start + CONVERGE_CHUNK);
     const matched = await preflightUnlinkedShipments(db, chunk);
@@ -793,12 +796,13 @@ export async function convergeShipmentsPage(
     await withMoneyLock(
       db,
       async (tx) => {
-        await convergeUnlinkedShipments(tx, matched);
+        const joined = await convergeUnlinkedShipments(tx, matched);
+        if (joined.length) linked = true;
       },
       { label: "shipment.converge_unlinked" },
     );
   }
-  return hasMore ? page.at(-1)!.id : null;
+  return { after: hasMore ? page.at(-1)!.id : null, linked };
 }
 
 /**

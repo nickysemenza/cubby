@@ -2,7 +2,6 @@ import { entitySchema } from "@cubby/schemas/entity";
 import {
   parseShortcodeFor,
   type LedgerPartyId,
-  type ShortcodeFor,
 } from "@cubby/schemas/identifiers";
 import { emailStatus } from "@cubby/schemas/mailbox-research";
 import { runPurpose, runStatus, runTrigger } from "@cubby/schemas/run-fields";
@@ -575,6 +574,8 @@ describe("purchase discovery sweep", () => {
     orderId: string;
     trackingPrefix: string;
     checksumChar: string;
+    /** The Purchase has no order number: pkgA links by its checkout, pkgB only through pkgA. */
+    chained?: boolean;
   }) => {
     const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
     const db = getDb(ctx.db);
@@ -588,20 +589,14 @@ describe("purchase discovery sweep", () => {
           })
         : null;
 
-    const total = scenario.prefixCount + 2;
-    const pool: Array<{
-      id: typeof shipment.$inferSelect.id;
-      shortcode: ShortcodeFor<"shipment">;
-    }> = [];
+    const total = scenario.prefixCount + (scenario.chained ? 0 : 2);
+    const pool: Array<{ id: typeof shipment.$inferSelect.id }> = [];
     for (let i = 0; i < total; i += 1) {
       const row = await insert(ctx.db, "shipment", {
         name: `Synthetic split pool ${i + 1}`,
         purpose: "incoming",
       });
-      pool.push({
-        id: row.id,
-        shortcode: parseShortcodeFor("shipment", row.shortcode),
-      });
+      pool.push({ id: row.id });
     }
     pool.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
@@ -619,40 +614,36 @@ describe("purchase discovery sweep", () => {
       }
     }
 
-    const pkgA = pool[scenario.prefixCount]!;
-    const pkgB = pool[scenario.prefixCount + 1]!;
-    for (const [label, pkg] of [
-      ["A", pkgA],
-      ["B", pkgB],
-    ] as const) {
-      const tracking = `${scenario.trackingPrefix}-${label}`;
-      await recordShipmentEvidence(
+    let [pkgA, pkgB] = pool.slice(scenario.prefixCount);
+    if (scenario.chained) {
+      const { shipmentIds } = await recordShipmentEvidence(
         ctx.db,
         {
           source: {
             kind: "tracking_page",
-            url: `https://carrier.example/track/${tracking}`,
-            externalKey: tracking,
+            url: "https://carrier.example/track/synthetic",
+            externalKey: "synthetic-chained",
             capturedAt: "2026-07-01T12:00:00Z",
-            content: `Tracking ${tracking} in transit`,
+            content: "Two synthetic parcels in transit",
           },
           purchaseId: null,
-          shipments: [
-            {
-              shipmentId: pkg.shortcode,
+          shipments: ["A", "B"].map((label) => {
+            const tracking = `${scenario.trackingPrefix}-${label}`;
+            return {
+              shipmentId: null,
               sourceShipmentKey: tracking,
               distinctPackageEvidence: null,
               carrierId: null,
               carrierName: "Synthetic Parcel Carrier",
               trackingNumber: tracking,
               extraTrackingNumbers: [],
-              purpose: "incoming",
+              purpose: "incoming" as const,
               observations: [
                 {
                   sourceEventKey: `${tracking}:transit`,
-                  kind: "in_transit",
-                  time: { kind: "date", value: "2026-07-01" },
-                  timeBasis: "stated_event",
+                  kind: "in_transit" as const,
+                  time: { kind: "date" as const, value: "2026-07-01" },
+                  timeBasis: "stated_event" as const,
                   rawStatus: "In transit",
                   location: null,
                   carrierId: null,
@@ -660,23 +651,57 @@ describe("purchase discovery sweep", () => {
                   trackingNumber: tracking,
                 },
               ],
-            },
-          ],
+            };
+          }),
         },
         ctx.actor,
       );
-      await db
-        .update(shipment)
-        .set({ orderId: scenario.orderId })
-        .where(eq(shipment.id, pkg.id));
+      [pkgA, pkgB] = await db
+        .select({ id: shipment.id })
+        .from(shipment)
+        .where(inArray(shipment.shortcode, shipmentIds))
+        .orderBy(shipment.trackingNumber);
     }
+    if (!pkgA || !pkgB) throw new Error("Expected two packages");
+    await db
+      .update(shipment)
+      .set({ orderId: scenario.orderId })
+      .where(inArray(shipment.id, [pkgA.id, pkgB.id]));
 
     const order = await insert(ctx.db, "purchase", {
       vendorId: vendor.id,
       purchaserOverrideId: party.id,
-      orderId: scenario.orderId,
+      orderId: scenario.chained ? null : scenario.orderId,
       date: "2026-07-01",
     });
+    if (scenario.chained) {
+      const checkout = await insert(ctx.db, "shopOrder", {
+        ledgerPartyId: party.id,
+        vendorId: vendor.id,
+        shopOrderId: `${scenario.orderId.toLowerCase()}-checkout`,
+        source: "email",
+        displayName: "Synthetic checkout",
+        placedAt: new Date("2026-07-01T12:00:00Z"),
+        total: 1_000n,
+        currency: "USD",
+        rawPayload: {},
+        linkedPurchaseId: order.id,
+      });
+      // Only pkgA's own capture names the checkout.
+      await db.execute(sql`
+        WITH copied AS (
+          INSERT INTO "ShipmentSourceCapture"
+            (id, "sourceKey", checksum, source, "shopOrderId", "actorUserId")
+          SELECT gen_random_uuid(), 'synthetic-checkout', checksum, source,
+            ${checkout.id}::uuid, "actorUserId"
+          FROM "ShipmentSourceCapture"
+          RETURNING id
+        )
+        INSERT INTO "ShipmentObservationCapture"
+          (id, "observationId", "captureId", "firstSeenAt", "lastSeenAt")
+        SELECT gen_random_uuid(), seen.id, copied.id, now(), now() FROM "ShipmentObservation" seen, copied
+        WHERE seen."shipmentId" = ${pkgA.id}::uuid`);
+    }
     const delivered = await retainedMailFixture(ctx.db, {
       ledgerPartyId: party.id,
       vendorId: vendor.id,
@@ -754,6 +779,20 @@ describe("purchase discovery sweep", () => {
       orderId: "SYN-SPLIT-UNLINKED-1",
       trackingPrefix: "SYN-SPLIT-UNL",
       checksumChar: "f",
+    });
+    expect(res.pkgAPurchaseId).toBe(res.orderId);
+    expect(res.pkgBPurchaseId).toBe(res.orderId);
+    expect(res.deliveredObs).toEqual([]);
+  });
+
+  it("links a package that resolves only through its sibling before evaluating delivered mail", async () => {
+    const res = await runSplitPackageSweep({
+      prefixCount: 0,
+      prefixKind: "unlinked",
+      orderId: "SYN-SPLIT-CHAINED-1",
+      trackingPrefix: "SYN-SPLIT-CHN",
+      checksumChar: "a",
+      chained: true,
     });
     expect(res.pkgAPurchaseId).toBe(res.orderId);
     expect(res.pkgBPurchaseId).toBe(res.orderId);
