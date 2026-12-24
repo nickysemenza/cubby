@@ -38,6 +38,7 @@ import {
   shipmentTimeBasis,
 } from "@cubby/schemas/shipment-evidence";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
+import { feedbackAuthority } from "@cubby/schemas/suggestion";
 import { tradeSchema } from "@cubby/schemas/task-fields";
 import {
   allocateProportionalMinor,
@@ -67,7 +68,10 @@ import {
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
-import { emailLinkDecisionsForPurchasesSql } from "~/domains/email/server/repo/email-decision-sql";
+import {
+  emailLinkDecisionsForEmailsSql,
+  emailLinkDecisionsForPurchasesSql,
+} from "~/domains/email/server/repo/email-decision-sql";
 import { readExactOrderLinkCandidates } from "~/domains/email/server/repo/email-purchase-links";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { validateProductPolicy } from "~/domains/expense/server/repo/inheritance-validation";
@@ -219,6 +223,7 @@ import { resolveCanonicalEntityId } from "~/domains/purchase-money/server/repo/c
 import { reclaimableLineRecords } from "~/domains/purchase-money/server/repo/deleted-purchase-reimport";
 import { loadCreditClaimDates } from "~/domains/purchase-money/server/repo/expense-claim-dates";
 import {
+  decisionActor,
   DUPLICATE_FOLD_FIELD,
   ITEMIZATION_UNDONE,
   matchUndoneOrder,
@@ -908,6 +913,64 @@ export async function loadDistinctPurchaseIds(
 ): Promise<Set<string>> {
   const { distinctIds } = await loadPurchaseIdentityDecisions(tx, subjects);
   return distinctIds;
+}
+
+/** Store that an order's Purchase is none of these. False when all were. */
+export async function keepApart(
+  tx: Database,
+  actor: ActorContext,
+  id: PurchaseId,
+  named: Iterable<PurchaseId>,
+) {
+  const stored = await loadDistinctPurchaseIds(tx, [`purchase:${id}`]);
+  const apart = [...new Set(named)].filter(
+    (other) => other !== id && !stored.has(other),
+  );
+  if (!apart.length) return false;
+  await repositoryQueries(tx)
+    .insert(decision)
+    .values(
+      apart.map((another) => {
+        const [subject, other] = [
+          `purchase:${another}`,
+          `purchase:${id}`,
+        ].toSorted();
+        return {
+          channel: "identity" as const,
+          kind: "distinct" as const,
+          subject: subject!,
+          slot: other!,
+          ...decisionActor(actor),
+          other: other!,
+        };
+      }),
+    );
+  return true;
+}
+
+/** Keep an order apart from every charge a member refused on an Email that
+ * prints its number. Read when a started order gets its first total, so the
+ * answer counts whether it came before or after a notice started the order. */
+async function keepRefusedChargesApart(
+  tx: Database,
+  actor: ActorContext,
+  { id, orderId }: Pick<typeof purchase.$inferSelect, "id" | "orderId">,
+) {
+  if (!orderId) return;
+  const mails = sql`ARRAY(SELECT e.id FROM "Email" e WHERE ${notDeleted("e")}
+    AND jsonb_typeof(e."orderKeys") = 'array' AND e."orderKeys" ? ${normalizeOrderKey(orderId)})`;
+  const { rows } = await repositoryQueries(tx).execute<{ id: string }>(sql`
+    SELECT DISTINCT refused."purchaseId" AS id
+    FROM ${emailLinkDecisionsForEmailsSql(mails)} refused
+    JOIN "Email" mail ON mail.id = refused."emailId" AND mail.checksum = refused."evidenceChecksum"
+    WHERE refused.active AND refused.authority = ${feedbackAuthority.enum.member}
+      AND refused.decision <> ${emailPurchaseLinkState.enum.linked}`);
+  await keepApart(
+    tx,
+    actor,
+    id,
+    rows.map((row) => parseEntityId("purchase", row.id)),
+  );
 }
 
 /** What a member may choose for a placeholder that its items can take over. */
@@ -15109,6 +15172,7 @@ async function handleZeroExpenseExistingOrderPurchase(
     orderTotalMinor,
     actor,
   } = input;
+  await keepRefusedChargesApart(tx, actor, existingRow);
   const settledMinor = sumMinor(existingAllocs.map((a) => a.amountMinor));
   if (!booking.policy.unpriced && booking.lines.length > 0) {
     const conservation = checkLumpReplacementConservation({

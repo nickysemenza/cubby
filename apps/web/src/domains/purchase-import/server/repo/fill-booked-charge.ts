@@ -24,10 +24,7 @@ import { bareWord } from "~/domains/purchase-import/server/policy/mail-order-pro
 import { readCompleteMail } from "~/domains/purchase-import/server/repo/gmail/read-content";
 import { isOpenTotal } from "~/domains/purchase-money/server/policy/import-plan";
 import { acceptedOrdersBoundTo } from "~/domains/purchase-money/server/repo/accepted-order-read";
-import {
-  decisionActor,
-  releaseUndoneOrder,
-} from "~/domains/purchase-money/server/repo/itemization-undo";
+import { releaseUndoneOrder } from "~/domains/purchase-money/server/repo/itemization-undo";
 import { joinedCharge } from "~/domains/purchase-money/server/repo/open-order-charge";
 import { orderEventKey } from "~/domains/purchase-money/server/repo/order-evidence";
 import {
@@ -43,8 +40,8 @@ import {
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import {
   AGGREGATE_TRANSFER,
+  keepApart,
   loadCarriedChoices,
-  loadDistinctPurchaseIds,
   openGroupedDuplicateSettlementReview,
 } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import {
@@ -69,7 +66,6 @@ import {
   purchase,
   sourceOrderObservation,
 } from "~/server/db/schema";
-import { decision } from "~/server/db/tables/field-provenance";
 import { AppError, createAppError } from "~/server/errors/app-error";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 import { resolveShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -322,39 +318,6 @@ async function booksCost(tx: Database, ids: readonly string[]) {
     )
     .limit(1);
   return cost !== undefined;
-}
-
-/** Store that an order's Purchase is none of these. False when all were. */
-export async function keepApart(
-  tx: Database,
-  actor: ActorContext,
-  id: PurchaseId,
-  named: Iterable<PurchaseId>,
-) {
-  const stored = await loadDistinctPurchaseIds(tx, [`purchase:${id}`]);
-  const apart = [...new Set(named)].filter(
-    (other) => other !== id && !stored.has(other),
-  );
-  if (!apart.length) return false;
-  await repositoryQueries(tx)
-    .insert(decision)
-    .values(
-      apart.map((another) => {
-        const [subject, other] = [
-          `purchase:${another}`,
-          `purchase:${id}`,
-        ].toSorted();
-        return {
-          channel: "identity" as const,
-          kind: "distinct" as const,
-          subject: subject!,
-          slot: other!,
-          ...decisionActor(actor),
-          other: other!,
-        };
-      }),
-    );
-  return true;
 }
 
 /**

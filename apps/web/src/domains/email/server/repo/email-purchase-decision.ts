@@ -632,7 +632,7 @@ const isAnotherMembers = (emailId: string) =>
 async function memberTargets(
   db: Database,
   mail: MailLinkEvidence,
-  decided: EmailPurchaseDecisionInput["decision"],
+  decided: "linked" | "distinct",
 ) {
   if (!mail.emailId || !mail.rawChecksum) return new Map<PurchaseId, string>();
   const links = emailLinkDecisionsReadForEmail(sql`${mail.emailId}::uuid`);
@@ -659,15 +659,6 @@ async function memberTargets(
 
 const memberDistinctTargets = (db: Database, mail: MailLinkEvidence) =>
   memberTargets(db, mail, "distinct");
-
-/** Every Purchase a member said this Email is not about, in either way. */
-export const memberRefusedTargets = async (
-  db: Database,
-  mail: MailLinkEvidence,
-) => [
-  ...(await memberDistinctTargets(db, mail)).keys(),
-  ...(await memberTargets(db, mail, "dismissed")).keys(),
-];
 
 /** The one Purchase a member linked this Email to. */
 export async function memberChosenCharge(db: Database, mail: MailLinkEvidence) {

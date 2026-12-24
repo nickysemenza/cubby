@@ -39,6 +39,7 @@ import {
   shipment,
 } from "~/server/db/schema";
 
+import { claimMailImportWork } from "./mail-import-claim";
 import { resolveMail } from "./mail-tool";
 import {
   bookedChargeFixture,
@@ -89,9 +90,9 @@ describe("a mail that names an order without its total", () => {
       });
       return read(mail, prepare);
     };
-    const read = async (
+    /** Give the mail to a running import. */
+    const admit = async (
       mail: Awaited<ReturnType<typeof retainedMailFixture>>,
-      prepare?: Parameters<typeof arrive>[3],
     ) => {
       const run = await insertWithShortcode(ctx.db, "run", {
         purpose: "mail_import",
@@ -112,9 +113,19 @@ describe("a mail that names an order without its total", () => {
       });
       await getDb(ctx.db)
         .update(emailTable)
-        .set({ runId: run.id, status: "researching" })
+        .set({
+          runId: run.id,
+          status: "researching",
+          classificationStage: "decision",
+        })
         .where(eq(emailTable.orderMailId, mail.id));
-      const pi: ActorContext = { ...ctx.actor, runId: run.id };
+      return run.id;
+    };
+    const read = async (
+      mail: Awaited<ReturnType<typeof retainedMailFixture>>,
+      prepare?: Parameters<typeof arrive>[3],
+    ) => {
+      const pi: ActorContext = { ...ctx.actor, runId: await admit(mail) };
       await prepare?.(mail, pi);
       const out = await resolveMail(
         ctx.db,
@@ -203,7 +214,19 @@ describe("a mail that names an order without its total", () => {
       });
       return committed.items[0];
     };
-    return { party, vendor, arrive, confirm };
+    /** The claim rule settles this mail before Pi reads it. */
+    const claim = async (subject: string, bodyText: string) => {
+      const key = `synthetic-${++sent}`;
+      const mail = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        messageId: key,
+        subject,
+        checksum: await sha256Hex(key),
+        bodyText,
+      });
+      return claimMailImportWork(ctx.db, await admit(mail));
+    };
+    return { party, vendor, arrive, claim, confirm };
   }
 
   const purchases = () =>
@@ -421,9 +444,16 @@ describe("a mail that names an order without its total", () => {
     expect(await purchases()).toEqual(alone);
   });
 
-  it.each(["distinct", "dismissed"] as const)(
-    "keeps the order apart from a charge its member marked %s",
-    async (decision) => {
+  it.each([
+    ["distinct", "the answered mail"],
+    ["dismissed", "the answered mail"],
+    ["distinct", "another notice before the answer"],
+    ["dismissed", "another notice before the answer"],
+    ["distinct", "another notice after the answer"],
+    ["dismissed", "another notice after the answer"],
+  ] as const)(
+    "keeps the order apart from a charge its member marked %s, started by %s",
+    async (decision, starter) => {
       const w = await world();
       const charge = await bookedChargeFixture(ctx.db, ctx.actor, {
         party: w.party,
@@ -432,6 +462,14 @@ describe("a mail that names an order without its total", () => {
         date: "2026-09-19",
       });
       const asked = await w.arrive(shipped, "Order #SYN-7001");
+      const anotherNotice = async () =>
+        expect(
+          await w.claim(
+            "Your order SYN-7001 was delivered",
+            "Order #SYN-7001. Tracking number: 1Z999AA10123456791",
+          ),
+        ).toEqual({ kind: "none" });
+      if (starter === "another notice before the answer") await anotherNotice();
       const [email] = await getDb(ctx.db)
         .select({ id: emailTable.id })
         .from(emailTable)
@@ -450,12 +488,14 @@ describe("a mail that names an order without its total", () => {
         },
         ctx.actor,
       );
-      const started = await asked.reread();
-      expect(started.purchaseIds).toHaveLength(1);
+      if (starter === "another notice after the answer") await anotherNotice();
+      await asked.reread();
+      const started = (await purchases()).filter(({ orderId }) => orderId);
+      expect(started).toHaveLength(1);
 
       expect(await w.confirm()).toMatchObject({
         outcome: "updated",
-        purchaseId: started.purchaseIds[0],
+        purchaseId: started[0]!.shortcode,
       });
       expect(await convergeFinanceDuplicatesPage(ctx.db)).toMatchObject({
         merged: 0,
