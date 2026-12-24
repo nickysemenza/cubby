@@ -5,7 +5,7 @@ import {
   type RunId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
-import { and, eq, inArray, isNull, notExists, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, notExists, sql } from "drizzle-orm";
 
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
@@ -156,6 +156,25 @@ async function bareCharges(tx: Database, ids: readonly PurchaseId[]) {
   return new Set(rows.map(({ id }) => id));
 }
 
+/** Whether settlement booked a cost above zero on any of these. */
+async function booksCost(tx: Database, ids: readonly string[]) {
+  const [cost] = await repositoryQueries(tx)
+    .select({ id: expense.id })
+    .from(expense)
+    .where(
+      and(
+        inArray(
+          expense.id,
+          ids.map((id) => parseEntityId("expense", id)),
+        ),
+        gt(expense.cost, 0n),
+        notDeleted(expense),
+      ),
+    )
+    .limit(1);
+  return cost !== undefined;
+}
+
 /**
  * A mail order fills a booked charge only when review chose it. Read what the
  * chosen charges hold before settlement. The returned step proves each order
@@ -210,13 +229,11 @@ export async function beginMailSettlement(
           "ORDER_IDENTITY_CANDIDATE",
           `The target is one booked charge, and this Email does not prove enough to fill it. Nothing was imported. Leave the Email unresolved and ask the member. Linking it would not book its items.`,
         );
-      const { candidate } = observations[at]!.extraction;
       if (
-        isReversal(candidate) &&
+        isReversal(observations[at]!.extraction.candidate) &&
         result &&
         "createdExpenseIds" in result &&
-        result.createdExpenseIds.length &&
-        !candidate?.lines.every(({ amount }) => amount !== null && amount <= 0)
+        (await booksCost(tx, result.createdExpenseIds))
       )
         throw createAppError(
           "ORDER_IDENTITY_CANDIDATE",
