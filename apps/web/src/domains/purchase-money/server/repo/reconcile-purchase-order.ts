@@ -94,6 +94,7 @@ import {
   purchaseSettlementDirection,
 } from "~/domains/financial-transaction/server/policy/settlement-direction";
 import {
+  countsAsPosted,
   isOldObserved,
   POSTING_WINDOW_DAYS,
 } from "~/domains/financial-transaction/server/policy/settlement-window";
@@ -4224,7 +4225,8 @@ async function tryRouteUniqueBankMatchThroughMultiLegPlanner(
 }
 
 const GROUPED_DUPLICATE_DEDUPE_PREFIX = "settlement:order-duplicates:";
-const GROUPED_DUPLICATE_RECONCILE_SLOT_PREFIX = "grouped-duplicate-reconcile:";
+export const DUPLICATE_FOLD_FIELD = "grouped-duplicate-reconcile";
+const GROUPED_DUPLICATE_RECONCILE_SLOT_PREFIX = `${DUPLICATE_FOLD_FIELD}:`;
 
 export const groupedDuplicateDedupeKey = (
   orderPurchaseId: string,
@@ -5455,7 +5457,7 @@ export async function applyGroupedDuplicateSettlementReconcile(
         !linkedTx ||
         linkedTx.deletedAt !== null ||
         accountDeletedById.get(linkedTx.accountId) !== false ||
-        linkedTx.status !== "posted" ||
+        !countsAsPosted(linkedTx) ||
         linkedTx.kind !== "purchase" ||
         linkedTx.ledgerTransferId !== null ||
         linkedTx.amount <= 0n ||
@@ -5848,7 +5850,7 @@ export async function applyGroupedDuplicateSettlementReconcile(
           channel: "assignment",
           subject: `purchase:${orderId}`,
           slot: `${GROUPED_DUPLICATE_RECONCILE_SLOT_PREFIX}${reconcileId}`,
-          field: "grouped-duplicate-reconcile",
+          field: DUPLICATE_FOLD_FIELD,
           kind: "set",
           value: receipt,
           other: null,
@@ -6186,7 +6188,7 @@ export async function undoGroupedDuplicateSettlementReconcile(
         channel: "assignment",
         subject: `purchase:${orderId}`,
         slot,
-        field: "grouped-duplicate-reconcile",
+        field: DUPLICATE_FOLD_FIELD,
         kind: "none",
         value: {
           reconcileId: receipt.reconcileId,

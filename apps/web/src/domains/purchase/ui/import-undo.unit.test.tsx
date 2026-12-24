@@ -23,6 +23,7 @@ it("shows the exact impact and only removes the original booking on confirmation
             totalMinor: "1234",
           },
           repairWrites: [],
+          duplicateFold: null,
         },
       };
     if (operation !== "run.undoPrepared")
@@ -69,6 +70,7 @@ it("reuses the cached preview across remounts and refetches immediately on purch
               }
             : null,
           repairWrites: [],
+          duplicateFold: null,
         },
       };
     }
@@ -115,6 +117,7 @@ it.each([
         ok: true,
         data: {
           receiptImport: null,
+          duplicateFold: null,
           repairWrites:
             calls.length && !refusal
               ? []
@@ -157,6 +160,47 @@ it.each([
     );
     expect(screen.queryByText("Undo billing details")).toBeNull();
     expect(calls).toEqual([at]);
+  } finally {
+    restore();
+    harness.dispose();
+  }
+});
+
+it("separates a duplicate match only after confirmation", async () => {
+  const harness = createBrowserTestHarness();
+  const reconcileId = "3f0e6c1a-6a55-4c39-9c4e-0d6a2b1f7e88";
+  const calls: unknown[] = [];
+  const restore = overrideOperationDispatch(async (operation, input) => {
+    if (operation === "run.importUndoPreview")
+      return {
+        ok: true,
+        data: {
+          receiptImport: null,
+          repairWrites: [],
+          duplicateFold: calls.length ? null : reconcileId,
+        },
+      };
+    if (operation !== "financialTransaction.undoDuplicateFold")
+      throw new Error(`Unexpected operation: ${operation}`);
+    calls.push(input);
+    return {
+      ok: true,
+      data: {
+        purchaseId: "PUR-4K7M",
+        restoredPurchaseIds: ["PUR-5K7M"],
+        replayed: false,
+      },
+    };
+  });
+  try {
+    render(<ImportUndo id="PUR-4K7M" />, { wrapper: harness.wrapper });
+    fireEvent.click(await screen.findByText("Undo duplicate match"));
+    expect(calls).toEqual([]);
+    fireEvent.click(screen.getByText("Separate charges"));
+    await waitFor(() =>
+      expect(screen.queryByText("Separate charges")).toBeNull(),
+    );
+    expect(calls).toEqual([{ purchaseId: "PUR-4K7M", reconcileId }]);
   } finally {
     restore();
     harness.dispose();

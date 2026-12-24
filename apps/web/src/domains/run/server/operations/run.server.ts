@@ -16,6 +16,7 @@ import {
   previewImportUndo,
   undoImport,
 } from "~/domains/purchase-import/server/repo/undo-import";
+import { readLiveDuplicateFold } from "~/domains/purchase-money/server/repo/duplicate-fold";
 import { previewReceiptNumber } from "~/domains/purchase/server/repo/order-number-correction";
 import {
   loadActivePurchaseRepairRun,
@@ -741,11 +742,12 @@ export const runHandlers = implementOperationDomain(runContract, {
   },
   importUndoPreview: async ({ db, ...context }, { purchaseId }) => {
     const { id } = await memberParty({ db, ...context });
-    const [receiptImport, repairWrites] = await Promise.all([
+    const [receiptImport, repairWrites, duplicateFold] = await Promise.all([
       previewImportUndo(db, context.actorContext, id, purchaseId),
       readUndoableWrites(db, id, purchaseId),
+      readLiveDuplicateFold(db, purchaseId),
     ]);
-    return { receiptImport, repairWrites };
+    return { receiptImport, repairWrites, duplicateFold };
   },
   undoPrepared: async (context, input) =>
     undoImport(

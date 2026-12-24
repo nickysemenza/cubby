@@ -648,6 +648,8 @@ export const runContract = defineContract(
           .nullable(),
         /** Single changes to it, each undone by undoRepairWrite. */
         repairWrites: z.array(runRepairWrite),
+        /** The latest fold of duplicate bookings, undone by undoDuplicateFold. */
+        duplicateFold: z.uuid().nullable(),
       }),
       cache: { tags: [] },
     }),

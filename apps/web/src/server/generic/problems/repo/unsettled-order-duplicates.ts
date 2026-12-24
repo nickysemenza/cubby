@@ -1572,7 +1572,10 @@ async function loadAuthoritativeUnsettledOrders(
 async function loadEligibleBankLumps(
   db: Database,
   lumpHeaders: readonly CandidateLumpHeaderRow[],
-  hooks: Pick<IntegrityDuplicateHooks, "isReplaceableBankLumpPurchase">,
+  hooks: Pick<
+    IntegrityDuplicateHooks,
+    "countsAsPosted" | "isReplaceableBankLumpPurchase"
+  >,
 ): Promise<DuplicateSettlementBankLumpInput[]> {
   if (lumpHeaders.length === 0) return [];
   const q = repositoryQueries(db);
@@ -1691,7 +1694,7 @@ async function loadEligibleBankLumps(
     const validSingleTx =
       linkedTx !== undefined &&
       linkedTx.deletedAt === null &&
-      linkedTx.status === financialTransactionStatus.enum.posted &&
+      hooks.countsAsPosted(linkedTx) &&
       linkedTx.kind === "purchase" &&
       linkedTx.ledgerTransferId === null &&
       linkedTx.amount > 0n &&
@@ -1906,7 +1909,7 @@ export async function findUnsettledOrdersWithBankDuplicatesDetailed(
           JOIN "FinancialTransaction" ft
             ON ft.id = fta."transactionId"
            AND ${notDeleted("ft")}
-           AND ft.status = ${financialTransactionStatus.enum.posted}
+           AND ft.status IN (${financialTransactionStatus.enum.posted}, ${financialTransactionStatus.enum.observed})
            AND ft.kind = ${financialTransactionKind.enum.purchase}
            AND ft."ledgerTransferId" IS NULL
            AND ft."amountMinor" = fta."amountMinor"

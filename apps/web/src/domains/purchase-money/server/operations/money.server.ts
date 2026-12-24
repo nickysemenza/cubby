@@ -1,6 +1,7 @@
 import { financialTransactionContract } from "~/domains/finance/finance.contract";
 import { financialTransactionSourceOptions } from "~/domains/financial-transaction/server/repo/financial-transaction";
 import { acceptFinancialTransferPair } from "~/domains/financial-transaction/server/repo/financial-transfer-accept";
+import { undoDuplicateFold } from "~/domains/purchase-money/server/repo/duplicate-fold";
 import {
   bookFinancialTransaction,
   previewFinancialBooking,
@@ -61,6 +62,8 @@ export const financialTransactionHandlers = implementOperationDomain(
       commitFinancialAmountRevision(context.db, input, context.actorContext),
     undoAmountRevision: (context, input) =>
       undoFinancialAmountRevision(context.db, input, context.actorContext),
+    undoDuplicateFold: (context, input) =>
+      undoDuplicateFold(context.db, input, context.actorContext),
     sourceOptions: (context) => financialTransactionSourceOptions(context.db),
     vendorInference: (context, input) =>
       merchantVendorInferenceFor(context.db, input.merchant),
