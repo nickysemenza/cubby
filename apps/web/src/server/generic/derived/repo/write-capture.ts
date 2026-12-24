@@ -114,7 +114,9 @@ const lockSweepRequests = (tx: Database, target: string) =>
  * chain that started after their `version` completes, so a request a running
  * chain absorbs is not lost. When handed off from a drain, pass `dirtyAt`
  * from the triggering captured writes so freshness age is preserved rather
- * than reset to `clock_timestamp()`.
+ * than reset to `clock_timestamp()`. Inside a caller's transaction the kickoff
+ * waits for its commit: a chain that starts sooner finds nothing requested and
+ * ends. Otherwise it is sent before this returns, and a failed send throws.
  */
 export async function requestTargetSweep(
   db: Database,
@@ -137,10 +139,13 @@ export async function requestTargetSweep(
         version = DEFAULT,
         "dirtyAt" = LEAST("DerivedDirtyTarget"."dirtyAt", EXCLUDED."dirtyAt")`);
   });
-  await enqueueBackgroundJob({
-    version: BACKGROUND_JOB_MESSAGE_VERSION,
-    kind: "derived_target_sweep",
-    target,
+  // Unkeyed: a request scope defers keyed effects past the caller's own retry.
+  await repositoryAfterCommit(db, async () => {
+    await enqueueBackgroundJob({
+      version: BACKGROUND_JOB_MESSAGE_VERSION,
+      kind: "derived_target_sweep",
+      target,
+    });
   });
 }
 

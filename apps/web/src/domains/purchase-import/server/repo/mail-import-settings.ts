@@ -105,7 +105,7 @@ export async function setMailImport(
 }
 
 export async function setHistoricalMailImport(db: Database, enabled: boolean) {
-  const sweep = await withTransactionDatabase(db, async (tx) => {
+  await withTransactionDatabase(db, async (tx) => {
     await getDb(tx)
       .insert(appSettings)
       .values({
@@ -130,18 +130,16 @@ export async function setHistoricalMailImport(db: Database, enabled: boolean) {
         .from(email)
         .where(historyDeferredEmailSql())
         .limit(HISTORICAL_EMAIL_QUALITY_REFRESH_LIMIT + 1);
-      if (affected.length > HISTORICAL_EMAIL_QUALITY_REFRESH_LIMIT) return true;
-      if (affected.length > 0) {
+      if (affected.length > HISTORICAL_EMAIL_QUALITY_REFRESH_LIMIT) {
+        await requestTargetSweep(tx, "email.dataQuality");
+      } else if (affected.length > 0) {
         await requestDerivedRefresh(tx, {
           table: "Email",
           ids: affected.map((row) => row.id),
         });
       }
     }
-    return false;
   });
-  // After commit: the sweep job must read the new setting.
-  if (sweep) await requestTargetSweep(db, "email.dataQuality");
 }
 
 /** Resume queued work without opting a previously disabled mailbox into automatic imports. */

@@ -247,7 +247,8 @@ const IMAGE_EVENT_PRUNE_PAGE_SIZE = 500;
 const SWEEP_SLOT_HOLDER_ID = "singleton";
 /** A sweep chain's pages share one token, so each page renews the chain's lease. */
 const SWEEP_SLOT_LEASE_TOKEN = "sweep-chain";
-const SWEEP_SLOT_LEASE_MS = 60_000;
+/** A sweep page stops publishing well before its slot lapses: `SWEEP_PAGE_MAX_MS`. */
+export const SWEEP_SLOT_LEASE_MS = 60_000;
 /**
  * Wall-time budget for looping pages inside one queue message. Kept strictly
  * <= 20% of `SWEEP_SLOT_LEASE_MS` (60s) so one message never risks outliving

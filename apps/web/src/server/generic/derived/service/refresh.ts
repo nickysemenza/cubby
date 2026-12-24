@@ -110,6 +110,8 @@ async function refreshDeclaration(
   sourceRevision?: SourceRevisionContext,
   options: DerivedPublishOptions & {
     fenceMode?: SourceRevisionFenceMode;
+    /** Refuse a publication still uncommitted at this time (epoch ms). */
+    publishBy?: number;
   } = {},
 ): Promise<RefreshDeclarationResult> {
   const compute = computes[declaration.compute];
@@ -119,6 +121,11 @@ async function refreshDeclaration(
   const size = preparationBatchSize(compute);
   const publishedIds: string[] = [];
   let fenced = false;
+  // Last in the transaction, so time spent waiting on its locks counts too.
+  const assertInTime = () => {
+    if (options.publishBy !== undefined && Date.now() > options.publishBy)
+      throw new StaleSourceRevision();
+  };
   for (let offset = 0; offset < ids.length; offset += size) {
     const chunk = ids.slice(offset, offset + size);
     const revisionFence = await captureSourceRevisionFence(
@@ -141,6 +148,7 @@ async function refreshDeclaration(
           // Acquire non-blocking exclusive source-table advisory locks and
           // re-verify freshness right before commit (zero deadlock risk).
           await assertSourceRevisionCommitFence(tx, revisionFence);
+          assertInTime();
           return true;
         });
       } catch (error) {
@@ -165,6 +173,7 @@ async function refreshDeclaration(
               chunkFenced = true;
             },
           });
+          assertInTime();
           return !chunkFenced;
         });
       } catch (error) {
@@ -426,6 +435,14 @@ const targetSweepCursor = z
      * first page. A cursor without it covers the whole table.
      */
     ids: z.boolean().optional(),
+    /**
+     * An ID chain's position, apart from `afterId`: a Worker from before ID
+     * chains reads only `afterId`, so it restarts a whole-table pass instead
+     * of finishing one from the middle and settling records it never visited.
+     */
+    afterRequestedId: z.uuid().nullable().optional(),
+    /** Pages refused for outliving `SWEEP_PAGE_MAX_MS`; each halves the page size. */
+    latePages: z.number().int().nonnegative().optional(),
     /** Records refreshed so far, for the chain's progress. */
     processed: z.number().int().nonnegative().default(0),
     /** Consecutive source-revision fence retries on the current page. */
@@ -437,6 +454,14 @@ const SWEEP_FENCE_BACKOFF_BASE_MS = 1_000;
 const SWEEP_FENCE_BACKOFF_MAX_MS = 30_000;
 const SWEEP_LEASE_ESCALATION_RETRIES = 2;
 const SWEEP_LEASE_BUSY_DELAY_MS = 2_000;
+/**
+ * How long after it starts a page may still publish. Its chain's slot lasts at
+ * least 50 seconds more when a page starts (`SWEEP_SLOT_LEASE_MS` less
+ * `SWEEP_MULTI_PAGE_BUDGET_MS`); once that lapses, another chain may publish
+ * newer values and settle, which a stalled page would overwrite. The remaining
+ * 20 seconds cover the commit after this is checked.
+ */
+export const SWEEP_PAGE_MAX_MS = 30_000;
 
 /**
  * One keyset page of a single declaration, for a write with too many
@@ -452,6 +477,7 @@ export async function sweepDerivedTargetPage(
   target: string,
   raw: PageJson | null,
 ): Promise<DirectPageResult> {
+  const publishBy = Date.now() + SWEEP_PAGE_MAX_MS;
   const declaration = rebuildDeclarations().find(
     (entry) => entry.target === target,
   );
@@ -468,17 +494,26 @@ export async function sweepDerivedTargetPage(
     byId = !request.wholeTable;
   }
   const cursor = { ...parsed, upTo, ...(byId ? { ids: true } : {}) };
-  const size = preparationBatchSize(computes[declaration.compute]);
+  const after = (byId ? cursor.afterRequestedId : cursor.afterId) ?? null;
+  // Halved per late page, so a page that is slow rather than stalled gets through.
+  const size = Math.max(
+    1,
+    Math.floor(
+      preparationBatchSize(computes[declaration.compute]) /
+        2 ** (cursor.latePages ?? 0),
+    ),
+  );
   const listed = byId
     ? await enumerateRequestedIds(
         db,
         { target, entity: declaration.entity, upTo },
-        cursor.afterId,
+        after,
         size,
       )
-    : (await enumerateSnapshotPage(db, declaration, cursor.afterId, size)).map(
-        (id) => ({ id, live: true }),
-      );
+    : (await enumerateSnapshotPage(db, declaration, after, size)).map((id) => ({
+        id,
+        live: true,
+      }));
   const ids = listed.filter((row) => row.live).map((row) => row.id);
   const exhaustivePass = !byId;
   if (ids.length) {
@@ -494,7 +529,7 @@ export async function sweepDerivedTargetPage(
           "deferring escalated derived target sweep page while drain lease is held",
           {
             target,
-            afterId: cursor.afterId,
+            after,
             fenceRetries: cursor.fenceRetries,
             delayMs: SWEEP_LEASE_BUSY_DELAY_MS,
           },
@@ -524,7 +559,7 @@ export async function sweepDerivedTargetPage(
             }
           },
           undefined,
-          { fenceMode, exhaustivePass },
+          { fenceMode, exhaustivePass, publishBy },
         );
         succeeded = true;
       } finally {
@@ -571,27 +606,36 @@ export async function sweepDerivedTargetPage(
         ids,
         undefined,
         undefined,
-        { fenceMode, exhaustivePass },
+        { fenceMode, exhaustivePass, publishBy },
       );
     }
     if (result.fenced) {
-      const nextFenceRetries = cursor.fenceRetries + 1;
+      const late = Date.now() > publishBy;
+      const nextFenceRetries = cursor.fenceRetries + (late ? 0 : 1);
+      const latePages = (cursor.latePages ?? 0) + (late ? 1 : 0);
       const backoffMs = Math.min(
         SWEEP_FENCE_BACKOFF_MAX_MS,
         SWEEP_FENCE_BACKOFF_BASE_MS * 2 ** Math.min(cursor.fenceRetries, 5),
       );
       log.info(
-        "retrying derived target sweep page after source revision advanced",
+        late
+          ? "retrying derived target sweep page that ran too long to publish"
+          : "retrying derived target sweep page after source revision advanced",
         {
           target,
-          afterId: cursor.afterId,
+          after,
+          records: ids.length,
           fenceMode,
           fenceRetries: nextFenceRetries,
           backoffMs,
         },
       );
       return {
-        cursor: { ...cursor, fenceRetries: nextFenceRetries },
+        cursor: {
+          ...cursor,
+          fenceRetries: nextFenceRetries,
+          ...(latePages ? { latePages } : {}),
+        },
         availableAt: new Date(Date.now() + backoffMs),
         done: false,
       };
@@ -602,7 +646,7 @@ export async function sweepDerivedTargetPage(
     return {
       cursor: {
         ...cursor,
-        afterId: last.id,
+        ...(byId ? { afterRequestedId: last.id } : { afterId: last.id }),
         processed: cursor.processed + listed.length,
         fenceRetries: 0,
       },

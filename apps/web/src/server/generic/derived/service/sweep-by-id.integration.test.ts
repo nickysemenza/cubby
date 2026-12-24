@@ -10,11 +10,12 @@ import {
   it,
   vi,
 } from "vite-plus/test";
+import { z } from "zod";
 
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
-import { withCfEnv } from "~/server/cf-env";
+import { setCfEnv, withCfEnv } from "~/server/cf-env";
 import { derivedWriteOpSchema } from "~/server/db/derived-write-schema";
-import { unwrapDb } from "~/server/db/helpers/core";
+import { unwrapDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import type { DerivedComputes } from "~/server/generic/derived/repo/compute";
 import { loadStoredDerived } from "~/server/generic/derived/repo/read";
@@ -33,6 +34,7 @@ import type { DerivedWrite } from "~/server/generic/derived/repo/write-targets";
 import { drainDerivedWrites } from "~/server/generic/derived/service/drain";
 import {
   resolveReach,
+  SWEEP_PAGE_MAX_MS,
   sweepDerivedTargetPage,
 } from "~/server/generic/derived/service/refresh";
 import { insertManyWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
@@ -46,12 +48,26 @@ import {
   createProductFixture,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
-import { executeBackgroundJobV4 } from "~/server/workflows/background-tasks/dispatch-v4";
+import {
+  executeBackgroundJobV4,
+  SWEEP_MULTI_PAGE_BUDGET_MS,
+  SWEEP_SLOT_LEASE_MS,
+} from "~/server/workflows/background-tasks/dispatch-v4";
 import { derivedComputes } from "~/server/workflows/derived-computes";
 
 const ROLLUPS = "project.rollups";
 /** Rebuilt values never equal this, so a record still holding it was not refreshed. */
 const UNTOUCHED = 999;
+
+/** The cursor as a Worker from before ID chains reads it; a frozen copy. */
+const legacyCursor = z
+  .object({
+    afterId: z.uuid().nullable().default(null),
+    upTo: z.number().int().nullable().default(null),
+    processed: z.number().int().nonnegative().default(0),
+    fenceRetries: z.number().int().nonnegative().default(0),
+  })
+  .catch({ afterId: null, upTo: null, processed: 0, fenceRetries: 0 });
 
 describe("derived sweeps by ID", () => {
   const ctx = withTestDb("mcp");
@@ -382,6 +398,211 @@ describe("derived sweeps by ID", () => {
       200,
       UNTOUCHED,
     ]);
+  });
+
+  it("restarts as a whole-table pass when an older Worker resumes an ID chain", async () => {
+    const parent = await project("parent");
+    const ids = await children(parent.id, 3);
+    await settle();
+    await spoilRollups();
+    const { computes } = spied(1);
+    await requestTargetSweep(ctx.db, ROLLUPS, undefined, ids);
+    const first = await sweepDerivedTargetPage(ctx.db, computes, ROLLUPS, null);
+    expect(first.done).toBe(false);
+    const upTo = await latestSweepMarker(ctx.db, ROLLUPS);
+    const resumed = legacyCursor.parse(first.cursor);
+    expect(resumed).toMatchObject({ afterId: null, upTo });
+
+    await spoilRollups();
+    await sweep(computes, ROLLUPS, resumed);
+    expect([...(await estimates()).values()]).not.toContain(UNTOUCHED);
+    expect(await latestSweepMarker(ctx.db, ROLLUPS)).toBe(0);
+  });
+
+  describe("kickoffs", () => {
+    /** Each kickoff sent, with whether its request was visible to other connections then. */
+    const watchKickoffs = () => {
+      const sent: { requested: boolean }[] = [];
+      setCfEnv(
+        fromPartial<Env>({
+          BACKGROUND_QUEUE: {
+            send: async () => {
+              sent.push({
+                requested: (await latestSweepMarker(ctx.db, ROLLUPS)) > 0,
+              });
+            },
+          },
+        }),
+      );
+      return sent;
+    };
+
+    it("waits for the caller's transaction to commit", async () => {
+      const sent = watchKickoffs();
+      await withTransactionDatabase(ctx.db, async (tx) => {
+        await requestTargetSweep(tx, ROLLUPS);
+        expect(sent).toEqual([]);
+      });
+      expect(sent).toEqual([{ requested: true }]);
+    });
+
+    it("sends nothing when the caller's transaction rolls back", async () => {
+      const sent = watchKickoffs();
+      await expect(
+        withTransactionDatabase(ctx.db, async (tx) => {
+          await requestTargetSweep(tx, ROLLUPS);
+          throw new Error("Synthetic rollback");
+        }),
+      ).rejects.toThrow("Synthetic rollback");
+      expect(sent).toEqual([]);
+      expect(await latestSweepMarker(ctx.db, ROLLUPS)).toBe(0);
+    });
+
+    it("fails a drain whose kickoff cannot be sent, keeping its request and writes", async () => {
+      const parent = await project("parent");
+      await children(parent.id, 251);
+      setCfEnv(
+        fromPartial<Env>({
+          BACKGROUND_QUEUE: {
+            send: async () => {
+              throw new Error("Synthetic queue outage");
+            },
+          },
+        }),
+      );
+      await expect(drainDerivedWrites(ctx.db, derivedComputes)).rejects.toThrow(
+        "Synthetic queue outage",
+      );
+      expect((await readCapturedWrites(ctx.db, 1)).length).toBe(1);
+      expect((await readDerivedQueue(ctx.db)).sweeps).not.toEqual([]);
+    }, 60_000);
+  });
+
+  describe("late pages", () => {
+    afterEach(() => vi.restoreAllMocks());
+    /** Move the clock past a page's limit, as a stall does. */
+    const stall = () => {
+      const now = Date.now.bind(Date);
+      vi.spyOn(Date, "now").mockImplementation(
+        () => now() + SWEEP_PAGE_MAX_MS + 1_000,
+      );
+    };
+    /** Compute, then run `during` before the page can publish. */
+    const interrupted = (during: () => Promise<void>): DerivedComputes => {
+      const compute = derivedComputes[ROLLUPS];
+      if (typeof compute !== "function") throw new Error("Expected a compute");
+      return {
+        ...derivedComputes,
+        [ROLLUPS]: async (db, ids) => {
+          const values = await compute(db, ids);
+          await during();
+          return values;
+        },
+      };
+    };
+
+    it("stop publishing while the chain still holds its slot", () => {
+      expect(SWEEP_PAGE_MAX_MS).toBeLessThan(
+        SWEEP_SLOT_LEASE_MS - SWEEP_MULTI_PAGE_BUDGET_MS,
+      );
+    });
+
+    it("never overwrite what a later chain published and settled", async () => {
+      const item = await project("stalled");
+      await settle();
+      await requestTargetSweep(ctx.db, ROLLUPS);
+      const page = await sweepDerivedTargetPage(
+        ctx.db,
+        interrupted(async () => {
+          // A newer value this page's drain fence cannot see.
+          await setCost(item.id, 300);
+          await run(
+            sql`DELETE FROM "DerivedDirtyTarget" WHERE compute = 'table:Project'`,
+          );
+          await requestTargetSweep(ctx.db, ROLLUPS);
+          await sweep(derivedComputes, ROLLUPS);
+          expect(await latestSweepMarker(ctx.db, ROLLUPS)).toBe(0);
+          stall();
+        }),
+        ROLLUPS,
+        null,
+      );
+      expect(page.done).toBe(false);
+      expect((await estimates()).get(item.id)).toBe(300);
+      vi.restoreAllMocks();
+      await sweep(derivedComputes, ROLLUPS, page.cursor);
+      expect((await estimates()).get(item.id)).toBe(300);
+    });
+
+    it("retry the same records in smaller pages", async () => {
+      const parent = await project("parent");
+      const ids = await children(parent.id, 4);
+      await settle();
+      await spoilRollups();
+      await requestTargetSweep(ctx.db, ROLLUPS, undefined, ids);
+      const { asked, computes } = spied(4);
+      const late = await sweepDerivedTargetPage(
+        ctx.db,
+        interrupted(async () => stall()),
+        ROLLUPS,
+        null,
+      );
+      vi.restoreAllMocks();
+      expect(late).toMatchObject({ done: false, cursor: { fenceRetries: 0 } });
+      expect((await estimates()).get(ids[0]!)).toBe(UNTOUCHED);
+
+      const next = await sweepDerivedTargetPage(
+        ctx.db,
+        computes,
+        ROLLUPS,
+        late.cursor,
+      );
+      expect([...asked.get(ROLLUPS)!]).toEqual(ids.slice(0, 2));
+      await sweep(computes, ROLLUPS, next.cursor);
+      const stored = await estimates();
+      expect(ids.map((id) => stored.get(id))).toEqual([100, 100, 100, 100]);
+    });
+
+    it("publish nothing through a sink either", async () => {
+      await insertFieldsFixture(ctx.db, "expense", {
+        name: "Synthetic late line",
+        lineKind: "principal",
+        costType: "materials",
+        trade: "planning",
+      });
+      await settle();
+      const stored = async () =>
+        (await run(sql`SELECT count(*)::int AS rows FROM "ExpenseShare"`))
+          .rows[0]?.rows;
+      const settled = await stored();
+      expect(settled).toBeGreaterThan(0);
+      await run(sql`DELETE FROM "ExpenseShare"`);
+      await requestTargetSweep(ctx.db, "expense.shares");
+      const sink = derivedComputes["expense.shares"];
+      if (!sink || typeof sink === "function")
+        throw new Error("Expected a sink");
+      const late = await sweepDerivedTargetPage(
+        ctx.db,
+        {
+          ...derivedComputes,
+          "expense.shares": {
+            ...sink,
+            prepare: async (db, ids) => {
+              const prepared = await sink.prepare(db, ids);
+              stall();
+              return prepared;
+            },
+          },
+        },
+        "expense.shares",
+        null,
+      );
+      vi.restoreAllMocks();
+      expect(late.done).toBe(false);
+      expect(await stored()).toBe(0);
+      await sweep(derivedComputes, "expense.shares", late.cursor);
+      expect(await stored()).toBe(settled);
+    });
   });
 
   describe("merged batches", () => {
