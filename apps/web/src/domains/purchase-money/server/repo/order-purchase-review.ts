@@ -1640,6 +1640,7 @@ export async function bookUnconfirmedOrder(
     vendorId: input.vendorId,
     // A shipping notice identifies the recipient, not a retailer account.
     vendorAccountId: null,
+    purchaserOverrideId: input.ledgerPartyId,
     runId: input.actor.runId,
     orderId: input.orderKey,
     date: input.day,
@@ -1649,7 +1650,13 @@ export async function bookUnconfirmedOrder(
       entityKind: "purchase",
       entityId: created.id,
       action: "create",
-      fields: ["vendorId", "vendorAccountId", "orderId", "date"],
+      fields: [
+        "vendorId",
+        "vendorAccountId",
+        "purchaserOverrideId",
+        "orderId",
+        "date",
+      ],
     },
   ]);
   return parseShortcodeFor("purchase", created.shortcode);

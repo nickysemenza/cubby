@@ -2801,10 +2801,14 @@ export async function startNoticeOrder(
       const purchaseId = await bookUnconfirmedOrder(tx, input);
       if (!purchaseId) return null;
       const database = databaseForTransaction(tx);
+      const { mailboxId, messageId, checksum } = input.ref;
       await resolveMail(
         database,
         {
-          ...input.ref,
+          // Not the caller's Run operation: the caller records that itself.
+          mailboxId,
+          messageId,
+          checksum,
           disposition: {
             kind: "linked",
             purchaseIds: [purchaseId],
@@ -2872,8 +2876,7 @@ async function settleWithoutItems(
   const { mail } = settling;
   // A booked charge near the mail may already be this order.
   if (!unpriced) return null;
-  const { vendorId, chargedFrom } = unpriced;
-  if ((await undecidedCharges(db, mail, vendorId, chargedFrom)).length)
+  if ((await undecidedCharges(db, mail, unpriced.vendorId, unpriced)).length)
     return null;
   const started = await startNoticeOrder(db, {
     ...unpriced,

@@ -269,6 +269,7 @@ const order = (
     isReplaceableBankLump: false,
     hasItemizedLines: false,
     itemizedVendorSumMinor: statedTotalMinor,
+    nothingDue: false,
     ...overrides,
   };
 };
