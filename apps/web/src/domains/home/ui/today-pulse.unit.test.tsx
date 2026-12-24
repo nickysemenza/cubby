@@ -224,7 +224,7 @@ describe("Today household refresh", () => {
     render(<Today />, { wrapper: h.wrapper });
     expect(
       await screen.findByRole("link", { name: "Filed 4 orders" }),
-    ).toHaveAttribute("href", "/purchases");
+    ).toHaveAttribute("href", "/purchases?filters=none");
     expect(
       screen.getByRole("link", { name: "Matched 9 card charges" }),
     ).toBeVisible();

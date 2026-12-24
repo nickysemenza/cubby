@@ -324,7 +324,12 @@ export function Arriving() {
             {hasOtherArrivals ? (
               <OrderScopePicker value={scope} onValueChange={setScope} />
             ) : null}
-            <Link to="/shipments">All shipments</Link>
+            <Link
+              to="/shipments"
+              search={scope === "everyone" ? { filters: "none" } : undefined}
+            >
+              All shipments
+            </Link>
           </>
         }
       >

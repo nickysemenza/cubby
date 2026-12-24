@@ -24,7 +24,6 @@ import {
   type PurchaseId,
   type PurchaseShortcode,
 } from "@cubby/schemas/identifiers";
-import { ledgerPartyKind } from "@cubby/schemas/ledger-party-fields";
 import { minorToMoney, moneyToMinor } from "@cubby/schemas/values/money";
 import { and, getTableColumns, inArray, isNotNull, sql } from "drizzle-orm";
 import { sortBy, uniq } from "es-toolkit";
@@ -34,7 +33,6 @@ import {
   emptySpendingCategorySummary,
   loadTransactionSpendingCategorySummaries,
 } from "~/domains/expense/server/repo/expense-category-summary";
-import { soleCardAccessSql } from "~/domains/financial-account/server/repo/purchaser";
 import {
   BANK_TRANSACTION_COLUMNS,
   createBankTransactions,
@@ -78,7 +76,7 @@ import {
 import type { FinancialTransactionDollars } from "~/domains/financial-transaction/server/repo/transaction-money";
 import { transactionDollars } from "~/domains/financial-transaction/server/repo/transaction-money";
 import { snapForeignPurchasesFxAfterCommit } from "~/domains/fx/server/repo/fx-snap";
-import { recordPartySql } from "~/domains/ledger-party/server/repo/record-party";
+import { recordPartyField } from "~/domains/ledger-party/server/repo/record-party";
 import {
   financialTransactionCoverageSql,
   financialTransactionRequiresBookingSql,
@@ -91,7 +89,6 @@ import {
   financialTransactionSchemaBindings,
 } from "~/entity/generated/entity-schema-bindings.financialTransaction.gen";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import { minorToDollarsSql } from "~/server/db/computed/money";
 import { sourceTransactionSettlements } from "~/server/db/computed/source-transaction-settlement-sql";
 import { trimTextSql } from "~/server/db/computed/text-whitespace";
@@ -191,27 +188,6 @@ export async function readUnmatchedSpending(
   return summary;
 }
 
-/**
- * `(id, value)`: every charge's cardholder as `recordPartySql` reads it. The
- * holder is resolved once per account, not per charge.
- */
-const cardholderSetSql = sql`
-  WITH card AS MATERIALIZED (
-    SELECT account.id, account."authorizedUsers", holder.shortcode
-    FROM "FinancialAccount" account
-    JOIN "LedgerParty" holder
-      ON holder.id = ${effectiveFieldSql("financialAccount", "primaryCardholderId", "account")}
-      AND ${notDeleted("holder")} AND holder.kind = ${ledgerPartyKind.enum.member}
-  )
-  SELECT charge.id, card.shortcode AS value
-  FROM "FinancialTransaction" charge
-  JOIN card ON card.id = charge."accountId"
-  WHERE ${soleCardAccessSql(
-    sql`card."authorizedUsers"`,
-    sql`coalesce(charge."transactionDate", charge."postedDate")`,
-  )}
-`;
-
 export const financialTransactionScaffold = listScaffold(
   "financialTransaction",
   financialTransaction,
@@ -225,13 +201,10 @@ export const financialTransactionScaffold = listScaffold(
       // An unnamed merchant leads a descending list.
       merchant: { sql: sql`${financialTransaction.merchant}`, nulls: "high" },
       effectiveDate,
-      cardholderId: {
-        value: recordPartySql(
-          "financialTransaction",
-          sql`${financialTransaction.id}`,
-        ),
-        set: cardholderSetSql,
-      },
+      cardholderId: recordPartyField(
+        "financialTransaction",
+        sql`${financialTransaction.id}`,
+      ),
       itemization: sql`${financialTransactionItemizationSql('"FinancialTransaction"."id"')}`,
       // Live: an integrity defect must surface without waiting for a quality refresh.
       allocationIntegrity: sql`CASE WHEN ${allocationIntegrityDefectSql(quotedTable(financialTransaction))} THEN ${financialTransactionAllocationIntegrity.enum.defect}::text END`,

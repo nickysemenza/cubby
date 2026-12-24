@@ -6,7 +6,10 @@ import { type SQL, sql } from "drizzle-orm";
 import { soleCardAccessSql } from "~/domains/financial-account/server/repo/purchaser";
 import { purchaseRowSql } from "~/domains/financial-transaction/server/repo/settlement-conflicts";
 import { purchasePurchasersSql } from "~/domains/purchase/server/repo/purchase-purchaser";
-import { purchaseSnapshotOrLiveSql } from "~/domains/purchase/server/repo/purchase-read-snapshot";
+import {
+  purchasePurchaserRecordSetSql,
+  purchaseSnapshotOrLiveSql,
+} from "~/domains/purchase/server/repo/purchase-read-snapshot";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -84,6 +87,40 @@ export const isPartyEntity = (entity: Entity): entity is PartyEntity =>
 
 export const recordPartySql = (entity: PartyEntity, id: SQL): PartySql =>
   recordParties[entity](id);
+
+/**
+ * `(id, value)`: every charge's cardholder as `recordPartySql` reads it. The
+ * holder is resolved once per account, not per charge.
+ */
+const cardholderSetSql = sql`
+  WITH card AS MATERIALIZED (
+    SELECT account.id, account."authorizedUsers", holder.shortcode
+    FROM "FinancialAccount" account
+    JOIN "LedgerParty" holder
+      ON holder.id = ${effectiveFieldSql("financialAccount", "primaryCardholderId", "account")}
+      AND ${notDeleted("holder")} AND holder.kind = ${ledgerPartyKind.enum.member}
+  )
+  SELECT charge.id, card.shortcode AS value
+  FROM "FinancialTransaction" charge
+  JOIN card ON card.id = charge."accountId"
+  WHERE ${soleCardAccessSql(
+    sql`card."authorizedUsers"`,
+    sql`coalesce(charge."transactionDate", charge."postedDate")`,
+  )}
+`;
+
+/** The rules above as one `(id, value)` read of every row, for a list to join. */
+const recordPartySets = {
+  expense: purchasePurchaserRecordSetSql("Expense"),
+  shipment: purchasePurchaserRecordSetSql("Shipment"),
+  financialTransaction: cardholderSetSql,
+} satisfies Partial<Record<PartyEntity, SQL>>;
+
+/** A list's derived party field: per row, and as a set for filters and counts. */
+export const recordPartyField = (
+  entity: keyof typeof recordPartySets,
+  id: SQL,
+) => ({ value: recordPartySql(entity, id), set: recordPartySets[entity] });
 
 /** Mine: `member`'s, or nobody's known. A login with no member sees every record. */
 export const isMineSql = (
