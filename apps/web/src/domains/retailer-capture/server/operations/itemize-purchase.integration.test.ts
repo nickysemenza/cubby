@@ -3000,6 +3000,14 @@ Visa ending in 4242 $61.39`;
         {
           text: page("Points -$3.00"),
           claimed: order([charge("Points", -3, "discount")]),
+          result: "order_unclear",
+        },
+      ],
+      [
+        "refuses a voucher, which paid a part",
+        {
+          text: page("Voucher -$3.00"),
+          claimed: order([charge("Voucher", -3, "discount")]),
           result: "does_not_add_up",
         },
       ],
@@ -3110,9 +3118,9 @@ Visa ending in 4242 $61.39`;
       ["one discount twice", order([cut, cut], early), differs],
       [
         "a deduction that is no saving",
-        order([part("Points", -14.6)], early),
+        order([part("Voucher", -14.6)], early),
         differs,
-        EARLY.replace("Item discount", "Points"),
+        EARLY.replace("Item discount", "Voucher"),
       ],
       [
         "an item both miss",

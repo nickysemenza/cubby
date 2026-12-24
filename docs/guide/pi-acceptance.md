@@ -924,6 +924,18 @@ condition.
 
 **Proof gap.** No live Run has used the rule for a bar yet.
 
+### Points that paid for an order · J1, G1
+
+24 December 2026 · Baseline `586d4288b2`. A page that takes points off, "Rewards
+Points: -$5.00", passed the page check. An honest reading was refused later as
+`ambiguous_tender`. When the reader missed the points, a matching charge or order
+mail let the order through at its price before points. The page check now refuses
+such a row and wording like "points used", also for a member's own save. Points
+earned, a row of zero and a discount for members still pass.
+
+**Proof gap.** No stored production page prints points that paid, so only synthetic
+pages show this.
+
 ### An order's page read before its charge · J1, G1
 
 23 December 2026 · Baseline `471c500b2a`. An order booked from its confirmation

@@ -340,6 +340,26 @@ You're saving $9.95`;
     expect(() => see(line, ...hrefs)).toThrow(unclear);
   });
 
+  it.each([
+    "Rewards Points:\n-$20.00\nGrand total $0.00",
+    "Rewards Points:\n-$5.00\nGrand total $15.00",
+    "Points (500 pts) \u2212$5.00",
+    "500 points used",
+  ])("refuses points that paid, on any page of the order: %j", (line) => {
+    expect(() => check(`${TEXT}\n${line}`)).toThrow(unclear);
+    expect(() => ends(`${TEXT}\n${line}`)).toThrow(unclear);
+  });
+  it.each([
+    "Earn 3% rewards on this order",
+    "You will earn 40 points",
+    "Points earned: 40",
+    "Rewards Points: -$0.00",
+    "Reward Savings -$4.00",
+  ])("takes a paid order that prints %j", (line) => {
+    expect(check(`${TEXT}\n${line}`)).toEqual(["4242"]);
+    expect(ends(`${TEXT}\n${line}`)).toEqual(["4242"]);
+  });
+
   const HELP = "Need help with this order?";
   it.each(["Request item refund", "Request a refund", "Request refund"])(
     "looks past a help button on any page of the order: %s",
