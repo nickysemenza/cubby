@@ -1,4 +1,5 @@
 import type { AuditLogListOut } from "@cubby/schemas/audit";
+import type { OrderScope } from "@cubby/schemas/values/filter";
 import { useSuspenseInfiniteQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { differenceInCalendarDays, parseISO } from "date-fns";
@@ -14,6 +15,7 @@ import {
 import { foldAuditEntries } from "~/entity/audit-log/audit-log-fold";
 import type { AuditLogListOperations } from "~/entity/audit-log/audit-log-list";
 import { EntityAuditLink } from "~/entity/components/entity-ref-link";
+import { OrderScopePicker } from "~/entity/components/order-scope-picker";
 import {
   EntityDisplayImagesProvider,
   useEntityDisplayImage,
@@ -56,11 +58,17 @@ export function RecentActivityFeed({
   /** Audit operation boundary for browser tests. */
   operations?: RecentActivityFeedOperations;
 }) {
+  const [orders, setOrders] = useState<OrderScope>("mine");
   return (
     <Section
       title="What changed"
       headingAs="h2"
-      actions={<Link to="/work/handled">View all</Link>}
+      actions={
+        <>
+          <OrderScopePicker value={orders} onValueChange={setOrders} />
+          <Link to="/work/handled">View all</Link>
+        </>
+      }
     >
       <QuerySection
         title="recent activity"
@@ -76,7 +84,11 @@ export function RecentActivityFeed({
           </div>
         }
       >
-        <ChangesByDay limit={limit} operations={operations?.auditLog} />
+        <ChangesByDay
+          limit={limit}
+          orders={orders}
+          operations={operations?.auditLog}
+        />
       </QuerySection>
     </Section>
   );
@@ -84,16 +96,18 @@ export function RecentActivityFeed({
 
 function ChangesByDay({
   limit,
+  orders,
   operations = { list: auditLog.list },
 }: {
   limit: number;
+  orders: OrderScope;
   operations?: AuditLogListOperations;
 }) {
   const hydrated = useHydrated();
   const [mountedAt] = useState(Date.now);
   const now = useDisplayNow() ?? mountedAt;
   const activity = useSuspenseInfiniteQuery(
-    cursorQueryOptions(operations.list, { limit }),
+    cursorQueryOptions(operations.list, { limit, orders }),
   );
   const days = useMemo(() => {
     const entries = uniqBy(

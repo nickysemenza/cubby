@@ -3,6 +3,7 @@ import {
   deviceId,
   runEntityId,
   type LedgerPartyId,
+  type LedgerPartyShortcode,
 } from "@cubby/schemas/identifiers";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import type { z } from "zod";
@@ -15,12 +16,13 @@ import { resolveShortcodes } from "~/server/generic/shortcode/repo/shortcode-res
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 type AuditInput = z.output<typeof auditLogListInput>;
+type AuditMemberParty = { id: LedgerPartyId; shortcode: LedgerPartyShortcode };
 
 /** Unknown or mismatched public subjects deliberately produce an empty log. */
 export async function listAuditLog(
   db: Database,
   input: AuditInput,
-  memberPartyId?: LedgerPartyId | null,
+  memberParty?: AuditMemberParty | null,
 ): Promise<AuditLogListOut> {
   const codes = [input.entityId, input.deviceId, input.runId].filter(
     (code) => code !== undefined,
@@ -44,7 +46,9 @@ export async function listAuditLog(
     entityKinds: input.entityKinds,
     entityKindsExclude: input.entityKindsExclude,
     entityId: entity?.id,
-    memberPartyId,
+    memberPartyId: memberParty?.id,
+    memberPartyShortcode: memberParty?.shortcode,
+    orders: input.orders,
     channel: input.channel,
     writeSource: input.writeSource,
     action: input.action,
@@ -64,5 +68,5 @@ export const auditLogHandlers = implementOperationDomain(auditLogContract, {
     return readActivitySince(ctx.db, ctx.auth.userId, input.since);
   },
   list: async (context, input) =>
-    listAuditLog(context.db, input, (await context.currentParty())?.id ?? null),
+    listAuditLog(context.db, input, await context.currentParty()),
 });

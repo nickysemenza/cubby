@@ -8,6 +8,7 @@ import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 import { Arriving } from "./arriving";
 import { CubbyHandled } from "./cubby-handled";
 import { HouseholdVitals } from "./household-vitals";
+import { RecentActivityFeed } from "./recent-activity-feed";
 import { WhereIsMyUpdate } from "./where-is-my-update";
 import { WorkStatusLine } from "./work-status-line";
 
@@ -319,5 +320,99 @@ describe("Today household refresh", () => {
     expect(
       screen.getByRole("heading", { name: "Cubby handled" }),
     ).toBeVisible();
+  });
+
+  it("opens Arriving on Mine, hides the switch when only Mine is arriving, and switches to Everyone without refetching", async () => {
+    const mineOnly = pulseData();
+    const otherArrival = {
+      ...mineOnly.arriving[0]!,
+      shipmentShortcode: "SHIP-8N2P",
+      purchaseShortcode: "PUR-8N2P",
+      vendorName: "Synthetic Other Shop",
+      itemSummary: "Synthetic widget",
+      mine: false,
+    };
+
+    // When only mine is arriving, the Mine/Everyone switch is hidden.
+    const h1 = serve({ meta: META, data: mineOnly });
+    const first = render(<Arriving />, { wrapper: h1.wrapper });
+    expect(
+      await screen.findByRole("link", { name: "Garden Supply Co" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Everyone" })).toBeNull();
+    first.unmount();
+    restore?.();
+    harness?.dispose();
+
+    // When both members have arrivals, Mine shows first and Everyone reveals the other without a new pulse read.
+    let pulseReads = 0;
+    harness = createBrowserTestHarness();
+    restore = overrideOperationDispatch(async (operation) => {
+      if (operation === "observability.householdPulse") {
+        pulseReads++;
+        return {
+          ok: true,
+          data: {
+            meta: META,
+            data: pulseData({
+              arriving: [mineOnly.arriving[0]!, otherArrival],
+            }),
+          },
+        };
+      }
+      throw new Error(`Unexpected ${operation}`);
+    });
+    const second = render(<Arriving />, { wrapper: harness.wrapper });
+    expect(
+      await screen.findByRole("link", { name: "Garden Supply Co" }),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("link", { name: "Synthetic Other Shop" }),
+    ).toBeNull();
+    const readsBeforeToggle = pulseReads;
+    fireEvent.click(screen.getByRole("button", { name: "Everyone" }));
+    expect(
+      screen.getByRole("link", { name: "Synthetic Other Shop" }),
+    ).toBeVisible();
+    expect(pulseReads).toBe(readsBeforeToggle);
+    second.unmount();
+    restore?.();
+    harness?.dispose();
+
+    // When Mine is empty but Everyone is not, Arriving still renders so the switch is reachable.
+    const h3 = serve({
+      meta: META,
+      data: pulseData({ arriving: [otherArrival] }),
+    });
+    render(<Arriving />, { wrapper: h3.wrapper });
+    expect(
+      await screen.findByRole("heading", { name: "Arriving" }),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("link", { name: "Synthetic Other Shop" }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Everyone" }));
+    expect(
+      screen.getByRole("link", { name: "Synthetic Other Shop" }),
+    ).toBeVisible();
+  });
+
+  it("opens What changed on orders: mine and switches to everyone", async () => {
+    const requested: Array<Record<string, unknown>> = [];
+    harness = createBrowserTestHarness();
+    restore = overrideOperationDispatch(async (operation, input) => {
+      if (operation === "auditLog.list") {
+        requested.push(input as Record<string, unknown>);
+        return { ok: true, data: { entries: [] } };
+      }
+      throw new Error(`Unexpected ${operation}`);
+    });
+    render(<RecentActivityFeed limit={6} />, { wrapper: harness.wrapper });
+    expect(await screen.findByText(/No activity yet/u)).toBeVisible();
+    expect(requested).toEqual([{ limit: 6, orders: "mine" }]);
+    fireEvent.click(screen.getByRole("button", { name: "Everyone" }));
+    await waitFor(() =>
+      expect(requested).toContainEqual({ limit: 6, orders: "everyone" }),
+    );
   });
 });

@@ -3,12 +3,14 @@ import {
   SHIPMENT_STATUS_LABELS,
   shipmentStatusLabel,
 } from "@cubby/schemas/shipment-fields";
+import type { OrderScope } from "@cubby/schemas/values/filter";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useState } from "react";
 
 import { ReceiveExpenseDialog } from "~/domains/expense/ui/receive-expense-dialog";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { OrderScopePicker } from "~/entity/components/order-scope-picker";
 import { formatCalendarDay } from "~/lib/date-format";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { householdLocalDate } from "~/lib/household-date";
@@ -19,6 +21,7 @@ import { EmailIcon } from "~/ui/icons/email.gen";
 import { FinanceIcon } from "~/ui/icons/finance.gen";
 import { PurchasesIcon } from "~/ui/icons/purchases.gen";
 import { Button } from "~/ui/primitives/button";
+import { EmptyState } from "~/ui/primitives/empty-state";
 import { Section } from "~/ui/surfaces/section";
 
 import { HomeCard } from "./home-list";
@@ -296,10 +299,16 @@ export function ReceiveArrival({
  */
 export function Arriving() {
   const pulse = useHouseholdPulse();
+  const [scope, setScope] = useState<OrderScope>("mine");
   const [mountedAt] = useState(Date.now);
   const now = useDisplayNow() ?? mountedAt;
   const arriving = pulse.data?.data?.arriving ?? [];
   if (arriving.length === 0) return null;
+  const hasOtherArrivals = arriving.some((arrival) => !arrival.mine);
+  const visible =
+    scope === "everyone"
+      ? arriving
+      : arriving.filter((arrival) => arrival.mine);
   const referenceDay = householdLocalDate(
     new Date(pulse.data?.meta.computedAt ?? now),
   );
@@ -309,49 +318,63 @@ export function Arriving() {
       <Section
         headingAs="h2"
         title="Arriving"
-        count={formatCount(arriving.length)}
-        actions={<Link to="/shipments">All shipments</Link>}
+        count={formatCount(visible.length)}
+        actions={
+          <>
+            {hasOtherArrivals ? (
+              <OrderScopePicker value={scope} onValueChange={setScope} />
+            ) : null}
+            <Link to="/shipments">All shipments</Link>
+          </>
+        }
       >
-        <RecordPillHost host="default">
-          <RecordList aria-label="Arriving">
-            {arriving.map((arrival) => {
-              const identity = arrivalIdentity(arrival);
-              return (
-                <RecordRow
-                  key={arrival.shipmentShortcode}
-                  clip={false}
-                  primary={
-                    <EntityRefLink
-                      entity="shipment"
-                      id={arrival.shipmentShortcode}
-                      name={identity.label}
-                      qualifier={identity.qualifier}
-                      displayImage={
-                        arrival.imageUrl ? { url: arrival.imageUrl } : null
-                      }
-                    />
-                  }
-                  secondary={
-                    <ArrivalDetails
-                      arrival={arrival}
-                      referenceDay={referenceDay}
-                      repeatsCarrier={identity.repeatsCarrier}
-                    />
-                  }
-                  trailing={
-                    <span className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                      {arrival.convergence.delivered &&
-                      arrival.receivable.length > 0 ? (
-                        <ReceiveArrival receivable={arrival.receivable} />
-                      ) : null}
-                      <Convergence convergence={arrival.convergence} />
-                    </span>
-                  }
-                />
-              );
-            })}
-          </RecordList>
-        </RecordPillHost>
+        {visible.length === 0 ? (
+          <EmptyState size="inline">
+            No packages of yours arriving. Switch to Everyone to see the
+            household&apos;s.
+          </EmptyState>
+        ) : (
+          <RecordPillHost host="default">
+            <RecordList aria-label="Arriving">
+              {visible.map((arrival) => {
+                const identity = arrivalIdentity(arrival);
+                return (
+                  <RecordRow
+                    key={arrival.shipmentShortcode}
+                    clip={false}
+                    primary={
+                      <EntityRefLink
+                        entity="shipment"
+                        id={arrival.shipmentShortcode}
+                        name={identity.label}
+                        qualifier={identity.qualifier}
+                        displayImage={
+                          arrival.imageUrl ? { url: arrival.imageUrl } : null
+                        }
+                      />
+                    }
+                    secondary={
+                      <ArrivalDetails
+                        arrival={arrival}
+                        referenceDay={referenceDay}
+                        repeatsCarrier={identity.repeatsCarrier}
+                      />
+                    }
+                    trailing={
+                      <span className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                        {arrival.convergence.delivered &&
+                        arrival.receivable.length > 0 ? (
+                          <ReceiveArrival receivable={arrival.receivable} />
+                        ) : null}
+                        <Convergence convergence={arrival.convergence} />
+                      </span>
+                    }
+                  />
+                );
+              })}
+            </RecordList>
+          </RecordPillHost>
+        )}
       </Section>
     </HomeCard>
   );

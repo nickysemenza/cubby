@@ -184,10 +184,10 @@ describe("getAuditLog — channel + time window", () => {
       },
     });
     const filter = { entityKind: "email", limit: 50 } as const;
-    expect(
-      (await listAuditLog(ctx.db, filter, owner.id)).entries,
-    ).toMatchObject([{ provenance: { rule: "paid-retry-under-one-dollar" } }]);
-    expect(await listAuditLog(ctx.db, filter, other.id)).toEqual({
+    expect((await listAuditLog(ctx.db, filter, owner)).entries).toMatchObject([
+      { provenance: { rule: "paid-retry-under-one-dollar" } },
+    ]);
+    expect(await listAuditLog(ctx.db, filter, other)).toEqual({
       entries: [],
     });
     expect(await listAuditLog(ctx.db, filter)).toEqual({ entries: [] });
