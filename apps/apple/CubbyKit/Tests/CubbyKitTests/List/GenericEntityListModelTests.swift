@@ -579,12 +579,12 @@ struct GenericEntityListModelTests {
             filters: purchase.openingFilters(savedView: nil, explicit: EntityFilterState()))
         #expect(model.filters == EntityFilterState(mine))
         await model.loadInitial()
-        model.endVisit()
+        #expect(!model.endVisit())
         #expect(model.phase == .loaded)
 
         let vendor = ["vendorId": ["VEN-2345"]]
         await model.apply(filters: EntityFilterState(vendor))
-        model.endVisit()
+        #expect(model.endVisit())
         #expect(model.filters == EntityFilterState(mine.merging(vendor) { $1 }))
         #expect(model.sort == "-date")
         #expect(model.rows.isEmpty)

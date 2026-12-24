@@ -13,38 +13,43 @@ import SwiftUI
 final class WorkHighlightsModel {
     private(set) var entries: [AuditLogEntryOut] = []
     private(set) var error: String?
-    /// Whose changes the screen asks for; a read for the other scope that lands late is dropped.
+    /// Whose changes `entries` are.
     private(set) var orders = OrderScope.mine
-    private var loadedOrders = OrderScope.mine
+    /// Counts scope switches, so a read begun before one never lands after it.
+    private(set) var visit = 0
 
     init(entries: [AuditLogEntryOut] = [], error: String? = nil) {
         self.entries = entries
         self.error = error
     }
 
-    func apply(_ result: Result<AuditLogListOut, any Error>, for orders: OrderScope) {
-        guard orders == self.orders else { return }
+    func apply(_ result: Result<AuditLogListOut, any Error>, visit: Int) {
+        guard visit == self.visit else { return }
         switch result {
         case .success(let page):
             entries = page.entries
-            loadedOrders = orders
             error = nil
         case .failure(let error):
             guard !error.isCancellation else { return }
-            // The other scope's changes never stand in for the ones that failed to load.
-            if loadedOrders != orders { entries = [] }
             self.error = error.userMessage
             Diagnostics.report(error, context: "work.highlights")
         }
     }
 
-    func show(_ orders: OrderScope, client: CubbyClient) async {
+    /// Drops the other scope's changes at once, then reads this one's.
+    func show(_ orders: OrderScope, client: CubbyClient) {
         guard orders != self.orders else { return }
         self.orders = orders
-        do {
-            apply(.success(try await client.auditHistory(limit: 6, orders: orders)), for: orders)
-        } catch {
-            apply(.failure(error), for: orders)
+        visit += 1
+        entries = []
+        error = nil
+        let visit = visit
+        Task {
+            do {
+                apply(.success(try await client.auditHistory(limit: 6, orders: orders)), visit: visit)
+            } catch {
+                apply(.failure(error), visit: visit)
+            }
         }
     }
 }
@@ -334,6 +339,8 @@ struct TodayView: View {
                 nutrition = nil
                 needsYou = nil
                 trends = nil
+                orders = .mine
+                highlights = WorkHighlightsModel()
                 loadedHost = model.host
             }
             await synchronizeDay(trigger: hostChanged ? .initial : .pulse)
@@ -347,12 +354,12 @@ struct TodayView: View {
             }
         }
         .onChange(of: orders) { _, orders in
-            Task { await highlights.show(orders, client: model.client) }
+            highlights.show(orders, client: model.client)
         }
-        .onDisappear {
-            // A tab keeps this view while another shows; the next visit starts on Mine. A record
-            // pushed over Today is still the same visit.
-            if model.navigator.section != .today { orders = .mine }
+        .onChange(of: model.navigator.section) { _, section in
+            // A tab keeps this view, and any record pushed over it, while another shows; the next
+            // visit starts on Mine. Pushing a record is still the same visit.
+            if section != .today { orders = .mine }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
@@ -444,7 +451,8 @@ struct TodayView: View {
         let reloadCatalog = trigger == .explicit
         let includeCounts = trigger == .explicit || model.browseCounts.needsLoad(for: host)
         let highlights = self.highlights
-        let orders = self.orders
+        let orders = highlights.orders
+        let visit = highlights.visit
         let browseCounts = model.browseCounts
 
         let task = Task { @MainActor in
@@ -475,7 +483,7 @@ struct TodayView: View {
                     tasks: batch.tasks, events: batch.events, calendarDay: calendarDay)
                 nutrition.apply(batch.nutrition)
                 needsYou.apply(batch.needsYou)
-                highlights.apply(batch.highlights, for: orders)
+                highlights.apply(batch.highlights, visit: visit)
                 if let countsOutcome = batch.counts {
                     browseCounts.apply(countsOutcome, host: host)
                 }
@@ -485,7 +493,7 @@ struct TodayView: View {
                     tasks: .failure(error), events: .failure(error), calendarDay: calendarDay)
                 nutrition.apply(.failure(error))
                 needsYou.apply(.failure(error))
-                highlights.apply(.failure(error), for: orders)
+                highlights.apply(.failure(error), visit: visit)
                 if includeCounts {
                     browseCounts.apply(.failure(error), host: host)
                 }

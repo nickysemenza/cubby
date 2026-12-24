@@ -204,9 +204,13 @@ private struct CalendarContent: View {
             }
         }
         .onAppear { gridFocused = true }
-        .onDisappear {
-            // An iPad tab keeps this view when another tab shows; the next visit starts on Mine.
-            if case .section = host { model.orders = .mine }
+        .onChange(of: appModel.navigator.section) { _, section in
+            // An iPad tab keeps this view when another tab shows; the next visit starts on Mine,
+            // without a day card that may be open on another member's order.
+            guard case .section = host, section != .calendar, model.orders != .mine else { return }
+            model.orders = .mine
+            detail = nil
+            detailPath = []
         }
     }
 

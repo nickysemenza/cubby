@@ -47,7 +47,16 @@ public final class CalendarModel {
     public var hideRecurring = false
     /// Whose purchases, expenses and shipments a read includes. Opens on the member's own and
     /// lasts as long as the screen: nothing stores it.
-    public var orders: OrderScope
+    public var orders: OrderScope {
+        didSet {
+            guard orders != oldValue, supportsOrderScope else { return }
+            // The other scope's records leave the screen now, not once this one's are read.
+            let key = windowKey
+            window = cache[key]?.window
+            shownKey = window == nil ? nil : key
+            phase = window == nil ? .loading : .ready
+        }
+    }
     public var yearLayout: YearLayout = .weeks
     public private(set) var isSyncingGoogle = false
     public private(set) var googleSyncError: String?
@@ -232,11 +241,11 @@ public final class CalendarModel {
     }
 
     /// Drops every cached window and reads the current one again behind what is shown.
-    public func refresh() async {
+    public func refresh(prefetchingNeighbours: Bool = true) async {
         cancelReads()
         cache = [:]
         followToday()
-        await load()
+        await load(prefetchingNeighbours: prefetchingNeighbours)
     }
 
     /// Moves to the household's current day and re-reads what was read on another one. The screen
@@ -264,9 +273,9 @@ public final class CalendarModel {
     }
 
     /// A write elsewhere: re-read when it touched a kind this calendar shows.
-    public func handleMutation(of keys: Set<EntityKey>) async {
+    public func handleMutation(of keys: Set<EntityKey>, prefetchingNeighbours: Bool = true) async {
         guard !refreshKeys.isDisjoint(with: keys) else { return }
-        await refresh()
+        await refresh(prefetchingNeighbours: prefetchingNeighbours)
     }
 
     /// Calendar events have no entity mutation key. On appearance, refresh stale Google sources.
