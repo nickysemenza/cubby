@@ -5,8 +5,21 @@
 @import "@cubby/design-tokens/brand.css";
 @import "@cubby/design-tokens/orchard.css";
 
-/* Test drivers have no web UI. Keep this exclusion aligned with build-cf. */
+/* Test drivers, test suites, and non-UI tooling have no production web UI.
+   Keep these exclusions aligned with `workerSource` in tools/vite/tasks.ts. */
+@source not "../tests";
+@source not "../tooling/ai";
+@source not "../tooling/e2e";
+@source not "../tooling/factories";
 @source not "../tooling/native";
+@source not "../tooling/research";
+@source not "../tooling/scenarios";
+@source not "../tooling/test";
+@source not "./**/*.integration.test.ts";
+@source not "./**/*.live-eval.test.ts";
+@source not "./**/*.unit.test.ts";
+@source not "./**/*.unit.test.tsx";
+@source not "./**/*.workers.test.ts";
 
 /* `data-theme` on <html> (or a scoped preview pane) holds the resolved scheme.
    Exclude light panes nested inside a dark root so `dark:` utilities don't leak. */
