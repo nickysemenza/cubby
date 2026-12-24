@@ -376,10 +376,14 @@ async function handleProviderDelayError(
   });
 
   const delaySeconds = secondsUntil(waitUntil.getTime(), 5);
-  await requeueRunStep(runId, purpose, {
+  const reason = funding ? "funding_wait" : "provider_backoff";
+  log.info("run step waits for its provider", {
+    runId,
+    purpose,
+    reason,
     delaySeconds,
-    reason: funding ? "funding_wait" : "provider_backoff",
   });
+  await requeueRunStep(runId, purpose, { delaySeconds, reason });
   return {
     status: "waiting",
     delaySeconds,
