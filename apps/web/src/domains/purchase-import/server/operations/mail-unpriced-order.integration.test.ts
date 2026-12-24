@@ -147,6 +147,11 @@ describe("a mail that names an order without its total", () => {
               vendorId: parseShortcodeFor("vendor", vendor.shortcode),
             },
           },
+          // As Pi sends it: the call is one operation of its Run.
+          _runExecution: {
+            runId: pi.runId!,
+            operationId: `resolve-${mail.messageId}`,
+          },
         },
         pi,
       );
@@ -237,6 +242,7 @@ describe("a mail that names an order without its total", () => {
         shortcode: purchase.shortcode,
         orderId: purchase.orderId,
         total: purchase.statedTotal,
+        owner: purchase.purchaserOverrideId,
       })
       .from(purchase)
       .where(isNull(purchase.deletedAt));
@@ -250,7 +256,11 @@ describe("a mail that names an order without its total", () => {
     const first = await w.arrive(subject, body);
     const [order, ...others] = await purchases();
     expect(others).toEqual([]);
-    expect(order).toMatchObject({ orderId: "SYN-7001", total: null });
+    expect(order).toMatchObject({
+      orderId: "SYN-7001",
+      total: null,
+      owner: w.party.id,
+    });
     expect(first).toMatchObject({
       purchaseIds: [order!.shortcode],
       status: "completed",
@@ -452,6 +462,48 @@ describe("a mail that names an order without its total", () => {
       ).toHaveLength(1 - joins.length);
     },
   );
+
+  it("starts an order with nothing due beside booked charges, and asks before it merges with one", async () => {
+    const w = await world();
+    const booked = (amount: number) =>
+      bookedChargeFixture(ctx.db, ctx.actor, {
+        party: w.party,
+        vendor: w.vendor,
+        amount,
+        date: "2026-09-21",
+      });
+    const same = await booked(42);
+    const other = await booked(41);
+    const mail = await w.arrive(
+      ordered,
+      "Order #SYN-7001\nSynthetic lamp\n42.00 USD\nGrand Total:\n0.0 USD",
+    );
+    expect(mail).toMatchObject({
+      purchaseIds: [expect.any(String)],
+      status: "completed",
+      links: ["linked"],
+    });
+
+    // Only one charge near the order, so nothing but the mail stops a merge.
+    await getDb(ctx.db)
+      .update(purchase)
+      .set({ date: "2026-07-01" })
+      .where(eq(purchase.id, other.id));
+    // A later mail states the total, which equals the booked charge.
+    expect(await w.confirm()).toMatchObject({
+      purchaseId: mail.purchaseIds[0],
+    });
+    expect(await convergeFinanceDuplicatesPage(ctx.db)).toMatchObject({
+      merged: 0,
+    });
+    expect(await purchases()).toHaveLength(3);
+    expect(
+      await getDb(ctx.db)
+        .select({ prompt: needsYouQuestion.prompt })
+        .from(needsYouQuestion)
+        .where(eq(needsYouQuestion.status, "open")),
+    ).toEqual([{ prompt: expect.stringContaining(same.shortcode) }]);
+  });
 
   it("starts a confirmed order beside charges from before it", async () => {
     const w = await world();

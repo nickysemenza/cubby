@@ -289,6 +289,8 @@ export type PurchaseDuplicateCandidate = {
   hasItemizedLines: boolean;
   /** Sum of priced live `vendor`-role Expenses on the Purchase (minor units). */
   itemizedVendorSumMinor: bigint;
+  /** Its mail printed nothing left to pay, so an equal amount proves nothing. */
+  nothingDue: boolean;
 };
 
 export type PurchaseDuplicateQuestion = {
@@ -446,6 +448,8 @@ export function findDuplicatePurchaseCandidates(input: {
         !unallocated.isReplaceableBankLump &&
         unallocated.itemizedVendorSumMinor === best.candidate.statedTotalMinor
       ) {
+        // The order's settlement review asks about this charge.
+        if (unallocated.nothingDue) continue;
         actions.push({
           kind: "auto_merge",
           unallocated,

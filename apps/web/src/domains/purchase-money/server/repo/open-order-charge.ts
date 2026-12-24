@@ -13,7 +13,7 @@ import {
   compactStatementMerchantKey,
   MIN_COMPACT_MERCHANT_KEY_LENGTH,
 } from "@cubby/schemas/statement-answers";
-import { sql } from "drizzle-orm";
+import { sql, type SQLWrapper } from "drizzle-orm";
 import { z } from "zod";
 
 import { emailLinkDecisionsForPurchasesSql } from "~/domains/email/server/repo/email-decision-sql";
@@ -43,6 +43,15 @@ const nearPurchase = z.object({
   open: z.boolean(),
   nothingDue: z.boolean(),
 });
+
+/** Whether a mail of this order printed that nothing was left to pay. Then no
+ * charge is this order's until somebody says so. */
+export const nothingDueSql = (id: SQLWrapper) => sql<boolean>`EXISTS (
+  SELECT 1 FROM ${emailLinkDecisionsForPurchasesSql(sql`SELECT ${id} AS id`)} link
+  JOIN "OrderMailEvent" event ON event.id = link."eventId"
+  WHERE link."purchaseId" = ${id} AND link.active
+    AND link.decision = ${"linked" satisfies EmailPurchaseDecisionValue}
+    AND event.payload->>'nothingDue' = 'true')`;
 
 /** Whether another charge or refund in this window may belong to the Vendor:
  * its statement label starts with the Vendor's name or this charge's own label.
@@ -130,11 +139,7 @@ export async function matchOpenOrder(
         AND NOT EXISTS (SELECT 1 FROM "Expense" e WHERE e."purchaseId" = p.id AND ${notDeleted("e")})
         AND NOT EXISTS (SELECT 1 FROM "FinancialTransactionAllocation" a WHERE a."purchaseId" = p.id
           AND (${notDeleted("a")} OR a."transactionId" = ${charge.id}))) AS open,
-      EXISTS (SELECT 1 FROM ${emailLinkDecisionsForPurchasesSql(sql`SELECT p.id AS id`)} link
-        JOIN "OrderMailEvent" event ON event.id = link."eventId"
-        WHERE link."purchaseId" = p.id AND link.active
-          AND link.decision = ${"linked" satisfies EmailPurchaseDecisionValue}
-          AND event.payload->>'nothingDue' = 'true') AS "nothingDue"
+      ${nothingDueSql(sql`p.id`)} AS "nothingDue"
     FROM "Purchase" p
     LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
     WHERE p."vendorId" = ${charge.vendorId} AND ${notDeleted("p")}

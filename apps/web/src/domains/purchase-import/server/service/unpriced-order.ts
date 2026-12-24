@@ -31,6 +31,7 @@ export async function readUnpricedOrder(
   awaited: { orderId: string; vendorId?: string | null } | null,
 ) {
   const { text, truncated } = readCompleteMail(mail.content);
+  const due = printedDue(text);
   const words = `${mail.subject ?? ""}\n${text}`;
   if (
     truncated ||
@@ -38,7 +39,7 @@ export async function readUnpricedOrder(
     NOT_THEIR_ORDER.test(words.toLowerCase().replaceAll("’", "'")) ||
     // Any total it labels, but not one of zero beside a price: then the mail is
     // an order to import.
-    printedDue(text) === "stated" ||
+    due === "stated" ||
     senderDoubt(mail, text, true)
   )
     return null;
@@ -82,6 +83,8 @@ export async function readUnpricedOrder(
     orderKey,
     day,
     event,
+    /** No charge can be this order's. */
+    nothingDue: due === "nothing",
     /** The first day a charge can be this order's. A confirmation comes with
      * its order, so an older charge paid for something else. */
     chargedFrom:

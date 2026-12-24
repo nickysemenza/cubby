@@ -110,14 +110,19 @@ export async function mailFillsBooked(
   );
 }
 
+/** What a mail without a total says about its order's charge. */
+type UnpricedCharge = { nothingDue: boolean; chargedFrom: string | null };
+
 /** The booked charges near a mail that its member did not decide on yet, none
- * from before `chargedFrom`. */
+ * from before `chargedFrom`, and none at all if the mail prints nothing due. */
 export async function undecidedCharges(
   tx: Database,
   mail: RetainedMailRow,
   vendorId: VendorId,
-  chargedFrom: string | null = null,
+  unpriced: UnpricedCharge | null,
 ) {
+  if (unpriced?.nothingDue) return [];
+  const chargedFrom = unpriced?.chargedFrom;
   const charges = (
     await readOrderReviewCandidates(tx, { ...mail, vendorId })
   ).filter(
@@ -146,7 +151,7 @@ export async function chargesToOffer(
   tx: Database,
   found: RetainedMailRow,
   readOriginal: () => Promise<RetainedMail>,
-  unpriced: { chargedFrom: string | null } | null,
+  unpriced: UnpricedCharge | null,
 ): Promise<PurchaseId[]> {
   if (!found.receivedAt) return [];
   // An address alone proves most Vendors; only a contested one needs the text.
@@ -157,12 +162,7 @@ export async function chargesToOffer(
     vendorId = (await mailProofVendor(tx, mail))?.vendor.id;
   }
   if (!vendorId) return [];
-  const charges = await undecidedCharges(
-    tx,
-    found,
-    vendorId,
-    unpriced?.chargedFrom,
-  );
+  const charges = await undecidedCharges(tx, found, vendorId, unpriced);
   if (!charges.length) return [];
   const original = mail ?? (await readOriginal());
   const printed = printedAmounts(readCompleteMail(original.content).text);
