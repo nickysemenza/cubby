@@ -1,15 +1,20 @@
 import { expect, it } from "vite-plus/test";
 import { purchaseRepairContextMcpResult } from "@cubby/schemas/purchase-agent-services";
 import { itemizePurchaseRequest } from "@cubby/schemas/purchase-itemization";
+import { supportedChatModelSchema } from "@cubby/schemas/values/ai/models";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { runSubscriptionStructured } from "tooling/e2e/subscription-replay";
 import { z } from "zod";
 import { cubbyMcpExtension } from "~/domains/purchase-agent/server/service/cubby-mcp";
-import { conservationRefusal } from "~/domains/retailer-capture/server/policy/ai-receipt-extraction";
+import {
+  conservationRefusal,
+  includedDiscount,
+} from "~/domains/retailer-capture/server/policy/ai-receipt-extraction";
 import {
   checkStoredPage,
   ItemizationRefused,
 } from "~/domains/retailer-capture/server/policy/printed-order";
+import { MODEL_FOR_TIER } from "~/server/ai/policy/feature-identity";
 import { BROWSER_ORDER_EXTRACTION_FEATURE } from "~/server/ai/policy/features";
 import { purchaseAgentToolCatalog } from "~/server/mcp/agent-tool-catalog";
 import {
@@ -963,6 +968,17 @@ it.runIf(subscription)(
   async () => {
     if (process.env.CI) throw new Error("Local subscription only");
     const runs = Number(process.env.CUBBY_SECOND_READER_RUNS ?? 1);
+    const fixedModel = process.env.CUBBY_SECOND_READER_MODEL
+      ? supportedChatModelSchema.parse(process.env.CUBBY_SECOND_READER_MODEL)
+      : null;
+    const contradicts = (
+      order: typeof BROWSER_ORDER_EXTRACTION_FEATURE.schema._output,
+    ) =>
+      conservationRefusal(order) === "sum_mismatch" &&
+      !includedDiscount(order) &&
+      !order.refunds.length &&
+      !order.warnings.length &&
+      order.tender !== "split_or_stored_value";
     const earlyText = (id: string, extra = "") =>
       `Order details\nOrder # ${id}\nOrder placed February 3, 2026\nPine mug $31.40\nOak tray $20.00\n${extra}Subtotal $66.00\nItem discount -$14.60\nShipping $9.99\nTaxes $0.00\nTotal $61.39 USD\nPayment method\nVisa ending in 4242 $61.39`;
     const receipts = [
@@ -1025,13 +1041,21 @@ it.runIf(subscription)(
         String(request.messages[0]?.content ?? ""),
       ].join("\n\n");
       for (let run = 1; run <= runs; run++) {
-        const { value: order, model } = await runSubscriptionStructured({
-          synthetic: true,
-          model: BROWSER_ORDER_EXTRACTION_FEATURE.model,
-          effort: BROWSER_ORDER_EXTRACTION_FEATURE.effort,
-          schema: BROWSER_ORDER_EXTRACTION_FEATURE.schema,
-          prompt,
-        });
+        const readWith = (model: string) =>
+          runSubscriptionStructured({
+            synthetic: true,
+            model,
+            effort: BROWSER_ORDER_EXTRACTION_FEATURE.effort,
+            schema: BROWSER_ORDER_EXTRACTION_FEATURE.schema,
+            prompt,
+          });
+        const first = await readWith(
+          fixedModel ?? BROWSER_ORDER_EXTRACTION_FEATURE.model,
+        );
+        const reread = !fixedModel && contradicts(first.value);
+        const { value: order, model } = reread
+          ? await readWith(MODEL_FOR_TIER.standard)
+          : first;
         const discounts = order.charges
           .filter((c) => c.kind === "discount")
           .map((c) => c.amount)
@@ -1046,6 +1070,7 @@ it.runIf(subscription)(
           receipt: receipt.name,
           run,
           model,
+          reread,
           subtotal: order.subtotal,
           discounts,
           charges: order.charges.map((c) => `${c.kind}:${c.amount}`),
