@@ -35,6 +35,7 @@ import { installMacApp, stopMacAppProcesses } from "./lib/mac-app-install.ts";
 import { spawnSync } from "node:child_process";
 import {
   appleBuildArguments,
+  lockedAppleCommand,
   runBuildCheck,
   xcodebuildCommand,
 } from "./apple-build-check.ts";
@@ -271,10 +272,15 @@ const productPath = (platformDirectory: string, product = PRODUCT) =>
 
 const swiftJobArgs = () => (process.env.CI ? [] : ["-j", "2"]);
 
+const runSwift = (args: readonly string[]) => {
+  const [command, commandArgs] = lockedAppleCommand("swift", args);
+  return run(command, commandArgs);
+};
+
 const cli = (options: Options) => {
   ensureGenerate();
   ensureFfi();
-  run("swift", [
+  runSwift([
     "build",
     ...swiftJobArgs(),
     "--package-path",
@@ -505,7 +511,7 @@ const gen = () => {
 const test = () => {
   ensureGenerate();
   ensureFfi();
-  run("swift", [
+  runSwift([
     "test",
     ...swiftJobArgs(),
     "--package-path",
@@ -513,7 +519,7 @@ const test = () => {
     FROZEN,
     "--disable-index-store",
   ]);
-  run("swift", [
+  runSwift([
     "test",
     ...swiftJobArgs(),
     "--package-path",

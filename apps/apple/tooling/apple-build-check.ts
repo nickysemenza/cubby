@@ -15,14 +15,21 @@ const SAFARI_PROJECT = join(APPLE, "CubbySafariCheck.xcodeproj");
 const DERIVED = join(APPLE, "DerivedData");
 const XCODE_BUILD_LOCK = "/tmp/cubby-xcode-build.lock";
 
-/** Serialize local `xcodebuild` across worktrees via macOS's built-in `lockf`. */
-export const xcodebuildCommand = (
+/** Serialize local Apple builds (`xcodebuild`, `swift`) across worktrees via macOS's built-in `lockf`. */
+export const lockedAppleCommand = (
+  program: string,
   args: readonly string[],
   ci = !!process.env.CI,
 ): [string, string[]] =>
   ci || process.platform !== "darwin"
-    ? ["xcodebuild", [...args]]
-    : ["/usr/bin/lockf", ["-k", XCODE_BUILD_LOCK, "xcodebuild", ...args]];
+    ? [program, [...args]]
+    : ["/usr/bin/lockf", ["-k", XCODE_BUILD_LOCK, program, ...args]];
+
+/** Serialize local `xcodebuild` across worktrees via macOS's built-in `lockf`. */
+export const xcodebuildCommand = (
+  args: readonly string[],
+  ci = !!process.env.CI,
+): [string, string[]] => lockedAppleCommand("xcodebuild", args, ci);
 
 // Package checkouts and build databases stay checkout-local. Only the compiler's
 // content-addressed cache is shared, so concurrent branches never share outputs.
