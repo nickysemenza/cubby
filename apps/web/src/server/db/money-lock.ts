@@ -48,23 +48,24 @@ export class MoneyScopeStaleError extends Error {
   }
 }
 
-/** True when `db` already holds exclusive `cubby:money`. */
+/** True when `db` already holds an acquired exclusive `cubby:money` lock. */
 export function hasExclusiveMoneyLock(
   db: Database | Pick<RepositoryQueryTransaction, "execute">,
 ): boolean {
-  return repositoryMoneyLockEntry(db)?.hold.mode === "exclusive";
+  const entry = repositoryMoneyLockEntry(db);
+  return entry?.hold.mode === "exclusive" && !entry.pending;
 }
 
 /**
- * True when `db` already holds exclusive `cubby:money` or shared `cubby:money`
- * covering every key in `scopes`.
+ * True when `db` already holds an acquired exclusive `cubby:money` lock or
+ * shared `cubby:money` covering every key in `scopes`.
  */
 export function moneyLockCoversScopes(
   db: Database | Pick<RepositoryQueryTransaction, "execute">,
   scopes: Iterable<string>,
 ): boolean {
   const entry = repositoryMoneyLockEntry(db);
-  if (!entry) return false;
+  if (!entry || entry.pending) return false;
   if (entry.hold.mode === "exclusive") return true;
   for (const key of scopes) {
     if (!entry.hold.scopes.has(key)) return false;
