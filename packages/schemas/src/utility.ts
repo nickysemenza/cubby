@@ -21,16 +21,11 @@ export const utilityStreamSchema = z.enum([
 ]);
 export type UtilityStream = z.infer<typeof utilityStreamSchema>;
 
-export const utilityServiceSchema = z.enum([
-  "electricity",
-  "gas",
-  "water",
-  "sewer",
-]);
+const utilityServiceSchema = z.enum(["electricity", "gas", "water", "sewer"]);
 export type UtilityService = z.infer<typeof utilityServiceSchema>;
 
 /** Water is billed in units of a hundred cubic feet. */
-export const GALLONS_PER_WATER_UNIT = 748;
+const GALLONS_PER_WATER_UNIT = 748;
 /** Sewer has no meter: it is billed as this share of metered water. */
 export const SEWER_SHARE_OF_WATER = 0.9;
 
@@ -64,14 +59,13 @@ export const UTILITY_SERVICES = {
   }
 >;
 
-export const utilityDaySchema = z.strictObject({
+const utilityDaySchema = z.strictObject({
   stream: utilityStreamSchema,
   date: plainDate,
   value: z.number().nonnegative(),
 });
-export type UtilityDay = z.infer<typeof utilityDaySchema>;
 
-export const utilityBillLineSchema = z
+const utilityBillLineSchema = z
   .strictObject({
     service: utilityServiceSchema,
     periodStart: plainDate,
@@ -89,7 +83,7 @@ export const utilityBillLineSchema = z
   });
 export type UtilityBillLine = z.infer<typeof utilityBillLineSchema>;
 
-export const utilityBillSchema = z
+const utilityBillSchema = z
   .strictObject({
     vendorAccountId: vendorAccountShortcode,
     statementDate: plainDate,
@@ -157,7 +151,7 @@ export const utilityBillsInput = z.strictObject({
   dateTo: plainDate.optional().describe("Latest statement date."),
 });
 
-export const utilityBillCheckSchema = z.object({
+const utilityBillCheckSchema = z.object({
   status: z.enum(["match", "differs", "no_readings"]),
   /** What the readings add up to, in the billed unit. */
   measured: z.number().nullable(),

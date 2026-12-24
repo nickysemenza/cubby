@@ -27,7 +27,7 @@ export const splitReceipt = z.object({
   attributionIds: z.array(z.uuid()),
   evidence: z.hash("sha256"),
 });
-export type SplitReceipt = z.output<typeof splitReceipt>;
+type SplitReceipt = z.output<typeof splitReceipt>;
 
 /**
  * Everything a split's undo depends on: the original, its parts and their
