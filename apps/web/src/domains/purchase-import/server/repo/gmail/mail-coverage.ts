@@ -1,12 +1,18 @@
 import { emailLinkEvidenceKind } from "@cubby/schemas/email-fields";
 import { financialTransactionKind } from "@cubby/schemas/financial-transaction-fields";
 import {
+  compareMailCoverageRowsByUrgency,
   mailCoverage,
+  mailCoverageInput,
   mailCoverageRow,
+  mailCoverageRowInView,
   orderCoverageLead,
-  type OrderCoverageLead,
   type MailCoverage,
+  type MailCoverageInput,
   type MailCoverageRow,
+  type MailCoverageSection,
+  type OrderCoverageLead,
+  type SenderAttribution,
 } from "@cubby/schemas/mail-coverage";
 import {
   mailboxCoverage,
@@ -47,15 +53,11 @@ import {
 import { vendorAccountLabelSql } from "~/server/db/computed/vendor-account-label";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
 import {
-  email,
   ledgerParty,
   shopOrder,
   mailboxCursor,
-  orderMail,
-  purchase,
   run,
   vendor,
   vendorAccount,
@@ -73,54 +75,220 @@ import { vendorMailQueries } from "./vendor-mail-scope";
 
 const activeRunStatuses = new Set<string>(ACTIVE_RUN_STATUSES);
 
+type ObservedCoverageRow = {
+  mailboxId: string;
+  memberId: string;
+  sender: string | null;
+  vendorId: string | null;
+  related: number;
+  pending: number;
+  unsettled: number;
+  linkedEmails: number;
+  imported: number;
+  sellerUnresolved: number;
+  scanned: number;
+  classified: number;
+  retained: number;
+};
+
+type LinkedCoverageRow = {
+  mailboxId: string;
+  memberId: string;
+  vendorId: string;
+  sender: string | null;
+  attributedVendorId: string | null;
+  classified: number;
+  retained: number;
+  emails: number;
+  purchaseIds: string[];
+};
+
+type UnresolvedCoverageEmailRow = {
+  id: string;
+  mailboxId: string;
+  sender: string | null;
+  subject: string | null;
+  receivedAt: string | null;
+};
+
 /**
- * Load all accepted and linked `(emailId, purchaseId)` pairs in one set-based
- * pass so coverage queries never run correlated `"Decision"` scans per Email.
+ * Compute accepted/linked email-purchase evidence, grouped mailbox/sender
+ * counts, linked purchase aggregates, and optional per-mailbox unresolved
+ * samples in one set-based Postgres pass. Keeping `evidence` in CTEs avoids
+ * transferring thousands of UUIDs to JS and scanning `id = ANY(uuid[])` per row.
  */
-async function loadEmailPurchaseEvidence(db: Database) {
+async function loadCoverageEvidenceAndCounts(
+  db: Database,
+  options: {
+    mailboxId?: string;
+    includeUnresolvedEmails: boolean;
+  },
+): Promise<{
+  observed: ObservedCoverageRow[];
+  linked: LinkedCoverageRow[];
+  unresolvedEmails: UnresolvedCoverageEmailRow[];
+}> {
+  const mailboxFilter = options.mailboxId
+    ? sql`AND e."mailboxId" = ${options.mailboxId}`
+    : sql``;
+  const unresolvedCte = options.includeUnresolvedEmails
+    ? sql`,
+    unresolved_ranked AS (
+      SELECT
+        e.shortcode AS id,
+        e."mailboxId" AS "mailboxId",
+        e.sender AS sender,
+        e.subject AS subject,
+        e."receivedAt" AS "receivedAt",
+        e.id AS "emailId",
+        row_number() OVER (
+          PARTITION BY e."ledgerPartyId", e."mailboxId"
+          ORDER BY e."receivedAt" DESC NULLS LAST, e.id DESC
+        ) AS rn
+      FROM "Email" e
+      LEFT JOIN "OrderMail" om
+        ON om.id = e."orderMailId"
+        AND om."ledgerPartyId" = e."ledgerPartyId"
+      LEFT JOIN evidence_by_email ev ON ev."emailId" = e.id
+      WHERE ${notDeleted("e")}
+        ${mailboxFilter}
+        AND e.classification = ${mailboxClassification.enum.related}
+        AND om.id IS NOT NULL
+        AND e."contentClearedAt" IS NULL
+        AND om."vendorId" IS NULL
+        AND ev."emailId" IS NULL
+    )`
+    : sql``;
+  const unresolvedSelect = options.includeUnresolvedEmails
+    ? sql`COALESCE(
+        (
+          SELECT jsonb_agg(
+            jsonb_build_object(
+              'id', u.id,
+              'mailboxId', u."mailboxId",
+              'sender', u.sender,
+              'subject', u.subject,
+              'receivedAt', to_jsonb(u."receivedAt")
+            )
+            ORDER BY u."receivedAt" DESC NULLS LAST, u."emailId" DESC
+          )
+          FROM unresolved_ranked u
+          WHERE u.rn <= 50
+        ),
+        '[]'::jsonb
+      )`
+    : sql`'[]'::jsonb`;
+
   const { rows } = await getDb(db).execute<{
-    emailId: string;
-    purchaseId: string;
-    isAccepted: boolean;
+    observed: ObservedCoverageRow[];
+    linked: LinkedCoverageRow[];
+    unresolvedEmails: UnresolvedCoverageEmailRow[];
   }>(sql`
     WITH link_decisions AS MATERIALIZED (
       SELECT * FROM ${emailLinkDecisionsSql}
-    ), evidence AS (
-      SELECT e.id AS "emailId", p.id AS "purchaseId", true AS "isAccepted"
-      FROM ${acceptedOrderPurchasesSql} accepted
-      JOIN "Email" e ON e.id = accepted."emailId"
-        AND e."ledgerPartyId" = accepted."ledgerPartyId"
-        AND ${notDeleted("e")}
-      JOIN "Purchase" p ON p.id = accepted."boundPurchaseId"
-        AND ${notDeleted("p")}
-      LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId"
-        AND ${notDeleted("account")}
-      WHERE accepted."emailId" IS NOT NULL
-        AND (account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = e."ledgerPartyId")
-      UNION ALL
-      SELECT e.id AS "emailId", p.id AS "purchaseId",
-        (decision.decision = ${emailLinkEvidenceKind.enum.accepted}) AS "isAccepted"
-      FROM link_decisions decision
-      JOIN "OrderMailEvent" event ON event.id = decision."eventId"
-      JOIN "OrderMail" original ON original.id = event."orderMailId"
-      JOIN "Email" e ON e."orderMailId" = original.id
-        AND e."ledgerPartyId" = original."ledgerPartyId"
-        AND ${notDeleted("e")}
-      JOIN "Purchase" p ON p.id = decision."purchaseId"
-        AND ${notDeleted("p")}
-      LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId"
-        AND ${notDeleted("account")}
-      WHERE decision.active
-        AND decision.decision IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
-        AND (event."supersededAt" IS NULL OR decision.authority = ${feedbackAuthority.enum.member})
-        AND (account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = e."ledgerPartyId")
+    ),
+    evidence AS MATERIALIZED (
+      SELECT "emailId", "purchaseId", bool_or("isAccepted") AS "isAccepted"
+      FROM (
+        SELECT e.id AS "emailId", p.id AS "purchaseId", true AS "isAccepted"
+        FROM ${acceptedOrderPurchasesSql} accepted
+        JOIN "Email" e ON e.id = accepted."emailId"
+          AND e."ledgerPartyId" = accepted."ledgerPartyId"
+          AND ${notDeleted("e")}
+          ${mailboxFilter}
+        JOIN "Purchase" p ON p.id = accepted."boundPurchaseId"
+          AND ${notDeleted("p")}
+        LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId"
+          AND ${notDeleted("account")}
+        WHERE accepted."emailId" IS NOT NULL
+          AND (account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = e."ledgerPartyId")
+        UNION ALL
+        SELECT e.id AS "emailId", p.id AS "purchaseId",
+          (decision.decision = ${emailLinkEvidenceKind.enum.accepted}) AS "isAccepted"
+        FROM link_decisions decision
+        JOIN "OrderMailEvent" event ON event.id = decision."eventId"
+        JOIN "OrderMail" original ON original.id = event."orderMailId"
+        JOIN "Email" e ON e."orderMailId" = original.id
+          AND e."ledgerPartyId" = original."ledgerPartyId"
+          AND ${notDeleted("e")}
+          ${mailboxFilter}
+        JOIN "Purchase" p ON p.id = decision."purchaseId"
+          AND ${notDeleted("p")}
+        LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId"
+          AND ${notDeleted("account")}
+        WHERE decision.active
+          AND decision.decision IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
+          AND (event."supersededAt" IS NULL OR decision.authority = ${feedbackAuthority.enum.member})
+          AND (account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = e."ledgerPartyId")
+      ) raw_evidence
+      GROUP BY "emailId", "purchaseId"
+    ),
+    evidence_by_email AS MATERIALIZED (
+      SELECT "emailId", bool_or("isAccepted") AS "isAccepted"
+      FROM evidence
+      GROUP BY "emailId"
+    ),
+    observed_rows AS (
+      SELECT
+        e."mailboxId" AS "mailboxId",
+        e."ledgerPartyId"::text AS "memberId",
+        e.sender AS sender,
+        om."vendorId"::text AS "vendorId",
+        count(*) FILTER (WHERE e.classification = ${mailboxClassification.enum.related})::int AS related,
+        count(*) FILTER (WHERE e.status = ${emailStatus.enum.pending})::int AS pending,
+        count(*) FILTER (WHERE e.status = ${emailStatus.enum.unsettled})::int AS unsettled,
+        count(*) FILTER (WHERE ev."emailId" IS NOT NULL)::int AS "linkedEmails",
+        count(*) FILTER (WHERE coalesce(ev."isAccepted", false))::int AS imported,
+        count(*) FILTER (
+          WHERE e.classification = ${mailboxClassification.enum.related}
+            AND om.id IS NOT NULL
+            AND e."contentClearedAt" IS NULL
+            AND om."vendorId" IS NULL
+            AND ev."emailId" IS NULL
+        )::int AS "sellerUnresolved",
+        count(*)::int AS scanned,
+        count(*) FILTER (WHERE e.classification IS NOT NULL)::int AS classified,
+        count(*) FILTER (WHERE om.id IS NOT NULL AND e."contentClearedAt" IS NULL)::int AS retained
+      FROM "Email" e
+      LEFT JOIN "OrderMail" om
+        ON om.id = e."orderMailId"
+        AND om."ledgerPartyId" = e."ledgerPartyId"
+      LEFT JOIN evidence_by_email ev ON ev."emailId" = e.id
+      WHERE ${notDeleted("e")}
+        ${mailboxFilter}
+      GROUP BY e."mailboxId", e."ledgerPartyId", e.sender, om."vendorId"
+    ),
+    linked_rows AS (
+      SELECT
+        e."mailboxId" AS "mailboxId",
+        e."ledgerPartyId"::text AS "memberId",
+        p."vendorId"::text AS "vendorId",
+        e.sender AS sender,
+        om."vendorId"::text AS "attributedVendorId",
+        count(DISTINCT e.id) FILTER (WHERE e.classification IS NOT NULL)::int AS classified,
+        count(DISTINCT e.id) FILTER (WHERE om.id IS NOT NULL AND e."contentClearedAt" IS NULL)::int AS retained,
+        count(DISTINCT e.id)::int AS emails,
+        array_agg(DISTINCT p.shortcode) AS "purchaseIds"
+      FROM evidence ev
+      JOIN "Email" e ON e.id = ev."emailId" AND ${notDeleted("e")}
+      LEFT JOIN "OrderMail" om
+        ON om.id = e."orderMailId"
+        AND om."ledgerPartyId" = e."ledgerPartyId"
+      JOIN "Purchase" p ON p.id = ev."purchaseId" AND ${notDeleted("p")}
+      GROUP BY e."mailboxId", e."ledgerPartyId", p."vendorId", e.sender, om."vendorId"
     )
-    SELECT "emailId"::text AS "emailId", "purchaseId"::text AS "purchaseId",
-      bool_or("isAccepted") AS "isAccepted"
-    FROM evidence
-    GROUP BY "emailId", "purchaseId"
+    ${unresolvedCte}
+    SELECT
+      COALESCE((SELECT jsonb_agg(row_to_json(o)::jsonb) FROM observed_rows o), '[]'::jsonb) AS observed,
+      COALESCE((SELECT jsonb_agg(row_to_json(l)::jsonb) FROM linked_rows l), '[]'::jsonb) AS linked,
+      ${unresolvedSelect} AS "unresolvedEmails"
   `);
-  return rows;
+  const row = rows[0];
+  return {
+    observed: row?.observed ?? [],
+    linked: row?.linked ?? [],
+    unresolvedEmails: row?.unresolvedEmails ?? [],
+  };
 }
 
 /** Queue activity and import admission are distinct from historical search coverage. */
@@ -201,15 +369,18 @@ export type VendorNameResolver = (
   }[]
 >;
 
-/** Complete household report; grouped metadata avoids a query per Vendor/mailbox row. */
+/** Household coverage report with optional filtering, section selection, and row pagination. */
 export async function readMailCoverage(
   db: Database,
   viewerUserId: string,
   resolveVendorNames: VendorNameResolver,
+  rawInput?: MailCoverageInput,
 ): Promise<MailCoverage> {
+  const input = mailCoverageInput.parse(rawInput ?? {});
   return projectMailCoverage(
-    await loadMailCoverage(db, resolveVendorNames),
+    await loadMailCoverage(db, resolveVendorNames, input),
     viewerUserId,
+    input,
   );
 }
 
@@ -264,8 +435,37 @@ async function loadChargeGaps(
 
 async function loadOrderCoverageLeads(
   db: Database,
-): Promise<OrderCoverageLead[]> {
-  const rows = await getDb(db)
+  options: {
+    vendorId?: string;
+    include: boolean;
+    detailLimit?: number;
+  },
+): Promise<{ items: OrderCoverageLead[]; totalCount: number }> {
+  const predicate = and(
+    notDeleted(shopOrder),
+    eq(shopOrder.source, "email"),
+    isNull(shopOrder.linkedPurchaseId),
+    options.vendorId ? eq(vendor.shortcode, options.vendorId) : undefined,
+  );
+  if (!options.include) {
+    const [row] = await getDb(db)
+      .select({ total: count() })
+      .from(shopOrder)
+      .innerJoin(
+        ledgerParty,
+        and(
+          eq(ledgerParty.id, shopOrder.ledgerPartyId),
+          notDeleted(ledgerParty),
+        ),
+      )
+      .leftJoin(
+        vendor,
+        and(eq(vendor.id, shopOrder.vendorId), notDeleted(vendor)),
+      )
+      .where(predicate);
+    return { items: [], totalCount: Number(row?.total ?? 0) };
+  }
+  const baseQuery = getDb(db)
     .select({
       shopOrderId: shopOrder.shortcode,
       vendorId: vendor.shortcode,
@@ -276,6 +476,7 @@ async function loadOrderCoverageLeads(
       placedAt: shopOrder.placedAt,
       orderRef: shopOrder.shopOrderId,
       memberId: ledgerParty.shortcode,
+      totalCount: sql<number>`count(*) OVER ()::int`,
     })
     .from(shopOrder)
     .innerJoin(
@@ -286,32 +487,61 @@ async function loadOrderCoverageLeads(
       vendor,
       and(eq(vendor.id, shopOrder.vendorId), notDeleted(vendor)),
     )
-    .where(
-      and(
-        notDeleted(shopOrder),
-        eq(shopOrder.source, "email"),
-        isNull(shopOrder.linkedPurchaseId),
-      ),
-    )
+    .where(predicate)
     .orderBy(desc(shopOrder.placedAt), shopOrder.shortcode);
-  return rows.map(({ placedAt, ...row }) =>
-    orderCoverageLead.parse({
-      ...row,
-      sourceKind: "shop_order",
-      placedDate: placedAt && householdLocalDate(placedAt),
-    }),
-  );
+  const rows =
+    options.detailLimit !== undefined
+      ? await baseQuery.limit(options.detailLimit)
+      : await baseQuery;
+  let totalCount = rows[0]?.totalCount ?? 0;
+  if (rows.length === 0 && options.detailLimit === 0) {
+    const [row] = await getDb(db)
+      .select({ total: count() })
+      .from(shopOrder)
+      .innerJoin(
+        ledgerParty,
+        and(
+          eq(ledgerParty.id, shopOrder.ledgerPartyId),
+          notDeleted(ledgerParty),
+        ),
+      )
+      .leftJoin(
+        vendor,
+        and(eq(vendor.id, shopOrder.vendorId), notDeleted(vendor)),
+      )
+      .where(predicate);
+    totalCount = Number(row?.total ?? 0);
+  }
+  return {
+    totalCount,
+    items: rows.map(({ placedAt, totalCount: _totalCount, ...row }) =>
+      orderCoverageLead.parse({
+        ...row,
+        sourceKind: "shop_order",
+        placedDate: placedAt && householdLocalDate(placedAt),
+      }),
+    ),
+  };
 }
 
 async function loadMailCoverage(
   db: Database,
   resolveVendorNames: VendorNameResolver,
+  input: MailCoverageInput,
 ) {
+  const allSections = input.include === undefined;
+  const includeSet = new Set<MailCoverageSection>(input.include ?? []);
+  const includeSection = (section: MailCoverageSection) =>
+    allSections || includeSet.has(section);
+  const needFullSenderAttributions =
+    includeSection("senderAttributions") || includeSection("senderCoverage");
+
   // Run coverage reads sequentially so MCP's 1-connection bounded-stale pool
   // (3s acquire timeout) never queues parallel scans into connection timeouts.
-  const senderAttributions = await readSenderAttributions(db);
-  const charges = await listUnallocatedCharges(db);
-  const members = await listMemberMailboxes(db);
+  const allMembers = await listMemberMailboxes(db);
+  const members = input.mailboxId
+    ? allMembers.filter((member) => member.mailboxId === input.mailboxId)
+    : allMembers;
   const vendors = await getDb(db)
     .select({
       id: vendor.id,
@@ -323,6 +553,18 @@ async function loadMailCoverage(
     .from(vendor)
     .where(and(notDeleted(vendor), isNull(vendor.systemKey)))
     .orderBy(vendor.name, vendor.id);
+  const vendorSenders = [
+    ...new Set(vendors.flatMap((row) => row.orderEmailSenders)),
+  ];
+  const senderAttributions = needFullSenderAttributions
+    ? await readSenderAttributions(db)
+    : vendorSenders.length > 0
+      ? await readSenderAttributions(db, vendorSenders)
+      : [];
+  const charges = await listUnallocatedCharges(db);
+  const scopedVendors = input.vendorId
+    ? vendors.filter((row) => row.shortcode === input.vendorId)
+    : vendors;
   const accounts = await getDb(db)
     .select({
       vendorId: vendorAccount.vendorId,
@@ -331,123 +573,22 @@ async function loadMailCoverage(
       name: vendorAccountLabelSql,
     })
     .from(vendorAccount)
-    .where(notDeleted(vendorAccount));
-  const settings = await readMailImportSettings(db);
-  const evidencePairs = await loadEmailPurchaseEvidence(db);
-  const linkedEmailIds = [...new Set(evidencePairs.map((row) => row.emailId))];
-  const importedEmailIds = [
-    ...new Set(
-      evidencePairs.filter((row) => row.isAccepted).map((row) => row.emailId),
-    ),
-  ];
-  const hasPurchase = linkedEmailIds.length
-    ? sql`${email.id} = ANY(${uuidArrayParam(linkedEmailIds)})`
-    : sql`false`;
-  const hasImport = importedEmailIds.length
-    ? sql`${email.id} = ANY(${uuidArrayParam(importedEmailIds)})`
-    : sql`false`;
-  const sellerUnresolved = sql`${email.classification} = ${mailboxClassification.enum.related} AND ${orderMail.id} IS NOT NULL AND ${email.contentClearedAt} IS NULL AND ${orderMail.vendorId} IS NULL AND NOT (${hasPurchase})`;
-  const observed = await getDb(db)
-    .select({
-      mailboxId: email.mailboxId,
-      memberId: email.ledgerPartyId,
-      sender: email.sender,
-      vendorId: orderMail.vendorId,
-      related:
-        sql<number>`count(*) FILTER (WHERE ${email.classification} = ${mailboxClassification.enum.related})`.mapWith(
-          Number,
-        ),
-      pending:
-        sql<number>`count(*) FILTER (WHERE ${email.status} = ${emailStatus.enum.pending})`.mapWith(
-          Number,
-        ),
-      unsettled:
-        sql<number>`count(*) FILTER (WHERE ${email.status} = ${emailStatus.enum.unsettled})`.mapWith(
-          Number,
-        ),
-      linkedEmails: sql<number>`count(*) FILTER (WHERE ${hasPurchase})`.mapWith(
-        Number,
-      ),
-      imported: sql<number>`count(*) FILTER (WHERE ${hasImport})`.mapWith(
-        Number,
-      ),
-      sellerUnresolved:
-        sql<number>`count(*) FILTER (WHERE ${sellerUnresolved})`.mapWith(
-          Number,
-        ),
-      scanned: count(),
-      classified:
-        sql<number>`count(*) FILTER (WHERE ${email.classification} IS NOT NULL)`.mapWith(
-          Number,
-        ),
-      retained:
-        sql<number>`count(*) FILTER (WHERE ${orderMail.id} IS NOT NULL AND ${email.contentClearedAt} IS NULL)`.mapWith(
-          Number,
-        ),
-    })
-    .from(email)
-    .leftJoin(
-      orderMail,
+    .where(
       and(
-        eq(orderMail.id, email.orderMailId),
-        eq(orderMail.ledgerPartyId, email.ledgerPartyId),
+        notDeleted(vendorAccount),
+        input.vendorId && scopedVendors.length === 1
+          ? eq(vendorAccount.vendorId, scopedVendors[0]!.id)
+          : input.vendorId
+            ? sql`false`
+            : undefined,
       ),
-    )
-    .where(notDeleted(email))
-    .groupBy(
-      email.mailboxId,
-      email.ledgerPartyId,
-      email.sender,
-      orderMail.vendorId,
     );
-  const linked = evidencePairs.length
-    ? await getDb(db)
-        .select({
-          mailboxId: email.mailboxId,
-          memberId: email.ledgerPartyId,
-          vendorId: purchase.vendorId,
-          sender: email.sender,
-          attributedVendorId: orderMail.vendorId,
-          classified:
-            sql<number>`count(DISTINCT ${email.id}) FILTER (WHERE ${email.classification} IS NOT NULL)`.mapWith(
-              Number,
-            ),
-          retained:
-            sql<number>`count(DISTINCT ${email.id}) FILTER (WHERE ${orderMail.id} IS NOT NULL AND ${email.contentClearedAt} IS NULL)`.mapWith(
-              Number,
-            ),
-          emails: sql<number>`count(DISTINCT ${email.id})`.mapWith(Number),
-          purchaseIds: sql<string[]>`array_agg(DISTINCT ${purchase.shortcode})`,
-        })
-        .from(
-          sql`unnest(${uuidArrayParam(evidencePairs.map((row) => row.emailId))}, ${uuidArrayParam(evidencePairs.map((row) => row.purchaseId))}) AS evidence("emailId", "purchaseId")`,
-        )
-        .innerJoin(
-          email,
-          and(sql`${email.id} = evidence."emailId"`, notDeleted(email)),
-        )
-        .leftJoin(
-          orderMail,
-          and(
-            eq(orderMail.id, email.orderMailId),
-            eq(orderMail.ledgerPartyId, email.ledgerPartyId),
-          ),
-        )
-        .innerJoin(
-          purchase,
-          and(
-            sql`${purchase.id} = evidence."purchaseId"`,
-            notDeleted(purchase),
-          ),
-        )
-        .groupBy(
-          email.mailboxId,
-          email.ledgerPartyId,
-          purchase.vendorId,
-          email.sender,
-          orderMail.vendorId,
-        )
-    : [];
+  const settings = await readMailImportSettings(db);
+  const { observed, linked, unresolvedEmails } =
+    await loadCoverageEvidenceAndCounts(db, {
+      mailboxId: input.mailboxId,
+      includeUnresolvedEmails: includeSection("unresolvedEmails"),
+    });
   const controls = await getDb(db)
     .select({
       id: run.shortcode,
@@ -470,6 +611,9 @@ async function loadMailCoverage(
         eq(run.purpose, runPurpose.enum.mail_discovery),
         isNotNull(run.vendorId),
         sql`${run.input}->'controlled' IS NOT NULL`,
+        input.mailboxId
+          ? sql`${run.input}->>'mailboxId' = ${input.mailboxId}`
+          : undefined,
         notDeleted(run),
       ),
     )
@@ -482,7 +626,14 @@ async function loadMailCoverage(
       lastPolledAt: mailboxCursor.lastPolledAt,
     })
     .from(mailboxCursor)
-    .where(eq(mailboxCursor.provider, "gmail"));
+    .where(
+      and(
+        eq(mailboxCursor.provider, "gmail"),
+        input.mailboxId
+          ? eq(mailboxCursor.mailboxId, input.mailboxId)
+          : undefined,
+      ),
+    );
   const importRuns = await getDb(db)
     .select({
       parentId: run.parentRunId,
@@ -519,47 +670,28 @@ async function loadMailCoverage(
           "paused_auth",
           "paused_offline",
         ]),
+        input.mailboxId
+          ? sql`${run.input}->>'mailboxId' = ${input.mailboxId}`
+          : undefined,
         notDeleted(run),
       ),
     )
     .orderBy(desc(run.startedAt), desc(run.id));
   const targets = await listGmailSyncTargets(db, senderAttributions, charges);
   const chargeGaps = await loadChargeGaps(db, charges, resolveVendorNames);
-  const orderCoverageLeads = await loadOrderCoverageLeads(db);
-  const unresolvedEmails = [];
-  for (const member of members) {
-    const rows = await getDb(db)
-      .select({
-        id: email.shortcode,
-        mailboxId: email.mailboxId,
-        sender: email.sender,
-        subject: email.subject,
-        receivedAt: email.receivedAt,
-      })
-      .from(email)
-      .leftJoin(
-        orderMail,
-        and(
-          eq(orderMail.id, email.orderMailId),
-          eq(orderMail.ledgerPartyId, email.ledgerPartyId),
-        ),
-      )
-      .where(
-        and(
-          notDeleted(email),
-          sellerUnresolved,
-          eq(email.mailboxId, member.mailboxId),
-          eq(email.ledgerPartyId, member.ledgerPartyId),
-        ),
-      )
-      .orderBy(desc(email.receivedAt), desc(email.id))
-      .limit(50);
-    unresolvedEmails.push(...rows);
-  }
+  const orderCoverageLeadsResult = await loadOrderCoverageLeads(db, {
+    vendorId: input.vendorId,
+    include: includeSection("orderCoverageLeads"),
+    detailLimit: input.detailLimit,
+  });
   return {
+    allSections,
+    includeSet,
+    needFullSenderAttributions,
     senderAttributions,
+    allMembers,
     members,
-    vendors,
+    vendors: scopedVendors,
     accounts,
     settings,
     observed,
@@ -570,17 +702,404 @@ async function loadMailCoverage(
     discoveryRuns,
     targets,
     unresolvedEmails,
-    orderCoverageLeads,
+    orderCoverageLeads: orderCoverageLeadsResult.items,
+    orderCoverageLeadCount: orderCoverageLeadsResult.totalCount,
     chargeGaps,
   };
 }
 
+const MCP_EVIDENCE_PREVIEW_CAP = 5;
+
+function compactSenderAttribution(
+  attribution: SenderAttribution,
+  detailLimit: number | undefined,
+): SenderAttribution {
+  if (detailLimit === undefined) return attribution;
+  if (attribution.evidence.length <= MCP_EVIDENCE_PREVIEW_CAP)
+    return attribution;
+  return {
+    ...attribution,
+    evidence: attribution.evidence.slice(0, MCP_EVIDENCE_PREVIEW_CAP),
+  };
+}
+
+type LoadedMailCoverage = Awaited<ReturnType<typeof loadMailCoverage>>;
+
+function paginateCoverageRows<
+  Row extends Parameters<typeof compareMailCoverageRowsByUrgency>[0] & {
+    vendorAccountName: string | null;
+    searchTerms: string[];
+  },
+>(allRows: readonly Row[], input: MailCoverageInput) {
+  const searchNeedle = input.search?.toLowerCase();
+  const filteredRows = allRows.filter((row) => {
+    if (input.view && !mailCoverageRowInView(row, input.view)) return false;
+    if (input.state && row.state !== input.state) return false;
+    if (searchNeedle) {
+      const haystack = [
+        row.vendorName,
+        row.vendorAccountName ?? "",
+        ...row.searchTerms,
+      ]
+        .join(" ")
+        .toLowerCase();
+      if (!haystack.includes(searchNeedle)) return false;
+    }
+    return true;
+  });
+  const rowsByState = {
+    no_search_identity: 0,
+    not_started: 0,
+    in_progress: 0,
+    no_matches: 0,
+    matches_found: 0,
+    complete: 0,
+  };
+  for (const row of filteredRows) rowsByState[row.state] += 1;
+  const isPaged = input.offset !== undefined || input.limit !== undefined;
+  const orderedRows = isPaged
+    ? [...filteredRows].sort(compareMailCoverageRowsByUrgency)
+    : filteredRows;
+  const pageOffset = input.offset ?? 0;
+  const rows = isPaged
+    ? orderedRows.slice(
+        pageOffset,
+        input.limit !== undefined ? pageOffset + input.limit : undefined,
+      )
+    : orderedRows;
+  const totalCount = isPaged ? orderedRows.length : undefined;
+  const nextOffset = isPaged
+    ? pageOffset + rows.length < orderedRows.length
+      ? pageOffset + rows.length
+      : null
+    : undefined;
+  return {
+    rows,
+    totalRows: filteredRows.length,
+    rowsByState,
+    totalCount,
+    nextOffset,
+  };
+}
+
+function indexObservedAndLinked(
+  observed: readonly ObservedCoverageRow[],
+  linked: readonly LinkedCoverageRow[],
+) {
+  const observedByMailbox = new Map<string, ObservedCoverageRow[]>();
+  const observedBySender = new Map<string, ObservedCoverageRow[]>();
+  for (const row of observed) {
+    const mailboxKey = `${row.memberId}/${row.mailboxId}`;
+    const mailboxList = observedByMailbox.get(mailboxKey);
+    if (mailboxList) mailboxList.push(row);
+    else observedByMailbox.set(mailboxKey, [row]);
+    const address = senderAddress(row.sender);
+    if (address) {
+      const senderKey = `${mailboxKey}/${address}`;
+      const senderList = observedBySender.get(senderKey);
+      if (senderList) senderList.push(row);
+      else observedBySender.set(senderKey, [row]);
+    }
+  }
+  const linkedBySender = new Map<string, LinkedCoverageRow[]>();
+  for (const row of linked) {
+    const address = senderAddress(row.sender);
+    if (!address) continue;
+    const senderKey = `${row.memberId}/${row.mailboxId}/${address}`;
+    const list = linkedBySender.get(senderKey);
+    if (list) list.push(row);
+    else linkedBySender.set(senderKey, [row]);
+  }
+  return { observedByMailbox, observedBySender, linkedBySender };
+}
+
+function projectSenderCoverageSection(params: {
+  members: LoadedMailCoverage["members"];
+  targets: LoadedMailCoverage["targets"];
+  cursors: Map<string, ReturnType<typeof mailboxCoverage.parse> | null>;
+  observedBySender: Map<string, ObservedCoverageRow[]>;
+  linkedBySender: Map<string, LinkedCoverageRow[]>;
+  attributionBySender: Map<string, SenderAttribution>;
+  include: boolean;
+  detailLimit: number | undefined;
+}) {
+  const {
+    members,
+    targets,
+    cursors,
+    observedBySender,
+    linkedBySender,
+    attributionBySender,
+    include,
+    detailLimit,
+  } = params;
+  let senderCoverageCount = 0;
+  for (const member of members) {
+    const target = targets.find(
+      (row) =>
+        row.ledgerPartyId === member.ledgerPartyId &&
+        row.mailboxId === member.mailboxId,
+    );
+    for (const query of target?.scopedQueries ?? [])
+      if (query.key.startsWith("sender:")) senderCoverageCount += 1;
+  }
+  if (!include) return { senderCoverageCount, senderCoverage: [] };
+  const allSenderCoverage = members.flatMap((member) => {
+    const coverage =
+      cursors.get(`${member.ledgerPartyId}/${member.mailboxId}`) ?? null;
+    const target = targets.find(
+      (row) =>
+        row.ledgerPartyId === member.ledgerPartyId &&
+        row.mailboxId === member.mailboxId,
+    );
+    return (target?.scopedQueries ?? [])
+      .filter((query) => query.key.startsWith("sender:"))
+      .map((query) => {
+        const sender = query.key.slice("sender:".length);
+        const position = currentScopedPosition(coverage, query);
+        const senderKey = `${member.ledgerPartyId}/${member.mailboxId}/${sender}`;
+        const counts = observedBySender.get(senderKey) ?? [];
+        const sum = (
+          field:
+            | "scanned"
+            | "classified"
+            | "retained"
+            | "related"
+            | "imported"
+            | "linkedEmails"
+            | "sellerUnresolved",
+        ) => counts.reduce((total, row) => total + row[field], 0);
+        const purchases = new Set(
+          (linkedBySender.get(senderKey) ?? []).flatMap(
+            (row) => row.purchaseIds,
+          ),
+        );
+        const attribution = attributionBySender.get(sender) ?? {
+          sender,
+          state: broadcastSender(sender) ? "shared" : "unmapped",
+          origin: null,
+          vendorId: null,
+          vendors: [],
+          evidenceCount: 0,
+          evidence: [],
+        };
+        return {
+          mailboxId: member.mailboxId,
+          sender,
+          attribution: compactSenderAttribution(attribution, detailLimit),
+          query: query.query,
+          state: position?.completed
+            ? ("complete" as const)
+            : position?.pageToken
+              ? ("in_progress" as const)
+              : ("not_started" as const),
+          completedAt: position?.completedAt ?? null,
+          runId: position?.runId ?? null,
+          scanned: sum("scanned"),
+          classified: sum("classified"),
+          retained: sum("retained"),
+          related: sum("related"),
+          imported: sum("imported"),
+          linkedEmails: sum("linkedEmails"),
+          linkedPurchases: purchases.size,
+          sellerUnresolved: sum("sellerUnresolved"),
+        };
+      });
+  });
+  return {
+    senderCoverageCount,
+    senderCoverage:
+      detailLimit !== undefined
+        ? allSenderCoverage.slice(0, detailLimit)
+        : allSenderCoverage,
+  };
+}
+
+function projectUnmatchedMerchantsSection(params: {
+  members: LoadedMailCoverage["members"];
+  isFirstMailbox: (member: LoadedMailCoverage["members"][number]) => boolean;
+  targets: LoadedMailCoverage["targets"];
+  cursors: Map<string, ReturnType<typeof mailboxCoverage.parse> | null>;
+  chargeGaps: LoadedMailCoverage["chargeGaps"];
+  include: boolean;
+  detailLimit: number | undefined;
+}) {
+  const {
+    members,
+    isFirstMailbox,
+    targets,
+    cursors,
+    chargeGaps,
+    include,
+    detailLimit,
+  } = params;
+  let unmatchedMerchantCount = 0;
+  for (const member of members) {
+    if (!isFirstMailbox(member)) continue;
+    for (const gap of chargeGaps) {
+      if (!gap.vendorId && gap.members.has(member.ledgerPartyId))
+        unmatchedMerchantCount += 1;
+    }
+  }
+  if (!include) return { unmatchedMerchantCount, unmatchedMerchants: [] };
+  const allUnmatchedMerchants = members.flatMap((member) => {
+    if (!isFirstMailbox(member)) return [];
+    const coverage =
+      cursors.get(`${member.ledgerPartyId}/${member.mailboxId}`) ?? null;
+    const target = targets.find(
+      (row) =>
+        row.ledgerPartyId === member.ledgerPartyId &&
+        row.mailboxId === member.mailboxId,
+    );
+    return chargeGaps.flatMap((gap) => {
+      const total = gap.members.get(member.ledgerPartyId);
+      if (gap.vendorId || !total) return [];
+      const query = target?.scopedQueries.find(
+        (entry) => entry.key === gap.key,
+      );
+      const position = query ? currentScopedPosition(coverage, query) : null;
+      return [
+        {
+          mailboxId: member.mailboxId,
+          key: gap.key,
+          merchant: gap.merchant,
+          charges: total.count,
+          amount: minorToMoney(total.minor),
+          candidates: gap.candidates.map((candidate) => ({
+            id: candidate.id,
+            name: candidate.name,
+          })),
+          state: position?.completed
+            ? ("complete" as const)
+            : position?.pageToken
+              ? ("in_progress" as const)
+              : ("not_started" as const),
+          completedAt: position?.completedAt ?? null,
+          runId: position?.runId ?? null,
+        },
+      ];
+    });
+  });
+  // The largest gap first, then by merchant for a stable order.
+  allUnmatchedMerchants.sort(
+    (a, b) => b.amount - a.amount || a.merchant.localeCompare(b.merchant),
+  );
+  return {
+    unmatchedMerchantCount,
+    unmatchedMerchants:
+      detailLimit !== undefined
+        ? allUnmatchedMerchants.slice(0, detailLimit)
+        : allUnmatchedMerchants,
+  };
+}
+
+function projectDiscoverySection(params: {
+  members: LoadedMailCoverage["members"];
+  cursorRows: LoadedMailCoverage["cursorRows"];
+  targets: LoadedMailCoverage["targets"];
+  discoveryRuns: LoadedMailCoverage["discoveryRuns"];
+  observedByMailbox: Map<string, ObservedCoverageRow[]>;
+}) {
+  const { members, cursorRows, targets, discoveryRuns, observedByMailbox } =
+    params;
+  return members.map((member) => {
+    const cursor = cursorRows.find(
+      (row) =>
+        row.memberId === member.ledgerPartyId &&
+        row.mailboxId === member.mailboxId,
+    );
+    const coverage = cursor?.coverage
+      ? mailboxCoverage.parse(cursor.coverage)
+      : null;
+    const target = targets.find(
+      (row) =>
+        row.ledgerPartyId === member.ledgerPartyId &&
+        row.mailboxId === member.mailboxId,
+    );
+    const queries = (target?.scopedQueries ?? []).map((query) =>
+      currentScopedPosition(coverage, query),
+    );
+    const active = discoveryRuns.find(
+      (row) =>
+        row.mailboxId === member.mailboxId &&
+        row.failureCode !== "controlled_mail_queued",
+    );
+    const counts =
+      observedByMailbox.get(`${member.ledgerPartyId}/${member.mailboxId}`) ??
+      [];
+    const sum = (
+      field:
+        | "scanned"
+        | "classified"
+        | "retained"
+        | "pending"
+        | "unsettled"
+        | "imported"
+        | "sellerUnresolved",
+    ) => counts.reduce((total, row) => total + row[field], 0);
+    return {
+      mailboxId: member.mailboxId,
+      lastPolledAt: cursor?.lastPolledAt?.toISOString() ?? null,
+      newMailCatchupPending: coverage
+        ? coverage.history.pageToken !== null
+        : null,
+      runId: active?.id ?? null,
+      runStatus: active?.status ?? null,
+      searchesCompleted: queries.filter((query) => query?.completed).length,
+      searchesTotal: queries.length,
+      scanned: sum("scanned"),
+      classified: sum("classified"),
+      retained: sum("retained"),
+      pending: sum("pending"),
+      unsettled: sum("unsettled"),
+      imported: sum("imported"),
+      sellerUnresolved: sum("sellerUnresolved"),
+    };
+  });
+}
+
+function collectTruncatedSections(params: {
+  includeSenderAttributions: boolean;
+  senderAttributionCount: number | null;
+  senderAttributionsReturned: number;
+  senderCoverageCount: number;
+  senderCoverageReturned: number;
+  unmatchedMerchantCount: number;
+  unmatchedMerchantsReturned: number;
+  orderCoverageLeadCount: number;
+  orderCoverageLeadsReturned: number;
+  unresolvedEmailCount: number;
+  unresolvedEmailsReturned: number;
+}): MailCoverageSection[] {
+  const truncated: MailCoverageSection[] = [];
+  if (
+    !params.includeSenderAttributions ||
+    (params.senderAttributionCount !== null &&
+      params.senderAttributionsReturned < params.senderAttributionCount)
+  )
+    truncated.push("senderAttributions");
+  if (params.senderCoverageCount > params.senderCoverageReturned)
+    truncated.push("senderCoverage");
+  if (params.unmatchedMerchantCount > params.unmatchedMerchantsReturned)
+    truncated.push("unmatchedMerchants");
+  if (params.orderCoverageLeadCount > params.orderCoverageLeadsReturned)
+    truncated.push("orderCoverageLeads");
+  if (params.unresolvedEmailCount > params.unresolvedEmailsReturned)
+    truncated.push("unresolvedEmails");
+  return truncated;
+}
+
 function projectMailCoverage(
-  state: Awaited<ReturnType<typeof loadMailCoverage>>,
+  state: LoadedMailCoverage,
   viewerUserId: string,
+  input: MailCoverageInput,
 ): MailCoverage {
   const {
+    allSections,
+    includeSet,
+    needFullSenderAttributions,
     senderAttributions,
+    allMembers,
     members,
     vendors,
     accounts,
@@ -595,6 +1114,8 @@ function projectMailCoverage(
     unresolvedEmails,
     chargeGaps,
   } = state;
+  const includeSection = (section: MailCoverageSection) =>
+    allSections || includeSet.has(section);
   const vendorCharges = new Map<string, { count: number; minor: bigint }>();
   for (const gap of chargeGaps) {
     if (!gap.vendorId) continue;
@@ -793,9 +1314,9 @@ function projectMailCoverage(
     canControl: member.userId === viewerUserId,
   }));
   const isFirstMailbox = (member: (typeof members)[number]) =>
-    members.find((other) => other.ledgerPartyId === member.ledgerPartyId)
+    allMembers.find((other) => other.ledgerPartyId === member.ledgerPartyId)
       ?.mailboxId === member.mailboxId;
-  const rows = members.flatMap((member) => {
+  const allRows = members.flatMap((member) => {
     const coverage =
       cursors.get(`${member.ledgerPartyId}/${member.mailboxId}`) ?? null;
     const target = targets.find(
@@ -954,7 +1475,12 @@ function projectMailCoverage(
           counts.retained - (associated?.retained ?? 0),
         ),
         linkedPurchases: associated?.purchases.size ?? 0,
-        linkedPurchaseIds: [...(associated?.purchases ?? [])].sort(),
+        linkedPurchaseIds: (() => {
+          const sorted = [...(associated?.purchases ?? [])].sort();
+          return input.detailLimit !== undefined
+            ? sorted.slice(0, input.detailLimit)
+            : sorted;
+        })(),
         unallocatedCharges: {
           count: charges?.count ?? 0,
           amount: minorToMoney(charges?.minor ?? 0n),
@@ -962,189 +1488,104 @@ function projectMailCoverage(
       };
     });
   });
-  const discovery = members.map((member) => {
-    const cursor = cursorRows.find(
-      (row) =>
-        row.memberId === member.ledgerPartyId &&
-        row.mailboxId === member.mailboxId,
-    );
-    const coverage = cursor?.coverage
-      ? mailboxCoverage.parse(cursor.coverage)
-      : null;
-    const target = targets.find(
-      (row) =>
-        row.ledgerPartyId === member.ledgerPartyId &&
-        row.mailboxId === member.mailboxId,
-    );
-    const queries = (target?.scopedQueries ?? []).map((query) =>
-      currentScopedPosition(coverage, query),
-    );
-    const active = discoveryRuns.find(
-      (row) =>
-        row.mailboxId === member.mailboxId &&
-        row.failureCode !== "controlled_mail_queued",
-    );
-    const counts = observed.filter(
-      (row) =>
-        row.memberId === member.ledgerPartyId &&
-        row.mailboxId === member.mailboxId,
-    );
-    const sum = (
-      field:
-        | "scanned"
-        | "classified"
-        | "retained"
-        | "pending"
-        | "unsettled"
-        | "imported"
-        | "sellerUnresolved",
-    ) => counts.reduce((total, row) => total + row[field], 0);
-    return {
-      mailboxId: member.mailboxId,
-      lastPolledAt: cursor?.lastPolledAt?.toISOString() ?? null,
-      newMailCatchupPending: coverage
-        ? coverage.history.pageToken !== null
-        : null,
-      runId: active?.id ?? null,
-      runStatus: active?.status ?? null,
-      searchesCompleted: queries.filter((query) => query?.completed).length,
-      searchesTotal: queries.length,
-      scanned: sum("scanned"),
-      classified: sum("classified"),
-      retained: sum("retained"),
-      pending: sum("pending"),
-      unsettled: sum("unsettled"),
-      imported: sum("imported"),
-      sellerUnresolved: sum("sellerUnresolved"),
-    };
+  const { rows, totalRows, rowsByState, totalCount, nextOffset } =
+    paginateCoverageRows(allRows, input);
+  const { observedByMailbox, observedBySender, linkedBySender } =
+    indexObservedAndLinked(observed, linked);
+
+  const discovery = projectDiscoverySection({
+    members,
+    cursorRows,
+    targets,
+    discoveryRuns,
+    observedByMailbox,
   });
-  const senderCoverage = members.flatMap((member) => {
-    const coverage =
-      cursors.get(`${member.ledgerPartyId}/${member.mailboxId}`) ?? null;
-    const target = targets.find(
-      (row) =>
-        row.ledgerPartyId === member.ledgerPartyId &&
-        row.mailboxId === member.mailboxId,
-    );
-    return (target?.scopedQueries ?? [])
-      .filter((query) => query.key.startsWith("sender:"))
-      .map((query) => {
-        const sender = query.key.slice("sender:".length);
-        const position = currentScopedPosition(coverage, query);
-        const counts = observed.filter(
-          (row) =>
-            row.memberId === member.ledgerPartyId &&
-            row.mailboxId === member.mailboxId &&
-            senderAddress(row.sender) === sender,
-        );
-        const sum = (
-          field:
-            | "scanned"
-            | "classified"
-            | "retained"
-            | "related"
-            | "imported"
-            | "linkedEmails"
-            | "sellerUnresolved",
-        ) => counts.reduce((total, row) => total + row[field], 0);
-        const purchases = new Set(
-          linked
-            .filter(
-              (row) =>
-                row.memberId === member.ledgerPartyId &&
-                row.mailboxId === member.mailboxId &&
-                senderAddress(row.sender) === sender,
-            )
-            .flatMap((row) => row.purchaseIds),
-        );
-        return {
-          mailboxId: member.mailboxId,
-          sender,
-          attribution: attributionBySender.get(sender) ?? {
-            sender,
-            state: broadcastSender(sender) ? "shared" : "unmapped",
-            origin: null,
-            vendorId: null,
-            vendors: [],
-            evidenceCount: 0,
-            evidence: [],
-          },
-          query: query.query,
-          state: position?.completed
-            ? "complete"
-            : position?.pageToken
-              ? "in_progress"
-              : "not_started",
-          completedAt: position?.completedAt ?? null,
-          runId: position?.runId ?? null,
-          scanned: sum("scanned"),
-          classified: sum("classified"),
-          retained: sum("retained"),
-          related: sum("related"),
-          imported: sum("imported"),
-          linkedEmails: sum("linkedEmails"),
-          linkedPurchases: purchases.size,
-          sellerUnresolved: sum("sellerUnresolved"),
-        };
-      });
+  const { senderCoverageCount, senderCoverage } = projectSenderCoverageSection({
+    members,
+    targets,
+    cursors,
+    observedBySender,
+    linkedBySender,
+    attributionBySender,
+    include: includeSection("senderCoverage"),
+    detailLimit: input.detailLimit,
   });
-  const unmatchedMerchants = members.flatMap((member) => {
-    if (!isFirstMailbox(member)) return [];
-    const coverage =
-      cursors.get(`${member.ledgerPartyId}/${member.mailboxId}`) ?? null;
-    const target = targets.find(
-      (row) =>
-        row.ledgerPartyId === member.ledgerPartyId &&
-        row.mailboxId === member.mailboxId,
-    );
-    return chargeGaps.flatMap((gap) => {
-      const total = gap.members.get(member.ledgerPartyId);
-      if (gap.vendorId || !total) return [];
-      const query = target?.scopedQueries.find(
-        (entry) => entry.key === gap.key,
-      );
-      const position = query ? currentScopedPosition(coverage, query) : null;
-      return [
-        {
-          mailboxId: member.mailboxId,
-          key: gap.key,
-          merchant: gap.merchant,
-          charges: total.count,
-          amount: minorToMoney(total.minor),
-          candidates: gap.candidates.map((candidate) => ({
-            id: candidate.id,
-            name: candidate.name,
-          })),
-          state: position?.completed
-            ? "complete"
-            : position?.pageToken
-              ? "in_progress"
-              : "not_started",
-          completedAt: position?.completedAt ?? null,
-          runId: position?.runId ?? null,
-        },
-      ];
+  const { unmatchedMerchantCount, unmatchedMerchants } =
+    projectUnmatchedMerchantsSection({
+      members,
+      isFirstMailbox,
+      targets,
+      cursors,
+      chargeGaps,
+      include: includeSection("unmatchedMerchants"),
+      detailLimit: input.detailLimit,
     });
-  });
-  // The largest gap first, then by merchant for a stable order.
-  unmatchedMerchants.sort(
-    (a, b) => b.amount - a.amount || a.merchant.localeCompare(b.merchant),
+
+  const senderAttributionsOut = includeSection("senderAttributions")
+    ? (input.detailLimit !== undefined
+        ? senderAttributions.slice(0, input.detailLimit)
+        : senderAttributions
+      ).map((row) => compactSenderAttribution(row, input.detailLimit))
+    : [];
+  const connectedMailboxIds = new Set(
+    members.map((member) => member.mailboxId),
   );
+  const allUnresolvedEmails = includeSection("unresolvedEmails")
+    ? unresolvedEmails
+        .filter((row) => connectedMailboxIds.has(row.mailboxId))
+        .map((row) => ({
+          ...row,
+          receivedAt: row.receivedAt
+            ? new Date(row.receivedAt).toISOString()
+            : null,
+        }))
+    : [];
+  const unresolvedEmailsOut =
+    input.detailLimit !== undefined
+      ? allUnresolvedEmails.slice(0, input.detailLimit)
+      : allUnresolvedEmails;
+
+  const unresolvedEmailCount = discovery.reduce(
+    (total, row) => total + row.sellerUnresolved,
+    0,
+  );
+  const senderAttributionCount = needFullSenderAttributions
+    ? senderAttributions.length
+    : null;
+  const truncatedSections = collectTruncatedSections({
+    includeSenderAttributions: includeSection("senderAttributions"),
+    senderAttributionCount,
+    senderAttributionsReturned: senderAttributionsOut.length,
+    senderCoverageCount,
+    senderCoverageReturned: senderCoverage.length,
+    unmatchedMerchantCount,
+    unmatchedMerchantsReturned: unmatchedMerchants.length,
+    orderCoverageLeadCount: state.orderCoverageLeadCount,
+    orderCoverageLeadsReturned: state.orderCoverageLeads.length,
+    unresolvedEmailCount,
+    unresolvedEmailsReturned: unresolvedEmailsOut.length,
+  });
+
   return mailCoverage.parse({
     orderCoverageLeads: state.orderCoverageLeads,
-    senderAttributions,
+    senderAttributions: senderAttributionsOut,
     mailboxes,
     rows,
     discovery,
     senderCoverage,
     unmatchedMerchants,
-    unresolvedEmails: unresolvedEmails
-      .filter((row) =>
-        members.some((member) => member.mailboxId === row.mailboxId),
-      )
-      .map((row) => ({
-        ...row,
-        receivedAt: row.receivedAt?.toISOString() ?? null,
-      })),
+    unresolvedEmails: unresolvedEmailsOut,
+    summary: {
+      totalRows,
+      rowsByState,
+      senderAttributionCount,
+      senderCoverageCount,
+      unmatchedMerchantCount,
+      orderCoverageLeadCount: state.orderCoverageLeadCount,
+      unresolvedEmailCount,
+      truncatedSections,
+    },
+    ...(totalCount !== undefined ? { totalCount } : {}),
+    ...(nextOffset !== undefined ? { nextOffset } : {}),
   });
 }

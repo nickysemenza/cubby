@@ -176,6 +176,61 @@ export const orderCoverageLead = z.strictObject({
 });
 export type OrderCoverageLead = z.infer<typeof orderCoverageLead>;
 
+const mailCoverageSection = z.enum([
+  "senderAttributions",
+  "senderCoverage",
+  "unmatchedMerchants",
+  "orderCoverageLeads",
+  "unresolvedEmails",
+]);
+export type MailCoverageSection = z.infer<typeof mailCoverageSection>;
+
+export const mailCoverageInput = z.strictObject({
+  /** Filter rows and discovery metrics to one mailbox. */
+  mailboxId: z.string().min(1).optional(),
+  /** Filter rows and order leads to one Vendor. */
+  vendorId: vendorShortcode.optional(),
+  /** Filter rows to one actionable coverage view. */
+  view: mailCoverageView.optional(),
+  /** Filter rows to one search coverage state. */
+  state: mailCoverageState.optional(),
+  /** Case-insensitive substring filter on Vendor name or search terms. */
+  search: z.string().trim().min(1).max(200).optional(),
+  /**
+   * Optional secondary detail sections to include alongside `mailboxes`,
+   * `discovery`, `rows`, and `summary`. Omitted on direct web calls returns
+   * all sections; MCP defaults to `[]` so pages stay compact.
+   */
+  include: z.array(mailCoverageSection).optional(),
+  /** Zero-based row offset for `rows` pagination (MCP publishes `cursor`). */
+  offset: z.number().int().min(0).optional(),
+  /** Maximum `rows` per page (MCP publishes `pageSize`). */
+  limit: z.number().int().min(1).max(200).optional(),
+  /** Cap secondary detail arrays and per-row `linkedPurchaseIds` when set. */
+  detailLimit: z.number().int().min(0).max(200).optional(),
+});
+export type MailCoverageInput = z.infer<typeof mailCoverageInput>;
+
+const mailCoverageSummary = z.strictObject({
+  totalRows: count,
+  rowsByState: z.strictObject({
+    no_search_identity: count,
+    not_started: count,
+    in_progress: count,
+    no_matches: count,
+    matches_found: count,
+    complete: count,
+  }),
+  /** Null when `senderAttributions` was not loaded in this scoped read. */
+  senderAttributionCount: count.nullable(),
+  senderCoverageCount: count,
+  unmatchedMerchantCount: count,
+  orderCoverageLeadCount: count,
+  unresolvedEmailCount: count,
+  /** Secondary sections omitted by `include` or capped by `detailLimit`. */
+  truncatedSections: z.array(mailCoverageSection),
+});
+
 export const mailCoverage = z.strictObject({
   orderCoverageLeads: z.array(orderCoverageLead),
   senderAttributions: z.array(senderAttribution),
@@ -246,9 +301,82 @@ export const mailCoverage = z.strictObject({
       receivedAt: z.iso.datetime().nullable(),
     }),
   ),
+  summary: mailCoverageSummary.optional(),
+  totalCount: count.optional(),
+  nextOffset: count.nullable().optional(),
 });
 export type MailCoverage = z.infer<typeof mailCoverage>;
 export type MailCoverageRow = z.infer<typeof mailCoverageRow>;
+
+type MailCoverageRowViewShape = Pick<
+  MailCoverageRow,
+  "state" | "unallocatedCharges" | "unlinkedOrderEmails" | "queue"
+> & {
+  controlledRun: MailCoverageRow["controlledRun"];
+};
+
+/** Whether a coverage row belongs to a given actionable coverage view. */
+export function mailCoverageRowInView(
+  row: MailCoverageRowViewShape,
+  view: MailCoverageView,
+): boolean {
+  switch (view) {
+    case "all":
+      return true;
+    case "charges":
+      return row.unallocatedCharges.count > 0;
+    case "order_mail":
+      return row.unlinkedOrderEmails > 0;
+    case "cant_search":
+      return row.state === "no_search_identity";
+    case "runs":
+      return (
+        row.queue.state === "running" ||
+        row.queue.state === "queued" ||
+        row.controlledRun !== null
+      );
+  }
+}
+
+const controlledRunHasProblem = (row: MailCoverageRowViewShape) =>
+  row.controlledRun !== null &&
+  (row.controlledRun.imports.failed > 0 ||
+    row.controlledRun.imports.needsReview > 0 ||
+    ["failed", "dispatch_failed", "paused_auth"].includes(
+      row.controlledRun.status,
+    ));
+
+const mailCoverageRowUrgency = (row: MailCoverageRowViewShape) =>
+  row.unallocatedCharges.count
+    ? 0
+    : row.unlinkedOrderEmails
+      ? 1
+      : controlledRunHasProblem(row)
+        ? 2
+        : row.state === "no_search_identity"
+          ? 3
+          : row.queue.state === "running" || row.queue.state === "queued"
+            ? 4
+            : row.state === "in_progress" || row.state === "not_started"
+              ? 5
+              : 6;
+
+type MailCoverageRowUrgencyShape = MailCoverageRowViewShape &
+  Pick<MailCoverageRow, "key" | "vendorName">;
+
+/** Rows the member can act on first: money, then mail, then blocked searches. */
+export function compareMailCoverageRowsByUrgency(
+  a: MailCoverageRowUrgencyShape,
+  b: MailCoverageRowUrgencyShape,
+): number {
+  return (
+    mailCoverageRowUrgency(a) - mailCoverageRowUrgency(b) ||
+    b.unallocatedCharges.amount - a.unallocatedCharges.amount ||
+    b.unlinkedOrderEmails - a.unlinkedOrderEmails ||
+    a.vendorName.localeCompare(b.vendorName) ||
+    a.key.localeCompare(b.key)
+  );
+}
 
 /** Presentation of search progress and attribution, shared by coverage surfaces. */
 export function mailCoverageLabel(value: string): string {

@@ -6,7 +6,9 @@ import type {
   MailCoverageView,
 } from "@cubby/schemas/mail-coverage";
 import {
+  compareMailCoverageRowsByUrgency,
   mailCoverageLabel,
+  mailCoverageRowInView,
   mailCoverageState,
   mailCoverageStatePresentation,
 } from "@cubby/schemas/mail-coverage";
@@ -164,31 +166,7 @@ const coverageViews = [
   ["cant_search", "Can't search"],
   ["runs", "Runs"],
 ] satisfies [MailCoverageView, string][];
-const runProblem = (row: MailCoverageRow) =>
-  row.controlledRun !== null &&
-  (row.controlledRun.imports.failed > 0 ||
-    row.controlledRun.imports.needsReview > 0 ||
-    ["failed", "dispatch_failed", "paused_auth"].includes(
-      row.controlledRun.status,
-    ));
-const inView = (row: MailCoverageRow, view: MailCoverageView) => {
-  switch (view) {
-    case "all":
-      return true;
-    case "charges":
-      return row.unallocatedCharges.count > 0;
-    case "order_mail":
-      return row.unlinkedOrderEmails > 0;
-    case "cant_search":
-      return row.state === "no_search_identity";
-    case "runs":
-      return (
-        row.queue.state === "running" ||
-        row.queue.state === "queued" ||
-        row.controlledRun !== null
-      );
-  }
-};
+const inView = mailCoverageRowInView;
 const viewEmptyState = {
   all: "Connect Gmail in Settings to see Mail coverage.",
   charges: "Every charge with a Vendor has an order.",
@@ -196,26 +174,7 @@ const viewEmptyState = {
   cant_search: "Every Vendor has a mail search.",
   runs: "No search is running or queued, and no import was requested.",
 } satisfies Record<MailCoverageView, string>;
-/** Rows the member can act on first: money, then mail, then blocked searches. */
-const urgency = (row: MailCoverageRow) =>
-  row.unallocatedCharges.count
-    ? 0
-    : row.unlinkedOrderEmails
-      ? 1
-      : runProblem(row)
-        ? 2
-        : row.state === "no_search_identity"
-          ? 3
-          : row.queue.state === "running" || row.queue.state === "queued"
-            ? 4
-            : row.state === "in_progress" || row.state === "not_started"
-              ? 5
-              : 6;
-const byUrgency = (a: MailCoverageRow, b: MailCoverageRow) =>
-  urgency(a) - urgency(b) ||
-  b.unallocatedCharges.amount - a.unallocatedCharges.amount ||
-  b.unlinkedOrderEmails - a.unlinkedOrderEmails ||
-  a.vendorName.localeCompare(b.vendorName);
+const byUrgency = compareMailCoverageRowsByUrgency;
 
 const queueLabel = (row: MailCoverageRow) =>
   row.queue.state === "running"

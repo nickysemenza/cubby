@@ -1,4 +1,8 @@
 import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
+import {
+  emailLinkEvidenceKind,
+  emailPurchaseLinkState,
+} from "@cubby/schemas/email-fields";
 /**
  * The public `mail` tool: read a member's retained Email and record what it
  * means for their Purchases. Pi's Mail import and a member's Claude/Codex
@@ -30,6 +34,8 @@ import {
   mailState,
   mailboxClassification,
   mailboxClassificationStage,
+  paymentNoticeMatch,
+  type mailFinancialAssociation,
   type MailEvent,
   type MailMessageRef,
   type MailReadInput,
@@ -41,13 +47,13 @@ import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { emailLinkDecisionsReadForOrderMail } from "~/domains/email/server/repo/email-decision-sql";
+import {
+  emailFinancialAssociationsForEmailSql,
+  emailLinkDecisionsForEmailsSql,
+  emailLinkDecisionsReadForOrderMail,
+} from "~/domains/email/server/repo/email-decision-sql";
 import { readEmailFinancialAssociations } from "~/domains/email/server/repo/email-financial-associations";
 import { publishEmailLinkDecision } from "~/domains/email/server/repo/email-link-write";
-import {
-  readEmailAcceptedSourceOrders,
-  readEmailPurchaseAssociations,
-} from "~/domains/email/server/repo/email-purchase-associations";
 import {
   assertNoMemberDistinctForStandaloneCompletion,
   assertNoMemberDistinctForTargets,
@@ -58,7 +64,7 @@ import {
   reopenAmbiguousAgentLink,
 } from "~/domains/email/server/repo/email-purchase-decision";
 import { writeUnreconciledEmailStateWhere } from "~/domains/email/server/repo/email-state-mutations";
-import { loadEmailImportOutcomes } from "~/domains/email/server/repo/import-outcome";
+import { parseEmailImportOutcomeDetail } from "~/domains/email/server/repo/import-outcome";
 import { reopenMissingOriginalResearch } from "~/domains/email/server/repo/missing-original-disposition";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { paymentNoticePrefix } from "~/domains/financial-transaction/server/policy/bank-payment-notice";
@@ -89,7 +95,11 @@ import {
   normalizeOrderKey,
   ORDER_ID_REUSE_DAYS,
 } from "~/domains/purchase-money/server/policy/order-identity";
-import { otherMemberPurchaseSql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
+import { acceptedOrdersForEmailIdsSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
+import {
+  otherMemberPurchaseSql,
+  purchaseOwnerMatchesPartySql,
+} from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import {
   assertMailFinancialEvidenceCurrent,
   type PreparedMailFinancialEvent,
@@ -317,6 +327,12 @@ async function ownedMail(
   },
 ): Promise<{
   mail: RetainedMail;
+  emailMeta: {
+    id: string;
+    shortcode: string;
+    status: string;
+    classification: string | null;
+  };
   importRunId: RunId | null;
   admitted: boolean;
   reusedPreloadedContent: boolean;
@@ -336,7 +352,12 @@ async function ownedMail(
       "Only a household member can read retained Email.",
     );
   const [row] = await tx
-    .select(retainedMailRowProjection)
+    .select({
+      ...retainedMailRowProjection,
+      emailShortcode: emailTable.shortcode,
+      emailStatus: emailTable.status,
+      emailClassification: emailTable.classification,
+    })
     .from(orderMail)
     .innerJoin(emailTable, retainedMailJoin)
     .where(
@@ -356,35 +377,60 @@ async function ownedMail(
       "EMAIL_NOT_FOUND",
       `No retained Email ${ref.messageId} in mailbox ${ref.mailboxId} belongs to this member.`,
     );
+  const {
+    emailShortcode,
+    emailStatus: rowEmailStatus,
+    emailClassification,
+    ...retainedRow
+  } = row;
+  const emailMeta = {
+    id: retainedRow.emailId,
+    shortcode: emailShortcode,
+    status: rowEmailStatus,
+    classification: emailClassification,
+  };
   let mail: RetainedMail;
   let reusedPreloadedContent = false;
   if (options?.hydrateContent === false) {
     mail = {
-      ...row,
-      content: row.headers
-        ? { ...EMPTY_RETAINED_MAIL_CONTENT, headers: row.headers }
+      ...retainedRow,
+      content: retainedRow.headers
+        ? { ...EMPTY_RETAINED_MAIL_CONTENT, headers: retainedRow.headers }
         : EMPTY_RETAINED_MAIL_CONTENT,
     };
   } else if (
     options?.preloadedMail &&
-    matchesPreloadedMail(row, options.preloadedMail)
+    matchesPreloadedMail(retainedRow, options.preloadedMail)
   ) {
-    mail = { ...row, content: options.preloadedMail.content };
+    mail = { ...retainedRow, content: options.preloadedMail.content };
     reusedPreloadedContent = true;
   } else {
-    mail = await hydrateRetainedMailRow(row);
+    mail = await hydrateRetainedMailRow(retainedRow);
   }
   if (!importRunId)
-    return { mail, importRunId, admitted: false, reusedPreloadedContent };
+    return {
+      mail,
+      emailMeta,
+      importRunId,
+      admitted: false,
+      reusedPreloadedContent,
+    };
   if (access === "read")
     return {
       mail,
+      emailMeta,
       importRunId,
       ...(await assertMailRunReadAuthority(tx, importRunId, mail)),
       reusedPreloadedContent,
     };
   await assertMailRunMembership(tx, importRunId, mail.id);
-  return { mail, importRunId, admitted: true, reusedPreloadedContent };
+  return {
+    mail,
+    emailMeta,
+    importRunId,
+    admitted: true,
+    reusedPreloadedContent,
+  };
 }
 
 /** Resolve's verified financial-event path needs identity and checksum only. */
@@ -464,6 +510,322 @@ async function liveEmailForRetainedMail(
   return message;
 }
 
+type MailAssociationsRow = {
+  id: string;
+  status: string;
+  ledgerPartyId: string;
+  latestOutcomeDetail: unknown;
+  projectionComputedAt: Date | string | null;
+  runShortcode: string | null;
+  runStatus: string | null;
+  runLedgerPartyId: string | null;
+  holderLive: boolean | null;
+  revision: string | null;
+  purchaseAssociations: {
+    purchaseId: string;
+    purchaseDeleted: boolean;
+    kind: "accepted" | "linked";
+  }[];
+  acceptedSourceOrders: {
+    sourceOrderId: string;
+    purchaseId: string | null;
+    purchaseDeleted: boolean;
+    source: {
+      kind: string;
+      externalKey: string;
+      checksum: string;
+    };
+  }[];
+  financialAssociations: {
+    transactionShortcode: string;
+    transactionDeleted: boolean;
+    accountChanged: boolean;
+    reviewedAccountShortcode: string;
+    reviewedAccountDeleted: boolean;
+    currentAccountShortcode: string | null;
+    sourceAccountLabel: string;
+    evidenceChecksum: string;
+    createdAt: string;
+    reviewReason: string;
+    match: unknown;
+  }[];
+};
+
+type MailAssociationsSummary = {
+  state: z.infer<typeof mailState>;
+  heldBy: ReturnType<typeof mailHolderOut>;
+  purchaseIds: string[];
+  purchaseAssociations: {
+    purchaseId: string;
+    purchaseDeleted: boolean;
+    kind: "accepted" | "linked";
+  }[];
+  acceptedSourceOrders: MailAssociationsRow["acceptedSourceOrders"];
+  financialAssociations: z.infer<typeof mailFinancialAssociation>[];
+};
+
+function formatFinancialAssociations(
+  rows: MailAssociationsRow["financialAssociations"],
+): z.infer<typeof mailFinancialAssociation>[] {
+  return rows.map((row) => {
+    const shared = {
+      transactionId: parseShortcodeFor(
+        "financialTransaction",
+        row.transactionShortcode,
+      ),
+      currentAccountId: row.currentAccountShortcode
+        ? parseShortcodeFor("financialAccount", row.currentAccountShortcode)
+        : null,
+      sourceAccountLabel: row.sourceAccountLabel,
+      evidenceChecksum: row.evidenceChecksum,
+      transactionDeleted: row.transactionDeleted,
+      accountChanged: row.accountChanged,
+    };
+    const accountId = parseShortcodeFor(
+      "financialAccount",
+      row.reviewedAccountShortcode,
+    );
+    const at = new Date(row.createdAt).toISOString();
+    return row.match
+      ? {
+          ...shared,
+          proposedBy: "agent" as const,
+          authority: "automatic" as const,
+          matchedAccountId: accountId,
+          matchedAccountDeleted: row.reviewedAccountDeleted,
+          matchedAt: at,
+          match: paymentNoticeMatch.parse(row.match),
+        }
+      : {
+          ...shared,
+          reviewedAccountId: accountId,
+          reviewReason: row.reviewReason,
+          reviewedAt: at,
+          reviewedAccountDeleted: row.reviewedAccountDeleted,
+        };
+  });
+}
+
+/**
+ * Load state, holder, purchase links, accepted source orders and financial
+ * associations for one or more Emails in a single SQL query (`= ANY($1::uuid[])`),
+ * computing accepted observations once instead of firing 7 separate per-email queries.
+ */
+export async function loadMailAssociationsBatch(
+  db: Database,
+  emailIds: readonly EmailId[],
+): Promise<Map<EmailId, MailAssociationsSummary>> {
+  if (emailIds.length === 0) return new Map();
+  const ids = [...new Set(emailIds)];
+  const KIND = emailLinkEvidenceKind.enum;
+  const { rows } = await getDb(db).execute<MailAssociationsRow>(sql`
+    WITH target_emails AS MATERIALIZED (
+      SELECT
+        e.id,
+        e."ledgerPartyId",
+        e.status,
+        e."latestOutcomeDetail",
+        e."projectionComputedAt",
+        e."runId"
+      FROM "Email" e
+      WHERE e.id = ANY(${uuidArrayParam(ids)})
+    ),
+    accepted_obs AS MATERIALIZED (
+      SELECT
+        accepted.id AS "sourceOrderId",
+        accepted."emailId",
+        accepted."ledgerPartyId",
+        accepted."sourceKind",
+        accepted."sourceExternalKey",
+        accepted.checksum,
+        accepted."acceptedPurchaseId"
+      FROM ${acceptedOrdersForEmailIdsSql(sql`SELECT id FROM target_emails`)} accepted
+      WHERE accepted."acceptedPurchaseId" IS NOT NULL
+    ),
+    accepted_owned_purchases AS MATERIALIZED (
+      SELECT DISTINCT e.id AS "emailId", p.id AS "purchaseId"
+      FROM target_emails e
+      JOIN accepted_obs obs
+        ON obs."emailId" = e.id
+        AND obs."ledgerPartyId" = e."ledgerPartyId"
+      JOIN "Purchase" p ON p.id = obs."acceptedPurchaseId"::uuid
+      LEFT JOIN "VendorAccount" account
+        ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
+      WHERE ${purchaseOwnerMatchesPartySql({
+        purchaserOverrideId: sql`p."purchaserOverrideId"`,
+        accountPartyId: sql`account."ledgerPartyId"`,
+        partyId: sql`e."ledgerPartyId"`,
+      })}
+    ),
+    linked_owned_purchases AS (
+      SELECT DISTINCT e.id AS "emailId", p.id AS "purchaseId"
+      FROM target_emails e
+      JOIN ${emailLinkDecisionsForEmailsSql(uuidArrayParam(ids))} d
+        ON d."emailId" = e.id
+        AND d.active
+        AND d.decision = ${emailPurchaseLinkState.enum.linked}
+      JOIN "Purchase" p ON p.id = d."purchaseId"
+      LEFT JOIN "VendorAccount" account
+        ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
+      WHERE ${purchaseOwnerMatchesPartySql({
+        purchaserOverrideId: sql`p."purchaserOverrideId"`,
+        accountPartyId: sql`account."ledgerPartyId"`,
+        partyId: sql`e."ledgerPartyId"`,
+      })}
+    ),
+    purchase_associations AS (
+      SELECT
+        assoc."emailId",
+        p.shortcode AS "purchaseId",
+        (p."deletedAt" IS NOT NULL) AS "purchaseDeleted",
+        CASE WHEN a."purchaseId" IS NOT NULL THEN ${KIND.accepted}::text ELSE ${KIND.linked}::text END AS kind
+      FROM (
+        SELECT "emailId", "purchaseId" FROM accepted_owned_purchases
+        UNION
+        SELECT "emailId", "purchaseId" FROM linked_owned_purchases
+      ) assoc
+      JOIN "Purchase" p ON p.id = assoc."purchaseId"
+      LEFT JOIN accepted_owned_purchases a
+        ON a."emailId" = assoc."emailId" AND a."purchaseId" = p.id
+    ),
+    accepted_source_orders AS (
+      SELECT
+        obs."emailId",
+        obs."sourceOrderId",
+        p.shortcode AS "purchaseId",
+        (p.id IS NULL OR p."deletedAt" IS NOT NULL) AS "purchaseDeleted",
+        obs."sourceKind",
+        obs."sourceExternalKey",
+        obs.checksum
+      FROM accepted_obs obs
+      LEFT JOIN "Purchase" p ON p.id = obs."acceptedPurchaseId"::uuid
+    )
+    SELECT
+      e.id::text AS id,
+      e.status,
+      e."ledgerPartyId"::text AS "ledgerPartyId",
+      e."latestOutcomeDetail",
+      e."projectionComputedAt",
+      "Run".shortcode AS "runShortcode",
+      "Run".status AS "runStatus",
+      "Run"."ledgerPartyId"::text AS "runLedgerPartyId",
+      CASE
+        WHEN "Run".id IS NOT NULL AND "Run"."ledgerPartyId" = e."ledgerPartyId"
+        THEN ${mailHolderColumns.live}
+        ELSE false
+      END AS "holderLive",
+      (
+        SELECT ro.id::text
+        FROM "RunOperation" ro
+        WHERE ro.kind = ${"target_outcome"}
+          AND ro.state = ${"completed"}
+          AND ro."targetEntityKind" = ${"email"}
+          AND ro."targetEntityId" = e.id
+        ORDER BY ro."completedAt" DESC, ro.id DESC
+        LIMIT 1
+      ) AS revision,
+      COALESCE(
+        (
+          SELECT jsonb_agg(
+            jsonb_build_object(
+              'purchaseId', pa."purchaseId",
+              'purchaseDeleted', pa."purchaseDeleted",
+              'kind', pa.kind
+            )
+            ORDER BY pa."purchaseId" ASC
+          )
+          FROM purchase_associations pa
+          WHERE pa."emailId" = e.id
+        ),
+        '[]'::jsonb
+      ) AS "purchaseAssociations",
+      COALESCE(
+        (
+          SELECT jsonb_agg(
+            jsonb_build_object(
+              'sourceOrderId', aso."sourceOrderId",
+              'purchaseId', aso."purchaseId",
+              'purchaseDeleted', aso."purchaseDeleted",
+              'source', jsonb_build_object(
+                'kind', aso."sourceKind",
+                'externalKey', aso."sourceExternalKey",
+                'checksum', aso.checksum
+              )
+            )
+            ORDER BY aso."purchaseId" ASC NULLS LAST, aso."sourceOrderId" ASC
+          )
+          FROM accepted_source_orders aso
+          WHERE aso."emailId" = e.id
+        ),
+        '[]'::jsonb
+      ) AS "acceptedSourceOrders",
+      COALESCE(
+        (
+          SELECT jsonb_agg(
+            jsonb_build_object(
+              'transactionShortcode', txn.shortcode,
+              'transactionDeleted', txn."deletedAt" IS NOT NULL,
+              'accountChanged', txn."accountId" <> acct.id,
+              'reviewedAccountShortcode', acct.shortcode,
+              'reviewedAccountDeleted', acct."deletedAt" IS NOT NULL,
+              'currentAccountShortcode', CASE
+                WHEN txn."deletedAt" IS NOT NULL OR curr."deletedAt" IS NOT NULL THEN NULL
+                ELSE curr.shortcode
+              END,
+              'sourceAccountLabel', ev."sourceAccountLabel",
+              'evidenceChecksum', ev."evidenceChecksum",
+              'createdAt', to_jsonb(ev."createdAt"),
+              'reviewReason', ev."reviewReason",
+              'match', ev.match
+            )
+            ORDER BY ev."createdAt" DESC, ev.id ASC
+          )
+          FROM ${emailFinancialAssociationsForEmailSql(sql`e.id`)} ev
+          JOIN "FinancialTransaction" txn ON txn.id = ev."transactionId"
+          JOIN "FinancialAccount" acct ON acct.id = ev."accountId"
+          JOIN "FinancialAccount" curr ON curr.id = txn."accountId"
+        ),
+        '[]'::jsonb
+      ) AS "financialAssociations"
+    FROM target_emails e
+    LEFT JOIN "Run" ON "Run".id = e."runId"
+  `);
+
+  const result = new Map<EmailId, MailAssociationsSummary>();
+  for (const row of rows) {
+    const emailId = parseEntityId("email", row.id);
+    const outcome = parseEmailImportOutcomeDetail(row);
+    const state = mailState.parse({
+      status: row.status,
+      outcome: outcome?.outcome ?? null,
+      runId: row.runShortcode,
+      revision: row.revision,
+    });
+    const heldBy =
+      row.runShortcode !== null &&
+      row.runStatus !== null &&
+      row.runLedgerPartyId === row.ledgerPartyId
+        ? mailHolderOut({
+            shortcode: row.runShortcode,
+            status: row.runStatus,
+            live: Boolean(row.holderLive),
+          })
+        : null;
+    const purchaseAssociations = row.purchaseAssociations ?? [];
+    result.set(emailId, {
+      state,
+      heldBy,
+      purchaseIds: purchaseAssociations.map((entry) => entry.purchaseId),
+      purchaseAssociations,
+      acceptedSourceOrders: row.acceptedSourceOrders ?? [],
+      financialAssociations: formatFinancialAssociations(
+        row.financialAssociations ?? [],
+      ),
+    });
+  }
+  return result;
+}
+
 async function associationsForMail(
   db: Database,
   mail: Pick<RetainedMail, "ledgerPartyId" | "mailboxId" | "messageId">,
@@ -471,31 +833,12 @@ async function associationsForMail(
 ) {
   const message = knownMessage ?? (await liveEmailForRetainedMail(db, mail));
   const id = parseEntityId("email", message.id);
-  const [
-    purchases,
-    state,
-    heldBy,
-    acceptedSourceOrders,
-    financialAssociations,
-  ] = await Promise.all([
-    readEmailPurchaseAssociations(db, id),
-    readMailState(db, id),
-    readMailHolder(db, id),
-    readEmailAcceptedSourceOrders(db, id),
-    readEmailFinancialAssociations(db, id),
-  ]);
+  const summary = (await loadMailAssociationsBatch(db, [id])).get(id);
+  if (!summary)
+    throw createAppError("EMAIL_NOT_FOUND", "The Email no longer exists.");
   return {
     id: parseShortcodeFor("email", message.shortcode),
-    state,
-    heldBy,
-    purchaseIds: purchases.map((row) => row.shortcode),
-    purchaseAssociations: purchases.map((row) => ({
-      purchaseId: row.shortcode,
-      purchaseDeleted: row.purchaseDeleted,
-      kind: row.kind,
-    })),
-    acceptedSourceOrders,
-    financialAssociations,
+    ...summary,
   };
 }
 
@@ -510,35 +853,35 @@ async function financialAssociationsForMail(
 
 /** An Email's status, derived import outcome and holding Run, as `expected` compares them. */
 async function readMailState(db: Database, emailId: EmailId) {
-  const [[row], [newest], outcomes] = await Promise.all([
-    getDb(db)
-      .select({ status: emailTable.status, run: runTable.shortcode })
-      .from(emailTable)
-      .leftJoin(runTable, eq(runTable.id, emailTable.runId))
-      .where(eq(emailTable.id, emailId))
-      .limit(1),
-    getDb(db)
-      .select({ id: runOperation.id })
-      .from(runOperation)
-      .where(
-        and(
-          eq(runOperation.kind, "target_outcome"),
-          eq(runOperation.state, "completed"),
-          eq(runOperation.targetEntityKind, "email"),
-          eq(runOperation.targetEntityId, emailId),
-        ),
-      )
-      .orderBy(desc(runOperation.completedAt), desc(runOperation.id))
-      .limit(1),
-    loadEmailImportOutcomes(db, [{ id: emailId }]),
-  ]);
+  const [row] = await getDb(db)
+    .select({
+      status: emailTable.status,
+      latestOutcomeDetail: emailTable.latestOutcomeDetail,
+      projectionComputedAt: emailTable.projectionComputedAt,
+      run: runTable.shortcode,
+      revision: sql<string | null>`(
+        SELECT ${runOperation.id}::text
+        FROM ${runOperation}
+        WHERE ${runOperation.kind} = ${"target_outcome"}
+          AND ${runOperation.state} = ${"completed"}
+          AND ${runOperation.targetEntityKind} = ${"email"}
+          AND ${runOperation.targetEntityId} = ${emailTable.id}
+        ORDER BY ${runOperation.completedAt} DESC, ${runOperation.id} DESC
+        LIMIT 1
+      )`,
+    })
+    .from(emailTable)
+    .leftJoin(runTable, eq(runTable.id, emailTable.runId))
+    .where(eq(emailTable.id, emailId))
+    .limit(1);
   if (!row)
     throw createAppError("EMAIL_NOT_FOUND", "The Email no longer exists.");
+  const outcome = parseEmailImportOutcomeDetail(row);
   return mailState.parse({
     status: row.status,
-    outcome: outcomes.get(emailId)?.outcome ?? null,
+    outcome: outcome?.outcome ?? null,
     runId: row.run,
-    revision: newest?.id ?? null,
+    revision: row.revision,
   });
 }
 
@@ -547,16 +890,6 @@ const mailHolderJoin = and(
   eq(runTable.id, emailTable.runId),
   eq(runTable.ledgerPartyId, emailTable.ledgerPartyId),
 );
-
-async function readMailHolder(db: Database, emailId: EmailId) {
-  const [row] = await getDb(db)
-    .select(mailHolderColumns)
-    .from(emailTable)
-    .innerJoin(runTable, mailHolderJoin)
-    .where(eq(emailTable.id, emailId))
-    .limit(1);
-  return mailHolderOut(row);
-}
 
 /** What a resolve with an operation id records, and replays verbatim. */
 const recordedResolve = z.object({
@@ -854,15 +1187,21 @@ export async function readMail(
       "MAIL_READ_HTML_RUN",
       "Run reads return compact text only; continue a long body with offset set to the previous nextOffset.",
     );
+  let memberParties: LedgerPartyId[] | undefined;
   if (!actor.runId) {
-    const parties = await memberPartyIds(db, actor.userId);
+    memberParties = await memberPartyIds(db, actor.userId);
+    if (memberParties.length === 0)
+      throw createAppError(
+        "MAIL_REQUEST_REFUSED",
+        "Only a household member can read retained Email.",
+      );
     const [source] = await getDb(db)
       .select({ email: emailTable, originalId: orderMail.id })
       .from(emailTable)
       .leftJoin(orderMail, retainedMailJoin)
       .where(
         and(
-          inArray(emailTable.ledgerPartyId, parties),
+          inArray(emailTable.ledgerPartyId, memberParties),
           inArray(emailTable.provider, [...RETAINED_MAIL_PROVIDERS]),
           eq(emailTable.mailboxId, input.mailboxId),
           eq(emailTable.messageId, input.messageId),
@@ -870,8 +1209,12 @@ export async function readMail(
         ),
       )
       .limit(1);
+    if (!source)
+      throw createAppError(
+        "EMAIL_NOT_FOUND",
+        `No retained Email ${input.messageId} in mailbox ${input.mailboxId} belongs to this member.`,
+      );
     if (
-      source &&
       source.email.provider === "gmail" &&
       (!source.originalId ||
         source.email.classification === "unrelated" ||
@@ -890,35 +1233,32 @@ export async function readMail(
       const tx = getDb(tdb);
       const owned = await ownedMail(tdb, input, actor, "share", "read", {
         preloadedMail: preloaded?.mail,
+        ...(memberParties ? { parties: memberParties } : {}),
       });
-      // ownedMail already share-locks Email. Upgrading here can deadlock
-      // concurrent readers holding the same share lock.
-      const [messageRow, rows] = await Promise.all([
-        mailboxRow(tdb, owned.mail, "share"),
-        tx
-          .select({
-            id: orderMailAttachment.id,
-            attachmentId: orderMailAttachment.providerAttachmentId,
-            filename: orderMailAttachment.filename,
-            mimeType: orderMailAttachment.mimeType,
-            checksum: orderMailAttachment.checksum,
-          })
-          .from(orderMailAttachment)
-          .where(eq(orderMailAttachment.orderMailId, owned.mail.id)),
-      ]);
       if (
-        !messageRow ||
-        messageRow.orderMailId !== owned.mail.id ||
-        ["excluded", "deleted"].includes(messageRow.status) ||
-        messageRow.classification === "unrelated"
+        ["excluded", "deleted"].includes(owned.emailMeta.status) ||
+        owned.emailMeta.classification === "unrelated"
       )
         throw createAppError(
           "MAIL_EVIDENCE_STALE",
           "This Email is no longer retained for purchases.",
         );
+      const rows = await tx
+        .select({
+          id: orderMailAttachment.id,
+          attachmentId: orderMailAttachment.providerAttachmentId,
+          filename: orderMailAttachment.filename,
+          mimeType: orderMailAttachment.mimeType,
+          checksum: orderMailAttachment.checksum,
+        })
+        .from(orderMailAttachment)
+        .where(eq(orderMailAttachment.orderMailId, owned.mail.id));
       return {
         ...owned,
-        message: { id: messageRow.id, shortcode: messageRow.shortcode },
+        message: {
+          id: owned.emailMeta.id,
+          shortcode: owned.emailMeta.shortcode,
+        },
         attachments: rows,
       };
     });

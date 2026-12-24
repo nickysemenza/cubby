@@ -15,6 +15,7 @@ import { emailPurchaseDecisionInput } from "@cubby/schemas/email-actions";
  * promotes printable labels to Purchase documents or discards its cost evidence.
  */
 import {
+  parseEntityId,
   parseShortcodeFor,
   type PurchaseId,
   type VendorId,
@@ -34,7 +35,12 @@ import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { readEmailFinancialAssociations } from "~/domains/email/server/repo/email-financial-associations";
 import { publishEmailLinkDecision } from "~/domains/email/server/repo/email-link-write";
+import {
+  readEmailAcceptedSourceOrders,
+  readEmailPurchaseAssociations,
+} from "~/domains/email/server/repo/email-purchase-associations";
 import {
   answeredPurchaseLink,
   assertMemberDistinctForImport,
@@ -76,6 +82,7 @@ import { updateShipmentWhere } from "~/domains/shipment/server/repo/shipment-mut
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import * as s3 from "~/server/clients/s3";
 import { account } from "~/server/db/auth.schema";
+import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import {
   getDb,
   withTransaction,
@@ -111,7 +118,12 @@ import type { OrderMailAttachmentStorage } from "../repo/gmail/attachment-storag
 import * as gmail from "../repo/gmail/provider";
 import type { GmailProvider } from "../repo/gmail/types";
 import * as routing from "../service/gmail/triage-model";
-import { readMail, resolveMail, searchMail } from "./mail-tool";
+import {
+  loadMailAssociationsBatch,
+  readMail,
+  resolveMail,
+  searchMail,
+} from "./mail-tool";
 import {
   importOrderHistory,
   mailSource,
@@ -3003,6 +3015,137 @@ describe("public mail tool", () => {
         purchaseId: target.id,
         orderId: "W-SYN-301",
       });
+    });
+  });
+
+  describe("batched mail associations and read query budget", () => {
+    it("loads state, holder, purchase links, accepted orders and financial links in one SQL query with exact parity", async () => {
+      const world = await memberImportWorld(ctx.db, ctx.actor);
+      const mailboxId = "synthetic-batch-mailbox";
+      const first = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: world.party.id,
+        mailboxId,
+        messageId: "synthetic-batch-1",
+        checksum: "1".repeat(64),
+        bodyText: "Synthetic order SYN-BATCH-1 for 19.99.",
+        receivedAt: new Date("2026-09-05T12:00:00Z"),
+      });
+      const second = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: world.party.id,
+        mailboxId,
+        messageId: "synthetic-batch-2",
+        checksum: "2".repeat(64),
+        bodyText: "Synthetic shipping update for SYN-BATCH-1.",
+        receivedAt: new Date("2026-09-06T12:00:00Z"),
+      });
+      const { committed } = await memberImport(ctx.db, ctx.actor, {
+        key: "synthetic-batch-import",
+        orders: [
+          {
+            stableOrderId: "synthetic-batch-import",
+            vendorId: world.vendor.shortcode,
+            source: mailSource(first),
+            extraction: {
+              status: "ready",
+              candidate: {
+                orderId: "SYN-BATCH-1",
+                orderedAt: "2026-09-05T12:00:00Z",
+                merchant: world.vendor.name,
+                currency: "USD",
+                printedGrandTotal: 19.99,
+                lines: [
+                  {
+                    title: "Synthetic widget",
+                    amount: 19.99,
+                    lineKind: "principal",
+                  },
+                ],
+                payments: [],
+                allShipmentsDelivered: false,
+              },
+            },
+          },
+        ],
+        defaultTrade: "other",
+      });
+      const linkedPurchaseId = committed.items[0]!.purchaseId!;
+      await resolveMail(
+        ctx.db,
+        mailResolveInput.parse({
+          mailboxId,
+          messageId: second.messageId,
+          checksum: second.rawChecksum,
+          disposition: {
+            kind: "linked",
+            event: "shipped",
+            purchaseIds: [linkedPurchaseId],
+          },
+        }),
+        ctx.actor,
+      );
+
+      const firstId = parseEntityId("email", first.emailId);
+      const secondId = parseEntityId("email", second.emailId);
+
+      const singleBatch = await withDatabaseOperationMetrics(
+        async (metrics) => ({
+          map: await loadMailAssociationsBatch(ctx.db, [firstId]),
+          queryCount: metrics.queryCount,
+        }),
+      );
+      expect(singleBatch.queryCount).toBe(1);
+
+      const multiBatch = await withDatabaseOperationMetrics(
+        async (metrics) => ({
+          map: await loadMailAssociationsBatch(ctx.db, [firstId, secondId]),
+          queryCount: metrics.queryCount,
+        }),
+      );
+      expect(multiBatch.queryCount).toBe(1);
+      expect(multiBatch.map.size).toBe(2);
+
+      // Exact output parity against the legacy per-table helpers.
+      for (const emailId of [firstId, secondId]) {
+        const [purchases, acceptedOrders, financial, outcomes] =
+          await Promise.all([
+            readEmailPurchaseAssociations(ctx.db, emailId),
+            readEmailAcceptedSourceOrders(ctx.db, emailId),
+            readEmailFinancialAssociations(ctx.db, emailId),
+            loadEmailImportOutcomes(ctx.db, [{ id: emailId }]),
+          ]);
+        const summary = multiBatch.map.get(emailId);
+        expect(summary).toBeDefined();
+        expect(summary?.purchaseIds).toEqual(
+          purchases.map((row) => row.shortcode),
+        );
+        expect(summary?.purchaseAssociations).toEqual(
+          purchases.map((row) => ({
+            purchaseId: row.shortcode,
+            purchaseDeleted: row.purchaseDeleted,
+            kind: row.kind,
+          })),
+        );
+        expect(summary?.acceptedSourceOrders).toEqual(acceptedOrders);
+        expect(summary?.financialAssociations).toEqual(financial);
+        expect(summary?.state.outcome).toBe(
+          outcomes.get(emailId)?.outcome ?? null,
+        );
+      }
+
+      // Full readMail stays well under the legacy 15-statement (13 SELECT + tx) storm.
+      const measuredRead = await withDatabaseOperationMetrics(
+        async (metrics) => ({
+          read: await readMail(
+            ctx.db,
+            { mailboxId, messageId: first.messageId },
+            ctx.actor,
+          ),
+          queryCount: metrics.queryCount,
+        }),
+      );
+      expect(measuredRead.read.purchaseIds).toEqual([linkedPurchaseId]);
+      expect(measuredRead.read.acceptedSourceOrders).toHaveLength(1);
+      expect(measuredRead.queryCount).toBeLessThanOrEqual(7);
     });
   });
 });
