@@ -15,14 +15,16 @@ enum ListSlotRegistry {
         _ slot: ImplementedListSlotID,
         client: CubbyClient,
         filters: EntityFilterState,
-        onClearOtherFilters: (@MainActor () -> Void)? = nil
+        onClearOtherFilters: (@MainActor () -> Void)? = nil,
+        onClearCategoryFilter: (@MainActor () -> Void)? = nil
     ) -> AnyView {
         switch slot {
         case .productCatalog:
             AnyView(
                 ProductCatalogListSlotView(
                     filters: filters,
-                    onClearOtherFilters: onClearOtherFilters
+                    onClearOtherFilters: onClearOtherFilters,
+                    onClearCategoryFilter: onClearCategoryFilter
                 ))
         case .mealCalendar: calendar(.meal, filters: filters)
         case .taskCalendar: calendar(.task, filters: filters)
@@ -53,6 +55,7 @@ private func wire(_ value: some Encodable) -> JSONValue {
 package struct ProductCatalogListSlotView: View {
     package let filters: EntityFilterState
     package let onClearOtherFilters: (@MainActor () -> Void)?
+    package let onClearCategoryFilter: (@MainActor () -> Void)?
 
     @Environment(AppModel.self) private var appModel
     @State private var selectedCategory: CatalogHomeNode?
@@ -63,10 +66,23 @@ package struct ProductCatalogListSlotView: View {
 
     package init(
         filters: EntityFilterState,
-        onClearOtherFilters: (@MainActor () -> Void)? = nil
+        onClearOtherFilters: (@MainActor () -> Void)? = nil,
+        onClearCategoryFilter: (@MainActor () -> Void)? = nil
     ) {
         self.filters = filters
         self.onClearOtherFilters = onClearOtherFilters
+        self.onClearCategoryFilter = onClearCategoryFilter
+    }
+
+    /// Removes category filter keys while leaving other filters intact (for `< All categories`).
+    package static func clearingCategoryFilters(from filters: EntityFilterState) -> EntityFilterState {
+        var next = filters
+        for key in [
+            "categoryId", "categoryIdExclude", "categoryIdPresenceFilter", "includeSubProductCategories",
+        ] {
+            next.set([], for: key)
+        }
+        return next
     }
 
     private var filterSingleCategoryID: String? {
@@ -148,7 +164,7 @@ package struct ProductCatalogListSlotView: View {
                 Button {
                     selectedCategory = nil
                     if filterSingleCategoryID != nil {
-                        onClearOtherFilters?()
+                        onClearCategoryFilter?()
                     }
                 } label: {
                     Label("All categories", icon: .back)

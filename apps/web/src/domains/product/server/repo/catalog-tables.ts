@@ -6,14 +6,12 @@
 import {
   catalogCellsSchema,
   catalogTableColumnSchema,
-  finalizeCatalogTableSection,
   type CatalogCells,
   type CatalogHomeCategory,
   type CatalogTableSectionOut,
   type CatalogUndoCategorySkip,
   type ProductCatalogHomeOut,
   type ProductCatalogOut,
-  type RawCatalogRow,
 } from "@cubby/schemas/catalog-table";
 import type { ActorContext } from "@cubby/schemas/context";
 import {
@@ -46,6 +44,10 @@ import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import { canonicalJson } from "~/server/lib/canonical-json";
 
+import {
+  finalizeCatalogTableSection,
+  type RawCatalogRow,
+} from "./catalog-table-finalize";
 import {
   SIZE_COLUMN_KEY,
   groupDisplayTitle,

@@ -12,11 +12,11 @@ import SwiftUI
 import Testing
 import UniformTypeIdentifiers
 
+@testable import Cubby
+
 #if canImport(AppKit)
     import AppKit
 #endif
-
-@testable import Cubby
 
 /// Synthetic host rendering checks for Catalog tables (compact stacked & wide multi-column),
 /// Catalog home, Products switch, folded list rows, folded Search hits, and Product Sizes slot

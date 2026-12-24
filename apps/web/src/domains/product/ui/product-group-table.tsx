@@ -62,6 +62,7 @@ import {
 } from "./product-group-model";
 
 const EMPTY_MEMBERS: readonly ProductGroupMember[] = [];
+const EMPTY_DIFFERING_FACTS: ProductGroupOut["differingFacts"] = [];
 
 function memberFactSummary(
   member: ProductGroupMember,
@@ -306,20 +307,13 @@ export function ProductGroupSection({
   const isEmpty = members.length < 2;
   useSectionEmpty(isEmpty);
 
-  const differingFacts = useMemo(
-    () =>
-      groupQuery.data?.differingFacts ??
-      differingGroupFactKeys(members.map(({ facts }) => facts)).map((key) => ({
-        key,
-        label: PRODUCT_GROUP_FACT_LABELS[key],
-      })),
-    [groupQuery.data?.differingFacts, members],
-  );
+  const differingFacts =
+    groupQuery.data?.differingFacts ?? EMPTY_DIFFERING_FACTS;
   const factKeys = useMemo(
     () => differingFacts.map((fact) => fact.key),
     [differingFacts],
   );
-  const title = groupQuery.data?.title ?? productGroupTitle(factKeys);
+  const title = groupQuery.data?.title ?? "Sizes";
   const showUnitPrice = useMemo(
     () => members.some(({ unitPrice }) => unitPrice !== null),
     [members],

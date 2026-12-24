@@ -1,0 +1,277 @@
+import type { CatalogTableSectionOut } from "@cubby/schemas/catalog-table";
+import { testShortcode } from "@cubby/schemas/testing";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  finalizeCatalogTableSection,
+  type RawCatalogRow,
+} from "./catalog-table-finalize";
+
+function makeRow(
+  seed: string,
+  overrides: Partial<RawCatalogRow> & Pick<RawCatalogRow, "name">,
+): RawCatalogRow {
+  return {
+    id: testShortcode("product", seed),
+    brand: "Cedar",
+    size: "100 ct",
+    sizeSortValue: 100,
+    lastPrice: 6.5,
+    lastPriceDate: "2026-04-01",
+    onHandUnits: 1,
+    photoUrl: null,
+    specs: {},
+    group: null,
+    ...overrides,
+  };
+}
+
+function makeTableWithRows(
+  count: number,
+  buildSpec: (index: number) => RawCatalogRow["specs"],
+  specColumns: CatalogTableSectionOut["specColumns"],
+): CatalogTableSectionOut {
+  return finalizeCatalogTableSection({
+    id: `tbl-${count}`,
+    title: "Synthetic parts",
+    specColumns,
+    rows: Array.from({ length: count }, (_, index) =>
+      makeRow(`row-${count}-${index}`, {
+        name: `Part ${index + 1}`,
+        size: `Box ${index + 1}`,
+        specs: buildSpec(index),
+      }),
+    ),
+  });
+}
+
+describe("finalizeCatalogTableSection", () => {
+  describe("filter chips rule (2 to 12 distinct values, at least 8 rows)", () => {
+    const columns: CatalogTableSectionOut["specColumns"] = [
+      { key: "single", label: "Single", kind: "text", align: "start" },
+      { key: "pair", label: "Pair", kind: "text", align: "start" },
+      { key: "twelve", label: "Twelve", kind: "number", align: "end" },
+      { key: "thirteen", label: "Thirteen", kind: "number", align: "end" },
+    ];
+
+    it("omits all filter chips when a table has fewer than 8 rows", () => {
+      const sevenRows = makeTableWithRows(
+        7,
+        (i) => ({
+          single: { text: "Same", sortValue: null },
+          pair: { text: i % 2 === 0 ? "A" : "B", sortValue: null },
+          twelve: { text: `${i + 1} mm`, sortValue: i + 1 },
+          thirteen: { text: `${i + 1} cm`, sortValue: i + 1 },
+        }),
+        columns,
+      );
+      expect(sevenRows.filterColumns).toEqual([]);
+    });
+
+    it("includes only columns with 2 to 12 distinct values once a table has at least 8 rows", () => {
+      const eightRows = makeTableWithRows(
+        8,
+        (i) => ({
+          single: { text: "Same", sortValue: null },
+          pair: { text: i % 2 === 0 ? "Brass" : "Copper", sortValue: null },
+          twelve: { text: `${i + 1} mm`, sortValue: i + 1 },
+          thirteen: { text: `${i + 1} cm`, sortValue: i + 1 },
+        }),
+        columns,
+      );
+      expect(
+        eightRows.filterColumns.map((col) => ({
+          key: col.key,
+          count: col.options.length,
+        })),
+      ).toEqual([
+        { key: "pair", count: 2 },
+        { key: "twelve", count: 8 },
+        { key: "thirteen", count: 8 },
+      ]);
+
+      const thirteenRows = makeTableWithRows(
+        13,
+        (i) => ({
+          single: { text: "Same", sortValue: null },
+          pair: { text: i % 2 === 0 ? "Brass" : "Copper", sortValue: null },
+          twelve: {
+            text: `${(i % 12) + 1} mm`,
+            sortValue: (i % 12) + 1,
+          },
+          thirteen: { text: `${i + 1} cm`, sortValue: i + 1 },
+        }),
+        columns,
+      );
+      expect(thirteenRows.filterColumns.map((col) => col.key)).toEqual([
+        "pair",
+        "twelve",
+      ]);
+      expect(thirteenRows.filterColumns[1]!.options).toEqual([
+        "1 mm",
+        "2 mm",
+        "3 mm",
+        "4 mm",
+        "5 mm",
+        "6 mm",
+        "7 mm",
+        "8 mm",
+        "9 mm",
+        "10 mm",
+        "11 mm",
+        "12 mm",
+      ]);
+    });
+
+    it("gives texts for one value one chip, in wearing order, and assigns canonical filterOption", () => {
+      const sizes = ["L", "MEDIUM", "M", "M", "SM", "S", "S", "15R US"];
+      const table = makeTableWithRows(
+        sizes.length,
+        (i) => ({ size: { text: sizes[i]!, sortValue: null } }),
+        [{ key: "size", label: "Size", kind: "text", align: "start" }],
+      );
+      expect(table.filterColumns[0]!.options).toEqual([
+        "S",
+        "M",
+        "L",
+        "15R US",
+      ]);
+      expect(
+        table.rows.filter((row) => row.specs.size?.filterOption === "M"),
+      ).toHaveLength(3);
+    });
+  });
+
+  describe("repeated-size rule", () => {
+    it("hides Size when a column repeats Size on every row that has Size", () => {
+      const table = finalizeCatalogTableSection({
+        id: "fittings",
+        title: "Press fittings",
+        specColumns: [
+          { key: "shape", label: "Shape", kind: "text", align: "start" },
+          { key: "pipeSize", label: "Pipe size", kind: "length", align: "end" },
+        ],
+        rows: [
+          makeRow("f1", {
+            name: "1/2 in. Elbow",
+            size: "1/2 in.",
+            specs: {
+              shape: { text: "Elbow", sortValue: null },
+              pipeSize: { text: "1/2 in.", sortValue: 0.5 },
+            },
+          }),
+          makeRow("f2", {
+            name: "3/4 in. Tee",
+            size: "3/4 in.",
+            specs: {
+              shape: { text: "Tee", sortValue: null },
+              pipeSize: { text: " 3/4  IN. ", sortValue: 0.75 },
+            },
+          }),
+          makeRow("f3", {
+            name: "Unknown size cap",
+            size: null,
+            specs: {
+              shape: { text: "Cap", sortValue: null },
+              pipeSize: { text: null, sortValue: null },
+            },
+          }),
+        ],
+      });
+
+      expect(table.showSizeColumn).toBe(false);
+      expect(table.specColumns.map((col) => col.key)).toEqual([
+        "shape",
+        "pipeSize",
+      ]);
+    });
+
+    it("keeps Size and drops a repeating column when Size has extra values the column omits", () => {
+      const table = finalizeCatalogTableSection({
+        id: "partial",
+        title: "Pipe parts",
+        specColumns: [
+          { key: "pipeSize", label: "Pipe size", kind: "length", align: "end" },
+          { key: "material", label: "Material", kind: "text", align: "start" },
+        ],
+        rows: [
+          makeRow("p1", {
+            name: "1/2 in. Elbow",
+            size: "1/2 in.",
+            specs: {
+              pipeSize: { text: "1/2 in.", sortValue: 0.5 },
+              material: { text: "Copper", sortValue: null },
+            },
+          }),
+          makeRow("p2", {
+            name: "3/4 in. Valve",
+            size: "3/4 in.",
+            specs: {
+              pipeSize: { text: null, sortValue: null },
+              material: { text: "Brass", sortValue: null },
+            },
+          }),
+        ],
+      });
+
+      expect(table.showSizeColumn).toBe(true);
+      expect(table.specColumns.map((col) => col.key)).toEqual(["material"]);
+    });
+
+    it("drops generic Size when the table has its own size column or no row has a size", () => {
+      const own = finalizeCatalogTableSection({
+        id: "shoes",
+        title: "Shoes",
+        specColumns: [
+          { key: "size", label: "Size", kind: "text", align: "start" },
+        ],
+        rows: [
+          makeRow("s1", {
+            name: "Runner 10.5",
+            size: "10.5",
+            specs: { size: { text: "10.5", sortValue: null } },
+          }),
+          makeRow("s2", {
+            name: "Runner 9",
+            size: null,
+            specs: { size: { text: "9", sortValue: null } },
+          }),
+        ],
+      });
+      expect(own.showSizeColumn).toBe(false);
+      expect(own.specColumns.map((col) => col.key)).toEqual(["size"]);
+
+      const noSize = finalizeCatalogTableSection({
+        id: own.id,
+        title: own.title,
+        specColumns: [],
+        rows: own.rows.map((row) => ({ ...row, size: null })),
+      });
+      expect(noSize.showSizeColumn).toBe(false);
+    });
+
+    it("keeps at most one column when two columns both repeat Size", () => {
+      const table = finalizeCatalogTableSection({
+        id: "double",
+        title: "Tubes",
+        specColumns: [
+          { key: "diameter", label: "Diameter", kind: "length", align: "end" },
+          { key: "nominal", label: "Nominal", kind: "length", align: "end" },
+        ],
+        rows: [
+          makeRow("d1", {
+            name: "1/2 in. Tube",
+            size: "1/2 in.",
+            specs: {
+              diameter: { text: "1/2 in.", sortValue: 0.5 },
+              nominal: { text: "1/2 in.", sortValue: 0.5 },
+            },
+          }),
+        ],
+      });
+
+      expect(table.showSizeColumn).toBe(false);
+      expect(table.specColumns.map((col) => col.key)).toEqual(["diameter"]);
+    });
+  });
+});

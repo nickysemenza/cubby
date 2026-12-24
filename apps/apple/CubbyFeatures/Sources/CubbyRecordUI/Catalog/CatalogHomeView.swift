@@ -105,69 +105,77 @@ package struct CatalogHomeView: View {
 
     @ViewBuilder
     private var contentBody: some View {
-        if let message = load.failure, preloadedCategories == nil {
-            LoadFailureView(title: "Couldn't load catalog", message: message) {
-                await reload()
-            }
-        } else if let categories = activeCategories {
+        if let categories = activeCategories {
             let layout = CatalogTableModel.buildHomeSections(from: categories, query: searchText)
-            if layout.isEmpty {
-                if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    ContentUnavailableView.search(text: searchText)
-                } else {
-                    ContentUnavailableView(
-                        "No catalog categories yet",
-                        systemImage: CubbyIcon.productCategory.systemName,
-                        description: Text("Products placed into categories appear here.")
-                    )
-                }
-            } else {
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
-                    if standalone, !subtitleText.isEmpty {
-                        #if os(iOS)
-                            Text(subtitleText)
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(CubbyTokens.graphiteSecondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        #endif
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+                if let message = load.failure, preloadedCategories == nil {
+                    InlineLoadFailure(message: message) {
+                        await refresh()
                     }
+                }
 
-                    ForEach(layout.sections) { section in
-                        VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-                            sectionHeader(section.category)
-                            if !section.tiles.isEmpty {
-                                CatalogCategoryTilesGrid(
-                                    categories: section.tiles,
-                                    onSelectCategory: handleSelect
-                                )
-                            }
-                            ForEach(section.subgroups) { subgroup in
-                                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                                    subgroupHeader(subgroup.category)
+                if layout.isEmpty {
+                    if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        ContentUnavailableView.search(text: searchText)
+                    } else {
+                        ContentUnavailableView(
+                            "No catalog categories yet",
+                            systemImage: CubbyIcon.productCategory.systemName,
+                            description: Text("Products placed into categories appear here.")
+                        )
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
+                        if standalone, !subtitleText.isEmpty {
+                            #if os(iOS)
+                                Text(subtitleText)
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            #endif
+                        }
+
+                        ForEach(layout.sections) { section in
+                            VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+                                sectionHeader(section.category)
+                                if !section.tiles.isEmpty {
                                     CatalogCategoryTilesGrid(
-                                        categories: subgroup.tiles,
+                                        categories: section.tiles,
                                         onSelectCategory: handleSelect
                                     )
                                 }
+                                ForEach(section.subgroups) { subgroup in
+                                    VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                                        subgroupHeader(subgroup.category)
+                                        CatalogCategoryTilesGrid(
+                                            categories: subgroup.tiles,
+                                            onSelectCategory: handleSelect
+                                        )
+                                    }
+                                }
                             }
                         }
-                    }
 
-                    if !layout.standalone.isEmpty {
-                        VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-                            if !layout.sections.isEmpty {
-                                Text("Other categories")
-                                    .font(.cubbyTitle)
-                                    .foregroundStyle(CubbyTokens.foreground)
-                                    .accessibilityAddTraits(.isHeader)
+                        if !layout.standalone.isEmpty {
+                            VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+                                if !layout.sections.isEmpty {
+                                    Text("Other categories")
+                                        .font(.cubbyTitle)
+                                        .foregroundStyle(CubbyTokens.foreground)
+                                        .accessibilityAddTraits(.isHeader)
+                                }
+                                CatalogCategoryTilesGrid(
+                                    categories: layout.standalone,
+                                    onSelectCategory: handleSelect
+                                )
                             }
-                            CatalogCategoryTilesGrid(
-                                categories: layout.standalone,
-                                onSelectCategory: handleSelect
-                            )
                         }
                     }
                 }
+            }
+        } else if let message = load.failure, preloadedCategories == nil {
+            LoadFailureView(title: "Couldn't load catalog", message: message) {
+                await reload()
             }
         } else {
             LoadingIndicator.screen(label: "Loading catalog")
@@ -263,7 +271,7 @@ package struct CatalogCategoryTilesGrid: View {
                 ]
             }
         #endif
-        return [GridItem(.adaptive(minimum: 184, maximum: 260), spacing: CubbyTokens.Space.md)]
+        return [GridItem(.adaptive(minimum: 158, maximum: 260), spacing: CubbyTokens.Space.md)]
     }
 
     package var body: some View {

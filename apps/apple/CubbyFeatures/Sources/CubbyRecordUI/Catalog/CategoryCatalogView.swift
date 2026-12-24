@@ -79,38 +79,56 @@ package struct CategoryCatalogView: View {
 
     @ViewBuilder
     private var content: some View {
-        if let message = catalogLoad.failure {
+        if let catalog = catalogLoad.value {
+            let subcategories = subcategoriesLoad.value ?? []
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+                if let message = catalogLoad.failure {
+                    InlineLoadFailure(message: message) {
+                        await refresh()
+                    }
+                }
+
+                if catalog.productCount > 0 {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
+                        CatalogTablesView(tables: catalog.tables) { productCode in
+                            openProduct(productCode)
+                        }
+                        if canHaveSubcategories, let subError = subcategoriesLoad.failure {
+                            InlineLoadFailure(message: subError) {
+                                await loadSubcategoriesIfNeeded(force: true)
+                            }
+                        }
+                        if !subcategories.isEmpty {
+                            subcategoriesSection(subcategories)
+                        }
+                    }
+                } else if !subcategories.isEmpty {
+                    if let subError = subcategoriesLoad.failure {
+                        InlineLoadFailure(message: subError) {
+                            await loadSubcategoriesIfNeeded(force: true)
+                        }
+                    }
+                    CatalogCategoryTilesGrid(categories: subcategories) { child in
+                        openSubcategory(child)
+                    }
+                } else if canHaveSubcategories, let subError = subcategoriesLoad.failure {
+                    LoadFailureView(title: "Couldn't load subcategories", message: subError) {
+                        await loadSubcategoriesIfNeeded(force: true)
+                    }
+                } else if canHaveSubcategories, subcategoriesLoad.value == nil {
+                    LoadingIndicator(label: "Loading subcategories")
+                        .frame(maxWidth: .infinity, minHeight: 80)
+                } else {
+                    SheetCard {
+                        Text("No products in this category yet.")
+                            .font(.subheadline)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    }
+                }
+            }
+        } else if let message = catalogLoad.failure {
             LoadFailureView(title: "Couldn't load catalog", message: message) {
                 await reload()
-            }
-        } else if let catalog = catalogLoad.value {
-            let subcategories = subcategoriesLoad.value ?? []
-            if catalog.productCount > 0 {
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
-                    CatalogTablesView(tables: catalog.tables) { productCode in
-                        openProduct(productCode)
-                    }
-                    if !subcategories.isEmpty {
-                        subcategoriesSection(subcategories)
-                    }
-                }
-            } else if canHaveSubcategories, let subError = subcategoriesLoad.failure {
-                LoadFailureView(title: "Couldn't load subcategories", message: subError) {
-                    await loadSubcategoriesIfNeeded(force: true)
-                }
-            } else if canHaveSubcategories, subcategoriesLoad.value == nil {
-                LoadingIndicator(label: "Loading subcategories")
-                    .frame(maxWidth: .infinity, minHeight: 80)
-            } else if !subcategories.isEmpty {
-                CatalogCategoryTilesGrid(categories: subcategories) { child in
-                    openSubcategory(child)
-                }
-            } else {
-                SheetCard {
-                    Text("No products in this category yet.")
-                        .font(.subheadline)
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
-                }
             }
         } else {
             LoadingIndicator(label: "Loading catalog")
@@ -158,7 +176,7 @@ package struct CategoryCatalogView: View {
         await catalogLoad.refresh {
             try await client.productCatalog(.init(categoryId: targetID))
         }
-        await loadSubcategoriesIfNeeded(force: false)
+        await loadSubcategoriesIfNeeded(force: true)
     }
 
     private func loadSubcategoriesIfNeeded(force: Bool) async {

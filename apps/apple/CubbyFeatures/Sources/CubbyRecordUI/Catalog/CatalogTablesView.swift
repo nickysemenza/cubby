@@ -88,7 +88,7 @@ package struct CatalogTablesView: View {
     }
 
     package var body: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
+        LazyVStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
             ForEach(Array(tables.enumerated()), id: \.element.id) { index, table in
                 CatalogTableSectionView(
                     table: table,
@@ -114,6 +114,9 @@ private struct CatalogTableSectionView: View {
     @Binding var photoSize: CatalogPhotoSize
     let usesStackedLayout: Bool
     let onOpenProduct: (ProductCode) -> Void
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .subheadline) private var columnScale: CGFloat = 1
 
     @State private var filters: CatalogFilterState
     @State private var sort: CatalogSortState?
@@ -141,11 +144,7 @@ private struct CatalogTableSectionView: View {
         _expandedRowIDs = State(initialValue: initialExpandedRowIDs)  // state-init-ok: initial expand
     }
 
-    private var processed: CatalogProcessedTable {
-        CatalogTableModel.filterAndSort(table: table, filters: filters, sort: sort)
-    }
-
-    private var countLabel: String {
+    private func countLabel(for processed: CatalogProcessedTable) -> String {
         let total = processed.totalRowCount
         let noun = total == 1 ? "item" : "items"
         if !filters.isEmpty {
@@ -155,11 +154,12 @@ private struct CatalogTableSectionView: View {
     }
 
     var body: some View {
+        let processed = CatalogTableModel.filterAndSort(table: table, filters: filters, sort: sort)
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            sectionHeader
+            sectionHeader(processed: processed)
 
             if !table.filterColumns.isEmpty {
-                filterBar
+                filterBar(processed: processed)
             }
 
             if processed.totalRowCount == 0 {
@@ -191,38 +191,62 @@ private struct CatalogTableSectionView: View {
     }
 
     @ViewBuilder
-    private var sectionHeader: some View {
+    private func sectionHeader(processed: CatalogProcessedTable) -> some View {
         let showHeader = !hideHeading || showsPhotoSizeToggle || usesStackedLayout
         if showHeader {
-            HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
-                if !hideHeading {
-                    Text(table.title)
-                        .font(.headline)
-                        .foregroundStyle(CubbyTokens.foreground)
-                        .lineLimit(2)
-                        .accessibilityAddTraits(.isHeader)
-                    Text(countLabel)
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
-                        .lineLimit(1)
-                } else if !filters.isEmpty {
-                    Text(countLabel)
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    sectionTitleAndCount(processed: processed)
+                    HStack(spacing: CubbyTokens.Space.sm) {
+                        if usesStackedLayout { sortMenu }
+                        if showsPhotoSizeToggle {
+                            ChoiceStrip(
+                                "Photo size",
+                                selection: $photoSize,
+                                options: CatalogPhotoSize.allCases.map { ($0, $0.label) }
+                            )
+                            .fixedSize()
+                        }
+                        Spacer(minLength: 0)
+                    }
                 }
-                Spacer(minLength: CubbyTokens.Space.xs)
-                if usesStackedLayout {
-                    sortMenu
-                }
-                if showsPhotoSizeToggle {
-                    ChoiceStrip(
-                        "Photo size",
-                        selection: $photoSize,
-                        options: CatalogPhotoSize.allCases.map { ($0, $0.label) }
-                    )
-                    .fixedSize()
+            } else {
+                HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
+                    sectionTitleAndCount(processed: processed)
+                    Spacer(minLength: CubbyTokens.Space.xs)
+                    if usesStackedLayout {
+                        sortMenu
+                    }
+                    if showsPhotoSizeToggle {
+                        ChoiceStrip(
+                            "Photo size",
+                            selection: $photoSize,
+                            options: CatalogPhotoSize.allCases.map { ($0, $0.label) }
+                        )
+                        .fixedSize()
+                    }
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func sectionTitleAndCount(processed: CatalogProcessedTable) -> some View {
+        let label = countLabel(for: processed)
+        if !hideHeading {
+            Text(table.title)
+                .font(.headline)
+                .foregroundStyle(CubbyTokens.foreground)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                .accessibilityAddTraits(.isHeader)
+            Text(label)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+        } else if !filters.isEmpty {
+            Text(label)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
         }
     }
 
@@ -255,6 +279,11 @@ private struct CatalogTableSectionView: View {
             .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
             .contentShape(Rectangle())
         }
+        .menuIndicator(.hidden)
+        #if os(macOS)
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+        #endif
         .accessibilityLabel(sortMenuAccessibilityLabel)
         .accessibilityIdentifier("catalog.sort.\(table.id)")
     }
@@ -301,18 +330,23 @@ private struct CatalogTableSectionView: View {
     // MARK: - Filter Chips
 
     @ViewBuilder
-    private var filterBar: some View {
+    private func filterBar(processed: CatalogProcessedTable) -> some View {
         if usesStackedLayout {
             ScrollView(.horizontal) {
                 HStack(spacing: CubbyTokens.Space.xs) {
                     filterChipButton(
-                        label: "All (\(processed.matchingRowCount))",
+                        label: "All (\(processed.totalRowCount))",
                         selected: filters.isEmpty,
-                        accessibilityLabel: "All items, \(processed.matchingRowCount)"
+                        accessibilityLabel: "All items, \(processed.totalRowCount)"
                     ) {
                         filters.clear()
                     }
                     ForEach(table.filterColumns, id: \.key) { column in
+                        Text(column.label)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                            .padding(.leading, CubbyTokens.Space.xs)
+                            .accessibilityHidden(true)
                         ForEach(column.options, id: \.self) { option in
                             let isOn = filters.isSelected(option, in: column.key)
                             filterChipButton(
@@ -453,7 +487,7 @@ private struct CatalogTableSectionView: View {
 
     private func stackedSpecList(_ entries: [CatalogDisplayEntry]) -> some View {
         let chunks = chunkEntries(entries)
-        return VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+        return LazyVStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
             ForEach(chunks) { chunk in
                 switch chunk {
                 case .group(_, let title, let rowCount, let rows):
@@ -462,9 +496,9 @@ private struct CatalogTableSectionView: View {
                             Text(title)
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(CubbyTokens.foreground)
-                                .lineLimit(1)
+                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                             Spacer(minLength: CubbyTokens.Space.xs)
-                            Text("\(rowCount) sizes")
+                            Text(rowCount == 1 ? "1 item" : "\(rowCount) items")
                                 .font(.caption2.weight(.medium).monospacedDigit())
                                 .foregroundStyle(CubbyTokens.graphiteSecondary)
                                 .padding(.horizontal, CubbyTokens.Space.sm)
@@ -479,16 +513,20 @@ private struct CatalogTableSectionView: View {
 
                         SheetCardDivider(inset: 0)
 
-                        ForEach(Array(rows.enumerated()), id: \.element.id) { idx, row in
-                            if idx > 0 { SheetCardDivider(inset: CubbyTokens.Space.md) }
-                            stackedRow(row, inGroup: true)
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(rows.enumerated()), id: \.element.id) { idx, row in
+                                if idx > 0 { SheetCardDivider(inset: CubbyTokens.Space.md) }
+                                stackedRow(row, inGroup: true)
+                            }
                         }
                     }
                 case .standalone(_, let rows):
                     SheetCard(padding: 0, spacing: 0) {
-                        ForEach(Array(rows.enumerated()), id: \.element.id) { idx, row in
-                            if idx > 0 { SheetCardDivider(inset: CubbyTokens.Space.md) }
-                            stackedRow(row, inGroup: false)
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(rows.enumerated()), id: \.element.id) { idx, row in
+                                if idx > 0 { SheetCardDivider(inset: CubbyTokens.Space.md) }
+                                stackedRow(row, inGroup: false)
+                            }
                         }
                     }
                 }
@@ -519,18 +557,31 @@ private struct CatalogTableSectionView: View {
                         )
 
                         VStack(alignment: .leading, spacing: 3) {
-                            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                            if dynamicTypeSize.isAccessibilitySize {
                                 Text(row.name)
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(CubbyTokens.foreground)
-                                    .lineLimit(2)
                                     .multilineTextAlignment(.leading)
-                                Spacer(minLength: CubbyTokens.Space.xs)
+                                    .fixedSize(horizontal: false, vertical: true)
                                 if let price = row.lastPrice {
                                     Text(ValueFormat.currency(price))
                                         .font(.subheadline.weight(.semibold).monospacedDigit())
                                         .foregroundStyle(CubbyTokens.foreground)
-                                        .lineLimit(1)
+                                }
+                            } else {
+                                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                                    Text(row.name)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(CubbyTokens.foreground)
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+                                    Spacer(minLength: CubbyTokens.Space.xs)
+                                    if let price = row.lastPrice {
+                                        Text(ValueFormat.currency(price))
+                                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                                            .foregroundStyle(CubbyTokens.foreground)
+                                            .lineLimit(1)
+                                    }
                                 }
                             }
 
@@ -540,7 +591,7 @@ private struct CatalogTableSectionView: View {
                                 Text(brand)
                                     .font(.caption)
                                     .foregroundStyle(CubbyTokens.graphiteSecondary)
-                                    .lineLimit(1)
+                                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                             }
 
                             inlineSpecPills(for: row, promoted: promoted)
@@ -548,7 +599,7 @@ private struct CatalogTableSectionView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .padding(.vertical, CubbyTokens.Space.sm + 2)
-                    .padding(.leading, inGroup ? CubbyTokens.Space.md : CubbyTokens.Space.md)
+                    .padding(.leading, CubbyTokens.Space.md)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -638,11 +689,18 @@ private struct CatalogTableSectionView: View {
 
     private func expandedSpecGrid(for row: ProductCatalogOutTablesItemRowsItem) -> some View {
         let cells = detailSpecCells(for: row)
-        let columns = [
-            GridItem(.flexible(), alignment: .topLeading),
-            GridItem(.flexible(), alignment: .topLeading),
-            GridItem(.flexible(), alignment: .topLeading),
-        ]
+        let columnCount: Int =
+            if dynamicTypeSize >= .accessibility3 {
+                1
+            } else if dynamicTypeSize.isAccessibilitySize {
+                2
+            } else {
+                3
+            }
+        let columns = Array(
+            repeating: GridItem(.flexible(), alignment: .topLeading),
+            count: columnCount
+        )
         return LazyVGrid(columns: columns, alignment: .leading, spacing: CubbyTokens.Space.sm) {
             ForEach(cells) { cell in
                 VStack(alignment: .leading, spacing: 2) {
@@ -714,7 +772,7 @@ private struct CatalogTableSectionView: View {
         let thumb = photoSize.tableThumbSize
         return SheetCard(padding: 0, spacing: 0) {
             ScrollView(.horizontal) {
-                VStack(alignment: .leading, spacing: 0) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     tableHeaderRow(thumbWidth: thumb)
                     SheetCardDivider(inset: 0)
                     ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
@@ -745,23 +803,28 @@ private struct CatalogTableSectionView: View {
         }
     }
 
+    private func scaledColumnWidth(_ base: CGFloat) -> CGFloat {
+        base * columnScale
+    }
+
     private func tableHeaderRow(thumbWidth: CGFloat) -> some View {
-        HStack(spacing: CubbyTokens.Space.md) {
+        HStack(spacing: CubbyTokens.Space.lg) {
             Color.clear.frame(width: thumbWidth, height: 1)
-            sortableHeaderCell("Name", key: .name, width: 240, alignment: .leading)
-            sortableHeaderCell("Brand", key: .brand, width: 120, alignment: .leading)
+            sortableHeaderCell("Name", key: .name, width: scaledColumnWidth(240), alignment: .leading)
+            sortableHeaderCell("Brand", key: .brand, width: scaledColumnWidth(120), alignment: .leading)
             if table.showSizeColumn {
-                sortableHeaderCell("Size", key: .size, width: 96, alignment: .leading)
+                sortableHeaderCell("Size", key: .size, width: scaledColumnWidth(96), alignment: .leading)
             }
             ForEach(table.specColumns, id: \.key) { col in
                 sortableHeaderCell(
                     col.label,
                     key: .spec(col.key),
-                    width: 112,
+                    width: scaledColumnWidth(112),
                     alignment: col.align == .end ? .trailing : .leading
                 )
             }
-            sortableHeaderCell("Last price", key: .lastPrice, width: 96, alignment: .trailing)
+            sortableHeaderCell(
+                "Last price", key: .lastPrice, width: scaledColumnWidth(96), alignment: .trailing)
         }
         .padding(.horizontal, CubbyTokens.Space.md)
         .padding(.vertical, CubbyTokens.Space.sm)
@@ -783,7 +846,7 @@ private struct CatalogTableSectionView: View {
                 Text(label)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(active ? CubbyTokens.interaction : CubbyTokens.graphiteSecondary)
-                    .lineLimit(1)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                 if active, let dir = sort?.direction {
                     Image(dir == .asc ? .chevronUp : .chevronDown)
                         .font(.caption2.weight(.semibold))
@@ -811,7 +874,7 @@ private struct CatalogTableSectionView: View {
         Button {
             onOpenProduct(row.id)
         } label: {
-            HStack(spacing: CubbyTokens.Space.md) {
+            HStack(spacing: CubbyTokens.Space.lg) {
                 Thumb(
                     url: row.photoUrl.flatMap(URL.init(string:)),
                     size: thumbSize,
@@ -821,29 +884,29 @@ private struct CatalogTableSectionView: View {
                 Text(row.name)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(CubbyTokens.interaction)
-                    .lineLimit(2)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                     .multilineTextAlignment(.leading)
-                    .frame(width: 240, alignment: .leading)
+                    .frame(width: scaledColumnWidth(240), alignment: .leading)
                 Text(row.brand?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
                     .font(.subheadline)
                     .foregroundStyle(CubbyTokens.foregroundSecondary)
-                    .lineLimit(1)
-                    .frame(width: 120, alignment: .leading)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                    .frame(width: scaledColumnWidth(120), alignment: .leading)
                 if table.showSizeColumn {
                     Text(row.size?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
                         .font(.subheadline.monospacedDigit())
                         .foregroundStyle(CubbyTokens.foregroundSecondary)
-                        .lineLimit(1)
-                        .frame(width: 96, alignment: .leading)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                        .frame(width: scaledColumnWidth(96), alignment: .leading)
                 }
                 ForEach(table.specColumns, id: \.key) { col in
                     let text = row.specs[col.key]?.text?.trimmingCharacters(in: .whitespacesAndNewlines)
                     Text(text ?? "")
                         .font(.subheadline.monospacedDigit())
                         .foregroundStyle(CubbyTokens.foreground)
-                        .lineLimit(2)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                         .frame(
-                            width: 112,
+                            width: scaledColumnWidth(112),
                             alignment: col.align == .end ? .trailing : .leading
                         )
                         .accessibilityLabel(
@@ -853,8 +916,8 @@ private struct CatalogTableSectionView: View {
                 Text(row.lastPrice.map { ValueFormat.currency($0) } ?? "")
                     .font(.subheadline.weight(.medium).monospacedDigit())
                     .foregroundStyle(CubbyTokens.foreground)
-                    .lineLimit(1)
-                    .frame(width: 96, alignment: .trailing)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                    .frame(width: scaledColumnWidth(96), alignment: .trailing)
                     .accessibilityLabel(
                         row.lastPrice.map { "Last price: \(ValueFormat.currency($0))" }
                             ?? "Last price: not known"

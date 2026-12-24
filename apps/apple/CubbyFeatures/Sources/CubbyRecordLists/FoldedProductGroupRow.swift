@@ -107,13 +107,14 @@ package struct FoldedGroupMemberChrome<Content: View>: View {
     }
 
     package var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 0) {
             content
             if let diff, !diff.isEmpty {
                 Text(diff)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    .padding(.leading, 48)
+                    .padding(.leading, 56)
+                    .padding(.bottom, CubbyTokens.Space.xs)
                     .lineLimit(1)
             }
         }

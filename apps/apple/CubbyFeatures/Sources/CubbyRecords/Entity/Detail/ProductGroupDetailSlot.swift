@@ -97,13 +97,13 @@ package struct ProductGroupDetailSlot: View {
 
     @ViewBuilder
     private var slotBody: some View {
-        if let message = load.failure, preloadedGroup == nil {
-            wrapInSectionIfNeeded {
-                InlineLoadFailure(message: message) { await reload() }
-            }
-        } else if let group = activeGroup, group.members.count >= 2 {
+        if let group = activeGroup, group.members.count >= 2 {
             wrapInSectionIfNeeded {
                 groupContent(group)
+            }
+        } else if let message = load.failure, preloadedGroup == nil {
+            wrapInSectionIfNeeded {
+                InlineLoadFailure(message: message) { await reload() }
             }
         } else {
             EmptyView()
@@ -164,6 +164,10 @@ package struct ProductGroupDetailSlot: View {
                     .disabled(isMutating)
                     .accessibilityIdentifier("productGroup.addSize")
                 }
+            }
+
+            if let message = load.failure, preloadedGroup == nil {
+                InlineLoadFailure(message: message) { await refresh() }
             }
 
             if let mutationError {
@@ -261,6 +265,11 @@ package struct ProductGroupDetailSlot: View {
                     .frame(width: CubbyTokens.touchTarget, height: CubbyTokens.touchTarget)
                     .contentShape(Rectangle())
             }
+            .menuIndicator(.hidden)
+            #if os(macOS)
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+            #endif
             .disabled(isMutating)
             .accessibilityLabel("Actions for \(member.name)")
             .accessibilityIdentifier("productGroup.member.actions.\(member.id.rawValue)")

@@ -1,9 +1,7 @@
-import {
-  normalizeCatalogSpecCell,
-  type CatalogFilterColumnOut,
-  type CatalogHomeCategory,
-  type CatalogRowOut,
-  type CatalogTableSectionOut,
+import type {
+  CatalogHomeCategory,
+  CatalogRowOut,
+  CatalogTableSectionOut,
 } from "@cubby/schemas/catalog-table";
 import {
   FILTER_ANY,
@@ -68,11 +66,6 @@ interface CatalogProcessedTable {
   readonly entries: readonly CatalogDisplayEntry[];
 }
 
-interface ResolvedCatalogColumns {
-  readonly showSizeColumn: boolean;
-  readonly specColumns: CatalogTableSectionOut["specColumns"];
-}
-
 export type CatalogHomeNode = Omit<CatalogHomeCategory, "children"> & {
   readonly children: readonly CatalogHomeNode[];
 };
@@ -88,36 +81,10 @@ interface CatalogHomeSection {
   readonly subgroups: readonly CatalogHomeSubgroup[];
 }
 
-interface NormalizedSpecCell {
-  readonly text: string | null;
-  readonly sortValue: number | null;
-}
-
 const SPEC_KEY_PREFIX = "spec:";
 
 export function specSortKey(columnKey: string): CatalogSortKey {
   return `${SPEC_KEY_PREFIX}${columnKey}`;
-}
-
-export function normalizeSpecCell(
-  cell: CatalogRowOut["specs"][string] | undefined,
-): NormalizedSpecCell {
-  return normalizeCatalogSpecCell(cell);
-}
-
-export function resolveCatalogColumns(
-  table: CatalogTableSectionOut,
-): ResolvedCatalogColumns {
-  return {
-    showSizeColumn: table.showSizeColumn,
-    specColumns: table.specColumns,
-  };
-}
-
-export function collectSpecFilterColumns(
-  table: CatalogTableSectionOut,
-): readonly CatalogFilterColumnOut[] {
-  return table.filterColumns;
 }
 
 export function toggleCatalogSort(
@@ -169,8 +136,8 @@ function rowMatchesFilters(
   for (const [columnKey, selected] of Object.entries(filters)) {
     if (selected.size === 0) continue;
     const cell = row.specs[columnKey];
-    const matchValue = cell?.filterOption ?? normalizeSpecCell(cell).text;
-    if (matchValue === null) return false;
+    const matchValue = cell?.filterOption ?? cell?.text?.trim() ?? null;
+    if (!matchValue) return false;
     if (!selected.has(matchValue)) return false;
   }
   return true;
@@ -217,10 +184,14 @@ function sortComparableForRow(
       : { empty: true };
   }
   const specKey = key.slice(SPEC_KEY_PREFIX.length);
-  const { text, sortValue } = normalizeSpecCell(row.specs[specKey]);
-  return text === null
-    ? { empty: true }
-    : { empty: false, numeric: sortValue, text };
+  const cell = row.specs[specKey];
+  const text = cell?.text?.trim() ?? "";
+  if (!text) return { empty: true };
+  const numeric =
+    typeof cell?.sortValue === "number" && Number.isFinite(cell.sortValue)
+      ? cell.sortValue
+      : null;
+  return { empty: false, numeric, text };
 }
 
 /** Compare two rows under `sort`; empty values always sort last. */

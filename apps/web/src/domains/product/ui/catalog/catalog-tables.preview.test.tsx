@@ -1,10 +1,8 @@
-import {
-  finalizeCatalogTableSection,
-  type CatalogHomeCategory,
-  type CatalogRowOut,
-  type ProductCatalogHomeOut,
-  type ProductCatalogOut,
-  type RawCatalogRow,
+import type {
+  CatalogHomeCategory,
+  CatalogRowOut,
+  ProductCatalogHomeOut,
+  ProductCatalogOut,
 } from "@cubby/schemas/catalog-table";
 import { testShortcode } from "@cubby/schemas/testing";
 import { render, screen, waitFor, within } from "@testing-library/react";
@@ -13,6 +11,10 @@ import { afterEach, beforeEach, expect, it } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
+import {
+  finalizeCatalogTableSection,
+  type RawCatalogRow,
+} from "~/domains/product/server/repo/catalog-table-finalize";
 import { installFeatures } from "~/domains/registry";
 import {
   ListDisplaySections,

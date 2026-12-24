@@ -36,6 +36,60 @@ public struct EntityListPageSource: Sendable {
     }
 }
 
+/// Unique synthetic IDs for folded Product group header and status rows so a folded header never
+/// collides with its own leader's expanded member row (which keeps the real Product shortcode id).
+public enum FoldedGroupRowID {
+    private static let headerPrefix = "folded-group#header:"
+    private static let statusPrefix = "folded-group#status:"
+
+    public static func header(for leaderID: String) -> String {
+        "\(headerPrefix)\(leaderID)"
+    }
+
+    public static func status(for leaderID: String) -> String {
+        "\(statusPrefix)\(leaderID)"
+    }
+
+    public static func isRecordID(_ id: String) -> Bool {
+        !id.hasPrefix(headerPrefix) && !id.hasPrefix(statusPrefix)
+    }
+}
+
+/// One display line in a Product list or table when group folding is active.
+/// Headers and status rows use synthetic `FoldedGroupRowID`s; expanded members and ordinary rows
+/// keep their real Product shortcode `id`, guaranteeing unique identities across `List` and `Table`.
+public enum FoldedProductListEntry: Identifiable, Equatable, Sendable {
+    case foldedHeader(leader: EntityRow, fold: ProductGroupFold, expanded: Bool)
+    case foldedStatus(leaderID: String, load: GenericEntityListModel.FoldedMembersLoad)
+    case foldedMember(EntityRow)
+    case row(EntityRow)
+
+    public var id: String {
+        switch self {
+        case .foldedHeader(let leader, _, _): FoldedGroupRowID.header(for: leader.id)
+        case .foldedStatus(let leaderID, _): FoldedGroupRowID.status(for: leaderID)
+        case .foldedMember(let member): member.id
+        case .row(let row): row.id
+        }
+    }
+
+    /// Backing `EntityRow` for `SwiftUI.Table` (macOS) where every row carries an `EntityRow` value.
+    public var tableRow: EntityRow {
+        switch self {
+        case .foldedHeader(let leader, _, _):
+            EntityRow(
+                id: id, title: leader.title, subtitle: leader.subtitle,
+                imageURL: leader.imageURL, raw: leader.raw)
+        case .foldedStatus:
+            EntityRow(id: id, title: "", subtitle: nil, imageURL: nil, raw: .object([:]))
+        case .foldedMember(let member):
+            member
+        case .row(let row):
+            row
+        }
+    }
+}
+
 /// Drives a generic entity list for one `EntityDescriptor`. The model owns the complete
 /// accumulated result so pagination cannot be lost when a view is recreated or adapted, the
 /// active filters (keyed by wire name), the selected declared view, and — when that view is the
@@ -173,9 +227,10 @@ public final class GenericEntityListModel {
     }
 
     /// Whether this list opts into server-side Product group folding. Injected sources (pickers,
-    /// photo destination lanes, relation lists), search, and non-table views stay flat.
+    /// photo destination lanes, relation lists), search, non-table views, and grouped lists stay flat.
     public var foldsProductGroups: Bool {
         source == nil && descriptor.key == .product && !isSearching && view == .table
+            && groupDimensions.isEmpty
     }
 
     /// Expands or collapses a folded Product group header row, lazily loading its members under
@@ -201,6 +256,48 @@ public final class GenericEntityListModel {
         return members
     }
 
+    /// Flattens `rows` into display entries with strictly unique IDs: folded leaders become
+    /// `.foldedHeader` (with synthetic `FoldedGroupRowID.header`), followed when expanded by
+    /// `.foldedStatus` or `.foldedMember` (keeping the real Product shortcode id).
+    public func foldedDisplayEntries(for rows: [EntityRow]) -> [FoldedProductListEntry] {
+        guard foldsProductGroups else { return rows.map(FoldedProductListEntry.row) }
+        var entries: [FoldedProductListEntry] = []
+        for row in rows {
+            if let fold = row.groupFold {
+                let isExpanded = expandedFoldedGroupIDs.contains(row.id)
+                entries.append(.foldedHeader(leader: row, fold: fold, expanded: isExpanded))
+                if isExpanded {
+                    switch foldedGroupMembers[row.id] {
+                    case .loaded(let members):
+                        entries.append(contentsOf: members.map(FoldedProductListEntry.foldedMember))
+                    case .failed(let message):
+                        entries.append(.foldedStatus(leaderID: row.id, load: .failed(message)))
+                    case .loading, nil:
+                        entries.append(.foldedStatus(leaderID: row.id, load: .loading))
+                    }
+                }
+            } else {
+                entries.append(.row(row))
+            }
+        }
+        return entries
+    }
+
+    /// Selectable record rows corresponding to `rows`: folded headers are excluded, while expanded
+    /// member rows are included so bulk selection, copy, context menus, and the inspector reach them.
+    public func selectableRows(in rows: [EntityRow]) -> [EntityRow] {
+        guard foldsProductGroups else { return rows }
+        var selectable: [EntityRow] = []
+        for row in rows {
+            if row.groupFold != nil {
+                selectable.append(contentsOf: expandedMembers(for: row.id))
+            } else {
+                selectable.append(row)
+            }
+        }
+        return selectable
+    }
+
     private func fetchFoldedGroupMembers(leaderID: String) async {
         foldedGroupMembers[leaderID] = .loading
         let generation = foldedGroupGeneration
@@ -216,10 +313,56 @@ public final class GenericEntityListModel {
             guard generation == foldedGroupGeneration else { return }
             foldedGroupMembers[leaderID] = .loaded(result.items)
         } catch is CancellationError {
-            // Superseded by a newer query or refresh.
+            // Clear stuck `.loading` when cancelled under the same generation so the group can load again.
+            if generation == foldedGroupGeneration, foldedGroupMembers[leaderID] == .loading {
+                foldedGroupMembers.removeValue(forKey: leaderID)
+                expandedFoldedGroupIDs.remove(leaderID)
+            }
         } catch {
             guard generation == foldedGroupGeneration else { return }
             foldedGroupMembers[leaderID] = .failed(error.userMessage)
+        }
+    }
+
+    private func reloadExpandedFoldedGroups(generation: Int) async {
+        let leaders = Array(expandedFoldedGroupIDs)
+        guard !leaders.isEmpty else { return }
+        for leaderID in leaders {
+            foldedGroupMembers[leaderID] = .loading
+        }
+        let foldGen = foldedGroupGeneration
+        let client = client
+        let descriptor = descriptor
+        let sort = sort
+        let filters = filters
+        let resultMembership = resultMembership
+        await withTaskGroup(of: (String, Result<[EntityRow], Error>).self) { group in
+            for leaderID in leaders {
+                group.addTask {
+                    do {
+                        let result = try await client.list(
+                            descriptor, page: 1, pageSize: 100, sort: sort, filters: filters,
+                            resultMembership: resultMembership, foldGroupLeaderId: leaderID)
+                        return (leaderID, .success(result.items))
+                    } catch {
+                        return (leaderID, .failure(error))
+                    }
+                }
+            }
+            for await (leaderID, outcome) in group {
+                guard generation == requestGeneration, foldGen == foldedGroupGeneration else { continue }
+                switch outcome {
+                case .success(let items):
+                    foldedGroupMembers[leaderID] = .loaded(items)
+                case .failure(is CancellationError):
+                    if foldedGroupMembers[leaderID] == .loading {
+                        foldedGroupMembers.removeValue(forKey: leaderID)
+                        expandedFoldedGroupIDs.remove(leaderID)
+                    }
+                case .failure(let error):
+                    foldedGroupMembers[leaderID] = .failed(error.userMessage)
+                }
+            }
         }
     }
 
@@ -835,10 +978,7 @@ public final class GenericEntityListModel {
                     branches = [:]
                 }
                 if foldsProductGroups, !expandedFoldedGroupIDs.isEmpty {
-                    let leadersToReload = Array(expandedFoldedGroupIDs)
-                    for leaderID in leadersToReload where generation == requestGeneration {
-                        await fetchFoldedGroupMembers(leaderID: leaderID)
-                    }
+                    await reloadExpandedFoldedGroups(generation: generation)
                 }
             }
         }

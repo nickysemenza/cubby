@@ -104,13 +104,7 @@ export const foldedSiblingsLabel = (
 
 export const foldedSiblingFactText = (
   sibling: SearchFoldedSibling,
-): string | null => {
-  if (sibling.factSummary) return sibling.factSummary;
-  const values = Object.values(sibling.facts ?? {})
-    .map((fact) => fact?.value)
-    .filter((value): value is string => Boolean(value));
-  return values.length > 0 ? values.join(" · ") : null;
-};
+): string | null => sibling.factSummary ?? null;
 
 export const productFamilyHasChildren = (group: ProductSearchGroup) =>
   productFamilyHasPlacements(group) ||

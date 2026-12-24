@@ -440,16 +440,7 @@ package struct EntityListView: View {
         if model.isSearching { return model.searchModel?.rows ?? [] }
         let hidden = model.collapsedRowIDs
         let base = hidden.isEmpty ? model.rows : model.rows.filter { !hidden.contains($0.id) }
-        guard model.foldsProductGroups else { return base }
-        var selectable: [EntityRow] = []
-        for row in base {
-            if row.groupFold != nil {
-                selectable.append(contentsOf: model.expandedMembers(for: row.id))
-            } else {
-                selectable.append(row)
-            }
-        }
-        return selectable
+        return model.selectableRows(in: base)
     }
 
     private var selectedRows: [EntityRow] {
@@ -1126,15 +1117,24 @@ package struct EntityListView: View {
     private func specialistSlot(_ id: String, model: GenericEntityListModel) -> some View {
         let filters = specialistFilters(model)
         if let slot = ImplementedListSlotID(rawValue: id) {
-            ListSlotRegistry.view(slot, client: appModel.client, filters: filters) {
-                clearNonCategoryFilters(model)
-            }
+            ListSlotRegistry.view(
+                slot,
+                client: appModel.client,
+                filters: filters,
+                onClearOtherFilters: { clearNonCategoryFilters(model) },
+                onClearCategoryFilter: { clearCategoryFilters(model) }
+            )
         } else if let web = NativePresentationCoverage.listSlot(id).handoff {
             OpenOnWebButton(
                 target: .route(path: "/\(descriptor.basePath)", query: web.query), label: web.label)
         } else {
             ContentUnavailableView("View unavailable", systemImage: CubbyIcon.emptySlot.systemName)
         }
+    }
+
+    private func clearCategoryFilters(_ model: GenericEntityListModel) {
+        let next = ProductCatalogListSlotView.clearingCategoryFilters(from: model.filters)
+        Task { await model.apply(filters: next) }
     }
 
     private func clearNonCategoryFilters(_ model: GenericEntityListModel) {
@@ -1461,8 +1461,8 @@ package struct EntityListView: View {
                         ? selection.selectedIDs : Set([singleTableSelection].compactMap { $0 })
                 },
                 set: { ids in
-                    // Batch and branch status lines are not records.
-                    let ids = ids.filter(EntityTreeNode.isRecordID)
+                    // Batch, branch status, and folded Product group header/status lines are not records.
+                    let ids = ids.filter { EntityTreeNode.isRecordID($0) && FoldedGroupRowID.isRecordID($0) }
                     selection.selectedIDs = ids
                     guard ids.count <= 1 else { return }
                     let id = ids.first
@@ -1514,7 +1514,7 @@ package struct EntityListView: View {
                 .copyable(
                     copyItems(
                         browseSelection?.wrappedValue.flatMap { $0.key == key ? $0.id : nil },
-                        in: model.visibleRows)
+                        in: visibleListRows)
                 )
                 .navigationDestination(item: $openedRecord) { record in
                     RouteDestinationView(route: .entityDetail(record.key, id: record.id))
@@ -1596,15 +1596,140 @@ package struct EntityListView: View {
         descriptor.fields.first(where: { $0.key == descriptor.titleField })?.label ?? descriptor.singular
     }
 
-    /// A nested table's lines as table rows: records as themselves, a batch or branch status line
-    /// as a placeholder row its cells draw from `tree`.
+    /// A table's lines as table rows: tree-nested records/batches/status, folded Product group
+    /// headers/status/expanded members (with unique synthetic IDs), or flat rows.
     private func tableRows(
         _ model: GenericEntityListModel, roots: [EntityRow], batches: [ListBatch]
     ) -> [EntityRow] {
-        guard model.nests else { return roots }
-        return model.treeNodes(roots: roots, batches: batches).map { node in
-            if case .record(let row) = node.content { return row }
-            return EntityRow(id: node.id, title: "", subtitle: nil, imageURL: nil, raw: .object([:]))
+        if model.nests {
+            return model.treeNodes(roots: roots, batches: batches).map { node in
+                if case .record(let row) = node.content { return row }
+                return EntityRow(id: node.id, title: "", subtitle: nil, imageURL: nil, raw: .object([:]))
+            }
+        }
+        if model.foldsProductGroups {
+            return model.foldedDisplayEntries(for: roots).map(\.tableRow)
+        }
+        return roots
+    }
+
+    /// Every visible folded Product group entry by its synthetic or member id, for Table cells.
+    private func foldedTableIndex(
+        _ model: GenericEntityListModel, sections: [EntityListSection]?, rows: [EntityRow]
+    ) -> [String: FoldedProductListEntry] {
+        guard model.foldsProductGroups else { return [:] }
+        let entries =
+            sections.map { sections in
+                sections.flatMap { model.foldedDisplayEntries(for: $0.rows) }
+            } ?? model.foldedDisplayEntries(for: rows)
+        return Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    private func toggleFoldedGroup(_ leaderID: String, model: GenericEntityListModel) {
+        if model.expandedFoldedGroupIDs.contains(leaderID) {
+            let memberIDs = Set(model.expandedMembers(for: leaderID).map(\.id))
+            selection.selectedIDs.subtract(memberIDs)
+        }
+        Task { await model.toggleFoldedGroup(leaderID: leaderID) }
+    }
+
+    @ViewBuilder
+    private func tableTitleCell(
+        _ row: EntityRow,
+        node: EntityTreeNode?,
+        folded: FoldedProductListEntry?,
+        model: GenericEntityListModel
+    ) -> some View {
+        switch folded {
+        case .foldedHeader(let leader, let fold, let expanded)?:
+            HStack(spacing: CubbyTokens.Space.xs) {
+                Button {
+                    toggleFoldedGroup(leader.id, model: model)
+                } label: {
+                    HStack(spacing: CubbyTokens.Space.xs) {
+                        Image(expanded ? .chevronDown : .chevronRight)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(
+                                expanded ? CubbyTokens.interaction : CubbyTokens.graphiteSecondary
+                            )
+                            .frame(width: 18)
+                        tableTitle(leader)
+                        Text(fold.label)
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(CubbyTokens.interaction)
+                            .padding(.horizontal, CubbyTokens.Space.sm)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(CubbyTokens.positiveSurface))
+                            .overlay(
+                                Capsule().strokeBorder(
+                                    CubbyTokens.interaction.opacity(0.25),
+                                    lineWidth: CubbyTokens.hairlineWidth
+                                )
+                            )
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(
+                    expanded
+                        ? "Collapse \(leader.title), \(fold.label)"
+                        : "Expand \(leader.title), \(fold.label)"
+                )
+                .accessibilityIdentifier("browse.product.table.folded.\(leader.id)")
+            }
+        case .foldedStatus(let leaderID, let load)?:
+            Group {
+                switch load {
+                case .loading:
+                    HStack(spacing: CubbyTokens.Space.xs) {
+                        ProgressView().controlSize(.small)
+                        Text("Loading sizes…")
+                            .font(.caption)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    }
+                case .failed(let message):
+                    HStack(spacing: CubbyTokens.Space.sm) {
+                        Text(message)
+                            .font(.caption)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                            .lineLimit(1)
+                        Button("Retry") {
+                            Task { await model.retryFoldedGroup(leaderID: leaderID) }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                case .loaded:
+                    EmptyView()
+                }
+            }
+            .padding(.leading, CubbyTokens.Space.lg)
+            .entityTableCell()
+        case .foldedMember(let member)?:
+            HStack(spacing: CubbyTokens.Space.xs) {
+                Rectangle()
+                    .fill(CubbyTokens.hairlineStrong)
+                    .frame(width: 3)
+                    .padding(.vertical, 2)
+                tableTitle(member)
+                if let diff = member.groupDiff?.trimmingCharacters(in: .whitespacesAndNewlines),
+                    !diff.isEmpty
+                {
+                    Text(diff)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(CubbyTokens.foregroundSecondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(
+                            RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip, style: .continuous)
+                                .fill(CubbyTokens.well)
+                        )
+                        .lineLimit(1)
+                }
+            }
+            .padding(.leading, CubbyTokens.Space.md)
+        case .row?, nil:
+            treeTitle(row, node: node, model: model)
         }
     }
 
@@ -1676,11 +1801,13 @@ package struct EntityListView: View {
     @ViewBuilder
     private func tableView(_ model: GenericEntityListModel) -> some View {
         let visibleRows = model.visibleRows
+        let selectableTableRows = visibleListRows
         let visibleMeta = model.visibleSummary
         let sections = model.visibleSections
         let actions = sectionActions(model)
         let hasMore = model.visibleHasMore
         let tree = treeIndex(model, sections: sections, rows: visibleRows)
+        let folded = foldedTableIndex(model, sections: sections, rows: visibleRows)
         #if os(macOS)
             // Every column is declared so hides persist; manifest `listHidden` sets the default.
             let fields = allTableFields
@@ -1695,11 +1822,14 @@ package struct EntityListView: View {
             tableControls(model)
             #if !os(macOS)
                 if let visibleMeta {
-                    listSummary(meta: visibleMeta, filtered: !model.filters.isEmpty)
-                        .padding(.horizontal, CubbyTokens.Space.md)
-                        .padding(.vertical, CubbyTokens.Space.xs)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityIdentifier("browse.\(key.rawValue).table.summary")
+                    listSummary(
+                        meta: visibleMeta, filtered: !model.filters.isEmpty,
+                        folded: model.foldsProductGroups
+                    )
+                    .padding(.horizontal, CubbyTokens.Space.md)
+                    .padding(.vertical, CubbyTokens.Space.xs)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("browse.\(key.rawValue).table.summary")
                 }
             #endif
             #if os(macOS)
@@ -1709,7 +1839,9 @@ package struct EntityListView: View {
                 ) {
                     if descriptor.presentation.listRowCommand != nil {
                         TableColumn("") { (row: EntityRow) in
-                            if let command = ActionPlacement(entity: descriptor, row: row).rowCommand {
+                            if FoldedGroupRowID.isRecordID(row.id),
+                                let command = ActionPlacement(entity: descriptor, row: row).rowCommand
+                            {
                                 RowCommandButton(action: command, key: key, row: row, runner: rowActions)
                                     .controlSize(.small)
                                     .frame(minHeight: EntityTableLayout.cellContentHeight)
@@ -1725,7 +1857,7 @@ package struct EntityListView: View {
                             Text(tableTitleLabel),
                             sortUsing: EntityRowFieldComparator(fieldKey: descriptor.titleField)
                         ) { row in
-                            treeTitle(row, node: tree[row.id], model: model)
+                            tableTitleCell(row, node: tree[row.id], folded: folded[row.id], model: model)
                         }
                         .width(.title)
                         .customizationID("title")
@@ -1733,7 +1865,7 @@ package struct EntityListView: View {
                     }
                     if !descriptor.sortFields.contains(descriptor.titleField) {
                         TableColumn(Text(tableTitleLabel)) { (row: EntityRow) in
-                            treeTitle(row, node: tree[row.id], model: model)
+                            tableTitleCell(row, node: tree[row.id], folded: folded[row.id], model: model)
                         }
                         .width(.title)
                         .customizationID("title")
@@ -1741,7 +1873,9 @@ package struct EntityListView: View {
                     }
                     if key == .product {
                         TableColumn("Paid / pack") { (row: EntityRow) in
-                            PaidPriceCell(id: row.id, prices: prices).environment(cellAppModel)
+                            if FoldedGroupRowID.isRecordID(row.id) {
+                                PaidPriceCell(id: row.id, prices: prices).environment(cellAppModel)
+                            }
                         }.width(min: 145, ideal: 195).customizationID("paidPriceHistory")
                     }
                     TableColumnForEach(fields, id: \.key) { field in
@@ -1749,8 +1883,10 @@ package struct EntityListView: View {
                             TableColumn(
                                 columnHeader(field), sortUsing: EntityRowFieldComparator(fieldKey: sortKey)
                             ) { row in
-                                treeCell(field, row: row, node: tree[row.id])
-                                    .environment(cellAppModel)
+                                if FoldedGroupRowID.isRecordID(row.id) {
+                                    treeCell(field, row: row, node: tree[row.id])
+                                        .environment(cellAppModel)
+                                }
                             }
                             .width(EntityTableColumnWidth(field))
                             .customizationID(field.key)
@@ -1758,8 +1894,10 @@ package struct EntityListView: View {
                         }
                         if sortKey(for: field) == nil {
                             TableColumn(columnHeader(field)) { (row: EntityRow) in
-                                treeCell(field, row: row, node: tree[row.id])
-                                    .environment(cellAppModel)
+                                if FoldedGroupRowID.isRecordID(row.id) {
+                                    treeCell(field, row: row, node: tree[row.id])
+                                        .environment(cellAppModel)
+                                }
                             }
                             .width(EntityTableColumnWidth(field))
                             .customizationID(field.key)
@@ -1803,9 +1941,9 @@ package struct EntityListView: View {
                 }
                 .tableStyle(.inset(alternatesRowBackgrounds: true))
                 .environment(\.defaultMinListRowHeight, EntityTableLayout.rowHeight)
-                .copyable(copyItems(tableSelection.wrappedValue.first, in: visibleRows))
+                .copyable(copyItems(tableSelection.wrappedValue.first, in: selectableTableRows))
                 .contextMenu(forSelectionType: String.self) { records in
-                    let rows = visibleRows.filter { records.contains($0.id) }
+                    let rows = selectableTableRows.filter { records.contains($0.id) }
                     if rows.count == 1, let row = rows.first {
                         EntityRowContextMenu(
                             placement: ActionPlacement(entity: descriptor, row: row), key: key, row: row,
@@ -1820,7 +1958,10 @@ package struct EntityListView: View {
                         }
                     }
                 } primaryAction: { records in
-                    guard let id = records.first, EntityTreeNode.isRecordID(id) else { return }
+                    guard let id = records.first,
+                        EntityTreeNode.isRecordID(id),
+                        FoldedGroupRowID.isRecordID(id)
+                    else { return }
                     // Double-click and Return land here, and only while the table has focus; the
                     // inspector's Open Dossier button takes no Return shortcut so it never steals
                     // Return from search or an inline editor. ⌘-double-click (or ⌘Return) opens
@@ -1836,7 +1977,7 @@ package struct EntityListView: View {
                     RouteDestinationView(route: .entityDetail(record.key, id: record.id))
                 }
                 .inspector(isPresented: $showsInspector) {
-                    inspectorRail(rows: visibleRows)
+                    inspectorRail(rows: selectableTableRows)
                         .environment(cellAppModel)
                         .inspectorColumnWidth(min: 260, ideal: 300, max: 380)
                 }
@@ -1948,6 +2089,43 @@ package struct EntityListView: View {
                             .horizontal, CubbyTokens.Space.md)
                     }
                 }
+            } else if model.foldsProductGroups {
+                ForEach(model.foldedDisplayEntries(for: roots)) { entry in
+                    switch entry {
+                    case .foldedHeader(let leader, let fold, let expanded):
+                        VStack(spacing: 0) {
+                            FoldedProductGroupRow(row: leader, fold: fold, expanded: expanded) {
+                                toggleFoldedGroup(leader.id, model: model)
+                            }
+                            .padding(.horizontal, CubbyTokens.Space.md)
+                            Divider()
+                        }
+                    case .foldedStatus(let leaderID, let load):
+                        VStack(spacing: 0) {
+                            switch load {
+                            case .loading:
+                                FoldedProductGroupStatusRow(state: .loading)
+                            case .failed(let message):
+                                FoldedProductGroupStatusRow(
+                                    state: .failed(
+                                        message,
+                                        retry: {
+                                            await model.retryFoldedGroup(leaderID: leaderID)
+                                        })
+                                )
+                            case .loaded:
+                                EmptyView()
+                            }
+                            Divider()
+                        }
+                    case .foldedMember(let member):
+                        regularTableRow(
+                            member, fields: fields, isFoldedMember: true,
+                            foldedMemberDiff: member.groupDiff)
+                    case .row(let row):
+                        regularTableRow(row, fields: fields)
+                    }
+                }
             } else {
                 ForEach(roots) { row in regularTableRow(row, fields: fields) }
             }
@@ -1955,6 +2133,8 @@ package struct EntityListView: View {
 
         private func regularTableRow(
             _ row: EntityRow, fields: [FieldDescriptor], node: EntityTreeNode? = nil,
+            isFoldedMember: Bool = false,
+            foldedMemberDiff: String? = nil,
             toggle: @escaping () -> Void = {}
         ) -> some View {
             // A fact depends only on its own field, so one resolve serves every cell in the row.
@@ -1981,7 +2161,14 @@ package struct EntityListView: View {
                                 .font(.body.weight(.medium))
                                 .lineLimit(1)
                                 .truncationMode(.tail)
-                            if let subtitle = titleSubtitle {
+                            if let diff = foldedMemberDiff?.trimmingCharacters(in: .whitespacesAndNewlines),
+                                !diff.isEmpty
+                            {
+                                Text(diff)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(CubbyTokens.foregroundSecondary)
+                                    .lineLimit(1)
+                            } else if let subtitle = titleSubtitle {
                                 Text(subtitle)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
@@ -2001,8 +2188,18 @@ package struct EntityListView: View {
                             .frame(width: regularColumnWidth(field), alignment: .leading)
                     }
                 }
-                .padding(.horizontal, CubbyTokens.Space.md)
+                .padding(.leading, isFoldedMember ? CubbyTokens.Space.lg : CubbyTokens.Space.md)
+                .padding(.trailing, CubbyTokens.Space.md)
                 .frame(minHeight: CubbyTokens.touchTarget)
+                .background(isFoldedMember ? CubbyTokens.well.opacity(0.45) : Color.clear)
+                .overlay(alignment: .leading) {
+                    if isFoldedMember {
+                        Rectangle()
+                            .fill(CubbyTokens.hairlineStrong)
+                            .frame(width: 3)
+                            .padding(.leading, CubbyTokens.Space.md)
+                    }
+                }
                 .contentShape(Rectangle())
                 .contextMenu {
                     EntityRowContextMenu(
@@ -2257,22 +2454,18 @@ package struct EntityListView: View {
         _ rows: [EntityRow], contextFields: Set<String> = [], model: GenericEntityListModel
     ) -> some View {
         let columns = EntityRowPresentation.defaultColumns(descriptor: descriptor)
-        ForEach(rows) { row in
-            if model.foldsProductGroups, let fold = row.groupFold {
-                let isExpanded = model.expandedFoldedGroupIDs.contains(row.id)
-                FoldedProductGroupRow(row: row, fold: fold, expanded: isExpanded) {
-                    if isExpanded {
-                        let memberIDs = Set(model.expandedMembers(for: row.id).map(\.id))
-                        selection.selectedIDs.subtract(memberIDs)
+        if model.foldsProductGroups {
+            ForEach(model.foldedDisplayEntries(for: rows)) { entry in
+                switch entry {
+                case .foldedHeader(let leader, let fold, let expanded):
+                    FoldedProductGroupRow(row: leader, fold: fold, expanded: expanded) {
+                        toggleFoldedGroup(leader.id, model: model)
                     }
-                    Task { await model.toggleFoldedGroup(leaderID: row.id) }
-                }
-                .recordListRowInsets()
-                .selectionDisabled()
-
-                if isExpanded {
-                    switch model.foldedGroupMembers[row.id] {
-                    case .loading, nil:
+                    .recordListRowInsets()
+                    .selectionDisabled()
+                case .foldedStatus(let leaderID, let load):
+                    switch load {
+                    case .loading:
                         FoldedProductGroupStatusRow(state: .loading)
                             .selectionDisabled()
                     case .failed(let message):
@@ -2280,23 +2473,28 @@ package struct EntityListView: View {
                             state: .failed(
                                 message,
                                 retry: {
-                                    await model.retryFoldedGroup(leaderID: row.id)
+                                    await model.retryFoldedGroup(leaderID: leaderID)
                                 })
                         )
                         .selectionDisabled()
-                    case .loaded(let members):
-                        ForEach(members) { member in
-                            FoldedGroupMemberChrome(diff: member.groupDiff) {
-                                listRow(
-                                    member, columns: columns, contextFields: contextFields, model: model)
-                            }
-                            #if os(iOS)
-                                .tag(member.id)
-                            #endif
-                        }
+                    case .loaded:
+                        EmptyView()
                     }
+                case .foldedMember(let member):
+                    FoldedGroupMemberChrome(diff: member.groupDiff) {
+                        listRow(member, columns: columns, contextFields: contextFields, model: model)
+                    }
+                    #if os(iOS)
+                        .tag(member.id)
+                    #else
+                        .tag(RecordSelection(key: key, id: member.id))
+                    #endif
+                case .row(let row):
+                    listRow(row, columns: columns, contextFields: contextFields, model: model)
                 }
-            } else {
+            }
+        } else {
+            ForEach(rows) { row in
                 listRow(row, columns: columns, contextFields: contextFields, model: model)
             }
         }
