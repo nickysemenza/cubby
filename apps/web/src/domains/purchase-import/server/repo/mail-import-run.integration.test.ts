@@ -10,6 +10,7 @@ import {
   FAST_MODEL,
   QUALITY_MODEL,
 } from "@cubby/schemas/values/ai/models";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
@@ -40,6 +41,7 @@ import { kernelCtx } from "~/domains/run/server/service/suggestion-sweep.fixture
 import { pollUntil } from "~/lib/retry";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { gatewayFetchThrough } from "~/server/ai/gateway-request";
+import { withCfEnv } from "~/server/cf-env";
 import { account } from "~/server/db/auth.schema";
 import {
   databaseForTransaction,
@@ -61,6 +63,7 @@ import {
   createProductIdentityFixture,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
+import { discoverPurchases } from "~/server/workflows/catch-up";
 
 import { startControlledMailImport } from "../operations/gmail/controlled-import";
 import {
@@ -2907,6 +2910,58 @@ describe("newest-first pending admission", () => {
       .from(emailTable)
       .where(eq(emailTable.orderMailId, mails[12]!.id));
     expect(later?.status).toBe("researching");
+  });
+
+  /** One sweep page past the newest-first pass, which began before any mail. */
+  const sweepPage = (cursor: Parameters<typeof discoverPurchases>[1]) =>
+    withCfEnv(
+      fromPartial<Env>({
+        GOOGLE_CLIENT_ID: "synthetic-google-id",
+        GOOGLE_CLIENT_SECRET: "synthetic-google-secret",
+      }),
+      () =>
+        discoverPurchases(ctx.db, cursor, {
+          deadline: new Date(Date.now() + 25_000),
+          signal: new AbortController().signal,
+          fence: async () => {},
+          renew: async () => true,
+          fenced: async (work) => work(ctx.db),
+        }),
+    );
+
+  it.each([
+    [
+      "during the recheck of old mail",
+      {
+        phase: "unsettled_emails",
+        pending: { done: true },
+        // The recheck is already past every Email.
+        emailAfter: "ffffffff-ffff-4fff-bfff-ffffffffffff",
+      },
+    ],
+    ["during a later phase", { phase: "refunds" }],
+  ])(
+    "imports an Email stored %s without restarting the sweep",
+    async (_, at) => {
+      const party = await member();
+      const sweepStartedAt = new Date().toISOString();
+      const [mail] = await pendingMail(party, 1);
+      const page = await sweepPage({ ...at, sweepStartedAt });
+      expect((await importRuns()).map((row) => row.sources)).toEqual([
+        [mail!.id],
+      ]);
+      expect(page).toEqual({ cursor: null, done: true });
+    },
+  );
+
+  it("leaves an Email that was ready before the sweep to the newest-first pass", async () => {
+    const party = await member();
+    await pendingMail(party, 1);
+    await sweepPage({
+      phase: "refunds",
+      sweepStartedAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+    });
+    expect(await importRuns()).toEqual([]);
   });
 
   it("packs a wave of pending Emails into dense Runs and keeps one order's Emails together", async () => {

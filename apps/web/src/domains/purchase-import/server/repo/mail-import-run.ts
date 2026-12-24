@@ -49,6 +49,7 @@ import {
   eq,
   getTableColumns,
   gt,
+  gte,
   lt,
   lte,
   inArray,
@@ -2366,11 +2367,12 @@ const readyOrderMailJoin = and(
  * A live, never-imported related Email whose retained content first admission
  * can take now (mailbox switches aside). Needs `orderMail` joined by
  * `readyOrderMailJoin` and `run` left-joined on `Email.runId`; a
- * classification stamp holds nothing.
+ * classification stamp holds nothing. `storedSince` leaves out older Emails.
  */
-const readyForMailImport = () =>
+const readyForMailImport = (storedSince?: Date) =>
   and(
     notDeleted(emailTable),
+    storedSince ? gte(emailTable.createdAt, storedSince) : undefined,
     eq(emailTable.status, "pending"),
     eq(emailTable.classification, "related"),
     or(
@@ -2392,13 +2394,16 @@ const readyForMailImport = () =>
   );
 
 /** Whether any Email waits for first Mail import admission. */
-export async function hasEmailReadyForMailImport(db: Database) {
+export async function hasEmailReadyForMailImport(
+  db: Database,
+  storedSince?: Date,
+) {
   const [row] = await getDb(db)
     .select({ id: emailTable.id })
     .from(emailTable)
     .innerJoin(orderMail, readyOrderMailJoin)
     .leftJoin(run, eq(run.id, emailTable.runId))
-    .where(readyForMailImport())
+    .where(readyForMailImport(storedSince))
     .limit(1);
   return row !== undefined;
 }
@@ -2655,6 +2660,8 @@ export async function importPendingEmails(
     learnSenders?: boolean;
     resume?: z.infer<typeof retainedAdmissionCursor> | null;
     pending?: PendingAdmissionCursor | null;
+    /** Run the newest-first pass alone. */
+    newestOnly?: boolean;
     claim?: PassDeadline;
   } = {},
 ) {
@@ -2739,7 +2746,7 @@ export async function importPendingEmails(
   const after =
     options.resume?.through ?? (page.length === size ? page.at(-1)!.id : null);
   const last = page.at(-1);
-  if (!last)
+  if (!last || options.newestOnly)
     return { errors, after, resume: null, pending, capacityReached: false };
   const checkpoint = options.resume
     ? { ...options.resume }
