@@ -1,6 +1,7 @@
 import { prepareWebArtifacts } from "../../tools/ensure.ts";
 import { join } from "node:path";
 import { defineConfig, type TestProjectConfiguration } from "vite-plus";
+import { configDefaults } from "vite-plus/test/config";
 import { parseCLI } from "vite-plus/test/node";
 import { readR2PublicUrl } from "./tooling/workerd/cloudflare-public-config.ts";
 import { browserPlugins } from "./tooling/test/vitest-browser-plugins.ts";
@@ -97,6 +98,7 @@ const nodeMaxWorkers = Number.parseInt(
   process.env.VITEST_MAX_WORKERS ?? (process.env.CI ? "4" : "2"),
   10,
 );
+const webSrcDir = join(import.meta.dirname, "src");
 if (!Number.isSafeInteger(nodeMaxWorkers) || nodeMaxWorkers < 1) {
   throw new Error("VITEST_MAX_WORKERS must be a positive integer");
 }
@@ -150,20 +152,34 @@ export default defineConfig({
     // Dependency prebundling regresses this import-heavy graph; remeasure before
     // enabling it. WASM initialization is not the material cost.
 
-    // The default reporter covers terminal output. CI also emits GitHub
-    // annotations without job summaries; a failed shard uploads screenshots
-    // and attachments.
-    reporters:
-      process.env.GITHUB_ACTIONS === "true"
-        ? [
+    // Extend default triggers with non-imported runtime inputs (golden vectors,
+    // design tokens, built WASM, guides, skills, and Tailwind CSS) so
+    // `--changed` and `--since-last-run` fall back to the full suite when they change.
+    forceRerunTriggers: [
+      ...configDefaults.forceRerunTriggers,
+      "**/packages/schemas/golden-vectors/**",
+      "**/packages/design-tokens/**",
+      "**/packages/wasm/**",
+      "**/docs/guide/**",
+      "**/.agents/skills/**",
+      "**/apps/web/src/styles.css",
+    ],
+    // Leave local reporters unset so Vitest uses its compact agent reporter
+    // under coding agents and `default` in interactive terminals. CI also emits
+    // GitHub annotations without job summaries; a failed shard uploads
+    // screenshots and attachments.
+    ...(process.env.GITHUB_ACTIONS === "true"
+      ? {
+          reporters: [
             "default",
             ["github-actions", { jobSummary: { enabled: false } }],
             // Well past a normal run of each CI job. Live evals can run for
             // hours, so they get no limit.
             ...(definesProject("integration", false) ? [hangReporter(12)] : []),
             ...(definesProject("capability", false) ? [hangReporter(7)] : []),
-          ]
-        : ["default"],
+          ],
+        }
+      : {}),
     // Passing fixtures intentionally exercise error logging and transport
     // tracing. Printing those expected messages dominates terminal I/O in the
     // shared-graph suite; failed tests still retain their console output.
@@ -199,8 +215,11 @@ export default defineConfig({
         {
           test: {
             name: "mcp-contract",
+            dir: webSrcDir,
             env: webTestEnv,
-            include: mcpContractTests,
+            include: mcpContractTests.map((pattern) =>
+              pattern.replace(/^src\//, ""),
+            ),
             pool: "threads",
             // Start the single catalog worker first. Starting it while the
             // larger unit pool is still shutting down raises peak memory.
@@ -300,16 +319,21 @@ export default defineConfig({
                   },
                   test: {
                     name,
+                    dir: webSrcDir,
                     env: webTestEnv,
                     include:
                       name === "capability"
-                        ? requiredCapabilityTests
-                        : ["src/**/*.preview.test.tsx"],
+                        ? requiredCapabilityTests.map((file) =>
+                            file.replace(/^src\//, ""),
+                          )
+                        : ["**/*.preview.test.tsx"],
                     // A direct file argument enables preview implicitly. Required
                     // files already run in capability; explicit preview still runs all.
                     exclude:
                       name === "preview" && !cliProjects?.has("preview")
-                        ? requiredCapabilityTests
+                        ? requiredCapabilityTests.map((file) =>
+                            file.replace(/^src\//, ""),
+                          )
                         : [],
                     setupFiles: ["./tooling/test/preview-test-setup.ts"],
                     browser: {
@@ -383,7 +407,8 @@ export default defineConfig({
           test: {
             name: "packages",
             root: join(import.meta.dirname, "../.."),
-            include: ["packages/*/src/**/*.test.ts"],
+            dir: join(import.meta.dirname, "../../packages"),
+            include: ["*/src/**/*.test.ts"],
             pool: "threads",
             isolate: false,
             maxWorkers: nodeMaxWorkers,
@@ -397,11 +422,12 @@ export default defineConfig({
           resolve: { tsconfigPaths: true },
           test: {
             name: "workers",
+            dir: webSrcDir,
             // The Cloudflare pool inlines cached modules before sending them to workerd.
             fsModuleCache: true,
             include: [
-              "src/server/**/*.workers.test.ts",
-              "src/domains/*/server/**/*.workers.test.ts",
+              "server/**/*.workers.test.ts",
+              "domains/*/server/**/*.workers.test.ts",
             ],
             testTimeout: 30_000,
             hookTimeout: 30_000,

@@ -1,8 +1,8 @@
-import { contributionRole } from "@cubby/schemas/ledger-party";
+import { contributionRole } from "@cubby/schemas/ledger-party-fields";
 import {
   plotCompareModeSchema,
   plotGranularitySchema,
-} from "@cubby/schemas/plot";
+} from "@cubby/schemas/plot-primitives";
 import { z } from "zod";
 
 export const spendingSearchSchema = z.object({

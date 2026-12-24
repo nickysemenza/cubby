@@ -1,8 +1,7 @@
-import { plotSeriesRequestSchema } from "@cubby/schemas/plot";
+import { plotGroupBySchema } from "@cubby/schemas/plot-primitives";
 import { z } from "zod";
 
-const plotFacetDimensionSchema =
-  plotSeriesRequestSchema.shape.dimensions.unwrap().element;
+const plotFacetDimensionSchema = plotGroupBySchema;
 
 const plotFacetDisplayModeSchema = z.enum([
   "overlay",

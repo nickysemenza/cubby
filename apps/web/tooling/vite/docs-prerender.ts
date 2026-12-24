@@ -25,35 +25,41 @@ export function docsPrerender(): Plugin {
   return {
     name: "cubby:docs-prerender",
     enforce: "pre",
-    async load(id) {
-      const queryIndex = id.indexOf("?");
-      if (queryIndex === -1) return null;
-      const params = new URLSearchParams(id.slice(queryIndex + 1));
-      if (!params.has(GUIDE_QUERY_PARAM)) return null;
+    load: {
+      filter: { id: /[?&]cubby-guide(?:=|&|$)/ },
+      async handler(id) {
+        const queryIndex = id.indexOf("?");
+        if (queryIndex === -1) return null;
+        const params = new URLSearchParams(id.slice(queryIndex + 1));
+        if (!params.has(GUIDE_QUERY_PARAM)) return null;
 
-      const filePath = path.resolve(id.slice(0, queryIndex));
-      const relative = path.relative(docsGuideRoot, filePath);
-      if (
-        relative.startsWith("..") ||
-        path.isAbsolute(relative) ||
-        !relative.endsWith(".md")
-      ) {
-        return null;
-      }
+        const filePath = path.resolve(id.slice(0, queryIndex));
+        const relative = path.relative(docsGuideRoot, filePath);
+        if (
+          relative.startsWith("..") ||
+          path.isAbsolute(relative) ||
+          !relative.endsWith(".md")
+        ) {
+          return null;
+        }
 
-      this.addWatchFile(filePath);
-      const sourcePath = relative.split(path.sep).join("/");
-      const markdown = await readFile(filePath, "utf8");
-      const cached = cache.get(sourcePath);
-      let segmentsPromise: Promise<GuideSegment[]>;
-      if (cached && cached.content === markdown) {
-        segmentsPromise = cached.segments;
-      } else {
-        segmentsPromise = compileGuideMarkdown(markdown, sourcePath);
-        cache.set(sourcePath, { content: markdown, segments: segmentsPromise });
-      }
-      const segments = await segmentsPromise;
-      return `export default ${JSON.stringify(segments)};`;
+        this.addWatchFile(filePath);
+        const sourcePath = relative.split(path.sep).join("/");
+        const markdown = await readFile(filePath, "utf8");
+        const cached = cache.get(sourcePath);
+        let segmentsPromise: Promise<GuideSegment[]>;
+        if (cached && cached.content === markdown) {
+          segmentsPromise = cached.segments;
+        } else {
+          segmentsPromise = compileGuideMarkdown(markdown, sourcePath);
+          cache.set(sourcePath, {
+            content: markdown,
+            segments: segmentsPromise,
+          });
+        }
+        const segments = await segmentsPromise;
+        return `export default ${JSON.stringify(segments)};`;
+      },
     },
   };
 }
