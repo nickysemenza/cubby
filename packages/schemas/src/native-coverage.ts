@@ -361,6 +361,7 @@ export const nativeCoverage = {
       "delete",
       "discard",
       "fetchLogo",
+      "groupWithProduct",
       "moveTo",
       "receive",
       "recordSale",
@@ -376,10 +377,6 @@ export const nativeCoverage = {
     linkArtists: handoff(
       { section: "identity", label: "Link artists on web" },
       "Linking artists on a product uses the web artist picker.",
-    ),
-    groupWithProduct: handoff(
-      { section: "product-group", label: "Group with another product on web" },
-      "Product grouping corrections ship on web first.",
     ),
   },
   /**
@@ -401,6 +398,7 @@ export const nativeCoverage = {
       "run.import-controls",
       "purchase.receiving",
       "product.ownership",
+      "product.product-group",
       "product.nutrition",
       "product.unit-mappings",
       "product.runs",
@@ -479,10 +477,6 @@ export const nativeCoverage = {
     "project.analytics": handoff(
       { section: "analytics", label: "Open analytics on web" },
       "Project analytics are explored on web; budget summaries stay native.",
-    ),
-    "product.product-group": handoff(
-      { section: "product-group", label: "View sizes and versions on web" },
-      "Product group tables are shown on web first; native support ships in a later slice.",
     ),
     "run.import-agent-live": handoff(
       { section: "import-agent-live", label: "Open live agent on web" },
@@ -724,7 +718,11 @@ type HeroActionField = {
  * operations (`ReceivingModel` over `inventory.receiveExpense`, the location photo pass), so a
  * flow never adds a write path; the generated `NativeFlowID` makes the app switch over all of them.
  */
-export const NATIVE_FLOWS = ["receiveExpense", "locationPhotoPass"] as const;
+export const NATIVE_FLOWS = [
+  "receiveExpense",
+  "locationPhotoPass",
+  "groupWithProduct",
+] as const;
 type NativeFlowId = (typeof NATIVE_FLOWS)[number];
 
 /**
@@ -953,6 +951,14 @@ export const nativeHeroActionPlans = {
     flow: "receiveExpense",
     entities: ["expense"],
     requires: actionAvailabilityRules.receive.requires,
+  },
+  groupWithProduct: {
+    label: "Same item as...",
+    icon: "link",
+    kind: "flow",
+    flow: "groupWithProduct",
+    entities: ["product"],
+    requires: actionAvailabilityRules.groupWithProduct.requires,
   },
   moveTo: {
     label: "Move to",

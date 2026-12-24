@@ -38,6 +38,10 @@ struct EntitySummaryView: View {
                         busy: actionsBusy, perform: onAction)
                 }
                 layoutBody(facts)
+                if descriptor.key == .product {
+                    ProductGroupDetailSlot(row: row, inListSection: false)
+                        .padding(.top, CubbyTokens.Space.sm)
+                }
                 if descriptor.key == .productCategory {
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                         Text("Catalog")

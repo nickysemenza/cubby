@@ -34,6 +34,8 @@ enum DetailSlotRegistry {
         case .productOwnership:
             guard let detail = try? row.decode(ProductDetail.self) else { return nil }
             return AnyView(ProductJourneySummaryView(product: detail))
+        case .productProductGroup:
+            return AnyView(ProductGroupDetailSlot(row: row))
         case .mealNutrition:
             return AnyView(MealNutritionSlot(mealID: row.id))
         case .recipeWorkflow:
