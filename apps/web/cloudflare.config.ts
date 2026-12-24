@@ -47,6 +47,7 @@ const identityName = <T extends object>(record: T) => {
 };
 const workerQueueNames = {
   background: identityName(workerIdentity.queues.background),
+  backgroundDlq: identityName(workerIdentity.queues.backgroundDlq),
   telemetry: identityName(workerIdentity.queues.telemetry),
 };
 const workerCronSchedules = {
@@ -105,6 +106,14 @@ export const productionWorker = defineWorker({
     triggers.queue({
       ...backgroundQueueConsumer,
       name: workerQueueNames.background,
+      deadLetterQueue: workerQueueNames.backgroundDlq,
+    }),
+    triggers.queue({
+      maxBatchSize: 10,
+      maxBatchTimeout: 0,
+      maxConcurrency: 1,
+      maxRetries: 1,
+      name: workerQueueNames.backgroundDlq,
     }),
     triggers.queue({
       maxBatchSize: 100,

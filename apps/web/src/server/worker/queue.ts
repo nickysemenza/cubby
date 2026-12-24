@@ -19,7 +19,8 @@ import {
 import { createLogger, withLogContext } from "~/server/observability/log";
 import { QUEUE_NAMES } from "~/server/worker-identity";
 import {
-  parseBackgroundJobMessage,
+  BACKGROUND_JOB_MESSAGE_VERSION,
+  backgroundJobMessageSchema,
   type BackgroundJobMessage,
 } from "~/server/worker/background-jobs";
 import type { BackgroundQueueBatch } from "~/server/workflows/background-queue-types";
@@ -38,9 +39,99 @@ import {
 import { TELEMETRY_SCHEMA_VERSION } from "./response-headers";
 
 const queueLog = createLogger("queue");
-// Cloudflare delivers attempt 1 plus `maxRetries` retries before dropping a
-// message when no DLQ is configured.
+// Cloudflare delivers attempt 1 plus `maxRetries` retries before moving a
+// message to `cubby-background-dlq`.
 const MAX_BACKGROUND_DELIVERY_ATTEMPTS = backgroundQueueConsumer.maxRetries + 1;
+const SAFE_KIND_PATTERN = /^[a-z0-9_.:-]{1,64}$/i;
+const SAFE_ACTION_PATTERN = /^[A-Za-z]{1,40}$/;
+
+interface QueueEnvelopeMetadata {
+  bodyType:
+    | "null"
+    | "array"
+    | "object"
+    | "string"
+    | "number"
+    | "boolean"
+    | "bigint"
+    | "symbol"
+    | "undefined"
+    | "function";
+  version?: number;
+  kind?: string;
+  action?: string;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Extract non-PII envelope metadata for logging and DLQ Sentry alerts. */
+function extractQueueMessageMetadata(body: unknown): QueueEnvelopeMetadata {
+  if (body === null) return { bodyType: "null" };
+  if (Array.isArray(body)) return { bodyType: "array" };
+  if (typeof body !== "object") return { bodyType: typeof body };
+  const record = body as Record<string, unknown>;
+  const version =
+    typeof record.version === "number" && Number.isFinite(record.version)
+      ? record.version
+      : undefined;
+  const kind =
+    typeof record.kind === "string" && SAFE_KIND_PATTERN.test(record.kind)
+      ? record.kind
+      : undefined;
+  const action =
+    typeof record.action === "string" && SAFE_ACTION_PATTERN.test(record.action)
+      ? record.action
+      : undefined;
+  return {
+    bodyType: "object",
+    ...(version !== undefined ? { version } : {}),
+    ...(kind !== undefined ? { kind } : {}),
+    ...(action !== undefined ? { action } : {}),
+  };
+}
+
+/** Retired legacy envelopes (e.g. v1/v2/v3 kernel permits) are safely dropped. */
+function isRetiredLegacyMessage(body: unknown): boolean {
+  if (!isRecord(body)) return false;
+  return (
+    typeof body.version === "number" &&
+    Number.isInteger(body.version) &&
+    body.version >= 1 &&
+    body.version < BACKGROUND_JOB_MESSAGE_VERSION
+  );
+}
+
+function unparseableRetryDelaySeconds(attempts: number | undefined): number {
+  const attempt = Math.max(1, attempts ?? 1);
+  return Math.min(300, 30 * 2 ** (attempt - 1));
+}
+
+function handleBackgroundDlqBatch(batch: QueueDelivery): void {
+  for (const message of batch.messages) {
+    const metadata = extractQueueMessageMetadata(message.body);
+    const details = {
+      queue: batch.queue,
+      ...metadata,
+      ...(message.id !== undefined ? { messageId: message.id } : {}),
+      ...(message.attempts !== undefined ? { attempts: message.attempts } : {}),
+    };
+    queueLog.error("background_queue_dead_lettered", details);
+    Sentry.captureMessage("Background queue message dead-lettered", {
+      level: "error",
+      tags: {
+        queue: batch.queue,
+        ...(metadata.kind !== undefined ? { job_kind: metadata.kind } : {}),
+        ...(metadata.version !== undefined
+          ? { message_version: String(metadata.version) }
+          : {}),
+      },
+      extra: details,
+    });
+    message.ack();
+  }
+}
 
 type QueueDelivery = Omit<BackgroundQueueBatch, "queue"> & {
   readonly queue: string;
@@ -161,7 +252,11 @@ export async function runPlacedQueue(
   });
 }
 
-/** Partition R2 Event Notifications, v4 direct jobs, and retired legacy messages. */
+/**
+ * Partition R2 Event Notifications, v4 direct jobs, retired legacy messages,
+ * and unparseable current/future messages (which must retry rather than drop
+ * during deploy skew).
+ */
 function partitionBackgroundMessages(
   messages: BackgroundQueueBatch["messages"],
 ): {
@@ -174,6 +269,10 @@ function partitionBackgroundMessages(
     message: BackgroundQueueBatch["messages"][number];
   }>;
   retired: BackgroundQueueBatch["messages"];
+  unparseable: Array<{
+    message: BackgroundQueueBatch["messages"][number];
+    issueCodes: string[];
+  }>;
 } {
   const r2Events: Array<{
     event: R2EventNotification;
@@ -184,20 +283,31 @@ function partitionBackgroundMessages(
     message: BackgroundQueueBatch["messages"][number];
   }> = [];
   const retired: BackgroundQueueBatch["messages"][number][] = [];
+  const unparseable: Array<{
+    message: BackgroundQueueBatch["messages"][number];
+    issueCodes: string[];
+  }> = [];
   for (const message of messages) {
     const r2 = r2EventNotificationSchema.safeParse(message.body);
     if (r2.success) {
       r2Events.push({ event: r2.data, message });
       continue;
     }
-    const v4 = parseBackgroundJobMessage(message.body);
-    if (v4) {
-      v4Jobs.push({ job: v4, message });
+    const v4 = backgroundJobMessageSchema.safeParse(message.body);
+    if (v4.success) {
+      v4Jobs.push({ job: v4.data, message });
       continue;
     }
-    retired.push(message);
+    if (isRetiredLegacyMessage(message.body)) {
+      retired.push(message);
+      continue;
+    }
+    unparseable.push({
+      message,
+      issueCodes: [...new Set(v4.error.issues.map((issue) => issue.code))],
+    });
   }
-  return { r2Events, v4Jobs, retired };
+  return { r2Events, v4Jobs, retired, unparseable };
 }
 
 // Routine scheduled/bulk sweeps held back during quiet hours. Write-triggered
@@ -279,8 +389,10 @@ function isFreshSweepKickoff(job: BackgroundJobMessage): string | null {
 async function staleRoutineBatch(batch: QueueDelivery): Promise<boolean> {
   if (batch.queue !== QUEUE_NAMES.background || !batch.messages.length)
     return false;
-  const { r2Events, v4Jobs } = partitionBackgroundMessages(batch.messages);
-  if (r2Events.length > 0) return false;
+  const { r2Events, v4Jobs, unparseable } = partitionBackgroundMessages(
+    batch.messages,
+  );
+  if (r2Events.length > 0 || unparseable.length > 0) return false;
   if (v4Jobs.length === 0) return true;
   if (!quietHoursEnd()) return false;
   return v4Jobs.every((entry) => quietHoursRoutine(entry.job));
@@ -324,6 +436,10 @@ async function runQueueInvocation(
               memoryCheckpoint("worker.queue.start", {
                 batchMessages: batch.messages.length,
               });
+            if (batch.queue === QUEUE_NAMES.backgroundDlq) {
+              handleBackgroundDlqBatch(batch);
+              return;
+            }
             if (
               batch.queue !== QUEUE_NAMES.telemetry &&
               batch.queue !== QUEUE_NAMES.background
@@ -343,8 +459,27 @@ async function runQueueInvocation(
             const partitioned =
               batch.queue === QUEUE_NAMES.background
                 ? partitionBackgroundMessages(batch.messages)
-                : { r2Events: [], v4Jobs: [], retired: [] };
+                : { r2Events: [], v4Jobs: [], retired: [], unparseable: [] };
             for (const retired of partitioned.retired) retired.ack();
+            for (const entry of partitioned.unparseable) {
+              const metadata = extractQueueMessageMetadata(entry.message.body);
+              const delaySeconds = unparseableRetryDelaySeconds(
+                entry.message.attempts,
+              );
+              queueLog.warn("background_queue_unparseable_message_retry", {
+                queue: batch.queue,
+                ...metadata,
+                delaySeconds,
+                ...(entry.message.id !== undefined
+                  ? { messageId: entry.message.id }
+                  : {}),
+                ...(entry.message.attempts !== undefined
+                  ? { attempts: entry.message.attempts }
+                  : {}),
+                issueCodes: entry.issueCodes,
+              });
+              entry.message.retry({ delaySeconds });
+            }
             const dbV4Jobs: typeof partitioned.v4Jobs = [];
             if (partitioned.v4Jobs.length > 0) {
               const { handleZeroDbBackgroundJob } =

@@ -191,6 +191,12 @@ export default {
         env,
         ctx,
       );
+    if (batch.queue === queues.backgroundDlq)
+      return worker.queue(
+        { queue: QUEUE_NAMES.backgroundDlq, messages: batch.messages },
+        env,
+        ctx,
+      );
     throw new Error(`Unexpected local queue: ${batch.queue}`);
   },
   async fetch(request: Request, env: LocalDevEnv, ctx: ExecutionContext) {

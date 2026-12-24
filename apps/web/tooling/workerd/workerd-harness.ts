@@ -40,7 +40,10 @@ type QueueRoute = "real" | "dropped";
  * Worker itself.
  */
 interface WorkerdProfileDefinition {
-  queues: Record<"cubby-background" | "cubby-telemetry", QueueRoute>;
+  queues: Record<
+    "cubby-background" | "cubby-background-dlq" | "cubby-telemetry",
+    QueueRoute
+  >;
   /** A local Google OAuth/Gmail provider (`tooling/local-providers/local-google-provider.ts`). */
   googleProvider: boolean;
   /**
@@ -59,6 +62,7 @@ export const WORKERD_PROFILES = {
   offline: {
     queues: {
       "cubby-background": "dropped",
+      "cubby-background-dlq": "dropped",
       "cubby-telemetry": "dropped",
     },
     googleProvider: false,
@@ -69,6 +73,7 @@ export const WORKERD_PROFILES = {
   gmail: {
     queues: {
       "cubby-background": "real",
+      "cubby-background-dlq": "real",
       "cubby-telemetry": "dropped",
     },
     googleProvider: true,
@@ -79,6 +84,7 @@ export const WORKERD_PROFILES = {
   "gmail-research": {
     queues: {
       "cubby-background": "real",
+      "cubby-background-dlq": "real",
       "cubby-telemetry": "real",
     },
     googleProvider: true,
@@ -89,6 +95,7 @@ export const WORKERD_PROFILES = {
   "native-import": {
     queues: {
       "cubby-background": "real",
+      "cubby-background-dlq": "real",
       "cubby-telemetry": "dropped",
     },
     googleProvider: false,
@@ -102,6 +109,7 @@ export const WORKERD_PROFILES = {
   "purchase-agent": {
     queues: {
       "cubby-background": "real",
+      "cubby-background-dlq": "real",
       "cubby-telemetry": "real",
     },
     googleProvider: false,
@@ -115,6 +123,7 @@ export const WORKERD_PROFILES = {
   coupled: {
     queues: {
       "cubby-background": "real",
+      "cubby-background-dlq": "real",
       "cubby-telemetry": "real",
     },
     googleProvider: false,
