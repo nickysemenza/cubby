@@ -9,7 +9,11 @@ import {
 } from "node:http";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
-import { REPLAY_PEER_MODEL } from "@cubby/schemas/values/ai/models";
+import {
+  type OpenAiEffort,
+  openAiEffortSchema,
+  REPLAY_PEER_MODEL,
+} from "@cubby/schemas/values/ai/models";
 import { z } from "zod";
 
 const decision = z.strictObject({
@@ -422,6 +426,133 @@ export function checkReplayScope({
     throw new Error("Subscription replay requires a positive turn limit");
 }
 
+const CHATGPT_LOGIN = 'forced_login_method="chatgpt"';
+
+async function checkChatGptLogin(cwd: string, signal: AbortSignal) {
+  const status = await codex(
+    ["-c", CHATGPT_LOGIN, "login", "status"],
+    cwd,
+    signal,
+  );
+  if (!/^Logged in using ChatGPT\s*$/mu.test(status))
+    throw new Error(
+      "Subscription replay requires an existing Codex ChatGPT login",
+    );
+}
+
+async function codexStructuredTurn({
+  cwd,
+  model,
+  effort = "low",
+  schemaPath,
+  prompt,
+  attachments = [],
+  signal,
+}: {
+  cwd: string;
+  model: string;
+  effort?: OpenAiEffort;
+  schemaPath: string;
+  prompt: string;
+  attachments?: string[];
+  signal: AbortSignal;
+}): Promise<{ raw: unknown; measurement: ReplayTurnMeasurement }> {
+  const checkedEffort = openAiEffortSchema.parse(effort);
+  await checkChatGptLogin(cwd, signal);
+  const started = performance.now();
+  const stdout = await codex(
+    [
+      "exec",
+      "--ignore-user-config",
+      "--ignore-rules",
+      "--ephemeral",
+      "--skip-git-repo-check",
+      "--sandbox",
+      "read-only",
+      "--json",
+      "--disable",
+      "shell_tool",
+      "--disable",
+      "apps",
+      "-c",
+      CHATGPT_LOGIN,
+      "-c",
+      'approval_policy="never"',
+      "-c",
+      'model_provider="openai"',
+      "-c",
+      `model_reasoning_effort=${JSON.stringify(checkedEffort)}`,
+      "-c",
+      'web_search="disabled"',
+      "--model",
+      model,
+      "--output-schema",
+      schemaPath,
+      ...attachments,
+      "-",
+    ],
+    cwd,
+    signal,
+    prompt,
+  );
+  const measurement: ReplayTurnMeasurement = {
+    cliMs: Math.round(performance.now() - started),
+    usage: null,
+  };
+  let last: string | undefined;
+  let callsTool = false;
+  for (const line of stdout.trim().split("\n")) {
+    const event = parseReplayJson(line, "CLI event") as {
+      type?: string;
+      usage?: unknown;
+      item?: { type: string; text?: string };
+    };
+    if (event.type === "turn.completed")
+      measurement.usage = cliUsage.safeParse(event.usage).data ?? null;
+    const item = event.item;
+    if (item?.type === "agent_message" && event.type === "item.completed")
+      last = item.text;
+    if (item && !["agent_message", "reasoning"].includes(item.type))
+      callsTool = true;
+  }
+  if (callsTool || !last)
+    throw new Error("Codex did not complete one model-only turn");
+  return { raw: parseReplayJson(last, "model response"), measurement };
+}
+
+/** Run one structured prompt directly over the signed-in ChatGPT subscription. */
+export async function runSubscriptionStructured<T>({
+  synthetic,
+  model,
+  effort = "low",
+  schema,
+  prompt,
+}: {
+  synthetic: true;
+  model: string;
+  effort?: OpenAiEffort;
+  schema: z.ZodType<T>;
+  prompt: string;
+}): Promise<{ value: T; model: string; measurement: ReplayTurnMeasurement }> {
+  checkReplayScope({ synthetic, maxTurns: 1 });
+  const cwd = await mkdtemp(join(tmpdir(), "cubby-subscription-structured-"));
+  try {
+    const schemaPath = join(cwd, "schema.json");
+    await writeFile(schemaPath, JSON.stringify(z.toJSONSchema(schema)));
+    const { raw, measurement } = await codexStructuredTurn({
+      cwd,
+      model,
+      effort,
+      schemaPath,
+      prompt,
+      signal: new AbortController().signal,
+    });
+    return { value: schema.parse(raw), model, measurement };
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+}
+
 /** Start one local model peer for a disposable replay. */
 export async function startSubscriptionReplay({
   synthetic,
@@ -439,14 +570,6 @@ export async function startSubscriptionReplay({
   const main = join(cwd, "peer.mjs");
 
   const token = randomUUID();
-  const login = 'forced_login_method="chatgpt"';
-  const checkLogin = async (signal: AbortSignal) => {
-    const status = await codex(["-c", login, "login", "status"], cwd, signal);
-    if (!/^Logged in using ChatGPT\s*$/mu.test(status))
-      throw new Error(
-        "Subscription replay requires an existing Codex ChatGPT login",
-      );
-  };
   let turns = 0;
   let completed = 0;
   const selections: string[][] = [];
@@ -456,14 +579,13 @@ export async function startSubscriptionReplay({
     if (turns >= maxTurns)
       throw new Error("Subscription replay turn limit reached");
     turns += 1;
-    const schema = join(cwd, "turn-" + turns + ".json");
+    const schemaPath = join(cwd, "turn-" + turns + ".json");
     const shape = decision.extend({
       calls: names.length
         ? z.array(z.strictObject({ name: z.enum(names), input: z.string() }))
         : decision.shape.calls.max(0),
     });
-    await writeFile(schema, JSON.stringify(z.toJSONSchema(shape)));
-    await checkLogin(signal);
+    await writeFile(schemaPath, JSON.stringify(z.toJSONSchema(shape)));
     const attachments: string[] = [];
     for (const [index, image] of images.entries()) {
       const file = join(
@@ -473,66 +595,16 @@ export async function startSubscriptionReplay({
       await writeFile(file, image.bytes, { flag: "wx", mode: 0o600 });
       attachments.push("--image", file);
     }
-    const started = performance.now();
-    const stdout = await codex(
-      [
-        "exec",
-        "--ignore-user-config",
-        "--ignore-rules",
-        "--ephemeral",
-        "--skip-git-repo-check",
-        "--sandbox",
-        "read-only",
-        "--json",
-        "--disable",
-        "shell_tool",
-        "--disable",
-        "apps",
-        "-c",
-        login,
-        "-c",
-        'approval_policy="never"',
-        "-c",
-        'model_provider="openai"',
-        "-c",
-        'model_reasoning_effort="low"',
-        "-c",
-        'web_search="disabled"',
-        "--model",
-        model,
-        "--output-schema",
-        schema,
-        ...attachments,
-        "-",
-      ],
+    const { raw, measurement } = await codexStructuredTurn({
       cwd,
-      signal,
+      model,
+      schemaPath,
       prompt,
-    );
-    const measurement: ReplayTurnMeasurement = {
-      cliMs: Math.round(performance.now() - started),
-      usage: null,
-    };
+      attachments,
+      signal,
+    });
     measurements.push(measurement);
-    let last: string | undefined;
-    let callsTool = false;
-    for (const line of stdout.trim().split("\n")) {
-      const event = parseReplayJson(line, "CLI event") as {
-        type?: string;
-        usage?: unknown;
-        item?: { type: string; text?: string };
-      };
-      if (event.type === "turn.completed")
-        measurement.usage = cliUsage.safeParse(event.usage).data ?? null;
-      const item = event.item;
-      if (item?.type === "agent_message" && event.type === "item.completed")
-        last = item.text;
-      if (item && !["agent_message", "reasoning"].includes(item.type))
-        callsTool = true;
-    }
-    if (callsTool || !last)
-      throw new Error("Codex did not complete one model-only turn");
-    return parseReplayJson(last, "model response");
+    return raw;
   };
   const serve = async (request: IncomingMessage, response: ServerResponse) => {
     if (
@@ -589,7 +661,7 @@ export async function startSubscriptionReplay({
     await rm(cwd, { recursive: true, force: true });
   };
   try {
-    await checkLogin(new AbortController().signal);
+    await checkChatGptLogin(cwd, new AbortController().signal);
     await writeFile(main, proxy);
 
     await new Promise<void>((resolve, reject) => {

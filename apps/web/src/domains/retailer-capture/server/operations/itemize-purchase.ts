@@ -316,24 +316,28 @@ function settledLines(
   }
 }
 
+/** Blind reread when the first reading contradicts its own total. */
+export const ORDER_REREAD_FEATURE = {
+  ...BROWSER_ORDER_EXTRACTION_FEATURE,
+  tier: "quality" as const,
+  model: MODEL_FOR_TIER.quality,
+};
+
 /** The second reader: the order extraction every Chrome clip uses. */
 const readClipOrder: OrderReader = async (
   page,
   { includedOnly, again, beforeSend, ...owner },
 ) => {
-  let model: string = BROWSER_ORDER_EXTRACTION_FEATURE.model;
+  const feature = again
+    ? ORDER_REREAD_FEATURE
+    : BROWSER_ORDER_EXTRACTION_FEATURE;
+  let model: string = feature.model;
   const admit = (route: "paid" | "included_cover") => async () => {
     await assertCoordinatorSend(owner.db, owner.runId, route);
     await beforeSend();
   };
   const order = await runStructuredFeature(
-    again
-      ? {
-          ...BROWSER_ORDER_EXTRACTION_FEATURE,
-          tier: "standard",
-          model: MODEL_FOR_TIER.standard,
-        }
-      : BROWSER_ORDER_EXTRACTION_FEATURE,
+    feature,
     BROWSER_ORDER_EXTRACTION_FEATURE.request(page),
     {
       ...owner,
@@ -343,7 +347,11 @@ const readClipOrder: OrderReader = async (
       ownAsk: true,
       // No cache may answer the second ask.
       ...(again
-        ? { minTier: "standard", force: true, applicationCache: false }
+        ? {
+            minTier: ORDER_REREAD_FEATURE.tier,
+            force: true,
+            applicationCache: false,
+          }
         : {}),
       ...(includedOnly
         ? {

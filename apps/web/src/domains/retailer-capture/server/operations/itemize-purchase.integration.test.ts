@@ -2110,9 +2110,12 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       const [first, second] = ask.mock.calls;
       expect(second![1]).toEqual(first![1]);
       expect(first![2]).not.toHaveProperty("force");
-      expect(second![0]).toMatchObject({ model: MODEL_FOR_TIER.standard });
+      expect(second![0]).toMatchObject({
+        tier: "quality",
+        model: MODEL_FOR_TIER.quality,
+      });
       expect(second![2]).toMatchObject({
-        minTier: "standard",
+        minTier: "quality",
         force: true,
         applicationCache: false,
         beforePaidRequest: expect.any(Function),
