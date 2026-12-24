@@ -1563,6 +1563,90 @@ describe("an order mail whose charge is already booked", () => {
     expect(folded.charges).toEqual(before.charges);
   });
 
+  /** A $40 order paid from a balance and, for $15, by a card. */
+  const IN_PARTS =
+    "Workshop admission $30.00\nWorkshop kit $10.00\nOrder total $40.00\nShop balance $25.00\nVisa ending in 4242 $15.00";
+  type Payment = ExtractedOrderCandidate["payments"][number];
+  const paidBy = (tender: Payment["tender"], amount: number): Payment => ({
+    tender,
+    amount,
+  });
+  const readings: [string, Payment[], string?][] = [
+    ["both payments", [paidBy("stored_value", 25), paidBy("card", 15)]],
+    ["both payments, no tender", [{ amount: 25 }, { amount: 15 }]],
+    ["only the card", [paidBy("card", 15)]],
+    ["only the balance", [paidBy("stored_value", 25)]],
+    ["one payment of the total", [paidBy("card", 40)]],
+    ["no payment", []],
+    ["a card amount the mail does not print", [paidBy("card", 15)], "Paid"],
+  ];
+  it.each(
+    readings.flatMap(([reading, payments, text = IN_PARTS]) =>
+      [false, true].map((member) => ({ reading, payments, text, member })),
+    ),
+  )(
+    "books no order beside its booked part when Pi reads $reading, by a member: $member",
+    async ({ payments, text, member }) => {
+      const w = await world();
+      const target = await w.charge({}, 15);
+      const before = await w.books();
+      const order = await w.mail("order", {
+        member,
+        text,
+        order: { payments },
+      });
+      const refused = await order.prepare().catch((error: unknown) => error);
+      expect(refused).toMatchObject(asks);
+      expect(String(refused)).toContain(target.shortcode);
+      expect(await w.books()).toEqual(before);
+    },
+  );
+
+  it("asks when the booked part arrives between prepare and commit", async () => {
+    const w = await world();
+    const order = await w.mail("order", { text: IN_PARTS });
+    await order.prepare();
+    await w.charge({}, 15);
+    const before = await w.books();
+    await expect(order.commit()).rejects.toMatchObject(asks);
+    expect(await w.books()).toEqual(before);
+  });
+
+  it.each([
+    ["the order's day", DAY, "2026-11-20"],
+    ["the mail's day", "2026-11-18", "2026-11-20"],
+  ])("asks about a booked part near %s", async (_, booked, received) => {
+    const w = await world();
+    await w.charge({}, 15, booked);
+    const order = await w.mail("order", {
+      text: IN_PARTS,
+      receivedAt: new Date(`${received}T18:00:00Z`),
+    });
+    await expect(order.prepare()).rejects.toMatchObject(asks);
+  });
+
+  it.each<[string, number, string?]>([
+    ["an amount the mail does not print", 16],
+    ["a higher amount than the total", 41],
+    ["a part of it, a month away", 15, "2026-08-20"],
+  ])("books an order beside a charge for %s", async (_, amount, date) => {
+    const w = await world();
+    await w.charge({}, amount, date);
+    expect(
+      await (await w.mail("order", { text: IN_PARTS })).send(),
+    ).toMatchObject({ outcome: "created" });
+  });
+
+  it("still fills the charge of the whole total beside a smaller one", async () => {
+    const w = await world();
+    const target = await w.charge();
+    await w.charge({}, 10);
+    expect(await (await w.mail("order")).send()).toMatchObject({
+      outcome: "updated",
+      purchaseId: target.shortcode,
+    });
+  });
+
   it("folds no payment whose Purchase it was named distinct from", async () => {
     const w = await world();
     const { booked, order } = await inTwoCharges(w);
@@ -2148,6 +2232,80 @@ describe("an order mail whose charge is already booked", () => {
       const w = await world();
       await w.charge({}, 41);
       const order = await w.mail("order");
+      await order.leaveOpen("missing_evidence");
+      expect(await states(order)).toEqual({ outcome: "waiting", links: [] });
+    });
+
+    it("about a charge that paid a part, and only links it", async () => {
+      const w = await world();
+      const target = await w.charge({}, 15);
+      const before = await w.books();
+      const order = await w.mail("order", { text: IN_PARTS });
+      await expect(order.send()).rejects.toMatchObject(asks);
+      await order.leaveOpen();
+      expect(await states(order)).toEqual({
+        outcome: "needs_member",
+        links: [[target.shortcode, "suggested"]],
+      });
+      await answer(order, target, "linked");
+      await expect(
+        order.prepare("-2").then(() => order.commit("-2")),
+      ).rejects.toMatchObject(asks);
+      await order.leaveOpen();
+      expect(await states(order)).toEqual({
+        outcome: "linked",
+        links: [[target.shortcode, "linked"]],
+      });
+      expect(await w.books()).toEqual(before);
+    });
+
+    it("about a charge that paid a part, and books the order apart once distinct", async () => {
+      const w = await world();
+      const target = await w.charge({}, 15);
+      const before = await w.books();
+      const order = await w.mail("order", { text: IN_PARTS });
+      await order.leaveOpen();
+      await answer(order, target, "distinct");
+      expect(
+        await order.prepare("-2").then(() => order.commit("-2")),
+      ).toMatchObject({ outcome: "created" });
+      const { purchases } = await w.books();
+      expect(purchases).toHaveLength(2);
+      expect(purchases).toEqual(expect.arrayContaining(before.purchases));
+    });
+
+    it.each([
+      ["a part", 15],
+      ["the whole", 40],
+    ])(
+      "about %s booked days before the mail, and only links it",
+      async (_, amount) => {
+        const w = await world();
+        const target = await w.charge({}, amount, "2026-09-12");
+        const before = await w.books();
+        const order = await w.mail("order", { text: IN_PARTS });
+        await expect(order.send()).rejects.toMatchObject(asks);
+        await order.leaveOpen();
+        expect(await states(order)).toEqual({
+          outcome: "needs_member",
+          links: [[target.shortcode, "suggested"]],
+        });
+        await answer(order, target, "linked");
+        await expect(
+          order.prepare("-2").then(() => order.commit("-2")),
+        ).rejects.toMatchObject(asks);
+        await order.leaveOpen();
+        expect((await states(order)).outcome).toBe("linked");
+        expect(await w.books()).toEqual(before);
+      },
+    );
+
+    it("nothing about a part that another member paid, and the mail waits", async () => {
+      const w = await world();
+      await w.charge(OWNERLESS, 15);
+      await w.cardOf("another", "another");
+      const order = await w.mail("order", { text: IN_PARTS });
+      await expect(order.send()).rejects.toMatchObject(asks);
       await order.leaveOpen("missing_evidence");
       expect(await states(order)).toEqual({ outcome: "waiting", links: [] });
     });

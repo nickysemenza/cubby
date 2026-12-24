@@ -146,7 +146,9 @@ media, writes, and recovery when Code Mode is unavailable.
      fills it and the import returns that Purchase. When several could
      fit, another Purchase near the order has its total, or the Email's total is estimated, signed,
      foreign, revised or contradicted, or the Email may show a part payment,
-     prepare or commit refuses. Then leave the Email `unresolved` and say why.
+     prepare or commit refuses. They also refuse when a nearby booked charge has
+     an amount below the total that the Email prints. It may have paid part of
+     the order. Then leave the Email `unresolved` and say why.
      Cubby offers the member each booked charge that fits, also when the Email
      prints no order number. Naming one of several charges as the target does
      not settle it. Only a member can choose.

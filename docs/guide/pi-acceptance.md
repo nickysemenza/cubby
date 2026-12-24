@@ -1053,6 +1053,17 @@ An Email with an open review of its order reads "Needs you" until the review
 closes or its Purchase is deleted. Any mail that prints the whole order can
 fill, also a late one.
 
+A booked charge can also have paid a part of the order, with a gift card or a
+balance for the rest. A new Purchase would count that part twice. So Cubby asks
+when a booked charge of the Vendor, within 14 days of the order or its mail, has
+an amount below the total that the mail's text prints or Pi read as a payment.
+An equal fee, tax or item price asks too. The member's Link only links the mail.
+Marked distinct, the order is booked apart. A charge within 14 days
+of the mail is offered to the member, unless it is another member's or the text
+does not print its amount. Then the mail waits. Limits: a part that only an
+attachment prints, and that Pi does not read, is not found, nor is a charge
+that the bank books after the import.
+
 Postgres tests cover each condition, two mails of one order, two orders
 committed at the same time and an exact undo. In one local subscription replay
 with invented data, Astra submitted the order without a target. Cubby filled the
