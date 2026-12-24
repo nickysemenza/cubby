@@ -426,7 +426,13 @@ describe("MCP catalog", () => {
 
   async function liveMailClaim(
     orderImportHold?: string,
-    marketplaceMail?: { orderId: string; bodyText: string; ownSite: boolean },
+    marketplaceMail?: {
+      orderId: string;
+      bodyText: string;
+      ownSite: boolean;
+      /** The index found no order number, and the claim differs in these. */
+      unindexed?: { content?: object; read?: object; known?: object };
+    },
   ) {
     const party = await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Synthetic member",
@@ -483,7 +489,15 @@ describe("MCP catalog", () => {
     });
     await getDb(ctx.db)
       .update(email)
-      .set({ runId, status: "researching" })
+      .set({
+        runId,
+        status: "researching",
+        ...(marketplaceMail?.unindexed && {
+          orderKeys: [],
+          trackingKeys: [],
+          mailKeysChecksum: source.checksum,
+        }),
+      })
       .where(eq(email.messageId, source.messageId));
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
     const grant = await findActivePurchaseAgentGrant(ctx.db, ctx.actor.userId);
@@ -513,6 +527,9 @@ describe("MCP catalog", () => {
         ...(marketplaceMail && {
           read: {
             checksum: source.checksum,
+            boundToRun: true,
+            attachments: [],
+            ...marketplaceMail.unindexed?.read,
             content: {
               snippet: null,
               bodyText: marketplaceMail.bodyText,
@@ -521,6 +538,12 @@ describe("MCP catalog", () => {
               nextByteOffset: null,
               compacted: false,
               truncated: false,
+              bodyShortened: false,
+              headersOmitted: false,
+              linksOmitted: 0,
+              imagesOmitted: 0,
+              structuredDataOmitted: 0,
+              ...marketplaceMail.unindexed?.content,
             },
           },
         }),
@@ -531,7 +554,10 @@ describe("MCP catalog", () => {
                 name: "Synthetic claims shop",
                 ...(marketplaceMail.ownSite && { ownSite: true }),
               },
-              orderIds: [marketplaceMail.orderId],
+              orderIds: marketplaceMail.unindexed
+                ? []
+                : [marketplaceMail.orderId],
+              ...marketplaceMail.unindexed?.known,
             }
           : {
               // A stale claim hint must never authorize a thread-only target.
@@ -624,6 +650,90 @@ describe("MCP catalog", () => {
       expect(
         JSON.stringify(await call("purchase_import", action, input)),
       ).toContain(hold);
+  });
+
+  it.each<
+    [string, { content?: object; read?: object; known?: object }, boolean]
+  >([
+    ["a complete claim", {}, true],
+    [
+      "a first page",
+      { content: { truncated: true, nextByteOffset: 40 } },
+      false,
+    ],
+    ["a shortened body", { content: { bodyShortened: true } }, false],
+    ["omitted links", { content: { linksOmitted: 1 } }, false],
+    [
+      "an older claim that never said",
+      { read: { boundToRun: undefined } },
+      false,
+    ],
+    ["another checksum", { read: { checksum: "b".repeat(64) } }, false],
+    ["an attachment", { read: { attachments: [{}] } }, false],
+    ["an original attachment", { read: { originalAttachment: {} } }, false],
+    [
+      "a pending question",
+      { known: { pendingQuestion: "purchase_link" } },
+      false,
+    ],
+  ])("takes a cited order number only from %s", async (_, unindexed, taken) => {
+    const orderId = "SYN-1001";
+    const bodyText = `Your purchase ${orderId}\nPaper lantern $8.00\nTotal $8.00`;
+    const { call, source, vendor, target } = await liveMailClaim(undefined, {
+      orderId,
+      ownSite: true,
+      bodyText,
+      unindexed,
+    });
+    const prepare = (targetPurchaseId?: string) =>
+      call("purchase_import", "prepare", {
+        orders: [
+          {
+            itemOperationId: "synthetic-cited-order",
+            stableOrderId: "synthetic-cited-order",
+            evidenceChecksum: source.checksum,
+            extractionRevision: "synthetic",
+            lineIds: ["synthetic-line"],
+            vendorId: vendor.shortcode,
+            targetPurchaseId,
+            source: {
+              kind: "mail_message",
+              externalKey: `gmail:${source.mailboxId}:${source.messageId}`,
+              checksum: source.checksum,
+            },
+            extraction: {
+              status: "ready",
+              candidate: {
+                orderId,
+                orderedAt: null,
+                merchant: "Synthetic claims shop",
+                currency: "USD",
+                printedGrandTotal: 8,
+                lines: [
+                  { title: "Paper lantern", amount: 8, lineKind: "principal" },
+                ],
+                payments: [],
+                sourceReferences: {
+                  orderId: `Your purchase ${orderId}`,
+                  orderedAt: null,
+                  printedGrandTotal: "Total $8.00",
+                  lines: ["Paper lantern $8.00"],
+                  payments: [],
+                },
+              },
+            },
+          },
+        ],
+      });
+    // Past the check, prepare asks a model that this harness does not have.
+    expect(JSON.stringify(await prepare())).toContain(
+      taken
+        ? "AI_GATEWAY_UNAVAILABLE"
+        : `orderId ${orderId} is not proven by this Email`,
+    );
+    expect(JSON.stringify(await prepare(target.shortcode))).toContain(
+      "is not proven by",
+    );
   });
 
   it.each([

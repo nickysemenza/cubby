@@ -6,46 +6,120 @@ import {
   mailLinkTargets,
 } from "./mail-order-proof";
 const id = "SYN-1001";
-const body = "Reference · SYN-1001";
-const original = {
-  preheader: "Your purchase SYN-1001 is confirmed",
-  bodyText: body,
-};
-it("verifies a contiguous citation without interpreting a vendor label", () => {
-  expect(corroboratesOrderId(id, "Reference ·\nSYN-1001", original, [])).toBe(
-    true,
+type Citation = [
+  layout: string,
+  body: string | null,
+  /** What Pi quotes, when not the whole body. */
+  quote?: string | null,
+  number?: string,
+  tracking?: string,
+];
+const cite = (
+  [, body, quote = body, number = id, tracking]: Citation,
+  totalQuote: string | null = "Total $40.00",
+  order = {},
+  totalLine = totalQuote,
+) =>
+  corroboratesOrderId(
+    {
+      orderId: number,
+      currency: "USD",
+      printedGrandTotal: 40,
+      sourceReferences: {
+        orderId: quote,
+        orderedAt: null,
+        printedGrandTotal: totalQuote,
+        lines: [],
+        payments: [],
+      },
+      ...order,
+    },
+    { bodyText: body && `${body}\n${totalLine}` },
+    tracking ? [{ number: tracking, carrier: null }] : [],
   );
-  expect(corroboratesOrderId(id, id, original, [])).toBe(true);
+
+it.each<Citation>([
+  ["after a word", "Reference SYN-1001"],
+  ["alone in the quote", "Reference · SYN-1001", id],
+  ["a quote over two lines", "Reference ·\r\nSYN-1001", "Reference · SYN-1001"],
+  ["another case", "Reference syn-1001"],
+  ["a number sign", "Order #SYN-1001"],
+  ["brackets, quotes and a full stop", 'Your order ("SYN-1001").'],
+  ["a comma", "Order SYN-1001, placed today"],
+  ["a bold line in plain text", "*Order Confirmed*\n*# SYN-1001*"],
+  ["after a bold label", "*Order number: *SYN-1001"],
+  ["a table row", "Order | SYN-1001 | 2 items | $8.00"],
+  ["beside a link", "Order SYN-1001 https://shop.example/account#other"],
+  ["after a date", "Placed 12/01/2026 or later: SYN-1001"],
+  ["digits before a date", "Reference 1001 12/01/2026", undefined, "1001"],
+  ["digits before a count", "Reference 1001 2 items", undefined, "1001"],
+  [
+    "digits before a new line",
+    "Reference 1001\n2026 Synthetic Way",
+    undefined,
+    "1001",
+  ],
+])("takes a number printed as a whole word: %s", (...citation) => {
+  expect(cite(citation)).toBe(true);
 });
-it("holds missing, unrelated, split, truncated or conflicting citations", () => {
-  for (const quote of [
-    null,
-    "Reference",
-    "Reference: SYN-1001",
-    "SYN-100",
-    "SYN-1001 extra",
-  ]) {
-    expect(corroboratesOrderId(id, quote, original, [])).toBe(false);
-  }
-  for (const content of [
-    { ...original, preheader: null, snippet: body },
-    { ...original, preheader: id + "-B" },
-    { ...original, bodyText: null },
-    { ...original, bodyText: body + "-B and unrelated " + id },
-    { ...original, bodyText: "Reference · ASYN-1001" },
-  ])
-    expect(corroboratesOrderId(id, body, content, [])).toBe(false);
+
+it.each<Citation>([
+  ["no quote", "Reference SYN-1001", null],
+  ["no body", null, id],
+  ["a quote without it", "Reference SYN-1001", "Reference"],
+  ["a quote the body lacks", "Reference SYN-1001", "Receipt SYN-1001"],
+  ["a quote that goes on", "Reference SYN-1001", "SYN-1001 extra"],
+  ["a cut quote", "Reference SYN-1001", "SYN-100"],
+  ["another number later", "Order SYN-1001-B, not SYN-1001", "Order SYN-1001"],
+  ["a letter before", "Reference ASYN-1001"],
+  ["a star inside", "Reference SYN-1001*B"],
+  ["a hyphen", "Reference SYN-1001-B", "Reference SYN-1001"],
+  ["a hyphen that never breaks", "Reference SYN-1001\u2011B"],
+  ["a dot and a digit", "Reference SYN-1001.2"],
+  ["a dot and a letter", "Reference SYN-1001.B"],
+  ["a dotted prefix", "Reference AB.SYN-1001"],
+  ["a soft hyphen", "Reference SYN-1001\u00adB"],
+  ["a zero-width space", "Reference SYN-1001\u200bB"],
+  ["a zero-width no-break space", "Reference SYN-1001\ufeffB"],
+  ["a query", "https://shop.example/orders?orderId=SYN-1001&ref=1"],
+  ["a fragment", "https://shop.example/account#SYN-1001"],
+  ["an apostrophe", "https://shop.example/member's/account#SYN-1001"],
+  ["no scheme", "www.shop.example/account#SYN-1001"],
+  ["no path", "shop.example?campaign=SYN-1001"],
+  ["a mail address", "mailto:help@shop.example?subject=SYN-1001"],
+  [
+    "words around a link",
+    "Your purchase shop.example/account#SYN-1001 Thank you",
+    "Your purchase SYN-1001",
+  ],
+  ["a tracking number", "Parcel SYN-1001", undefined, id, "SYN1001"],
+  [
+    "a part of one on its own line",
+    "Parcel\n9012",
+    undefined,
+    "9012",
+    "1234 5678 9012",
+  ],
+  ["a carrier's format", "1Z999AA10000000001", undefined, "1Z999AA10000000001"],
+])("holds a number that is missing or part of another: %s", (...citation) => {
+  expect(cite(citation)).toBe(false);
 });
-it("keeps observed and recognizable tracking numbers out of order identity", () => {
-  expect(
-    corroboratesOrderId(id, id, original, [
-      { number: "SYN1001", carrier: null },
-    ]),
-  ).toBe(false);
-  const ups = "1Z999AA10000000001";
-  expect(
-    corroboratesOrderId(ups, ups, { preheader: ups, bodyText: ups }, []),
-  ).toBe(false);
+
+it.each<[string, string | null, boolean, object?, string?]>([
+  ["its own amount", "Total $40.00", true],
+  ["its own amount twice", "Total $40.00 USD 40.00", true],
+  ["no quote", null, false],
+  ["no amount", "Order total", false],
+  ["another amount", "Total $45.00", false],
+  ["a longer amount", "Total $1,240.00", false],
+  ["two amounts", "Subtotal $40.00 Total $45.00", false],
+  ["no total", "Total $40.00", false, { printedGrandTotal: null }],
+  ["no currency", "Total $40.00", false, { currency: null }],
+  ["a cut amount", "40.00", false, {}, "Total $1,240.00"],
+  ["a cut amount", "$40.00", false, {}, "Total CA$40.00"],
+  ["a line of preview text", "Total $40.00", false, {}, "Thank you"],
+])("checks the total's quote: %s", (_, quote, taken, order, line) => {
+  expect(cite(["", "Reference SYN-1001"], quote, order, line)).toBe(taken);
 });
 
 it("derives targets from live links, unique sender orders and parcel evidence only", () => {

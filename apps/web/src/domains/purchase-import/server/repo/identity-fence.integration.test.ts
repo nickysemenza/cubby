@@ -486,6 +486,7 @@ describe("member prepare and commit identity fences", () => {
           messageId: key,
           checksum: checksum("d"),
           sender,
+          orderKeys: [key.toUpperCase()],
         });
         if (!sender?.includes("@")) {
           const [row] = await getDb(ctx.db)

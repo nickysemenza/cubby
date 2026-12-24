@@ -169,6 +169,7 @@ describe("Mail import source admission", () => {
       threadId?: string;
       headers?: Record<string, string>;
       sender?: string;
+      orderKeys?: string[];
     } = {},
   ) {
     return retainedMailFixture(ctx.db, {
@@ -178,6 +179,7 @@ describe("Mail import source admission", () => {
       threadId: overrides.threadId,
       checksum: await sha256Hex(`${messageId}:${body}`),
       sender: overrides.sender ?? "orders@kettle.example.test",
+      orderKeys: overrides.orderKeys,
       content: {
         snippet: null,
         bodyText: body,
@@ -544,6 +546,7 @@ describe("Mail import source admission", () => {
         `Order ${orderId} Synthetic kettle USD 24.00`,
         {
           sender,
+          orderKeys: [orderId],
           headers: {
             from: sender,
             to: recipient!.email,

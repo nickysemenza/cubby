@@ -296,6 +296,8 @@ export async function retainedMailFixture(
     threadId?: RetainedMail["threadId"];
     historyId?: RetainedMail["historyId"];
     classificationVersion?: string;
+    /** The order numbers Cubby's index found. Absent: it never read the mail. */
+    orderKeys?: string[];
   },
 ) {
   const sender =
@@ -362,6 +364,10 @@ export async function retainedMailFixture(
     classificationVersion: input.classificationVersion ?? "synthetic-v1",
     status: "pending",
     orderMailId: mail.id,
+    ...(input.orderKeys && {
+      orderKeys: input.orderKeys,
+      mailKeysChecksum: mail.rawChecksum,
+    }),
   });
   const [retained] = await readRetainedMail(db, {
     ledgerPartyIds: [input.ledgerPartyId],
