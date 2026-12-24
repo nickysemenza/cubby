@@ -36,6 +36,7 @@ import {
   loadDataQualities,
   loadPageDataQualities,
 } from "~/server/generic/data-quality/repo/hydrate";
+import { currentPageReferenceShortcodes } from "~/server/generic/derived/repo/assignment-read";
 import {
   loadStoredDerived,
   loadStoredFieldProjections,
@@ -231,6 +232,11 @@ export type ListReadOptions<Row> = {
 const sourceRecord = z.record(z.string(), z.unknown());
 const nullableString = z.string().nullable();
 
+function parseNullableString(value: unknown): string | null {
+  if (value === null || typeof value === "string") return value;
+  return nullableString.parse(value);
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -261,8 +267,8 @@ function projectDateRanges(
     if (!Object.hasOwn(source, start) || !Object.hasOwn(source, end))
       throw new Error(`Requested date columns were not loaded: ${key}`);
     output[key] = dateRangeFromDates(
-      nullableString.parse(source[start]),
-      nullableString.parse(source[end]),
+      parseNullableString(source[start]),
+      parseNullableString(source[end]),
     );
   }
   return output;
@@ -891,7 +897,7 @@ export function listReadPlan<Row>(
       if (entry.wantEmoji) bucket.needsEmoji = true;
       links[entry.index] = bucket.map;
       for (const { source } of sources) {
-        const raw = nullableString.parse(source[entry.key]);
+        const raw = parseNullableString(source[entry.key]);
         if (raw !== null) bucket.idSet.add(raw);
       }
     }
@@ -918,7 +924,7 @@ export function listReadPlan<Row>(
           result[key] = schema.shape[key].parse(source[key]);
         continue;
       }
-      const raw = nullableString.parse(source[key]);
+      const raw = parseNullableString(source[key]);
       const linked = raw === null ? undefined : links[index]?.get(raw);
       if (!linked && raw !== null && instruction.missing === "error")
         throw new Error(`Missing required list reference: ${entity}.${key}`);
@@ -1056,6 +1062,33 @@ export function listReadPlan<Row>(
         (bucket) => bucket.ids.length > 0,
       );
       const runBounded = <V>(fn: () => Promise<V>) => early.limiter.run(fn);
+      let nonViaLookupPromise: Promise<void> | undefined;
+      if (hasNonViaIds) {
+        nonViaLookupPromise = runBounded(() =>
+          lookupReferenceBuckets(db, nonViaBuckets),
+        );
+        const shortcodeBridge = currentPageReferenceShortcodes();
+        if (shortcodeBridge) {
+          const claimedIds: string[] = [];
+          for (const bucket of nonViaBuckets) {
+            for (const id of bucket.ids) claimedIds.push(id);
+          }
+          const resolvedCodes = nonViaLookupPromise.then(() => {
+            const map = new Map<string, string>();
+            for (const bucket of nonViaBuckets) {
+              for (const [id, value] of bucket.map) {
+                map.set(id, value.id);
+              }
+            }
+            return map;
+          });
+          resolvedCodes.catch(() => {
+            // SILENT: `plan.read` awaits `nonViaLookupPromise` and surfaces any rejection;
+            // this handler only prevents an unhandled rejection if no assignment reader awaits `resolvedCodes`.
+          });
+          shortcodeBridge.claim(claimedIds, resolvedCodes);
+        }
+      }
       let qualities: Map<string, DataQuality> | undefined;
       let media: EntityDisplayMedia | EntityDisplayCovers | undefined;
       try {
@@ -1073,9 +1106,7 @@ export function listReadPlan<Row>(
               })
             : undefined,
           early.media,
-          hasNonViaIds
-            ? runBounded(() => lookupReferenceBuckets(db, nonViaBuckets))
-            : undefined,
+          nonViaLookupPromise,
           viaLookups.length > 0
             ? (async () => {
                 // Materialize only demanded to-one relation UUIDs; public values

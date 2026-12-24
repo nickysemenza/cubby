@@ -1,0 +1,529 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "47c1c3d2-9ebc-4ad8-a98f-24fb7a410dfd",
+  "prevIds": [
+    "3c6ef6cd-b9f5-4580-b488-8befe28bd8f0"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Email",
+        "Email_resolvedTracking_receivedAt_live_idx"
+      ],
+      "writes": [
+        "s|idx|public.Email_resolvedTracking_receivedAt_live_idx",
+        "n|idx|public.Email_resolvedTracking_receivedAt_live_idx",
+        "e|idx|public.Email_resolvedTracking_receivedAt_live_idx",
+        "n|rel|public.Email_resolvedTracking_receivedAt_live_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Email",
+        "n|sch|public",
+        "n|col|public.Email.receivedAt"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "AuditLog",
+        "AuditLog_runId_idx"
+      ],
+      "writes": [
+        "s|idx|public.AuditLog_runId_idx",
+        "n|idx|public.AuditLog_runId_idx",
+        "e|idx|public.AuditLog_runId_idx",
+        "n|rel|public.AuditLog_runId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.AuditLog",
+        "n|sch|public",
+        "n|col|public.AuditLog.runId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "AuditLog",
+        "AuditLog_userId_idx"
+      ],
+      "writes": [
+        "s|idx|public.AuditLog_userId_idx",
+        "n|idx|public.AuditLog_userId_idx",
+        "e|idx|public.AuditLog_userId_idx",
+        "n|rel|public.AuditLog_userId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.AuditLog",
+        "n|sch|public",
+        "n|col|public.AuditLog.userId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "AuditLog",
+        "AuditLog_deviceId_idx"
+      ],
+      "writes": [
+        "s|idx|public.AuditLog_deviceId_idx",
+        "n|idx|public.AuditLog_deviceId_idx",
+        "e|idx|public.AuditLog_deviceId_idx",
+        "n|rel|public.AuditLog_deviceId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.AuditLog",
+        "n|sch|public",
+        "n|col|public.AuditLog.deviceId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "AuditLog",
+        "AuditLog_entityId_idx"
+      ],
+      "writes": [
+        "s|idx|public.AuditLog_entityId_idx",
+        "n|idx|public.AuditLog_entityId_idx",
+        "e|idx|public.AuditLog_entityId_idx",
+        "n|rel|public.AuditLog_entityId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.AuditLog",
+        "n|sch|public",
+        "n|col|public.AuditLog.entityId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "MailHandlingReceipt",
+        "MailHandlingReceipt_emailId_idx"
+      ],
+      "writes": [
+        "s|idx|public.MailHandlingReceipt_emailId_idx",
+        "n|idx|public.MailHandlingReceipt_emailId_idx",
+        "e|idx|public.MailHandlingReceipt_emailId_idx",
+        "n|rel|public.MailHandlingReceipt_emailId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.MailHandlingReceipt",
+        "n|sch|public",
+        "n|col|public.MailHandlingReceipt.emailId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ImportPreparedOrder",
+        "ImportPreparedOrder_primaryDocumentImageId_idx"
+      ],
+      "writes": [
+        "s|idx|public.ImportPreparedOrder_primaryDocumentImageId_idx",
+        "n|idx|public.ImportPreparedOrder_primaryDocumentImageId_idx",
+        "e|idx|public.ImportPreparedOrder_primaryDocumentImageId_idx",
+        "n|rel|public.ImportPreparedOrder_primaryDocumentImageId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ImportPreparedOrder",
+        "n|sch|public",
+        "n|col|public.ImportPreparedOrder.primaryDocumentImageId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ImportPreparedOrder",
+        "ImportPreparedOrder_screenshotImageId_idx"
+      ],
+      "writes": [
+        "s|idx|public.ImportPreparedOrder_screenshotImageId_idx",
+        "n|idx|public.ImportPreparedOrder_screenshotImageId_idx",
+        "e|idx|public.ImportPreparedOrder_screenshotImageId_idx",
+        "n|rel|public.ImportPreparedOrder_screenshotImageId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ImportPreparedOrder",
+        "n|sch|public",
+        "n|col|public.ImportPreparedOrder.screenshotImageId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "SourceOrderObservation",
+        "SourceOrderObservation_primaryDocumentImageId_idx"
+      ],
+      "writes": [
+        "s|idx|public.SourceOrderObservation_primaryDocumentImageId_idx",
+        "n|idx|public.SourceOrderObservation_primaryDocumentImageId_idx",
+        "e|idx|public.SourceOrderObservation_primaryDocumentImageId_idx",
+        "n|rel|public.SourceOrderObservation_primaryDocumentImageId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.SourceOrderObservation",
+        "n|sch|public",
+        "n|col|public.SourceOrderObservation.primaryDocumentImageId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "SourceOrderObservation",
+        "SourceOrderObservation_screenshotImageId_idx"
+      ],
+      "writes": [
+        "s|idx|public.SourceOrderObservation_screenshotImageId_idx",
+        "n|idx|public.SourceOrderObservation_screenshotImageId_idx",
+        "e|idx|public.SourceOrderObservation_screenshotImageId_idx",
+        "n|rel|public.SourceOrderObservation_screenshotImageId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.SourceOrderObservation",
+        "n|sch|public",
+        "n|col|public.SourceOrderObservation.screenshotImageId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "OrderMailAttachment",
+        "OrderMailAttachment_imageId_idx"
+      ],
+      "writes": [
+        "s|idx|public.OrderMailAttachment_imageId_idx",
+        "n|idx|public.OrderMailAttachment_imageId_idx",
+        "e|idx|public.OrderMailAttachment_imageId_idx",
+        "n|rel|public.OrderMailAttachment_imageId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.OrderMailAttachment",
+        "n|sch|public",
+        "n|col|public.OrderMailAttachment.imageId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "EntityImagePreference",
+        "EntityImagePreference_coverImageId_idx"
+      ],
+      "writes": [
+        "s|idx|public.EntityImagePreference_coverImageId_idx",
+        "n|idx|public.EntityImagePreference_coverImageId_idx",
+        "e|idx|public.EntityImagePreference_coverImageId_idx",
+        "n|rel|public.EntityImagePreference_coverImageId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.EntityImagePreference",
+        "n|sch|public",
+        "n|col|public.EntityImagePreference.coverImageId"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Email",
+        "name": "Email_resolvedTracking_receivedAt_live_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "receivedAt",
+            "isExpression": false,
+            "asc": false,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"deletedAt\" IS NULL AND \"structuredSignals\" ? 'resolvedTracking'",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "AuditLog",
+        "name": "AuditLog_runId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "runId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "AuditLog",
+        "name": "AuditLog_userId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "userId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "AuditLog",
+        "name": "AuditLog_deviceId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "deviceId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "AuditLog",
+        "name": "AuditLog_entityId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "entityId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "MailHandlingReceipt",
+        "name": "MailHandlingReceipt_emailId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "emailId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ImportPreparedOrder",
+        "name": "ImportPreparedOrder_primaryDocumentImageId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "primaryDocumentImageId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ImportPreparedOrder",
+        "name": "ImportPreparedOrder_screenshotImageId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "screenshotImageId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceOrderObservation",
+        "name": "SourceOrderObservation_primaryDocumentImageId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "primaryDocumentImageId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceOrderObservation",
+        "name": "SourceOrderObservation_screenshotImageId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "screenshotImageId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OrderMailAttachment",
+        "name": "OrderMailAttachment_imageId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "imageId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityImagePreference",
+        "name": "EntityImagePreference_coverImageId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "coverImageId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

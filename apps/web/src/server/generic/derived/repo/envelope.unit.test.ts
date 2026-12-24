@@ -1,6 +1,7 @@
 import { dataQuality } from "@cubby/schemas/data-quality";
 import { withFieldEnvelopes } from "@cubby/schemas/field-envelope";
-import { describe, expect, it } from "vite-plus/test";
+import { fieldResolutionsSchema } from "@cubby/schemas/field-resolution";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
@@ -750,5 +751,82 @@ describe("canonical field reads", () => {
       },
     );
     expect(missing.fields.sourcePurchaseId.result).toEqual({ kind: "missing" });
+  });
+
+  it("parses fieldResolutions at most once per row and resolves distinct stored/effective own value shapes", () => {
+    const parseSpy = vi.spyOn(fieldResolutionsSchema, "parse");
+    try {
+      const schema = withFieldEnvelopes(
+        z.object({
+          id: z.string(),
+          brandId: z.string().nullable(),
+          locations: z.array(z.object({ id: z.string(), name: z.string() })),
+        }),
+        {
+          brandId: z.string().nullable(),
+          locations: z.array(z.string()),
+        },
+      );
+
+      // Absent fieldResolutions: zero fieldResolutionsSchema.parse calls.
+      const withoutResolutions = publicFieldEnvelopeRow(
+        schema,
+        "project",
+        {
+          id: "PRJ-EXAMPLE",
+          brandId: "BRD-4K7M",
+          locations: [{ id: "LOC-4K7M", name: "Garage" }],
+        },
+        {
+          raw: { brandId: "BRD-4K7M", locations: ["LOC-4K7M"] },
+          stored: new Map(),
+        },
+      );
+      expect(parseSpy).not.toHaveBeenCalled();
+      expect(withoutResolutions.fields.brandId.result).toMatchObject({
+        kind: "live",
+        decision: { outcome: { kind: "value", value: "BRD-4K7M" } },
+      });
+      // Stored string[] differs from effective object[] -> falls back to row.locations.
+      expect(withoutResolutions.fields.locations.result).toMatchObject({
+        kind: "live",
+        decision: {
+          outcome: {
+            kind: "value",
+            value: [{ id: "LOC-4K7M", name: "Garage" }],
+          },
+        },
+      });
+
+      // Present fieldResolutions: parsed exactly once and shared with buildFieldEnvelopeRow.
+      publicFieldEnvelopeRow(
+        schema,
+        "project",
+        {
+          id: "PRJ-EXAMPLE",
+          brandId: "BRD-4K7M",
+          locations: [{ id: "LOC-4K7M", name: "Garage" }],
+          fieldResolutions: {
+            locations: {
+              mode: "explicit",
+              storedValue: ["LOC-4K7M"],
+              value: [{ id: "LOC-4K7M", name: "Garage" }],
+              fallbackValue: [],
+              source: "Own",
+              sourceEntity: null,
+              matchesFallback: false,
+              canReset: true,
+            },
+          },
+        },
+        {
+          raw: { brandId: "BRD-4K7M", locations: ["LOC-4K7M"] },
+          stored: new Map(),
+        },
+      );
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      parseSpy.mockRestore();
+    }
   });
 });

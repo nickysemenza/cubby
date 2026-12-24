@@ -12,15 +12,17 @@ import type {
   ProjectId,
 } from "@cubby/schemas/identifiers";
 import { contributionRole, ledgerPartyKind } from "@cubby/schemas/ledger-party";
+import { productCategoryFeature } from "@cubby/schemas/product-category-fields";
 import { purchaseLifecycleDisposition } from "@cubby/schemas/purchase-fields";
 import { and, gte, isNotNull, lte, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import { expenseDerivedCostsSql } from "~/domains/expense/server/repo/expense-derived-read";
-import { effectiveExpenseProjectSql } from "~/domains/expense/server/repo/expense-inheritance";
 import { paymentFundingPartySql } from "~/domains/financial-account/server/repo/funding-sql";
 import { purchaseRowSql } from "~/domains/financial-transaction/server/repo/settlement-conflicts";
 import { purchasePurchasersSql } from "~/domains/purchase/server/repo/purchase-purchaser";
+import { chainValueSql } from "~/server/db/computed/declared-chain";
+import { effectiveFieldMatchingRowsSql } from "~/server/db/computed/effective-field";
 import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
@@ -71,6 +73,8 @@ export type ExpenseAllocationRow = {
 
 export type ExpenseAllocationScope = {
   expenseIds?: readonly ExpenseId[];
+  /** Optional SQL subquery yielding `id` rows for same-statement MVCC scoping. */
+  expenseIdsSql?: SQL;
   /**
    * Also return every Expense sharing a Purchase with `expenseIds`. This widens
    * the output only: Purchase-wide evidence (`not_charged`, refund pairing) is
@@ -89,16 +93,36 @@ const scopeCondition = (
 ): SQL =>
   and(
     notDeleted(expense),
-    scope.expenseIds
+    scope.expenseIdsSql
       ? scope.expandPurchaseSiblings
-        ? sql`(${expense.id} = ANY(${uuidArrayParam(scope.expenseIds)}) OR ${expense.purchaseId} IN (SELECT DISTINCT target."purchaseId" FROM "Expense" target WHERE target.id = ANY(${uuidArrayParam(scope.expenseIds)}) AND target."purchaseId" IS NOT NULL))`
-        : sql`${expense.id} = ANY(${uuidArrayParam(scope.expenseIds)})`
-      : undefined,
+        ? sql`(${expense.id} IN (${scope.expenseIdsSql}) OR ${expense.purchaseId} IN (SELECT DISTINCT target."purchaseId" FROM "Expense" target WHERE target.id IN (${scope.expenseIdsSql}) AND target."purchaseId" IS NOT NULL))`
+        : sql`${expense.id} IN (${scope.expenseIdsSql})`
+      : scope.expenseIds
+        ? scope.expandPurchaseSiblings
+          ? sql`(${expense.id} = ANY(${uuidArrayParam(scope.expenseIds)}) OR ${expense.purchaseId} IN (SELECT DISTINCT target."purchaseId" FROM "Expense" target WHERE target.id = ANY(${uuidArrayParam(scope.expenseIds)}) AND target."purchaseId" IS NOT NULL))`
+          : sql`${expense.id} = ANY(${uuidArrayParam(scope.expenseIds)})`
+        : undefined,
     scope.since ? gte(expense.date, scope.since) : undefined,
     scope.asOf ? lte(expense.date, scope.asOf) : undefined,
     scope.includeFuture ? undefined : actualExpense(),
     includeUnpriced ? undefined : isNotNull(expense.cost),
   ) ?? sql`true`;
+
+const foodProductCategoryIdsSql = (): SQL => {
+  const foodFeature = sqlEnumConstant(
+    productCategoryFeature,
+    productCategoryFeature.enum.food,
+  );
+  const rows = effectiveFieldMatchingRowsSql(
+    "productCategory",
+    "feature",
+    (value) => sql`${value} = ${foodFeature}`,
+  );
+  if (rows === null) {
+    throw new Error("productCategory.feature no longer inherits by hierarchy");
+  }
+  return rows;
+};
 
 /**
  * Choose canonical source weights for each scoped Expense and role.
@@ -107,7 +131,10 @@ const scopeCondition = (
  */
 export const expenseAllocationSeedsSql = (
   scope: ExpenseAllocationScope,
-  { includeUnpriced = false }: { includeUnpriced?: boolean } = {},
+  {
+    includeUnpriced = false,
+    includeProjectId = true,
+  }: { includeUnpriced?: boolean; includeProjectId?: boolean } = {},
 ): SQL => {
   const accountOwner = alias(ledgerParty, "account_owner");
   const nullableParty = alias(ledgerParty, "p");
@@ -139,6 +166,10 @@ export const expenseAllocationSeedsSql = (
     expenseEconomicRoleSchema,
     expenseEconomicRoleSchema.enum.vendor,
   );
+  const linePrincipal = sqlEnumConstant(
+    expenseLineKindSchema,
+    expenseLineKindSchema.enum.principal,
+  );
   const lineDiscount = sqlEnumConstant(
     expenseLineKindSchema,
     expenseLineKindSchema.enum.discount,
@@ -165,12 +196,55 @@ export const expenseAllocationSeedsSql = (
     basis.enum.assumed_household,
   );
   const basisUnknown = sqlEnumConstant(basis, basis.enum.unknown);
+  const resolveEffectiveProject =
+    includeProjectId && !includeUnpriced && !scope.projectIds;
+  const effectiveProjectCtes = resolveEffectiveProject
+    ? sql`live_projects AS MATERIALIZED (
+      SELECT id, shortcode
+      FROM "Project"
+      WHERE ${notDeleted("Project")}
+    ), food_product_categories AS MATERIALIZED (
+      SELECT DISTINCT id
+      FROM (${foodProductCategoryIdsSql()}) fc
+    ), household_food_project AS MATERIALIZED (
+      SELECT id
+      FROM live_projects
+      WHERE shortcode = 'PRJ-HSHD'
+      LIMIT 1
+    ), `
+    : sql``;
+  const effectiveProjectExpr = resolveEffectiveProject
+    ? sql`CASE
+        WHEN ${expense.lineKind} <> ${linePrincipal} THEN NULL::uuid
+        ELSE ${chainValueSql("expense", "projectId", {
+          override: { value: sql`explicit_project.id` },
+          purchase: { value: sql`purchase_project.id` },
+          householdFood: {
+            value: sql`CASE WHEN food_cat.id IS NOT NULL THEN (SELECT id FROM household_food_project) END`,
+          },
+        })}
+      END`
+    : !includeProjectId || includeUnpriced
+      ? sql`NULL::uuid`
+      : sql`derived_cost."projectId"`;
+  const effectiveProjectJoins = resolveEffectiveProject
+    ? sql`LEFT JOIN live_projects explicit_project
+        ON explicit_project.id = ${expense.projectId}
+      LEFT JOIN ${purchase} eff_purchase
+        ON eff_purchase.id = ${expense.purchaseId} AND ${notDeleted("eff_purchase")}
+      LEFT JOIN live_projects purchase_project
+        ON purchase_project.id = eff_purchase."defaultProjectId"
+      LEFT JOIN "Product" eff_product
+        ON eff_product.id = ${expense.productId} AND ${notDeleted("eff_product")}
+      LEFT JOIN food_product_categories food_cat
+        ON food_cat.id = eff_product."categoryId"`
+    : sql``;
   return sql`
-    WITH scoped_expense AS (
+    WITH ${effectiveProjectCtes}scoped_expense AS MATERIALIZED (
       SELECT
         ${expense.id} AS "expenseId",
         ${expense.shortcode} AS "expenseShortcode",
-        ${includeUnpriced ? sql`NULL::uuid` : scope.projectIds ? sql`derived_cost."projectId"` : effectiveExpenseProjectSql()} AS "projectId",
+        ${effectiveProjectExpr} AS "projectId",
         ${expense.purchaseId} AS "purchaseId",
         ${expense.date} AS expense_date,
         ${expense.future} AS future,
@@ -180,6 +254,7 @@ export const expenseAllocationSeedsSql = (
         ${scope.projectIds ? sql`derived_cost."costCents"` : sql`${expense.cost}`} AS cost_cents
       FROM ${expense}
       ${scope.projectIds ? sql`JOIN (${expenseDerivedCostsSql({ projectIds: scope.projectIds }, scope.expenseIds)}) derived_cost ON derived_cost."expenseId" = ${expense.id}` : sql``}
+      ${effectiveProjectJoins}
       WHERE ${scopeCondition(scope, includeUnpriced)}
     ), roles(role) AS (
       VALUES (${roleBeneficiary}::text), (${roleFunder}::text)

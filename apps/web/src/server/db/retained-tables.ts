@@ -617,6 +617,7 @@ export const mailHandlingReceipt = pgTable(
       sql`(${table.receipt} ->> 'handledAt')`,
       table.id,
     ),
+    index("MailHandlingReceipt_emailId_idx").on(table.emailId),
   ],
 );
 
@@ -759,6 +760,10 @@ export const auditLog = pgTable(
       table.entityId,
       table.createdAt.desc(),
     ),
+    index("AuditLog_runId_idx").on(table.runId),
+    index("AuditLog_userId_idx").on(table.userId),
+    index("AuditLog_deviceId_idx").on(table.deviceId),
+    index("AuditLog_entityId_idx").on(table.entityId),
   ],
 );
 

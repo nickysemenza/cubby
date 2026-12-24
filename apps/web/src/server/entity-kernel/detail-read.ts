@@ -25,7 +25,7 @@ import {
 } from "~/server/generic/derived/repo/public-read";
 import { detailBreadcrumb } from "~/server/generic/entity-detail/repo/detail-breadcrumb";
 import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
-import { validateListReadRows } from "~/server/generic/list/repo/list-read-schema";
+import { selectListReadFields } from "~/server/generic/list/repo/list-read-schema";
 
 import type {
   EntityBindingSchemas,
@@ -124,11 +124,41 @@ export function defineEntityGet<
         item: null,
       };
     }
-    const record = binding.schemas.repositoryDetail.parse(found.row);
-    if (typeof record !== "object" || record === null) {
+    // `binding.repository.read` already validated each projected field through
+    // `list-projection.ts`, and `publicFieldEnvelopeRows` validates the full
+    // outward boundary against `binding.schemas.detail`. Project only top-level
+    // keys declared on `repositoryDetail` so list-only columns (e.g. Product's
+    // `unitPrice`) are stripped identically to `repositoryDetail.parse` without
+    // re-validating every nested field value.
+    const rawRecord = found.row;
+    if (
+      typeof rawRecord !== "object" ||
+      rawRecord === null ||
+      Array.isArray(rawRecord)
+    ) {
       throw new Error(
         `Entity ${binding.entity} detail read returned a non-object record`,
       );
+    }
+    let record: Record<string, unknown>;
+    if (binding.schemas.repositoryDetail instanceof z.ZodObject) {
+      const source = rawRecord as Record<string, unknown>;
+      record = {};
+      for (const key of Object.keys(binding.schemas.repositoryDetail.shape)) {
+        if (Object.hasOwn(source, key)) record[key] = source[key];
+      }
+    } else {
+      const parsed = binding.schemas.repositoryDetail.parse(rawRecord);
+      if (
+        typeof parsed !== "object" ||
+        parsed === null ||
+        Array.isArray(parsed)
+      ) {
+        throw new Error(
+          `Entity ${binding.entity} detail read returned a non-object record`,
+        );
+      }
+      record = parsed as Record<string, unknown>;
     }
     // The breadcrumb reads reference and placement fields, which media and field
     // envelopes never change, so start it immediately and overlap it with both
@@ -230,11 +260,16 @@ export async function getEntityFields(
     : emojiField && projection.includes(emojiField)
       ? await withRecordEmoji(context.db, binding.entity, [found.row])
       : [found.row];
-  const selected = validateListReadRows(
-    binding.repository.scaffold.readSchema,
-    rows,
-    fields,
-  );
+  // Ensure every non-omittable requested field was loaded without re-parsing
+  // fields that `list-projection.ts` already parsed and `publicFieldEnvelopeRows`
+  // validates against `selectedSchema` immediately below.
+  const readSchema = binding.repository.scaffold.readSchema;
+  for (const row of rows) {
+    const required = fields.filter(
+      (field) => !readSchema.omittable.has(field) || Object.hasOwn(row, field),
+    );
+    selectListReadFields(row, required);
+  }
   const selectedSchema = selectedFieldEnvelopeSchema(
     binding.schemas.detail,
     fields,
@@ -243,7 +278,7 @@ export async function getEntityFields(
     db: context.db,
     entity: binding.entity,
     schema: selectedSchema,
-    rows: selected,
+    rows,
     contexts: found.fieldReads,
   });
   return {

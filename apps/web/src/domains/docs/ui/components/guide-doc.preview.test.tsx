@@ -1,30 +1,18 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import journey from "cubby/guide/product-identity-journey.md?raw";
-import { Suspense } from "react";
-import { afterEach, expect, it, vi } from "vite-plus/test";
+import { compileGuideMarkdown } from "tooling/vite/compile-guide-markdown";
+import { expect, it } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 import { GuideDoc } from "./guide-doc";
 
-afterEach(() => vi.unstubAllGlobals());
-
 it("renders the journey diagrams without clipping node labels", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn().mockResolvedValue({ ok: true, text: async () => journey }),
+  const segments = await compileGuideMarkdown(
+    journey,
+    "product-identity-journey.md",
   );
 
-  render(
-    <QueryClientProvider client={new QueryClient()}>
-      <Suspense>
-        <GuideDoc
-          sourcePath="product-identity-journey.md"
-          sourceUrl="/assets/product-identity-journey.md"
-        />
-      </Suspense>
-    </QueryClientProvider>,
-  );
+  render(<GuideDoc segments={segments} />);
 
   await waitFor(() =>
     expect(

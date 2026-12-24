@@ -305,24 +305,26 @@ let runPage: RunPage | undefined;
 let agentTab: number | undefined;
 
 // Once a member visits the tab, returning to another tab never hands it back.
-chrome.tabs.onActivated.addListener(({ tabId }) => {
-  activatedDuringRecovery?.add(tabId);
-  const evidence = evidenceTabs.get(tabId);
-  if (evidence) {
-    evidence.owned = false;
-    void chrome.storage.session
-      .remove(evidenceTabKey(evidence.slot))
-      .catch(() => {});
-  }
-  if (agentTab !== tabId) return;
-  agentTab = undefined;
-  void navigator.locks.request(RUNNER_LOCK, async () => {
-    if (runPage?.tabId === tabId) {
-      runPage = undefined;
-      await writeRunnerSession(null);
+if (typeof chrome !== "undefined" && chrome.tabs?.onActivated) {
+  chrome.tabs.onActivated.addListener(({ tabId }) => {
+    activatedDuringRecovery?.add(tabId);
+    const evidence = evidenceTabs.get(tabId);
+    if (evidence) {
+      evidence.owned = false;
+      void chrome.storage.session
+        .remove(evidenceTabKey(evidence.slot))
+        .catch(() => {});
     }
+    if (agentTab !== tabId) return;
+    agentTab = undefined;
+    void navigator.locks.request(RUNNER_LOCK, async () => {
+      if (runPage?.tabId === tabId) {
+        runPage = undefined;
+        await writeRunnerSession(null);
+      }
+    });
   });
-});
+}
 
 async function currentDocument(tabId: number) {
   const [frame] = await chrome.scripting
@@ -2498,6 +2500,30 @@ function evidencePoll(
   };
 }
 
+/** Full fallback poll interval while the command doorbell WebSocket is healthy. */
+export const DOORBELL_FALLBACK_POLL_MS = 15 * 60_000;
+
+export const lastCommandPollKey = (grantId: string) =>
+  `lastCommandPoll:${grantId}`;
+
+/**
+ * Skip idle 1-minute `TASKS_ALARM` `commands/next` polls while the WebSocket
+ * doorbell is connected and healthy, keeping a 15-minute full fallback poll so
+ * evidence discovery and missed wakes still run reliably.
+ */
+export function shouldPollCommandsOnTasksAlarm(input: {
+  doorbellHealthy: boolean;
+  lastCommandPollAt: number | null;
+  nowMs?: number;
+  fallbackIntervalMs?: number;
+}): boolean {
+  if (!input.doorbellHealthy) return true;
+  if (input.lastCommandPollAt === null) return true;
+  const nowMs = input.nowMs ?? Date.now();
+  const intervalMs = input.fallbackIntervalMs ?? DOORBELL_FALLBACK_POLL_MS;
+  return nowMs - input.lastCommandPollAt >= intervalMs;
+}
+
 /**
  * Poll and run pending Pi commands under the interactive lock. Evidence
  * uses its own slots, so independent observations can continue while Pi
@@ -2584,6 +2610,11 @@ export async function runAgentCommands(
             },
           ).catch(() => null);
           if (!res?.ok) return;
+          if (poll === "normal" && !selectedEvidence) {
+            await chrome.storage.local.set({
+              [lastCommandPollKey(grantId)]: Date.now(),
+            });
+          }
           if (res.body.command) {
             if (selectedEvidence) return;
             const { runShortcode, target } = res.body.command;

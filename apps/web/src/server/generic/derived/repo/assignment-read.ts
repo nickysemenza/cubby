@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
 import {
   entityFieldModels,
   entityFieldAssignmentKeys,
@@ -68,6 +70,63 @@ function preloadedReferenceShortcode(
   return parsed?.type === targetEntity ? parsed.shortcode : null;
 }
 
+/**
+ * Page-scoped bridge allowing `list-projection.ts` to share UUID→shortcode
+ * mappings already resolved by `lookupReferenceBuckets` with concurrent
+ * `loadCurrentAssignmentFacts` runs inside `withPageFields`.
+ */
+export type PageReferenceShortcodeBridge = {
+  claim(
+    ids: readonly string[],
+    resolved: Promise<ReadonlyMap<string, string>>,
+  ): void;
+  waitFor(ids: ReadonlySet<string>): Promise<ReadonlyMap<string, string>>;
+};
+
+const pageReferenceShortcodes =
+  new AsyncLocalStorage<PageReferenceShortcodeBridge>();
+
+export function createPageReferenceShortcodeBridge(): PageReferenceShortcodeBridge {
+  const claimed = new Map<string, Promise<ReadonlyMap<string, string>>>();
+  return {
+    claim(ids, resolved) {
+      for (const id of ids) {
+        if (!claimed.has(id)) claimed.set(id, resolved);
+      }
+    },
+    async waitFor(ids) {
+      if (claimed.size === 0 || ids.size === 0) return new Map();
+      const pending = new Set<Promise<ReadonlyMap<string, string>>>();
+      for (const id of ids) {
+        const batch = claimed.get(id);
+        if (batch) pending.add(batch);
+      }
+      if (pending.size === 0) return new Map();
+      const maps = await Promise.all(pending);
+      const merged = new Map<string, string>();
+      for (const map of maps) {
+        for (const [id, shortcode] of map) {
+          if (ids.has(id)) merged.set(id, shortcode);
+        }
+      }
+      return merged;
+    },
+  };
+}
+
+export function withPageReferenceShortcodes<T>(
+  bridge: PageReferenceShortcodeBridge,
+  fn: () => T,
+): T {
+  return pageReferenceShortcodes.run(bridge, fn);
+}
+
+export function currentPageReferenceShortcodes():
+  | PageReferenceShortcodeBridge
+  | undefined {
+  return pageReferenceShortcodes.getStore();
+}
+
 /** Hydration may replace a stored value; page facts retain the assignment before that projection. */
 export async function loadCurrentAssignmentFacts(
   db: RepositoryQueryInput,
@@ -75,6 +134,7 @@ export async function loadCurrentAssignmentFacts(
   rawRows: ReadonlyMap<string, CurrentReadFacts>,
   physicalColumns: "all" | ReadonlySet<string> | undefined,
   requested?: readonly string[],
+  sharedShortcodes?: PageReferenceShortcodeBridge,
 ): Promise<ReadonlyMap<string, CurrentReadFacts>> {
   if (!rawRows.size) return new Map();
   const table = alias(SHORTCODE_TABLE[entity], "assignment_facts");
@@ -198,17 +258,26 @@ export async function loadCurrentAssignmentFacts(
     }
   }
   if (referenceIds.size) {
-    const identities = await repositoryQueries(db).execute(
-      sql`
-      SELECT ${entityIdentity.id} AS id, ${entityIdentity.shortcode} AS shortcode
-      FROM ${entityIdentity} WHERE ${entityIdentity.id} = ANY(${uuidArrayParam([...referenceIds])})`,
-      "objects",
-    );
-    const codes = new Map(
-      identityRows
-        .parse(identities)
-        .map((identity) => [identity.id, identity.shortcode]),
-    );
+    const codes = new Map<string, string>();
+    if (sharedShortcodes) {
+      for (const [id, shortcode] of await sharedShortcodes.waitFor(
+        referenceIds,
+      )) {
+        codes.set(id, shortcode);
+      }
+    }
+    const unresolvedIds = [...referenceIds].filter((id) => !codes.has(id));
+    if (unresolvedIds.length) {
+      const identities = await repositoryQueries(db).execute(
+        sql`
+        SELECT ${entityIdentity.id} AS id, ${entityIdentity.shortcode} AS shortcode
+        FROM ${entityIdentity} WHERE ${entityIdentity.id} = ANY(${uuidArrayParam(unresolvedIds)})`,
+        "objects",
+      );
+      for (const identity of identityRows.parse(identities)) {
+        codes.set(identity.id, identity.shortcode);
+      }
+    }
     const codeFor = (value: unknown, physical: boolean) => {
       const id = physical ? referenceIdSchema.parse(value) : value;
       if (typeof id !== "string" || parseShortcode(id)) return id;

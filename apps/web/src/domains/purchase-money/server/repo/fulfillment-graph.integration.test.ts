@@ -1,15 +1,24 @@
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { eq } from "drizzle-orm";
+import { parseShortcodeFor, type ShipmentId } from "@cubby/schemas/identifiers";
+import {
+  SHIPMENT_IDENTITY_PERIOD_DAYS,
+  shipmentTrackingIdentityNumber,
+} from "@cubby/schemas/shipment-fields";
+import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { expect, it } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 
 import { publishEmailLinkDecision } from "~/domains/email/server/repo/email-link-write";
+import { readEmailMailKeys } from "~/domains/purchase-import/server/repo/mail-rule-evidence";
 import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
+import { isNotificationSenderSql } from "~/domains/shipment/server/policy/carrier-notification";
+import { shipmentIdentityWindowSql } from "~/domains/shipment/server/repo/shipment-identity-sql";
 import { updateShipmentRowWithIdentity } from "~/domains/shipment/server/repo/shipment-identity-writer";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   email,
+  emailTrackingRef,
   orderMailEvent,
   shipment,
   shipmentObservation,
@@ -18,6 +27,7 @@ import {
 } from "~/server/db/schema";
 
 import {
+  carrierOnlyEmailTrackingRefBranchSql,
   findPurchaseForShopOrderViaShipment,
   resolveShipmentPurchaseFromSources,
 } from "./fulfillment-graph";
@@ -171,3 +181,490 @@ it.each([
     ).toBe(pair.matches ? purchase.id : null);
   },
 );
+
+describe("resolveCarrierOnlyPurchase EmailTrackingRef + resolvedTracking prefilter parity", () => {
+  const UPS_TRACKING = "1Z999AA10123456789";
+
+  async function legacyCandidates(
+    shipmentId: ShipmentId,
+    trackingNumber: string,
+  ): Promise<string[]> {
+    const number = shipmentTrackingIdentityNumber(trackingNumber);
+    const rows = await getDb(ctx.db).execute<{ id: string }>(sql`
+      SELECT "Email".id
+      FROM ${shipmentIdentityWindowSql(sql`${shipmentId}::uuid`)} w
+      JOIN "Email"
+        ON "Email"."receivedAt" >= ((w.last_day - ${SHIPMENT_IDENTITY_PERIOD_DAYS}::int)::timestamp
+          AT TIME ZONE 'America/Los_Angeles' AT TIME ZONE 'UTC')
+        AND "Email"."receivedAt" < ((w.first_day + ${SHIPMENT_IDENTITY_PERIOD_DAYS + 1}::int)::timestamp
+          AT TIME ZONE 'America/Los_Angeles' AT TIME ZONE 'UTC')
+      WHERE ${notDeleted("Email")}
+        AND "Email"."mailKeysChecksum" = "Email".checksum
+        AND "Email"."structuredSignals"->>'carrierFeed' IS NULL
+        AND NOT ${isNotificationSenderSql(sql`"Email"`)}
+        AND ("Email"."trackingKeys" @> jsonb_build_array(jsonb_build_object('number', ${number}::text))
+          OR "Email"."structuredSignals"->'resolvedTracking' @> jsonb_build_array(jsonb_build_object('number', ${number}::text)))
+      ORDER BY "Email".id
+    `);
+    return rows.rows.map((r) => r.id);
+  }
+
+  async function prefilteredCandidates(
+    shipmentId: ShipmentId,
+    trackingNumber: string,
+  ): Promise<string[]> {
+    const number = shipmentTrackingIdentityNumber(trackingNumber);
+    const branch = carrierOnlyEmailTrackingRefBranchSql(number);
+    expect(branch).not.toBeNull();
+    const rows = await getDb(ctx.db).execute<{ id: string }>(sql`
+      WITH shipment_window AS MATERIALIZED (
+        SELECT
+          first_day,
+          last_day,
+          ((last_day - ${SHIPMENT_IDENTITY_PERIOD_DAYS}::int)::timestamp
+            AT TIME ZONE 'America/Los_Angeles' AT TIME ZONE 'UTC') AS received_from,
+          ((first_day + ${SHIPMENT_IDENTITY_PERIOD_DAYS + 1}::int)::timestamp
+            AT TIME ZONE 'America/Los_Angeles' AT TIME ZONE 'UTC') AS received_to
+        FROM ${shipmentIdentityWindowSql(sql`${shipmentId}::uuid`)} w
+      ),
+      candidate_ids AS MATERIALIZED (
+        ${branch!}
+        UNION
+        SELECT e.id
+        FROM shipment_window w
+        JOIN "Email" e
+          ON e."receivedAt" >= w.received_from
+          AND e."receivedAt" < w.received_to
+        WHERE ${notDeleted("e")}
+          AND e."mailKeysChecksum" = e.checksum
+          AND e."structuredSignals" IS NOT NULL
+          AND e."structuredSignals" ? 'resolvedTracking'
+          AND e."structuredSignals"->'resolvedTracking' @> jsonb_build_array(jsonb_build_object('number', ${number}::text))
+      )
+      SELECT "Email".id
+      FROM candidate_ids c
+      CROSS JOIN shipment_window w
+      JOIN "Email" ON "Email".id = c.id
+      WHERE "Email"."receivedAt" >= w.received_from
+        AND "Email"."receivedAt" < w.received_to
+        AND ${notDeleted("Email")}
+        AND "Email"."mailKeysChecksum" = "Email".checksum
+        AND "Email"."structuredSignals"->>'carrierFeed' IS NULL
+        AND NOT ${isNotificationSenderSql(sql`"Email"`)}
+        AND ("Email"."trackingKeys" @> jsonb_build_array(jsonb_build_object('number', ${number}::text))
+          OR "Email"."structuredSignals"->'resolvedTracking' @> jsonb_build_array(jsonb_build_object('number', ${number}::text)))
+      ORDER BY "Email".id
+    `);
+    return rows.rows.map((r) => r.id);
+  }
+
+  async function createCarrierOnlyShipment(input: {
+    trackingNumber: string;
+    carrierName: string;
+    observedAt: Date;
+    suffix: string;
+  }) {
+    const q = getDb(ctx.db);
+    const carrier = await insert(ctx.db, "vendor", {
+      name: input.carrierName,
+    });
+    const parcel = await insert(ctx.db, "shipment", {
+      name: `Synthetic carrier parcel ${input.suffix}`,
+      purpose: "incoming",
+      carrierId: carrier.id,
+    });
+    const sourceKey = `sms_message:synthetic-carrier-${input.suffix}`;
+    const [capture] = await q
+      .insert(shipmentSourceCapture)
+      .values({
+        sourceKey,
+        checksum: "c".repeat(64),
+        actorUserId: ctx.actor.userId,
+        source: {
+          kind: "sms_message",
+          externalKey: `synthetic-sms-${input.suffix}`,
+          sender: input.carrierName,
+          sentAt: {
+            kind: "date",
+            value: input.observedAt.toISOString().slice(0, 10),
+          },
+          capturedAt: input.observedAt.toISOString(),
+          content: `Tracking number: ${input.trackingNumber}`,
+        },
+      })
+      .returning();
+    const [pkg] = await q
+      .insert(shipmentSourcePackage)
+      .values({ sourceKey, packageKey: "pkg-1", shipmentId: parcel.id })
+      .returning();
+    await q.insert(shipmentObservation).values({
+      shipmentId: parcel.id,
+      sourceCaptureId: capture!.id,
+      sourceKey,
+      sourcePackageId: pkg!.id,
+      occurrenceKey: "occ-1",
+      fingerprint: `fp-carrier-${input.suffix}`,
+      event: {
+        sourceEventKey: null,
+        kind: "in_transit",
+        time: {
+          kind: "date",
+          value: input.observedAt.toISOString().slice(0, 10),
+        },
+        timeBasis: "stated_event",
+        rawStatus: "In transit",
+        location: null,
+        carrierId: parseShortcodeFor("vendor", carrier.shortcode),
+        carrierName: input.carrierName,
+        trackingNumber: input.trackingNumber,
+      },
+      firstSeenAt: input.observedAt,
+      lastSeenAt: input.observedAt,
+    });
+    await updateShipmentRowWithIdentity(ctx.db, parcel.id, {
+      trackingNumber: input.trackingNumber,
+    });
+    return parcel;
+  }
+
+  async function createLinkedMerchantEmail(input: {
+    partyId: ReturnType<typeof insert<"ledgerParty">> extends Promise<infer T>
+      ? T extends { id: infer Id }
+        ? Id
+        : never
+      : never;
+    sellerId: ReturnType<typeof insert<"vendor">> extends Promise<infer T>
+      ? T extends { id: infer Id }
+        ? Id
+        : never
+      : never;
+    orderId: string;
+    messageSuffix: string;
+    receivedAt: Date;
+    bodyText: string;
+    linkToPurchase?: boolean;
+  }) {
+    const q = getDb(ctx.db);
+    const checksum = "a".repeat(63) + input.messageSuffix.slice(-1);
+    const purchase = await insert(ctx.db, "purchase", {
+      vendorId: input.sellerId,
+      orderId: input.orderId,
+      purchaserOverrideId: input.partyId,
+    });
+    const original = await syntheticRetainedMail(ctx.db, {
+      ledgerPartyId: input.partyId,
+      vendorId: input.sellerId,
+      mailboxId: "synthetic-mailbox",
+      messageId: `synthetic-msg-${input.messageSuffix}`,
+      threadId: `synthetic-thread-${input.messageSuffix}`,
+      sender: "orders@merchant.example",
+      subject: `Order ${input.orderId} shipped`,
+      receivedAt: input.receivedAt,
+      rawChecksum: checksum,
+      content: { bodyText: input.bodyText, bodyHtml: null, snippet: null },
+    });
+    await readEmailMailKeys(ctx.db, original);
+    const [mail] = await q
+      .select()
+      .from(email)
+      .where(eq(email.orderMailId, original.id));
+    if (input.linkToPurchase !== false) {
+      const [event] = await q
+        .insert(orderMailEvent)
+        .values({
+          orderMailId: original.id,
+          event: "shipped",
+          orderId: input.orderId,
+          sourceKey: `evt-${input.messageSuffix}`,
+        })
+        .returning();
+      await publishEmailLinkDecision(
+        ctx.db,
+        {
+          eventId: event!.id,
+          purchaseId: purchase.id,
+          decision: "linked",
+          evidenceChecksum: checksum,
+          decidedByUserId: ctx.actor.userId,
+          proposedBy: "agent",
+          emailId: mail!.id,
+        },
+        "automatic",
+      );
+    }
+    return { purchase, mail: mail!, original };
+  }
+
+  it("matches trackingKeys-only Emails via EmailTrackingRef with exact parity", async () => {
+    const observedAt = new Date("2026-06-10T15:00:00Z");
+    const party = await insert(ctx.db, "ledgerParty", {
+      name: "Synthetic buyer",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const seller = await insert(ctx.db, "vendor", {
+      name: "Synthetic merchant",
+    });
+    const { purchase, mail } = await createLinkedMerchantEmail({
+      partyId: party.id,
+      sellerId: seller.id,
+      orderId: "SYN-TK-1",
+      messageSuffix: "1",
+      receivedAt: new Date("2026-06-09T15:00:00Z"),
+      bodyText: `Order SYN-TK-1 shipped via UPS. Tracking: ${UPS_TRACKING}.`,
+    });
+    const refs = await getDb(ctx.db)
+      .select()
+      .from(emailTrackingRef)
+      .where(eq(emailTrackingRef.emailId, mail.id));
+    expect(refs.map((r) => r.normalizedNumber)).toEqual([UPS_TRACKING]);
+
+    const parcel = await createCarrierOnlyShipment({
+      trackingNumber: UPS_TRACKING,
+      carrierName: "UPS",
+      observedAt,
+      suffix: "tk-only",
+    });
+
+    const oldIds = await legacyCandidates(parcel.id, UPS_TRACKING);
+    const newIds = await prefilteredCandidates(parcel.id, UPS_TRACKING);
+    expect(newIds).toEqual(oldIds);
+    expect(newIds).toEqual([mail.id]);
+    expect(await resolveShipmentPurchaseFromSources(ctx.db, parcel.id)).toEqual(
+      {
+        purchaseId: purchase.id,
+        orderId: null,
+      },
+    );
+  });
+
+  it("matches resolvedTracking-only Emails with zero EmailTrackingRef rows", async () => {
+    const observedAt = new Date("2026-06-10T15:00:00Z");
+    const party = await insert(ctx.db, "ledgerParty", {
+      name: "Synthetic buyer",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const seller = await insert(ctx.db, "vendor", {
+      name: "Synthetic merchant",
+    });
+    const { purchase, mail } = await createLinkedMerchantEmail({
+      partyId: party.id,
+      sellerId: seller.id,
+      orderId: "SYN-RES-1",
+      messageSuffix: "2",
+      receivedAt: new Date("2026-06-09T15:00:00Z"),
+      bodyText: "Order SYN-RES-1 shipped. Track via merchant portal.",
+    });
+    // Populate resolvedTracking directly (mirroring storeResolvedTracking / Narvar)
+    // and assert zero EmailTrackingRef rows exist for this Email.
+    await getDb(ctx.db)
+      .update(email)
+      .set({
+        trackingKeys: [],
+        structuredSignals: {
+          ...mail.structuredSignals!,
+          resolvedTracking: [
+            { number: UPS_TRACKING, carrier: "UPS", order: "SYN-RES-1" },
+          ],
+        },
+      })
+      .where(eq(email.id, mail.id));
+    const refs = await getDb(ctx.db)
+      .select()
+      .from(emailTrackingRef)
+      .where(eq(emailTrackingRef.emailId, mail.id));
+    expect(refs).toEqual([]);
+
+    const parcel = await createCarrierOnlyShipment({
+      trackingNumber: UPS_TRACKING,
+      carrierName: "UPS",
+      observedAt,
+      suffix: "resolved-only",
+    });
+
+    const oldIds = await legacyCandidates(parcel.id, UPS_TRACKING);
+    const newIds = await prefilteredCandidates(parcel.id, UPS_TRACKING);
+    expect(newIds).toEqual(oldIds);
+    expect(newIds).toEqual([mail.id]);
+    expect(await resolveShipmentPurchaseFromSources(ctx.db, parcel.id)).toEqual(
+      {
+        purchaseId: purchase.id,
+        orderId: null,
+      },
+    );
+  });
+
+  it("handles legacy 420-prefixed USPS tracking numbers with exact parity", async () => {
+    const q = getDb(ctx.db);
+    const observedAt = new Date("2026-06-10T15:00:00Z");
+    const party = await insert(ctx.db, "ledgerParty", {
+      name: "Synthetic postal buyer",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const seller = await insert(ctx.db, "vendor", {
+      name: "Synthetic postal merchant",
+    });
+
+    // Subcase A: Shipment has 420-prefixed USPS number; Email has canonical USPS number.
+    const { purchase: purchaseA, mail: mailA } =
+      await createLinkedMerchantEmail({
+        partyId: party.id,
+        sellerId: seller.id,
+        orderId: "SYN-USPS-A",
+        messageSuffix: "3",
+        receivedAt: new Date("2026-06-09T15:00:00Z"),
+        bodyText: `Order SYN-USPS-A shipped via USPS. Tracking: ${USPS}.`,
+      });
+    // Also rewrite EmailTrackingRef to a legacy 420-prefixed normalizedNumber to prove
+    // the 420 range scan recovers pre-strip index entries.
+    await q
+      .delete(emailTrackingRef)
+      .where(eq(emailTrackingRef.emailId, mailA.id));
+    await q.insert(emailTrackingRef).values({
+      emailId: mailA.id,
+      normalizedNumber: ROUTED,
+      carrier: "USPS",
+    });
+
+    const parcelA = await createCarrierOnlyShipment({
+      trackingNumber: ROUTED,
+      carrierName: "USPS",
+      observedAt,
+      suffix: "usps-420-a",
+    });
+    expect(await prefilteredCandidates(parcelA.id, ROUTED)).toEqual(
+      await legacyCandidates(parcelA.id, ROUTED),
+    );
+    expect(
+      await resolveShipmentPurchaseFromSources(ctx.db, parcelA.id),
+    ).toEqual({
+      purchaseId: purchaseA.id,
+      orderId: null,
+    });
+
+    // Subcase B: Email trackingKeys itself still has an unstripped 420-prefixed number;
+    // final exact JSONB re-check must preserve exact legacy behavior (returns null).
+    await q
+      .update(email)
+      .set({ trackingKeys: [{ number: ROUTED, carrier: "USPS" }] })
+      .where(eq(email.id, mailA.id));
+    const oldUnstripped = await legacyCandidates(parcelA.id, ROUTED);
+    const newUnstripped = await prefilteredCandidates(parcelA.id, ROUTED);
+    expect(newUnstripped).toEqual(oldUnstripped);
+    expect(newUnstripped).toEqual([]);
+    expect(
+      await resolveShipmentPurchaseFromSources(ctx.db, parcelA.id),
+    ).toBeNull();
+  });
+
+  it("rejects carrier conflicts and resolvedTracking-only rival owners (zero false positives)", async () => {
+    const q = getDb(ctx.db);
+    const observedAt = new Date("2026-06-10T15:00:00Z");
+    const partyA = await insert(ctx.db, "ledgerParty", {
+      name: "Synthetic buyer A",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const partyB = await insert(ctx.db, "ledgerParty", {
+      name: "Synthetic rival B",
+      kind: "member",
+    });
+    const seller = await insert(ctx.db, "vendor", {
+      name: "Synthetic merchant",
+    });
+
+    // Subcase A: Carrier conflict even when EmailTrackingRef collapses carrier to min(carrier).
+    const { mail: mailConflict } = await createLinkedMerchantEmail({
+      partyId: partyA.id,
+      sellerId: seller.id,
+      orderId: "SYN-CONF-1",
+      messageSuffix: "4",
+      receivedAt: new Date("2026-06-09T15:00:00Z"),
+      bodyText: `Order SYN-CONF-1 shipped. Tracking: ${UPS_TRACKING}.`,
+    });
+    await q
+      .update(email)
+      .set({
+        trackingKeys: [
+          { number: UPS_TRACKING, carrier: "FedEx" },
+          { number: UPS_TRACKING, carrier: "UPS" },
+        ],
+      })
+      .where(eq(email.id, mailConflict.id));
+    await q
+      .update(emailTrackingRef)
+      .set({ carrier: "FedEx" })
+      .where(eq(emailTrackingRef.emailId, mailConflict.id));
+
+    const fedexParcel = await createCarrierOnlyShipment({
+      trackingNumber: UPS_TRACKING,
+      carrierName: "FedEx",
+      observedAt,
+      suffix: "carrier-conflict",
+    });
+    expect(await prefilteredCandidates(fedexParcel.id, UPS_TRACKING)).toEqual(
+      await legacyCandidates(fedexParcel.id, UPS_TRACKING),
+    );
+    expect(
+      await resolveShipmentPurchaseFromSources(ctx.db, fedexParcel.id),
+    ).toBeNull();
+
+    // Subcase B: Member A has a linked trackingKeys Email (in EmailTrackingRef),
+    // while Member B has an UNLINKED resolvedTracking-only Email (NO EmailTrackingRef row).
+    // A naive EmailTrackingRef-only prefilter would miss Member B and falsely link to Member A.
+    const rivalTracking = "1Z999AA10123456790";
+    const { mail: mailA } = await createLinkedMerchantEmail({
+      partyId: partyA.id,
+      sellerId: seller.id,
+      orderId: "SYN-RIVAL-A",
+      messageSuffix: "5",
+      receivedAt: new Date("2026-06-09T15:00:00Z"),
+      bodyText: `Order SYN-RIVAL-A shipped via UPS. Tracking: ${rivalTracking}.`,
+    });
+    const { mail: mailB } = await createLinkedMerchantEmail({
+      partyId: partyB.id,
+      sellerId: seller.id,
+      orderId: "SYN-RIVAL-B",
+      messageSuffix: "6",
+      receivedAt: new Date("2026-06-09T16:00:00Z"),
+      bodyText: "Order SYN-RIVAL-B shipped. Track via merchant portal.",
+      linkToPurchase: false,
+    });
+    await q
+      .update(email)
+      .set({
+        trackingKeys: [],
+        structuredSignals: {
+          ...mailB.structuredSignals!,
+          resolvedTracking: [
+            { number: rivalTracking, carrier: "UPS", order: "SYN-RIVAL-B" },
+          ],
+        },
+      })
+      .where(eq(email.id, mailB.id));
+    const rivalRefs = await q
+      .select()
+      .from(emailTrackingRef)
+      .where(eq(emailTrackingRef.emailId, mailB.id));
+    expect(rivalRefs).toEqual([]);
+
+    const rivalParcel = await createCarrierOnlyShipment({
+      trackingNumber: rivalTracking,
+      carrierName: "UPS",
+      observedAt,
+      suffix: "rival-resolved",
+    });
+    const oldRivalIds = await legacyCandidates(rivalParcel.id, rivalTracking);
+    const newRivalIds = await prefilteredCandidates(
+      rivalParcel.id,
+      rivalTracking,
+    );
+    expect(newRivalIds).toEqual(oldRivalIds);
+    expect(newRivalIds).toEqual([mailA.id, mailB.id].sort());
+    expect(
+      await resolveShipmentPurchaseFromSources(ctx.db, rivalParcel.id),
+    ).toBeNull();
+  });
+});

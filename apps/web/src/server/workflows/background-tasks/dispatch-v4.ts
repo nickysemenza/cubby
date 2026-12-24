@@ -248,6 +248,15 @@ const SWEEP_SLOT_HOLDER_ID = "singleton";
 /** A sweep chain's pages share one token, so each page renews the chain's lease. */
 const SWEEP_SLOT_LEASE_TOKEN = "sweep-chain";
 const SWEEP_SLOT_LEASE_MS = 60_000;
+/**
+ * Wall-time budget for looping pages inside one queue message. Kept strictly
+ * <= 20% of `SWEEP_SLOT_LEASE_MS` (60s) so one message never risks outliving
+ * its `CronGateDO` lease or Cloudflare Worker limits while cutting queue
+ * messages, WAN forwards, DB pool setups, and `CronGateDO` RPCs by ~10-50x.
+ */
+export const SWEEP_MULTI_PAGE_BUDGET_MS = 10_000;
+/** Hard per-message page cap even when individual pages finish very quickly. */
+const SWEEP_MULTI_PAGE_MAX_PAGES = 50;
 /** Recipe and ingredient writes whose totals or planned meal decision totals drain in catch-up. */
 const RECIPE_TOTAL_TABLES = new Set([
   "Ingredient",
@@ -460,23 +469,38 @@ async function timedPage<T>(
   }
 }
 
+function cursorsEqual(left: PageJson | null, right: PageJson | null): boolean {
+  if (left === right) return true;
+  if (left === null || right === null) return false;
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
 /**
  * Coalesces concurrent fresh sweep kickoffs onto one active chain per pool via
  * `CronGateDO` so rapid entity writes cannot fan out parallel full-table sweeps
- * and starve live `run_step` messages on `BACKGROUND_QUEUE`. Each page records
- * its timing and the chain's progress.
+ * and starve live `run_step` messages on `BACKGROUND_QUEUE`. Loops pages under
+ * a single slot lease until work finishes, a page waits/errors, quiet hours
+ * begins (for routine sweeps), or the per-message wall-time/page budget is
+ * reached, then releases the slot in `finally` unless handing off to a
+ * continuation message.
  */
 async function runSingletonSweepPage(
   db: Database,
   pool: ActiveSweepPool,
   cursor: PageJson | null,
-  runPage: (claim: DirectPageClaim) => Promise<DirectPageResult>,
+  runPage: (
+    cursor: PageJson | null,
+    claim: DirectPageClaim,
+  ) => Promise<DirectPageResult>,
   options: {
     allowWhenActive?: boolean;
+    respectQuietHours?: boolean;
+    budgetMs?: number;
+    maxPages?: number;
     passName: string;
     next: (cursor: PageJson | null) => BackgroundJobMessage;
   },
-): Promise<void> {
+): Promise<DirectPageResult | null> {
   const stub = getCronGateStub();
   if (cursor === null && !options.allowWhenActive && stub) {
     const active = await stub.activeSlotCount(pool).catch(() => 0);
@@ -492,7 +516,7 @@ async function runSingletonSweepPage(
             `Could not defer the overlapping ${pool === "derived_catch_up" ? "catch-up" : "quality"} refresh.`,
           );
       }
-      return;
+      return null;
     }
   }
   await acquireCronGateSlot(
@@ -506,49 +530,100 @@ async function runSingletonSweepPage(
       progress: { fresh: cursor === null, ...cursorProgress(cursor) },
     },
   );
+  const loopStartedAt = Date.now();
+  const budgetMs = options.budgetMs ?? SWEEP_MULTI_PAGE_BUDGET_MS;
+  const maxPages = options.maxPages ?? SWEEP_MULTI_PAGE_MAX_PAGES;
   const claim = makeDirectClaim(db);
-  const res = await timedPage(
-    options.passName,
-    () => runPage(claim),
-    (page) => (page.availableAt ? "waiting" : "ok"),
-  );
-  if (res.publish) await claim.fenced(res.publish);
-  if (!res.done) {
-    const delaySeconds = res.availableAt
-      ? Math.max(0, Math.ceil((res.availableAt.getTime() - Date.now()) / 1000))
-      : 0;
-    if (delaySeconds > 0) {
-      await acquireCronGateSlot(
+  let handoffToContinuation = false;
+  let currentCursor = cursor;
+  let lastResult: DirectPageResult | null = null;
+  let pagesRun = 0;
+
+  try {
+    while (true) {
+      const pageCursor = currentCursor;
+      const res = await timedPage(
+        options.passName,
+        () => runPage(pageCursor, claim),
+        (page) => (page.availableAt ? "waiting" : "ok"),
+      );
+      if (res.publish) await claim.fenced(res.publish);
+      lastResult = res;
+      pagesRun += 1;
+
+      if (res.done) break;
+
+      const nextCursor = res.cursor ?? null;
+      const waiting = Boolean(res.availableAt);
+      const quietStop =
+        options.respectQuietHours === true && quietHoursEnd() !== null;
+      const budgetReached = Date.now() - loopStartedAt >= budgetMs;
+      const maxPagesReached = pagesRun >= maxPages;
+      const cursorStalled = cursorsEqual(pageCursor, nextCursor);
+
+      currentCursor = nextCursor;
+
+      if (
+        waiting ||
+        quietStop ||
+        budgetReached ||
+        maxPagesReached ||
+        cursorStalled
+      ) {
+        const delaySeconds = res.availableAt
+          ? Math.max(
+              0,
+              Math.ceil((res.availableAt.getTime() - Date.now()) / 1000),
+            )
+          : 0;
+        if (delaySeconds > 0) {
+          await acquireCronGateSlot(
+            stub,
+            pool,
+            SWEEP_SLOT_HOLDER_ID,
+            SWEEP_SLOT_LEASE_TOKEN,
+            {
+              maxSlots: 1,
+              leaseMs: Math.max(
+                SWEEP_SLOT_LEASE_MS,
+                delaySeconds * 1000 + SWEEP_SLOT_LEASE_MS,
+              ),
+              progress: { fresh: false, ...cursorProgress(nextCursor) },
+            },
+          );
+        }
+        const sent = await enqueueBackgroundJob(
+          options.next(nextCursor),
+          delaySeconds > 0 ? { delaySeconds } : undefined,
+        );
+        handoffToContinuation = sent;
+        break;
+      }
+    }
+  } finally {
+    if (!handoffToContinuation) {
+      await releaseCronGateSlot(
         stub,
         pool,
         SWEEP_SLOT_HOLDER_ID,
         SWEEP_SLOT_LEASE_TOKEN,
-        {
-          maxSlots: 1,
-          leaseMs: Math.max(
-            SWEEP_SLOT_LEASE_MS,
-            delaySeconds * 1000 + SWEEP_SLOT_LEASE_MS,
-          ),
-          progress: { fresh: false, ...cursorProgress(res.cursor ?? null) },
-        },
       );
     }
-    await enqueueBackgroundJob(
-      options.next(res.cursor ?? null),
-      delaySeconds > 0 ? { delaySeconds } : undefined,
-    );
-  } else {
-    await releaseCronGateSlot(
-      stub,
-      pool,
-      SWEEP_SLOT_HOLDER_ID,
-      SWEEP_SLOT_LEASE_TOKEN,
-    );
   }
+  return lastResult;
 }
+
+const QUIET_HOURS_SINGLETON_SWEEPS = new Set<SingletonSweepPool>([
+  "derived_snapshot",
+  "embedding_sync",
+  "photo_embedding_sync",
+]);
 
 const singletonSweep = (pool: SingletonSweepPool, manual = false) => ({
   passName: SWEEP_PASS_NAMES[pool],
+  respectQuietHours:
+    QUIET_HOURS_SINGLETON_SWEEPS.has(pool) &&
+    !(pool === "derived_snapshot" && manual),
   next: (cursor: PageJson | null): BackgroundJobMessage => ({
     version: 4,
     kind: pool,
@@ -700,15 +775,15 @@ async function runScheduledJob(
           db,
           "retention",
           cursor,
-          async () => {
+          async (currentCursor) => {
             const parsedCursor =
-              cursor &&
-              typeof cursor === "object" &&
-              "id" in cursor &&
-              "occurredAt" in cursor &&
-              typeof cursor.id === "string" &&
-              typeof cursor.occurredAt === "string"
-                ? { id: cursor.id, occurredAt: cursor.occurredAt }
+              currentCursor &&
+              typeof currentCursor === "object" &&
+              "id" in currentCursor &&
+              "occurredAt" in currentCursor &&
+              typeof currentCursor.id === "string" &&
+              typeof currentCursor.occurredAt === "string"
+                ? { id: currentCursor.id, occurredAt: currentCursor.occurredAt }
                 : null;
             if (parsedCursor === null) {
               await pruneReceiptsBefore(
@@ -719,11 +794,11 @@ async function runScheduledJob(
               );
             }
             const processed =
-              cursor &&
-              typeof cursor === "object" &&
-              "processed" in cursor &&
-              typeof cursor.processed === "number"
-                ? cursor.processed
+              currentCursor &&
+              typeof currentCursor === "object" &&
+              "processed" in currentCursor &&
+              typeof currentCursor.processed === "number"
+                ? currentCursor.processed
                 : 0;
             const page = await readImageEventPrunePage(
               db,
@@ -751,6 +826,7 @@ async function runScheduledJob(
           },
           {
             passName: "retention",
+            respectQuietHours: !manual,
             next: (nextCursor) => ({
               version: 4,
               kind: "scheduled_job",
@@ -767,15 +843,16 @@ async function runScheduledJob(
           db,
           "purchase_discovery",
           cursor,
-          async (claim) => {
-            if (cursor === null) {
+          async (currentCursor, claim) => {
+            if (currentCursor === null) {
               await snapUnsettledForeignPurchasesFx(db);
               await admitRetainedMailClassification(db, claim.fenced);
             }
-            return discoverPurchases(db, cursor, claim);
+            return discoverPurchases(db, currentCursor, claim);
           },
           {
             passName: "purchase.discovery",
+            respectQuietHours: !manual,
             next: (nextCursor) => ({
               version: 4,
               kind: "scheduled_job",
@@ -792,7 +869,7 @@ async function runScheduledJob(
           db,
           "embedding_sync",
           null,
-          (claim) => syncEmbeddings(db, null, claim),
+          (currentCursor, claim) => syncEmbeddings(db, currentCursor, claim),
           singletonSweep("embedding_sync"),
         );
         break;
@@ -801,20 +878,23 @@ async function runScheduledJob(
           db,
           "photo_embedding_sync",
           null,
-          (claim) => syncPhotoEmbeddings(db, null, claim),
+          (currentCursor, claim) =>
+            syncPhotoEmbeddings(db, currentCursor, claim),
           singletonSweep("photo_embedding_sync"),
         );
         break;
-      case "derived-rebuild":
+      case "derived-rebuild": {
+        const computes = await loadDerivedComputes();
         await runSingletonSweepPage(
           db,
           "derived_snapshot",
           null,
-          async (claim) =>
-            rebuildSnapshotPage(db, await loadDerivedComputes(), null, claim),
+          (currentCursor, claim) =>
+            rebuildSnapshotPage(db, computes, currentCursor, claim),
           singletonSweep("derived_snapshot", manual),
         );
         break;
+      }
       default: {
         const unreachable: never = jobKey;
         throw new Error(`Unhandled scheduled job: ${String(unreachable)}`);
@@ -858,55 +938,76 @@ async function runQualitySweep(
   kind: "derived_quality" | "derived_conversions" = "derived_quality",
 ) {
   const cursor = raw ?? null;
-  return runSingletonSweepPage(
+  await runSingletonSweepPage(
     db,
     kind,
     cursor,
-    (claim) =>
+    (currentCursor, claim) =>
       kind === "derived_quality"
-        ? catchUpQualityPage(db, cursor, claim.deadline.getTime())
-        : renewConversionPage(db, cursor),
+        ? catchUpQualityPage(db, currentCursor, claim.deadline.getTime())
+        : renewConversionPage(db, currentCursor),
     singletonSweep(kind),
   );
 }
 
 async function runDerivedDrainJob(db: Database): Promise<void> {
-  const outcome = await timedPage("derived.drain", async () =>
-    drainDerivedWrites(db, await loadDerivedComputes(), {
-      reconcilers: {
-        emailState: async (database, ids) => {
-          await reconcileEmails(database, ids);
+  const computes = await loadDerivedComputes();
+  const loopStartedAt = Date.now();
+  let pagesRun = 0;
+  let anyNotSkipped = false;
+  let lastOutcome: Awaited<ReturnType<typeof drainDerivedWrites>> | null = null;
+
+  while (true) {
+    const outcome = await timedPage("derived.drain", () =>
+      drainDerivedWrites(db, computes, {
+        reconcilers: {
+          emailState: async (database, ids) => {
+            await reconcileEmails(database, ids);
+          },
         },
-      },
-      afterRefresh: async (writes, broadTables) => {
-        await runDerivedDrainObligations(db, writes, broadTables);
-      },
-    }),
-  );
-  if (outcome.lagMs !== null)
-    recordDerivedDrainMetric({
-      outcome: outcome.failure ? "error" : "ok",
-      lagMs: outcome.lagMs,
-      rows: outcome.drained,
-      refreshed: outcome.refreshed,
-    });
-  if (!outcome.skipped) {
+        afterRefresh: async (writes, broadTables) => {
+          await runDerivedDrainObligations(db, writes, broadTables);
+        },
+      }),
+    );
+    lastOutcome = outcome;
+    pagesRun += 1;
+    if (outcome.lagMs !== null)
+      recordDerivedDrainMetric({
+        outcome: outcome.failure ? "error" : "ok",
+        lagMs: outcome.lagMs,
+        rows: outcome.drained,
+        refreshed: outcome.refreshed,
+      });
+    if (!outcome.skipped) anyNotSkipped = true;
+
+    const shouldContinue =
+      outcome.more &&
+      !outcome.skipped &&
+      !outcome.failure &&
+      outcome.fenced.length === 0 &&
+      pagesRun < SWEEP_MULTI_PAGE_MAX_PAGES &&
+      Date.now() - loopStartedAt < SWEEP_MULTI_PAGE_BUDGET_MS;
+    if (!shouldContinue) break;
+  }
+
+  if (anyNotSkipped) {
     const { compactEntityKindCounts } =
       await import("~/domains/dashboard/server/repo/dashboard");
     await compactEntityKindCounts(db);
   }
-  if (outcome.failure)
-    throw outcome.failure instanceof Error
-      ? outcome.failure
-      : new Error(String(outcome.failure), { cause: outcome.failure });
-  if (outcome.more)
+  if (lastOutcome?.failure)
+    throw lastOutcome.failure instanceof Error
+      ? lastOutcome.failure
+      : new Error(String(lastOutcome.failure), { cause: lastOutcome.failure });
+  if (lastOutcome?.more)
     await enqueueBackgroundJob(
       { version: 4, kind: "derived_drain" },
-      outcome.fenced.length > 0
+      lastOutcome.fenced.length > 0
         ? { delaySeconds: FENCED_DRAIN_RETRY_DELAY_SECONDS }
         : undefined,
     );
-  else if (!outcome.skipped) {
+  else if (lastOutcome && !lastOutcome.skipped) {
     const gate = getCronGateStub();
     await recoverStrandedSweeps(db, async (target) =>
       gate
@@ -952,41 +1053,30 @@ async function runBackgroundJobV4(
     case "derived_conversions":
     case "derived_quality":
       return runQualitySweep(db, message.cursor, message.kind);
-    case "derived_snapshot":
+    case "derived_snapshot": {
+      const computes = await loadDerivedComputes();
       await runSingletonSweepPage(
         db,
         "derived_snapshot",
         message.cursor ?? null,
-        async (claim) =>
-          rebuildSnapshotPage(
-            db,
-            await loadDerivedComputes(),
-            message.cursor ?? null,
-            claim,
-          ),
+        (currentCursor, claim) =>
+          rebuildSnapshotPage(db, computes, currentCursor, claim),
         singletonSweep("derived_snapshot", message.reason === "manual"),
       );
       return;
+    }
     case "derived_drain":
       await runDerivedDrainJob(db);
       return;
     case "derived_target_sweep": {
       const { target } = message;
-      let finished = false;
-      await runSingletonSweepPage(
+      const computes = await loadDerivedComputes();
+      const finalPage = await runSingletonSweepPage(
         db,
         `derived_target:${target}`,
         message.cursor ?? null,
-        async () => {
-          const page = await sweepDerivedTargetPage(
-            db,
-            await loadDerivedComputes(),
-            target,
-            message.cursor ?? null,
-          );
-          finished = page.done;
-          return page;
-        },
+        (currentCursor) =>
+          sweepDerivedTargetPage(db, computes, target, currentCursor),
         {
           // Per target, so Pass pages shows which declaration a sweep's time goes to.
           passName: `derived.target-sweep:${target}`,
@@ -998,6 +1088,7 @@ async function runBackgroundJobV4(
           }),
         },
       );
+      const finished = finalPage?.done === true;
       if (finished)
         log.info("derived target sweep finished", {
           target,
@@ -1032,27 +1123,19 @@ async function runBackgroundJobV4(
               processed: 0,
             }
           : null);
-      let catchUpPage: DirectPageResult | null = null;
-      await runSingletonSweepPage(
+      const computes = await loadDerivedComputes();
+      const catchUpPage = await runSingletonSweepPage(
         db,
         "derived_catch_up",
         initialCursor,
-        async (claim) => {
-          const page = await catchUpDerivedPage(
-            db,
-            await loadDerivedComputes(),
-            initialCursor,
-            claim,
-          );
-          catchUpPage = page;
-          return page;
-        },
+        (currentCursor, claim) =>
+          catchUpDerivedPage(db, computes, currentCursor, claim),
         {
           allowWhenActive: initialCursor !== null,
           ...singletonSweep("derived_catch_up"),
         },
       );
-      if ((catchUpPage as DirectPageResult | null)?.done) {
+      if (catchUpPage?.done) {
         const [
           { refreshDirtyCoachingMembers },
           { USDAClient },
@@ -1083,7 +1166,7 @@ async function runBackgroundJobV4(
         db,
         "embedding_sync",
         message.cursor ?? null,
-        (claim) => syncEmbeddings(db, message.cursor ?? null, claim),
+        (currentCursor, claim) => syncEmbeddings(db, currentCursor, claim),
         singletonSweep("embedding_sync"),
       );
       return;
@@ -1092,7 +1175,7 @@ async function runBackgroundJobV4(
         db,
         "photo_embedding_sync",
         message.cursor ?? null,
-        (claim) => syncPhotoEmbeddings(db, message.cursor ?? null, claim),
+        (currentCursor, claim) => syncPhotoEmbeddings(db, currentCursor, claim),
         singletonSweep("photo_embedding_sync"),
       );
       return;

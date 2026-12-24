@@ -1,19 +1,146 @@
 import { fromPartial } from "@total-typescript/shoehorn";
-import { expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { withCfEnv } from "~/server/cf-env";
 import { mockWhereDatabase } from "~/server/testing/mock-db";
 import { backgroundJobMessageSchema } from "~/server/worker/background-jobs";
+import type {
+  DirectPageResult,
+  PageJson,
+} from "~/server/workflows/background-tasks/direct-page";
 
-import { executeBackgroundJobV4 } from "./dispatch-v4";
+import {
+  executeBackgroundJobV4,
+  SWEEP_MULTI_PAGE_BUDGET_MS,
+} from "./dispatch-v4";
 
-const { pollDueTrackingLinks } = vi.hoisted(() => ({
+const {
+  pollDueTrackingLinks,
+  rebuildSnapshotPage,
+  sweepDerivedTargetPage,
+  latestSweepMarker,
+  drainDerivedWrites,
+  recoverStrandedSweeps,
+  compactEntityKindCounts,
+} = vi.hoisted(() => ({
   pollDueTrackingLinks: vi.fn(async () => {}),
+  rebuildSnapshotPage: vi.fn(async (): Promise<DirectPageResult> => ({
+    cursor: { pages: 1 },
+    done: false,
+  })),
+  sweepDerivedTargetPage: vi.fn(
+    async (
+      _db: unknown,
+      _computes: unknown,
+      _target: string,
+      _raw: PageJson | null,
+    ): Promise<DirectPageResult> => ({ cursor: null, done: true }),
+  ),
+  latestSweepMarker: vi.fn(async () => 0),
+  drainDerivedWrites: vi.fn(async () => ({
+    skipped: false,
+    drained: 0,
+    refreshed: 0,
+    broad: [] as string[],
+    fenced: [] as string[],
+    more: false,
+    lagMs: null as number | null,
+  })),
+  recoverStrandedSweeps: vi.fn(async () => [] as string[]),
+  compactEntityKindCounts: vi.fn(async () => {}),
 }));
-// oxlint-disable-next-line vitest/no-restricted-vi-methods -- dispatch-v4 imports each job directly; the spy proves the poll's bounds.
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- dispatch-v4 imports each job directly; the spies prove bounds and multi-page looping.
 vi.mock("~/domains/shipment/server/service/tracking-links", () => ({
   pollDueTrackingLinks,
 }));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- dispatch-v4 imports the rebuild directly; the stub drives multi-page continuation.
+vi.mock("~/server/generic/derived/service/rebuild", () => ({
+  rebuildSnapshotPage,
+}));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- dispatch-v4 imports the target sweep directly; the spy drives multi-page scenarios.
+vi.mock("~/server/generic/derived/service/refresh", () => ({
+  sweepDerivedTargetPage,
+}));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- avoids DB query after target sweep completion in unit tests.
+vi.mock("~/server/generic/derived/repo/write-capture", () => ({
+  latestSweepMarker,
+}));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- drives multi-page derived_drain scenarios without DB.
+vi.mock("~/server/generic/derived/service/drain", () => ({
+  drainDerivedWrites,
+}));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- avoids DB query after drain completion in unit tests.
+vi.mock("~/server/generic/derived/service/recompute-status", () => ({
+  recoverStrandedSweeps,
+}));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- avoids DB query after drain completion in unit tests.
+vi.mock("~/domains/dashboard/server/repo/dashboard", () => ({
+  compactEntityKindCounts,
+}));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- avoids loading full domain compute graph in unit tests.
+vi.mock("~/server/workflows/derived-computes", () => ({
+  derivedComputes: {},
+  renewConversionPage: vi.fn(async () => ({ cursor: null, done: true })),
+}));
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.clearAllMocks();
+  rebuildSnapshotPage.mockImplementation(async () => ({
+    cursor: { pages: 1 },
+    done: false,
+  }));
+  sweepDerivedTargetPage.mockImplementation(async () => ({
+    cursor: null,
+    done: true,
+  }));
+  latestSweepMarker.mockResolvedValue(0);
+  drainDerivedWrites.mockResolvedValue({
+    skipped: false,
+    drained: 0,
+    refreshed: 0,
+    broad: [],
+    fenced: [],
+    more: false,
+    lagMs: null,
+  });
+});
+
+function makeCronGateEnv(options?: {
+  activeSlots?: number;
+  send?: ReturnType<typeof vi.fn>;
+}) {
+  const send = options?.send ?? vi.fn(async () => {});
+  const activeSlotCount = vi.fn(async () => options?.activeSlots ?? 0);
+  const acquireSlot = vi.fn(async () => ({
+    acquired: true as const,
+    activeCount: 1,
+    expiresAtMs: Date.now() + 60_000,
+  }));
+  const releaseSlot = vi.fn(async () => true);
+  const recordJobOutcome = vi.fn(async () => {});
+  const env = fromPartial<Env>({
+    CRON_GATE: {
+      idFromName: () => fromPartial({}),
+      get: () =>
+        fromPartial({
+          activeSlotCount,
+          acquireSlot,
+          releaseSlot,
+          recordJobOutcome,
+        }),
+    },
+    BACKGROUND_QUEUE: fromPartial({ send }),
+  });
+  return {
+    env,
+    send,
+    activeSlotCount,
+    acquireSlot,
+    releaseSlot,
+    recordJobOutcome,
+  };
+}
 
 it("dispatches tracking-link polling with its own cron outcome and keeps the poll bounded", async () => {
   const message = backgroundJobMessageSchema.parse({
@@ -43,11 +170,6 @@ it("dispatches tracking-link polling with its own cron outcome and keeps the pol
   );
 });
 
-// oxlint-disable-next-line vitest/no-restricted-vi-methods -- dispatch-v4 imports the rebuild directly; the stub returns an unfinished page to drive continuation.
-vi.mock("~/server/generic/derived/service/rebuild", () => ({
-  rebuildSnapshotPage: async () => ({ cursor: { pages: 1 }, done: false }),
-}));
-
 it.each(["manual", "write"])(
   "preserves quiet-hours policy on %s rebuild continuations",
   async (reason) => {
@@ -73,15 +195,7 @@ it.each(["manual", "write"])(
 );
 
 it("defers a fresh quality sweep when the active sweep may have passed a changed rule", async () => {
-  const send = vi.fn(async () => {});
-  const activeSlotCount = vi.fn(async () => 1);
-  const env = fromPartial<Env>({
-    CRON_GATE: {
-      idFromName: () => fromPartial({}),
-      get: () => fromPartial({ activeSlotCount }),
-    },
-    BACKGROUND_QUEUE: fromPartial({ send }),
-  });
+  const { env, send, activeSlotCount } = makeCronGateEnv({ activeSlots: 1 });
   await withCfEnv(env, () =>
     executeBackgroundJobV4(mockWhereDatabase(), {
       kind: "derived_quality",
@@ -93,4 +207,250 @@ it("defers a fresh quality sweep when the active sweep may have passed a changed
     expect.objectContaining({ kind: "derived_quality", version: 4 }),
     expect.objectContaining({ delaySeconds: 60 }),
   );
+});
+
+describe("multi-page singleton sweep loop", () => {
+  it("runs multiple pages under one CronGateDO acquire/release pair until done", async () => {
+    const seenCursors: (PageJson | null)[] = [];
+    const pages: DirectPageResult[] = [
+      { cursor: { afterId: "id-1", processed: 50 }, done: false },
+      { cursor: { afterId: "id-2", processed: 100 }, done: false },
+      { cursor: null, done: true },
+    ];
+    sweepDerivedTargetPage.mockImplementation(
+      async (_db, _computes, _target, raw) => {
+        seenCursors.push(raw);
+        return pages[seenCursors.length - 1]!;
+      },
+    );
+    const { env, send, acquireSlot, releaseSlot } = makeCronGateEnv();
+
+    await withCfEnv(env, () =>
+      executeBackgroundJobV4(mockWhereDatabase(), {
+        version: 4,
+        kind: "derived_target_sweep",
+        target: "email.dataQuality",
+      }),
+    );
+
+    expect(seenCursors).toEqual([
+      null,
+      { afterId: "id-1", processed: 50 },
+      { afterId: "id-2", processed: 100 },
+    ]);
+    expect(acquireSlot).toHaveBeenCalledTimes(1);
+    expect(releaseSlot).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("stops immediately when the wall-time budget is reached and hands off to a continuation", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-06-15T20:00:00Z")); // 13:00 PDT (daytime)
+    const seenCursors: (PageJson | null)[] = [];
+    sweepDerivedTargetPage.mockImplementation(
+      async (_db, _computes, _target, raw) => {
+        seenCursors.push(raw);
+        const pageNumber = seenCursors.length;
+        // Page 1 takes 4s (< budget), page 2 pushes elapsed past budget.
+        vi.advanceTimersByTime(
+          pageNumber === 1 ? 4_000 : SWEEP_MULTI_PAGE_BUDGET_MS,
+        );
+        return {
+          cursor: { afterId: `id-${pageNumber}`, processed: pageNumber * 50 },
+          done: false,
+        };
+      },
+    );
+    const { env, send, acquireSlot, releaseSlot } = makeCronGateEnv();
+
+    await withCfEnv(env, () =>
+      executeBackgroundJobV4(mockWhereDatabase(), {
+        version: 4,
+        kind: "derived_target_sweep",
+        target: "email.dataQuality",
+      }),
+    );
+
+    expect(seenCursors).toEqual([null, { afterId: "id-1", processed: 50 }]);
+    expect(acquireSlot).toHaveBeenCalledTimes(1);
+    expect(releaseSlot).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      {
+        version: 4,
+        kind: "derived_target_sweep",
+        target: "email.dataQuality",
+        cursor: { afterId: "id-2", processed: 100 },
+      },
+      undefined,
+    );
+  });
+
+  it("stops immediately on waiting (availableAt), extends lease, and enqueues delayed continuation", async () => {
+    vi.useFakeTimers();
+    const now = new Date("2026-06-15T20:00:00Z");
+    vi.setSystemTime(now);
+    const seenCursors: (PageJson | null)[] = [];
+    sweepDerivedTargetPage.mockImplementation(
+      async (_db, _computes, _target, raw): Promise<DirectPageResult> => {
+        seenCursors.push(raw);
+        if (seenCursors.length === 1) {
+          return { cursor: { afterId: "id-1", processed: 50 }, done: false };
+        }
+        return {
+          cursor: { afterId: "id-1", processed: 50, fenceRetries: 1 },
+          availableAt: new Date(now.getTime() + 15_000),
+          done: false,
+        };
+      },
+    );
+    const { env, send, acquireSlot, releaseSlot } = makeCronGateEnv();
+
+    await withCfEnv(env, () =>
+      executeBackgroundJobV4(mockWhereDatabase(), {
+        version: 4,
+        kind: "derived_target_sweep",
+        target: "email.dataQuality",
+      }),
+    );
+
+    expect(seenCursors).toHaveLength(2);
+    expect(acquireSlot).toHaveBeenCalledTimes(2);
+    expect(releaseSlot).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      {
+        version: 4,
+        kind: "derived_target_sweep",
+        target: "email.dataQuality",
+        cursor: { afterId: "id-1", processed: 50, fenceRetries: 1 },
+      },
+      { delaySeconds: 15 },
+    );
+  });
+
+  it("stops immediately on error and releases the CronGateDO slot cleanly in finally", async () => {
+    let call = 0;
+    sweepDerivedTargetPage.mockImplementation(async () => {
+      call += 1;
+      if (call === 1) {
+        return { cursor: { afterId: "id-1", processed: 50 }, done: false };
+      }
+      throw new Error("synthetic page failure");
+    });
+    const { env, send, acquireSlot, releaseSlot } = makeCronGateEnv();
+
+    await expect(
+      withCfEnv(env, () =>
+        executeBackgroundJobV4(mockWhereDatabase(), {
+          version: 4,
+          kind: "derived_target_sweep",
+          target: "email.dataQuality",
+        }),
+      ),
+    ).rejects.toThrow("synthetic page failure");
+
+    expect(call).toBe(2);
+    expect(acquireSlot).toHaveBeenCalledTimes(1);
+    expect(releaseSlot).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("stops routine sweeps after one page during quiet hours while letting target sweeps continue", async () => {
+    vi.useFakeTimers();
+    // 07:30 UTC = 00:30 PDT (inside 23:00-07:00 household quiet hours).
+    vi.setSystemTime(new Date("2026-06-15T07:30:00Z"));
+
+    let snapshotPages = 0;
+    rebuildSnapshotPage.mockImplementation(async () => {
+      snapshotPages += 1;
+      return { cursor: { pages: snapshotPages }, done: false };
+    });
+    const routineEnv = makeCronGateEnv();
+    await withCfEnv(routineEnv.env, () =>
+      executeBackgroundJobV4(mockWhereDatabase(), {
+        version: 4,
+        kind: "derived_snapshot",
+        reason: "write",
+      }),
+    );
+    expect(snapshotPages).toBe(1);
+    expect(routineEnv.send).toHaveBeenCalledTimes(1);
+
+    let targetPages = 0;
+    sweepDerivedTargetPage.mockImplementation(async () => {
+      targetPages += 1;
+      return targetPages < 3
+        ? { cursor: { afterId: `id-${targetPages}` }, done: false }
+        : { cursor: null, done: true };
+    });
+    const targetEnv = makeCronGateEnv();
+    await withCfEnv(targetEnv.env, () =>
+      executeBackgroundJobV4(mockWhereDatabase(), {
+        version: 4,
+        kind: "derived_target_sweep",
+        target: "email.dataQuality",
+      }),
+    );
+    expect(targetPages).toBe(3);
+    expect(targetEnv.acquireSlot).toHaveBeenCalledTimes(1);
+    expect(targetEnv.releaseSlot).toHaveBeenCalledTimes(1);
+    expect(targetEnv.send).not.toHaveBeenCalled();
+  });
+
+  it("loops derived_drain batches in-process until caught up and stops on fenced backoff", async () => {
+    drainDerivedWrites
+      .mockResolvedValueOnce({
+        skipped: false,
+        drained: 50,
+        refreshed: 50,
+        broad: [],
+        fenced: [],
+        more: true,
+        lagMs: 120,
+      })
+      .mockResolvedValueOnce({
+        skipped: false,
+        drained: 25,
+        refreshed: 25,
+        broad: [],
+        fenced: [],
+        more: false,
+        lagMs: 40,
+      });
+    const { env, send } = makeCronGateEnv();
+
+    await withCfEnv(env, () =>
+      executeBackgroundJobV4(mockWhereDatabase(), {
+        version: 4,
+        kind: "derived_drain",
+      }),
+    );
+
+    expect(drainDerivedWrites).toHaveBeenCalledTimes(2);
+    expect(compactEntityKindCounts).toHaveBeenCalledTimes(1);
+    expect(recoverStrandedSweeps).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+
+    vi.clearAllMocks();
+    drainDerivedWrites.mockResolvedValueOnce({
+      skipped: false,
+      drained: 10,
+      refreshed: 0,
+      broad: [],
+      fenced: ["email.dataQuality"],
+      more: true,
+      lagMs: 50,
+    });
+    const fencedEnv = makeCronGateEnv();
+    await withCfEnv(fencedEnv.env, () =>
+      executeBackgroundJobV4(mockWhereDatabase(), {
+        version: 4,
+        kind: "derived_drain",
+      }),
+    );
+    expect(drainDerivedWrites).toHaveBeenCalledTimes(1);
+    expect(fencedEnv.send).toHaveBeenCalledExactlyOnceWith(
+      { version: 4, kind: "derived_drain" },
+      { delaySeconds: 2 },
+    );
+  });
 });

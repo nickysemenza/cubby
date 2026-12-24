@@ -187,6 +187,7 @@ export default defineConfig(
           deployPlugin,
           { prepareWebArtifacts },
           { routeFileIgnorePattern },
+          { docsPrerender },
           { entryClosureGuard },
           { default: tailwindcss },
           { devtools },
@@ -198,6 +199,7 @@ export default defineConfig(
           createDeployPlugin(),
           import("../../tools/ensure.ts"),
           import("./tooling/web-paths.ts"),
+          import("./tooling/vite/docs-prerender.ts"),
           import("./tooling/vite/entry-closure.ts"),
           import("@tailwindcss/vite"),
           import("@tanstack/devtools-vite"),
@@ -223,6 +225,7 @@ export default defineConfig(
           ...(mcpCatalogsModule
             ? [mcpCatalogsModule.precomputeMcpCatalogs()]
             : []),
+          docsPrerender(),
           entryClosureGuard(),
           // Permit the JS Self-Profiling API in dev (`window.__jsProfile`, see
           // lib/perf/js-self-profile.ts). The header must be on the SSR document, and

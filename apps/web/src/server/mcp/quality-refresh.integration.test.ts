@@ -110,8 +110,9 @@ describe("Quality refresh", () => {
       .delete(qualitySnapshot)
       .where(inArray(qualitySnapshot.entityId, ids));
     jobs.push({ kind: "derived_quality", version: 4 });
-    // Two publication pages and one scan of the remaining current kinds.
-    expect(await drain()).toBe(3);
+    // Multi-page sweep loops both publication pages and the remaining current
+    // kinds inside a single queue delivery.
+    expect(await drain()).toBe(1);
     jobs.push({ kind: "derived_quality", version: 4 });
     expect(await drain()).toBe(1);
     const first = await snapshots();
@@ -131,7 +132,7 @@ describe("Quality refresh", () => {
         processed: 200,
       },
     });
-    expect(await drain("derived_catch_up")).toBe(2);
+    expect(await drain("derived_catch_up")).toBe(1);
     const second = await snapshots();
     expect(second[0]?.rulesVersion).toBe(obsolete.rulesVersion);
     expect(second.slice(1)).toEqual(first.slice(1));

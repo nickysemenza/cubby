@@ -32,6 +32,178 @@ type Decision = z.output<typeof decisionSchema>;
 type Result = z.output<typeof resultSchema>;
 type Ownership = z.output<typeof fieldAssignmentOwnership>;
 
+const EMPTY_RESOLUTIONS: Readonly<Record<string, FieldResolution>> = {};
+
+const mutableKeysByEntity = new Map<Entity, ReadonlySet<string>>();
+function mutableKeysFor(entity: Entity): ReadonlySet<string> {
+  let set = mutableKeysByEntity.get(entity);
+  if (!set) {
+    set = new Set<string>(entityFieldModels[entity].update);
+    mutableKeysByEntity.set(entity, set);
+  }
+  return set;
+}
+
+type FieldEnvelopeMeta = {
+  fieldSchema: z.ZodType;
+  computed: boolean;
+  effectiveValueSchema: z.ZodType | undefined;
+  sameValueSchema: boolean;
+  acceptsValueFast: ((value: unknown) => boolean) | undefined;
+};
+
+const fieldEnvelopeMetaCache = new WeakMap<z.ZodType, FieldEnvelopeMeta>();
+
+function hasLiteralKind(option: unknown, expected: string): boolean {
+  if (!(option instanceof z.ZodObject)) return false;
+  const kind = option.shape.kind;
+  if (kind instanceof z.ZodLiteral) return kind.values.has(expected);
+  return kind instanceof z.ZodType && kind.safeParse(expected).success;
+}
+
+function sameCheckList(
+  left: readonly unknown[] | undefined,
+  right: readonly unknown[] | undefined,
+): boolean {
+  const a = left ?? [];
+  const b = right ?? [];
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function isSameValueSchema(
+  stored: z.ZodType | undefined,
+  effective: z.ZodType | undefined,
+): boolean {
+  if (!stored || !effective) return false;
+  if (stored === effective) return true;
+  if (stored.def.type !== effective.def.type) return false;
+  if (!sameCheckList(stored.def.checks, effective.def.checks)) return false;
+  if (stored instanceof z.ZodString && effective instanceof z.ZodString) {
+    const leftFormat = "format" in stored.def ? stored.def.format : undefined;
+    const rightFormat =
+      "format" in effective.def ? effective.def.format : undefined;
+    return leftFormat === rightFormat;
+  }
+  if (stored instanceof z.ZodNumber && effective instanceof z.ZodNumber) {
+    return true;
+  }
+  if (stored instanceof z.ZodBoolean && effective instanceof z.ZodBoolean) {
+    return true;
+  }
+  if (stored instanceof z.ZodEnum && effective instanceof z.ZodEnum) {
+    if (stored.options.length !== effective.options.length) return false;
+    for (let i = 0; i < stored.options.length; i += 1) {
+      if (stored.options[i] !== effective.options[i]) return false;
+    }
+    return true;
+  }
+  if (stored instanceof z.ZodArray && effective instanceof z.ZodArray) {
+    return (
+      stored.element instanceof z.ZodType &&
+      effective.element instanceof z.ZodType &&
+      isSameValueSchema(stored.element, effective.element)
+    );
+  }
+  return false;
+}
+
+function fastValuePredicate(
+  schema: z.ZodType | undefined,
+): ((value: unknown) => boolean) | undefined {
+  if (!schema) return undefined;
+  // `fieldValueSchema` attaches one `fieldValuePresent` check; extra checks
+  // (regexes, min/max, formats) fall through to `sameValueSchema` or `safeParse`.
+  const checks = schema.def.checks;
+  if (checks && checks.length > 1) return undefined;
+  if (schema instanceof z.ZodString) {
+    if ("format" in schema.def && schema.def.format) return undefined;
+    return (value) => typeof value === "string";
+  }
+  if (schema instanceof z.ZodNumber) {
+    return (value) => typeof value === "number" && Number.isFinite(value);
+  }
+  if (schema instanceof z.ZodBoolean) {
+    return (value) => typeof value === "boolean";
+  }
+  if (schema instanceof z.ZodEnum) {
+    const allowed = new Set<unknown>(schema.options);
+    return (value) => allowed.has(value);
+  }
+  if (
+    schema instanceof z.ZodArray &&
+    schema.element instanceof z.ZodString &&
+    (!schema.element.def.checks || schema.element.def.checks.length === 0) &&
+    !("format" in schema.element.def && schema.element.def.format)
+  ) {
+    return (value) =>
+      Array.isArray(value) && value.every((item) => typeof item === "string");
+  }
+  return undefined;
+}
+
+function inspectFieldEnvelope(rawSchema: z.ZodType): FieldEnvelopeMeta {
+  let meta = fieldEnvelopeMetaCache.get(rawSchema);
+  if (meta) return meta;
+  const fieldSchema = unwrapFieldEnvelope(rawSchema);
+  let computed = false;
+  let storedValueSchema: z.ZodType | undefined;
+  let effectiveValueSchema: z.ZodType | undefined;
+  if (fieldSchema instanceof z.ZodObject) {
+    const current = fieldSchema.shape.current;
+    if (current instanceof z.ZodObject) {
+      const assignment = current.shape.assignment;
+      computed = assignment instanceof z.ZodNull;
+      const assignmentUnion =
+        assignment instanceof z.ZodNullable ? assignment.unwrap() : assignment;
+      if (assignmentUnion instanceof z.ZodDiscriminatedUnion) {
+        const valueArm = assignmentUnion.options.find((option) =>
+          hasLiteralKind(option, "value"),
+        );
+        if (
+          valueArm instanceof z.ZodObject &&
+          valueArm.shape.value instanceof z.ZodType
+        ) {
+          storedValueSchema = valueArm.shape.value;
+        }
+      }
+    }
+    const result = fieldSchema.shape.result;
+    if (result instanceof z.ZodDiscriminatedUnion) {
+      const liveArm = result.options.find((option) =>
+        hasLiteralKind(option, "live"),
+      );
+      const decision =
+        liveArm instanceof z.ZodObject ? liveArm.shape.decision : undefined;
+      const outcome =
+        decision instanceof z.ZodObject ? decision.shape.outcome : undefined;
+      if (outcome instanceof z.ZodDiscriminatedUnion) {
+        const valueArm = outcome.options.find((option) =>
+          hasLiteralKind(option, "value"),
+        );
+        if (
+          valueArm instanceof z.ZodObject &&
+          valueArm.shape.value instanceof z.ZodType
+        ) {
+          effectiveValueSchema = valueArm.shape.value;
+        }
+      }
+    }
+  }
+  meta = {
+    fieldSchema,
+    computed,
+    effectiveValueSchema,
+    sameValueSchema: isSameValueSchema(storedValueSchema, effectiveValueSchema),
+    acceptsValueFast: fastValuePredicate(effectiveValueSchema),
+  };
+  fieldEnvelopeMetaCache.set(rawSchema, meta);
+  return meta;
+}
+
 function resolutionDecision(
   resolution: FieldResolution,
   ownership: Ownership,
@@ -193,7 +365,7 @@ function ownValueResult({
   owner,
   entity,
   key,
-  fieldSchema,
+  meta,
   assignment,
   controls,
   resolution,
@@ -203,15 +375,13 @@ function ownValueResult({
   owner: Ownership;
   entity: Entity;
   key: string;
-  fieldSchema: z.ZodType;
+  meta: FieldEnvelopeMeta;
   assignment: Extract<Assignment, { kind: "value" }>;
   controls: Envelope["current"]["controls"];
   resolution: FieldResolution | undefined;
   row: InputRow;
 }): Result {
-  const authoritative = decision;
-  if (authoritative) {
-    const decision = decisionSchema.parse(authoritative);
+  if (decision) {
     if (decision.provenance?.kind !== "own")
       throw new Error(
         `Own ${entity}.${key} requires matching own decision provenance`,
@@ -223,43 +393,56 @@ function ownValueResult({
         provenance: { kind: "own", ownership: owner },
       },
     };
-  } else {
-    const immediate = fieldSchema.safeParse({
-      current: { assignment, controls },
-      result: {
-        kind: "live",
-        decision: {
-          outcome: { kind: "value", value: assignment.value },
-          provenance: { kind: "own", ownership: owner },
-        },
-      },
-    });
-    if (immediate.success) {
-      return envelopeSchema.parse(immediate.data).result;
-    } else {
-      if (
-        resolution &&
-        (resolution.mode !== "explicit" ||
-          JSON.stringify(resolution.storedValue) !==
-            JSON.stringify(assignment.value))
-      )
-        throw new Error(
-          `Own ${entity}.${key} requires an authoritative effective decision`,
-        );
-      const effective = resolution ? resolution.value : row[key];
-      if (effective === null || effective === undefined)
-        throw new Error(
-          `Own ${entity}.${key} requires an authoritative effective value`,
-        );
-      return {
-        kind: "live",
-        decision: {
-          outcome: { kind: "value", value: effective },
-          provenance: { kind: "own", ownership: owner },
-        },
-      };
-    }
   }
+  // When stored and effective share the same value schema (or a fast primitive
+  // check accepts the own value), build the live result directly and let the
+  // row's single final `schema.parse` validate the complete envelope once.
+  const acceptsOwnValue = meta.sameValueSchema
+    ? assignment.value !== null && assignment.value !== undefined
+    : meta.acceptsValueFast
+      ? meta.acceptsValueFast(assignment.value)
+      : meta.effectiveValueSchema
+        ? meta.effectiveValueSchema.safeParse(assignment.value).success
+        : meta.fieldSchema.safeParse({
+            current: { assignment, controls },
+            result: {
+              kind: "live",
+              decision: {
+                outcome: { kind: "value", value: assignment.value },
+                provenance: { kind: "own", ownership: owner },
+              },
+            },
+          }).success;
+  if (acceptsOwnValue) {
+    return {
+      kind: "live",
+      decision: {
+        outcome: { kind: "value", value: assignment.value },
+        provenance: { kind: "own", ownership: owner },
+      },
+    };
+  }
+  if (
+    resolution &&
+    (resolution.mode !== "explicit" ||
+      JSON.stringify(resolution.storedValue) !==
+        JSON.stringify(assignment.value))
+  )
+    throw new Error(
+      `Own ${entity}.${key} requires an authoritative effective decision`,
+    );
+  const effective = resolution ? resolution.value : row[key];
+  if (effective === null || effective === undefined)
+    throw new Error(
+      `Own ${entity}.${key} requires an authoritative effective value`,
+    );
+  return {
+    kind: "live",
+    decision: {
+      outcome: { kind: "value", value: effective },
+      provenance: { kind: "own", ownership: owner },
+    },
+  };
 }
 
 function effectiveResult({
@@ -270,7 +453,7 @@ function effectiveResult({
   refused,
   assignment,
   controls,
-  fieldSchema,
+  meta,
   row,
   read,
   decisions,
@@ -283,7 +466,7 @@ function effectiveResult({
   refused: boolean;
   assignment: Assignment | null;
   controls: Envelope["current"]["controls"];
-  fieldSchema: z.ZodType;
+  meta: FieldEnvelopeMeta;
   row: InputRow;
   read: StoredDerivedRead | undefined;
   decisions: Readonly<Record<string, Decision>>;
@@ -294,9 +477,7 @@ function effectiveResult({
     return (
       results[key] ?? {
         kind: "live",
-        decision: decisions[key]
-          ? decisionSchema.parse(decisions[key])
-          : resolutionDecision(resolution, owner),
+        decision: decisions[key] ?? resolutionDecision(resolution, owner),
       }
     );
   else if (refused)
@@ -331,7 +512,7 @@ function effectiveResult({
       owner,
       entity,
       key,
-      fieldSchema,
+      meta,
       assignment,
       controls,
       resolution,
@@ -345,18 +526,17 @@ function effectiveResult({
         read.decision?.provenance === null);
     return removedOverride
       ? decisions[key]
-        ? { kind: "live", decision: decisionSchema.parse(decisions[key]) }
+        ? { kind: "live", decision: decisions[key] }
         : { kind: "missing" }
       : read.resultExists && read.computedAt && read.decision
         ? {
             kind: "cached",
-            decision: decisionSchema.parse(read.decision),
+            decision: read.decision,
             computedAt: read.computedAt,
             freshness: read.stale ? "stale" : "fresh",
           }
         : { kind: "missing" };
-  } else if (decisions[key])
-    return { kind: "live", decision: decisionSchema.parse(decisions[key]) };
+  } else if (decisions[key]) return { kind: "live", decision: decisions[key] };
   else if (resolution)
     return {
       kind: "live",
@@ -423,24 +603,24 @@ export function buildFieldEnvelopeRow<S extends z.ZodObject>({
     );
   const resolutions =
     suppliedResolutions ??
-    fieldResolutionsSchema.parse(row.fieldResolutions ?? {});
+    (row.fieldResolutions === undefined
+      ? EMPTY_RESOLUTIONS
+      : fieldResolutionsSchema.parse(row.fieldResolutions));
   const fields: Record<string, z.output<typeof envelopeSchema>> = {};
-  const mutable = new Set<string>(entityFieldModels[entity].update);
-  const currentPolicyRow = { ...row, ...assignments };
+  const mutable = mutableKeysFor(entity);
+  const currentPolicyRow =
+    Object.keys(assignments).length > 0 ? { ...row, ...assignments } : row;
+  const owner: Ownership = { kind: "record" };
   for (const key of Object.keys(fieldSchemas.shape)) {
     const field = entityFieldByKey(entity, key);
     const resolution = resolutions[key];
-    const owner: Ownership = { kind: "record" };
     const read = stored.get(key);
     const allocated = resolution?.mode === "allocated";
     const refused =
       resolution?.assignmentAllowed === false ||
       classificationFieldRefusal(entity, currentPolicyRow, key) !== null;
-    const fieldSchema = unwrapFieldEnvelope(fieldSchemas.shape[key]);
-    const computed =
-      fieldSchema instanceof z.ZodObject &&
-      fieldSchema.shape.current instanceof z.ZodObject &&
-      fieldSchema.shape.current.shape.assignment instanceof z.ZodNull;
+    const meta = inspectFieldEnvelope(fieldSchemas.shape[key]);
+    const computed = meta.computed;
     const assignment = currentAssignment({
       key,
       field,
@@ -470,7 +650,7 @@ export function buildFieldEnvelopeRow<S extends z.ZodObject>({
       refused,
       assignment,
       controls,
-      fieldSchema,
+      meta,
       row,
       read,
       decisions,
@@ -481,17 +661,18 @@ export function buildFieldEnvelopeRow<S extends z.ZodObject>({
       result,
     };
   }
-  const ordinary = Object.fromEntries(
-    Object.entries(row).filter(
-      ([key]) =>
-        key !== "fieldResolutions" &&
-        key !== "storedProjectionVersions" &&
-        key !== "derived" &&
-        key !== "fields" &&
-        !Object.hasOwn(fields, key),
-    ),
-  );
-  const built = { ...ordinary, fields };
+  const built: Record<string, unknown> = { fields };
+  for (const key of Object.keys(row)) {
+    if (
+      key !== "fieldResolutions" &&
+      key !== "storedProjectionVersions" &&
+      key !== "derived" &&
+      key !== "fields" &&
+      !Object.hasOwn(fields, key)
+    ) {
+      built[key] = row[key];
+    }
+  }
   return schema.parse(project ? project(built) : built);
 }
 
