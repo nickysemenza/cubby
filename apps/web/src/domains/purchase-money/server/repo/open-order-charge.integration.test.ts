@@ -23,17 +23,20 @@ import {
 import { recordSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record";
 import { listSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record.fixtures";
 import { decideStatement } from "~/domains/transaction-import/server/repo/statement-decisions";
+import { acceptStatementHistory } from "~/domains/transaction-import/server/repo/statement-history";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import {
   expense,
   financialAccount,
+  financialTransaction,
   financialTransactionAllocation,
   needsYouQuestion,
   orderMailEvent,
   purchase,
   sourceTransactionRecord,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { requireActor } from "~/server/http/request-context";
 import { createMcpServer } from "~/server/mcp/server";
 import { callMcpTool } from "~/server/testing/mcp-test-utils";
@@ -776,6 +779,295 @@ describe("a charge beside an order without a total", () => {
     expect(await w.books(paid)).toMatchObject({
       held: [{ cents: 4200n }],
       purchases: 2,
+    });
+  });
+
+  describe("a ride whose hold says so in its descriptor", () => {
+    async function rides() {
+      const w = await world();
+      await getDb(ctx.db)
+        .update(financialAccount)
+        .set({
+          sourceAliases: (["monarch", "copilot"] as const).map((source) => ({
+            source,
+            alias: "Synthetic card",
+            externalAccountId: "synthetic-account",
+          })),
+        })
+        .where(eq(financialAccount.id, w.card.id));
+      const record = async (row: {
+        id: string;
+        kind: "hold" | "settled";
+        dollars: number;
+        day: number;
+        status?: "pending" | "posted" | null;
+        source?: "monarch" | "copilot";
+        description?: string;
+        card?: string;
+      }) => {
+        await recordSourceTransactionRecords(
+          ctx.db,
+          recordSourceTransactionRecordsInput.parse({
+            import: {
+              source: row.source ?? "monarch",
+              label: "synthetic-rides.json",
+              fingerprint: JSON.stringify(row),
+              dateKind: "posted",
+              rowCountDeclared: 1,
+              observedAt: `2026-10-0${row.day}T10:00:00.000Z`,
+              notes: null,
+            },
+            rows: [
+              {
+                rowPosition: 1,
+                providerTransactionId: row.id,
+                providerAccountId: "synthetic-account",
+                accountDescriptor: row.card ?? "Synthetic card",
+                statementDate: "2026-10-02",
+                providerAmount: -row.dollars,
+                merchant: row.description ?? w.vendor.name,
+                rawDescription:
+                  row.description ??
+                  (row.kind === "hold"
+                    ? "UBER * PENDING SYNTHETIC CITY"
+                    : "UBER *TRIP SYNTHETIC CITY"),
+                sourceCategory: "Taxi & Ride Shares",
+                providerStatus:
+                  row.status === undefined ? "posted" : row.status,
+                providerNotes: null,
+                providerData: {
+                  transaction: {
+                    id: row.id,
+                    account_id: "synthetic-account",
+                  },
+                  account: { id: "synthetic-account" },
+                },
+              },
+            ],
+          }),
+          ctx.actor,
+        );
+      };
+      const occurrence = async (id: string) => {
+        const [row] = await getDb(ctx.db)
+          .select()
+          .from(sourceTransactionRecord)
+          .where(
+            and(
+              eq(sourceTransactionRecord.providerIdentity, id),
+              eq(sourceTransactionRecord.id, sourceTransactionRecord.eventId),
+            ),
+          );
+        return row!;
+      };
+      const charge = async (id: string) => {
+        const [row] = await getDb(ctx.db)
+          .select()
+          .from(financialTransaction)
+          .where(
+            eq(
+              financialTransaction.id,
+              (await occurrence(id)).acceptedTransactionId!,
+            ),
+          );
+        return row!;
+      };
+      const decide = async (id: string) =>
+        decideStatement(
+          ctx.db,
+          ctx.actor,
+          statementDecisionInput.parse({
+            observationId: (await occurrence(id)).shortcode,
+            accountId: w.card.shortcode,
+            application: { action: "create", kindOverride: "purchase" },
+          }),
+        );
+      const live = async () =>
+        (
+          await getDb(ctx.db)
+            .select({ id: financialTransaction.id })
+            .from(financialTransaction)
+            .where(isNull(financialTransaction.deletedAt))
+        ).length;
+      const drain = () =>
+        acceptStatementHistory(ctx.db, ctx.actor, {
+          accountId: w.card.shortcode,
+        });
+      return { ...w, record, occurrence, charge, decide, live, drain };
+    }
+
+    const booksOnce = async (
+      w: Awaited<ReturnType<typeof rides>>,
+      id: string,
+      dollars: number,
+    ) => {
+      const settled = await w.charge(id);
+      expect(settled.amount).toBe(BigInt(dollars * 100));
+      expect(await w.books(settled)).toMatchObject({
+        held: [{ cents: BigInt(dollars * 100) }],
+        purchases: 1,
+      });
+      expect(await w.live()).toBe(1);
+    };
+
+    it.each([null, "pending", "posted"] as const)(
+      "never books a hold exported as %s, even when asked to",
+      async (status) => {
+        const w = await rides();
+        await w.record({
+          id: "ride",
+          kind: "hold",
+          dollars: 40,
+          day: 2,
+          status,
+        });
+        expect(await w.drain()).toMatchObject({ accepted: 0 });
+        await expect(w.decide("ride")).rejects.toThrow(/authorization hold/);
+        expect(
+          await getDb(ctx.db)
+            .select({ id: decision.id })
+            .from(decision)
+            .where(
+              eq(decision.subject, `bank:${(await w.occurrence("ride")).id}`),
+            ),
+        ).toEqual([]);
+        expect(await w.occurrence("ride")).toMatchObject({
+          acceptedTransactionId: null,
+          disposition: "open",
+          reviewState: "ready",
+        });
+        expect(await w.live()).toBe(0);
+      },
+    );
+
+    it.each(
+      (["ride", "hold"] as const).flatMap((id) =>
+        ([null, "pending", "posted"] as const).flatMap((status) =>
+          ([null, "posted"] as const).flatMap((settledAs) =>
+            [40, 48].map((dollars) => ({ id, status, settledAs, dollars })),
+          ),
+        ),
+      ),
+    )(
+      "books once: a $status hold with id $id, settled as $settledAs at $dollars",
+      async ({ id, status, settledAs, dollars }) => {
+        const w = await rides();
+        const hold = { id, kind: "hold", dollars: 40, status } as const;
+        await w.record({ ...hold, day: 3 });
+        await w.drain();
+        // An older snapshot of the hold, then a newer one at another price.
+        await w.record({ ...hold, dollars: 41, day: 2 });
+        await w.record({ ...hold, dollars: 43, day: 4 });
+        await w.record({
+          id: "ride",
+          kind: "settled",
+          dollars,
+          day: 5,
+          status: settledAs,
+        });
+        expect(await w.drain()).toMatchObject({ accepted: 1 });
+        await booksOnce(w, "ride", dollars);
+
+        // A replayed hold neither reopens nor changes the ride.
+        await w.record({ ...hold, dollars: 42, day: 2 });
+        expect((await w.occurrence("ride")).reviewState).toBe("ready");
+        expect(await w.drain()).toMatchObject({ accepted: 0 });
+        await booksOnce(w, "ride", dollars);
+      },
+    );
+
+    it("books once when another source reports the settled ride first", async () => {
+      const w = await rides();
+      await w.record({ id: "ride", kind: "hold", dollars: 40, day: 2 });
+      const settled = { kind: "settled", dollars: 48 } as const;
+      await w.record({ ...settled, id: "other", day: 5, source: "copilot" });
+      expect(await w.drain()).toMatchObject({ accepted: 1 });
+      await w.record({ ...settled, id: "ride", day: 6 });
+      await w.drain();
+      await booksOnce(w, "ride", 48);
+    });
+
+    it("does not let a leftover hold hide a copy from another source", async () => {
+      const w = await rides();
+      await w.record({ id: "hold", kind: "hold", dollars: 40, day: 2 });
+      const settled = { kind: "settled", dollars: 40 } as const;
+      await w.record({
+        ...settled,
+        id: "other",
+        day: 5,
+        source: "copilot",
+        description: "Uber Trip",
+      });
+      expect(await w.drain()).toMatchObject({ accepted: 1 });
+      await w.record({ ...settled, id: "ride", day: 6, description: "Uber" });
+      expect(await w.drain()).toMatchObject({ attached: 1 });
+      expect((await w.charge("ride")).amount).toBe(4000n);
+      expect(await w.live()).toBe(1);
+    });
+
+    it("ignores an older hold under the account's former label", async () => {
+      const w = await rides();
+      const hold = { id: "ride", kind: "hold", dollars: 40 } as const;
+      await w.record({ ...hold, day: 3 });
+      await w.record({ ...hold, day: 2, card: "Former label" });
+      expect((await w.occurrence("ride")).reviewState).toBe("ready");
+      await w.record({ id: "ride", kind: "settled", dollars: 48, day: 5 });
+      expect(await w.drain()).toMatchObject({ accepted: 1 });
+      await booksOnce(w, "ride", 48);
+    });
+
+    it.each([null, "pending", "posted"] as const)(
+      "records that a %s hold was seen again",
+      async (status) => {
+        const w = await rides();
+        const hold = { id: "ride", kind: "hold", dollars: 40, status } as const;
+        await w.record({ ...hold, day: 2 });
+        const { currentObservationId } = await w.occurrence("ride");
+        await w.record({ ...hold, day: 4 });
+        expect(await w.occurrence("ride")).toMatchObject({
+          currentObservationId,
+          reviewState: "ready",
+          lastObservedAt: new Date("2026-10-04T10:00:00.000Z"),
+        });
+      },
+    );
+
+    it("keeps a zero-dollar hold open for the charge that settles it", async () => {
+      const w = await rides();
+      await w.record({ id: "ride", kind: "hold", dollars: 0, day: 2 });
+      expect(
+        await reconcileBankTransaction(
+          ctx.db,
+          (await w.occurrence("ride")).currentObservationId!,
+        ),
+      ).toEqual({ kind: "skipped", reason: "authorization_hold" });
+      await w.record({ id: "ride", kind: "settled", dollars: 40, day: 5 });
+      expect(await w.drain()).toMatchObject({ accepted: 1 });
+      await booksOnce(w, "ride", 40);
+    });
+
+    it("asks for review when a hold booked before this rule settles higher", async () => {
+      const w = await rides();
+      await w.record({ id: "ride", kind: "hold", dollars: 40, day: 2 });
+      const booked = await seedBankTransaction(ctx.db, {
+        accountId: w.card.id,
+        amount: 4000n,
+        kind: "purchase",
+        status: "posted",
+        postedDate: "2026-10-02",
+        rawDescription: "UBER * PENDING SYNTHETIC CITY",
+      });
+      await getDb(ctx.db)
+        .update(sourceTransactionRecord)
+        .set({ acceptedTransactionId: booked.id })
+        .where(eq(sourceTransactionRecord.id, (await w.occurrence("ride")).id));
+      const before = await w.charge("ride");
+      await w.record({ id: "ride", kind: "settled", dollars: 48, day: 5 });
+      expect((await w.occurrence("ride")).reviewState).toBe(
+        "revision_order_unknown",
+      );
+      expect(await w.drain()).toMatchObject({ accepted: 0 });
+      expect(await w.charge("ride")).toEqual(before);
     });
   });
 });

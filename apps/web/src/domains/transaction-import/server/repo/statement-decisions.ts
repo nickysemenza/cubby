@@ -7,7 +7,10 @@ import {
 } from "@cubby/schemas/statement-decision";
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
 
-import { promoteBankStatus } from "~/domains/financial-transaction/server/policy/bank-status";
+import {
+  isAuthorizationHold,
+  promoteBankStatus,
+} from "~/domains/financial-transaction/server/policy/bank-status";
 import { updateBankTransactions } from "~/domains/financial-transaction/server/repo/bank-mutations";
 import {
   mergeTwinFinancialTransactions,
@@ -22,6 +25,7 @@ import {
   reconcilePurchaseOrder,
   type ReconcilePurchaseOrderResult,
 } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
+import { resolveRawDescription } from "~/domains/transaction-import/server/policy/source-intake-plan";
 import { sourceOccurrenceReview } from "~/domains/transaction-import/server/policy/source-occurrence-review";
 import type { Database } from "~/server/db";
 import { withTransactionOn } from "~/server/db/helpers/core";
@@ -389,6 +393,18 @@ export async function decideStatement(
             : [],
       };
     }
+
+    // Refused before any Decision is stored: the charge that settles the hold
+    // may be another kind of movement under the same occurrence.
+    if (
+      ["create", "book", "void"].includes(input.application.action) &&
+      !occurrence.acceptedTransactionId &&
+      isAuthorizationHold(resolveRawDescription(observation))
+    )
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "This row is an authorization hold. Book the charge that settles it.",
+      );
 
     const bookingInput = input.application.booking;
     let resolvedBookingPurchaseId: string | null | undefined;

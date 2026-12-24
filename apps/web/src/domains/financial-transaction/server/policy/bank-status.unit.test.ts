@@ -1,7 +1,11 @@
 import type { FinancialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
 import { describe, expect, it } from "vite-plus/test";
 
-import { promoteBankStatus, resolveBankPostedDate } from "./bank-status";
+import {
+  isAuthorizationHold,
+  promoteBankStatus,
+  resolveBankPostedDate,
+} from "./bank-status";
 
 describe("promoteBankStatus", () => {
   const progression = ["expected", "observed", "pending", "posted"] as const;
@@ -119,5 +123,20 @@ describe("resolveBankPostedDate", () => {
         incomingPostedDate: postedDate,
       }),
     ).toBeNull();
+  });
+});
+
+describe("isAuthorizationHold", () => {
+  it.each([
+    ["UBER * PENDING SYNTHETIC CITY", true],
+    ["UBR* PENDING.UBER.COM", true],
+    ["AplPay UBER *PENDING", true],
+    ["APPLE PAY UBER * PENDING", true],
+    ["UBER *TRIP SYNTHETIC CITY", false],
+    ["PENDING PAYMENT", false],
+    ["SYNTHETIC UBER * PENDING", false],
+    [null, false],
+  ])("reads %s as %s", (description, hold) => {
+    expect(isAuthorizationHold(description)).toBe(hold);
   });
 });
