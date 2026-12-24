@@ -29,6 +29,7 @@ import {
 import { readEmailAcceptedSourceOrders } from "~/domains/email/server/repo/email-purchase-associations";
 import {
   emailPurchaseChoiceBasis,
+  linkWithdrawalSql,
   offerPurchases,
   readEmailPurchaseEvidence,
   readExactOrderLinkCandidates,
@@ -620,6 +621,12 @@ export async function readPurchaseLinkResolutionHistory(
   return history;
 }
 
+const isAnotherMembers = (emailId: string) =>
+  otherMemberPurchaseSql(
+    purchase.id,
+    sql`(SELECT "ledgerPartyId" FROM "Email" WHERE id = ${emailId}::uuid)`,
+  );
+
 /** A link counts only while the Email's member may still see its Purchase, and
  * until an undo of what was booked there. */
 async function memberTargets(
@@ -643,7 +650,7 @@ async function memberTargets(
         eq(links.decision, decided),
         eq(links.evidenceChecksum, mail.rawChecksum),
         decided === "linked"
-          ? sql`NOT ${otherMemberPurchaseSql(purchase.id, sql`(SELECT "ledgerPartyId" FROM "Email" WHERE id = ${mail.emailId}::uuid)`)} AND NOT ${undoneSinceSql(purchase.id, links.createdAt)}`
+          ? sql`NOT ${isAnotherMembers(mail.emailId)} AND NOT ${undoneSinceSql(purchase.id, links.createdAt)}`
           : undefined,
       ),
     );
@@ -702,8 +709,24 @@ export async function assertNoMemberDistinctForTargets(
     );
 }
 
+/** Whether a Purchase this Email was ever tied to is left for its member to
+ * name: also one whose link an undo withdrew. */
+async function hasChargeLeft(db: Database, emailId: EmailId) {
+  const links = emailLinkDecisionHistoryReadForEmail(sql`${emailId}::uuid`);
+  const [left] = await repositoryQueries(db)
+    .select({ id: purchase.id })
+    .from(links)
+    .innerJoin(purchase, eq(purchase.id, links.purchaseId))
+    .where(
+      and(isNull(purchase.deletedAt), sql`NOT ${isAnotherMembers(emailId)}`),
+    )
+    .limit(1);
+  return Boolean(left);
+}
+
 /** A historical Purchase-link wait can import as distinct only after the member
- * names that target. A member's link permits only the import into that charge. */
+ * names that target, or once no charge is left to name. A member's link permits
+ * only the import into that charge. */
 export async function assertMemberDistinctForImport(
   db: Database,
   input: {
@@ -735,7 +758,12 @@ export async function assertMemberDistinctForImport(
     );
   if (latest.judgment.kind !== "unresolved") return;
   const distinct = await memberDistinctTargets(db, mail);
-  if (!distinct.size && !linked)
+  if (
+    !distinct.size &&
+    !linked &&
+    (latest.judgment.question === "purchase_link" ||
+      (await hasChargeLeft(db, input.emailId)))
+  )
     throw createAppError(
       "MAIL_MEMBER_DECISION_REQUIRED",
       "This Email has a Purchase-link question. A member must mark it distinct from the candidate before importing it as a new Purchase.",
@@ -938,8 +966,15 @@ export async function decideEmailPurchase(
       !selectedHistoryLink && !currentBasisMatch && mail.row.orderMailId
         ? (
             await q
-              .select({ id: orderMailEvent.id })
+              .select({
+                id: orderMailEvent.id,
+                withdrawnId: linkWithdrawalSql(
+                  sql`${orderMailEvent.id}`,
+                  sql`${purchaseId}::uuid`,
+                ),
+              })
               .from(orderMailEvent)
+              .innerJoin(email, eq(email.id, mail.row.id))
               .where(
                 and(
                   eq(orderMailEvent.orderMailId, mail.row.orderMailId),
@@ -958,6 +993,7 @@ export async function decideEmailPurchase(
                 emailId: mail.row.id,
                 purchaseId,
                 eventId: event.id,
+                decisionId: event.withdrawnId,
                 frontier: currentEvidence,
               }) === input.choiceBasis,
           )

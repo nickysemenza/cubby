@@ -383,7 +383,10 @@ const FIELD = "itemization";
 const subjectOf = (purchaseId: string) => `purchaseItemization:${purchaseId}`;
 
 /** Whether the items of this Purchase were taken back at that time or later. */
-export const undoneSinceSql = (purchaseId: AnyColumn, at: SQL.Aliased) =>
+export const undoneSinceSql = (
+  purchaseId: AnyColumn | SQL.Aliased,
+  at: SQL.Aliased,
+) =>
   sql`EXISTS (SELECT 1 FROM "Decision" undone
     WHERE undone.subject = ${subjectOf("")} || ${purchaseId}::text
       AND undone.kind = ${decisionKind.enum.none} AND undone.at >= ${at})`;

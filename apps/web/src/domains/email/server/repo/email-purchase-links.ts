@@ -10,6 +10,7 @@ import {
   type EmailPurchaseLink,
 } from "@cubby/schemas/email-fields";
 import { emailPurchaseFact } from "@cubby/schemas/email-relationship-facts";
+import { decisionChannel, decisionKind } from "@cubby/schemas/field-provenance";
 import type {
   EmailId,
   LedgerPartyId,
@@ -195,13 +196,22 @@ const emailPurchaseEvidenceSql = (
   ${emailSuggestedEvidenceSql(accountOwnerScope, purchaseIds, linkDecisions)}
 `;
 
+/** The Decision that last withdrew this event's link to that Purchase. As the
+ * choice's basis it makes any answer from before the withdrawal stale. */
+export const linkWithdrawalSql = (eventId: SQL, purchaseId: SQL) => sql<
+  string | null
+>`(
+  SELECT withdrawn."decisionId" FROM "DecisionCurrentState" withdrawn
+  WHERE withdrawn.subject = 'email:' || "Email"."id" AND withdrawn.channel = ${decisionChannel.enum.assignment}
+    AND withdrawn.slot = 'link:' || ${purchaseId} || ':' || ${eventId} AND withdrawn.kind = ${decisionKind.enum.none})`;
+
 /** Undecided order matches share one source policy with the stored Email projection. */
 const emailSuggestedEvidenceSql = (
   accountOwnerScope: "respect" | "ignore" = "respect",
   purchaseIds?: SQL,
   linkDecisions = correlatedEmailLinkDecisionsSql,
 ): SQL => sql`
-  SELECT p."id" AS "purchaseId", event."id" AS "eventId", NULL::uuid AS "decisionId", ${KIND.suggested}::text AS "kind", false AS "changed", ${PROPOSER.heuristic}::text AS "proposedBy"
+  SELECT p."id" AS "purchaseId", event."id" AS "eventId", ${linkWithdrawalSql(sql`event."id"`, sql`p."id"`)} AS "decisionId", ${KIND.suggested}::text AS "kind", false AS "changed", ${PROPOSER.heuristic}::text AS "proposedBy"
   FROM "OrderMailEvent" event
   INNER JOIN "OrderMail" original ON original."id" = event."orderMailId"
   -- Exact-order and amount/date candidates are disjoint; each gets its own lookup.

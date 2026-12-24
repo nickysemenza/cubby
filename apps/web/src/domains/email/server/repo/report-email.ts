@@ -866,7 +866,7 @@ function linkCommands(
   };
   if (link.state === "suggested") return [link_, dismiss, distinct];
   if (link.state === "distinct") return [link_];
-  if (link.state === "dismissed") return [link_];
+  if (link.state === "dismissed") return [link_, distinct];
   // An import-accepted source is corrected through reconciliation instead.
   return link.accepted ? [] : [dismiss, distinct];
 }

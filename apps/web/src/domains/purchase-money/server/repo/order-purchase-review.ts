@@ -74,6 +74,7 @@ import {
   matchingOrderIdSql,
   normalizedOrderIdSql,
 } from "~/domains/purchase-money/server/repo/order-identity-sql";
+import { undoneSinceSql } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { isUneditedBankLump } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { recordRunWrites } from "~/domains/purchase-money/server/repo/run-audit";
 import { mailProofVendor } from "~/domains/purchase-money/server/repo/sender-vendors";
@@ -542,7 +543,10 @@ async function soleLinkedPurchase(
   if (target?.vendorId !== vendorId) return null;
   const links = emailLinkDecisionsReadForEmail(sql`${message.id}::uuid`);
   const byMember = await getDb(db)
-    .select({ decision: links.decision })
+    .select({
+      decision: links.decision,
+      undone: sql<boolean>`${undoneSinceSql(links.purchaseId, links.createdAt)}`,
+    })
     .from(links)
     .where(
       and(
@@ -553,11 +557,12 @@ async function soleLinkedPurchase(
     );
   // Marked distinct once, it is not this Email's, whatever else links them.
   if (byMember.some(({ decision }) => decision === "distinct")) return null;
-  return {
-    id: only.id,
-    orderId: target.orderId,
-    byMember: byMember.some(({ decision }) => decision === "linked"),
-  };
+  const linkedNow = byMember.some(
+    ({ decision, undone }) => decision === "linked" && !undone,
+  );
+  // An undo of its items ended the links from before it.
+  if (!linkedNow && byMember.some(({ undone }) => undone)) return null;
+  return { id: only.id, orderId: target.orderId, byMember: linkedNow };
 }
 
 /**
