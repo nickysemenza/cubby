@@ -337,6 +337,11 @@ describe("a mail that names an order without its total", () => {
       shipped,
       "Order #SYN-7001\nLamp $0.00\nGrand Total: 0.0 USD",
     ],
+    [
+      "a free order beside its usual price",
+      shipped,
+      "Order #SYN-7001\nLamp Was $40.00 FREE\nPen ($5.00 value)\nTotal: $0.00",
+    ],
     ["no order number", "Your order has shipped", "It is on its way."],
     ["no order event", "Rate your order SYN-7001", "Order #SYN-7001"],
     [
