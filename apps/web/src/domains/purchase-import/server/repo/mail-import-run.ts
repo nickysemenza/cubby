@@ -49,6 +49,7 @@ import {
   eq,
   getTableColumns,
   gt,
+  gte,
   lt,
   lte,
   inArray,
@@ -84,6 +85,7 @@ import {
   emailHasProtectingIntentSql,
   readEmailProtectingIntent,
 } from "~/domains/purchase-import/server/repo/email-review-intent";
+import { recordEmailRetrievalFailure } from "~/domains/purchase-import/server/repo/gmail/observations";
 import { listMemberMailboxes } from "~/domains/purchase-import/server/repo/gmail/targets";
 import { mailImportEnabled } from "~/domains/purchase-import/server/repo/mail-import-settings";
 import {
@@ -158,6 +160,7 @@ import { findPgError } from "~/server/errors/db-errors";
 import { WorkDeferredError } from "~/server/errors/work-errors";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { wakePurchaseDiscovery } from "~/server/worker/background-jobs";
 
 type PassDeadline = { deadline: number | Date };
 type PassPageTransaction = <T>(
@@ -2159,12 +2162,51 @@ async function currentExactOrderWaits(
   });
 }
 
+const UNREADABLE_ORIGINAL = "The stored original could not be read.";
+
+/** Tried again after an hour, then after as long as it has been unreadable, up to a day. */
+const recentlyUnreadable = sql`coalesce((
+  SELECT now() - max(failure."createdAt") < least(interval '1 day',
+    greatest(interval '1 hour', max(failure."createdAt") - min(failure."createdAt")))
+  FROM "EmailRetrievalFailure" failure
+  WHERE failure."emailId" = ${emailTable.id} AND failure.error = ${UNREADABLE_ORIGINAL}), false)`;
+
+/** The originals that can be read. Each other one is reported on its Email. */
+async function readableOriginals(
+  db: Database,
+  rows: RetainedMailRow[],
+  errors: unknown[],
+): Promise<RetainedMail[]> {
+  try {
+    return await hydrateRetainedMailRows(rows);
+  } catch (error) {
+    const [row] = rows;
+    if (!row) return [];
+    if (rows.length > 1) {
+      const half = rows.length >> 1;
+      return [
+        ...(await readableOriginals(db, rows.slice(0, half), errors)),
+        ...(await readableOriginals(db, rows.slice(half), errors)),
+      ];
+    }
+    errors.push(error);
+    await recordEmailRetrievalFailure(db, {
+      ledgerPartyId: row.ledgerPartyId,
+      mailboxId: row.mailboxId,
+      messageId: row.messageId,
+      httpStatus: null,
+      error: UNREADABLE_ORIGINAL,
+    });
+    return [];
+  }
+}
+
 /**
  * Derives each pending Email's order keys before admission (storing keys a
  * claim would otherwise derive later) and splits the Emails into admission
  * groups: one group per order, without Emails whose order a live Mail import
  * already researches. Those wait for it, so a shipping notice never searches
- * for a confirmation another Run holds.
+ * for a confirmation another Run holds. Unreadable Emails are left out.
  */
 async function orderKeyAdmission<
   Row extends {
@@ -2174,22 +2216,31 @@ async function orderKeyAdmission<
     keysChecksum: string | null;
   },
 >(
+  db: Database,
   transaction: PassPageTransaction,
   ledgerPartyId: string,
   pending: readonly Row[],
+  errors: unknown[],
 ) {
   const partyId = parseEntityId("ledgerParty", ledgerPartyId);
   const stale = pending.filter(
     (row) => !row.orderKeys || row.keysChecksum !== row.checksum,
   );
   const derived = new Map<string, readonly string[]>();
+  const unreadable = new Set<string>();
   if (stale.length) {
-    const originals = await transaction((tx) =>
-      readRetainedMail(tx, {
+    const rows = await transaction((tx) =>
+      readRetainedMailRows(tx, {
         ledgerPartyIds: [partyId],
         orderMailIds: stale.map((row) => row.id),
       }),
     );
+    const originals = await readableOriginals(db, rows, errors);
+    for (const { id } of rows)
+      if (!originals.some((mail) => mail.id === id)) unreadable.add(id);
+    // When a first failure's hold ends. After a longer one, the next sweep retries.
+    if (unreadable.size)
+      await wakePurchaseDiscovery("unreadable_original", 60 * 60);
     for (const [id, keys] of await transaction((tx) =>
       readEmailMailKeysForMails(tx, originals),
     ))
@@ -2203,7 +2254,7 @@ async function orderKeyAdmission<
     liveHeldOrderKeys(tx, partyId, printed),
   );
   return orderKeyAdmissionGroups(
-    pending,
+    pending.filter((row) => !unreadable.has(row.id)),
     keysOf,
     new Set(held.flatMap((row) => row.orderKeys)),
   );
@@ -2366,11 +2417,12 @@ const readyOrderMailJoin = and(
  * A live, never-imported related Email whose retained content first admission
  * can take now (mailbox switches aside). Needs `orderMail` joined by
  * `readyOrderMailJoin` and `run` left-joined on `Email.runId`; a
- * classification stamp holds nothing.
+ * classification stamp holds nothing. `storedSince` leaves out older Emails.
  */
-const readyForMailImport = () =>
+const readyForMailImport = (storedSince?: Date) =>
   and(
     notDeleted(emailTable),
+    storedSince ? gte(emailTable.createdAt, storedSince) : undefined,
     eq(emailTable.status, "pending"),
     eq(emailTable.classification, "related"),
     or(
@@ -2389,16 +2441,20 @@ const readyForMailImport = () =>
       ),
     ),
     sql`NOT ${importAttemptsExhaustedSql}`,
+    sql`NOT ${recentlyUnreadable}`,
   );
 
 /** Whether any Email waits for first Mail import admission. */
-export async function hasEmailReadyForMailImport(db: Database) {
+export async function hasEmailReadyForMailImport(
+  db: Database,
+  storedSince?: Date,
+) {
   const [row] = await getDb(db)
     .select({ id: emailTable.id })
     .from(emailTable)
     .innerJoin(orderMail, readyOrderMailJoin)
     .leftJoin(run, eq(run.id, emailTable.runId))
-    .where(readyForMailImport())
+    .where(readyForMailImport(storedSince))
     .limit(1);
   return row !== undefined;
 }
@@ -2580,9 +2636,11 @@ async function admitNewestPendingEmails(
       const target = targetOf.get(key);
       if (!target) continue;
       const { groups } = await orderKeyAdmission(
+        db,
         transaction,
         target.ledgerPartyId,
         rows,
+        errors,
       );
       const groupOf = new Map(
         groups.flatMap((group) => group.map((row) => [row.id, group[0]!.id])),
@@ -2655,6 +2713,8 @@ export async function importPendingEmails(
     learnSenders?: boolean;
     resume?: z.infer<typeof retainedAdmissionCursor> | null;
     pending?: PendingAdmissionCursor | null;
+    /** Run the newest-first pass alone. */
+    newestOnly?: boolean;
     claim?: PassDeadline;
   } = {},
 ) {
@@ -2703,6 +2763,14 @@ export async function importPendingEmails(
     }
   }
   const pending = progress.cursor;
+  if (options.newestOnly)
+    return {
+      errors,
+      after: null,
+      resume: null,
+      pending,
+      capacityReached: false,
+    };
   const size = options.resume ? 50 : passPageLimit(50);
   // Walk only live related emails with retained content that can still be
   // admitted or rechecked (backed by `Email_discovery_candidate_idx`).
@@ -2943,15 +3011,18 @@ export async function importPendingEmails(
                 ),
                 notInArray(emailTable.status, ["excluded", "deleted"]),
                 sql`NOT ${importAttemptsExhaustedSql}`,
+                sql`NOT ${recentlyUnreadable}`,
                 notDeleted(emailTable),
               ),
             )
             .orderBy(asc(emailTable.createdAt), asc(emailTable.id)),
         );
         const { groups } = await orderKeyAdmission(
+          db,
           transaction,
           target.ledgerPartyId,
           pending,
+          errors,
         );
         const groupOf = new Map(
           groups.flatMap((group) => group.map((row) => [row.id, group[0]!.id])),
@@ -3361,20 +3432,22 @@ export async function importPendingEmails(
                 notDeleted(emailTable),
                 retainedEmailImportContentCondition(),
                 untouchedAutomaticUnresolved(false, undefined, false),
+                sql`NOT ${recentlyUnreadable}`,
                 sql`NOT EXISTS (SELECT 1 FROM (${emailLinkedPurchaseEvidenceSql()}) evidence WHERE evidence.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked}))`,
               ),
             )
             .orderBy(asc(emailTable.id)),
         );
         if (!senderRows.length) return;
-        const originals = await transaction((tx) =>
-          readRetainedMail(tx, {
+        const originalRows = await transaction((tx) =>
+          readRetainedMailRows(tx, {
             ledgerPartyIds: [
               parseEntityId("ledgerParty", target.ledgerPartyId),
             ],
             orderMailIds: senderRows.map((row) => row.id),
           }),
         );
+        const originals = await readableOriginals(db, originalRows, errors);
         const complete = originals.filter((original) => {
           const content = mailReadContent(original.content, {});
           return !content.truncated && content.nextByteOffset === null;

@@ -200,6 +200,70 @@ it("paginates purchase-discovery through all phases and backs off when mail_impo
   });
 });
 
+it.each([
+  ["a heavy phase needs more time", 16_000, "finance_duplicates", false],
+  ["looking for stored mail used it up", 25_000, "photo_duplicates", true],
+])(
+  "continues purchase-discovery in a new delivery when %s",
+  async (_, spentMs, phase, phaseFirst) => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date() });
+    const queued: BackgroundJobMessage[] = [];
+    const gateStub = fromPartial({
+      activeSlotCount: async () => 0,
+      acquireSlot: async () => ({
+        acquired: true as const,
+        activeCount: 1,
+        expiresAtMs: Date.now() + 60_000,
+      }),
+      releaseSlot: async () => {},
+      recordJobOutcome: async () => {},
+    });
+    let spent = false;
+    const env = fromPartial<Env>({
+      CF_VERSION_METADATA: { id: "synthetic" },
+      // First read when the page looks for stored mail.
+      get GOOGLE_CLIENT_ID() {
+        if (!spent) vi.setSystemTime(Date.now() + spentMs);
+        spent = true;
+        return "synthetic-google-id";
+      },
+      GOOGLE_CLIENT_SECRET: "synthetic-google-secret",
+      CRON_GATE: {
+        idFromName: () => fromPartial({}),
+        get: () => gateStub,
+        getByName: () => gateStub,
+      },
+      BACKGROUND_QUEUE: {
+        sendBatch: async (batch: Iterable<{ body: BackgroundJobMessage }>) => {
+          for (const { body } of batch) queued.push(body);
+        },
+      },
+    });
+
+    await withCfEnv(env, async () => {
+      await executeBackgroundJobV4(ctx.db, {
+        version: 4,
+        kind: "scheduled_job",
+        jobKey: "purchase-discovery",
+        cursor: {
+          phase: "photo_duplicates",
+          sweepStartedAt: new Date().toISOString(),
+        },
+        manual: true,
+      });
+      expect(queued).toEqual([
+        expect.objectContaining({
+          jobKey: "purchase-discovery",
+          cursor: expect.objectContaining({ phase, phaseFirst }),
+        }),
+      ]);
+      const [next] = queued.splice(0);
+      await executeBackgroundJobV4(ctx.db, next!);
+      expect(queued).toEqual([]);
+    });
+  },
+);
+
 it("runs purchase-discovery convergence passes without Google OAuth", async () => {
   for (let index = 0; index < 51; index++) {
     await insertWithShortcode(ctx.db, "shipment", {
