@@ -721,7 +721,17 @@ export async function readProductCatalogHome(
       WHERE ${notDeleted("c")}
       ORDER BY c."sortOrder" ASC, c.name ASC, c.shortcode ASC`),
     repositoryQueries(db).execute<Record<string, unknown>>(sql`
-      SELECT "categoryId", title FROM "CatalogTable" ORDER BY "categoryId", position, id`),
+      SELECT ct."categoryId", ct.title
+      FROM "CatalogTable" ct
+      WHERE EXISTS (
+        SELECT 1
+        FROM "ProductCatalogEntry" entry
+        JOIN "Product" p ON p.id = entry."productId"
+        WHERE entry."tableId" = ct.id
+          AND p."categoryId" = ct."categoryId"
+          AND ${notDeleted("p")}
+      )
+      ORDER BY ct."categoryId", ct.position, ct.id`),
     repositoryQueries(db).execute<Record<string, unknown>>(sql`
       WITH ranked AS (
         SELECT p."categoryId", p.id AS "productId",

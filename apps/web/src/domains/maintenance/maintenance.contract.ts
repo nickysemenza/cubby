@@ -128,7 +128,7 @@ export const maintenanceContract = defineContract(
     }),
     layoutCatalog: mutation({
       description:
-        "Lay out ProductCategories into McMaster-style catalog tables (1 to 8 tables, up to 6 spec columns each) and fill verified spec cells from each Product's own words. Existing layouts only add tables or columns unless relayout is true. dryRun (default true) returns table/cell counts and sample rows while storing model answers so applying the same page reuses them. A real call is one Run (runId) reversed by undoCatalogLayout. Pass nextAfterCategoryId as afterCategoryId until remaining is 0; when retrySamePage is true, repeat the same page.",
+        "Lay out ProductCategories into McMaster-style catalog tables (1 to 16 tables, up to 6 spec columns each) and fill verified spec cells from each Product's own words. Existing layouts only add tables or columns unless relayout is true. dryRun (default true) returns table/cell counts and sample rows while storing model answers so applying the same page reuses them. A real call is one Run (runId) reversed by undoCatalogLayout. Pass nextAfterCategoryId as afterCategoryId until remaining is 0; when retrySamePage is true, repeat the same page.",
       input: layoutCatalogInputSchema,
       output: layoutCatalogOutSchema,
       invalidates: ["maintenance", "product", "productCategory", "runOnly"],

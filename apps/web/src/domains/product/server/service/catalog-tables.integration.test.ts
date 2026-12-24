@@ -863,4 +863,289 @@ describe("catalog tables", () => {
     expect(paged.retrySamePage).toBe(false);
     expect(paged.remaining).toBe(1);
   });
+
+  it("reruns without relayout to add tables for unplaced products, hides empty tables on reads, and undoes the second run cleanly", async () => {
+    const parent = await category("Workshop");
+    const fasteners = await category("Mixed Fasteners", parent.id);
+    const maker = await brand("Atlas Hardware");
+
+    const s1 = await item("Pan Screw #8-32 1 in", fasteners.id, {
+      brandId: maker,
+      size: "1 in",
+    });
+    const s2 = await item("Pan Screw #8-32 2 in", fasteners.id, {
+      brandId: maker,
+      size: "2 in",
+    });
+    await item("Wood Screw 2 in", fasteners.id, {
+      brandId: maker,
+      size: "2 in",
+    });
+    const clip1 = await item("Unplaced Anchor Clip 1/4 in", fasteners.id, {
+      brandId: maker,
+      size: "1/4 in",
+    });
+    const clip2 = await item("Unplaced Anchor Clip 3/8 in", fasteners.id, {
+      brandId: maker,
+      size: "3/8 in",
+    });
+
+    const groupKey = crypto.randomUUID();
+    await getDb(ctx.db)
+      .insert(productCatalogEntry)
+      .values([
+        {
+          productId: s1.id,
+          groupKey,
+          facts: { size: { value: "1 in", from: "name" } },
+          factsHash: "grp-v1",
+        },
+        {
+          productId: s2.id,
+          groupKey,
+          facts: { size: { value: "2 in", from: "name" } },
+          factsHash: "grp-v1",
+        },
+      ]);
+
+    // Run 1: initial layout leaves the Anchor Clips unplaced (Other).
+    let run1Seen: {
+      products: readonly { name: string; unplaced?: boolean }[];
+      existingCount: number;
+    } | null = null;
+    const run1 = await layoutCatalog(
+      ctx.db,
+      ctx.actor,
+      { dryRun: false, categoryIds: [fasteners.shortcode] },
+      {
+        layout: async (db, cat, products, existingTables, runId, opts) => {
+          run1Seen = { products, existingCount: existingTables.length };
+          return fastenerPorts.layout(
+            db,
+            cat,
+            products,
+            existingTables,
+            runId,
+            opts,
+          );
+        },
+        rows: fastenerPorts.rows,
+      },
+    );
+    expect(run1.runId).not.toBeNull();
+    expect(run1Seen!.existingCount).toBe(0);
+    expect(run1Seen!.products.every((p) => !p.unplaced)).toBe(true);
+
+    const tablesAfterRun1 = await getDb(ctx.db)
+      .select()
+      .from(catalogTable)
+      .where(eq(catalogTable.categoryId, fasteners.id));
+    const catalogAfterRun1 = await readProductCatalog(ctx.db, fasteners.id);
+    const homeAfterRun1 = await readProductCatalogHome(ctx.db);
+    expect(catalogAfterRun1.tables.map((t) => t.title)).toEqual([
+      "Machine screws",
+      "Wood screws",
+      "Other",
+    ]);
+
+    // Run 2 (relayout: false): marks unplaced products, adds a table for them plus an empty table.
+    let run2Seen: {
+      products: readonly { name: string; unplaced?: boolean }[];
+      existingTitles: string[];
+    } | null = null;
+    const run2Ports: CatalogTablePorts = {
+      layout: async (_db, _cat, products, existingTables) => {
+        run2Seen = {
+          products,
+          existingTitles: existingTables.map((t) => t.title),
+        };
+        return {
+          layout: {
+            tables: [
+              ...existingTables.map((t) => ({
+                title: t.title,
+                columns: [...t.columns],
+              })),
+              {
+                title: "Anchor clips",
+                columns: [{ key: "size", label: "Size", kind: "length" }],
+              },
+              {
+                title: "Empty brackets",
+                columns: [{ key: "size", label: "Size", kind: "length" }],
+              },
+            ],
+          },
+          answerHash: "layout-v2",
+        };
+      },
+      rows: async (db, cat, tables, products, runId, opts) => ({
+        rows: {
+          rows: products.map((p, i) => {
+            if (p.name.includes("Anchor Clip")) {
+              const idx = tables.findIndex((t) => t.title === "Anchor clips");
+              return {
+                item: i + 1,
+                table: idx + 1,
+                cells: p.size ? [{ key: "size", value: p.size }] : [],
+              };
+            }
+            const want = p.name.toLowerCase().includes("wood")
+              ? "Wood screws"
+              : "Machine screws";
+            const idx = tables.findIndex((t) => t.title === want);
+            const len = /(\d+(?:-\d+\/\d+)?\s*(?:in|mm))/iu.exec(p.name)?.[1];
+            const thd = /(#\d+-\d+|M\d+)/iu.exec(p.name)?.[1];
+            return {
+              item: i + 1,
+              table: idx + 1,
+              cells: [
+                ...(thd ? [{ key: "thread", value: thd }] : []),
+                ...(len ? [{ key: "length", value: len }] : []),
+              ],
+            };
+          }),
+        },
+        answerHash: `rows-v2-${db ? cat.length : 0}-${runId ?? ""}-${opts?.force ? 1 : 0}`,
+      }),
+    };
+
+    const run2 = await layoutCatalog(
+      ctx.db,
+      ctx.actor,
+      { dryRun: false, categoryIds: [fasteners.shortcode], relayout: false },
+      run2Ports,
+    );
+    expect(run2.runId).not.toBeNull();
+    expect(run2Seen!.existingTitles).toEqual(["Machine screws", "Wood screws"]);
+    expect(
+      run2Seen!.products.filter((p) => p.unplaced).map((p) => p.name),
+    ).toEqual(["Unplaced Anchor Clip 1/4 in", "Unplaced Anchor Clip 3/8 in"]);
+    expect(
+      run2Seen!.products.filter((p) => !p.unplaced).map((p) => p.name),
+    ).toEqual([
+      "Pan Screw #8-32 1 in",
+      "Pan Screw #8-32 2 in",
+      "Wood Screw 2 in",
+    ]);
+
+    // Existing tables kept their ids, titles, columns and positions; new tables appended.
+    const tablesAfterRun2 = (
+      await getDb(ctx.db)
+        .select()
+        .from(catalogTable)
+        .where(eq(catalogTable.categoryId, fasteners.id))
+    ).sort((a, b) => a.position - b.position);
+    expect(tablesAfterRun2.map((t) => t.title)).toEqual([
+      "Machine screws",
+      "Wood screws",
+      "Anchor clips",
+      "Empty brackets",
+    ]);
+    for (const prev of tablesAfterRun1) {
+      const kept = tablesAfterRun2.find((t) => t.id === prev.id);
+      expect(kept).toBeDefined();
+      expect(kept!.title).toBe(prev.title);
+      expect(kept!.columns).toEqual(prev.columns);
+      expect(kept!.position).toBe(prev.position);
+    }
+
+    // Zero-product table ("Empty brackets") stays in DB but is hidden on both category and Catalog home reads.
+    const catalogAfterRun2 = await readProductCatalog(ctx.db, fasteners.id);
+    expect(catalogAfterRun2.tables.map((t) => t.title)).toEqual([
+      "Machine screws",
+      "Wood screws",
+      "Anchor clips",
+    ]);
+    expect(
+      catalogAfterRun2.tables
+        .find((t) => t.title === "Anchor clips")!
+        .rows.map((r) => r.id)
+        .sort(),
+    ).toEqual([clip1.shortcode, clip2.shortcode].sort());
+
+    const homeAfterRun2 = await readProductCatalogHome(ctx.db);
+    const childAfterRun2 = homeAfterRun2.categories
+      .find((c) => c.id === parent.shortcode)!
+      .children.find((c) => c.id === fasteners.shortcode)!;
+    expect(childAfterRun2.tableTitles).toEqual([
+      "Machine screws",
+      "Wood screws",
+      "Anchor clips",
+    ]);
+
+    // Undo Run 2: added tables removed, Run 1 layout and placements completely intact.
+    const undone = await undoCatalogLayout(ctx.db, ctx.actor, {
+      runId: run2.runId!,
+      dryRun: false,
+    });
+    expect(undone).toEqual({
+      dryRun: false,
+      categoriesRestored: [{ id: fasteners.shortcode, name: fasteners.name }],
+      categoriesSkipped: [],
+      productsRestored: 5,
+      productsCleared: 0,
+    });
+
+    const tablesAfterUndo = (
+      await getDb(ctx.db)
+        .select()
+        .from(catalogTable)
+        .where(eq(catalogTable.categoryId, fasteners.id))
+    ).sort((a, b) => a.position - b.position);
+    expect(
+      tablesAfterUndo.map(({ id, title, columns, position, runId }) => ({
+        id,
+        title,
+        columns,
+        position,
+        runId,
+      })),
+    ).toEqual(
+      [...tablesAfterRun1]
+        .sort((a, b) => a.position - b.position)
+        .map(({ id, title, columns, position, runId }) => ({
+          id,
+          title,
+          columns,
+          position,
+          runId,
+        })),
+    );
+    expect(await readProductCatalog(ctx.db, fasteners.id)).toEqual(
+      catalogAfterRun1,
+    );
+    expect(await readProductCatalogHome(ctx.db)).toEqual(homeAfterRun1);
+    expect(await automaticCatalogPlacementOpen(ctx.db)).toBe(true);
+
+    // Moving or deleting a table's only product hides that table on Catalog home without deleting its row.
+    const otherCat = await category("Other Hardware");
+    const wood = (await readProductCatalog(ctx.db, fasteners.id)).tables.find(
+      (t) => t.title === "Wood screws",
+    )!;
+    const woodRow = (
+      await getDb(ctx.db)
+        .select()
+        .from(productCatalogEntry)
+        .where(
+          eq(
+            productCatalogEntry.tableId,
+            tablesAfterUndo.find((t) => t.title === "Wood screws")!.id,
+          ),
+        )
+    )[0]!;
+    expect(wood.rows).toHaveLength(1);
+    await patch(woodRow.productId, { categoryId: otherCat.id });
+    const homeAfterMove = await readProductCatalogHome(ctx.db);
+    const childAfterMove = homeAfterMove.categories
+      .find((c) => c.id === parent.shortcode)!
+      .children.find((c) => c.id === fasteners.shortcode)!;
+    expect(childAfterMove.tableTitles).toEqual(["Machine screws"]);
+    expect(
+      await getDb(ctx.db)
+        .select()
+        .from(catalogTable)
+        .where(eq(catalogTable.categoryId, fasteners.id)),
+    ).toHaveLength(2);
+  });
 });

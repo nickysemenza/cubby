@@ -470,18 +470,22 @@ export async function layoutCatalogCategories(
     try {
       if (Date.now() > deadline) throw new AskBudgetError();
       const keep = relayout ? [] : existing;
+      const keepIds = new Set(keep.map((t) => t.id));
+      const isUnplaced = (row: CatalogInput) =>
+        !(row.catalogEntry?.tableId && keepIds.has(row.catalogEntry.tableId));
+      const sample = keep.length
+        ? sampleForLayout(cat.rows, isUnplaced).map((row) => ({
+            ...toProduct(row),
+            ...(isUnplaced(row) && { unplaced: true }),
+          }))
+        : sampleForLayout(cat.rows).map(toProduct);
       const askLayout = async (force: boolean) =>
         mergeCatalogLayout(
           keep,
           (
-            await ports.layout(
-              db,
-              cat.name,
-              sampleForLayout(cat.rows).map(toProduct),
-              keep.map(toTable),
-              runId,
-              { force },
-            )
+            await ports.layout(db, cat.name, sample, keep.map(toTable), runId, {
+              force,
+            })
           ).layout.tables,
         );
       planned = await askLayout(false);

@@ -1,11 +1,19 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { describe, expect, it } from "vite-plus/test";
 
+import { maintenanceContract } from "~/domains/maintenance/maintenance.contract";
+import {
+  MAX_TABLES,
+  catalogLayoutRequest,
+  catalogRowsRequest,
+} from "~/server/ai/policy/prompts/catalog-tables";
+
 import {
   batchCategoryProducts,
   enforceGroupTableCohesion,
   groupDisplayTitle,
   mergeCatalogLayout,
+  sampleForLayout,
   type PlannedCatalogTable,
 } from "./catalog-tables-plan";
 import {
@@ -229,5 +237,104 @@ describe("catalog-tables-plan", () => {
         { name: "Widget Bolt - 2 in" },
       ]),
     ).toBe("Widget Bolt");
+  });
+
+  it("caps layouts at MAX_TABLES (16) and keeps prompt and contract in sync with it", () => {
+    expect(MAX_TABLES).toBe(16);
+
+    const twenty = Array.from({ length: 20 }, (_, i) => ({
+      title: `Kind ${i + 1}`,
+      columns: [{ key: "size", label: "Size", kind: "text" as const }],
+    }));
+    expect(mergeCatalogLayout([], twenty)).toHaveLength(MAX_TABLES);
+
+    const existing: PlannedCatalogTable[] = Array.from(
+      { length: 8 },
+      (_, i) => ({
+        id: `11111111-1111-4111-8111-${String(i + 1).padStart(12, "0")}`,
+        title: `Existing ${i + 1}`,
+        columns: [{ key: "length", label: "Length", kind: "length" }],
+        position: i,
+      }),
+    );
+    const merged = mergeCatalogLayout(existing, twenty);
+    expect(merged).toHaveLength(MAX_TABLES);
+    expect(merged.slice(0, 8)).toEqual(existing);
+    expect(merged.slice(8).map((t) => t.position)).toEqual([
+      8, 9, 10, 11, 12, 13, 14, 15,
+    ]);
+
+    const products = [
+      {
+        name: "AA Alkaline Cell",
+        brand: "VoltCo",
+        size: "AA",
+        color: null,
+        unplaced: false,
+      },
+      {
+        name: "Battery Tester",
+        brand: "VoltCo",
+        size: null,
+        color: null,
+        unplaced: true,
+      },
+    ];
+    const fresh = catalogLayoutRequest("Batteries", products, []);
+    expect(fresh.systemPrompts[0]).toContain(`1 to ${MAX_TABLES}`);
+    expect(fresh.systemPrompts[0]).toContain(
+      "a size, a battery size or a thread, is a column and never its own table",
+    );
+    expect(fresh.systemPrompts[0]).toContain("use as few as fit every product");
+    expect(fresh.messages[0]!.content).not.toContain("[no table]");
+
+    const incremental = catalogLayoutRequest("Batteries", products, [
+      {
+        title: "Batteries",
+        columns: [{ key: "size", label: "Size", kind: "text" }],
+      },
+    ]);
+    expect(incremental.systemPrompts[0]).toContain(`up to ${MAX_TABLES} total`);
+    expect(incremental.systemPrompts[0]).toContain("[no table]");
+    expect(incremental.messages[0]!.content).toContain(
+      '1. "AA Alkaline Cell"; brand "VoltCo"; size "AA"',
+    );
+    expect(incremental.messages[0]!.content).toContain(
+      '2. [no table] "Battery Tester"; brand "VoltCo"',
+    );
+
+    const rows = catalogRowsRequest(
+      "Batteries",
+      [{ title: "Batteries", columns: [] }],
+      products,
+    );
+    expect(rows.messages[0]!.content).not.toContain("[no table]");
+
+    expect(maintenanceContract.ops.layoutCatalog.description).toContain(
+      `1 to ${MAX_TABLES} tables`,
+    );
+  });
+
+  it("never drops an unplaced product in favor of a placed one when sampling for layout", () => {
+    const items = Array.from({ length: 20 }, (_, i) => ({
+      id: pid(i + 1),
+      name: `Item ${String(i + 1).padStart(2, "0")}`,
+      unplaced: i === 2 || i === 9 || i === 18,
+    }));
+
+    const partial = sampleForLayout(items, (item) => item.unplaced, 6);
+    expect(partial).toHaveLength(6);
+    const partialIds = new Set(partial.map((i) => i.id));
+    for (const item of items.filter((i) => i.unplaced))
+      expect(partialIds.has(item.id)).toBe(true);
+
+    const manyUnplaced = Array.from({ length: 12 }, (_, i) => ({
+      id: pid(100 + i),
+      name: `Product ${String(i + 1).padStart(2, "0")}`,
+      unplaced: i >= 4, // 8 unplaced, 4 placed
+    }));
+    const full = sampleForLayout(manyUnplaced, (item) => item.unplaced, 6);
+    expect(full).toHaveLength(6);
+    expect(full.every((i) => i.unplaced)).toBe(true);
   });
 });

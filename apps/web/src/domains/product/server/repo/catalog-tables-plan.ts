@@ -5,11 +5,12 @@ import type {
 } from "@cubby/schemas/catalog-table";
 import type { ProductId, VendorId } from "@cubby/schemas/identifiers";
 
+import { MAX_TABLES } from "~/server/ai/policy/prompts/catalog-tables";
+
 import { verifiedColumns, type FactColumns } from "./product-group-facts";
 
 const MAX_SAMPLE = 200;
 const MAX_BATCH = 24;
-const MAX_TABLES = 8;
 const MAX_COLS = 6;
 const FORBIDDEN = new Set([
   "product",
@@ -123,17 +124,38 @@ export function mergeCatalogLayout(
   }));
 }
 
+const byNameAndId = <T extends { name: string; id: string }>(a: T, b: T) =>
+  a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
+
+function strideSample<T>(sorted: readonly T[], count: number): T[] {
+  if (count <= 0) return [];
+  if (sorted.length <= count) return [...sorted];
+  return Array.from(
+    { length: count },
+    (_, i) => sorted[Math.floor((i * sorted.length) / count)]!,
+  );
+}
+
 export function sampleForLayout<T extends { name: string; id: string }>(
   items: readonly T[],
+  isUnplaced?: (item: T) => boolean,
+  maxSample = MAX_SAMPLE,
 ): T[] {
-  const sorted = [...items].sort(
-    (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
-  );
-  if (sorted.length <= MAX_SAMPLE) return sorted;
-  return Array.from(
-    { length: MAX_SAMPLE },
-    (_, i) => sorted[Math.floor((i * sorted.length) / MAX_SAMPLE)]!,
-  );
+  if (items.length <= maxSample) return [...items].sort(byNameAndId);
+  if (!isUnplaced) return strideSample([...items].sort(byNameAndId), maxSample);
+  const unplaced: T[] = [];
+  const placed: T[] = [];
+  for (const item of items) {
+    if (isUnplaced(item)) unplaced.push(item);
+    else placed.push(item);
+  }
+  unplaced.sort(byNameAndId);
+  placed.sort(byNameAndId);
+  const picked =
+    unplaced.length >= maxSample
+      ? strideSample(unplaced, maxSample)
+      : [...unplaced, ...strideSample(placed, maxSample - unplaced.length)];
+  return picked.sort(byNameAndId);
 }
 
 type Groupable = {
