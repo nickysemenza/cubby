@@ -80,7 +80,7 @@ lock timeout, inserting each journal receipt inside it. Requests that touch a
 table the chain locks wait behind the runner until it commits. Before the first
 statement it locks existing tables in sorted order. It takes `ACCESS EXCLUSIVE` on every table
 the pending chain names in an unqualified `LOCK TABLE`, `ALTER TABLE`, `DROP TABLE`,
-`TRUNCATE` or `REFERENCES`, on the table of
+`TRUNCATE`, `DROP TRIGGER` or `REFERENCES`, on the table of
 each early index drop, on the referenced table of each constraint it drops, and on
 the foreign-key partners of each table it drops (`lockPendingTables` in
 `tooling/db/db-migrate.ts`). An explicit `LOCK TABLE ... IN SHARE MODE` takes

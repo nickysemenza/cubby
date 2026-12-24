@@ -218,6 +218,10 @@ export function pendingLockTargets(statements: readonly string[]) {
         String.raw`\bTRUNCATE\s+(?:TABLE\s+)?(?:ONLY\s+)?(${NAMES})`,
       ),
       ...matches(text, String.raw`\bREFERENCES\s+(${NAME})`),
+      ...matches(
+        text,
+        String.raw`\bDROP\s+TRIGGER\s+(?:IF\s+EXISTS\s+)?${NAME}\s+ON\s+(${NAME})`,
+      ),
     ].flatMap(names),
     dropped: matches(
       text,
