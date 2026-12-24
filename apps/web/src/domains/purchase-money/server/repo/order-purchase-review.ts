@@ -239,6 +239,12 @@ export async function readOrderReviewCandidates(
         .limit(limit)
     : [];
   const liveLines = and(eq(line.purchaseId, purchase.id), notDeleted(line));
+  const nearDay = (day: string) =>
+    between(
+      purchase.date,
+      shiftPlainDate(day, -ORDER_BANK_MATCH_WINDOW_DAYS),
+      shiftPlainDate(day, ORDER_BANK_MATCH_WINDOW_DAYS),
+    );
   const lumpAmount =
     options.lumpAmount === undefined
       ? undefined
@@ -259,16 +265,10 @@ export async function readOrderReviewCandidates(
             and(
               liveVendorPurchase,
               ownAccount,
-              between(
-                purchase.date,
-                shiftPlainDate(
-                  householdLocalDate(input.receivedAt),
-                  -ORDER_BANK_MATCH_WINDOW_DAYS,
-                ),
-                shiftPlainDate(
-                  householdLocalDate(input.receivedAt),
-                  ORDER_BANK_MATCH_WINDOW_DAYS,
-                ),
+              // A later mail of the order can come long after its charge.
+              or(
+                nearDay(householdLocalDate(input.receivedAt)),
+                options.receipt ? nearDay(options.receipt.date) : undefined,
               ),
               // Accepted import sources already itemize; only a bare booking qualifies.
               notExists(

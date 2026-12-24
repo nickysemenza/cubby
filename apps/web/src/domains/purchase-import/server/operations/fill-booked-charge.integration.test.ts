@@ -460,6 +460,23 @@ describe("an order mail whose charge is already booked", () => {
     expect(await w.books()).toEqual(before);
   });
 
+  it.each([
+    ["a shipping notice", { order: { sourceEvent: "shipped" as const } }],
+    ["a mail of another kind", { order: { sourceEvent: "other" as const } }],
+    ["a mail that comes weeks later", { receivedAt: new Date("2026-10-25") }],
+  ])("fills from %s that prints the whole order", async (_, input) => {
+    const w = await world();
+    const target = await w.charge();
+    const before = await w.books();
+    expect(await (await w.mail("order", input)).send()).toMatchObject({
+      outcome: "updated",
+      purchaseId: target.shortcode,
+    });
+    expect((await w.books()).expenses).toHaveLength(2);
+    await w.undo(target);
+    expect(await w.books()).toEqual(before);
+  });
+
   it("fills the charge its target names, and restores it", async () => {
     const w = await world();
     const target = await w.charge();
@@ -927,9 +944,9 @@ describe("an order mail whose charge is already booked", () => {
       },
     ],
     [
-      "a mail that only says the order shipped",
+      "a mail that says the order was refunded",
       (w) => w.charge(),
-      { order: { sourceEvent: "shipped" } },
+      { order: { sourceEvent: "refunded" } },
     ],
     [
       "a mail that labels a second total",
@@ -1072,7 +1089,7 @@ describe("an order mail whose charge is already booked", () => {
     expect(await w.books()).toEqual(before);
   });
 
-  it("asks at commit about a charge only settlement matched", async () => {
+  it("asks about a charge near the order's day that is long before its mail", async () => {
     const w = await world();
     // Near the order's day, but long before the mail came.
     await w.charge({}, 40, "2026-08-22");
@@ -1080,8 +1097,7 @@ describe("an order mail whose charge is already booked", () => {
     const order = await w.mail("order", {
       order: { orderedAt: "2026-09-01" },
     });
-    await order.prepare();
-    await expect(order.commit()).rejects.toMatchObject(asks);
+    await expect(order.prepare()).rejects.toMatchObject(asks);
     expect(await w.books()).toEqual(before);
   });
 

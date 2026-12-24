@@ -38,8 +38,9 @@ import { resolveShortcodes } from "~/server/generic/shortcode/repo/shortcode-res
 type Observation = typeof sourceOrderObservation.$inferSelect;
 
 /**
- * Whether this mail may fill the one booked charge it fits: a whole order
- * confirmation that labels exactly this total. A parcel it brings is not part
+ * Whether this mail may fill the one booked charge it fits: one of any kind,
+ * but no cancellation or refund, that prints the whole order and labels exactly
+ * this total. A parcel it brings is not part
  * of the undo, so such a mail still asks.
  */
 export async function mailFillsBooked(
@@ -52,7 +53,8 @@ export async function mailFillsBooked(
     !mail ||
     !order ||
     !(extraction.status === "ready" || isOpenTotal(extraction)) ||
-    (order.sourceEvent ?? "confirmation") !== "confirmation" ||
+    order.sourceEvent === "cancelled" ||
+    order.sourceEvent === "refunded" ||
     order.shipments?.length ||
     order.currency !== "USD" ||
     order.printedGrandTotal === null ||
