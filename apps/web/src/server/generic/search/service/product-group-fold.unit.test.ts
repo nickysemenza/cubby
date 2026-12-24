@@ -117,6 +117,10 @@ describe("foldSearchResultGroups", () => {
       "Bramble Olive Oil 16 oz",
       "Bramble Olive Oil 64 oz",
     ]);
+    expect(folded[1]?.foldedSiblings?.map((s) => s.factSummary)).toEqual([
+      "16 oz",
+      "64 oz",
+    ]);
     expect(folded[3]?.foldedSiblings).toBeUndefined();
   });
 

@@ -361,6 +361,7 @@ export const nativeCoverage = {
       "delete",
       "discard",
       "fetchLogo",
+      "groupWithProduct",
       "moveTo",
       "receive",
       "recordSale",
@@ -376,10 +377,6 @@ export const nativeCoverage = {
     linkArtists: handoff(
       { section: "identity", label: "Link artists on web" },
       "Linking artists on a product uses the web artist picker.",
-    ),
-    groupWithProduct: handoff(
-      { section: "product-group", label: "Group with another product on web" },
-      "Product grouping corrections ship on web first.",
     ),
   },
   /**
@@ -401,6 +398,7 @@ export const nativeCoverage = {
       "run.import-controls",
       "purchase.receiving",
       "product.ownership",
+      "product.product-group",
       "product.nutrition",
       "product.unit-mappings",
       "product.runs",
@@ -440,6 +438,7 @@ export const nativeCoverage = {
       "shipment.tracking",
       "purchase.runs",
       "location.ai-description",
+      "productCategory.catalog",
       // Read-only finance status: the same report view draws their `records` rows; a verb the
       // server offers there is classified under `sectionAction`.
       "purchase.project-allocation",
@@ -479,10 +478,6 @@ export const nativeCoverage = {
       { section: "analytics", label: "Open analytics on web" },
       "Project analytics are explored on web; budget summaries stay native.",
     ),
-    "product.product-group": handoff(
-      { section: "product-group", label: "View sizes and versions on web" },
-      "Product group tables are shown on web first; native support ships in a later slice.",
-    ),
     "run.import-agent-live": handoff(
       { section: "import-agent-live", label: "Open live agent on web" },
       "The live agent conversation streams from the import-run agent route, which native has no client for. Prompt and stop the agent on web.",
@@ -514,10 +509,6 @@ export const nativeCoverage = {
     "vendor.spending-classification": handoff(
       { section: "spending-classification", label: "Classify spending on web" },
       "A vendor's spending defaults change only after a historical-impact review, which web draws.",
-    ),
-    "productCategory.catalog": handoff(
-      { section: "catalog", label: "View catalog on web" },
-      "Catalog tables are shown on web first; native support ships in a later slice.",
     ),
     "productCategory.spending-classification": handoff(
       { section: "spending-classification", label: "Classify spending on web" },
@@ -639,10 +630,6 @@ export const nativeCoverage = {
     ),
   },
   listSlot: {
-    "product.catalog": handoff(
-      { query: { view: "catalog" }, label: "Open catalog on web" },
-      "Catalog tables are shown on web first; native support ships in a later slice.",
-    ),
     "task.maintenance": handoff(
       { query: { view: "maintenance" }, label: "Open Maintenance on web" },
       "Maintenance history and project spending are curated on web.",
@@ -656,6 +643,7 @@ export const nativeCoverage = {
       "Expense analytics are explored on web.",
     ),
     ...implemented([
+      "product.catalog",
       "location.gallery",
       "meal.calendar",
       "task.calendar",
@@ -727,7 +715,11 @@ type HeroActionField = {
  * operations (`ReceivingModel` over `inventory.receiveExpense`, the location photo pass), so a
  * flow never adds a write path; the generated `NativeFlowID` makes the app switch over all of them.
  */
-export const NATIVE_FLOWS = ["receiveExpense", "locationPhotoPass"] as const;
+export const NATIVE_FLOWS = [
+  "receiveExpense",
+  "locationPhotoPass",
+  "groupWithProduct",
+] as const;
 type NativeFlowId = (typeof NATIVE_FLOWS)[number];
 
 /**
@@ -956,6 +948,14 @@ export const nativeHeroActionPlans = {
     flow: "receiveExpense",
     entities: ["expense"],
     requires: actionAvailabilityRules.receive.requires,
+  },
+  groupWithProduct: {
+    label: "Same item as...",
+    icon: "link",
+    kind: "flow",
+    flow: "groupWithProduct",
+    entities: ["product"],
+    requires: actionAvailabilityRules.groupWithProduct.requires,
   },
   moveTo: {
     label: "Move to",

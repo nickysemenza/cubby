@@ -97,7 +97,6 @@ export const productPresentation = defineEntityPresentation({
         id: "product-group",
         title: null,
         group: "standalone",
-        surfaces: ["web"],
       },
       {
         kind: "relation",

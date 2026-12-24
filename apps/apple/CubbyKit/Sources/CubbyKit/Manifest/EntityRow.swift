@@ -1,5 +1,23 @@
 import Foundation
 
+/// Server-supplied fold metadata on a Products list leader row (`entity.list` with `foldGroups: true`).
+public struct ProductGroupFold: Sendable, Hashable {
+    public enum Kind: String, Sendable, Hashable {
+        case sizes
+        case versions
+    }
+
+    public let count: Int
+    public let kind: Kind
+
+    public init(count: Int, kind: Kind) {
+        self.count = count
+        self.kind = kind
+    }
+
+    public var label: String { "\(count) \(kind.rawValue)" }
+}
+
 /// A generic entity's raw JSON, projected into the handful of fields Browse and the CLI actually
 /// render. Every entity in `EntityCatalog` maps through here — there is no per-entity Swift type.
 public struct EntityRow: Identifiable, Sendable, Hashable {
@@ -30,6 +48,25 @@ public struct EntityRow: Identifiable, Sendable, Hashable {
     /// detail payload's `attachments`; a list row carries none and answers `[]`.
     public var imageIDs: [ImageCode] {
         raw["attachments"]?.arrayValue?.compactMap { $0["id"]?.stringValue.map { ImageCode($0) } } ?? []
+    }
+
+    /// Present on folded Products list leader rows (`count >= 2`). Nil on ordinary or expanded rows.
+    public var groupFold: ProductGroupFold? {
+        guard let fold = raw["groupFold"]?.objectValue,
+            let countNumber = fold["count"]?.doubleValue
+        else { return nil }
+        let count = Int(countNumber)
+        guard count >= 2 else { return nil }
+        let kind = fold["kind"]?.stringValue.flatMap(ProductGroupFold.Kind.init(rawValue:)) ?? .versions
+        return ProductGroupFold(count: count, kind: kind)
+    }
+
+    /// Server-formatted distinguishing fact label on expanded group member rows (e.g. `"16 oz"`).
+    public var groupDiff: String? {
+        guard let text = raw["groupDiff"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !text.isEmpty
+        else { return nil }
+        return text
     }
 }
 

@@ -118,7 +118,8 @@ public actor CubbyClient {
         sort: String? = nil,
         filters: EntityFilterState = EntityFilterState(),
         groupBy: [ListGroupDimension] = [], resultMembership: ListResultMembership = .known,
-        nesting: ListNestingRequest? = nil, fields: [String]? = nil
+        nesting: ListNestingRequest? = nil, fields: [String]? = nil,
+        foldGroups: Bool = false, foldGroupLeaderId: String? = nil
     ) async throws -> ListPage<EntityRow> {
         switch descriptor.key.nativeReadKind {
         case .usdaFood:
@@ -127,7 +128,8 @@ public actor CubbyClient {
         case .kernel:
             let result = try await descriptor.listPage(
                 client: self, page: page, pageSize: pageSize, sort: sort, filters: filters,
-                groupBy: groupBy, resultMembership: resultMembership, nesting: nesting, fields: fields)
+                groupBy: groupBy, resultMembership: resultMembership, nesting: nesting, fields: fields,
+                foldGroups: foldGroups, foldGroupLeaderId: foldGroupLeaderId)
             return ListPage(
                 items: result.items.compactMap(descriptor.row(from:)), meta: result.meta,
                 rawMeta: result.rawMeta)
@@ -538,6 +540,19 @@ public actor CubbyClient {
         // name their entity by raw string (`SearchHit.key` is nil for an undeclared kind).
         query.entityKinds = (kinds ?? EntityCatalog.intentExposed.map(\.key)).map(\.rawValue)
         return try await native_search_find(body: query)
+    }
+
+    /// Grouped search (`search.grouped`) that folds Product size/version groups post-retrieval.
+    public func searchGrouped(_ text: String, kinds: [EntityKey]? = nil, limit: Int = 30)
+        async throws -> GroupedSearchOut
+    {
+        let trimmed = String(
+            text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(SearchHit.maxQueryLength))
+        var query = SearchQueryInput(
+            query: trimmed, limit: min(max(limit, 1), SearchHit.maxLimit)
+        )
+        query.entityKinds = (kinds ?? EntityCatalog.intentExposed.map(\.key)).map(\.rawValue)
+        return try await searchGrouped(query)
     }
 
     /// The meals planned for one household calendar day.

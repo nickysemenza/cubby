@@ -41,6 +41,7 @@ export const searchContract = defineContract(
       output: searchHitsOut,
     }),
     grouped: query({
+      native: { method: "searchGrouped" },
       exposure: "view",
       input: searchQueryInputSchema,
       output: groupedSearchOutSchema,

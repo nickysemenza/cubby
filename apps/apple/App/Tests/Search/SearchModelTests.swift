@@ -154,6 +154,125 @@ struct SearchModelTests {
         #expect(discarded == nil)
     }
 
+    @Test
+    func groupedSearchPreservesFoldedSiblingsAndResetsExpansionOnQueryChange() async throws {
+        defer { SearchModelStub.handler.withLock { $0 = nil } }
+        SearchModelStub.handler.withLock { handler in
+            handler = { _ in (200, Self.foldedSearchPayload()) }
+        }
+        let model = SearchModel(client: try makeClient())
+        model.query = "coupling"
+        model.retry()
+        await model.searchTask?.waitUnlessCancelled()
+
+        guard case .results(let groups) = model.phase else {
+            Issue.record("Expected search results")
+            return
+        }
+        let products = try #require(groups.first { $0.key == .product })
+        #expect(products.entries.count == 1)
+        let leader = try #require(products.entries.first)
+        #expect(leader.hit.id == "PRD-2D01")
+        #expect(leader.foldLabel == "2 sizes")
+        #expect(leader.foldedSiblings.map(\.id) == ["PRD-2D02"])
+        #expect(leader.foldedSiblings.first?.factSummary == "3/4 in")
+        // Unfolded hits include both leader and sibling for flat consumers (Command Palette).
+        #expect(products.hits.map(\.id) == ["PRD-2D01", "PRD-2D02"])
+
+        model.toggleFoldedGroup(leader.id)
+        #expect(model.expandedFoldedIDs == ["PRD-2D01"])
+
+        // Editing the query resets expanded folded groups.
+        model.query = "elbow"
+        #expect(model.expandedFoldedIDs.isEmpty)
+    }
+
+    @Test
+    func groupedSearchSurfacesMatchedActivityUnderOwnEntityKindsWithoutDuplicates() async throws {
+        defer { SearchModelStub.handler.withLock { $0 = nil } }
+        SearchModelStub.handler.withLock { handler in
+            handler = { request in
+                if request.url?.path.contains("search.grouped") == true {
+                    return (200, Self.activitySearchPayload())
+                }
+                return (200, Data("{\"results\":[]}".utf8))
+            }
+        }
+        let model = SearchModel(client: try makeClient())
+        model.query = "coupling"
+        model.retry()
+        await model.searchTask?.waitUnlessCancelled()
+
+        guard case .results(let groups) = model.phase else {
+            Issue.record("Expected grouped results with activity hits")
+            return
+        }
+
+        let products = try #require(groups.first { $0.key == .product })
+        #expect(products.entries.map(\.id) == ["PRD-2D01"])
+
+        let expenses = try #require(groups.first { $0.key == .expense })
+        #expect(expenses.entries.map(\.id) == ["EXP-2D10"])
+        #expect(expenses.hits.map(\.id) == ["EXP-2D10"])
+
+        let inventory = try #require(groups.first { $0.key == .inventory })
+        #expect(inventory.entries.map(\.id) == ["INV-2D20"])
+        #expect(inventory.hits.map(\.id) == ["INV-2D20"])
+    }
+
+    nonisolated private static func activitySearchPayload() -> Data {
+        let leaderDest: [String: Any] = [
+            "id": "PRD-2D01", "entityKind": "product", "title": "Alder 1/2 in Coupling",
+            "subtitle": "Alder", "typeHint": "Pipe fittings", "imageUrl": NSNull(), "facts": [],
+        ]
+        let leaderHit: [String: Any] = [
+            "id": "PRD-2D01", "entityKind": "product", "title": "Alder 1/2 in Coupling",
+            "subtitle": "Alder", "typeHint": "Pipe fittings", "imageUrl": NSNull(), "matchKind": "text",
+            "matchField": "title", "matchReason": "Title", "matchTerms": ["coupling"], "facts": [],
+        ]
+        let expenseHit: [String: Any] = [
+            "id": "EXP-2D10", "entityKind": "expense", "title": "Alder Coupling Order",
+            "subtitle": "$8.40", "typeHint": "Expense", "imageUrl": NSNull(), "matchKind": "text",
+            "matchField": "title", "matchReason": "Title", "matchTerms": ["coupling"], "facts": [],
+        ]
+        let inventoryHit: [String: Any] = [
+            "id": "INV-2D20", "entityKind": "inventory", "title": "Alder 1/2 in Coupling",
+            "subtitle": "Workshop Bin B", "typeHint": "Inventory", "imageUrl": NSNull(),
+            "matchKind": "text", "matchField": "title", "matchReason": "Title",
+            "matchTerms": ["coupling"], "facts": [],
+        ]
+        let object: [String: Any] = [
+            "groups": [
+                [
+                    "kind": "product",
+                    "key": "product:PRD-2D01",
+                    "primary": leaderDest,
+                    "bestMatch": leaderHit,
+                    "placementCount": 1,
+                    "componentPlacementCount": 0,
+                    "locationPaths": ["Workshop / Bin B"],
+                    "placements": [],
+                    "componentPlacements": [],
+                    "matchedActivity": [expenseHit, inventoryHit],
+                ],
+                [
+                    "kind": "entity",
+                    "key": "expense:EXP-2D10",
+                    "primary": expenseHit,
+                    "linkedProduct": NSNull(),
+                ],
+            ],
+            "countsByKind": ["product": 1, "expense": 1, "inventory": 1],
+            "diagnostics": [
+                "totalMs": 2.0,
+                "readPolicy": "cached",
+                "returnedCount": 3,
+                "stages": [],
+            ],
+        ]
+        return try! JSONSerialization.data(withJSONObject: object)
+    }
+
     private func makeClient() throws -> CubbyClient {
         let store = InMemorySessionTokenStore()
         try store.save(.bearer("tok"), for: "localhost:3000")
@@ -165,18 +284,86 @@ struct SearchModelTests {
     }
 
     nonisolated private static func searchPayload(title: String) -> Data {
-        let object: [[String: Any]] = [
-            [
-                "id": "PRD-2345", "entityKind": "product", "title": title,
-                "subtitle": NSNull(), "typeHint": NSNull(), "imageUrl": NSNull(), "matchKind": "prefix",
-                "matchField": "title", "matchReason": "", "matchTerms": [title], "facts": [],
-            ]
+        let hit: [String: Any] = [
+            "id": "PRD-2345", "entityKind": "product", "title": title,
+            "subtitle": NSNull(), "typeHint": NSNull(), "imageUrl": NSNull(), "matchKind": "prefix",
+            "matchField": "title", "matchReason": "", "matchTerms": [title], "facts": [],
+        ]
+        let object: [String: Any] = [
+            "groups": [
+                [
+                    "kind": "entity",
+                    "key": "product:PRD-2345",
+                    "primary": hit,
+                    "linkedProduct": NSNull(),
+                ]
+            ],
+            "countsByKind": ["product": 1],
+            "diagnostics": [
+                "totalMs": 1.0,
+                "readPolicy": "cached",
+                "returnedCount": 1,
+                "stages": [],
+            ],
+        ]
+        return try! JSONSerialization.data(withJSONObject: object)
+    }
+
+    nonisolated private static func foldedSearchPayload() -> Data {
+        let leaderDest: [String: Any] = [
+            "id": "PRD-2D01", "entityKind": "product", "title": "Alder 1/2 in Coupling",
+            "subtitle": "Alder", "typeHint": "Pipe fittings", "imageUrl": NSNull(), "facts": [],
+        ]
+        let leaderHit: [String: Any] = [
+            "id": "PRD-2D01", "entityKind": "product", "title": "Alder 1/2 in Coupling",
+            "subtitle": "Alder", "typeHint": "Pipe fittings", "imageUrl": NSNull(), "matchKind": "text",
+            "matchField": "title", "matchReason": "Title", "matchTerms": ["coupling"], "facts": [],
+        ]
+        let siblingDest: [String: Any] = [
+            "id": "PRD-2D02", "entityKind": "product", "title": "Alder 3/4 in Coupling",
+            "subtitle": "Alder", "typeHint": "Pipe fittings", "imageUrl": NSNull(), "facts": [],
+        ]
+        let siblingHit: [String: Any] = [
+            "id": "PRD-2D02", "entityKind": "product", "title": "Alder 3/4 in Coupling",
+            "subtitle": "Alder", "typeHint": "Pipe fittings", "imageUrl": NSNull(), "matchKind": "text",
+            "matchField": "title", "matchReason": "Title", "matchTerms": ["coupling"], "facts": [],
+        ]
+        let object: [String: Any] = [
+            "groups": [
+                [
+                    "kind": "product",
+                    "key": "product:PRD-2D01",
+                    "primary": leaderDest,
+                    "bestMatch": leaderHit,
+                    "placementCount": 0,
+                    "componentPlacementCount": 0,
+                    "locationPaths": [],
+                    "placements": [],
+                    "componentPlacements": [],
+                    "matchedActivity": [],
+                    "foldedKind": "sizes",
+                    "foldedSiblings": [
+                        [
+                            "primary": siblingDest,
+                            "bestMatch": siblingHit,
+                            "factSummary": "3/4 in",
+                        ]
+                    ],
+                ]
+            ],
+            "countsByKind": ["product": 1],
+            "diagnostics": [
+                "totalMs": 2.0,
+                "readPolicy": "cached",
+                "returnedCount": 1,
+                "stages": [],
+            ],
         ]
         return try! JSONSerialization.data(withJSONObject: object)
     }
 
     private static func resultTitle(in phase: SearchModel.Phase) -> String? {
         guard case .results(let groups) = phase else { return nil }
-        return groups.first?.hits.first?.title
+        return groups.first?.entries.first?.hit.title
     }
 }

@@ -39,7 +39,7 @@ import SwiftUI
             // "Filter lists", not "Search": the Search tab beside it searches records.
             .searchable(text: $query, prompt: "Filter lists")
             .overlay {
-                if !query.isEmpty && !showsDiary && !showsHealth
+                if !query.isEmpty && !showsDiary && !showsHealth && !showsCatalog
                     && !SidebarManifest.sections.flatMap(\.destinations).contains(where: {
                         $0.entity != nil && matchesQuery($0)
                     })
@@ -61,6 +61,10 @@ import SwiftUI
 
         private var showsDiary: Bool {
             query.isEmpty || "Nutrition Diary".localizedCaseInsensitiveContains(query)
+        }
+
+        private var showsCatalog: Bool {
+            query.isEmpty || "Catalog".localizedCaseInsensitiveContains(query)
         }
 
         /// The native roots by sidebar section, the web-only roots, then Explore.
@@ -93,16 +97,23 @@ import SwiftUI
                     ($0.entity != nil || $0.nativeDestination == .section(.calendar))
                         && $0.nativeDestination != nil && matchesQuery($0)
                 }
-                if !destinations.isEmpty {
+                let includesCatalog = section.id == "pantry" && showsCatalog
+                if !destinations.isEmpty || includesCatalog {
                     Section {
                         ForEach(destinations, id: \.route) { destination in
                             if let key = destination.entity {
                                 row(for: EntityCatalog[key])
                                     .listRowInsets(browseRowInsets)
+                                if key == .product, includesCatalog {
+                                    catalogRow.listRowInsets(browseRowInsets)
+                                }
                             } else {
                                 calendarRow(destination)
                                     .listRowInsets(browseRowInsets)
                             }
+                        }
+                        if includesCatalog && !destinations.contains(where: { $0.entity == .product }) {
+                            catalogRow.listRowInsets(browseRowInsets)
                         }
                     } header: {
                         headerTitle(section.label, domain: section.domain.map { AppDomain($0) })
@@ -204,6 +215,20 @@ import SwiftUI
                     descriptor: descriptor,
                     count: model.browseCounts.count(for: descriptor.key)
                 )
+            }
+        }
+
+        private var catalogRow: some View {
+            NavigationLink(value: Route.catalogHome) {
+                HStack(spacing: CubbyTokens.Space.md) {
+                    Image(.grid)
+                        .foregroundStyle(AppDomain.pantry.color)
+                        .cubbyIconSlot()
+                    Text("Catalog")
+                    Spacer(minLength: CubbyTokens.Space.sm)
+                }
+                .frame(minHeight: CubbyTokens.touchTarget)
+                .accessibilityIdentifier("library.inventory.catalog")
             }
         }
 

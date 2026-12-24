@@ -316,6 +316,7 @@ export const productContract = defineContract(
       cache: { tags: [] },
     }),
     group: query({
+      native: { method: "productGroup" },
       exposure: "capability",
       description:
         "The Products that are the same maker's same item as this one in another package amount, count, size, color or flavor, this one included. Each has its own photo, stated differences, on-hand units and last paid price; unitPrice appears only when the group's amounts compare. Stock is never summed and prices never averaged. members is empty for an ungrouped Product.",
@@ -324,6 +325,7 @@ export const productContract = defineContract(
       cache: { tags: [["product"], ["inventory"], ["expense"]] },
     }),
     catalog: query({
+      native: { method: "productCatalog" },
       exposure: "capability",
       description:
         "McMaster-style catalog tables for one ProductCategory: ordered tables with non-empty spec columns and rows (Product id, name, brand, size, last paid price in dollars and date, on-hand units, cover image, verified spec cells with numeric sort values, and product group id/title), plus a final Other table for unplaced Products.",
@@ -334,6 +336,7 @@ export const productContract = defineContract(
       },
     }),
     catalogHome: query({
+      native: { method: "productCatalogHome" },
       exposure: "capability",
       description:
         "Catalog home across the ProductCategory tree: each category with its subtree Product count, configured catalog table titles, and up to 4 cover photos.",
@@ -342,6 +345,7 @@ export const productContract = defineContract(
       cache: { tags: [["product"], ["productCategory"]] },
     }),
     correctGroup: mutation({
+      native: { method: "correctProductGroup" },
       exposure: "capability",
       description:
         'Correct which group a Product belongs to. {kind:"with", productId} puts it in that Product\'s group, {kind:"not_with", productId} keeps the two apart, {kind:"none"} keeps it out of every group, and {kind:"clear"} drops its own corrections so Cubby decides again. A correction always wins over Cubby and survives merges, regrouping and undo. Both Products need the same brand. Returns the group afterwards.',

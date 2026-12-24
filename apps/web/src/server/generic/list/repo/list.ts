@@ -494,7 +494,7 @@ type ListScaffoldOptions<E extends Entity, Row> = ([
     populationFilters?: readonly (keyof DerivedSqlArg<E>)[];
     /** How a page and a single record read their rows; see {@link ListReadDeclaration}. */
     read?: ListReadDeclaration<Row>;
-    /** Opt-in group folding (web Products list only). */
+    /** Opt-in group folding (Products list on web and Apple). */
     fold?: ListFoldConfig;
   };
 

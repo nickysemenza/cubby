@@ -1,0 +1,955 @@
+import CubbyAPI
+import CubbyAppCore
+import CubbyDesignSystem
+import CubbyKit
+import SwiftUI
+
+package enum CatalogPhotoSize: String, CaseIterable, Hashable {
+    case small
+    case large
+
+    package var label: String {
+        switch self {
+        case .small: "Small"
+        case .large: "Large"
+        }
+    }
+
+    package var compactThumbSize: CGFloat {
+        switch self {
+        case .small: 44
+        case .large: 64
+        }
+    }
+
+    package var tableThumbSize: CGFloat {
+        switch self {
+        case .small: 36
+        case .large: 56
+        }
+    }
+}
+
+/// Renders one category's McMaster-style catalog tables (`product.catalog`).
+///
+/// - Compact width (iPhone): **Stacked Spec List** — vertical `SheetCard` rows with 2–3 inline
+///   spec pills (promoting active filtered/sorted specs), sibling group cards with a 3 pt left
+///   rail, trailing tabular last paid price, and 1-tap inline expansion for all spec columns.
+/// - Regular width (iPad) and macOS: full horizontally scrolling multi-column table with sortable
+///   column headers, filter chips, and group heading bands.
+package struct CatalogTablesView: View {
+    package let tables: [ProductCatalogOutTablesItem]
+    package let onOpenProduct: (ProductCode) -> Void
+    package let initialExpandedRowIDs: Set<String>
+    package let initialFilters: [String: CatalogFilterState]
+    package let initialSort: [String: CatalogSortState]
+    package let forceLayout: LayoutMode?
+
+    package enum LayoutMode: Sendable {
+        case stacked
+        case table
+    }
+
+    @AppStorage("cubby.catalog.photoSize") private var storedPhotoSize = CatalogPhotoSize.small.rawValue
+    #if os(iOS)
+        @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
+
+    package init(
+        tables: [ProductCatalogOutTablesItem],
+        initialExpandedRowIDs: Set<String> = [],
+        initialFilters: [String: CatalogFilterState] = [:],
+        initialSort: [String: CatalogSortState] = [:],
+        forceLayout: LayoutMode? = nil,
+        onOpenProduct: @escaping (ProductCode) -> Void
+    ) {
+        self.tables = tables
+        self.initialExpandedRowIDs = initialExpandedRowIDs
+        self.initialFilters = initialFilters
+        self.initialSort = initialSort
+        self.forceLayout = forceLayout
+        self.onOpenProduct = onOpenProduct
+    }
+
+    private var photoSizeBinding: Binding<CatalogPhotoSize> {
+        Binding(
+            get: { CatalogPhotoSize(rawValue: storedPhotoSize) ?? .small },
+            set: { storedPhotoSize = $0.rawValue }
+        )
+    }
+
+    private var usesStackedLayout: Bool {
+        if let forceLayout { return forceLayout == .stacked }
+        #if os(iOS)
+            return horizontalSizeClass == .compact
+        #else
+            return false
+        #endif
+    }
+
+    package var body: some View {
+        LazyVStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
+            ForEach(Array(tables.enumerated()), id: \.element.id) { index, table in
+                CatalogTableSectionView(
+                    table: table,
+                    hideHeading: CatalogTableModel.shouldHideHeading(tables: tables, table: table),
+                    showsPhotoSizeToggle: index == 0,
+                    photoSize: photoSizeBinding,
+                    usesStackedLayout: usesStackedLayout,
+                    initialExpandedRowIDs: initialExpandedRowIDs,
+                    initialFilter: initialFilters[table.id] ?? CatalogFilterState(),
+                    initialSort: initialSort[table.id],
+                    onOpenProduct: onOpenProduct
+                )
+            }
+        }
+        .accessibilityIdentifier("catalog.tables")
+    }
+}
+
+private struct CatalogTableSectionView: View {
+    let table: ProductCatalogOutTablesItem
+    let hideHeading: Bool
+    let showsPhotoSizeToggle: Bool
+    @Binding var photoSize: CatalogPhotoSize
+    let usesStackedLayout: Bool
+    let onOpenProduct: (ProductCode) -> Void
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .subheadline) private var columnScale: CGFloat = 1
+
+    @State private var filters: CatalogFilterState
+    @State private var sort: CatalogSortState?
+    @State private var expandedRowIDs: Set<String>
+
+    init(
+        table: ProductCatalogOutTablesItem,
+        hideHeading: Bool,
+        showsPhotoSizeToggle: Bool,
+        photoSize: Binding<CatalogPhotoSize>,
+        usesStackedLayout: Bool,
+        initialExpandedRowIDs: Set<String>,
+        initialFilter: CatalogFilterState,
+        initialSort: CatalogSortState?,
+        onOpenProduct: @escaping (ProductCode) -> Void
+    ) {
+        self.table = table
+        self.hideHeading = hideHeading
+        self.showsPhotoSizeToggle = showsPhotoSizeToggle
+        self._photoSize = photoSize
+        self.usesStackedLayout = usesStackedLayout
+        self.onOpenProduct = onOpenProduct
+        _filters = State(initialValue: initialFilter)  // state-init-ok: section initial filter
+        _sort = State(initialValue: initialSort)  // state-init-ok: section initial sort
+        _expandedRowIDs = State(initialValue: initialExpandedRowIDs)  // state-init-ok: initial expand
+    }
+
+    private func countLabel(for processed: CatalogProcessedTable) -> String {
+        let total = processed.totalRowCount
+        let noun = total == 1 ? "item" : "items"
+        if !filters.isEmpty {
+            return "\(processed.matchingRowCount) of \(total) \(noun)"
+        }
+        return "\(total) \(noun)"
+    }
+
+    var body: some View {
+        let processed = CatalogTableModel.filterAndSort(table: table, filters: filters, sort: sort)
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            sectionHeader(processed: processed)
+
+            if !table.filterColumns.isEmpty {
+                filterBar(processed: processed)
+            }
+
+            if processed.totalRowCount == 0 {
+                SheetCard {
+                    Text("No products in this table.")
+                        .font(.subheadline)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+            } else if processed.matchingRowCount == 0 {
+                SheetCard {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                        Text("No matching products")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(CubbyTokens.foreground)
+                        Button("Clear filters") {
+                            filters.clear()
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+            } else if usesStackedLayout {
+                stackedSpecList(processed.entries)
+            } else {
+                multiColumnTable(processed.entries)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("catalog.table.\(table.id)")
+    }
+
+    @ViewBuilder
+    private func sectionHeader(processed: CatalogProcessedTable) -> some View {
+        let showHeader = !hideHeading || showsPhotoSizeToggle || usesStackedLayout
+        if showHeader {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    sectionTitleAndCount(processed: processed)
+                    HStack(spacing: CubbyTokens.Space.sm) {
+                        if usesStackedLayout { sortMenu }
+                        if showsPhotoSizeToggle {
+                            ChoiceStrip(
+                                "Photo size",
+                                selection: $photoSize,
+                                options: CatalogPhotoSize.allCases.map { ($0, $0.label) }
+                            )
+                            .fixedSize()
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+            } else {
+                HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
+                    sectionTitleAndCount(processed: processed)
+                    Spacer(minLength: CubbyTokens.Space.xs)
+                    if usesStackedLayout {
+                        sortMenu
+                    }
+                    if showsPhotoSizeToggle {
+                        ChoiceStrip(
+                            "Photo size",
+                            selection: $photoSize,
+                            options: CatalogPhotoSize.allCases.map { ($0, $0.label) }
+                        )
+                        .fixedSize()
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func sectionTitleAndCount(processed: CatalogProcessedTable) -> some View {
+        let label = countLabel(for: processed)
+        if !hideHeading {
+            if usesStackedLayout {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(table.title)
+                        .font(.headline)
+                        .foregroundStyle(CubbyTokens.foreground)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(label)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                }
+            } else {
+                Text(table.title)
+                    .font(.headline)
+                    .foregroundStyle(CubbyTokens.foreground)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                    .accessibilityAddTraits(.isHeader)
+                Text(label)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+            }
+        } else if !filters.isEmpty {
+            Text(label)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+        }
+    }
+
+    private var sortMenu: some View {
+        Menu {
+            sortOption("Default order", key: nil)
+            Divider()
+            sortOption("Name", key: .name)
+            sortOption("Brand", key: .brand)
+            if table.showSizeColumn {
+                sortOption("Size", key: .size)
+            }
+            sortOption("Last price", key: .lastPrice)
+            if !table.specColumns.isEmpty {
+                Divider()
+                ForEach(table.specColumns, id: \.key) { col in
+                    sortOption(col.label, key: .spec(col.key))
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(.sort)
+                    .font(.subheadline)
+                if let sort {
+                    Image(sort.direction == .asc ? .chevronUp : .chevronDown)
+                        .font(.caption2.weight(.semibold))
+                }
+            }
+            .foregroundStyle(sort == nil ? CubbyTokens.graphiteSecondary : CubbyTokens.interaction)
+            .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+            .contentShape(Rectangle())
+        }
+        .menuIndicator(.hidden)
+        #if os(macOS)
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+        #endif
+        .accessibilityLabel(sortMenuAccessibilityLabel)
+        .accessibilityIdentifier("catalog.sort.\(table.id)")
+    }
+
+    private var sortMenuAccessibilityLabel: String {
+        guard let sort else { return "Sort \(table.title)" }
+        let dir = sort.direction == .asc ? "ascending" : "descending"
+        return "Sorted \(sortLabel(for: sort.key)) \(dir)"
+    }
+
+    private func sortLabel(for key: CatalogSortKey) -> String {
+        switch key {
+        case .name: "Name"
+        case .brand: "Brand"
+        case .size: "Size"
+        case .lastPrice: "Last price"
+        case .spec(let specKey):
+            table.specColumns.first(where: { $0.key == specKey })?.label ?? specKey
+        }
+    }
+
+    @ViewBuilder
+    private func sortOption(_ label: String, key: CatalogSortKey?) -> some View {
+        Button {
+            if let key {
+                sort = CatalogSortState.toggled(sort, column: key)
+            } else {
+                sort = nil
+            }
+        } label: {
+            if let key, sort?.key == key {
+                Label(
+                    "\(label) (\(sort?.direction == .asc ? "↑" : "↓"))",
+                    icon: .check
+                )
+            } else if key == nil && sort == nil {
+                Label(label, icon: .check)
+            } else {
+                Text(label)
+            }
+        }
+    }
+
+    // MARK: - Filter Chips
+
+    @ViewBuilder
+    private func filterBar(processed: CatalogProcessedTable) -> some View {
+        if usesStackedLayout {
+            ScrollView(.horizontal) {
+                HStack(spacing: CubbyTokens.Space.xs) {
+                    filterChipButton(
+                        label: "All (\(processed.totalRowCount))",
+                        selected: filters.isEmpty,
+                        accessibilityLabel: "All items, \(processed.totalRowCount)"
+                    ) {
+                        filters.clear()
+                    }
+                    ForEach(table.filterColumns, id: \.key) { column in
+                        Text(column.label)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                            .padding(.leading, CubbyTokens.Space.xs)
+                            .accessibilityHidden(true)
+                        ForEach(column.options, id: \.self) { option in
+                            let isOn = filters.isSelected(option, in: column.key)
+                            filterChipButton(
+                                label: option,
+                                selected: isOn,
+                                accessibilityLabel: "\(column.label): \(option)"
+                            ) {
+                                filters.toggle(columnKey: column.key, value: option)
+                            }
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            .scrollIndicators(.hidden)
+        } else {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                ForEach(table.filterColumns, id: \.key) { column in
+                    HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                        Text(column.label)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                            .frame(minWidth: 72, alignment: .leading)
+                        WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
+                            ForEach(column.options, id: \.self) { option in
+                                let isOn = filters.isSelected(option, in: column.key)
+                                filterChipButton(
+                                    label: option,
+                                    selected: isOn,
+                                    accessibilityLabel: "\(column.label): \(option)"
+                                ) {
+                                    filters.toggle(columnKey: column.key, value: option)
+                                }
+                            }
+                        }
+                    }
+                }
+                if !filters.isEmpty {
+                    HStack(spacing: CubbyTokens.Space.sm) {
+                        Text("\(processed.matchingRowCount) of \(processed.totalRowCount) matching")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        Button {
+                            filters.clear()
+                        } label: {
+                            Label("Clear filters", icon: .clear)
+                                .font(.caption.weight(.medium))
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(CubbyTokens.interaction)
+                    }
+                }
+            }
+        }
+    }
+
+    private func filterChipButton(
+        label: String,
+        selected: Bool,
+        accessibilityLabel: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.caption.weight(selected ? .semibold : .medium))
+                .foregroundStyle(selected ? CubbyTokens.onAccent : CubbyTokens.foreground)
+                .padding(.horizontal, CubbyTokens.Space.md)
+                .padding(.vertical, 6)
+                .background(
+                    Capsule().fill(selected ? CubbyTokens.cta : CubbyTokens.surface)
+                )
+                .overlay(
+                    Capsule().strokeBorder(
+                        selected ? Color.clear : CubbyTokens.hairline,
+                        lineWidth: CubbyTokens.hairlineWidth
+                    )
+                )
+                .frame(minHeight: CubbyTokens.hitTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    // MARK: - Compact Stacked Spec List (Option 2)
+
+    private enum StackedChunk: Identifiable {
+        case group(id: String, title: String, rowCount: Int, rows: [ProductCatalogOutTablesItemRowsItem])
+        case standalone(id: String, rows: [ProductCatalogOutTablesItemRowsItem])
+
+        var id: String {
+            switch self {
+            case .group(let id, _, _, _): "chunk-group-\(id)"
+            case .standalone(let id, _): "chunk-standalone-\(id)"
+            }
+        }
+    }
+
+    private func chunkEntries(_ entries: [CatalogDisplayEntry]) -> [StackedChunk] {
+        var chunks: [StackedChunk] = []
+        var currentGroup:
+            (id: String, title: String, count: Int, rows: [ProductCatalogOutTablesItemRowsItem])?
+        var currentStandalone: [ProductCatalogOutTablesItemRowsItem] = []
+
+        func flushStandalone() {
+            guard !currentStandalone.isEmpty else { return }
+            let id = currentStandalone[0].id.rawValue
+            chunks.append(.standalone(id: id, rows: currentStandalone))
+            currentStandalone = []
+        }
+
+        func flushGroup() {
+            guard let group = currentGroup else { return }
+            chunks.append(.group(id: group.id, title: group.title, rowCount: group.count, rows: group.rows))
+            currentGroup = nil
+        }
+
+        for entry in entries {
+            switch entry {
+            case .group(let id, let title, let rowCount):
+                flushStandalone()
+                flushGroup()
+                currentGroup = (id: id, title: title, count: rowCount, rows: [])
+            case .row(let row, let inGroup, _, _):
+                if inGroup, currentGroup != nil {
+                    currentGroup?.rows.append(row)
+                } else {
+                    flushGroup()
+                    currentStandalone.append(row)
+                }
+            }
+        }
+        flushGroup()
+        flushStandalone()
+        return chunks
+    }
+
+    private func stackedSpecList(_ entries: [CatalogDisplayEntry]) -> some View {
+        let chunks = chunkEntries(entries)
+        return LazyVStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+            ForEach(chunks) { chunk in
+                switch chunk {
+                case .group(_, let title, let rowCount, let rows):
+                    SheetCard(padding: 0, spacing: 0) {
+                        HStack(spacing: CubbyTokens.Space.sm) {
+                            Text(title)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(CubbyTokens.foreground)
+                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                            Spacer(minLength: CubbyTokens.Space.xs)
+                            Text(rowCount == 1 ? "1 item" : "\(rowCount) items")
+                                .font(.caption2.weight(.medium).monospacedDigit())
+                                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                                .padding(.horizontal, CubbyTokens.Space.sm)
+                                .padding(.vertical, 2)
+                                .background(
+                                    Capsule().fill(CubbyTokens.surface)
+                                )
+                        }
+                        .padding(.horizontal, CubbyTokens.Space.md)
+                        .padding(.vertical, CubbyTokens.Space.sm)
+                        .background(CubbyTokens.well)
+
+                        SheetCardDivider(inset: 0)
+
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(rows.enumerated()), id: \.element.id) { idx, row in
+                                if idx > 0 { SheetCardDivider(inset: CubbyTokens.Space.md) }
+                                stackedRow(row, inGroup: true)
+                            }
+                        }
+                    }
+                case .standalone(_, let rows):
+                    SheetCard(padding: 0, spacing: 0) {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(rows.enumerated()), id: \.element.id) { idx, row in
+                                if idx > 0 { SheetCardDivider(inset: CubbyTokens.Space.md) }
+                                stackedRow(row, inGroup: false)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func stackedRow(_ row: ProductCatalogOutTablesItemRowsItem, inGroup: Bool) -> some View {
+        let isExpanded = expandedRowIDs.contains(row.id.rawValue)
+        let promoted = CatalogTableModel.promotedSpecColumns(
+            for: table, row: row, filters: filters, sort: sort, limit: 3)
+        let hasExpandableDetails =
+            !table.specColumns.isEmpty || table.showSizeColumn
+            || row.lastPrice != nil || row.onHandUnits != nil
+
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
+                // Primary row button opens the Product; chevron disclosure sits outside this button.
+                Button {
+                    onOpenProduct(row.id)
+                } label: {
+                    HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
+                        Thumb(
+                            url: row.photoUrl.flatMap(URL.init(string:)),
+                            size: photoSize.compactThumbSize,
+                            symbol: .product,
+                            contentMode: .fit
+                        )
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            if dynamicTypeSize.isAccessibilitySize {
+                                Text(row.name)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(CubbyTokens.foreground)
+                                    .multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                if let price = row.lastPrice {
+                                    Text(ValueFormat.currency(price))
+                                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(CubbyTokens.foreground)
+                                }
+                            } else {
+                                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                                    Text(row.name)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(CubbyTokens.foreground)
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+                                    Spacer(minLength: CubbyTokens.Space.xs)
+                                    if let price = row.lastPrice {
+                                        Text(ValueFormat.currency(price))
+                                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                                            .foregroundStyle(CubbyTokens.foreground)
+                                            .lineLimit(1)
+                                    }
+                                }
+                            }
+
+                            if let brand = row.brand?.trimmingCharacters(in: .whitespacesAndNewlines),
+                                !brand.isEmpty
+                            {
+                                Text(brand)
+                                    .font(.caption)
+                                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                            }
+
+                            inlineSpecPills(for: row, promoted: promoted)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.vertical, CubbyTokens.Space.sm + 2)
+                    .padding(.leading, CubbyTokens.Space.md)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("catalog.row.\(row.id.rawValue)")
+
+                if hasExpandableDetails {
+                    Button {
+                        if isExpanded {
+                            expandedRowIDs.remove(row.id.rawValue)
+                        } else {
+                            expandedRowIDs.insert(row.id.rawValue)
+                        }
+                    } label: {
+                        Image(isExpanded ? .chevronUp : .chevronDown)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(
+                                isExpanded ? CubbyTokens.interaction : CubbyTokens.graphiteSecondary
+                            )
+                            .frame(width: CubbyTokens.touchTarget, height: CubbyTokens.touchTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(
+                        isExpanded ? "Hide specs for \(row.name)" : "Show all specs for \(row.name)"
+                    )
+                    .accessibilityIdentifier("catalog.row.expand.\(row.id.rawValue)")
+                } else {
+                    Spacer().frame(width: CubbyTokens.Space.md)
+                }
+            }
+
+            if isExpanded {
+                expandedSpecGrid(for: row)
+            }
+        }
+        .overlay(alignment: .leading) {
+            if inGroup {
+                Rectangle()
+                    .fill(CubbyTokens.hairlineStrong)
+                    .frame(width: 3)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func inlineSpecPills(
+        for row: ProductCatalogOutTablesItemRowsItem,
+        promoted: [ProductCatalogOutTablesItemSpecColumnsItem]
+    ) -> some View {
+        let sizePill: String? =
+            table.showSizeColumn ? row.size?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        let hasSize = !(sizePill?.isEmpty ?? true)
+        if hasSize || !promoted.isEmpty {
+            WrappingFactsLayout(spacing: 4) {
+                if let sizePill, !sizePill.isEmpty {
+                    specPill(text: sizePill, emphasized: true)
+                }
+                ForEach(Array(promoted.enumerated()), id: \.element.key) { index, column in
+                    if let text = row.specs[column.key]?.text?.trimmingCharacters(
+                        in: .whitespacesAndNewlines),
+                        !text.isEmpty
+                    {
+                        let emphasized =
+                            (!hasSize && index == 0)
+                            || filters.selections[column.key]?.isEmpty == false
+                            || sort?.key == .spec(column.key)
+                        specPill(text: text, emphasized: emphasized)
+                    }
+                }
+            }
+            .padding(.top, 2)
+        }
+    }
+
+    private func specPill(text: String, emphasized: Bool) -> some View {
+        Text(text)
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(emphasized ? CubbyTokens.interaction : CubbyTokens.foregroundSecondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(
+                RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip, style: .continuous)
+                    .fill(emphasized ? CubbyTokens.positiveSurface : CubbyTokens.well)
+            )
+            .lineLimit(1)
+    }
+
+    private func expandedSpecGrid(for row: ProductCatalogOutTablesItemRowsItem) -> some View {
+        let cells = detailSpecCells(for: row)
+        let columnCount: Int =
+            if dynamicTypeSize >= .accessibility3 {
+                1
+            } else if dynamicTypeSize.isAccessibilitySize {
+                2
+            } else {
+                3
+            }
+        let columns = Array(
+            repeating: GridItem(.flexible(), alignment: .topLeading),
+            count: columnCount
+        )
+        return LazyVGrid(columns: columns, alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            ForEach(cells) { cell in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(cell.label)
+                        .font(.caption2)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    Text(cell.value)
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(CubbyTokens.foreground)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .padding(CubbyTokens.Space.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
+                .fill(CubbyTokens.well)
+        )
+        .padding(.horizontal, CubbyTokens.Space.md)
+        .padding(.bottom, CubbyTokens.Space.md)
+    }
+
+    private struct SpecDetailItem: Identifiable {
+        let id: String
+        let label: String
+        let value: String
+    }
+
+    private func detailSpecCells(for row: ProductCatalogOutTablesItemRowsItem) -> [SpecDetailItem] {
+        var items: [SpecDetailItem] = []
+        if table.showSizeColumn,
+            let size = row.size?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !size.isEmpty
+        {
+            items.append(SpecDetailItem(id: "size", label: "Size", value: size))
+        }
+        for col in table.specColumns {
+            let value = row.specs[col.key]?.text?.trimmingCharacters(in: .whitespacesAndNewlines)
+            items.append(
+                SpecDetailItem(
+                    id: "spec:\(col.key)",
+                    label: col.label,
+                    value: (value?.isEmpty == false) ? value! : "—"
+                ))
+        }
+        if let onHand = row.onHandUnits {
+            items.append(
+                SpecDetailItem(
+                    id: "onHand", label: "On hand", value: ValueFormat.number(onHand)
+                ))
+        }
+        if let price = row.lastPrice {
+            var priceText = ValueFormat.currency(price)
+            if let date = row.lastPriceDate,
+                let formatted = DatePresentation.absolute(of: date, compact: true)
+            {
+                priceText += " · \(formatted)"
+            }
+            items.append(SpecDetailItem(id: "lastPrice", label: "Last price", value: priceText))
+        }
+        return items
+    }
+
+    // MARK: - Regular Width (iPad & macOS) Multi-Column Table
+
+    private func multiColumnTable(_ entries: [CatalogDisplayEntry]) -> some View {
+        let thumb = photoSize.tableThumbSize
+        return SheetCard(padding: 0, spacing: 0) {
+            ScrollView(.horizontal) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    tableHeaderRow(thumbWidth: thumb)
+                    SheetCardDivider(inset: 0)
+                    ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                        if index > 0 { SheetCardDivider(inset: 0) }
+                        switch entry {
+                        case .group(_, let title, let rowCount):
+                            HStack(spacing: CubbyTokens.Space.sm) {
+                                Text(title)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(CubbyTokens.foreground)
+                                Text("\(rowCount)")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                                Spacer()
+                            }
+                            .padding(.horizontal, CubbyTokens.Space.md)
+                            .padding(.vertical, CubbyTokens.Space.sm)
+                            .background(CubbyTokens.well)
+                            .overlay(alignment: .leading) {
+                                Rectangle().fill(CubbyTokens.hairlineStrong).frame(width: 3)
+                            }
+                        case .row(let row, let inGroup, _, _):
+                            tableDataRow(row: row, inGroup: inGroup, thumbSize: thumb)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func scaledColumnWidth(_ base: CGFloat) -> CGFloat {
+        base * columnScale
+    }
+
+    private func tableHeaderRow(thumbWidth: CGFloat) -> some View {
+        HStack(spacing: CubbyTokens.Space.lg) {
+            Color.clear.frame(width: thumbWidth, height: 1)
+            sortableHeaderCell("Name", key: .name, width: scaledColumnWidth(240), alignment: .leading)
+            sortableHeaderCell("Brand", key: .brand, width: scaledColumnWidth(120), alignment: .leading)
+            if table.showSizeColumn {
+                sortableHeaderCell("Size", key: .size, width: scaledColumnWidth(96), alignment: .leading)
+            }
+            ForEach(table.specColumns, id: \.key) { col in
+                sortableHeaderCell(
+                    col.label,
+                    key: .spec(col.key),
+                    width: scaledColumnWidth(112),
+                    alignment: col.align == .end ? .trailing : .leading
+                )
+            }
+            sortableHeaderCell(
+                "Last price", key: .lastPrice, width: scaledColumnWidth(96), alignment: .trailing)
+        }
+        .padding(.horizontal, CubbyTokens.Space.md)
+        .padding(.vertical, CubbyTokens.Space.sm)
+        .background(CubbyTokens.well.opacity(0.6))
+    }
+
+    private func sortableHeaderCell(
+        _ label: String,
+        key: CatalogSortKey,
+        width: CGFloat,
+        alignment: Alignment
+    ) -> some View {
+        let active = sort?.key == key
+        return Button {
+            sort = CatalogSortState.toggled(sort, column: key)
+        } label: {
+            HStack(spacing: 4) {
+                if alignment == .trailing { Spacer(minLength: 0) }
+                Text(label)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(active ? CubbyTokens.interaction : CubbyTokens.graphiteSecondary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                if active, let dir = sort?.direction {
+                    Image(dir == .asc ? .chevronUp : .chevronDown)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(CubbyTokens.interaction)
+                }
+                if alignment == .leading { Spacer(minLength: 0) }
+            }
+            .frame(width: width, alignment: alignment)
+            .frame(minHeight: CubbyTokens.hitTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(
+            active
+                ? "\(label), sorted \(sort?.direction == .asc ? "ascending" : "descending")"
+                : "Sort by \(label)"
+        )
+    }
+
+    private func tableDataRow(
+        row: ProductCatalogOutTablesItemRowsItem,
+        inGroup: Bool,
+        thumbSize: CGFloat
+    ) -> some View {
+        Button {
+            onOpenProduct(row.id)
+        } label: {
+            HStack(spacing: CubbyTokens.Space.lg) {
+                Thumb(
+                    url: row.photoUrl.flatMap(URL.init(string:)),
+                    size: thumbSize,
+                    symbol: .product,
+                    contentMode: .fit
+                )
+                Text(row.name)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(CubbyTokens.interaction)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                    .multilineTextAlignment(.leading)
+                    .frame(width: scaledColumnWidth(240), alignment: .leading)
+                Text(row.brand?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+                    .font(.subheadline)
+                    .foregroundStyle(CubbyTokens.foregroundSecondary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                    .frame(width: scaledColumnWidth(120), alignment: .leading)
+                if table.showSizeColumn {
+                    Text(row.size?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(CubbyTokens.foregroundSecondary)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                        .frame(width: scaledColumnWidth(96), alignment: .leading)
+                }
+                ForEach(table.specColumns, id: \.key) { col in
+                    let text = row.specs[col.key]?.text?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    Text(text ?? "")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(CubbyTokens.foreground)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                        .frame(
+                            width: scaledColumnWidth(112),
+                            alignment: col.align == .end ? .trailing : .leading
+                        )
+                        .accessibilityLabel(
+                            text?.isEmpty == false ? "\(col.label): \(text!)" : "\(col.label): not known"
+                        )
+                }
+                Text(row.lastPrice.map { ValueFormat.currency($0) } ?? "")
+                    .font(.subheadline.weight(.medium).monospacedDigit())
+                    .foregroundStyle(CubbyTokens.foreground)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                    .frame(width: scaledColumnWidth(96), alignment: .trailing)
+                    .accessibilityLabel(
+                        row.lastPrice.map { "Last price: \(ValueFormat.currency($0))" }
+                            ?? "Last price: not known"
+                    )
+            }
+            .padding(.horizontal, CubbyTokens.Space.md)
+            .padding(.vertical, CubbyTokens.Space.sm)
+            .frame(minHeight: CubbyTokens.rowHeight)
+            .background(inGroup ? CubbyTokens.well.opacity(0.35) : Color.clear)
+            .overlay(alignment: .leading) {
+                if inGroup {
+                    Rectangle().fill(CubbyTokens.hairlineStrong).frame(width: 3)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("catalog.table.row.\(row.id.rawValue)")
+    }
+}

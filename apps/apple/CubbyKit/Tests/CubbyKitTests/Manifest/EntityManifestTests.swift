@@ -104,7 +104,10 @@ struct EntityManifestTests {
     @Test func authoredSectionsAndGlanceArriveInDeclaredOrder() {
         let product = EntityCatalog[.product].presentation
         #expect(product.summarySlots.prefix(4).map(\.id) == ["stock", "unit-price", "monthly-spend", "uses"])
-        #expect(product.detailSections.prefix(2).map(\.id) == ["stocked-at", "identity"])
+        #expect(
+            product.detailSections.prefix(3).map(\.id) == [
+                "product.product-group", "stocked-at", "identity",
+            ])
         #expect(product.heroBreadcrumb == "primaryPlacement")
         #expect(
             !EntityCatalog.all.contains { descriptor in

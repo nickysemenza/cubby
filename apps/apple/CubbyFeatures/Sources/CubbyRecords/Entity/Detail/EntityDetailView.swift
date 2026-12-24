@@ -1098,6 +1098,10 @@ struct EntityDetailContent: View {
                         FieldExplanationLabel(
                             field: field, subject: subject, labelOverride: section.title, emptyLabel: empty)
                     }
+                } else if section.title == nil, section.group == .standalone,
+                    NativePresentationCoverage.detailSlot(section.id) == .implemented
+                {
+                    view
                 } else {
                     ContinuousDetailSection(title: section.title ?? "") { view }
                 }
@@ -1179,8 +1183,10 @@ struct EntityDetailContent: View {
     /// target in the record list, so its groups are listed only while they sit in the list.
     private func contentsEntries(_ bands: DetailBands) -> [DetailContentsEntry] {
         func entry(_ section: DetailSection, _ group: String) -> DetailContentsEntry? {
-            isKnownEmpty(section)
-                ? nil : DetailContentsEntry(id: section.id, title: section.title ?? section.id, group: group)
+            let fallbackTitle = section.id == "product.product-group" ? "Sizes" : section.id
+            guard !isKnownEmpty(section) else { return nil }
+            return DetailContentsEntry(
+                id: section.id, title: section.title ?? fallbackTitle, group: group)
         }
         var entries: [DetailContentsEntry] = []
         if checklist, onAction != nil || !(row.raw["blockedByIds"]?.arrayValue ?? []).isEmpty {

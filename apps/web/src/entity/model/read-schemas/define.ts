@@ -70,7 +70,13 @@ function buildEntityReadContracts<const D extends Definition>(definition: D) {
     ? listInputBase.extend({ nesting: listNestingSchema.optional() })
     : listInputBase;
   const listOutput: z.ZodObject = z.object({
-    items: z.array(listItem.extend({ actions: entityActionStates })),
+    items: z.array(
+      listItem.extend({
+        actions: entityActionStates,
+        groupFold: listGroupFoldSchema,
+        groupDiff: listGroupDiffSchema,
+      }),
+    ),
     meta: paginatedMetaSchema,
   });
   const selectedListOutput: z.ZodType = z.object({

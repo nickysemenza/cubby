@@ -119,6 +119,7 @@ struct AppRouteDestinationView: View {
             )
         case .settings: SettingsView()
         case .calendar(let request): CalendarScreen(request: request, host: .pushed)
+        case .catalogHome: CatalogHomeView(standalone: true)
         }
     }
 }

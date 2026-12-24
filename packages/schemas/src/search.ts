@@ -256,17 +256,25 @@ export type SearchComponentPlacement = z.infer<
   typeof searchComponentPlacementSchema
 >;
 
-const searchFoldedSiblingSchema = z.object({
-  primary: searchDestinationSchema,
-  bestMatch: searchHitSchema,
-  facts: productGroupFacts.optional(),
-});
+const searchFoldedSiblingSchema = z
+  .object({
+    primary: searchDestinationSchema,
+    bestMatch: searchHitSchema,
+    facts: productGroupFacts.optional(),
+    /** Server-formatted distinguishing fact summary within the folded group (e.g. "16 oz"). */
+    factSummary: z.string().optional(),
+  })
+  .meta({ id: "SearchFoldedSibling" });
 export type SearchFoldedSibling = z.infer<typeof searchFoldedSiblingSchema>;
+
+const searchFoldedKindSchema = z
+  .enum(["sizes", "versions"])
+  .meta({ id: "SearchFoldedKind" });
 
 const searchFoldedGroupFields = {
   /** Later-ranked siblings from the same Product group collapsed under this hit. */
   foldedSiblings: z.array(searchFoldedSiblingSchema).optional(),
-  foldedKind: z.enum(["sizes", "versions"]).optional(),
+  foldedKind: searchFoldedKindSchema.optional(),
 };
 
 const searchEntityGroupSchema = z.object({

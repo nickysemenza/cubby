@@ -40,6 +40,22 @@ export const productCatalogInputSchema = z.object({
   categoryId: productCategoryShortcode,
 });
 
+const catalogSpecCellOutSchema = z.object({
+  text: z.string().nullable(),
+  sortValue: z.number().nullable(),
+  /** Canonical filter chip label for this cell when its column is filterable, else null. */
+  filterOption: z.string().nullable(),
+});
+
+const catalogFilterColumnOutSchema = z.object({
+  key: z.string(),
+  label: z.string(),
+  options: z.array(z.string()),
+});
+export type CatalogFilterColumnOut = z.infer<
+  typeof catalogFilterColumnOutSchema
+>;
+
 const catalogRowOutSchema = z.object({
   id: productShortcode,
   name: z.string(),
@@ -51,10 +67,7 @@ const catalogRowOutSchema = z.object({
   lastPriceDate: z.iso.date().nullable(),
   onHandUnits: z.number().nullable(),
   photoUrl: z.string().nullable(),
-  specs: z.record(
-    z.string(),
-    z.object({ text: z.string().nullable(), sortValue: z.number().nullable() }),
-  ),
+  specs: z.record(z.string(), catalogSpecCellOutSchema),
   group: z.object({ id: z.string(), title: z.string() }).nullable(),
 });
 export type CatalogRowOut = z.infer<typeof catalogRowOutSchema>;
@@ -62,9 +75,13 @@ export type CatalogRowOut = z.infer<typeof catalogRowOutSchema>;
 const catalogTableSectionOutSchema = z.object({
   id: z.string(),
   title: z.string(),
+  /** True when the generic Size column is shown alongside `specColumns`. */
+  showSizeColumn: z.boolean(),
   specColumns: z.array(
     catalogTableColumnSchema.extend({ align: z.enum(["start", "end"]) }),
   ),
+  /** Server-resolved filter chip columns (2–12 merged values, tables with >= 8 rows). */
+  filterColumns: z.array(catalogFilterColumnOutSchema),
   rows: z.array(catalogRowOutSchema),
 });
 export type CatalogTableSectionOut = z.infer<

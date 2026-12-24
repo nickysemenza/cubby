@@ -37,11 +37,8 @@ import {
   type CatalogSortKey,
   type CatalogSortState,
   type CatalogTablesProps,
-  collectSpecFilterColumns,
   countActiveFilters,
   filterAndSortCatalogTable,
-  normalizeSpecCell,
-  resolveCatalogColumns,
   shouldHideCatalogTableHeading,
   specSortKey,
   toggleCatalogFilter,
@@ -119,8 +116,7 @@ function CatalogTableBlock({
   const [filters, setFilters] = useState<CatalogFilterState>({});
   const [sort, setSort] = useState<CatalogSortState | null>(null);
 
-  const { showSizeColumn, specColumns } = resolveCatalogColumns(table);
-  const filterColumns = collectSpecFilterColumns(table, specColumns);
+  const { showSizeColumn, specColumns, filterColumns } = table;
   const activeFilterCount = countActiveFilters(filters);
   const processed = filterAndSortCatalogTable(table, filters, sort);
 
@@ -325,7 +321,7 @@ function CatalogTableBlock({
               },
         cell: (entry) => {
           if (entry.kind === "group") return null;
-          const { text } = normalizeSpecCell(entry.row.specs[column.key]);
+          const text = entry.row.specs[column.key]?.text?.trim() || null;
           return text ?? <UnknownCell />;
         },
       };

@@ -39,6 +39,7 @@ package final class RecordActionPresenter {
     private let navigate: (@MainActor (Route) -> Void)?
     var form: HeroActionModel?
     var receiving: ReceivingModel?
+    var groupPicker: ProductGroupPickerRequest?
     var confirmation: Confirmation?
     var editor: EditorRequest?
     var notice: String?
@@ -75,6 +76,17 @@ package final class RecordActionPresenter {
             case .locationPhotoPass:
                 let route = Route.locationPhotoPass(scope: LocationCode(row.id))
                 if let navigate { navigate(route) } else { appModel.navigator.push(route) }
+            case .groupWithProduct:
+                let path = requires?.path ?? "brandId"
+                guard let brandID = (row.raw.recordValue(path) ?? row.raw.pathValue(path))?.stringValue,
+                    !brandID.isEmpty
+                else { return }
+                groupPicker = ProductGroupPickerRequest(
+                    productID: ProductCode(row.id),
+                    productName: row.title,
+                    brandID: brandID,
+                    mode: .groupWith
+                )
             }
         case .handoff(let section, _):
             Self.open(appModel.webHandoff.url(.record(key: entity, id: row.id, section: section)))
@@ -189,6 +201,11 @@ private struct RecordActionPresentation: ViewModifier {
                 }
             ) { receiving in
                 ReceiveExpenseSheet(model: receiving).environment(appModel)
+            }
+            .sheet(item: binding(\.groupPicker)) { request in
+                SameBrandProductPickerSheet(request: request)
+                    .environment(appModel)
+                    .nativeSheet(.picker)
             }
             .sheet(item: binding(\.editor)) { request in
                 EntityEditorSheet(

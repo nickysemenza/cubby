@@ -8,6 +8,8 @@ import { shortcodeSchema } from "@cubby/schemas/identifiers";
 import { mutationSideEffectsSchema } from "@cubby/schemas/mutation-side-effects";
 import {
   listChildCountSchema,
+  listGroupDiffSchema,
+  listGroupFoldSchema,
   paginatedMetaSchema,
 } from "@cubby/schemas/pagination";
 import type { ShortcodeFor } from "@cubby/schemas/values/shortcode";
@@ -427,9 +429,16 @@ export function buildListResultSchema<
   const trees = new Set(spec.treeEntities);
   const variants = spec.entities.map((entity) => {
     const base = runtimeEnvelopeSchemas[entity][spec.projection]!;
-    const row = trees.has(entity)
+    const withTree = trees.has(entity)
       ? base.extend({ childCount: listChildCountSchema })
       : base;
+    const row =
+      spec.projection === "list" && entity === "product"
+        ? withTree.extend({
+            groupFold: listGroupFoldSchema,
+            groupDiff: listGroupDiffSchema,
+          })
+        : withTree;
     return z.object({
       action: z.literal("list"),
       entity: z.literal(entity),

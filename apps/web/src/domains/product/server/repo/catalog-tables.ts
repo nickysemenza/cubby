@@ -8,7 +8,6 @@ import {
   catalogTableColumnSchema,
   type CatalogCells,
   type CatalogHomeCategory,
-  type CatalogRowOut,
   type CatalogTableSectionOut,
   type CatalogUndoCategorySkip,
   type ProductCatalogHomeOut,
@@ -45,6 +44,10 @@ import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import { canonicalJson } from "~/server/lib/canonical-json";
 
+import {
+  finalizeCatalogTableSection,
+  type RawCatalogRow,
+} from "./catalog-table-finalize";
 import {
   SIZE_COLUMN_KEY,
   groupDisplayTitle,
@@ -651,10 +654,13 @@ export async function readProductCatalog(
       }
     }
     units.sort((a, b) => cmp(a.label, b.label) || a.tie.localeCompare(b.tie));
-    const outRows: CatalogRowOut[] = units.flatMap(({ group, members }) =>
+    const outRows: RawCatalogRow[] = units.flatMap(({ group, members }) =>
       members.map((m) => {
         const paidInfo = lastPaid.get(m.shortcode);
-        const specs: CatalogRowOut["specs"] = {};
+        const specs: Record<
+          string,
+          { text: string | null; sortValue: number | null }
+        > = {};
         for (const col of specColumns) {
           const text = cellText(m, col.key);
           specs[col.key] = {
@@ -677,7 +683,12 @@ export async function readProductCatalog(
         };
       }),
     );
-    return { id, title, specColumns, rows: outRows };
+    return finalizeCatalogTableSection({
+      id,
+      title,
+      specColumns,
+      rows: outRows,
+    });
   };
 
   const sections = tables.flatMap((t) => {

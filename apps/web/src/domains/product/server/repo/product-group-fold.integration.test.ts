@@ -537,6 +537,8 @@ describe("product list server-side group folding", () => {
 
     // 1. Product detail group read returns empty
     const detail = await readProductGroup(ctx.db, first.id);
+    expect(detail.title).toBe("Versions");
+    expect(detail.differingFacts).toEqual([]);
     expect(detail.members).toEqual([]);
 
     // 2. Folded list stays flat for system-brand Products
@@ -727,5 +729,83 @@ describe("product list server-side group folding", () => {
     expect(scoped.groups).toHaveLength(1);
     expect(scoped.groups[0]?.foldedKind).toBe("sizes");
     expect(scoped.groups[0]?.foldedSiblings).toHaveLength(1);
+  });
+
+  it("preserves foldGroups and foldGroupLeaderId on full-envelope entity.list (no fields)", async () => {
+    const bramble = await seedVendor(ctx.db, "Bramble & Co");
+    const groupKey = crypto.randomUUID();
+    const small = await seedProduct(ctx.db, {
+      name: "Bramble Tea 8 oz",
+      brandId: bramble.id,
+      price: 6,
+      size: "8 oz",
+    });
+    const large = await seedProduct(ctx.db, {
+      name: "Bramble Tea 16 oz",
+      brandId: bramble.id,
+      price: 11,
+      size: "16 oz",
+    });
+    await putCatalogEntry(ctx.db, small.id, groupKey, {
+      amount: { value: "8 oz", from: "size" },
+    });
+    await putCatalogEntry(ctx.db, large.id, groupKey, {
+      amount: { value: "16 oz", from: "size" },
+    });
+
+    const { listOutput } = await loadEntityListSchemas("product");
+    const apiContext = requireActor(
+      createTestRequestContext(ctx.db, {
+        auth: { userId: testUserId("test-user-id") },
+      }),
+    );
+    const { handleOperationRequest } = createOperationDispatch({
+      authenticate: async () =>
+        systemPrincipal(apiContext, { channel: "cli", credential: "api-key" }),
+    });
+    const listFull = async (input: Record<string, unknown>) => {
+      const response = await handleOperationRequest(
+        new Request("https://cubby.example/api/operations/entity.list", {
+          method: "POST",
+          body: JSON.stringify({
+            operation: "entity.list",
+            input: { entity: "product", ...input },
+          }),
+          headers: {
+            "content-type": "application/json",
+            origin: "https://cubby.example",
+          },
+        }),
+      );
+      const { data } = z
+        .object({ data: z.unknown() })
+        .parse(await response.json());
+      return foldedPageSchema.parse(listOutput.parse(data));
+    };
+
+    const folded = await listFull({
+      filters: {},
+      foldGroups: true,
+      sort: [{ orderBy: "name", direction: "asc" }],
+      pagination: { pageIndex: 0, pageSize: 20 },
+      includeCount: true,
+    });
+    expect(folded.meta.totalCount).toBe(1);
+    expect(folded.items).toHaveLength(1);
+    expect(folded.items[0]?.groupFold).toEqual({ count: 2, kind: "sizes" });
+
+    const leaderId = folded.items[0]!.id;
+    const members = await listFull({
+      filters: {},
+      foldGroupLeaderId: leaderId,
+      sort: [{ orderBy: "name", direction: "asc" }],
+      pagination: { pageIndex: 0, pageSize: 20 },
+    });
+    expect(members.items).toHaveLength(2);
+    expect(
+      members.items
+        .map((item) => item.groupDiff)
+        .sort((a, b) => (a ?? "").localeCompare(b ?? "")),
+    ).toEqual(["16 oz", "8 oz"]);
   });
 });

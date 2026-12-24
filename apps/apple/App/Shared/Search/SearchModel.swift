@@ -1,3 +1,4 @@
+import CubbyAPI
 import CubbyAppCore
 import CubbyAppServices
 import CubbyKit
@@ -5,16 +6,93 @@ import CubbyRecords
 import Foundation
 import Observation
 
-/// Screen state for Search: debounced text search grouped by entity kind, recents for the empty
-/// state, and the code panel a submitted shortcode/barcode/link resolves into.
+/// Screen state for Search: debounced text search grouped by entity kind (with server-folded
+/// Product size/version groups from `search.grouped`), recents for the empty state, and the code
+/// panel a submitted shortcode/barcode/link resolves into.
 @MainActor
 @Observable
 final class SearchModel {
+    struct FoldedSibling: Identifiable, Equatable {
+        let id: String
+        let title: String
+        let subtitle: String?
+        let imageURL: URL?
+        let factSummary: String?
+        let hit: SearchHit
+
+        init(
+            id: String,
+            title: String,
+            subtitle: String? = nil,
+            imageURL: URL? = nil,
+            factSummary: String? = nil,
+            hit: SearchHit
+        ) {
+            self.id = id
+            self.title = title
+            self.subtitle = subtitle
+            self.imageURL = imageURL
+            self.factSummary = factSummary
+            self.hit = hit
+        }
+
+        init(_ wire: SearchFoldedSibling) {
+            let dest = wire.primary
+            self.id = dest.id
+            self.title = dest.title
+            self.subtitle = dest.subtitle
+            self.imageURL = dest.imageUrl.flatMap(URL.init(string:))
+            self.factSummary = wire.factSummary
+            self.hit = SearchModel.hit(from: dest, match: wire.bestMatch)
+        }
+    }
+
+    struct ResultEntry: Identifiable, Equatable {
+        let hit: SearchHit
+        let foldedSiblings: [FoldedSibling]
+        let foldedKind: SearchFoldedKind?
+
+        var id: String { hit.id }
+
+        var foldLabel: String? {
+            guard !foldedSiblings.isEmpty else { return nil }
+            let kind = foldedKind?.rawValue ?? "versions"
+            return "\(foldedSiblings.count + 1) \(kind)"
+        }
+
+        init(
+            hit: SearchHit,
+            foldedSiblings: [FoldedSibling] = [],
+            foldedKind: SearchFoldedKind? = nil
+        ) {
+            self.hit = hit
+            self.foldedSiblings = foldedSiblings
+            self.foldedKind = foldedKind
+        }
+    }
+
     struct ResultGroup: Identifiable, Equatable {
         let key: EntityKey
-        let hits: [SearchHit]
+        let entries: [ResultEntry]
         var heading: String? = nil
         var id: String { heading ?? key.rawValue }
+
+        /// Unfolded hits in rank order for flat consumers (Command Palette, Cards grid).
+        var hits: [SearchHit] {
+            entries.flatMap { [$0.hit] + $0.foldedSiblings.map(\.hit) }
+        }
+
+        init(key: EntityKey, entries: [ResultEntry], heading: String? = nil) {
+            self.key = key
+            self.entries = entries
+            self.heading = heading
+        }
+
+        init(key: EntityKey, hits: [SearchHit], heading: String? = nil) {
+            self.key = key
+            self.entries = hits.map { ResultEntry(hit: $0) }
+            self.heading = heading
+        }
     }
 
     enum Phase: Equatable {
@@ -47,8 +125,15 @@ final class SearchModel {
     }
     private(set) var phase: Phase = .idle
     private(set) var recents: [RecentRow] = []
+    private(set) var expandedFoldedIDs: Set<String> = []
     var lookupOutcome: LookupOutcome?
     private(set) var lookupError: String?
+
+    func toggleFoldedGroup(_ id: String) {
+        if expandedFoldedIDs.remove(id) == nil {
+            expandedFoldedIDs.insert(id)
+        }
+    }
 
     private let client: CubbyClient
     private let debouncer = SearchDebouncer()
@@ -71,10 +156,16 @@ final class SearchModel {
     }
 
     #if DEBUG
-        init(client: CubbyClient, previewPhase: Phase, previewRecents: [RecentRow] = []) {
+        init(
+            client: CubbyClient,
+            previewPhase: Phase,
+            previewRecents: [RecentRow] = [],
+            previewExpandedFoldedIDs: Set<String> = []
+        ) {
             self.client = client
             self.phase = previewPhase
             self.recents = previewRecents
+            self.expandedFoldedIDs = previewExpandedFoldedIDs
         }
     #endif
 
@@ -167,10 +258,10 @@ final class SearchModel {
         async let photos = mediaGroup(query, documents: false, enabled: includeMedia)
         async let documents = mediaGroup(query, documents: true, enabled: includeMedia)
         do {
-            let hits = try await client.search(text, kinds: scope.map { [$0] }, limit: 30)
+            let response = try await client.searchGrouped(text, kinds: scope.map { [$0] }, limit: 30)
             try Task.checkCancellation()
             guard generation == searchGeneration else { return }
-            var groups = Self.group(hits)
+            var groups = Self.group(response.groups)
             if !groups.isEmpty { phase = .results(groups) }
             let supplementary = await [photos, documents].compactMap { $0 }
             try Task.checkCancellation()
@@ -225,13 +316,78 @@ final class SearchModel {
         searchTask?.cancel()
         searchTask = nil
         searchGeneration += 1
+        expandedFoldedIDs = []
         phase = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .idle : .searching
     }
 
-    private static func group(_ hits: [SearchHit]) -> [ResultGroup] {
-        let byKey = Dictionary(grouping: hits, by: \.key)
+    private static func hit(from destination: SearchDestination, match: SearchHit) -> SearchHit {
+        SearchHit(
+            id: destination.id,
+            entityKind: destination.entityKind,
+            title: destination.title,
+            subtitle: destination.subtitle,
+            emoji: destination.emoji,
+            typeHint: destination.typeHint,
+            imageUrl: destination.imageUrl,
+            facts: destination.facts,
+            fieldFacts: destination.fieldFacts,
+            matchKind: match.matchKind,
+            matchField: match.matchField,
+            matchReason: match.matchReason,
+            matchTerms: match.matchTerms
+        )
+    }
+
+    private static func group(_ rawGroups: [SearchResultGroup]) -> [ResultGroup] {
+        var entriesByKey: [EntityKey: [ResultEntry]] = [:]
+        var seenIDsByKey: [EntityKey: Set<String>] = [:]
+
+        func appendIfNew(key: EntityKey, entry: ResultEntry) {
+            guard seenIDsByKey[key, default: []].insert(entry.id).inserted else { return }
+            let uniqueSiblings = entry.foldedSiblings.filter {
+                seenIDsByKey[key, default: []].insert($0.id).inserted
+            }
+            entriesByKey[key, default: []].append(
+                ResultEntry(
+                    hit: entry.hit,
+                    foldedSiblings: uniqueSiblings,
+                    foldedKind: uniqueSiblings.isEmpty ? nil : entry.foldedKind
+                ))
+        }
+
+        for item in rawGroups {
+            switch item {
+            case .entity(let entityGroup):
+                guard let key = entityGroup.primary.key else { continue }
+                let entry = ResultEntry(
+                    hit: entityGroup.primary,
+                    foldedSiblings: (entityGroup.foldedSiblings ?? []).map(FoldedSibling.init),
+                    foldedKind: entityGroup.foldedKind
+                )
+                appendIfNew(key: key, entry: entry)
+            case .product(let productGroup):
+                let primaryHit = Self.hit(from: productGroup.primary, match: productGroup.bestMatch)
+                if let key = primaryHit.key {
+                    let entry = ResultEntry(
+                        hit: primaryHit,
+                        foldedSiblings: (productGroup.foldedSiblings ?? []).map(FoldedSibling.init),
+                        foldedKind: productGroup.foldedKind
+                    )
+                    appendIfNew(key: key, entry: entry)
+                }
+                // `search.grouped` moves matching activity hits (expenses, inventory, etc.) into
+                // `matchedActivity` on their Product group; surface them under their own entity
+                // kinds so Search, Mac selection, and Command Palette never lose hits.
+                for activityHit in productGroup.matchedActivity {
+                    guard let activityKey = activityHit.key else { continue }
+                    appendIfNew(key: activityKey, entry: ResultEntry(hit: activityHit))
+                }
+            case .unrecognized:
+                continue
+            }
+        }
         return EntityCatalog.intentExposed.compactMap { descriptor in
-            byKey[descriptor.key].map { ResultGroup(key: descriptor.key, hits: $0) }
+            entriesByKey[descriptor.key].map { ResultGroup(key: descriptor.key, entries: $0) }
         }
     }
 
