@@ -335,13 +335,16 @@ export const run: NonNullable<UserConfig["run"]> = {
         output: worker.map((path) => path + "/**"),
       },
     },
-    // Repository invariant tests can read any source or doc.
-    "vitest-browser": test(
-      "test --project workers --project capability",
-      undefined,
-      false,
-      [...source, "AGENTS.md", "apps/*/AGENTS.md", "docs/**", ".agents/**"],
-    ),
+    // Repository invariant tests in `scripts` can read any source, doc, or agent file.
+    "vitest-node": test("test:node", undefined, false, [
+      ...source,
+      "AGENTS.md",
+      "apps/*/AGENTS.md",
+      "docs/**",
+      ".agents/**",
+    ]),
+    "vitest-ui": test("test:ui"),
+    "vitest-browser": test("test:browser"),
     "vitest-integration": test(
       'test:postgres --shard="${CUBBY_VITEST_SHARD:-1/1}"',
       "CUBBY_VITEST_SHARD",
