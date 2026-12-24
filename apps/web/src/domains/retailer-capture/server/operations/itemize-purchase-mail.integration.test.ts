@@ -24,6 +24,7 @@ import { mergeProducts } from "~/domains/product/server/repo/merge";
 import { publishSourceOrderReconciliation } from "~/domains/purchase-import/server/repo/reconciliation-publication";
 import { appendOrderEvidence } from "~/domains/purchase-money/server/repo/order-evidence";
 import { sourceOrderKey } from "~/domains/purchase-money/server/repo/source-order-key";
+import { updatePurchase } from "~/domains/purchase/server/repo/purchase";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
@@ -572,6 +573,29 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         const { itemize } = await repairRun(home, target);
         expect(await refusal(() => itemize(mail.cite))).toBe("needs_member");
         expect(await evidence()).toEqual(before);
+      });
+
+      it("settles one without a number once a member sets it, and closes the review", async () => {
+        const { home, target, mail } = await held({});
+        // An earlier mail of the same order that still waits.
+        await receive(home, target, {
+          mark: "b",
+          linked: false,
+          stored: { status: "unsettled" },
+        });
+        await updatePurchase(
+          ctx.db,
+          parseShortcodeFor("purchase", target.shortcode),
+          { orderId: ORDER },
+          ctx.actor,
+        );
+        const before = [await stateOf(target.id), await reviews()];
+        const { itemize } = await repairRun(home, target);
+        const receipt = applied(await itemize(mail.cite));
+        expect(await lines(target.id)).toMatchObject(ITEMS);
+        expect(await reviews()).toEqual([]);
+        await undo(target.id, receipt.receiptRef);
+        expect([await stateOf(target.id), await reviews()]).toEqual(before);
       });
     });
 

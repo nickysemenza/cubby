@@ -921,25 +921,37 @@ its order mail was read, prepare refused the order as a possible duplicate, and
 a delegated Run could only ask. Cubby now fills that Purchase when exactly one
 booked charge fits. It must be the member's own, posted, whole, unnumbered and
 unitemized, at the Vendor the sender proves, within three days, for the one
-total the mail states. An estimated, signed, foreign, revised or competing
-total asks, and so does one that shares its line with other words. The subject
-counts too, and so does any line that names a sum Cubby cannot read. A mail
-that may show a part payment asks: a gift card, credit, deposit or refund, or
-a payment beside any figure but the total, also zero or an item's price. So
-does any other figure that is not the order's own, unless one card or wallet
-prints the whole total. "Total paid" is a sum and proves no single payment. An
-edit to the line, or to more than the Purchase's
-owner, category, project or trade, still asks. So do a link refused for this
-mail, a parcel in the mail and the household stop. Commit checks again under
-the money lock and saves the receipt that "Undo itemization" uses. The undo
-also reopens the questions the fill closed and leaves the mail waiting for a
-member. A mail import now fills one booked charge only when review or an
-explicit target chose it. If settlement matches another, commit asks. Charges
-that match each payment the order prints still settle as a set. An order named
-distinct from a charge stays apart from it for later mails until the Purchase
-that holds the order is deleted or merged. The claim lists booked charges up to
-14 days from the order on either side, the window settlement uses. The model is
-the same. The playbook tells Pi to submit without a target.
+total the mail states. An estimated, signed, foreign, revised or competing total
+asks, and so does one that shares its line with other words. The subject counts
+too, and so does any line that names a sum Cubby cannot read. A mail that may
+show a part payment asks: a gift card, credit, deposit or refund, or a payment
+beside any figure but the total, also zero or an item's price. So does any other
+figure that is not the order's own, unless one card or wallet prints the whole
+total. "Total paid" is a sum and proves no single payment. An edit to the line,
+or to more than the Purchase's owner, category, project or trade, still asks. So
+do a link refused for this mail, a parcel in the mail and the household stop.
+Commit checks again under the money lock and saves the receipt that "Undo
+itemization" uses. The undo also reopens the questions the fill closed and
+leaves the mail waiting for a member. A mail import now fills one booked charge
+only when review or an explicit target chose it. If settlement matches another,
+commit asks. Charges that match each payment the order prints still settle as a
+set. An order named distinct from a charge stays apart from it for later mails
+until the Purchase that holds the order is deleted or merged. The claim lists
+booked charges up to 14 days from the order on either side, the window
+settlement uses. The model is the same. The playbook tells Pi to submit without
+a target.
+
+A target that names a booked charge passes the same checks and fills it with the
+same receipt and undo. Such an order used to be accepted without its items, and
+its Email read "imported" while a review was open. A charge that does not pass
+now asks and imports nothing. When two equal charges fit, only a member can name
+one, and a Run's choice stays the Run's when a member commits it. A link chooses
+only when a member made it. Another Purchase of the same total at that Vendor
+within 14 days also asks, however its lines split, unless both orders print
+different numbers. A cancellation or refund never books what the order bought.
+An Email with an open review of its order reads "Needs you" until the review
+closes or its Purchase is deleted. Any mail that prints the whole order can
+fill, also a late one.
 
 Postgres tests cover each condition, two mails of one order, two orders
 committed at the same time and an exact undo. In one local subscription replay
@@ -951,15 +963,20 @@ Purchase. Cubby had refused its typed Purchase question first. Repeat the fill
 with
 `pnpm --dir apps/web test:pi-mail:subscription -t "booked charge"`.
 
-**Proof gap.** One replay of each is not a rate. No live mail has filled a
-charge yet, and a refusal with several fits was not replayed. Why the typed
-question was refused is not known.
+**Proof gap.** One replay of each is not a rate. A first live sample filled no
+wrong charge, but it was small. A refusal with several fits was not replayed.
+Why the typed question was refused is not known.
+
+Some live mails were refused only for amounts outside the order, such as offers
+below it. Their words alone tell an offer from an unknown payment, so these
+mails still ask.
 
 **Known limit.** The text check knows common words for a payment, not every
 name. "Shopbux $15.00" and "Otherpay $25.00" can pass when the order also has
 prices of $15 and $25. The wrong charge is filled only when, in addition, a
-second order of the same total at the same store is the only one booked within
-three days. "Undo itemization" takes such a fill back.
+second order of the same total at the same store is booked within three days and
+no other Purchase of that total within 14. "Undo itemization" takes such a fill
+back.
 
 ### A product picture that loads late · J1, G4
 

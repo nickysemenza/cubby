@@ -220,7 +220,8 @@ export type EmailPurchaseDecisionValue = "linked" | "dismissed" | "distinct";
  *   outcome.
  * - `waiting`: unresolved, and Cubby re-runs it by itself (`automatic`).
  * - `needs_research`: unresolved; an agent researches it (`agent`).
- * - `needs_member`: unresolved; only the member can decide (`human`).
+ * - `needs_member`: only the member can decide (`human`): it is unresolved, or a
+ *   review of its order is open, even when that order was accepted.
  * - `unresolved_exhausted`: unresolved after reaching the max retry cap without new evidence; settles out of the agent retry backlog until new evidence arrives.
  * - `unrelated`: the import judged it not a purchase.
  * - `not_imported`: no Run holds it and no outcome or source exists.

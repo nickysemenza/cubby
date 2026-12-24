@@ -37,6 +37,7 @@ import {
 } from "~/domains/purchase-import/server/repo/mail-run-membership";
 import { emailOrderObservations } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { findPurchasesForEmailViaShipment } from "~/domains/purchase-money/server/repo/fulfillment-graph";
+import { openSourceReview } from "~/domains/run/server/repo/import-review-read";
 import { matchEmailStandingRule } from "~/domains/standing-rules/server/policy/match-standing-rule";
 import { loadActiveStandingRules } from "~/domains/standing-rules/server/repo/standing-rules";
 import { loadVendorAccountOwners } from "~/domains/vendor-account/server/repo/vendor-account-owners";
@@ -421,6 +422,8 @@ function emailOutcomeDetail(input: {
   linked: boolean;
   /** A quiet missing-fact card is open asking who bought this order. */
   askingPurchaser: boolean;
+  /** What an open review of this mail's own order asks. */
+  openReview: string | null;
 }): EmailImportOutcomeDetail {
   const { row, latestBySlot, prediction, holder, codeOf } = input;
   const recorded = input.recorded[0];
@@ -438,6 +441,16 @@ function emailOutcomeDetail(input: {
       category: "identity_ambiguity",
       executor: "human",
       reason: purchaserPromptSubject(row.sender, row.subject),
+      waitingOn: null,
+      runId: holder?.shortcode ?? null,
+    });
+  // Its evidence can be accepted while a member still has to settle its money.
+  if (input.openReview !== null)
+    return emailImportOutcomeDetail.parse({
+      outcome: "needs_member",
+      category: null,
+      executor: "human",
+      reason: input.openReview,
       waitingOn: null,
       runId: holder?.shortcode ?? null,
     });
@@ -1402,6 +1415,11 @@ async function reconcileEmailLocked(
     accepted: nextFunnelAccepted,
     linked,
     askingPurchaser: needsYouPlan.kind === "ask_purchaser",
+    openReview: await openSourceReview(
+      db,
+      row.ledgerPartyId,
+      observations.map(({ id }) => id),
+    ),
   });
 
   const nextAttributedVendorId = originals[0]?.vendorId ?? null;
