@@ -126,9 +126,9 @@ media, writes, and recovery when Code Mode is unavailable.
      `{"kind":"unresolved","category":"missing_evidence","reason":"what is missing","waitingOn":{"kind":"order","orderId":"…","vendorId":"VEN-…"}}`.
      Reuse the claim's `known` facts. Look up only missing facts.
      `senderVendor` is the proven sender Vendor or null. `orderIds` lists
-     indexed IDs. When the claim offers `orderIdProof: preheader_and_body`,
-     a single receipt can instead cite the exact ID printed in both fields.
-     Use the sender Vendor ID, quote the body, and omit targets and aliases.
+     indexed IDs. When it is empty and `read` is complete, a single receipt
+     can instead cite the exact ID its body prints. Use the sender Vendor ID, quote the line that
+     prints the ID and the total without another amount, and omit targets and aliases.
      Keep unsupported IDs for review. Never drop an ID to force an import.
      In `known.purchases`, `basis: "order_id"` identifies
      up to five live matches. `imported` means already itemized by import.

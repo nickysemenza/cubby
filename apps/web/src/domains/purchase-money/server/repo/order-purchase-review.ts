@@ -57,6 +57,7 @@ import {
 import {
   acceptedOrders,
   acceptedOrdersBoundTo,
+  acceptedOrdersBoundToSql,
   acceptedOrdersForEmailSql,
 } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { purchaseOwnerMatchesPartySql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
@@ -69,7 +70,10 @@ import {
   vendorOrderIdsSql,
   vendorOrderOwners,
 } from "~/domains/purchase-money/server/repo/order-identity";
-import { matchingOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
+import {
+  matchingOrderIdSql,
+  normalizedOrderIdSql,
+} from "~/domains/purchase-money/server/repo/order-identity-sql";
 import { isUneditedBankLump } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { recordRunWrites } from "~/domains/purchase-money/server/repo/run-audit";
 import { mailProofVendor } from "~/domains/purchase-money/server/repo/sender-vendors";
@@ -143,6 +147,8 @@ type ReceiptIdentity = {
   totalMinor: bigint;
   lineAmountsMinor: readonly bigint[];
   orderId: string | null;
+  /** Only Pi cites the number: the index of its mail lacks it. */
+  cited: boolean;
 };
 
 const orderedAmounts = (values: readonly bigint[]) =>
@@ -336,9 +342,13 @@ export async function readOrderReviewCandidates(
     .select({ total: sql`coalesce(sum(${line.cost}), 0)` })
     .from(line)
     .where(incurredLines)})`;
-  const receipts = receipt
+  const sameTotals = receipt
     ? await candidates({
         ...fields,
+        vendorId: purchase.vendorId,
+        cited: sql<boolean>`coalesce((SELECT bool_and(o."emailId" IS NOT NULL AND ${purchase.orderId} IS NOT NULL
+            AND (e."mailKeysChecksum" = e.checksum AND e."orderKeys" ? ${normalizedOrderIdSql(purchase.orderId)}) IS NOT TRUE)
+          FROM ${acceptedOrdersBoundToSql((id) => sql`${id} = ${purchase.id}`)} o LEFT JOIN ${emailTable} e ON e.id = o."emailId"), false)`,
         statedTotal: purchase.statedTotal,
         spent,
         lines: sql<(string | null)[] | null>`(${database
@@ -349,33 +359,33 @@ export async function readOrderReviewCandidates(
       })
         .where(
           and(
-            liveVendorPurchase,
-            between(
-              purchase.date,
-              shiftPlainDate(receipt.date, -RECEIPT_DAYS),
-              shiftPlainDate(receipt.date, RECEIPT_DAYS),
-            ),
-            receipt.orderId === null
-              ? undefined
-              : or(
-                  isNull(purchase.orderId),
-                  itemized(receipt.lineAmountsMinor)
-                    ? sql`(${database
-                        .select({
-                          amounts: sql`array_agg(${line.cost} ORDER BY ${line.cost})`,
-                        })
-                        .from(line)
-                        .where(
-                          incurredLines,
-                        )}) = ${textArrayParam(orderedAmounts(receipt.lineAmountsMinor).map(String))}::bigint[]`
-                    : undefined,
-                ),
+            inArray(purchase.vendorId, [
+              input.vendorId,
+              ...(await loadSiblingVendorIds(db, input.vendorId)),
+            ]),
+            notDeleted(purchase),
+            nearDay(receipt.date),
             sql`coalesce(${purchase.statedTotal}, ${spent}) = ${receipt.totalMinor}`,
           ),
         )
         .orderBy(purchase.date, purchase.shortcode)
-        .limit(limit)
     : [];
+  // A number that Pi only cites, here or for that Purchase, parts no orders.
+  const receipts = sameTotals.filter(
+    (row) =>
+      receipt?.cited ||
+      row.cited ||
+      (receipt &&
+        row.vendorId === input.vendorId &&
+        row.date &&
+        Math.abs(plainDateDaysBetween(row.date, receipt.date)) <=
+          RECEIPT_DAYS &&
+        (receipt.orderId === null ||
+          row.orderId === null ||
+          (itemized(receipt.lineAmountsMinor) &&
+            sortedAmounts(pricedLines(row.lines)) ===
+              sortedAmounts(receipt.lineAmountsMinor)))),
+  );
   // A differing document number disqualifies the thread alone. Keep the
   // stronger receipt match in that case, including on the same thread.
   const receiptIds = new Set(receipts.map((row) => row.shortcode));
@@ -417,6 +427,8 @@ export async function readOrderReviewCandidates(
             sortedAmounts(receipt.lineAmountsMinor),
         differentLines:
           !!receipt &&
+          !receipt.cited &&
+          !row.cited &&
           pricedLines(row.lines).length >= 2 &&
           receipt.lineAmountsMinor.length >= 2 &&
           sortedAmounts(pricedLines(row.lines)) !==
@@ -588,6 +600,8 @@ async function assertExistingOrdersReviewed(
   const { mail, candidate: order } = input;
   if (!mail || (chosen && !input.fillsBooked)) return null;
   const orderId = canonicalOrderId(order.orderId);
+  const cited =
+    orderId !== null && !mail.orderKeys?.includes(normalizeOrderKey(orderId));
   const total = order.currency === "USD" ? order.printedGrandTotal : null;
   const receiptDate = order.orderedAt
     ? printedOrderDate(order.orderedAt)
@@ -652,6 +666,7 @@ async function assertExistingOrdersReviewed(
               date: receiptDate,
               totalMinor: moneyToMinor(total),
               orderId,
+              cited,
               lineAmountsMinor,
             }
           : null,
@@ -753,7 +768,7 @@ async function assertExistingOrdersReviewed(
       code: booked.id,
       date: receiptDate,
       totalMinor: moneyToMinor(total),
-      orderId,
+      orderId: cited ? null : orderId,
       memberChose: !!chosen && !!input.memberChooses,
     });
     if (fits)

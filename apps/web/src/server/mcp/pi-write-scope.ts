@@ -11,7 +11,11 @@ import {
   PURCHASE_REPAIR_WRITES,
   type scriptOperationScope,
 } from "@cubby/schemas/import-run-agent";
-import { mailReadOut, mailResolveInput } from "@cubby/schemas/mailbox-research";
+import {
+  completeMailClaim,
+  mailReadOut,
+  mailResolveInput,
+} from "@cubby/schemas/mailbox-research";
 import { proposePhotoGroupsInput } from "@cubby/schemas/photo-import-run";
 import {
   extractedPurchaseLine,
@@ -163,7 +167,6 @@ const claimRead = mailReadOut
   .pick({ checksum: true, content: true, subject: true })
   .partial({ subject: true });
 const mailClaim = z.object({
-  orderIdProof: z.literal("preheader_and_body").optional(),
   orderImportHold: z.string().optional(),
   read: claimRead.nullish(),
   kind: z.literal("email"),
@@ -173,6 +176,13 @@ const mailClaim = z.object({
     checksum: z.string(),
   }),
 });
+/** Pi read the whole Email here, so a number it cites is not cut short. */
+const citableClaim = completeMailClaim.and(
+  z.object({
+    read: z.object({ originalAttachment: z.undefined().optional() }),
+    known: z.object({ pendingQuestion: z.undefined().optional() }),
+  }),
+);
 const photoClaim = z.object({ kind: z.literal("photo_inventory") });
 
 /** Held at the household gate before looking up any caller-supplied target. */
@@ -490,20 +500,15 @@ async function checkMailScope(
       known?.senderVendor,
       (orderId, candidate) =>
         (known?.orderIds ?? []).includes(normalizeOrderKey(orderId)) ||
-        (claim.orderIdProof === "preheader_and_body" &&
-          !!known?.senderVendor &&
+        (!!known?.senderVendor &&
           known.orderIds?.length === 0 &&
+          citableClaim.safeParse(result).success &&
           !!candidate &&
           !!printed &&
           source.keysChecksum === claimed.checksum &&
           source.orderKeys?.length === 0 &&
           !!source.tracking &&
-          corroboratesOrderId(
-            orderId,
-            candidate.sourceReferences?.orderId,
-            printed,
-            source.tracking,
-          ) &&
+          corroboratesOrderId(candidate, printed, source.tracking) &&
           !orderCitationError(
             candidate,
             [claim.read?.subject, printed.preheader, printed.bodyText]
@@ -953,7 +958,7 @@ async function checkPreparedSource(
             ? candidate
             : null,
         ),
-        `orderId ${candidate.orderId} is not proven by this Email. Use an offered order key or, when orderIdProof is preheader_and_body, quote the exact ID from the body. Otherwise retain the original for review with mail_resolve. Do not drop the ID or repeat this extraction.`,
+        `orderId ${candidate.orderId} is not proven by this Email. Use an ID from known.orderIds. When that list is empty, import one order without a target or aliases and quote the body lines that print the exact ID and, with no other amount, the USD total. Otherwise retain the original for review with mail_resolve. Do not drop the ID or repeat this extraction.`,
       );
     for (const line of candidate?.lines ?? []) verifyLine(line);
     await checkPackages(

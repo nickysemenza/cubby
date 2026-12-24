@@ -16,6 +16,7 @@ import {
   REPLAY_PEER_MODEL,
   supportedChatModelSchema,
 } from "@cubby/schemas/values/ai/models";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, count, eq, inArray, or } from "drizzle-orm";
 import { isEqual } from "es-toolkit";
@@ -371,12 +372,20 @@ const citedOrder = {
   ...syntheticOwnOrder,
   subject: "Synthetic Shop purchase confirmation",
   bodyText: citedText,
-  bodyHtml:
-    '<div style="display:none">Your purchase SYN-1001 is confirmed</div>' +
-    citedText
-      .split("\n")
-      .map((line) => `<p>${line}</p>`)
-      .join(""),
+  bodyHtml: citedText
+    .split("\n")
+    .map((line) => `<p>${line}</p>`)
+    .join(""),
+};
+// A mail without a number already booked this total ten days earlier.
+const equalTotalOrder = {
+  ...citedOrder,
+  subject: "Synthetic Shop purchase receipt",
+  baseline: {
+    kind: "unresolved",
+    category: "identity_ambiguity",
+    reason: "Another Purchase with this total may already hold the order.",
+  },
 };
 const syntheticAttemptLimit = {
   ...syntheticInquiry,
@@ -705,6 +714,27 @@ async function checkDismissal(
     );
 }
 
+async function seedEqualTotal(
+  db: Database,
+  subject: string | null | undefined,
+  owner: Pick<typeof purchase.$inferInsert, "vendorId" | "purchaserOverrideId">,
+) {
+  if (subject === equalTotalOrder.subject)
+    await createPurchaseEventRecord(db, "purchase", {
+      ...owner,
+      date: "2026-09-10",
+      statedTotal: moneyToMinor(syntheticOwnOrder.baseline.total),
+    });
+}
+const equalTotalGaps = async (
+  db: Database,
+  subject: string | null | undefined,
+) =>
+  subject === equalTotalOrder.subject &&
+  (await getDb(db).$count(purchase)) !== 1
+    ? ["second_purchase"]
+    : [];
+
 const scenarioLabels = new Map([
   [merchantReceipt.subject, " merchant payment receipt"],
   [marketingNotice.subject, " non-actionable promotion"],
@@ -717,6 +747,7 @@ const scenarioLabels = new Map([
   [parcelCase.subject, " parcel lifecycle"],
   [bookedOrder.subject, " booked charge"],
   [citedOrder.subject, " cited order"],
+  [equalTotalOrder.subject, " equal total"],
   [hostedReceipt.subject, " hosted receipt"],
   [catalogOrder.subject, " catalog reuse"],
   [variantOrder.subject, " catalog reuse with competing variants"],
@@ -746,7 +777,14 @@ const synthetic = [
   parcelCase,
   citedOrder,
   ...(subscription
-    ? [hostedReceipt, catalogOrder, variantOrder, basketOrder, bookedOrder]
+    ? [
+        hostedReceipt,
+        catalogOrder,
+        variantOrder,
+        basketOrder,
+        bookedOrder,
+        equalTotalOrder,
+      ]
     : []),
   ...(scripted ? [deferredOrder, handoffOrder] : []),
   ...(subscription
@@ -999,6 +1037,10 @@ describe("isolated Mail coordinator replay", () => {
                   purchaserOverrideId: party.id,
                 })
               : null;
+          await seedEqualTotal(ctx.db, subject, {
+            vendorId: vendor.id,
+            purchaserOverrideId: party.id,
+          });
           const booked =
             subject === bookedOrder.subject
               ? await bookedChargeFixture(ctx.db, ctx.actor, {
@@ -1214,7 +1256,6 @@ describe("isolated Mail coordinator replay", () => {
                     // The cited order must reach the writer without an indexed key.
                     const citation = z.object({
                       kind: z.literal("email"),
-                      orderIdProof: z.literal("preheader_and_body"),
                       known: z.object({
                         orderIds: z.array(z.string()).length(0),
                       }),
@@ -1225,7 +1266,7 @@ describe("isolated Mail coordinator replay", () => {
                       )
                     )
                       throw new Error(
-                        "Expected citation proof with an empty order index",
+                        "Expected a claim with an empty order index",
                       );
                   }
                   const orders = await db
@@ -1255,6 +1296,9 @@ describe("isolated Mail coordinator replay", () => {
                     );
                   }
                 }
+                persistenceGaps.push(
+                  ...(await equalTotalGaps(ctx.db, subject)),
+                );
                 if (parcelTarget && status === "completed") {
                   const db = getDb(ctx.db);
                   const orders = await db.select().from(purchase);

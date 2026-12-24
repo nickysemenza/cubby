@@ -178,14 +178,20 @@ retries automatically with the same model; other failures stop with the raw
 error. When every AI funding source refuses, Runs pause and resume when funding
 returns.
 
+Pi can cite an order number that the Email's index misses. Such a number never
+proves a second order. If the same Vendor has a Purchase with an equal total
+within 14 days, Cubby asks, whatever its number or items. The one booked charge
+that the order fits is still filled. If the total differs, or the dates are more
+than 14 days apart, a second Purchase is possible. Merge the two.
+
 The purchase import service owns the admission, settlement, retry and coverage contracts.
 
 ### Replay synthetic mail locally
 
 Run `pnpm --dir apps/web test:pi-mail` from the repository root. To try
 the indexed receipt, append `-t "replays case 2"`. The scripted fifth case (fourth with real inference) checks a receipt
-whose ID Pi cites from a sender-written preheader and the visible body. A mailbox
-snippet can repeat the body and cannot supply this proof. Use
+whose ID the index missed and Pi cites from the visible body. A link or a mailbox
+snippet cannot supply this proof. Use
 `-t "parcel lifecycle"` for an order-only notice followed by a tracked
 delivery and a duplicate. Only scripted replay inserts the forced attempt-limit case at position three. The build uses
 the local cache. Each case starts Cubby in workerd with a disposable

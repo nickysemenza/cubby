@@ -20,6 +20,7 @@ import type {
   RetainedMailRow,
 } from "~/domains/mail/server/repo/retained-mail";
 import { watchNeedsYouQuestions } from "~/domains/needs-you/server/repo/needs-you";
+import { bareWord } from "~/domains/purchase-import/server/policy/mail-order-proof";
 import { readCompleteMail } from "~/domains/purchase-import/server/repo/gmail/read-content";
 import { isOpenTotal } from "~/domains/purchase-money/server/policy/import-plan";
 import { acceptedOrdersBoundTo } from "~/domains/purchase-money/server/repo/accepted-order-read";
@@ -103,7 +104,9 @@ export async function mailFillsBooked(
   const { text, truncated } = readCompleteMail(mail.content);
   // An order number is no sum, also not in "Order 1001 is paid".
   const lines = [mail.subject, text].join("\n");
-  const printed = order.orderId ? lines.replaceAll(order.orderId, " ") : lines;
+  const printed = lines.replace(/\S+/gu, (word) =>
+    bareWord(word) === bareWord(order.orderId ?? " ") ? " " : word,
+  );
   return (
     !truncated &&
     statesTotal(printed, order.printedGrandTotal, order.lines) &&

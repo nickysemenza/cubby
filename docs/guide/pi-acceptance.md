@@ -231,6 +231,36 @@ Run `pnpm build`, then `pnpm --dir apps/web exec node tooling/dev-services/test-
 
 ## Evidence history
 
+### Order numbers cited from the body · J1
+
+23 December 2026. Pi may cite an order number from the visible body when the
+Email index found none. A preheader does not have to repeat it. Local
+workerd, disposable PostgreSQL and subscription inference replayed two invented
+receipts, once per model.
+
+| Receipt                                         | Luna                      | Astra                     |
+| ----------------------------------------------- | ------------------------- | ------------------------- |
+| Cited number, nothing booked                    | Imported, 25 s, 3 turns   | Imported, 14 s, 1 turn    |
+| Cited number, equal total booked 10 days before | Unresolved, 29 s, 4 turns | Unresolved, 43 s, 5 turns |
+
+Neither model booked a second Purchase. Astra also tried the Purchase-link
+question. Cubby refused it because the Email has no indexed number, so the
+member gets a reason without Link and Mark distinct.
+
+**Known gap.** When a Purchase already has the cited number, prepare accepts the
+next Email of that order and commit refuses it. In a Luna replay, Pi left that
+Email unresolved after several refused calls. No second Purchase was booked.
+
+**Known limit.** The cited number must be a whole word of the visible body.
+Cubby cannot tell an order number from an item number, or from a tracking number
+it has not stored. When the Email has no indexed number, such a wrong number or
+a part of the right one can pass. It never proves a second order: an equal total
+at the same Vendor within 14 days asks first, whichever Email came first. The
+quote of the total must print that amount and no other. Cubby trusts the
+currency that Pi reads.
+
+**Proof gap.** One run per model. Real Emails need a rerun after deployment.
+
 ### Folded receipt rows · J1, J3
 
 A synthetic receipt kept purchased items inside closed disclosures. Chrome sent

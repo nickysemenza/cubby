@@ -1,6 +1,6 @@
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
 import type { RetainedMailContent } from "@cubby/schemas/mailbox-research";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 
 import { type Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -33,6 +33,11 @@ export function parseMailSourceKey(externalKey: string) {
   return { provider, mailboxId, messageId, attachmentId };
 }
 
+/** The order numbers read from a mail's current text. */
+export const currentOrderKeys = sql<
+  string[] | null
+>`CASE WHEN ${emailTable.mailKeysChecksum} = ${emailTable.checksum} AND jsonb_typeof(${emailTable.orderKeys}) = 'array' THEN ${emailTable.orderKeys} END`;
+
 /**
  * Raw SQL projection for retained mail rows before hydrating `content` from R2.
  * Callers must pass selected rows through {@link hydrateRetainedMailRow} or
@@ -58,6 +63,7 @@ export const retainedMailRowProjection = {
   sender: emailTable.sender,
   subject: emailTable.subject,
   receivedAt: emailTable.receivedAt,
+  orderKeys: currentOrderKeys,
 };
 
 /** A stale or foreign content pointer cannot borrow the Email's ownership. */

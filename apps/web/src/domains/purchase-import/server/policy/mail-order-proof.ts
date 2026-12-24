@@ -1,13 +1,12 @@
 import type { EmailTrackingKeys } from "@cubby/schemas/email-fields";
 import type { MailReadContent } from "@cubby/schemas/mailbox-research";
-import { escapeRegExp } from "es-toolkit";
+import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
+import { shipmentTrackingComparisonKey } from "@cubby/schemas/shipment-fields";
 
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
-import {
-  carrierFromNumber,
-  trackingIdentityNumber,
-} from "~/domains/shipment/server/repo/carrier-recognition";
-import { normalizeEvidenceText } from "~/lib/evidence-text";
+import { printedAmounts } from "~/domains/retailer-capture/server/policy/printed-order";
+import { carrierFromNumber } from "~/domains/shipment/server/repo/carrier-recognition";
+
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9_/-]{2,39}$/u;
 /** A whole button phrase, as in `T12-ADD-TO-CALENDAR`; `T12-VIEW-WEST` has none. */
 const BUTTON =
@@ -33,50 +32,56 @@ export const linksNameAnotherOrder = (
     }),
   );
 
-/** Pi supplies the meaning. Verify the exact token and its contiguous citation
- * against the two retained fields, never a generated snippet or a sibling. */
+const AROUND = /^["'“”‘’«»([{<#*]+|["'“”‘’«»)\]}>.,:*]+$/gu;
+export const bareWord = (word: string) =>
+  word.toLowerCase().replace(AROUND, "");
+/** Words without outer punctuation. A zero-width space is part of a word. */
+const words = (text: string) =>
+  text
+    .split(/[^\S\uFEFF]+/u)
+    .map(bareWord)
+    .filter((word) => /[\p{L}\p{N}]/u.test(word));
+type CitedOrder = Pick<
+  ExtractedOrderCandidate,
+  "orderId" | "currency" | "printedGrandTotal" | "sourceReferences"
+>;
+/** Pi supplies the meaning. The number must be a whole word of the visible body
+ * and of its quote, and the body must print each quote's words in a row. So a
+ * link, or a longer number that contains it, is another word.
+ * Limit: another whole number passes, so it never proves a second order. The
+ * total then finds the first one, so its quote must print that amount alone. */
 export function corroboratesOrderId(
-  id: string,
-  quote: string | null | undefined,
-  content: Pick<MailReadContent, "preheader" | "bodyText">,
+  {
+    orderId: id,
+    currency,
+    printedGrandTotal: total,
+    sourceReferences: quotes,
+  }: CitedOrder,
+  content: Pick<MailReadContent, "bodyText">,
   tracking: EmailTrackingKeys,
 ) {
-  if (
-    !quote ||
-    !content.preheader ||
-    !content.bodyText ||
-    !isMailIdentifier(id)
-  )
+  if (!id || !quotes?.orderId || !content.bodyText || !isMailIdentifier(id))
     return false;
-  const comparable = (value: string) =>
-    trackingIdentityNumber(value.replaceAll("-", ""));
-  const number = comparable(id);
+  const totalQuote = quotes.printedGrandTotal ?? "";
+  const amounts = [...printedAmounts(totalQuote)].join();
+  if (currency !== "USD" || total === null) return false;
+  if (amounts !== String(Math.round(total * 100))) return false;
+  const number = shipmentTrackingComparisonKey(id);
   if (
     carrierFromNumber(number) ||
-    tracking.some((key) => comparable(key.number) === number)
+    tracking.some((key) =>
+      shipmentTrackingComparisonKey(key.number).includes(number),
+    )
   )
     return false;
-  const token = new RegExp(
-    String.raw`(?<![\p{L}\p{N}_/-])${escapeRegExp(id)}(?![\p{L}\p{N}_/-])`,
-    "u",
+  const printed = words(content.bodyText);
+  const cited = [quotes.orderId, totalQuote].map(words);
+  return (
+    cited[0]!.includes(id.toLowerCase()) &&
+    cited.every((quote) =>
+      printed.some((_, at) => quote.every((own, i) => printed[at + i] === own)),
+    )
   );
-  const body = normalizeEvidenceText(content.bodyText);
-  const excerpt = normalizeEvidenceText(quote);
-  if (!token.test(content.preheader)) return false;
-  const match = token.exec(excerpt);
-  if (!match) return false;
-  // Test the token boundaries at the cited position in the full message.
-  // An unrelated occurrence cannot validate a quote cut from a longer ID.
-  for (
-    let at = body.indexOf(excerpt);
-    at !== -1;
-    at = body.indexOf(excerpt, at + 1)
-  ) {
-    const start = at + match.index;
-    if (token.test(body.slice(Math.max(0, start - 1), start + id.length + 1)))
-      return true;
-  }
-  return false;
 }
 
 /** Match only this original's evidence. The claim is a hint to Pi. The

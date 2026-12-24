@@ -31,6 +31,7 @@ import {
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import { isOldObserved } from "~/domains/financial-transaction/server/policy/settlement-window";
 import {
+  currentOrderKeys,
   hydrateRetainedMailRows,
   matchesPreloadedMail,
   retainedMailJoin,
@@ -100,11 +101,6 @@ const comparedMails = <T extends { shortcode: string }>(
     ? mails
     : mails.filter(({ shortcode }) => shortcode === cited);
 
-/** The order numbers read from a mail's current text. */
-const currentKeys = sql<
-  string[] | null
->`CASE WHEN ${email.mailKeysChecksum} = ${email.checksum} AND jsonb_typeof(${email.orderKeys}) = 'array' THEN ${email.orderKeys} END`;
-
 /**
  * The mails linked to a purchase, and the store's free mails near its date
  * that could be its receipt: those with its order number or, when it has none,
@@ -153,8 +149,8 @@ async function storeMails(
     near,
     sql`${email.classification} IS DISTINCT FROM ${mailboxClassification.enum.unrelated}`,
     target.orderId
-      ? sql`coalesce(${currentKeys} ? ${normalizeOrderKey(target.orderId)}, false)`
-      : sql`NOT coalesce(${currentKeys} ?| ${otherOrders}, false)`,
+      ? sql`coalesce(${currentOrderKeys} ? ${normalizeOrderKey(target.orderId)}, false)`
+      : sql`NOT coalesce(${currentOrderKeys} ?| ${otherOrders}, false)`,
     freeReceipt,
   );
   const rows = await repositoryQueries(tx)
@@ -167,14 +163,14 @@ async function storeMails(
       subject: email.subject,
       receivedAt: email.receivedAt,
       shortcode: email.shortcode,
-      orderKeys: currentKeys,
+      orderKeys: currentOrderKeys,
       status: email.status,
       linked,
       /** Fit to be cited though nothing links it. Others are only rivals. A
        * Run Cubby starts itself takes none. */
       offered: sql<
         boolean | null
-      >`${!isUnattended(run)} AND ${currentKeys} IS NOT NULL AND ${settledReceipt} AND ${email.classification} = ${mailboxClassification.enum.related} AND ${orderMail.rawChecksum} = ${email.checksum}`,
+      >`${!isUnattended(run)} AND ${currentOrderKeys} IS NOT NULL AND ${settledReceipt} AND ${email.classification} = ${mailboxClassification.enum.related} AND ${orderMail.rawChecksum} = ${email.checksum}`,
       stored: orderMail,
     })
     .from(email)
@@ -297,7 +293,7 @@ async function nearerPurchase(
       FROM (${repairReceiptSourcesSql(sql`SELECT id FROM facts`, loaded.member, "navigate")}) source
       JOIN "Email" ON "Email".id = source."emailId" AND ${notDeleted("Email")}
       GROUP BY source."purchaseId"
-      HAVING bool_and(jsonb_array_length(coalesce(${currentKeys}, '[]')) > 0 AND NOT ${currentKeys} ? ${key})
+      HAVING bool_and(jsonb_array_length(coalesce(${currentOrderKeys}, '[]')) > 0 AND NOT ${currentOrderKeys} ? ${key})
     )) LIMIT 1`);
   return rows.length > 0;
 }

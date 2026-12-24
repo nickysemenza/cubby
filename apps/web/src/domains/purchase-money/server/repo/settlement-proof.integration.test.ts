@@ -70,6 +70,7 @@ describe("provenEmailSettlement", () => {
       ledgerPartyId: world.party.id,
       vendorId: world.vendor.id,
       messageId: input.messageId ?? `synthetic-mail-${orderId.toLowerCase()}`,
+      orderKeys: [orderId],
       checksum: input.checksum ?? "a".repeat(64),
       receivedAt: new Date(orderedAt),
       subject: `Synthetic order ${orderId}`,
