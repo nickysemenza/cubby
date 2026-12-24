@@ -202,6 +202,18 @@ export async function beginMailSettlement(
           "ORDER_IDENTITY_CANDIDATE",
           `The target is one booked charge, and this Email does not prove enough to fill it. Nothing was imported. Leave the Email unresolved and ask the member. Linking it would not book its items.`,
         );
+      const { candidate } = observations[at]!.extraction;
+      if (
+        isReversal(candidate) &&
+        result &&
+        "createdExpenseIds" in result &&
+        result.createdExpenseIds.length &&
+        !candidate?.lines.every(({ amount }) => amount !== null && amount <= 0)
+      )
+        throw createAppError(
+          "ORDER_IDENTITY_CANDIDATE",
+          "A cancellation or refund cannot book what the order bought. Nothing was imported. Link the Email to the order's Purchase, or leave it unresolved until Cubby has one.",
+        );
       const named = distinctFrom.get(observations[at]!.id) ?? [];
       if (bookedChargeId || !named.length) continue;
       const [holder] = await repositoryQueries(tx)
