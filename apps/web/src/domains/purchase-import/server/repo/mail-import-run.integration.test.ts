@@ -2913,7 +2913,10 @@ describe("newest-first pending admission", () => {
   });
 
   /** One sweep page past the newest-first pass, which began before any mail. */
-  const sweepPage = (cursor: Parameters<typeof discoverPurchases>[1]) =>
+  const sweepPage = (
+    cursor: Parameters<typeof discoverPurchases>[1],
+    deadline = new Date(Date.now() + 25_000),
+  ) =>
     withCfEnv(
       fromPartial<Env>({
         GOOGLE_CLIENT_ID: "synthetic-google-id",
@@ -2921,7 +2924,7 @@ describe("newest-first pending admission", () => {
       }),
       () =>
         discoverPurchases(ctx.db, cursor, {
-          deadline: new Date(Date.now() + 25_000),
+          deadline,
           signal: new AbortController().signal,
           fence: async () => {},
           renew: async () => true,
@@ -2953,6 +2956,44 @@ describe("newest-first pending admission", () => {
       expect(page).toEqual({ cursor: null, done: true });
     },
   );
+
+  it("finishes the sweep past a stored Email whose content is missing, and tries it once", async () => {
+    const party = await member();
+    const sweepStartedAt = new Date().toISOString();
+    const [mail] = await pendingMail(party, 1);
+    await getDb(ctx.db)
+      .update(orderMail)
+      .set({ contentObjectKey: `missing/${crypto.randomUUID()}` })
+      .where(eq(orderMail.id, mail!.id));
+    const page = await sweepPage({ phase: "refunds", sweepStartedAt });
+    expect(page).toMatchObject({ cursor: null, done: true });
+    // Each phase and the end of the sweep look for stored mail again.
+    expect(page.itemError).toMatchObject({ errors: [expect.any(Error)] });
+  });
+
+  it("keeps the sweep's place when stored mail uses up the page", async () => {
+    const party = await member();
+    const sweepStartedAt = new Date().toISOString();
+    await pendingMail(party, 1);
+    const at = {
+      phase: "unsettled_emails",
+      pending: { done: true },
+      emailAfter: "00000000-0000-4000-8000-000000000000",
+      sweepStartedAt,
+    };
+    expect(await sweepPage(at, new Date(0))).toMatchObject({
+      cursor: at,
+      done: false,
+    });
+    // The newest-first pass alone never reads the recheck's page.
+    await expect(
+      importPendingEmails(ctx.db, {
+        newestOnly: true,
+        pending: { receivedAt: null, afterId: null, skipped: [], done: true },
+        claim: { deadline: 0 },
+      }),
+    ).resolves.toMatchObject({ errors: [], pending: { done: true } });
+  });
 
   it("leaves an Email that was ready before the sweep to the newest-first pass", async () => {
     const party = await member();

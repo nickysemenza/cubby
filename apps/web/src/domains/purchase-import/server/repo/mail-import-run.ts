@@ -2710,6 +2710,14 @@ export async function importPendingEmails(
     }
   }
   const pending = progress.cursor;
+  if (options.newestOnly)
+    return {
+      errors,
+      after: null,
+      resume: null,
+      pending,
+      capacityReached: false,
+    };
   const size = options.resume ? 50 : passPageLimit(50);
   // Walk only live related emails with retained content that can still be
   // admitted or rechecked (backed by `Email_discovery_candidate_idx`).
@@ -2746,7 +2754,7 @@ export async function importPendingEmails(
   const after =
     options.resume?.through ?? (page.length === size ? page.at(-1)!.id : null);
   const last = page.at(-1);
-  if (!last || options.newestOnly)
+  if (!last)
     return { errors, after, resume: null, pending, capacityReached: false };
   const checkpoint = options.resume
     ? { ...options.resume }
