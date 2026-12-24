@@ -499,6 +499,11 @@ export const timesPrinted = (page: BrowserCommandObservation, total: number) =>
 /** Plain nouns and nothing else, as in "Store Credit & Refunds". */
 const MENU_ENTRY =
   /^(?=.*\b(?:refunds|returns|orders)\b)(?:(?:^|,? (?:&|and) |, )(?:store credits?|gift cards?|refunds|returns|rewards|orders)){2,}$/u;
+/** A button to ask for a refund. An amount or a progress word on the next line
+ * means that someone did ask. */
+const REFUND_BUTTON = /^request (?:an? )?(?:item )?refund$/u;
+const REFUND_STATE =
+  /\d|\b(?:requested|submitted|received|pending|processing|progress|review|approved|accepted|denied|declined|sent|completed?|done)\b/u;
 /** Refuse a page that says more than a plain paid order, menu entries aside:
  * a link, or a line with nothing under it. Capture drops some links. */
 function refuseCues(page: BrowserCommandObservation) {
@@ -513,8 +518,14 @@ function refuseCues(page: BrowserCommandObservation) {
     );
   };
   const body = page.text.split("\n").filter((line) => line.trim());
+  const isButton = (line: string, next = "") =>
+    REFUND_BUTTON.test(words(line)) && !REFUND_STATE.test(words(next));
   const text = body
-    .filter((line, at) => !isMenu(line, body[at + 1], body[at + 2]))
+    .filter(
+      (line, at) =>
+        !isMenu(line, body[at + 1], body[at + 2]) &&
+        !isButton(line, body[at + 1]),
+    )
     .join("\n");
   const printed = [
     ...printedLines({ ...page, text }),
