@@ -8,6 +8,7 @@ import {
 } from "@cubby/schemas/values/filter";
 import { capitalize } from "@cubby/schemas/values/text-case";
 import { z } from "zod";
+import { MINE_FILTER } from "../filter-sentinel-fields";
 import { shortcodeSchema } from "../identifier-fields";
 import {
   type ShipmentPurpose,
@@ -233,6 +234,8 @@ const { definition, readSchemas } = defineEntityModel({
     },
     list: {
       rail: [{ field: "lastEventDate" }],
+      // Opens on Mine (docs/guide/terminology.md); clearing it shows everyone.
+      initialFilter: [{ id: "purchaserId", value: MINE_FILTER }],
       savedViews: [
         {
           id: "carrier-by-vendor",
@@ -669,6 +672,8 @@ const { definition, readSchemas } = defineEntityModel({
     ],
 
     derived: {
+      // The Purchase's effective purchaser.
+      purchaserId: { type: "text" },
       vendorId: { type: "text" },
       merchantGroupId: { type: "text" },
       firstEventDate: {
@@ -1014,6 +1019,21 @@ const { definition, readSchemas } = defineEntityModel({
         brandRef: { entity: "purchase" },
         deriveSchema: true,
         placeholder: "Filter purchases...",
+      },
+      {
+        columnId: "purchaserId",
+        urlKey: "purchaser",
+        kind: "idMulti",
+        label: "Purchaser",
+        placeholder: "Filter by purchaser...",
+        brandRef: { entity: "ledgerParty" },
+        currentMember: true,
+        deriveSchema: true,
+        derived: true,
+        // No purchaser: no Purchase, or one nothing resolves a purchaser for.
+        nullable: { field: "purchaserIdPresenceFilter", label: "purchaser" },
+        schemaDescription:
+          "Effective purchaser of the Shipment's Purchase: Ledger Party codes or @me. Values OR together. The presence filter's none matches shipments with no known purchaser.",
       },
       {
         columnId: "vendorId",

@@ -1016,6 +1016,8 @@ const { definition, readSchemas } = defineEntityModel(
       derived: {
         sourceTransactionRecordId: { via: "acceptedSourceRecords.record" },
         merchant: { type: "text" },
+        // The primary cardholder, when no authorized user could have paid.
+        cardholderId: { type: "text" },
         effectiveDate: { type: "date" },
         // Allocated to a live Purchase (not the mirror column, which is NULL
         // for a transaction split across two purchases).

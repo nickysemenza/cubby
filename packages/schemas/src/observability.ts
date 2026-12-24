@@ -462,6 +462,8 @@ export const householdPulseData = pulseSummary.extend({
       outForDelivery: z.boolean(),
       /** The carrier reported a delay; the package is still moving. */
       delayed: z.boolean(),
+      /** The viewer bought it, or nobody knows who did. */
+      mine: z.boolean(),
       /** The latest delivery estimate's day. */
       etaDate: z.iso.date().nullable(),
       /** The first day of a multi-day estimate when the same source supplies both bounds. */

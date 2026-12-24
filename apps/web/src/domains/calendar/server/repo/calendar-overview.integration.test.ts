@@ -12,9 +12,13 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { createExpense } from "~/domains/expense/server/repo/crud";
+import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { createPlanting } from "~/domains/garden/server/repo/garden";
 import { createMealWithEntityId } from "~/domains/meal/server/repo/crud";
+import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { shiftPlainDate } from "~/lib/household-date";
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
+import { drainDerivedRefreshFrontier } from "~/server/testing/background-queue";
 import {
   createPlantFixture,
   makeExpenseInput,
@@ -367,5 +371,397 @@ describe("calendar overview, detail and timeline reads", () => {
     }
     // The Schedule never listed a season with no milestone in the window.
     expect(schedule.plantings.map((row) => row.id)).not.toContain(straddles);
+  });
+
+  it("scopes orders to the purchaser under orders=mine and member filters, and agrees across range, overview and detail", async () => {
+    const ada = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic Member A",
+      kind: "member",
+    });
+    const ben = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic Member B",
+      kind: "member",
+    });
+    const household = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic Household",
+      kind: "household",
+    });
+    const seller = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Store",
+    });
+
+    // 1. Gift order: bought by Ada for Ben (plus planned in-window, late
+    //    planned before window, and a delivered shipment).
+    const giftOrder = await createPurchaseEventRecord(
+      ctx.db,
+      "purchase",
+      {
+        date: "2026-11-10",
+        vendorId: seller.id,
+        purchaserOverrideId: ada.id,
+      },
+      ctx.actor,
+    );
+    await createExpense(
+      ctx.db,
+      makeExpenseInput({
+        name: "Synthetic gift line",
+        date: "2026-11-10",
+        future: false,
+        cost: 120,
+        purchaseId: giftOrder.shortcode,
+        beneficiaries: [{ partyId: ben.shortcode, weight: 1 }],
+      }),
+      ctx.actor,
+    );
+    const giftPlanned = await createExpense(
+      ctx.db,
+      makeExpenseInput({
+        name: "Synthetic gift planned",
+        date: "2026-11-22",
+        future: true,
+        cost: 45,
+        purchaseId: giftOrder.shortcode,
+        beneficiaries: [{ partyId: ben.shortcode, weight: 1 }],
+      }),
+      ctx.actor,
+    );
+    const giftLatePlanned = await createExpense(
+      ctx.db,
+      makeExpenseInput({
+        name: "Synthetic gift late planned",
+        date: "2026-10-25",
+        future: true,
+        cost: 30,
+        purchaseId: giftOrder.shortcode,
+        beneficiaries: [{ partyId: ben.shortcode, weight: 1 }],
+      }),
+      ctx.actor,
+    );
+    const giftShipmentRes = await recordShipmentEvidence(
+      ctx.db,
+      {
+        source: {
+          kind: "tracking_page",
+          url: "https://tracking.example/synthetic-gift",
+          externalKey: "synthetic-gift-tracking",
+          capturedAt: "2026-11-12T12:00:00.000Z",
+          content: "Delivered",
+        },
+        purchaseId: giftOrder.shortcode,
+        shipments: [
+          {
+            shipmentId: null,
+            sourceShipmentKey: "SYNTH-GIFT-001",
+            distinctPackageEvidence: null,
+            carrierId: null,
+            carrierName: "Synthetic Carrier",
+            trackingNumber: "SYNTH-GIFT-001",
+            extraTrackingNumbers: [],
+            purpose: "incoming",
+            observations: [
+              {
+                sourceEventKey: "gift-delivered",
+                kind: "delivered",
+                timeBasis: "stated_event",
+                time: { kind: "date", value: "2026-11-12" },
+                rawStatus: "Delivered",
+                location: null,
+                carrierId: null,
+                carrierName: "Synthetic Carrier",
+                trackingNumber: "SYNTH-GIFT-001",
+              },
+            ],
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    const giftShipmentId = `shipment:${giftShipmentRes.shipmentIds[0]}`;
+
+    // 2. Household grocery order: bought by Ada for Household.
+    const groceryOrder = await createPurchaseEventRecord(
+      ctx.db,
+      "purchase",
+      {
+        date: "2026-11-14",
+        vendorId: seller.id,
+        purchaserOverrideId: ada.id,
+      },
+      ctx.actor,
+    );
+    await createExpense(
+      ctx.db,
+      makeExpenseInput({
+        name: "Synthetic groceries",
+        date: "2026-11-14",
+        future: false,
+        cost: 95,
+        purchaseId: groceryOrder.shortcode,
+        beneficiaries: [{ partyId: household.shortcode, weight: 1 }],
+      }),
+      ctx.actor,
+    );
+
+    // 3. Unknown purchaser order (even with Ben named as beneficiary).
+    const unknownOrder = await createPurchaseEventRecord(
+      ctx.db,
+      "purchase",
+      {
+        date: "2026-11-16",
+        vendorId: seller.id,
+        purchaserOverrideId: null,
+      },
+      ctx.actor,
+    );
+    await createExpense(
+      ctx.db,
+      makeExpenseInput({
+        name: "Synthetic unknown order line",
+        date: "2026-11-16",
+        future: false,
+        cost: 70,
+        purchaseId: unknownOrder.shortcode,
+        beneficiaries: [{ partyId: ben.shortcode, weight: 1 }],
+      }),
+      ctx.actor,
+    );
+    const unknownShipmentRes = await recordShipmentEvidence(
+      ctx.db,
+      {
+        source: {
+          kind: "tracking_page",
+          url: "https://tracking.example/synthetic-unknown",
+          externalKey: "synthetic-unknown-tracking",
+          capturedAt: "2026-11-17T12:00:00.000Z",
+          content: "Delivered",
+        },
+        purchaseId: unknownOrder.shortcode,
+        shipments: [
+          {
+            shipmentId: null,
+            sourceShipmentKey: "SYNTH-UNK-001",
+            distinctPackageEvidence: null,
+            carrierId: null,
+            carrierName: "Synthetic Carrier",
+            trackingNumber: "SYNTH-UNK-001",
+            extraTrackingNumbers: [],
+            purpose: "incoming",
+            observations: [
+              {
+                sourceEventKey: "unknown-delivered",
+                kind: "delivered",
+                timeBasis: "stated_event",
+                time: { kind: "date", value: "2026-11-17" },
+                rawStatus: "Delivered",
+                location: null,
+                carrierId: null,
+                carrierName: "Synthetic Carrier",
+                trackingNumber: "SYNTH-UNK-001",
+              },
+            ],
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    const unknownShipmentId = `shipment:${unknownShipmentRes.shipmentIds[0]}`;
+
+    // 4. Standalone expense (no purchase) attributed to Ben.
+    const standaloneBen = await createExpense(
+      ctx.db,
+      makeExpenseInput({
+        name: "Synthetic standalone Ben",
+        date: "2026-11-19",
+        future: false,
+        cost: 65,
+        beneficiaries: [{ partyId: ben.shortcode, weight: 1 }],
+      }),
+      ctx.actor,
+    );
+
+    // 5. Non-order records untouched by orders="mine".
+    const benTask = await task(
+      "Synthetic task for B",
+      { start: "2026-11-20", end: null },
+      { assigneeId: ben.shortcode },
+    );
+    const mealRes = await createMealWithEntityId(
+      ctx.db,
+      { date: "2026-11-20", name: "Synthetic dinner", mealType: "dinner" },
+      ctx.actor,
+    );
+    await drainDerivedRefreshFrontier(ctx.db);
+
+    const giftPurchaseKey = `purchase:${giftOrder.shortcode}:original:2026-11-10`;
+    const groceryPurchaseKey = `purchase:${groceryOrder.shortcode}:original:2026-11-14`;
+    const unknownPurchaseKey = `purchase:${unknownOrder.shortcode}:original:2026-11-16`;
+    const giftPlannedKey = `expense:${giftPlanned.output.id}`;
+    const giftLatePlannedKey = `expense:${giftLatePlanned.output.id}`;
+    const standaloneBenKey = `expense:${standaloneBen.output.id}`;
+    const mealKey = `meal:${mealRes.output.id}`;
+
+    const readAll = async (
+      input: CalendarRangeInput,
+      member: typeof ada.shortcode | null,
+    ) => {
+      const [range, overview, todayDetail] = await Promise.all([
+        getCalendarRange(ctx.db, input, { member }),
+        getCalendarOverview(ctx.db, input, { member }),
+        getCalendarDetail(
+          ctx.db,
+          {
+            parent: input,
+            startDate: TODAY,
+            endDateExclusive: shiftPlainDate(TODAY, 1),
+          },
+          { member },
+        ),
+      ]);
+      expectOverviewMatchesRange(input, range, overview);
+      expect(todayDetail.days[TODAY]?.itemIds).toEqual(
+        range.days[TODAY]?.itemIds,
+      );
+      expect(todayDetail.days[TODAY]?.plannedSpend).toBe(
+        range.days[TODAY]?.plannedSpend,
+      );
+      return {
+        range,
+        overview,
+        keys: range.items.map(calendarItemKey),
+      };
+    };
+
+    // Ada's Mine: sees her gift order (for Ben), her household grocery order,
+    // the unknown-purchaser order, standalone expense, Ben's task, and meal.
+    const adaMine = await readAll(
+      { ...november, orders: "mine" },
+      ada.shortcode,
+    );
+    expect(adaMine.keys).toEqual(
+      expect.arrayContaining([
+        giftPurchaseKey,
+        giftPlannedKey,
+        giftLatePlannedKey,
+        giftShipmentId,
+        groceryPurchaseKey,
+        unknownPurchaseKey,
+        unknownShipmentId,
+        standaloneBenKey,
+        benTask,
+        mealKey,
+      ]),
+    );
+    expect(adaMine.range.days["2026-11-10"]?.actualSpend).toBe(120);
+    expect(adaMine.range.days["2026-11-14"]?.actualSpend).toBe(95);
+    expect(adaMine.range.days[TODAY]?.plannedSpend).toBe(30);
+
+    // Ben's Mine: hides Ada's gift order (even though Ben is beneficiary),
+    // Ada's household grocery order, Ada's planned/late expenses and shipment.
+    // Keeps unknown purchaser order + shipment, standalone expense, tasks, meals.
+    const benMine = await readAll(
+      { ...november, orders: "mine" },
+      ben.shortcode,
+    );
+    expect(benMine.keys).toEqual(
+      expect.arrayContaining([
+        unknownPurchaseKey,
+        unknownShipmentId,
+        standaloneBenKey,
+        benTask,
+        mealKey,
+      ]),
+    );
+    for (const hidden of [
+      giftPurchaseKey,
+      giftPlannedKey,
+      giftLatePlannedKey,
+      giftShipmentId,
+      groceryPurchaseKey,
+    ]) {
+      expect(benMine.keys).not.toContain(hidden);
+    }
+    expect(benMine.range.days["2026-11-10"]?.actualSpend).toBe(0);
+    expect(benMine.range.days["2026-11-14"]?.actualSpend).toBe(0);
+    expect(benMine.range.days["2026-11-16"]?.actualSpend).toBe(70);
+    expect(benMine.range.days[TODAY]?.plannedSpend).toBe(0);
+    expect(benMine.range.rollForward?.itemIds).toEqual([]);
+
+    // Login with no linked member sees everything under orders="mine".
+    const noMemberMine = await readAll({ ...november, orders: "mine" }, null);
+    expect(noMemberMine.keys).toEqual(adaMine.keys);
+
+    // orders="everyone" sees everything for Ben too.
+    const benEveryone = await readAll(
+      { ...november, orders: "everyone" },
+      ben.shortcode,
+    );
+    expect(benEveryone.keys).toEqual(adaMine.keys);
+
+    // Member filter attribution: purchases, shipments and purchase-backed
+    // expenses belong to who BOUGHT them (Ada), never beneficiaries (Ben/Household).
+    const membersAda = await readAll(
+      { ...november, members: [ada.shortcode] },
+      ben.shortcode,
+    );
+    expect(membersAda.keys).toEqual(
+      expect.arrayContaining([
+        giftPurchaseKey,
+        giftPlannedKey,
+        giftLatePlannedKey,
+        giftShipmentId,
+        groceryPurchaseKey,
+      ]),
+    );
+    for (const excluded of [
+      unknownPurchaseKey,
+      unknownShipmentId,
+      standaloneBenKey,
+      benTask,
+      mealKey,
+    ]) {
+      expect(membersAda.keys).not.toContain(excluded);
+    }
+
+    // Member filter for Ben: sees Ben's standalone expense and task, NOT
+    // Ada's gift order (bought by Ada) and NOT unknown order (Shared).
+    const membersBen = await readAll(
+      { ...november, members: [ben.shortcode] },
+      ada.shortcode,
+    );
+    expect(membersBen.keys).toEqual(
+      expect.arrayContaining([standaloneBenKey, benTask]),
+    );
+    for (const excluded of [
+      giftPurchaseKey,
+      giftPlannedKey,
+      giftLatePlannedKey,
+      giftShipmentId,
+      groceryPurchaseKey,
+      unknownPurchaseKey,
+      unknownShipmentId,
+      mealKey,
+    ]) {
+      expect(membersBen.keys).not.toContain(excluded);
+    }
+
+    // Member filter for Shared: sees unknown-purchaser order + shipment and
+    // unattributed meal, NOT Ada's household grocery order (bought by Ada).
+    const membersShared = await readAll(
+      { ...november, members: ["shared"] },
+      ada.shortcode,
+    );
+    expect(membersShared.keys).toEqual(
+      expect.arrayContaining([unknownPurchaseKey, unknownShipmentId, mealKey]),
+    );
+    expect(membersShared.keys).not.toContain(groceryPurchaseKey);
+    expect(membersShared.keys).not.toContain(giftPurchaseKey);
+
+    // Member filter overrides orders="mine".
+    const membersOverridesOrders = await readAll(
+      { ...november, orders: "mine", members: [ben.shortcode] },
+      ada.shortcode,
+    );
+    expect(membersOverridesOrders.keys).toEqual(membersBen.keys);
   });
 });

@@ -3,9 +3,15 @@ import type { ListGroupBy } from "@cubby/schemas/pagination";
 import type { QueryClient } from "@tanstack/react-query";
 
 import { getEntityFilters } from "~/entity/filter-manifest";
-import { encodeFilters, sortToParam } from "~/entity/filters";
+import {
+  clearedFiltersParam,
+  encodeFilters,
+  FILTERS_KEY,
+  sortToParam,
+} from "~/entity/filters";
 import { relatedFilterUrlKeys } from "~/entity/generated/entity-related-filter-keys.gen";
 import { generatedBrowserRoutes } from "~/entity/generated/entity-routes.gen";
+import { entityMetadata } from "~/entity/metadata";
 import type { ViewDefinition } from "~/entity/model/view-manifest";
 
 type ListState = {
@@ -38,6 +44,12 @@ export const entityListSearch = (
   )) {
     if (value !== undefined) search[key] = value;
   }
+  // With no filter to write, an empty search would reopen the list's default.
+  const cleared = clearedFiltersParam(
+    state.filters,
+    entityMetadata(queryClient, entity).summary.list.initialFilter,
+  );
+  if (cleared) search[FILTERS_KEY] = cleared;
   const sort = state.sort && sortToParam([...state.sort]);
   if (sort) search.sort = sort;
   if (state.view) search.view = state.view;

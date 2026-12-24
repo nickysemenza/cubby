@@ -8,6 +8,7 @@ import {
   calendarMemberFilterValue,
 } from "@cubby/schemas/calendar";
 import { includeExcludeValues } from "@cubby/schemas/filter-sentinel-fields";
+import type { OrderScope } from "@cubby/schemas/values/filter";
 import type { QueryClient } from "@tanstack/react-query";
 
 import { getEntityFilterCores } from "~/entity/filter-specs-core";
@@ -99,6 +100,14 @@ export function buildCalendarFilters(
     ),
   );
   const kinds = calendarKindList(topSides.kinds);
+  const members = calendarMemberList(topSides.members);
+  const membersExclude = calendarMemberList(topSides.membersExclude);
+  const hasMembers = Boolean(members?.length || membersExclude?.length);
+  const orders: OrderScope | undefined = hasMembers
+    ? undefined
+    : search.orders === "everyone"
+      ? "everyone"
+      : "mine";
   // A link naming only unknown kinds still asked for a narrowing; reading it
   // as "no constraint" would widen it to every kind.
   const unmatched = topSides.kinds !== undefined && kinds === undefined;
@@ -107,8 +116,9 @@ export function buildCalendarFilters(
     kindsExclude: unmatched
       ? calendarKindList(calendarKinds)
       : calendarKindList(topSides.kindsExclude),
-    members: calendarMemberList(topSides.members),
-    membersExclude: calendarMemberList(topSides.membersExclude),
+    members,
+    membersExclude,
+    orders,
     calendars: calendarSourceIds(search.calendars),
     calendarsExclude: calendarSourceIds(search.calendarsExclude),
     includeTimed: search.timed === undefined ? undefined : search.timed === "1",

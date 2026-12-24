@@ -1199,6 +1199,8 @@ Rules:
       // Belongs to a disposal Purchase (a relationship, not a negative line).
       disposalPurchase: { type: "boolean" },
       ledgerPartyId: { via: "attributions.ledgerParty" },
+      // The Purchase's effective purchaser, never the beneficiary.
+      purchaserId: { type: "text" },
       // All four match on the same allocation share.
       projectFilter: { via: "allocationShares.project" },
       spendingCategoryFilter: { via: "allocationShares.spendingCategory" },

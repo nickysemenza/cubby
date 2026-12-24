@@ -15,7 +15,7 @@ struct HouseholdPulseSnapshotTests {
         status: String? = nil, statusDay: String? = nil, eta: String? = nil,
         etaFrom: String? = nil, etaWindow: String? = nil, itemSummary: String? = nil,
         itemCount: Int = 0, imageURL: String? = nil, imageIsBrandMark: Bool = false,
-        carrierImageURL: String? = nil
+        carrierImageURL: String? = nil, mine: Bool = true
     ) -> String {
         let resolvedStatus =
             status
@@ -24,7 +24,7 @@ struct HouseholdPulseSnapshotTests {
             {"shipmentShortcode":"\(code)","purchaseShortcode":"PUR-0001","vendorName":"Vendor \(code)",
              "carrier":"Carrier","status":"\(resolvedStatus)",
              "statusDay":\(statusDay.map { "\"\($0)\"" } ?? "null"),
-             "outForDelivery":\(out),"delayed":\(delayed),
+             "outForDelivery":\(out),"delayed":\(delayed),"mine":\(mine),
              "etaFrom":\(etaFrom.map { "\"\($0)\"" } ?? "null"),
              "etaDate":\(eta.map { "\"\($0)\"" } ?? "null"),
              "etaWindow":\(etaWindow.map { "\"\($0)\"" } ?? "null"),"items":[],"receivable":[],
@@ -138,6 +138,37 @@ struct HouseholdPulseSnapshotTests {
         #expect(
             HouseholdPulseRefresh.resolve(.failure(offline), previous: Self.stored, now: Self.now)
                 == .failed(Self.stored))
+    }
+
+    /// The widget and the Live Activity show on a Lock Screen, so nobody else's order reaches them.
+    @Test func onlyTheMembersOwnDeliveriesAreKept() throws {
+        let theirs = Self.arriving("SHIP-0002", out: true, mine: false)
+        let mixed = try #require(
+            HouseholdPulseSnapshot(
+                try Self.pulse(arriving: [Self.arriving("SHIP-0001", out: true), theirs]),
+                readAt: Self.now))
+        #expect(mixed.arrivingCount == 1)
+        #expect(mixed.deliveries.map(\.shipmentShortcode) == ["SHIP-0001"])
+
+        let othersOnly = try #require(
+            HouseholdPulseSnapshot(try Self.pulse(arriving: [theirs]), readAt: Self.now))
+        #expect(othersOnly.arrivingCount == 0)
+        #expect(DeliveryActivityPlan.plan(for: othersOnly, hasRunningActivity: false) == .none)
+        #expect(DeliveryActivityPlan.plan(for: othersOnly, hasRunningActivity: true) == .endImmediate)
+    }
+
+    /// What an earlier build left in the Keychain, with only the fields it always wrote.
+    @Test func anEarlierBuildsStoredSnapshotStillLoads() throws {
+        let earlier = """
+            {"caughtUpSentence":"Caught up","statusTone":"ok","needsYouCount":0,"arrivingCount":1,
+             "deliveries":[{"shipmentShortcode":"SHIP-0001","vendorName":"Example Store",
+               "delivered":false}],
+             "quietHoursActive":false,"updatedAt":"2027-01-15T08:00:00Z"}
+            """
+        let store = HouseholdPulseSnapshotStore(read: { Data(earlier.utf8) }, write: { _ in })
+        let snapshot = try #require(store.load())
+        #expect(snapshot.arrivingCount == 1)
+        #expect(snapshot.deliveries.map(\.shipmentShortcode) == ["SHIP-0001"])
     }
 
     @Test func storeRoundTripsAndClears() {

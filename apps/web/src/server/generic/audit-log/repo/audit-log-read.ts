@@ -20,10 +20,12 @@ import {
 import {
   type DeviceId,
   type LedgerPartyId,
+  type LedgerPartyShortcode,
   type RunId,
   parseEntityRef,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
+import type { OrderScope } from "@cubby/schemas/values/filter";
 import { minorToMoney } from "@cubby/schemas/values/money";
 import {
   and,
@@ -50,6 +52,7 @@ import { eqAny } from "~/server/db/helpers/query";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { getRelationalDb } from "~/server/db/relational";
 import { auditLog } from "~/server/db/schema";
+import { loadRecordPartyHooks } from "~/server/entity-kernel/plugins";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
 import { identityShortcodes } from "~/server/entity-kernel/repo/entity-identity";
 import {
@@ -68,6 +71,27 @@ import {
 } from "./audit-log";
 
 type AuditLogAction = z.infer<typeof auditLogActionSchema>;
+
+async function orderMineCondition(member: LedgerPartyShortcode): Promise<SQL> {
+  const { isMineSql, partyEntities } = await loadRecordPartyHooks();
+  // Order-scoped subjects hidden under `orders: "mine"` when owned by another
+  // member. Derived from `partyEntities` (excluding `task`, which always shows).
+  const orderPartyEntities = partyEntities.filter(
+    (entity) => entity !== "task",
+  );
+  return sql`(
+    CASE ${auditLog.entityKind}
+      ${sql.join(
+        orderPartyEntities.map(
+          (entity) =>
+            sql`WHEN ${entity} THEN ${isMineSql(entity, sql`${auditLog.entityId}`, member)}`,
+        ),
+        sql` `,
+      )}
+      ELSE true
+    END
+  )`;
+}
 
 /**
  * Every FK-shaped ref (target entity + raw uuid value) named inside a single
@@ -178,40 +202,44 @@ function publicAuditChanges(
   return remapped;
 }
 
-/**
- * Query audit log entries with pagination.
- */
-export async function getAuditLog(
+export type GetAuditLogParams = {
+  entityKind?: AuditEntityKind;
+  entityKinds?: readonly AuditEntityKind[];
+  entityKindsExclude?: readonly AuditEntityKind[];
+  entityId?: string;
+  /**
+   * Repo-only cohort narrowing (uuids, not shortcodes): the entity timeline
+   * reads one audit window for every record in a list scope. Never exposed
+   * on the browser/MCP audit input, whose subject is a single shortcode.
+   */
+  entityIds?: readonly string[];
+  /** Mail and owned Run receipts follow the source record's member. */
+  memberPartyId?: LedgerPartyId | null;
+  /** Signed-in member's shortcode, used when `orders === "mine"`. */
+  memberPartyShortcode?: LedgerPartyShortcode | null;
+  /** `mine` hides other members' order subjects; omitted/`everyone` is unchanged. */
+  orders?: OrderScope;
+  channel?: AuditChannel | AuditChannel[];
+  writeSource?: WriteSource | WriteSource[];
+  action?: AuditLogAction | AuditLogAction[];
+  oauthClientId?: string;
+  /** Device and Run uuids; the workflow resolves the public shortcodes. */
+  deviceId?: DeviceId;
+  runId?: RunId;
+  // Both ISO date strings — inclusive bounds on `createdAt`.
+  createdAtFrom?: string;
+  /** Exclusive member activity watermark. */
+  createdAfter?: string;
+  createdAtTo?: string;
+  limit: number;
+  cursor?: string; // Opaque composite cursor from `encodeAuditCursor`
+};
+
+/** Exposed for EXPLAIN ANALYZE verification against the exact read statement. */
+export async function buildAuditLogQuery(
   db: Database,
-  params: {
-    entityKind?: AuditEntityKind;
-    entityKinds?: readonly AuditEntityKind[];
-    entityKindsExclude?: readonly AuditEntityKind[];
-    entityId?: string;
-    /**
-     * Repo-only cohort narrowing (uuids, not shortcodes): the entity timeline
-     * reads one audit window for every record in a list scope. Never exposed
-     * on the browser/MCP audit input, whose subject is a single shortcode.
-     */
-    entityIds?: readonly string[];
-    /** Mail and owned Run receipts follow the source record's member. */
-    memberPartyId?: LedgerPartyId | null;
-    channel?: AuditChannel | AuditChannel[];
-    writeSource?: WriteSource | WriteSource[];
-    action?: AuditLogAction | AuditLogAction[];
-    oauthClientId?: string;
-    /** Device and Run uuids; the workflow resolves the public shortcodes. */
-    deviceId?: DeviceId;
-    runId?: RunId;
-    // Both ISO date strings — inclusive bounds on `createdAt`.
-    createdAtFrom?: string;
-    /** Exclusive member activity watermark. */
-    createdAfter?: string;
-    createdAtTo?: string;
-    limit: number;
-    cursor?: string; // Opaque composite cursor from `encodeAuditCursor`
-  },
-): Promise<AuditLogListOut> {
+  params: GetAuditLogParams,
+) {
   // Retry receipts are the only visible audit rows on these work subjects.
   const conditions: SQL[] = [
     inArray(auditLog.entityKind, auditEntitySchema.options),
@@ -245,8 +273,7 @@ export async function getAuditLog(
     conditions.push(eq(auditLog.entityId, params.entityId));
   }
 
-  if (params.entityIds) {
-    if (params.entityIds.length === 0) return { entries: [] };
+  if (params.entityIds?.length) {
     conditions.push(inArray(auditLog.entityId, [...params.entityIds]));
   }
 
@@ -271,6 +298,10 @@ export async function getAuditLog(
     conditions.push(lte(auditLog.createdAt, new Date(params.createdAtTo)));
   }
 
+  if (params.orders === "mine" && params.memberPartyShortcode != null) {
+    conditions.push(await orderMineCondition(params.memberPartyShortcode));
+  }
+
   // Cursor-based pagination: get entries older than cursor. ANDs with
   // `createdAtTo` above rather than reconciling the two — both are upper
   // bounds on the same indexed column, so the extra predicate is index-served
@@ -284,37 +315,51 @@ export async function getAuditLog(
     if (cursorCondition) conditions.push(cursorCondition);
   }
 
-  const entries = await getRelationalDb(db).query.auditLog.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          conditions.length > 0 ? and(...conditions) : undefined,
-        ),
-    },
-    orderBy: (table: PgTable) =>
-      [[desc(auditLog.createdAt), desc(auditLog.id)]]
-        .flat()
-        .map((value) => relationalSql(table, value)),
-    limit: params.limit + 1, // Fetch one extra to determine if there's more
-    with: {
-      identity: {
-        columns: { shortcode: true },
-        with: { canonical: { columns: { shortcode: true } } },
+  return {
+    query: getRelationalDb(db).query.auditLog.findMany({
+      where: {
+        RAW: (table: PgTable) =>
+          relationalSql(
+            table,
+            conditions.length > 0 ? and(...conditions) : undefined,
+          ),
       },
-      user: {
-        columns: {
-          id: true,
-          name: true,
-          email: true,
-          image: true,
+      orderBy: (table: PgTable) =>
+        [[desc(auditLog.createdAt), desc(auditLog.id)]]
+          .flat()
+          .map((value) => relationalSql(table, value)),
+      limit: params.limit + 1, // Fetch one extra to determine if there's more
+      with: {
+        identity: {
+          columns: { shortcode: true },
+          with: { canonical: { columns: { shortcode: true } } },
         },
+        user: {
+          columns: {
+            id: true,
+            name: true,
+            email: true,
+            image: true,
+          },
+        },
+        device: { columns: { shortcode: true, name: true } },
+        run: { columns: { shortcode: true } },
+        client: { columns: { name: true } },
       },
-      device: { columns: { shortcode: true, name: true } },
-      run: { columns: { shortcode: true } },
-      client: { columns: { name: true } },
-    },
-  });
+    }),
+  };
+}
+
+/**
+ * Query audit log entries with pagination.
+ */
+export async function getAuditLog(
+  db: Database,
+  params: GetAuditLogParams,
+): Promise<AuditLogListOut> {
+  if (params.entityIds && params.entityIds.length === 0) return { entries: [] };
+  const { query } = await buildAuditLogQuery(db, params);
+  const entries = await query;
 
   const hasMore = entries.length > params.limit;
   const returnEntries: AuditLogRow[] = (

@@ -37,12 +37,13 @@ extension CubbyClient {
     /// Fetches Today's independent launch queries in a single `batch~` HTTP POST instead of
     /// 5–7 separate authenticated requests. When `includePlotCatalog` is true and succeeds, the
     /// result is also seeded into `plotCatalogCache` so `TodayTrendsModel` proceeds straight to
-    /// `plot.query`.
+    /// `plot.query`. `orders` is whose recorded changes the highlights show.
     public func fetchTodayBatch(
         day: String,
         calendarDay: EpochDay,
         includeCounts: Bool,
         includePlotCatalog: Bool,
+        orders: OrderScope,
         highlightsLimit: Int = 6
     ) async throws -> TodayBatchResult {
         let range = DayRange(start: calendarDay, end: calendarDay + 1)
@@ -71,7 +72,9 @@ extension CubbyClient {
                 body: MachineryNeedsYouInput(urgency: nil, summary: true)),
             try Self.batchItem(
                 "auditLog.list",
-                body: AuditLogListInput(limit: Double(highlightsLimit), cursor: nil)),
+                body: AuditLogListInput(
+                    orders: .init(rawValue: orders.rawValue), limit: Double(highlightsLimit),
+                    cursor: nil)),
         ]
         var countsIndex: Int?
         if includeCounts {

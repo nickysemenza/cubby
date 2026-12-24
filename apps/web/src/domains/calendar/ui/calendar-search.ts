@@ -6,6 +6,7 @@ import {
   type EntityCalendarSourceKind,
 } from "@cubby/schemas/calendar-kinds";
 import { multiFilterSpec } from "@cubby/schemas/entity-definitions/list-filters";
+import { ORDER_SCOPES } from "@cubby/schemas/values/filter";
 import { z } from "zod";
 
 import { urlStringParam } from "~/lib/search-params";
@@ -114,6 +115,7 @@ export const calendarSearchSchema = z
     ),
     calendars: urlStringParam,
     calendarsExclude: urlStringParam,
+    orders: z.enum(ORDER_SCOPES).optional().catch(undefined),
     yearLayout: z.enum(yearLayouts).optional().catch(undefined),
     shade: calendarShade.optional().catch(undefined),
   })

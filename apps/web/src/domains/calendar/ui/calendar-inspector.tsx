@@ -489,6 +489,7 @@ export function CalendarDayInspector({
         items={items}
         summary={summary ?? EMPTY_DAY_SUMMARY}
         today={today}
+        ordersMine={input.orders === "mine"}
         status={status}
         onDayChange={onDayChange}
         onClose={onClose}
@@ -560,6 +561,7 @@ export function CalendarRangeInspector({
         }
         days={days}
         today={today}
+        ordersMine={input.orders === "mine"}
         status={status}
         headerRow={
           onShowAsWeeks ? (
@@ -626,6 +628,7 @@ export function CalendarOverviewPeek({
         items={items}
         summary={summary}
         today={today}
+        ordersMine={input.orders === "mine"}
         onOpen={onOpen}
       />
     );

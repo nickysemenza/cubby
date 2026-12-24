@@ -55,6 +55,7 @@ import {
   TASK_BOARD_INBOX_LABEL,
   TASK_BOARD_UNTITLED_PROJECT_LABEL,
 } from "@cubby/schemas/values/client-constants";
+import { ORDER_SCOPE_LABELS, ORDER_SCOPES } from "@cubby/schemas/values/filter";
 import { APPLE_MARKETING_VERSION } from "@cubby/schemas/values/apple-client-version";
 import {
   APPLE_APP_IDENTITIES,
@@ -345,6 +346,18 @@ ${Object.entries(NUTRIENT_GROUP_LABELS)
     public static let all: [Self] = [
 ${NUTRIENT_CATALOG.map((item) => `        Self(key: ${swiftString(item.key)}, label: ${swiftString(item.label)}, unit: ${swiftString(item.unit)}, dailyValue: ${item.dailyValue ?? "nil"}, group: .${item.group}),`).join("\n")}
     ]
+}
+
+` +
+        `/// Whose orders a read starts on (\`ORDER_SCOPES\`).
+public enum OrderScope: String, CaseIterable, Hashable, Sendable {
+${ORDER_SCOPES.map((scope) => `    case ${scope}`).join("\n")}
+
+    public var label: String {
+        switch self {
+${ORDER_SCOPES.map((scope) => `        case .${scope}: ${swiftString(ORDER_SCOPE_LABELS[scope])}`).join("\n")}
+        }
+    }
 }
 
 ` +

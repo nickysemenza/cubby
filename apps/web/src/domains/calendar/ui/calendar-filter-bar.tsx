@@ -9,6 +9,7 @@ import { useMemo } from "react";
 
 import { MemberAvatar } from "~/entity/components/member-avatar";
 import { useCachedHouseholdMembers } from "~/entity/components/member-full-name";
+import { OrderScopePicker } from "~/entity/components/order-scope-picker";
 import {
   type FilterSpec,
   referenceFilterOptionsKey,
@@ -53,6 +54,8 @@ interface CalendarFilterBarProps {
   search: Readonly<Record<string, string | undefined>>;
   onSearchChange: (params: Record<string, string | undefined>) => void;
   mode?: "calendar" | "schedule";
+  /** True when a member filter is active (replaces the orders switch). */
+  memberFilterActive?: boolean;
   /**
    * Counts for the kinds on screen. A hidden kind is never read (the server
    * leaves it out), so its pill carries no figure.
@@ -65,6 +68,7 @@ export function CalendarFilterBar({
   search,
   onSearchChange,
   mode = "calendar",
+  memberFilterActive,
   kindCounts,
 }: CalendarFilterBarProps) {
   const specs = useCalendarFilterSpecs();
@@ -128,6 +132,10 @@ export function CalendarFilterBar({
       });
   }, [visibleSpecs, kindsSpec, search]);
   if (!fields) return null;
+  const hasMemberFilter =
+    memberFilterActive ?? Boolean(search.members || search.membersExclude);
+  const showOrderScope = mode !== "schedule" && !hasMemberFilter;
+  const orderScope = search.orders === "everyone" ? "everyone" : "mine";
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-1">
       {kindsSpec && (
@@ -178,6 +186,14 @@ export function CalendarFilterBar({
               />
             );
           }}
+        />
+      )}
+      {showOrderScope && (
+        <OrderScopePicker
+          value={orderScope}
+          onValueChange={(next) =>
+            onSearchChange({ orders: next === "mine" ? undefined : next })
+          }
         />
       )}
       <ManifestFilterBar

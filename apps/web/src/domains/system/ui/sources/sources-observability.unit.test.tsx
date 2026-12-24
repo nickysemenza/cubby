@@ -170,7 +170,7 @@ const populated = {
         totalCents: 4_250,
         effort: "medium",
         actionLabel: "Review charges",
-        targetLink: "/financial-transactions",
+        targetLink: "/financial-transactions?filters=none",
       },
     ],
     bankBalanceSheet: {
@@ -431,7 +431,7 @@ describe("SourcesObservability", () => {
     expect(screen.getByText("≈ Email mirror")).toBeInTheDocument();
     expect(
       screen.getByRole("link", { name: "Review charges" }),
-    ).toHaveAttribute("href", "/financial-transactions");
+    ).toHaveAttribute("href", "/financial-transactions?filters=none");
     expect(
       screen.getByRole("table", { name: "Bank import balance sheet" }),
     ).toHaveTextContent("Declared CSV rows");

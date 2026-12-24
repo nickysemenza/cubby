@@ -1,3 +1,4 @@
+import { MINE_FILTER } from "../../filter-sentinel-fields.js";
 import { defineEntityPresentation } from "../definition.js";
 
 export const purchasePresentation = defineEntityPresentation({
@@ -241,6 +242,8 @@ export const purchasePresentation = defineEntityPresentation({
     rail: [{ field: "expenseTotal", sub: "date", total: "sum" }],
     titleSubtitle: true,
     shelfSubtitleOverride: ["vendorId", "displayLabel"],
+    // Opens on Mine (docs/guide/terminology.md); clearing it shows everyone.
+    initialFilter: [{ id: "purchaserId", value: MINE_FILTER }],
     savedViews: [
       {
         id: "research-queue",

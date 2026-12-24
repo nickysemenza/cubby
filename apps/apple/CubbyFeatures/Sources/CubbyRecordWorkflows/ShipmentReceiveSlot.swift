@@ -43,7 +43,8 @@ package struct ShipmentReceiveSlot: View {
     }
 
     private func load() async {
-        // The Pulse is best-effort here: without it the tracking report still renders.
+        // The Pulse is best-effort here: without it the tracking report still renders. Its arrivals
+        // are everyone's, so any member can receive a box someone else ordered.
         guard let pulse = try? await appModel.client.householdPulse(.init()) else { return }
         let arrival = pulse.data?.arriving.first { $0.shipmentShortcode == shipmentID }
         lines = arrival?.convergence.delivered == true ? arrival?.receivable ?? [] : []

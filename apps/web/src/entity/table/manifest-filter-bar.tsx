@@ -8,7 +8,13 @@ import {
   type FilterSpec,
   manifestFilterFields,
 } from "~/entity/filter-manifest";
-import { decodeFilters, encodeFilters } from "~/entity/filters";
+import {
+  clearedFiltersParam,
+  decodeFilters,
+  encodeFilters,
+  FILTERS_KEY,
+  resolveOpeningFilters,
+} from "~/entity/filters";
 import { FilterBar } from "~/ui/data-ink/table/filter-bar";
 import { filterStateToBarFilters } from "~/ui/data-ink/table/filter-bar-core";
 import { useFilterBarDraft } from "~/ui/data-ink/table/use-filter-bar-draft";
@@ -20,6 +26,8 @@ interface ManifestFilterBarProps {
   filterOptions?: RuntimeFilterOptions;
   /** Current route search params. */
   search: ListSearch;
+  /** The list's declared default, for a page that opens on it. */
+  initialFilter?: ColumnFiltersState;
   onSearchChange: (params: Record<string, string | undefined>) => void;
   className?: string;
 }
@@ -40,6 +48,7 @@ export function ManifestFilterBar({
   specs,
   filterOptions,
   search,
+  initialFilter = NO_INITIAL_FILTER,
   onSearchChange,
   className,
 }: ManifestFilterBarProps) {
@@ -53,15 +62,23 @@ export function ManifestFilterBar({
     [specs, filterOptions],
   );
   const externalFilters = useMemo(
-    () => filterStateToBarFilters(decodeFilters(specs, search), fields),
-    [specs, search, fields],
+    () =>
+      filterStateToBarFilters(
+        resolveOpeningFilters(
+          decodeFilters(specs, search),
+          search,
+          initialFilter,
+        ),
+        fields,
+      ),
+    [specs, search, initialFilter, fields],
   );
   const commit = useCallback(
     (columnFilters: ColumnFiltersState) =>
       // `encodeFilters` emits `undefined` (never "") for a cleared key, which
       // is what `stripSearchParams` needs to drop it from the URL entirely.
-      onSearchChange(
-        encodeFilters(specs, (columnId) =>
+      onSearchChange({
+        ...encodeFilters(specs, (columnId) =>
           (() => {
             const parsed = filterValueSchema.safeParse(
               columnFilters.find((filter) => filter.id === columnId)?.value,
@@ -69,8 +86,11 @@ export function ManifestFilterBar({
             return parsed.success ? parsed.data : undefined;
           })(),
         ),
-      ),
-    [onSearchChange, specs],
+        ...(initialFilter.length > 0 && {
+          [FILTERS_KEY]: clearedFiltersParam(columnFilters, initialFilter),
+        }),
+      }),
+    [initialFilter, onSearchChange, specs],
   );
   const { draftFilters, handleChange } = useFilterBarDraft({
     externalFilters,
@@ -89,5 +109,7 @@ export function ManifestFilterBar({
     />
   );
 }
+
+const NO_INITIAL_FILTER: ColumnFiltersState = [];
 
 const filterValueSchema = z.union([z.string(), z.array(z.string())]).optional();

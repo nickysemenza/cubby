@@ -145,6 +145,7 @@ export const ProductOwnershipEvidence: DetailSlotComponent<"product"> = ({
       {service || evidence.state !== "exited" ? (
         <Link
           to="/purchases"
+          search={{ filters: "none" }}
           className="w-fit text-sm font-medium text-primary hover:underline"
         >
           Review purchase evidence

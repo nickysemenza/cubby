@@ -31,7 +31,11 @@ const backgroundRunPurposes = Object.entries(RUN_KINDS)
   .filter(([, kind]) => kind.trigger === "scheduled")
   .map(([purpose]) => purpose);
 
-/** Admit committed creation receipts in the writer's transaction, never by a time cursor. */
+/**
+ * Admit committed creation receipts in the writer's transaction, never by a time cursor.
+ * Every install with background alerts on is admitted; whose record it is may not be known
+ * yet, so `dispatchBackgroundAlerts` decides at send time who is told.
+ */
 export async function admitBackgroundAlerts(
   db: RepositoryQueryInput,
   auditIds: readonly string[],
@@ -70,7 +74,7 @@ export async function admitBackgroundAlerts(
   return admitted.rows.length > 0;
 }
 
-/** The delivery moments a household hears about, each once per Shipment and device. */
+/** The delivery moments alerts cover, each admitted once per Shipment and device. */
 export const shipmentMilestoneKind = z.enum([
   shipmentEventKind.enum.out_for_delivery,
   shipmentEventKind.enum.delivered,
@@ -82,11 +86,13 @@ export const SHIPMENT_MILESTONE_KEY_PREFIX = "shipment-milestone:";
 
 /**
  * Admit a push for each Shipment's newest carrier-reported milestone (out for delivery,
- * delivered, delayed) to every install with background alerts on. A milestone is admitted only
- * when its event day falls between yesterday and tomorrow and its observation was first seen in
- * the last 36 hours, so a backfill of old tracking or a future-dated scan never pushes. The per-device creation key
- * `shipment-milestone:<shipmentId>:<kind>` makes each milestone push at most once; its own batch
- * keeps it apart from result alerts. `auditId` holds the observation the milestone came from.
+ * delivered, delayed) to every install with background alerts on. `dispatchBackgroundAlerts`
+ * decides at send time what each install's owner is told, if anything. A milestone is admitted
+ * only when its event day falls between yesterday and tomorrow and its observation was first seen
+ * in the last 36 hours, so a backfill of old tracking or a future-dated scan never pushes. The
+ * per-device creation key `shipment-milestone:<shipmentId>:<kind>` makes each milestone push at
+ * most once per device; its own batch keeps it apart from result alerts. `auditId` holds the
+ * observation the milestone came from.
  */
 export async function admitShipmentMilestoneAlerts(
   db: RepositoryQueryInput,

@@ -52,6 +52,16 @@ extension EntityFilterState {
 extension FilterDescriptor: Identifiable {
     /// `columnId` is unique within one entity's filters (the compiler checks it).
     public var id: String { columnId }
+
+    /// The value a `currentMember` filter takes for the signed-in member; the server resolves it
+    /// (docs/adr/0018-current-member-filter-token.md).
+    public static let currentMemberToken = "@me"
+
+    /// Every parameter this filter writes: its wire names plus presence, match, exclude, and
+    /// subtree parameters.
+    public var parameterNames: [String] {
+        wire.names + [presenceParam, matchParam, excludeParam, subtreeParam].compactMap(\.self)
+    }
 }
 
 extension SavedView {
@@ -83,6 +93,20 @@ extension EntityDescriptor {
     public func openingFilters(savedView: SavedView?, explicit: EntityFilterState) -> EntityFilterState {
         if let savedView { return savedView.filterState }
         return explicit.isEmpty ? EntityFilterState(filters: presentation.initialFilters) : explicit
+    }
+
+    /// `filters` with this list's declared Mine filter restored and every other filter kept.
+    /// Unchanged for a list that opens on anything else (inventory's stock).
+    func reopeningOnMine(_ filters: EntityFilterState) -> EntityFilterState {
+        let opening = EntityFilterState(filters: presentation.initialFilters)
+        var next = filters
+        for filter in self.filters
+        where filter.wire.names.contains(where: {
+            opening[$0]?.contains(FilterDescriptor.currentMemberToken) == true
+        }) {
+            for name in filter.parameterNames { next.set(opening[name] ?? [], for: name) }
+        }
+        return next
     }
 }
 

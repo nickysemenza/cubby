@@ -3,6 +3,7 @@ import {
   type DashboardLocalCounts,
 } from "@cubby/schemas/dashboard";
 import { entitySummary } from "@cubby/schemas/entity-summary";
+import { CURRENT_MEMBER_FILTER } from "@cubby/schemas/values/filter";
 import { type SQL, sql } from "drizzle-orm";
 
 import {
@@ -26,6 +27,9 @@ type LocalCountEntity = keyof DashboardLocalCounts;
  * (`presentation.list.initialFilter`), so a total counts exactly what the
  * list opens on. Opening filters use column IDs; the shared compiler maps
  * those to request filter keys before validation.
+ *
+ * Mine is dropped: counts are cached once for the whole household, so they
+ * cover everyone, and a link from one opens its list with Mine cleared.
  */
 const openingFilterFor = (entity: LocalCountEntity) => {
   const listEntity = listEntities.find((candidate) => candidate === entity);
@@ -37,7 +41,9 @@ const openingFilterFor = (entity: LocalCountEntity) => {
     filters: buildFiltersFromManifest(
       generatedEntityFilterCodecs[listEntity],
       filterGetterFromColumnFilters<unknown>(
-        entitySummary[listEntity].list.initialFilter,
+        entitySummary[listEntity].list.initialFilter.filter(
+          ({ value }) => ![value].flat().includes(CURRENT_MEMBER_FILTER),
+        ),
       ),
     ),
   });

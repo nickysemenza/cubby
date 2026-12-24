@@ -1,3 +1,4 @@
+import { MINE_FILTER } from "../../filter-sentinel-fields.js";
 import { defineEntityPresentation } from "../definition.js";
 
 export const financialTransactionPresentation = defineEntityPresentation({
@@ -30,6 +31,8 @@ export const financialTransactionPresentation = defineEntityPresentation({
   },
   list: {
     rail: [{ field: "amount", sub: "transactionDate" }],
+    // Opens on Mine (docs/guide/terminology.md); clearing it shows everyone.
+    initialFilter: [{ id: "cardholderId", value: MINE_FILTER }],
     savedViews: [
       {
         id: "outstanding",

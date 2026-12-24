@@ -103,9 +103,10 @@ function parseExpenseFilters<TSearch extends object>(
  *
  * Filters are read straight off the route's URL search params through the
  * expense filter manifest — the SAME specs the ledger table syncs its column
- * filters through — so this view's totals always agree with the Ledger
- * view's, and a Trade × Cost Type matrix click here writes back to those same
- * params (switching to Ledger afterwards shows the matching rows).
+ * filters through — and a Trade × Cost Type matrix click here writes back to
+ * those same params (switching to Ledger afterwards shows the matching rows).
+ * The Ledger's opening Mine filter is not in the URL, so without a filter
+ * these totals stay household-wide.
  */
 export function ExpenseAnalyticsView() {
   const queryClient = useQueryClient();
@@ -181,6 +182,8 @@ export function ExpenseAnalyticsView() {
             : prev.includeSubProductCategories,
           // Exact month bounds supersede a relative date preset.
           date: filter.dateFrom || filter.dateTo ? undefined : prev.date,
+          // These totals cover everyone; Mine must not narrow their rows.
+          filters: "none",
           ...filter,
           view: "table" as const,
         }),
@@ -197,8 +200,9 @@ export function ExpenseAnalyticsView() {
         className="flex-wrap gap-2 rounded-well border border-hairline bg-well/60 px-3 py-2 text-xs"
       >
         <span className="text-muted-foreground">
-          Showing analytics for the active Ledger filters. For category trends
-          over time, subcategory drill-down, and period comparisons:
+          Covers everyone&apos;s expenses, narrowed by any filter you set in the
+          Ledger. For category trends over time, subcategory drill-down, and
+          period comparisons:
         </span>
         <Row gap="xs">
           <Link

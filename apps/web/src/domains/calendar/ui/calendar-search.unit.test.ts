@@ -185,6 +185,61 @@ describe("calendar scope isolation", () => {
       buildCalendarFilters(new QueryClient(), search).kindsExclude,
     ).toEqual(calendarKinds);
   });
+
+  it("defaults orders to mine, honors orders=everyone, and drops it for member filters, schedule, and locked kinds", () => {
+    const client = new QueryClient();
+    const date = { anchorDate: "2026-12-14", today: "2026-12-14" };
+
+    expect(calendarSearchSchema.parse({}).orders).toBeUndefined();
+    expect(calendarSearchSchema.parse({ orders: "everyone" }).orders).toBe(
+      "everyone",
+    );
+    expect(calendarSearchSchema.parse({ orders: "invalid" }).orders).toBe(
+      undefined,
+    );
+
+    const mineFilters = buildCalendarFilters(client, {});
+    expect(mineFilters.orders).toBe("mine");
+    expect(
+      calendarRead({ ...date, period: "month", filters: mineFilters }).input
+        .orders,
+    ).toBe("mine");
+    expect(
+      calendarRead({ ...date, period: "quarter", filters: mineFilters }).input
+        .orders,
+    ).toBe("mine");
+    expect(
+      calendarRead({ ...date, period: "schedule", filters: mineFilters }).input,
+    ).not.toHaveProperty("orders");
+    expect(
+      calendarRead({
+        ...date,
+        period: "month",
+        lockedKinds: ["spending"],
+        filters: mineFilters,
+      }).input,
+    ).not.toHaveProperty("orders");
+
+    const everyoneFilters = buildCalendarFilters(client, {
+      orders: "everyone",
+    });
+    expect(everyoneFilters.orders).toBe("everyone");
+    expect(
+      calendarRead({ ...date, period: "month", filters: everyoneFilters }).input
+        .orders,
+    ).toBe("everyone");
+
+    const memberFilters = buildCalendarFilters(client, { members: "shared" });
+    expect(memberFilters.orders).toBeUndefined();
+    expect(
+      calendarRead({ ...date, period: "month", filters: memberFilters }).input,
+    ).not.toHaveProperty("orders");
+
+    // Embedded entity calendar passes no orders field and gets no default.
+    expect(
+      calendarRead({ ...date, period: "month", lockedKinds: ["meal"] }).input,
+    ).not.toHaveProperty("orders");
+  });
 });
 
 it("keeps a late response from replacing the selected event mask", async () => {

@@ -637,6 +637,34 @@ public final class GenericEntityListModel {
         await refreshQuery()
     }
 
+    /// Ends a visit to a list the host keeps: one that opens on Mine goes back to it, so Everyone
+    /// lasts only while the list is open. Other filters, search, sort, view and grouping stay.
+    /// The other scope's rows are dropped, and `loadInitial` reads the new ones on reopening.
+    public func endVisit() {
+        guard source == nil else { return }
+        let reopened = descriptor.reopeningOnMine(filters)
+        guard reopened != filters else { return }
+        filters = reopened
+        cancelRequest()
+        resetFoldedGroups()
+        coreRows = []
+        meta = nil
+        page = 1
+        hasLoaded = false
+        phase = .idle
+        refreshError = nil
+        nextPageError = nil
+        timelineGeneration += 1
+        timeline = nil
+        timelineError = nil
+        isLoadingTimeline = false
+        searchModel?.setLoader(
+            Self.searchLoader(
+                descriptor: descriptor, client: client, filters: filters,
+                pageSize: pageSize, sort: sort, resultMembership: resultMembership),
+            discardingRows: true)
+    }
+
     /// Keeps filters intact while selecting known matches or unresolved candidates.
     public func apply(resultMembership newMembership: ListResultMembership) async {
         guard canSelectResultMembership, newMembership != resultMembership,

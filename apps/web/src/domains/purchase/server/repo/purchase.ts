@@ -150,6 +150,7 @@ import {
   resolveMemberAssignee,
   resolveMemberAssignees,
 } from "~/domains/ledger-party/server/repo/ledger-party-reference";
+import { recordPartyField } from "~/domains/ledger-party/server/repo/record-party";
 import { dismissNeedsYouForRecord } from "~/domains/needs-you/server/repo/needs-you";
 import { syncChangedEffectivePrices } from "~/domains/product/server/repo/price-sync";
 import { loadEffectiveProductPricesById } from "~/domains/product/server/repo/pricing";
@@ -188,12 +189,8 @@ import {
   type ProductPill,
   type ShipmentPill,
 } from "~/domains/purchase/server/repo/purchase-product-pills";
+import { purchasePurchasersSql } from "~/domains/purchase/server/repo/purchase-purchaser";
 import {
-  purchasePurchasersSql,
-  purchasePurchaserSql,
-} from "~/domains/purchase/server/repo/purchase-purchaser";
-import {
-  purchasePurchaserStoredOrLiveSetSql,
   purchaseSnapshotOrLiveSql,
   refreshPurchaseReadSnapshots,
   WAIVED_RECONCILIATION_SENTINEL,
@@ -1346,14 +1343,7 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
       ),
       projection: "binding",
     },
-    effectivePurchaser: {
-      value: purchaseSnapshotOrLiveSql(
-        purchaseId,
-        sql`(SELECT lp.shortcode FROM "LedgerParty" lp WHERE lp.id = prs."effectivePurchaserId" AND ${notDeleted("lp")})`,
-        purchasePurchaserSql,
-      ),
-      set: purchasePurchaserStoredOrLiveSetSql,
-    },
+    effectivePurchaser: recordPartyField("purchase", purchaseId),
   },
   read: {
     search: purchaseSearch,

@@ -10,6 +10,7 @@
  * input schemas never see them. Nullable Exclude keys explicitly accept
  * FILTER_NONE to negate the same missing-value predicate.
  */
+import { CURRENT_MEMBER_FILTER } from "@cubby/schemas/values/filter";
 import { humanize } from "@cubby/schemas/values/text-case";
 
 /** One label rule for compiled field facts and ad-hoc filter adapters. */
@@ -36,6 +37,9 @@ export const filterFieldLabel = (spec: {
 
 export const FILTER_ANY = "__any__";
 export const FILTER_NONE = "__none__";
+/** "Mine" as a nullable Ledger Party filter's value: the signed-in member's
+ * records, and those nobody is known to own. */
+export const MINE_FILTER = [CURRENT_MEMBER_FILTER, FILTER_NONE];
 export const FILTER_ALL = "__all__";
 /** A hierarchical reference's "Include sub-…" toggle switched off. */
 export const FILTER_EXACT = "__exact__";

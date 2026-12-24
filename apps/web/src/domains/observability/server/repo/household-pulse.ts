@@ -81,7 +81,7 @@ function describe(data: Pulse, quiet: boolean, now: number) {
       (source) => source.status === "quiet" && source.key === "bank",
     ) ?? data.sourceHeartbeats.find((source) => source.status === "quiet");
   const bank = data.sourceHeartbeats.find((source) => source.key === "bank");
-  const n = data.arriving.length;
+  const n = data.arriving.filter((arrival) => arrival.mine).length;
   const questionStatus =
     data.pausedWorkCount === null
       ? "Question count unavailable"
@@ -152,7 +152,7 @@ export async function readHouseholdPulse(
         readVitals(db, now),
       ]);
       const [arriving, photoRun] = await Promise.all([
-        readArrivals(db, member.id, now),
+        readArrivals(db, member.party, now),
         readLatestPhoto(db, facts.photo),
       ]);
       const [items, needsYouCount] = await Promise.all([

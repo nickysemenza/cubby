@@ -1002,6 +1002,8 @@ const { definition, readSchemas } = defineEntityModel({
         "recipes-eaten":
           "Reachable through the Meals table on this page; the recipe rollup is three joins deep.",
       },
+      // Attributed to the party, not bought by them (`purchaserId`).
+      relationFilterOverrides: { expenses: { descriptor: "ledgerPartyId" } },
       sections: [
         {
           kind: "fields",

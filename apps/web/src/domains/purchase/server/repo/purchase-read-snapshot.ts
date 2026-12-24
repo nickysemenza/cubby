@@ -8,6 +8,7 @@ import {
   purchaseSettlementKinds,
 } from "@cubby/schemas/financial-transaction";
 import { parseEntityId } from "@cubby/schemas/identifiers";
+import { ledgerPartyKind } from "@cubby/schemas/ledger-party-fields";
 import {
   purchaseReconciliation,
   RECONCILIATION_TOLERANCE,
@@ -607,10 +608,19 @@ export const purchasePurchaserStoredOrLiveSetSql = sql`
   SELECT prs."purchaseId" AS id, lp.shortcode AS value
   FROM "PurchaseReadSnapshot" prs
   JOIN "LedgerParty" lp ON lp.id = prs."effectivePurchaserId" AND ${notDeleted("lp")}
+    AND lp.kind = ${ledgerPartyKind.enum.member}
   WHERE prs."effectivePurchaserId" IS NOT NULL
     AND prs."purchaseId" NOT IN (SELECT id FROM dirty_ids)
   UNION ALL
   SELECT purchaser.id, purchaser.value
   FROM (${purchasePurchasersSql(sql`${purchaseRowSql(sql`p`)} FROM "Purchase" p WHERE p.id IN (SELECT id FROM dirty_ids)`)}) purchaser
   WHERE EXISTS (SELECT 1 FROM dirty_ids) AND purchaser.value IS NOT NULL
+`;
+
+/** `(id, value)`: each `table` row's Purchase's effective purchaser, from the same set. */
+export const purchasePurchaserRecordSetSql = (table: "Expense" | "Shipment") =>
+  sql`
+  SELECT record.id, purchaser.value
+  FROM (${purchasePurchaserStoredOrLiveSetSql}) purchaser
+  JOIN ${sql.identifier(table)} record ON record."purchaseId" = purchaser.id
 `;

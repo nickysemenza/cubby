@@ -61,6 +61,10 @@ function calendarRead({
     members: filters?.members,
     membersExclude: filters?.membersExclude,
   };
+  const orders =
+    !lockedKinds && !members.members && !members.membersExclude
+      ? filters?.orders
+      : undefined;
   if (period === "schedule") {
     // Schedule's server read evaluates its two sources against the same
     // kind sides, so a Show filter naming neither is an empty Schedule.
@@ -100,6 +104,7 @@ function calendarRead({
       filters: filters?.filters,
       ...kinds,
       ...members,
+      ...(orders ? { orders } : {}),
       ...(includesEvents && {
         calendars: filters?.calendars,
         calendarsExclude: filters?.calendarsExclude,

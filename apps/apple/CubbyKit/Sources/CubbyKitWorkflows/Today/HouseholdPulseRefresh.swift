@@ -4,8 +4,12 @@ import Foundation
 extension HouseholdPulseSnapshot {
     /// `nil` for a cold night snapshot: between 23:00 and 07:00 Pacific the server serves only
     /// what it retained and answers `data == nil` when it retained nothing.
+    ///
+    /// Keeps only the member's own deliveries (`mine`, the server's call): the widget and the
+    /// Live Activity show on a Lock Screen and have no switch to Everyone.
     public init?(_ pulse: HouseholdPulse, readAt now: Date) {
         guard let data = pulse.data else { return nil }
+        let arriving = data.arriving.filter(\.mine)
         let tone: Tone =
             switch data.statusTone {
             case .ok, .unrecognized: .ok
@@ -16,8 +20,8 @@ extension HouseholdPulseSnapshot {
             caughtUpSentence: data.caughtUpSentence,
             statusTone: tone,
             needsYouCount: data.needsYouCount,
-            arrivingCount: data.arriving.count,
-            deliveries: data.arriving.map(Delivery.init),
+            arrivingCount: arriving.count,
+            deliveries: arriving.map(Delivery.init),
             quietHoursActive: pulse.meta.quietHoursActive,
             quietHoursUntil: pulse.meta.quietHoursUntil,
             updatedAt: pulse.meta.computedAt ?? now)

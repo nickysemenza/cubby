@@ -9,6 +9,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 
+import { recordPartyField } from "~/domains/ledger-party/server/repo/record-party";
 import { type ProductPill } from "~/domains/purchase/server/repo/purchase-product-pills";
 import {
   AUTO_PLACEHOLDER_PATTERN,
@@ -137,6 +138,7 @@ FROM (SELECT
 export const shipmentScaffold = listScaffold("shipment", shipment, {
   readSchema: shipmentRepositoryReadSchema,
   derived: {
+    purchaserId: recordPartyField("shipment", sql`${shipment.id}`),
     vendorId: shipmentSeller.value<string>((v) => v.shortcode),
     merchantGroupId: {
       sql: shipmentMerchantGroupKeySql,

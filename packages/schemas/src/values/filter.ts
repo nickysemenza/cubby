@@ -203,3 +203,14 @@ export const describeNumberRangeBounds = (
   if (min !== undefined && max !== undefined) return `${min} to ${max}`;
   return min === undefined ? `at most ${max}` : `at least ${min}`;
 };
+
+/**
+ * Which orders a read starts on. `mine` is what the signed-in member bought
+ * plus anything whose purchaser is unknown; `everyone` is the household.
+ */
+export const ORDER_SCOPES = ["mine", "everyone"] as const;
+export type OrderScope = (typeof ORDER_SCOPES)[number];
+export const ORDER_SCOPE_LABELS = {
+  mine: "Mine",
+  everyone: "Everyone",
+} as const satisfies Record<OrderScope, string>;

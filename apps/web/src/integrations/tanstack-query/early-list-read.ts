@@ -48,11 +48,14 @@ export const EARLY_LIST_READS = {
   "/purchases": {
     operation: "entity.list",
     input: {
-      filters: {},
+      filters: {
+        purchaserId: ["@me"],
+        purchaserIdPresenceFilter: "none",
+      },
       sort: [{ orderBy: "date", direction: "desc" }],
       pagination: { pageIndex: 0, pageSize: 100 },
       groupBy: [{ key: "phase" }],
-      includeCount: false,
+      includeCount: true,
       fields: [
         "bookingCoverage",
         "dataQuality",

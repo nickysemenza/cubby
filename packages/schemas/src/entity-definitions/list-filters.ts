@@ -615,7 +615,7 @@ export const compileFilterCodec = (
  * default.
  */
 export const FILTERS_KEY = "filters";
-export const FILTERS_CLEARED = "none";
+const FILTERS_CLEARED = "none";
 
 /**
  * The column filters a list opens with: the URL's own when it names any, else
@@ -631,6 +631,15 @@ export const resolveOpeningFilters = <TSearch extends NonNullable<unknown>>(
     ? urlFilters
     : initialFilter;
 };
+
+/** What `FILTERS_KEY` says for a list showing `filters`: only a cleared default is written. */
+export const clearedFiltersParam = (
+  filters: readonly unknown[],
+  initialFilter: readonly unknown[],
+) =>
+  initialFilter.length > 0 && filters.length === 0
+    ? FILTERS_CLEARED
+    : undefined;
 
 /** Column-filter state → search params. Absent keys mean "not filtered". */
 export function encodeFilters(

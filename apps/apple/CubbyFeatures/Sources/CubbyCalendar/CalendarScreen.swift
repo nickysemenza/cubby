@@ -176,7 +176,7 @@ private struct CalendarContent: View {
                         CalendarPeriodMenu(model: model, periods: periods, onPeriod: { show(period: $0) })
                     }
                     if model.lockedKinds == nil {
-                        ToolbarItem(placement: .topBarTrailing) { CalendarKindsMenu(model: model) }
+                        ToolbarItem(placement: .topBarTrailing) { CalendarFilterMenu(model: model) }
                     }
                     if model.supportsGoogleCalendars {
                         ToolbarItem(placement: .topBarTrailing) {
@@ -204,6 +204,10 @@ private struct CalendarContent: View {
             }
         }
         .onAppear { gridFocused = true }
+        .onDisappear {
+            // An iPad tab keeps this view when another tab shows; the next visit starts on Mine.
+            if case .section = host { model.orders = .mine }
+        }
     }
 
     // MARK: Period bodies
@@ -524,7 +528,7 @@ private struct CalendarHeader: View {
     @ViewBuilder
     private var tools: some View {
         HStack(spacing: CubbyTokens.Space.xs) {
-            if model.lockedKinds == nil { CalendarKindsMenu(model: model) }
+            if model.lockedKinds == nil { CalendarFilterMenu(model: model) }
             if model.supportsGoogleCalendars {
                 GoogleCalendarsMenu(model: model, showsYearLayout: isRegular && model.period == .year)
             }
@@ -562,12 +566,16 @@ private struct CalendarStepper: View {
     }
 }
 
-/// Which kinds show: one toggle per kind, and Show All once any is hidden.
-private struct CalendarKindsMenu: View {
+/// Whose orders and which kinds show: Mine or Everyone, one toggle per kind, and Show All once
+/// any is hidden.
+private struct CalendarFilterMenu: View {
     @Bindable var model: CalendarModel
 
     var body: some View {
         Menu {
+            if model.supportsOrderScope {
+                OrderScopePicker(selection: $model.orders, style: .menu)
+            }
             ForEach(CalendarEntryKind.allCases, id: \.self) { kind in
                 Toggle(
                     isOn: Binding(
@@ -589,12 +597,13 @@ private struct CalendarKindsMenu: View {
             }
         } label: {
             Label(
-                "Kinds",
+                "Filter",
                 icon: .filter
             ).symbolVariant(model.hiddenKinds.isEmpty ? .none : .fill)
         }
         .labelStyle(.iconOnly)
-        .help("Choose which kinds show")
+        .help("Choose whose orders and which kinds show")
+        .accessibilityValue(model.supportsOrderScope ? model.orders.label : "")
         .frame(minWidth: CubbyTokens.touchTarget, minHeight: CubbyTokens.touchTarget)
     }
 }

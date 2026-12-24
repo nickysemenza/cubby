@@ -45,6 +45,9 @@ public final class CalendarModel {
     public private(set) var googleCalendars: [GoogleCalendarSource] = []
     public var hiddenCalendarIDs: Set<String> = []
     public var hideRecurring = false
+    /// Whose purchases, expenses and shipments a read includes. Opens on the member's own and
+    /// lasts as long as the screen: nothing stores it.
+    public var orders: OrderScope
     public var yearLayout: YearLayout = .weeks
     public private(set) var isSyncingGoogle = false
     public private(set) var googleSyncError: String?
@@ -58,6 +61,10 @@ public final class CalendarModel {
         }
     }
 
+    /// A calendar locked to a list's kinds shows whatever that list's filters match, so it has no
+    /// scope of its own.
+    public var supportsOrderScope: Bool { lockedKinds == nil && narrow == nil }
+
     public var supportsGoogleCalendars: Bool { lockedKinds?.contains(.event) ?? true }
 
     public struct WindowKey: Hashable, Sendable {
@@ -65,23 +72,28 @@ public final class CalendarModel {
         let excludedCalendarIDs: [String]
         let includeTimed: Bool
         let includeRecurring: Bool
+        let orders: OrderScope
 
         func withRange(_ range: DayRange) -> Self {
             Self(
                 range: range, excludedCalendarIDs: excludedCalendarIDs, includeTimed: includeTimed,
-                includeRecurring: includeRecurring)
+                includeRecurring: includeRecurring, orders: orders)
         }
     }
 
     public var windowKey: WindowKey {
         WindowKey(
             range: range.visible, excludedCalendarIDs: hiddenCalendarIDs.sorted(),
-            includeTimed: showTimed, includeRecurring: !hideRecurring)
+            includeTimed: showTimed, includeRecurring: !hideRecurring,
+            orders: supportsOrderScope ? orders : .everyone)
     }
 
     public var selectedDay: EpochDay?
     public private(set) var phase: Phase = .loading
     public private(set) var window: CalendarWindow?
+    /// What `window` was read for, so a failed read never leaves another scope's or period's
+    /// records standing in for it.
+    private var shownKey: WindowKey?
 
     private let client: CubbyClient
     private let narrow: Narrow?
@@ -100,6 +112,7 @@ public final class CalendarModel {
     public init(
         client: CubbyClient, period: CalendarViewPeriod = .month, anchor: EpochDay? = nil,
         lockedKinds: Set<CalendarEntryKind>? = nil, narrow: Narrow? = nil,
+        orders: OrderScope = .mine,
         householdDay: @escaping () -> EpochDay = { CalendarDays.householdToday() }
     ) {
         let today = householdDay()
@@ -110,6 +123,7 @@ public final class CalendarModel {
         self.anchor = anchor ?? today
         self.lockedKinds = lockedKinds
         self.narrow = narrow
+        self.orders = orders
     }
 
     public var range: CalendarPeriodRange { CalendarPeriodMath.range(anchor: anchor, period: period) }
@@ -183,6 +197,7 @@ public final class CalendarModel {
         let held = cache[wanted]
         if let held {
             window = held.window
+            shownKey = wanted
             phase = .ready
         } else {
             phase = .loading
@@ -192,12 +207,16 @@ public final class CalendarModel {
                 let read = try await fetch(wanted)
                 guard token == generation, wanted == windowKey else { return }
                 window = read
+                shownKey = wanted
                 phase = .ready
             } catch  where error.isCancellation {
                 return
             } catch {
                 guard token == generation, wanted == windowKey else { return }
-                if held == nil { phase = .failed(error.userMessage) }
+                if held == nil {
+                    if shownKey != wanted { window = nil }
+                    phase = .failed(error.userMessage)
+                }
                 return
             }
         }
@@ -302,7 +321,8 @@ public final class CalendarModel {
             let response = try await client.calendarRange(
                 key.range, kinds: kinds, rollForwardTo: rollTo,
                 calendarsExclude: key.excludedCalendarIDs.isEmpty ? nil : key.excludedCalendarIDs,
-                includeTimed: key.includeTimed, includeRecurring: key.includeRecurring)
+                includeTimed: key.includeTimed, includeRecurring: key.includeRecurring,
+                orders: key.orders)
             let read = CalendarWindow(range: key.range, response: response)
             return try await narrow?(read) ?? read
         }

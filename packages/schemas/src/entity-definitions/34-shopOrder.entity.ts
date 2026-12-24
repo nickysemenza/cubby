@@ -1,3 +1,4 @@
+import { CURRENT_MEMBER_FILTER } from "@cubby/schemas/values/filter";
 import { z } from "zod";
 import { dateTime } from "../codec";
 import { shortcodeSchema } from "../identifier-fields";
@@ -130,6 +131,9 @@ const { definition, readSchemas } = defineEntityModel({
       description: "Sync a connected Shop account to see its orders.",
     },
     list: {
+      // Opens on Mine (docs/guide/terminology.md). A Shop order
+      // always names a member, so there is no unknown to include.
+      initialFilter: [{ id: "ledgerPartyId", value: [CURRENT_MEMBER_FILTER] }],
       savedViews: [
         {
           id: "shopify-orders",

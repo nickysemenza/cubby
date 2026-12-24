@@ -13,6 +13,7 @@ import {
   EMAIL_SHIPMENT_QUALITY_INPUTS,
 } from "./email-relationship-inputs";
 import type { ColorToken, EnumIcon } from "@cubby/schemas/values/enum-palette";
+import { CURRENT_MEMBER_FILTER } from "@cubby/schemas/values/filter";
 import { z } from "zod";
 import { dateTime } from "../codec";
 import {
@@ -449,6 +450,9 @@ const { definition, readSchemas } = defineEntityModel({
     list: {
       primarySearch: { key: "q", placeholder: "Search sender or subject..." },
       rail: [{ field: "receivedAt" }],
+      // Opens on Mine (docs/guide/terminology.md). An Email
+      // always names a member, so there is no unknown to include.
+      initialFilter: [{ id: "ledgerPartyId", value: [CURRENT_MEMBER_FILTER] }],
       views: ["table"],
       links: [{ label: "Order coverage", path: "/system/sources" }],
       savedViews: [

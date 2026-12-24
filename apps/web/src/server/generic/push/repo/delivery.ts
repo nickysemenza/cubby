@@ -1,5 +1,5 @@
 import { devicePushRegistration } from "@cubby/schemas/device-fields";
-import { entitySchema, type Entity } from "@cubby/schemas/entity";
+import { entityRefKey, entitySchema, type Entity } from "@cubby/schemas/entity";
 import {
   backgroundResultAlertPolicies,
   entityRoster,
@@ -7,8 +7,10 @@ import {
 import type { ProvenanceJson as KernelJson } from "@cubby/schemas/field-provenance";
 import {
   parseEntityId,
+  parseShortcodeFor,
   userId,
   type DeviceInstallId,
+  type LedgerPartyShortcode,
 } from "@cubby/schemas/identifiers";
 import { shipmentTimeBasis } from "@cubby/schemas/shipment-evidence";
 import { APPLE_APP_IDENTITIES } from "@cubby/schemas/values/apple-app-identity";
@@ -33,6 +35,7 @@ import {
   deviceInstall,
   ledgerParty,
 } from "~/server/db/schema";
+import { loadRecordPartyHooks } from "~/server/entity-kernel/plugins";
 import { resolveEntityDisplayCovers } from "~/server/entity-kernel/repo/entity-display-image";
 import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
 import {
@@ -97,7 +100,7 @@ async function livePushInstall(db: Database, id: DeviceInstallId) {
   if (!parsed.success) return null;
   const registration = parsed.data;
   const [owner] = await getDb(db)
-    .select({ id: ledgerParty.id })
+    .select({ shortcode: ledgerParty.shortcode })
     .from(ledgerParty)
     .where(
       and(
@@ -116,7 +119,13 @@ async function livePushInstall(db: Database, id: DeviceInstallId) {
         sql`${session.expiresAt} > now()`,
       ),
     );
-  return owner && login ? { row, registration } : null;
+  return owner && login
+    ? {
+        row,
+        registration,
+        member: parseShortcodeFor("ledgerParty", owner.shortcode),
+      }
+    : null;
 }
 
 export async function sendDeviceAlert(
@@ -191,10 +200,23 @@ export async function sendDeviceAlert(
   return { accepted, error, registration: registration.generation };
 }
 
+/**
+ * One digest of the batch's receipts that are `member`'s or nobody's known; the
+ * rest are never counted or named. Null when none is left to tell.
+ */
 async function resultContent(
   db: Database,
-  receipts: readonly { entityKind: Entity; entityId: string }[],
+  batch: readonly { entityKind: Entity; entityId: string }[],
+  member: LedgerPartyShortcode,
 ) {
+  const { isMine, loadRecordParties } = await loadRecordPartyHooks();
+  const parties = await loadRecordParties(db, batch);
+  const receipts = batch.filter((receipt) =>
+    isMine(
+      parties.get(entityRefKey(receipt.entityKind, receipt.entityId)),
+      member,
+    ),
+  );
   const groups = new Map<
     string,
     {
@@ -307,12 +329,44 @@ const MILESTONE_TITLE = {
 } as const;
 
 /**
- * One Shipment milestone's alert: what the box holds, an ETA for a delay, and, once delivered
- * with stock-tracked lines not yet on a shelf, the Receive into Inventory category whose action
- * opens the Shipment. Every milestone of one Shipment collapses onto the same notification.
- * Undefined content means the Shipment is gone; the delivery is then settled without a push.
+ * What a member hears when someone else's package lands: whose it is and nothing
+ * about it. It omits `backgroundResults`, whose tap opens the list of handled work when no
+ * entity is named; without it the app acts on nothing, so a tap only opens the app.
  */
-async function shipmentMilestoneContent(db: Database, creationKey: string) {
+async function othersDeliveredContent(
+  db: Database,
+  party: LedgerPartyShortcode,
+) {
+  const [buyer] = await getDb(db)
+    .select({ name: ledgerParty.name })
+    .from(ledgerParty)
+    .where(and(eq(ledgerParty.shortcode, party), notDeleted(ledgerParty)));
+  const firstName = buyer?.name.trim().split(/\s+/u)[0];
+  if (!firstName) return null;
+  return {
+    aps: {
+      alert: {
+        title: MILESTONE_TITLE.delivered,
+        body: `A package for ${firstName} was delivered`,
+      },
+      sound: "default",
+    },
+  };
+}
+
+/**
+ * One Shipment milestone's alert for `member`: what the box holds, an ETA for a delay, and, once
+ * delivered with stock-tracked lines not yet on a shelf, the Receive into Inventory category whose
+ * action opens the Shipment. Every milestone of one Shipment collapses onto the same notification.
+ * Someone else's Shipment tells only that it was delivered, under the batch's opaque collapse id.
+ * Null means there is nothing to tell (the Shipment is gone, or its milestone is someone
+ * else's); the delivery is then settled without a push.
+ */
+async function shipmentMilestoneContent(
+  db: Database,
+  creationKey: string,
+  member: LedgerPartyShortcode,
+) {
   const [shipmentId, rawKind] = creationKey
     .slice(SHIPMENT_MILESTONE_KEY_PREFIX.length)
     .split(":");
@@ -344,6 +398,17 @@ async function shipmentMilestoneContent(db: Database, creationKey: string) {
     WHERE s.id = ${id.data}::uuid AND ${notDeleted("s")}`);
   const [row] = z.array(milestoneRow).parse(result.rows);
   if (!row) return null;
+  const { isMine, loadRecordParties } = await loadRecordPartyHooks();
+  const party = (
+    await loadRecordParties(db, [{ entityKind: "shipment", entityId: id.data }])
+  ).get(entityRefKey("shipment", id.data));
+  if (party && !isMine(party, member)) {
+    const content =
+      kind.data === "delivered"
+        ? await othersDeliveredContent(db, party)
+        : null;
+    return content && { collapseId: null, content };
+  }
   const what =
     row.topItem && row.itemCount > 1
       ? `${row.topItem} + ${row.itemCount - 1} more`
@@ -382,8 +447,11 @@ async function shipmentMilestoneContent(db: Database, creationKey: string) {
 
 /**
  * Frozen batch membership and a fenced lease survive a crash before or after
- * APNs acceptance. Returns when the next claim or retry falls due, which the
- * delivery offers with the kernel's next deadline.
+ * APNs acceptance. Admission offers every install each record, because the
+ * purchaser is often learned after the record is written; whose it is gets
+ * decided here, on each attempt, so a retry uses the newest answer over the
+ * same batch. `db` must be the strong database. Returns when the next claim or
+ * retry falls due, which the delivery offers with the kernel's next deadline.
  */
 export async function dispatchBackgroundAlerts(
   db: Database,
@@ -418,11 +486,13 @@ export async function dispatchBackgroundAlerts(
     if (!first) break;
     const current = await livePushInstall(db, first.deviceId);
     // A milestone is admitted in a batch of its own; it never rides with result receipts.
-    const milestone = first.creationKey.startsWith(
+    const isMilestone = first.creationKey.startsWith(
       SHIPMENT_MILESTONE_KEY_PREFIX,
-    )
-      ? await shipmentMilestoneContent(db, first.creationKey)
-      : undefined;
+    );
+    const milestone =
+      current && isMilestone
+        ? await shipmentMilestoneContent(db, first.creationKey, current.member)
+        : null;
     const receipts = await getDb(db)
       .select({ entityKind: auditLog.entityKind, entityId: auditLog.entityId })
       .from(auditLog)
@@ -434,7 +504,7 @@ export async function dispatchBackgroundAlerts(
       );
     const content = !current
       ? null
-      : milestone !== undefined
+      : isMilestone
         ? (milestone?.content ?? null)
         : await resultContent(
             db,
@@ -442,6 +512,7 @@ export async function dispatchBackgroundAlerts(
               ...r,
               entityKind: entitySchema.parse(r.entityKind),
             })),
+            current.member,
           );
     const outcome = content
       ? await sendDeviceAlert(

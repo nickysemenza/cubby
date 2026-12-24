@@ -49,6 +49,7 @@ import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import {
   type ExpenseId,
+  type LedgerPartyShortcode,
   parseEntityId,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
@@ -93,6 +94,11 @@ import {
   plantingScaffold,
   readPlantingsByIds,
 } from "~/domains/garden/server/repo/garden";
+import {
+  isMine,
+  isMineSql,
+  recordPartySql,
+} from "~/domains/ledger-party/server/repo/record-party";
 import { mealScaffold } from "~/domains/meal/server/repo/crud";
 import { outingScaffold } from "~/domains/outing/server/repo/outing";
 import { projectScaffold } from "~/domains/project/server/repo/lookup";
@@ -125,6 +131,7 @@ import {
   product,
   productCategory,
   project,
+  purchase,
   shipment,
   spendingCategory,
   task,
@@ -335,22 +342,42 @@ const loadCalendarTasks = async <S extends z.ZodObject>(
   };
 };
 
+type ExpenseOrderAttribution = {
+  hasPurchase: boolean;
+  purchaserId: LedgerPartyShortcode | null;
+};
+
 const loadCalendarExpenses = async <S extends z.ZodObject>(
   db: Database,
   input: CalendarRangeInput,
   endInclusive: string,
   read: SourceRead<S>,
+  mineMember: LedgerPartyShortcode | null,
 ) => {
   if (!calendarSourceMatches("spending", input))
-    return { rows: [] as z.output<S>[], fieldReads: undefined };
+    return {
+      rows: [] as z.output<S>[],
+      fieldReads: undefined,
+      attributionByCode: new Map<string, ExpenseOrderAttribution>(),
+    };
   const condition = await calendarSourceWhere(db, input, "spending");
+  const memberFilter = hasMemberFilter(input);
   const codes = await getDb(db)
-    .select({ code: expense.shortcode })
+    .select({
+      code: expense.shortcode,
+      hasPurchase: sql<boolean>`${expense.purchaseId} IS NOT NULL`,
+      party: memberFilter
+        ? sql<LedgerPartyShortcode | null>`CASE WHEN ${expense.purchaseId} IS NOT NULL THEN ${recordPartySql("expense", sql`${expense.id}`)} END`
+        : sql<LedgerPartyShortcode | null>`NULL`,
+    })
     .from(expense)
     .where(
       and(
         condition,
         or(isNull(expense.purchaseId), eq(expense.future, true)),
+        ...(mineMember
+          ? [isMineSql("expense", sql`${expense.id}`, mineMember)]
+          : []),
         sql`NOT (coalesce(${expense.cost}, 0) = 0 AND coalesce(${expense.productQuantity}, 0) < 0)`,
         isNotNull(expense[calendarSources.spending.dates[0]]),
         gte(expense[calendarSources.spending.dates[0]], input.startDate),
@@ -358,6 +385,12 @@ const loadCalendarExpenses = async <S extends z.ZodObject>(
       ),
     )
     .orderBy(asc(expense.date), asc(expense.name));
+  const attributionByCode = new Map<string, ExpenseOrderAttribution>(
+    codes.map((row) => [
+      row.code,
+      { hasPurchase: row.hasPurchase, purchaserId: row.party ?? null },
+    ]),
+  );
   const loaded = await expenseScaffold.get(
     db,
     codes.map((row) => row.code),
@@ -368,14 +401,20 @@ const loadCalendarExpenses = async <S extends z.ZodObject>(
   return {
     rows: loaded.data.map((row) => read.schema.parse(row)),
     fieldReads: loaded.fieldReads,
+    attributionByCode,
   };
 };
 
 const loadCalendarPurchaseItems = async (
   db: Database,
   input: CalendarRangeInput,
-): Promise<RawCalendarItem[]> => {
-  if (!calendarSourceMatches("spending", input)) return [];
+  mineMember: LedgerPartyShortcode | null,
+): Promise<{
+  items: RawCalendarItem[];
+  partiesByCode: Map<string, LedgerPartyShortcode | null>;
+}> => {
+  if (!calendarSourceMatches("spending", input))
+    return { items: [], partiesByCode: new Map() };
   const filters = input.filters?.spending;
   const hasFilters =
     filters &&
@@ -389,18 +428,43 @@ const loadCalendarPurchaseItems = async (
       ? await calendarSourceWhere(db, input, "spending")
       : undefined,
   });
-  return events
-    .filter(
-      (event) =>
-        !(
-          event.lines.length > 0 &&
-          event.lines.every(
-            ({ line }) =>
-              (line.cost ?? 0) === 0 && (line.productQuantity ?? 0) < 0,
-          )
-        ),
-    )
-    .map((event) => ({
+  const nonDiscard = events.filter(
+    (event) =>
+      !(
+        event.lines.length > 0 &&
+        event.lines.every(
+          ({ line }) =>
+            (line.cost ?? 0) === 0 && (line.productQuantity ?? 0) < 0,
+        )
+      ),
+  );
+  const purchaseCodes = [
+    ...new Set(nonDiscard.map((event) => event.purchase.id)),
+  ];
+  const partiesByCode = new Map<string, LedgerPartyShortcode | null>();
+  if (
+    purchaseCodes.length > 0 &&
+    (mineMember !== null || hasMemberFilter(input))
+  ) {
+    const partyRows = await getDb(db)
+      .select({
+        shortcode: purchase.shortcode,
+        party: recordPartySql("purchase", sql`${purchase.id}`),
+      })
+      .from(purchase)
+      .where(
+        and(inArray(purchase.shortcode, purchaseCodes), notDeleted(purchase)),
+      );
+    for (const row of partyRows) partiesByCode.set(row.shortcode, row.party);
+  }
+  const visible = mineMember
+    ? nonDiscard.filter((event) =>
+        isMine(partiesByCode.get(event.purchase.id), mineMember),
+      )
+    : nonDiscard;
+  return {
+    partiesByCode,
+    items: visible.map((event) => ({
       kind: purchaseScaffold.entity,
       id: event.purchase.id,
       title: event.purchase.vendorName ?? event.purchase.title,
@@ -429,7 +493,8 @@ const loadCalendarPurchaseItems = async (
         productImage: null,
       })),
       displayImages: [],
-    }));
+    })),
+  };
 };
 
 const loadCalendarProjects = async (
@@ -842,11 +907,13 @@ const spendingParties = (
 type CalendarMemberFacts = {
   kind: CalendarItemKind;
   id: string;
-  /** Spending only: the parties its lines name. */
+  /** Standalone expenses only: the parties the line names. */
   partyIds?: readonly string[];
-  /** Purchases and shipments: who bought it. */
+  /** Purchases, shipments and purchase-backed expenses: who bought it. */
   purchaserId?: string | null;
-  /** Events only: members of the calendars it is on. */
+  /** Whether an expense belongs to a purchase (purchaser decides, not beneficiaries). */
+  hasPurchase?: boolean;
+  /** Outings and Google events: their members. */
   memberIds?: readonly string[];
 };
 
@@ -860,14 +927,13 @@ type CalendarMemberLookup = {
 /**
  * Who a record belongs to for the member filter, one rule for every read:
  * meals by the people who ate, tasks by assignee, projects by assignee,
- * shipments by purchaser, spending by its lines' parties. A purchase names
- * its household parties, else no one when its lines name only outsiders,
- * else its purchaser. Plantings belong to the household.
+ * purchases, shipments and purchase-backed expenses by who bought them
+ * (Shared when unknown), standalone expenses by their named parties, outings
+ * and Google events by their members. Plantings belong to the household.
  */
 const calendarMemberIds = (
   item: CalendarMemberFacts,
   lookup: CalendarMemberLookup,
-  householdSet: ReadonlySet<string>,
 ): readonly string[] => {
   switch (item.kind) {
     case "meal":
@@ -880,17 +946,15 @@ const calendarMemberIds = (
       return lookup.projectMembers.get(item.id) ?? [];
     case "planting":
       return [];
+    case "purchase":
     case "shipment":
       return item.purchaserId ? [item.purchaserId] : [];
     case "expense":
-      return item.partyIds ?? [];
-    case "purchase": {
-      const parties = item.partyIds ?? [];
-      const individual = parties.filter((id) => householdSet.has(id));
-      if (individual.length > 0) return individual;
-      if (parties.length > 0) return [];
-      return item.purchaserId ? [item.purchaserId] : [];
-    }
+      return item.hasPurchase
+        ? item.purchaserId
+          ? [item.purchaserId]
+          : []
+        : (item.partyIds ?? []);
     // Google events never come from the entity read (see
     // `loadCalendarEventItems`); the case keeps the switch exhaustive.
     case "outing":
@@ -905,17 +969,15 @@ const filterCalendarMembers = <T>(
   input: CalendarRangeInput,
   lookup: CalendarMemberLookup,
   facts: (item: T) => CalendarMemberFacts,
-): T[] => {
-  const householdSet = new Set(lookup.household);
-  return items.filter((item) =>
+): T[] =>
+  items.filter((item) =>
     matchesCalendarMembers(
-      calendarMemberIds(facts(item), lookup, householdSet),
+      calendarMemberIds(facts(item), lookup),
       lookup.household,
       input.members,
       input.membersExclude,
     ),
   );
-};
 
 /** Lines, category allocations and beneficiary envelopes of the range's spending lines. */
 const loadSpendingContext = async (
@@ -1110,12 +1172,22 @@ const loadProjectAssigneeShortcodes = async (
 const hasMemberFilter = (input: CalendarRangeInput) =>
   Boolean(input.members?.length || input.membersExclude?.length);
 
+/** Active `orders: "mine"` member, or null when everyone shows (including when
+ * a member filter replaces `orders` or the login has no linked member). */
+const effectiveOrderMember = (
+  input: CalendarRangeInput,
+  member?: LedgerPartyShortcode | null,
+): LedgerPartyShortcode | null =>
+  !hasMemberFilter(input) && input.orders === "mine" ? (member ?? null) : null;
+
 type CalendarReadOptions = {
   /** Late cohorts contain only tasks and planned expenses. */
   lateOnly?: boolean;
   page?: CalendarPage;
   /** Stops the read between stages once the caller has gone. */
   signal?: AbortSignal;
+  /** Signed-in member shortcode, used only when `orders: "mine"` is active. */
+  member?: LedgerPartyShortcode | null;
 };
 
 /**
@@ -1139,6 +1211,7 @@ async function loadCalendarSources<
 ) {
   const { page, signal } = options;
   signal?.throwIfAborted();
+  const mineMember = effectiveOrderMember(input, options.member);
   const endInclusive = shiftPlainDate(input.endDateExclusive, -1);
   const wants = (kind: CalendarSourceKind) =>
     calendarSourceMatches(kind, input);
@@ -1146,7 +1219,7 @@ async function loadCalendarSources<
     mealPage,
     taskPage,
     expensePage,
-    purchaseItems,
+    purchasePage,
     projectRows,
     plantingRows,
     shipmentItems,
@@ -1155,8 +1228,13 @@ async function loadCalendarSources<
   ] = await Promise.all([
     loadCalendarMeals(db, input, endInclusive, reads.meal, page),
     loadCalendarTasks(db, input, endInclusive, reads.task, page),
-    loadCalendarExpenses(db, input, endInclusive, reads.expense),
-    options.lateOnly ? [] : loadCalendarPurchaseItems(db, input),
+    loadCalendarExpenses(db, input, endInclusive, reads.expense, mineMember),
+    options.lateOnly
+      ? Promise.resolve({
+          items: [] as RawCalendarItem[],
+          partiesByCode: new Map<string, LedgerPartyShortcode | null>(),
+        })
+      : loadCalendarPurchaseItems(db, input, mineMember),
     loadCalendarProjects(db, input),
     calendarSourceWhere(db, input, "planting").then((condition) =>
       loadCalendarPlantings(db, input, endInclusive, condition, page),
@@ -1167,9 +1245,16 @@ async function loadCalendarSources<
         )
           ? calendarSourceWhere(db, input, "shipment")
           : Promise.resolve(undefined)
-        ).then((condition) =>
-          loadCalendarShipmentItems(db, input, endInclusive, condition),
-        )
+        ).then((baseCondition) => {
+          const mineCondition = mineMember
+            ? isMineSql("shipment", sql`${shipment.id}`, mineMember)
+            : undefined;
+          const condition =
+            baseCondition && mineCondition
+              ? and(baseCondition, mineCondition)
+              : (baseCondition ?? mineCondition);
+          return loadCalendarShipmentItems(db, input, endInclusive, condition);
+        })
       : Promise.resolve([]),
     wants("outing")
       ? calendarSourceWhere(db, input, "outing").then((condition) =>
@@ -1190,7 +1275,8 @@ async function loadCalendarSources<
     mealPage,
     taskPage,
     expensePage,
-    purchaseItems,
+    purchaseItems: purchasePage.items,
+    purchasePartiesByCode: purchasePage.partiesByCode,
     projectItems: await mapProjectItems(projectRows, projectDates, input),
     plantingItems: mapPlantingItems(plantingRows, input),
     shipmentItems,
@@ -1250,6 +1336,7 @@ async function getCalendarItems(
     taskPage,
     expensePage,
     purchaseItems,
+    purchasePartiesByCode,
     projectItems,
     plantingItems,
     shipmentItems,
@@ -1451,29 +1538,40 @@ async function getCalendarItems(
     } as CalendarItem;
   });
   const filtered = memberLookup
-    ? filterCalendarMembers(hydrated, input, memberLookup, richMemberFacts)
+    ? filterCalendarMembers(hydrated, input, memberLookup, (item) =>
+        richMemberFacts(
+          item,
+          expensePage.attributionByCode,
+          purchasePartiesByCode,
+        ),
+      )
     : hydrated;
   return { items: sortCalendarItems(filtered, richMealType), hasMore };
 }
 
-const richMemberFacts = (item: CalendarItem): CalendarMemberFacts => {
+const richMemberFacts = (
+  item: CalendarItem,
+  expenseAttribution: ReadonlyMap<string, ExpenseOrderAttribution>,
+  purchaseParties: ReadonlyMap<string, LedgerPartyShortcode | null>,
+): CalendarMemberFacts => {
   switch (item.kind) {
-    case "expense":
+    case "expense": {
+      const order = expenseAttribution.get(item.id);
       return {
         kind: item.kind,
         id: item.id,
+        hasPurchase: order?.hasPurchase ?? false,
+        purchaserId: order?.purchaserId ?? null,
         partyIds: (item.spendingContext?.parties ?? []).map(
           (party) => party.id,
         ),
       };
+    }
     case "purchase":
       return {
         kind: item.kind,
         id: item.id,
-        partyIds: (item.spendingContext?.parties ?? []).map(
-          (party) => party.id,
-        ),
-        purchaserId: item.purchaser?.id ?? null,
+        purchaserId: purchaseParties.get(item.id) ?? null,
       };
     case "shipment":
       return {
@@ -1501,11 +1599,12 @@ type CompactMealItem = {
 
 /**
  * The overview's working item: the compact item plus what member attribution
- * reads and never sends, a purchase's lines and a purchaser.
+ * reads and never sends, a purchaser and whether an expense belongs to a
+ * purchase.
  */
 type CompactCalendarItem = (CalendarOverviewItem | CompactMealItem) & {
   purchaserId?: string | null;
-  lineIds?: readonly string[];
+  hasPurchase?: boolean;
   memberIds?: readonly string[];
 };
 
@@ -1516,7 +1615,7 @@ const compactMealType = (item: CompactCalendarItem): MealType | null =>
  * The same records as {@link getCalendarItems}, attributed to members by the
  * same rules, without covers, source field envelopes, recipe and nutrition
  * totals, purchase line detail or spending categories. Beneficiaries load
- * only when the member filter needs them.
+ * only for standalone expenses when the member filter needs them.
  */
 async function getCompactCalendarItems(
   db: Database,
@@ -1564,8 +1663,9 @@ async function getCompactCalendarItems(
           ]
         : [];
     }),
-    ...sources.expensePage.rows.flatMap((row): CompactCalendarItem[] =>
-      row.date
+    ...sources.expensePage.rows.flatMap((row): CompactCalendarItem[] => {
+      const order = sources.expensePage.attributionByCode.get(row.id);
+      return row.date
         ? [
             {
               kind: "expense",
@@ -1575,10 +1675,12 @@ async function getCompactCalendarItems(
               endDateExclusive: shiftPlainDate(row.date, 1),
               future: row.future,
               cost: row.cost,
+              hasPurchase: order?.hasPurchase ?? false,
+              purchaserId: order?.purchaserId ?? null,
             },
           ]
-        : [],
-    ),
+        : [];
+    }),
     ...[
       ...sources.purchaseItems,
       ...sources.projectItems,
@@ -1600,8 +1702,7 @@ async function getCompactCalendarItems(
               ...base,
               occurrence: item.occurrence,
               ledgerAmount: item.ledgerAmount,
-              purchaserId: item.purchaser?.id ?? null,
-              lineIds: item.lines.map((line) => line.id),
+              purchaserId: sources.purchasePartiesByCode.get(item.id) ?? null,
             },
           ];
         case "project":
@@ -1646,20 +1747,18 @@ async function getCompactCalendarItems(
     taskAssignees: taskAssigneesOf(sources.taskPage.rows),
   });
   if (!lookup) return { items: sortCalendarItems(items, compactMealType) };
-  const lineCodes = [
+  const standaloneExpenseCodes = [
     ...new Set(
       items.flatMap((item) =>
-        item.kind === "expense"
-          ? [item.id]
-          : item.kind === "purchase"
-            ? (item.lineIds ?? [])
-            : [],
+        item.kind === "expense" && !item.hasPurchase ? [item.id] : [],
       ),
     ),
   ];
-  const lines = await loadSpendingLineNames(db, lineCodes);
+  const lines = await loadSpendingLineNames(db, standaloneExpenseCodes);
   options.signal?.throwIfAborted();
-  const beneficiarySources = await loadBeneficiarySources(db, lines);
+  const beneficiarySources = lines.length
+    ? await loadBeneficiarySources(db, lines)
+    : new Map<string, BeneficiarySource>();
   const live = new Set(lines.map((line) => line.shortcode));
   const partyIdsOf = (codes: readonly string[]) =>
     spendingParties(
@@ -1668,17 +1767,20 @@ async function getCompactCalendarItems(
     ).map((party) => party.id);
   const filtered = filterCalendarMembers(items, input, lookup, (item) =>
     item.kind === "expense"
-      ? { kind: item.kind, id: item.id, partyIds: partyIdsOf([item.id]) }
-      : item.kind === "purchase"
-        ? {
+      ? {
+          kind: item.kind,
+          id: item.id,
+          hasPurchase: item.hasPurchase ?? false,
+          purchaserId: item.purchaserId ?? null,
+          partyIds: item.hasPurchase ? undefined : partyIdsOf([item.id]),
+        }
+      : item.kind === "outing"
+        ? { kind: item.kind, id: item.id, memberIds: item.memberIds }
+        : {
             kind: item.kind,
             id: item.id,
-            partyIds: partyIdsOf(item.lineIds ?? []),
             purchaserId: item.purchaserId ?? null,
-          }
-        : item.kind === "outing"
-          ? { kind: item.kind, id: item.id, memberIds: item.memberIds }
-          : { kind: item.kind, id: item.id, purchaserId: item.purchaserId },
+          },
   );
   return { items: sortCalendarItems(filtered, compactMealType) };
 }
@@ -1770,7 +1872,9 @@ const ROLL_FORWARD_LIMIT = 50;
 const loadLateBeforeWindow = async (
   db: Database,
   input: CalendarRangeInput,
+  member?: LedgerPartyShortcode | null,
 ) => {
+  const mineMember = effectiveOrderMember(input, member);
   const [taskCondition, expenseCondition] = await Promise.all([
     calendarSourceMatches("task", input)
       ? calendarSourceWhere(db, input, "task")
@@ -1795,6 +1899,9 @@ const loadLateBeforeWindow = async (
         expenseCondition,
         notDeleted(expense),
         plannedExpense(),
+        ...(mineMember
+          ? [isMineSql("expense", sql`${expense.id}`, mineMember)]
+          : []),
         sql`NOT (coalesce(${expense.cost}, 0) = 0 AND coalesce(${expense.productQuantity}, 0) < 0)`,
         isNotNull(expenseDate),
         lt(expenseDate, input.startDate),
@@ -1856,9 +1963,10 @@ const loadRolledForwardItems = async <
     input: CalendarRangeInput,
     options: CalendarReadOptions,
   ) => Promise<{ items: T[] }>,
-  signal?: AbortSignal,
+  options: { signal?: AbortSignal; member?: LedgerPartyShortcode | null } = {},
 ): Promise<{ items: T[]; overflowCount: number }> => {
-  const late = await loadLateBeforeWindow(db, input);
+  const { signal, member } = options;
+  const late = await loadLateBeforeWindow(db, input, member);
   signal?.throwIfAborted();
   const oldest = (rows: readonly { date: string }[]) =>
     rows.reduce(
@@ -1869,6 +1977,7 @@ const loadRolledForwardItems = async <
     endDateExclusive: input.startDate,
     members: input.members,
     membersExclude: input.membersExclude,
+    orders: input.orders,
   };
   const none: { items: T[] } = { items: [] };
   const [tasks, expenses] = await Promise.all([
@@ -1888,7 +1997,7 @@ const loadRolledForwardItems = async <
               },
             },
           },
-          { signal, lateOnly: true },
+          { signal, member, lateOnly: true },
         )
       : none,
     late.expenses.length
@@ -1907,7 +2016,7 @@ const loadRolledForwardItems = async <
               },
             },
           },
-          { signal, lateOnly: true },
+          { signal, member, lateOnly: true },
         )
       : none,
   ]);
@@ -1963,14 +2072,18 @@ const loadPlantingSeasons = async (
 export async function getCalendarRange(
   db: Database,
   input: CalendarRangeInput,
-  options: { signal?: AbortSignal; today?: string } = {},
+  options: {
+    signal?: AbortSignal;
+    today?: string;
+    member?: LedgerPartyShortcode | null;
+  } = {},
 ): Promise<CalendarRangeOut> {
   const rollTo = rollForwardDay(input);
   const [window, late, plantingSeasons, events] = await Promise.all([
     getCalendarItems(db, input, options),
     rollTo === null
       ? null
-      : loadRolledForwardItems(db, input, getCalendarItems, options.signal),
+      : loadRolledForwardItems(db, input, getCalendarItems, options),
     loadPlantingSeasons(db, input, options.signal),
     loadCalendarEventItems(db, input, options.signal),
   ]);
@@ -2180,19 +2293,14 @@ const sourceKindOf = (kind: CalendarItemKind): CalendarSourceKind =>
 export async function getCalendarOverview(
   db: Database,
   input: CalendarRangeInput,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; member?: LedgerPartyShortcode | null } = {},
 ): Promise<CalendarOverviewOut> {
   const rollTo = rollForwardDay(input);
   const [window, late, plantingSeasons, events] = await Promise.all([
     getCompactCalendarItems(db, input, options),
     rollTo === null
       ? null
-      : loadRolledForwardItems(
-          db,
-          input,
-          getCompactCalendarItems,
-          options.signal,
-        ),
+      : loadRolledForwardItems(db, input, getCompactCalendarItems, options),
     loadPlantingSeasons(db, input, options.signal),
     loadCalendarEventItems(db, input, options.signal),
   ]);
@@ -2274,8 +2382,10 @@ const loadLateBetween = async (
   rollTo: string,
   startDate: string,
   endDateExclusive: string,
-  signal?: AbortSignal,
+  options: { signal?: AbortSignal; member?: LedgerPartyShortcode | null } = {},
 ): Promise<CalendarItem[]> => {
+  const { signal, member } = options;
+  const mineMember = effectiveOrderMember(input, member);
   const [taskCondition, expenseCondition] = await Promise.all([
     calendarSourceMatches("task", input)
       ? calendarSourceWhere(db, input, "task")
@@ -2313,6 +2423,9 @@ const loadLateBetween = async (
               expenseCondition,
               notDeleted(expense),
               eq(expense.future, true),
+              ...(mineMember
+                ? [isMineSql("expense", sql`${expense.id}`, mineMember)]
+                : []),
               isNotNull(expenseDate),
               gte(expenseDate, startDate),
               lt(expenseDate, endDateExclusive),
@@ -2327,6 +2440,7 @@ const loadLateBetween = async (
     endDateExclusive,
     members: input.members,
     membersExclude: input.membersExclude,
+    orders: input.orders,
   };
   const [taskItems, expenseItems] = await Promise.all([
     tasks.length
@@ -2342,7 +2456,7 @@ const loadLateBetween = async (
               },
             },
           },
-          { signal, lateOnly: true },
+          { signal, member, lateOnly: true },
         )
       : { items: [] },
     expenses.length
@@ -2360,7 +2474,7 @@ const loadLateBetween = async (
               },
             },
           },
-          { signal, lateOnly: true },
+          { signal, member, lateOnly: true },
         )
       : { items: [] },
   ]);
@@ -2384,7 +2498,11 @@ const loadLateBetween = async (
 export async function getCalendarDetail(
   db: Database,
   { parent, startDate, endDateExclusive }: CalendarDetailInput,
-  options: { signal?: AbortSignal; today?: string } = {},
+  options: {
+    signal?: AbortSignal;
+    today?: string;
+    member?: LedgerPartyShortcode | null;
+  } = {},
 ): Promise<CalendarRangeOut> {
   const rollTo = rollForwardDay(parent);
   const { rollForwardTo: _parentRollForward, ...scope } = parent;
@@ -2398,7 +2516,7 @@ export async function getCalendarDetail(
       getCalendarItems(db, days, options),
       rollHere === null
         ? null
-        : loadRolledForwardItems(db, parent, getCalendarItems, options.signal),
+        : loadRolledForwardItems(db, parent, getCalendarItems, options),
       rollHere !== null && parent.startDate < startDate
         ? loadLateBetween(
             db,
@@ -2406,7 +2524,7 @@ export async function getCalendarDetail(
             rollHere,
             parent.startDate,
             startDate,
-            options.signal,
+            options,
           )
         : [],
       loadPlantingSeasons(db, days, options.signal),

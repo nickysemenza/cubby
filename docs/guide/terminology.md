@@ -630,6 +630,10 @@ The member or guest who owns an Inventory entry. An owner set on the entry wins 
 Entirely unattributed Expense beneficiaries (no rows or only null-party rows, including allocations preserved by itemization) supply no ownership decision, so account defaults may apply. A named Household Party, split beneficiaries, conflicting beneficiaries, or known attribution on only part of an acquisition blocks weaker defaults. Financial attribution and its totals remain unchanged by ownership inheritance.
 _Avoid_: belongs to, assigned to, buyer
 
+**Mine**:
+The orders, spending and shipments a member bought, plus those whose purchaser is unknown. It follows the purchaser, never the beneficiary: groceries bought for the household are the buyer's, and a gift is the giver's. An Email is mine by its inbox, a Shop order by its connected account, and a charge by its cardholder. Mine is where a view starts, not a permission: any member can switch to Everyone, and search and household totals always cover everyone. Inventory's My stuff follows Owner instead.
+_Avoid_: private, hidden, my purchases
+
 **Inherited**:
 A value a record takes from another record rather than storing itself (a parent task, a category ancestor, purchase evidence). Every client marks it with the same tree icon until someone sets or confirms a value; the three states read Inherited, Set here, and None. "Use inherited" returns a set value to inheriting ("Clear value" when there is nothing to inherit, so the reset only empties it) and "Set to none" (or the field's declared None label, such as "Set to Household") records an explicit None; a client offers only the actions that would change the field.
 _Avoid_: derived, computed, default; "Use no value"
@@ -639,7 +643,7 @@ The Inventory entries whose Owner is the viewing member. Wardrobe narrows My stu
 _Avoid_: my products, belongings
 
 **Background result alert**:
-An optional message telling a household member what Cubby added through unattended processing. Related additions share one result, and several results can arrive as a digest.
+An optional message telling a household member what Cubby added through unattended processing. Related additions share one result, and several results can arrive as a digest. A member hears only about records that are Mine to them, or whose owner is unknown. When another member's package is delivered, they hear whose it is and nothing else.
 _Avoid_: change notification, review request
 
 **Device**:

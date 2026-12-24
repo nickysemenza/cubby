@@ -1098,6 +1098,8 @@ export function SpendingWorkbench({
     void navigate({
       to: "/finance/expenses",
       search: {
+        // Household spend: with no other filter, open on everyone, not Mine.
+        filters: "none",
         dateFrom: displayedDateFrom,
         dateTo: displayedDateTo,
         ...scoped,

@@ -8,7 +8,7 @@ nonisolated package enum PlotChartMode: Hashable, Sendable {
     case bar, stackedBar, line, area, donut
 
     package nonisolated static func resolve(
-        layout: PlotLayoutMode, defaultChart: PlotCatalogOutputMetricsItemDefaultChart?, additive: Bool
+        layout: PlotLayoutMode, defaultChart: PlotDefaultChart?, additive: Bool
     ) -> PlotChartMode {
         switch layout {
         case .donut where additive: return .donut

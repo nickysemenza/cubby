@@ -1,3 +1,6 @@
+import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
+import type { OrderScope } from "@cubby/schemas/values/filter";
+
 import { calendarContract } from "~/domains/calendar/calendar.contract";
 import {
   getCalendarDetail,
@@ -27,13 +30,32 @@ const calendarClient = (context: { headers: Headers }) =>
     calendarFeedOrigin(context.headers) ?? "http://localhost:3000",
   );
 
+const ordersMember = async (
+  context: {
+    currentParty: () => Promise<{ shortcode: LedgerPartyShortcode } | null>;
+  },
+  orders?: OrderScope,
+): Promise<LedgerPartyShortcode | null> =>
+  orders === "mine"
+    ? ((await context.currentParty())?.shortcode ?? null)
+    : null;
+
 export const calendarHandlers = implementOperationDomain(calendarContract, {
-  range: (context, input) =>
-    getCalendarRange(context.db, input, { signal: context.signal }),
-  overview: (context, input) =>
-    getCalendarOverview(context.db, input, { signal: context.signal }),
-  detail: (context, input) =>
-    getCalendarDetail(context.db, input, { signal: context.signal }),
+  range: async (context, input) =>
+    getCalendarRange(context.db, input, {
+      signal: context.signal,
+      member: await ordersMember(context, input.orders),
+    }),
+  overview: async (context, input) =>
+    getCalendarOverview(context.db, input, {
+      signal: context.signal,
+      member: await ordersMember(context, input.orders),
+    }),
+  detail: async (context, input) =>
+    getCalendarDetail(context.db, input, {
+      signal: context.signal,
+      member: await ordersMember(context, input.parent.orders),
+    }),
   timeline: (context, input) =>
     getCalendarTimeline(context.db, input, { signal: context.signal }),
   schedule: async (context, input) => {

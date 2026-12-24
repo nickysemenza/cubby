@@ -76,6 +76,7 @@ import {
 import type { FinancialTransactionDollars } from "~/domains/financial-transaction/server/repo/transaction-money";
 import { transactionDollars } from "~/domains/financial-transaction/server/repo/transaction-money";
 import { snapForeignPurchasesFxAfterCommit } from "~/domains/fx/server/repo/fx-snap";
+import { recordPartyField } from "~/domains/ledger-party/server/repo/record-party";
 import {
   financialTransactionCoverageSql,
   financialTransactionRequiresBookingSql,
@@ -200,6 +201,10 @@ export const financialTransactionScaffold = listScaffold(
       // An unnamed merchant leads a descending list.
       merchant: { sql: sql`${financialTransaction.merchant}`, nulls: "high" },
       effectiveDate,
+      cardholderId: recordPartyField(
+        "financialTransaction",
+        sql`${financialTransaction.id}`,
+      ),
       itemization: sql`${financialTransactionItemizationSql('"FinancialTransaction"."id"')}`,
       // Live: an integrity defect must surface without waiting for a quality refresh.
       allocationIntegrity: sql`CASE WHEN ${allocationIntegrityDefectSql(quotedTable(financialTransaction))} THEN ${financialTransactionAllocationIntegrity.enum.defect}::text END`,

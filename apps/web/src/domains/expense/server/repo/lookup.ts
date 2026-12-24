@@ -17,6 +17,7 @@ import {
   loadExpenseProjectAllocations,
 } from "~/domains/expense/server/repo/expense-derived-read";
 import { expenseSearch } from "~/domains/expense/server/repo/search-read-expense";
+import { recordPartyField } from "~/domains/ledger-party/server/repo/record-party";
 import { disposalPurchaseIds } from "~/domains/product/server/repo/ownership";
 import { projectScaffold } from "~/domains/project/server/repo/lookup";
 import { printedCounts } from "~/domains/retailer-capture/server/repo/printed-counts";
@@ -141,6 +142,7 @@ const rowDerived = {
   costSign: sql`CASE WHEN ${expense.cost} < 0 THEN ${expenseCostSign.enum.negative}::text
     WHEN ${expense.cost} > 0 THEN ${expenseCostSign.enum.positive}::text END`,
   disposalPurchase: inArray(expense.purchaseId, disposalPurchaseIds()),
+  purchaserId: recordPartyField("expense", sql`${expense.id}`),
 } satisfies DerivedSqlArg<"expense">;
 
 const shareKeys = new Set(rowSetFilterKeys("expense", "allocationShares"));

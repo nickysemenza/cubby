@@ -27,6 +27,11 @@ struct RootSplitView: View {
     @State private var creating: NewRecordRequest?
     @State private var showsPalette = false
 
+    /// The list on screen. Its records open beside it, so it changes only when the list is left.
+    private var openList: EntityKey? {
+        model.navigator.section == .browse ? model.navigator.browseKey : nil
+    }
+
     private var isBrowser: Bool {
         model.navigator.section == .search || model.navigator.section == .browse
     }
@@ -122,6 +127,9 @@ struct RootSplitView: View {
             }
         }
         .onChange(of: model.navigator.section) { _, value in storedSection = value.rawValue }
+        .onChange(of: openList) { left, _ in
+            if let left { browsing?.endVisit(to: left) }
+        }
         .onChange(of: model.navigator.restoration) { _, value in
             guard didRestoreSection else { return }
             storedNavigation = try? JSONEncoder().encode(value)
@@ -324,6 +332,8 @@ final class NativeBrowserSession {
         lists[key] = model
         return model
     }
+
+    func endVisit(to key: EntityKey) { lists[key]?.endVisit() }
 }
 
 /// SwiftUI visibility can hide the sidebar or content, but cannot keep sidebar + content while

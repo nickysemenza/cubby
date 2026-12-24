@@ -115,6 +115,8 @@ export function CubbyHandled() {
               primary={
                 <Link
                   to={item.link}
+                  // These count everyone's, so the list opens on everyone, not Mine.
+                  search={{ filters: "none" }}
                   className="text-foreground hover:underline"
                 >
                   {receiptText(item)}

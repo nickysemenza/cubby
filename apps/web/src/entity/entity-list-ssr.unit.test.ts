@@ -58,6 +58,28 @@ describe("searchWithInitialFilter", () => {
   });
 });
 
+describe("lists that open on Mine", () => {
+  // Failure: a household total linking to a list that hides part of it.
+  it.each([
+    ["purchase", "purchaser", "@me,__none__"],
+    ["expense", "purchaser", "@me,__none__"],
+    ["shipment", "purchaser", "@me,__none__"],
+    ["financialTransaction", "cardholder", "@me,__none__"],
+    ["email", "ledgerPartyId", "@me"],
+    ["shopOrder", "ledgerPartyId", "@me"],
+  ] as const)(
+    "opens %s on Mine until cleared or filtered",
+    (entity, key, mine) => {
+      const open = (search: Record<string, string>) =>
+        searchWithInitialFilter(metadataClient, entity, search);
+      expect(open({})[key]).toBe(mine);
+      expect(open({ filters: "none" })).toEqual({ filters: "none" });
+      expect(open({ [key]: "LPY-2345" })).toEqual({ [key]: "LPY-2345" });
+      expect(open({ dataQuality: "none" })[key]).toBeUndefined();
+    },
+  );
+});
+
 describe("ensureEntityListSsr", () => {
   it("loads by default and skips only an explicitly inactive alternate view", async () => {
     const queryClient = await metadataQueryClient();

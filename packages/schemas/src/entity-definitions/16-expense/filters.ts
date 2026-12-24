@@ -420,6 +420,21 @@ export const expenseFilters = defineEntityFilters({
       derived: "orderId",
     },
     {
+      columnId: "purchaserId",
+      urlKey: "purchaser",
+      kind: "idMulti",
+      label: "Purchaser",
+      placeholder: "Filter by purchaser...",
+      brandRef: { entity: "ledgerParty" },
+      currentMember: true,
+      deriveSchema: true,
+      derived: true,
+      // No purchaser: no Purchase, or one nothing resolves a purchaser for.
+      nullable: { field: "purchaserIdPresenceFilter", label: "purchaser" },
+      schemaDescription:
+        "Effective purchaser of the Expense's Purchase: Ledger Party codes or @me. Values OR together. The presence filter's none matches expenses with no known purchaser.",
+    },
+    {
       // Expenses attributed to a ledger party (`ExpenseAttribution`).
       columnId: "ledgerPartyId",
       kind: "idMulti",

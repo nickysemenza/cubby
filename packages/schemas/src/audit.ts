@@ -14,6 +14,7 @@ import {
 } from "./identifiers";
 import { imageUrlSummary } from "./image-summary";
 import { oneOrMany } from "./pagination";
+import { ORDER_SCOPES } from "./values/filter";
 
 /**
  * Audit log subjects come from the entity manifest, plus evidence-only and
@@ -68,6 +69,8 @@ export const auditLogListInput = z.object({
   deviceId: deviceShortcode.optional(),
   /** Everything one Run wrote, e.g. an import or an agent session. */
   runId: runShortcode.optional(),
+  /** Omitted is `everyone`. Records that belong to no member always show. */
+  orders: z.enum(ORDER_SCOPES).optional(),
   // Date bounds stay ISO strings over the wire. `cursor` below is opaque.
   createdAtFrom: z
     .string()

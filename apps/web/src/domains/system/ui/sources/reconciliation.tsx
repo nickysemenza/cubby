@@ -241,14 +241,18 @@ const recoveryColumns = createCubbyColumnCollection<RecoveryItem>((add) => {
       id: "action",
       header: "Next step",
       size: 155,
-      cell: ({ row }) => (
-        <Link
-          to={row.original.targetLink}
-          className="text-link hover:underline"
-        >
-          {row.original.actionLabel}
-        </Link>
-      ),
+      cell: ({ row }) => {
+        const [to, query] = row.original.targetLink.split("?");
+        return (
+          <Link
+            to={to}
+            search={Object.fromEntries(new URLSearchParams(query)) as never}
+            className="text-link hover:underline"
+          >
+            {row.original.actionLabel}
+          </Link>
+        );
+      },
     }),
   );
 });

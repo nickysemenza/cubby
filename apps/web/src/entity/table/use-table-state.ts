@@ -19,7 +19,7 @@ import { z } from "zod";
 
 import {
   compileFilterCodec,
-  FILTERS_CLEARED,
+  clearedFiltersParam,
   FILTERS_KEY,
   type FilterCodec,
   type FilterSpecCore,
@@ -127,7 +127,6 @@ function serializeUrlState(
   // is written as `filters=none`.
   const isDefaultFilter =
     JSON.stringify(columnFilters) === JSON.stringify(initialFilter);
-  const clearedDefault = initialFilter.length > 0 && columnFilters.length === 0;
   return JSON.stringify({
     ...codec.encode((columnId) =>
       isDefaultFilter
@@ -136,7 +135,7 @@ function serializeUrlState(
             columnFilters.find((filter) => filter.id === columnId)?.value,
           ),
     ),
-    [FILTERS_KEY]: clearedDefault ? FILTERS_CLEARED : undefined,
+    [FILTERS_KEY]: clearedFiltersParam(columnFilters, initialFilter),
     // The default sort stays implicit in the URL - only a departure from it is
     // written, so a freshly opened list keeps a clean query string.
     [SORT_KEY]:

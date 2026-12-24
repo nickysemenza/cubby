@@ -55,7 +55,8 @@ export function CategorySpendingRemainders({
             <Link
               className="underline underline-offset-4"
               to="/finance/expenses"
-              search={{ view: "table" }}
+              // A household total: open on everyone, not Mine.
+              search={{ view: "table", filters: "none" }}
             >
               All booked net:{" "}
               {formatCurrency(round2(data.totals.scope.current.net))}
