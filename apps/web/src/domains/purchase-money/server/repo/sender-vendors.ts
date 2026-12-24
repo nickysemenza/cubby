@@ -188,7 +188,7 @@ function namedIn(text: string, names: readonly { of: string; name: string }[]) {
  * The one Vendor that holds a disputed address, for an Email that names it and
  * no other Vendor the address has accepted orders of.
  */
-export async function disputedSenderVendor(db: Db, mail: Mail) {
+async function disputedSenderVendor(db: Db, mail: Mail) {
   const address = senderAddress(mail.sender);
   const domain = address && distinctSenderDomain(address);
   if (!domain) return null;
