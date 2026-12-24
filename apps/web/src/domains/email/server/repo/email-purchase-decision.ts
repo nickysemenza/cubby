@@ -782,7 +782,7 @@ async function takeMailNumberBack(
       ...mailNumberSlot(purchaseId),
       ...decisionActor(actor),
       kind: "none",
-      value: null,
+      value: { orderKey: orderId },
     },
     ...rows.flatMap((mail) => {
       const field = `link:${purchaseId}:${mail.eventId}`;
@@ -810,6 +810,25 @@ async function takeMailNumberBack(
       sql`${email.id} = ANY(${uuidArrayParam(others.map(({ id }) => id))})`,
     );
   return true;
+}
+
+/** The charges a member took this order number off, so no Email of that order
+ * asks about them until the member links one again. */
+export async function chargesNotOfOrder(db: Database, orderKey: string) {
+  const state = decisionCurrentState;
+  const rows = await repositoryQueries(db)
+    .select({ code: purchase.shortcode })
+    .from(state)
+    .innerJoin(purchase, eq(state.subject, sql`'purchase:' || ${purchase.id}`))
+    .where(
+      and(
+        eq(state.channel, "assignment"),
+        eq(state.field, MAIL_NUMBER),
+        eq(state.kind, "none"),
+        sql`${state.value}->>'orderKey' = ${orderKey}`,
+      ),
+    );
+  return rows.map(({ code }) => code);
 }
 
 /** Purchases named distinct, at prepare also by the Email's member, but none
@@ -963,9 +982,9 @@ async function loadOwnedMailForDecision(
 
 /**
  * What a member's answer does to the question Cubby asked. Another charge it
- * asked about keeps the question open. An answer in place of their Dismiss
- * counts as one to that question. Returns whether the answer closed it, so the
- * Email can be read again.
+ * asked about keeps the question open. An answer in place of their Dismiss, or
+ * a link in place of their Distinct, counts as one to that question. Returns
+ * whether the answer closed it, so the Email can be read again.
  */
 async function settleLinkQuestion(
   db: Database,
@@ -974,9 +993,9 @@ async function settleLinkQuestion(
   by: ReturnType<typeof decisionActor>,
   {
     hasOtherOffer,
-    wasDismissed,
+    wasRefused,
     tookNumberBack,
-  }: Record<"hasOtherOffer" | "wasDismissed" | "tookNumberBack", boolean>,
+  }: Record<"hasOtherOffer" | "wasRefused" | "tookNumberBack", boolean>,
 ) {
   const history = await mailOutcomeHistory(db, mail.id);
   const question = history.findIndex(
@@ -989,7 +1008,7 @@ async function settleLinkQuestion(
     question === 0 ||
     tookNumberBack ||
     (question > 0 &&
-      wasDismissed &&
+      wasRefused &&
       answer !== "dismissed" &&
       history[0]!.judgment.kind === "unresolved");
   if (asked && answer === "linked")
@@ -1291,8 +1310,11 @@ export async function decideEmailPurchase(
       hasOtherOffer: currentEvidence.some(
         (link) => link.kind === "suggested" && link.purchaseId !== purchaseId,
       ),
-      wasDismissed: currentEvidence.some(
-        (link) => link.kind === "dismissed" && link.purchaseId === purchaseId,
+      wasRefused: currentEvidence.some(
+        ({ kind, purchaseId: id }) =>
+          id === purchaseId &&
+          (kind === "dismissed" ||
+            (kind === "distinct" && input.decision === "linked")),
       ),
       tookNumberBack,
     });

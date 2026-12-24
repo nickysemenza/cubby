@@ -193,6 +193,9 @@ describe("a mail that names an order without its total", () => {
         purchaseIds: out.purchaseIds,
         status: row!.status,
         links: links.map(({ kind }) => kind),
+        suggested: links.flatMap(({ kind, purchaseId }) =>
+          kind === "suggested" ? [purchaseId] : [],
+        ),
         shortcode: row!.shortcode,
         mail,
         reread: (linkTo?: string) => read(mail, undefined, linkTo),
@@ -622,7 +625,7 @@ describe("a mail that names an order without its total", () => {
     const [link] = (
       await readEmailPurchaseLinks(ctx.db, [email!.id], null)
     ).get(email!.id)!;
-    await decideEmailPurchase(
+    return decideEmailPurchase(
       ctx.db,
       {
         id: parseShortcodeFor("email", asked.shortcode),
@@ -734,6 +737,47 @@ describe("a mail that names an order without its total", () => {
       expect(order!.id).not.toBe(charge.id);
       expect(await parcelOn()).toEqual([order!.id]);
       expect(await lines()).toEqual(before);
+    },
+  );
+
+  it.each(["distinct", "dismissed"] as const)(
+    "does not ask about the charge again in the order's next mail once a member marked it %s",
+    async (taken) => {
+      const { w, charge, asked } = await numbered();
+      const next = await w.arrive(
+        "Your order SYN-7001 was delivered",
+        "Order #SYN-7001",
+      );
+      await next.reread(charge.shortcode);
+      await answer(asked, taken);
+
+      const again = await next.reread();
+      expect(again).toMatchObject({ status: "completed" });
+      expect(again.suggested).not.toContain(charge.id);
+      const order = (await purchases()).find(({ orderId }) => orderId);
+      expect(again.purchaseIds).toEqual([order!.shortcode]);
+      expect(order!.id).not.toBe(charge.id);
+    },
+  );
+
+  it("does not ask about that charge in a mail of the order that comes later", async () => {
+    const { w, asked } = await numbered();
+    await answer(asked, "distinct");
+    expect(
+      await w.arrive("Your order SYN-7001 was delivered", "Order #SYN-7001"),
+    ).toMatchObject({ status: "completed", links: ["linked"] });
+  });
+
+  it.each(["distinct", "dismissed"] as const)(
+    "reads the mail again when its member marked the charge %s and then linked it after all",
+    async (taken) => {
+      const { charge, asked } = await numbered();
+      await answer(asked, taken);
+      expect(await answer(asked, "linked")).toMatchObject({ isAnswered: true });
+      await asked.reread();
+      expect(await purchases()).toMatchObject([
+        { id: charge.id, orderId: "SYN-7001" },
+      ]);
     },
   );
 
