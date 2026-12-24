@@ -209,20 +209,6 @@ export function instrumentTransactionForMoneyLock(client: object): void {
   };
 }
 
-/** Record what a native transaction client holds; pool handles hold nothing. */
-export function noteDirectMoneyLockHold(
-  client: object,
-  hold: MoneyLockHold,
-): void {
-  if (!isNativeTransaction(client)) return;
-  const owner = activeMoneyLockOwner(client);
-  instrumentTransactionForMoneyLock(client);
-  const current = moneyLockEntries.get(owner);
-  moneyLockEntries.set(owner, {
-    hold: mergeMoneyLockHolds(current?.hold, hold),
-  });
-}
-
 export type MoneyLockReservation = {
   commit: () => void;
   cancel: (error: unknown) => void;
