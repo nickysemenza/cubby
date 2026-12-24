@@ -16,15 +16,11 @@ struct EntityFilterDraft: Hashable {
         self.state = state
     }
 
-    /// A filter that accepts it (`currentMember`) takes this literal alongside shortcodes; the
-    /// server resolves it to the signed-in member (docs/adr/0018-current-member-filter-token.md).
-    static let currentMemberToken = "@me"
-
     /// The named states an id filter accepts beside record codes, sent unbranded: "Me" when the
     /// filter declares `currentMember`, then the declaration's own `sentinels` (an Owner
     /// filter's Household).
     static func tokens(_ filter: FilterDescriptor) -> [LabeledOption] {
-        (filter.currentMember ? [LabeledOption(value: currentMemberToken, label: "Me")] : [])
+        (filter.currentMember ? [LabeledOption(value: FilterDescriptor.currentMemberToken, label: "Me")] : [])
             + (filter.sentinels ?? [])
     }
 
@@ -315,21 +311,13 @@ struct EntityFilterDraft: Hashable {
         if let presence { state.set([range.presence], for: presence) }
     }
 
-    /// Every parameter the filter's section writes: its wire names plus presence, match, exclude,
-    /// and subtree parameters.
-    private static func parameters(_ filter: FilterDescriptor) -> [String] {
-        filter.wire.names
-            + [filter.presenceParam, filter.matchParam, filter.excludeParam, filter.subtreeParam].compactMap(
-                \.self)
-    }
-
     /// Whether any of the filter's parameters carry a value.
     func isActive(_ filter: FilterDescriptor) -> Bool {
-        Self.parameters(filter).contains { state[$0] != nil }
+        filter.parameterNames.contains { state[$0] != nil }
     }
 
     mutating func clear(_ filter: FilterDescriptor) {
-        for name in Self.parameters(filter) { state.remove(name) }
+        for name in filter.parameterNames { state.remove(name) }
     }
 
     /// A `range` filter edits dates when its column is a date/timestamp field, else numbers.

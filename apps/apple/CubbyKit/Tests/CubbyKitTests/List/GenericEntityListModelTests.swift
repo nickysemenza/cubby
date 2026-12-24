@@ -558,6 +558,60 @@ struct GenericEntityListModelTests {
         #expect(model.rows.map(\.id) == ["PRD-2345"])
     }
 
+    /// A kept list that opens on Mine returns to it once left, keeping the person's other filters
+    /// and sort; a list that opens on anything else keeps a cleared filter.
+    @Test func endingAVisitPutsBackOnlyTheMineFilter() async throws {
+        defer { ListStub.handler.withLock { $0 = nil } }
+        let requests = Mutex<[JSONValue]>([])
+        let page = try productPage(id: "PRD-2345", name: "Synthetic", page: 1, total: 1)
+        ListStub.handler.withLock { handler in
+            handler = { request in
+                requests.withLock { $0.append(Self.filters(in: request)) }
+                return (200, page)
+            }
+        }
+        let mine: [String: [String]] = [
+            "purchaserId": ["@me"], "purchaserIdPresenceFilter": ["none"],
+        ]
+        let purchase = try Self.descriptor(.purchase, openingOn: mine)
+        let model = GenericEntityListModel(
+            descriptor: purchase, client: try makeClient(), sort: "-date",
+            filters: purchase.openingFilters(savedView: nil, explicit: EntityFilterState()))
+        #expect(model.filters == EntityFilterState(mine))
+        await model.loadInitial()
+        model.endVisit()
+        #expect(model.phase == .loaded)
+
+        let vendor = ["vendorId": ["VEN-2345"]]
+        await model.apply(filters: EntityFilterState(vendor))
+        model.endVisit()
+        #expect(model.filters == EntityFilterState(mine.merging(vendor) { $1 }))
+        #expect(model.sort == "-date")
+        #expect(model.rows.isEmpty)
+        await model.loadInitial()
+        #expect(model.rows.map(\.id) == ["PRD-2345"])
+        #expect(requests.withLock { $0.last?["purchaserId"] } == ["@me"])
+
+        let inventory = GenericEntityListModel(
+            descriptor: EntityCatalog[.inventory], client: try makeClient())
+        inventory.endVisit()
+        #expect(inventory.filters.isEmpty)
+    }
+
+    /// `key`'s descriptor with its declared opening filters replaced by `filters`.
+    private static func descriptor(
+        _ key: EntityKey, openingOn filters: [String: [String]]
+    ) throws -> EntityDescriptor {
+        var object = try #require(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(EntityCatalog[key]))
+                as? [String: Any])
+        var presentation = try #require(object["presentation"] as? [String: Any])
+        presentation["initialFilters"] = filters.map { ["id": $0.key, "values": $0.value] }
+        object["presentation"] = presentation
+        return try JSONDecoder().decode(
+            EntityDescriptor.self, from: JSONSerialization.data(withJSONObject: object))
+    }
+
     /// The picker/photo-lane shape: a scoped source replaced while the old scope still shows
     /// search rows and has a request in flight. The old rows disappear the moment the scope
     /// changes, the replayed query lands in the new scope, and the old scope's late response —
