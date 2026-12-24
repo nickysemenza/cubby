@@ -689,7 +689,10 @@ struct CalendarMonthDots: View {
             }
             .refreshesCalendarDay(model, prefetchingNeighbours: false)
             .onChange(of: appModel.entityMutationRevision) { _, _ in
-                Task { await model?.handleMutation(of: appModel.entityMutationKeys) }
+                Task {
+                    await model?.handleMutation(
+                        of: appModel.entityMutationKeys, prefetchingNeighbours: false)
+                }
             }
         }
 

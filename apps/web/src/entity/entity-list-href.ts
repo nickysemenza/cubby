@@ -46,7 +46,7 @@ export const entityListSearch = (
   }
   // With no filter to write, an empty search would reopen the list's default.
   const cleared = clearedFiltersParam(
-    state.filters,
+    Object.keys(search),
     entityMetadata(queryClient, entity).summary.list.initialFilter,
   );
   if (cleared) search[FILTERS_KEY] = cleared;

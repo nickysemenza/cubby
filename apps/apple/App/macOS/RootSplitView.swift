@@ -128,7 +128,11 @@ struct RootSplitView: View {
         }
         .onChange(of: model.navigator.section) { _, value in storedSection = value.rawValue }
         .onChange(of: openList) { left, _ in
-            if let left { browsing?.endVisit(to: left) }
+            guard let left, browsing?.endVisit(to: left) == true else { return }
+            // The record beside it may be one only Everyone listed.
+            if model.navigator.selectedRecords[.browse]?.key == left {
+                model.navigator.selectRecord(nil, in: .browse)
+            }
         }
         .onChange(of: model.navigator.restoration) { _, value in
             guard didRestoreSection else { return }
@@ -333,7 +337,8 @@ final class NativeBrowserSession {
         return model
     }
 
-    func endVisit(to key: EntityKey) { lists[key]?.endVisit() }
+    /// Whether the list went back to Mine.
+    func endVisit(to key: EntityKey) -> Bool { lists[key]?.endVisit() ?? false }
 }
 
 /// SwiftUI visibility can hide the sidebar or content, but cannot keep sidebar + content while

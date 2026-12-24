@@ -58,12 +58,15 @@ struct CalendarOrderScopeTests {
 
         model.orders = .everyone
         #expect(model.windowKey != mine)
+        // Mine's records are gone before Everyone's are read.
+        #expect(model.window == nil)
         // The neighbours are read again too: a prefetched Mine week never answers for Everyone.
         await model.load()
         #expect(reads.take() == ["everyone", "everyone", "everyone"])
 
         model.orders = .mine
         #expect(model.windowKey == mine)
+        #expect(model.window != nil)
         await model.load()
         #expect(reads.take().isEmpty)
     }
