@@ -19,13 +19,16 @@ import {
   partyCents,
   recordItemization,
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
-import { openGroupedDuplicateSettlementReview } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
+import {
+  loadDistinctPurchaseIds,
+  openGroupedDuplicateSettlementReview,
+} from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import type { SettleOrderOutcome } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import { statesTotal } from "~/domains/retailer-capture/server/policy/printed-order";
 import { repairWritesEnabled } from "~/domains/retailer-capture/server/repo/itemization-switch";
 import type { Database } from "~/server/db";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { entityLink, type sourceOrderObservation } from "~/server/db/schema";
+import { entityLink, sourceOrderObservation } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { createAppError } from "~/server/errors/app-error";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
@@ -111,9 +114,9 @@ const asks = (message: string) =>
  * booked charge settlement matched by itself. A proven set of charges, one for
  * each payment the order prints, is settlement's own and has its own undo.
  *
- * An order that got its own new Purchase keeps that Purchase apart from the
- * ones it was named distinct from, also for its next mail. The pair names the
- * new Purchase, so it means nothing once that is deleted.
+ * The Purchase that holds an order stays apart from the ones the order was named
+ * distinct from, also for its next mail. A fill stores no such pair. The pair
+ * names the holder, so it means nothing once that is deleted.
  */
 export async function beginMailSettlement(
   tx: Database,
@@ -143,20 +146,26 @@ export async function beginMailSettlement(
         throw asks(
           `${result.purchaseShortcode} is a booked charge that may be this order, and nobody chose it.`,
         );
-      const apart = distinctFrom.get(observations[at]!.id);
-      if (
-        targetPurchaseId ||
-        result?.kind !== "created_from_order" ||
-        !apart?.length
-      )
-        continue;
+      const named = distinctFrom.get(observations[at]!.id) ?? [];
+      if (bookedChargeId || !named.length) continue;
+      const [holder] = await repositoryQueries(tx)
+        .select({ id: sourceOrderObservation.purchaseId })
+        .from(sourceOrderObservation)
+        .where(eq(sourceOrderObservation.id, observations[at]!.id));
+      if (!holder?.id) continue;
+      const { id } = holder;
+      const stored = await loadDistinctPurchaseIds(tx, [`purchase:${id}`]);
+      const apart = [...new Set(named)].filter(
+        (other) => other !== id && !stored.has(other),
+      );
+      if (!apart.length) continue;
       await repositoryQueries(tx)
         .insert(decision)
         .values(
-          apart.map((id) => {
+          apart.map((another) => {
             const [subject, other] = [
+              `purchase:${another}`,
               `purchase:${id}`,
-              `purchase:${result.purchaseId}`,
             ].toSorted();
             return {
               channel: "identity" as const,
@@ -169,7 +178,7 @@ export async function beginMailSettlement(
           }),
         );
       // Settlement asked whether they are one before it could read the choice.
-      await openGroupedDuplicateSettlementReview(tx, result.purchaseId);
+      await openGroupedDuplicateSettlementReview(tx, id);
     }
   };
 }

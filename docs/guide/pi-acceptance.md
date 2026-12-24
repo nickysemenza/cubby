@@ -932,8 +932,8 @@ itemization" uses. The undo also reopens the questions the fill closed and
 leaves the mail waiting for a member. A mail import now fills one booked charge
 only when review or an explicit target chose it. If settlement matches another,
 commit asks. Charges that match each payment the order prints still settle as a
-set. An order named distinct from a charge, and booked as its own Purchase,
-stays apart from it for later mails until that Purchase is deleted or merged.
+set. An order named distinct from a charge stays apart from it for later mails
+until the Purchase that holds the order is deleted or merged.
 The claim lists booked charges up to 14 days from the order on
 either side, the window settlement uses. The model is the same. The playbook
 tells Pi to submit without a target.

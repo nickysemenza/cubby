@@ -875,7 +875,7 @@ async function loadPurchaseIdentityDecisions(
   return { distinctIds, sameIds, distinctAtById };
 }
 
-async function loadDistinctPurchaseIds(
+export async function loadDistinctPurchaseIds(
   tx: Database,
   subjects: readonly string[],
 ): Promise<Set<string>> {

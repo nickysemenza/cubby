@@ -608,6 +608,31 @@ describe("an order mail whose charge is already booked", () => {
     expect(await identities()).toBe(1);
   });
 
+  it("keeps a charge named distinct apart from an order booked before it", async () => {
+    const w = await world();
+    const first = await w.mail("order");
+    const { purchaseId: held } = (await first.send())!;
+    const target = await w.charge();
+    const mail = await w.mail("second", {
+      distinct: () => [target.shortcode, target.shortcode],
+    });
+    expect(await mail.send()).toMatchObject({ purchaseId: held });
+    const settled = await w.books();
+    expect(settled.purchases).toHaveLength(2);
+
+    expect(await mail.again()).toMatchObject({ outcome: "replayed" });
+    expect(await (await w.mail("third")).send()).toMatchObject({
+      purchaseId: held,
+    });
+    const evidence = await getDb(ctx.db).select().from(sourceOrderObservation);
+    await settleOrderEvidence(ctx.db, evidence);
+    const after = await w.books();
+    expect(after.purchases).toEqual(settled.purchases);
+    expect(after.expenses).toEqual(settled.expenses);
+    expect(after.allocations).toEqual(settled.allocations);
+    expect(await identities()).toBe(1);
+  });
+
   const removePurchase = async (code: string) => {
     const lines = await getDb(ctx.db)
       .select({ code: expense.shortcode })
