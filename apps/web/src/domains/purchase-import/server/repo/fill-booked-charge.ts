@@ -324,6 +324,39 @@ async function booksCost(tx: Database, ids: readonly string[]) {
   return cost !== undefined;
 }
 
+/** Store that an order's Purchase is none of these. False when all were. */
+export async function keepApart(
+  tx: Database,
+  actor: ActorContext,
+  id: PurchaseId,
+  named: Iterable<PurchaseId>,
+) {
+  const stored = await loadDistinctPurchaseIds(tx, [`purchase:${id}`]);
+  const apart = [...new Set(named)].filter(
+    (other) => other !== id && !stored.has(other),
+  );
+  if (!apart.length) return false;
+  await repositoryQueries(tx)
+    .insert(decision)
+    .values(
+      apart.map((another) => {
+        const [subject, other] = [
+          `purchase:${another}`,
+          `purchase:${id}`,
+        ].toSorted();
+        return {
+          channel: "identity" as const,
+          kind: "distinct" as const,
+          subject: subject!,
+          slot: other!,
+          ...decisionActor(actor),
+          other: other!,
+        };
+      }),
+    );
+  return true;
+}
+
 /**
  * A mail order fills a booked charge only when review chose it. Read what the
  * chosen charges hold before settlement. The returned step proves each order
@@ -399,32 +432,9 @@ export async function beginMailSettlement(
         .from(sourceOrderObservation)
         .where(eq(sourceOrderObservation.id, observations[at]!.id));
       if (!holder?.id) continue;
-      const { id } = holder;
-      const stored = await loadDistinctPurchaseIds(tx, [`purchase:${id}`]);
-      const apart = [...new Set(named)].filter(
-        (other) => other !== id && !stored.has(other),
-      );
-      if (!apart.length) continue;
-      await repositoryQueries(tx)
-        .insert(decision)
-        .values(
-          apart.map((another) => {
-            const [subject, other] = [
-              `purchase:${another}`,
-              `purchase:${id}`,
-            ].toSorted();
-            return {
-              channel: "identity" as const,
-              kind: "distinct" as const,
-              subject: subject!,
-              slot: other!,
-              ...decisionActor(settled[0]),
-              other: other!,
-            };
-          }),
-        );
       // Settlement asked whether they are one before it could read the choice.
-      await openGroupedDuplicateSettlementReview(tx, id);
+      if (await keepApart(tx, settled[0], holder.id, named))
+        await openGroupedDuplicateSettlementReview(tx, holder.id);
     }
   };
   return { settleMailOrders, placeholderId: fills[0]?.placeholderId };

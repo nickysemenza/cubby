@@ -62,6 +62,7 @@ import {
   assertPurchaseLinkQuestion,
   answeredPurchaseLink,
   memberChosenCharge,
+  memberRefusedTargets,
   readPurchaseLinkResolutionHistory,
   reopenAmbiguousAgentLink,
 } from "~/domains/email/server/repo/email-purchase-decision";
@@ -90,6 +91,7 @@ import {
 import { controlledMailScopeForRun } from "~/domains/purchase-import/server/repo/controlled-mail-import";
 import {
   chargesToOffer,
+  keepApart,
   undecidedCharges,
 } from "~/domains/purchase-import/server/repo/fill-booked-charge";
 import { GmailApiError } from "~/domains/purchase-import/server/repo/gmail/types";
@@ -2796,8 +2798,16 @@ export async function startNoticeOrder(
     return await withTransaction(db, async (tx) => {
       const purchaseId = await bookUnconfirmedOrder(tx, input);
       if (!purchaseId) return null;
+      const database = databaseForTransaction(tx);
+      // Else its total would later take in a charge the member refused here.
+      await keepApart(
+        database,
+        input.actor,
+        await resolveOrThrow(database, "purchase", purchaseId),
+        await memberRefusedTargets(database, input.link.mail),
+      );
       await resolveMail(
-        databaseForTransaction(tx),
+        database,
         {
           ...input.ref,
           disposition: {

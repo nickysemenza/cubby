@@ -9,7 +9,12 @@ import { eq, isNull } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
-import { readEmailPurchaseEvidence } from "~/domains/email/server/repo/email-purchase-links";
+import { decideEmailPurchase } from "~/domains/email/server/repo/email-purchase-decision";
+import {
+  readEmailPurchaseEvidence,
+  readEmailPurchaseLinks,
+} from "~/domains/email/server/repo/email-purchase-links";
+import { convergeFinanceDuplicatesPage } from "~/domains/financial-transaction/server/operations/converge-finance-duplicates";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import {
@@ -17,7 +22,10 @@ import {
   undoDuplicateFold,
 } from "~/domains/purchase-money/server/repo/duplicate-fold";
 import { reconcilePurchaseOrder } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
-import { deletePurchases } from "~/domains/purchase/server/repo/purchase";
+import {
+  deletePurchases,
+  mergePurchases,
+} from "~/domains/purchase/server/repo/purchase";
 import {
   convergeShipmentsPage,
   recordShipmentEvidence,
@@ -34,6 +42,8 @@ import {
 import { resolveMail } from "./mail-tool";
 import {
   bookedChargeFixture,
+  mailSource,
+  memberImport,
   memberImportWorld,
   retainedMailFixture,
 } from "./order-import.fixtures";
@@ -77,6 +87,12 @@ describe("a mail that names an order without its total", () => {
           },
         },
       });
+      return read(mail, prepare);
+    };
+    const read = async (
+      mail: Awaited<ReturnType<typeof retainedMailFixture>>,
+      prepare?: Parameters<typeof arrive>[3],
+    ) => {
       const run = await insertWithShortcode(ctx.db, "run", {
         purpose: "mail_import",
         coordinatorModel: coordinatorModelFor("mail_import"),
@@ -112,7 +128,10 @@ describe("a mail that names an order without its total", () => {
             reason: "Synthetic mail without a total",
             waitingOn: {
               kind: "order",
-              orderId: /SYN-\d+/u.exec(subject + bodyText)?.[0] ?? "SYN-7001",
+              orderId:
+                /SYN-\d+/u.exec(
+                  `${mail.subject}${mail.content.bodyText}`,
+                )?.[0] ?? "SYN-7001",
               vendorId: parseShortcodeFor("vendor", vendor.shortcode),
             },
           },
@@ -135,9 +154,56 @@ describe("a mail that names an order without its total", () => {
         status: row!.status,
         links: links.map(({ kind }) => kind),
         shortcode: row!.shortcode,
+        mail,
+        reread: () => read(mail),
       };
     };
-    return { party, vendor, arrive };
+    /** The order's own mail, with its item and its total of 42.00. */
+    const confirm = async (distinct?: readonly string[]) => {
+      const key = `synthetic-${++sent}`;
+      const mail = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        messageId: key,
+        subject: "Your order SYN-7001 is confirmed",
+        checksum: await sha256Hex(key),
+        bodyText: "Order #SYN-7001\nSynthetic lamp $42.00\nTotal: $42.00",
+      });
+      const { committed } = await memberImport(ctx.db, ctx.actor, {
+        key,
+        orders: [
+          {
+            stableOrderId: key,
+            vendorId: parseShortcodeFor("vendor", vendor.shortcode),
+            distinctFromPurchases: distinct?.map((code) =>
+              parseShortcodeFor("purchase", code),
+            ),
+            source: mailSource(mail),
+            extraction: {
+              status: "ready",
+              candidate: {
+                orderId: "SYN-7001",
+                orderedAt: "2026-09-20",
+                merchant: vendor.name,
+                currency: "USD",
+                printedGrandTotal: 42,
+                lines: [
+                  {
+                    title: "Synthetic lamp",
+                    amount: 42,
+                    lineKind: "principal",
+                    costType: "services",
+                  },
+                ],
+                payments: [],
+                allShipmentsDelivered: false,
+              },
+            },
+          },
+        ],
+      });
+      return committed.items[0];
+    };
+    return { party, vendor, arrive, confirm };
   }
 
   const purchases = () =>
@@ -353,5 +419,104 @@ describe("a mail that names an order without its total", () => {
     );
     expect(later).toMatchObject({ purchaseIds: [], status: "unsettled" });
     expect(await purchases()).toEqual(alone);
+  });
+
+  it.each(["distinct", "dismissed"] as const)(
+    "keeps the order apart from a charge its member marked %s",
+    async (decision) => {
+      const w = await world();
+      const charge = await bookedChargeFixture(ctx.db, ctx.actor, {
+        party: w.party,
+        vendor: w.vendor,
+        amount: 42,
+        date: "2026-09-19",
+      });
+      const asked = await w.arrive(shipped, "Order #SYN-7001");
+      const [email] = await getDb(ctx.db)
+        .select({ id: emailTable.id })
+        .from(emailTable)
+        .where(eq(emailTable.shortcode, asked.shortcode));
+      const [link] = (
+        await readEmailPurchaseLinks(ctx.db, [email!.id], null)
+      ).get(email!.id)!;
+      await decideEmailPurchase(
+        ctx.db,
+        {
+          id: parseShortcodeFor("email", asked.shortcode),
+          purchaseId: link!.purchaseId,
+          expectedChecksum: asked.mail.rawChecksum,
+          choiceBasis: link!.choiceBasis!,
+          decision,
+        },
+        ctx.actor,
+      );
+      const started = await asked.reread();
+      expect(started.purchaseIds).toHaveLength(1);
+
+      expect(await w.confirm()).toMatchObject({
+        outcome: "updated",
+        purchaseId: started.purchaseIds[0],
+      });
+      expect(await convergeFinanceDuplicatesPage(ctx.db)).toMatchObject({
+        merged: 0,
+        questionsOpened: 0,
+      });
+      expect((await purchases()).map(({ id }) => id)).toContain(charge.id);
+    },
+  );
+
+  /** The member entered the order by hand, without its number. */
+  const enterByHand = async (w: Awaited<ReturnType<typeof world>>) => {
+    const [entered] = await createPurchaseEventRecords(ctx.db, "purchase", [
+      { vendorId: w.vendor.id, date: "2026-09-20", statedTotal: 4200n },
+    ]);
+    return parseShortcodeFor("purchase", entered!.shortcode);
+  };
+
+  it.each([
+    [false, "created"],
+    [true, "updated"],
+  ])(
+    "asks before the total of an order entered by hand books twice (started: %s)",
+    async (started, outcome) => {
+      const w = await world();
+      const entered = await enterByHand(w);
+      if (started) await w.arrive(shipped, "Order #SYN-7001");
+      const before = await purchases();
+      await expect(w.confirm()).rejects.toMatchObject({
+        reason: "ORDER_IDENTITY_CANDIDATE",
+        message: expect.stringContaining(entered),
+      });
+      expect(await purchases()).toEqual(before);
+
+      expect(await w.confirm([entered])).toMatchObject({ outcome });
+      // The answer stands for the order's next mail.
+      await w.confirm();
+      expect(await purchases()).toHaveLength(2);
+    },
+  );
+
+  it("counts an order entered by hand once after its merge with the started one", async () => {
+    const w = await world();
+    const entered = await enterByHand(w);
+    const { purchaseIds } = await w.arrive(shipped, "Order #SYN-7001");
+    await expect(w.confirm()).rejects.toThrow("merge the same order with");
+    await mergePurchases(
+      ctx.db,
+      {
+        keepId: entered,
+        mergeIds: purchaseIds.map((code) =>
+          parseShortcodeFor("purchase", code),
+        ),
+      },
+      ctx.actor,
+    );
+    expect(await w.confirm()).toMatchObject({ outcome: "updated" });
+    expect(await purchases()).toMatchObject([
+      { shortcode: entered, orderId: "SYN-7001", total: 4200n },
+    ]);
+    expect(await getDb(ctx.db).select().from(expense)).toMatchObject([
+      { cost: 4200n },
+    ]);
   });
 });

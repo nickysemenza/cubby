@@ -644,6 +644,8 @@ async function assertExistingOrdersReviewed(
     stableOrderId?: string;
     fillsBooked?: boolean;
     memberChooses?: boolean;
+    /** The empty Purchase that a notice started for this order. */
+    started?: string;
   },
   /** Asks only whether the order fills this one, and refuses nothing. */
   chosen?: string,
@@ -778,6 +780,8 @@ async function assertExistingOrdersReviewed(
   const plausible = candidates.filter(
     (candidate) =>
       !candidate.differentLines &&
+      // Settlement itself pairs a started order with its booked charge, or asks.
+      !(input.started && candidate.basis === "statement_lump") &&
       (candidate.basis === "thread"
         ? candidate.orderId === null ||
           orderId === null ||
@@ -880,10 +884,35 @@ async function assertExistingOrdersReviewed(
           ? ", created since this import was prepared"
           : ""
       }. Compare identifiers, lines, totals and dates, then ${
-        input.phase === "commit" ? "prepare again with " : "set "
-      }targetPurchaseId to the same order or name each in distinctFromPurchases. Matching amounts alone do not prove identity. If the originals confirm the same accepted order, link the Email instead of importing.`,
+        input.started
+          ? `merge the same order with ${input.started}`
+          : `${input.phase === "commit" ? "prepare again with " : "set "}targetPurchaseId to the same order`
+      } or name each in distinctFromPurchases. Matching amounts alone do not prove identity. If the originals confirm the same accepted order, link the Email instead of importing.`,
     );
   return null;
+}
+
+/** A notice started this order without money. Its first money is reviewed like a
+ * new order's, or an order entered without its number would count twice. */
+async function assertStartedOrderReviewed(
+  db: Database,
+  input: ReviewOrderInput,
+  { shortcode, orderId, statedTotal }: typeof purchase.$inferSelect,
+) {
+  const { sourceEvent } = input.candidate;
+  if (
+    orderId === null ||
+    statedTotal !== null ||
+    sourceEvent === "cancelled" ||
+    sourceEvent === "refunded"
+  )
+    return;
+  await assertExistingOrdersReviewed(db, {
+    ...input,
+    fillsBooked: false,
+    started: shortcode,
+    distinctFrom: [...input.distinctFrom, shortcode],
+  });
 }
 
 /**
@@ -1488,6 +1517,8 @@ export async function reviewOrderTarget(db: Database, given: ReviewOrderInput) {
       "PURCHASE_IMPORT_PREPARATION_STALE",
       "Prepared target or evidence changed before commit",
     );
+  if (target && !expenses.length)
+    await assertStartedOrderReviewed(db, input, target);
   const fill = target
     ? null
     : (named ??
