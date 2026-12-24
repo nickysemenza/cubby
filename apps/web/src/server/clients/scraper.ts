@@ -30,6 +30,13 @@ import { htmlWasm } from "~/server/wasm-html";
 export type { BrowserRunBinding } from "~/server/generic/web-fetch/service/browser-run";
 
 const MAX_PAGE_MARKDOWN_CHARS = 80_000;
+const DEFAULT_PAGE_MARKDOWN_DIRECT_TIMEOUT_MS = 5_000;
+/**
+ * Shared wall-clock budget for non-enrichment callers (e.g. `receipt_page`).
+ * `product_enrichment` keeps its tighter 9s gateway wall budget so direct HTTP
+ * and Browser Run finish well inside the 18s MCP read deadline.
+ */
+const DEFAULT_PAGE_MARKDOWN_WALL_TIMEOUT_MS = 14_000;
 
 /** Who asked for a page, threaded into the web-fetch attempt log. */
 interface WebFetchAttribution {
@@ -53,6 +60,7 @@ export interface PageMarkdownFetchOptions extends WebFetchAttribution {
   useBrowserFallback?: boolean;
   directTimeoutMs?: number;
   browserTimeoutMs?: number;
+  wallTimeoutMs?: number;
   maxChars?: number;
   signal?: AbortSignal;
 }
@@ -254,10 +262,11 @@ export const fetchPageMarkdownWithBrowserFallback = async (
   const pageUrl = validatedUrl.toString();
   const sanitized = sanitizeExternalUrl(validatedUrl);
 
+  const caller = options?.caller ?? "product_enrichment";
   const result = await fetchWebResource(
     {
       url: validatedUrl,
-      caller: options?.caller ?? "product_enrichment",
+      caller,
       entityType: options?.entityType,
       entityId: options?.entityId,
       runId: options?.runId,
@@ -266,8 +275,14 @@ export const fetchPageMarkdownWithBrowserFallback = async (
       },
       browserAction: "markdown",
       useBrowser: allowBrowserFallback,
-      directTimeoutMs: options?.directTimeoutMs,
+      directTimeoutMs:
+        options?.directTimeoutMs ?? DEFAULT_PAGE_MARKDOWN_DIRECT_TIMEOUT_MS,
       browserTimeoutMs: options?.browserTimeoutMs,
+      wallTimeoutMs:
+        options?.wallTimeoutMs ??
+        (caller === "product_enrichment"
+          ? undefined
+          : DEFAULT_PAGE_MARKDOWN_WALL_TIMEOUT_MS),
       signal: options?.signal,
     },
     { fetchResponse: options?.fetchResponse, browser: options?.browser },

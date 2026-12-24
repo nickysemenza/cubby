@@ -597,7 +597,10 @@ describe("semantic search background tasks", () => {
           enabled: true,
           match_threshold: 0.02,
         },
-        cache: { enabled: false },
+        cache: {
+          enabled: true,
+          cache_threshold: "super_strict_match",
+        },
       },
     });
     expect(out.status).toBe("ready");
@@ -701,18 +704,48 @@ describe("semantic search background tasks", () => {
     const sharedVector = Array.from({ length: config.dimensions }, (_, i) =>
       i === 0 ? 1 : 0,
     );
+    const startedKeys: string[] = [];
+    const seenOrder: string[] = [];
+    let activeFetches = 0;
+    let peakActiveFetches = 0;
+    const resolvers = new Map<string, () => void>();
+    const expectedPageKeys = [
+      photo.key,
+      subjectPhoto.key,
+      avifPhoto.key,
+      brokenPhoto.key,
+    ];
     const port = {
       configured: () => true,
       config: () => config,
       vectorStore: productionVectorStore,
-      embedImages: async (items: readonly unknown[]) =>
-        items.map(() => sharedVector),
+      embedImages: async (items: readonly { base64: string }[]) => {
+        for (const item of items) {
+          seenOrder.push(Buffer.from(item.base64, "base64").toString("utf8"));
+        }
+        return items.map(() => sharedVector);
+      },
       fetchRendition: async (key: string) => {
+        if (expectedPageKeys.includes(key)) {
+          startedKeys.push(key);
+          activeFetches += 1;
+          peakActiveFetches = Math.max(peakActiveFetches, activeFetches);
+          await new Promise<void>((resolve) => {
+            resolvers.set(key, resolve);
+            if (startedKeys.length === expectedPageKeys.length) {
+              // Release out of order once all 4 fetches are in flight.
+              for (const k of [...startedKeys].reverse()) {
+                resolvers.get(k)?.();
+              }
+            }
+          });
+          activeFetches -= 1;
+        }
         if (key === brokenPhoto.key) {
           throw new Error("corrupt source bytes");
         }
         return {
-          base64: Buffer.from("jpeg").toString("base64"),
+          base64: Buffer.from(key).toString("base64"),
           mimeType: "image/jpeg",
         };
       },
@@ -720,6 +753,11 @@ describe("semantic search background tasks", () => {
 
     const firstPass = await syncPhotoEmbeddings(ctx.db, null, undefined, port);
     expect(firstPass.done).toBe(false); // A full page schedules one continuation.
+    expect(peakActiveFetches).toBe(4);
+    // Out-of-order completion still feeds embedImages in pending query order.
+    expect(seenOrder).toEqual(
+      startedKeys.filter((key) => key !== brokenPhoto.key),
+    );
 
     const storedVectors = await vectorIndex.getByIds([
       photoVectorId(photo.id),

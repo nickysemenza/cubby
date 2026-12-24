@@ -90,17 +90,45 @@ function prepareAnalysisPng(
   }
 }
 
-function imagesErrorSummary(error: unknown): string {
-  const code =
+const IMAGES_BINDING_DISABLE_COOLDOWN_MS = 15 * 60_000;
+const disabledImagesBindings = new WeakMap<
+  object,
+  { untilMs: number; reason: string }
+>();
+
+function imagesErrorCode(error: unknown): number | null {
+  if (
     typeof error === "object" &&
     error !== null &&
     "code" in error &&
     typeof error.code === "number"
-      ? `code ${error.code}: `
-      : "";
-  const message =
-    error instanceof Error ? error.message : String(error ?? "unknown error");
-  return `${code}${message.slice(0, RENDITION_ERROR_BODY_CHARS)}`;
+  ) {
+    return error.code;
+  }
+  return null;
+}
+
+function imagesErrorSummary(error: unknown): string {
+  const code = imagesErrorCode(error);
+  const codePrefix = code !== null ? `code ${code}: ` : "";
+  const rawMessage =
+    error instanceof Error
+      ? error.message
+      : typeof error === "object" &&
+          error !== null &&
+          "message" in error &&
+          typeof error.message === "string"
+        ? error.message
+        : String(error ?? "unknown error");
+  const message = rawMessage.trim() || "unknown error";
+  return `${codePrefix}${message.slice(0, RENDITION_ERROR_BODY_CHARS)}`;
+}
+
+function isPermanentImagesBindingError(summary: string): boolean {
+  return (
+    /images binding is not available using legacy billing/iu.test(summary) ||
+    /images binding.*(?:not available|disabled|not enabled)/iu.test(summary)
+  );
 }
 
 /**
@@ -160,7 +188,11 @@ export async function fetchAnalysisRendition(input: {
 }): Promise<Uint8Array> {
   const { fetcher, maxBytes } = input;
   const images = input.images ?? (fetcher ? undefined : getImages());
-  if (images && input.sourceKey) {
+  const disabled = images ? disabledImagesBindings.get(images) : undefined;
+  const imagesActive =
+    images !== undefined && (!disabled || Date.now() >= disabled.untilMs);
+  if (images && imagesActive && input.sourceKey) {
+    if (disabled) disabledImagesBindings.delete(images);
     const readMedia = input.readMediaObject ?? getMediaObject;
     const readStored = input.readStoredObject ?? getS3Object;
     const object = await readMedia(input.sourceKey);
@@ -193,17 +225,32 @@ export async function fetchAnalysisRendition(input: {
         // A refused input may leave the R2 stream unread; release it before
         // the fallback reads the original again.
         await object.body.cancel().catch(() => undefined);
+        const errorCode = imagesErrorCode(error);
+        const errorSummary = imagesErrorSummary(error);
         const failure = new Error(
-          `Analysis rendition via IMAGES binding failed (${imagesErrorSummary(error)})`,
+          `Analysis rendition via IMAGES binding failed (${errorSummary})`,
           { cause: error },
         );
-        // A billing refusal says nothing about the encoding. Try the edge
-        // before buffering an original. Its 422 path still repairs damaged PNGs.
-        if (
-          !failure.message.includes(
-            "Images Binding is not available using legacy billing",
-          )
-        ) {
+        const permanent = isPermanentImagesBindingError(errorSummary);
+        // A billing/entitlement refusal says nothing about the encoding. Trip
+        // the per-isolate circuit breaker and try the edge before buffering an
+        // original. Its 422 path still repairs damaged PNGs.
+        if (permanent) {
+          disabledImagesBindings.set(images, {
+            untilMs: Date.now() + IMAGES_BINDING_DISABLE_COOLDOWN_MS,
+            reason: errorSummary,
+          });
+          log.warn(
+            "IMAGES binding unavailable; disabling for isolate cooldown",
+            {
+              sourceKey: input.sourceKey,
+              error: failure,
+              errorDetail: errorSummary,
+              ...(errorCode !== null ? { errorCode } : {}),
+              cooldownMs: IMAGES_BINDING_DISABLE_COOLDOWN_MS,
+            },
+          );
+        } else {
           const normalized = await normalizePngFallbackFromStorage({
             sourceKey: input.sourceKey,
             maxEdge: input.maxEdge,
@@ -212,13 +259,15 @@ export async function fetchAnalysisRendition(input: {
             cause: failure,
           });
           if (normalized) return normalized;
+          // A transient binding failure on a non-PNG falls through to the edge
+          // HTTP transform path below.
+          log.warn("IMAGES binding failed; using edge rendition fallback", {
+            sourceKey: input.sourceKey,
+            error: failure,
+            errorDetail: errorSummary,
+            ...(errorCode !== null ? { errorCode } : {}),
+          });
         }
-        // A transient binding failure on a non-PNG falls through to the edge
-        // HTTP transform path below.
-        log.warn("IMAGES binding failed; using edge rendition fallback", {
-          sourceKey: input.sourceKey,
-          error: failure.message,
-        });
       }
     } else {
       // Original exceeds the 20 MB IMAGES binding limit; cancel the R2 stream

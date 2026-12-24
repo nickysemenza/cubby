@@ -746,3 +746,96 @@ describe("fetchPageMarkdownWithBrowserFallback structured metadata", () => {
     });
   });
 });
+
+describe("fetchPageMarkdownWithBrowserFallback shared wall-clock budget", () => {
+  it("shares a 14s wall-clock budget across direct fetch (5s) and Browser Run for non-enrichment callers", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchResponse = vi.fn(
+        async (_url: string | URL, init?: ExternalFetchOptions) =>
+          new Promise<Response>((_resolve, reject) => {
+            const onAbort = () =>
+              reject(new DOMException("Aborted", "AbortError"));
+            if (init?.timeoutMs) {
+              setTimeout(onAbort, init.timeoutMs);
+            }
+            init?.signal?.addEventListener("abort", onAbort, { once: true });
+          }),
+      );
+      const browser = createBrowserMock(() => new Promise<Response>(() => {}));
+
+      const startedAt = Date.now();
+      const promise = fetchPageMarkdownWithBrowserFallback(
+        "https://receipts.example.test/slow",
+        {
+          caller: "receipt_page",
+          fetchResponse,
+          browser: browser.binding,
+        },
+      );
+
+      // Direct fetch caps at 5s, leaving 9s of the 14s budget for Browser Run.
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fetchResponse).toHaveBeenCalledWith(
+        "https://receipts.example.test/slow",
+        expect.objectContaining({ timeoutMs: 5_000 }),
+      );
+      expect(browser.quickAction).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(9_000);
+      const result = await promise;
+      expect(Date.now() - startedAt).toBe(14_000);
+      expect(result).toMatchObject({
+        outcome: "unavailable",
+        reason: "timeout",
+        nextAction: "retry_later",
+        browserFallbackAttempted: true,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("caps direct fetch at 5s inside product_enrichment's 9s wall budget and returns typed unavailable", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchResponse = vi.fn(
+        async (_url: string | URL, init?: ExternalFetchOptions) =>
+          new Promise<Response>((_resolve, reject) => {
+            const onAbort = () =>
+              reject(new DOMException("Aborted", "AbortError"));
+            if (init?.timeoutMs) {
+              setTimeout(onAbort, init.timeoutMs);
+            }
+            init?.signal?.addEventListener("abort", onAbort, { once: true });
+          }),
+      );
+      const browser = createBrowserMock(() => new Promise<Response>(() => {}));
+
+      const startedAt = Date.now();
+      const promise = fetchPageMarkdownWithBrowserFallback(
+        "https://shop.example.test/slow",
+        { fetchResponse, browser: browser.binding },
+      );
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fetchResponse).toHaveBeenCalledWith(
+        "https://shop.example.test/slow",
+        expect.objectContaining({ timeoutMs: 5_000 }),
+      );
+      expect(browser.quickAction).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(4_000);
+      const result = await promise;
+      expect(Date.now() - startedAt).toBe(9_000);
+      expect(result).toMatchObject({
+        outcome: "unavailable",
+        reason: "timeout",
+        nextAction: "retry_later",
+        browserFallbackAttempted: true,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

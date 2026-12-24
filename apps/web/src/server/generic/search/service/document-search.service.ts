@@ -195,7 +195,13 @@ export async function searchDocumentPdfs(
                 enabled: true,
                 match_threshold: RERANKING_MATCH_THRESHOLD,
               },
-              cache: { enabled: false },
+              // Prefix filtering + live Postgres verification enforce isolation
+              // and remove deleted records; super_strict_match avoids false
+              // hits between distinct short-keyword receipt/model queries.
+              cache: {
+                enabled: true,
+                cache_threshold: "super_strict_match",
+              },
             },
           }),
         ),
