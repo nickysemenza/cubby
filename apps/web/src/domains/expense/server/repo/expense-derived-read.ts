@@ -1,23 +1,24 @@
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import type { ExpenseId } from "@cubby/schemas/identifiers";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
+import { productCategoryFeature } from "@cubby/schemas/product-category-fields";
 import { sql, type SQL, type SQLWrapper, type Subquery } from "drizzle-orm";
 import type { SelectedFields } from "drizzle-orm/pg-core";
 
 import type { ExpenseSpendingCategoryResolutionDraft } from "~/domains/expense/server/repo/expense-category-resolution";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { chainValueSql } from "~/server/db/computed/declared-chain";
+import { effectiveFieldMatchingRowsSql } from "~/server/db/computed/effective-field";
 import { expenseAggregateFields } from "~/server/db/computed/expense-aggregate-sql";
 import { minorToDollarsSql } from "~/server/db/computed/money";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { expense } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { requestedIdsSql } from "~/server/generic/list/repo/declared-filters";
 
-import {
-  effectiveExpenseProjectSql,
-  principalExpenseInheritanceSql,
-} from "./expense-inheritance";
+import { principalExpenseInheritanceSql } from "./expense-inheritance";
 import {
   expenseAllocationScopeConditionSql,
   eligiblePrincipalWeightSql,
@@ -173,27 +174,68 @@ export function expenseDerivedReadSql(
   }
 }
 
+const foodProductCategoryIdsSql = (): SQL => {
+  const foodFeature = sqlEnumConstant(
+    productCategoryFeature,
+    productCategoryFeature.enum.food,
+  );
+  const rows = effectiveFieldMatchingRowsSql(
+    "productCategory",
+    "feature",
+    (value) => sql`${value} = ${foodFeature}`,
+  );
+  if (rows === null) {
+    throw new Error("productCategory.feature no longer inherits by hierarchy");
+  }
+  return rows;
+};
+
 /** Project candidates retain whole Purchases before allocation. The final
  * share filter decides membership after every live sibling supplies its weight. */
 export function expenseProjectCandidateIdsSql(projectIds: SQL): SQL {
   const kind = expenseLineKindSchema.enum;
   return sql`WITH selected_projects AS MATERIALIZED (${projectIds}),
-    project_candidates AS MATERIALIZED (
-    SELECT e.id, e."purchaseId" FROM "Expense" e
-    WHERE ${notDeleted("e")} AND e."projectId" IN (SELECT id FROM selected_projects)
-    UNION
-    SELECT e.id, e."purchaseId" FROM "Purchase" p JOIN "Expense" e ON e."purchaseId" = p.id
-    WHERE ${notDeleted("p")} AND ${notDeleted("e")}
-      AND p."defaultProjectId" IN (SELECT id FROM selected_projects)
-    UNION
-    SELECT e.id, e."purchaseId" FROM "Expense" e
-    WHERE ${notDeleted("e")} AND e."lineKind" = ${kind.principal}
-      AND e."productId" IS NOT NULL
-      AND EXISTS (SELECT 1 FROM "Project" household_project
+    household_selected AS MATERIALIZED (
+      SELECT EXISTS (
+        SELECT 1 FROM "Project" household_project
         JOIN selected_projects selected ON selected.id = household_project.id
         WHERE household_project.shortcode = 'PRJ-HSHD'
-          AND ${notDeleted("household_project")})
-      AND ${effectiveExpenseProjectSql("e")} IN (SELECT id FROM selected_projects)
+          AND ${notDeleted("household_project")}
+      ) AS has_household
+    ),
+    food_product_categories AS MATERIALIZED (
+      SELECT DISTINCT id FROM (${foodProductCategoryIdsSql()}) fc
+      WHERE (SELECT has_household FROM household_selected)
+    ),
+    live_projects AS MATERIALIZED (
+      SELECT id FROM "Project"
+      WHERE ${notDeleted("Project")}
+        AND (SELECT has_household FROM household_selected)
+    ),
+    project_candidates AS MATERIALIZED (
+      SELECT e.id, e."purchaseId" FROM "Expense" e
+      WHERE ${notDeleted("e")} AND e."projectId" IN (SELECT id FROM selected_projects)
+      UNION
+      SELECT e.id, e."purchaseId" FROM "Purchase" p JOIN "Expense" e ON e."purchaseId" = p.id
+      WHERE ${notDeleted("p")} AND ${notDeleted("e")}
+        AND p."defaultProjectId" IN (SELECT id FROM selected_projects)
+      UNION
+      SELECT e.id, e."purchaseId" FROM "Expense" e
+      JOIN "Product" food_product
+        ON food_product.id = e."productId" AND ${notDeleted("food_product")}
+      JOIN food_product_categories food_cat
+        ON food_cat.id = food_product."categoryId"
+      LEFT JOIN live_projects explicit_project
+        ON explicit_project.id = e."projectId"
+      LEFT JOIN "Purchase" eff_purchase
+        ON eff_purchase.id = e."purchaseId" AND ${notDeleted("eff_purchase")}
+      LEFT JOIN live_projects purchase_project
+        ON purchase_project.id = eff_purchase."defaultProjectId"
+      WHERE (SELECT has_household FROM household_selected)
+        AND ${notDeleted("e")}
+        AND e."lineKind" = ${kind.principal}
+        AND explicit_project.id IS NULL
+        AND purchase_project.id IS NULL
     ) SELECT id FROM project_candidates
     UNION
     SELECT sibling.id FROM "Expense" sibling
@@ -259,14 +301,33 @@ export function expenseProjectMembershipSql({
     : outputRows;
   const inherited = principalExpenseInheritanceSql("e", "live_purchase");
   const kind = expenseLineKindSchema.enum;
+  const principalProjectId = chainValueSql("expense", "projectId", {
+    override: { value: sql`inherited_explicit_project."id"` },
+    purchase: { value: sql`inherited_purchase_project."id"` },
+    householdFood: {
+      value: sql`CASE WHEN food_cat.id IS NOT NULL THEN (SELECT id FROM household_food_project) END`,
+    },
+  });
   const membership = sql`WITH ${selected ? sql`selected_expense AS MATERIALIZED (${selectedRows}),` : sql``}
+    food_product_categories AS MATERIALIZED (
+      SELECT DISTINCT id FROM (${foodProductCategoryIdsSql()}) fc
+    ),
+    household_food_project AS MATERIALIZED (
+      SELECT id FROM "Project"
+      WHERE shortcode = 'PRJ-HSHD' AND ${notDeleted("Project")}
+      LIMIT 1
+    ),
     principal AS MATERIALIZED (
-    SELECT e."id", e."purchaseId", ${inherited.projectId} AS "projectId",
+    SELECT e."id", e."purchaseId", ${principalProjectId} AS "projectId",
       e."costMinor" AS cost_cents, live_purchase."id" IS NOT NULL AS live_purchase
     FROM ${principalRows} e
     LEFT JOIN "Purchase" live_purchase
       ON live_purchase."id" = e."purchaseId" AND ${notDeleted("live_purchase")}
     ${inherited.joins}
+    LEFT JOIN "Product" food_product
+      ON food_product."id" = e."productId" AND ${notDeleted("food_product")}
+    LEFT JOIN food_product_categories food_cat
+      ON food_cat.id = food_product."categoryId"
     WHERE ${notDeleted("e")} AND e."lineKind" = ${kind.principal}
   ), purchase_direction AS (
     SELECT "purchaseId", coalesce(bool_or(cost_cents > 0), false) AS has_positive,
@@ -452,7 +513,9 @@ const derivedBatchRead = (
     sql`${sql.identifier(`expense_derived_cost_${group}`)} derived_cost`,
     forceDerivedCosts,
   ),
-  allocations: sql`${sql.identifier(`expense_derived_share_${group}`)} allocation`,
+  allocations: context.scope
+    ? sql`${sql.identifier(`expense_derived_share_${group}`)} allocation`
+    : sql`expense_derived_allocation allocation`,
   unscopedAllocations: sql`expense_derived_allocation allocation`,
 });
 
@@ -577,23 +640,49 @@ export function expenseDerivedBatchesSql<
   const relations = groups.flatMap(({ scope }, group) => {
     const shareName = sql.identifier(`expense_derived_share_${group}`);
     const costName = sql.identifier(`expense_derived_cost_${group}`);
-    const shares = expenseDerivedReadSql("shares", {
-      scope,
-      source: sql`SELECT * FROM expense_derived_allocation`,
-    });
-    const costs = expenseDerivedReadSql("costs", {
-      scope,
-      source: sql`SELECT * FROM ${shareName}`,
-      forceSource: forceDerivedCosts,
-    });
-    return [
-      sql`${shareName} AS MATERIALIZED (${shares})`,
-      sql`${costName} AS MATERIALIZED (${costs})`,
-    ];
+    const out: SQL[] = [];
+    if (scope !== undefined) {
+      const shares = expenseDerivedReadSql("shares", {
+        scope,
+        source: sql`SELECT * FROM expense_derived_allocation`,
+      });
+      out.push(sql`${shareName} AS MATERIALIZED (${shares})`);
+    }
+    if (scope !== undefined || forceDerivedCosts) {
+      const costs = expenseDerivedReadSql("costs", {
+        scope,
+        source:
+          scope !== undefined
+            ? sql`SELECT * FROM ${shareName}`
+            : sql`SELECT * FROM expense_derived_allocation`,
+        forceSource: forceDerivedCosts,
+      });
+      out.push(sql`${costName} AS MATERIALIZED (${costs})`);
+    }
+    return out;
   });
   const guestKind = ledgerPartyKind.enum.guest;
   const allocationCtes = guestWeightsSql
     ? sql`
+      _eda_shares AS MATERIALIZED (
+        ${expenseSharesStoredOrLiveSql(expenseIds, undefined, { suggested: options?.suggested })}
+      ),
+      _eda_weights_scoped AS MATERIALIZED (
+        SELECT
+          w."expenseId",
+          w."partyKey",
+          w."partyKind",
+          w.weight
+        FROM (${guestWeightsSql}) w
+        WHERE EXISTS (
+          SELECT 1 FROM _eda_shares s WHERE s."expenseId" = w."expenseId"
+        )
+      ),
+      _eda_guest_expenses AS MATERIALIZED (
+        SELECT DISTINCT w."expenseId"
+        FROM _eda_weights_scoped w
+        WHERE w."partyKind" = ${guestKind}
+      ),
       _eda_raw AS MATERIALIZED (
         SELECT
           row_number() OVER (
@@ -609,9 +698,11 @@ export function expenseDerivedBatchesSql<
               allocation.basis
           ) AS _exp_share_idx,
           allocation.*
-        FROM (${expenseSharesStoredOrLiveSql(expenseIds, undefined, { suggested: options?.suggested })}) allocation
+        FROM _eda_shares allocation
+        WHERE EXISTS (
+          SELECT 1 FROM _eda_guest_expenses ge WHERE ge."expenseId" = allocation."expenseId"
+        )
       ),
-      _eda_weights AS (${guestWeightsSql}),
       _eda_exp_totals AS (
         SELECT
           "expenseId",
@@ -630,7 +721,7 @@ export function expenseDerivedBatchesSql<
           coalesce(w.weight::numeric, 1::numeric) AS _weight,
           sum(coalesce(w.weight::numeric, 1::numeric)) OVER (PARTITION BY et."expenseId") AS _total_weight
         FROM _eda_exp_totals et
-        LEFT JOIN _eda_weights w ON w."expenseId" = et."expenseId"
+        LEFT JOIN _eda_weights_scoped w ON w."expenseId" = et."expenseId"
       ),
       _eda_party_based AS (
         SELECT
@@ -762,6 +853,33 @@ export function expenseDerivedBatchesSql<
           s."spendingCategoryShortcode",
           s."spendingCategoryName",
           s."sourceCents",
+          s."attributedCents",
+          s.basis,
+          s.incomplete,
+          s."categoryIncomplete",
+          s.suggested,
+          s.trade,
+          s."costType"
+        FROM _eda_shares s
+        WHERE NOT EXISTS (
+          SELECT 1 FROM _eda_guest_expenses ge WHERE ge."expenseId" = s."expenseId"
+        )
+        UNION ALL
+        SELECT
+          s."expenseId",
+          s."purchaseId",
+          s."principalExpenseId",
+          s."projectId",
+          s."projectShortcode",
+          s."projectName",
+          s."productCategoryId",
+          s."productCategoryShortcode",
+          s."productCategoryName",
+          s."productCategoryRemainder",
+          s."spendingCategoryId",
+          s."spendingCategoryShortcode",
+          s."spendingCategoryName",
+          s."sourceCents",
           h."attributedCents",
           s.basis,
           s.incomplete,
@@ -775,8 +893,12 @@ export function expenseDerivedBatchesSql<
       )`
     : sql`expense_derived_allocation AS MATERIALIZED (${expenseSharesStoredOrLiveSql(expenseIds, undefined, { suggested: options?.suggested })})`;
   return sql`
-    WITH ${allocationCtes},
-      ${sql.join(relations, sql`, `)}
+    WITH ${allocationCtes}${
+      relations.length > 0
+        ? sql`,
+      ${sql.join(relations, sql`, `)}`
+        : sql``
+    }
     SELECT ${sql.join(columns, sql`, `)}
   `;
 }

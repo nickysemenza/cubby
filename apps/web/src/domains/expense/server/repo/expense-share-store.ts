@@ -170,11 +170,35 @@ export async function refreshExpenseShares(
   const computedIds = options.exhaustivePass ? uniqueIds : replacedIds;
 
   await q.execute(sql`
-    DELETE FROM "ExpenseShare"
-    WHERE "expenseId" = ANY(${uuidArrayParam(replacedIds)})
-  `);
-
-  await q.execute(sql`
+    WITH desired AS MATERIALIZED (
+      SELECT
+        a."expenseId",
+        ${expenseShareRowKeySql("a")} AS "rowKey",
+        a."purchaseId",
+        a."principalExpenseId",
+        a."projectId",
+        a."spendingCategoryId",
+        a."productCategoryId",
+        a."productCategoryRemainder",
+        a.trade,
+        a."costType",
+        a.basis,
+        a.incomplete,
+        a."categoryIncomplete",
+        a."sourceCents"::bigint AS "sourceCents",
+        a."attributedCents"::bigint AS "attributedCents"
+      FROM (${expenseJointAllocationSql(computedIds)}) a
+    ),
+    deleted AS (
+      DELETE FROM "ExpenseShare" s
+      WHERE s."expenseId" = ANY(${uuidArrayParam(replacedIds)})
+        AND NOT EXISTS (
+          SELECT 1
+          FROM desired d
+          WHERE d."expenseId" = s."expenseId"
+            AND d."rowKey" = s."rowKey"
+        )
+    )
     INSERT INTO "ExpenseShare" (
       "expenseId", "rowKey", "purchaseId", "principalExpenseId",
       "projectId", "spendingCategoryId", "productCategoryId", "productCategoryRemainder",
@@ -182,23 +206,23 @@ export async function refreshExpenseShares(
       "sourceCents", "attributedCents", "updatedAt"
     )
     SELECT
-      a."expenseId",
-      ${expenseShareRowKeySql("a")} AS "rowKey",
-      a."purchaseId",
-      a."principalExpenseId",
-      a."projectId",
-      a."spendingCategoryId",
-      a."productCategoryId",
-      a."productCategoryRemainder",
-      a.trade,
-      a."costType",
-      a.basis,
-      a.incomplete,
-      a."categoryIncomplete",
-      a."sourceCents"::bigint,
-      a."attributedCents"::bigint,
+      d."expenseId",
+      d."rowKey",
+      d."purchaseId",
+      d."principalExpenseId",
+      d."projectId",
+      d."spendingCategoryId",
+      d."productCategoryId",
+      d."productCategoryRemainder",
+      d.trade,
+      d."costType",
+      d.basis,
+      d.incomplete,
+      d."categoryIncomplete",
+      d."sourceCents",
+      d."attributedCents",
       now()
-    FROM (${expenseJointAllocationSql(computedIds)}) a
+    FROM desired d
     ON CONFLICT ("expenseId", "rowKey") DO UPDATE SET
       "purchaseId" = EXCLUDED."purchaseId",
       "principalExpenseId" = EXCLUDED."principalExpenseId",
@@ -214,6 +238,35 @@ export async function refreshExpenseShares(
       "sourceCents" = EXCLUDED."sourceCents",
       "attributedCents" = EXCLUDED."attributedCents",
       "updatedAt" = EXCLUDED."updatedAt"
+    WHERE (
+      "ExpenseShare"."purchaseId",
+      "ExpenseShare"."principalExpenseId",
+      "ExpenseShare"."projectId",
+      "ExpenseShare"."spendingCategoryId",
+      "ExpenseShare"."productCategoryId",
+      "ExpenseShare"."productCategoryRemainder",
+      "ExpenseShare".trade,
+      "ExpenseShare"."costType",
+      "ExpenseShare".basis,
+      "ExpenseShare".incomplete,
+      "ExpenseShare"."categoryIncomplete",
+      "ExpenseShare"."sourceCents",
+      "ExpenseShare"."attributedCents"
+    ) IS DISTINCT FROM (
+      EXCLUDED."purchaseId",
+      EXCLUDED."principalExpenseId",
+      EXCLUDED."projectId",
+      EXCLUDED."spendingCategoryId",
+      EXCLUDED."productCategoryId",
+      EXCLUDED."productCategoryRemainder",
+      EXCLUDED.trade,
+      EXCLUDED."costType",
+      EXCLUDED.basis,
+      EXCLUDED.incomplete,
+      EXCLUDED."categoryIncomplete",
+      EXCLUDED."sourceCents",
+      EXCLUDED."attributedCents"
+    )
   `);
 }
 
@@ -405,7 +458,7 @@ export function expenseSharesStoredOrLiveSql(
     ${productCategories ? sql`LEFT JOIN "ProductCategory" pc ON pc.id = s."productCategoryId" AND ${notDeleted("pc")}` : sql``}
     ${categories ? sql`LEFT JOIN "SpendingCategory" c ON c.id = s."spendingCategoryId" AND ${notDeleted("c")}` : sql``}
     WHERE NOT (SELECT is_broad FROM dirty_broad)
-      AND s."expenseId" NOT IN (SELECT id FROM all_dirty_ids)
+      AND NOT EXISTS (SELECT 1 FROM all_dirty_ids d WHERE d.id = s."expenseId")
       ${storedFilter}
     UNION ALL
     SELECT live.*

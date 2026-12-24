@@ -106,11 +106,6 @@ export async function refreshExpenseContributions(
 
   const q = unwrapDb(db);
   await q.execute(sql`
-    DELETE FROM "ExpenseContribution"
-    WHERE "expenseId" IN (${refreshedExpenseIdsSql(uniqueIds, options)})
-  `);
-
-  await q.execute(sql`
     ${expenseAllocationSeedsSql({ expenseIds: uniqueIds, expandPurchaseSiblings: !options.exhaustivePass, includeFuture: true })},
     weighted AS (
       SELECT
@@ -135,31 +130,56 @@ export async function refreshExpenseContributions(
           ORDER BY fractional_remainder DESC, "allocationKey" ASC
         ) AS remainder_rank
       FROM based
+    ), desired AS MATERIALIZED (
+      SELECT
+        r."expenseId",
+        r.role,
+        r."allocationKey",
+        e."purchaseId",
+        r."projectId",
+        r."ledgerPartyId",
+        r."partyDeleted",
+        r.basis,
+        r.weight,
+        (
+          CASE WHEN r.cost_cents < 0 THEN -1 ELSE 1 END
+          * (r.base_cents + CASE
+              WHEN r.remainder_rank <= abs(r.cost_cents) - r.assigned_cents THEN 1
+              ELSE 0
+            END)
+        )::bigint AS "amountCents"
+      FROM ranked r
+      JOIN "Expense" e ON e.id = r."expenseId"
+    ), replaced_ids AS MATERIALIZED (
+      ${refreshedExpenseIdsSql(uniqueIds, options)}
+    ), deleted AS (
+      DELETE FROM "ExpenseContribution" ec
+      WHERE ec."expenseId" IN (SELECT id FROM replaced_ids)
+        AND NOT EXISTS (
+          SELECT 1
+          FROM desired d
+          WHERE d."expenseId" = ec."expenseId"
+            AND d.role = ec.role
+            AND d."allocationKey" = ec."allocationKey"
+        )
     )
     INSERT INTO "ExpenseContribution" (
       "expenseId", role, "allocationKey", "purchaseId", "projectId",
       "ledgerPartyId", "partyDeleted", basis, weight, "amountCents", "updatedAt"
     )
     SELECT
-      r."expenseId",
-      r.role,
-      r."allocationKey",
-      e."purchaseId",
-      r."projectId",
-      r."ledgerPartyId",
-      r."partyDeleted",
-      r.basis,
-      r.weight,
-      (
-        CASE WHEN r.cost_cents < 0 THEN -1 ELSE 1 END
-        * (r.base_cents + CASE
-            WHEN r.remainder_rank <= abs(r.cost_cents) - r.assigned_cents THEN 1
-            ELSE 0
-          END)
-      )::bigint AS "amountCents",
+      d."expenseId",
+      d.role,
+      d."allocationKey",
+      d."purchaseId",
+      d."projectId",
+      d."ledgerPartyId",
+      d."partyDeleted",
+      d.basis,
+      d.weight,
+      d."amountCents",
       now()
-    FROM ranked r
-    JOIN "Expense" e ON e.id = r."expenseId"
+    FROM desired d
     ON CONFLICT ("expenseId", role, "allocationKey") DO UPDATE SET
       "purchaseId" = EXCLUDED."purchaseId",
       "projectId" = EXCLUDED."projectId",
@@ -169,6 +189,23 @@ export async function refreshExpenseContributions(
       weight = EXCLUDED.weight,
       "amountCents" = EXCLUDED."amountCents",
       "updatedAt" = EXCLUDED."updatedAt"
+    WHERE (
+      "ExpenseContribution"."purchaseId",
+      "ExpenseContribution"."projectId",
+      "ExpenseContribution"."ledgerPartyId",
+      "ExpenseContribution"."partyDeleted",
+      "ExpenseContribution".basis,
+      "ExpenseContribution".weight,
+      "ExpenseContribution"."amountCents"
+    ) IS DISTINCT FROM (
+      EXCLUDED."purchaseId",
+      EXCLUDED."projectId",
+      EXCLUDED."ledgerPartyId",
+      EXCLUDED."partyDeleted",
+      EXCLUDED.basis,
+      EXCLUDED.weight,
+      EXCLUDED."amountCents"
+    )
   `);
 }
 
@@ -450,27 +487,37 @@ export async function checkDirtyExpenseContributions(
       SELECT s.id
       FROM scoped_ids s
       WHERE NOT (SELECT is_broad FROM dirty_broad)
+        AND NOT EXISTS (SELECT 1 FROM "ExpenseContribution" ec WHERE ec."expenseId" = s.id)
+      UNION
+      SELECT s.id
+      FROM "DerivedDirtyTarget" d
+      JOIN scoped_ids s ON s.id = d."entityId"
+      WHERE NOT (SELECT is_broad FROM dirty_broad)
         AND (
-          NOT EXISTS (SELECT 1 FROM "ExpenseContribution" ec WHERE ec."expenseId" = s.id)
-          OR EXISTS (
-            SELECT 1 FROM "DerivedDirtyTarget" d
-            WHERE (
-              d.compute = 'expense.contributions'
-              OR (d.compute = 'table:Expense' AND ${dirtyMatchesColumns("d", CONTRIBUTION_EXPENSE_COLUMNS)})
-            ) AND d."entityId" = s.id
-          )
-          OR EXISTS (
-            SELECT 1 FROM "DerivedDirtyTarget" d
-            JOIN "ExpenseAttribution" a ON a.id = d."entityId"
-            WHERE d.compute = 'table:ExpenseAttribution' AND a."expenseId" = s.id
-          )
-          OR EXISTS (
-            SELECT 1 FROM "DerivedDirtyTarget" d
-            WHERE d.compute = 'table:ExpenseAttribution'
-              AND d.previous->'expenseId' ? s.id::text
-          )
-          OR (s."purchaseId" IS NOT NULL AND s."purchaseId" IN (SELECT "purchaseId" FROM dirty_purchases))
+          d.compute = 'expense.contributions'
+          OR (d.compute = 'table:Expense' AND ${dirtyMatchesColumns("d", CONTRIBUTION_EXPENSE_COLUMNS)})
         )
+      UNION
+      SELECT s.id
+      FROM "DerivedDirtyTarget" d
+      JOIN "ExpenseAttribution" a ON a.id = d."entityId"
+      JOIN scoped_ids s ON s.id = a."expenseId"
+      WHERE NOT (SELECT is_broad FROM dirty_broad)
+        AND d.compute = 'table:ExpenseAttribution'
+      UNION
+      SELECT s.id
+      FROM "DerivedDirtyTarget" d
+      CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.previous->'expenseId', '[]'::jsonb)) AS val
+      JOIN scoped_ids s ON s.id = NULLIF(val, '')::uuid
+      WHERE NOT (SELECT is_broad FROM dirty_broad)
+        AND d.compute = 'table:ExpenseAttribution'
+        AND val ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      UNION
+      SELECT s.id
+      FROM scoped_ids s
+      WHERE NOT (SELECT is_broad FROM dirty_broad)
+        AND s."purchaseId" IS NOT NULL
+        AND s."purchaseId" IN (SELECT "purchaseId" FROM dirty_purchases)
     )
     SELECT
       (SELECT is_broad FROM dirty_broad) AS "isBroad",
@@ -536,9 +583,60 @@ export async function prepareGuestBeneficiaryExclusionWeightsSql(
   }
   const scope: ExpenseAllocationScope = { includeFuture: true };
   const dirty = await checkDirtyExpenseContributions(db, scope);
+  if (dirty.isBroad) {
+    return buildExpenseContributionWeightsSql({
+      role: "beneficiary",
+      scope,
+      dirty,
+      unattributedKey: "__unattributed_beneficiary__",
+      unattributedLabel: "Unattributed",
+    });
+  }
+
+  const roleSql = sqlEnumConstant(
+    contributionRole,
+    contributionRole.enum.beneficiary,
+  );
+  const guestKindSql = sqlEnumConstant(
+    ledgerPartyKind,
+    ledgerPartyKind.enum.guest,
+  );
+  const guestIdsResult = await unwrapDb(db).execute<{ id: string }>(sql`
+    -- includes-deleted: retained attributions for soft-deleted guests must still trigger exclusion
+    WITH guest_parties AS MATERIALIZED (
+      SELECT lp.id
+      FROM "LedgerParty" lp
+      WHERE lp.kind = ${guestKindSql}
+    )
+    SELECT ec."expenseId"::text AS id
+    FROM "ExpenseContribution" ec
+    JOIN guest_parties gp ON gp.id = ec."ledgerPartyId"
+    JOIN ${expense} ON ${expense.id} = ec."expenseId"
+    WHERE ec.role = ${roleSql}
+      AND ${notDeleted(expense)}
+    UNION
+    SELECT ea."expenseId"::text AS id
+    FROM ${expenseAttribution} ea
+    JOIN guest_parties gp ON gp.id = ea."ledgerPartyId"
+    JOIN ${expense} ON ${expense.id} = ea."expenseId"
+    WHERE ea.role = ${roleSql}
+      AND ${notDeleted("ea")}
+      AND ${notDeleted(expense)}
+  `);
+
+  const candidateIds = [
+    ...new Set([
+      ...guestIdsResult.rows.map((r) => parseEntityId("expense", r.id)),
+      ...dirty.dirtyIds,
+    ]),
+  ];
+  if (candidateIds.length === 0) {
+    return undefined;
+  }
+
   return buildExpenseContributionWeightsSql({
     role: "beneficiary",
-    scope,
+    scope: { ...scope, expenseIds: candidateIds },
     dirty,
     unattributedKey: "__unattributed_beneficiary__",
     unattributedLabel: "Unattributed",
