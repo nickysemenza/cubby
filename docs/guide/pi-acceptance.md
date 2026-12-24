@@ -939,12 +939,13 @@ with invented data, Astra submitted the order without a target. Cubby filled the
 booked Purchase and saved one receipt, in one turn and 13 seconds after
 dispatch. In another, the total shared its line with the payment. Prepare
 refused, and Pi left the Email open as an ambiguous identity without a second
-Purchase. Its first question lacked the Vendor and was refused. Repeat the fill
+Purchase. Cubby had refused its typed Purchase question first. Repeat the fill
 with
 `pnpm --dir apps/web test:pi-mail:subscription -t "booked charge"`.
 
 **Proof gap.** One replay of each is not a rate. No live mail has filled a
-charge yet, and a refusal with several fits was not replayed.
+charge yet, and a refusal with several fits was not replayed. Why the typed
+question was refused is not known.
 
 ### A product picture that loads late · J1, G4
 
