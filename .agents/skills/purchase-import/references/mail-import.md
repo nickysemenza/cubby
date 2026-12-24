@@ -418,8 +418,9 @@ media, writes, and recovery when Code Mode is unavailable.
 5. Extraction has a durable budget per checksum-bound original: two primary
    submissions (initial plus repair) and one stronger-model submission.
    Replays, repeated claims and automatic imports do not reset it. Changed
-   evidence, or a member who imports the Email again, gets a fresh budget. Exhaustion records an unresolved gap through the existing writer.
-   Transient retries reuse the same invocation and its receipt.
+   evidence, or a member who imports the Email again, gets a fresh budget.
+   Exhaustion records an unresolved gap through the existing writer. Transient
+   retries reuse the same invocation and its receipt.
 
    Follow the returned nextWork. When it says `none`, finish immediately.
    Cubby verifies each outcome and records its receipt. Do not repeat completed
