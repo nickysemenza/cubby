@@ -5,6 +5,7 @@ import { defineRepository } from "~/server/entity-kernel/repo/repository";
 import {
   createExpense,
   deleteExpensesWithPurchaseEffects,
+  expenseUpdateMoneyScopes,
   updateExpense,
   updateExpenses,
 } from "./crud";
@@ -13,6 +14,7 @@ import { expenseScaffold } from "./lookup";
 export const expenseRepository = defineRepository("expense", {
   schemas: expenseSchemaBindings,
   scaffold: expenseScaffold,
+  updateMoneyScopes: expenseUpdateMoneyScopes,
   create: async (ctx, fields, data) => {
     const result = await createExpense.read(
       fields,

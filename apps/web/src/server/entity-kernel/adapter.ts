@@ -208,12 +208,15 @@ export type EntityRepository<
   updatePolicy?: { recordFields: readonly string[] };
   /**
    * Record-scoped money lock keys for a single-record `update`, or `undefined`
-   * when the update requires exclusive `cubby:money`.
+   * when the update requires exclusive `cubby:money`. May preflight-read
+   * current relationships from `db`; the writer must revalidate under lock and
+   * throw `MoneyScopeStaleError` if relationships changed concurrently.
    */
   updateMoneyScopes?: (
     id: EntityInternalId<E>,
     data: PresentSchemaOutput<S["updateInput"]>,
-  ) => readonly string[] | undefined;
+    db?: EntityKernelContext["db"],
+  ) => readonly string[] | undefined | Promise<readonly string[] | undefined>;
   /** True when `update` returns `beforeColumns` from its locked pre-read row. */
   returnsBeforeColumns?: true;
   /** Once per column set, inside the write transaction, including unchanged rows. */

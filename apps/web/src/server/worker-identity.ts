@@ -13,6 +13,7 @@ function identityKey<T extends object>(record: T): keyof T & string {
 
 export const QUEUE_NAMES = {
   background: identityKey(identity.queues.background),
+  backgroundDlq: identityKey(identity.queues.backgroundDlq),
   telemetry: identityKey(identity.queues.telemetry),
 };
 
@@ -24,6 +25,7 @@ export function localQueueNames(devId: string) {
   const workerName = `cubby-dev-${devId}`;
   return {
     background: `${workerName}-${identity.queues.background[QUEUE_NAMES.background]}`,
+    backgroundDlq: `${workerName}-${identity.queues.backgroundDlq[QUEUE_NAMES.backgroundDlq]}`,
     telemetry: `${workerName}-${identity.queues.telemetry[QUEUE_NAMES.telemetry]}`,
   };
 }

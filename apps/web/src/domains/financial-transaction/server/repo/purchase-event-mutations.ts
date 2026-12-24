@@ -200,6 +200,7 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
     supplemental?: boolean;
     supersedesExpense?: ExpenseId;
     skipConservationCheck?: boolean;
+    scopes?: readonly string[];
   } = {},
 ): Promise<Saved<K>[]> {
   if (!inputs.length) return [];
@@ -209,7 +210,7 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
     throw new Error("Only Expenses can supplement source itemization");
 
   const source = isTransaction(db) ? databaseForTransaction(db) : db;
-  return withMoneyLock(source, async (tx) => {
+  return withPurchaseEventLock(source, options, async (tx) => {
     const q = repositoryQueries(tx);
 
     if (entity === "purchase") {
@@ -848,6 +849,7 @@ export async function insertPurchaseEventRows<K extends PurchaseEventTable>(
     | Omit<InferInsertModel<Table<K>>, "id" | "shortcode">
     | readonly Omit<InferInsertModel<Table<K>>, "id" | "shortcode">[],
   actor: ActorContext = systemActor(),
+  options: { scopes?: readonly string[] } = {},
 ): Promise<Saved<K>[]> {
   // SAFETY: Array.isArray does not narrow a readonly array in a generic union.
   const rows = (Array.isArray(values) ? values : [values]) as readonly Omit<
@@ -856,6 +858,7 @@ export async function insertPurchaseEventRows<K extends PurchaseEventTable>(
   >[];
   return createPurchaseEventRecords(db, entity, rows, actor, {
     skipConservationCheck: true,
+    scopes: options.scopes,
   });
 }
 
@@ -865,9 +868,10 @@ export async function rejectPurchaseEventWhere<K extends PurchaseEventTable>(
   entity: K,
   where: SQL | undefined,
   actor: ActorContext = systemActor(),
+  options: { scopes?: readonly string[] } = {},
 ): Promise<void> {
   const database = isTransaction(db) ? databaseForTransaction(db) : db;
-  return withMoneyLock(database, async (tx) => {
+  return withPurchaseEventLock(database, options, async (tx) => {
     const { table, target } = purchaseEventTablesImported[entity];
     const q = repositoryQueries(tx);
     const rows = await q

@@ -31,6 +31,7 @@ import {
   assertRetirableRun,
   coordinatorRetired,
   retireSettledCoordinators,
+  retireSettledCoordinatorsPage,
 } from "./run-retirement";
 
 const ctx = withTestDb();
@@ -353,6 +354,211 @@ describe("settled coordinator retirement", () => {
     await expect(
       assertRetirableLegacySession(ctx.db, currentName),
     ).rejects.toThrow(refused);
+  });
+
+  it("retires terminal settled Runs older than 30 days and protects needs_review, recent, and non-terminal Runs", async () => {
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const oldDate = new Date(Date.now() - 35 * DAY_MS);
+    const recentDate = new Date(Date.now() - 29 * DAY_MS);
+    const cutoff = new Date(Date.now() - 30 * DAY_MS);
+
+    const terminalStatuses = [
+      "completed",
+      "failed",
+      "cancelled",
+      "dispatch_failed",
+    ] as const;
+    const protectedStatuses = [
+      "needs_review",
+      "running",
+      "paused",
+      "paused_auth",
+      "paused_offline",
+    ] as const;
+
+    const terminalRuns: string[] = [];
+    for (const status of terminalStatuses) {
+      const id = await agentRun();
+      await getDb(ctx.db)
+        .update(run)
+        .set({ status, updatedAt: oldDate })
+        .where(eq(run.id, runEntityId.parse(id)));
+      terminalRuns.push(id);
+    }
+
+    const protectedRuns: string[] = [];
+    for (const status of protectedStatuses) {
+      const id = await agentRun();
+      await getDb(ctx.db)
+        .update(run)
+        .set({ status, updatedAt: oldDate })
+        .where(eq(run.id, runEntityId.parse(id)));
+      protectedRuns.push(id);
+    }
+
+    const recentCompleted = await agentRun();
+    await settle(recentCompleted, recentDate);
+
+    // needs_review is refused by coordinator-side retirement authorization too.
+    const needsReviewId = protectedRuns[0]!;
+    await expect(assertRetirableRun(ctx.db, needsReviewId)).rejects.toThrow(
+      "Only a settled Run's coordinator can be retired.",
+    );
+    const needsReviewLegacy = await agentRun();
+    const needsReviewSession = await legacySession(needsReviewLegacy);
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "needs_review", updatedAt: oldDate })
+      .where(eq(run.id, runEntityId.parse(needsReviewLegacy)));
+    await expect(
+      assertRetirableLegacySession(ctx.db, needsReviewSession),
+    ).rejects.toThrow(
+      "Only one settled Run storing this coordinator name can retire it.",
+    );
+
+    const called: string[] = [];
+    const result = await retireSettledCoordinators(
+      ctx.db,
+      (agentId) => ({
+        retire: async () => {
+          called.push(agentId);
+          return { disposed: true };
+        },
+      }),
+      cutoff,
+    );
+    expect(result).toEqual({
+      considered: terminalRuns.length,
+      retired: terminalRuns.length,
+    });
+    for (const id of terminalRuns) {
+      expect(await coordinatorRetired(ctx.db, id)).toBe(true);
+    }
+    for (const id of [...protectedRuns, recentCompleted, needsReviewLegacy]) {
+      expect(await coordinatorRetired(ctx.db, id)).toBe(false);
+    }
+    expect(called.sort()).toEqual(
+      terminalRuns
+        .map((id) => importRunAgentIdentity(id, "mail_import"))
+        .sort(),
+    );
+  });
+
+  it("drains a backlog across keyset pages with wall-time budget, bounded concurrency, and failure isolation", async () => {
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const baseMs = Date.now() - 40 * DAY_MS;
+    const runIds: string[] = [];
+    for (let index = 0; index < 7; index += 1) {
+      const id = await agentRun();
+      await settle(id, new Date(baseMs + index * 60_000));
+      runIds.push(id);
+    }
+    const failingId = runIds[3]!;
+    const failingAgent = importRunAgentIdentity(failingId, "mail_import");
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let clockMs = 0;
+    const destroyed = new Set<string>();
+    const retiredOrder: string[] = [];
+    const coordinator = (agentId: string) => ({
+      retire: async () => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        try {
+          await Promise.resolve();
+          clockMs += 30;
+          if (agentId === failingAgent)
+            throw new Error("Synthetic page coordinator failure");
+          if (destroyed.has(agentId)) {
+            retiredOrder.push(agentId);
+            return { disposed: true };
+          }
+          destroyed.add(agentId);
+          return { disposed: false };
+        } finally {
+          inFlight -= 1;
+        }
+      },
+    });
+    const cutoff = new Date(Date.now() - 30 * DAY_MS);
+
+    // Page 1: wave 1 (2 runs × 2 RPCs × 30ms = 120ms) exceeds 100ms budget,
+    // stopping cleanly after wave 1 with an advancing keyset cursor.
+    const page1 = await retireSettledCoordinatorsPage(
+      ctx.db,
+      coordinator,
+      cutoff,
+      {
+        limit: 5,
+        concurrency: 2,
+        budgetMs: 100,
+        now: () => clockMs,
+      },
+    );
+    expect(page1).toMatchObject({
+      considered: 2,
+      retired: 2,
+      failures: [],
+      more: true,
+    });
+    expect(page1.nextAfter?.id).toBe(runIds[1]);
+
+    // Page 2: resumes from page 1 cursor, records the failing Run without
+    // throwing or stalling, and continues retiring Runs behind it.
+    const page2 = await retireSettledCoordinatorsPage(
+      ctx.db,
+      coordinator,
+      cutoff,
+      {
+        limit: 4,
+        after: page1.nextAfter,
+        concurrency: 2,
+        budgetMs: 10_000,
+        now: () => clockMs,
+      },
+    );
+    expect(page2.considered).toBe(4);
+    expect(page2.retired).toBe(3);
+    expect(page2.failures).toEqual([
+      {
+        runId: failingId,
+        error: expect.stringContaining("Synthetic page coordinator failure"),
+      },
+    ]);
+    expect(page2.more).toBe(true);
+    expect(page2.nextAfter?.id).toBe(runIds[5]);
+
+    // Page 3: drains the final remaining Run and ends with more=false.
+    const page3 = await retireSettledCoordinatorsPage(
+      ctx.db,
+      coordinator,
+      cutoff,
+      {
+        limit: 4,
+        after: page2.nextAfter,
+        concurrency: 2,
+        budgetMs: 10_000,
+        now: () => clockMs,
+      },
+    );
+    expect(page3).toEqual({
+      considered: 1,
+      retired: 1,
+      failures: [],
+      nextAfter: null,
+      more: false,
+    });
+
+    expect(maxInFlight).toBeLessThanOrEqual(2);
+    expect(retiredOrder).toEqual(
+      runIds
+        .filter((id) => id !== failingId)
+        .map((id) => importRunAgentIdentity(id, "mail_import")),
+    );
+    for (const id of runIds) {
+      expect(await coordinatorRetired(ctx.db, id)).toBe(id !== failingId);
+    }
   });
 });
 

@@ -20,7 +20,10 @@ import {
   pendingAdmissionCursor,
   retainedAdmissionCursor,
 } from "~/domains/purchase-import/server/repo/mail-import-run";
-import { retireSettledCoordinators } from "~/domains/purchase-import/server/repo/run-retirement";
+import {
+  retireSettledCoordinatorsPage,
+  type RetireSettledCoordinatorsOptions,
+} from "~/domains/purchase-import/server/repo/run-retirement";
 import { dirtyUnsettledEmailsForLinkedShipmentsPage } from "~/domains/purchase-money/server/repo/fulfillment-graph";
 import { expireBrowserEvidenceApprovals } from "~/domains/retailer-capture/server/repo/browser-evidence";
 import { convergeShipmentsPage } from "~/domains/shipment/server/repo/evidence";
@@ -255,17 +258,22 @@ export async function reconcileOrphanedHostedRuns(
  * A settled agent Run's transcript (including Email text it read) is
  * destroyed once it settled before `before`.
  */
-export async function retireCoordinators(db: Database, before: Date) {
+export async function retireCoordinators(
+  db: Database,
+  before: Date,
+  options?: RetireSettledCoordinatorsOptions,
+) {
   const coordinators = getPurchaseImportRunAgentNamespace();
   if (!coordinators) {
     if (isCloudflareRuntime())
       throw new Error("PURCHASE_IMPORT_RUN binding is unavailable");
     return null;
   }
-  return retireSettledCoordinators(
+  return retireSettledCoordinatorsPage(
     db,
     (agentId) => coordinators.getByName(agentId),
     before,
+    options,
   );
 }
 

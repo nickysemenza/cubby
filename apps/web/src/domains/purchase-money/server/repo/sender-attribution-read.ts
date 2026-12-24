@@ -25,7 +25,8 @@ import {
 } from "~/server/db/retained-tables";
 type Db = Database | DrizzleTransaction;
 const normalizedSender = senderAddressSql(email.sender);
-const EVIDENCE_PREVIEW_LIMIT = 20;
+export const SENDER_EVIDENCE_PREVIEW_LIMIT = 20;
+const SCOPED_EMAIL_INDEX_THRESHOLD = 50;
 
 type SenderEvidencePreviewRow = {
   emailId: string;
@@ -34,19 +35,158 @@ type SenderEvidencePreviewRow = {
   vendorName: string;
 };
 
+export type SenderEvidenceSummaryRow = {
+  sender: string;
+  evidenceCount: number;
+  vendorIds: string[];
+  preview?: SenderEvidencePreviewRow[];
+};
+
+export type SenderAttributionVendorRow = {
+  code: string;
+  name: string;
+  senders: readonly string[];
+  policies: unknown;
+};
+
+const validSenderAddress = (value: string | null) => {
+  const parsed = vendorEmailSenderList.element.safeParse(senderAddress(value));
+  return parsed.success ? parsed.data : null;
+};
+
+/** Single-owner derivation of sender attribution state from Vendor rules and accepted evidence. */
+export function buildSenderAttributions(
+  vendors: readonly SenderAttributionVendorRow[],
+  evidence: readonly SenderEvidenceSummaryRow[],
+  addresses?: readonly string[],
+): SenderAttribution[] {
+  const requested = addresses
+    ?.map(validSenderAddress)
+    .filter((value): value is string => value !== null);
+  if (requested && requested.length === 0) return [];
+  const policies = vendors.map((row) => ({
+    ...row,
+    policies: vendorEmailSenderPolicies.parse(row.policies),
+  }));
+  const ownersBySender = new Map<string, typeof policies>();
+  const evidenceBySender = new Map<
+    string,
+    {
+      evidenceCount: number;
+      vendorIds: Set<string>;
+      preview: SenderEvidencePreviewRow[];
+    }
+  >();
+  const excludedSenders = new Set<string>();
+  for (const row of policies) {
+    for (const [address, policy] of Object.entries(row.policies))
+      if (policy === "excluded") excludedSenders.add(address);
+    for (const address of new Set(
+      row.senders
+        .map(validSenderAddress)
+        .filter((value): value is string => value !== null),
+    )) {
+      const owners = ownersBySender.get(address);
+      if (owners) owners.push(row);
+      else ownersBySender.set(address, [row]);
+    }
+  }
+  for (const row of evidence) {
+    const address = validSenderAddress(row.sender);
+    if (!address) continue;
+    const preview = row.preview ?? [];
+    const existing = evidenceBySender.get(address);
+    if (existing) {
+      // Different SQL normalized senders come from distinct Email rows (and
+      // thus disjoint email.shortcode values), so if two ever fold into one JS
+      // validAddress, counts add and vendor sets union cleanly.
+      existing.evidenceCount += row.evidenceCount;
+      for (const vendorId of row.vendorIds) existing.vendorIds.add(vendorId);
+      if (existing.preview.length < SENDER_EVIDENCE_PREVIEW_LIMIT) {
+        existing.preview.push(
+          ...preview.slice(
+            0,
+            SENDER_EVIDENCE_PREVIEW_LIMIT - existing.preview.length,
+          ),
+        );
+      }
+    } else {
+      evidenceBySender.set(address, {
+        evidenceCount: row.evidenceCount,
+        vendorIds: new Set(row.vendorIds),
+        preview: preview.slice(0, SENDER_EVIDENCE_PREVIEW_LIMIT),
+      });
+    }
+  }
+  const senders = requested ?? [
+    ...new Set([
+      ...vendors.flatMap((row) =>
+        row.senders
+          .map(validSenderAddress)
+          .filter((value): value is string => value !== null),
+      ),
+      ...evidenceBySender.keys(),
+    ]),
+  ];
+  return senders.map((sender) => {
+    const owners = ownersBySender.get(sender) ?? [];
+    const summary = evidenceBySender.get(sender);
+    const evidenceCount = summary?.evidenceCount ?? 0;
+    const sellerIds = new Set([
+      ...owners.map((row) => row.code),
+      ...(summary?.vendorIds ?? []),
+    ]);
+    const excluded = excludedSenders.has(sender);
+    const owner = owners.length === 1 ? owners[0] : undefined;
+    const state = broadcastSender(sender)
+      ? "shared"
+      : owners.length > 0 &&
+          (sellerIds.size > 1 ||
+            (owner?.policies[sender] === "learned" && evidenceCount === 0))
+        ? "disputed"
+        : owners.length === 0 && sellerIds.size > 1
+          ? "shared"
+          : owner
+            ? "verified"
+            : excluded
+              ? "excluded"
+              : "unmapped";
+    return {
+      sender,
+      state,
+      origin: owner
+        ? owner.policies[sender] === "learned"
+          ? "learned"
+          : "member"
+        : null,
+      vendorId:
+        state === "verified" && owner
+          ? parseShortcodeFor("vendor", owner.code)
+          : null,
+      vendors: owners.map((row) => ({
+        id: parseShortcodeFor("vendor", row.code),
+        name: row.name,
+      })),
+      evidenceCount,
+      evidence: (summary?.preview ?? []).map(
+        ({ emailId, purchaseId, vendorId, vendorName }) => ({
+          emailId: parseShortcodeFor("email", emailId),
+          purchaseId: parseShortcodeFor("purchase", purchaseId),
+          vendorId: parseShortcodeFor("vendor", vendorId),
+          vendorName,
+        }),
+      ),
+    };
+  });
+}
+
 /** Whole accepted-source population establishes conflicts; only the evidence preview is capped. */
 export async function readSenderAttributions(
   db: Db,
   addresses?: readonly string[],
 ): Promise<SenderAttribution[]> {
-  const validAddress = (value: string | null) => {
-    const parsed = vendorEmailSenderList.element.safeParse(
-      senderAddress(value),
-    );
-    return parsed.success ? parsed.data : null;
-  };
   const requested = addresses
-    ?.map(validAddress)
+    ?.map(validSenderAddress)
     .filter((value): value is string => value !== null);
   if (requested && requested.length === 0) return [];
   const client = unwrapDb(db);
@@ -75,14 +215,17 @@ export async function readSenderAttributions(
           : undefined,
       ),
     );
-  // When specific sender addresses are requested, scope SourceOrderObservation
-  // through `Email_sender_address_idx` -> `SourceOrderObservation_email_idx`
-  // instead of scanning every observation and EvidenceBinding first.
-  const acceptedSource = requested
-    ? acceptedOrdersForEmailIdsSql(
-        sql`SELECT e.id FROM "Email" e WHERE ${notDeleted("e")} AND ${senderAddressSql(sql`e.sender`)} = ANY(${textArrayParam(requested)})`,
-      )
-    : acceptedOrderPurchasesSql;
+  // For small batches (e.g. a single email or SERIALIZABLE page), scope
+  // SourceOrderObservation through `Email_sender_address_idx` ->
+  // `SourceOrderObservation_email_idx`. For large address sets (>50), scanning
+  // SourceOrderObservation directly avoids probing thousands of unrelated
+  // Email rows for every sender.
+  const acceptedSource =
+    requested && requested.length <= SCOPED_EMAIL_INDEX_THRESHOLD
+      ? acceptedOrdersForEmailIdsSql(
+          sql`SELECT e.id FROM "Email" e WHERE ${notDeleted("e")} AND ${senderAddressSql(sql`e.sender`)} = ANY(${textArrayParam(requested)})`,
+        )
+      : acceptedOrderPurchasesSql;
   const distinctEvidence = client.$with("distinct_evidence").as(
     client
       .selectDistinct({
@@ -165,123 +308,11 @@ export async function readSenderAttributions(
             'vendorName', ${numberedEvidence.vendorName}
           )
           ORDER BY ${numberedEvidence.rn}
-        ) FILTER (WHERE ${numberedEvidence.rn} <= ${sql.raw(String(EVIDENCE_PREVIEW_LIMIT))}),
+        ) FILTER (WHERE ${numberedEvidence.rn} <= ${sql.raw(String(SENDER_EVIDENCE_PREVIEW_LIMIT))}),
         '[]'::jsonb
       )`,
     })
     .from(numberedEvidence)
     .groupBy(numberedEvidence.sender);
-  const policies = vendors.map((row) => ({
-    ...row,
-    policies: vendorEmailSenderPolicies.parse(row.policies),
-  }));
-  const ownersBySender = new Map<string, typeof policies>();
-  const evidenceBySender = new Map<
-    string,
-    {
-      evidenceCount: number;
-      vendorIds: Set<string>;
-      preview: SenderEvidencePreviewRow[];
-    }
-  >();
-  const excludedSenders = new Set<string>();
-  for (const row of policies) {
-    for (const [address, policy] of Object.entries(row.policies))
-      if (policy === "excluded") excludedSenders.add(address);
-    for (const address of new Set(
-      row.senders
-        .map(validAddress)
-        .filter((value): value is string => value !== null),
-    )) {
-      const owners = ownersBySender.get(address);
-      if (owners) owners.push(row);
-      else ownersBySender.set(address, [row]);
-    }
-  }
-  for (const row of evidence) {
-    const address = validAddress(row.sender);
-    if (!address) continue;
-    const existing = evidenceBySender.get(address);
-    if (existing) {
-      // Different SQL normalized senders come from distinct Email rows (and
-      // thus disjoint email.shortcode values), so if two ever fold into one JS
-      // validAddress, counts add and vendor sets union cleanly.
-      existing.evidenceCount += row.evidenceCount;
-      for (const vendorId of row.vendorIds) existing.vendorIds.add(vendorId);
-      if (existing.preview.length < EVIDENCE_PREVIEW_LIMIT) {
-        existing.preview.push(
-          ...row.preview.slice(
-            0,
-            EVIDENCE_PREVIEW_LIMIT - existing.preview.length,
-          ),
-        );
-      }
-    } else {
-      evidenceBySender.set(address, {
-        evidenceCount: row.evidenceCount,
-        vendorIds: new Set(row.vendorIds),
-        preview: row.preview.slice(0, EVIDENCE_PREVIEW_LIMIT),
-      });
-    }
-  }
-  const senders = requested ?? [
-    ...new Set([
-      ...vendors.flatMap((row) =>
-        row.senders
-          .map(validAddress)
-          .filter((value): value is string => value !== null),
-      ),
-      ...evidenceBySender.keys(),
-    ]),
-  ];
-  return senders.map((sender) => {
-    const owners = ownersBySender.get(sender) ?? [];
-    const summary = evidenceBySender.get(sender);
-    const evidenceCount = summary?.evidenceCount ?? 0;
-    const sellerIds = new Set([
-      ...owners.map((row) => row.code),
-      ...(summary?.vendorIds ?? []),
-    ]);
-    const excluded = excludedSenders.has(sender);
-    const owner = owners.length === 1 ? owners[0] : undefined;
-    const state = broadcastSender(sender)
-      ? "shared"
-      : owners.length > 0 &&
-          (sellerIds.size > 1 ||
-            (owner?.policies[sender] === "learned" && evidenceCount === 0))
-        ? "disputed"
-        : owners.length === 0 && sellerIds.size > 1
-          ? "shared"
-          : owner
-            ? "verified"
-            : excluded
-              ? "excluded"
-              : "unmapped";
-    return {
-      sender,
-      state,
-      origin: owner
-        ? owner.policies[sender] === "learned"
-          ? "learned"
-          : "member"
-        : null,
-      vendorId:
-        state === "verified" && owner
-          ? parseShortcodeFor("vendor", owner.code)
-          : null,
-      vendors: owners.map((row) => ({
-        id: parseShortcodeFor("vendor", row.code),
-        name: row.name,
-      })),
-      evidenceCount,
-      evidence: (summary?.preview ?? []).map(
-        ({ emailId, purchaseId, vendorId, vendorName }) => ({
-          emailId: parseShortcodeFor("email", emailId),
-          purchaseId: parseShortcodeFor("purchase", purchaseId),
-          vendorId: parseShortcodeFor("vendor", vendorId),
-          vendorName,
-        }),
-      ),
-    };
-  });
+  return buildSenderAttributions(vendors, evidence, requested);
 }

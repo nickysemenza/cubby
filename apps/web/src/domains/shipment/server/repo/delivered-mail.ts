@@ -10,7 +10,12 @@ import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import { emailLinkDecisionsForPurchasesSql } from "~/domains/email/server/repo/email-decision-sql";
-import { readRetainedMail } from "~/domains/mail/server/repo/retained-mail";
+import {
+  hydrateRetainedMailRow,
+  matchesPreloadedMail,
+  readRetainedMailRows,
+  type RetainedMail,
+} from "~/domains/mail/server/repo/retained-mail";
 import { mailReadContent } from "~/domains/purchase-import/server/repo/gmail/read-content";
 import { resolveOrderShipmentTargets } from "~/domains/shipment/server/repo/delivery-state";
 import { householdLocalDate } from "~/lib/household-date";
@@ -172,25 +177,40 @@ async function siblingDelivered(
   return Boolean(row?.found);
 }
 
+export type DeliveredOrderMailResolution = {
+  evidence: RecordShipmentEvidenceInput;
+  preloadedMail: RetainedMail;
+};
+
 /**
- * The Shipment evidence that records a pending `delivered` Email on the one
- * open Shipment its order reaches (`resolveOrderShipmentTargets`), else null:
- * several open boxes, or one box while the order still has unshipped items,
- * leave the choice to review rather than guessing. A deferred convergence
- * (`deferred`) also abstains from a sole open box once a sibling box has a
- * stated delivery, since the Email may describe that one.
+ * Resolves a pending `delivered` Email's Shipment evidence and returns the
+ * hydrated mail alongside it so callers can preflight outside `cubby:money`
+ * and revalidate under lock without repeating R2 fetches when `rawChecksum`
+ * and content identity are unchanged.
  */
-export async function deliveredOrderMailEvidence(
+export async function resolveDeliveredOrderMailEvidence(
   db: Database,
   pending: PendingDeliveredOrderMail,
-  options: { deferred: boolean },
-): Promise<RecordShipmentEvidenceInput | null> {
+  options: {
+    deferred: boolean;
+    preloadedMail?: RetainedMail;
+    lock?: "share" | "update";
+  },
+): Promise<DeliveredOrderMailResolution | null> {
   const { email: message, purchase: order } = pending;
-  const [original] = await readRetainedMail(db, {
-    ledgerPartyIds: [message.ledgerPartyId],
-    orderMailIds: [message.orderMailId],
-  });
-  if (!original) return null;
+  const [row] = await readRetainedMailRows(
+    db,
+    {
+      ledgerPartyIds: [message.ledgerPartyId],
+      orderMailIds: [message.orderMailId],
+    },
+    options.lock,
+  );
+  if (!row) return null;
+  const original: RetainedMail =
+    options.preloadedMail && matchesPreloadedMail(row, options.preloadedMail)
+      ? { ...row, content: options.preloadedMail.content }
+      : await hydrateRetainedMailRow(row);
   const content = mailReadContent(original.content, {});
   const match = await resolveOrderShipmentTargets(db, {
     ledgerPartyId: message.ledgerPartyId,
@@ -215,39 +235,67 @@ export async function deliveredOrderMailEvidence(
   )
     return null;
   return {
-    source: {
-      kind: "email",
-      emailId: parseShortcodeFor("email", message.shortcode),
-      checksum: original.rawChecksum,
-    },
-    purchaseId: parseShortcodeFor("purchase", order.shortcode),
-    shipments: [
-      {
-        shipmentId: parseShortcodeFor("shipment", target.shortcode),
-        sourceShipmentKey: null,
-        distinctPackageEvidence: null,
-        carrierId: null,
-        carrierName: null,
-        trackingNumber: target.trackingNumber,
-        extraTrackingNumbers: [],
-        purpose: "unknown",
-        observations: [
-          {
-            sourceEventKey: `${message.shortcode}:delivered`,
-            kind: "delivered",
-            time: {
-              kind: "date",
-              value: householdLocalDate(message.receivedAt ?? new Date()),
-            },
-            timeBasis: "notification_received",
-            rawStatus: message.subject?.trim() || "Delivered",
-            location: null,
-            carrierId: null,
-            carrierName: null,
-            trackingNumber: target.trackingNumber,
-          },
-        ],
+    preloadedMail: original,
+    evidence: {
+      source: {
+        kind: "email",
+        emailId: parseShortcodeFor("email", message.shortcode),
+        checksum: original.rawChecksum,
       },
-    ],
+      purchaseId: parseShortcodeFor("purchase", order.shortcode),
+      shipments: [
+        {
+          shipmentId: parseShortcodeFor("shipment", target.shortcode),
+          sourceShipmentKey: null,
+          distinctPackageEvidence: null,
+          carrierId: null,
+          carrierName: null,
+          trackingNumber: target.trackingNumber,
+          extraTrackingNumbers: [],
+          purpose: "unknown",
+          observations: [
+            {
+              sourceEventKey: `${message.shortcode}:delivered`,
+              kind: "delivered",
+              time: {
+                kind: "date",
+                value: householdLocalDate(message.receivedAt ?? new Date()),
+              },
+              timeBasis: "notification_received",
+              rawStatus: message.subject?.trim() || "Delivered",
+              location: null,
+              carrierId: null,
+              carrierName: null,
+              trackingNumber: target.trackingNumber,
+            },
+          ],
+        },
+      ],
+    },
   };
+}
+
+/**
+ * The Shipment evidence that records a pending `delivered` Email on the one
+ * open Shipment its order reaches (`resolveOrderShipmentTargets`), else null:
+ * several open boxes, or one box while the order still has unshipped items,
+ * leave the choice to review rather than guessing. A deferred convergence
+ * (`deferred`) also abstains from a sole open box once a sibling box has a
+ * stated delivery, since the Email may describe that one.
+ */
+export async function deliveredOrderMailEvidence(
+  db: Database,
+  pending: PendingDeliveredOrderMail,
+  options: {
+    deferred: boolean;
+    preloadedMail?: RetainedMail;
+    lock?: "share" | "update";
+  },
+): Promise<RecordShipmentEvidenceInput | null> {
+  const resolved = await resolveDeliveredOrderMailEvidence(
+    db,
+    pending,
+    options,
+  );
+  return resolved?.evidence ?? null;
 }

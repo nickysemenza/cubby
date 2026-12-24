@@ -3,6 +3,9 @@
     "background": {
       "cubby-background": "background"
     },
+    "backgroundDlq": {
+      "cubby-background-dlq": "background-dlq"
+    },
     "telemetry": {
       "cubby-telemetry": "telemetry"
     }

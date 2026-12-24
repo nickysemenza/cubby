@@ -528,25 +528,49 @@ export async function resolveNames<E extends ResolvableEntity>(
           scopeKeys,
         );
 
+  const rowsByKey = new Map<string, MatchRow[]>();
+  for (const row of rows) {
+    const keys = new Set<string>();
+    if (entity === "vendor") {
+      for (const value of row.matchValues) keys.add(normalize(value));
+    } else {
+      keys.add(row.name.toLowerCase());
+      for (const value of row.matchValues) keys.add(value.toLowerCase());
+    }
+    for (const matchKey of keys) {
+      const list = rowsByKey.get(matchKey);
+      if (list) list.push(row);
+      else rowsByKey.set(matchKey, [row]);
+    }
+  }
+
   const resolved = new Map<string, ResolvedName<E>>();
   const misses: ResolveRequest<E>[] = [];
   for (const [key, request] of unique) {
-    const lower = request.name.toLowerCase();
-    const [first, ...rest] = rows.filter(
-      (row) =>
-        (entity === "vendor"
-          ? row.matchValues.some(
-              (value) => normalize(value) === normalize(request.name),
-            )
-          : matchesNameOrAlias({
+    const lookupKey =
+      entity === "vendor"
+        ? normalize(request.name)
+        : request.name.toLowerCase();
+    const candidates = rowsByKey.get(lookupKey) ?? [];
+    const whereEntries = request.where ? Object.entries(request.where) : [];
+    const matched =
+      whereEntries.length === 0
+        ? candidates
+        : candidates.filter((row) =>
+            whereEntries.every(
+              ([column, value]) => row.scope[column] === value,
+            ),
+          );
+    const [first, ...rest] =
+      entity === "vendor"
+        ? matched
+        : matched.filter((row) =>
+            matchesNameOrAlias({
               name: row.name,
               aliases: row.matchValues,
-              query: lower,
-            })) &&
-        Object.entries(request.where ?? {}).every(
-          ([column, value]) => row.scope[column] === value,
-        ),
-    );
+              query: lookupKey,
+            }),
+          );
     if (first)
       resolved.set(key, {
         name: request.name,

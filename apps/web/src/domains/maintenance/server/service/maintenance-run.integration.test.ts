@@ -1,4 +1,9 @@
-import { imageId, type RunId } from "@cubby/schemas/identifiers";
+import {
+  imageId,
+  type LedgerPartyId,
+  type RunId,
+} from "@cubby/schemas/identifiers";
+import { importRunAgentIdentity } from "@cubby/schemas/import-run-agent";
 import { runStepDeclaration } from "@cubby/schemas/run-fields";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq, sql } from "drizzle-orm";
@@ -21,6 +26,7 @@ import {
 import { applyImageMetadataExtraction } from "~/domains/image/server/repo/image-metadata";
 import { extractImageMetadata } from "~/domains/image/server/service/image-metadata";
 import type { ExtractImageMetadataPorts } from "~/domains/image/server/service/image-metadata-extraction.service";
+import { startAgentRunFixture } from "~/domains/purchase-import/server/service/import-run.fixtures";
 import { readRunSteps } from "~/domains/run/server/repo/run-step";
 import {
   advanceStepRun as advanceStepRunImplementation,
@@ -30,6 +36,7 @@ import {
 import * as usdaRelease from "~/domains/usda-release/server/service/client";
 import { runScheduledJobNow } from "~/domains/work/server/service/run-scheduled-job-now";
 import { householdLocalDate } from "~/lib/household-date";
+import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import * as cfEnv from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
 import { image, run } from "~/server/db/schema";
@@ -48,6 +55,7 @@ import { executeBackgroundJobV4 } from "~/server/workflows/background-tasks/disp
 
 import {
   maintenanceStepDrivers,
+  RETIRE_COORDINATORS_AFTER_MS,
   type MaintenancePorts,
 } from "./maintenance-run";
 import { launchMaintenanceRun } from "./maintenance.service";
@@ -245,11 +253,10 @@ describe("maintenance Run", () => {
       ),
     ).toHaveLength(1);
 
+    const getByName = vi.fn();
     const coordinatorBinding = vi
       .spyOn(cfEnv, "getPurchaseImportRunAgentNamespace")
-      .mockImplementation(() => {
-        throw new Error("Transcript retirement must remain on hold");
-      });
+      .mockReturnValue(fromPartial({ getByName }));
     try {
       const id = await runIdOf(first.runId);
       await drive(id, only("coordinators", {}));
@@ -258,7 +265,190 @@ describe("maintenance Run", () => {
         done: 0,
         failed: 0,
       });
-      expect(coordinatorBinding).not.toHaveBeenCalled();
+      expect(coordinatorBinding).toHaveBeenCalledTimes(1);
+      expect(getByName).not.toHaveBeenCalled();
+    } finally {
+      coordinatorBinding.mockRestore();
+    }
+  });
+
+  it("retires settled terminal coordinators older than 30 days across maintenance pages while protecting recent, needs_review, and researching Runs", async () => {
+    expect(RETIRE_COORDINATORS_AFTER_MS).toBe(30 * 24 * 60 * 60 * 1000);
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const member: { id: LedgerPartyId } = await insertWithShortcode(
+      ctx.db,
+      "ledgerParty",
+      {
+        name: "Synthetic maintenance coordinator owner",
+        kind: "member",
+        userId: ctx.actor.userId,
+      },
+    );
+    const seedAgentRun = async (
+      status:
+        | "completed"
+        | "failed"
+        | "cancelled"
+        | "dispatch_failed"
+        | "needs_review"
+        | "running",
+      ageDays: number,
+    ) => {
+      const started = await startAgentRunFixture(ctx.db, {
+        ledgerPartyId: member.id,
+      });
+      await getDb(ctx.db)
+        .update(run)
+        .set({
+          status,
+          updatedAt: new Date(Date.now() - ageDays * DAY_MS),
+        })
+        .where(eq(run.id, started.id));
+      return started.id;
+    };
+
+    const eligible = [
+      await seedAgentRun("completed", 35),
+      await seedAgentRun("failed", 34),
+      await seedAgentRun("cancelled", 33),
+      await seedAgentRun("dispatch_failed", 32),
+      await seedAgentRun("completed", 31),
+    ];
+    const recent = await seedAgentRun("completed", 29);
+    const needsReview = await seedAgentRun("needs_review", 45);
+    const active = await seedAgentRun("running", 45);
+
+    // Start the pass before attaching the researching Email so the pass-launch
+    // orphan reaper does not clear it before the coordinators step runs.
+    const id = await startPass();
+    const holdingStarted = await startAgentRunFixture(ctx.db, {
+      ledgerPartyId: member.id,
+    });
+    const holdingResearch = holdingStarted.id;
+    await insertWithShortcode(ctx.db, "email", {
+      ledgerPartyId: member.id,
+      mailboxId: "synthetic-maintenance-mailbox",
+      messageId: "synthetic-maintenance-researching",
+      checksum: "b".repeat(64),
+      status: "researching",
+      runId: holdingResearch,
+    });
+    await getDb(ctx.db)
+      .update(run)
+      .set({
+        status: "completed",
+        updatedAt: new Date(Date.now() - 45 * DAY_MS),
+      })
+      .where(eq(run.id, holdingResearch));
+
+    const destroyed = new Set<string>();
+    const called: string[] = [];
+    const coordinatorBinding = vi
+      .spyOn(cfEnv, "getPurchaseImportRunAgentNamespace")
+      .mockReturnValue(
+        fromPartial({
+          getByName: (agentId: string) => ({
+            retire: async () => {
+              called.push(agentId);
+              if (destroyed.has(agentId)) return { disposed: true };
+              destroyed.add(agentId);
+              return { disposed: false };
+            },
+          }),
+        }),
+      );
+    try {
+      const kinds = await drive(
+        id,
+        only("coordinators", { pageSize: { coordinators: 2 } }),
+      );
+      // 5 eligible Runs at page size 2 drain across 3 maintenance step pages.
+      expect(kinds).toEqual(["continue", "continue", "continue", "finished"]);
+      expect((await readRunSteps(ctx.db, id))[0]).toMatchObject({
+        state: "done",
+        done: eligible.length,
+        failed: 0,
+      });
+      for (const runId of eligible) {
+        expect(await readRun(runId)).toMatchObject({
+          retirementReason: "settled",
+          retiredAt: expect.any(Date),
+        });
+      }
+      for (const untouched of [recent, needsReview, active, holdingResearch]) {
+        expect((await readRun(untouched))?.retiredAt).toBeNull();
+      }
+      expect([...new Set(called)]).toEqual(
+        eligible.map((runId) => importRunAgentIdentity(runId, "mail_import")),
+      );
+    } finally {
+      coordinatorBinding.mockRestore();
+    }
+  });
+
+  it("keeps draining coordinator pages when one coordinator fails", async () => {
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const member: { id: LedgerPartyId } = await insertWithShortcode(
+      ctx.db,
+      "ledgerParty",
+      {
+        name: "Synthetic maintenance failure owner",
+        kind: "member",
+        userId: ctx.actor.userId,
+      },
+    );
+    const seedCompleted = async (ageDays: number) => {
+      const started = await startAgentRunFixture(ctx.db, {
+        ledgerPartyId: member.id,
+      });
+      await getDb(ctx.db)
+        .update(run)
+        .set({
+          status: "completed",
+          updatedAt: new Date(Date.now() - ageDays * DAY_MS),
+        })
+        .where(eq(run.id, started.id));
+      return started.id;
+    };
+
+    const failing = await seedCompleted(36);
+    const healthyFirstPage = await seedCompleted(35);
+    const healthySecondPage = await seedCompleted(34);
+    const failingAgent = importRunAgentIdentity(failing, "mail_import");
+
+    const coordinatorBinding = vi
+      .spyOn(cfEnv, "getPurchaseImportRunAgentNamespace")
+      .mockReturnValue(
+        fromPartial({
+          getByName: (agentId: string) => ({
+            retire: async () => {
+              if (agentId === failingAgent)
+                throw new Error("Synthetic maintenance DO failure");
+              return { disposed: true };
+            },
+          }),
+        }),
+      );
+    try {
+      const id = await startPass();
+      await drive(id, only("coordinators", { pageSize: { coordinators: 2 } }));
+      const [step] = await readRunSteps(ctx.db, id);
+      expect(step).toMatchObject({
+        state: "failed",
+        done: 2,
+        failed: 1,
+      });
+      expect(step?.errors).toEqual([
+        expect.objectContaining({
+          ref: `run:${failing}`,
+          message: expect.stringContaining("Synthetic maintenance DO failure"),
+        }),
+      ]);
+      expect((await readRun(failing))?.retiredAt).toBeNull();
+      expect((await readRun(healthyFirstPage))?.retiredAt).toBeInstanceOf(Date);
+      expect((await readRun(healthySecondPage))?.retiredAt).toBeInstanceOf(
+        Date,
+      );
     } finally {
       coordinatorBinding.mockRestore();
     }

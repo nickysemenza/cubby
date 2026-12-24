@@ -35,6 +35,7 @@ import {
 } from "~/server/db/helpers/core";
 import {
   isMoneyEntity,
+  MoneyScopeStaleError,
   withEntityWrite,
   withMoneyLock,
 } from "~/server/db/money-lock";
@@ -450,6 +451,7 @@ const buildUpdateOperation =
     const hasCollectionPatches =
       validatedRecord !== undefined &&
       Object.values(validatedRecord).some((value) => isCollectionPatch(value));
+    let preflightId: EntityInternalId<E> | null = null;
     let moneyScopes: readonly string[] | undefined;
     if (
       !alreadyGated &&
@@ -459,15 +461,16 @@ const buildUpdateOperation =
         !writesRecordEmoji(binding.entity, validatedRecord)) &&
       !hasCollectionPatches
     ) {
-      const preflightId = await resolveLiveShortcode(
+      preflightId = await resolveLiveShortcode(
         context.db,
         z.string().parse(id),
         binding.entity,
       );
       if (preflightId) {
-        moneyScopes = binding.repository.updateMoneyScopes(
+        moneyScopes = await binding.repository.updateMoneyScopes(
           preflightId,
           repositoryData,
+          context.db,
         );
       }
     }
@@ -478,129 +481,155 @@ const buildUpdateOperation =
       context,
       binding.entity,
       repositoryData,
-      (adoptStagedUploads) =>
-        writeWithChange(
-          context,
-          binding,
-          async (writeContext) => {
-            await adoptStagedUploads(writeContext.db);
-            const existingId = canDeferBefore
-              ? null
-              : await resolveLiveShortcode(
+      async (adoptStagedUploads) => {
+        let scopes = moneyScopes;
+        for (let attempt = 0; ; attempt++) {
+          try {
+            return await writeWithChange(
+              context,
+              binding,
+              async (writeContext) => {
+                await adoptStagedUploads(writeContext.db);
+                const existingId = canDeferBefore
+                  ? null
+                  : await resolveLiveShortcode(
+                      writeContext.db,
+                      z.string().parse(id),
+                      binding.entity,
+                    );
+                const before = existingId
+                  ? await savedFields(
+                      writeContext,
+                      binding,
+                      existingId,
+                      submittedFields,
+                    )
+                  : null;
+                const previousEmoji = await recordEmojiBeforeUpdate(
                   writeContext.db,
-                  z.string().parse(id),
                   binding.entity,
+                  z.string().parse(id),
+                  validatedData,
                 );
-            const before = existingId
-              ? await savedFields(
+                const patches = await resolveCollectionPatches(
                   writeContext,
                   binding,
-                  existingId,
-                  submittedFields,
-                )
-              : null;
-            const previousEmoji = await recordEmojiBeforeUpdate(
-              writeContext.db,
-              binding.entity,
-              z.string().parse(id),
-              validatedData,
-            );
-            const patches = await resolveCollectionPatches(
-              writeContext,
-              binding,
-              id,
-              validatedData,
-            );
-            const result = await run(
-              writeContext,
-              ["id"],
-              id,
-              patches.size
-                ? parseSchema(updateSchema, {
-                    ...authoredInput,
-                    ...Object.fromEntries(patches),
-                  })
-                : repositoryData,
-            );
-            await writeRecordEmoji(
-              writeContext.db,
-              writeContext.actorContext,
-              binding.entity,
-              result.entityId,
-              validatedData,
-              previousEmoji ?? null,
-            );
-            await auditRecordEmoji(
-              writeContext.db,
-              writeContext.actorContext,
-              binding.entity,
-              result.entityId,
-              previousEmoji,
-              validatedData,
-            );
-            const requestedFields = submittedFields.filter(
-              (key) => key !== "id",
-            );
-            const afterReceipt = await readMutationReceiptFields(
-              writeContext.db,
-              binding.entity,
-              result.entityId,
-              requestedFields,
-              {
-                scaffold: binding.repository.scaffold,
-                saved: {
-                  id: result.output.id,
-                  columns: result.savedColumns,
-                },
-              },
-            );
-            const resolvedBefore =
-              before ??
-              (canDeferBefore && result.beforeColumns
-                ? (
-                    await readMutationReceiptFields(
-                      writeContext.db,
-                      binding.entity,
-                      result.entityId,
-                      requestedFields,
-                      {
-                        scaffold: binding.repository.scaffold,
-                        saved: {
-                          id: result.output.id,
-                          columns: result.beforeColumns,
-                        },
-                      },
-                    )
-                  ).item
-                : null);
-            // Read back, never echo: a writer can accept an edit it did not apply.
-            const unapplied = resolvedBefore
-              ? unappliedFields(
+                  id,
+                  validatedData,
+                );
+                const result = await run(
+                  writeContext,
+                  ["id"],
+                  id,
+                  patches.size
+                    ? parseSchema(updateSchema, {
+                        ...authoredInput,
+                        ...Object.fromEntries(patches),
+                      })
+                    : repositoryData,
+                );
+                await writeRecordEmoji(
+                  writeContext.db,
+                  writeContext.actorContext,
                   binding.entity,
-                  submitted,
-                  resolvedBefore,
-                  afterReceipt.item,
-                )
-              : [];
-            const output = responseFields
-              ? {
-                  id: afterReceipt.item.id,
-                  ...Object.fromEntries(
-                    Object.entries(afterReceipt.item).filter(
-                      ([key]) => key !== "id" && responseFields.includes(key),
-                    ),
-                  ),
-                }
-              : afterReceipt.item;
-            return {
-              ...result,
-              unapplied,
-              output,
-            };
-          },
-          alreadyGated,
-          moneyScopes,
-        ),
+                  result.entityId,
+                  validatedData,
+                  previousEmoji ?? null,
+                );
+                await auditRecordEmoji(
+                  writeContext.db,
+                  writeContext.actorContext,
+                  binding.entity,
+                  result.entityId,
+                  previousEmoji,
+                  validatedData,
+                );
+                const requestedFields = submittedFields.filter(
+                  (key) => key !== "id",
+                );
+                const afterReceipt = await readMutationReceiptFields(
+                  writeContext.db,
+                  binding.entity,
+                  result.entityId,
+                  requestedFields,
+                  {
+                    scaffold: binding.repository.scaffold,
+                    saved: {
+                      id: result.output.id,
+                      columns: result.savedColumns,
+                    },
+                  },
+                );
+                const resolvedBefore =
+                  before ??
+                  (canDeferBefore && result.beforeColumns
+                    ? (
+                        await readMutationReceiptFields(
+                          writeContext.db,
+                          binding.entity,
+                          result.entityId,
+                          requestedFields,
+                          {
+                            scaffold: binding.repository.scaffold,
+                            saved: {
+                              id: result.output.id,
+                              columns: result.beforeColumns,
+                            },
+                          },
+                        )
+                      ).item
+                    : null);
+                // Read back, never echo: a writer can accept an edit it did not apply.
+                const unapplied = resolvedBefore
+                  ? unappliedFields(
+                      binding.entity,
+                      submitted,
+                      resolvedBefore,
+                      afterReceipt.item,
+                    )
+                  : [];
+                const output = responseFields
+                  ? {
+                      id: afterReceipt.item.id,
+                      ...Object.fromEntries(
+                        Object.entries(afterReceipt.item).filter(
+                          ([key]) =>
+                            key !== "id" && responseFields.includes(key),
+                        ),
+                      ),
+                    }
+                  : afterReceipt.item;
+                return {
+                  ...result,
+                  unapplied,
+                  output,
+                };
+              },
+              alreadyGated,
+              scopes,
+            );
+          } catch (error) {
+            if (
+              !(error instanceof MoneyScopeStaleError) ||
+              alreadyGated ||
+              !scopes?.length ||
+              attempt >= 2
+            ) {
+              throw error;
+            }
+            scopes =
+              attempt === 0 &&
+              preflightId &&
+              binding.repository.updateMoneyScopes
+                ? await binding.repository.updateMoneyScopes(
+                    preflightId,
+                    repositoryData,
+                    context.db,
+                  )
+                : undefined;
+          }
+        }
+      },
     );
     await deleteDetachedObjects(context, updated.detachedImageKeys);
     const item = entityMutationItem.parse(updated.output);
