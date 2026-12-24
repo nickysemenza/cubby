@@ -59,13 +59,12 @@ const evidenceRuns = and(
  * since that it is over. */
 export const signedInSince = (
   account: Pick<AccountRow, "vendorAccountId"> &
-    Partial<Pick<AccountRow, "ledgerPartyId" | "vendorId">>,
+    Partial<Pick<AccountRow, "ledgerPartyId">>,
   forListings = false,
 ) =>
   sql`NOT EXISTS (SELECT 1 FROM ${stoppedAccounts(forListings, {
     accountId: account.vendorAccountId,
     ledgerPartyId: account.ledgerPartyId,
-    vendorId: account.vendorId,
   })} stopped)`;
 
 async function resolveTarget(

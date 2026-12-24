@@ -611,6 +611,13 @@ export async function sweepDerivedTargetPage(
     }
     if (result.fenced) {
       const late = Date.now() > publishBy;
+      // Nothing smaller is left to try. Failing hands the page to the queue's
+      // bounded retries and frees the slot; the requests stay pending, so
+      // their values read stale and stranded-sweep recovery starts over.
+      if (late && size === 1)
+        throw new Error(
+          `Refreshing one ${target} record took over ${SWEEP_PAGE_MAX_MS} ms.`,
+        );
       const nextFenceRetries = cursor.fenceRetries + (late ? 0 : 1);
       const latePages = (cursor.latePages ?? 0) + (late ? 1 : 0);
       const backoffMs = Math.min(

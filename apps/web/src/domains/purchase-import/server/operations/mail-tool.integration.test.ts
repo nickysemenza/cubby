@@ -2796,7 +2796,7 @@ describe("public mail tool", () => {
 
       // Replaying either side and the catch-up sweep records nothing new.
       await resolveMail(ctx.db, shippedInput, ctx.actor);
-      expect(await convergeShipmentsPage(ctx.db, null)).toBeNull();
+      expect((await convergeShipmentsPage(ctx.db, null)).after).toBeNull();
       expect(await convergeShipmentDeliveriesPage(ctx.db, null)).toBeNull();
       expect(await observed()).toHaveLength(2);
       const [box] = await getDb(ctx.db).select().from(shipment);
@@ -2901,7 +2901,7 @@ describe("public mail tool", () => {
       // Linking sees only the single loose box (1 short page) and records no
       // deliveries; delivery convergence then walks every linked box to null
       // and restores the lost delivery despite the 50 settled linked boxes.
-      const linkAfter = await convergeShipmentsPage(ctx.db, null);
+      const { after: linkAfter } = await convergeShipmentsPage(ctx.db, null);
       expect(linkAfter).toBeNull();
       expect(await recorded()).toBe(0);
 

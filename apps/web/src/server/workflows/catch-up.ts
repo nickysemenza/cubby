@@ -62,6 +62,8 @@ const MAX_MAIL_CAPACITY_WAITS = 40;
 /** Minimum remaining budget before starting a heavy finance convergence pass in the same invocation. */
 const HEAVY_PHASE_MIN_BUDGET_MS = 10_000;
 const DISCOVERY_WATERMARK_KEY = "purchase-discovery-watermark";
+/** Longest sibling chain one sweep links; the next sweep continues a longer one. */
+const MAX_SHIPMENT_LINK_WALKS = 10;
 const FULL_VERIFICATION_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
 /** Covers a write whose transaction began before a sweep and committed after. */
 const WATERMARK_OVERLAP_MS = 2 * 60_000;
@@ -284,6 +286,9 @@ const discoveryCursor = z.object({
   phase: discoveryPhase.catch("pending_emails"),
   after: z.uuid().nullable().default(null),
   financeAfter: z.string().max(256).nullable().default(null),
+  /** Whether this walk of unlinked Shipments linked one, and the walks before it. */
+  shipmentLinked: z.boolean().default(false),
+  shipmentWalks: z.number().int().nonnegative().default(0),
   pending: pendingAdmissionCursor.nullable().default(null),
   emailAfter: z.uuid().nullable().default(null),
   retained: retainedAdmissionCursor.nullable().default(null),
@@ -310,6 +315,8 @@ const startPhase = (
   phase,
   after: null,
   financeAfter: null,
+  shipmentLinked: false,
+  shipmentWalks: 0,
   pending: null,
   emailAfter: null,
   retained: null,
@@ -392,16 +399,22 @@ async function runConvergencePhase(
 
   switch (phase) {
     case "shipments": {
-      const after = await convergeShipmentsPage(
+      const page = await convergeShipmentsPage(
         db,
         cursor.after ? parseEntityId("shipment", cursor.after) : null,
       );
-      return after
+      const linked = cursor.shipmentLinked || page.linked;
+      const walks = cursor.shipmentWalks + (page.after ? 0 : 1);
+      // A package can resolve only through a sibling linked after its turn, and
+      // a delivery must not settle on that sibling first: walk again.
+      return page.after || (linked && walks < MAX_SHIPMENT_LINK_WALKS)
         ? {
             kind: "return",
             next: {
               ...startPhase("shipments", cursor.deferredMail, sweep),
-              after,
+              after: page.after,
+              shipmentLinked: page.after ? linked : false,
+              shipmentWalks: walks,
             },
           }
         : {
@@ -641,16 +654,14 @@ export async function discoverPurchases(
         });
         errors.push(...mail.errors);
         const mailCursor: DiscoveryCursor = {
-          phase: mail.pending.done ? "unsettled_emails" : "pending_emails",
-          after: null,
-          financeAfter: null,
+          ...startPhase(
+            mail.pending.done ? "unsettled_emails" : "pending_emails",
+            false,
+            sweep,
+          ),
           pending: mail.pending,
           emailAfter: mail.after,
           retained: mail.resume,
-          capacityWaits: 0,
-          deferredMail: false,
-          phaseFirst: false,
-          ...sweep,
         };
         if (mail.capacityReached) {
           if (cursor.capacityWaits < MAX_MAIL_CAPACITY_WAITS)

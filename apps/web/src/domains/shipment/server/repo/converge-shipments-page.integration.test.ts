@@ -36,7 +36,7 @@ describe("convergeShipmentsPage and convergeShipmentDeliveriesPage keyset pagina
     const lockSpy = vi.spyOn(moneyLock, "withMoneyLock");
     onTestFinished(() => lockSpy.mockRestore());
 
-    expect(await convergeShipmentsPage(ctx.db, null)).toBeNull();
+    expect((await convergeShipmentsPage(ctx.db, null)).after).toBeNull();
     expect(await convergeShipmentDeliveriesPage(ctx.db, null)).toBeNull();
 
     const deletedAt = new Date("2026-07-01T00:00:00Z");
@@ -48,7 +48,7 @@ describe("convergeShipmentsPage and convergeShipmentDeliveriesPage keyset pagina
       .set({ deletedAt })
       .where(eq(shipment.id, deleted.id));
     expect(deleted.id).toBeTruthy();
-    expect(await convergeShipmentsPage(ctx.db, null)).toBeNull();
+    expect((await convergeShipmentsPage(ctx.db, null)).after).toBeNull();
     expect(await convergeShipmentDeliveriesPage(ctx.db, null)).toBeNull();
     expect(lockSpy).not.toHaveBeenCalled();
   });
@@ -213,12 +213,12 @@ describe("convergeShipmentsPage and convergeShipmentDeliveriesPage keyset pagina
 
     // Linking phase page 1 contains ONLY the 50 non-matching unlinked Shipments:
     // returns cursor at unlinkedPool[49].id with zero locks.
-    const linkCursor1 = await convergeShipmentsPage(ctx.db, null);
+    const { after: linkCursor1 } = await convergeShipmentsPage(ctx.db, null);
     expect(linkCursor1).toBe(unlinkedPool[49]!.id);
     expect(lockSpy).not.toHaveBeenCalled();
 
     // Page 2 links unlinkedLate and terminates without recording delivered mail.
-    expect(await convergeShipmentsPage(ctx.db, linkCursor1)).toBeNull();
+    expect((await convergeShipmentsPage(ctx.db, linkCursor1)).after).toBeNull();
     const [linkedAfter] = await q
       .select({ purchaseId: shipment.purchaseId })
       .from(shipment)
@@ -291,7 +291,7 @@ describe("convergeShipmentsPage and convergeShipmentDeliveriesPage keyset pagina
         purchaseId: fillerOrder.id,
       });
     }
-    expect(await convergeShipmentsPage(ctx.db, null)).toBeNull();
+    expect((await convergeShipmentsPage(ctx.db, null)).after).toBeNull();
     expect(await convergeShipmentDeliveriesPage(ctx.db, null)).toBeNull();
   });
 
@@ -508,7 +508,7 @@ describe("convergeShipmentsPage and convergeShipmentDeliveriesPage keyset pagina
       decidedByUserId: ctx.actor.userId,
     });
 
-    expect(await convergeShipmentsPage(ctx.db, null)).toBeNull();
+    expect((await convergeShipmentsPage(ctx.db, null)).after).toBeNull();
 
     const [afterShip] = await q
       .select({ purchaseId: shipment.purchaseId })
