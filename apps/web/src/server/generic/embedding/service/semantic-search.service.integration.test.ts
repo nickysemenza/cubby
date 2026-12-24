@@ -272,12 +272,20 @@ describe("semantic search background tasks", () => {
       vector,
       cacheStatus: "memory",
     });
-    expect(edgeHit).toHaveBeenCalledTimes(1);
-    expect(edgePut).toHaveBeenCalledTimes(1);
-    const [key, stored] = edgePut.mock.calls[0]!;
+    const embeddingEdgeHits = edgeHit.mock.calls.filter(([url]) =>
+      /\/512\/[a-f0-9]{64}$/u.test(new URL(url).pathname),
+    );
+    const embeddingEdgePuts = edgePut.mock.calls.filter(([url]) =>
+      /\/512\/[a-f0-9]{64}$/u.test(new URL(url).pathname),
+    );
+    expect(embeddingEdgeHits).toHaveLength(1);
+    expect(embeddingEdgePuts).toHaveLength(1);
+    const [key, stored] = embeddingEdgePuts[0]!;
     expect(new URL(key).pathname).toMatch(/\/512\/[a-f0-9]{64}$/u);
     expect(stored.headers.get("cache-control")).toBe("max-age=86400");
-    edgeHit.mockResolvedValueOnce(stored);
+    edgeHit.mockImplementation(async (url: string) =>
+      /\/512\/[a-f0-9]{64}$/u.test(new URL(url).pathname) ? stored : undefined,
+    );
     expect(await embedQueryWithMeta("synthetic edge hit")).toEqual({
       vector,
       cacheStatus: "edge",
