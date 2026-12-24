@@ -23,6 +23,7 @@ import { and, asc, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 
 import { deleteExpenses } from "~/domains/expense/server/repo/crud";
+import { isAuthorizationHold } from "~/domains/financial-transaction/server/policy/bank-status";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import { updateFinancialTransaction } from "~/domains/financial-transaction/server/repo/financial-transaction";
 import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
@@ -33,6 +34,7 @@ import {
   tipEvidence,
   tipRevisionDelta,
 } from "~/domains/purchase-money/server/repo/financial-revision-policy";
+import { resolveRawDescription } from "~/domains/transaction-import/server/policy/source-intake-plan";
 import { updateSourceObservationJudgments } from "~/domains/transaction-import/server/repo/source-occurrence";
 import type { Database } from "~/server/db";
 import { boundTransaction, getDb } from "~/server/db/helpers/core";
@@ -54,6 +56,8 @@ import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolv
 const TIP_ELIGIBLE_PROFILES: ReadonlySet<string> = new Set([
   "restaurant",
   "coffee_shop",
+  // Ride services: the tip posts on the ride's own charge.
+  "single_category",
 ]);
 
 /** The revision ledger: newest row per transaction is the live state (set) or its Undo (none). */
@@ -249,6 +253,10 @@ async function planRevision(db: Database, input: FinancialAmountRevisionInput) {
     .orderBy(asc(sourceTransactionRecord.createdAt));
   const pair = pendingPostedPair(owner, observations, tx.amount);
   if (!pair.ok) return constraintViolation(pair.reason);
+  if (isAuthorizationHold(resolveRawDescription(pair.posted)))
+    return constraintViolation(
+      "The posted row is an authorization hold, so it does not prove the settled amount.",
+    );
   const delta = tipRevisionDelta(tx.amount, pair.posted.amount);
   if (!delta.ok) return constraintViolation(delta.reason);
 
@@ -278,7 +286,7 @@ async function planRevision(db: Database, input: FinancialAmountRevisionInput) {
   if (!target) return constraintViolation("The Purchase is no longer live.");
   if (!TIP_ELIGIBLE_PROFILES.has(target.vendor.spendingProfile))
     return constraintViolation(
-      "Only charges at restaurant or coffee shop Vendors can be revised for a tip.",
+      "Only charges at restaurant, coffee shop or single-category Vendors can be revised for a tip.",
     );
   if (
     target.purchase.sourceCurrency &&

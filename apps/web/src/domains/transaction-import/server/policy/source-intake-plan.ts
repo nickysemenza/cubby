@@ -2,6 +2,7 @@ import type { RecordSourceTransactionRecordsInput } from "@cubby/schemas/source-
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { z } from "zod";
 
+import { isAuthorizationHold } from "~/domains/financial-transaction/server/policy/bank-status";
 import {
   matchStatementAccount,
   type StatementAccountCandidate,
@@ -532,31 +533,46 @@ function planHeads(
       (current.providerAccountId == null ||
         account == null ||
         current.providerAccountId === account);
+    const currentHold =
+      current !== undefined &&
+      isAuthorizationHold(resolveRawDescription(current));
+    const incomingHold = isAuthorizationHold(
+      resolveRawDescription(row.incoming.row),
+    );
     const stalePendingReplay =
       row.incoming.identity?.kind === "provider" &&
       !identityConflict &&
       owner.reviewState === "ready" &&
       owner.withdrawnAt === null &&
       current &&
-      current.providerStatus === "posted" &&
-      row.incoming.row.providerStatus === "pending" &&
-      (row.observation !== undefined ||
-        Boolean(sameFinancialFacts) ||
-        observedAt < owner.lastObservedAt) &&
-      current.accountDescriptor === row.incoming.row.accountDescriptor &&
+      (incomingHold ||
+        (current.providerStatus === "posted" &&
+          row.incoming.row.providerStatus === "pending")) &&
+      (observedAt < owner.lastObservedAt ||
+        // A hold seen again is current news, unless a charge replaced it.
+        (!(currentHold && incomingHold) &&
+          (row.observation !== undefined || Boolean(sameFinancialFacts)))) &&
+      // An old hold may carry the account's former label.
+      (current.accountDescriptor === row.incoming.row.accountDescriptor ||
+        (incomingHold &&
+          account !== null &&
+          current.providerAccountId === account)) &&
       (current.providerAccountId == null ||
         account == null ||
         current.providerAccountId === account);
     const annotationsOnly = Boolean(sameFinancialFacts) && !stalePendingReplay;
+    // Any later row follows a hold: a new hold, or the charge that settles it.
     const pendingToPosted =
+      !stalePendingReplay &&
       row.incoming.identity?.kind === "provider" &&
       !identityConflict &&
       owner.reviewState === "ready" &&
       owner.withdrawnAt === null &&
       observedAt > owner.lastObservedAt &&
       current &&
-      current.providerStatus === "pending" &&
-      row.incoming.row.providerStatus === "posted" &&
+      (currentHold ||
+        (current.providerStatus === "pending" &&
+          row.incoming.row.providerStatus === "posted")) &&
       (owner.acceptedTransactionId === null || sameAmount) &&
       current.accountDescriptor === row.incoming.row.accountDescriptor &&
       (current.providerAccountId == null ||

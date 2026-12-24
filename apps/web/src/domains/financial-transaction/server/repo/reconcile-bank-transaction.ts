@@ -80,6 +80,7 @@ import {
   type BankCardSuggestion,
   type BankCreatePlan,
 } from "~/domains/financial-transaction/server/policy/bank-reconciliation";
+import { isAuthorizationHold } from "~/domains/financial-transaction/server/policy/bank-status";
 import {
   sourceAuthorityTier,
   type SourceAuthorityTier,
@@ -257,6 +258,7 @@ export type ReconcileBankTransactionResult =
         | "review_state_not_ready"
         | "accepted_transaction_inactive"
         | "zero_amount"
+        | "authorization_hold"
         | "p2p_pass_through"
         | "standing_rule_ignored";
     }
@@ -1847,6 +1849,12 @@ async function loadBankDedupContext(
   for (const peerObs of nearbyObs) {
     const peerOwner = nearbyOwnerById.get(peerObs.eventId);
     if (!peerOwner || peerOwner.currentObservationId !== peerObs.id) continue;
+    // An unbooked hold is not a copy of the charge that settles it.
+    if (
+      !peerOwner.acceptedTransactionId &&
+      isAuthorizationHold(resolveRawDescription(peerObs))
+    )
+      continue;
     const peerMatch = matchStatementAccount(
       buildStatementRow(peerObs),
       accounts,
@@ -3552,6 +3560,10 @@ async function inspectBankRecord(
   if (acceptedAdmission.kind === "skip") {
     return dismiss({ kind: "skipped", reason: acceptedAdmission.reason });
   }
+  const observationDescription = resolveRawDescription(record);
+  // The occurrence stays open, because the settled charge may reuse its id.
+  if (!acceptedTx && isAuthorizationHold(observationDescription))
+    return dismiss({ kind: "skipped", reason: "authorization_hold" });
   if (acceptedAdmission.kind === "ignore_zero_amount") {
     return { step: "ignore_zero_amount", record, owner };
   }
@@ -3578,7 +3590,6 @@ async function inspectBankRecord(
     };
 
   const resolvedAccount = accountResolution.account;
-  const observationDescription = resolveRawDescription(record);
   const eventObservations = await readEventObservations(
     tx,
     owner.id,

@@ -38,9 +38,10 @@ describe("pending→posted tip revision", () => {
   async function fixture(options: {
     pending: number;
     posted: number;
-    profile?: "restaurant" | "mixed_retail";
+    profile?: "restaurant" | "single_category" | "mixed_retail";
     lines: { cost: number; lineKind: "principal" | "tip" }[];
     receipt?: { total: number; tip: number };
+    postedDescription?: string;
   }) {
     sequence += 1;
     const providerId = `synthetic-tip-${sequence}`;
@@ -75,7 +76,9 @@ describe("pending→posted tip revision", () => {
         statementDate: "2026-01-15",
         providerAmount,
         merchant: `Synthetic Bistro ${sequence}`,
-        rawDescription: "SYNTHETIC BISTRO",
+        rawDescription:
+          (providerStatus === "posted" && options.postedDescription) ||
+          "SYNTHETIC BISTRO",
         sourceCategory: "Restaurants",
         providerStatus,
         providerNotes: null,
@@ -292,6 +295,45 @@ describe("pending→posted tip revision", () => {
     ).resolves.toMatchObject({ replayed: true });
   });
 
+  it("adds a receipt's tip to a single-category ride", async () => {
+    const { code, read } = await fixture({
+      pending: 40,
+      posted: 48,
+      profile: "single_category",
+      lines: [{ cost: 40, lineKind: "principal" }],
+      receipt: { total: 48, tip: 8 },
+    });
+    const preview = await previewFinancialAmountRevision(ctx.db, {
+      transactionId: code,
+    });
+    await commitFinancialAmountRevision(ctx.db, preview, ctx.actor);
+    const after = await read();
+    expect(after.allocations).toEqual([{ amountMinor: 4800n }]);
+    expect(
+      after.lines.map(({ lineKind, cost }) => ({ lineKind, cost })),
+    ).toEqual(
+      expect.arrayContaining([
+        { lineKind: "principal", cost: 4000n },
+        { lineKind: "tip", cost: 800n },
+      ]),
+    );
+  });
+
+  it("refuses a hold exported as posted as proof of the tip", async () => {
+    const { code, read } = await fixture({
+      pending: 40,
+      posted: 48,
+      profile: "single_category",
+      postedDescription: "UBER * PENDING SYNTHETIC CITY",
+      lines: [{ cost: 40, lineKind: "principal" }],
+      receipt: { total: 48, tip: 8 },
+    });
+    await expect(
+      previewFinancialAmountRevision(ctx.db, { transactionId: code }),
+    ).rejects.toThrow(/authorization hold/);
+    expect((await read()).charge.amount).toBe(4000n);
+  });
+
   it("preserves a renamed receipt tip when Undo would retire it", async () => {
     const { code, read } = await fixture({
       pending: 40,
@@ -416,7 +458,7 @@ describe("pending→posted tip revision", () => {
     });
     await expect(
       previewFinancialAmountRevision(ctx.db, { transactionId: retail.code }),
-    ).rejects.toThrow(/restaurant or coffee shop/);
+    ).rejects.toThrow(/restaurant, coffee shop or single-category/);
     expect((await retail.read()).charge.amount).toBe(4000n);
   });
 

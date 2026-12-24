@@ -23,6 +23,7 @@ import {
   sql,
 } from "drizzle-orm";
 
+import { AUTHORIZATION_DESCRIPTOR } from "~/domains/financial-transaction/server/policy/bank-status";
 import { minorToDollarsSql } from "~/server/db/computed/money";
 import {
   sourceOccurrenceHasUnresolvedHistory,
@@ -280,11 +281,14 @@ export const sourceObservationField = (
 /** Fact columns under the stored-table alias, without the global history fold. */
 export const sourceObservationFactsFrom = sql`${sourceObservationFacts} "SourceTransactionRecord"`;
 
-/** The occurrence alias o is shared by history selection and posted Work.
+/** Same rule as `isAuthorizationHold`, over the current observation alias r. */
+export const statementRowIsHold = sql`COALESCE(r."rawDescription",'') ~* ${AUTHORIZATION_DESCRIPTOR}`;
+/** The occurrence alias o, with its current observation r, is shared by history selection and posted Work.
  * A retained observation may belong to an already retired or replaced event. */
 export const unbookedStatementOwner = sql`o."acceptedTransactionId" IS NULL AND o.disposition = ${sourceTransactionRecordDisposition.enum.open}
         AND o."reviewState" = ${sourceOccurrenceReviewState.enum.ready} AND o."withdrawnAt" IS NULL
-        AND o."supersededByEventId" IS NULL AND o."replacementObservationId" IS NULL`;
+        AND o."supersededByEventId" IS NULL AND o."replacementObservationId" IS NULL
+        AND (r.id IS NULL OR NOT ${statementRowIsHold})`;
 /** Live non-posted accepted transaction whose current posted head may promote it (effective movement verified in policy). */
 const promotableAcceptedTransaction = sql`EXISTS (
         SELECT 1 FROM "FinancialTransaction" ft

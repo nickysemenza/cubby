@@ -7,6 +7,23 @@ const BANK_STATUS_RANK = {
   posted: 3,
 } as const;
 
+/**
+ * Uber names its authorization in the descriptor, and a provider can still
+ * export that row as posted, or with no status, and often under an id the
+ * settled charge does not keep. Case-insensitive, and limited to syntax that
+ * JavaScript and Postgres read alike, because statement selectors apply it too.
+ */
+export const AUTHORIZATION_DESCRIPTOR =
+  "^ *((aplpay|apple pay|google pay|gpay) +)?ube?r *[*] *pending";
+const authorizationDescriptor = new RegExp(AUTHORIZATION_DESCRIPTOR, "i");
+
+/**
+ * Whether a bank row's own descriptor says it is an authorization hold. A hold
+ * stays evidence and never becomes a transaction; the settled charge does.
+ */
+export const isAuthorizationHold = (description: string | null): boolean =>
+  description !== null && authorizationDescriptor.test(description);
+
 export function promoteBankStatus(
   current: FinancialTransactionStatus,
   incoming: FinancialTransactionStatus | null | undefined,

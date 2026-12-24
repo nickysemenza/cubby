@@ -192,7 +192,7 @@ export const financialTransactionContract = defineContract(
     }),
     previewAmountRevision: query({
       description:
-        "Preview the tip revision of an accepted pending charge whose provider later posted a higher amount. Read-only. Refuses unless one provider occurrence holds exactly one pending row at the charge amount and one later posted row for the same provider transaction and account, the increase is positive and at most 35% of the pending amount in whole cents, the charge settles exactly one Purchase at a restaurant or coffee shop Vendor, and either the Purchase's tip lines already total the increase or a ready retained receipt prints exactly that tip and the posted total.",
+        "Preview the tip revision of an accepted pending charge whose provider later posted a higher amount. Read-only. Refuses unless one provider occurrence holds exactly one pending row at the charge amount and one later posted row for the same provider transaction and account, the increase is positive and at most 35% of the pending amount in whole cents, the charge settles exactly one Purchase at a restaurant, coffee shop or single-category Vendor (such as a ride service), and either the Purchase's tip lines already total the increase or a ready retained receipt prints exactly that tip and the posted total.",
       input: financialAmountRevisionInput,
       output: financialAmountRevisionPreview,
       cache: {
