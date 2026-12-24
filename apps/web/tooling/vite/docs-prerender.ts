@@ -8,7 +8,7 @@ import { compileGuideMarkdown } from "./compile-guide-markdown.ts";
 const repoRoot = path.resolve(import.meta.dirname, "../../../..");
 const docsGuideRoot = path.join(repoRoot, "docs/guide");
 
-export const GUIDE_QUERY_PARAM = "cubby-guide";
+const GUIDE_QUERY_PARAM = "cubby-guide";
 
 /**
  * Pre-render `docs/guide/**\/*.md?cubby-guide` imports into static HTML +

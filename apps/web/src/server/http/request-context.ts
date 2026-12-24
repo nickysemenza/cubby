@@ -168,7 +168,7 @@ type ResolvedRequestDevice = {
   deviceInstallId: DeviceInstallId | null;
 };
 
-export const DEVICE_LAST_SEEN_THROTTLE_MS = 5 * 60_000;
+const DEVICE_LAST_SEEN_THROTTLE_MS = 5 * 60_000;
 
 function parseLastSeenMs(
   value: Date | string | null | undefined,

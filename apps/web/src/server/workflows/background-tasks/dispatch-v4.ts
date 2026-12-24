@@ -256,7 +256,7 @@ const SWEEP_SLOT_LEASE_MS = 60_000;
  */
 export const SWEEP_MULTI_PAGE_BUDGET_MS = 10_000;
 /** Hard per-message page cap even when individual pages finish very quickly. */
-export const SWEEP_MULTI_PAGE_MAX_PAGES = 50;
+const SWEEP_MULTI_PAGE_MAX_PAGES = 50;
 /** Recipe and ingredient writes whose totals or planned meal decision totals drain in catch-up. */
 const RECIPE_TOTAL_TABLES = new Set([
   "Ingredient",
