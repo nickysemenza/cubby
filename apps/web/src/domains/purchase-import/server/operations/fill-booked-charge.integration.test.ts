@@ -626,6 +626,24 @@ describe("an order mail whose charge is already booked", () => {
     expect(await edited.w.books()).toEqual(before);
   });
 
+  it.each(["fee", "shipping"] as const)(
+    "asks when only a %s line is left to take the category a member chose",
+    async (lineKind) => {
+      const { w, choices, change } = await editedCharge();
+      await change({ spendingCategoryId: choices.spendingCategoryId });
+      const before = await w.books();
+      const order = await w.mail("order", {
+        order: { lines: [{ title: "Handling", amount: 40, lineKind }] },
+        text: "Handling $40.00\nOrder total $40.00",
+      });
+      await expect(order.send()).rejects.toMatchObject({
+        ...asks,
+        message: expect.stringContaining("does not fit its items"),
+      });
+      expect(await w.books()).toEqual(before);
+    },
+  );
+
   it("asks about a charge with a project no member chose", async () => {
     const { w, project } = await editedCharge();
     await getDb(ctx.db).update(expense).set({ projectId: project.id });

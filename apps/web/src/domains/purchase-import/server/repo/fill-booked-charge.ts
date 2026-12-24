@@ -308,7 +308,7 @@ async function carryChoices(
     const misfit = asks(
       "The category or project a member chose for this charge was deleted or does not fit its items.",
     );
-    if (!shortcode) throw misfit;
+    if (!shortcode || !items.length) throw misfit;
     const data = expenseUpdateData.parse({ [slot]: shortcode });
     await updateExpenses(
       tx,
