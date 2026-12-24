@@ -22,6 +22,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { deleteExpensesWithPurchaseEffects } from "~/domains/expense/server/repo/crud";
 import { upsertNeedsYouQuestion } from "~/domains/needs-you/server/repo/needs-you";
+import { reviewImportEvidence } from "~/domains/purchase-import/server/repo/findings";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import {
   deletePurchases,
@@ -30,6 +31,10 @@ import {
 import { undoRepairWrite } from "~/domains/retailer-capture/server/operations/save-order-page";
 import { setRepairWritesSwitch } from "~/domains/retailer-capture/server/repo/itemization-switch";
 import { readUndoableWrites } from "~/domains/retailer-capture/server/repo/repair-writes";
+import {
+  importReviewColumns,
+  importReviewHistory,
+} from "~/domains/run/server/repo/import-review-read";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
@@ -100,6 +105,7 @@ describe("an order mail whose charge is already booked", () => {
         distinct,
         target,
         member = false,
+        receivedAt = new Date(`${DAY}T18:00:00Z`),
       }: {
         order?: Partial<ExtractedOrderCandidate>;
         text?: string;
@@ -112,6 +118,7 @@ describe("an order mail whose charge is already booked", () => {
         target?: Awaited<ReturnType<typeof charge>>;
         /** A member prepares and commits, not Pi. */
         member?: boolean;
+        receivedAt?: Date;
       } = {},
     ) => {
       const bodyText = `Synthetic ${messageId}\nOrder number: ${ORDER}\n${text}`;
@@ -120,7 +127,7 @@ describe("an order mail whose charge is already booked", () => {
         messageId,
         checksum: await sha256Hex(bodyText),
         bodyText,
-        receivedAt: new Date(`${DAY}T18:00:00Z`),
+        receivedAt,
         sender,
         subject,
       });
@@ -524,6 +531,38 @@ describe("an order mail whose charge is already booked", () => {
       );
     },
   );
+
+  it("says a mail needs its member while its accepted order is in review", async () => {
+    const w = await world();
+    await w.charge();
+    await w.mail("order").then((order) => order.send());
+    const later = await w.mail("later", {
+      // Only a mail that arrives after the import can reopen its money.
+      receivedAt: new Date(Date.now() + 60_000),
+      order: {
+        printedGrandTotal: 45,
+        lines: [
+          { title: "Workshop admission", amount: 30, lineKind: "principal" },
+          { title: "Workshop kit", amount: 15, lineKind: "principal" },
+        ],
+      },
+      text: "Workshop admission $30.00\nWorkshop kit $15.00\nOrder total $45.00",
+    });
+    await later.send();
+    const outcomes = async () =>
+      (await w.mails()).emails.map(({ outcome }) => outcome);
+    expect(await outcomes()).toEqual(["imported", "needs_member"]);
+
+    const [review] = await getDb(ctx.db)
+      .select({ id: importReviewColumns.id })
+      .from(importReviewHistory);
+    await reviewImportEvidence(
+      ctx.db,
+      { id: review!.id, action: "dismiss" },
+      ctx.actor,
+    );
+    expect(await outcomes()).toEqual(["imported", "imported"]);
+  });
 
   it("asks when only naming one of two equal charges distinct leaves one", async () => {
     const w = await world();

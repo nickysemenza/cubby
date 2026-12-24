@@ -9,9 +9,10 @@ import {
   storedImportFix,
 } from "@cubby/schemas/purchase-import";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, asc, eq, ne, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import type { RunDetail } from "~/domains/run/run.contract";
 import {
   importReviewColumns,
@@ -120,11 +121,33 @@ export async function loadRunReportedWork(
   });
 }
 
-const notify = (tx: Database | DrizzleTransaction, entity: string) =>
-  recordChange(tx, {
+/** Tell Work, and the Email whose order the review holds: its outcome depends
+ * on whether the review is open. */
+async function notify(
+  tx: Database | DrizzleTransaction,
+  entity: string,
+  ...fixes: unknown[]
+) {
+  await recordChange(tx, {
     kind: "projection",
     categories: ["ai", "problems", entity],
   });
+  const ids = fixes.flatMap(
+    (fix) => reviewedSource.safeParse(fix).data?.observationId ?? [],
+  );
+  if (!ids.length) return;
+  const db = "select" in tx ? databaseForTransaction(tx) : tx;
+  const mails = await getDb(db)
+    .selectDistinct({ id: sourceOrderObservation.emailId })
+    .from(sourceOrderObservation)
+    .where(inArray(sourceOrderObservation.id, ids));
+  for (const { id } of mails) if (id) await reconcileEmail(db, id);
+}
+
+const reviewedSource = z.object({ observationId: z.uuid() });
+const closedFix = z.object({ review: z.object({ proposedFix: z.unknown() }) });
+const fixOf = (value: unknown) =>
+  closedFix.safeParse(value).data?.review.proposedFix;
 
 export function lockImportReview(tx: DrizzleTransaction, id: string) {
   return advisoryXactLock(tx, "import-review", id);
@@ -292,7 +315,7 @@ export async function publishImportReview(
       await keepRecordedImportReview(tx, id, input.evidenceFingerprint);
       return { id, created: false, open: false };
     }
-    await notify(tx, input.entityKind);
+    await notify(tx, input.entityKind, input.proposedFix);
     return { id, created: true, open: true };
   });
 }
@@ -389,7 +412,7 @@ export async function answerImportReview(
     });
   }
   await tx.delete(decision).where(pendingKey(id));
-  await notify(tx, gap.review.entityKind);
+  await notify(tx, gap.review.entityKind, gap.review.proposedFix);
 }
 
 async function keepRecordedImportReview(
@@ -453,7 +476,8 @@ export async function closeOrderSourceReviews(
       ),
     )
     .returning();
-  if (closed.length) await notify(tx, "purchase");
+  if (closed.length)
+    await notify(tx, "purchase", ...closed.map(({ value }) => fixOf(value)));
   return closed.map((row) =>
     closedImportReview.parse({ ...row, at: row.at.toISOString() }),
   );
@@ -476,7 +500,7 @@ export async function reopenImportReviews(
         at: new Date(row.at),
       })),
     );
-  await notify(tx, "purchase");
+  await notify(tx, "purchase", ...closed.map(({ value }) => fixOf(value)));
 }
 
 /** Identical packet evidence can close a legacy shipment investigation. */

@@ -1,6 +1,6 @@
 import { suggestionStatus } from "@cubby/schemas/ai";
 import type { LedgerPartyId, RunId } from "@cubby/schemas/identifiers";
-import { sql, type SQLWrapper } from "drizzle-orm";
+import { and, inArray, sql, type SQLWrapper } from "drizzle-orm";
 import { QueryBuilder } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
@@ -8,7 +8,9 @@ import {
   decisionChannel,
   decisionKind,
 } from "~/server/ai/fields/repo/provenance-keys";
+import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { decision } from "~/server/db/tables/field-provenance";
 
@@ -40,6 +42,30 @@ ORDER BY d.slot, d.at DESC, (d.value->>'legacyOrdinal')::int DESC NULLS LAST, d.
 
 const withinReviewDeadline = (expiresAt: SQLWrapper) =>
   sql`(${expiresAt} IS NULL OR ${expiresAt} > now() AT TIME ZONE 'UTC')`;
+
+/** What an open review of any of these order sources asks, if one is open. */
+export async function openSourceReview(
+  db: Database,
+  ledgerPartyId: string,
+  observationIds: string[],
+) {
+  if (!observationIds.length) return null;
+  const [open] = await repositoryQueries(db)
+    .select({ summary: sql<string>`${decision.value}->>'summary'` })
+    .from(decision)
+    .where(
+      and(
+        pendingReview("Decision"),
+        sql`${decision.value}#>>'{review,ledgerPartyId}' = ${ledgerPartyId}`,
+        inArray(
+          sql`${decision.value}#>>'{review,proposedFix,observationId}'`,
+          observationIds,
+        ),
+      ),
+    )
+    .limit(1);
+  return open?.summary ?? null;
+}
 
 /** Work reads its current gaps directly. The Run detail and explicit review
  * commands can also read members' decisions on those records. */
