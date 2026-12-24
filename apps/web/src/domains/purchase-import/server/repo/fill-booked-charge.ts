@@ -5,13 +5,14 @@ import {
   type RunId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray, isNull, notExists, sql } from "drizzle-orm";
 
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
 import { watchNeedsYouQuestions } from "~/domains/needs-you/server/repo/needs-you";
 import { readCompleteMail } from "~/domains/purchase-import/server/repo/gmail/read-content";
 import { isOpenTotal } from "~/domains/purchase-money/server/policy/import-plan";
+import { acceptedOrdersBoundTo } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-undo";
 import { orderEventKey } from "~/domains/purchase-money/server/repo/order-evidence";
 import {
@@ -28,8 +29,14 @@ import type { SettleOrderOutcome } from "~/domains/purchase-money/server/repo/se
 import { statesTotal } from "~/domains/retailer-capture/server/policy/printed-order";
 import { repairWritesEnabled } from "~/domains/retailer-capture/server/repo/itemization-switch";
 import type { Database } from "~/server/db";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { entityLink, sourceOrderObservation } from "~/server/db/schema";
+import {
+  entityLink,
+  expense,
+  purchase,
+  sourceOrderObservation,
+} from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { createAppError } from "~/server/errors/app-error";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
@@ -53,8 +60,7 @@ export async function mailFillsBooked(
     !mail ||
     !order ||
     !(extraction.status === "ready" || isOpenTotal(extraction)) ||
-    order.sourceEvent === "cancelled" ||
-    order.sourceEvent === "refunded" ||
+    isReversal(order) ||
     order.shipments?.length ||
     order.currency !== "USD" ||
     order.printedGrandTotal === null ||
@@ -107,11 +113,40 @@ export async function namedDistinct(
   );
 }
 
+const isReversal = (order: Observation["extraction"]["candidate"]) =>
+  order?.sourceEvent === "cancelled" || order?.sourceEvent === "refunded";
+
 const asks = (message: string) =>
   createAppError(
     "ORDER_IDENTITY_CANDIDATE",
     `${message} Compare them, then prepare again with targetPurchaseId set to that Purchase if it is this order, or name it in distinctFromPurchases if it is another.`,
   );
+
+/** Which of these are booked charges without an order number or an item. */
+async function bareCharges(tx: Database, ids: readonly PurchaseId[]) {
+  if (!ids.length) return new Set<PurchaseId>();
+  const rows = await repositoryQueries(tx)
+    .select({ id: purchase.id })
+    .from(purchase)
+    .innerJoin(
+      expense,
+      and(eq(expense.purchaseId, purchase.id), notDeleted(expense)),
+    )
+    .where(
+      and(
+        inArray(purchase.id, [...ids]),
+        isNull(purchase.orderId),
+        notExists(
+          repositoryQueries(tx)
+            .select({ id: sql`1` })
+            .from(acceptedOrdersBoundTo((id) => eq(id, purchase.id))),
+        ),
+      ),
+    )
+    .groupBy(purchase.id)
+    .having(sql`bool_and(${expense.lineBasis} = ${"allocation"})`);
+  return new Set(rows.map(({ id }) => id));
+}
 
 /**
  * A mail order fills a booked charge only when review chose it. Read what the
@@ -136,6 +171,10 @@ export async function beginMailSettlement(
       records.push(
         await beginBookedFill(tx, order, bookedChargeId, observations),
       );
+  const bare = await bareCharges(
+    tx,
+    orders.flatMap(({ targetPurchaseId }) => targetPurchaseId ?? []),
+  );
   return async (...settled: Parameters<(typeof records)[number]>) => {
     for (const record of records) await record(...settled);
     for (const { at, targetPurchaseId, bookedChargeId } of orders) {
@@ -153,10 +192,15 @@ export async function beginMailSettlement(
           `${result.purchaseShortcode} is a booked charge that may be this order, and nobody chose it.`,
         );
       // Accepting it would close the mail and book none of its items.
-      if (result?.kind === "conflict" && result.reason === AGGREGATE_TRANSFER)
+      if (
+        (result?.kind === "conflict" && result.reason === AGGREGATE_TRANSFER) ||
+        (targetPurchaseId &&
+          bare.has(targetPurchaseId) &&
+          !(result?.kind === "merged_duplicate" && result.settlementFoldId))
+      )
         throw createAppError(
           "ORDER_IDENTITY_CANDIDATE",
-          `${result.purchaseShortcode} is one booked charge, and this Email does not prove enough to fill it. Nothing was imported. Leave the Email unresolved and ask the member. Linking it would not book its items.`,
+          `The target is one booked charge, and this Email does not prove enough to fill it. Nothing was imported. Leave the Email unresolved and ask the member. Linking it would not book its items.`,
         );
       const named = distinctFrom.get(observations[at]!.id) ?? [];
       if (bookedChargeId || !named.length) continue;
