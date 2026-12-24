@@ -340,6 +340,7 @@ export const entityImagePreference = pgTable(
       foreignColumns: [image.id],
     }).onDelete("cascade"),
     uniqueIndex("EntityImagePreference_entity_key").on(table.entityId),
+    index("EntityImagePreference_coverImageId_idx").on(table.coverImageId),
     check(
       "EntityImagePreference_coverMode_check",
       sql`${table.coverMode} IN (${sqlEnumList(entityImageCoverMode)})`,

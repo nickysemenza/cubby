@@ -410,5 +410,6 @@ export const orderMailAttachment = pgTable(
       table.orderMailId,
       table.providerAttachmentId,
     ),
+    index("OrderMailAttachment_imageId_idx").on(table.imageId),
   ],
 );

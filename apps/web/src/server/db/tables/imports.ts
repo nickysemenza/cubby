@@ -287,6 +287,12 @@ export const sourceOrderObservation = pgTable(
     index("SourceOrderObservation_order_key_idx").on(table.orderKey),
     index("SourceOrderObservation_run_idx").on(table.runId),
     index("SourceOrderObservation_email_idx").on(table.emailId),
+    index("SourceOrderObservation_primaryDocumentImageId_idx").on(
+      table.primaryDocumentImageId,
+    ),
+    index("SourceOrderObservation_screenshotImageId_idx").on(
+      table.screenshotImageId,
+    ),
     check(
       "SourceOrderObservation_checksum_check",
       sql`${table.checksum} ~ '^[a-f0-9]{64}$'`,
@@ -592,6 +598,12 @@ export const importPreparedOrder = pgTable(
     index("ImportPreparedOrder_prepare_operation_idx").on(
       table.runId,
       table.prepareOperationId,
+    ),
+    index("ImportPreparedOrder_primaryDocumentImageId_idx").on(
+      table.primaryDocumentImageId,
+    ),
+    index("ImportPreparedOrder_screenshotImageId_idx").on(
+      table.screenshotImageId,
     ),
     check(
       "ImportPreparedOrder_source_kind_check",

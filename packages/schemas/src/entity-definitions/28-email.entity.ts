@@ -1163,6 +1163,14 @@ const { definition, readSchemas } = defineEntityModel({
         using: "gin",
         where: "{deletedAt} IS NULL AND jsonb_typeof({orderKeys}) = 'array'",
       },
+      {
+        // Carrier-only shipment resolution (`resolveCarrierOnlyPurchase`) probes
+        // live Emails carrying `resolvedTracking` inside an identity window.
+        name: "Email_resolvedTracking_receivedAt_live_idx",
+        on: [{ column: "receivedAt", desc: true }],
+        where:
+          "{deletedAt} IS NULL AND {structuredSignals} ? 'resolvedTracking'",
+      },
     ],
     checks: [
       {
