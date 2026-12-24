@@ -37,6 +37,41 @@ const betterAuthLog = createLogger("Better Auth");
 const OAUTH_RESOURCE_SEED_RETRY_MESSAGE =
   "oauth-provider: could not seed `resources` at startup; retrying on first resource access.";
 
+const SUPPRESSED_STARTUP_WARNING_PREFIXES = [
+  "[better-auth] Warning: your BETTER_AUTH_SECRET ",
+  "[better-auth] Base URL is not set.",
+] as const;
+
+export function shouldSuppressBetterAuthLog(
+  level: string,
+  message: string,
+  args: readonly unknown[],
+): boolean {
+  // Workers may initialize auth before a request-scoped database exists;
+  // the OAuth provider retries this resource seed on first access. It
+  // passes the original cause in args, so keep reporting connection,
+  // permission, and every other seed failure.
+  if (
+    level === "error" &&
+    message === OAUTH_RESOURCE_SEED_RETRY_MESSAGE &&
+    args[0] instanceof Error &&
+    args[0].message ===
+      "No database instance available. On CF Workers, wrap the handler with withRequestDb()."
+  ) {
+    return true;
+  }
+  // Base URL is deliberately inferred per request (see jwt plugin comment
+  // below), and BETTER_AUTH_SECRET is fixed for existing sessions and derived
+  // keys; suppress Better Auth's known startup warnings so they do not flood
+  // Sentry logs.
+  return (
+    level === "warn" &&
+    SUPPRESSED_STARTUP_WARNING_PREFIXES.some((prefix) =>
+      message.startsWith(prefix),
+    )
+  );
+}
+
 const oauthResourceOptions = {
   resources: [{ identifier: MCP_RESOURCE, name: "Cubby MCP" }],
   enforcePerClientResources: true,
@@ -107,18 +142,7 @@ function createAuth(env: AuthConfiguration) {
     secret: env.BETTER_AUTH_SECRET,
     logger: {
       log(level, message, ...args) {
-        // Workers may initialize auth before a request-scoped database exists;
-        // the OAuth provider retries this resource seed on first access. It
-        // passes the original cause in args, so keep reporting connection,
-        // permission, and every other seed failure.
-        if (
-          level === "error" &&
-          message === OAUTH_RESOURCE_SEED_RETRY_MESSAGE &&
-          args[0] instanceof Error &&
-          args[0].message ===
-            "No database instance available. On CF Workers, wrap the handler with withRequestDb()."
-        )
-          return;
+        if (shouldSuppressBetterAuthLog(level, message, args)) return;
         if (level === "error") recordSessionLookupCause(message, args);
         const write =
           level === "error"

@@ -24,7 +24,7 @@ export type ConnectedApp = z.infer<typeof connectedAppOut>;
 
 export const connectedAppsOut = z.array(connectedAppOut);
 export const revokeConnectedAppOut = z.object({ revoked: z.boolean() });
-export const orphanedOAuthClientsOut = z.number();
+export const orphanedOAuthClientsOut = z.object({ count: z.number() });
 export const pruneOrphanedOAuthClientsOut = z.object({
   deleted: z.array(z.string()),
 });
