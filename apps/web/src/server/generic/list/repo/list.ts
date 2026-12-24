@@ -3245,6 +3245,9 @@ const facetValueSql = (
     case "multiselect":
       return descriptor.stored?.array ? sql`unnest(${value})` : sql`${value}`;
     case "idMulti": {
+      // A derived value with no reference is already the public shortcode its
+      // filter compares.
+      if (descriptor.derived && reference === null) return sql`${value}`;
       const target = Object.keys(SHORTCODE_TABLE).find(
         (key): key is ShortcodeEntity => key === reference,
       );

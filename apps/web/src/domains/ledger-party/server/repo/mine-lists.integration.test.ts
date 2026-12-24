@@ -168,6 +168,10 @@ it("opens each list on exactly the records the shared rule calls Mine", async ()
     return {
       listed: await read(await scaffold.prepareWhere(ctx.db, filters)),
       mine: await read(isMineSql(entity, sql`${table.id}`, who)),
+      // The open list counts its own Mine filter's options.
+      facets: await Promise.all(
+        opening.map(({ id }) => scaffold.countBy(ctx.db, {}, id)),
+      ),
       all: await read(undefined),
     };
   };
@@ -176,9 +180,16 @@ it("opens each list on exactly the records the shared rule calls Mine", async ()
     const sizes: Record<string, number[]> = {};
     for (const entity of mineLists)
       for (const who of [buyer.shortcode, other.shortcode]) {
-        const { listed, mine, all } = await listIds(entity, who);
+        const { listed, mine, all, facets } = await listIds(entity, who);
         expect(listed, `${entity} for ${who}`).toEqual(mine);
         expect(listed.length).toBeLessThan(all.length);
+        for (const facet of facets)
+          expect(facet).toMatchObject({
+            kind: "values",
+            options: expect.arrayContaining([
+              { value: who, count: expect.any(Number) },
+            ]),
+          });
         (sizes[entity] ??= [all.length]).push(listed.length);
       }
     return sizes;
