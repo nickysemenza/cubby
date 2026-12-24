@@ -812,7 +812,7 @@ export async function loadMailAssociationsBatch(
     const outcome = parseEmailImportOutcomeDetail(row);
     const state = mailState.parse({
       status: row.status,
-      outcome: outcome?.outcome ?? null,
+      outcome: heldOutcome(row.status, outcome),
       runId: row.runShortcode,
       revision: row.revision,
     });
@@ -866,6 +866,16 @@ async function financialAssociationsForMail(
   return readEmailFinancialAssociations(db, parseEntityId("email", message.id));
 }
 
+/** The stored outcome can lag. A Run that reads the Email again has attempts of
+ * its own, so do not tell it that they are exhausted. */
+const heldOutcome = (
+  status: string,
+  stored: ReturnType<typeof parseEmailImportOutcomeDetail>,
+) =>
+  status === "researching" && stored?.outcome === "unresolved_exhausted"
+    ? "importing"
+    : (stored?.outcome ?? null);
+
 /** An Email's status, derived import outcome and holding Run, as `expected` compares them. */
 async function readMailState(db: Database, emailId: EmailId) {
   const [row] = await getDb(db)
@@ -894,7 +904,7 @@ async function readMailState(db: Database, emailId: EmailId) {
   const outcome = parseEmailImportOutcomeDetail(row);
   return mailState.parse({
     status: row.status,
-    outcome: outcome?.outcome ?? null,
+    outcome: heldOutcome(row.status, outcome),
     runId: row.run,
     revision: row.revision,
   });

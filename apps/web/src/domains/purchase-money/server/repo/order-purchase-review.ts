@@ -592,6 +592,16 @@ export type OrderBatch = {
   lineAmountsMinor: readonly bigint[];
 };
 
+const isOtherInThread = (
+  { basis, orderId, amount }: OrderReviewCandidate,
+  total: number | null,
+) =>
+  basis === "thread" &&
+  orderId === null &&
+  amount !== null &&
+  total !== null &&
+  moneyToMinor(amount) !== moneyToMinor(total);
+
 async function assertExistingOrdersReviewed(
   db: Database,
   input: {
@@ -756,20 +766,26 @@ async function assertExistingOrdersReviewed(
         ).targets
       : [];
   // Every Purchase it may be, also one the caller names distinct.
-  const possible = [
+  const idsWith = (some: readonly OrderReviewCandidate[]) => [
     ...new Set([
-      ...plausible.map(({ id }) => id),
+      ...some.map(({ id }) => id),
       ...installments.map(({ id }) => id),
       ...woken,
     ]),
   ];
-  const booked = plausible.find(({ id }) => id === (chosen ?? possible[0]));
+  const possible = idsWith(plausible);
+  // Another total in the thread stops no fill. With no fill, it still asks: a
+  // revised receipt of one order also has another total.
+  const fillable = idsWith(
+    plausible.filter((candidate) => !isOtherInThread(candidate, total)),
+  );
+  const booked = plausible.find(({ id }) => id === (chosen ?? fillable[0]));
   if (
     input.fillsBooked &&
     total !== null &&
     receiptDate &&
     // Only a member can tell two charges of one amount apart.
-    (possible.length === 1 || (chosen && input.memberChooses)) &&
+    (fillable.length === 1 || (chosen && input.memberChooses)) &&
     !installments.length &&
     booked?.basis === "statement_lump" &&
     !input.distinctFrom.includes(booked.id)
@@ -787,7 +803,7 @@ async function assertExistingOrdersReviewed(
       fits &&
       (await isUneditedBankLump(db, fits, !!chosen && !!input.memberChooses))
     )
-      return { id: fits, others: possible.filter((id) => id !== booked.id) };
+      return { id: fits, others: fillable.filter((id) => id !== booked.id) };
   }
   if (chosen) return null;
   const owner = resolvePurchaseOwner(

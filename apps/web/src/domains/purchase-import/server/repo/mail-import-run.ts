@@ -224,6 +224,7 @@ function rethrowPassPageControl(error: unknown): void {
 const passPageLimit = (size: number) => size;
 
 import { mailReadContent } from "./gmail/read-content";
+import { releaseNonPendingMailAttempts } from "./mail-attempts";
 import {
   readEmailMailKeys,
   readEmailMailKeysForMails,
@@ -1770,6 +1771,16 @@ export async function admitMailImport(
             });
           if (assigned.length !== freshSources.length)
             throw new Error("Mail source ownership assignment is incomplete.");
+          // Only a member can pay for another reading of the same evidence.
+          if (memberSelected)
+            await releaseNonPendingMailAttempts(
+              databaseForTransaction(tx),
+              freshSources.map(({ ledgerPartyId, messageId, rawChecksum }) => ({
+                ledgerPartyId,
+                messageId,
+                checksum: rawChecksum,
+              })),
+            );
         }
         await recordChange(tx, { kind: "source", categories: ["email"] });
         await scheduleCoordinatorExecution(databaseForTransaction(tx), {

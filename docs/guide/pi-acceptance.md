@@ -1048,7 +1048,10 @@ now asks and imports nothing. When two equal charges fit, only a member can name
 one, and a Run's choice stays the Run's when a member commits it. A link chooses
 only when a member made it. Another Purchase of the same total at that Vendor
 within 14 days also asks, however its lines split, unless both orders print
-different numbers. A cancellation or refund never books what the order bought.
+different numbers. An unnumbered Purchase in the mail's thread stops no fill when
+both totals are known and differ. With no charge to fill, Cubby still asks about
+it, because a revised receipt of one order also has another total.
+A cancellation or refund never books what the order bought.
 An Email with an open review of its order reads "Needs you" until the review
 closes or its Purchase is deleted. Any mail that prints the whole order can
 fill, also a late one.
