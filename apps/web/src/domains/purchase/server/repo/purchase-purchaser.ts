@@ -97,6 +97,7 @@ export const purchasePurchasersSql = (purchases: SQL) => sql`
   FROM purchase
   LEFT JOIN "LedgerParty" override_party
     ON override_party.id = purchase."purchaserOverrideId" AND ${notDeleted("override_party")}
+    AND override_party.kind = ${ledgerPartyKind.enum.member}
   LEFT JOIN cards ON cards."purchaseId" = purchase.id
   LEFT JOIN evidence ON evidence."purchaseId" = purchase.id
 `;

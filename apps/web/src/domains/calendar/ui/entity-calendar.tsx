@@ -10,10 +10,12 @@ import { useCopyLastWeek } from "~/domains/meal/ui/copy-meals";
 import type { ListSlotProps } from "~/entity/entity-list/list-slot-types";
 import {
   buildFiltersFromManifest,
-  filterGetterFromSearch,
+  decodeFilters,
+  filterGetterFromColumnFilters,
+  resolveOpeningFilters,
 } from "~/entity/filters";
 import { useDeferredReferenceFilterOptions } from "~/entity/hooks/use-deferred-reference-filter-options";
-import { useEntityMetadata } from "~/entity/metadata";
+import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import { ManifestFilterBar } from "~/entity/table/manifest-filter-bar";
 import { CopyIcon } from "~/ui/icons/copy.gen";
 
@@ -35,6 +37,11 @@ export function entityCalendar(kind: EntityCalendarItemKind) {
       () => calendarEntityFilterSpecs(queryClient, source),
       [queryClient],
     );
+    // Opens on the same default as the entity's other list views.
+    const { initialFilter } = entityMetadata(
+      queryClient,
+      calendarSourceEntity(source),
+    ).summary.list;
     const period =
       calendarPeriodParam.parse(search.period) ?? DEFAULT_CALENDAR_PERIOD;
     const filterOptions = useDeferredReferenceFilterOptions(
@@ -45,11 +52,17 @@ export function entityCalendar(kind: EntityCalendarItemKind) {
         filters: {
           [source]: buildFiltersFromManifest(
             specs,
-            filterGetterFromSearch(specs, search),
+            filterGetterFromColumnFilters(
+              resolveOpeningFilters(
+                decodeFilters(specs, search),
+                search,
+                initialFilter,
+              ),
+            ),
           ),
         },
       }),
-      [search, specs],
+      [initialFilter, search, specs],
     );
     const onSearchChange = useCallback(
       (patch: Record<string, string | undefined>) => navigate(patch, REPLACE),
@@ -66,6 +79,7 @@ export function entityCalendar(kind: EntityCalendarItemKind) {
           <ManifestFilterBar
             specs={specs}
             search={search}
+            initialFilter={initialFilter}
             filterOptions={filterOptions}
             onSearchChange={onSearchChange}
           />

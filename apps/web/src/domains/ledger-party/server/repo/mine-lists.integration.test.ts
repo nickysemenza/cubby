@@ -54,7 +54,7 @@ it("opens each list on exactly the records the shared rule calls Mine", async ()
   });
 
   const purchaseIds: string[] = [];
-  for (const [index, party] of [buyer, other, null].entries()) {
+  for (const [index, party] of [buyer, other, null, household].entries()) {
     const order = await createPurchaseEventRecord(ctx.db, "purchase", {
       date: "2026-12-01",
       vendorId: vendor.id,
@@ -196,9 +196,9 @@ it("opens each list on exactly the records the shared rule calls Mine", async ()
   };
   // [everyone, buyer's list, other's list]
   const expected = {
-    purchase: [3, 2, 2],
-    expense: [3, 2, 2],
-    shipment: [4, 3, 3],
+    purchase: [4, 3, 3],
+    expense: [4, 3, 3],
+    shipment: [5, 4, 4],
     email: [2, 1, 1],
     shopOrder: [2, 1, 1],
     financialTransaction: [5, 3, 4],
@@ -212,8 +212,8 @@ it("opens each list on exactly the records the shared rule calls Mine", async ()
 
   // Household counts stay on everyone.
   expect(await getEntityCounts(ctx.db)).toMatchObject({
-    purchase: 3,
-    expense: 3,
+    purchase: 4,
+    expense: 4,
     financialTransaction: 5,
   });
 });

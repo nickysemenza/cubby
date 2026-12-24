@@ -8,6 +8,7 @@ import {
   purchaseSettlementKinds,
 } from "@cubby/schemas/financial-transaction";
 import { parseEntityId } from "@cubby/schemas/identifiers";
+import { ledgerPartyKind } from "@cubby/schemas/ledger-party-fields";
 import {
   purchaseReconciliation,
   RECONCILIATION_TOLERANCE,
@@ -607,6 +608,7 @@ export const purchasePurchaserStoredOrLiveSetSql = sql`
   SELECT prs."purchaseId" AS id, lp.shortcode AS value
   FROM "PurchaseReadSnapshot" prs
   JOIN "LedgerParty" lp ON lp.id = prs."effectivePurchaserId" AND ${notDeleted("lp")}
+    AND lp.kind = ${ledgerPartyKind.enum.member}
   WHERE prs."effectivePurchaserId" IS NOT NULL
     AND prs."purchaseId" NOT IN (SELECT id FROM dirty_ids)
   UNION ALL

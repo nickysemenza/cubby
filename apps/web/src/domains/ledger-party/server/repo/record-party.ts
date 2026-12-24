@@ -8,6 +8,7 @@ import { purchaseRowSql } from "~/domains/financial-transaction/server/repo/sett
 import { purchasePurchasersSql } from "~/domains/purchase/server/repo/purchase-purchaser";
 import {
   purchasePurchaserRecordSetSql,
+  purchasePurchaserStoredOrLiveSetSql,
   purchaseSnapshotOrLiveSql,
 } from "~/domains/purchase/server/repo/purchase-read-snapshot";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
@@ -108,6 +109,7 @@ const cardholderSetSql = sql`
 
 /** The rules above as one `(id, value)` read of every row, for a list to join. */
 const recordPartySets = {
+  purchase: purchasePurchaserStoredOrLiveSetSql,
   expense: purchasePurchaserRecordSetSql("Expense"),
   shipment: purchasePurchaserRecordSetSql("Shipment"),
   financialTransaction: cardholderSetSql,
