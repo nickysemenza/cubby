@@ -1,6 +1,9 @@
 import { systemActor } from "@cubby/schemas/context";
 import { emailEvidenceKind } from "@cubby/schemas/email-decision-review";
-import { emailLinkEvidenceKind } from "@cubby/schemas/email-fields";
+import {
+  emailLinkEvidenceKind,
+  emailStructuredSignals,
+} from "@cubby/schemas/email-fields";
 import { MAIL_IMPORT_GAP_EXECUTOR } from "@cubby/schemas/email-fields";
 import { entitySchema } from "@cubby/schemas/entity";
 import { financialTransactionStatus } from "@cubby/schemas/financial-transaction";
@@ -63,8 +66,13 @@ import { emailReviewsForEmailSql } from "~/domains/email/server/repo/email-decis
 import { readEmailAcceptedSourceOrders } from "~/domains/email/server/repo/email-purchase-associations";
 import { emailLinkedPurchaseEvidenceSql } from "~/domains/email/server/repo/email-purchase-links";
 import {
+  hydrateRetainedMailRow,
+  hydrateRetainedMailRows,
+  matchesPreloadedMail,
   readRetainedMail,
+  readRetainedMailRows,
   type RetainedMail,
+  type RetainedMailRow,
 } from "~/domains/mail/server/repo/retained-mail";
 import {
   findControlledMailImport,
@@ -92,6 +100,7 @@ import {
 import {
   assertMailSourceIdentityReady,
   HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION,
+  mailSourceIdentityBlocked,
 } from "~/domains/purchase-import/server/repo/mail-source-identity";
 import { learnAcceptedSenders } from "~/domains/purchase-import/server/repo/sender-attribution";
 import {
@@ -123,8 +132,10 @@ import {
 import { senderAddress } from "~/lib/vendor/domains";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
+  boundTransaction,
   getDb,
   databaseForTransaction,
+  isTransaction,
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -261,7 +272,7 @@ type LockedMailSource = {
  */
 function skipsSource(
   message: LockedMailSource | undefined,
-  source: RetainedMail,
+  source: Pick<RetainedMailRow, "id" | "rawChecksum">,
   controlledParentRunId: RunId | undefined,
 ) {
   if (!message) return false;
@@ -466,8 +477,8 @@ async function lockMailSources(
   tx: DrizzleTransaction,
   input: MailImportAdmission,
   partyId: NonNullable<typeof run.$inferSelect.ledgerPartyId>,
-) {
-  const sources = await readRetainedMail(
+): Promise<RetainedMailRow[]> {
+  const sources = await readRetainedMailRows(
     tx,
     {
       ledgerPartyIds: [partyId],
@@ -837,7 +848,7 @@ async function memberReopenHolderRunId(
 async function partitionOwnership(
   tx: DrizzleTransaction,
   partyId: NonNullable<typeof run.$inferSelect.ledgerPartyId>,
-  sources: RetainedMail[],
+  sources: RetainedMailRow[],
   controlledParentRunId?: RunId,
   senderRevision?: string,
   sourceChanged = false,
@@ -881,8 +892,8 @@ async function partitionOwnership(
     .where(eq(emailTable.ledgerPartyId, partyId))
     .for("update", { of: emailTable });
   const owners = new Map<string, typeof run.$inferSelect>();
-  const fresh: RetainedMail[] = [];
-  const transfers = new Map<RunId, RetainedMail[]>();
+  const fresh: RetainedMailRow[] = [];
+  const transfers = new Map<RunId, RetainedMailRow[]>();
   const reopened = new Set<RunId>();
   for (const source of sources) {
     const message = messages.find(
@@ -1021,7 +1032,7 @@ async function limitRetainedAdmission(tx: Database, claim?: PassDeadline) {
 
 async function admitStandingPurchaserWait(
   db: Database,
-  sources: readonly RetainedMail[],
+  sources: readonly Pick<RetainedMailRow, "emailId" | "rawChecksum">[],
   wait: MailImportAdmission["waitRecheck"],
 ) {
   if (!wait?.evidence.startsWith("standing-purchaser:")) return true;
@@ -1038,7 +1049,7 @@ async function admitStandingPurchaserWait(
 
 async function admissionRevision(
   input: MailImportAdmission,
-  sources: readonly RetainedMail[],
+  sources: readonly Pick<RetainedMailRow, "id" | "rawChecksum">[],
 ) {
   if (input.senderRecheck) return senderRecheckRevision(input.senderRecheck);
   if (input.sourceRecheck)
@@ -1127,16 +1138,17 @@ export async function hasMailImportRunCapacity(db: Database): Promise<boolean> {
 }
 
 async function canAdmitAutomaticMailImport(
-  tx: DrizzleTransaction,
+  db: Database | DrizzleTransaction,
   input: MailImportAdmission,
   controlled: unknown,
+  lock = true,
 ): Promise<boolean> {
   if (!input.automatic || controlled) return true;
   if (!input.mailboxId) return false;
-  if (!(await mailImportEnabled(tx, input.mailboxId, true))) return false;
-  const txDb = databaseForTransaction(tx);
-  if (await findControlledMailImport(txDb, input.mailboxId)) return false;
-  if (!input.memberRequested && !(await hasMailImportRunCapacity(txDb)))
+  if (!(await mailImportEnabled(db, input.mailboxId, lock))) return false;
+  const database = "rollback" in db ? databaseForTransaction(db) : db;
+  if (await findControlledMailImport(database, input.mailboxId)) return false;
+  if (!input.memberRequested && !(await hasMailImportRunCapacity(database)))
     return false;
   return true;
 }
@@ -1165,10 +1177,11 @@ const lockSenderAttributions = async (
 };
 
 async function eligibleWaitSources(
-  tx: DrizzleTransaction,
-  sources: RetainedMail[],
+  db: Database | DrizzleTransaction,
+  sources: RetainedMailRow[],
   input: MailImportAdmission,
   senderRevision: string | undefined,
+  lock = true,
 ) {
   const wait = input.waitRecheck;
   if (wait?.group) {
@@ -1181,17 +1194,253 @@ async function eligibleWaitSources(
         }),
       ),
     ];
+    const attributions =
+      lock && "rollback" in db
+        ? await lockSenderAttributions(db, senders)
+        : await readSenderAttributions(db, senders);
     const verified = new Map(
-      (await lockSenderAttributions(tx, senders))
+      attributions
         .filter((identity) => identity.state === "verified")
         .map((identity) => [identity.sender, identity.vendorId]),
     );
-    return currentExactOrderWaits(tx, sources, wait, senderRevision, verified);
+    return currentExactOrderWaits(db, sources, wait, senderRevision, verified);
   } else if (wait?.orderKey) {
     if (sources.length !== 1 || !senderRevision) return [];
-    return currentExactOrderWaits(tx, sources, wait, senderRevision);
+    return currentExactOrderWaits(db, sources, wait, senderRevision);
   }
   return wait?.preexistingOrder ? [] : sources;
+}
+
+async function preflightEvidenceWriteAdmission(
+  db: Database,
+  input: MailImportAdmission,
+  partyId: NonNullable<typeof run.$inferSelect.ledgerPartyId>,
+  actorId: ReturnType<typeof userId.parse>,
+  preloadedById: Map<string, RetainedMail>,
+): Promise<boolean> {
+  const [preflightParty] = await getDb(db)
+    .select({ id: ledgerParty.id })
+    .from(ledgerParty)
+    .where(
+      and(
+        eq(ledgerParty.id, partyId),
+        eq(ledgerParty.userId, actorId),
+        eq(ledgerParty.kind, "member"),
+        notDeleted(ledgerParty),
+      ),
+    )
+    .limit(1);
+  if (!preflightParty) return true;
+  const [preflightParent] = input.parentRunId
+    ? await getDb(db)
+        .select({
+          purpose: run.purpose,
+          input: sql<unknown>`${run.input} - 'scopedQueries'`,
+        })
+        .from(run)
+        .where(eq(run.id, input.parentRunId))
+    : [];
+  const preflightParentPolicy = mailboxDiscoveryInput
+    .omit({ scopedQueries: true })
+    .safeParse(preflightParent?.input);
+  const preflightControlled =
+    preflightParent?.purpose === "mail_discovery" &&
+    preflightParentPolicy.success
+      ? preflightParentPolicy.data.controlled
+      : undefined;
+  if (
+    !(await canAdmitAutomaticMailImport(db, input, preflightControlled, false))
+  )
+    return false;
+  if (input.parentRunId) return true;
+
+  const preflightSelected = await readRetainedMailRows(db, {
+    ledgerPartyIds: [partyId],
+    mailboxId: input.mailboxId,
+    orderMailIds: input.messageIds,
+  });
+  const checksumsMatch = (input.expectedChecksums ?? []).every(
+    (expected) =>
+      preflightSelected.find((source) => source.id === expected.orderMailId)
+        ?.rawChecksum === expected.checksum,
+  );
+  if (preflightSelected.length !== input.messageIds.length || !checksumsMatch)
+    return true;
+  for (const source of preflightSelected) {
+    if (await mailSourceIdentityBlocked(getDb(db), source)) return true;
+  }
+  if (
+    !(await admitStandingPurchaserWait(
+      db,
+      preflightSelected,
+      input.waitRecheck,
+    ))
+  )
+    return false;
+  const preflightRevision = await admissionRevision(input, preflightSelected);
+  const preflightWaitSources = await eligibleWaitSources(
+    db,
+    preflightSelected,
+    input,
+    preflightRevision,
+    false,
+  );
+  if (!preflightWaitSources.length) return false;
+  if (!input.senderRecheck) return true;
+
+  const [senderIdentity] = await readSenderAttributions(db, [
+    input.senderRecheck.sender,
+  ]);
+  if (
+    senderIdentity?.state !== "verified" ||
+    senderIdentity.vendorId !== input.senderRecheck.vendorId ||
+    preflightWaitSources.some(
+      (source) => senderAddress(source.sender) !== input.senderRecheck?.sender,
+    )
+  )
+    return false;
+  if (!input.senderRecheck.purchase) return true;
+
+  const expected = input.senderRecheck.purchase;
+  const current = (
+    await importedPurchaseRechecks(db, partyId, {
+      purchaseId: expected.purchaseId,
+    })
+  ).find((candidate) => candidate.purchaseId === expected.purchaseId);
+  if (
+    !current ||
+    current.evidenceFingerprint !== expected.evidenceFingerprint ||
+    current.orderId !== expected.orderId ||
+    current.vendorId !== input.senderRecheck.vendorId
+  )
+    return false;
+  // Fetch R2 content outside `withEmailEvidenceWrite`; inside the lock,
+  // `matchesPreloadedMail` revalidates `rawChecksum` and content identity.
+  const hydratedSources = await hydrateRetainedMailRows(preflightWaitSources);
+  for (const hydrated of hydratedSources) {
+    preloadedById.set(hydrated.id, hydrated);
+    const content = mailReadContent(hydrated.content, {});
+    if (content.truncated || content.nextByteOffset !== null) return false;
+    const candidates = await readKeyedOrderTargets(db, {
+      ledgerPartyId: partyId,
+      vendorId: current.vendorUuid,
+      // Derive in-memory only during preflight; persist strictly inside the
+      // locked `withEmailEvidenceWrite` transaction.
+      orderKeys: (await readEmailMailKeys(db, hydrated, { persist: false }))
+        .orderKeys,
+    });
+    if (
+      !candidates.some(
+        (candidate) =>
+          candidate.purchaseId === expected.purchaseId &&
+          candidate.ownAccount &&
+          candidate.importedSource,
+      )
+    )
+      return false;
+  }
+  return true;
+}
+
+async function preloadStaleFirstAutomaticSources(
+  db: Database,
+  input: MailImportAdmission,
+  partyId: NonNullable<typeof run.$inferSelect.ledgerPartyId>,
+  preloadedById: Map<string, RetainedMail>,
+): Promise<void> {
+  const stored = await getDb(db)
+    .select({
+      orderMailId: emailTable.orderMailId,
+      orderKeys: emailTable.orderKeys,
+      trackingKeys: emailTable.trackingKeys,
+      structuredSignals: emailTable.structuredSignals,
+      mailKeysChecksum: emailTable.mailKeysChecksum,
+      checksum: emailTable.checksum,
+    })
+    .from(emailTable)
+    .where(
+      and(
+        eq(emailTable.ledgerPartyId, partyId),
+        inArray(emailTable.orderMailId, [...input.messageIds]),
+      ),
+    );
+  const staleIds = stored
+    .filter((row) => {
+      if (!row.orderMailId || !row.orderKeys || !row.trackingKeys) return true;
+      if (row.mailKeysChecksum !== row.checksum) return true;
+      const signals = emailStructuredSignals.safeParse(row.structuredSignals);
+      return !signals.success || signals.data.trackingIndexVersion !== 2;
+    })
+    .flatMap((row) => (row.orderMailId ? [row.orderMailId] : []));
+  if (!staleIds.length) return;
+  const hydrated = await readRetainedMail(db, {
+    ledgerPartyIds: [partyId],
+    mailboxId: input.mailboxId,
+    orderMailIds: staleIds,
+  });
+  for (const mail of hydrated) preloadedById.set(mail.id, mail);
+}
+
+async function verifyLockedSenderRecheck(
+  tx: DrizzleTransaction,
+  partyId: NonNullable<typeof run.$inferSelect.ledgerPartyId>,
+  sources: readonly RetainedMailRow[],
+  senderRecheck: NonNullable<MailImportAdmission["senderRecheck"]>,
+  preloadedById: ReadonlyMap<string, RetainedMail>,
+): Promise<{ ok: true; newEvidenceAt?: Date } | { ok: false }> {
+  const [senderIdentity] = await lockSenderAttributions(tx, [
+    senderRecheck.sender,
+  ]);
+  if (
+    senderIdentity?.state !== "verified" ||
+    senderIdentity.vendorId !== senderRecheck.vendorId ||
+    sources.some(
+      (source) => senderAddress(source.sender) !== senderRecheck.sender,
+    )
+  )
+    return { ok: false };
+  if (!senderRecheck.purchase) return { ok: true };
+
+  const expected = senderRecheck.purchase;
+  const current = (
+    await importedPurchaseRechecks(databaseForTransaction(tx), partyId, {
+      purchaseId: expected.purchaseId,
+    })
+  ).find((candidate) => candidate.purchaseId === expected.purchaseId);
+  if (
+    !current ||
+    current.evidenceFingerprint !== expected.evidenceFingerprint ||
+    current.orderId !== expected.orderId ||
+    current.vendorId !== senderRecheck.vendorId
+  )
+    return { ok: false };
+  const newEvidenceAt = new Date(current.evidenceAt);
+  for (const source of sources) {
+    const preloaded = preloadedById.get(source.id);
+    const hydrated: RetainedMail =
+      preloaded && matchesPreloadedMail(source, preloaded)
+        ? { ...source, content: preloaded.content }
+        : await hydrateRetainedMailRow(source);
+    const content = mailReadContent(hydrated.content, {});
+    if (content.truncated || content.nextByteOffset !== null)
+      return { ok: false };
+    const candidates = await readKeyedOrderTargets(databaseForTransaction(tx), {
+      ledgerPartyId: partyId,
+      vendorId: current.vendorUuid,
+      orderKeys: (await readEmailMailKeys(databaseForTransaction(tx), hydrated))
+        .orderKeys,
+    });
+    if (
+      !candidates.some(
+        (candidate) =>
+          candidate.purchaseId === expected.purchaseId &&
+          candidate.ownAccount &&
+          candidate.importedSource,
+      )
+    )
+      return { ok: false };
+  }
+  return { ok: true, newEvidenceAt };
 }
 
 export async function admitMailImport(
@@ -1223,6 +1472,30 @@ export async function admitMailImport(
     !input.automatic &&
     !input.parentRunId &&
     input.messageIds.every((id) => selectedSources.has(id));
+  const needsEvidenceWrite = Boolean(
+    input.senderRecheck ||
+    input.sourceRecheck ||
+    input.waitRecheck ||
+    input.capabilityRecheck,
+  );
+  const inCallerTx = isTransaction(db) || boundTransaction(db) !== undefined;
+  const preloadedById = new Map<string, RetainedMail>();
+
+  if (!inCallerTx && needsEvidenceWrite) {
+    if (
+      !(await preflightEvidenceWriteAdmission(
+        db,
+        input,
+        partyId,
+        actorId,
+        preloadedById,
+      ))
+    )
+      return [];
+  } else if (!inCallerTx && firstAutomatic) {
+    await preloadStaleFirstAutomaticSources(db, input, partyId, preloadedById);
+  }
+
   const admit = (writeDb: Database) =>
     withTransaction(writeDb, async (tx) => {
       await tx.execute(sql`SELECT set_config('lock_timeout', '2000', true)`);
@@ -1262,7 +1535,7 @@ export async function admitMailImport(
         .for("no key update");
       if (!party) throw new Error("Mail import requires the owning member.");
       // Serialize the switch with automatic admission; already admitted Runs keep their controls.
-      if (!(await canAdmitAutomaticMailImport(tx, input, controlled)))
+      if (!(await canAdmitAutomaticMailImport(tx, input, controlled, true)))
         return [];
       if (input.parentRunId)
         await assertRunParent(tx, input.parentRunId, {
@@ -1290,11 +1563,17 @@ export async function admitMailImport(
         throw new Error(
           "A controlled import admits only its selected Vendor's mailbox sources.",
         );
-      let sources = await admissionSources(tx, partyId, selected, {
-        controlled: Boolean(controlled),
-        firstAutomatic,
-        vendorId: parent?.vendorId,
-      });
+      let sources = await admissionSources(
+        tx,
+        partyId,
+        selected,
+        {
+          controlled: Boolean(controlled),
+          firstAutomatic,
+          vendorId: parent?.vendorId,
+        },
+        preloadedById,
+      );
       if (
         !sources.length ||
         !(await admitStandingPurchaserWait(
@@ -1307,65 +1586,27 @@ export async function admitMailImport(
       const senderRevision = await admissionRevision(input, sources);
       const oldOrder = input.waitRecheck?.preexistingOrder === true;
       const wait = input.waitRecheck;
-      sources = await eligibleWaitSources(tx, sources, input, senderRevision);
+      sources = await eligibleWaitSources(
+        tx,
+        sources,
+        input,
+        senderRevision,
+        true,
+      );
       if (!sources.length) return [];
       let newEvidenceAt: Date | undefined = oldOrder
         ? undefined
         : wait?.settledAt;
       if (input.senderRecheck) {
-        const [senderIdentity] = await lockSenderAttributions(tx, [
-          input.senderRecheck.sender,
-        ]);
-        if (
-          senderIdentity?.state !== "verified" ||
-          senderIdentity.vendorId !== input.senderRecheck.vendorId ||
-          sources.some(
-            (source) =>
-              senderAddress(source.sender) !== input.senderRecheck?.sender,
-          )
-        )
-          return [];
-        if (input.senderRecheck.purchase) {
-          const expected = input.senderRecheck.purchase;
-          const current = (
-            await importedPurchaseRechecks(
-              databaseForTransaction(tx),
-              partyId,
-              { purchaseId: expected.purchaseId },
-            )
-          ).find((candidate) => candidate.purchaseId === expected.purchaseId);
-          if (
-            !current ||
-            current.evidenceFingerprint !== expected.evidenceFingerprint ||
-            current.orderId !== expected.orderId ||
-            current.vendorId !== input.senderRecheck.vendorId
-          )
-            return [];
-          newEvidenceAt = new Date(current.evidenceAt);
-          for (const source of sources) {
-            const content = mailReadContent(source.content, {});
-            if (content.truncated || content.nextByteOffset !== null) return [];
-            const candidates = await readKeyedOrderTargets(
-              databaseForTransaction(tx),
-              {
-                ledgerPartyId: partyId,
-                vendorId: current.vendorUuid,
-                orderKeys: (
-                  await readEmailMailKeys(databaseForTransaction(tx), source)
-                ).orderKeys,
-              },
-            );
-            if (
-              !candidates.some(
-                (candidate) =>
-                  candidate.purchaseId === expected.purchaseId &&
-                  candidate.ownAccount &&
-                  candidate.importedSource,
-              )
-            )
-              return [];
-          }
-        }
+        const verified = await verifyLockedSenderRecheck(
+          tx,
+          partyId,
+          sources,
+          input.senderRecheck,
+          preloadedById,
+        );
+        if (!verified.ok) return [];
+        if (verified.newEvidenceAt) newEvidenceAt = verified.newEvidenceAt;
       }
       const { owners, fresh, transfers, reopened } = await partitionOwnership(
         tx,
@@ -1385,8 +1626,8 @@ export async function admitMailImport(
         row,
       }));
       const start = async (
-        freshSources: RetainedMail[],
-        transferredSources: ReadonlyMap<RunId, RetainedMail[]> = new Map(),
+        freshSources: RetainedMailRow[],
+        transferredSources: ReadonlyMap<RunId, RetainedMailRow[]> = new Map(),
       ) => {
         const admittedSources = [
           ...freshSources,
@@ -1551,10 +1792,7 @@ export async function admitMailImport(
       }
       return admitted;
     });
-  return input.senderRecheck ||
-    input.sourceRecheck ||
-    input.waitRecheck ||
-    input.capabilityRecheck
+  return needsEvidenceWrite
     ? withEmailEvidenceWrite(db, (writeDb) => admit(writeDb))
     : admit(db);
 }
@@ -1851,12 +2089,13 @@ const waitedSourceSettledSql = sql`SELECT at, evidence FROM (
 
 /** Revalidate each original's exact wait under the admission write gate. */
 async function currentExactOrderWaits(
-  tx: DrizzleTransaction,
-  sources: readonly RetainedMail[],
+  db: Database | DrizzleTransaction,
+  sources: readonly RetainedMailRow[],
   wait: NonNullable<MailImportAdmission["waitRecheck"]>,
   revision: string,
   verified?: ReadonlyMap<string, string | null>,
 ) {
+  const client = "rollback" in db ? db : getDb(db);
   const expected = requestedRows(
     sources.map((source) => ({
       email: source.emailId,
@@ -1868,7 +2107,7 @@ async function currentExactOrderWaits(
     { email: "uuid", checksum: "text", outcome: "text" },
     "expected_wait",
   );
-  const current = await tx
+  const current = await client
     .select({ id: emailTable.id, vendorCode: vendor.shortcode })
     .from(emailTable)
     .innerJoin(expected.from, eq(emailTable.id, expected.col("email")))
@@ -2012,19 +2251,20 @@ async function liveHeldOrderKeys(
 function admissionSources(
   tx: DrizzleTransaction,
   partyId: NonNullable<typeof run.$inferSelect.ledgerPartyId>,
-  selected: RetainedMail[],
+  selected: RetainedMailRow[],
   scope: {
     controlled: boolean;
     firstAutomatic: boolean;
     vendorId?: string | null;
   },
+  preloadedById?: ReadonlyMap<string, RetainedMail>,
 ) {
   if (scope.controlled)
     return selected.filter(
       (source) => !source.vendorId || source.vendorId === scope.vendorId,
     );
   return scope.firstAutomatic
-    ? withoutHeldOrders(tx, partyId, selected)
+    ? withoutHeldOrders(tx, partyId, selected, preloadedById)
     : selected;
 }
 
@@ -2037,12 +2277,60 @@ function admissionSources(
 async function withoutHeldOrders(
   tx: DrizzleTransaction,
   partyId: NonNullable<typeof run.$inferSelect.ledgerPartyId>,
-  sources: RetainedMail[],
+  sources: RetainedMailRow[],
+  preloadedById?: ReadonlyMap<string, RetainedMail>,
 ) {
   if (!sources.length) return sources;
   const db = databaseForTransaction(tx);
-  const keys = await readEmailMailKeysForMails(db, sources);
-  const keysOf = (source: RetainedMail) => keys.get(source.id)?.orderKeys ?? [];
+  const stored = new Map(
+    (
+      await tx
+        .select({
+          orderMailId: emailTable.orderMailId,
+          orderKeys: emailTable.orderKeys,
+          trackingKeys: emailTable.trackingKeys,
+          structuredSignals: emailTable.structuredSignals,
+          checksum: emailTable.mailKeysChecksum,
+        })
+        .from(emailTable)
+        .where(
+          inArray(
+            emailTable.orderMailId,
+            sources.map((source) => source.id),
+          ),
+        )
+    ).map((row) => [row.orderMailId, row]),
+  );
+  const keysById = new Map<string, readonly string[]>();
+  const stale: RetainedMailRow[] = [];
+  for (const source of sources) {
+    const row = stored.get(source.id);
+    const signals = emailStructuredSignals.safeParse(row?.structuredSignals);
+    if (
+      row?.orderKeys &&
+      row.trackingKeys &&
+      signals.success &&
+      signals.data.trackingIndexVersion === 2 &&
+      row.checksum === source.rawChecksum
+    ) {
+      keysById.set(source.id, row.orderKeys);
+    } else {
+      stale.push(source);
+    }
+  }
+  if (stale.length) {
+    const hydratedStale = await Promise.all(
+      stale.map(async (source): Promise<RetainedMail> => {
+        const preloaded = preloadedById?.get(source.id);
+        return preloaded && matchesPreloadedMail(source, preloaded)
+          ? { ...source, content: preloaded.content }
+          : hydrateRetainedMailRow(source);
+      }),
+    );
+    const derived = await readEmailMailKeysForMails(db, hydratedStale);
+    for (const [id, entry] of derived) keysById.set(id, entry.orderKeys);
+  }
+  const keysOf = (source: RetainedMailRow) => keysById.get(source.id) ?? [];
   const held = await liveHeldOrderKeys(db, partyId, [
     ...new Set(sources.flatMap(keysOf)),
   ]);

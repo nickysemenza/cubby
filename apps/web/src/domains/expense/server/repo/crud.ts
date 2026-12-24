@@ -88,7 +88,10 @@ import {
 import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
+  boundTransaction,
   databaseForTransaction,
+  getDb,
+  isTransaction,
   withTransaction,
   withTransactionOn,
 } from "~/server/db/helpers/core";
@@ -98,7 +101,15 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 import { outer } from "~/server/db/helpers/related";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
-import { acquireMoneyLock } from "~/server/db/money-lock";
+import {
+  acquireMoneyLock,
+  hasActiveMoneyLockBoundary,
+  moneyLockCoversScopes,
+  moneyScopeKeys,
+  MoneyScopeStaleError,
+  withMoneyLock,
+  withMoneyScope,
+} from "~/server/db/money-lock";
 import { getRelationalDb } from "~/server/db/relational";
 import {
   expense,
@@ -121,6 +132,7 @@ import {
 import { deleteByPolicy } from "~/server/generic/removal/repo/dispositions";
 import {
   resolveAllOrThrow,
+  resolveLiveShortcode,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
@@ -486,6 +498,63 @@ const expenseNeedsChargeResolution = (data: ExpenseUpdateData) =>
   data.purchaseId === undefined &&
   (data.vendor !== undefined || data.orderId !== undefined);
 
+/** Sorted unique money scope keys covering an in-place Expense update. */
+export const buildExpenseUpdateScopes = (
+  id: ExpenseId,
+  purchaseId: PurchaseId | null,
+  beforeProductId: ProductId | null,
+  nextProductId: ProductId | null | undefined,
+): readonly string[] => {
+  const keys = [`expense:${id}`];
+  if (purchaseId) keys.push(`purchase:${purchaseId}`);
+  if (beforeProductId) keys.push(`product:${beforeProductId}`);
+  if (nextProductId) keys.push(`product:${nextProductId}`);
+  return moneyScopeKeys(keys);
+};
+
+/**
+ * Preflight money scopes for a single-record Expense update, or `undefined`
+ * when the update requires exclusive `cubby:money` (charge resolution or
+ * explicit `purchaseId` reassignment). Inside the lock, {@link updateExpense}
+ * revalidates `(purchaseId, productId)` against the held scopes and throws
+ * {@link MoneyScopeStaleError} on concurrent drift so the caller retries cleanly.
+ */
+export const expenseUpdateMoneyScopes = async (
+  id: ExpenseId,
+  data: ExpenseUpdateData,
+  db?: Database,
+): Promise<readonly string[] | undefined> => {
+  if (
+    expenseNeedsChargeResolution(data) ||
+    data.purchaseId !== undefined ||
+    !db ||
+    (!hasActiveMoneyLockBoundary(db) &&
+      (isTransaction(db) || boundTransaction(db) !== undefined))
+  )
+    return undefined;
+  const [current] = await getDb(db)
+    .select({
+      purchaseId: expense.purchaseId,
+      productId: expense.productId,
+    })
+    .from(expense)
+    .where(and(eq(expense.id, id), notDeleted(expense)))
+    .limit(1);
+  if (!current) return undefined;
+  let nextProductId: ProductId | null | undefined;
+  if (typeof data.productId === "string") {
+    const resolved = await resolveLiveShortcode(db, data.productId, "product");
+    if (!resolved) return undefined;
+    nextProductId = resolved;
+  }
+  return buildExpenseUpdateScopes(
+    id,
+    current.purchaseId,
+    current.productId,
+    nextProductId,
+  );
+};
+
 const normalizeExpenseUpdate = (
   previous: ExpenseBefore,
   nextCost: number | null,
@@ -691,6 +760,7 @@ export const updateExpense = defineMutationWriter({
     const applyNestedChanges = async (
       tx: DrizzleTransaction,
       state: UpdateState,
+      scopes: readonly string[] | undefined,
     ) => {
       if (beneficiaries !== undefined) {
         await replaceExpenseAttributionRole(
@@ -699,6 +769,7 @@ export const updateExpense = defineMutationWriter({
           "beneficiary",
           beneficiaries ?? [],
           actor,
+          { scopes },
         );
       }
       if (funders !== undefined) {
@@ -708,6 +779,7 @@ export const updateExpense = defineMutationWriter({
           "funder",
           funders ?? [],
           actor,
+          { scopes },
         );
       }
       if (sourceClaims !== undefined) {
@@ -784,8 +856,9 @@ export const updateExpense = defineMutationWriter({
       };
     };
 
-    return withTransaction(db, async (tx) => {
-      await acquireMoneyLock(tx);
+    const canScope = !needsResolve && purchaseId === undefined;
+
+    const executeUpdate = async (tx: DrizzleTransaction) => {
       const state = await loadUpdateState(tx);
       const {
         explicitPurchaseId,
@@ -794,6 +867,18 @@ export const updateExpense = defineMutationWriter({
         resultingProductId,
         update: rest,
       } = await resolveUpdateColumns(tx, state);
+
+      const effectiveScopes = canScope
+        ? buildExpenseUpdateScopes(
+            state.id,
+            state.before.purchaseId,
+            state.before.productId,
+            resolvedProductId,
+          )
+        : undefined;
+      if (effectiveScopes && !moneyLockCoversScopes(tx, effectiveScopes)) {
+        throw new MoneyScopeStaleError();
+      }
 
       const priceCandidates = priceCanChange
         ? pricingProductIds([state.qualityBefore.productId, resultingProductId])
@@ -824,7 +909,7 @@ export const updateExpense = defineMutationWriter({
           })()
         : explicitPurchaseId;
 
-      await applyNestedChanges(tx, state);
+      await applyNestedChanges(tx, state, effectiveScopes);
 
       const update = { ...rest };
       if (nextPurchaseId !== undefined) update.purchaseId = nextPurchaseId;
@@ -846,7 +931,10 @@ export const updateExpense = defineMutationWriter({
         [{ id: state.id, values: expenseUpdateValues(update) }],
         actor,
         // Finding the charge's Purchase can fold this line into another.
-        { beforeRows: needsResolve ? undefined : [state.before] },
+        {
+          scopes: effectiveScopes,
+          beforeRows: needsResolve ? undefined : [state.before],
+        },
       );
       if (
         state.qualityBefore.sourceCostMinor != null ||
@@ -938,7 +1026,58 @@ export const updateExpense = defineMutationWriter({
         entityId: state.id,
         priceAffectedProductIds,
       }));
-    });
+    };
+
+    if (hasActiveMoneyLockBoundary(db)) {
+      // Preserve a savepoint inside an outer boundary (OWN_ROW_SAVEPOINT_ENTITIES).
+      return withTransaction(db, (tx) => executeUpdate(tx));
+    }
+    if (isTransaction(db) || boundTransaction(db) !== undefined) {
+      // Raw caller transaction without a money lock boundary: preserve exclusive lock.
+      return withTransaction(db, async (tx) => {
+        await acquireMoneyLock(tx);
+        return executeUpdate(tx);
+      });
+    }
+    if (!canScope) {
+      return withMoneyLock(
+        db,
+        (txDb) => executeUpdate(boundTransaction(txDb)!),
+        { label: "expense.update" },
+      );
+    }
+    const preflightId = await resolveLiveShortcode(db, shortcode, "expense");
+    let scopes = preflightId
+      ? await expenseUpdateMoneyScopes(preflightId, data, db)
+      : undefined;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return scopes
+          ? await withMoneyScope(
+              db,
+              scopes,
+              (txDb) => executeUpdate(boundTransaction(txDb)!),
+              { label: "expense.update" },
+            )
+          : await withMoneyLock(
+              db,
+              (txDb) => executeUpdate(boundTransaction(txDb)!),
+              { label: "expense.update" },
+            );
+      } catch (error) {
+        if (
+          !(error instanceof MoneyScopeStaleError) ||
+          !scopes?.length ||
+          attempt >= 2
+        ) {
+          throw error;
+        }
+        scopes =
+          attempt === 0 && preflightId
+            ? await expenseUpdateMoneyScopes(preflightId, data, db)
+            : undefined;
+      }
+    }
   },
 });
 

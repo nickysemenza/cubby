@@ -22,8 +22,72 @@ import {
   translateDatabaseWriteFailure,
   withDatabaseWriteOutcome,
 } from "~/server/errors/db-errors";
+import { createLogger } from "~/server/observability/log";
 
 export { MoneyLockUpgradeError };
+
+const logger = createLogger("money-lock", {}, undefined, {
+  inheritContext: false,
+});
+
+const SLOW_MONEY_LOCK_WAIT_MS = 100;
+const SLOW_MONEY_LOCK_HOLD_MS = 250;
+
+/**
+ * Thrown inside a scoped {@link withMoneyScope} transaction when a re-read
+ * under lock discovers that a concurrent writer changed record relationships
+ * so the held scopes no longer cover the write. Callers roll back the
+ * transaction and retry with fresh scopes (or exclusive {@link withMoneyLock}).
+ */
+export class MoneyScopeStaleError extends Error {
+  constructor(
+    message = "Money scope changed concurrently; retry with fresh scopes",
+  ) {
+    super(message);
+    this.name = "MoneyScopeStaleError";
+  }
+}
+
+/** True when `db` already holds an acquired exclusive `cubby:money` lock. */
+export function hasExclusiveMoneyLock(
+  db: Database | Pick<RepositoryQueryTransaction, "execute">,
+): boolean {
+  const entry = repositoryMoneyLockEntry(db);
+  return entry?.hold.mode === "exclusive" && !entry.pending;
+}
+
+/**
+ * True when `db` already holds an acquired exclusive `cubby:money` lock or
+ * shared `cubby:money` covering every key in `scopes`.
+ */
+export function moneyLockCoversScopes(
+  db: Database | Pick<RepositoryQueryTransaction, "execute">,
+  scopes: Iterable<string>,
+): boolean {
+  const entry = repositoryMoneyLockEntry(db);
+  if (!entry || entry.pending) return false;
+  if (entry.hold.mode === "exclusive") return true;
+  for (const key of scopes) {
+    if (!entry.hold.scopes.has(key)) return false;
+  }
+  return true;
+}
+
+const logSlowMoneyLock = (
+  mode: "exclusive" | "shared",
+  waitMs: number,
+  holdMs: number,
+  scopeCount: number,
+  label?: string,
+) => {
+  logger.warn("slow money lock", {
+    mode,
+    waitMs,
+    holdMs,
+    scopeCount,
+    ...(label ? { label } : {}),
+  });
+};
 
 /*
  * Two-tier money lock (ADR 0036). Every money writer takes `cubby:money`
@@ -46,7 +110,14 @@ export { MoneyLockUpgradeError };
 export async function acquireMoneyLock(
   tx: Pick<RepositoryQueryTransaction, "execute">,
 ): Promise<void> {
-  await repositoryAcquireExclusiveMoneyLock(tx);
+  const requestedAt = performance.now();
+  const outcome = await repositoryAcquireExclusiveMoneyLock(tx);
+  if (outcome === "acquired") {
+    const waitMs = elapsedMs(requestedAt);
+    if (waitMs >= SLOW_MONEY_LOCK_WAIT_MS) {
+      logSlowMoneyLock("exclusive", waitMs, 0, 0, "acquireMoneyLock");
+    }
+  }
 }
 
 const SCOPE_KEY = /^[a-z][a-zA-Z]*:.+$/su;
@@ -119,9 +190,14 @@ export async function acquireMoneyScope(
     mode: "shared",
     scopes: new Set(keys),
   });
+  const requestedAt = performance.now();
   try {
     await tx.execute(moneyLockStatement(moneyScopeLockSql(keys)));
     reservation.commit();
+    const waitMs = elapsedMs(requestedAt);
+    if (waitMs >= SLOW_MONEY_LOCK_WAIT_MS) {
+      logSlowMoneyLock("shared", waitMs, 0, keys.length, "acquireMoneyScope");
+    }
   } catch (error) {
     reservation.cancel(error);
     throw error;
@@ -166,6 +242,8 @@ export type MoneyLockMetrics = {
 
 export type MoneyLockOptions = {
   limits?: "queued";
+  /** Optional static caller label for slow-lock warnings (never include PII). */
+  label?: string;
   /** Receives the wait and hold timings once the lock scope settles, even on failure. */
   onMetrics?: (metrics: MoneyLockMetrics) => void;
 };
@@ -274,15 +352,30 @@ async function withMoneyHold<T>(
     // `withTransaction` / instrumented native `.transaction` (`money-lock-state.ts`).
     return result;
   } finally {
-    if (onMetrics && requestedAt !== undefined)
-      onMetrics({
-        waitMs:
-          lockedAt === undefined
-            ? elapsedMs(requestedAt)
-            : Math.max(0, Math.round((lockedAt - requestedAt) * 1000) / 1000),
-        holdMs: lockedAt === undefined ? 0 : elapsedMs(lockedAt),
+    if (requestedAt !== undefined) {
+      const waitMs =
+        lockedAt === undefined
+          ? elapsedMs(requestedAt)
+          : Math.max(0, Math.round((lockedAt - requestedAt) * 1000) / 1000);
+      const holdMs = lockedAt === undefined ? 0 : elapsedMs(lockedAt);
+      if (
+        waitMs >= SLOW_MONEY_LOCK_WAIT_MS ||
+        holdMs >= SLOW_MONEY_LOCK_HOLD_MS
+      ) {
+        logSlowMoneyLock(
+          request.mode,
+          waitMs,
+          holdMs,
+          request.mode === "shared" ? request.keys.length : 0,
+          options.label,
+        );
+      }
+      onMetrics?.({
+        waitMs,
+        holdMs,
         joined: false,
       });
+    }
   }
 }
 
@@ -395,7 +488,8 @@ export function withEntityWrite<T>(
   scopes?: readonly string[],
 ): Promise<T> {
   if (!isMoneyEntity(entity)) return repositoryTransactionDatabase(db, fn);
+  const options: MoneyLockOptions = { label: `entity:${entity}` };
   return scopes?.length
-    ? withMoneyScope(db, scopes, fn)
-    : withMoneyLock(db, fn);
+    ? withMoneyScope(db, scopes, fn, options)
+    : withMoneyLock(db, fn, options);
 }

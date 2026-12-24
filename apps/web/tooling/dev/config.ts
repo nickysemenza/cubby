@@ -25,6 +25,7 @@ export function localWorker(production: WorkerConfig, profile: DevProfile) {
   };
   const queues = {
     background: localQueue(queueIdentities.background),
+    backgroundDlq: localQueue(queueIdentities.backgroundDlq),
     telemetry: localQueue(queueIdentities.telemetry),
   };
   const env = { ...production.env };
@@ -58,15 +59,20 @@ export function localWorker(production: WorkerConfig, profile: DevProfile) {
     triggers: (production.triggers ?? []).flatMap((trigger) => {
       if (trigger.type !== "queue") return [];
       const localName = localQueueNames.get(trigger.name);
-      return localName
-        ? [
-            triggers.queue({
-              ...trigger,
-              name: localName,
-              maxConcurrency: 1,
-            }),
-          ]
-        : [];
+      if (!localName) return [];
+      const localDeadLetterQueue = trigger.deadLetterQueue
+        ? localQueueNames.get(trigger.deadLetterQueue)
+        : undefined;
+      return [
+        triggers.queue({
+          ...trigger,
+          name: localName,
+          ...(localDeadLetterQueue
+            ? { deadLetterQueue: localDeadLetterQueue }
+            : {}),
+          maxConcurrency: 1,
+        }),
+      ];
     }),
     env: {
       ...env,

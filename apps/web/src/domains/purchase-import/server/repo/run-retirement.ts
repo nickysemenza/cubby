@@ -17,13 +17,42 @@ import type { Database } from "~/server/db";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { email, run as runTable } from "~/server/db/schema";
 /**
- * Coordinator disposal for settled agent Runs. A Mail import transcript holds
- * the Email text the agent read. Disposal destroys that retained conversation;
- * `Run.retiredAt` records that the coordinator can never execute again.
- * Automatic disposal is disabled; docs/jobs.md owns the explicit-retirement policy.
+ * Coordinator disposal for settled terminal agent Runs. A Mail import
+ * transcript holds the Email text the agent read. Disposal destroys that
+ * retained conversation after the retention window; `Run.retiredAt` records
+ * that the coordinator can never execute again. `needs_review`, active or
+ * paused Runs, and Runs still holding a `researching` Email are never retired.
  */
 
-const TERMINAL = ["completed", "failed", "needs_review"] as const;
+const TERMINAL = [
+  "completed",
+  "failed",
+  "cancelled",
+  "dispatch_failed",
+] as const;
+
+const DEFAULT_RETIREMENT_CONCURRENCY = 5;
+
+type CoordinatorRetirementCursor = {
+  updatedAt: string;
+  id: string;
+};
+
+export type RetireSettledCoordinatorsOptions = {
+  limit?: number;
+  after?: CoordinatorRetirementCursor | null;
+  budgetMs?: number;
+  concurrency?: number;
+  now?: () => number;
+};
+
+export type RetireSettledCoordinatorsPage = {
+  considered: number;
+  retired: number;
+  failures: Array<{ runId: string; error: string }>;
+  nextAfter: CoordinatorRetirementCursor | null;
+  more: boolean;
+};
 
 /**
  * A Run still holding a `researching` Email is not settled: retiring it would
@@ -85,25 +114,46 @@ export async function assertRetirableLegacySession(
 }
 
 /**
- * Destroy the coordinators of agent Runs that settled before `before`, oldest
- * first, a bounded batch per call (one catch-up makes at most two coordinator
- * RPCs per Run). A destroying call reports `disposed: false` (SDK destroy may
- * even abort it); an immediate follow-up reaches a fresh instance whose empty
- * inventory acknowledges disposal, which stamps `retiredAt`. Any Run with an
- * agent session qualifies, including retired purposes (account_sync,
- * product_enrichment, ...), addressed by the identity stored at creation. A
- * failing coordinator does not stall the Runs behind it; failures are thrown
- * after the batch.
+ * Destroy one keyset-paged slice of coordinators for terminal agent Runs that
+ * settled before `before`, oldest first, bounded by `limit`, `concurrency`,
+ * and an optional wall-time `budgetMs`. A destroying call reports
+ * `disposed: false` (SDK destroy may even abort it); an immediate follow-up
+ * reaches a fresh instance whose empty inventory acknowledges disposal, which
+ * stamps `retiredAt`. Any Run with an agent session qualifies, including
+ * retired purposes (account_sync, product_enrichment, ...), addressed by the
+ * identity stored at creation. A failing coordinator does not stall the Runs
+ * behind it; failures are returned alongside the advancing keyset cursor.
  */
-export async function retireSettledCoordinators(
+export async function retireSettledCoordinatorsPage(
   db: Database,
   coordinator: (agentId: string) => {
     retire(): Promise<{ disposed: boolean }>;
   },
   before: Date,
-  limit = 200,
-) {
-  const rows = await getDb(db)
+  options: RetireSettledCoordinatorsOptions = {},
+): Promise<RetireSettledCoordinatorsPage> {
+  const limit = options.limit ?? 200;
+  if (limit <= 0) {
+    return {
+      considered: 0,
+      retired: 0,
+      failures: [],
+      nextAfter: null,
+      more: false,
+    };
+  }
+  const after = options.after ?? null;
+  const concurrency = Math.max(
+    1,
+    Math.floor(options.concurrency ?? DEFAULT_RETIREMENT_CONCURRENCY),
+  );
+  const now = options.now ?? (() => performance.now());
+  const deadline =
+    options.budgetMs !== undefined
+      ? now() + Math.max(0, options.budgetMs)
+      : undefined;
+
+  const fetched = await getDb(db)
     .select({
       id: runTable.id,
       agentId: runTable.agentSessionId,
@@ -120,52 +170,111 @@ export async function retireSettledCoordinators(
         isNull(runTable.retiredAt),
         lt(runTable.updatedAt, before),
         noResearchingEmail,
+        after
+          ? sql`(${runTable.updatedAt}, ${runTable.id}) > (${after.updatedAt}::timestamp, ${after.id}::uuid)`
+          : undefined,
       ),
     )
     .orderBy(asc(runTable.updatedAt), asc(runTable.id))
-    .limit(limit);
+    .limit(limit + 1);
+
+  const hasMoreAfterPage = fetched.length > limit;
+  const rows = hasMoreAfterPage ? fetched.slice(0, limit) : fetched;
+
+  let considered = 0;
   let retired = 0;
-  const failures: string[] = [];
-  for (const { id, agentId, status, observedAt } of rows) {
-    if (!agentId) continue;
-    try {
-      // Disposal and its empty-storage receipt are separate coordinator phases.
-      // Disposal aborts the isolate, so the first call may reject after it
-      // took effect; a real failure repeats on the follow-up, which reports it.
-      const disposed = await coordinator(agentId)
-        .retire()
-        .then(
-          (result) => result.disposed,
-          () => false,
-        );
-      if (!disposed && !(await coordinator(agentId).retire()).disposed)
+  const failures: Array<{ runId: string; error: string }> = [];
+  let lastProcessed: (typeof rows)[number] | null = null;
+
+  for (let offset = 0; offset < rows.length; offset += concurrency) {
+    if (offset > 0 && deadline !== undefined && now() >= deadline) break;
+    const wave = rows.slice(offset, offset + concurrency);
+    const disposals = await Promise.all(
+      wave.map(async (row) => {
+        if (!row.agentId) return { row, outcome: "skip" as const };
+        try {
+          // Disposal and its empty-storage receipt are separate coordinator phases.
+          // Disposal aborts the isolate, so the first call may reject after it
+          // took effect; a real failure repeats on the follow-up, which reports it.
+          const disposed = await coordinator(row.agentId)
+            .retire()
+            .then(
+              (result) => result.disposed,
+              () => false,
+            );
+          if (!disposed && !(await coordinator(row.agentId).retire()).disposed)
+            return { row, outcome: "not_disposed" as const };
+          return { row, outcome: "disposed" as const };
+        } catch (error) {
+          return { row, outcome: "error" as const, error };
+        }
+      }),
+    );
+
+    for (const entry of disposals) {
+      const { row } = entry;
+      considered += 1;
+      lastProcessed = row;
+      if (entry.outcome === "error") {
+        failures.push({ runId: row.id, error: String(entry.error) });
         continue;
-      // Reopened Runs must neither be stamped retired nor lose their findings.
-      const stamped = await withTransaction(db, async (tx) => {
-        const now = new Date();
-        const [retiredRun] = await tx
-          .update(runTable)
-          .set({ retiredAt: now, retirementReason: "settled" })
-          .where(
-            and(
-              eq(runTable.id, id),
-              eq(runTable.status, status),
-              sql`${runTable.updatedAt}::text = ${observedAt}`,
-              isNull(runTable.retiredAt),
-              noResearchingEmail,
-            ),
-          )
-          .returning({ id: runTable.id });
-        return Boolean(retiredRun);
-      });
-      if (stamped) retired += 1;
-    } catch (error) {
-      failures.push(`${id}: ${String(error)}`);
+      }
+      if (entry.outcome !== "disposed") continue;
+      try {
+        // Reopened Runs must neither be stamped retired nor lose their findings.
+        const stamped = await withTransaction(db, async (tx) => {
+          const stampedAt = new Date();
+          const [retiredRun] = await tx
+            .update(runTable)
+            .set({ retiredAt: stampedAt, retirementReason: "settled" })
+            .where(
+              and(
+                eq(runTable.id, row.id),
+                eq(runTable.status, row.status),
+                sql`${runTable.updatedAt}::text = ${row.observedAt}`,
+                isNull(runTable.retiredAt),
+                noResearchingEmail,
+              ),
+            )
+            .returning({ id: runTable.id });
+          return Boolean(retiredRun);
+        });
+        if (stamped) retired += 1;
+      } catch (error) {
+        failures.push({ runId: row.id, error: String(error) });
+      }
     }
   }
-  if (failures.length)
+
+  const stoppedEarly = considered < rows.length;
+  const more = stoppedEarly || hasMoreAfterPage;
+  const nextAfter =
+    more && lastProcessed
+      ? { updatedAt: lastProcessed.observedAt, id: lastProcessed.id }
+      : null;
+
+  return { considered, retired, failures, nextAfter, more };
+}
+
+/**
+ * Destroy the coordinators of agent Runs that settled before `before`, oldest
+ * first, a bounded batch per call (one catch-up makes at most two coordinator
+ * RPCs per Run). Failures are thrown after the batch completes.
+ */
+export async function retireSettledCoordinators(
+  db: Database,
+  coordinator: (agentId: string) => {
+    retire(): Promise<{ disposed: boolean }>;
+  },
+  before: Date,
+  limit = 200,
+) {
+  const page = await retireSettledCoordinatorsPage(db, coordinator, before, {
+    limit,
+  });
+  if (page.failures.length)
     throw new Error(
-      `Coordinator retirement failed for ${failures.length} of ${rows.length} Runs (${retired} retired): ${failures.join("; ")}`,
+      `Coordinator retirement failed for ${page.failures.length} of ${page.considered} Runs (${page.retired} retired): ${page.failures.map((entry) => `${entry.runId}: ${entry.error}`).join("; ")}`,
     );
-  return { considered: rows.length, retired };
+  return { considered: page.considered, retired: page.retired };
 }

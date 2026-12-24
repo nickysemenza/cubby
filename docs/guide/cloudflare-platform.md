@@ -69,7 +69,7 @@ rebuildable indexes.
 
 ## Media uploads, R2 Event Notifications and `env.IMAGES`
 
-Clients upload and read binary objects through Worker-signed grants backed by the native `MEDIA_BUCKET` binding rather than S3 credentials. Object creation notifications push directly onto `cubby-background`, and image vision jobs stream originals from `MEDIA_BUCKET` into `env.IMAGES` without an outbound HTTP self-fetch.
+Clients upload and read binary objects through Worker-signed grants backed by the native `MEDIA_BUCKET` binding rather than S3 credentials. Object creation notifications push directly onto `cubby-background` (dead-lettering exhausted messages to `cubby-background-dlq`, whose consumer alerts Sentry with non-PII envelope metadata and acknowledges them), and image vision jobs stream originals from `MEDIA_BUCKET` into `env.IMAGES` without an outbound HTTP self-fetch.
 
 ```mermaid
 flowchart LR

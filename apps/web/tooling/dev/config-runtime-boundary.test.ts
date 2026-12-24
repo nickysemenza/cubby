@@ -185,11 +185,23 @@ test("productionWorker preserves safety invariants, connection budget, and DO SQ
     }
   }
 
+  // Background consumer dead-letters exhausted jobs to a consumed DLQ.
+  const queueTriggers = (productionWorker.triggers ?? []).filter(
+    (trigger) => trigger.type === "queue",
+  );
+  const backgroundTrigger = queueTriggers.find(
+    (trigger) => trigger.name === "cubby-background",
+  );
+  assert.equal(backgroundTrigger?.deadLetterQueue, "cubby-background-dlq");
+  assert.ok(
+    queueTriggers.some((trigger) => trigger.name === "cubby-background-dlq"),
+    "cubby-background-dlq must have a consumer trigger",
+  );
+
   // Queue concurrency budget keeps pooled background connections <= 48
   // (the HYPERDRIVE_BACKGROUND origin_connection_limit).
-  const queueConcurrency = (productionWorker.triggers ?? []).reduce(
-    (sum, trigger) =>
-      trigger.type === "queue" ? sum + (trigger.maxConcurrency ?? 1) : sum,
+  const queueConcurrency = queueTriggers.reduce(
+    (sum, trigger) => sum + (trigger.maxConcurrency ?? 1),
     0,
   );
   assert.ok(

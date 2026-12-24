@@ -146,6 +146,200 @@ describe("Worker event composition", () => {
     expect(acknowledgements).toBe(0);
   });
 
+  it("acks retired legacy versions (v1-v3) without retrying", async () => {
+    recordSentryEvents();
+    const messages = [
+      { id: "legacy-v1", body: { version: 1, kind: "legacy" } },
+      { id: "legacy-v2", body: { version: 2, queueType: "background" } },
+      {
+        id: "legacy-v3",
+        body: {
+          version: BACKGROUND_TASK_MESSAGE_VERSION,
+          queueType: "background",
+          routine: true,
+        },
+      },
+    ].map((entry) => ({
+      ...entry,
+      attempts: 1,
+      ack: vi.fn(),
+      retry: vi.fn(),
+    }));
+    await handleQueueInvocation(
+      { queue: "cubby-background", messages },
+      fromPartial<Env>({ CF_VERSION_METADATA: version }),
+      context,
+    );
+    await sentryClient?.flush(1000);
+    for (const message of messages) {
+      expect(message.ack).toHaveBeenCalledTimes(1);
+      expect(message.retry).not.toHaveBeenCalled();
+    }
+    expect(sent).toHaveLength(0);
+  });
+
+  it("retries unparseable current, future, or corrupt messages with backoff instead of acking during quiet hours", async () => {
+    // 08:00 UTC is midnight Pacific (quiet hours).
+    vi.useFakeTimers({
+      toFake: ["Date"],
+      now: new Date("2026-01-01T08:00:00Z"),
+    });
+    recordSentryEvents();
+    const messages = [
+      {
+        id: "skew-unknown-kind",
+        attempts: 1,
+        body: { version: 4, kind: "future_unknown_kind", payload: "synthetic" },
+        expectedDelay: 30,
+      },
+      {
+        id: "skew-extra-field",
+        attempts: 2,
+        body: {
+          version: 4,
+          kind: "field_fill",
+          entity: "expense",
+          recordId: "r1",
+          extraFieldFromNewDeploy: true,
+        },
+        expectedDelay: 60,
+      },
+      {
+        id: "skew-future-version",
+        attempts: 3,
+        body: { version: 5, kind: "next_gen_job" },
+        expectedDelay: 120,
+      },
+      {
+        id: "corrupt-version-zero",
+        attempts: 4,
+        body: { version: 0, kind: "bad" },
+        expectedDelay: 240,
+      },
+      {
+        id: "corrupt-string",
+        attempts: 5,
+        body: "not-an-object",
+        expectedDelay: 300,
+      },
+    ].map(({ expectedDelay, ...entry }) => ({
+      expectedDelay,
+      message: {
+        ...entry,
+        ack: vi.fn(),
+        retry: vi.fn(),
+      },
+    }));
+    await handleQueueInvocation(
+      {
+        queue: "cubby-background",
+        messages: messages.map((entry) => entry.message),
+      },
+      fromPartial<Env>({ CF_VERSION_METADATA: version }),
+      context,
+    );
+    await sentryClient?.flush(1000);
+    for (const { expectedDelay, message } of messages) {
+      expect(message.ack).not.toHaveBeenCalled();
+      expect(message.retry).toHaveBeenCalledWith({
+        delaySeconds: expectedDelay,
+      });
+    }
+    expect(sent).toHaveLength(0);
+  });
+
+  it("alerts Sentry with non-PII metadata and acks cubby-background-dlq messages even during quiet hours", async () => {
+    vi.useFakeTimers({
+      toFake: ["Date"],
+      now: new Date("2026-01-01T08:00:00Z"),
+    });
+    recordSentryEvents();
+    const messages = [
+      {
+        id: "dlq-1",
+        attempts: 4,
+        body: {
+          version: 4,
+          kind: "future_unknown_kind",
+          runId: "private-run-id-123",
+          note: "synthetic-household-note",
+        },
+      },
+      {
+        id: "dlq-2",
+        attempts: 4,
+        body: {
+          account: "private-acct",
+          action: "PutObject",
+          bucket: "cubby-media",
+          object: { key: "cubby/images/private-photo.jpg", size: 64 },
+        },
+      },
+      {
+        id: "dlq-3",
+        attempts: 4,
+        body: {
+          version: 4,
+          kind: "bad kind with spaces / pii",
+        },
+      },
+    ].map((entry) => ({
+      ...entry,
+      ack: vi.fn(),
+      retry: vi.fn(),
+    }));
+    await handleQueueInvocation(
+      { queue: "cubby-background-dlq", messages },
+      fromPartial<Env>({ CF_VERSION_METADATA: version }),
+      context,
+    );
+    await sentryClient?.flush(1000);
+    for (const message of messages) {
+      expect(message.ack).toHaveBeenCalledTimes(1);
+      expect(message.retry).not.toHaveBeenCalled();
+    }
+    expect(sent).toHaveLength(3);
+    expect(sent[0]).toMatchObject({
+      level: "error",
+      message: "Background queue message dead-lettered",
+      tags: {
+        queue: "cubby-background-dlq",
+        job_kind: "future_unknown_kind",
+        message_version: "4",
+      },
+      extra: {
+        queue: "cubby-background-dlq",
+        bodyType: "object",
+        version: 4,
+        kind: "future_unknown_kind",
+        messageId: "dlq-1",
+        attempts: 4,
+      },
+    });
+    expect(sent[1]).toMatchObject({
+      level: "error",
+      tags: { queue: "cubby-background-dlq" },
+      extra: {
+        queue: "cubby-background-dlq",
+        bodyType: "object",
+        action: "PutObject",
+        messageId: "dlq-2",
+        attempts: 4,
+      },
+    });
+    expect(sent[2]?.tags?.job_kind).toBeUndefined();
+    const serialized = JSON.stringify(sent);
+    for (const leak of [
+      "private-run-id-123",
+      "synthetic-household-note",
+      "private-acct",
+      "private-photo.jpg",
+      "bad kind with spaces / pii",
+    ]) {
+      expect(serialized).not.toContain(leak);
+    }
+  });
+
   it("rejects background requests without the derived key", async () => {
     const attempts: HeadersInit[] = [
       {},

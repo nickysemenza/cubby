@@ -1,4 +1,8 @@
-import { parseBankDescriptor } from "@cubby/schemas/financial-transaction-fields";
+import {
+  financialTransactionKind,
+  financialTransactionStatus,
+  parseBankDescriptor,
+} from "@cubby/schemas/financial-transaction-fields";
 import type { SenderAttribution } from "@cubby/schemas/mail-coverage";
 import type { MailboxScopedQuery } from "@cubby/schemas/mailbox-research";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
@@ -33,6 +37,7 @@ import {
   financialTransaction,
   financialTransactionAllocation,
 } from "~/server/db/retained-tables";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 
 import { vendorSearchTerms } from "./vendor-identity";
 import { vendorMailQueries } from "./vendor-mail-scope";
@@ -74,7 +79,7 @@ export const listMemberMailboxes = (db: Database) =>
  * Transactions with no Purchase allocation. Unmatched-charge mail searches and
  * Mail coverage's charge counts read these same rows.
  */
-export const listUnallocatedCharges = (db: Database) =>
+const listUnallocatedCharges = (db: Database) =>
   getDb(db)
     .select({
       merchant: financialTransaction.merchant,
@@ -117,6 +122,94 @@ export const listUnallocatedCharges = (db: Database) =>
 export type UnallocatedCharge = Awaited<
   ReturnType<typeof listUnallocatedCharges>
 >[number];
+
+export type UnallocatedChargeSummary = {
+  ledgerPartyId: UnallocatedCharge["ledgerPartyId"];
+  merchant: string | null;
+  rawDescription: string | null;
+  purchaseCount: number;
+  purchaseMinor: bigint;
+  recentPurchaseDay: string | null;
+};
+
+/**
+ * SQL-grouped summary of unallocated transactions per `(member, merchant, rawDescription)`.
+ * Preserves exact `chargeSearchKey`, purchase-gap sums, and 30-day recency while
+ * transferring one row per distinct merchant instead of every historical charge.
+ */
+export async function listUnallocatedChargeSummaries(
+  db: Database,
+  today = householdLocalDate(),
+): Promise<UnallocatedChargeSummary[]> {
+  const since = shiftPlainDate(today, -29);
+  const day = sql`coalesce(${financialTransaction.transactionDate}, ${financialTransaction.postedDate})`;
+  const purchaseKind = sqlEnumConstant(
+    financialTransactionKind,
+    financialTransactionKind.enum.purchase,
+  );
+  const voidStatus = sqlEnumConstant(
+    financialTransactionStatus,
+    financialTransactionStatus.enum.void,
+  );
+  const expectedStatus = sqlEnumConstant(
+    financialTransactionStatus,
+    financialTransactionStatus.enum.expected,
+  );
+  const pendingStatus = sqlEnumConstant(
+    financialTransactionStatus,
+    financialTransactionStatus.enum.pending,
+  );
+  const postedStatus = sqlEnumConstant(
+    financialTransactionStatus,
+    financialTransactionStatus.enum.posted,
+  );
+  const rows = await getDb(db)
+    .select({
+      ledgerPartyId: financialAccount.ledgerPartyId,
+      merchant: financialTransaction.merchant,
+      rawDescription: financialTransaction.rawDescription,
+      purchaseCount: sql<number>`count(*) FILTER (WHERE ${financialTransaction.kind} = ${purchaseKind} AND ${financialTransaction.status} NOT IN (${voidStatus}, ${expectedStatus}))::int`,
+      purchaseMinor: sql<string>`coalesce(sum(${financialTransaction.amount}) FILTER (WHERE ${financialTransaction.kind} = ${purchaseKind} AND ${financialTransaction.status} NOT IN (${voidStatus}, ${expectedStatus})), 0)::text`,
+      recentPurchaseDay: sql<
+        string | null
+      >`max(${day}) FILTER (WHERE ${financialTransaction.kind} = ${purchaseKind} AND ${financialTransaction.status} IN (${pendingStatus}, ${postedStatus}) AND ${financialTransaction.amount} > 0 AND ${day} BETWEEN ${since}::date AND ${today}::date)::text`,
+    })
+    .from(financialTransaction)
+    .innerJoin(
+      financialAccount,
+      and(
+        eq(financialAccount.id, financialTransaction.accountId),
+        notDeleted(financialAccount),
+      ),
+    )
+    .where(
+      and(
+        notDeleted(financialTransaction),
+        or(
+          isNotNull(financialTransaction.merchant),
+          isNotNull(financialTransaction.rawDescription),
+        ),
+        sql`NOT EXISTS (
+          SELECT 1 FROM ${financialTransactionAllocation} fta
+          WHERE fta."transactionId" = ${financialTransaction.id}
+            AND ${notDeleted("fta")}
+        )`,
+      ),
+    )
+    .groupBy(
+      financialAccount.ledgerPartyId,
+      financialTransaction.merchant,
+      financialTransaction.rawDescription,
+    );
+  return rows.map((row) => ({
+    ledgerPartyId: row.ledgerPartyId,
+    merchant: row.merchant,
+    rawDescription: row.rawDescription,
+    purchaseCount: row.purchaseCount,
+    purchaseMinor: BigInt(row.purchaseMinor),
+    recentPurchaseDay: row.recentPurchaseDay,
+  }));
+}
 
 /**
  * One search per distinct merchant (case- and space-insensitive): many
@@ -204,7 +297,13 @@ async function recentReceiptGaps(db: Database, today = householdLocalDate()) {
         eq(financialTransaction.status, "posted"),
         gt(financialTransaction.amount, 0n),
         gt(financialTransactionAllocation.amountMinor, 0n),
-        between(day, since, today),
+        or(
+          between(financialTransaction.transactionDate, since, today),
+          and(
+            isNull(financialTransaction.transactionDate),
+            between(financialTransaction.postedDate, since, today),
+          ),
+        ),
         isNull(purchase.orderId),
         or(
           isNull(purchase.purchaserOverrideId),
@@ -223,32 +322,80 @@ async function recentReceiptGaps(db: Database, today = householdLocalDate()) {
     .orderBy(desc(day), purchase.id);
 }
 
+type MemberMailboxRow = Awaited<ReturnType<typeof listMemberMailboxes>>[number];
+
+type SyncTargetVendorRow = {
+  id: (typeof vendor.$inferSelect)["id"];
+  shortcode: (typeof vendor.$inferSelect)["shortcode"];
+  website: string | null;
+  orderEmailSenders: readonly string[];
+};
+
+type RelatedSenderRow = {
+  sender: string | null;
+  mailboxId: string;
+  ledgerPartyId: string;
+};
+
+export type GmailSyncTargetPreload = {
+  members?: readonly MemberMailboxRow[];
+  vendors?: readonly SyncTargetVendorRow[];
+  receiptSenders?: readonly RelatedSenderRow[];
+  chargeSummaries?: readonly UnallocatedChargeSummary[];
+  today?: string;
+};
+
+function recentChargeSearchKeysFromSummaries(
+  summaries: readonly UnallocatedChargeSummary[],
+  memberId: string,
+) {
+  const latest = new Map<string, string>();
+  for (const summary of summaries) {
+    if (summary.ledgerPartyId !== memberId || !summary.recentPurchaseDay)
+      continue;
+    const key = chargeSearchKey(summary);
+    if (key && summary.recentPurchaseDay > (latest.get(key) ?? ""))
+      latest.set(key, summary.recentPurchaseDay);
+  }
+  return [...latest]
+    .sort(([a, x], [b, y]) => y.localeCompare(x) || a.localeCompare(b))
+    .map(([key]) => key);
+}
+
 /** Each member mailbox with the targeted searches discovery runs in it. */
 export async function listGmailSyncTargets(
   db: Database,
   knownAttributions?: readonly SenderAttribution[],
   knownCharges?: readonly UnallocatedCharge[],
+  preloaded?: GmailSyncTargetPreload,
 ): Promise<GmailSyncTarget[]> {
-  const members = await listMemberMailboxes(db);
-  const vendors = await getDb(db)
-    .select({
-      id: vendor.id,
-      shortcode: vendor.shortcode,
-      website: vendor.website,
-      orderEmailSenders: vendor.orderEmailSenders,
-    })
-    .from(vendor)
-    .where(and(notDeleted(vendor), isNull(vendor.systemKey)))
-    .orderBy(vendor.id);
-  const charges = knownCharges ?? (await listUnallocatedCharges(db));
-  const receiptSenders = await getDb(db)
-    .selectDistinct({
-      sender: email.sender,
-      mailboxId: email.mailboxId,
-      ledgerPartyId: email.ledgerPartyId,
-    })
-    .from(email)
-    .where(and(notDeleted(email), eq(email.classification, "related")));
+  const members = preloaded?.members ?? (await listMemberMailboxes(db));
+  const vendors =
+    preloaded?.vendors ??
+    (await getDb(db)
+      .select({
+        id: vendor.id,
+        shortcode: vendor.shortcode,
+        website: vendor.website,
+        orderEmailSenders: vendor.orderEmailSenders,
+      })
+      .from(vendor)
+      .where(and(notDeleted(vendor), isNull(vendor.systemKey)))
+      .orderBy(vendor.id));
+  const chargeSummaries = preloaded?.chargeSummaries;
+  const charges = chargeSummaries
+    ? undefined
+    : (knownCharges ?? (await listUnallocatedCharges(db)));
+  const receiptSenders =
+    preloaded?.receiptSenders ??
+    (await getDb(db)
+      .selectDistinct({
+        sender: email.sender,
+        mailboxId: email.mailboxId,
+        ledgerPartyId: email.ledgerPartyId,
+      })
+      .from(email)
+      .where(and(notDeleted(email), eq(email.classification, "related"))));
   const attributions =
     knownAttributions ??
     (await readSenderAttributions(db, [
@@ -258,7 +405,9 @@ export async function listGmailSyncTargets(
     attributions.map((row) => [row.sender, row.vendorId]),
   );
   const quote = (value: string) => `"${value.replaceAll('"', " ")}"`;
-  const merchantQueries = (rows: readonly UnallocatedCharge[]) =>
+  const merchantQueries = (
+    rows: readonly { merchant: string | null; rawDescription: string | null }[],
+  ) =>
     [
       ...new Set(
         rows.flatMap((charge) => {
@@ -291,7 +440,9 @@ export async function listGmailSyncTargets(
     ),
   );
   const vendorQueries = [...byVendor.values()].flat();
-  const gaps = members.length ? await recentReceiptGaps(db) : [];
+  const gaps = members.length
+    ? await recentReceiptGaps(db, preloaded?.today)
+    : [];
   const purchasers = await loadPurchasePurchasers(
     db,
     gaps.map((gap) => gap.id),
@@ -304,7 +455,16 @@ export async function listGmailSyncTargets(
             userId: row.userId,
             mailboxId: row.mailboxId,
             recentChargeKeys: [
-              ...recentChargeSearchKeys(charges, row.ledgerPartyId),
+              ...(chargeSummaries
+                ? recentChargeSearchKeysFromSummaries(
+                    chargeSummaries,
+                    row.ledgerPartyId,
+                  )
+                : recentChargeSearchKeys(
+                    charges ?? [],
+                    row.ledgerPartyId,
+                    preloaded?.today,
+                  )),
               ...new Set(
                 gaps.flatMap((gap) =>
                   gap.member === row.ledgerPartyId &&
@@ -339,7 +499,7 @@ export async function listGmailSyncTargets(
                   query: `from:${quote(address)}`,
                 })),
               ...merchantQueries(
-                charges.filter(
+                (chargeSummaries ?? charges ?? []).filter(
                   (charge) => charge.ledgerPartyId === row.ledgerPartyId,
                 ),
               ),

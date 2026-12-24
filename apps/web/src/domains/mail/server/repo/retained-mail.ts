@@ -173,11 +173,15 @@ export async function hydrateRetainedMailRows<
   });
 }
 
-export async function readRetainedMail(
+/**
+ * Postgres-only retained mail metadata (full `retainedMailRowProjection`), with
+ * zero R2 I/O. Use when callers do not need `.content`, or when preloading and
+ * revalidating `rawChecksum`/`contentObjectKey`/`headers` under a lock.
+ */
+export async function readRetainedMailRows(
   db: Database | DrizzleTransaction,
   input: RetainedMailFilter,
   lock?: "update" | "share",
-  storage: OrderMailContentStorage = productionOrderMailContentStorage,
 ) {
   const query = unwrapDb(db)
     .select(retainedMailRowProjection)
@@ -185,7 +189,20 @@ export async function readRetainedMail(
     .innerJoin(emailTable, retainedMailJoin)
     .where(retainedMailCondition(input))
     .orderBy(asc(orderMail.id));
-  const rows = lock ? await query.for(lock) : await query;
+  return lock ? await query.for(lock) : await query;
+}
+
+export type RetainedMailRow = Awaited<
+  ReturnType<typeof readRetainedMailRows>
+>[number];
+
+export async function readRetainedMail(
+  db: Database | DrizzleTransaction,
+  input: RetainedMailFilter,
+  lock?: "update" | "share",
+  storage: OrderMailContentStorage = productionOrderMailContentStorage,
+) {
+  const rows = await readRetainedMailRows(db, input, lock);
   return hydrateRetainedMailRows(rows, storage);
 }
 

@@ -21,8 +21,12 @@ import { and, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { readEmailAcceptedSourceOrders } from "~/domains/email/server/repo/email-purchase-associations";
-import { readRetainedMail } from "~/domains/mail/server/repo/retained-mail";
+import {
+  readRetainedMail,
+  type RetainedMail,
+} from "~/domains/mail/server/repo/retained-mail";
 import { readEmailMailKeys } from "~/domains/purchase-import/server/repo/mail-rule-evidence";
+import { resolveShipmentPurchaseFromSources } from "~/domains/purchase-money/server/repo/fulfillment-graph";
 import { carrierNotificationSql } from "~/domains/shipment/server/policy/carrier-notification";
 import {
   carrierCaptureEvidence,
@@ -51,7 +55,11 @@ import {
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { withMoneyLock, withMoneyScope } from "~/server/db/money-lock";
+import {
+  hasExclusiveMoneyLock,
+  withMoneyLock,
+  withMoneyScope,
+} from "~/server/db/money-lock";
 import {
   piPublicationCheck,
   PiCohortEvidenceWait,
@@ -92,6 +100,7 @@ import {
   deliveredOrderMailEvidence,
   pendingDeliveredOrderMail,
   pendingDeliveredPurchaseIdsSql,
+  resolveDeliveredOrderMailEvidence,
 } from "./delivered-mail";
 import {
   assertPurchaseSourceOwner,
@@ -486,6 +495,35 @@ async function recordShipmentOrderId(
   );
 }
 
+/**
+ * Preflights unlinked, unreviewed live Shipments outside `cubby:money`,
+ * returning only the subset whose sources currently resolve to a Purchase.
+ * Callers acquire `cubby:money` only when non-empty and re-resolve under lock.
+ */
+async function preflightUnlinkedShipments(
+  db: Database,
+  shipmentIds: readonly ShipmentId[],
+): Promise<ShipmentId[]> {
+  if (!shipmentIds.length) return [];
+  const rows = await getDb(db)
+    .select({ id: shipment.id })
+    .from(shipment)
+    .where(
+      and(
+        inArray(shipment.id, [...shipmentIds]),
+        isNull(shipment.purchaseId),
+        eq(shipment.purchaseAssociationReviewed, false),
+        notDeleted(shipment),
+      ),
+    );
+  const matched: ShipmentId[] = [];
+  for (const row of rows) {
+    const resolved = await resolveShipmentPurchaseFromSources(db, row.id);
+    if (resolved) matched.push(row.id);
+  }
+  return matched;
+}
+
 /** Joins each unlinked, unreviewed live Shipment through the one authoritative linker. */
 async function convergeUnlinkedShipments(
   db: Database,
@@ -520,6 +558,12 @@ async function convergeUnlinkedShipments(
  * whose delivery a Shipment of the Purchase records is no longer pending, and
  * the nested evidence write never re-enters this convergence.
  *
+ * When called on a root pool handle (outside an existing transaction / money
+ * lock), pending mail discovery and R2 content hydration run outside
+ * `cubby:money`; the exclusive lock is acquired only for matched items, and
+ * every mutable predicate (pending pair, `rawChecksum`, shipment target set,
+ * `siblingDelivered`) is revalidated inside the lock before writing.
+ *
  * With `emailId` (the instant a `delivered` Email resolves) it records only
  * that Email as `actor`. Otherwise it is deferred: each Email records as its
  * owning member under a savepoint, and a refused write leaves it pending
@@ -532,45 +576,151 @@ export async function convergeDeliveredOrderMail(
     emailId?: EmailId;
     actor?: ActorContext;
     discovery?: boolean;
+    preloadedMail?: RetainedMail;
   },
 ) {
+  const deferred = !input.emailId || !input.actor;
+  const preloadedFor = (orderMailId: string) =>
+    input.preloadedMail?.id === orderMailId ? input.preloadedMail : undefined;
+
+  const runUnderExclusiveLock = async (lockedDb: Database) => {
+    const pending = await pendingDeliveredOrderMail(lockedDb, {
+      purchaseIds: input.purchaseIds,
+      emailId: input.emailId,
+    });
+    let recorded = 0;
+    for (const item of pending) {
+      const evidence = await deliveredOrderMailEvidence(lockedDb, item, {
+        deferred,
+        preloadedMail: preloadedFor(item.email.orderMailId),
+      });
+      if (!evidence) continue;
+      const parsed = recordShipmentEvidenceInput.parse(evidence);
+      if (!deferred && input.actor) {
+        await writeShipmentEvidence(
+          lockedDb,
+          parsed,
+          input.actor,
+          input.discovery ? "discovery" : undefined,
+          { convergeDelivered: false },
+        );
+        recorded += 1;
+        continue;
+      }
+      const ownerUserId = item.email.ownerUserId;
+      if (!ownerUserId) continue;
+      try {
+        await withTransactionDatabase(lockedDb, (savepoint) =>
+          writeShipmentEvidence(
+            savepoint,
+            parsed,
+            buildActorContext(ownerUserId, "system"),
+            undefined,
+            { convergeDelivered: false },
+          ),
+        );
+        recorded += 1;
+      } catch (error) {
+        if (!(error instanceof AppError)) throw error;
+      }
+    }
+    return recorded;
+  };
+
+  if (hasExclusiveMoneyLock(db)) {
+    return runUnderExclusiveLock(db);
+  }
+  if (isTransaction(db) || boundTransaction(db) !== undefined) {
+    // Raw transaction without exclusive `cubby:money` (or a shared money-scope
+    // tx, which refuses with `MoneyLockUpgradeError`): acquire exclusive lock
+    // before discovery so reads and writes share one locked view.
+    return withMoneyLock(db, runUnderExclusiveLock, {
+      label: "shipment.converge_delivered_mail",
+    });
+  }
+
+  // Pool handle: preflight pending pairs + R2 reads outside `cubby:money`,
+  // then acquire `cubby:money` only for items with concrete evidence and
+  // revalidate every predicate under lock before writing.
   const pending = await pendingDeliveredOrderMail(db, {
     purchaseIds: input.purchaseIds,
     emailId: input.emailId,
   });
-  let recorded = 0;
+  if (!pending.length) return 0;
+  const candidates: Array<{
+    item: (typeof pending)[number];
+    preloadedMail: RetainedMail;
+    evidence: RecordShipmentEvidenceInput;
+  }> = [];
   for (const item of pending) {
-    const deferred = !input.emailId || !input.actor;
-    const evidence = await deliveredOrderMailEvidence(db, item, { deferred });
-    if (!evidence) continue;
-    const parsed = recordShipmentEvidenceInput.parse(evidence);
-    if (!deferred && input.actor) {
-      await writeShipmentEvidence(
-        db,
-        parsed,
-        input.actor,
-        input.discovery ? "discovery" : undefined,
-        { convergeDelivered: false },
-      );
-      recorded += 1;
-      continue;
-    }
-    const ownerUserId = item.email.ownerUserId;
-    if (!ownerUserId) continue;
-    try {
-      await withTransactionDatabase(db, (savepoint) =>
-        writeShipmentEvidence(
-          savepoint,
-          parsed,
-          buildActorContext(ownerUserId, "system"),
-          undefined,
-          { convergeDelivered: false },
-        ),
-      );
-      recorded += 1;
-    } catch (error) {
-      if (!(error instanceof AppError)) throw error;
-    }
+    if (deferred && !item.email.ownerUserId) continue;
+    const resolved = await resolveDeliveredOrderMailEvidence(db, item, {
+      deferred,
+      preloadedMail: preloadedFor(item.email.orderMailId),
+    });
+    if (!resolved) continue;
+    candidates.push({
+      item,
+      preloadedMail: resolved.preloadedMail,
+      evidence: resolved.evidence,
+    });
+  }
+  if (!candidates.length) return 0;
+
+  let recorded = 0;
+  for (const candidate of candidates) {
+    const itemActor =
+      !deferred && input.actor
+        ? input.actor
+        : buildActorContext(candidate.item.email.ownerUserId!, "system");
+    // Pre-upload any new Email capture original outside `cubby:money`.
+    await prepareShipmentEvidenceCapture(db, candidate.evidence, itemActor);
+    const wrote = await withMoneyLock(
+      db,
+      async (tx) => {
+        const [stillPending] = await pendingDeliveredOrderMail(tx, {
+          purchaseIds: [candidate.item.purchase.id],
+          emailId: candidate.item.email.id,
+        });
+        if (!stillPending) return false;
+        const revalidated = await deliveredOrderMailEvidence(tx, stillPending, {
+          deferred,
+          preloadedMail: candidate.preloadedMail,
+          lock: "share",
+        });
+        if (!revalidated) return false;
+        const parsed = recordShipmentEvidenceInput.parse(revalidated);
+        if (!deferred && input.actor) {
+          await writeShipmentEvidence(
+            tx,
+            parsed,
+            input.actor,
+            input.discovery ? "discovery" : undefined,
+            { convergeDelivered: false },
+          );
+          return true;
+        }
+        const ownerUserId = stillPending.email.ownerUserId;
+        if (!ownerUserId) return false;
+        try {
+          await withTransactionDatabase(tx, (savepoint) =>
+            writeShipmentEvidence(
+              savepoint,
+              parsed,
+              buildActorContext(ownerUserId, "system"),
+              undefined,
+              { convergeDelivered: false },
+            ),
+          );
+          return true;
+        } catch (error) {
+          if (!(error instanceof AppError)) throw error;
+          return false;
+        }
+      },
+      { label: "shipment.converge_delivered_mail" },
+    );
+    if (wrote) recorded += 1;
   }
   return recorded;
 }
@@ -587,9 +737,9 @@ export async function convergeShipmentsPage(
   after: ShipmentId | null,
 ) {
   const size = 50;
-  // Candidates load without the lock; each chunk's linker re-reads its rows
-  // under it. Background catch-up then holds `cubby:money` for a few
-  // Shipments at a time, never a whole page, so queued agent writes get in.
+  // Candidates load without the lock; each chunk preflights outside
+  // `cubby:money` and takes the lock only for Shipments/Emails that resolve
+  // to concrete work, then revalidates under lock before writing.
   const page = await getDb(db)
     .select({ id: shipment.id, purchaseId: shipment.purchaseId })
     .from(shipment)
@@ -617,22 +767,26 @@ export async function convergeShipmentsPage(
   const deliveryPurchaseIds = new Set<PurchaseId>(
     page.flatMap((row) => (row.purchaseId ? [row.purchaseId] : [])),
   );
-  for (let start = 0; start < page.length; start += CONVERGE_CHUNK) {
-    const chunk = page.slice(start, start + CONVERGE_CHUNK);
-    await withMoneyLock(db, async (tx) => {
-      const linked = await convergeUnlinkedShipments(
-        tx,
-        chunk.map(({ id }) => id),
-      );
-      for (const purchaseId of linked) deliveryPurchaseIds.add(purchaseId);
-    });
+  const unlinkedIds = page
+    .filter((row) => row.purchaseId === null)
+    .map((row) => row.id);
+  for (let start = 0; start < unlinkedIds.length; start += CONVERGE_CHUNK) {
+    const chunk = unlinkedIds.slice(start, start + CONVERGE_CHUNK);
+    const matched = await preflightUnlinkedShipments(db, chunk);
+    if (!matched.length) continue;
+    await withMoneyLock(
+      db,
+      async (tx) => {
+        const linked = await convergeUnlinkedShipments(tx, matched);
+        for (const purchaseId of linked) deliveryPurchaseIds.add(purchaseId);
+      },
+      { label: "shipment.converge_unlinked" },
+    );
   }
   const purchaseIds = [...deliveryPurchaseIds];
   for (let start = 0; start < purchaseIds.length; start += CONVERGE_CHUNK) {
     const chunk = purchaseIds.slice(start, start + CONVERGE_CHUNK);
-    await withMoneyLock(db, async (tx) => {
-      await convergeDeliveredOrderMail(tx, { purchaseIds: chunk });
-    });
+    await convergeDeliveredOrderMail(db, { purchaseIds: chunk });
   }
   return page.length === size ? page.at(-1)!.id : null;
 }
