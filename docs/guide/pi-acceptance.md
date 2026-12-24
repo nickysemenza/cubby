@@ -897,6 +897,19 @@ sender's address or the number's proof was not read. Live, 22 of 22 waiting mail
 from an address two stores share were linked to their Purchase. Mails whose number
 the member had set were linked too. These Runs were requested by hand.
 
+### A marketplace order that names a shop · J1, G1
+
+23 December 2026 · Baseline `3f8cdef22e`. The order tool and playbook told Pi to
+name the printed shop, while the write check accepted only the store the sender
+proves. The refusal did not say so, and Pi asked a member. Two production Runs
+stopped this way. The claim now marks a sender on the store's own site, and the
+tool, playbook and refusal then name that store. A relay, a storefront page and
+an address at another domain follow the earlier rule.
+
+**Proof gap.** Postgres tests cover the mark, both refusals and that the check
+then accepts the named store. No model has read the new text, and no live marketplace mail has imported
+with it. Rerun the refused mails after the deploy and record the result here.
+
 ### A product picture that loads late · J1, G4
 
 23 December 2026 · Baseline `d92a7c7049`. Pi's read of a product page dropped a

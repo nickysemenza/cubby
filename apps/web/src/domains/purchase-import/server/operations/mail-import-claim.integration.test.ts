@@ -268,6 +268,32 @@ describe("Mail import claim", () => {
     });
   });
 
+  it.each([
+    ["the marketplace's own site", "https://www.market.example/", true],
+    ["a storefront page on it", "https://market.example/shop/lantern", false],
+    ["a storefront host on it", "https://lantern.market.example/", false],
+    ["another site", "https://lantern.example/", false],
+  ])("marks a sender proven for %s", async (_case, website, ownSite) => {
+    const { party, retain } = await world();
+    await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Market",
+      website,
+      orderEmailSenders: ["orders@mail.market.example"],
+    });
+    const receipt = await retain(
+      "marketplace",
+      "Order confirmed",
+      "Sold by Paper Lantern Stall. Order SYN-482. One lantern $8.00. Total $11.00.",
+      "Synthetic Market <orders@mail.market.example>",
+    );
+    const { owner } = await admit(party, [receipt]);
+    const work = await claimMailImportWork(ctx.db, owner.id);
+    expect(work).toMatchObject({
+      known: { senderVendor: { name: "Synthetic Market" } },
+    });
+    expect(JSON.stringify(work).includes('"ownSite":true')).toBe(ownSite);
+  });
+
   it("keeps extraction available for a hosted receipt in a seller-scoped Run", async () => {
     const { party, seller, retain } = await world();
     const receipt = await retain(

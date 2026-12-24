@@ -91,5 +91,15 @@ export const vendorWebsiteDomain = (website: string | null): string | null => {
   }
 };
 
+/** The domain a website is all of; a storefront page or host on it is not. */
+export const wholeSiteDomain = (website: string | null): string | null => {
+  const domain = vendorWebsiteDomain(website);
+  if (!website || !domain) return null;
+  const { hostname, pathname } = new URL(website);
+  return pathname === "/" && hostname.replace(/^www\./u, "") === domain
+    ? domain
+    : null;
+};
+
 export const distinctWebsiteDomain = (website: string | null): string | null =>
   distinctDomain(vendorWebsiteDomain(website));

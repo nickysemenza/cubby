@@ -351,7 +351,11 @@ async function checkMailScope(
       known: z
         .object({
           senderVendor: z
-            .object({ id: z.string(), name: z.string() })
+            .object({
+              id: z.string(),
+              name: z.string(),
+              ownSite: z.boolean().optional(),
+            })
             .nullable()
             .optional(),
           products: z
@@ -895,7 +899,7 @@ async function checkPreparedSource(
   args: AgentToolArguments,
   claimed: z.output<typeof mailClaim>["email"],
   externalKey: string,
-  vendor: { id: string; name: string } | null | undefined,
+  vendor: { id: string; name: string; ownSite?: boolean } | null | undefined,
   provesOrderId: (
     id: string,
     candidate: ExtractedOrderCandidate | null,
@@ -921,17 +925,18 @@ async function checkPreparedSource(
         `targetPurchaseId ${order.targetPurchaseId} is not proven by the claimed Email's known purchases or shipments.`,
       );
     requireProof(
-      !order.vendorId || order.vendorId === vendor?.id,
-      `vendorId ${order.vendorId ?? ""} does not match the claimed Email's sender-proven Vendor${vendor ? ` (${vendor.id})` : ""}.`,
+      (!order.vendorId || order.vendorId === vendor?.id) &&
+        (!order.vendor ||
+          (order.vendor.name === vendor?.name &&
+            !order.vendor.distinctFrom?.length &&
+            !order.vendor.website &&
+            !order.vendor.sources?.length)),
+      !vendor
+        ? "the sender proves no Vendor, so this import cannot name one."
+        : vendor.ownSite
+          ? `the order belongs to ${vendor.name}, whose own site sent the Email, whichever shop it prints. Set vendorId ${vendor.id}, omit vendor and keep the extraction.`
+          : `the sender proves only ${vendor.name} (${vendor.id}). If the Email prints another seller, do not import it; resolve it with mail_resolve.`,
     );
-    if (order.vendor)
-      requireProof(
-        order.vendor.name === vendor?.name &&
-          !order.vendor.distinctFrom?.length &&
-          !order.vendor.website &&
-          !order.vendor.sources?.length,
-        "supplied vendor fields exceed the sender-proven Vendor identity.",
-      );
     const candidate = order.extraction.candidate;
     if (candidate?.orderId)
       requireProof(

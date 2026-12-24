@@ -424,7 +424,10 @@ describe("MCP catalog", () => {
     });
   });
 
-  async function liveMailClaim(orderImportHold?: string) {
+  async function liveMailClaim(
+    orderImportHold?: string,
+    marketplaceMail?: { orderId: string; bodyText: string; ownSite: boolean },
+  ) {
     const party = await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Synthetic member",
       kind: "member",
@@ -476,6 +479,7 @@ describe("MCP catalog", () => {
     const retained = await retainedMailFixture(ctx.db, {
       ...source,
       ledgerPartyId: party.id,
+      bodyText: marketplaceMail?.bodyText,
     });
     await getDb(ctx.db)
       .update(email)
@@ -506,21 +510,44 @@ describe("MCP catalog", () => {
         kind: "email",
         email: source,
         ...(orderImportHold && { orderImportHold }),
-        known: {
-          // A stale claim hint must never authorize a thread-only target.
-          linkablePurchaseIds: ["PUR-ABCD"],
-          senderVendor: { id: "VEN-ABCD", name: "Synthetic shop" },
-          orderIds: ["ORDER-1"],
-          purchases: [
-            { id: "PUR-ABCD", basis: "thread", orderId: null },
-            {
-              id: "PUR-BCDE",
-              basis: "order_id",
-              orderId: "ORDER-1",
-              vendorId: "VEN-ABCD",
+        ...(marketplaceMail && {
+          read: {
+            checksum: source.checksum,
+            content: {
+              snippet: null,
+              bodyText: marketplaceMail.bodyText,
+              bodyHtml: null,
+              htmlBytes: null,
+              nextByteOffset: null,
+              compacted: false,
+              truncated: false,
             },
-          ],
-        },
+          },
+        }),
+        known: marketplaceMail
+          ? {
+              senderVendor: {
+                id: vendor.shortcode,
+                name: "Synthetic claims shop",
+                ...(marketplaceMail.ownSite && { ownSite: true }),
+              },
+              orderIds: [marketplaceMail.orderId],
+            }
+          : {
+              // A stale claim hint must never authorize a thread-only target.
+              linkablePurchaseIds: ["PUR-ABCD"],
+              senderVendor: { id: "VEN-ABCD", name: "Synthetic shop" },
+              orderIds: ["ORDER-1"],
+              purchases: [
+                { id: "PUR-ABCD", basis: "thread", orderId: null },
+                {
+                  id: "PUR-BCDE",
+                  basis: "order_id",
+                  orderId: "ORDER-1",
+                  vendorId: "VEN-ABCD",
+                },
+              ],
+            },
       },
     });
     const context = requireActor(
@@ -598,6 +625,69 @@ describe("MCP catalog", () => {
         JSON.stringify(await call("purchase_import", action, input)),
       ).toContain(hold);
   });
+
+  it.each([
+    [true, "Set vendorId"],
+    [false, "mail_resolve"],
+  ])(
+    "answers a printed shop under a proven marketplace (own site: %s)",
+    async (ownSite, advice) => {
+      const orderId = "SYN-4820";
+      const { call, source, vendor } = await liveMailClaim(undefined, {
+        orderId,
+        ownSite,
+        bodyText:
+          "Order SYN-4820\nSold by Paper Lantern Stall\nPaper lantern $8.00 x 1\nTotal $11.00",
+      });
+      const prepare = (seller: object) =>
+        call("purchase_import", "prepare", {
+          orders: [
+            {
+              itemOperationId: "synthetic-market-order",
+              stableOrderId: "synthetic-market-order",
+              evidenceChecksum: source.checksum,
+              extractionRevision: "synthetic",
+              lineIds: ["synthetic-line"],
+              ...seller,
+              source: {
+                kind: "mail_message",
+                externalKey: `gmail:${source.mailboxId}:${source.messageId}`,
+                checksum: source.checksum,
+              },
+              extraction: {
+                status: "needs_review",
+                reason: "open_total",
+                detail: "The total is above the printed item.",
+                candidate: {
+                  orderId,
+                  orderedAt: null,
+                  merchant: "Paper Lantern Stall",
+                  currency: "USD",
+                  printedGrandTotal: 11,
+                  lines: [
+                    {
+                      title: "Paper lantern",
+                      amount: 8,
+                      lineKind: "principal",
+                    },
+                  ],
+                  payments: [],
+                },
+              },
+            },
+          ],
+        });
+      const refused = JSON.stringify(
+        await prepare({ vendor: { name: "Paper Lantern Stall" } }),
+      );
+      expect(refused).toContain(vendor.shortcode);
+      expect(refused).toContain(advice);
+      // Past the check, prepare asks a model that this harness does not have.
+      expect(
+        (await prepare({ vendorId: vendor.shortcode }))._meta?.["cubby/error"],
+      ).toMatchObject({ reason: "AI_GATEWAY_UNAVAILABLE" });
+    },
+  );
 
   it("fences member controls, hard removal and unproved targets under a live Pi claim", async () => {
     const { call, source, posting } = await liveMailClaim();
