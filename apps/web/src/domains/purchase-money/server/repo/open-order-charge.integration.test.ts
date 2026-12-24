@@ -46,7 +46,10 @@ import {
   commitFinancialBooking,
   previewFinancialBooking,
 } from "./financial-booking";
-import { previewFinancialBookingBatch } from "./financial-booking-batch";
+import {
+  commitFinancialBookingBatch,
+  previewFinancialBookingBatch,
+} from "./financial-booking-batch";
 import { reconcilePurchaseOrder } from "./reconcile-purchase-order";
 
 const ORDERED = "2026-10-01";
@@ -274,6 +277,14 @@ describe("a charge beside an order without a total", () => {
         w.charge({
           amount: 1800n,
           merchant: "Synthetic-Service  Merchant",
+        }),
+    ],
+    [
+      "an unbooked charge that names a store and city",
+      (w) =>
+        w.charge({
+          amount: 1800n,
+          merchant: `${w.vendor.name}.com #0412 Springfield`,
         }),
     ],
     ["a charge long before the order", async () => {}, "2026-09-25"],
@@ -525,6 +536,62 @@ describe("a charge beside an order without a total", () => {
     expect(apart.held[0]!.purchaseId).not.toBe(order.id);
     expect(await openQuestions()).toEqual([]);
   });
+
+  it.each([[[0, 1]], [[1, 0]]])(
+    "books a batch in the order %j that names the order once and rejects it once",
+    async (sequence) => {
+      const w = await world();
+      await getDb(ctx.db)
+        .update(financialAccount)
+        .set({ ledgerPartyId: null })
+        .where(eq(financialAccount.id, w.card.id));
+      const order = await w.order("SYNTH-OPEN-1");
+      const pair = [await w.charge(), await w.charge({ amount: 1800n })];
+      for (const row of pair) await w.reconcile(row);
+      expect(await openQuestions()).toHaveLength(2);
+      const inputs = [
+        {
+          transactionId: pair[0]!.shortcode,
+          purchaseId: order.shortcode,
+        },
+        {
+          transactionId: pair[1]!.shortcode,
+          vendorId: w.vendor.shortcode,
+          purchaserId: w.party.shortcode,
+          rejectedPurchaseIds: [order.shortcode],
+        },
+      ];
+      const { ready, items } = await previewFinancialBookingBatch(ctx.db, {
+        items: sequence.map((at) => financialBookingInput.parse(inputs[at])),
+      });
+      expect(ready).toBe(true);
+      const result = await commitFinancialBookingBatch(
+        ctx.db,
+        {
+          items: items.flatMap((item) =>
+            item.status === "ready" ? [item.preview] : [],
+          ),
+        },
+        ctx.actor,
+      );
+      expect(result).toMatchObject({
+        status: "committed",
+        items: sequence.map((at, index) => ({
+          index,
+          transactionId: pair[at]!.shortcode,
+          outcome: "booked",
+        })),
+      });
+      expect((await w.books(pair[0]!)).held).toEqual([
+        { purchaseId: order.id, cents: 4200n },
+      ]);
+      expect(await w.books(pair[1]!)).toMatchObject({
+        held: [{ cents: 1800n }],
+        purchases: 2,
+      });
+      expect(await openQuestions()).toEqual([]);
+    },
+  );
 
   it.each<
     [

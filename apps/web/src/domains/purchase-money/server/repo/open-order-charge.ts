@@ -9,7 +9,10 @@ import {
   purchaseShortcode,
   type VendorId,
 } from "@cubby/schemas/identifiers";
-import { compactStatementMerchantKey } from "@cubby/schemas/statement-answers";
+import {
+  compactStatementMerchantKey,
+  MIN_COMPACT_MERCHANT_KEY_LENGTH,
+} from "@cubby/schemas/statement-answers";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -38,10 +41,12 @@ const nearPurchase = z.object({
     .transform((id) => parseEntityId("ledgerParty", id))
     .nullable(),
   open: z.boolean(),
+  nothingDue: z.boolean(),
 });
 
 /** Whether another charge or refund in this window may belong to the Vendor:
- * its statement label names the Vendor, or reads like this charge's own. */
+ * its statement label starts with the Vendor's name or this charge's own label.
+ * A store number, city or ".com" can follow. */
 async function hasRivalCharge(
   db: Database,
   charge: {
@@ -69,12 +74,18 @@ async function hasRivalCharge(
       z.object({ names: z.array(z.string()), labels: z.array(z.string()) }),
     )
     .parse(rows);
-  const own = new Set(
-    [...names, charge.merchant ?? ""]
-      .map(compactStatementMerchantKey)
-      .filter(Boolean),
-  );
-  return labels.some((label) => own.has(compactStatementMerchantKey(label)));
+  const own = [...names, charge.merchant ?? ""]
+    .map(compactStatementMerchantKey)
+    .filter(Boolean);
+  return labels
+    .map(compactStatementMerchantKey)
+    .some((label) =>
+      own.some((name) =>
+        name.length < MIN_COMPACT_MERCHANT_KEY_LENGTH
+          ? label === name
+          : label.startsWith(name),
+      ),
+    );
 }
 
 /**
@@ -82,7 +93,8 @@ async function hasRivalCharge(
  * have a number but no total, line or payment yet. Nothing prints what they
  * cost, so an amount proves nothing. The charge joins only when one order fits,
  * was placed first, and that member has no other Purchase, unbooked charge or
- * refund at the Vendor within the match window. Otherwise somebody must choose.
+ * refund at the Vendor within the match window. Otherwise somebody must choose,
+ * also when a mail of the order printed that nothing was left to pay.
  */
 export async function matchOpenOrder(
   db: Database,
@@ -117,7 +129,12 @@ export async function matchOpenOrder(
         AND p."sourceCurrency" IS NULL AND p."lifecycleDisposition" = ${"active"}
         AND NOT EXISTS (SELECT 1 FROM "Expense" e WHERE e."purchaseId" = p.id AND ${notDeleted("e")})
         AND NOT EXISTS (SELECT 1 FROM "FinancialTransactionAllocation" a WHERE a."purchaseId" = p.id
-          AND (${notDeleted("a")} OR a."transactionId" = ${charge.id}))) AS open
+          AND (${notDeleted("a")} OR a."transactionId" = ${charge.id}))) AS open,
+      EXISTS (SELECT 1 FROM ${emailLinkDecisionsForPurchasesSql(sql`SELECT p.id AS id`)} link
+        JOIN "OrderMailEvent" event ON event.id = link."eventId"
+        WHERE link."purchaseId" = p.id AND link.active
+          AND link.decision = ${"linked" satisfies EmailPurchaseDecisionValue}
+          AND event.payload->>'nothingDue' = 'true') AS "nothingDue"
     FROM "Purchase" p
     LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
     WHERE p."vendorId" = ${charge.vendorId} AND ${notDeleted("p")}
@@ -135,6 +152,7 @@ export async function matchOpenOrder(
     joins:
       near.length === 1 &&
       order !== undefined &&
+      !order.nothingDue &&
       charge.purchaserId !== null &&
       order.owner === charge.purchaserId &&
       charge.date >= shiftPlainDate(order.date, -POSTING_WINDOW_DAYS) &&

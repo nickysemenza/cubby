@@ -373,7 +373,10 @@ media, writes, and recovery when Code Mode is unavailable.
      Cubby itself starts the order's empty Purchase from that wait when a
      confirmation, shipping or delivery mail proves it: the result is then
      `completed` and names the Purchase. The store must verifiably have sent
-     the mail, which prints one order number and no total. Labels, returns,
+     the mail, which prints one order number and either no total or a total of
+     zero beside priced items: that is what a gift card or points left to pay,
+     not what the order cost. A zero that a printed promo code or discount
+     explains is the real total: import that order whole. Labels, returns,
      refunds, cancellations, gifts, replacements and carrier mail start none.
      Beside one booked charge that may be the order, the member is asked.
      When another live Run holds the

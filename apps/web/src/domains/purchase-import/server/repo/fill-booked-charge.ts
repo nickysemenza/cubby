@@ -110,15 +110,21 @@ export async function mailFillsBooked(
   );
 }
 
-/** The booked charges near a mail that its member did not decide on yet. */
+/** The booked charges near a mail that its member did not decide on yet, none
+ * from before `chargedFrom`. */
 export async function undecidedCharges(
   tx: Database,
   mail: RetainedMailRow,
   vendorId: VendorId,
+  chargedFrom: string | null = null,
 ) {
   const charges = (
     await readOrderReviewCandidates(tx, { ...mail, vendorId })
-  ).filter(({ basis }) => basis === "statement_lump");
+  ).filter(
+    ({ basis, date }) =>
+      basis === "statement_lump" &&
+      !(chargedFrom && date && date < chargedFrom),
+  );
   if (!charges.length) return [];
   const decided = emailLinkDecisionsReadForEmail(sql`${mail.emailId}::uuid`);
   const choices = await repositoryQueries(tx)
@@ -140,7 +146,7 @@ export async function chargesToOffer(
   tx: Database,
   found: RetainedMailRow,
   readOriginal: () => Promise<RetainedMail>,
-  unpriced: boolean,
+  unpriced: { chargedFrom: string | null } | null,
 ): Promise<PurchaseId[]> {
   if (!found.receivedAt) return [];
   // An address alone proves most Vendors; only a contested one needs the text.
@@ -151,7 +157,12 @@ export async function chargesToOffer(
     vendorId = (await mailProofVendor(tx, mail))?.vendor.id;
   }
   if (!vendorId) return [];
-  const charges = await undecidedCharges(tx, found, vendorId);
+  const charges = await undecidedCharges(
+    tx,
+    found,
+    vendorId,
+    unpriced?.chargedFrom,
+  );
   if (!charges.length) return [];
   const original = mail ?? (await readOriginal());
   const printed = printedAmounts(readCompleteMail(original.content).text);

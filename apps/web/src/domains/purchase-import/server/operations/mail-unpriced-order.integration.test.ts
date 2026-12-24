@@ -35,6 +35,7 @@ import { getDb } from "~/server/db/helpers/core";
 import {
   email as emailTable,
   expense,
+  needsYouQuestion,
   purchase,
   shipment,
 } from "~/server/db/schema";
@@ -326,6 +327,21 @@ describe("a mail that names an order without its total", () => {
     ["a gift", shipped, "Order #SYN-7001. A friend sent you a gift!"],
     ["a replacement", shipped, "Order #SYN-7001 is a replacement order."],
     ["a printed total", shipped, "Order #SYN-7001\nOrder total: $42.00"],
+    [
+      "a small total beside a higher price",
+      shipped,
+      "Order #SYN-7001\nLamp 40.00 USD\nGrand Total: 1.8 USD",
+    ],
+    [
+      "a free order",
+      shipped,
+      "Order #SYN-7001\nLamp $0.00\nGrand Total: 0.0 USD",
+    ],
+    [
+      "a free order beside its usual price",
+      shipped,
+      "Order #SYN-7001\nLamp Was $40.00 FREE\nPen ($5.00 value)\nTotal: $0.00",
+    ],
     ["no order number", "Your order has shipped", "It is on its way."],
     ["no order event", "Rate your order SYN-7001", "Order #SYN-7001"],
     [
@@ -383,6 +399,76 @@ describe("a mail that names an order without its total", () => {
     expect((await purchases()).map(({ orderId }) => orderId)).toEqual([
       null,
       null,
+    ]);
+  });
+
+  const ordered = 'Ordered: "Synthetic replacement lamp..." and 1 more item';
+  it.each([
+    ["\nGrand Total:\n0.0 USD", []],
+    ["\nGrand Total: $0.00", []],
+    // Without the zero, the same charge joins.
+    ["", ["joined"]],
+  ])(
+    "starts the order from an item's price and %j, and asks before a charge joins if nothing was due",
+    async (due, joins) => {
+      const w = await world();
+      const mail = await w.arrive(
+        ordered,
+        `Order #SYN-7001\nSynthetic lamp\n40.00 USD${due}`,
+      );
+      const [order, ...others] = await purchases();
+      expect(others).toEqual([]);
+      expect(order).toMatchObject({ orderId: "SYN-7001", total: null });
+      expect(mail).toMatchObject({ purchaseIds: [order!.shortcode] });
+
+      const card = await insertWithShortcode(ctx.db, "financialAccount", {
+        name: "Synthetic card",
+        identity: { kind: "credit_card", network: "visa" },
+        ledgerPartyId: w.party.id,
+      });
+      const paid = await seedBankTransaction(ctx.db, {
+        accountId: card.id,
+        kind: "purchase",
+        status: "posted",
+        amount: 1700n,
+        transactionDate: "2026-09-21",
+        postedDate: "2026-09-22",
+        merchant: w.vendor.name,
+      });
+      await reconcilePurchaseOrder(
+        ctx.db,
+        { kind: "transaction", transactionId: paid.id },
+        { actor: ctx.actor },
+      );
+      expect(await purchases()).toEqual([order]);
+      expect(await getDb(ctx.db).select().from(expense)).toHaveLength(
+        joins.length,
+      );
+      expect(
+        await getDb(ctx.db)
+          .select()
+          .from(needsYouQuestion)
+          .where(eq(needsYouQuestion.status, "open")),
+      ).toHaveLength(1 - joins.length);
+    },
+  );
+
+  it("starts a confirmed order beside charges from before it", async () => {
+    const w = await world();
+    for (const date of ["2026-09-10", "2026-09-12"])
+      await bookedChargeFixture(ctx.db, ctx.actor, {
+        party: w.party,
+        vendor: w.vendor,
+        amount: 42,
+        date,
+      });
+    // A parcel can leave long after its order was charged.
+    expect(await w.arrive(shipped, "Order #SYN-7001")).toMatchObject({
+      purchaseIds: [],
+      status: "unsettled",
+    });
+    expect((await w.arrive(ordered, "Order #SYN-7001")).purchaseIds).toEqual([
+      expect.any(String),
     ]);
   });
 
