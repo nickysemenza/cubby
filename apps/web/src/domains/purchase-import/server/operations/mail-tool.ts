@@ -122,9 +122,8 @@ import {
   publishBankPaymentNotice,
 } from "~/domains/purchase-money/server/repo/payment-notice";
 import { reconcilePurchaseOrder } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
-import { readSenderAttributions } from "~/domains/purchase-money/server/repo/sender-attribution-read";
 import {
-  disputedSenderVendor,
+  mailProofVendor,
   senderProofVendor,
 } from "~/domains/purchase-money/server/repo/sender-vendors";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
@@ -2168,7 +2167,6 @@ async function assertRetainedOrder(
       orderKeys: emailTable.orderKeys,
       orderKeysChecksum: emailTable.mailKeysChecksum,
       checksum: emailTable.checksum,
-      sender: emailTable.sender,
       vendorId: orderMail.vendorId,
     })
     .from(emailTable)
@@ -2176,15 +2174,8 @@ async function assertRetainedOrder(
     .where(eq(emailTable.id, mail.emailId))
     .limit(1);
 
-  const senderAttribution =
-    source?.sender && !source.vendorId
-      ? (await readSenderAttributions(db, [source.sender]))[0]
-      : null;
   const retainedVendorId =
-    source?.vendorId ??
-    (senderAttribution?.state === "verified" && senderAttribution.vendorId
-      ? await resolveOrThrow(db, "vendor", senderAttribution.vendorId)
-      : (await disputedSenderVendor(db, mail))?.vendor.id);
+    source?.vendorId ?? (await mailProofVendor(db, mail))?.vendor.id;
   if (
     !source ||
     source.checksum !== checksum ||

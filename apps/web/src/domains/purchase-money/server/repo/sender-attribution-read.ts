@@ -245,12 +245,10 @@ function acceptedSenderEvidence(
 
 /** How many accepted Emails from an address each Vendor's live Purchases have. */
 export async function readSenderVendorMails(db: Db, address: string) {
-  const client = unwrapDb(db);
-  const evidence = client
-    .$with("sender_evidence")
-    .as(acceptedSenderEvidence(client, [address]));
-  return client
-    .with(evidence)
+  const evidence = acceptedSenderEvidence(unwrapDb(db), [address]).as(
+    "evidence",
+  );
+  return unwrapDb(db)
     .select({
       vendorId: evidence.vendorId,
       mails: sql<number>`count(DISTINCT ${evidence.emailId})::int`,

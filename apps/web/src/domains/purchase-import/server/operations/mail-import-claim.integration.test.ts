@@ -87,7 +87,12 @@ import { MAIL_IMPORT_RULE_REVISION } from "../service/mail-import-rule";
 import { preparePurchaseImport } from "./import-orders";
 import { claimMailImportWork } from "./mail-import-claim";
 import { readMail, resolveMail, settleMail } from "./mail-tool";
-import { mailSource, retainedMailFixture } from "./order-import.fixtures";
+import {
+  bookedChargeFixture,
+  mailSource,
+  memberImport,
+  retainedMailFixture,
+} from "./order-import.fixtures";
 
 const mailboxId = "synthetic-rule-mailbox";
 const sender = "Synthetic Rule Shop <ship@rule-shop.example.test>";
@@ -335,8 +340,10 @@ describe("Mail import claim", () => {
       { state: "disputed" },
     ]);
     let sent = 0;
+    const write = (subject: string, text: string) =>
+      retain(`new-${++sent}`, subject, text, from);
     const claim = async (subject: string, text: string) => {
-      const mail = await retain(`new-${++sent}`, subject, text, from);
+      const mail = await write(subject, text);
       const { owner } = await admit(party, [mail]);
       const work = z
         .object({
@@ -351,7 +358,7 @@ describe("Mail import claim", () => {
         held: work.orderImportHold !== undefined,
       };
     };
-    return { address, claim };
+    return { address, claim, party, own, write };
   }
   const proven = { vendor: "Lumora", held: false };
   const unproven = { vendor: null, held: true };
@@ -392,6 +399,101 @@ describe("Mail import claim", () => {
       expect(await claim("Your Lumora order", "Lamp $15.00")).toEqual(
         proves ? proven : unproven,
       );
+    },
+  );
+
+  it.each([
+    ["fills", "Your Lumora order", "updated"],
+    ["never fills", "Your order", "ORDER_IDENTITY_CANDIDATE"],
+  ])(
+    "%s a booked charge from a contested sender for a mail titled %s",
+    async (_, subject, outcome) => {
+      const { party, own, write } = await contestedSender({
+        own: 9,
+        sister: 1,
+      });
+      const target = await bookedChargeFixture(ctx.db, ctx.actor, {
+        party,
+        vendor: own,
+        amount: 40,
+        date: "2026-09-24",
+      });
+      const mail = await write(
+        subject,
+        "Lamp $30.00\nShade $10.00\nOrder total $40.00",
+      );
+      const imported = memberImport(ctx.db, ctx.actor, {
+        key: "contested",
+        orders: [
+          {
+            stableOrderId: "contested",
+            vendorId: own.shortcode,
+            source: mailSource(mail),
+            extraction: {
+              status: "ready",
+              candidate: {
+                orderId: "SYN-8001",
+                orderedAt: "2026-09-24T18:00:00Z",
+                merchant: "Lumora",
+                currency: "USD",
+                printedGrandTotal: 40,
+                lines: [
+                  { title: "Lamp", amount: 30, lineKind: "principal" },
+                  { title: "Shade", amount: 10, lineKind: "principal" },
+                ],
+                payments: [],
+              },
+            },
+          },
+        ],
+      }).then(
+        ({ committed }) => committed.items[0],
+        ({ reason }: { reason?: string }) => ({ outcome: reason }),
+      );
+      expect(await imported).toMatchObject({
+        outcome,
+        ...(outcome === "updated" && { purchaseId: target.shortcode }),
+      });
+    },
+  );
+
+  it.each([
+    ["Your Lumora order SYN-8002", null],
+    ["Your order SYN-8002", "MAIL_REQUEST_REFUSED"],
+  ])(
+    "answers a Purchase question for a mail titled %s",
+    async (subject, refused) => {
+      const { party, own, write } = await contestedSender({
+        own: 9,
+        sister: 1,
+      });
+      const mail = await write(subject, "Order SYN-8002");
+      const { owner, pi } = await admit(party, [mail]);
+      await claimMailImportWork(ctx.db, owner.id);
+      const asked = resolveMail(
+        ctx.db,
+        {
+          mailboxId,
+          messageId: mail.messageId,
+          checksum: mail.rawChecksum,
+          disposition: {
+            kind: "unresolved",
+            category: "member_decision",
+            question: "purchase_link",
+            waitingOn: {
+              kind: "order",
+              orderId: "SYN-8002",
+              vendorId: own.shortcode,
+            },
+            reason: "Synthetic question.",
+          },
+        },
+        pi,
+      ).then(
+        () => null,
+        ({ reason }: { reason?: string }) => reason,
+      );
+      expect(await asked).toBe(refused);
     },
   );
 

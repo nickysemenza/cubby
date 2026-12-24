@@ -197,7 +197,7 @@ export async function disputedSenderVendor(db: Db, mail: Mail) {
   if (attribution?.state !== "disputed" || !owner || others.length) return null;
   const sellers = await readSenderVendorMails(db, address);
   const all = sellers.reduce((sum, { mails }) => sum + mails, 0);
-  const own = sellers.find(({ vendorId }) => vendorId === owner.id)?.mails ?? 0;
+  const own = sellers.find(({ vendorId }) => vendorId === owner.id)?.mails;
   if (!own || own < all * OWN_MAIL_SHARE) return null;
   const { text, truncated } = readCompleteMail(mail.content);
   if (truncated) return null;
