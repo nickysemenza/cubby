@@ -699,7 +699,7 @@ describe("expense-share-store diff-upsert and hoisted CTE parity", () => {
     const expA = await insertWithShortcode(db, "expense", {
       name: "Synthetic Concurrent Line A",
       date: DATE,
-      cost: moneyToMinor(50),
+      cost: moneyToMinor(40),
       costType: "materials",
       lineKind: "principal",
       future: false,
@@ -707,7 +707,7 @@ describe("expense-share-store diff-upsert and hoisted CTE parity", () => {
     const expB = await insertWithShortcode(db, "expense", {
       name: "Synthetic Concurrent Line B",
       date: DATE,
-      cost: moneyToMinor(50),
+      cost: moneyToMinor(70),
       costType: "materials",
       lineKind: "principal",
       future: false,
@@ -738,8 +738,8 @@ describe("expense-share-store diff-upsert and hoisted CTE parity", () => {
       .where(eq(expenseAttribution.expenseId, expA.id));
 
     // Executing the already-prepared SQL must read dirty state & candidates in the
-    // same MVCC snapshot: expA is household ($50), expB is guest ($0) => net = $50
-    // (never $0 from stale stored guest on expA + live guest on expB, and never $100).
+    // same MVCC snapshot: expA is household ($40), expB is guest ($0) => net = $40
+    // (never $70 from a stale pre-move view, never $0 from double-exclusion, and never $110).
     const whereClause = inArray(expense.id, ids);
     const runSummary = async () => {
       const { summary } = await executeExpenseDerivedBatch(
@@ -761,12 +761,12 @@ describe("expense-share-store diff-upsert and hoisted CTE parity", () => {
       return summary[0]?.net;
     };
 
-    expect(await runSummary()).toBeCloseTo(50, 2);
+    expect(await runSummary()).toBeCloseTo(40, 2);
 
     // Also verify after refreshing ExpenseContribution (stored fast-path).
     await refreshExpenseContributions(db, ids);
     await drainStoredDerived(db);
-    expect(await runSummary()).toBeCloseTo(50, 2);
+    expect(await runSummary()).toBeCloseTo(40, 2);
   });
 
   it("excludes a newly committed first guest party and short-circuits cleanly when zero guest parties exist", async () => {
