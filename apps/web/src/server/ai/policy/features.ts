@@ -539,15 +539,15 @@ export const PRODUCT_GROUP_FEATURE = defineFeature({
   schema: productGroupSplit,
 });
 
-/** Designs 1-8 McMaster-style tables and spec columns for one ProductCategory. */
+/** Designs 1-16 McMaster-style tables and spec columns for one ProductCategory. */
 export const CATALOG_LAYOUT_FEATURE = defineFeature({
   request: catalogLayoutRequest,
   feature: "catalog-layout",
-  promptVersion: "2026-12-24.1",
+  promptVersion: "2026-12-24.2",
   tier: "fast",
   effort: "low",
   cache: true,
-  maxTokens: 8_000,
+  maxTokens: 12_000,
   schema: catalogLayoutOutput,
 });
 
