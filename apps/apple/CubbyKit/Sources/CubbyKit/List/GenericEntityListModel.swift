@@ -59,6 +59,12 @@ public final class GenericEntityListModel {
         case loadingNextPage
     }
 
+    public enum FoldedMembersLoad: Equatable, Sendable {
+        case loading
+        case loaded([EntityRow])
+        case failed(String)
+    }
+
     public let descriptor: EntityDescriptor
     private var coreRows: [EntityRow] = [] {
         didSet { sectionsRevision &+= 1 }
@@ -121,6 +127,10 @@ public final class GenericEntityListModel {
     public internal(set) var expandedNodes: Set<String> = []
     var branches: [String: EntityTreeBranch] = [:]
     var treeGeneration = 0
+    /// Expanded folded Product group leaders (by leader shortcode) and their lazy-loaded members.
+    public private(set) var expandedFoldedGroupIDs: Set<String> = []
+    public private(set) var foldedGroupMembers: [String: FoldedMembersLoad] = [:]
+    private var foldedGroupGeneration = 0
     public private(set) var timeline: EntityTimelineOut?
     public private(set) var timelineError: String?
     public private(set) var isLoadingTimeline = false
@@ -160,6 +170,63 @@ public final class GenericEntityListModel {
     public var nests: Bool {
         source == nil && descriptor.presentation.listTree != nil && nested && !isSearching
             && view != .timeline
+    }
+
+    /// Whether this list opts into server-side Product group folding. Injected sources (pickers,
+    /// photo destination lanes, relation lists), search, and non-table views stay flat.
+    public var foldsProductGroups: Bool {
+        source == nil && descriptor.key == .product && !isSearching && view == .table
+    }
+
+    /// Expands or collapses a folded Product group header row, lazily loading its members under
+    /// the active filters, sort, and membership mode.
+    public func toggleFoldedGroup(leaderID: String) async {
+        if expandedFoldedGroupIDs.remove(leaderID) != nil { return }
+        expandedFoldedGroupIDs.insert(leaderID)
+        if case .loaded = foldedGroupMembers[leaderID] { return }
+        await fetchFoldedGroupMembers(leaderID: leaderID)
+    }
+
+    /// Retries loading a folded Product group whose member read failed.
+    public func retryFoldedGroup(leaderID: String) async {
+        expandedFoldedGroupIDs.insert(leaderID)
+        await fetchFoldedGroupMembers(leaderID: leaderID)
+    }
+
+    /// Loaded member rows for an expanded folded group leader, or empty if closed/loading/failed.
+    public func expandedMembers(for leaderID: String) -> [EntityRow] {
+        guard expandedFoldedGroupIDs.contains(leaderID),
+            case .loaded(let members) = foldedGroupMembers[leaderID]
+        else { return [] }
+        return members
+    }
+
+    private func fetchFoldedGroupMembers(leaderID: String) async {
+        foldedGroupMembers[leaderID] = .loading
+        let generation = foldedGroupGeneration
+        let client = client
+        let descriptor = descriptor
+        let sort = sort
+        let filters = filters
+        let resultMembership = resultMembership
+        do {
+            let result = try await client.list(
+                descriptor, page: 1, pageSize: 100, sort: sort, filters: filters,
+                resultMembership: resultMembership, foldGroupLeaderId: leaderID)
+            guard generation == foldedGroupGeneration else { return }
+            foldedGroupMembers[leaderID] = .loaded(result.items)
+        } catch is CancellationError {
+            // Superseded by a newer query or refresh.
+        } catch {
+            guard generation == foldedGroupGeneration else { return }
+            foldedGroupMembers[leaderID] = .failed(error.userMessage)
+        }
+    }
+
+    private func resetFoldedGroups() {
+        foldedGroupGeneration += 1
+        expandedFoldedGroupIDs = []
+        foldedGroupMembers = [:]
     }
 
     /// Whether the tree folds automatic siblings into batch rows: a declared `list.tree.batch`,
@@ -601,6 +668,7 @@ public final class GenericEntityListModel {
     }
 
     private func refreshQuery() async {
+        resetFoldedGroups()
         meta = nil
         coreRows = rows
         if source == nil {
@@ -730,6 +798,14 @@ public final class GenericEntityListModel {
                 if replacing {
                     memberships = []
                     rootBatches = result.meta.batches ?? []
+                    if foldsProductGroups {
+                        foldedGroupGeneration += 1
+                        let currentFoldedIDs = Set(coreRows.filter { $0.groupFold != nil }.map(\.id))
+                        expandedFoldedGroupIDs.formIntersection(currentFoldedIDs)
+                        foldedGroupMembers = [:]
+                    } else if !expandedFoldedGroupIDs.isEmpty || !foldedGroupMembers.isEmpty {
+                        resetFoldedGroups()
+                    }
                 }
                 memberships.append(
                     contentsOf: (result.meta.memberships ?? []).map { (id: $0.id, path: $0.path) })
@@ -758,6 +834,12 @@ public final class GenericEntityListModel {
                     treeGeneration += 1
                     branches = [:]
                 }
+                if foldsProductGroups, !expandedFoldedGroupIDs.isEmpty {
+                    let leadersToReload = Array(expandedFoldedGroupIDs)
+                    for leaderID in leadersToReload where generation == requestGeneration {
+                        await fetchFoldedGroupMembers(leaderID: leaderID)
+                    }
+                }
             }
         }
         requestTask = task
@@ -774,10 +856,12 @@ public final class GenericEntityListModel {
         let resultMembership = resultMembership
         let dimensions = groupByUnavailableReason == nil ? groupDimensions : []
         let nesting: ListNestingRequest? = nests ? .roots(batches: foldsBatches) : nil
+        let foldGroups = foldsProductGroups
         return { page in
             return try await client.list(
                 descriptor, page: page, pageSize: pageSize, sort: sort, filters: filters,
-                groupBy: dimensions, resultMembership: resultMembership, nesting: nesting)
+                groupBy: dimensions, resultMembership: resultMembership, nesting: nesting,
+                foldGroups: foldGroups)
         }
     }
 
