@@ -1,6 +1,10 @@
 import { auditLogActionSchema } from "@cubby/schemas/audit";
 import { entitySchema } from "@cubby/schemas/entity";
-import type { LedgerPartyId, UserId } from "@cubby/schemas/identifiers";
+import {
+  type LedgerPartyId,
+  parseShortcodeFor,
+  type UserId,
+} from "@cubby/schemas/identifiers";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party-fields";
 import { activitySince, type ActivitySeen } from "@cubby/schemas/observability";
 import { and, eq, sql } from "drizzle-orm";
@@ -27,11 +31,24 @@ const memberFilter = (user: UserId) =>
   );
 export async function activityMember(db: Database, user: UserId) {
   const [row] = await repositoryQueries(db)
-    .select({ id: ledgerParty.id, seen: ledgerParty.activitySeenAt })
+    .select({
+      id: ledgerParty.id,
+      shortcode: ledgerParty.shortcode,
+      seen: ledgerParty.activitySeenAt,
+    })
     .from(ledgerParty)
     .where(memberFilter(user))
     .limit(1);
-  return { id: row?.id ?? null, since: row?.seen?.toISOString() ?? null };
+  return {
+    id: row?.id ?? null,
+    party: row
+      ? {
+          id: row.id,
+          shortcode: parseShortcodeFor("ledgerParty", row.shortcode),
+        }
+      : null,
+    since: row?.seen?.toISOString() ?? null,
+  };
 }
 export async function markActivitySeen(
   db: Database,

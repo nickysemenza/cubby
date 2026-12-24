@@ -46,6 +46,7 @@ import { calDavCollectionSchema } from "./calendar-feed-inspection";
 import { shipmentEstimateBounds } from "./shipment-evidence";
 import { cents, dollars } from "@cubby/schemas/values/money";
 import { epochDayOf } from "@cubby/schemas/values/calendar-layout/days";
+import { ORDER_SCOPES } from "@cubby/schemas/values/filter";
 import { MAX_CALENDAR_RANGE_DAYS } from "@cubby/schemas/values/calendar-layout/period";
 import { dataQuality } from "./data-quality";
 import { money, moneyNullable } from "./money";
@@ -667,6 +668,9 @@ export function matchesCalendarMembers(
 const calendarFilterFields = {
   ...calendarKindFields,
   ...calendarMemberFields,
+  /** Narrows purchases, expenses and shipments only. Omitted is `everyone`;
+   * a member filter replaces it. */
+  orders: z.enum(ORDER_SCOPES).optional(),
   filters: z
     .object({
       meal: z

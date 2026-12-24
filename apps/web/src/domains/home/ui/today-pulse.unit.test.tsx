@@ -79,6 +79,7 @@ const pulseData = (overrides: Partial<PulseData> = {}): PulseData => ({
       statusDay: "2026-11-30",
       outForDelivery: true,
       delayed: false,
+      mine: true,
       etaDate: "2026-12-01",
       etaFrom: null,
       etaWindow: null,

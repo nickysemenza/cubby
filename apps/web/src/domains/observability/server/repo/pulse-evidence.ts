@@ -17,6 +17,8 @@ import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import { purchaseAssociatedEmailsSql } from "~/domains/email/server/repo/email-sql";
+import type { CurrentParty } from "~/domains/ledger-party/server/repo/current-member-party";
+import { isMineSql } from "~/domains/ledger-party/server/repo/record-party";
 import {
   reportRows,
   reportRow,
@@ -185,7 +187,7 @@ function summarizeItems(
 
 export async function readArrivals(
   db: Database,
-  member: LedgerPartyId | null,
+  member: Pick<CurrentParty, "id" | "shortcode"> | null,
   now: Date,
 ) {
   const today = sql`${householdLocalDate(now)}::date`;
@@ -232,18 +234,18 @@ export async function readArrivals(
     LIMIT 50)
     SELECT a.id::text AS "shipmentId",carrier.id::text AS "carrierId",a.shortcode AS "shipmentShortcode",p.shortcode AS "purchaseShortcode",v.name AS "sellerName",a.name AS "shipmentName",
       carrier.name AS carrier,a."trackingNumber" AS "trackingNumber",coalesce(a.status,${event.unknown}) AS status,a."statusDay"::text AS "statusDay",a."outForDelivery",
-      coalesce(a.status=${event.delayed},false) AS delayed,a.eta::text AS "etaDate",
+      coalesce(a.status=${event.delayed},false) AS delayed,${isMineSql("shipment", sql`a.id`, member?.shortcode ?? null)} AS mine,a.eta::text AS "etaDate",
       a."etaCandidates",
       coalesce(box."itemCount",0)::int AS "itemCount",box.items AS "boxItems",coalesce(box.receivable,'[]'::jsonb) AS receivable,
-      jsonb_build_object('hasEmail',coalesce(src.mail,false) OR EXISTS(SELECT FROM (${purchaseAssociatedEmailsSql(sql`p.id`)}) m WHERE m."ledgerPartyId"=${member}::uuid),
-        'hasShop',coalesce(src.shop,false) OR EXISTS(SELECT FROM "ShopOrder" so WHERE so."linkedPurchaseId"=p.id AND so."ledgerPartyId"=${member}::uuid AND so.source<>${shopOrderSource.enum.shipment} AND ${notDeleted("so")}),
+      jsonb_build_object('hasEmail',coalesce(src.mail,false) OR EXISTS(SELECT FROM (${purchaseAssociatedEmailsSql(sql`p.id`)}) m WHERE m."ledgerPartyId"=${member?.id ?? null}::uuid),
+        'hasShop',coalesce(src.shop,false) OR EXISTS(SELECT FROM "ShopOrder" so WHERE so."linkedPurchaseId"=p.id AND so."ledgerPartyId"=${member?.id ?? null}::uuid AND so.source<>${shopOrderSource.enum.shipment} AND ${notDeleted("so")}),
         'hasCharge',EXISTS(SELECT FROM "FinancialTransactionAllocation" fa JOIN "FinancialTransaction" f ON f.id=fa."transactionId" AND ${notDeleted("f")} WHERE fa."purchaseId"=p.id AND ${notDeleted("fa")}),
         'delivered',coalesce(a.status=${event.delivered},false)) AS convergence
     FROM arriving a
     LEFT JOIN LATERAL (
       SELECT
-        bool_or(c."emailId" IS NOT NULL AND mail."ledgerPartyId"=${member}::uuid) AS mail,
-        bool_or(c."shopOrderId" IS NOT NULL AND so."ledgerPartyId"=${member}::uuid) AS shop
+        bool_or(c."emailId" IS NOT NULL AND mail."ledgerPartyId"=${member?.id ?? null}::uuid) AS mail,
+        bool_or(c."shopOrderId" IS NOT NULL AND so."ledgerPartyId"=${member?.id ?? null}::uuid) AS shop
       FROM "ShipmentObservation" o
       JOIN "ShipmentSourceCapture" c ON c.id=o."sourceCaptureId"
       LEFT JOIN "Email" mail ON mail.id=c."emailId" AND ${notDeleted("mail")}
