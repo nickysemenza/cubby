@@ -2267,6 +2267,58 @@ describe("Shipment retained evidence", () => {
     expect(await read()).toMatchObject({ vendorId: null });
   });
 
+  // No format proves this number, so its mail is first keyed with it as an order.
+  it.each([
+    ["Order #SYN-2001 shipped. Tracking number: SYNPARCEL0042", ["SYN-2001"]],
+    [
+      "Order #SYN-2001 and order #SYN-2002 shipped. Tracking number: SYNPARCEL0042",
+      ["SYN-2001", "SYN-2002"],
+    ],
+    // The mail's only number stays.
+    ["Tracking number: SYNPARCEL0042", ["SYNPARCEL0042"]],
+  ])(
+    "keeps a recorded parcel's number out of the orders of: %s",
+    async (bodyText, orderKeys) => {
+      const world = await memberImportWorld(ctx.db, ctx.actor);
+      const checksum = "a".repeat(64);
+      const original = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: world.party.id,
+        messageId: "synthetic-parcel-number",
+        checksum,
+        bodyText,
+      });
+      const keyed = await readEmailMailKeys(ctx.db, original);
+      expect(keyed.orderKeys).toContain("SYNPARCEL0042");
+      const stored = () =>
+        getDb(ctx.db)
+          .select()
+          .from(email)
+          .where(eq(email.orderMailId, original.id))
+          .then(([row]) => row!);
+      const { shipmentIds } = await recordShipmentEvidence(
+        ctx.db,
+        {
+          source: {
+            kind: "email",
+            emailId: parseShortcodeFor("email", (await stored()).shortcode),
+            checksum,
+          },
+          purchaseId: null,
+          shipments: [packet("SYNPARCEL0042")],
+        },
+        ctx.actor,
+      );
+      expect((await stored()).orderKeys).toEqual(orderKeys);
+      const [parcel] = await getDb(ctx.db)
+        .select({ orderId: shipment.orderId })
+        .from(shipment)
+        .where(eq(shipment.shortcode, shipmentIds[0]!));
+      expect(parcel?.orderId).toBe(
+        orderKeys.length === 1 ? orderKeys[0] : null,
+      );
+    },
+  );
+
   it("resolves non-order-sender relay emails via order corroboration and learned mentions", async () => {
     const world = await memberImportWorld(ctx.db, ctx.actor);
     const store = await insertWithShortcode(ctx.db, "vendor", {

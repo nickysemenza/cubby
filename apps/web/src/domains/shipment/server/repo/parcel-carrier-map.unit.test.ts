@@ -30,12 +30,14 @@ it("maps Cubby carrier names to Parcel carrier codes", () => {
   expect(code("GLS")).toBe("gso");
   expect(code("Pitney Bowes")).toBe("pbi");
   expect(code("AliExpress Standard Shipping")).toBe("aliex");
+  expect(code("YANWEN")).toBe("yanwen");
   expect(code("Amazon Shipping")).toBe("swiship");
   expect(code("Amazon Logistics")).toBe("amzlus");
 });
 
 it("falls back to the carrier a tracking number's own format proves", () => {
   expect(code(null, "1Z999AA10123456784")).toBe("ups");
+  expect(code(null, "YWE00000000000001")).toBe("yanwen");
   expect(code("Unknown Courier", "TBA000000000001")).toBe("amzlus");
   expect(code("Some Local Courier")).toBeNull();
   expect(code(null)).toBeNull();

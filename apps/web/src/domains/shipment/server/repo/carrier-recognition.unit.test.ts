@@ -51,6 +51,8 @@ describe("carrierFamilyName", () => {
     ["Uni Express", "UniUni"],
     ["SwiftX", "SwiftX"],
     ["Swift X", "SwiftX"],
+    ["YANWEN", "Yanwen"],
+    ["Yanwen Express", "Yanwen"],
   ])("resolves %s to %s", (name, family) => {
     expect(carrierFamilyName(name)).toBe(family);
   });
@@ -79,6 +81,7 @@ describe("tracking number formats", () => {
     ["UUS0123456789012345", "UniUni"],
     ["GM1234567890123456", "DHL"],
     ["SWX000000000000000001", "SwiftX"],
+    ["YWE00000000000001", "Yanwen"],
   ])("recognizes %s as %s", (number, carrier) => {
     expect(carrierFromNumber(number)).toBe(carrier);
   });

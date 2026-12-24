@@ -232,6 +232,7 @@ const CARRIER_FAMILIES: readonly [NonNullable<Carrier>, RegExp][] = [
   ["Pitney Bowes", /^pitney(?: ?bowes)?(?: |$)/u],
   ["GLS", /^gls(?: |$)/u],
   ["SwiftX", /^swift ?x(?: |$)/u],
+  ["Yanwen", /^yan ?wen(?: |$)/u],
 ];
 // Label wording a table or statement prints before the carrier name.
 const CARRIER_LABEL =

@@ -139,6 +139,16 @@ describe("mail import rule", () => {
     expect(ontrac.orderKeys).not.toContain("D10000000000042");
     expect(
       extractMailKeys({
+        subject: null,
+        text: "Order #SYN-1001 shipped. Tracking number: YWE00000000000001",
+        links: [],
+      }),
+    ).toEqual({
+      orderKeys: ["SYN-1001"],
+      trackingKeys: [{ carrier: "Yanwen", number: "YWE00000000000001" }],
+    });
+    expect(
+      extractMailKeys({
         subject: "Synthetic newsletter",
         text: "Save $24.00 today",
         links: [],

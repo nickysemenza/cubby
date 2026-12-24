@@ -26,6 +26,7 @@ const FAMILY_CODES: Record<CarrierFamily, ParcelCarrierCode | null> = {
   "Pitney Bowes": "pbi",
   "Amazon Shipping": "swiship",
   SwiftX: null,
+  Yanwen: "yanwen",
 };
 
 /** Service wording that picks a sibling Parcel code inside one carrier family. */
