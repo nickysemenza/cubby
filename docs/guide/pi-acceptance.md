@@ -925,6 +925,33 @@ else, and so does a name inside quoted text. Both still need the 9 in 10 share
 and no trace of another store. Another store named only in a picture, a base64
 link or behind a redirect service leaves no trace.
 
+### A subtotal from before a discount · J1, G1
+
+23 December 2026 · Baseline `4304261978`. Some receipts print item prices after a
+discount, and then the subtotal from before it and the discount itself. Pi claimed
+both, was told that the amounts disagree, removed one of them and was refused
+again. The refusal now says in one message what to leave out. The playbook lets Pi
+follow it, and the second reading is treated alike. This needs one discount that is
+exactly the difference, printed only as a saving, with a total that then adds up.
+
+In the subscription replay with a fictional receipt and the server's own check, Pi
+failed 3 of 3 times on the baseline and succeeded with one correction 4 of 4 times
+after the change. Postgres tests cover the second reading and the near misses.
+
+**Proof gap.** The replay has no second reader. No production Run has filled such a
+receipt yet.
+
+### An order that changed before its import · J1, G1
+
+23 December 2026 · Baseline `4304261978`. When the target Purchase changed between
+preparation and commit, the import ended with an untyped error that Pi could not
+act on. The order tool now prepares once more under new IDs and commits that. The
+new preparation passes every check again, so it can also ask. A second change ends
+the attempt. A `refunded` mail that prints what its order bought books no items,
+from any source. Refunds with a negative total and refund dates work as before.
+
+**Proof gap.** Unit and Postgres tests cover this. No production Run has met it yet.
+
 ### A marketplace order that names a shop · J1, G1
 
 23 December 2026 · Baseline `3f8cdef22e`. The order tool and playbook told Pi to
