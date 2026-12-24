@@ -66,7 +66,6 @@ import {
 import { otherMemberPurchaseSql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/repo/order-identity";
 import {
-  bookUnconfirmedOrder,
   readKeyedOrderTargets,
   readSoleOwnOrder,
   ORDER_REVIEW_CANDIDATES_MAX,
@@ -80,7 +79,6 @@ import {
   senderWebsiteVendors,
 } from "~/domains/purchase-money/server/repo/sender-vendors";
 import { senderDoubt } from "~/domains/retailer-capture/server/policy/mail-authentication";
-import { runPassMemberRequested } from "~/domains/run/server/repo/run-execution";
 import { trackingIdentityNumber } from "~/domains/shipment/server/repo/carrier-recognition";
 import { datedDeliveryEstimate } from "~/domains/shipment/server/repo/estimate";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
@@ -88,11 +86,7 @@ import { shipmentIdentityCandidatesSql } from "~/domains/shipment/server/repo/sh
 import { householdLocalDate } from "~/lib/household-date";
 import { senderAddress, senderDomain } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
-import {
-  databaseForTransaction,
-  getDb,
-  withTransaction,
-} from "~/server/db/helpers/core";
+import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   email as emailTable,
@@ -753,49 +747,22 @@ async function linkNoticePurchase(
     mail?: RetainedMail;
   },
 ) {
+  const { prepareMailLink, startNoticeOrder } = await loadMailTool();
   try {
-    const runId = input.actor.runId;
-    if (!runId)
-      throw new Error("A notice Purchase requires its Mail import Run");
-    const { prepareMailLink, resolveMail } = await loadMailTool();
-    const [link, memberRequested] = await Promise.all([
-      prepareMailLink(db, input.ref, input.actor, {
-        rule: true,
-        preloadedMail: input.mail,
-      }),
-      runPassMemberRequested(db, runId),
-    ]);
-    return await withTransaction(db, async (tx) => {
-      const purchaseCode = await bookUnconfirmedOrder(tx, {
+    return Boolean(
+      await startNoticeOrder(db, {
+        ...input,
         ledgerPartyId: input.source.email.ledgerPartyId,
         vendorId: input.senderVendorId,
-        orderKey: input.orderKey,
-        day: input.day,
-        actor: input.actor,
-        memberRequested,
-      });
-      if (!purchaseCode) return false;
-      const purchaseId = parseShortcodeFor("purchase", purchaseCode);
-      await resolveMail(
-        databaseForTransaction(tx),
-        {
-          ...input.ref,
-          disposition: {
-            kind: "linked",
-            purchaseIds: [purchaseId],
-            event: input.event,
-            shipments: noticeShipments({ ...input, purchaseId }),
-          },
-        },
-        input.actor,
-        undefined,
-        undefined,
-        { revision: MAIL_IMPORT_RULE_REVISION, link },
-      );
-      return true;
-    });
+        link: await prepareMailLink(db, input.ref, input.actor, {
+          rule: true,
+          preloadedMail: input.mail,
+        }),
+        shipments: (purchaseId) => noticeShipments({ ...input, purchaseId }),
+      }),
+    );
   } catch (error) {
-    // SILENT: a refused link rolls back the empty Purchase and leaves the Email to the coordinator.
+    // SILENT: a refused preparation leaves the Email to the coordinator.
     if (error instanceof AppError) return false;
     throw error;
   }

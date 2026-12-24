@@ -703,7 +703,7 @@ An order whose source prints its total and item names but no item prices. It boo
 _Avoid_: partial import, missing prices
 
 **Waiting for order details**:
-An empty Purchase a shipping or delivery notice created from the Vendor order number it prints. It carries no money and puts nothing in the Work queue; it exists so the notice and its Shipment have a record to attach to, and the order's confirmation itemizes this same Purchase when it arrives.
+An empty Purchase that a confirmation without a total, or a shipping or delivery notice, created from the Vendor order number it prints. It carries no money and puts nothing in the Work queue; it exists so the mail and its Shipment have a record to attach to, and later order details itemize this same Purchase. Once deleted, no later notice creates it again.
 _Avoid_: placeholder purchase, provisional order
 
 **Contribution position**:

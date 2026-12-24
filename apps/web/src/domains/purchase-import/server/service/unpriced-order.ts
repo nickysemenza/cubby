@@ -1,0 +1,77 @@
+import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
+import {
+  bareWord,
+  printedNumbers,
+} from "~/domains/purchase-import/server/policy/mail-order-proof";
+import { readCompleteMail } from "~/domains/purchase-import/server/repo/gmail/read-content";
+import { readEmailMailKeys } from "~/domains/purchase-import/server/repo/mail-rule-evidence";
+import { mailLifecycleEvent } from "~/domains/purchase-import/server/service/mail-import-rule";
+import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
+import { readKeyedOrderTargets } from "~/domains/purchase-money/server/repo/order-purchase-review";
+import { mailProofVendor } from "~/domains/purchase-money/server/repo/sender-vendors";
+import { senderDoubt } from "~/domains/retailer-capture/server/policy/mail-authentication";
+import { contradictsTotal } from "~/domains/retailer-capture/server/policy/printed-order";
+import { isCarrierVendor } from "~/domains/shipment/server/repo/shipment-vendor";
+import { householdLocalDate } from "~/lib/household-date";
+import type { Database } from "~/server/db";
+
+/** A package that is not this member's own new order, whatever its subject says. */
+const NOT_THEIR_ORDER =
+  /\b(?:sent you (?:a|this) gift|you(?:'ve| have)? (?:received|got) a gift|(?:a|your) gift (?:from|is|has)|gift order|replacement (?:order|item|shipment|for|is|has)|(?:print|download|purchased|bought) (?:\w+ ){0,3}label)\b/u;
+
+/**
+ * The order a confirmation, shipping or delivery mail proves by itself without
+ * its total: its store verifiably sent it, it prints one order number, and no
+ * Purchase has that number or another number it prints. Otherwise null.
+ */
+export async function readUnpricedOrder(
+  db: Database,
+  mail: RetainedMail,
+  awaited: { orderId: string; vendorId?: string | null } | null,
+) {
+  const { text, truncated } = readCompleteMail(mail.content);
+  const words = `${mail.subject ?? ""}\n${text}`;
+  if (
+    truncated ||
+    !mail.receivedAt ||
+    NOT_THEIR_ORDER.test(words.toLowerCase().replaceAll("’", "'")) ||
+    // Any total it labels: then the mail is an order to import.
+    contradictsTotal(text, -1) ||
+    senderDoubt(mail, text, true)
+  )
+    return null;
+  const [proof, { orderKeys }] = await Promise.all([
+    mailProofVendor(db, mail),
+    readEmailMailKeys(db, mail),
+  ]);
+  const [orderKey, ...others] = orderKeys;
+  // Its number can stand inside the words: "Your order 1001 is confirmed".
+  const subject = (mail.subject ?? "")
+    .split(/\s+/u)
+    .filter((word) => normalizeOrderKey(bareWord(word)) !== orderKey);
+  const event = mailLifecycleEvent(subject.join(" "), text);
+  if (
+    !event ||
+    !proof ||
+    !orderKey ||
+    others.length ||
+    (awaited &&
+      (normalizeOrderKey(awaited.orderId) !== orderKey ||
+        (awaited.vendorId ?? proof.vendor.shortcode) !==
+          proof.vendor.shortcode)) ||
+    (await isCarrierVendor(db, proof.vendor)) ||
+    (
+      await readKeyedOrderTargets(db, {
+        ledgerPartyId: mail.ledgerPartyId,
+        orderKeys: [orderKey, ...printedNumbers(words)],
+      })
+    ).length
+  )
+    return null;
+  return {
+    vendorId: proof.vendor.id,
+    orderKey,
+    day: householdLocalDate(mail.receivedAt),
+    event,
+  };
+}

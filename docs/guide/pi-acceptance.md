@@ -253,6 +253,12 @@ that Email, and commit refuses it. In a Luna replay before this offer, Pi left
 such an Email unresolved after several refused calls. No replay has run since;
 tests cover the offer, its refusals and the write check.
 
+**Orders without a total.** When Pi leaves a proven confirmation, shipping or
+delivery Email as an Evidence wait for its order, Cubby starts that order's empty
+Purchase and answers `completed`. Pi's instructions for the wait are the same. No
+replay has run with this answer; tests cover the refusals, the later charge and
+the undo.
+
 **Known limit.** The cited number must be a whole word of the visible body.
 Cubby cannot tell an order number from an item number, or from a tracking number
 it has not stored. When the Email has no indexed number, such a wrong number or

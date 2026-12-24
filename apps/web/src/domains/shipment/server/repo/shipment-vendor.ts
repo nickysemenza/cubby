@@ -1,3 +1,4 @@
+import type { VendorId } from "@cubby/schemas/identifiers";
 import type { ShipmentEvidenceSource } from "@cubby/schemas/shipment-evidence";
 import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
 import {
@@ -11,6 +12,7 @@ import {
 import { sql, type SQL } from "drizzle-orm";
 
 import { acceptedOrderPurchasesSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
+import { carrierFamilyName } from "~/domains/shipment/server/repo/carrier-recognition";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { DERIVED_BROAD_ENTITY_ID } from "~/server/db/derived-write-schema";
 import { unwrapDb } from "~/server/db/helpers/core";
@@ -1097,3 +1099,16 @@ export const shipmentSellerSink = derivedSink({
     await refreshShipmentSellers(tx, ids);
   },
 });
+
+/** Whether a Vendor writes about packages it carries, not orders placed with it. */
+export async function isCarrierVendor(
+  db: Database,
+  vendor: { id: VendorId; name: string },
+) {
+  if (carrierFamilyName(vendor.name)) return true;
+  const { rows } = await unwrapDb(db).execute<Record<string, unknown>>(sql`
+    SELECT 1 FROM "Shipment" s WHERE s."carrierId" = ${vendor.id} AND ${notDeleted("s")}
+      AND NOT EXISTS (SELECT 1 FROM "Purchase" p WHERE p."vendorId" = ${vendor.id} AND ${notDeleted("p")})
+    LIMIT 1`);
+  return rows.length > 0;
+}

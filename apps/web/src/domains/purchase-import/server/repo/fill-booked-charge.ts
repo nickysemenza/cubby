@@ -114,16 +114,37 @@ export async function mailFillsBooked(
   );
 }
 
+/** The booked charges near a mail that its member did not decide on yet. */
+export async function undecidedCharges(
+  tx: Database,
+  mail: RetainedMailRow,
+  vendorId: VendorId,
+) {
+  const charges = (
+    await readOrderReviewCandidates(tx, { ...mail, vendorId })
+  ).filter(({ basis }) => basis === "statement_lump");
+  if (!charges.length) return [];
+  const decided = emailLinkDecisionsReadForEmail(sql`${mail.emailId}::uuid`);
+  const choices = await repositoryQueries(tx)
+    .select({ code: purchase.shortcode })
+    .from(decided)
+    .innerJoin(purchase, eq(purchase.id, decided.purchaseId))
+    .where(and(eq(decided.active, true), eq(decided.authority, "member")));
+  return charges.filter(({ id }) => !choices.some(({ code }) => code === id));
+}
+
 /**
  * The booked charges to ask a member about: each of the mail's proven Vendor,
- * within 14 days, for an amount it prints, that they did not decide on yet. An
- * answer only links, so also a charge that someone edited, which no order
- * fills. The fill still needs `mailFillsBooked`.
+ * within 14 days, for an amount it prints, that they did not decide on yet. A
+ * mail that names an order without its total asks about the only charge near
+ * it. An answer only links, so also a charge that someone edited, which no
+ * order fills. The fill still needs `mailFillsBooked`.
  */
 export async function chargesToOffer(
   tx: Database,
   found: RetainedMailRow,
   readOriginal: () => Promise<RetainedMail>,
+  unpriced: boolean,
 ): Promise<PurchaseId[]> {
   if (!found.receivedAt) return [];
   // An address alone proves most Vendors; only a contested one needs the text.
@@ -134,20 +155,16 @@ export async function chargesToOffer(
     vendorId = (await mailProofVendor(tx, mail))?.vendor.id;
   }
   if (!vendorId) return [];
-  const charges = (
-    await readOrderReviewCandidates(tx, { ...found, vendorId })
-  ).filter(({ basis }) => basis === "statement_lump");
+  const charges = await undecidedCharges(tx, found, vendorId);
   if (!charges.length) return [];
   const original = mail ?? (await readOriginal());
   const printed = printedAmounts(readCompleteMail(original.content).text);
-  const decided = emailLinkDecisionsReadForEmail(sql`${found.emailId}::uuid`);
-  const choices = await repositoryQueries(tx)
-    .select({ id: decided.purchaseId })
-    .from(decided)
-    .where(and(eq(decided.active, true), eq(decided.authority, "member")));
   const fits = await Promise.all(
     charges.flatMap(({ amount, date, id }) =>
-      amount && date && printed.has(Math.round(amount * 100))
+      amount &&
+      date &&
+      (printed.has(Math.round(amount * 100)) ||
+        (unpriced && charges.length === 1))
         ? fittingCharge(tx, {
             mail: original,
             vendorId,
@@ -161,9 +178,7 @@ export async function chargesToOffer(
         : [],
     ),
   );
-  return fits.flatMap((id) =>
-    id && !choices.some((choice) => choice.id === id) ? [id] : [],
-  );
+  return fits.flatMap((id) => id ?? []);
 }
 
 /** What review chose for the mail order whose evidence stands at `at`. */

@@ -18,6 +18,7 @@ import {
   type PurchaseId,
   type RunId,
   runShortcode,
+  type ShortcodeFor,
   type UserId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
@@ -87,7 +88,10 @@ import {
   type RetainedMail,
 } from "~/domains/mail/server/repo/retained-mail";
 import { controlledMailScopeForRun } from "~/domains/purchase-import/server/repo/controlled-mail-import";
-import { chargesToOffer } from "~/domains/purchase-import/server/repo/fill-booked-charge";
+import {
+  chargesToOffer,
+  undecidedCharges,
+} from "~/domains/purchase-import/server/repo/fill-booked-charge";
 import { GmailApiError } from "~/domains/purchase-import/server/repo/gmail/types";
 import { openMailSearchDefect } from "~/domains/purchase-import/server/repo/gmail/vendor-mail-scope";
 import { loadImportScope } from "~/domains/purchase-import/server/repo/import-scope";
@@ -99,6 +103,8 @@ import {
 } from "~/domains/purchase-import/server/repo/mail-run-membership";
 import { readPurchaserGroup } from "~/domains/purchase-import/server/repo/purchaser-evidence";
 import { learnAcceptedSender } from "~/domains/purchase-import/server/repo/sender-attribution";
+import { MAIL_IMPORT_RULE_REVISION } from "~/domains/purchase-import/server/service/mail-import-rule";
+import { readUnpricedOrder } from "~/domains/purchase-import/server/service/unpriced-order";
 import {
   normalizeOrderKey,
   ORDER_ID_REUSE_DAYS,
@@ -122,7 +128,10 @@ import {
 } from "~/domains/purchase-money/server/repo/mail-outcome";
 import { appendOrderEvidence } from "~/domains/purchase-money/server/repo/order-evidence";
 import { findVendorOrderOwner } from "~/domains/purchase-money/server/repo/order-identity";
-import { lockOrderLinkTargets } from "~/domains/purchase-money/server/repo/order-purchase-review";
+import {
+  bookUnconfirmedOrder,
+  lockOrderLinkTargets,
+} from "~/domains/purchase-money/server/repo/order-purchase-review";
 import {
   admitBankPaymentNotice,
   previewBankPaymentNotice,
@@ -187,7 +196,7 @@ import {
   shipmentObservationCapture,
   shipmentSourceCapture,
 } from "~/server/db/schema";
-import { createAppError } from "~/server/errors/app-error";
+import { AppError, createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { memoryCheckpoint } from "~/server/observability/isolate-activity";
 import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
@@ -2702,6 +2711,7 @@ async function answerableCharges(
   db: Database,
   { mailboxId, messageId, checksum, disposition }: MailResolveInput,
   actor: ActorContext,
+  unpriced: boolean,
 ): Promise<PurchaseId[] | null> {
   if (
     disposition.kind !== "unresolved" ||
@@ -2715,8 +2725,100 @@ async function answerableCharges(
     ? await readRetainedMailRows(db, { ledgerPartyIds, mailboxId, messageId })
     : [];
   return mail?.rawChecksum === checksum
-    ? chargesToOffer(db, mail, () => hydrateRetainedMailRow(mail))
+    ? chargesToOffer(db, mail, () => hydrateRetainedMailRow(mail), unpriced)
     : null;
+}
+
+/** Before the money lock: the order a Run's Email may start although it says
+ * too little to import, with what its link needs; null when it proves none. */
+async function prepareUnpricedOrder(
+  db: Database,
+  input: MailResolveInput,
+  actor: ActorContext,
+) {
+  const { disposition } = input;
+  if (
+    disposition.kind !== "unresolved" ||
+    disposition.category !== "missing_evidence" ||
+    disposition.question === "purchaser" ||
+    (disposition.waitingOn && disposition.waitingOn.kind !== "order") ||
+    boundTransaction(db) ||
+    !(await mailImportRun(db, actor.runId))
+  )
+    return null;
+  const [mail] = await readRetainedMail(db, {
+    ledgerPartyIds: await memberPartyIds(db, actor.userId),
+    mailboxId: input.mailboxId,
+    messageId: input.messageId,
+  });
+  if (mail?.rawChecksum !== input.checksum) return null;
+  const order = await readUnpricedOrder(
+    db,
+    mail,
+    disposition.waitingOn ?? null,
+  );
+  return (
+    order && {
+      ...order,
+      link: await prepareMailLink(db, input, actor, {
+        rule: true,
+        preloadedMail: mail,
+      }),
+    }
+  );
+}
+
+/**
+ * Create the empty Purchase a notice's order number names and link the notice,
+ * with any packages it proves, in one transaction, so a refused link leaves no
+ * Purchase behind. Null when it creates none.
+ */
+export async function startNoticeOrder(
+  db: Database,
+  input: {
+    ref: MailMessageRef & { checksum: string };
+    ledgerPartyId: LedgerPartyId;
+    vendorId: VendorId;
+    orderKey: string;
+    day: string;
+    event: "confirmation" | "shipped" | "delivered";
+    link: Awaited<ReturnType<typeof prepareMailLink>>;
+    actor: ActorContext;
+    shipments?: (
+      purchaseId: ShortcodeFor<"purchase">,
+    ) => Extract<
+      MailResolveInput["disposition"],
+      { kind: "linked" }
+    >["shipments"];
+  },
+): Promise<ShortcodeFor<"purchase"> | null> {
+  try {
+    return await withTransaction(db, async (tx) => {
+      const purchaseId = await bookUnconfirmedOrder(tx, input);
+      if (!purchaseId) return null;
+      await resolveMail(
+        databaseForTransaction(tx),
+        {
+          ...input.ref,
+          disposition: {
+            kind: "linked",
+            purchaseIds: [purchaseId],
+            event: input.event,
+            shipments: input.shipments?.(purchaseId),
+          },
+        },
+        input.actor,
+        undefined,
+        undefined,
+        { revision: MAIL_IMPORT_RULE_REVISION, link: input.link },
+      );
+      return purchaseId;
+    });
+  } catch (error) {
+    // SILENT: a refused link rolls back the empty Purchase; the Email stays open.
+    if (error instanceof AppError) return null;
+    throw error;
+  }
 }
 
 /** An Email whose member chose its charge, but that says too little to fill it,
@@ -2748,6 +2850,31 @@ async function settleOnChosenCharge(
     actor,
   );
   return true;
+}
+
+/** The Purchases an Email that stays without its items still settles on: none
+ * named for a charge its member chose, or the order it starts. Null: it waits. */
+async function settleWithoutItems(
+  db: Database,
+  settling: Parameters<typeof settleOnChosenCharge>[1],
+  offers: readonly PurchaseId[] | null,
+  unpriced: Awaited<ReturnType<typeof prepareUnpricedOrder>>,
+  input: { ref: MailMessageRef & { checksum: string }; reason: string },
+  actor: ActorContext,
+): Promise<ShortcodeFor<"purchase">[] | null> {
+  if (await settleOnChosenCharge(db, settling, offers, input.reason, actor))
+    return [];
+  const { mail } = settling;
+  // A booked charge near the mail may already be this order.
+  if (!unpriced || (await undecidedCharges(db, mail, unpriced.vendorId)).length)
+    return null;
+  const started = await startNoticeOrder(db, {
+    ...unpriced,
+    ref: input.ref,
+    ledgerPartyId: mail.ledgerPartyId,
+    actor,
+  });
+  return started && [started];
 }
 
 async function preloadShipmentResolveMail(
@@ -2973,16 +3100,15 @@ export async function resolveMail(
     actor,
     rule?.mail,
   );
-  const offers = await answerableCharges(db, input, actor);
+  const unpriced = await prepareUnpricedOrder(db, input, actor);
+  const offers = await answerableCharges(db, input, actor, unpriced !== null);
   const hasOffers = Boolean(offers?.length);
   const needsRetainedContent =
     disposition.kind === "linked" || disposition.kind === "shipment";
-  const preflightScopes = await preflightResolveMailScopes(
-    db,
-    input,
-    actor,
-    admissions.length,
-  );
+  // Creating an order takes the exclusive money lock.
+  const preflightScopes = unpriced
+    ? null
+    : await preflightResolveMailScopes(db, input, actor, admissions.length);
   const writeResolution = async (
     tdb: Database,
     receipt: { id: RunId; purpose: string } | null,
@@ -3317,16 +3443,16 @@ export async function resolveMail(
       });
     if (disposition.kind === "unresolved") {
       const settling = { mail, importRunId, ...receiptMetadata };
-      if (
-        await settleOnChosenCharge(
-          tdb,
-          settling,
-          offers,
-          disposition.reason,
-          actor,
-        )
-      )
-        return { mail, purchaseIds: [], status: "completed" as const };
+      const purchaseIds = await settleWithoutItems(
+        tdb,
+        settling,
+        offers,
+        unpriced,
+        { ref: input, reason: disposition.reason },
+        actor,
+      );
+      if (purchaseIds)
+        return { mail, purchaseIds, status: "completed" as const };
       if (disposition.question === "purchase_link" && !hasOffers)
         await assertPurchaseLinkWait(tdb, {
           emailId: mail.emailId,
