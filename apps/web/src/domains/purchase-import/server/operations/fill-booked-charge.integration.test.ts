@@ -2537,11 +2537,56 @@ describe("an order mail whose charge is already booked", () => {
         await emailReviewReport(ctx.db, row.shortcode, null, ctx.actor),
       );
       expect(report).toContain(`distinct:${row.shortcode}:${target.shortcode}`);
-      await answer(order, target, "distinct", 0);
-      await order.readmit();
+      await answer(order, target, "distinct");
       expect(
         await order.prepare("-2").then(() => order.commit("-2")),
       ).toMatchObject({ outcome: "created" });
+    });
+
+    it.each([
+      ["linked", false, "updated"],
+      ["linked", true, "updated"],
+      ["distinct", true, "created"],
+    ] as const)(
+      "and %s after Dismiss reads the mail once (read in between: %s)",
+      async (choice, isRead, outcome) => {
+        const w = await world();
+        const [target, other] = [await w.charge(), await w.charge({}, 41)];
+        const order = await w.mail("order");
+        await order.leaveOpen();
+        await answer(order, target, "dismissed", 0);
+        if (isRead) {
+          await order.readmit();
+          await order.leaveOpen("missing_evidence");
+        }
+        await answer(order, target, choice);
+        expect(
+          await order.prepare("-2").then(() => order.commit("-2")),
+        ).toMatchObject({ outcome });
+        const { purchases } = await w.books();
+        expect(purchases.find(({ id }) => id === other.id)).toMatchObject({
+          orderId: null,
+        });
+      },
+    );
+
+    it("and each distinct in place of a Dismiss reads the mail", async () => {
+      const w = await world();
+      const [first, second] = [await w.charge(), await w.charge()];
+      const order = await w.mail("order");
+      await order.leaveOpen();
+      await answer(order, first, "dismissed", 0);
+      await answer(order, second, "dismissed", 0);
+      await answer(order, first, "distinct");
+      // The other charge still held the import back.
+      await expect(order.prepare("-2")).rejects.toMatchObject(asks);
+      await order.leaveOpen("missing_evidence");
+      await answer(order, second, "distinct");
+      expect(
+        await order.prepare("-3").then(() => order.commit("-3")),
+      ).toMatchObject({ outcome: "created" });
+      // Nothing is asked now, so the same press again reads nothing.
+      await answer(order, second, "distinct", 0);
     });
   });
 
