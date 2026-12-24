@@ -240,14 +240,15 @@ jobs:
     needs: wasm
     if: ${{ !cancelled() && (needs.wasm.result == 'success' || needs.wasm.result == 'skipped') }}
     permissions: *cache-writer
-    name: Vitest (${{ matrix.shard == 'browser' && 'browser' || format('{0}/4', matrix.shard) }})
+    name: Vitest (${{ (matrix.shard == 'node' || matrix.shard == 'ui' || matrix.shard == 'browser') && matrix.shard || format('{0}/4', matrix.shard) }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        # Four integration shards. `browser` runs every other project.
-        shard: [1, 2, 3, 4, browser]
+        # Four integration shards plus three parallel non-integration lanes
+        # (`node`: unit/mcp-contract/scripts/packages, `ui`: jsdom, `browser`: workers/capability).
+        shard: [1, 2, 3, 4, node, ui, browser]
     env: &test-env
       VP_REMOTE_CACHE: *publish-cache
       NODE_OPTIONS: "--max-old-space-size=4096"
@@ -257,6 +258,8 @@ jobs:
       - id: setup
         uses: ./.github/actions/setup-node-with-deps
         with:
+          # Only `node` runs repo-wide `scripts` tests that touch other workspaces.
+          workspace-filter: ${{ matrix.shard != 'node' && 'cubby @cubby/web...' || '' }}
           wasm: toolchain
       - name: Setup Chromium
         if: matrix.shard == 'browser'
@@ -268,8 +271,8 @@ jobs:
       - name: Run Vitest shard
         env:
           VP_REMOTE_CACHE: ${{ inputs.fresh-tests && 'off' || env.VP_REMOTE_CACHE }}
-          CUBBY_VITEST_SHARD: ${{ matrix.shard != 'browser' && format('{0}/4', matrix.shard) || '' }}
-        run: pnpm exec vp run vitest-${{ matrix.shard == 'browser' && 'browser' || 'integration' }}
+          CUBBY_VITEST_SHARD: ${{ (matrix.shard != 'node' && matrix.shard != 'ui' && matrix.shard != 'browser') && format('{0}/4', matrix.shard) || '' }}
+        run: pnpm exec vp run vitest-${{ (matrix.shard == 'node' || matrix.shard == 'ui' || matrix.shard == 'browser') && matrix.shard || 'integration' }}
       - name: Upload Vitest failure diagnostics
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
