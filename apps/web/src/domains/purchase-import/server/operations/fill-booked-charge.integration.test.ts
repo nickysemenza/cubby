@@ -9,6 +9,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import {
   parseEntityId,
   parseShortcodeFor,
+  type PurchaseId,
   type RunId,
 } from "@cubby/schemas/identifiers";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
@@ -112,7 +113,7 @@ describe("an order mail whose charge is already booked", () => {
       }: {
         order?: Partial<ExtractedOrderCandidate>;
         text?: string;
-        openTotal?: boolean;
+        openTotal?: boolean | "unpriced_itemization";
         sender?: string;
         subject?: string;
         distinct?: () => Parameters<
@@ -193,7 +194,7 @@ describe("an order mail whose charge is already booked", () => {
                 extraction: openTotal
                   ? {
                       status: "needs_review",
-                      reason: "open_total",
+                      reason: openTotal === true ? "open_total" : openTotal,
                       detail: "Synthetic items leave part of the total open.",
                       candidate,
                     }
@@ -737,6 +738,84 @@ describe("an order mail whose charge is already booked", () => {
     },
   );
 
+  it.each([
+    ["agent", asks.reason],
+    ["heuristic", asks.reason],
+    ["member", null],
+  ] as const)(
+    "takes a link by the %s for one of two equal charges as the member's word or not",
+    async (proposedBy, refused) => {
+      const w = await world();
+      const [first] = [await w.charge(), await w.charge()];
+      const order = await w.mail("order", {
+        member: true,
+        order: { orderId: null },
+      });
+      await decide(order, first, "linked", proposedBy);
+      const reason = await order.send().then(
+        (sent) => (sent?.outcome === "updated" ? null : sent),
+        (error: { reason?: string }) => error.reason,
+      );
+      expect(reason).toBe(refused);
+    },
+  );
+
+  it.each([
+    ["open_total", true, 30],
+    ["unpriced_itemization", "unpriced_itemization", null],
+  ] as const)(
+    "imports %s onto a Purchase recorded by hand without a payment",
+    async (_, openTotal, amount) => {
+      const w = await world();
+      const target = await w.charge();
+      await getDb(ctx.db).delete(financialTransactionAllocation);
+      const order = await w.mail("order", {
+        target,
+        member: true,
+        openTotal,
+        order: {
+          lines: [
+            { title: "Workshop admission", amount, lineKind: "principal" },
+          ],
+        },
+        text: "Workshop admission\nOrder total $40.00",
+      });
+      expect(await order.send()).toMatchObject({
+        purchaseId: target.shortcode,
+      });
+    },
+  );
+
+  it.each([null, 40])(
+    "takes a refund that prints only its sum, after an order of %s",
+    async (bought) => {
+      const w = await world();
+      if (bought) {
+        await w.charge();
+        await (await w.mail("order")).send();
+      }
+      const refund = await w.mail("refund", {
+        openTotal: "unpriced_itemization",
+        order: {
+          sourceEvent: "refunded",
+          printedGrandTotal: -10,
+          lines: [
+            { title: "Workshop kit", amount: null, lineKind: "principal" },
+          ],
+        },
+        text: "Workshop kit\nRefund total -$10.00",
+      });
+      const before = (await w.books()).expenses.map(({ id }) => id);
+      await refund.send();
+      const added = (await w.books()).expenses.filter(
+        ({ id }) => !before.includes(id),
+      );
+      expect(added.map(({ cost }) => cost ?? 0n).every((c) => c <= 0n)).toBe(
+        true,
+      );
+    },
+  );
+
   it("asks at commit about a charge only settlement matched", async () => {
     const w = await world();
     // Booked on the day the order says it was paid, far from order and mail.
@@ -1275,28 +1354,38 @@ describe("an order mail whose charge is already booked", () => {
     expect(await w.books()).toEqual(before);
   });
 
-  it("never fills a charge a member refused for this mail", async () => {
-    const w = await world();
-    const target = await w.charge();
-    const before = await w.books();
-    const order = await w.mail("order");
+  /** A decision that this mail belongs, or not, to that Purchase. */
+  const decide = async (
+    order: Awaited<ReturnType<World["mail"]>>,
+    target: { id: PurchaseId },
+    choice: "linked" | "dismissed",
+    proposedBy: "member" | "agent" | "heuristic",
+  ) => {
     const [event] = await getDb(ctx.db)
       .insert(orderMailEvent)
       .values({
         orderMailId: order.retained.id,
         event: "placed",
         orderId: null,
-        sourceKey: "synthetic-refused",
+        sourceKey: "synthetic-decided",
       })
       .returning();
     await seedEmailLinkDecision(ctx.db, {
       eventId: event!.id,
       purchaseId: target.id,
-      decision: "dismissed",
+      decision: choice,
       evidenceChecksum: order.retained.rawChecksum,
       decidedByUserId: ctx.actor.userId,
-      proposedBy: "member",
+      proposedBy,
     });
+  };
+
+  it("never fills a charge a member refused for this mail", async () => {
+    const w = await world();
+    const target = await w.charge();
+    const before = await w.books();
+    const order = await w.mail("order");
+    await decide(order, target, "dismissed", "member");
     await expect(order.send()).rejects.toMatchObject(asks);
     expect(await w.books()).toEqual(before);
   });
