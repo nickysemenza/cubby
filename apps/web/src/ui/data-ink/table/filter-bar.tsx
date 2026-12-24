@@ -142,6 +142,21 @@ function filterSummary(
 }
 
 /**
+ * One side's values as a count, for when there are too many to name. No value
+ * is a predicate, not a pick, so one picked value beside it is still named.
+ */
+function sideCount(filter: Filter | undefined, side: FilterSide) {
+  const values = sideValues(filter?.values ?? [], side);
+  if (side === "isNot")
+    return { count: values.length, text: `${values.length} excluded` };
+  const count = values.filter((value) => value !== FILTER_NONE).length;
+  return {
+    count,
+    text: `${count} selected${count < values.length ? " or no value" : ""}`,
+  };
+}
+
+/**
  * A chip's operator between its field and values: "is any of" for several
  * picked values, "contains" for text. Bounds and the Any/No value
  * predicates already read as a phrase, so they take none.
@@ -1031,13 +1046,13 @@ function PanelRow({
 }) {
   const label = labelOf(field);
   const summary = filterSummary(field, filter);
-  const multiple = field.type === "multiselect" && filter;
-  const included = multiple ? sideValues(multiple.values, "is").length : 0;
-  const excluded = multiple ? sideValues(multiple.values, "isNot").length : 0;
+  const multiple = field.type === "multiselect" ? filter : undefined;
+  const sides = [sideCount(multiple, "is"), sideCount(multiple, "isNot")];
   const compact =
-    included + excluded > 1
-      ? [included && `${included} selected`, excluded && `${excluded} excluded`]
-          .filter(Boolean)
+    sides.reduce((total, { count }) => total + count, 0) > 1
+      ? sides
+          .filter(({ count }) => count > 0)
+          .map(({ text }) => text)
           .join(" · ")
       : summary;
   const triState = isTriState(field);
@@ -1293,13 +1308,10 @@ function FilterChip({
 }) {
   const label = labelOf(field);
   const summary = filterSummary(field, filter, side);
-  const count =
-    field.type === "multiselect"
-      ? sideValues(filter?.values ?? [], side).length
-      : 0;
+  const { count, text } = sideCount(filter, side);
   const values =
-    count > 1
-      ? `${count} ${side === "isNot" ? "excluded" : "selected"}`
+    field.type === "multiselect" && count > 1
+      ? text
       : filterSummary(field, filter, side, ", ");
   const operator = chipOperator(field, filter, side);
   const name = summary ? `${label}: ${summary}` : label;

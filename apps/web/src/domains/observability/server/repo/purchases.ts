@@ -76,9 +76,9 @@ export async function readRecovery(db: Database) {
  WHERE ${notDeleted("t")} AND t.kind=${financialTransactionKind.enum.purchase} AND t.status NOT IN (${financialTransactionStatus.enum.void},${financialTransactionStatus.enum.expected})
  AND NOT EXISTS(SELECT FROM "FinancialTransactionAllocation" a WHERE a."transactionId"=t.id AND ${notDeleted("a")}))
  SELECT ${recovery.kind.enum.unallocated_charge}::text AS kind,coalesce(v.name,c.merchant) AS "vendorName",v.shortcode AS "vendorShortcode",count(*)::int AS "orderCount",sum(abs(c.amount))::float8 AS "totalCents",
- ${recovery.effort.enum.medium}::text AS effort,${"Review charges"}::text AS "actionLabel",${"/financial-transactions"}::text AS "targetLink" FROM charges c
+ ${recovery.effort.enum.medium}::text AS effort,${"Review charges"}::text AS "actionLabel",${"/financial-transactions?filters=none"}::text AS "targetLink" FROM charges c
  LEFT JOIN LATERAL (SELECT min(name) AS name,min(shortcode) AS shortcode FROM "Vendor" WHERE ${notDeleted("Vendor")} AND lower(name)=lower(c.merchant) HAVING count(*)=1) v ON true WHERE c.merchant IS NOT NULL GROUP BY 2,3
- UNION ALL SELECT ${recovery.kind.enum.shop_email_lead},coalesce(v.name,s."sellerName",${"Unknown seller"}),v.shortcode,count(*)::int,coalesce(sum(abs(s."totalMinor")) FILTER (WHERE upper(s.currency)=${"USD"}),0)::float8,${recovery.effort.enum.low},${"Review Shop orders"},${"/shop-orders"}
+ UNION ALL SELECT ${recovery.kind.enum.shop_email_lead},coalesce(v.name,s."sellerName",${"Unknown seller"}),v.shortcode,count(*)::int,coalesce(sum(abs(s."totalMinor")) FILTER (WHERE upper(s.currency)=${"USD"}),0)::float8,${recovery.effort.enum.low},${"Review Shop orders"},${"/shop-orders?filters=none"}
  FROM "ShopOrder" s LEFT JOIN "Vendor" v ON v.id=s."vendorId" AND ${notDeleted("v")} WHERE ${notDeleted("s")} AND s.source=${shopOrderSource.enum.email} AND s."linkedPurchaseId" IS NULL GROUP BY 2,3`,
     ),
     readRetailerShortlist(

@@ -2043,6 +2043,77 @@ const validateRouteCreate = (
 type SavedView = CompiledEntity["inspector"]["list"]["savedViews"][number];
 
 /**
+ * Pinned column filters (a saved view's, the opening `initialFilter`): each
+ * names one of the entity's descriptors with a value its control can hold.
+ */
+const validatePinnedFilters = (
+  filters: SavedView["filters"],
+  byColumn: ReadonlyMap<string, FilterDescriptor>,
+  where: string,
+): void => {
+  const filterIds = new Set<string>();
+  for (const filter of filters) {
+    const descriptor = byColumn.get(filter.id);
+    if (descriptor === undefined)
+      throw new EntityDeclarationError(
+        `${where} pins unknown filter ${filter.id}.`,
+      );
+    if (filterIds.has(filter.id))
+      throw new EntityDeclarationError(
+        `${where} pins filter ${filter.id} twice.`,
+      );
+    filterIds.add(filter.id);
+    const values = Array.isArray(filter.value) ? filter.value : [filter.value];
+    const optionValues = new Set(
+      (descriptor.options ?? []).map((option) => option.value),
+    );
+    for (const value of values) {
+      if (descriptor.kind === "presence" && !["has", "none"].includes(value))
+        throw new EntityDeclarationError(
+          `${where} pins ${filter.id}=${value}; a presence filter holds "has" or "none".`,
+        );
+      if (
+        descriptor.kind === "boolean" &&
+        !["true", "false"].includes(value) &&
+        !(descriptor.nullable !== null && SENTINELS.has(value))
+      )
+        throw new EntityDeclarationError(
+          `${where} pins ${filter.id}=${value}; a boolean filter holds "true" or "false".`,
+        );
+      if (
+        descriptor.kind === "range" &&
+        descriptor.expandRef === null &&
+        descriptor.options !== null &&
+        !(
+          dateRangeBounds(descriptor) !== null &&
+          parseRangeBounds(value) !== undefined
+        ) &&
+        !(
+          descriptor.wire.kind === "range" &&
+          descriptor.wire.presence !== undefined &&
+          ["has", "none"].includes(value)
+        ) &&
+        descriptor.options.find((option) => option.value === value)?.expand ===
+          undefined
+      )
+        throw new EntityDeclarationError(
+          `${where} pins range ${filter.id}=${value}, a preset that expands to nothing.`,
+        );
+      if (
+        descriptor.kind === "multiselect" &&
+        descriptor.options !== null &&
+        !optionValues.has(value) &&
+        !(descriptor.nullable !== null && SENTINELS.has(value)) &&
+        !(descriptor.match !== null && value === FILTER_ALL)
+      )
+        throw new EntityDeclarationError(
+          `${where} pins ${filter.id}=${value}, which is not one of its options.`,
+        );
+    }
+  }
+};
+
+/**
  * A saved view is applied by writing real filter state, so each pinned filter
  * must be a descriptor of this entity with a value the control can hold. A
  * typo'd id or a range preset that expands to nothing would leave the view
@@ -2086,68 +2157,7 @@ const validateSavedViews = (
       throw new EntityDeclarationError(
         `${where} opens in ${view.view}, which this list does not offer.`,
       );
-    const filterIds = new Set<string>();
-    for (const filter of view.filters) {
-      const descriptor = byColumn.get(filter.id);
-      if (descriptor === undefined)
-        throw new EntityDeclarationError(
-          `${where} pins unknown filter ${filter.id}.`,
-        );
-      if (filterIds.has(filter.id))
-        throw new EntityDeclarationError(
-          `${where} pins filter ${filter.id} twice.`,
-        );
-      filterIds.add(filter.id);
-      const values = Array.isArray(filter.value)
-        ? filter.value
-        : [filter.value];
-      const optionValues = new Set(
-        (descriptor.options ?? []).map((option) => option.value),
-      );
-      for (const value of values) {
-        if (descriptor.kind === "presence" && !["has", "none"].includes(value))
-          throw new EntityDeclarationError(
-            `${where} pins ${filter.id}=${value}; a presence filter holds "has" or "none".`,
-          );
-        if (
-          descriptor.kind === "boolean" &&
-          !["true", "false"].includes(value) &&
-          !(descriptor.nullable !== null && SENTINELS.has(value))
-        )
-          throw new EntityDeclarationError(
-            `${where} pins ${filter.id}=${value}; a boolean filter holds "true" or "false".`,
-          );
-        if (
-          descriptor.kind === "range" &&
-          descriptor.expandRef === null &&
-          descriptor.options !== null &&
-          !(
-            dateRangeBounds(descriptor) !== null &&
-            parseRangeBounds(value) !== undefined
-          ) &&
-          !(
-            descriptor.wire.kind === "range" &&
-            descriptor.wire.presence !== undefined &&
-            ["has", "none"].includes(value)
-          ) &&
-          descriptor.options.find((option) => option.value === value)
-            ?.expand === undefined
-        )
-          throw new EntityDeclarationError(
-            `${where} pins range ${filter.id}=${value}, a preset that expands to nothing.`,
-          );
-        if (
-          descriptor.kind === "multiselect" &&
-          descriptor.options !== null &&
-          !optionValues.has(value) &&
-          !(descriptor.nullable !== null && SENTINELS.has(value)) &&
-          !(descriptor.match !== null && value === FILTER_ALL)
-        )
-          throw new EntityDeclarationError(
-            `${where} pins ${filter.id}=${value}, which is not one of its options.`,
-          );
-      }
-    }
+    validatePinnedFilters(view.filters, byColumn, where);
     for (const column of Object.keys(view.layout?.columnVisibility ?? {})) {
       // A relation column outside the field model still hosts its header
       // filter, so its descriptor id is as good as a declared field's.
@@ -2752,6 +2762,13 @@ const compileParsedEntity = (
     filterDescriptorsWithAudit,
     inspector.list.views,
     `${context}.presentation.list.savedViews`,
+  );
+  validatePinnedFilters(
+    inspector.list.initialFilter,
+    new Map(
+      filterDescriptorsWithAudit.map((filter) => [filter.columnId, filter]),
+    ),
+    `${context}.presentation.list.initialFilter`,
   );
   const shortcode = compiledShortcode(descriptor, context);
   booleanValue(

@@ -614,3 +614,11 @@ export const purchasePurchaserStoredOrLiveSetSql = sql`
   FROM (${purchasePurchasersSql(sql`${purchaseRowSql(sql`p`)} FROM "Purchase" p WHERE p.id IN (SELECT id FROM dirty_ids)`)}) purchaser
   WHERE EXISTS (SELECT 1 FROM dirty_ids) AND purchaser.value IS NOT NULL
 `;
+
+/** `(id, value)`: each `table` row's Purchase's effective purchaser, from the same set. */
+export const purchasePurchaserRecordSetSql = (table: "Expense" | "Shipment") =>
+  sql`
+  SELECT record.id, purchaser.value
+  FROM (${purchasePurchaserStoredOrLiveSetSql}) purchaser
+  JOIN ${sql.identifier(table)} record ON record."purchaseId" = purchaser.id
+`;

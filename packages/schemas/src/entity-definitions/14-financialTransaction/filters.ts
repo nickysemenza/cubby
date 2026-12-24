@@ -108,6 +108,21 @@ export const financialTransactionFilters = defineEntityFilters({
       deriveSchema: true,
     },
     {
+      columnId: "cardholderId",
+      urlKey: "cardholder",
+      kind: "idMulti",
+      label: "Cardholder",
+      placeholder: "Filter by cardholder...",
+      brandRef: { entity: "ledgerParty" },
+      currentMember: true,
+      deriveSchema: true,
+      derived: true,
+      // No cardholder: none named, or an authorized user could have paid.
+      nullable: { field: "cardholderIdPresenceFilter", label: "cardholder" },
+      schemaDescription:
+        "The one member who could have made the charge: the account's primary cardholder, when no authorized user's access covers its date. Ledger Party codes or @me; values OR together. The presence filter's none matches charges with no known cardholder.",
+    },
+    {
       columnId: "purchaseId",
       kind: "idMulti",
       placeholder: "Filter by purchase...",

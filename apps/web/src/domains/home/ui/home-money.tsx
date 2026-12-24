@@ -58,7 +58,12 @@ export function HomeMoney({ asOf }: { asOf: HomeAsOfWindow }) {
       id="today-money"
       title="Monthly spend"
       domain="finance"
-      action={<Link to="/finance/expenses">Expenses</Link>}
+      action={
+        // Household spend, so its list opens on everyone, not Mine.
+        <Link to="/finance/expenses" search={{ filters: "none" }}>
+          Expenses
+        </Link>
+      }
     >
       <Panel tone="default" flush className="px-3.5 py-3">
         <QuerySection

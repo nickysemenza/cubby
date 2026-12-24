@@ -17,8 +17,10 @@ import {
   loadExpenseProjectAllocations,
 } from "~/domains/expense/server/repo/expense-derived-read";
 import { expenseSearch } from "~/domains/expense/server/repo/search-read-expense";
+import { recordPartySql } from "~/domains/ledger-party/server/repo/record-party";
 import { disposalPurchaseIds } from "~/domains/product/server/repo/ownership";
 import { projectScaffold } from "~/domains/project/server/repo/lookup";
+import { purchasePurchaserRecordSetSql } from "~/domains/purchase/server/repo/purchase-read-snapshot";
 import { printedCounts } from "~/domains/retailer-capture/server/repo/printed-counts";
 import {
   vendorLogoKeySql,
@@ -141,6 +143,10 @@ const rowDerived = {
   costSign: sql`CASE WHEN ${expense.cost} < 0 THEN ${expenseCostSign.enum.negative}::text
     WHEN ${expense.cost} > 0 THEN ${expenseCostSign.enum.positive}::text END`,
   disposalPurchase: inArray(expense.purchaseId, disposalPurchaseIds()),
+  purchaserId: {
+    value: recordPartySql("expense", sql`${expense.id}`),
+    set: purchasePurchaserRecordSetSql("Expense"),
+  },
 } satisfies DerivedSqlArg<"expense">;
 
 const shareKeys = new Set(rowSetFilterKeys("expense", "allocationShares"));

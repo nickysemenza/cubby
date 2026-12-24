@@ -1,4 +1,8 @@
-import { FILTER_ANY, FILTER_NONE } from "../../filter-sentinel-fields.js";
+import {
+  FILTER_ANY,
+  FILTER_NONE,
+  MINE_FILTER,
+} from "../../filter-sentinel-fields.js";
 import { defineEntityPresentation } from "../definition.js";
 
 export const expensePresentation = defineEntityPresentation({
@@ -142,6 +146,8 @@ export const expensePresentation = defineEntityPresentation({
     scopes: {
       projectScope: { via: "allocationShares.project", filters: "project" },
     },
+    // Opens on Mine (docs/guide/terminology.md); clearing it shows everyone.
+    initialFilter: [{ id: "purchaserId", value: MINE_FILTER }],
     savedViews: [
       {
         id: "research-queue",

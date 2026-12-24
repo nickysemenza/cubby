@@ -159,7 +159,8 @@ function ProjectMatrixSliceExpenses({
   });
 
   const ledgerSearch = useMemo(() => {
-    const search: Record<string, string> = { view: "table" };
+    // The matrix counts everyone, so the grand total opens on everyone.
+    const search: Record<string, string> = { view: "table", filters: "none" };
     if (projectIds && projectIds.length > 0) {
       search.project = projectIds.join(",");
     }

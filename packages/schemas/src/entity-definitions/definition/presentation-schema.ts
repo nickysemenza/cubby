@@ -522,8 +522,8 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
          */
         titleSubtitle: flag(false),
         /**
-         * The filter a fresh list opens with, as column filters (`id` is a
-         * field key, the value what its filter control would hold). Applies
+         * The filter a fresh list opens with, as column filters (`id` names a
+         * declared filter, the value what its control would hold). Applies
          * only while the URL names no filter of its own; clearing it writes
          * `filters=none`, so the person's choice to see everything survives a
          * reload. Positive on purpose: to hide ephemeral runs, select the
