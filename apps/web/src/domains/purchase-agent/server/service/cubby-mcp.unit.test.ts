@@ -659,6 +659,115 @@ describe("Mail decisions on one prepared order", () => {
     ).toBe(false);
     expect(validate({ orders: [{ ...first, purchaser: {} }] })).toBe(false);
     expect(text).toContain("sourceReferences");
+    const line = { title: "Clay pot", amount: 4, quantity: 1 };
+    const quoted = (row: object) => ({
+      ...first,
+      extraction: {
+        ...first.extraction,
+        candidate: { ...first.extraction.candidate, lines: [row] },
+      },
+    });
+    expect(
+      validate({ orders: [quoted({ ...line, quote: "Clay pot $4.00" })] }),
+    ).toBe(true);
+    expect(validate({ orders: [quoted(line)] })).toBe(false);
+  });
+
+  it("sends inline quotes to the preparation writer in the stored form", async () => {
+    const prepare = async (candidates: object[], mail = true) => {
+      const invoke = vi.fn(async (_name: string, _args: unknown) => ({
+        content: [],
+        structuredContent: {},
+      }));
+      const tool = cubbyMcpExtension(
+        [
+          {
+            name: "purchase_import",
+            description: "Synthetic order",
+            inputSchema: { type: "object" },
+          },
+        ],
+        invoke,
+        async () => "generation",
+        "current-run",
+        true,
+        undefined,
+        undefined,
+        mail ? () => undefined : undefined,
+      ).tools![0]!;
+      await tool.execute(
+        {
+          action: "prepare",
+          input: {
+            orders: candidates.map((candidate) => ({
+              extraction: { status: "ready", candidate },
+            })),
+          },
+        },
+        fromPartial<ToolExecutionApi>({ getTask: async () => undefined }),
+        BACKGROUND_CONTEXT,
+      );
+      const args = z
+        .object({
+          input: z.object({
+            orders: z.array(
+              z.object({ extraction: z.object({ candidate: z.unknown() }) }),
+            ),
+          }),
+          _runExecution: z.object({ operationId: z.string() }),
+        })
+        .parse(invoke.mock.calls[0]?.[1]);
+      return {
+        candidates: args.input.orders.map((row) => row.extraction.candidate),
+        operationId: args._runExecution.operationId,
+      };
+    };
+    const refs = { orderId: "Order 7", orderedAt: null };
+    const pot = { title: "Clay pot", amount: 4 };
+    const card = { method: "card", amount: 4 };
+    const stored = {
+      sourceReferences: {
+        ...refs,
+        lines: ["Clay pot $4.00"],
+        payments: ["Card $4.00"],
+      },
+      lines: [pot],
+      payments: [card],
+    };
+    const inline = {
+      sourceReferences: refs,
+      lines: [{ ...pot, quote: "Clay pot $4.00" }],
+      payments: [{ ...card, quote: "Card $4.00" }],
+    };
+    const unpaid = { ...inline, payments: [] };
+    const sent = await prepare([inline, unpaid]);
+    expect(sent.candidates).toEqual([
+      stored,
+      {
+        ...stored,
+        sourceReferences: { ...stored.sourceReferences, payments: [] },
+        payments: [],
+      },
+    ]);
+    // Both spellings are one request, so a retry replays its receipt.
+    expect((await prepare([inline])).operationId).toBe(
+      (await prepare([stored])).operationId,
+    );
+    const repeated = {
+      ...inline,
+      sourceReferences: stored.sourceReferences,
+    };
+    expect((await prepare([repeated])).candidates).toEqual([stored]);
+
+    // A conflict or a missing quote stays as sent for the writer to refuse.
+    const conflicting = {
+      ...inline,
+      sourceReferences: { ...stored.sourceReferences, lines: ["Fern $9.00"] },
+    };
+    const partial = { ...unpaid, lines: [...inline.lines, pot] };
+    expect((await prepare([conflicting])).candidates).toEqual([conflicting]);
+    expect((await prepare([partial])).candidates).toEqual([partial]);
+    expect((await prepare([inline], false)).candidates).toEqual([inline]);
   });
 
   it("describes the same single-order decisions that the Mail host binds", async () => {

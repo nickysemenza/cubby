@@ -751,6 +751,18 @@ function rankProductCandidates({
   const modelRankedIds = new Set(modelRanked.map(({ id }) => id));
 
   const { identity, lookup } = proof;
+  // Mirrors `verifyKeyedLineProduct`: a keyed line binds its identifier's one
+  // owner, else the one proven Product. Without a SKU or ASIN the issuer was
+  // not read, so an owner this lookup could miss leaves the line unmarked.
+  const mailCommitAccepts = (id: ProductId) => {
+    if (!line.sku && !line.productUrl) return true;
+    const proven =
+      lookup.status === "unique" && lookup.winner?.productId === id;
+    const owned = exact.every((hit) => hit.id === id);
+    if (line.sku || amazonAsin(line.productUrl))
+      return owned && (exact.length > 0 || proven);
+    return owned && proven && !line.itemNumber;
+  };
   const provenById = new Map(
     lookup.matches.map((match) => [match.productId, match]),
   );
@@ -938,6 +950,7 @@ function rankProductCandidates({
             evaluation.tier !== "none" ? evaluation.tier : undefined,
           proofTier: evaluation.proofTier,
           provenBasis: evaluation.provenBasis,
+          mailCommitAccepts: mailCommitAccepts(candidate.id),
         }),
       )
   );

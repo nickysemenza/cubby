@@ -22,10 +22,12 @@ import {
   repairImageText,
 } from "@cubby/schemas/purchase-agent-services";
 import {
+  citedOrderCandidate,
   commitPurchaseImportInput,
   commitPurchaseImportOut,
   preparePurchaseImportInput,
   preparePurchaseImportOut,
+  withStoredQuotes,
 } from "@cubby/schemas/purchase-import";
 import { shipmentEvidence } from "@cubby/schemas/shipment-evidence";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
@@ -605,8 +607,9 @@ function mailPrepareSchema() {
   const order = preparePurchaseImportInput.shape.orders.element.shape;
   const [ready, review, unreadable] = order.extraction.options;
   // The writer needs a candidate even when an original is unreadable.
-  const candidate = ready.shape.candidate
+  const candidate = citedOrderCandidate
     .omit({ storedValueRefunds: true, allShipmentsDelivered: true })
+    .partial({ sourceReferences: true })
     .extend({ shipments: z.array(shipmentEvidence).max(50).optional() });
   const fields = z.strictObject({
     stableOrderId: order.stableOrderId,
@@ -641,6 +644,20 @@ function mailPrepareSchema() {
   );
 }
 
+/** Mail preparation also takes the inline quotes `import_extracted_order` takes. */
+function storeMailQuotes(tool: string, args: JsonObject): JsonObject {
+  const { input } = args;
+  if (tool !== "purchase_import" || args.action !== "prepare") return args;
+  if (!isJsonObject(input) || !Array.isArray(input.orders)) return args;
+  const orders = input.orders.map((order) => {
+    if (!isJsonObject(order) || !isJsonObject(order.extraction)) return order;
+    const candidate = withStoredQuotes(order.extraction.candidate);
+    if (!candidate) return order;
+    return { ...order, extraction: { ...order.extraction, candidate } };
+  });
+  return { ...args, input: { ...input, orders } };
+}
+
 function mailCommitSchema() {
   return z.toJSONSchema(lineDecisions, {
     target: "draft-7",
@@ -668,7 +685,7 @@ function describeMailWriters(response: z.infer<typeof callResult>) {
       return {
         ...action,
         description:
-          "Prepare all orders from the claimed Email together. Use a unique stableOrderId and itemOperationId per order, extractionRevision mail-extraction@2, and one unique lineId per line in order. Copy the Email checksum into source.checksum and evidenceChecksum. Use the sender-proven Vendor only. Cubby supplies the Run. Commit with purchase_import.commit.",
+          "Prepare all orders from the claimed Email together. Use a unique stableOrderId and itemOperationId per order, extractionRevision mail-extraction@2, and one unique lineId per line in order. Copy the Email checksum into source.checksum and evidenceChecksum. Use the sender-proven Vendor only. Put a verbatim quote on every line and payment. Cubby supplies the Run and returns each line's Product candidates, so look up no Products first. Commit with purchase_import.commit.",
         inputSchema: mailPrepareSchema(),
       };
     }
@@ -677,7 +694,7 @@ function describeMailWriters(response: z.infer<typeof callResult>) {
     return {
       ...action,
       description:
-        "For one prepared Mail order, supply the preparation operation ID, a default trade for principal lines and one resolution for each required stableLineId. Cubby binds the order and Run. Only for multiple orders, add the matching stableOrderId to each resolution. Reuse a Product when the source identifies its exact variant without contradicting recorded facts. Leave ambiguous matches unresolved.",
+        "For one prepared Mail order, supply the preparation operation ID, a default trade for principal lines and one resolution for each required stableLineId. Cubby binds the order and Run. Only for multiple orders, add the matching stableOrderId to each resolution. Reuse a prepared candidate only when its mailCommitAccepts is true and the source identifies its exact variant without contradicting recorded facts. Leave ambiguous matches unresolved.",
       inputSchema: mailCommitSchema(),
     };
   });
@@ -1082,8 +1099,9 @@ export function cubbyMcpExtension(
                 operationId: `itemize:${await sha256Hex(String(api.taskId))}`,
               },
             };
-          const compact =
-            currentMail && !script ? compactCommit(tool.name, args) : undefined;
+          const mail = currentMail && !script;
+          if (mail) args = storeMailQuotes(tool.name, args);
+          const compact = mail ? compactCommit(tool.name, args) : undefined;
           const stamped = await stampGeneration(
             compact?.args ?? args,
             () => generationFor?.(api, context),
@@ -1106,8 +1124,7 @@ export function cubbyMcpExtension(
           );
           const mcpEndMs = Date.now();
           const result = cubbyToolResult(
-            currentMail &&
-              !script &&
+            mail &&
               tool.name === "purchase_import" &&
               args.action === "describe"
               ? describeMailWriters(response)

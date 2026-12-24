@@ -13,12 +13,13 @@ Email may research twice. The web never proves what the household paid:
 priced evidence comes from the Email or a matching bank transaction. What
 neither can establish stays visible with the missing fact and the source that can supply it.
 
-Use the evidence returned with the claim first. For a batch of names, call
-the bulk resolver once. When a second lookup depends on the first (for example,
-resolve candidate Products, then inspect the competing variants), discover
-`codemode` with `tool_search` and run the reads together. Return the candidate
-IDs, decisive facts and conflicts. Use ordinary tools for media, writes, and
-recovery when Code Mode is unavailable.
+Use the evidence returned with the claim first. Preparation finds each line's
+Product `candidates`, so prepare before looking up any Product. For a batch of
+other names, call the bulk resolver once. When a second lookup depends on the
+first (for example, two candidates commit accepts differ only in a recorded
+variant), discover `codemode` with `tool_search` and run the reads together.
+Return the candidate IDs, decisive facts and conflicts. Use ordinary tools for
+media, writes, and recovery when Code Mode is unavailable.
 
 1. Use the initial claim when supplied. Otherwise call `claim_next_import_work`. It names the next admitted Email by
    `mailboxId` and `messageId` with its `read`, or returns `none` when every
@@ -232,7 +233,8 @@ recovery when Code Mode is unavailable.
      before preparing the orders together. On the Mail coordinator always use
      `source.kind: "mail_message"`, the claimed Email's `externalKey`
      (`gmail:<mailboxId>:<messageId>`) and its checksum for both
-     `source.checksum` and `evidenceChecksum`. Never substitute another
+     `source.checksum` and `evidenceChecksum`. Put the verbatim `quote` on every
+     line and payment, as in the one-call form. Never substitute another
      original or quote an attachment as message text. If only the attachment
      proves the order, record the gap with `mail_resolve`. A member importing
      the attachment directly can use `mail_attachment` with the attachment's
@@ -457,7 +459,11 @@ Repeated orders return the original preparation even under a new `operationId`.
 Use the original ID for `commit`. Changed evidence requires fresh
 `itemOperationId` values to avoid conflicts.
 Line `candidates` list only Products sharing the item's identity; tax,
-shipping and other non-principal lines have none.
+shipping and other non-principal lines have none. Commit accepts an existing
+Product only where its candidate has `mailCommitAccepts: true`, and the exact
+variant must still match. When none has it, a search cannot change that: leave
+the line `unresolved` if any candidate could be the item, and create a Product
+only if none could.
 Input rejection has not prepared an order. For an interrupted write whose
 outcome is unknown, `purchase_import` `mail_resolve` the Email `unresolved` with
 the original operation id and diagnostic, then continue. Read its durable result through `purchase_import_read.operation_status` before making another write. When the valid contract cannot express the source
