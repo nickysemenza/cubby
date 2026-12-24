@@ -2,6 +2,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { entityExternalIdKind } from "@cubby/schemas/external-id";
+import { ORDER_BANK_MATCH_WINDOW_DAYS } from "@cubby/schemas/financial-transaction";
 import {
   parseShortcodeFor,
   parseEntityId,
@@ -46,6 +47,7 @@ import {
   RETAINED_MAIL_PROVIDERS,
   type RetainedMail,
 } from "~/domains/mail/server/repo/retained-mail";
+import { printedOrderDate } from "~/domains/purchase-money/server/policy/order-booking";
 import {
   explicitReceiptTarget,
   ORDER_ID_REUSE_DAYS,
@@ -102,9 +104,6 @@ import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolv
 
 /** Most existing-order candidates a claim shows of each kind. */
 export const ORDER_REVIEW_CANDIDATES_MAX = 5;
-/** Days before and after an Email that a statement booking may sit. */
-const LUMP_DAYS_BEFORE = 10;
-const LUMP_DAYS_AFTER = 3;
 /**
  * A live Purchase that may be the order this Email describes, shown to the
  * coordinator so it targets the Purchase instead of creating a second one.
@@ -264,11 +263,11 @@ export async function readOrderReviewCandidates(
                 purchase.date,
                 shiftPlainDate(
                   householdLocalDate(input.receivedAt),
-                  -LUMP_DAYS_BEFORE,
+                  -ORDER_BANK_MATCH_WINDOW_DAYS,
                 ),
                 shiftPlainDate(
                   householdLocalDate(input.receivedAt),
-                  LUMP_DAYS_AFTER,
+                  ORDER_BANK_MATCH_WINDOW_DAYS,
                 ),
               ),
               // Accepted import sources already itemize; only a bare booking qualifies.
@@ -566,7 +565,7 @@ async function assertExistingOrdersReviewed(
   const orderId = canonicalOrderId(order.orderId);
   const total = order.currency === "USD" ? order.printedGrandTotal : null;
   const receiptDate = order.orderedAt
-    ? householdLocalDate(new Date(order.orderedAt))
+    ? printedOrderDate(order.orderedAt)
     : mail.receivedAt
       ? householdLocalDate(mail.receivedAt)
       : null;
@@ -640,9 +639,7 @@ async function assertExistingOrdersReviewed(
     ...(receiptDate ? [receiptDate] : []),
     ...(mail.receivedAt ? [householdLocalDate(mail.receivedAt)] : []),
     ...order.payments.flatMap(({ amount, chargedAt }) =>
-      amount === total && chargedAt
-        ? [householdLocalDate(new Date(chargedAt))]
-        : [],
+      amount === total && chargedAt ? [printedOrderDate(chargedAt)] : [],
     ),
   ]);
   const installments =
@@ -706,6 +703,14 @@ async function assertExistingOrdersReviewed(
           })
         ).targets
       : [];
+  // Every Purchase it may be, also one the caller names distinct.
+  const possible = [
+    ...new Set([
+      ...plausible.map(({ id }) => id),
+      ...installments.map(({ id }) => id),
+      ...woken,
+    ]),
+  ];
   const owner = resolvePurchaseOwner(
     {
       vendorId: input.vendorId,
@@ -713,16 +718,7 @@ async function assertExistingOrdersReviewed(
       date: receiptDate,
       distinctFrom: input.distinctFrom,
     },
-    {
-      purchases: [],
-      idless: [
-        ...new Set([
-          ...plausible.map(({ id }) => id),
-          ...installments.map(({ id }) => id),
-          ...woken,
-        ]),
-      ],
-    },
+    { purchases: [], idless: possible },
   );
   if (owner.kind !== "review") return null;
   const payments = installments.filter(({ id }) =>
@@ -746,13 +742,12 @@ async function assertExistingOrdersReviewed(
       "ORDER_IDENTITY_CANDIDATE",
       `${unreviewedWakes.join(", ")} (the evidence that reopened this Email's wait) may already hold this order. Prepare again with targetPurchaseId set to it, or name it in distinctFromPurchases.`,
     );
-  // Every Purchase it may be counts here, also one named distinct.
   const [booked] = plausible;
   if (
     input.fillsBooked &&
     total !== null &&
     receiptDate &&
-    plausible.length === 1 &&
+    possible.length === 1 &&
     booked?.basis === "statement_lump"
   ) {
     const fits = await fittingCharge(db, {

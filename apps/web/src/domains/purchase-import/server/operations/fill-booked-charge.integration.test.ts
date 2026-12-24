@@ -354,6 +354,20 @@ describe("an order mail whose charge is already booked", () => {
     expect(await w.books()).toEqual(before);
   });
 
+  it("counts an installment the mail names distinct as another possible purchase", async () => {
+    const w = await world();
+    await w.charge();
+    const other = await w.charge({ statedTotal: 12000n });
+    await getDb(ctx.db)
+      .update(expense)
+      .set({ cost: 12000n })
+      .where(eq(expense.purchaseId, other.id));
+    const before = await w.books();
+    const order = await w.mail("order", { distinct: () => [other.shortcode] });
+    await expect(order.prepare()).rejects.toMatchObject(asks);
+    expect(await w.books()).toEqual(before);
+  });
+
   it("links a mail whose items leave the total open and keeps the charge's line", async () => {
     const w = await world();
     const target = await w.charge();
@@ -408,6 +422,19 @@ describe("an order mail whose charge is already booked", () => {
     [
       "a charge outside the tight window",
       (w) => w.charge({}, 40, "2026-09-14"),
+    ],
+    [
+      "a charge four days before the printed day",
+      (w) => w.charge({}, 40, "2026-09-16"),
+      { order: { orderedAt: DAY } },
+    ],
+    [
+      "a charge twelve days before the order",
+      (w) => w.charge({}, 40, "2026-09-08"),
+    ],
+    [
+      "a charge ten days after the order",
+      (w) => w.charge({}, 40, "2026-09-30"),
     ],
     [
       "a charge whose purchase a member edited",
