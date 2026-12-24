@@ -141,7 +141,8 @@ recovery when Code Mode is unavailable.
      a target even when a `statement_lump` has that amount. When exactly one of
      the member's own booked charges fits, Cubby fills it and the import returns
      that Purchase. When several could fit, or the Email's total is estimated,
-     signed, foreign, revised or contradicted, prepare or commit refuses. Then ask.
+     signed, foreign, revised or contradicted, or the Email may show a part
+     payment, prepare or commit refuses. Then ask.
 
      Delegated Runs must omit `distinctFromPurchases`. Preserve member
      decisions. Link only a proven target after comparing accepted source,

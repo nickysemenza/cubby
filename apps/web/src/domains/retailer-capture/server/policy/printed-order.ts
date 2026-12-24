@@ -1,11 +1,12 @@
 import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
 import { ORDER_BANK_MATCH_WINDOW_DAYS } from "@cubby/schemas/financial-transaction";
+import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import type {
   ItemizationField,
   ItemizationRefusal,
   ItemizedOrderClaim,
 } from "@cubby/schemas/purchase-itemization";
-import { escapeRegExp } from "es-toolkit";
+import { escapeRegExp, groupBy } from "es-toolkit";
 
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { shiftPlainDate } from "~/lib/household-date";
@@ -160,6 +161,30 @@ const SUM_NAME = /(?<!\bsub[- ]?)\btotals?\b|\b(?:due|owed|balance|sum)\b/u;
 /** Names a sum too, unless its line has no figure but a card's: "Paid by Visa". */
 const PAID = /\b(?:paid|charged|billed|amounts?|payments?|charges?)\b/u;
 const PAID_LABEL = /\b(?:paid|charged|billed) ?:?$/u;
+const anyWord = (...words: string[]) =>
+  new RegExp(`\\b(?:${words.join("|")})\\b`, "u");
+const PAID_WITH =
+  "paid|payments?|charged|billed|debited|captured|visa|master ?card|amex|american express|discover|paypal|venmo|klarna|affirm|afterpay|cards?|end(?:ing|s) in";
+/** A payment that was made. Printed with the whole total, it was the only one. */
+const PAYMENT = anyWord(PAID_WITH);
+/** Any word for a payment or for what it was made with. */
+const TENDER = anyWord(
+  PAID_WITH,
+  "pa(?:y|ys|ying|yable)|charges?|bill(?:s|ing)?|amounts?|tender(?:s|ed)?|debit|credits?|refunds?|wallet|cash|che(?:ck|que)s?",
+);
+/** Says that no one charge paid the whole order, with or without a sum. */
+const PART_PAID = anyWord(
+  "gift ?(?:cards?|certificates?|vouchers?)",
+  "(?:store|shop|account|site|merchandise) credits?",
+  "(?:credits?|points?|rewards?|cash ?back|vouchers?)\\b.*\\b(?:applied|used|redeemed|spent)",
+  "(?:applied|used|redeemed|spent)\\b.*\\b(?:credits?|points?|rewards?|cash ?back|vouchers?)",
+  "deposits?|down ?payments?|instal?lments?|interest-free|pay (?:in \\d|later)|payment \\d+ of",
+  "partial(?:ly)?|remaining|remainder|split|pre[- ]?order(?:s|ed)?|back[- ]?order(?:s|ed)?",
+  "refunded|separate(?:ly)?|each shipment|(?:shipment|package) [2-9]",
+  "charged (?:when|once|later|upon|after|at)|will be (?:charged|billed)|cash on delivery",
+  "unpaid|declined|failed|(?:awaiting|pending) payment|payment (?:is )?pending|temporary (?:hold|charge)",
+  "(?:charges?|amounts?|totals?)\\b.*\\bmay (?:vary|change|differ)",
+);
 /** A sum that replaced another one. */
 const REVISED = /\b(?:revis|amend|adjust|correct)(?:ed|ion|ment)s?\b/u;
 /** Dollars that {@link MONEY} does not read, once what it reads is gone. */
@@ -175,8 +200,18 @@ const ESTIMATED =
  * says nothing that could mean another one. Unlike {@link contradictsTotal} it
  * lets a write happen without a question, so what it cannot place refuses:
  * each line that names a sum must read as this one, there or on the next line.
+ * Nor may it show that one charge paid only a part: by its words, by another
+ * figure at a payment, or by two figures that make up the total. A figure that
+ * is not the order's own asks too, unless a payment prints the whole total.
  */
-export function statesTotal(text: string, total: number) {
+export function statesTotal(
+  text: string,
+  total: number,
+  order: readonly Pick<
+    ExtractedOrderCandidate["lines"][number],
+    "amount" | "quantity" | "lineKind"
+  >[],
+) {
   const lines = text.split("\n").map(words).filter(Boolean);
   const cents = toCents(total);
   const rest = (line: string) => line.replace(MONEY, " ");
@@ -192,10 +227,48 @@ export function statesTotal(text: string, total: number) {
         /\d/u.test(
           CARD_ENDINGS.reduce((text, card) => text.replace(card, " "), line),
         )));
+  // Its own figure, else one that stands bare above it and the first of the two
+  // lines below. Under a sentence, a figure with its own words is not its own.
+  const bare = (line = "") => !/\p{L}/u.test(line.replace(/\busd\b/u, ""));
+  const paidAt = (line: string, at: number) => {
+    if (amountsIn(line).length) return amountsIn(line);
+    const [above, below] = [
+      lines[at - 1],
+      lines.slice(at + 1, at + 3).find((next) => amountsIn(next).length),
+    ];
+    return [
+      bare(above) ? above : "",
+      bare(below) || line.split(" ").length <= 8 ? below : "",
+    ].flatMap((near = "") => amountsIn(near));
+  };
+  // The order prints its lines, the price of one, and sums such as a subtotal.
+  let sums = [0];
+  const own = new Set([cents]);
+  for (const kind of Object.values(groupBy(order, (line) => line.lineKind))) {
+    let sum = 0;
+    for (const { amount, quantity } of kind) {
+      const price = toCents(amount ?? 0);
+      sum += price;
+      own.add(Math.abs(price));
+      own.add(Math.abs(Math.round(price / (quantity || 1))));
+    }
+    sums = sums.flatMap((other) => [other, other + sum]);
+  }
+  for (const sum of sums) own.add(Math.abs(sum));
+  const others = lines.flatMap(amountsIn).filter((amount) => !own.has(amount));
   return (
     !FOREIGN_CURRENCY.test(lines.join("\n")) &&
+    !others.some((part, at) => others.indexOf(cents - part, at + 1) > 0) &&
+    (!others.length ||
+      lines.some(
+        (line, at) => PAYMENT.test(line) && paidAt(line, at).includes(cents),
+      )) &&
     !lines.some(
-      (line) =>
+      (line, at) =>
+        PART_PAID.test(line) ||
+        (TENDER.test(line) &&
+          (/^\d{1,3}$/u.test(lines[at + 1] ?? "") ||
+            paidAt(line, at).some((amount) => amount && amount !== cents))) ||
         ESTIMATED.test(line) ||
         REVISED.test(line) ||
         UNREAD_DOLLARS.test(rest(line)),

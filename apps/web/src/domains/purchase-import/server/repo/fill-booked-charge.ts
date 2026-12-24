@@ -54,7 +54,10 @@ export async function mailFillsBooked(
     (order.sourceEvent ?? "confirmation") !== "confirmation" ||
     order.shipments?.length ||
     order.currency !== "USD" ||
-    order.printedGrandTotal === null
+    order.printedGrandTotal === null ||
+    order.payments.some(
+      ({ amount }) => amount !== null && amount !== order.printedGrandTotal,
+    )
   )
     return false;
   const { text, truncated } = readCompleteMail(mail.content);
@@ -63,7 +66,7 @@ export async function mailFillsBooked(
   const printed = order.orderId ? lines.replaceAll(order.orderId, " ") : lines;
   return (
     !truncated &&
-    statesTotal(printed, order.printedGrandTotal) &&
+    statesTotal(printed, order.printedGrandTotal, order.lines) &&
     (await repairWritesEnabled(tx))
   );
 }

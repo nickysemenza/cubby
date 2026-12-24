@@ -923,20 +923,21 @@ booked charge fits. It must be the member's own, posted, whole, unnumbered and
 unitemized, at the Vendor the sender proves, within three days, for the one
 total the mail states. An estimated, signed, foreign, revised or competing
 total asks, and so does one that shares its line with other words. The subject
-counts too, and so does any line that names a sum Cubby cannot read. An edit to
-the line, or to more than the Purchase's owner, category, project or trade,
-still asks. So do a link refused for this mail, a parcel in the mail and the
-household stop.
-Commit checks again under the money lock and saves the receipt that "Undo
-itemization" uses. The undo also reopens the questions the fill closed and
-leaves the mail waiting for a member. A mail import now fills one booked charge
-only when review or an explicit target chose it. If settlement matches another,
-commit asks. Charges that match each payment the order prints still settle as a
-set. An order named distinct from a charge stays apart from it for later mails
-until the Purchase that holds the order is deleted or merged.
-The claim lists booked charges up to 14 days from the order on
-either side, the window settlement uses. The model is the same. The playbook
-tells Pi to submit without a target.
+counts too, and so does any line that names a sum Cubby cannot read. A mail
+that may show a part payment asks: a gift card, credit, deposit, refund or
+second tender, or any figure that is not the order's own unless a payment
+prints the whole total. An edit to the line, or to more than the Purchase's
+owner, category, project or trade, still asks. So do a link refused for this
+mail, a parcel in the mail and the household stop. Commit checks again under
+the money lock and saves the receipt that "Undo itemization" uses. The undo
+also reopens the questions the fill closed and leaves the mail waiting for a
+member. A mail import now fills one booked charge only when review or an
+explicit target chose it. If settlement matches another, commit asks. Charges
+that match each payment the order prints still settle as a set. An order named
+distinct from a charge stays apart from it for later mails until the Purchase
+that holds the order is deleted or merged. The claim lists booked charges up to
+14 days from the order on either side, the window settlement uses. The model is
+the same. The playbook tells Pi to submit without a target.
 
 Postgres tests cover each condition, two mails of one order, two orders
 committed at the same time and an exact undo. In one local subscription replay

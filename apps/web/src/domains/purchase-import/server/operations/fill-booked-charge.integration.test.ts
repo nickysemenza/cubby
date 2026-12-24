@@ -849,6 +849,8 @@ describe("an order mail whose charge is already booked", () => {
       "Order total $40.00\nRevised amount $25.00",
       "Order total $40.00\nNew amount $25.00",
       "Order total $40.00\nFinal charge 25",
+      "Order total $40.00\nGift card applied: $15.00\nCard payment amount:\n$25.00",
+      "Order total $40.00\nPayment\nVisa ending in 4242\n$25.00",
     ].map((text): (typeof refusals)[number] => [
       `a mail that prints ${JSON.stringify(text)}`,
       (w) => w.charge(),
