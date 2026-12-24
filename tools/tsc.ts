@@ -3,7 +3,6 @@
 // Keep checker counts bounded so parallel worktrees and CI runners stay within memory limits.
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { availableParallelism, totalmem } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -23,10 +22,9 @@ if (process.argv[1] === typeChecker) {
   const hasExplicitCheckers = args.some(
     (arg) => arg === "--checkers" || arg.startsWith("--checkers="),
   );
-  const checkers =
-    process.env.CI || totalmem() / 1024 ** 3 < 16
-      ? 1
-      : Math.min(2, Math.max(1, Math.floor(availableParallelism() / 4)));
+  // One native checker avoids duplicating the large generic type graph across
+  // parallel worktrees and CI runners (measured -23% CPU, -538 MB RSS).
+  const checkers = 1;
   const result = spawnSync(
     process.execPath,
     // Build mode must remain the first argument.

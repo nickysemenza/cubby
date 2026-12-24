@@ -10,7 +10,7 @@ export default defineConfig({
   timeout: 60_000,
   expect: { timeout: 10_000 },
   fullyParallel: true,
-  workers: process.env.CI ? 4 : 2,
+  workers: process.env.CI ? 4 : 1,
   forbidOnly: !!process.env.CI,
   reporter: [["line"]],
   use: { channel: "chromium", trace: "retain-on-failure" },
