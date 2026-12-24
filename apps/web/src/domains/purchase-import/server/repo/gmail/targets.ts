@@ -79,7 +79,7 @@ export const listMemberMailboxes = (db: Database) =>
  * Transactions with no Purchase allocation. Unmatched-charge mail searches and
  * Mail coverage's charge counts read these same rows.
  */
-export const listUnallocatedCharges = (db: Database) =>
+const listUnallocatedCharges = (db: Database) =>
   getDb(db)
     .select({
       merchant: financialTransaction.merchant,

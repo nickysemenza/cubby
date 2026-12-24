@@ -28,7 +28,7 @@ const normalizedSender = senderAddressSql(email.sender);
 export const SENDER_EVIDENCE_PREVIEW_LIMIT = 20;
 const SCOPED_EMAIL_INDEX_THRESHOLD = 50;
 
-export type SenderEvidencePreviewRow = {
+type SenderEvidencePreviewRow = {
   emailId: string;
   purchaseId: string;
   vendorId: string;

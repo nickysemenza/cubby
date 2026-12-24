@@ -33,7 +33,7 @@ const TERMINAL = [
 
 const DEFAULT_RETIREMENT_CONCURRENCY = 5;
 
-export type CoordinatorRetirementCursor = {
+type CoordinatorRetirementCursor = {
   updatedAt: string;
   id: string;
 };
