@@ -145,6 +145,7 @@ describe("an order mail whose charge is already booked", () => {
         member = false,
         cited = false,
         by: reader = party,
+        threadId,
         receivedAt = new Date(`${DAY}T18:00:00Z`),
       }: {
         order?: Partial<ExtractedOrderCandidate>;
@@ -162,6 +163,7 @@ describe("an order mail whose charge is already booked", () => {
         cited?: boolean;
         /** Whose mailbox it came to. */
         by?: typeof party;
+        threadId?: string;
         receivedAt?: Date;
       } = {},
     ) => {
@@ -176,6 +178,7 @@ describe("an order mail whose charge is already booked", () => {
         receivedAt,
         sender,
         subject,
+        threadId,
       });
       const start = async (): Promise<ActorContext & { runId: RunId }> => {
         const run = await insertWithShortcode(ctx.db, "run", {
@@ -2031,6 +2034,125 @@ describe("an order mail whose charge is already booked", () => {
     await decide(order, target, "dismissed", "member");
     await expect(order.send()).rejects.toMatchObject(asks);
     expect(await w.books()).toEqual(before);
+  });
+
+  describe("beside another order of its thread", () => {
+    type World = Awaited<ReturnType<typeof world>>;
+    const threadId = "synthetic-thread";
+    /** An order without a number, imported from an earlier mail of the thread. */
+    const imported = async (w: World) => {
+      const mail = await w.mail("neighbour", {
+        threadId,
+        order: {
+          orderId: null,
+          printedGrandTotal: 25,
+          lines: [
+            { title: "Workshop ride", amount: 25, lineKind: "principal" },
+          ],
+        },
+        text: "Workshop ride $25.00\nOrder total $25.00",
+      });
+      return mail.send();
+    };
+    const neighbour = async (w: World) => {
+      const target = await w.charge({}, 25);
+      expect(await imported(w)).toMatchObject({ purchaseId: target.shortcode });
+      return target;
+    };
+
+    it.each([ORDER, null])(
+      "fills the charge of its own total, for order %s",
+      async (orderId) => {
+        const w = await world();
+        const other = await neighbour(w);
+        const target = await w.charge();
+        const before = await w.books();
+        const order = await w.mail("order", { threadId, order: { orderId } });
+        expect(await order.send()).toMatchObject({
+          outcome: "updated",
+          purchaseId: target.shortcode,
+        });
+        const { purchases, charges, allocations } = await w.books();
+        expect(charges).toEqual(before.charges);
+        expect(allocations).toEqual(before.allocations);
+        expect(purchases.find(({ id }) => id === other.id)).toEqual(
+          before.purchases.find(({ id }) => id === other.id),
+        );
+        await w.undo(target);
+        expect(await w.books()).toEqual(before);
+      },
+    );
+
+    it.each([ORDER, null])(
+      "asks when it can be an earlier receipt of the order, for order %s",
+      async (orderId) => {
+        const w = await world();
+        expect(await imported(w)).toMatchObject({ outcome: "created" });
+        await w.charge({}, 30);
+        const before = await w.books();
+        const later = await w.mail("later", {
+          threadId,
+          order: {
+            orderId,
+            printedGrandTotal: 30,
+            lines: [
+              { title: "Workshop ride", amount: 25, lineKind: "principal" },
+              { title: "Tip", amount: 5, lineKind: "tip" },
+            ],
+          },
+          text: "Workshop ride $25.00\nTip $5.00\nOrder total $30.00",
+        });
+        await expect(later.send()).rejects.toMatchObject(asks);
+        expect(await w.books()).toEqual(before);
+      },
+    );
+
+    it.each<[string, (w: World) => Promise<unknown>]>([
+      [
+        "when the charge of the other order is not posted yet",
+        async (w) => {
+          await neighbour(w);
+          await getDb(ctx.db)
+            .update(financialTransaction)
+            .set({ status: "pending", postedDate: null });
+          await w.charge();
+        },
+      ],
+      [
+        "when the total of the other order is not known",
+        async (w) => {
+          const other = await neighbour(w);
+          await w.charge();
+          await getDb(ctx.db)
+            .update(purchase)
+            .set({ statedTotal: null })
+            .where(eq(purchase.id, other.id));
+        },
+      ],
+      ["when no charge is booked for its own total", neighbour],
+      [
+        "when the other order and one more charge make its total",
+        async (w) => {
+          await neighbour(w);
+          await w.charge({}, 15);
+        },
+      ],
+      [
+        "when two charges have its total",
+        async (w) => {
+          await neighbour(w);
+          await w.charge();
+          await w.charge();
+        },
+      ],
+    ])("asks %s", async (_, given) => {
+      const w = await world();
+      await given(w);
+      const before = await w.books();
+      const order = await w.mail("order", { threadId });
+      await expect(order.send()).rejects.toMatchObject(asks);
+      expect(await w.books()).toEqual(before);
+    });
   });
 
   it("asks when an equal charge arrives between prepare and commit", async () => {

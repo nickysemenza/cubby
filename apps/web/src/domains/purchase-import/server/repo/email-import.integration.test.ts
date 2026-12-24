@@ -1,23 +1,34 @@
-import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type RunId,
+} from "@cubby/schemas/identifiers";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { eq } from "drizzle-orm";
 /**
  * Selected-Email import failure modes: a shipment with no order id or vendor
  * must still launch; overlapping source sets must return every owning Run; a
  * stale checksum, another member's Email or a duplicate must launch
- * nothing; a selection is one shared launch.
+ * nothing; a selection is one shared launch; a member's import finds its
+ * attempts spent, or an automatic one gets new attempts.
  */
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { updateEmailStateWhere } from "~/domains/email/server/repo/email-state-mutations";
+import { claimMailImportWork } from "~/domains/purchase-import/server/operations/mail-import-claim";
+import { markRunFailed } from "~/domains/run/server/repo/run-control";
+import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
-import { email as emailTable, ledgerParty } from "~/server/db/schema";
+import { account, email as emailTable, ledgerParty } from "~/server/db/schema";
 
 import { syntheticRetainedMail } from "../service/gmail/retained-mail.fixtures";
 import { startEmailImport } from "./email-actions";
-import type { startMailImport } from "./mail-import-run";
+import { readMailAttemptBudget } from "./mail-attempts";
+import { admitMailImport, type startMailImport } from "./mail-import-run";
+import { setMailImport } from "./mail-import-settings";
 
 describe("selected Email import", () => {
   const ctx = withTestDb();
@@ -129,6 +140,113 @@ describe("selected Email import", () => {
     await expect(run([foreign.item])).rejects.toThrow(/member/u);
     await expect(run([own.item, own.item])).rejects.toThrow(/more than once/u);
     expect(port.launch).not.toHaveBeenCalled();
+  });
+
+  it("gives an Email new attempts when its member imports it, never by itself", async () => {
+    const { party, mail, item } = await seed();
+    const source = {
+      ledgerPartyId: parseEntityId("ledgerParty", party.id),
+      mailboxId: mail.mailboxId,
+      messageId: mail.messageId,
+      checksum: mail.rawChecksum,
+    };
+    const budget = () => readMailAttemptBudget(ctx.db, source);
+    const held = async () => {
+      const [row] = await getDb(ctx.db)
+        .select({ runId: emailTable.runId, status: emailTable.status })
+        .from(emailTable)
+        .where(eq(emailTable.orderMailId, mail.id));
+      expect(row!.status).toBe("researching");
+      return parseEntityId("run", row!.runId!);
+    };
+    const spend = async (runId: RunId, identity: string, pending = false) =>
+      insertOperation(getDb(ctx.db), {
+        runId,
+        operationId: `synthetic-attempt:${identity}`,
+        kind: "mail_extraction_attempt",
+        inputFingerprint: await sha256Hex(identity),
+        state: "completed",
+        result: {
+          source: {
+            mailboxId: mail.mailboxId,
+            messageId: mail.messageId,
+            checksum: mail.rawChecksum,
+            evidenceVersion: "e".repeat(64),
+          },
+          generation: "synthetic-generation",
+          stage: pending ? "escalation" : "primary",
+          action: "admit",
+          identity,
+          invocation: identity,
+          publicationPossible: pending,
+          charged: true,
+          pending,
+        },
+      });
+    const fail = (runId: RunId) =>
+      markRunFailed(ctx.db, { runId, failureCode: "agent_failed" });
+    await startEmailImport(ctx.db, { items: [item] }, ctx.actor);
+    const first = await held();
+    await spend(first, "first");
+    await spend(first, "second");
+    await spend(first, "uncertain", true);
+    const spent = {
+      primaryCharged: 2,
+      escalationCharged: 1,
+      hasPendingCommit: true,
+    };
+    expect(await budget()).toMatchObject(spent);
+    await fail(first);
+
+    await getDb(ctx.db).insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: mail.mailboxId,
+      providerId: "google",
+      userId: ctx.actor.userId,
+      updatedAt: new Date(),
+    });
+    await setMailImport(ctx.db, { mailboxId: mail.mailboxId, enabled: true });
+    await admitMailImport(ctx.db, {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      mailboxId: mail.mailboxId,
+      messageIds: [mail.id],
+      automatic: true,
+    });
+    const second = await held();
+    expect(second).not.toBe(first);
+    expect(await budget()).toMatchObject(spent);
+    await fail(second);
+
+    await startEmailImport(ctx.db, { items: [item] }, ctx.actor);
+    const third = await held();
+    expect(third).not.toBe(second);
+    // An attempt that may have written something still waits for its replay.
+    expect(await budget()).toMatchObject({ ...spent, primaryCharged: 0 });
+    // The stored outcome can lag behind the new Run.
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({
+        latestOutcomeDetail: {
+          outcome: "unresolved_exhausted",
+          category: "invalid_extraction",
+          executor: null,
+          reason: "Synthetic: no attempt left",
+          waitingOn: null,
+          runId: null,
+        },
+        projectionComputedAt: new Date(),
+      })
+      .where(eq(emailTable.orderMailId, mail.id));
+    expect(await claimMailImportWork(ctx.db, third)).toMatchObject({
+      read: { state: { status: "researching", outcome: "importing" } },
+    });
+
+    // A second press joins that Run and frees nothing.
+    await spend(third, "third");
+    await startEmailImport(ctx.db, { items: [item] }, ctx.actor);
+    expect(await held()).toBe(third);
+    expect(await budget()).toMatchObject({ primaryCharged: 1 });
   });
 
   it("passes a selection to one shared launcher instead of splitting it", async () => {

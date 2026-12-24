@@ -86,6 +86,7 @@ import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibli
 import { resolveImportSourceOrder } from "~/domains/purchase-money/server/repo/source-claim-family";
 import { sourceObservationIdentityMatches } from "~/domains/purchase-money/server/repo/source-observation-identity";
 import { sourceOrderKey } from "~/domains/purchase-money/server/repo/source-order-key";
+import { loadPurchaseFinancialAggregates } from "~/domains/purchase/server/repo/purchase-financial-aggregates";
 import { purchasePurchaserSql } from "~/domains/purchase/server/repo/purchase-purchaser";
 import { printedAmounts } from "~/domains/retailer-capture/server/policy/printed-order";
 import {
@@ -592,6 +593,42 @@ export type OrderBatch = {
   lineAmountsMinor: readonly bigint[];
 };
 
+/**
+ * Thread orders without a number that are not this one: their own posted
+ * charges make another total. Without them, one can be an earlier receipt of
+ * this order, whose charge came with a tip or a correction.
+ */
+async function otherPaidInThread(
+  db: Database,
+  candidates: readonly OrderReviewCandidate[],
+  total: number | null,
+) {
+  const codes = candidates.flatMap(({ id, basis, orderId }) =>
+    basis === "thread" && orderId === null ? [id] : [],
+  );
+  if (total === null || !codes.length) return [];
+  const rows = await getDb(db)
+    .select({
+      id: purchase.id,
+      code: purchase.shortcode,
+      stated: purchase.statedTotal,
+    })
+    .from(purchase)
+    .where(and(inArray(purchase.shortcode, codes), notDeleted(purchase)));
+  const paid = await loadPurchaseFinancialAggregates(
+    db,
+    rows.map(({ id }) => id),
+  );
+  return rows.flatMap(({ id, code, stated }) =>
+    stated !== null &&
+    stated > 0n &&
+    stated !== moneyToMinor(total) &&
+    stated === moneyToMinor(paid.get(id)?.verifiedPostedTotal ?? 0)
+      ? [code]
+      : [],
+  );
+}
+
 async function assertExistingOrdersReviewed(
   db: Database,
   input: {
@@ -756,20 +793,24 @@ async function assertExistingOrdersReviewed(
         ).targets
       : [];
   // Every Purchase it may be, also one the caller names distinct.
-  const possible = [
+  const idsWith = (some: readonly OrderReviewCandidate[]) => [
     ...new Set([
-      ...plausible.map(({ id }) => id),
+      ...some.map(({ id }) => id),
       ...installments.map(({ id }) => id),
       ...woken,
     ]),
   ];
-  const booked = plausible.find(({ id }) => id === (chosen ?? possible[0]));
+  const possible = idsWith(plausible);
+  // Another paid order in the thread stops no fill. With no fill, it still asks.
+  const others = await otherPaidInThread(db, plausible, total);
+  const fillable = idsWith(plausible.filter(({ id }) => !others.includes(id)));
+  const booked = plausible.find(({ id }) => id === (chosen ?? fillable[0]));
   if (
     input.fillsBooked &&
     total !== null &&
     receiptDate &&
     // Only a member can tell two charges of one amount apart.
-    (possible.length === 1 || (chosen && input.memberChooses)) &&
+    (fillable.length === 1 || (chosen && input.memberChooses)) &&
     !installments.length &&
     booked?.basis === "statement_lump" &&
     !input.distinctFrom.includes(booked.id)
@@ -787,7 +828,7 @@ async function assertExistingOrdersReviewed(
       fits &&
       (await isUneditedBankLump(db, fits, !!chosen && !!input.memberChooses))
     )
-      return { id: fits, others: possible.filter((id) => id !== booked.id) };
+      return { id: fits, others: fillable.filter((id) => id !== booked.id) };
   }
   if (chosen) return null;
   const owner = resolvePurchaseOwner(
