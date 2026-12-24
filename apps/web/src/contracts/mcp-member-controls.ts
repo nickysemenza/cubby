@@ -21,6 +21,7 @@ const memberControls = new Set<string>([
   "purchase_import.email_preview_rerun",
   "machinery.decide",
   "machinery.decide_cluster",
+  "finance.undo_duplicate_fold",
   "purchase_import.email_purchase_decide",
   "field_authority.apply",
   "run.choose_existing",

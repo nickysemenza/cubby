@@ -836,6 +836,11 @@ describe("MCP catalog", () => {
         },
       ],
       [
+        "finance",
+        "undo_duplicate_fold",
+        { purchaseId: "PUR-ABCD", reconcileId: crypto.randomUUID() },
+      ],
+      [
         "entity",
         "merge",
         {
@@ -856,7 +861,7 @@ describe("MCP catalog", () => {
       const result = await call(tool, action, input);
       expect(result._meta?.["cubby/error"]).toMatchObject({
         reason:
-          tool === "finance" ||
+          action === "allocate_settlement" ||
           (tool === "entity" && input.entity === "product")
             ? "MACHINERY_DECISION_NOT_OFFERED"
             : "RUN_CONTROL_REFUSED",

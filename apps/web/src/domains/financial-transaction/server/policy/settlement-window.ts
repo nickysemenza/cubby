@@ -32,3 +32,12 @@ export const isOldObserved = (status: string, day: string | null): boolean =>
       new Date().toISOString().slice(0, 10),
       -OBSERVED_SETTLED_DAYS,
     );
+
+/** Whether a charge is final: its bank posted it, or its row is old enough. */
+export const countsAsPosted = (charge: {
+  status: string;
+  postedDate: string | null;
+  transactionDate: string | null;
+}): boolean =>
+  charge.status === "posted" ||
+  isOldObserved(charge.status, charge.postedDate ?? charge.transactionDate);

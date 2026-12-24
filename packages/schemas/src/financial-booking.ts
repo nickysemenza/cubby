@@ -376,3 +376,18 @@ export const financialAmountRevisionUndoResult = z.object({
 export type FinancialAmountRevisionUndoResult = z.infer<
   typeof financialAmountRevisionUndoResult
 >;
+
+/** One fold of duplicate bank bookings into their order, named by its receipt. */
+export const duplicateFoldUndoInput = z.strictObject({
+  purchaseId: purchaseShortcode,
+  reconcileId: z
+    .uuid()
+    .describe("The fold, as named by reconcileId in the order's audit log."),
+});
+export type DuplicateFoldUndoInput = z.infer<typeof duplicateFoldUndoInput>;
+
+export const duplicateFoldUndoResult = z.object({
+  purchaseId: purchaseShortcode,
+  restoredPurchaseIds: z.array(purchaseShortcode),
+  replayed: z.boolean(),
+});

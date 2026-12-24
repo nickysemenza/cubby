@@ -3,6 +3,8 @@ import {
   cashFlowProjectionOut,
 } from "@cubby/schemas/cash-flow";
 import {
+  duplicateFoldUndoInput,
+  duplicateFoldUndoResult,
   financialAmountRevisionInput,
   financialAmountRevisionPreview,
   financialAmountRevisionResult,
@@ -225,6 +227,14 @@ export const financialTransactionContract = defineContract(
         "expense",
         "sourceTransactionRecord",
       ],
+    }),
+    undoDuplicateFold: mutation({
+      description:
+        "Undo one fold of duplicate bank bookings into their order, which a member's answer to a duplicate-settlement question made. Restores the folded Purchases, their Expenses and allocations, and the order as it was. Take reconcileId from the order's audit log entry. Refuses when the order, a charge or a folded record changed since. Replays an identical Undo.",
+      command: { label: "Undo duplicate fold", confirmation: null },
+      input: duplicateFoldUndoInput,
+      output: duplicateFoldUndoResult,
+      invalidates: ["financialTransaction", "purchase", "expense"],
     }),
     sourceOptions: query({
       exposure: "view",

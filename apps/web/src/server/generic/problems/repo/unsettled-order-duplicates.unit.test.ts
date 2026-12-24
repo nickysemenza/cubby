@@ -302,6 +302,38 @@ describe("buildGroupedDuplicateSettlementCandidates", () => {
     ).toEqual([]);
   });
 
+  it("offers a charge without a bank status only for an exact sum at the same Vendor", () => {
+    const candidates = (...lumps: DuplicateSettlementBankLumpInput[]) =>
+      buildGroupedDuplicateSettlementCandidates({
+        orders: [makeOrder()],
+        bankLumps: lumps,
+        distinctPurchasePairs: new Set(),
+      }).flatMap(({ item }) => item.candidates.map((c) => c.bankPurchaseIds));
+    const elsewhere = {
+      vendorId: "10000000-0000-4000-8000-000000000003",
+      vendorShortcode: "VEN-DD33",
+      vendorName: "Unrelated Shop",
+      merchantLabels: ["Unrelated Shop"],
+    };
+    const old = { exactOnly: true };
+
+    expect(candidates(makeLump(1, old))).toEqual([["PUR-BB22"]]);
+    expect(candidates(makeLump(1, { bankTotalMinor: 3999 }))).toHaveLength(1);
+    expect(candidates(makeLump(1, { ...old, bankTotalMinor: 3999 }))).toEqual(
+      [],
+    );
+    expect(candidates(makeLump(1, elsewhere))).toHaveLength(1);
+    expect(candidates(makeLump(1, { ...old, ...elsewhere }))).toEqual([]);
+
+    const part = makeLump(1, { bankTotalMinor: 1500 });
+    expect(
+      candidates(part, makeLump(2, { ...old, bankTotalMinor: 2500 })),
+    ).toEqual([["PUR-BB22", "PUR-BB23"]]);
+    expect(
+      candidates(part, makeLump(2, { ...old, bankTotalMinor: 2499 })),
+    ).toEqual([]);
+  });
+
   it("excludes a 2-transaction donor if ANY of its transactions is marked distinct from the order", () => {
     const order = makeOrder({ orderTotalMinor: 10000 });
     const twoTxLump = makeLump(1, {
