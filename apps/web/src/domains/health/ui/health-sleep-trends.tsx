@@ -142,6 +142,7 @@ export function HealthSleepTrends({
       { metric: "health.sleep_duration", filters },
       { metric: "health.steps", filters },
       { metric: "health.resting_hr", filters },
+      { metric: "health.sleeping_hr", filters },
       { metric: "health.hrv", filters },
     ];
   }, [member]);
@@ -466,7 +467,7 @@ export function HealthSleepTrends({
             data={nonSleepLanesData}
             layout="lanes"
             title="Synced wellness lanes"
-            subtitle="Hover, drag or arrow through any day to read steps, resting heart rate, and HRV alongside sleep"
+            subtitle="Hover, drag or arrow through any day to read steps, resting and sleeping heart rate, and HRV alongside sleep"
             csvFilename={`cubby-health-lanes-${dateFrom}-${dateTo}.csv`}
           />
         ) : null}

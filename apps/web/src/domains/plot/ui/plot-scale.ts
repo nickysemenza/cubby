@@ -99,6 +99,7 @@ const CONTINUOUS_GAP_BRIDGE_METRICS: ReadonlySet<PlotMetricId> = new Set([
   "coaching.trend_weight",
   "coaching.expenditure",
   "health.resting_hr",
+  "health.sleeping_hr",
   "health.hrv",
   "health.body_fat",
 ]);

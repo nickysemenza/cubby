@@ -15,6 +15,8 @@ export interface SleepNightSummary {
   /** Exact union of all asleep intervals (REM + Deep + Core + Unspecified), in hours. */
   totalAsleepHours: number;
   stages: Record<SleepStageKey, number>;
+  /** Asleep time as sorted, non-overlapping intervals (awake gaps excluded). */
+  asleepIntervals: Array<{ start: Date; end: Date }>;
 }
 
 /**
@@ -42,6 +44,17 @@ export function aggregateSleepByWakeDate(
 
   for (const [wakeDate, night] of resolved) {
     const { msByStage, asleepMs } = night;
+    const asleepIntervals: SleepNightSummary["asleepIntervals"] = [];
+    for (const { stage, startMs, endMs } of night.segments) {
+      if (stage === "awake") continue;
+      const last = asleepIntervals.at(-1);
+      if (last?.end.getTime() === startMs) last.end = new Date(endMs);
+      else
+        asleepIntervals.push({
+          start: new Date(startMs),
+          end: new Date(endMs),
+        });
+    }
     results.set(wakeDate, {
       wakeDate,
       totalAsleepHours: toHours(asleepMs),
@@ -52,6 +65,7 @@ export function aggregateSleepByWakeDate(
         asleepUnspecified: toHours(msByStage.asleepUnspecified),
         awake: toHours(msByStage.awake),
       },
+      asleepIntervals,
     });
   }
 

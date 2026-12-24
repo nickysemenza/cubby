@@ -78,6 +78,7 @@ const HEALTH_METRIC_TO_HK_TYPE: Record<HealthPlotMetricId, string> = {
   "health.steps": "HKQuantityTypeIdentifierStepCount",
   "health.active_energy": "HKQuantityTypeIdentifierActiveEnergyBurned",
   "health.resting_hr": "HKQuantityTypeIdentifierRestingHeartRate",
+  "health.sleeping_hr": "HKQuantityTypeIdentifierHeartRate",
   "health.hrv": "HKQuantityTypeIdentifierHeartRateVariabilitySDNN",
   "health.exercise_minutes": "HKQuantityTypeIdentifierAppleExerciseTime",
   "health.body_fat": "HKQuantityTypeIdentifierBodyFatPercentage",
@@ -88,6 +89,7 @@ const HEALTH_HK_TYPE_LABELS: Record<string, string> = {
   HKQuantityTypeIdentifierStepCount: "Steps",
   HKQuantityTypeIdentifierActiveEnergyBurned: "Active energy",
   HKQuantityTypeIdentifierRestingHeartRate: "Resting heart rate",
+  HKQuantityTypeIdentifierHeartRate: "Heart rate",
   HKQuantityTypeIdentifierHeartRateVariabilitySDNN: "HRV (SDNN)",
   HKQuantityTypeIdentifierAppleExerciseTime: "Exercise minutes",
   HKQuantityTypeIdentifierBodyFatPercentage: "Body fat %",
@@ -244,7 +246,7 @@ export type PlotEvidencePlan =
       };
       typeLabel: string;
       sleepStageKey: string | null;
-      /** Exact wake-date aggregation window for sleep metrics; null for non-sleep metrics. */
+      /** Exact wake-date aggregation window for sleep metrics; null for calendar-day metrics. */
       sleepWindow: SleepEvidenceWindow | null;
       effectiveRange: PlotDrillRange;
       timeBasis: EvidenceTimeBasis;
@@ -625,6 +627,13 @@ export function describeEvidenceTimeBasis(
       label: "Wake date (18:00–18:00 household window)",
       detail:
         "Overlapping sleep intervals ending that morning in household time.",
+    };
+  }
+  if (metric === "health.sleeping_hr") {
+    return {
+      label: "Wake date (18:00–18:00 household window)",
+      detail:
+        "All heart rate readings in the window. The average uses only the ones taken while asleep.",
     };
   }
   if (isHealthPlotMetric(metric)) {
@@ -1167,17 +1176,18 @@ export function resolvePlotEvidencePlan(
     const isSleep =
       series.metric === "health.sleep_duration" ||
       series.metric === "health.sleep_stages";
-    const sleepWindow: SleepEvidenceWindow | null = isSleep
-      ? {
-          dateFrom: range.start,
-          dateTo: range.end,
-          start: householdDateTime(
-            shiftPlainDate(range.start, -1),
-            18 * 60,
-          ).toISOString(),
-          end: householdDateTime(range.end, 18 * 60).toISOString(),
-        }
-      : null;
+    const sleepWindow: SleepEvidenceWindow | null =
+      isSleep || series.metric === "health.sleeping_hr"
+        ? {
+            dateFrom: range.start,
+            dateTo: range.end,
+            start: householdDateTime(
+              shiftPlainDate(range.start, -1),
+              18 * 60,
+            ).toISOString(),
+            end: householdDateTime(range.end, 18 * 60).toISOString(),
+          }
+        : null;
     const from =
       sleepWindow?.start ?? householdDateTime(range.start).toISOString();
     const stage =

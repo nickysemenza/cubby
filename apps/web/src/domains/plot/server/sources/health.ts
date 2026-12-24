@@ -5,6 +5,7 @@ import { and, eq, isNotNull, lte, sql } from "drizzle-orm";
 import {
   archiveMember,
   readDailyHealthQuantity,
+  readSleepingHeartRate,
 } from "~/domains/health/server/repo/archive";
 import { householdDateTime, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
@@ -28,7 +29,7 @@ import {
 
 type QuantityMetric = Exclude<
   Extract<PlotMetricId, `health.${string}`>,
-  "health.sleep_duration" | "health.sleep_stages"
+  "health.sleep_duration" | "health.sleep_stages" | "health.sleeping_hr"
 >;
 const QUANTITY_TYPES: Record<QuantityMetric, string> = {
   "health.steps": "HKQuantityTypeIdentifierStepCount",
@@ -194,32 +195,42 @@ export async function runHealthPlotSource(
     };
   }
 
-  const project = async (spine: TimeSpine) => {
-    const days =
-      metric === "health.sleep_duration"
-        ? new Map(
-            [...(await loadSleep(spine))].map(([day, night]) => [
-              day,
-              night.totalAsleepHours,
-            ]),
-          )
-        : (
-            await readDailyHealthQuantity(
-              db,
-              member.id,
-              QUANTITY_TYPES[metric as QuantityMetric],
-              spine.effectiveDateFrom,
-              spine.effectiveDateTo,
-              (load) =>
-                memoizePlotQuery(
-                  ctx,
-                  JSON.stringify(["quantity-stream", member.id, metric]),
-                  load,
-                ),
-            )
-          ).byDay;
-    return bucketDaily(days, spine, ctx.granularity, "avg");
+  const loadDays = async (spine: TimeSpine): Promise<Map<string, number>> => {
+    if (metric === "health.sleep_duration") {
+      return new Map(
+        [...(await loadSleep(spine))].map(([day, night]) => [
+          day,
+          night.totalAsleepHours,
+        ]),
+      );
+    }
+    if (metric === "health.sleeping_hr") {
+      const nights = await loadSleep(spine);
+      return readSleepingHeartRate(
+        db,
+        member.id,
+        [...nights.values()].flatMap(({ wakeDate, asleepIntervals }) =>
+          asleepIntervals.map((interval) => ({ wakeDate, ...interval })),
+        ),
+      );
+    }
+    const { byDay } = await readDailyHealthQuantity(
+      db,
+      member.id,
+      QUANTITY_TYPES[metric as QuantityMetric],
+      spine.effectiveDateFrom,
+      spine.effectiveDateTo,
+      (load) =>
+        memoizePlotQuery(
+          ctx,
+          JSON.stringify(["quantity-stream", member.id, metric]),
+          load,
+        ),
+    );
+    return byDay;
   };
+  const project = async (spine: TimeSpine) =>
+    bucketDaily(await loadDays(spine), spine, ctx.granularity, "avg");
   const current = await project(ctx.spine);
   const previous = ctx.compareSpine ? await project(ctx.compareSpine) : null;
   return {

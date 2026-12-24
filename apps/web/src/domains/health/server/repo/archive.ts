@@ -1527,6 +1527,41 @@ export async function readDailyHealthQuantity(
   return { byDay, unit, cumulative: sum };
 }
 
+/**
+ * Average heart rate per wake date over the given asleep intervals. Readings are
+ * averaged in 5-minute steps first, so overlapping devices with different
+ * sampling rates carry equal time. Dates without readings are omitted.
+ */
+export async function readSleepingHeartRate(
+  db: Database,
+  memberId: LedgerPartyId,
+  asleep: ReadonlyArray<{ wakeDate: string; start: Date; end: Date }>,
+): Promise<Map<string, number>> {
+  if (asleep.length === 0) return new Map();
+  const res = await getDb(db).execute<{ day: string; bpm: number }>(sql`
+    SELECT day, avg(bpm)::double precision AS bpm
+    FROM (
+      SELECT asleep."wakeDate" AS day, avg(sample.value) AS bpm
+      FROM jsonb_to_recordset(${JSON.stringify(asleep)}::jsonb)
+        AS asleep("wakeDate" text, "start" timestamptz, "end" timestamptz)
+      CROSS JOIN LATERAL (
+        SELECT ${reading.start} AS start, ${reading.value} AS value
+        FROM ${reading}
+        WHERE ${inStream(db, memberId, "HKQuantityTypeIdentifierHeartRate")}
+          AND ${reading.start} >= asleep."start" AT TIME ZONE 'UTC'
+          AND ${reading.start} < asleep."end" AT TIME ZONE 'UTC'
+          AND ${reading.value} > 0
+        -- Keeps one HealthReading_time probe per interval. Flattened, the range
+        -- join is planned as a scan of every reading.
+        OFFSET 0
+      ) sample
+      GROUP BY 1, date_bin('5 minutes', sample.start, TIMESTAMP '2000-01-01')
+    ) steps
+    GROUP BY day
+  `);
+  return new Map(res.rows.map((row) => [row.day, Number(row.bpm)]));
+}
+
 export async function healthSeries(
   db: Database,
   id: LedgerPartyId,
