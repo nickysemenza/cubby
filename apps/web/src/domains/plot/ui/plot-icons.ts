@@ -77,6 +77,7 @@ const metricOverrides: Partial<Record<PlotMetricId, Icon>> = {
   "health.steps": StepsIcon,
   "health.active_energy": ActiveEnergyIcon,
   "health.resting_hr": HeartRateIcon,
+  "health.sleeping_hr": HeartRateIcon,
   "health.hrv": HeartRateVariabilityIcon,
   "health.exercise_minutes": ExerciseIcon,
   "health.body_fat": BodyCompositionIcon,

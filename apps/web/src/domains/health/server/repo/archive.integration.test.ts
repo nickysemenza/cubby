@@ -63,6 +63,7 @@ import {
   healthDetail,
   healthStatus,
   healthSeries,
+  readSleepingHeartRate,
   requireHealthAccess,
   uploadHealth,
 } from "./archive";
@@ -932,6 +933,55 @@ describe("Health archive", () => {
     });
     expect(inverted).toEqual({ nextCursor: null, samples: [] });
   });
+  it("averages heart rate over asleep time only, weighting devices by time", async () => {
+    const { phone, owner } = await setup();
+    const heartRate = "HKQuantityTypeIdentifierHeartRate";
+    const generation = randomUUID();
+    await connectHealth(phone, { types: [heartRate], generation });
+    const at = (time: string, value: number, source = "Test Ring") => ({
+      uuid: randomUUID(),
+      start: `2030-01-15T${time}.000Z`,
+      end: `2030-01-15T${time}.000Z`,
+      source,
+      unit: "count/min",
+      value,
+      detail: "{}",
+      parts: 0,
+    });
+    await uploadHealth(phone, {
+      generation,
+      type: heartRate,
+      complete: true,
+      deleted: [],
+      samples: [
+        at("08:00:00", 50),
+        // A second device sampling faster inside one 5-minute step.
+        at("08:05:00", 70, "Test Watch"),
+        at("08:06:00", 70, "Test Watch"),
+        at("08:07:00", 70, "Test Watch"),
+        // Awake gap, then the exclusive end of the last interval.
+        at("08:15:00", 120),
+        at("08:30:00", 60),
+        at("08:40:00", 130),
+      ],
+    });
+    const day = "2030-01-15";
+    const interval = (wakeDate: string, start: string, end: string) => ({
+      wakeDate,
+      start: new Date(`${wakeDate}T${start}:00.000Z`),
+      end: new Date(`${wakeDate}T${end}:00.000Z`),
+    });
+    const result = await readSleepingHeartRate(ctx.db, owner.id, [
+      interval(day, "08:00", "08:10"),
+      interval(day, "08:30", "08:40"),
+      interval("2030-01-16", "08:00", "09:00"),
+    ]);
+    expect([...result]).toEqual([[day, 60]]);
+    expect(await readSleepingHeartRate(ctx.db, owner.id, [])).toEqual(
+      new Map(),
+    );
+  });
+
   it("rejects stale consent, missing devices, unselected types and delegated Pi runs while admitting member MCP sessions", async () => {
     const { phone, owner, batch } = await setup();
     await expect(
