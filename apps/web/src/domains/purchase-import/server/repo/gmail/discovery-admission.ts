@@ -20,7 +20,7 @@ import {
 import { and, eq, sql, or, isNull, notExists, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
-import { historicalMailImportEnabledSql } from "~/domains/purchase-import/server/repo/mail-import-settings";
+import { historicalMailImportEnabledSql } from "~/domains/purchase-import/server/repo/mail-import-settings-sql";
 import { runHasLivePass } from "~/domains/run/server/repo/run-execution";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";

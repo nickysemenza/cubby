@@ -364,7 +364,8 @@ function pendingPairs<T>(
  * asks about every other pair (or any pair whose fold reports a conflict).
  * Each run opens only questions never asked before, so repeated sweeps are
  * idempotent and later sweeps reach the rest. `remaining` counts merges left
- * for the next page.
+ * for the next page; `questionsLeft` says the question cap was reached, so a
+ * later sweep has to look again even if nothing changes.
  */
 export async function convergeFinanceDuplicatesPage(
   db: Database,
@@ -377,6 +378,7 @@ export async function convergeFinanceDuplicatesPage(
 ): Promise<{
   merged: number;
   questionsOpened: number;
+  questionsLeft: boolean;
   skipped: number;
   remaining: number;
   next: string | null;
@@ -564,7 +566,12 @@ export async function convergeFinanceDuplicatesPage(
   }
 
   const { applied, ...progress } = page.result();
-  return { merged: applied, questionsOpened, ...progress };
+  return {
+    merged: applied,
+    questionsOpened,
+    questionsLeft: questionsOpened >= maxQuestions,
+    ...progress,
+  };
 }
 
 type CreditRow = { id: string; dt: string };

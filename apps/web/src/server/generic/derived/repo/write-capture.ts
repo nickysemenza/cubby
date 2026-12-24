@@ -10,6 +10,7 @@ import {
   tableDirtyCompute,
 } from "~/server/db/derived-write-schema";
 import { textArrayParam } from "~/server/db/helpers/array-param";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   repositoryAfterCommit,
@@ -98,47 +99,123 @@ export async function requestDerivedRefresh(
 const SWEEP = sqlEnumConstant(derivedWriteOpSchema, "sweep");
 
 /**
- * Hand one declaration to a keyset sweep. The coalesced marker keeps its
- * values stale until a sweep that started after `version` completes, so a
- * request a running sweep absorbs is not lost. When handed off from a drain,
- * pass `dirtyAt` from the triggering captured writes so freshness age is
- * preserved rather than reset to `clock_timestamp()`.
+ * Every writer of one target's sweep rows takes this lock first, so versions
+ * commit in the order they were assigned: a chain that reads the newest
+ * version has also seen every row below it, and may settle all of them.
+ */
+const lockSweepRequests = (tx: Database, target: string) =>
+  getDb(tx).execute(
+    sql`SELECT pg_advisory_xact_lock(hashtext(${`cubby:derived-sweep:${target}`}))`,
+  );
+
+/**
+ * Hand one declaration to its sweep chain: the records in `ids`, or every
+ * live record when `ids` is omitted. The rows keep its values stale until a
+ * chain that started after their `version` completes, so a request a running
+ * chain absorbs is not lost. When handed off from a drain, pass `dirtyAt`
+ * from the triggering captured writes so freshness age is preserved rather
+ * than reset to `clock_timestamp()`. Inside a caller's transaction the kickoff
+ * waits for its commit: a chain that starts sooner finds nothing requested and
+ * ends. Otherwise it is sent before this returns, and a failed send throws.
  */
 export async function requestTargetSweep(
   db: Database,
   target: string,
   dirtyAt?: Date,
+  ids?: readonly string[],
 ): Promise<void> {
+  if (ids && !ids.length) return;
   const dirtyAtSql = dirtyAt
     ? sql`${dirtyAt.toISOString()}::timestamptz`
     : sql`clock_timestamp()`;
-  await getDb(db).execute(sql`
-    INSERT INTO "DerivedDirtyTarget" (compute, "entityId", op, "dirtyAt")
-    VALUES (${sweepMarker(target)}, ${DERIVED_BROAD_ENTITY_ID}::uuid, ${SWEEP}, ${dirtyAtSql})
-    ON CONFLICT (compute, "entityId") DO UPDATE SET
-      op = ${SWEEP},
-      version = DEFAULT,
-      "dirtyAt" = LEAST("DerivedDirtyTarget"."dirtyAt", EXCLUDED."dirtyAt")`);
-  await enqueueBackgroundJob({
-    version: BACKGROUND_JOB_MESSAGE_VERSION,
-    kind: "derived_target_sweep",
-    target,
+  await repositoryTransactionDatabase(db, async (tx) => {
+    await lockSweepRequests(tx, target);
+    await getDb(tx).execute(sql`
+      INSERT INTO "DerivedDirtyTarget" (compute, "entityId", op, "dirtyAt")
+      SELECT ${sweepMarker(target)}, requested.id, ${SWEEP}, ${dirtyAtSql}
+      FROM unnest(${uuidArrayParam([...new Set(ids ?? [DERIVED_BROAD_ENTITY_ID])])}) AS requested(id)
+      ON CONFLICT (compute, "entityId") DO UPDATE SET
+        op = ${SWEEP},
+        version = DEFAULT,
+        "dirtyAt" = LEAST("DerivedDirtyTarget"."dirtyAt", EXCLUDED."dirtyAt")`);
+  });
+  // Unkeyed: a request scope defers keyed effects past the caller's own retry.
+  await repositoryAfterCommit(db, async () => {
+    await enqueueBackgroundJob({
+      version: BACKGROUND_JOB_MESSAGE_VERSION,
+      kind: "derived_target_sweep",
+      target,
+    });
   });
 }
 
-/** The newest pending sweep marker's monotonic version of `target`. */
+/** What a chain starting now owes `target`: the newest pending version, and whether any request covers the whole table. */
+export async function readSweepRequest(
+  db: Database,
+  target: string,
+): Promise<{ upTo: number; wholeTable: boolean }> {
+  const { rows } = await getDb(db).execute<{
+    version: string;
+    wholeTable: boolean;
+  }>(sql`
+    SELECT coalesce(max(version), 0)::text AS version,
+      coalesce(bool_or("entityId" = ${DERIVED_BROAD_ENTITY_ID}::uuid), false) AS "wholeTable"
+    FROM "DerivedDirtyTarget"
+    WHERE compute = ${sweepMarker(target)}`);
+  return {
+    upTo: Number(rows[0]?.version ?? 0),
+    wholeTable: rows[0]?.wholeTable === true,
+  };
+}
+
+/** The newest pending sweep request's monotonic version of `target`. */
 export async function latestSweepMarker(
   db: Database,
   target: string,
 ): Promise<number> {
-  const { rows } = await getDb(db).execute<{ version: string | null }>(sql`
-    SELECT coalesce(max(version), 0)::text AS version
-    FROM "DerivedDirtyTarget"
-    WHERE compute = ${sweepMarker(target)}`);
-  return Number(rows[0]?.version ?? 0);
+  return (await readSweepRequest(db, target)).upTo;
 }
 
-/** The oldest pending sweep marker's `dirtyAt` of `target`, preserving unserved age across dependent handoffs. */
+/**
+ * One keyset page of the records `target` was asked to refresh by ID, up to
+ * version `upTo`. A record deleted or merged since it was requested is listed
+ * but not `live`, so the chain passes and settles it without recomputing.
+ */
+export async function enumerateRequestedIds(
+  db: Database,
+  request: { target: string; entity: string; upTo: number },
+  afterId: string | null,
+  limit: number,
+): Promise<{ id: string; live: boolean }[]> {
+  const { rows } = await getDb(db).execute<{ id: string; live: boolean }>(sql`
+    SELECT d."entityId"::text AS id, identity.id IS NOT NULL AS live
+    FROM "DerivedDirtyTarget" d
+    LEFT JOIN "Entity" identity ON identity.id = d."entityId"
+      AND identity.kind = ${request.entity}
+      AND ${notDeleted("identity")} AND identity."mergedIntoId" IS NULL
+    WHERE d.compute = ${sweepMarker(request.target)}
+      AND d."entityId" > ${afterId ?? DERIVED_BROAD_ENTITY_ID}::uuid
+      AND d.version <= ${request.upTo}
+    ORDER BY d."entityId"
+    LIMIT ${limit}`);
+  return rows;
+}
+
+/** Every record an ID chain up to `upTo` covered. */
+export async function requestedIdsUpTo(
+  db: Database,
+  target: string,
+  upTo: number,
+): Promise<string[]> {
+  const { rows } = await getDb(db).execute<{ id: string }>(sql`
+    SELECT "entityId"::text AS id FROM "DerivedDirtyTarget"
+    WHERE compute = ${sweepMarker(target)}
+      AND "entityId" <> ${DERIVED_BROAD_ENTITY_ID}::uuid
+      AND version <= ${upTo}`);
+  return rows.map((row) => row.id);
+}
+
+/** The oldest pending sweep request's `dirtyAt` of `target`, preserving unserved age across dependent handoffs. */
 export async function oldestSweepMarkerDirtyAt(
   db: Database,
   target: string,
@@ -152,17 +229,26 @@ export async function oldestSweepMarkerDirtyAt(
   return raw ? new Date(raw) : undefined;
 }
 
-/** Clear the sweep marker if no newer sweep request bumped its `version`. */
+/**
+ * Clear the requests a completed chain covered, leaving any that a newer
+ * request bumped past `upTo`. An ID chain (`idsOnly`) read no more than its
+ * own records, so it never settles a whole-table request.
+ */
 export async function settleSweepMarkers(
   db: Database,
   target: string,
   upTo: number,
+  { idsOnly = false }: { idsOnly?: boolean } = {},
 ): Promise<void> {
   if (upTo <= 0) return;
-  await getDb(db).execute(sql`
-    DELETE FROM "DerivedDirtyTarget"
-    WHERE compute = ${sweepMarker(target)}
-      AND version <= ${upTo}`);
+  await repositoryTransactionDatabase(db, async (tx) => {
+    await lockSweepRequests(tx, target);
+    await getDb(tx).execute(sql`
+      DELETE FROM "DerivedDirtyTarget"
+      WHERE compute = ${sweepMarker(target)}
+        AND version <= ${upTo}
+        ${idsOnly ? sql`AND "entityId" <> ${DERIVED_BROAD_ENTITY_ID}::uuid` : sql``}`);
+  });
 }
 
 const capturedRow = z.object({
@@ -585,7 +671,11 @@ const queueRow = z.object({
   oldestAgeMs: z.coerce.number(),
 });
 
-/** What waits on the derived drain now: captured writes by table, sweeps by target, and whether a drain holds the lease. */
+/**
+ * What waits on the derived drain now: captured writes by table, sweeps by
+ * target, and whether a drain holds the lease. A target's records requested
+ * by ID count as one request.
+ */
 export async function readDerivedQueue(db: Database): Promise<{
   pending: { table: string; rows: number; oldestAgeMs: number }[];
   sweeps: { target: string; requests: number; oldestAgeMs: number }[];
@@ -593,7 +683,11 @@ export async function readDerivedQueue(db: Database): Promise<{
 }> {
   const [{ rows: queued }, { rows: lease }] = await Promise.all([
     getDb(db).execute<Record<string, unknown>>(sql`
-      SELECT compute, op = ${SWEEP} AS sweep, count(*) AS rows,
+      SELECT compute, op = ${SWEEP} AS sweep,
+        CASE WHEN op = ${SWEEP}
+          THEN count(*) FILTER (WHERE "entityId" = ${DERIVED_BROAD_ENTITY_ID}::uuid)
+            + max(CASE WHEN "entityId" <> ${DERIVED_BROAD_ENTITY_ID}::uuid THEN 1 ELSE 0 END)
+          ELSE count(*) END AS rows,
         floor(extract(epoch FROM now() - min("dirtyAt")) * 1000) AS "oldestAgeMs"
       FROM "DerivedDirtyTarget"
       WHERE compute LIKE ${`${TABLE_PREFIX}%`} OR op = ${SWEEP}
@@ -708,6 +802,37 @@ export async function capturedWritesPending(db: Database): Promise<boolean> {
 }
 
 /**
+ * A drain's first look: how long the newest and oldest captured writes have
+ * waited, or null when none wait. It reopens the wake window before it reads,
+ * so a commit this look misses wakes a drain of its own.
+ */
+export async function admitCapturedWrites(
+  db: Database,
+): Promise<{ newestMs: number; oldestMs: number } | null> {
+  clearDerivedDrainWake();
+  const { rows } = await getDb(db).execute<{
+    newestMs: string | null;
+    oldestMs: string | null;
+  }>(sql`
+    SELECT extract(epoch FROM now() - max("dirtyAt")) * 1000 AS "newestMs",
+      extract(epoch FROM now() - min("dirtyAt")) * 1000 AS "oldestMs"
+    FROM "DerivedDirtyTarget"
+    WHERE compute LIKE ${`${TABLE_PREFIX}%`} AND op <> ${SWEEP}`);
+  const row = rows[0];
+  return row?.newestMs == null || row.oldestMs == null
+    ? null
+    : { newestMs: Number(row.newestMs), oldestMs: Number(row.oldestMs) };
+}
+
+/** How long the current drain lease still runs; zero once it is released or lapsed. */
+export async function drainLeaseRemainingMs(db: Database): Promise<number> {
+  const { rows } = await getDb(db).execute<{ remainingMs: string | null }>(sql`
+    SELECT extract(epoch FROM "leasedUntil" - now()) * 1000 AS "remainingMs"
+    FROM "DerivedDrain" WHERE id = 1`);
+  return Math.max(0, Number(rows[0]?.remainingMs ?? 0));
+}
+
+/**
  * Take the single drain lease, or report that another drain holds it. A lease
  * outlives a drain that dies holding it by at most `leaseMs`.
  */
@@ -737,17 +862,21 @@ export async function releaseDrainLease(
 }
 
 /**
- * Merge captured dirty targets into one refresh write per table: an insert or
- * delete counts as a creation (every input of the table reads it), and a
- * broad sentinel row marks the table broad.
+ * Whether a captured row counts as a creation, which every input of its table
+ * reads: an insert or delete, or an update whose columns are unknown (a
+ * delete and a later update of the table's broad sentinel coalesce to one).
  */
-export function mergeCapturedWrites(rows: readonly CapturedWrite[]): {
-  writes: DerivedWrite[];
-  broadTables: string[];
-} {
-  const byTable = new Map<
+const countsAsCreated = (row: CapturedWrite) =>
+  row.op !== "update" || row.columns === null;
+
+function mergeRows(
+  rows: readonly CapturedWrite[],
+  keyOf: (row: CapturedWrite) => string,
+): DerivedWrite[] {
+  const merged = new Map<
     string,
     {
+      table: string;
       ids: Set<string>;
       columns: Set<string>;
       created: boolean;
@@ -756,37 +885,67 @@ export function mergeCapturedWrites(rows: readonly CapturedWrite[]): {
     }
   >();
   for (const row of rows) {
-    const entry = byTable.get(row.table) ?? {
+    const key = keyOf(row);
+    const entry = merged.get(key) ?? {
+      table: row.table,
       ids: new Set<string>(),
       columns: new Set<string>(),
       created: false,
       broad: false,
       previous: new Map<string, Set<string>>(),
     };
-    byTable.set(row.table, entry);
+    merged.set(key, entry);
     if (row.ids === null) entry.broad = true;
     for (const id of row.ids ?? []) entry.ids.add(id);
     for (const column of row.columns ?? []) entry.columns.add(column);
-    if (row.op !== "update") entry.created = true;
+    if (countsAsCreated(row)) entry.created = true;
     for (const [column, values] of Object.entries(row.previous ?? {})) {
       const seen = entry.previous.get(column) ?? new Set<string>();
       for (const value of values) seen.add(value);
       entry.previous.set(column, seen);
     }
   }
-  const writes: DerivedWrite[] = [];
-  const broadTables: string[] = [];
-  for (const [table, entry] of byTable) {
-    if (entry.broad) broadTables.push(table);
-    writes.push({
-      table,
-      ids: [...entry.ids],
-      columns: [...entry.columns],
-      created: entry.created,
-      previous: Object.fromEntries(
-        [...entry.previous].map(([column, values]) => [column, [...values]]),
-      ),
-    });
-  }
-  return { writes, broadTables };
+  return [...merged.values()].map((entry) => ({
+    table: entry.table,
+    ids: [...entry.ids],
+    columns: [...entry.columns],
+    created: entry.created,
+    ...(entry.broad ? { broad: true } : {}),
+    previous: Object.fromEntries(
+      [...entry.previous].map(([column, values]) => [column, [...values]]),
+    ),
+  }));
 }
+
+/**
+ * Merge captured dirty targets into one write per table, for follow-ups that
+ * ask only which records of a table changed. A broad sentinel row marks the
+ * table broad.
+ */
+export function mergeCapturedWrites(rows: readonly CapturedWrite[]): {
+  writes: DerivedWrite[];
+  broadTables: string[];
+} {
+  const writes = mergeRows(rows, (row) => row.table);
+  return {
+    writes,
+    broadTables: writes
+      .filter((write) => write.broad)
+      .map((write) => write.table),
+  };
+}
+
+/**
+ * Merge captured dirty targets into one write per table and distinct set of
+ * changed columns, for the refresh. One write per table would union the
+ * columns, so an input reading one record's change would also resolve every
+ * other record of the table, and a batch would reach more than its parts.
+ */
+export const groupCapturedWrites = (rows: readonly CapturedWrite[]) =>
+  mergeRows(rows, (row) =>
+    JSON.stringify([
+      row.table,
+      row.ids === null,
+      countsAsCreated(row) ? null : [...(row.columns ?? [])].sort(),
+    ]),
+  );

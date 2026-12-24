@@ -66,6 +66,13 @@ const AGENT_TURN_ANSWER_RETENTION_DAYS = 7;
 
 const RETIRED_ANSWER_FEATURES = ["entity.embedding"] as const;
 
+const rawRetainingAnswerFeaturesSql = sql.join(
+  RAW_RETAINING_ANSWER_FEATURES.map((value) =>
+    sql.raw(`'${value.replaceAll("'", "''")}'`),
+  ),
+  sql`, `,
+);
+
 /** Wall-clock budget one retention page spends looping batches. */
 const RETENTION_PAGE_BUDGET_MS = 5_000;
 
@@ -534,8 +541,9 @@ async function clearUnreadAnswerRaw(
       SELECT a."inputHash"
       FROM "Answer" a
       WHERE a.raw IS NOT NULL
-        AND a.feature <> ALL(${textArrayParam(RAW_RETAINING_ANSWER_FEATURES)})
+        AND a.feature NOT IN (${rawRetainingAnswerFeaturesSql})
         AND a."createdAt" < ${cutoff}
+      ORDER BY a."createdAt" ASC
       LIMIT ${batchSize}
       FOR UPDATE OF a SKIP LOCKED
     ),
@@ -671,29 +679,38 @@ async function pruneEndedMailHandlingReceipts(
 }
 
 /**
- * Delete superseded classification observations older than 30 days. Kept:
+ * Delete superseded classification observations older than 14 days. Kept:
  * each Email's latest observation, any observation of the Email's current
  * checksum (the review-conflict and reconcile reads), any observation of a
  * Run still in flight, and any a Decision (`subjectId`, `observationId`) or
  * retained handling receipt (`observationId`) names.
+ *
+ * Sundays only: finding a changed checksum reads both whole tables, and an
+ * Email's checksum rarely changes, so most passes delete nothing.
  */
 async function pruneSupersededClassificationObservations(
   db: Database,
   options: { now?: Date; batchSize?: number } = {},
 ): Promise<RetentionBatchOutcome> {
   const now = options.now ?? new Date();
+  if (now.getUTCDay() !== 0) return { affected: 0, more: false };
   const batchSize = options.batchSize ?? 1_000;
   const cutoff = new Date(
     now.getTime() - CLASSIFICATION_OBSERVATION_RETENTION_DAYS * DAY_MS,
   );
   const { rows } = await getDb(db).execute<{ affected: number }>(sql`
-    WITH doomed AS (
-      SELECT o.id
+    WITH stale AS MATERIALIZED (
+      SELECT o.id, e."orderMailId"
       FROM "EmailClassificationObservation" o
       JOIN "Email" e ON e.id = o."emailId"
       WHERE o."createdAt" < ${cutoff}
         AND o.checksum IS DISTINCT FROM e.checksum
-        AND EXISTS (
+    ),
+    doomed AS (
+      SELECT o.id
+      FROM stale
+      JOIN "EmailClassificationObservation" o ON o.id = stale.id
+      WHERE EXISTS (
           SELECT 1 FROM "EmailClassificationObservation" newer
           WHERE newer."emailId" = o."emailId"
             AND (newer."createdAt", newer.id) > (o."createdAt", o.id)
@@ -708,7 +725,7 @@ async function pruneSupersededClassificationObservations(
           WHERE d.channel = ${"assignment"}
             AND d.subject IN (
               'email:' || o."emailId"::text,
-              'mailOriginal:' || coalesce(e."orderMailId"::text, '')
+              'mailOriginal:' || coalesce(stale."orderMailId"::text, '')
             )
             AND jsonb_typeof(d.value) = 'object'
             AND (

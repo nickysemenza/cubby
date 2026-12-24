@@ -1,23 +1,30 @@
+import { answerProducer } from "@cubby/schemas/field-provenance";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
-import { mailboxDiscoveryProgress } from "@cubby/schemas/mailbox-research";
-import { retainedMailContent } from "@cubby/schemas/mailbox-research";
+import {
+  mailboxDiscoveryProgress,
+  retainedMailContent,
+} from "@cubby/schemas/mailbox-research";
 import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
+import { z } from "zod";
 
 import {
   listAiUsageFilterOptions,
   summarizeAiUsage,
 } from "~/server/ai/repo/ai-usage";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import {
   aiUsage,
   aiUsageDailyRollup,
   answer,
+  decision,
   email,
   emailClassificationObservation,
   ledgerParty,
+  mailHandlingReceipt,
+  orderMail,
   run,
   shipmentSourceCapture,
 } from "~/server/db/schema";
@@ -1089,5 +1096,486 @@ describe("machinery retention", () => {
     const second = await runMachineryRetentionPage(ctx.db, { now });
     expect(second.runLiveProgressCleared).toBe(0);
     expect(second.shipmentCapturesOffloaded).toBe(0);
+  });
+
+  it("clears unread Answer.raw and prunes superseded EmailClassificationObservations on Sundays with exact eligibility", async () => {
+    const db = getDb(ctx.db);
+    const party = await makeParty();
+
+    const planNodeSchema = z.object({
+      "Node Type": z.string(),
+      "Relation Name": z.string().optional(),
+      "Index Name": z.string().optional(),
+      Plans: z.array(z.unknown()).optional(),
+    });
+    const collectNodes = (raw: unknown) => {
+      const nodes: Array<z.infer<typeof planNodeSchema>> = [];
+      const visit = (value: unknown) => {
+        const node = planNodeSchema.parse(value);
+        nodes.push(node);
+        node.Plans?.forEach(visit);
+      };
+      const top = z
+        .array(
+          z.object({ "QUERY PLAN": z.array(z.object({ Plan: z.unknown() })) }),
+        )
+        .parse(raw);
+      visit(top[0]!["QUERY PLAN"][0]!.Plan);
+      return nodes;
+    };
+
+    // 1. Seed 4,000 Answer rows (retained image features with bulky raw + non-image with null raw)
+    // plus targeted old/fresh clearable rows so Answer heap >> partial index.
+    await db.execute(sql`
+      INSERT INTO "Answer" (
+        "inputHash", feature, producer, "promptVersion", output, raw, "createdAt"
+      )
+      SELECT
+        'syn-ans-bulk-' || g::text,
+        CASE WHEN g % 3 = 0 THEN ${"image.process"} ELSE ${"mailbox-triage"} END,
+        ${answerProducer.enum.model},
+        '1',
+        jsonb_build_object('pad', repeat('a', 256)),
+        CASE WHEN g % 3 = 0 THEN repeat('r', 512) ELSE NULL END,
+        ${daysAgo(30)}::timestamp
+      FROM generate_series(1, 4000) AS g
+    `);
+    await db.insert(answer).values([
+      {
+        inputHash: "syn-raw-clear-old",
+        feature: "mailbox-triage",
+        producer: "model",
+        promptVersion: "1",
+        output: { ok: true },
+        raw: "old unread payload",
+        createdAt: daysAgo(10),
+      },
+      {
+        inputHash: "syn-raw-keep-fresh",
+        feature: "mailbox-triage",
+        producer: "model",
+        promptVersion: "1",
+        output: { ok: true },
+        raw: "fresh unread payload",
+        createdAt: daysAgo(2),
+      },
+      {
+        inputHash: "syn-raw-keep-image",
+        feature: "image.cloud",
+        producer: "model",
+        promptVersion: "1",
+        output: { ok: true },
+        raw: "retained image payload",
+        createdAt: daysAgo(20),
+      },
+    ]);
+
+    const [endedRun, recentEndedRun, activeRun] = await insertEntityFixtures(
+      ctx.db,
+      run,
+      "run",
+      [
+        {
+          shortcode: generateShortcode("run"),
+          ledgerPartyId: party.id,
+          actorLedgerPartyShortcode: party.shortcode,
+          actorName: "Synthetic",
+          actorUserId: ctx.actor.userId,
+          actorEmail: "synthetic@example.test",
+          purpose: "mail_discovery",
+          status: "completed",
+          trigger: "scheduled",
+          endedAt: daysAgo(20),
+        },
+        {
+          shortcode: generateShortcode("run"),
+          ledgerPartyId: party.id,
+          actorLedgerPartyShortcode: party.shortcode,
+          actorName: "Synthetic",
+          actorUserId: ctx.actor.userId,
+          actorEmail: "synthetic@example.test",
+          purpose: "mail_discovery",
+          status: "completed",
+          trigger: "scheduled",
+          endedAt: daysAgo(5),
+        },
+        {
+          shortcode: generateShortcode("run"),
+          ledgerPartyId: party.id,
+          actorLedgerPartyShortcode: party.shortcode,
+          actorName: "Synthetic",
+          actorUserId: ctx.actor.userId,
+          actorEmail: "synthetic@example.test",
+          purpose: "mail_discovery",
+          status: "running",
+          trigger: "scheduled",
+        },
+      ],
+    );
+
+    const currentChecksum = "1".repeat(64);
+    const staleChecksum = "2".repeat(64);
+    const [retainedMail] = await db
+      .insert(orderMail)
+      .values({
+        ledgerPartyId: party.id,
+        rawChecksum: currentChecksum,
+      })
+      .returning({ id: orderMail.id });
+
+    const [
+      prunableMail,
+      singleObsMail,
+      sameChecksumMail,
+      freshObsMail,
+      activeRunMail,
+      decisionSubjectMail,
+      reimportDecisionMail,
+      receiptMail,
+    ] = await insertEntityFixtures(ctx.db, email, "email", [
+      {
+        shortcode: generateShortcode("email"),
+        ledgerPartyId: party.id,
+        provider: "gmail",
+        mailboxId: "syn-mailbox",
+        messageId: "syn-eco-prunable",
+        checksum: currentChecksum,
+        status: "completed",
+      },
+      {
+        shortcode: generateShortcode("email"),
+        ledgerPartyId: party.id,
+        provider: "gmail",
+        mailboxId: "syn-mailbox",
+        messageId: "syn-eco-single",
+        checksum: currentChecksum,
+        status: "completed",
+      },
+      {
+        shortcode: generateShortcode("email"),
+        ledgerPartyId: party.id,
+        provider: "gmail",
+        mailboxId: "syn-mailbox",
+        messageId: "syn-eco-same-chk",
+        checksum: currentChecksum,
+        status: "completed",
+      },
+      {
+        shortcode: generateShortcode("email"),
+        ledgerPartyId: party.id,
+        provider: "gmail",
+        mailboxId: "syn-mailbox",
+        messageId: "syn-eco-fresh",
+        checksum: currentChecksum,
+        status: "completed",
+      },
+      {
+        shortcode: generateShortcode("email"),
+        ledgerPartyId: party.id,
+        provider: "gmail",
+        mailboxId: "syn-mailbox",
+        messageId: "syn-eco-active-run",
+        checksum: currentChecksum,
+        status: "completed",
+      },
+      {
+        shortcode: generateShortcode("email"),
+        ledgerPartyId: party.id,
+        provider: "gmail",
+        mailboxId: "syn-mailbox",
+        messageId: "syn-eco-decision",
+        orderMailId: retainedMail!.id,
+        checksum: currentChecksum,
+        status: "completed",
+      },
+      {
+        shortcode: generateShortcode("email"),
+        ledgerPartyId: party.id,
+        provider: "gmail",
+        mailboxId: "syn-mailbox",
+        messageId: "syn-eco-reimport",
+        checksum: currentChecksum,
+        status: "completed",
+      },
+      {
+        shortcode: generateShortcode("email"),
+        ledgerPartyId: party.id,
+        provider: "gmail",
+        mailboxId: "syn-mailbox",
+        messageId: "syn-eco-receipt",
+        checksum: currentChecksum,
+        status: "completed",
+      },
+    ]);
+
+    const insertedObs = await db
+      .insert(emailClassificationObservation)
+      .values([
+        // Prunable: old, stale checksum, has newer, ended Run, unreferenced.
+        {
+          emailId: prunableMail!.id,
+          runId: endedRun!.id,
+          checksum: staleChecksum,
+          classification: "unrelated",
+          stage: "model",
+          createdAt: daysAgo(25),
+        },
+        // Prunable: old, null checksum, has newer, null runId.
+        {
+          emailId: prunableMail!.id,
+          runId: null,
+          checksum: null,
+          classification: "unrelated",
+          stage: "rule",
+          createdAt: daysAgo(22),
+        },
+        // Kept: latest observation for prunableMail.
+        {
+          emailId: prunableMail!.id,
+          runId: endedRun!.id,
+          checksum: currentChecksum,
+          classification: "related",
+          stage: "model",
+          createdAt: daysAgo(20),
+        },
+        // Kept: only observation for singleObsMail despite stale checksum.
+        {
+          emailId: singleObsMail!.id,
+          checksum: staleChecksum,
+          classification: "unrelated",
+          stage: "model",
+          createdAt: daysAgo(25),
+        },
+        // Kept: checksum matches Email.checksum even though a newer obs exists.
+        {
+          emailId: sameChecksumMail!.id,
+          checksum: currentChecksum,
+          classification: "unrelated",
+          stage: "rule",
+          createdAt: daysAgo(25),
+        },
+        {
+          emailId: sameChecksumMail!.id,
+          checksum: currentChecksum,
+          classification: "related",
+          stage: "model",
+          createdAt: daysAgo(20),
+        },
+        // Kept: younger than 14-day window.
+        {
+          emailId: freshObsMail!.id,
+          checksum: staleChecksum,
+          classification: "unrelated",
+          stage: "model",
+          createdAt: daysAgo(5),
+        },
+        {
+          emailId: freshObsMail!.id,
+          checksum: currentChecksum,
+          classification: "related",
+          stage: "model",
+          createdAt: daysAgo(2),
+        },
+        // Kept: Run is still running.
+        {
+          emailId: activeRunMail!.id,
+          runId: activeRun!.id,
+          checksum: staleChecksum,
+          classification: "unrelated",
+          stage: "model",
+          createdAt: daysAgo(25),
+        },
+        {
+          emailId: activeRunMail!.id,
+          runId: endedRun!.id,
+          checksum: currentChecksum,
+          classification: "related",
+          stage: "model",
+          createdAt: daysAgo(20),
+        },
+        // Kept: referenced by assignment Decision on email:<id>.
+        {
+          emailId: decisionSubjectMail!.id,
+          checksum: staleChecksum,
+          classification: "unrelated",
+          stage: "model",
+          createdAt: daysAgo(25),
+        },
+        {
+          emailId: decisionSubjectMail!.id,
+          checksum: currentChecksum,
+          classification: "related",
+          stage: "model",
+          createdAt: daysAgo(20),
+        },
+        // Kept: referenced by reimport-purchase Decision.
+        {
+          emailId: reimportDecisionMail!.id,
+          checksum: staleChecksum,
+          classification: "unrelated",
+          stage: "model",
+          createdAt: daysAgo(25),
+        },
+        {
+          emailId: reimportDecisionMail!.id,
+          checksum: currentChecksum,
+          classification: "related",
+          stage: "model",
+          createdAt: daysAgo(20),
+        },
+        // Kept: referenced by a retained MailHandlingReceipt on a recently ended Run.
+        {
+          emailId: receiptMail!.id,
+          runId: recentEndedRun!.id,
+          checksum: staleChecksum,
+          classification: "unrelated",
+          stage: "model",
+          createdAt: daysAgo(25),
+        },
+        {
+          emailId: receiptMail!.id,
+          runId: recentEndedRun!.id,
+          checksum: currentChecksum,
+          classification: "related",
+          stage: "model",
+          createdAt: daysAgo(20),
+        },
+      ])
+      .returning({ id: emailClassificationObservation.id });
+
+    const [
+      prunableEndedId,
+      prunableNullId,
+      keptLatestPrunableId,
+      keptSingleId,
+      keptSameChkId,
+      ,
+      keptFreshId,
+      ,
+      keptActiveRunId,
+      ,
+      keptDecisionSubjectId,
+      ,
+      keptReimportId,
+      ,
+      keptReceiptId,
+    ] = insertedObs.map((r) => r.id);
+
+    await db.insert(decision).values([
+      {
+        channel: "assignment",
+        subject: `email:${decisionSubjectMail!.id}`,
+        slot: "review:syn-1",
+        field: "review:syn-1",
+        kind: "set",
+        value: { subjectId: keptDecisionSubjectId! },
+        actorKind: "member",
+      },
+      {
+        channel: "assignment",
+        subject: `purchase:${crypto.randomUUID()}`,
+        slot: "reimport-purchase",
+        field: "reimport-purchase",
+        kind: "set",
+        value: { observationId: keptReimportId! },
+        actorKind: "member",
+      },
+    ]);
+    await db.insert(mailHandlingReceipt).values({
+      runId: recentEndedRun!.id,
+      emailId: receiptMail!.id,
+      key: "syn-receipt-key-1",
+      receipt: { observationId: keptReceiptId! },
+    });
+
+    await db.execute(sql`VACUUM ANALYZE "Answer"`);
+
+    // Verify EXPLAIN for Answer raw-clear uses Answer_clearable_raw_createdAt_idx under generic plan.
+    const answerCutoffIso = daysAgo(7).toISOString();
+    const answerPlanNodes = await withTransaction(ctx.db, async (tx) => {
+      await tx.execute(sql`SET LOCAL plan_cache_mode = force_generic_plan`);
+      await tx.execute(sql`
+        PREPARE answer_raw_probe (timestamp) AS
+        SELECT a."inputHash"
+        FROM "Answer" a
+        WHERE a.raw IS NOT NULL
+          AND a.feature NOT IN ('image.cloud', 'image.device', 'image.process', 'image.process.lift')
+          AND a."createdAt" < $1
+        ORDER BY a."createdAt" ASC
+        LIMIT 1000
+      `);
+      const explained = await tx.execute<{ "QUERY PLAN": unknown }>(
+        sql.raw(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE answer_raw_probe('${answerCutoffIso}'::timestamp)`,
+        ),
+      );
+      await tx.execute(sql`DEALLOCATE answer_raw_probe`);
+      return collectNodes(explained.rows);
+    });
+    expect(
+      answerPlanNodes.some(
+        (n) => n["Node Type"] === "Seq Scan" && n["Relation Name"] === "Answer",
+      ),
+    ).toBe(false);
+    expect(
+      answerPlanNodes.some(
+        (n) => n["Index Name"] === "Answer_clearable_raw_createdAt_idx",
+      ),
+    ).toBe(true);
+
+    // Observations wait for Sunday; `now` is a Saturday.
+    const saturday = await runMachineryRetentionPage(ctx.db, {
+      now,
+      cursor: { phase: "answerRaw" },
+      budgetMs: 30_000,
+    });
+    expect(saturday.answerRawCleared).toBe(1);
+    expect(saturday.classificationObservationsPruned).toBe(0);
+    const sunday = await runMachineryRetentionPage(ctx.db, {
+      now: new Date(now.getTime() + DAY_MS),
+      cursor: { phase: "emailClassificationObservations" },
+      budgetMs: 30_000,
+    });
+    expect(sunday.classificationObservationsPruned).toBe(2);
+
+    const answerRawRows = new Map(
+      (
+        await db.execute<{ inputHash: string; raw: string | null }>(
+          sql`SELECT "inputHash", raw FROM "Answer" WHERE "inputHash" IN ('syn-raw-clear-old', 'syn-raw-keep-fresh', 'syn-raw-keep-image')`,
+        )
+      ).rows.map((r) => [r.inputHash, r.raw]),
+    );
+    expect(answerRawRows.get("syn-raw-clear-old")).toBeNull();
+    expect(answerRawRows.get("syn-raw-keep-fresh")).toBe(
+      "fresh unread payload",
+    );
+    expect(answerRawRows.get("syn-raw-keep-image")).toBe(
+      "retained image payload",
+    );
+
+    const remainingIds = new Set(
+      (
+        await db.execute<{ id: string }>(
+          sql`SELECT id FROM "EmailClassificationObservation" WHERE id = ANY(ARRAY[${sql.join(
+            insertedObs.map((r) => sql`${r.id}::uuid`),
+            sql`, `,
+          )}])`,
+        )
+      ).rows.map((r) => r.id),
+    );
+    expect(remainingIds.has(prunableEndedId!)).toBe(false);
+    expect(remainingIds.has(prunableNullId!)).toBe(false);
+    for (const keptId of [
+      keptLatestPrunableId,
+      keptSingleId,
+      keptSameChkId,
+      keptFreshId,
+      keptActiveRunId,
+      keptDecisionSubjectId,
+      keptReimportId,
+      keptReceiptId,
+    ]) {
+      expect(remainingIds.has(keptId!)).toBe(true);
+    }
   });
 });

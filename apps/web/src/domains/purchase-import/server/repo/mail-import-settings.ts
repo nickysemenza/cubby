@@ -3,17 +3,23 @@ import {
   type MailImportSettings,
   type SetMailImportInput,
 } from "@cubby/schemas/mail-import-settings";
-import { eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 
+import { historyDeferredEmailSql } from "~/domains/email/server/repo/email-sql";
+import { MAIL_IMPORT_SETTINGS_ID } from "~/domains/purchase-import/server/repo/mail-import-settings-sql";
 import type { Database } from "~/server/db/database";
 import {
   repositoryQueries as getDb,
   repositoryTransactionDatabase as withTransactionDatabase,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
-import { appSettings } from "~/server/db/retained-tables";
+import { appSettings, email } from "~/server/db/retained-tables";
+import {
+  requestDerivedRefresh,
+  requestTargetSweep,
+} from "~/server/generic/derived/repo/write-capture";
 
-const SETTINGS_ID = "00000000-0000-4000-8000-000000000078";
+const HISTORICAL_EMAIL_QUALITY_REFRESH_LIMIT = 250;
 
 export async function readMailImportSettings(
   db: RepositoryQueryInput,
@@ -22,7 +28,7 @@ export async function readMailImportSettings(
   const query = getDb(db)
     .select({ metadata: appSettings.metadata })
     .from(appSettings)
-    .where(eq(appSettings.id, SETTINGS_ID));
+    .where(eq(appSettings.id, MAIL_IMPORT_SETTINGS_ID));
   const [row] = lock ? await query.for("update") : await query;
   return row
     ? mailImportSettings.parse(row.metadata)
@@ -46,12 +52,15 @@ export async function setMailImport(
   return withTransactionDatabase(db, async (tx) => {
     await getDb(tx)
       .insert(appSettings)
-      .values({ id: SETTINGS_ID, metadata: { enabledMailboxes: [] } })
+      .values({
+        id: MAIL_IMPORT_SETTINGS_ID,
+        metadata: { enabledMailboxes: [] },
+      })
       .onConflictDoNothing();
     const [row] = await getDb(tx)
       .select({ metadata: appSettings.metadata })
       .from(appSettings)
-      .where(eq(appSettings.id, SETTINGS_ID))
+      .where(eq(appSettings.id, MAIL_IMPORT_SETTINGS_ID))
       .for("update");
     const current = mailImportSettings.parse(row?.metadata);
     const others = current.enabledMailboxes.filter(
@@ -90,35 +99,46 @@ export async function setMailImport(
     await getDb(tx)
       .update(appSettings)
       .set({ metadata: next, updatedAt: new Date() })
-      .where(eq(appSettings.id, SETTINGS_ID));
+      .where(eq(appSettings.id, MAIL_IMPORT_SETTINGS_ID));
     return next;
   });
 }
 
-/** Single settings row for admission and live work reads. Missing settings mean off. */
-export const historicalMailImportEnabledSql = () => sql<boolean>`EXISTS (
-  SELECT 1 FROM ${appSettings} WHERE ${appSettings.id} = ${SETTINGS_ID}
-  AND ${appSettings.metadata}->>'historyEnabledAt' IS NOT NULL
-)`;
-
 export async function setHistoricalMailImport(db: Database, enabled: boolean) {
-  return withTransactionDatabase(db, async (tx) => {
+  await withTransactionDatabase(db, async (tx) => {
     await getDb(tx)
       .insert(appSettings)
-      .values({ id: SETTINGS_ID, metadata: { enabledMailboxes: [] } })
+      .values({
+        id: MAIL_IMPORT_SETTINGS_ID,
+        metadata: { enabledMailboxes: [] },
+      })
       .onConflictDoNothing();
     const settings = await readMailImportSettings(tx, true);
     const historyEnabledAt = enabled
       ? (settings.historyEnabledAt ?? new Date().toISOString())
       : null;
-    if (historyEnabledAt !== settings.historyEnabledAt)
+    if (historyEnabledAt !== settings.historyEnabledAt) {
       await getDb(tx)
         .update(appSettings)
         .set({
           metadata: { ...settings, historyEnabledAt },
           updatedAt: new Date(),
         })
-        .where(eq(appSettings.id, SETTINGS_ID));
+        .where(eq(appSettings.id, MAIL_IMPORT_SETTINGS_ID));
+      const affected = await getDb(tx)
+        .select({ id: email.id })
+        .from(email)
+        .where(historyDeferredEmailSql())
+        .limit(HISTORICAL_EMAIL_QUALITY_REFRESH_LIMIT + 1);
+      if (affected.length > HISTORICAL_EMAIL_QUALITY_REFRESH_LIMIT) {
+        await requestTargetSweep(tx, "email.dataQuality");
+      } else if (affected.length > 0) {
+        await requestDerivedRefresh(tx, {
+          table: "Email",
+          ids: affected.map((row) => row.id),
+        });
+      }
+    }
   });
 }
 

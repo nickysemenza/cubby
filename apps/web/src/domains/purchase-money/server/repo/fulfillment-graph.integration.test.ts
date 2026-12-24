@@ -1,4 +1,7 @@
+import { emailProvider } from "@cubby/schemas/email-fields";
+import { entitySchema } from "@cubby/schemas/entity";
 import { parseShortcodeFor, type ShipmentId } from "@cubby/schemas/identifiers";
+import { emailStatus } from "@cubby/schemas/mailbox-research";
 import {
   SHIPMENT_IDENTITY_PERIOD_DAYS,
   shipmentTrackingIdentityNumber,
@@ -28,6 +31,7 @@ import {
 
 import {
   carrierOnlyEmailTrackingRefBranchSql,
+  emailTrackingRefCandidatesSql,
   findPurchaseForShopOrderViaShipment,
   resolveShipmentPurchaseFromSources,
 } from "./fulfillment-graph";
@@ -89,6 +93,13 @@ it.each([
       .set({ trackingKeys: [{ number: pair.email, carrier: null }] })
       .where(eq(email.orderMailId, original.id))
       .returning();
+    await q.insert(emailTrackingRef).values({
+      emailId: mail!.id,
+      normalizedNumber: pair.email
+        .replaceAll(/[^A-Za-z0-9]/gu, "")
+        .toUpperCase(),
+      carrier: null,
+    });
     await publishEmailLinkDecision(
       ctx.db,
       {
@@ -666,5 +677,183 @@ describe("resolveCarrierOnlyPurchase EmailTrackingRef + resolvedTracking prefilt
     expect(
       await resolveShipmentPurchaseFromSources(ctx.db, rivalParcel.id),
     ).toBeNull();
+  });
+});
+
+describe("findTrackingLinkedPurchases EmailTrackingRef prefilter parity and buffer reduction", () => {
+  type PlanNode = {
+    "Shared Hit Blocks"?: number;
+    "Shared Read Blocks"?: number;
+    Plans?: PlanNode[];
+  };
+  const totalBuffers = (node: PlanNode): number =>
+    (node["Shared Hit Blocks"] ?? 0) + (node["Shared Read Blocks"] ?? 0);
+
+  it("cuts shared buffers by >10x vs full-window Email scan while returning identical rows", async () => {
+    const q = getDb(ctx.db);
+    const receivedAt = new Date("2026-07-15T12:00:00Z");
+    const checksum = "f".repeat(64);
+    const tracking = "1Z999AA10123456799";
+
+    const party = await insert(ctx.db, "ledgerParty", {
+      name: "Synthetic mailbox owner",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const seller = await insert(ctx.db, "vendor", {
+      name: "Synthetic tracking merchant",
+    });
+    const purchase = await insert(ctx.db, "purchase", {
+      vendorId: seller.id,
+      orderId: "SYN-TRK-99",
+      purchaserOverrideId: party.id,
+    });
+
+    // Target Email with matching tracking number and active link decision
+    const original = await syntheticRetainedMail(ctx.db, {
+      ledgerPartyId: party.id,
+      vendorId: seller.id,
+      mailboxId: "synthetic-mailbox",
+      messageId: "synthetic-tracking-target",
+      threadId: "synthetic-tracking-thread",
+      sender: "orders@merchant.example",
+      subject: "Synthetic shipment",
+      receivedAt,
+      rawChecksum: checksum,
+      content: {
+        bodyText: `Tracking ${tracking}`,
+        bodyHtml: null,
+        snippet: null,
+      },
+    });
+    const [event] = await q
+      .insert(orderMailEvent)
+      .values({
+        orderMailId: original.id,
+        event: "shipped",
+        orderId: "SYN-TRK-99",
+        sourceKey: "synthetic-tracking-event",
+      })
+      .returning();
+    const [mail] = await q
+      .update(email)
+      .set({ trackingKeys: [{ number: tracking, carrier: "UPS" }] })
+      .where(eq(email.orderMailId, original.id))
+      .returning();
+    await q.insert(emailTrackingRef).values({
+      emailId: mail!.id,
+      normalizedNumber: tracking,
+      carrier: "UPS",
+    });
+    await publishEmailLinkDecision(
+      ctx.db,
+      {
+        eventId: event!.id,
+        purchaseId: purchase.id,
+        decision: "linked",
+        evidenceChecksum: checksum,
+        decidedByUserId: ctx.actor.userId,
+        proposedBy: "agent",
+        emailId: mail!.id,
+      },
+      "automatic",
+    );
+
+    // Populate 2500 unrelated Emails for the same party inside the 180-day window
+    const noiseSubject = "Synthetic order update ".repeat(12);
+    await q.execute(sql`
+      WITH series AS (
+        SELECT g, gen_random_uuid() AS id,
+          'EML-SYN' || lpad(g::text, 5, '0') AS shortcode
+        FROM generate_series(1, 2500) g
+      ),
+      ins_entity AS (
+        INSERT INTO "Entity" (id, kind, shortcode)
+        SELECT id, ${entitySchema.enum.email}, shortcode FROM series
+      )
+      INSERT INTO "Email" (
+        id, shortcode, "ledgerPartyId", provider, "mailboxId", "messageId",
+        checksum, status, sender, subject, "receivedAt", "trackingKeys"
+      )
+      SELECT
+        id,
+        shortcode,
+        ${party.id}::uuid,
+        ${emailProvider.enum.gmail},
+        'synthetic-mailbox',
+        'synthetic-noise-' || g,
+        ${checksum},
+        ${emailStatus.enum.unsettled},
+        'news@noise.example',
+        ${noiseSubject} || g,
+        ${receivedAt.toISOString()}::timestamp - ((g % 60) || ' days')::interval,
+        jsonb_build_array(jsonb_build_object('number', '1Z999NOISE' || lpad(g::text, 8, '0'), 'carrier', 'UPS'))
+      FROM series
+    `);
+    await q.execute(sql`
+      INSERT INTO "EmailTrackingRef" ("emailId", "normalizedNumber", carrier)
+      SELECT id, ("trackingKeys"->0->>'number'), 'UPS'
+      FROM "Email"
+      WHERE "ledgerPartyId" = ${party.id}::uuid
+        AND "messageId" LIKE 'synthetic-noise-%'
+    `);
+    await q.execute(sql`ANALYZE "Email", "EmailTrackingRef"`);
+
+    const trackingRefBranch = emailTrackingRefCandidatesSql([tracking])!;
+    const windowStart = receivedAt.toISOString();
+    const windowEnd = receivedAt.toISOString();
+
+    const legacyQuery = sql`
+      SELECT "Email".id
+      FROM "Email"
+      WHERE ${notDeleted("Email")}
+        AND "Email"."ledgerPartyId" = ANY(ARRAY[${party.id}]::uuid[])
+        AND "Email"."receivedAt" BETWEEN
+          ${windowStart}::timestamp - make_interval(days => ${SHIPMENT_IDENTITY_PERIOD_DAYS})
+          AND ${windowEnd}::timestamp + make_interval(days => ${SHIPMENT_IDENTITY_PERIOD_DAYS})
+        AND jsonb_typeof("Email"."trackingKeys") = 'array'
+        AND EXISTS (
+          SELECT 1 FROM jsonb_array_elements("Email"."trackingKeys") tk(entry)
+          WHERE upper(regexp_replace(tk.entry->>'number', '[^A-Za-z0-9]', '', 'g')) = ${tracking}
+        )
+    `;
+    const newQuery = sql`
+      WITH candidate_emails AS MATERIALIZED (
+        ${trackingRefBranch}
+      )
+      SELECT "Email".id
+      FROM candidate_emails c
+      JOIN "Email" ON "Email".id = c.id
+      WHERE ${notDeleted("Email")}
+        AND "Email"."ledgerPartyId" = ANY(ARRAY[${party.id}]::uuid[])
+        AND "Email"."receivedAt" BETWEEN
+          ${windowStart}::timestamp - make_interval(days => ${SHIPMENT_IDENTITY_PERIOD_DAYS})
+          AND ${windowEnd}::timestamp + make_interval(days => ${SHIPMENT_IDENTITY_PERIOD_DAYS})
+        AND jsonb_typeof("Email"."trackingKeys") = 'array'
+        AND EXISTS (
+          SELECT 1 FROM jsonb_array_elements("Email"."trackingKeys") tk(entry)
+          WHERE upper(regexp_replace(tk.entry->>'number', '[^A-Za-z0-9]', '', 'g')) = ${tracking}
+        )
+    `;
+
+    const [legacyRes, newRes, legacyExplain, newExplain] = await Promise.all([
+      q.execute<{ id: string }>(legacyQuery),
+      q.execute<{ id: string }>(newQuery),
+      q.execute<{ "QUERY PLAN": [{ Plan: PlanNode }] }>(
+        sql`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${legacyQuery}`,
+      ),
+      q.execute<{ "QUERY PLAN": [{ Plan: PlanNode }] }>(
+        sql`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${newQuery}`,
+      ),
+    ]);
+
+    expect(newRes.rows).toEqual(legacyRes.rows);
+    expect(newRes.rows).toEqual([{ id: mail!.id }]);
+
+    const legacyBuffers = totalBuffers(
+      legacyExplain.rows[0]!["QUERY PLAN"][0].Plan,
+    );
+    const newBuffers = totalBuffers(newExplain.rows[0]!["QUERY PLAN"][0].Plan);
+    expect(legacyBuffers / newBuffers).toBeGreaterThanOrEqual(10);
   });
 });

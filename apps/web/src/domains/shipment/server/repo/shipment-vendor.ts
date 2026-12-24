@@ -645,44 +645,162 @@ export const shipmentSingleMerchantIdSql = sql<string | null>`(
   FROM (${shipmentMerchantEvidenceSql}) m
 )`;
 
+const DECISION_CHANNEL_ASSIGNMENT_SQL = sqlLiteral("assignment");
+const DECISION_FIELD_REIMPORT_PURCHASE_SQL = sqlLiteral("reimport-purchase");
+const DECISION_KIND_SET_SQL = sqlLiteral("set");
+
 /**
- * Purchased Shipments of each single-tracking capture. `shipment_ids` keeps
- * every lookup on a primary key: joining back through
- * `ShipmentObservationCapture` has no index on `captureId` and rescans the
- * table per capture.
+ * Scoped single-tracking -> linked incoming Purchase -> learned token rules
+ * for either SMS (`sms_sellers`) or non-order-sender relay emails
+ * (`relay_sellers`). Uses `= ANY(ARRAY(...))` hops so Postgres picks Bitmap
+ * Heap Scans (visiting each heap page at most once, proportional to the
+ * reachable captures/observations/shipments/purchases) instead of scanning the
+ * entire household or nested-looping PK probes per capture.
  */
-const learnedCaptureShipmentsSql = sql`single_tracking_captures stc
-      JOIN "ShipmentSourceCapture" c ON c.id = stc.capture_id
-      CROSS JOIN LATERAL unnest(stc.shipment_ids) AS link(shipment_id)
-      JOIN "Shipment" sh ON sh.id = link.shipment_id
-      JOIN "Purchase" p ON p.id = sh."purchaseId" AND ${notDeleted("p")}`;
+function learnedRuleCtesSql({
+  prefix,
+  scopedCapturesSql,
+  haystackColumn,
+}: {
+  prefix: "sms" | "relay";
+  scopedCapturesSql: SQL;
+  haystackColumn: "search_text" | "relay_haystack";
+}): SQL {
+  const scopedCaptures = sql.raw(`${prefix}_scoped_captures`);
+  const obsLinks = sql.raw(`${prefix}_obs_links`);
+  const obsShipments = sql.raw(`${prefix}_obs_shipments`);
+  const shipments = sql.raw(`${prefix}_shipments`);
+  const linkedPairs = sql.raw(`${prefix}_linked_pairs`);
+  const purchases = sql.raw(`${prefix}_purchases`);
+  const linkedBase = sql.raw(`${prefix}_linked_base`);
+  const vendorTokensCte = sql.raw(`${prefix}_vendor_tokens`);
+  const candidates = sql.raw(`${prefix}_candidates`);
+  const sellers = sql.raw(`${prefix}_sellers`);
+  const haystack = sql.raw(haystackColumn);
+  return sql`
+    ${scopedCaptures} AS MATERIALIZED (
+      ${scopedCapturesSql}
+    ),
+    ${obsLinks} AS MATERIALIZED (
+      SELECT oc."captureId" AS capture_id, oc."observationId" AS observation_id
+      FROM "ShipmentObservationCapture" oc
+      WHERE EXISTS (SELECT 1 FROM ${scopedCaptures})
+        AND oc."captureId" = ANY(ARRAY(SELECT capture_id FROM ${scopedCaptures}))
+    ),
+    ${obsShipments} AS MATERIALIZED (
+      SELECT o.id AS observation_id, o."shipmentId" AS shipment_id
+      FROM "ShipmentObservation" o
+      WHERE EXISTS (SELECT 1 FROM ${obsLinks})
+        AND o."supersededById" IS NULL
+        AND o.id = ANY(ARRAY(SELECT observation_id FROM ${obsLinks}))
+    ),
+    ${shipments} AS MATERIALIZED (
+      SELECT s2.id, s2."trackingNumber", s2."purchaseId", s2."carrierId", s2.purpose, s2."deletedAt"
+      FROM "Shipment" s2
+      WHERE EXISTS (SELECT 1 FROM ${obsShipments})
+        AND s2.id = ANY(ARRAY(SELECT shipment_id FROM ${obsShipments}))
+    ),
+    ${linkedPairs} AS MATERIALIZED (
+      SELECT DISTINCT
+        cs.capture_id,
+        cs."purchaseId" AS purchase_id,
+        cs."carrierId" AS carrier_id,
+        cs."trackingNumber" AS tracking_number
+      FROM (
+        SELECT
+          l.capture_id,
+          s2."trackingNumber",
+          s2."purchaseId",
+          s2."carrierId",
+          s2.purpose,
+          s2."deletedAt",
+          -- Identical to HAVING count(DISTINCT s2."trackingNumber") = 1:
+          -- min/max ignore NULLs, and equal non-null min/max iff exactly one
+          -- distinct non-null tracking number appears on the capture.
+          min(s2."trackingNumber") OVER (PARTITION BY l.capture_id) AS min_tracking,
+          max(s2."trackingNumber") OVER (PARTITION BY l.capture_id) AS max_tracking
+        FROM ${obsLinks} l
+        JOIN ${obsShipments} o ON o.observation_id = l.observation_id
+        JOIN ${shipments} s2 ON s2.id = o.shipment_id
+      ) cs
+      WHERE cs.min_tracking = cs.max_tracking
+        AND ${notDeleted("cs")}
+        AND cs.purpose = ${SHIPMENT_INCOMING_PURPOSE_SQL}
+        AND cs."purchaseId" IS NOT NULL
+        AND length(cs."trackingNumber") >= 8
+    ),
+    ${purchases} AS MATERIALIZED (
+      SELECT p.id, p."vendorId"
+      FROM "Purchase" p
+      WHERE EXISTS (SELECT 1 FROM ${linkedPairs})
+        AND ${notDeleted("p")}
+        AND p.id = ANY(ARRAY(SELECT purchase_id FROM ${linkedPairs}))
+    ),
+    ${linkedBase} AS MATERIALIZED (
+      SELECT
+        sc.sender,
+        p.id AS purchase_id,
+        p."vendorId" AS seller,
+        lp.carrier_id,
+        sc.${haystack} AS ${haystack}
+      FROM ${linkedPairs} lp
+      JOIN ${scopedCaptures} sc ON sc.capture_id = lp.capture_id
+      JOIN ${purchases} p ON p.id = lp.purchase_id
+      WHERE position(lp.tracking_number in sc.search_text) > 0
+    ),
+    ${vendorTokensCte} AS MATERIALIZED (
+      SELECT DISTINCT v.id AS vendor_id, tok.token
+      FROM (SELECT DISTINCT seller FROM ${linkedBase} WHERE seller IS NOT NULL) s_vendors
+      JOIN "Vendor" v ON v.id = s_vendors.seller AND ${notDeleted("v")}
+      CROSS JOIN LATERAL unnest(${vendorTokens("v")}) AS tok(token)
+      WHERE tok.token IS NOT NULL AND length(tok.token) >= 3
+    ),
+    ${candidates} AS MATERIALIZED (
+      SELECT
+        b.sender,
+        b.seller,
+        vt.token
+      FROM ${linkedBase} b
+      JOIN ${vendorTokensCte} vt ON vt.vendor_id = b.seller
+      WHERE b.seller IS NOT NULL
+        AND b.seller IS DISTINCT FROM b.carrier_id
+        AND position(vt.token in b.${haystack}) > 0
+      GROUP BY 1, 2, 3
+      HAVING count(DISTINCT b.purchase_id) >= 2
+    ),
+    ${sellers} AS MATERIALIZED (
+      SELECT c.sender, c.seller, c.token
+      FROM ${candidates} c
+      WHERE NOT EXISTS (
+        SELECT 1
+        FROM ${linkedBase} d
+        WHERE d.sender = c.sender
+          AND position(c.token in d.${haystack}) > 0
+          AND d.seller IS DISTINCT FROM c.seller
+      )
+    )
+  `;
+}
 
 function shipmentSellerCtesSql(shipmentIds?: readonly string[]): SQL {
   const scopeFilter = shipmentIds
     ? sql`AND s.id = ANY(${uuidArrayParam(shipmentIds)})`
     : sql``;
-  const batchSingleTrackingCaptures = shipmentIds
-    ? singleTrackingCapturesSql({
-        captures: sql`
-        SELECT oc."captureId"
-        FROM scoped s
-        JOIN "ShipmentObservation" o ON o."shipmentId" = s.id AND o."supersededById" IS NULL
-        JOIN "ShipmentObservationCapture" oc ON oc."observationId" = o.id
-        WHERE s."purchaseId" IS NULL AND s.purpose = ${SHIPMENT_INCOMING_PURPOSE_SQL}
-      `,
-      })
-    : sql`SELECT capture_id FROM single_tracking_captures`;
+  const batchSingleTrackingCaptures = singleTrackingCapturesSql({
+    captures: sql`
+      SELECT oc."captureId"
+      FROM scoped s
+      JOIN "ShipmentObservation" o ON o."shipmentId" = s.id AND o."supersededById" IS NULL
+      JOIN "ShipmentObservationCapture" oc ON oc."observationId" = o.id
+      WHERE s."purchaseId" IS NULL AND s.purpose = ${SHIPMENT_INCOMING_PURPOSE_SQL}
+    `,
+  });
   return sql`
     WITH scoped AS MATERIALIZED (
       SELECT s.id, s."purchaseId", s.purpose, s."carrierId", s."trackingNumber", s."orderId"
       FROM "Shipment" s
       WHERE ${notDeleted("s")}
         ${scopeFilter}
-    ),
-    -- Whole-table: the learned SMS and relay rules read Shipments outside the
-    -- batch. Postgres evaluates it only when one of those rules is needed.
-    single_tracking_captures AS MATERIALIZED (
-      ${singleTrackingCapturesSql({ columns: sql`, array_agg(DISTINCT s2.id) AS shipment_ids` })}
     ),
     batch_single_tracking_captures AS MATERIALIZED (
       ${batchSingleTrackingCaptures}
@@ -797,39 +915,96 @@ function shipmentSellerCtesSql(shipmentIds?: readonly string[]): SQL {
     ),
     vendor_senders AS MATERIALIZED (
       SELECT
-        v.id AS vendor_id,
         u.address,
-        coalesce(v."orderEmailSenderPolicies"->>u.address, ${SENDER_POLICY_CONFIRMED_SQL}) AS policy
+        (array_agg(DISTINCT v.id))[1] AS vendor_id,
+        (array_agg(DISTINCT coalesce(v."orderEmailSenderPolicies"->>u.address, ${SENDER_POLICY_CONFIRMED_SQL})))[1] AS policy
       FROM "Vendor" v
       CROSS JOIN LATERAL unnest(v."orderEmailSenders") AS u(address)
       JOIN needed_senders ns ON ns.address = u.address
-      WHERE ${notDeleted("v")}
+      WHERE EXISTS (SELECT 1 FROM needed_senders)
+        AND ${notDeleted("v")}
+        AND v."orderEmailSenders" && ARRAY(SELECT address FROM needed_senders)
         AND u.address NOT IN (${GENERIC_SENDER_ADDRESSES_IN_SQL})
+      GROUP BY u.address
+      HAVING count(DISTINCT v.id) = 1
+        AND bool_and(
+          coalesce(v."orderEmailSenderPolicies"->>u.address, ${SENDER_POLICY_CONFIRMED_SQL})
+            IN (${SENDER_POLICY_CONFIRMED_SQL}, ${SENDER_POLICY_LEARNED_SQL})
+        )
+        AND NOT bool_or(EXISTS (
+          SELECT 1 FROM "Shipment" sh WHERE sh."carrierId" = v.id AND ${notDeleted("sh")}
+        ))
+    ),
+    vendor_sender_emails AS MATERIALIZED (
+      SELECT
+        m.id,
+        m.checksum,
+        m."ledgerPartyId",
+        ${senderAddressSql(sql`m.sender`)} AS sender
+      FROM "Email" m
+      WHERE EXISTS (SELECT 1 FROM vendor_senders)
+        AND ${notDeleted("m")}
+        AND ${senderAddressSql(sql`m.sender`)} = ANY(ARRAY(SELECT address FROM vendor_senders))
+    ),
+    vendor_sender_obs AS MATERIALIZED (
+      SELECT
+        obs.id,
+        obs."emailId",
+        obs."purchaseId",
+        m.sender,
+        m."ledgerPartyId"
+      FROM "SourceOrderObservation" obs
+      JOIN vendor_sender_emails m
+        ON m.id = obs."emailId"
+        AND m.checksum = obs.checksum
+        AND m."ledgerPartyId" = obs."ledgerPartyId"
+      WHERE EXISTS (SELECT 1 FROM vendor_sender_emails)
+        AND obs."emailId" = ANY(ARRAY(SELECT id FROM vendor_sender_emails))
+    ),
+    vendor_sender_proof AS MATERIALIZED (
+      SELECT DISTINCT
+        src.sender,
+        p."vendorId"
+      FROM (
+        SELECT
+          obs.sender,
+          obs."ledgerPartyId",
+          coalesce(owner."mergedIntoId", obs."purchaseId") AS bound_purchase_id
+        FROM vendor_sender_obs obs
+        LEFT JOIN LATERAL (
+          SELECT o."mergedIntoId" FROM "Entity" o WHERE o.id = obs."purchaseId"
+        ) owner ON true
+        UNION ALL
+        SELECT
+          obs.sender,
+          obs."ledgerPartyId",
+          coalesce(owner."mergedIntoId", (reimport.value->>'purchaseId')::uuid) AS bound_purchase_id
+        FROM vendor_sender_obs obs
+        JOIN "Decision" reimport
+          ON reimport.channel = ${DECISION_CHANNEL_ASSIGNMENT_SQL}
+          AND reimport.field = ${DECISION_FIELD_REIMPORT_PURCHASE_SQL}
+          AND reimport.kind = ${DECISION_KIND_SET_SQL}
+          AND reimport.value->>'observationId' = obs.id::text
+        LEFT JOIN LATERAL (
+          SELECT o."mergedIntoId" FROM "Entity" o WHERE o.id = (reimport.value->>'purchaseId')::uuid
+        ) owner ON true
+      ) src
+      JOIN LATERAL (
+        SELECT p_in."vendorId", p_in."vendorAccountId"
+        FROM "Purchase" p_in
+        WHERE p_in.id = src.bound_purchase_id AND ${notDeleted("p_in")}
+      ) p ON true
+      LEFT JOIN "VendorAccount" a ON a.id = p."vendorAccountId" AND ${notDeleted("a")}
+      WHERE a."ledgerPartyId" IS NULL OR a."ledgerPartyId" = src."ledgerPartyId"
     ),
     order_senders AS MATERIALIZED (
-      SELECT vs.address, (array_agg(DISTINCT vs.vendor_id))[1] AS seller
+      SELECT vs.address, vs.vendor_id AS seller
       FROM vendor_senders vs
-      LEFT JOIN (
-        SELECT DISTINCT ${senderAddressSql(sql`m.sender`)} AS sender,
-          p."vendorId"
-        FROM ${acceptedOrderPurchasesSql} src
-        JOIN "Email" m ON m.id = src."emailId" AND ${notDeleted("m")}
-          AND m.checksum = src.checksum AND m."ledgerPartyId" = src."ledgerPartyId"
-        JOIN (SELECT DISTINCT address FROM vendor_senders) ls
-          ON ls.address = ${senderAddressSql(sql`m.sender`)}
-        JOIN "Purchase" p ON p.id = src."boundPurchaseId" AND ${notDeleted("p")}
-        LEFT JOIN "VendorAccount" a ON a.id = p."vendorAccountId" AND ${notDeleted("a")}
-        WHERE EXISTS (SELECT 1 FROM vendor_senders)
-          AND (a."ledgerPartyId" IS NULL OR a."ledgerPartyId" = m."ledgerPartyId")
-      ) proof ON proof.sender = vs.address
-      GROUP BY vs.address
-      HAVING count(DISTINCT vs.vendor_id) = 1
-        AND bool_and(vs.policy = ${SENDER_POLICY_CONFIRMED_SQL}
-          OR (vs.policy = ${SENDER_POLICY_LEARNED_SQL} AND proof."vendorId" IS NOT NULL))
+      LEFT JOIN vendor_sender_proof proof ON proof.sender = vs.address
+      GROUP BY vs.address, vs.vendor_id, vs.policy
+      HAVING bool_and(vs.policy = ${SENDER_POLICY_CONFIRMED_SQL}
+        OR (vs.policy = ${SENDER_POLICY_LEARNED_SQL} AND proof."vendorId" IS NOT NULL))
         AND bool_and(proof."vendorId" IS NULL OR proof."vendorId" = vs.vendor_id)
-        AND NOT bool_or(EXISTS (
-          SELECT 1 FROM "Shipment" sh WHERE sh."carrierId" = vs.vendor_id AND ${notDeleted("sh")}
-        ))
     ),
     website_hosts AS MATERIALIZED (
       SELECT
@@ -855,106 +1030,63 @@ function shipmentSellerCtesSql(shipmentIds?: readonly string[]): SQL {
           SELECT 1 FROM order_senders os WHERE os.address = bc.mail_sender
         )
     ),
+    ${learnedRuleCtesSql({
+      prefix: "sms",
+      haystackColumn: "search_text",
+      scopedCapturesSql: sql`
+        SELECT
+          c.id AS capture_id,
+          c.source->>'sender' AS sender,
+          c."searchText" AS search_text
+        FROM "ShipmentSourceCapture" c
+        WHERE EXISTS (SELECT 1 FROM needed_sms_senders)
+          AND c.source->>'kind' IN (${SMS_KINDS_IN_SQL})
+          AND c.source->>'sender' IS NOT NULL
+          AND c.source->>'sender' = ANY(ARRAY(SELECT sender FROM needed_sms_senders))
+      `,
+    })},
+    relay_sender_emails AS MATERIALIZED (
+      SELECT
+        e.id,
+        e.checksum,
+        e.subject,
+        ${senderAddressSql(sql`e.sender`)} AS sender
+      FROM "Email" e
+      WHERE EXISTS (SELECT 1 FROM needed_relay_senders)
+        AND ${notDeleted("e")}
+        AND coalesce(e.subject, '') !~* ${EXCLUDED_SUBJECT_RE_SQL}
+        AND ${senderAddressSql(sql`e.sender`)} = ANY(ARRAY(SELECT sender FROM needed_relay_senders))
+    ),
+    ${learnedRuleCtesSql({
+      prefix: "relay",
+      haystackColumn: "relay_haystack",
+      scopedCapturesSql: sql`
+        SELECT
+          c.id AS capture_id,
+          e.sender,
+          c."searchText" AS search_text,
+          ${relayHaystack(sql`c."searchText"`, sql`e.subject`)} AS relay_haystack
+        FROM "ShipmentSourceCapture" c
+        JOIN relay_sender_emails e
+          ON e.id = c."emailId"
+          AND e.checksum = c.checksum
+        WHERE EXISTS (SELECT 1 FROM relay_sender_emails)
+          AND c."emailId" = ANY(ARRAY(SELECT id FROM relay_sender_emails))
+      `,
+    })},
     carrier_tokens AS MATERIALIZED (
       SELECT DISTINCT tok.token
-      FROM "Vendor" v
+      FROM (
+        SELECT DISTINCT sh."carrierId" AS vendor_id
+        FROM "Shipment" sh
+        WHERE EXISTS (SELECT 1 FROM relay_sellers)
+          AND sh."carrierId" IS NOT NULL
+          AND ${notDeleted("sh")}
+      ) carriers
+      JOIN "Vendor" v ON v.id = carriers.vendor_id AND ${notDeleted("v")}
       CROSS JOIN LATERAL unnest(${vendorTokens("v")}) AS tok(token)
-      WHERE EXISTS (SELECT 1 FROM needed_relay_senders)
-        AND ${notDeleted("v")}
-        AND tok.token IS NOT NULL
+      WHERE tok.token IS NOT NULL
         AND length(tok.token) >= 3
-        AND EXISTS (
-          SELECT 1 FROM "Shipment" sh WHERE sh."carrierId" = v.id AND ${notDeleted("sh")}
-        )
-    ),
-    sms_linked_base AS MATERIALIZED (
-      SELECT
-        c.source->>'sender' AS sender,
-        p.id AS purchase_id,
-        p."vendorId" AS seller,
-        sh."carrierId" AS carrier_id,
-        c."searchText" AS search_text
-      FROM ${learnedCaptureShipmentsSql}
-      WHERE EXISTS (SELECT 1 FROM needed_sms_senders)
-        AND ${notDeleted("sh")}
-        AND sh.purpose = ${SHIPMENT_INCOMING_PURPOSE_SQL}
-        AND c.source->>'sender' IN (SELECT sender FROM needed_sms_senders)
-        AND ${smsNoticeBaseSql(sql`sh."trackingNumber"`, "c")}
-    ),
-    sms_candidates AS MATERIALIZED (
-      SELECT
-        b.sender,
-        b.seller,
-        tok.token
-      FROM sms_linked_base b
-      JOIN "Vendor" v ON v.id = b.seller AND ${notDeleted("v")}
-      CROSS JOIN LATERAL unnest(${vendorTokens("v")}) AS tok(token)
-      WHERE b.seller IS NOT NULL
-        AND b.seller IS DISTINCT FROM b.carrier_id
-        AND tok.token IS NOT NULL
-        AND length(tok.token) >= 3
-        AND position(tok.token in b.search_text) > 0
-      GROUP BY 1, 2, 3
-      HAVING count(DISTINCT b.purchase_id) >= 2
-    ),
-    sms_sellers AS MATERIALIZED (
-      SELECT sc.sender, sc.seller, sc.token
-      FROM sms_candidates sc
-      WHERE NOT EXISTS (
-        SELECT 1
-        FROM sms_linked_base d
-        WHERE d.sender = sc.sender
-          AND position(sc.token in d.search_text) > 0
-          AND d.seller IS DISTINCT FROM sc.seller
-      )
-    ),
-    relay_linked_base AS MATERIALIZED (
-      SELECT
-        ${senderAddressSql(sql`e.sender`)} AS sender,
-        p.id AS purchase_id,
-        p."vendorId" AS seller,
-        sh."carrierId" AS carrier_id,
-        ${relayHaystack(sql`c."searchText"`, sql`e.subject`)} AS relay_haystack
-      FROM ${learnedCaptureShipmentsSql}
-      JOIN "Email" e ON e.id = c."emailId" AND ${notDeleted("e")}
-      WHERE EXISTS (SELECT 1 FROM needed_relay_senders)
-        AND ${notDeleted("sh")}
-        AND sh.purpose = ${SHIPMENT_INCOMING_PURPOSE_SQL}
-        AND ${senderAddressSql(sql`e.sender`)} IN (SELECT sender FROM needed_relay_senders)
-        AND ${relayEmailEligibleBaseSql({
-          emailChecksum: sql`e.checksum`,
-          captureChecksum: sql`c.checksum`,
-          emailSubject: sql`e.subject`,
-          trackingNumber: sql`sh."trackingNumber"`,
-          searchText: sql`c."searchText"`,
-        })}
-    ),
-    relay_candidates AS MATERIALIZED (
-      SELECT
-        b.sender,
-        b.seller,
-        tok.token
-      FROM relay_linked_base b
-      JOIN "Vendor" v ON v.id = b.seller AND ${notDeleted("v")}
-      CROSS JOIN LATERAL unnest(${vendorTokens("v")}) AS tok(token)
-      WHERE b.seller IS NOT NULL
-        AND b.seller IS DISTINCT FROM b.carrier_id
-        AND tok.token IS NOT NULL
-        AND length(tok.token) >= 3
-        AND position(tok.token in b.relay_haystack) > 0
-      GROUP BY 1, 2, 3
-      HAVING count(DISTINCT b.purchase_id) >= 2
-    ),
-    relay_sellers AS MATERIALIZED (
-      SELECT rc.sender, rc.seller, rc.token
-      FROM relay_candidates rc
-      WHERE NOT EXISTS (
-        SELECT 1
-        FROM relay_linked_base d
-        WHERE d.sender = rc.sender
-          AND position(rc.token in d.relay_haystack) > 0
-          AND d.seller IS DISTINCT FROM rc.seller
-      )
     ),
     incoming_candidates AS (
       SELECT

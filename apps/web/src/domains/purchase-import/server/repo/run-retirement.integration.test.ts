@@ -5,11 +5,19 @@
  * coordinator never executes again, and a late in-flight result never
  * repopulates the erased content.
  */
+import { entitySchema } from "@cubby/schemas/entity";
 import { type LedgerPartyId, runEntityId } from "@cubby/schemas/identifiers";
-import { importRunAgentIdentity } from "@cubby/schemas/import-run-agent";
-import { eq } from "drizzle-orm";
+import {
+  coordinatorModelFor,
+  importRunAgentIdentity,
+} from "@cubby/schemas/import-run-agent";
+import { emailStatus } from "@cubby/schemas/mailbox-research";
+import { runPurpose, runStatus, runTrigger } from "@cubby/schemas/run-fields";
+import { SHORTCODE_PREFIX } from "@cubby/schemas/values/shortcode";
+import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
+import { z } from "zod";
 
 import {
   executeAtomicOperation,
@@ -17,8 +25,9 @@ import {
 } from "~/domains/run/server/repo/operation";
 import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { run, runOperation } from "~/server/db/schema";
+import { sqlEnumConstant, sqlEnumList } from "~/server/db/sql-enum";
 import {
   runFinding,
   seedRunFindings,
@@ -627,5 +636,182 @@ describe("retired coordinator operation fence", () => {
         .from(runOperation)
         .where(eq(runOperation.runId, runId)),
     ).toEqual([]);
+  });
+
+  it("pages retirable coordinators through Run_retirable_coordinator_updatedAt_idx under generic plans without scanning Run", async () => {
+    const db = getDb(ctx.db);
+    member = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic planner owner",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const runPrefix = SHORTCODE_PREFIX.run;
+    const bulkCount = 4_000;
+    // Seed thousands of already-retired, active, and non-agent Runs with padded
+    // progress JSON so the Run heap is far larger than the partial index.
+    await db.execute(sql`
+      WITH seeded AS (
+        SELECT
+          gen_random_uuid() AS id,
+          ${runPrefix} || lpad(g::text, 7, '0') AS shortcode,
+          g
+        FROM generate_series(1, ${bulkCount}) AS g
+      ),
+      identities AS (
+        INSERT INTO "Entity" (id, kind, shortcode)
+        SELECT id, ${entitySchema.enum.run}, shortcode FROM seeded
+      )
+      INSERT INTO "Run" (
+        id, shortcode, status, purpose, trigger, "ledgerPartyId",
+        "actorName", "actorUserId", "actorEmail", "actorLedgerPartyShortcode",
+        "agentSessionId", "retiredAt", "coordinatorModel", "updatedAt", progress
+      )
+      SELECT
+        id,
+        shortcode,
+        CASE WHEN g % 4 = 0 THEN ${runStatus.enum.running} ELSE ${runStatus.enum.completed} END,
+        CASE WHEN g % 5 = 0 THEN ${runPurpose.enum.agent_work} ELSE ${runPurpose.enum.mail_import} END,
+        ${runTrigger.enum.scheduled},
+        ${member.id}::uuid,
+        'Synthetic',
+        ${ctx.actor.userId},
+        'synthetic@example.test',
+        'PTY-SYN001',
+        CASE WHEN g % 7 = 0 THEN NULL ELSE 'syn-session-' || g::text END,
+        CASE WHEN g % 4 = 0 OR g % 5 = 0 OR g % 7 = 0 THEN NULL ELSE now() - interval '1 day' END,
+        ${coordinatorModelFor("mail_import")},
+        now() - (g || ' minutes')::interval,
+        jsonb_build_object('pad', repeat('x', 512))
+      FROM seeded
+    `);
+
+    const retirableOld = await agentRun();
+    const retirableNew = await agentRun();
+    await settle(retirableOld, new Date("2026-10-01T00:00:00.000Z"));
+    await settle(retirableNew, new Date("2026-10-02T00:00:00.000Z"));
+
+    await db.execute(sql`VACUUM ANALYZE "Run"`);
+    await db.execute(sql`VACUUM ANALYZE "Email"`);
+
+    const planNodeSchema: z.ZodType<{
+      "Node Type": string;
+      "Relation Name"?: string;
+      "Index Name"?: string;
+      "Shared Hit Blocks"?: number;
+      "Shared Read Blocks"?: number;
+      Plans?: unknown[];
+    }> = z.object({
+      "Node Type": z.string(),
+      "Relation Name": z.string().optional(),
+      "Index Name": z.string().optional(),
+      "Shared Hit Blocks": z.number().optional(),
+      "Shared Read Blocks": z.number().optional(),
+      Plans: z.array(z.unknown()).optional(),
+    });
+    const collectNodes = (raw: unknown) => {
+      const nodes: Array<z.infer<typeof planNodeSchema>> = [];
+      const visit = (value: unknown) => {
+        const node = planNodeSchema.parse(value);
+        nodes.push(node);
+        node.Plans?.forEach(visit);
+      };
+      const top = z
+        .array(
+          z.object({ "QUERY PLAN": z.array(z.object({ Plan: z.unknown() })) }),
+        )
+        .parse(raw);
+      visit(top[0]!["QUERY PLAN"][0]!.Plan);
+      return nodes;
+    };
+
+    // Verify under force_generic_plan so prepared/parameterized statements match the partial index.
+    const terminalStatuses = [
+      runStatus.enum.completed,
+      runStatus.enum.failed,
+      runStatus.enum.cancelled,
+      runStatus.enum.dispatch_failed,
+    ] as const;
+    const planNodes = await withTransaction(ctx.db, async (tx) => {
+      await tx.execute(sql`SET LOCAL plan_cache_mode = force_generic_plan`);
+      await tx.execute(sql`
+        PREPARE retire_page_probe (timestamp) AS
+        SELECT "id", "agentSessionId", "status", "updatedAt"::text AS "observedAt"
+        FROM "Run"
+        WHERE "agentSessionId" IS NOT NULL
+          AND "purpose" <> ${sqlEnumConstant(runPurpose, "agent_work")}
+          AND "status" IN (${sqlEnumList(runStatus, terminalStatuses)})
+          AND "retiredAt" IS NULL
+          AND "updatedAt" < $1
+          AND NOT EXISTS (
+            SELECT 1 FROM "Email" held
+            WHERE held."runId" = "Run"."id" AND held.status = ${sqlEnumConstant(emailStatus, "researching")}
+          )
+        ORDER BY "updatedAt" ASC, "id" ASC
+        LIMIT 201
+      `);
+      try {
+        const explained = await tx.execute<{ "QUERY PLAN": unknown }>(
+          sql`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE retire_page_probe('2026-11-01 00:00:00'::timestamp)`,
+        );
+        return collectNodes(explained.rows);
+      } finally {
+        await tx.execute(sql`DEALLOCATE retire_page_probe`);
+      }
+    });
+
+    expect(
+      planNodes.some(
+        (n) => n["Node Type"] === "Seq Scan" && n["Relation Name"] === "Run",
+      ),
+    ).toBe(false);
+    expect(
+      planNodes.some(
+        (n) => n["Index Name"] === "Run_retirable_coordinator_updatedAt_idx",
+      ),
+    ).toBe(true);
+
+    // Keyset pagination returns the two eligible Runs in strict oldest-first order.
+    const seen: string[] = [];
+    const firstPage = await retireSettledCoordinatorsPage(
+      ctx.db,
+      (agentId) => ({
+        retire: async () => {
+          seen.push(agentId);
+          return { disposed: true };
+        },
+      }),
+      new Date("2026-11-01T00:00:00.000Z"),
+      { limit: 1 },
+    );
+    expect(firstPage).toMatchObject({
+      considered: 1,
+      retired: 1,
+      failures: [],
+      more: true,
+    });
+    expect(firstPage.nextAfter?.id).toBe(retirableOld);
+
+    const secondPage = await retireSettledCoordinatorsPage(
+      ctx.db,
+      (agentId) => ({
+        retire: async () => {
+          seen.push(agentId);
+          return { disposed: true };
+        },
+      }),
+      new Date("2026-11-01T00:00:00.000Z"),
+      { limit: 1, after: firstPage.nextAfter },
+    );
+    expect(secondPage).toMatchObject({
+      considered: 1,
+      retired: 1,
+      failures: [],
+      more: false,
+      nextAfter: null,
+    });
+    expect(seen).toEqual([
+      importRunAgentIdentity(retirableOld, "mail_import"),
+      importRunAgentIdentity(retirableNew, "mail_import"),
+    ]);
   });
 });

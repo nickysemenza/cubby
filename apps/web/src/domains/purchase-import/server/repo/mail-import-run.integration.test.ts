@@ -3035,7 +3035,7 @@ describe("newest-first pending admission", () => {
     const second = await sweepPage(first.cursor, spent);
     expect(second).toMatchObject({
       done: false,
-      cursor: { phase: "shop_orders" },
+      cursor: { phase: "shipment_deliveries" },
     });
   });
 

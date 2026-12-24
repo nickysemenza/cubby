@@ -17,7 +17,11 @@ import { Client } from "pg";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
-import { migrateDatabase, refreshSearchedSpend } from "./db-migrate";
+import {
+  migrateDatabase,
+  pendingLockTargets,
+  refreshSearchedSpend,
+} from "./db-migrate";
 
 // Runner failures: applying the contract past an expand boundary, skipping a
 // pending predecessor, accepting changed hashes/unknown receipts, or mutating a
@@ -357,4 +361,14 @@ it("scopes both SearchDocument branches in refreshSearchedSpend by entityKind to
     (match) => values[Number(match[1]) - 1],
   );
   expect(boundKinds).toEqual(["purchase", "vendor"]);
+});
+
+it("takes a dropped trigger's table lock up front, before any index builds", () => {
+  const targets = pendingLockTargets([
+    `CREATE INDEX "synthetic_idx" ON "Indexed" ("id")`,
+    `DROP TRIGGER IF EXISTS "synthetic_capture" ON "Captured"`,
+    `DROP TRIGGER plain_capture ON public.plain`,
+  ]);
+  expect(targets.tables).toEqual([`"Captured"`, "public.plain"]);
+  expect(targets.shared).toEqual([`"Indexed"`]);
 });

@@ -31,6 +31,7 @@ import {
 } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 
+import { RAW_RETAINING_ANSWER_FEATURES } from "~/server/ai/policy/answer-raw";
 import { pkUuid } from "~/server/db/schema-primitives";
 
 import { sqlEnumConstant } from "../sql-enum";
@@ -114,6 +115,12 @@ export const decision = pgTable(
       .on(sql`(${table.value} ->> 'purchaseId')`)
       .where(
         sql`${table.channel} = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)} AND ${table.field} LIKE 'link:%'`,
+      ),
+    // Derived write-target hops map OrderMail original ids to linked Email Decisions without scanning Decision.
+    index("Decision_link_original_value_idx")
+      .on(sql`(${table.value} ->> 'originalId')`)
+      .where(
+        sql`${table.channel} = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)} AND ${table.field} LIKE 'link:%' AND ${table.subject} LIKE 'email:%'`,
       ),
     // Review idempotency and command-application checks probe review:<subjectId>:<operationId> directly.
     index("Decision_review_field_idx")
@@ -235,6 +242,18 @@ export const answer = pgTable(
     index("Answer_runId_askId_idx")
       .on(table.runId, table.askId)
       .where(sql`${table.runId} IS NOT NULL AND ${table.askId} IS NOT NULL`),
+    // Retention (`clearUnreadAnswerRaw`) finds old unread raw payloads without
+    // scanning the Answer heap; retained image features stay out of this index.
+    index("Answer_clearable_raw_createdAt_idx")
+      .on(table.createdAt)
+      .where(
+        sql`${table.raw} IS NOT NULL AND ${table.feature} NOT IN (${sql.join(
+          RAW_RETAINING_ANSWER_FEATURES.map((value) =>
+            sql.raw(`'${value.replaceAll("'", "''")}'`),
+          ),
+          sql`, `,
+        )})`,
+      ),
     enumCheck("Answer_producer_check", table.producer, askProducer),
     check(
       "Answer_raw_size_check",

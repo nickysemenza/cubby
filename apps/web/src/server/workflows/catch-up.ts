@@ -26,7 +26,10 @@ import {
 } from "~/domains/purchase-import/server/repo/run-retirement";
 import { dirtyUnsettledEmailsForLinkedShipmentsPage } from "~/domains/purchase-money/server/repo/fulfillment-graph";
 import { expireBrowserEvidenceApprovals } from "~/domains/retailer-capture/server/repo/browser-evidence";
-import { convergeShipmentsPage } from "~/domains/shipment/server/repo/evidence";
+import {
+  convergeShipmentDeliveriesPage,
+  convergeShipmentsPage,
+} from "~/domains/shipment/server/repo/evidence";
 import { relinkUnlinkedShopOrdersPage } from "~/domains/shop/server/operations/order-intake";
 import {
   getPurchaseImportRunAgentNamespace,
@@ -60,13 +63,16 @@ const MAX_MAIL_CAPACITY_WAITS = 40;
 const HEAVY_PHASE_MIN_BUDGET_MS = 10_000;
 const DISCOVERY_WATERMARK_KEY = "purchase-discovery-watermark";
 const FULL_VERIFICATION_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
-const WATERMARK_OVERLAP_MS = 1_000;
+/** Covers a write whose transaction began before a sweep and committed after. */
+const WATERMARK_OVERLAP_MS = 2 * 60_000;
 /** Covers an Email whose transaction began before a pass and committed after. */
 const STORED_MAIL_OVERLAP_MS = 2 * 60_000;
 
 const discoveryWatermarkSchema = z.object({
   lastSweepAt: z.string(),
   lastFullVerificationAt: z.string(),
+  /** That sweep refused or left a candidate, so the next one asks no gate. */
+  incomplete: z.boolean().default(false),
 });
 
 type DiscoveryWatermark = z.infer<typeof discoveryWatermarkSchema>;
@@ -120,47 +126,22 @@ async function writeDiscoveryWatermark(
 }
 
 /**
- * Check whether any table feeding a historical convergence phase has been
- * written since `since`. Unchanged phases short-circuit in O(1) instead of
- * re-scanning historical rows every sweep; a weekly full verification sweep
- * runs all phases unconditionally.
+ * Whether any table feeding a gated phase was written since `since`. A weekly
+ * full verification sweep runs every phase without asking.
+ *
+ * No `updatedAt` is indexed, so an idle check reads each listed table whole.
+ * Only phases that read about the same small tables ask. The others always
+ * run: ruling out a changed Email or Run reads more pages than their work
+ * does, and some of their inputs change without touching `updatedAt`.
  */
 async function hasPhaseActivitySince(
   db: Database,
-  phase:
-    | "shipments"
-    | "shop_orders"
-    | "shipment_emails"
-    | "photo_proposals"
-    | "photo_duplicates"
-    | "finance_duplicates"
-    | "p2p_reimbursements"
-    | "refunds",
+  phase: GatedPhase,
   since: Date,
 ): Promise<boolean> {
-  // Subtract a 2-minute overlap window so writes from long transactions that
-  // started before the previous watermark and committed later are never skipped.
-  const WATERMARK_OVERLAP_MS = 2 * 60 * 1000;
-  const sinceIso = new Date(
-    Math.max(0, since.getTime() - WATERMARK_OVERLAP_MS),
-  ).toISOString();
+  const sinceIso = since.toISOString();
   const tables: readonly string[] = (() => {
     switch (phase) {
-      case "shipments":
-        return ["Shipment", "Purchase", "Vendor"];
-      case "shop_orders":
-        // An order can also link through a Shipment that names it.
-        return [
-          "ShopOrder",
-          "Purchase",
-          "Email",
-          "Shipment",
-          "ShipmentSourceCapture",
-        ];
-      case "shipment_emails":
-        return ["Shipment", "Email"];
-      case "photo_proposals":
-        return ["Run", "Product"];
       case "photo_duplicates":
         return ["Purchase", "Product", "Expense"];
       case "finance_duplicates":
@@ -190,12 +171,6 @@ async function hasPhaseActivitySince(
 
   const checks = tables.map((table) => {
     const quoted = sql.raw(`"${table}"`);
-    if (table === "ShipmentSourceCapture") {
-      return sql`EXISTS (SELECT 1 FROM ${quoted} WHERE "createdAt" >= ${sinceIso}::timestamptz LIMIT 1)`;
-    }
-    if (table === "Email") {
-      return sql`EXISTS (SELECT 1 FROM ${quoted} WHERE "updatedAt" >= ${sinceIso}::timestamptz OR "projectionComputedAt" >= ${sinceIso}::timestamptz LIMIT 1)`;
-    }
     return sql`EXISTS (SELECT 1 FROM ${quoted} WHERE "updatedAt" >= ${sinceIso}::timestamptz LIMIT 1)`;
   });
   const res = await repositoryQueries(db).execute<{ active: boolean }>(
@@ -288,6 +263,7 @@ const discoveryPhase = z.enum([
   "pending_emails",
   "unsettled_emails",
   "shipments",
+  "shipment_deliveries",
   "shop_orders",
   "shipment_emails",
   "photo_proposals",
@@ -320,6 +296,8 @@ const discoveryCursor = z.object({
   phaseFirst: z.boolean().default(false),
   watermarkAt: z.string().nullable().default(null),
   fullVerification: z.boolean().default(false),
+  /** A gated phase refused or left a candidate, so the next sweep retries it. */
+  incomplete: z.boolean().default(false),
 });
 
 type DiscoveryCursor = z.infer<typeof discoveryCursor>;
@@ -342,37 +320,50 @@ const startPhase = (
   phaseFirst: false,
   watermarkAt: sweep?.watermarkAt ?? null,
   fullVerification: sweep?.fullVerification ?? false,
+  incomplete: sweep?.incomplete ?? false,
 });
 
 type SweepMetadata = Pick<
   DiscoveryCursor,
-  "sweepStartedAt" | "mailPassAt" | "watermarkAt" | "fullVerification"
+  | "sweepStartedAt"
+  | "mailPassAt"
+  | "watermarkAt"
+  | "fullVerification"
+  | "incomplete"
 >;
 
-type WatermarkedPhase =
+const gatedPhase = z.enum([
+  "photo_duplicates",
+  "finance_duplicates",
+  "p2p_reimbursements",
+  "refunds",
+]);
+
+type GatedPhase = z.infer<typeof gatedPhase>;
+
+type ConvergencePhase =
   | "shipments"
+  | "shipment_deliveries"
   | "shop_orders"
   | "shipment_emails"
   | "photo_proposals"
-  | "photo_duplicates"
-  | "finance_duplicates"
-  | "p2p_reimbursements"
-  | "refunds";
+  | GatedPhase;
 
 type StepOutcome =
   | { kind: "continue"; next: DiscoveryCursor }
   | { kind: "return"; next: DiscoveryCursor | null; availableAt?: Date };
 
-async function runWatermarkedPhase(
+async function runConvergencePhase(
   db: Database,
-  phase: WatermarkedPhase,
+  phase: ConvergencePhase,
   cursor: DiscoveryCursor,
   sweep: SweepMetadata,
   claim: DirectPageClaim,
   pageSteps: number,
 ): Promise<StepOutcome> {
-  const nextPhaseMap: Record<WatermarkedPhase, DiscoveryCursor["phase"]> = {
-    shipments: "shop_orders",
+  const nextPhaseMap: Record<ConvergencePhase, DiscoveryCursor["phase"]> = {
+    shipments: "shipment_deliveries",
+    shipment_deliveries: "shop_orders",
     shop_orders: "shipment_emails",
     shipment_emails: "photo_proposals",
     photo_proposals: "photo_duplicates",
@@ -382,15 +373,16 @@ async function runWatermarkedPhase(
     refunds: "browser_evidence",
   };
   const nextPhase = nextPhaseMap[phase];
+  const gated = gatedPhase.safeParse(phase);
   if (
-    cursor.after === null &&
+    gated.success &&
     cursor.financeAfter === null &&
     cursor.watermarkAt !== null
   ) {
     const since = new Date(
       Date.parse(cursor.watermarkAt) - WATERMARK_OVERLAP_MS,
     );
-    if (!(await hasPhaseActivitySince(db, phase, since))) {
+    if (!(await hasPhaseActivitySince(db, gated.data, since))) {
       return {
         kind: "continue",
         next: startPhase(nextPhase, cursor.deferredMail, sweep),
@@ -409,6 +401,24 @@ async function runWatermarkedPhase(
             kind: "return",
             next: {
               ...startPhase("shipments", cursor.deferredMail, sweep),
+              after,
+            },
+          }
+        : {
+            kind: "continue",
+            next: startPhase(nextPhase, cursor.deferredMail, sweep),
+          };
+    }
+    case "shipment_deliveries": {
+      const after = await convergeShipmentDeliveriesPage(
+        db,
+        cursor.after ? parseEntityId("shipment", cursor.after) : null,
+      );
+      return after
+        ? {
+            kind: "return",
+            next: {
+              ...startPhase("shipment_deliveries", cursor.deferredMail, sweep),
               after,
             },
           }
@@ -440,6 +450,7 @@ async function runWatermarkedPhase(
       const page = await dirtyUnsettledEmailsForLinkedShipmentsPage(
         db,
         cursor.after ? parseEntityId("email", cursor.after) : null,
+        { trackingRefsOnly: !sweep.fullVerification },
       );
       if (page.emailIds.length > 0) {
         await reconcileEmails(db, page.emailIds);
@@ -478,8 +489,12 @@ async function runWatermarkedPhase(
     }
     case "photo_duplicates": {
       const converged = await convergePhotoPurchaseDuplicatesPage(db);
-      return (converged.merged > 0 || converged.questionsOpened > 0) &&
-        converged.remaining > 0
+      const more =
+        (converged.merged > 0 || converged.questionsOpened > 0) &&
+        converged.remaining > 0;
+      if (converged.skippedBlocked > 0 || (converged.remaining > 0 && !more))
+        sweep.incomplete = true;
+      return more
         ? {
             kind: "return",
             next: startPhase("photo_duplicates", cursor.deferredMail, sweep),
@@ -502,14 +517,27 @@ async function runWatermarkedPhase(
         };
       }
       const options = { claim, after: cursor.financeAfter };
-      const { next } =
+      const converged =
         phase === "finance_duplicates"
           ? await convergeFinanceDuplicatesPage(db, options)
           : phase === "p2p_reimbursements"
             ? await convergeP2pReimbursementsPage(db, options)
             : await convergeRefundsPage(db, options);
+      if (
+        converged.skipped > 0 ||
+        ("questionsLeft" in converged && converged.questionsLeft)
+      )
+        sweep.incomplete = true;
+      const { next } = converged;
       return next
-        ? { kind: "return", next: { ...cursor, financeAfter: next } }
+        ? {
+            kind: "return",
+            next: {
+              ...cursor,
+              financeAfter: next,
+              incomplete: sweep.incomplete,
+            },
+          }
         : {
             kind: "continue",
             next: startPhase(nextPhase, cursor.deferredMail, sweep),
@@ -540,7 +568,8 @@ export async function discoverPurchases(
     cursor = {
       ...cursor,
       sweepStartedAt: now.toISOString(),
-      watermarkAt: fullVerification ? null : existing.lastSweepAt,
+      watermarkAt:
+        fullVerification || existing.incomplete ? null : existing.lastSweepAt,
       fullVerification,
     };
   }
@@ -549,6 +578,7 @@ export async function discoverPurchases(
     mailPassAt: cursor.mailPassAt ?? cursor.sweepStartedAt,
     watermarkAt: cursor.watermarkAt,
     fullVerification: cursor.fullVerification,
+    incomplete: cursor.incomplete,
   };
   const errors: unknown[] = [];
   const page = (
@@ -640,6 +670,7 @@ export async function discoverPurchases(
         break;
       }
       case "shipments":
+      case "shipment_deliveries":
       case "shop_orders":
       case "shipment_emails":
       case "photo_proposals":
@@ -647,7 +678,7 @@ export async function discoverPurchases(
       case "finance_duplicates":
       case "p2p_reimbursements":
       case "refunds": {
-        const outcome = await runWatermarkedPhase(
+        const outcome = await runConvergencePhase(
           db,
           cursor.phase,
           cursor,
@@ -676,10 +707,13 @@ export async function discoverPurchases(
           await writeDiscoveryWatermark(
             db,
             {
-              lastSweepAt: cursor.sweepStartedAt,
+              lastSweepAt: cursor.incomplete
+                ? (prev?.lastSweepAt ?? new Date(0).toISOString())
+                : cursor.sweepStartedAt,
               lastFullVerificationAt: cursor.fullVerification
                 ? cursor.sweepStartedAt
                 : (prev?.lastFullVerificationAt ?? cursor.sweepStartedAt),
+              incomplete: cursor.incomplete,
             },
             now,
           );

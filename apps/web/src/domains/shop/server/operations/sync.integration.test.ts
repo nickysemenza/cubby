@@ -419,7 +419,8 @@ it("leaves later unlinked ShopOrder pages to the daily sweep, also after shipmen
   });
   expect(queued).toEqual([]);
 
-  // Only a Shipment changed since the last sweep, and it names the last order.
+  // A Shipment names the last order. The sweep reaches it though no row changed
+  // since the last one: some of what links an order never touches `updatedAt`.
   const db = getDb(ctx.db);
   const orders = await db
     .select({ id: shopOrder.id, shortcode: shopOrder.shortcode })
@@ -462,10 +463,6 @@ it("leaves later unlinked ShopOrder pages to the daily sweep, also after shipmen
     renew: async () => true,
     fenced: async (work) => work(ctx.db),
   };
-  expect(await discoverPurchases(ctx.db, sweep, claim)).toMatchObject({
-    done: true,
-  });
-
   const sourceKey = "shop_order:synthetic-last";
   const [capture] = await db
     .insert(shipmentSourceCapture)

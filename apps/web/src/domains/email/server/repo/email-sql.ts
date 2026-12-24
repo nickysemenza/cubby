@@ -20,7 +20,7 @@ import {
   emailLinkDecisionsForPurchasesSql,
   emailReviewsForEmailSql,
 } from "~/domains/email/server/repo/email-decision-sql";
-import { historicalMailImportEnabledSql } from "~/domains/purchase-import/server/repo/mail-import-settings";
+import { historicalMailImportEnabledSql } from "~/domains/purchase-import/server/repo/mail-import-settings-sql";
 import {
   acceptedOrdersBoundToSql,
   acceptedOrdersForEmailSql,

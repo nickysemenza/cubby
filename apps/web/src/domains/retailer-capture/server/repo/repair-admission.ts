@@ -91,7 +91,8 @@ const connected = (grantId: string) =>
 export const mayOpen = (
   db: Database,
   { grantId, member }: Browser,
-  account: Pick<AccountRow, "vendorAccountId">,
+  account: Pick<AccountRow, "vendorAccountId"> &
+    Partial<Pick<AccountRow, "vendorId">>,
   forListings = false,
 ) =>
   repositoryQueries(db).$count(
@@ -104,7 +105,14 @@ export const mayOpen = (
       eq(vendorAccount.ledgerPartyId, member.ledgerPartyId),
       notDeleted(vendorAccount),
       connected(grantId),
-      signedInSince(account, forListings),
+      signedInSince(
+        {
+          vendorAccountId: account.vendorAccountId,
+          ledgerPartyId: member.ledgerPartyId,
+          vendorId: account.vendorId,
+        },
+        forListings,
+      ),
     ),
   );
 

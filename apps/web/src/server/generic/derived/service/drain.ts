@@ -6,10 +6,13 @@ import {
 } from "~/server/generic/derived/repo/rebuild";
 import {
   acquireDrainLease,
+  admitCapturedWrites,
   capturedWritesPending,
   deleteCapturedWrites,
   DRAIN_LEASE_MS,
   DrainLeaseLost,
+  drainLeaseRemainingMs,
+  groupCapturedWrites,
   mergeCapturedWrites,
   readBroadSentinelVersions,
   readCapturedWrites,
@@ -24,20 +27,37 @@ import {
 } from "~/server/generic/derived/repo/write-targets";
 import {
   refreshDerivedForWrite,
+  resolveReach,
+  SWEEP_ID_LIMIT,
   type DerivedReconcilers,
 } from "~/server/generic/derived/service/refresh";
 import { createLogger } from "~/server/observability/log";
 
 const log = createLogger("derived-drain");
 
-/** Coalesced dirty targets one drain refreshes together (must exceed `REFRESH_TARGET_LIMIT` so broad writes escalate to sweeps). */
+/** Coalesced dirty targets one drain refreshes together. `SWEEP_ID_LIMIT` is sized against it. */
 const DRAIN_ROWS = 1000;
 
+/**
+ * A burst of writes drains once it pauses this long, or once its oldest write
+ * has waited `BURST_MAX_WAIT_MS`. Draining sooner mostly wastes the work: each
+ * further write to a table a value reads refuses that value's publication. The
+ * pause matches the delay of a commit's own wake (`db-pg-tracing.ts`), so an
+ * isolated edit has always paused by the time its drain arrives.
+ */
+const BURST_PAUSE_MS = 2_000;
+const BURST_MAX_WAIT_MS = 45_000;
+/** How soon to look again behind another holder, which may have died with the lease. */
+const HELD_LEASE_RECHECK_MS = 60_000;
+
 export type DerivedDrainOutcome = {
-  /** Another drain held the lease; it rechecks after releasing it. */
+  /** This drain did not run: another held the lease, or a burst is still arriving. */
   skipped: boolean;
+  /** Captured writes wait on something no one is sure to wake a drain for: look again after `ms`. */
+  recheck?: { reason: "burst" | "lease"; ms: number };
   drained: number;
   refreshed: number;
+  /** Declarations handed to a sweep chain, by ID or for their whole table. */
   broad: string[];
   /** Declarations whose publication was skipped because a source revision advanced before publish. */
   fenced: string[];
@@ -49,8 +69,8 @@ export type DerivedDrainOutcome = {
   failure?: unknown;
 };
 
-const SKIPPED: DerivedDrainOutcome = {
-  skipped: true,
+const IDLE: DerivedDrainOutcome = {
+  skipped: false,
   drained: 0,
   refreshed: 0,
   broad: [],
@@ -58,6 +78,16 @@ const SKIPPED: DerivedDrainOutcome = {
   more: false,
   lagMs: null,
 };
+
+/** The holder rechecks after releasing its lease, unless it died holding it. */
+const behindHolder = async (db: Database): Promise<DerivedDrainOutcome> => ({
+  ...IDLE,
+  skipped: true,
+  recheck: {
+    reason: "lease",
+    ms: Math.min(HELD_LEASE_RECHECK_MS, await drainLeaseRemainingMs(db)),
+  },
+});
 
 function oldestDirtyAtForTarget(
   target: string,
@@ -88,6 +118,10 @@ function oldestDirtyAtForTarget(
  * outlived its lease stops instead of overwriting a successor. A batch
  * whose refresh fails hands every declaration it reaches to a sweep instead,
  * so one bad write cannot hold the queue; the caller reports the failure.
+ *
+ * With nothing captured it returns before taking the lease, whose every change
+ * fences the sweep pages computing meanwhile. With `groupBursts` it also leaves
+ * a burst that is still arriving; the caller must then act on `recheck`.
  */
 export async function drainDerivedWrites(
   db: Database,
@@ -98,10 +132,24 @@ export async function drainDerivedWrites(
       broadTables: readonly string[],
     ) => Promise<void>;
     reconcilers?: DerivedReconcilers;
+    groupBursts?: boolean;
   } = {},
 ): Promise<DerivedDrainOutcome> {
+  const ages = await admitCapturedWrites(db);
+  if (!ages) return IDLE;
+  if (
+    options.groupBursts &&
+    ages.newestMs < BURST_PAUSE_MS &&
+    ages.oldestMs < BURST_MAX_WAIT_MS
+  )
+    return {
+      ...IDLE,
+      skipped: true,
+      recheck: { reason: "burst", ms: BURST_PAUSE_MS - ages.newestMs },
+    };
   const holder = crypto.randomUUID();
-  if (!(await acquireDrainLease(db, holder, DRAIN_LEASE_MS))) return SKIPPED;
+  if (!(await acquireDrainLease(db, holder, DRAIN_LEASE_MS)))
+    return behindHolder(db);
   const fence = (tx: Database) => renewDrainLease(tx, holder, DRAIN_LEASE_MS);
   let outcome: Omit<DerivedDrainOutcome, "more" | "lagMs">;
   let oldest: number | null = null;
@@ -113,7 +161,14 @@ export async function drainDerivedWrites(
     if (rows.length)
       oldest = Math.min(...rows.map((row) => row.dirtyAt.getTime()));
     const oldestDirtyAt = oldest === null ? undefined : new Date(oldest);
-    const { writes, broadTables } = mergeCapturedWrites(rows);
+    const writes = groupCapturedWrites(rows);
+    const handOff = (target: string, ids: readonly string[] | null) =>
+      requestTargetSweep(
+        db,
+        target,
+        oldestDirtyAtForTarget(target, rows, oldestDirtyAt),
+        ids ?? undefined,
+      );
     let refreshed = 0;
     let broad: string[] = [];
     let fenced: string[] = [];
@@ -122,18 +177,13 @@ export async function drainDerivedWrites(
 
     try {
       const refresh = await refreshDerivedForWrite(db, computes, writes, {
-        broadTables,
         fence,
         reconcilers: options.reconcilers,
         capturedRows: rows,
         broadBaseline,
       });
-      for (const target of refresh.broad)
-        await requestTargetSweep(
-          db,
-          target,
-          oldestDirtyAtForTarget(target, rows, oldestDirtyAt),
-        );
+      for (const { target, ids } of refresh.handoffs)
+        await handOff(target, ids);
       refreshed = refresh.refreshed;
       broad = refresh.broad;
       fenced = refresh.fenced;
@@ -141,19 +191,23 @@ export async function drainDerivedWrites(
     } catch (error) {
       // A successor holds the work now; leave its rows to it.
       if (error instanceof DrainLeaseLost) throw error;
-      const targets = rebuildDeclarations()
-        .filter((declaration) =>
-          writes.some((write) => writtenInputs(declaration, write).length),
-        )
-        .map((declaration) => declaration.target);
-      for (const target of targets)
-        await requestTargetSweep(
+      const targets: string[] = [];
+      for (const declaration of rebuildDeclarations()) {
+        if (!writes.some((write) => writtenInputs(declaration, write).length))
+          continue;
+        const { ids } = await resolveReach(
           db,
-          target,
-          oldestDirtyAtForTarget(target, rows, oldestDirtyAt),
-        );
+          declaration,
+          { writes },
+          SWEEP_ID_LIMIT,
+          // The resolution itself may be what failed: cover the whole table.
+        ).catch(() => ({ ids: null }));
+        if (ids && !ids.length) continue;
+        await handOff(declaration.target, ids);
+        targets.push(declaration.target);
+      }
       log.error("derived drain refresh failed; sweeping its targets", {
-        tables: writes.map((write) => write.table),
+        tables: [...new Set(writes.map((write) => write.table))],
         targets,
         error,
       });
@@ -206,7 +260,7 @@ export async function drainDerivedWrites(
   } catch (error) {
     if (!(error instanceof DrainLeaseLost)) throw error;
     log.warn("derived drain outlived its lease; leaving its rows");
-    return SKIPPED;
+    return await behindHolder(db);
   } finally {
     await releaseDrainLease(db, holder);
   }

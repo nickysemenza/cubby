@@ -355,15 +355,20 @@ export async function findPurchaseForShopOrderViaShipment(
     confirmedByCapture.rows.map((r) => `${r.shipmentId}:${r.purchaseId}`),
   );
 
-  if (trackingNums.length > 0) {
+  const trackingRefBranch = emailTrackingRefCandidatesSql(trackingNums);
+  if (trackingRefBranch) {
     const confirmedByTracking = await q.execute<{
       trackingNumber: string;
       purchaseId: string;
     }>(sql`
+      WITH candidate_emails AS MATERIALIZED (
+        ${trackingRefBranch}
+      )
       SELECT DISTINCT
         ${shipmentTrackingComparisonKeySql(sql`tk->>'number'`)} AS "trackingNumber",
         assoc."purchaseId"
-      FROM "Email"
+      FROM candidate_emails c
+      JOIN "Email" ON "Email".id = c.id
       CROSS JOIN LATERAL jsonb_array_elements(
         CASE WHEN jsonb_typeof("Email"."trackingKeys") = 'array' THEN "Email"."trackingKeys" ELSE '[]'::jsonb END
       ) tk
@@ -524,6 +529,46 @@ export function chooseShipmentPurchase(input: {
 }
 
 /**
+ * Prefilters `"EmailTrackingRef"` for normalized tracking comparison keys
+ * (`shipmentTrackingComparisonKey`, length >= 8). Uses separate `UNION`
+ * branches for exact matches and (only when a key matches USPS format) legacy
+ * `420`-prefixed rows so PostgreSQL keeps both on
+ * `EmailTrackingRef_number_email_idx` as Index-Only Scans. Callers must still
+ * re-apply exact `"Email"."trackingKeys"` and ownership/window predicates.
+ */
+export function emailTrackingRefCandidatesSql(
+  trackingNumbers: readonly string[],
+): SQL | null {
+  const keys = [
+    ...new Set(
+      trackingNumbers
+        .map((value) => shipmentTrackingComparisonKey(value))
+        .filter((key) => key.length >= 8),
+    ),
+  ];
+  if (keys.length === 0) return null;
+  const exactBranch = sql`
+    SELECT tr."emailId" AS id
+    FROM "EmailTrackingRef" tr
+    WHERE tr."normalizedNumber" = ANY(${textArrayParam(keys)})
+  `;
+  const uspsKeys = keys.filter((key) => USPS_TRACKING_NUMBER_PATTERN.test(key));
+  if (uspsKeys.length === 0) {
+    return exactBranch;
+  }
+  return sql`
+    ${exactBranch}
+    UNION
+    SELECT tr."emailId" AS id
+    FROM "EmailTrackingRef" tr
+    WHERE tr."normalizedNumber" >= '420'
+      AND tr."normalizedNumber" < '421'
+      AND ${shipmentTrackingComparisonKeySql(sql`tr."normalizedNumber"`)}
+        = ANY(${textArrayParam(uspsKeys)})
+  `;
+}
+
+/**
  * Live Purchases directly linked (accepted order, active link decision) to a
  * live Email of one of the Shipment's source owners that prints one of the
  * Shipment's tracking numbers within the Shipment's identity period (carriers
@@ -540,18 +585,26 @@ async function findTrackingLinkedPurchases(
   },
 ): Promise<TrackingLinkedPurchase[]> {
   if (!input.trackingNumbers.length || !input.ownerIds.length) return [];
+  const trackingRefBranch = emailTrackingRefCandidatesSql(
+    input.trackingNumbers,
+  );
+  if (!trackingRefBranch) return [];
   const rows = await repositoryQueries(db).execute<{
     purchaseId: string;
     vendorId: string | null;
     purchaserOverrideId: string | null;
     accountPartyId: string | null;
   }>(sql`
+    WITH candidate_emails AS MATERIALIZED (
+      ${trackingRefBranch}
+    )
     SELECT DISTINCT
       p.id AS "purchaseId",
       p."vendorId",
       p."purchaserOverrideId",
       account."ledgerPartyId" AS "accountPartyId"
-    FROM "Email"
+    FROM candidate_emails c
+    JOIN "Email" ON "Email".id = c.id
     CROSS JOIN LATERAL (${directEmailPurchaseAssociationsSql()}) linked
     JOIN "Purchase" p ON p.id = linked."purchaseId" AND ${notDeleted("p")}
     LEFT JOIN "VendorAccount" account
@@ -1371,112 +1424,160 @@ export async function findPurchasesForEmailViaShipment(
   return rows.rows.map((row) => parseEntityId("purchase", row.purchaseId));
 }
 
+/** `readMailEvidenceForMails` stores no `EmailTrackingRef` shorter than this. */
+const MIN_TRACKING_REF_LENGTH = 8;
+
+const storedTrackingKeysSql = sql`CASE
+  WHEN jsonb_typeof(e."trackingKeys") = 'array' THEN e."trackingKeys"
+  ELSE '[]'::jsonb
+END`;
+
 /**
  * Bounded catch-up pass that dirties `emailState` scopes for unsettled live
  * `Email`s whose tracking numbers or shipment captures match a live linked
  * `Shipment`, when the Email has no live owner-eligible link to any live Purchase.
+ *
+ * It starts from linked Shipments and drops the Emails a live link already
+ * settles before it reads any Email row. Nearly every Email a Shipment reaches
+ * is linked, while the unsettled Emails none reaches fill thousands of pages.
+ *
+ * With `trackingRefsOnly`, `EmailTrackingRef` names the Emails a tracking
+ * number reaches. It holds no number under eight characters, so a shorter
+ * Shipment number still reads every unsettled Email's stored keys. Without
+ * the option every number does, which also finds keys written without a ref.
  */
 export async function dirtyUnsettledEmailsForLinkedShipmentsPage(
   db: Database,
   after: EmailId | null,
-  options: { limit?: number } = {},
+  options: { limit?: number; trackingRefsOnly?: boolean } = {},
 ): Promise<{ emailIds: EmailId[]; nextAfter: EmailId | null }> {
   const limit = Math.max(1, Math.min(options.limit ?? 50, 100));
   const q = repositoryQueries(db);
-  const afterFilter = after ? sql`AND e.id > ${after}::uuid` : sql``;
-  const notLiveLinkedFilter = sql`AND NOT EXISTS (
-    SELECT 1
-    FROM "EmailPurchaseLink" epl
-    JOIN "Purchase" lp ON lp.id = epl."purchaseId" AND ${notDeleted("lp")}
-    LEFT JOIN "VendorAccount" lva
-      ON lva.id = lp."vendorAccountId" AND ${notDeleted("lva")}
-    WHERE epl."emailId" = e.id
-      AND epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
-      AND ${purchaseOwnerMatchesPartySql({
-        purchaserOverrideId: sql`lp."purchaserOverrideId"`,
-        accountPartyId: sql`lva."ledgerPartyId"`,
-        partyId: sql`e."ledgerPartyId"`,
-        mode: "allowUnowned",
-      })}
-  )`;
+  const afterFilter = (id: SQL) =>
+    after ? sql`AND ${id} > ${after}::uuid` : sql``;
+  const scanned = options.trackingRefsOnly
+    ? sql`length(l."comparisonKey") < ${MIN_TRACKING_REF_LENGTH}`
+    : sql`true`;
   const rows = await q.execute<{ id: string }>(sql`
-    WITH candidate_emails AS (
-      SELECT DISTINCT e.id
-      FROM "Email" e
-      CROSS JOIN LATERAL jsonb_array_elements(
-        CASE
-          WHEN jsonb_typeof(e."trackingKeys") = 'array' THEN e."trackingKeys"
-          ELSE '[]'::jsonb
-        END
-      ) AS tk(entry)
-      JOIN "Shipment" s
-        ON ${shipmentTrackingKeySql(sql`s."trackingNumber"`)}
-           = ${shipmentTrackingKeySql(sql`tk.entry->>'number'`)}
-       AND ${notDeleted("s")}
-       AND s."purchaseId" IS NOT NULL
+    WITH linked AS MATERIALIZED (
+      SELECT
+        s.id,
+        ${shipmentTrackingKeySql(sql`s."trackingNumber"`)} AS "trackingKey",
+        ${shipmentTrackingComparisonKeySql(sql`s."trackingNumber"`)} AS "comparisonKey",
+        p."purchaserOverrideId",
+        va."ledgerPartyId" AS "accountPartyId"
+      FROM "Shipment" s
       JOIN "Purchase" p ON p.id = s."purchaseId" AND ${notDeleted("p")}
       LEFT JOIN "VendorAccount" va
         ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
-      WHERE ${notDeleted("e")}
-        AND e.status = ${emailStatus.enum.unsettled}
-        AND NULLIF(${shipmentTrackingKeySql(sql`tk.entry->>'number'`)}, '') IS NOT NULL
-        AND NULLIF(${shipmentTrackingKeySql(sql`s."trackingNumber"`)}, '') IS NOT NULL
-        ${notLiveLinkedFilter}
-        ${afterFilter}
-        AND ${purchaseOwnerMatchesPartySql({
-          purchaserOverrideId: sql`p."purchaserOverrideId"`,
-          accountPartyId: sql`va."ledgerPartyId"`,
-          partyId: sql`e."ledgerPartyId"`,
-          mode: "allowUnowned",
-        })}
+      WHERE ${notDeleted("s")}
+    ),
+    settled AS MATERIALIZED (
+      SELECT
+        epl."emailId",
+        lp."purchaserOverrideId",
+        lva."ledgerPartyId" AS "accountPartyId"
+      FROM "EmailPurchaseLink" epl
+      JOIN "Purchase" lp ON lp.id = epl."purchaseId" AND ${notDeleted("lp")}
+      LEFT JOIN "VendorAccount" lva
+        ON lva.id = lp."vendorAccountId" AND ${notDeleted("lva")}
+      WHERE epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
+    ),
+    reached AS MATERIALIZED (
+      SELECT tr."emailId", l."trackingKey", l."purchaserOverrideId", l."accountPartyId"
+      FROM linked l
+      JOIN "EmailTrackingRef" tr
+        ON ${shipmentTrackingComparisonKeySql(sql`tr."normalizedNumber"`)} = l."comparisonKey"
+      WHERE NULLIF(l."trackingKey", '') IS NOT NULL
+        ${afterFilter(sql`tr."emailId"`)}
       UNION
-      SELECT DISTINCT e.id
-      FROM "Email" e
-      JOIN "ShipmentSourceCapture" ssc ON ssc."emailId" = e.id
-      JOIN "ShipmentObservationCapture" soc ON soc."captureId" = ssc.id
-      JOIN "ShipmentObservation" ob ON ob.id = soc."observationId"
-      JOIN "Shipment" s
-        ON s.id = ob."shipmentId"
-       AND ${notDeleted("s")}
-       AND s."purchaseId" IS NOT NULL
-      JOIN "Purchase" p ON p.id = s."purchaseId" AND ${notDeleted("p")}
-      LEFT JOIN "VendorAccount" va
-        ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
-      WHERE ${notDeleted("e")}
-        AND e.status = ${emailStatus.enum.unsettled}
-        ${notLiveLinkedFilter}
-        ${afterFilter}
-        AND ${purchaseOwnerMatchesPartySql({
-          purchaserOverrideId: sql`p."purchaserOverrideId"`,
-          accountPartyId: sql`va."ledgerPartyId"`,
-          partyId: sql`e."ledgerPartyId"`,
-          mode: "allowUnowned",
-        })}
+      SELECT ssc."emailId", NULL, l."purchaserOverrideId", l."accountPartyId"
+      FROM linked l
+      JOIN "ShipmentObservation" ob ON ob."shipmentId" = l.id
+      JOIN "ShipmentObservationCapture" soc ON soc."observationId" = ob.id
+      JOIN "ShipmentSourceCapture" ssc ON ssc.id = soc."captureId"
+      WHERE ssc."emailId" IS NOT NULL
+        ${afterFilter(sql`ssc."emailId"`)}
       UNION
-      SELECT DISTINCT e.id
+      SELECT ssc."emailId", NULL, l."purchaserOverrideId", l."accountPartyId"
+      FROM linked l
+      JOIN "ShipmentObservation" ob ON ob."shipmentId" = l.id
+      JOIN "ShipmentSourceCapture" ssc ON ssc.id = ob."sourceCaptureId"
+      WHERE ssc."emailId" IS NOT NULL
+        ${afterFilter(sql`ssc."emailId"`)}
+    ),
+    unlinked AS MATERIALIZED (
+      SELECT r.*
+      FROM reached r
+      WHERE NOT EXISTS (
+        SELECT 1
+        FROM settled st
+        WHERE st."emailId" = r."emailId"
+          AND ${purchaseOwnerMatchesPartySql({
+            purchaserOverrideId: sql`st."purchaserOverrideId"`,
+            accountPartyId: sql`st."accountPartyId"`,
+            partyId: sql`coalesce(r."purchaserOverrideId", r."accountPartyId")`,
+            mode: "allowUnowned",
+          })}
+      )
+    ),
+    candidate_emails AS (
+      SELECT e.id, e."ledgerPartyId"
       FROM "Email" e
-      JOIN "ShipmentSourceCapture" ssc ON ssc."emailId" = e.id
-      JOIN "ShipmentObservation" ob ON ob."sourceCaptureId" = ssc.id
-      JOIN "Shipment" s
-        ON s.id = ob."shipmentId"
-       AND ${notDeleted("s")}
-       AND s."purchaseId" IS NOT NULL
-      JOIN "Purchase" p ON p.id = s."purchaseId" AND ${notDeleted("p")}
-      LEFT JOIN "VendorAccount" va
-        ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
-      WHERE ${notDeleted("e")}
+      WHERE e.id = ANY(ARRAY(SELECT "emailId" FROM unlinked))
+        AND ${notDeleted("e")}
         AND e.status = ${emailStatus.enum.unsettled}
-        ${notLiveLinkedFilter}
-        ${afterFilter}
+        AND EXISTS (
+          SELECT 1
+          FROM unlinked u
+          WHERE u."emailId" = e.id
+            AND ${purchaseOwnerMatchesPartySql({
+              purchaserOverrideId: sql`u."purchaserOverrideId"`,
+              accountPartyId: sql`u."accountPartyId"`,
+              partyId: sql`e."ledgerPartyId"`,
+              mode: "allowUnowned",
+            })}
+            AND (u."trackingKey" IS NULL OR EXISTS (
+              SELECT 1
+              FROM jsonb_array_elements(${storedTrackingKeysSql}) AS tk(entry)
+              WHERE ${shipmentTrackingKeySql(sql`tk.entry->>'number'`)} = u."trackingKey"
+            ))
+        )
+      UNION
+      SELECT e.id, e."ledgerPartyId"
+      FROM "Email" e
+      CROSS JOIN LATERAL jsonb_array_elements(${storedTrackingKeysSql}) AS tk(entry)
+      JOIN linked l
+        ON l."trackingKey" = ${shipmentTrackingKeySql(sql`tk.entry->>'number'`)}
+       AND ${scanned}
+      WHERE EXISTS (
+          SELECT 1 FROM linked l
+          WHERE NULLIF(l."trackingKey", '') IS NOT NULL AND ${scanned}
+        )
+        AND ${notDeleted("e")}
+        AND e.status = ${emailStatus.enum.unsettled}
+        AND NULLIF(l."trackingKey", '') IS NOT NULL
+        ${afterFilter(sql`e.id`)}
         AND ${purchaseOwnerMatchesPartySql({
-          purchaserOverrideId: sql`p."purchaserOverrideId"`,
-          accountPartyId: sql`va."ledgerPartyId"`,
+          purchaserOverrideId: sql`l."purchaserOverrideId"`,
+          accountPartyId: sql`l."accountPartyId"`,
           partyId: sql`e."ledgerPartyId"`,
           mode: "allowUnowned",
         })}
     )
     SELECT c.id::text AS id
     FROM candidate_emails c
+    WHERE NOT EXISTS (
+      SELECT 1
+      FROM settled st
+      WHERE st."emailId" = c.id
+        AND ${purchaseOwnerMatchesPartySql({
+          purchaserOverrideId: sql`st."purchaserOverrideId"`,
+          accountPartyId: sql`st."accountPartyId"`,
+          partyId: sql`c."ledgerPartyId"`,
+          mode: "allowUnowned",
+        })}
+    )
     ORDER BY c.id ASC
     LIMIT ${limit}
   `);

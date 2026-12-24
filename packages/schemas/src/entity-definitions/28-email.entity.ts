@@ -1124,6 +1124,13 @@ const { definition, readSchemas } = defineEntityModel({
         where: "{deletedAt} IS NULL",
       },
       {
+        // Same-thread lookups (`order-purchase-review`, `discovery`,
+        // `mail-claim-context`, email detail) probe live mail by party and thread.
+        name: "Email_party_thread_live_idx",
+        on: ["ledgerPartyId", "threadId"],
+        where: "{deletedAt} IS NULL",
+      },
+      {
         on: ["orderMailId"],
         unique: true,
         where: "{orderMailId} IS NOT NULL",
@@ -1437,7 +1444,6 @@ const { definition, readSchemas } = defineEntityModel({
           match: { orderMailId: "orderMailId" },
         },
         { table: "EmailCandidateObservation", match: { emailId: "id" } },
-        { table: "EmailClassificationObservation", match: { emailId: "id" } },
         ...EMAIL_LINKED_QUALITY_INPUTS,
         ...EMAIL_SHIPMENT_QUALITY_INPUTS,
         // A completed mail import names its originals in `input.sources`.

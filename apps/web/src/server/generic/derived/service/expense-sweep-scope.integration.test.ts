@@ -331,6 +331,8 @@ describe("expense projection sweep and rebuild scope", () => {
     { allChanged = true }: { allChanged?: boolean } = {},
   ) => {
     const computes = computesWithPages(size);
+    // A chain that starts with nothing requested has nothing to sweep.
+    if (cursor === null) await requestTargetSweep(ctx.db, target);
     let afterId = "";
     let pages = 0;
     for (; pages <= ids.length + 1; pages++) {
@@ -577,6 +579,40 @@ describe("expense projection sweep and rebuild scope", () => {
     await expectReadersMatchLive(ids);
   });
 
+  it("still updates siblings when a sweep covers only one expense", async () => {
+    const { ids, mixedItem, mixedLines } = await seed();
+    await drainFixtureDerivedWrites(ctx.db);
+    const expected = await refreshExpanding(ids);
+    await corruptStores(ids);
+    for (const { target, table } of stores) {
+      await stamp(table);
+      await requestTargetSweep(ctx.db, target, undefined, [mixedItem]);
+      let result = await sweepDerivedTargetPage(
+        ctx.db,
+        computesWithPages(1),
+        target,
+        null,
+      );
+      if (!result.done)
+        result = await sweepDerivedTargetPage(
+          ctx.db,
+          computesWithPages(1),
+          target,
+          result.cursor,
+        );
+      expect(result.done).toBe(true);
+      // No later page visits the siblings, so this one must keep them current.
+      expect(await writtenIds(table)).toEqual([...mixedLines].sort());
+    }
+    const ofPurchase = (stored: Awaited<ReturnType<typeof readStores>>) =>
+      Object.values(stored).map((rows) =>
+        rows.filter((row) =>
+          mixedLines.some((id) => row.includes(`"expenseId":"${id}"`)),
+        ),
+      );
+    expect(ofPurchase(await readStores())).toEqual(ofPurchase(expected));
+  });
+
   it("converges when a write lands between two pages of one purchase", async () => {
     const { ids, mixedLines } = await seed();
     await drainFixtureDerivedWrites(ctx.db);
@@ -587,6 +623,7 @@ describe("expense projection sweep and rebuild scope", () => {
     // Sweep through the purchase's first line, then change its last one.
     const cursors = new Map<string, PageJson | null>();
     for (const { target } of stores) {
+      await requestTargetSweep(ctx.db, target);
       let cursor: PageJson | null = null;
       for (const _id of ids.slice(0, ids.indexOf(first!) + 1))
         cursor = (

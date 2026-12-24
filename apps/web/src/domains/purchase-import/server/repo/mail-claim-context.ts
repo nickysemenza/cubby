@@ -24,10 +24,12 @@ import {
   orderShipmentIds,
 } from "~/domains/shipment/server/repo/delivery-state";
 import { shipmentTrackingKeySql } from "~/domains/shipment/server/repo/shipment-identity-sql";
+import { senderAddress } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
+import { senderAddressSql } from "~/server/db/helpers/sender-address";
 import {
   email as emailTable,
   orderMail,
@@ -132,10 +134,21 @@ export async function readMailClaimContext(
   const keyMatch = sharedKey
     ? sql<boolean>`coalesce(${sharedKey},false)`
     : sql<boolean>`false`;
+  const senderAddr = senderAddress(input.sender);
+  // Pairing exact sender equality with normalized `senderAddressSql` lets
+  // Postgres use `Email_sender_address_idx` inside the `OR` bitmap plan.
+  const sameSender = input.sender
+    ? senderAddr
+      ? and(
+          eq(emailTable.sender, input.sender),
+          sql`${senderAddressSql(emailTable.sender)} = ${senderAddr}`,
+        )
+      : eq(emailTable.sender, input.sender)
+    : undefined;
   const related = or(
     sharedKey,
     input.threadId ? eq(emailTable.threadId, input.threadId) : undefined,
-    input.sender ? eq(emailTable.sender, input.sender) : undefined,
+    sameSender,
   );
   const [siblings, shopOrders, tracked, onOrder] = await Promise.all([
     related

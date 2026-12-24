@@ -161,40 +161,31 @@ export async function recordMailAttempt(
       return mailAttemptResult.parse({ kind: "admitted" });
     }
     // includes-deleted: terminal and erased owners' receipts still constrain replay.
-    // Narrow Runs by member and frozen source before reading their runId-led ledgers.
-    const owners = await tx
-      .select({ id: run.id, retiredAt: run.retiredAt, status: run.status })
-      .from(run)
+    // Probe RunOperation through `RunOperation_mail_attempt_message_idx` and
+    // PK-join Run; Runs without an attempt for this source contribute nothing
+    // to replay, budget or fencing checks.
+    const messageHash = sql`md5(${input.source.messageId}::text)`;
+    const receipts = await tx
+      .select({
+        result: runOperation.result,
+        sameAttempt: sql<boolean>`${matchesAttempt}`,
+        runId: runOperation.runId,
+        operationId: runOperation.operationId,
+        ownerRetiredAt: run.retiredAt,
+        ownerStatus: run.status,
+      })
+      .from(runOperation)
+      .innerJoin(run, eq(run.id, runOperation.runId))
       .where(
         and(
           eq(run.ledgerPartyId, owner.ledgerPartyId),
           eq(run.purpose, "mail_import"),
-          or(
-            sql`${run.input}->'sources' @> ${JSON.stringify([{ orderMailId: source.orderMailId, checksum: source.checksum }])}::jsonb`,
-            sql`EXISTS (SELECT 1 FROM "RunOperation" history WHERE history."runId" = ${run.id} AND history.kind = 'mail_extraction_attempt' AND history.result->${"source"} = ${JSON.stringify(input.source)}::jsonb)`,
-          ),
+          // Literal kind matches the partial lookup index on RunOperation.
+          sql`${runOperation.kind} = 'mail_extraction_attempt'`,
+          sql`md5(${runOperation.result} #>> '{source,messageId}') = ${messageHash}`,
+          sql`${runOperation.result}->${"source"} = ${JSON.stringify(input.source)}::jsonb`,
         ),
       );
-    const receipts = owners.length
-      ? await tx
-          .select({
-            result: runOperation.result,
-            sameAttempt: sql<boolean>`${matchesAttempt}`,
-            runId: runOperation.runId,
-            operationId: runOperation.operationId,
-          })
-          .from(runOperation)
-          .where(
-            and(
-              inArray(
-                runOperation.runId,
-                owners.map((row) => row.id),
-              ),
-              eq(runOperation.kind, "mail_extraction_attempt"),
-              sql`${runOperation.result}->${"source"} = ${JSON.stringify(input.source)}::jsonb`,
-            ),
-          )
-      : [];
     const saved = receipts.map((row) => {
       const receipt = attemptReceipt.parse(row.result);
       return {
@@ -218,13 +209,13 @@ export async function recordMailAttempt(
         .map((row) => row.identity),
     );
     const fenced = new Set(
-      owners
+      receipts
         .filter(
           (row) =>
-            row.retiredAt !== null ||
-            fencedOwnerStatuses.some((status) => status === row.status),
+            row.ownerRetiredAt !== null ||
+            fencedOwnerStatuses.some((status) => status === row.ownerStatus),
         )
-        .map((row) => row.id),
+        .map((row) => row.runId),
     );
     const pending = saved.filter(
       (row) => row.pending && !reconciled.has(row.identity),
