@@ -123,7 +123,10 @@ import {
 } from "~/domains/purchase-money/server/repo/payment-notice";
 import { reconcilePurchaseOrder } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { readSenderAttributions } from "~/domains/purchase-money/server/repo/sender-attribution-read";
-import { senderProofVendor } from "~/domains/purchase-money/server/repo/sender-vendors";
+import {
+  disputedSenderVendor,
+  senderProofVendor,
+} from "~/domains/purchase-money/server/repo/sender-vendors";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import {
   insertOperation,
@@ -2130,7 +2133,7 @@ async function storedWaitingOn(
 async function assertPurchaseLinkWait(
   db: Database,
   input: {
-    emailId: EmailId;
+    mail: RetainedMail;
     checksum: string;
     disposition: Extract<
       MailResolveInput["disposition"],
@@ -2146,7 +2149,7 @@ async function assertPurchaseLinkWait(
     );
   return assertRetainedOrder(
     db,
-    input.emailId,
+    input.mail,
     input.checksum,
     await resolveOrThrow(db, "vendor", waitingOn.vendorId),
     waitingOn.orderId,
@@ -2155,7 +2158,7 @@ async function assertPurchaseLinkWait(
 
 async function assertRetainedOrder(
   db: Database,
-  emailId: EmailId,
+  mail: RetainedMail,
   checksum: string,
   vendorId: VendorId,
   orderId: string,
@@ -2170,7 +2173,7 @@ async function assertRetainedOrder(
     })
     .from(emailTable)
     .leftJoin(orderMail, eq(orderMail.id, emailTable.orderMailId))
-    .where(eq(emailTable.id, emailId))
+    .where(eq(emailTable.id, mail.emailId))
     .limit(1);
 
   const senderAttribution =
@@ -2181,7 +2184,7 @@ async function assertRetainedOrder(
     source?.vendorId ??
     (senderAttribution?.state === "verified" && senderAttribution.vendorId
       ? await resolveOrThrow(db, "vendor", senderAttribution.vendorId)
-      : null);
+      : (await disputedSenderVendor(db, mail))?.vendor.id);
   if (
     !source ||
     source.checksum !== checksum ||
@@ -3052,7 +3055,7 @@ export async function resolveMail(
           }
           await assertRetainedOrder(
             tdb,
-            mail.emailId,
+            mail,
             mail.rawChecksum,
             vendorId,
             orderId,
@@ -3205,7 +3208,7 @@ export async function resolveMail(
     if (disposition.kind === "unresolved") {
       if (disposition.question === "purchase_link")
         await assertPurchaseLinkWait(tdb, {
-          emailId: mail.emailId,
+          mail,
           checksum: input.checksum,
           disposition,
         });

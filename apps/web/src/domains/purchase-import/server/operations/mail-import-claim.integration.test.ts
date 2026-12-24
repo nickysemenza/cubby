@@ -51,7 +51,10 @@ import {
   orderEventKey,
 } from "~/domains/purchase-money/server/repo/order-evidence";
 import { readSenderAttributions } from "~/domains/purchase-money/server/repo/sender-attribution-read";
-import { senderWebsiteVendors } from "~/domains/purchase-money/server/repo/sender-vendors";
+import {
+  senderProofVendor,
+  senderWebsiteVendors,
+} from "~/domains/purchase-money/server/repo/sender-vendors";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
@@ -292,6 +295,113 @@ describe("Mail import claim", () => {
       known: { senderVendor: { name: "Synthetic Market" } },
     });
     expect(JSON.stringify(work).includes('"ownSite":true')).toBe(ownSite);
+  });
+
+  /**
+   * An address one store holds, whose accepted receipts also name its sister
+   * store. Claims one new Email from it and returns what the Email proves.
+   */
+  async function contestedSender(
+    receipts: { own: number; sister: number },
+    policy: "learned" | "confirmed" = "learned",
+    address = "orders@lumora.example",
+  ) {
+    const { party, retain, itemize } = await world();
+    const from = `Lumora <${address}>`;
+    const own = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Lumora",
+      aliases: ["Lumora Club"],
+      orderEmailSenders: [address],
+      orderEmailSenderPolicies: { [address]: policy },
+    });
+    const sister = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Lumora Pantry",
+      aliases: ["Larder Direct"],
+    });
+    for (const [store, count] of [
+      [own, receipts.own],
+      [sister, receipts.sister],
+    ] as const)
+      for (let index = 0; index < count; index++) {
+        const key = `${store.shortcode}-${index}`;
+        const bought = await createRepoIdentity(ctx, "purchase", {
+          vendorId: store.shortcode,
+          orderId: key,
+        });
+        const mail = await retain(key, "Receipt", key, from);
+        await itemize(bought.entityId, key, { mail, vendorId: store.id });
+      }
+    expect(await readSenderAttributions(ctx.db, [address])).toMatchObject([
+      { state: "disputed" },
+    ]);
+    let sent = 0;
+    const claim = async (subject: string, text: string) => {
+      const mail = await retain(`new-${++sent}`, subject, text, from);
+      const { owner } = await admit(party, [mail]);
+      const work = z
+        .object({
+          known: z.object({
+            senderVendor: z.object({ name: z.string() }).nullable(),
+          }),
+          orderImportHold: z.string().optional(),
+        })
+        .parse(await claimMailImportWork(ctx.db, owner.id));
+      return {
+        vendor: work.known.senderVendor?.name ?? null,
+        held: work.orderImportHold !== undefined,
+      };
+    };
+    return { address, claim };
+  }
+  const proven = { vendor: "Lumora", held: false };
+  const unproven = { vendor: null, held: true };
+
+  it("lets an Email name its sender's store when an address also wrote for a sister store", async () => {
+    const { address, claim } = await contestedSender({ own: 9, sister: 1 });
+    expect(await claim("Your Lumora order", "Lamp $15.00")).toEqual(proven);
+    expect(await claim("Your order", "Thanks from LUMORA!")).toEqual(proven);
+    for (const [subject, text] of [
+      // The longest name wins, however often and however it is printed.
+      ["Lumora Pantry", "Lumora Pantry Lumora Pantry order"],
+      ["Your Lumora order", "Packed by Lumora Pantry"],
+      ["Your Lumora order", "Packed by LumoraPantry"],
+      ["Your Lumora order", "Packed by Larder Direct"],
+      ["Your order", "Lamp $15.00"],
+      // Neither an alias nor a link names the store.
+      ["Your order", "Welcome to LumoraClub"],
+      ["Your order", "Write to help@lumora.example or https://lumora.example"],
+    ] as const)
+      expect([subject, text, await claim(subject, text)]).toEqual([
+        subject,
+        text,
+        unproven,
+      ]);
+    // The address itself still proves nobody.
+    expect(await senderProofVendor(ctx.db, address)).toBeNull();
+    expect(await senderWebsiteVendors(ctx.db, address)).toEqual([]);
+  });
+
+  it.each([
+    ["a member confirmed the address", { own: 9, sister: 1 }, true],
+    ["the store has too few of its receipts", { own: 8, sister: 1 }, false],
+    ["the store has none of its receipts", { own: 0, sister: 1 }, false],
+  ] as const)(
+    "judges a contested sender when %s",
+    async (_case, receipts, proves) => {
+      const { claim } = await contestedSender(receipts, "confirmed");
+      expect(await claim("Your Lumora order", "Lamp $15.00")).toEqual(
+        proves ? proven : unproven,
+      );
+    },
+  );
+
+  it("never judges a shared platform's address by what its Email names", async () => {
+    const { claim } = await contestedSender(
+      { own: 9, sister: 1 },
+      "confirmed",
+      "orders@squareup.com",
+    );
+    expect(await claim("Your Lumora order", "Lamp $15.00")).toEqual(unproven);
   });
 
   it("keeps extraction available for a hosted receipt in a seller-scoped Run", async () => {

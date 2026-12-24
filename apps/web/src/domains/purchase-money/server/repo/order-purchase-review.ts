@@ -72,7 +72,7 @@ import {
 import { matchingOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
 import { isUneditedBankLump } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { recordRunWrites } from "~/domains/purchase-money/server/repo/run-audit";
-import { senderProofVendor } from "~/domains/purchase-money/server/repo/sender-vendors";
+import { mailProofVendor } from "~/domains/purchase-money/server/repo/sender-vendors";
 import { lockPartySettlement } from "~/domains/purchase-money/server/repo/settlement-lock";
 import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
 import { resolveImportSourceOrder } from "~/domains/purchase-money/server/repo/source-claim-family";
@@ -796,10 +796,7 @@ async function fittingCharge(
     totalMinor: bigint;
   },
 ): Promise<PurchaseId | null> {
-  if (
-    (await senderProofVendor(db, order.mail.sender))?.vendor.id !==
-    order.vendorId
-  )
+  if ((await mailProofVendor(db, order.mail))?.vendor.id !== order.vendorId)
     return null;
   const links = emailLinkDecisionsReadForEmail(
     sql`${order.mail.emailId}::uuid`,

@@ -1,7 +1,12 @@
 import type { VendorId } from "@cubby/schemas/identifiers";
 import { and, ilike, or, sql } from "drizzle-orm";
 
-import { readSenderAttributions } from "~/domains/purchase-money/server/repo/sender-attribution-read";
+import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
+import { readCompleteMail } from "~/domains/purchase-import/server/repo/gmail/read-content";
+import {
+  readSenderAttributions,
+  readSenderVendorMails,
+} from "~/domains/purchase-money/server/repo/sender-attribution-read";
 import {
   distinctSenderDomain,
   senderAddress,
@@ -138,3 +143,90 @@ export async function senderProofVendor(db: Db, sender: string | null) {
   const vendor = (await senderProofVendors(db, [address])).get(address);
   return vendor ? { vendor, address } : null;
 }
+
+/**
+ * The share of an address's accepted Emails its own Vendor must have. A
+ * marketplace writes for sellers Cubby has never seen, naming only itself.
+ */
+const OWN_MAIL_SHARE = 0.9;
+
+type Mail = Pick<RetainedMail, "sender" | "subject" | "content">;
+
+const nameWords = (value: string) =>
+  value
+    .normalize("NFKD")
+    .replace(/[\p{M}'’]/gu, "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+
+/** Whose names a text prints; the longest name at a place is the one meant. */
+function namedIn(text: string, names: readonly { of: string; name: string }[]) {
+  const owners = new Map<string, Set<string>>();
+  for (const { of, name } of names) {
+    const words = nameWords(name);
+    for (const form of new Set([words, words.replaceAll(" ", "")]))
+      if (form) owners.set(form, (owners.get(form) ?? new Set()).add(of));
+  }
+  const named = new Set<string>();
+  // A link or an address is no name.
+  let rest = nameWords(text.replace(/https?:\S+|\S+@\S+/giu, " "));
+  for (const [form, of] of [...owners].sort(
+    ([a], [b]) => b.length - a.length,
+  )) {
+    const without = rest.replace(
+      new RegExp(`(?<![^ ])${form}(?![^ ])`, "gu"),
+      "|",
+    );
+    if (without !== rest) for (const owner of of) named.add(owner);
+    rest = without;
+  }
+  return named;
+}
+
+/**
+ * The one Vendor that holds a disputed address, for an Email that names it and
+ * no other Vendor the address has accepted orders of.
+ */
+export async function disputedSenderVendor(db: Db, mail: Mail) {
+  const address = senderAddress(mail.sender);
+  const domain = address && distinctSenderDomain(address);
+  if (!domain) return null;
+  const [attribution] = await readSenderAttributions(db, [address]);
+  const [owner, ...others] = attribution?.vendors ?? [];
+  if (attribution?.state !== "disputed" || !owner || others.length) return null;
+  const sellers = await readSenderVendorMails(db, address);
+  const all = sellers.reduce((sum, { mails }) => sum + mails, 0);
+  const own = sellers.find(({ vendorId }) => vendorId === owner.id)?.mails ?? 0;
+  if (!own || own < all * OWN_MAIL_SHARE) return null;
+  const { text, truncated } = readCompleteMail(mail.content);
+  if (truncated) return null;
+  const vendors = await unwrapDb(db)
+    .select({ ...senderVendorColumns, website: vendor.website })
+    .from(vendor)
+    .where(
+      sql`${vendor.shortcode} = ANY(${textArrayParam(sellers.map(({ vendorId }) => vendorId))})`,
+    );
+  // Only its own name proves the holder; an alias rules another Vendor in.
+  const named = namedIn(
+    `${mail.subject ?? ""}\n${text}`,
+    vendors.flatMap(({ shortcode: of, name, aliases }) =>
+      (of === owner.id ? [name] : [name, ...aliases]).map((name) => ({
+        of,
+        name,
+      })),
+    ),
+  );
+  const holder = vendors.find(({ shortcode }) => shortcode === owner.id);
+  if (!holder || named.size !== 1 || !named.has(owner.id)) return null;
+  const { website, ...rest } = holder;
+  return {
+    vendor: { ...rest, ownSite: wholeSiteDomain(website) === domain },
+    address,
+  };
+}
+
+/** The Vendor this Email's sender proves, by its address or by its own text. */
+export const mailProofVendor = async (db: Db, mail: Mail) =>
+  (await senderProofVendor(db, mail.sender)) ??
+  (await disputedSenderVendor(db, mail));

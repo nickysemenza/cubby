@@ -73,6 +73,7 @@ import {
 } from "~/domains/purchase-money/server/repo/order-purchase-review";
 import { type MailRuleCandidate } from "~/domains/purchase-money/server/repo/order-purchase-review";
 import {
+  mailProofVendor,
   senderProofVendor,
   senderWebsiteVendors,
 } from "~/domains/purchase-money/server/repo/sender-vendors";
@@ -1079,7 +1080,7 @@ async function settleByRule(
   const keysPromise = cachedKeys
     ? Promise.resolve(cachedKeys)
     : readEmailMailKeys(db, mail);
-  const proofPromise = senderProofVendor(db, mail.sender).then(
+  const proofPromise = mailProofVendor(db, mail).then(
     async (proof) =>
       proof ?? orderSenderProof(db, mail, text, (await keysPromise).orderKeys),
   );
