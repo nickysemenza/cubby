@@ -18,6 +18,7 @@ import {
   type PgPoolConnectImplementation,
   type PgQueryImplementation,
 } from "./db-pg-tracing";
+import * as queryTelemetry from "./db-query-telemetry";
 import { withOperationReadBudget } from "./interactive-read-budget";
 
 const queryResult = (): pg.QueryResult => ({
@@ -198,7 +199,7 @@ describe("node-postgres tracing adapters", () => {
       expect(metrics).toMatchObject({
         queryCount: 2,
         queryMaxConcurrency: 1,
-        clientQueueCount: 2,
+        clientQueueCount: 1,
       });
       expect(metrics.clientQueueDurationSumMs).toBeGreaterThan(0);
     });
@@ -642,5 +643,86 @@ describe("node-postgres tracing adapters", () => {
     } finally {
       warnSpy.mockRestore();
     }
+  });
+
+  it("skips db.client_queue spans for uncontended queries and defers SQL/caller formatting until spans record", async () => {
+    const traceNames: string[] = [];
+    const originalTrace = tracing.withTrace;
+    const traceSpy = vi
+      .spyOn(tracing, "withTrace")
+      .mockImplementation((name, fn, attrs) => {
+        traceNames.push(name);
+        return originalTrace(name, fn, attrs);
+      });
+    const statementSpy = vi.spyOn(queryTelemetry, "databaseStatementForTrace");
+    const callerSpy = vi.spyOn(tracing, "databaseTraceCaller");
+
+    try {
+      const client = fromPartial<pg.PoolClient>({
+        query: vi.fn(async () => queryResult()),
+        release: vi.fn(),
+      });
+      const pool = tracePool(
+        fromPartial<pg.Pool>({
+          query: vi.fn(async () => queryResult()),
+          connect: vi.fn(async () => client),
+        }),
+        "strong",
+      );
+      const connection = await pool.connect();
+      traceNames.length = 0;
+      statementSpy.mockClear();
+      callerSpy.mockClear();
+
+      await withDatabaseOperationMetrics(async (metrics) => {
+        await connection.query("SELECT 1");
+        await connection.query("SELECT CASE WHEN true THEN 1 ELSE 0 END");
+        expect(metrics.queryCount).toBe(2);
+        expect(metrics.clientQueueCount).toBe(0);
+      });
+      expect(traceNames).toEqual(["db.SELECT", "db.SELECT"]);
+      expect(statementSpy).not.toHaveBeenCalled();
+      expect(callerSpy).not.toHaveBeenCalled();
+      connection.release();
+    } finally {
+      traceSpy.mockRestore();
+      statementSpy.mockRestore();
+      callerSpy.mockRestore();
+    }
+  });
+
+  it("fast-paths pure SELECT/WITH reads in wakeDerivedDrainAfterCommit while still waking on writable CTEs and batches", async () => {
+    const send = vi.fn(async () => {});
+    const client = fromPartial<pg.PoolClient>({
+      query: vi.fn(async () => queryResult()),
+      release: vi.fn(),
+    });
+    const pool = tracePool(
+      fromPartial<pg.Pool>({
+        query: vi.fn(async () => queryResult()),
+        connect: vi.fn(async () => client),
+      }),
+      "strong",
+    );
+    await withCfEnv(
+      fromPartial<Env>({ BACKGROUND_QUEUE: { send } }),
+      async () => {
+        const connection = await pool.connect();
+        await connection.query(
+          'SELECT CASE WHEN id IS NOT NULL THEN 1 ELSE 0 END FROM "Expense"',
+        );
+        await connection.query(
+          'WITH rows AS (SELECT id FROM "Expense") SELECT * FROM rows',
+        );
+        expect(send).not.toHaveBeenCalled();
+
+        // A data-modifying CTE still triggers the derived drain wake.
+        await connection.query(
+          'WITH updated AS (UPDATE "Expense" SET "cost" = 1 RETURNING id) SELECT * FROM updated',
+        );
+        expect(send).toHaveBeenCalledTimes(1);
+        connection.release();
+      },
+    );
   });
 });

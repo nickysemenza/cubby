@@ -37,6 +37,30 @@ it("sends exactly the read the Products loader sends", async () => {
   expect(sent[0]).toBe(JSON.stringify(EARLY_LIST_READS["/products"]));
 });
 
+it("sends exactly the read the Purchases loader sends", async () => {
+  const sent: string[] = [];
+  const restore = overrideOperationDispatch(async (operation, input) => {
+    sent.push(JSON.stringify({ operation, input }));
+    return {
+      ok: false,
+      error: { code: "INTERNAL_SERVER_ERROR", message: "Not under test" },
+    };
+  });
+  try {
+    await entityListLoader("purchase")({
+      context: { queryClient: await metadataQueryClient() },
+      deps: {},
+      abortController: new AbortController(),
+    });
+    await vi.waitFor(() => expect(sent).not.toHaveLength(0));
+  } catch {
+    // SILENT: the server path rejects with the stubbed error above.
+  } finally {
+    restore();
+  }
+  expect(sent[0]).toBe(JSON.stringify(EARLY_LIST_READS["/purchases"]));
+});
+
 it("answers one identical read, and never one that must be fresh", async () => {
   const rows = new Response("rows");
   const resent = new Response("resent");

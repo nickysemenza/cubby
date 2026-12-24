@@ -180,8 +180,52 @@ function sampledJsonBytes(rows: readonly unknown[]): number | undefined {
   }
 }
 
-const extractOperation = (sql: string): string | undefined =>
-  /^\s*(\w+)/u.exec(sql)?.[1]?.toUpperCase();
+const extractOperation = (sql: string): string | undefined => {
+  let i = 0;
+  const len = sql.length;
+  while (i < len && sql.charCodeAt(i) <= 32) i += 1;
+  const start = i;
+  while (i < len) {
+    const code = sql.charCodeAt(i);
+    const isWord =
+      (code >= 65 && code <= 90) ||
+      (code >= 97 && code <= 122) ||
+      (code >= 48 && code <= 57) ||
+      code === 95;
+    if (!isWord) break;
+    i += 1;
+  }
+  if (i === start) return undefined;
+  const word = sql.slice(start, i);
+  switch (word) {
+    case "SELECT":
+    case "select":
+      return "SELECT";
+    case "INSERT":
+    case "insert":
+      return "INSERT";
+    case "UPDATE":
+    case "update":
+      return "UPDATE";
+    case "DELETE":
+    case "delete":
+      return "DELETE";
+    case "WITH":
+    case "with":
+      return "WITH";
+    case "BEGIN":
+    case "begin":
+      return "BEGIN";
+    case "COMMIT":
+    case "commit":
+      return "COMMIT";
+    case "ROLLBACK":
+    case "rollback":
+      return "ROLLBACK";
+    default:
+      return word.toUpperCase();
+  }
+};
 
 type QueryHead = string | pg.QueryConfig | pg.QueryArrayConfig | pg.Submittable;
 type QueryCallback = (
@@ -387,9 +431,8 @@ const traceQuery = (
     if (isCallbackQuery(args)) return run(...args);
     if (isStreamQuery(args)) return run(...args);
 
-    const sql = databaseStatementForTrace(args[0]);
-    const operation = extractOperation(sql);
-    const caller = databaseTraceCaller();
+    const rawText = typeof args[0] === "string" ? args[0] : args[0].text;
+    const operation = extractOperation(rawText);
     const parameterCount =
       (args[1] ?? (typeof args[0] === "string" ? undefined : args[0].values))
         ?.length ?? 0;
@@ -400,47 +443,49 @@ const traceQuery = (
             "db.system.name": DB_SYSTEM,
             "db.namespace": DB_NAMESPACE,
             "db.operation.name": operation,
-            "db.query.text": sql,
+            "db.query.text": databaseStatementForTrace(args[0]),
             "db.query.parameter_count": parameterCount,
             "db.query.transaction": getTransaction(),
             "cubby.db.binding_role": role,
-            "cubby.db.caller": caller,
+            "cubby.db.caller": databaseTraceCaller(),
           });
         }
         const finishQuery = beginDatabaseQuery(undefined, parameterCount);
         try {
           const response = await run(...args);
-          // pg returns one result per command for a simple-query message containing SET LOCAL and a read.
-          const results: QueryResponse[] = Array.isArray(response)
-            ? response
-            : [response];
-          span.setAttribute(
-            "db.response.returned_rows",
-            results.reduce(
-              (sum, result) => sum + (result.rowCount ?? result.rows.length),
-              0,
-            ),
-          );
-          if (span.isRecording && Math.random() < RESULT_SIZE_SAMPLE_RATE) {
-            // Measure the decoded rows before ORM mapping. Export only their size.
+          if (span.isRecording) {
+            // pg returns one result per command for a simple-query message containing SET LOCAL and a read.
+            const results: QueryResponse[] = Array.isArray(response)
+              ? response
+              : [response];
             span.setAttribute(
-              "cubby.db.response.sampled_json_bytes",
-              sampledJsonBytes(
-                results.length === 1
-                  ? (results[0]?.rows ?? [])
-                  : results.flatMap((result) => result.rows),
+              "db.response.returned_rows",
+              results.reduce(
+                (sum, result) => sum + (result.rowCount ?? result.rows.length),
+                0,
               ),
             );
+            if (Math.random() < RESULT_SIZE_SAMPLE_RATE) {
+              // Measure the decoded rows before ORM mapping. Export only their size.
+              span.setAttribute(
+                "cubby.db.response.sampled_json_bytes",
+                sampledJsonBytes(
+                  results.length === 1
+                    ? (results[0]?.rows ?? [])
+                    : results.flatMap((result) => result.rows),
+                ),
+              );
+            }
           }
           return response;
         } catch (error) {
           if (shouldEvictClient(error)) {
             evictClientOnRelease(client);
-            span.setAttribute("db.pool.evicted", true);
+            if (span.isRecording) span.setAttribute("db.pool.evicted", true);
           }
           throw error;
         } finally {
-          if (evictedReleaseFns.has(client.release)) {
+          if (span.isRecording && evictedReleaseFns.has(client.release)) {
             span.setAttribute("db.pool.evicted", true);
           }
           finishQuery();
@@ -449,10 +494,9 @@ const traceQuery = (
     const guard = ownedWriteGuard;
     if (!guard) return execute();
     // Test-only owned-column boundary check (ADR 0029).
-    const text = typeof args[0] === "string" ? args[0] : args[0].text;
     const params =
       args[1] ?? (typeof args[0] === "string" ? undefined : args[0].values);
-    return guard(text, params ?? []).then(execute);
+    return guard(rawText, params ?? []).then(execute);
   };
   return queryBridge(implementation);
 };
@@ -469,28 +513,47 @@ const serializeQueries = (
   run: QueryBridge,
   role: RequestDbRole,
 ): QueryBridge => {
+  let inFlight = 0;
   let tail: Promise<unknown> = Promise.resolve();
+  const settle = () => {
+    inFlight -= 1;
+  };
   const implementation: PgQueryImplementation = (...args) => {
     observeDatabaseWriteStatement(observableStatement(args[0]));
     if (isCallbackQuery(args)) return run(...args);
     if (isStreamQuery(args)) return run(...args);
+    if (inFlight === 0) {
+      inFlight = 1;
+      let response: Promise<QueryResponse>;
+      try {
+        response = run(...args);
+      } catch (error) {
+        inFlight = 0;
+        throw error;
+      }
+      tail = response.then(settle, settle);
+      return response;
+    }
+    inFlight += 1;
     const predecessor = tail;
     const ready = withTrace("db.client_queue", async (span) => {
-      span.setAttribute("cubby.db.binding_role", role);
+      if (span.isRecording) span.setAttribute("cubby.db.binding_role", role);
       const startedAt = performance.now();
       const finishQueue = beginDatabaseClientQueue(startedAt);
       try {
         await predecessor;
       } finally {
         finishQueue();
-        span.setAttribute(
-          "db.client_queue.duration_ms",
-          Math.round(performance.now() - startedAt),
-        );
+        if (span.isRecording) {
+          span.setAttribute(
+            "db.client_queue.duration_ms",
+            Math.round(performance.now() - startedAt),
+          );
+        }
       }
     });
     const response = ready.then(() => run(...args));
-    tail = response.catch(() => undefined);
+    tail = response.then(settle, settle);
     return response;
   };
   return queryBridge(implementation);
@@ -621,6 +684,9 @@ const transactionState = new WeakMap<pg.ClientBase, boolean>();
 
 /** The notice `derived_capture` raises when it records a statement. */
 const DERIVED_WRITE_NOTICE = "cubby.derived_write";
+const READ_STATEMENT_START = /^\s*(?:select|with)\b/iu;
+const READ_FAST_PATH_DISQUALIFIER =
+  /[;]|\b(?:insert|update|delete|merge|commit|rollback|set_config)\b/iu;
 const WRITE_TARGET =
   /\b(?:insert\s+into|update|delete\s+from|merge\s+into)\s+(?:only\s+)?(?:"?public"?\.)?"([A-Za-z_][\w$]*)"/giu;
 const CAPTURE_OFF = /set_config\('cubby\.derived_capture', 'off'/u;
@@ -706,6 +772,22 @@ const wakeDerivedDrainAfterCommit = (
     if (isCallbackQuery(args)) return query(...args);
     if (isStreamQuery(args)) return query(...args);
     const statement = observableStatement(args[0]) ?? "";
+    // Fast-path pure single-statement reads so 95%+ of queries avoid splitting
+    // SQL strings and scanning for write/transaction keywords.
+    if (
+      READ_STATEMENT_START.test(statement) &&
+      !READ_FAST_PATH_DISQUALIFIER.test(statement)
+    ) {
+      if (!state.owed && !state.suppressed) return query(...args);
+      return query(...args).then(async (result) => {
+        if (status() === "I") state.suppressed = false;
+        if (state.owed && status() === "I") {
+          state.owed = false;
+          await enqueueDerivedDrainWake();
+        }
+        return result;
+      });
+    }
     // A batch's last command decides how it leaves the transaction.
     const last =
       statement

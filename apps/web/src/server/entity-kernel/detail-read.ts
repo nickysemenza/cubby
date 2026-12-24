@@ -25,7 +25,7 @@ import {
 } from "~/server/generic/derived/repo/public-read";
 import { detailBreadcrumb } from "~/server/generic/entity-detail/repo/detail-breadcrumb";
 import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
-import { validateListReadRows } from "~/server/generic/list/repo/list-read-schema";
+import { selectListReadFields } from "~/server/generic/list/repo/list-read-schema";
 
 import type {
   EntityBindingSchemas,
@@ -124,8 +124,16 @@ export function defineEntityGet<
         item: null,
       };
     }
-    const record = binding.schemas.repositoryDetail.parse(found.row);
-    if (typeof record !== "object" || record === null) {
+    // `binding.repository.read` already validated each projected field through
+    // `list-projection.ts`, and `publicFieldEnvelopeRows` validates the full
+    // outward boundary against `binding.schemas.detail`. Skip a redundant
+    // full-row `repositoryDetail.parse` in between.
+    const record = found.row;
+    if (
+      typeof record !== "object" ||
+      record === null ||
+      Array.isArray(record)
+    ) {
       throw new Error(
         `Entity ${binding.entity} detail read returned a non-object record`,
       );
@@ -230,11 +238,16 @@ export async function getEntityFields(
     : emojiField && projection.includes(emojiField)
       ? await withRecordEmoji(context.db, binding.entity, [found.row])
       : [found.row];
-  const selected = validateListReadRows(
-    binding.repository.scaffold.readSchema,
-    rows,
-    fields,
-  );
+  // Ensure every non-omittable requested field was loaded without re-parsing
+  // fields that `list-projection.ts` already parsed and `publicFieldEnvelopeRows`
+  // validates against `selectedSchema` immediately below.
+  const readSchema = binding.repository.scaffold.readSchema;
+  for (const row of rows) {
+    const required = fields.filter(
+      (field) => !readSchema.omittable.has(field) || Object.hasOwn(row, field),
+    );
+    selectListReadFields(row, required);
+  }
   const selectedSchema = selectedFieldEnvelopeSchema(
     binding.schemas.detail,
     fields,
@@ -243,7 +256,7 @@ export async function getEntityFields(
     db: context.db,
     entity: binding.entity,
     schema: selectedSchema,
-    rows: selected,
+    rows,
     contexts: found.fieldReads,
   });
   return {
