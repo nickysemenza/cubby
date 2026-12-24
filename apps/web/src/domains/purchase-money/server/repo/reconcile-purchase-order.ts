@@ -409,7 +409,8 @@ export type ReconcilePurchaseOrderOptions = {
    * An empty list refreshes choices only. */
   settlementReview?: { allocateCandidateIds: readonly string[]; probe?: true };
   /** The bank placeholder the order's items may replace although a member
-   * renamed it or chose its category. */
+   * renamed it or chose its category or project. The caller carries those over
+   * or refuses them. */
   placeholderId?: string;
   /** Purchases a reviewer named as other orders than this one. */
   distinctFrom?: readonly PurchaseId[];
@@ -900,6 +901,33 @@ export async function loadDistinctPurchaseIds(
   return distinctIds;
 }
 
+/** What a member may choose for a placeholder that its items can take over. */
+const CARRIED_CHOICES = ["spendingCategoryId", "projectId"] as const;
+
+/** The category and project a member chose for one line, and who did. One that
+ * is gone has no `shortcode`. */
+export const loadCarriedChoices = (tx: Database, expenseId: string) =>
+  repositoryQueries(tx)
+    .select({
+      slot: decisionCurrentState.slot,
+      actorId: decisionCurrentState.actorId,
+      shortcode: entityIdentity.shortcode,
+    })
+    .from(decisionCurrentState)
+    .leftJoin(
+      entityIdentity,
+      sql`${entityIdentity.id}::text = ${decisionCurrentState.value} #>> '{}' AND ${entityIdentity.deletedAt} IS NULL`,
+    )
+    .where(
+      and(
+        eq(decisionCurrentState.channel, "assignment"),
+        eq(decisionCurrentState.subject, `expense:${expenseId}`),
+        eq(decisionCurrentState.kind, "set"),
+        eq(decisionCurrentState.actorKind, "member"),
+        inArray(decisionCurrentState.slot, [...CARRIED_CHOICES]),
+      ),
+    );
+
 export async function loadProtectedExpenseIds(
   tx: Database,
   expenseIds: readonly ExpenseId[],
@@ -907,16 +935,17 @@ export async function loadProtectedExpenseIds(
   /** On these, no merge of their Purchases is an edit, nor is the mark that
    * the undo of an itemization leaves. */
   placeholderIds: readonly string[] = [placeholderId],
+  choices: readonly string[] = ["name", ...CARRIED_CHOICES],
 ): Promise<Set<string>> {
   if (expenseIds.length === 0) return new Set();
   const q = repositoryQueries(tx);
   const subjects = expenseIds.map((id) => `expense:${id}`);
-  // On the placeholder, a member's name and category and a line kind sent as it
-  // already was are no edit. Each field sent left a decision.
+  // On the placeholder, a member's `choices` and a line kind sent as it already
+  // was are no edit. Each field sent left a decision.
   const harmless = sql`(SELECT d.slot FROM ${decisionCurrentState} d
     WHERE d.channel = ${"assignment"} AND d.subject = ${`expense:${placeholderId}`} AND (
       (d.slot = ${"lineKind"} AND d.value #>> '{}' = ${"principal"})
-      OR (d.slot IN (${"name"}, ${"spendingCategoryId"}) AND d.kind = ${"set"} AND d."actorKind" = ${"member"})))`;
+      OR (d.slot = ANY(${textArrayParam(choices)}) AND d.kind = ${"set"} AND d."actorKind" = ${"member"})))`;
   const [auditRows, decisionRows, claims] = await Promise.all([
     q
       .select({ entityId: auditLog.entityId })
@@ -8284,7 +8313,8 @@ async function loadEditedPurchaseIds(
 }
 
 /** Whether an order may replace this Purchase's one booked line: no member
- * edited the line, or more of the Purchase than its shared defaults. */
+ * edited more of the line than the choices its items take over, or more of the
+ * Purchase than its shared defaults. */
 export async function isUneditedBankLump(
   tx: Database,
   purchaseId: PurchaseId,
@@ -8293,14 +8323,24 @@ export async function isUneditedBankLump(
     .select()
     .from(expense)
     .where(and(eq(expense.purchaseId, purchaseId), notDeleted(expense)));
-  const [edited, editedLines] = await Promise.all([
+  const [line] = lines;
+  if (!line) return false;
+  const [edited, editedLines, choices] = await Promise.all([
     loadEditedPurchaseIds(tx, [purchaseId], SHARED_DEFAULTS),
     loadProtectedExpenseIds(
       tx,
       lines.map((row) => row.id),
+      line.id,
+      [],
+      CARRIED_CHOICES,
     ),
+    loadCarriedChoices(tx, line.id),
   ]);
-  return !edited.size && isReplaceableBankLumpPurchase(lines, editedLines);
+  const hasProject = choices.some(({ slot }) => slot === "projectId");
+  const checked = lines.map((row) =>
+    hasProject ? { ...row, projectId: null } : row,
+  );
+  return !edited.size && isReplaceableBankLumpPurchase(checked, editedLines);
 }
 
 /** Set, and not the value of the Purchase a part joins. */
@@ -14049,7 +14089,9 @@ async function loadOrderCandidateGraph(
         return !(txMeta && pairedCreditCodes.has(txMeta.shortcode));
       });
       const replaceable = isReplaceableBankLumpPurchase(
-        nonRefundExpenses,
+        nonRefundExpenses.map((e) =>
+          e.id === input.placeholderId ? { ...e, projectId: null } : e,
+        ),
         memberEditedExpenseIds,
       );
       const itemizedLines = nonRefundExpenses.filter(

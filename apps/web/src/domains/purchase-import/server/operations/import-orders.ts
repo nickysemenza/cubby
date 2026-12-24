@@ -3033,7 +3033,7 @@ async function commitInRun(
           mailOrders,
           observations,
         );
-        const settleMailOrders = await beginMailSettlement(
+        const { settleMailOrders, placeholderId } = await beginMailSettlement(
           database,
           mailOrders,
           observations,
@@ -3051,6 +3051,7 @@ async function commitInRun(
           ),
           applyDefaultTrade: input.defaultTrade === undefined,
           distinctFrom,
+          placeholderId,
         });
         const { auditIds } = settlement;
         const accepted = await getDb(database)

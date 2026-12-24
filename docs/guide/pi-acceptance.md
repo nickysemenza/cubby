@@ -989,9 +989,13 @@ too, and so does any line that names a sum Cubby cannot read. A mail that may
 show a part payment asks: a gift card, credit, deposit or refund, or a payment
 beside any figure but the total, also zero or an item's price. So does any other
 figure that is not the order's own, unless one card or wallet prints the whole
-total. "Total paid" is a sum and proves no single payment. An edit to the line,
-or to more than the Purchase's owner, category, project or trade, still asks. So
-do a link refused for this mail, a parcel in the mail and the household stop.
+total. "Total paid" is a sum and proves no single payment. A category or project a
+member chose for the line goes to each item as that member's choice, and the undo
+gives it back, but only to the first member if another one changed it and changed
+it back. An order with no item to take the choice asks. Any other edit to the
+line, or to more than the Purchase's owner, category, project or trade, still
+asks. So do a link refused for this mail, a parcel in the mail and the household
+stop.
 Commit checks again under the money lock and saves the receipt that "Undo
 itemization" uses. The undo also reopens the questions the fill closed and
 leaves the mail waiting for a member. A mail import now fills one booked charge
