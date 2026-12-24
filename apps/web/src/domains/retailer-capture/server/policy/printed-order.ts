@@ -152,11 +152,42 @@ export function contradictsTotal(text: string, total: number) {
   return printed.length > 0 && !printed.includes(toCents(total));
 }
 
-/** Whether a text labels the order's total, and only ever as this one. */
+/** The order's total and nothing else on its line, in unsigned US dollars. */
+const STATED_TOTAL =
+  /^(?:your )?(?:(?:order |grand )?total(?: (?:paid|charged))?|amount (?:paid|charged))(?: \((?:usd|\d+ items?)\))? ?:? ?(?:(?:us)?\$ ?[\d,]+(?:\.\d{2})?(?: usd)?|[\d,]+\.\d{2} usd)$/u;
+/** Any sum a mail can name for the whole order or its payment. */
+const SUM_NAME =
+  /(?<!\bsub[- ]?)\btotals?\b|\b(?:due|owed|balance|paid|charged|billed)\b/u;
+const SIGNED =
+  /[-+(] ?(?:us)?\$|\$ ?[-+(]|[-+(] ?\d[\d,]*\.\d{2}|\d ?(?:-$|\)|cr\b)/u;
+/** Anything estimated but the day of a delivery. */
+const ESTIMATED =
+  /\b(?:estimat|approx|provisional|preliminary|pre-?authori)\w*\b(?! (?:delivery|arrival|dispatch|ship(?:ping|ment)?)(?: date| day|:|$))/u;
+
+/**
+ * Whether a text states the order's total as exactly this, in US dollars, and
+ * says nothing that could mean another one. Unlike {@link contradictsTotal} it
+ * lets a write happen without a question, so what it cannot place refuses.
+ */
 export function statesTotal(text: string, total: number) {
-  const printed = totalsIn(text.split("\n").map(words).filter(Boolean));
+  const lines = text.split("\n").map(words).filter(Boolean);
+  const cents = toCents(total);
+  const isThis = (line: string) =>
+    !SIGNED.test(line) && amountsIn(line).every((amount) => amount === cents);
   return (
-    printed.length > 0 && printed.every((cents) => cents === toCents(total))
+    !FOREIGN_CURRENCY.test(lines.join("\n")) &&
+    !lines.some((line) => ESTIMATED.test(line)) &&
+    lines.every((line) => amountsIn(line).every((amount) => amount <= cents)) &&
+    lines.every(
+      (line, at) =>
+        !SUM_NAME.test(line) ||
+        isThis(amountsIn(line).length ? line : (lines[at + 1] ?? "")),
+    ) &&
+    lines.some((line, at) =>
+      [line, `${line} ${lines[at + 1] ?? ""}`].some(
+        (stated) => STATED_TOTAL.test(stated) && amountsIn(stated).length === 1,
+      ),
+    )
   );
 }
 

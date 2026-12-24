@@ -12,6 +12,7 @@ import {
   claimedDayIsInferred,
   provenCard,
   readingsGiveCard,
+  statesTotal,
 } from "./printed-order";
 
 const page = (
@@ -659,5 +660,18 @@ describe("an item's option on the line of its name", () => {
 
   it("refuses it on a store's page", () => {
     expect(() => agree(reading(BOWL), short, MAIL, false)).toThrow(refused);
+  });
+});
+
+describe("a mail's own total", () => {
+  it.each([
+    "Order total $40.00",
+    "Order Total: $40.00 USD",
+    "Grand total\n$40.00",
+    "Total (3 items): US$40.00",
+    "Subtotal $36.00\nTax $4.00\nTotal $40.00\nTotal paid $40.00",
+    "Estimated delivery: Friday\nOrder total $40.00\nPaid with a synthetic card",
+  ])("is stated by %j", (text) => {
+    expect(statesTotal(text, 40)).toBe(true);
   });
 });
