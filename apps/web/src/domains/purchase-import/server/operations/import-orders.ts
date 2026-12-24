@@ -1238,6 +1238,8 @@ const orderObservation = z.object({
   vendorDistinctFrom: z.array(z.string()).default([]),
   distinctFromPurchases: z.array(z.string()).default([]),
   memberSelectedTarget: z.boolean().default(false),
+  /** A member prepared it, so its target is theirs whoever commits. */
+  memberChooses: z.boolean().default(false),
 });
 const ORDER_OBSERVATIONS = "orderObservations";
 const PRIVATE_PREPARATION_KEYS = new Set<string>([
@@ -1851,6 +1853,7 @@ async function prepareInRun(
                 ),
                 distinctFromPurchases: order.distinctFromPurchases ?? [],
                 memberSelectedTarget: order.targetPurchaseId != null,
+                memberChooses: !actor.runId,
               };
             }),
           }),
@@ -2481,7 +2484,7 @@ async function commitInRun(
               candidate: extraction.candidate,
               targetPurchaseId: order.targetPurchaseId,
               memberSelectedTarget: reviewed?.memberSelectedTarget,
-              memberChooses: !actor.runId,
+              memberChooses: reviewed?.memberChooses,
               targetFingerprint: order.targetFingerprint,
               mail,
               distinctFrom: reviewed?.distinctFromPurchases ?? [],
