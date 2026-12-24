@@ -62,8 +62,6 @@ const FULL_VERIFICATION_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
 const WATERMARK_OVERLAP_MS = 1_000;
 /** Covers an Email whose transaction began before a pass and committed after. */
 const STORED_MAIL_OVERLAP_MS = 2 * 60_000;
-const storedMailOverlap = (passAt: number) =>
-  new Date(passAt - STORED_MAIL_OVERLAP_MS).toISOString();
 
 const discoveryWatermarkSchema = z.object({
   lastSweepAt: z.string(),
@@ -315,8 +313,10 @@ const discoveryCursor = z.object({
   capacityWaits: z.number().int().nonnegative().default(0),
   deferredMail: z.boolean().default(false),
   sweepStartedAt: z.string().nullable().default(null),
-  /** Mail stored from here on has not had a newest-first pass. */
-  mailSince: z.string().nullable().default(null),
+  /** When the last newest-first pass over stored mail began. */
+  mailPassAt: z.string().nullable().default(null),
+  /** Looking for stored mail used up the last page. */
+  phaseFirst: z.boolean().optional(),
   watermarkAt: z.string().nullable().default(null),
   fullVerification: z.boolean().default(false),
 });
@@ -337,14 +337,14 @@ const startPhase = (
   capacityWaits: 0,
   deferredMail,
   sweepStartedAt: sweep?.sweepStartedAt ?? null,
-  mailSince: sweep?.mailSince ?? null,
+  mailPassAt: sweep?.mailPassAt ?? null,
   watermarkAt: sweep?.watermarkAt ?? null,
   fullVerification: sweep?.fullVerification ?? false,
 });
 
 type SweepMetadata = Pick<
   DiscoveryCursor,
-  "sweepStartedAt" | "mailSince" | "watermarkAt" | "fullVerification"
+  "sweepStartedAt" | "mailPassAt" | "watermarkAt" | "fullVerification"
 >;
 
 type WatermarkedPhase =
@@ -544,10 +544,7 @@ export async function discoverPurchases(
   }
   const sweep: SweepMetadata = {
     sweepStartedAt: cursor.sweepStartedAt,
-    mailSince:
-      cursor.mailSince ??
-      (cursor.sweepStartedAt &&
-        storedMailOverlap(Date.parse(cursor.sweepStartedAt))),
+    mailPassAt: cursor.mailPassAt ?? cursor.sweepStartedAt,
     watermarkAt: cursor.watermarkAt,
     fullVerification: cursor.fullVerification,
   };
@@ -569,40 +566,32 @@ export async function discoverPurchases(
       : {}),
   });
   // The wake an Email sends while this chain runs is dropped, so each page
-  // admits what was stored since the last newest-first pass. It is an extra:
-  // its errors never end the sweep, and it leaves the phase half the page.
-  // Mail deferred for an order a live Run holds waits for the next sweep once
-  // the overlap has passed.
+  // admits what was stored since the last newest-first pass. Mail deferred for
+  // an order a live Run holds waits for the next sweep once the overlap ends.
   const admitStoredMail = async () => {
-    if (!sweep.mailSince || !gmailOAuthConfigured()) return;
-    const startedAt = Date.now();
-    const failuresBefore = errors.length;
+    if (!sweep.mailPassAt || !gmailOAuthConfigured()) return;
+    const since = Date.parse(sweep.mailPassAt) - STORED_MAIL_OVERLAP_MS;
     try {
-      if (!(await hasEmailReadyForMailImport(db, new Date(sweep.mailSince))))
-        return;
-      const mail = await importPendingEmails(db, {
-        newestOnly: true,
-        claim: { deadline: (startedAt + claim.deadline.getTime()) / 2 },
-      });
+      if (!(await hasEmailReadyForMailImport(db, new Date(since)))) return;
+      const startedAt = new Date().toISOString();
+      const mail = await importPendingEmails(db, { newestOnly: true, claim });
       errors.push(...mail.errors);
-      // Without a free slot or enough time, the next page tries again.
-      if (!mail.pending.done) return;
+      // Without a free slot or enough time, a later page tries again.
+      if (mail.pending.done) sweep.mailPassAt = startedAt;
     } catch (error) {
+      // An extra pass never ends the sweep.
       errors.push(error);
     }
-    // No overlap after a failure, or the same Email would fail on every page.
-    sweep.mailSince =
-      errors.length > failuresBefore
-        ? new Date(startedAt).toISOString()
-        : storedMailOverlap(startedAt);
   };
   let pageSteps = 0;
   for (;;) {
-    if (cursor.phase !== "pending_emails") {
+    if (cursor.phase !== "pending_emails" && !cursor.phaseFirst) {
       await admitStoredMail();
-      cursor = { ...cursor, mailSince: sweep.mailSince };
-      if (Date.now() >= claim.deadline.getTime()) return page(cursor);
+      cursor = { ...cursor, mailPassAt: sweep.mailPassAt };
+      if (Date.now() >= claim.deadline.getTime())
+        return page({ ...cursor, phaseFirst: true });
     }
+    cursor = { ...cursor, phaseFirst: undefined };
     switch (cursor.phase) {
       case "pending_emails":
       case "unsettled_emails": {

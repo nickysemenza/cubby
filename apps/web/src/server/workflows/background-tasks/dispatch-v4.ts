@@ -547,6 +547,11 @@ async function runSingletonSweepPage(
         () => runPage(pageCursor, claim),
         (page) => (page.availableAt ? "waiting" : "ok"),
       );
+      if (res.itemError)
+        log.warn("sweep page skipped items", {
+          pass: options.passName,
+          error: res.itemError,
+        });
       if (res.publish) await claim.fenced(res.publish);
       lastResult = res;
       pagesRun += 1;

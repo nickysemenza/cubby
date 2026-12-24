@@ -50,6 +50,7 @@ import {
 } from "~/server/db/helpers/core";
 import {
   aiUsage,
+  emailRetrievalFailure,
   orderMail,
   email as emailTable,
   run,
@@ -2957,35 +2958,70 @@ describe("newest-first pending admission", () => {
     },
   );
 
-  it("finishes the sweep past a stored Email whose content is missing, and tries it once", async () => {
-    const party = await member();
-    const sweepStartedAt = new Date().toISOString();
-    const [mail] = await pendingMail(party, 1);
-    await getDb(ctx.db)
-      .update(orderMail)
-      .set({ contentObjectKey: `missing/${crypto.randomUUID()}` })
-      .where(eq(orderMail.id, mail!.id));
-    const page = await sweepPage({ phase: "refunds", sweepStartedAt });
-    expect(page).toMatchObject({ cursor: null, done: true });
-    // Each phase and the end of the sweep look for stored mail again.
-    expect(page.itemError).toMatchObject({ errors: [expect.any(Error)] });
+  describe("with one Email whose original is missing", () => {
+    const missingOriginal = async (orderMailId: string) => {
+      await getDb(ctx.db)
+        .update(orderMail)
+        .set({ contentObjectKey: `missing/${orderMailId}` })
+        .where(eq(orderMail.id, orderMailId));
+    };
+
+    it.each([
+      ["the first phase", null],
+      ["the check for stored mail", "refunds"],
+    ])(
+      "%s admits the others, records it on the Email and leaves it alone",
+      async (_, phase) => {
+        const party = await member();
+        const sweepStartedAt = new Date().toISOString();
+        const mails = await pendingMail(party, 3);
+        await missingOriginal(mails[1]!.id);
+        const at = phase && { phase, sweepStartedAt };
+        const page = await sweepPage(at);
+        expect((await importRuns()).flatMap((row) => row.sources)).toEqual(
+          expect.arrayContaining([mails[0]!.id, mails[2]!.id]),
+        );
+        // Later phases and the end of the sweep look for stored mail again.
+        expect(page.itemError).toMatchObject({ errors: [expect.any(Error)] });
+        const failures = getDb(ctx.db)
+          .select({ messageId: emailTable.messageId })
+          .from(emailRetrievalFailure)
+          .innerJoin(
+            emailTable,
+            eq(emailTable.id, emailRetrievalFailure.emailId),
+          );
+        expect(await failures).toEqual([{ messageId: "synthetic-pending-2" }]);
+        expect((await sweepPage(at)).itemError).toBeUndefined();
+
+        // An hour later it is tried again, and a restored original imports.
+        await getDb(ctx.db)
+          .update(emailRetrievalFailure)
+          .set({ createdAt: sql`now() - interval '61 minutes'` });
+        await getDb(ctx.db)
+          .update(orderMail)
+          .set({ contentObjectKey: mails[1]!.contentObjectKey })
+          .where(eq(orderMail.id, mails[1]!.id));
+        await sweepPage(at);
+        expect((await importRuns()).flatMap((row) => row.sources)).toContain(
+          mails[1]!.id,
+        );
+      },
+    );
   });
 
-  it("keeps the sweep's place when stored mail uses up the page", async () => {
-    const party = await member();
-    const sweepStartedAt = new Date().toISOString();
-    await pendingMail(party, 1);
-    const at = {
-      phase: "unsettled_emails",
-      pending: { done: true },
-      emailAfter: "00000000-0000-4000-8000-000000000000",
-      sweepStartedAt,
-    };
-    expect(await sweepPage(at, new Date(0))).toMatchObject({
-      cursor: at,
+  it("moves on to the next phase when looking for stored mail uses up a page", async () => {
+    const spent = new Date(0);
+    const at = { phase: "shipments", sweepStartedAt: new Date().toISOString() };
+    const first = await sweepPage(at, spent);
+    expect(first).toMatchObject({ done: false, cursor: at });
+    const second = await sweepPage(first.cursor, spent);
+    expect(second).toMatchObject({
       done: false,
+      cursor: { phase: "shop_orders" },
     });
-    // The newest-first pass alone never reads the recheck's page.
+  });
+
+  it("does not read the recheck's page in a newest-first pass", async () => {
     await expect(
       importPendingEmails(ctx.db, {
         newestOnly: true,
