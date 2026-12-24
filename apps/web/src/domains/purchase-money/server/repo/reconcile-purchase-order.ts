@@ -415,6 +415,10 @@ export type ReconcilePurchaseOrderOptions = {
   distinctFrom?: readonly PurchaseId[];
 };
 
+/** The conflict of an order with one recorded sum its items cannot replace. */
+export const AGGREGATE_TRANSFER =
+  "how recorded aggregate spending transfers to the priced order lines";
+
 /** The `noop` reason of an observation a member has not released yet. */
 export const BROWSER_REVIEW_HOLD =
   importExtractionReviewReason.enum.browser_review_hold;
@@ -15246,8 +15250,7 @@ async function handleAggregateLumpExistingOrderPurchase(
         existingRow.id,
         effectiveVendorId,
       );
-      const msg =
-        "how recorded aggregate spending transfers to the priced order lines";
+      const msg = AGGREGATE_TRANSFER;
       return {
         kind: "conflict",
         reason: msg,
@@ -15306,8 +15309,7 @@ async function handleAggregateLumpExistingOrderPurchase(
       existingRow.id,
       effectiveVendorId,
     );
-    const msg =
-      "how recorded aggregate spending transfers to the priced order lines";
+    const msg = AGGREGATE_TRANSFER;
     return {
       kind: "conflict",
       reason: msg,

@@ -20,6 +20,7 @@ import {
   recordItemization,
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import {
+  AGGREGATE_TRANSFER,
   loadDistinctPurchaseIds,
   openGroupedDuplicateSettlementReview,
 } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
@@ -148,6 +149,12 @@ export async function beginMailSettlement(
       )
         throw asks(
           `${result.purchaseShortcode} is a booked charge that may be this order, and nobody chose it.`,
+        );
+      // Accepting it would close the mail and book none of its items.
+      if (result?.kind === "conflict" && result.reason === AGGREGATE_TRANSFER)
+        throw createAppError(
+          "ORDER_IDENTITY_CANDIDATE",
+          `${result.purchaseShortcode} is one booked charge, and this Email does not prove enough to fill it. Nothing was imported. Leave the Email unresolved and ask the member. Linking it would not book its items.`,
         );
       const named = distinctFrom.get(observations[at]!.id) ?? [];
       if (bookedChargeId || !named.length) continue;

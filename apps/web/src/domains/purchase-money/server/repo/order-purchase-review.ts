@@ -558,10 +558,13 @@ async function assertExistingOrdersReviewed(
     batch?: OrderBatch[];
     stableOrderId?: string;
     fillsBooked?: boolean;
+    memberChooses?: boolean;
   },
-): Promise<PurchaseId | null> {
+  /** Asks only whether the order fills this one, and refuses nothing. */
+  chosen?: string,
+): Promise<{ id: PurchaseId; others: string[] } | null> {
   const { mail, candidate: order } = input;
-  if (!mail) return null;
+  if (!mail || (chosen && !input.fillsBooked)) return null;
   const orderId = canonicalOrderId(order.orderId);
   const total = order.currency === "USD" ? order.printedGrandTotal : null;
   const receiptDate = order.orderedAt
@@ -574,7 +577,7 @@ async function assertExistingOrdersReviewed(
   );
   // Two Emails of one order in one commit both see no Purchase yet:
   // compare them with each other. Differing itemized lines clear a match.
-  if (input.batch && total !== null && receiptDate) {
+  if (!chosen && input.batch && total !== null && receiptDate) {
     const totalMinor = moneyToMinor(total);
     const twin = input.batch.find(
       (row) =>
@@ -711,6 +714,28 @@ async function assertExistingOrdersReviewed(
       ...woken,
     ]),
   ];
+  const booked = plausible.find(({ id }) => id === (chosen ?? possible[0]));
+  if (
+    input.fillsBooked &&
+    total !== null &&
+    receiptDate &&
+    // Only a member can tell two charges of one amount apart.
+    (possible.length === 1 || (chosen && input.memberChooses)) &&
+    !installments.length &&
+    booked?.basis === "statement_lump" &&
+    !input.distinctFrom.includes(booked.id)
+  ) {
+    const fits = await fittingCharge(db, {
+      mail,
+      vendorId: input.vendorId,
+      code: booked.id,
+      date: receiptDate,
+      totalMinor: moneyToMinor(total),
+    });
+    if (fits)
+      return { id: fits, others: possible.filter((id) => id !== booked.id) };
+  }
+  if (chosen) return null;
   const owner = resolvePurchaseOwner(
     {
       vendorId: input.vendorId,
@@ -742,23 +767,6 @@ async function assertExistingOrdersReviewed(
       "ORDER_IDENTITY_CANDIDATE",
       `${unreviewedWakes.join(", ")} (the evidence that reopened this Email's wait) may already hold this order. Prepare again with targetPurchaseId set to it, or name it in distinctFromPurchases.`,
     );
-  const [booked] = plausible;
-  if (
-    input.fillsBooked &&
-    total !== null &&
-    receiptDate &&
-    possible.length === 1 &&
-    booked?.basis === "statement_lump"
-  ) {
-    const fits = await fittingCharge(db, {
-      mail,
-      vendorId: input.vendorId,
-      code: booked.id,
-      date: receiptDate,
-      totalMinor: moneyToMinor(total),
-    });
-    if (fits) return fits;
-  }
   const describe = (candidate: OrderReviewCandidate) =>
     `${candidate.id} (${
       candidate.basis === "thread"
@@ -987,6 +995,8 @@ type ReviewOrderInput = {
   /** The mail states this order's final total, so it may fill the one booked
    * charge it fits. */
   fillsBooked?: boolean;
+  /** A member names the target, not a delegated Run. */
+  memberChooses?: boolean;
 } & (
   | { phase: "prepare"; requestedPurchase?: ShortcodeFor<"purchase"> | null }
   | {
@@ -1098,6 +1108,30 @@ async function resolveDocumentOwner(
   return resolution;
 }
 
+/** An unnumbered order goes only to a Purchase that its Email's wait names. */
+async function assertWaitedTarget(
+  db: Database,
+  input: ReviewOrderInput,
+  mail: RetainedMail,
+  target: string | undefined,
+) {
+  const { hasWait, targets: waited } = await readWokenOrderTargets(
+    db,
+    { emailId: mail.emailId, checksum: mail.rawChecksum },
+    { vendorId: input.vendorId, ledgerPartyId: input.ledgerPartyId },
+  );
+  if (input.phase === "commit" && hasWait && !waited.length)
+    throw createAppError(
+      "ORDER_IDENTITY_CANDIDATE",
+      "This Email's order wait has no live Purchase for the reviewed Vendor and purchaser. Resolve the wait before importing an order without its printed ID.",
+    );
+  if (waited.length && !waited.some((code) => code === target))
+    throw createAppError(
+      "ORDER_IDENTITY_CANDIDATE",
+      `This Email waits for the order held by ${waited.join(", ")}. Link it there or prepare again with that Purchase as the target.`,
+    );
+}
+
 export async function reviewOrderTarget(db: Database, input: ReviewOrderInput) {
   const orderId = canonicalOrderId(input.candidate.orderId);
   const requestedId =
@@ -1172,32 +1206,23 @@ export async function reviewOrderTarget(db: Database, input: ReviewOrderInput) {
       messages[resolution.reason],
     );
   }
-  const target =
+  const chosen =
     resolution.kind === "existing" ? resolution.purchase : undefined;
-  if (target && input.distinctFrom.includes(target.shortcode))
+  if (chosen && input.distinctFrom.includes(chosen.shortcode))
     throw createAppError(
       "ORDER_IDENTITY_CANDIDATE",
-      `${target.shortcode} already holds this order, by its order number or by the chosen target, so it cannot be distinct from it. Prepare again without it in distinctFromPurchases.`,
+      `${chosen.shortcode} already holds this order, by its order number or by the chosen target, so it cannot be distinct from it. Prepare again without it in distinctFromPurchases.`,
     );
-  if (target && claim && claim.purchaseId !== target.id)
+  if (chosen && claim && claim.purchaseId !== chosen.id)
     throw new Error("This source already belongs to a different Purchase.");
-  if (orderId === null && input.mail) {
-    const { hasWait, targets: waited } = await readWokenOrderTargets(
-      db,
-      { emailId: input.mail.emailId, checksum: input.mail.rawChecksum },
-      { vendorId: input.vendorId, ledgerPartyId: input.ledgerPartyId },
-    );
-    if (input.phase === "commit" && hasWait && !waited.length)
-      throw createAppError(
-        "ORDER_IDENTITY_CANDIDATE",
-        "This Email's order wait has no live Purchase for the reviewed Vendor and purchaser. Resolve the wait before importing an order without its printed ID.",
-      );
-    if (waited.length && !waited.some((code) => code === target?.shortcode))
-      throw createAppError(
-        "ORDER_IDENTITY_CANDIDATE",
-        `This Email waits for the order held by ${waited.join(", ")}. Link it there or prepare again with that Purchase as the target.`,
-      );
-  }
+  if (orderId === null && input.mail)
+    await assertWaitedTarget(db, input, input.mail, chosen?.shortcode);
+  // Naming the one booked charge this order fills says no more than the fit.
+  const named =
+    chosen?.orderId === null
+      ? await assertExistingOrdersReviewed(db, input, chosen.shortcode)
+      : null;
+  const target = named ? undefined : chosen;
   const expenses = target
     ? await database
         .select({ id: expense.id, updatedAt: expense.updatedAt })
@@ -1233,9 +1258,9 @@ export async function reviewOrderTarget(db: Database, input: ReviewOrderInput) {
   );
   if (input.phase === "commit" && fingerprint !== input.targetFingerprint)
     throw new Error("Prepared target or evidence changed before commit");
-  const bookedChargeId = target
+  const fill = target
     ? null
-    : await assertExistingOrdersReviewed(db, input);
+    : (named ?? (await assertExistingOrdersReviewed(db, input)));
   const original =
     input.phase === "commit" && retained
       ? await restoreOrderOriginal(
@@ -1247,13 +1272,17 @@ export async function reviewOrderTarget(db: Database, input: ReviewOrderInput) {
       : undefined;
   return {
     targetPurchaseId: target?.id ?? null,
+    /** Prepare keeps the name, so that commit asks about the same charge. */
+    preparedTargetId: target?.id ?? named?.id ?? null,
     targetPurchaseCode: target
       ? parseShortcodeFor("purchase", target.shortcode)
       : null,
     targetFingerprint: fingerprint,
     receiptTargetId,
     /** Settlement must fill this Purchase, or the commit fails. */
-    bookedChargeId,
+    bookedChargeId: fill?.id ?? null,
+    /** Other booked charges that fit. A member chose between them. */
+    unchosen: fill?.others ?? [],
     orderKey: retained?.association.orderKey ?? orderKey,
     retained,
     original,

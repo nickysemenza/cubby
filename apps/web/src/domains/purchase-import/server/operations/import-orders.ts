@@ -1676,23 +1676,28 @@ async function prepareInRun(
               return { ...line, lineKind: role };
             },
           );
-          const { targetPurchaseId, targetPurchaseCode, targetFingerprint } =
-            await reviewOrderTarget(transactionDb, {
-              phase: "prepare",
-              ledgerPartyId: scope.ledgerPartyId,
-              vendorId,
-              sourceKind: order.source.kind,
-              sourceExternalKey: order.source.externalKey,
-              requestedPurchase: order.targetPurchaseId,
-              candidate,
-              mail: retainedMail.get(order) ?? null,
-              distinctFrom: order.distinctFromPurchases ?? [],
-              fillsBooked: await mailFillsBooked(
-                transactionDb,
-                retainedMail.get(order) ?? null,
-                order.extraction,
-              ),
-            });
+          const {
+            targetPurchaseId,
+            preparedTargetId,
+            targetPurchaseCode,
+            targetFingerprint,
+          } = await reviewOrderTarget(transactionDb, {
+            phase: "prepare",
+            ledgerPartyId: scope.ledgerPartyId,
+            vendorId,
+            sourceKind: order.source.kind,
+            sourceExternalKey: order.source.externalKey,
+            requestedPurchase: order.targetPurchaseId,
+            memberChooses: !actor.runId,
+            candidate,
+            mail: retainedMail.get(order) ?? null,
+            distinctFrom: order.distinctFromPurchases ?? [],
+            fillsBooked: await mailFillsBooked(
+              transactionDb,
+              retainedMail.get(order) ?? null,
+              order.extraction,
+            ),
+          });
           const evidenceFingerprint = await computeEvidenceFingerprint({
             source: order.source,
             evidenceChecksum: order.evidenceChecksum,
@@ -1709,7 +1714,7 @@ async function prepareInRun(
               prepareOperationId: input._runExecution.operationId,
               itemOperationId: order.itemOperationId,
               stableOrderId: order.stableOrderId,
-              targetPurchaseId,
+              targetPurchaseId: preparedTargetId,
               sourceKind: order.source.kind,
               sourceExternalKey: order.source.externalKey,
               sourceChecksum: order.source.checksum,
@@ -2465,6 +2470,7 @@ async function commitInRun(
               targetPurchaseId,
               receiptTargetId,
               bookedChargeId,
+              unchosen,
               orderKey,
             } = await reviewOrderTarget(database, {
               phase: "commit",
@@ -2475,6 +2481,7 @@ async function commitInRun(
               candidate: extraction.candidate,
               targetPurchaseId: order.targetPurchaseId,
               memberSelectedTarget: reviewed?.memberSelectedTarget,
+              memberChooses: !actor.runId,
               targetFingerprint: order.targetFingerprint,
               mail,
               distinctFrom: reviewed?.distinctFromPurchases ?? [],
@@ -2493,7 +2500,10 @@ async function commitInRun(
                 at: evidence.length,
                 targetPurchaseId,
                 bookedChargeId,
-                distinctFrom: reviewed?.distinctFromPurchases ?? [],
+                distinctFrom: [
+                  ...(reviewed?.distinctFromPurchases ?? []),
+                  ...unchosen,
+                ],
               });
             if (receiptTargetId) receiptTargetOrders.add(order.id);
             // The same bytes this member's accepted source already holds,
@@ -2744,7 +2754,7 @@ async function commitInRun(
                 .map(({ line }) => lineExternalIdentity(line, "")),
             );
             const liveCandidates =
-              !priorOrder && !storedOrder.order.targetPurchaseId
+              !priorOrder && !orderTargets.get(storedOrder.order.id)
                 ? await prepareProductCandidates(
                     database,
                     productVendorId,

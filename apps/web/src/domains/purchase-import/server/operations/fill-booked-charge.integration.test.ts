@@ -99,6 +99,7 @@ describe("an order mail whose charge is already booked", () => {
         subject,
         distinct,
         target,
+        member = false,
       }: {
         order?: Partial<ExtractedOrderCandidate>;
         text?: string;
@@ -109,6 +110,8 @@ describe("an order mail whose charge is already booked", () => {
           typeof preparePurchaseImport
         >[1]["orders"][number]["distinctFromPurchases"];
         target?: Awaited<ReturnType<typeof charge>>;
+        /** A member prepares and commits, not Pi. */
+        member?: boolean;
       } = {},
     ) => {
       const bodyText = `Synthetic ${messageId}\nOrder number: ${ORDER}\n${text}`;
@@ -148,6 +151,7 @@ describe("an order mail whose charge is already booked", () => {
         return { ...ctx.actor, agentId: "pi:synthetic", runId: run.id };
       };
       let pi = await start();
+      const by = () => (member ? ctx.actor : pi);
       const candidate: ExtractedOrderCandidate = {
         orderId: ORDER,
         orderedAt: `${DAY}T18:00:00Z`,
@@ -192,7 +196,7 @@ describe("an order mail whose charge is already booked", () => {
               },
             ],
           },
-          pi,
+          by(),
           attribution,
         );
       const commit = async () =>
@@ -209,7 +213,7 @@ describe("an order mail whose charge is already booked", () => {
                 resolution: { kind: "expense_only" as const },
               })),
             },
-            pi,
+            by(),
           )
         ).items[0];
       const send = async () => {
@@ -291,6 +295,10 @@ describe("an order mail whose charge is already booked", () => {
     };
     return { party, vendor, charge, mail, books, mails, undo };
   }
+
+  type World = Awaited<ReturnType<typeof world>>;
+  const identities = () =>
+    getDb(ctx.db).$count(decision, eq(decision.channel, "identity"));
 
   it("fills the one charge it fits and changes no money or date", async () => {
     const w = await world();
@@ -445,6 +453,78 @@ describe("an order mail whose charge is already booked", () => {
     expect(await w.books()).toEqual(before);
   });
 
+  it("fills the charge its target names, and restores it", async () => {
+    const w = await world();
+    const target = await w.charge();
+    const before = await w.books();
+    const order = await w.mail("order", { target });
+    expect(await order.send()).toMatchObject({
+      outcome: "updated",
+      purchaseId: target.shortcode,
+    });
+    const filled = await w.books();
+    expect(filled.purchases).toMatchObject([
+      { id: target.id, orderId: ORDER, statedTotal: 4000n },
+    ]);
+    expect(filled.expenses).toHaveLength(2);
+    expect(filled.charges).toEqual(before.charges);
+    await w.undo(target);
+    expect(await w.books()).toEqual(before);
+  });
+
+  it("fills the one of two equal charges that a member names", async () => {
+    const w = await world();
+    const [first, second] = [await w.charge(), await w.charge()];
+    const before = await w.books();
+    const order = await w.mail("order", { target: second, member: true });
+    expect(await order.send()).toMatchObject({
+      outcome: "updated",
+      purchaseId: second.shortcode,
+    });
+    const filled = await w.books();
+    const of = (books: typeof before, id: string) =>
+      books.purchases.find((row) => row.id === id);
+    expect(of(filled, second.id)).toMatchObject({ orderId: ORDER });
+    expect(of(filled, first.id)).toEqual(of(before, first.id));
+    expect(await identities()).toBe(0);
+    await w.undo(second);
+    expect(await w.books()).toEqual(before);
+  });
+
+  it.each<[string, (w: World) => Promise<unknown>, string?]>([
+    ["its total is estimated", async () => {}, "Estimated order total $40.00"],
+    ["another charge fits as well", (w) => w.charge()],
+    [
+      "a member edited it",
+      async () => {
+        const [line] = await getDb(ctx.db).select().from(expense);
+        await logAuditEntry(ctx.db, ctx.actor, {
+          entityKind: "expense",
+          entityId: line!.id,
+          action: "update",
+          changes: { name: { from: "Before", to: line!.name } },
+        });
+      },
+    ],
+  ])(
+    "asks about the charge its target names when %s",
+    async (_, given, text) => {
+      const w = await world();
+      const target = await w.charge();
+      await given(w);
+      const before = await w.books();
+      const order = await w.mail("order", { target, text });
+      await expect(order.send()).rejects.toMatchObject({
+        reason: "ORDER_IDENTITY_CANDIDATE",
+        message: expect.stringMatching(/does not prove enough to fill it/u),
+      });
+      expect(await w.books()).toEqual(before);
+      expect(await getDb(ctx.db).select().from(sourceOrderObservation)).toEqual(
+        [],
+      );
+    },
+  );
+
   it("asks when only naming one of two equal charges distinct leaves one", async () => {
     const w = await world();
     await w.charge();
@@ -496,7 +576,6 @@ describe("an order mail whose charge is already booked", () => {
     },
   );
 
-  type World = Awaited<ReturnType<typeof world>>;
   /** The bank booked the order's two payments as two Purchases. */
   const inTwoCharges = async (w: World) => {
     const booked = [await w.charge({}, 30), await w.charge({}, 10)];
@@ -570,8 +649,6 @@ describe("an order mail whose charge is already booked", () => {
     expect(after.purchases).toEqual(expect.arrayContaining(before.purchases));
   });
 
-  const identities = () =>
-    getDb(ctx.db).$count(decision, eq(decision.channel, "identity"));
   /** An order booked as its own Purchase beside a charge it is not. */
   const apart = async (w: World, order?: Partial<ExtractedOrderCandidate>) => {
     const target = await w.charge();
