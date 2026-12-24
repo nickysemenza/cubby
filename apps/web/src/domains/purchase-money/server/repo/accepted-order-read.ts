@@ -1,3 +1,4 @@
+import { importSourceKind } from "@cubby/schemas/purchase-import";
 import { sql, type SQL } from "drizzle-orm";
 import { QueryBuilder } from "drizzle-orm/pg-core";
 
@@ -5,6 +6,7 @@ import { decisionProjectionColumns } from "~/domains/email/server/repo/decision-
 import { orderScopeSubjectsOfObservationSql } from "~/domains/purchase-money/server/repo/order-observation-keys";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { sourceOrderObservation } from "~/server/db/retained-tables";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 
 const DECISION_CHANNEL_ASSIGNMENT_SQL = sql.raw("'assignment'");
 const DECISION_KIND_SET_SQL = sql.raw("'set'");
@@ -41,6 +43,17 @@ const acceptedOrderProjection = (
     AND ${notDeleted("live_owner")}
   WHERE ${REIMPORT_DECISION_FILTER_SQL}
   ${scope.reimport ? sql`AND ${scope.reimport}` : sql``}
+)`;
+
+/**
+ * Whether an accepted source still says what its Email holds. An attachment
+ * is accepted under its own checksum, so it counts while the Email has it.
+ */
+export const currentMailSourceSql = (source: SQL, mail: SQL) => sql<boolean>`(
+  ${source}.checksum IS NOT DISTINCT FROM ${mail}.checksum
+  OR (${source}."sourceKind" = ${sqlEnumConstant(importSourceKind, importSourceKind.enum.mail_attachment)}
+    AND EXISTS (SELECT FROM "OrderMailAttachment" part
+      WHERE part."orderMailId" = ${mail}."orderMailId" AND part.checksum = ${source}.checksum))
 )`;
 
 /** One scope applied to both projection branches. */
@@ -134,20 +147,18 @@ export const acceptedOrderLinesForObservationsSql = (observations: SQL) =>
 export const acceptedOrderLinesBoundToSql = (bound: (purchaseId: SQL) => SQL) =>
   acceptedOrderLinesFrom(acceptedOrdersBoundToSql(bound));
 
-const acceptedOrdersFrom = (source: SQL, includeUnbound = false) =>
+const acceptedOrderColumns = {
+  ...decisionProjectionColumns(sourceOrderObservation),
+  purchaseId: sql<
+    import("@cubby/schemas/identifiers").PurchaseId | null
+  >`"SourceOrderObservation"."boundPurchaseId"`.as("purchaseId"),
+};
+
+const acceptedOrdersFrom = (source: SQL) =>
   new QueryBuilder()
-    .select({
-      ...decisionProjectionColumns(sourceOrderObservation),
-      purchaseId: sql<
-        import("@cubby/schemas/identifiers").PurchaseId | null
-      >`"SourceOrderObservation"."boundPurchaseId"`.as("purchaseId"),
-    })
+    .select(acceptedOrderColumns)
     .from(sql`${source} "SourceOrderObservation"`)
-    .where(
-      includeUnbound
-        ? undefined
-        : sql`"SourceOrderObservation"."boundPurchaseId" IS NOT NULL`,
-    )
+    .where(sql`"SourceOrderObservation"."boundPurchaseId" IS NOT NULL`)
     .as("accepted_orders");
 
 /** Typed accepted sources expose the bound Purchase rather than a mutable import claim. */
@@ -159,4 +170,19 @@ export const acceptedOrdersBoundTo = (bound: (purchaseId: SQL) => SQL) =>
 
 /** Keep unbound extractions for amount inference. Only surviving bindings prove acceptance. */
 export const emailOrderObservations = (emailId: SQL, ledgerPartyId: SQL) =>
-  acceptedOrdersFrom(acceptedOrdersForEmailSql(emailId, ledgerPartyId), true);
+  new QueryBuilder()
+    .select({
+      ...acceptedOrderColumns,
+      changed:
+        sql<boolean>`NOT ${currentMailSourceSql(sql`"SourceOrderObservation"`, sql`mail`)}`.as(
+          "changed",
+        ),
+    })
+    .from(
+      sql`${acceptedOrdersForEmailSql(emailId, ledgerPartyId)} "SourceOrderObservation"`,
+    )
+    .innerJoin(
+      sql`"Email" mail`,
+      sql`mail.id = "SourceOrderObservation"."emailId"`,
+    )
+    .as("accepted_orders");

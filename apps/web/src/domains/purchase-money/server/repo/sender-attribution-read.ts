@@ -9,6 +9,7 @@ import { and, arrayOverlaps, eq, or, sql } from "drizzle-orm";
 import {
   acceptedOrderPurchasesSql,
   acceptedOrdersForEmailIdsSql,
+  currentMailSourceSql,
 } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { broadcastSender, senderAddress } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db/database";
@@ -210,7 +211,7 @@ export function acceptedSenderEvidence(
       and(
         sql`${email.id} = accepted."emailId"`,
         sql`${email.ledgerPartyId} = accepted."ledgerPartyId"`,
-        sql`accepted.checksum IS NOT DISTINCT FROM ${email.checksum}`,
+        currentMailSourceSql(sql`accepted`, sql`${email}`),
         notDeleted(email),
       ),
     )
