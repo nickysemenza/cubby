@@ -602,6 +602,10 @@ const SUBTOTAL = /\bsub ?total\b/u;
 const SAVED = /\b(?:sav(?:ed?|ings?)|discounts?|promo\w*|coupons?)\b/u;
 const TAKEN_OFF = new RegExp(`-\\s?(?:${MONEY.source})`, "gu");
 
+/** What a row says beside its amounts. */
+const says = (line = "") =>
+  tokens(line.replace(MONEY, " ")).replace(/ ?\busd\b/u, "");
+
 /**
  * The order without the discount its printed prices already contain. The page
  * must print this subtotal and no other. From there on it may print that amount
@@ -620,8 +624,6 @@ export function withoutIncluded(
   if (!included || others.length || subtotal !== toCents(order.subtotal!))
     return { ...order, included: null };
   const off = -toCents(included.amount);
-  const says = (line: string) =>
-    tokens(line.replace(MONEY, " ")).replace(/ ?\busd\b/u, "");
   const named = [
     ...order.lines.map(({ title, amount }) => ({ label: title, amount })),
     ...order.charges,
@@ -653,29 +655,43 @@ export function withoutIncluded(
   return { ...order, charges, included };
 }
 
+const sumOf = (rows: readonly { amount: number | null }[]) =>
+  rows.reduce((total, { amount }) => total + toCents(amount ?? 0), 0);
+
 /**
- * The discount a claim's item prices already contain while its subtotal is from
- * before it: the two differ by that discount, and the rest makes the total. An
- * unclaimed one must be printed as a saving wherever its amount stands.
+ * The one discount the item prices already contain while the subtotal is from
+ * before it: the two differ by exactly that, the page prints it only as a
+ * saving, and the items and the other charges make the total.
  */
 function discountBeforeSubtotal(
-  { subtotal, charges }: BrowserExtractedOrder,
-  items: number,
-  off: number,
+  { subtotal, total, lines: items, charges: all }: BrowserExtractedOrder,
   lines: readonly string[],
 ) {
-  const discount = toCents(subtotal ?? 0) - items;
-  if (subtotal === null || discount <= 0) return null;
-  const claimed = charges.find(
-    ({ kind, amount }) => kind === "discount" && toCents(amount) === -discount,
+  const amount = toCents(subtotal ?? 0) - sumOf(items);
+  const own = all.filter(
+    (charge) =>
+      charge.kind === "discount" && toCents(charge.amount) === -amount,
   );
+  const charges = all.filter((charge) => !own.includes(charge));
   const rows = lines.flatMap((line, at) =>
-    printedAmounts(line).has(discount) ? `${lines[at - 1] ?? ""} ${line}` : [],
+    printedAmounts(line).has(amount) ? says(line) || says(lines[at - 1]) : [],
   );
-  const proven = claimed
-    ? off === -discount
-    : !off && rows.length > 0 && rows.every((row) => SAVED.test(tokens(row)));
-  return proven ? { amount: discount, label: claimed?.label } : null;
+  return amount > 0 &&
+    own.length < 2 &&
+    rows.length > 0 &&
+    rows.every((row) => SAVED.test(row)) &&
+    sumOf(items) + sumOf(charges) === toCents(total ?? 0)
+    ? { amount, charges, label: own[0]?.label }
+    : null;
+}
+
+/** A second reading without a subtotal its lower item prices do not make. */
+export function withoutEarlySubtotal(
+  order: BrowserExtractedOrder,
+  lines: readonly string[],
+) {
+  const early = discountBeforeSubtotal(order, lines);
+  return early ? { ...order, subtotal: null, charges: early.charges } : order;
 }
 
 /**
@@ -687,8 +703,6 @@ function checkOwnSums(claim: ItemizedOrderClaim, lines: string[]) {
   const order = withoutIncluded(claimAsExtraction(claim), lines);
   if (order.refunds.length || order.tender === "split_or_stored_value") return;
   const cents = (value: number | null) => toCents(value ?? 0);
-  const sum = (rows: readonly { amount: number | null }[]) =>
-    rows.reduce((total, { amount }) => total + cents(amount), 0);
   const money = (value: number) => formatDecimal(value / 100, 2);
   const wrong = (field: ItemizationField, what: string) =>
     refuse(
@@ -696,10 +710,10 @@ function checkOwnSums(claim: ItemizedOrderClaim, lines: string[]) {
       `The claim's own amounts disagree: ${what} Check them against the page and change only what you misread.`,
       field,
     );
-  const items = sum(order.lines);
-  const all = items + sum(order.charges);
+  const items = sumOf(order.lines);
+  const all = items + sumOf(order.charges);
   const off = all - cents(order.total);
-  const early = discountBeforeSubtotal(order, items, off, lines);
+  const early = discountBeforeSubtotal(order, lines);
   if (early)
     refuse(
       "does_not_add_up",

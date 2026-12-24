@@ -3053,6 +3053,72 @@ Visa ending in 4242 $61.39`;
       expect(await answer(bare([]), read, EARLY)).toEqual(books(null));
     });
 
+    const part = (label: string, amount: number) =>
+      charge(label, amount, "discount");
+    const PARTS = "Item discount -$10.00\nMember discount -$4.60";
+    const unclear = "order_unclear";
+    const differs = "readings_disagree";
+    it.each<[string, Claim, unknown, string?]>([
+      ["a subtotal one cent off", order([], { subtotal: 66.01 }), unclear],
+      ["both, one cent off", order([cut], { subtotal: 66.01 }), differs],
+      [
+        "a discount one cent off",
+        order([part("Item discount", -14.61)], { subtotal: 66.01 }),
+        differs,
+      ],
+      [
+        "two discounts",
+        order(
+          [part("Item discount", -10), part("Member discount", -4.6)],
+          early,
+        ),
+        differs,
+        EARLY.replace("Item discount -$14.60", PARTS),
+      ],
+      [
+        "the sum of two discounts",
+        order([], early),
+        unclear,
+        EARLY.replace("Item discount -$14.60", PARTS),
+      ],
+      ["one discount twice", order([cut, cut], early), differs],
+      [
+        "a deduction that is no saving",
+        order([part("Points", -14.6)], early),
+        differs,
+        EARLY.replace("Item discount", "Points"),
+      ],
+      [
+        "an item both miss",
+        order([], early),
+        unclear,
+        EARLY.replace("Subtotal", "Elm bowl $14.60\nSubtotal"),
+      ],
+      [
+        "another item price",
+        order([cut], { ...early, subtotal: 65, oak: 19 }),
+        differs,
+      ],
+      [
+        "a discount that comes off the order",
+        order([cut], { total: 46.79 }),
+        differs,
+        page("Item discount -$14.60").replace("You saved $3.00", ""),
+      ],
+    ])(
+      "still refuses when the reader gives %s",
+      async (_, read, reason, text) => {
+        expect(await answer(bare([]), read, text ?? EARLY)).toBe(reason);
+      },
+    );
+
+    it("refuses a claim that leaves out a discount that comes off the order", async () => {
+      const read = order([cut], { total: 46.79 });
+      const text = page("Item discount -$14.60", "46.79");
+      const claimed = { ...read, subtotal: null, charges: [shipping] };
+      expect(await answer(claimed, read, text)).toBe("does_not_add_up");
+    });
+
     it("asks the reader once, and undoes the booking exactly", async () => {
       const home = await household();
       const target = await bankPurchase(home, { amount: 61.39 });

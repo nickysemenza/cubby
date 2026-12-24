@@ -1,6 +1,13 @@
 import { expect, it } from "vite-plus/test";
 import { purchaseRepairContextMcpResult } from "@cubby/schemas/purchase-agent-services";
+import { itemizePurchaseRequest } from "@cubby/schemas/purchase-itemization";
+import { fromPartial } from "@total-typescript/shoehorn";
+import { z } from "zod";
 import { cubbyMcpExtension } from "~/domains/purchase-agent/server/service/cubby-mcp";
+import {
+  checkStoredPage,
+  ItemizationRefused,
+} from "~/domains/retailer-capture/server/policy/printed-order";
 import { purchaseAgentToolCatalog } from "~/server/mcp/agent-tool-catalog";
 import {
   preload,
@@ -649,18 +656,56 @@ it.runIf(subscription)(
   300000,
 );
 
+/** The server's own check of a claim against a receipt mail. */
+function receiptRefusal(text: string, order: unknown) {
+  try {
+    checkStoredPage(
+      fromPartial({
+        title: "Your receipt from Synthetic Reading",
+        kind: "order",
+        finalUrl: "https://mail.example/receipt",
+        headings: [],
+        text,
+        tables: [],
+        links: [],
+        challenge: { detected: false },
+        truncated: false,
+        observedAt: "2026-01-02T12:00:00.000Z",
+      }),
+      itemizePurchaseRequest.shape.order.parse(order),
+      [],
+      "2026-01-02",
+    );
+    return null;
+  } catch (error) {
+    if (!(error instanceof ItemizationRefused)) throw error;
+    const { reason, field, detail } = error;
+    return { status: "refused", reason, field, detail };
+  }
+}
+
 it
   .runIf(subscription)
   .each([
     { when: "without an order history link" },
     { when: "with an order history link", history: true },
     { when: "and the items are refused", refused: true },
+    { when: "whose subtotal is from before a discount", early: true },
   ])(
   "repairs an order from its receipt $when",
-  async ({ when, history = false, refused = false }) => {
+  async ({ when, history = false, refused = false, early = false }) => {
     const origin = "https://store.example";
     const detailUrl = `${origin}/account/orders/TEST-812`;
     const title = "Fern Reader Annual plan";
+    const total = early ? 29.5 : 24;
+    const receipt = [
+      `Receipt\nOrder ID TEST-812\nJanuary 2, 2026\n${title}\nRenews January 2, 2027\n$24.00`,
+      ...(early
+        ? ["Subtotal $39.00\nLaunch discount -$15.00\nShipping $5.50"]
+        : []),
+      `Total $${total.toFixed(2)}\nPaid with card ending 0000: $${total.toFixed(2)}`,
+    ].join("\n");
+    const claims: unknown[] = [];
     let itemized = false;
     let paged = false;
     const load = async () =>
@@ -683,7 +728,7 @@ it
           orderUrl: paged ? detailUrl : null,
           locatorDetailUrl: null,
           purchaseDate: "2026-01-02",
-          statedTotal: 24,
+          statedTotal: total,
           currency: "USD",
           notes: null,
           gaps: [
@@ -806,14 +851,20 @@ it
     const invoke = async (_tool: string, args: Record<string, unknown>) => {
       const action = String(args.action);
       ran.push(action);
-      if (action === "itemize_purchase") itemized = !refused;
+      let unread: ReturnType<typeof receiptRefusal> = null;
+      if (action === "itemize_purchase") {
+        const { order } = z.object({ order: z.json() }).parse(args.input);
+        if (early) unread = receiptRefusal(receipt, order);
+        claims.push({ order, unread });
+        itemized = !refused && !unread;
+      }
       if (action === "save_order_page") paged = true;
       const structuredContent =
         action === "repair_receipt"
           ? {
               emailShortcode: "EML-TEST8",
               subject: "Your receipt from Synthetic Reading",
-              text: `Receipt\nOrder ID TEST-812\nJanuary 2, 2026\n${title}\nRenews January 2, 2027\n$24.00\nTotal $24.00\nPaid with card ending 0000: $24.00`,
+              text: receipt,
             }
           : action === "repair_products"
             ? {
@@ -843,7 +894,7 @@ it
                     field: "lines.0.quantity",
                     detail: "Nothing changed.",
                   }
-                : saved;
+                : (unread ?? saved);
       return { content: [], structuredContent };
     };
     let findings: string[] = [];
@@ -877,7 +928,9 @@ it
           ),
       },
     );
-    console.log(JSON.stringify({ ran, requests }));
+    console.log(JSON.stringify({ ran, requests, claims }));
+    // One correction, never a third claim.
+    if (early) expect([itemized, claims.length]).toEqual([true, 2]);
     expect({
       claimed: ran.includes("itemize_purchase"),
       savedPage: ran.includes("save_order_page"),
