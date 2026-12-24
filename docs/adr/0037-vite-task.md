@@ -9,7 +9,9 @@ Keep the existing CI lanes and merge gate. Use the task runner that ships
 with Vite+ so we can drop Nx and the custom cache server from this repo.
 Run `pnpm exec vp run build-cf` to use the same build as deploy.
 Cargo resolves dependencies outside the checkout. Fingerprint them before
-looking up WASM. Always publish from the cached contract snapshot to repair
+looking up WASM. Local WASM builds also share a content-addressed output
+directory cache across worktrees under `~/.cache/cubby/wasm-artifacts` so fresh
+checkouts avoid recompiling identical modules. Always publish from the cached contract snapshot to repair
 edited and missing files. Check restored WASM before use, because a cache
 hit once restored a zero-byte module. Leave freshness to the task cache.
 Our own stamps on top of it saved one to two seconds per local command and took
