@@ -74,6 +74,7 @@ import {
   RETAINED_MAIL_PROVIDERS,
   hydrateRetainedMailRow,
   matchesPreloadedMail,
+  readRetainedMail,
   readRetainedMailIdentity,
   retainedMailJoin,
   retainedMailRowProjection,
@@ -154,7 +155,12 @@ import {
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
-import { withMoneyLock } from "~/server/db/money-lock";
+import {
+  moneyLockCoversScopes,
+  MoneyScopeStaleError,
+  withMoneyLock,
+  withMoneyScope,
+} from "~/server/db/money-lock";
 import { checkPiWriteScope } from "~/server/db/pi-write-context";
 import {
   entityAttachment,
@@ -2626,6 +2632,102 @@ function assertResolveMailPreconditions(input: {
     );
 }
 
+async function preloadShipmentResolveMail(
+  db: Database,
+  input: MailResolveInput,
+  actor: ActorContext,
+  ruleMail: RetainedMail | undefined,
+): Promise<RetainedMail | undefined> {
+  if (input.disposition.kind !== "shipment" || ruleMail || boundTransaction(db))
+    return ruleMail;
+  const parties = await memberPartyIds(db, actor.userId);
+  if (parties.length === 0) return undefined;
+  const [preloaded] = await readRetainedMail(db, {
+    ledgerPartyIds: parties,
+    mailboxId: input.mailboxId,
+    messageId: input.messageId,
+  });
+  return preloaded?.rawChecksum === input.checksum ? preloaded : undefined;
+}
+
+/**
+ * Preflight Email scope key for non-graph `resolveMail` dispositions
+ * (`unrelated`, `dismissed_non_actionable`, and `unresolved` when not
+ * retracting an agent Purchase link). Returns `null` when exclusive
+ * `cubby:money` is required or the Email cannot be pre-resolved.
+ */
+async function preflightResolveMailEmailScope(
+  db: Database,
+  input: MailResolveInput,
+  actor: ActorContext,
+  admissionsCount: number,
+): Promise<EmailId | null> {
+  const { disposition } = input;
+  const mayReopenAgentLink =
+    !actor.runId &&
+    disposition.kind === "unresolved" &&
+    disposition.question === "purchase_link" &&
+    disposition.category === "identity_ambiguity" &&
+    disposition.waitingOn?.kind === "order" &&
+    Boolean(disposition.waitingOn.vendorId) &&
+    input.expected?.status === "completed" &&
+    input.expected?.outcome === "linked";
+  const isNonGraphDisposition =
+    (disposition.kind === "unrelated" ||
+      disposition.kind === "dismissed_non_actionable" ||
+      (disposition.kind === "unresolved" && !mayReopenAgentLink)) &&
+    admissionsCount === 0;
+  if (!isNonGraphDisposition || boundTransaction(db)) return null;
+  const parties = await memberPartyIds(db, actor.userId);
+  if (parties.length === 0) return null;
+  const [found] = await getDb(db)
+    .select({ id: emailTable.id })
+    .from(emailTable)
+    .where(
+      and(
+        inArray(emailTable.ledgerPartyId, parties),
+        inArray(emailTable.provider, [...RETAINED_MAIL_PROVIDERS]),
+        notDeleted(emailTable),
+        eq(emailTable.mailboxId, input.mailboxId),
+        eq(emailTable.messageId, input.messageId),
+      ),
+    )
+    .limit(1);
+  return found?.id ?? null;
+}
+
+async function runResolveWithLock<T>(
+  db: Database,
+  preflightEmailId: EmailId | null,
+  dispositionKind: MailResolveInput["disposition"]["kind"],
+  onMetrics: (metrics: {
+    waitMs: number;
+    holdMs: number;
+    joined: boolean;
+  }) => void,
+  run: (tdb: Database) => Promise<T>,
+): Promise<T> {
+  const lockOptions = {
+    label: `mail.resolve:${dispositionKind}`,
+    onMetrics,
+  };
+  if (!preflightEmailId) return withMoneyLock(db, run, lockOptions);
+  try {
+    return await withMoneyScope(
+      db,
+      [`email:${preflightEmailId}`],
+      run,
+      lockOptions,
+    );
+  } catch (error) {
+    if (!(error instanceof MoneyScopeStaleError)) throw error;
+    return withMoneyLock(db, run, {
+      ...lockOptions,
+      label: `mail.resolve:${dispositionKind}:fallback`,
+    });
+  }
+}
+
 export async function resolveMail(
   db: Database,
   rawInput: MailResolveInput,
@@ -2726,6 +2828,18 @@ export async function resolveMail(
         )))
       : undefined;
   const admissions = linkedPreparation?.admissions ?? [];
+  const preloadedShipmentMail = await preloadShipmentResolveMail(
+    db,
+    input,
+    actor,
+    rule?.mail,
+  );
+  const preflightEmailId = await preflightResolveMailEmailScope(
+    db,
+    input,
+    actor,
+    admissions.length,
+  );
   const writeResolution = async (
     tdb: Database,
     receipt: { id: RunId; purpose: string } | null,
@@ -2742,6 +2856,8 @@ export async function resolveMail(
         parties,
       });
       if (disposed) {
+        if (!moneyLockCoversScopes(tdb, [`email:${disposed.emailId}`]))
+          throw new MoneyScopeStaleError();
         await assertNoMemberDistinctForStandaloneCompletion(tdb, disposed);
         // A model's disposed negative is not yet the member's reviewed decision.
         if (!actor.runId)
@@ -2780,10 +2896,12 @@ export async function resolveMail(
           disposition.kind === "linked"
             ? linkedPreparation?.mail
             : disposition.kind === "shipment"
-              ? rule?.mail
+              ? preloadedShipmentMail
               : undefined,
       },
     );
+    if (!moneyLockCoversScopes(tdb, [`email:${mail.emailId}`]))
+      throw new MoneyScopeStaleError();
     if (mail.rawChecksum !== input.checksum)
       throw createAppError(
         "MAIL_EVIDENCE_STALE",
@@ -3094,63 +3212,64 @@ export async function resolveMail(
   const times = { lockWaitMs: 0, lockHoldMs: 0, joined: 0 };
   let writeMs = 0;
   let callbackEnd = 0;
-  const settled = await withMoneyLock(
-    db,
-    async (tdb) => {
-      await checkPiWriteScope(tdb);
-      const lockedActorRun = actor.runId
-        ? await readActorRunRow(tdb, actor.runId, "share")
-        : undefined;
-      const receipt = execution
-        ? actor.runId
-          ? receiptFromActorRun(lockedActorRun ?? null)
-          : await resolveReceiptRun(tdb, actor, execution, true)
+  const runResolve = async (tdb: Database) => {
+    await checkPiWriteScope(tdb);
+    const lockedActorRun = actor.runId
+      ? await readActorRunRow(tdb, actor.runId, "share")
+      : undefined;
+    const receipt = execution
+      ? actor.runId
+        ? receiptFromActorRun(lockedActorRun ?? null)
+        : await resolveReceiptRun(tdb, actor, execution, true)
+      : null;
+    if (receipt && execution && fingerprint) {
+      const recorded = await replayedResolve(
+        tdb,
+        receipt,
+        execution.operationId,
+        fingerprint,
+        true,
+      );
+      if (recorded) return { recorded, replayed: true as const };
+    }
+    const writeStart = Date.now();
+    const written = await writeResolution(tdb, receipt, lockedActorRun);
+    writeMs = Date.now() - writeStart;
+    const recorded =
+      receipt && execution && fingerprint
+        ? recordedResolve.parse({
+            ledgerPartyId: written.mail.ledgerPartyId,
+            mailboxId: written.mail.mailboxId,
+            messageId: written.mail.messageId,
+            status: written.status,
+            disposition: disposition.kind,
+            shipmentId,
+            purchaseIds: written.purchaseIds,
+            runId: receipt.shortcode,
+          })
         : null;
-      if (receipt && execution && fingerprint) {
-        const recorded = await replayedResolve(
-          tdb,
-          receipt,
-          execution.operationId,
-          fingerprint,
-          true,
-        );
-        if (recorded) return { recorded, replayed: true as const };
-      }
-      const writeStart = Date.now();
-      const written = await writeResolution(tdb, receipt, lockedActorRun);
-      writeMs = Date.now() - writeStart;
-      const recorded =
-        receipt && execution && fingerprint
-          ? recordedResolve.parse({
-              ledgerPartyId: written.mail.ledgerPartyId,
-              mailboxId: written.mail.mailboxId,
-              messageId: written.mail.messageId,
-              status: written.status,
-              disposition: disposition.kind,
-              shipmentId,
-              purchaseIds: written.purchaseIds,
-              runId: receipt.shortcode,
-            })
-          : null;
-      if (recorded && receipt && execution && fingerprint)
-        await insertOperation(getDb(tdb), {
-          runId: receipt.id,
-          operationId: execution.operationId,
-          kind: MAIL_RESOLVE_OPERATION,
-          inputFingerprint: fingerprint,
-          state: "completed",
-          result: recorded,
-        });
-      callbackEnd = Date.now();
-      return { written, recorded, replayed: false as const };
+    if (recorded && receipt && execution && fingerprint)
+      await insertOperation(getDb(tdb), {
+        runId: receipt.id,
+        operationId: execution.operationId,
+        kind: MAIL_RESOLVE_OPERATION,
+        inputFingerprint: fingerprint,
+        state: "completed",
+        result: recorded,
+      });
+    callbackEnd = Date.now();
+    return { written, recorded, replayed: false as const };
+  };
+  const settled = await runResolveWithLock(
+    db,
+    preflightEmailId,
+    disposition.kind,
+    ({ waitMs, holdMs, joined }) => {
+      times.lockWaitMs = waitMs;
+      times.lockHoldMs = holdMs;
+      times.joined = Number(joined);
     },
-    {
-      onMetrics: ({ waitMs, holdMs, joined }) => {
-        times.lockWaitMs = waitMs;
-        times.lockHoldMs = holdMs;
-        times.joined = Number(joined);
-      },
-    },
+    runResolve,
   );
   if (settled.replayed) return replayOutput(settled.recorded);
   const released = Date.now();
@@ -3727,6 +3846,7 @@ async function convergeResolvedDelivery(
     emailId: message.id,
     actor: input.actor,
     discovery: input.discovery,
+    preloadedMail: input.mail,
   });
 }
 

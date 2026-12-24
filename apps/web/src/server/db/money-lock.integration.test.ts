@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { sleep } from "~/lib/retry";
 import {
   databaseForTransaction,
   withTransaction,
@@ -10,7 +11,9 @@ import {
 import {
   acquireMoneyLock,
   acquireMoneyScope,
+  moneyLockCoversScopes,
   MoneyLockUpgradeError,
+  MoneyScopeStaleError,
   withMoneyLock,
   withMoneyScope,
 } from "~/server/db/money-lock";
@@ -25,6 +28,10 @@ import {
   translateDatabaseWriteFailure,
   withDatabaseWriteOutcome,
 } from "~/server/errors/db-errors";
+import {
+  setLogObserver,
+  type ObservedLogEntry,
+} from "~/server/observability/log";
 
 import * as moneyLockState from "./money-lock-state";
 
@@ -321,5 +328,119 @@ describe("two-tier money lock", () => {
       await acquireMoneyLock(outer);
       expect(await probe("exclusive")).toBe("55P03");
     });
+  });
+
+  it("reports scope coverage accurately for exclusive and shared holds", async () => {
+    expect(moneyLockCoversScopes(ctx.db, ["expense:synthetic-1"])).toBe(false);
+
+    await withMoneyScope(
+      ctx.db,
+      ["expense:synthetic-1", "purchase:synthetic-2"],
+      async (tx) => {
+        expect(moneyLockCoversScopes(tx, ["expense:synthetic-1"])).toBe(true);
+        expect(
+          moneyLockCoversScopes(tx, [
+            "expense:synthetic-1",
+            "purchase:synthetic-2",
+          ]),
+        ).toBe(true);
+        expect(
+          moneyLockCoversScopes(tx, [
+            "expense:synthetic-1",
+            "product:synthetic-3",
+          ]),
+        ).toBe(false);
+      },
+    );
+
+    await withMoneyLock(ctx.db, async (tx) => {
+      expect(
+        moneyLockCoversScopes(tx, [
+          "expense:synthetic-1",
+          "product:synthetic-3",
+        ]),
+      ).toBe(true);
+    });
+
+    expect(new MoneyScopeStaleError().name).toBe("MoneyScopeStaleError");
+  });
+
+  it("emits a structured slow-lock warning only when wait >= 100ms or hold >= 250ms", async ({
+    onTestFinished,
+  }) => {
+    const entries: ObservedLogEntry[] = [];
+    setLogObserver((entry) => {
+      if (entry.scope === "money-lock") entries.push(entry);
+    });
+    onTestFinished(() => setLogObserver(null));
+
+    // Fast acquisition and release emits nothing.
+    await withMoneyScope(
+      ctx.db,
+      ["product:synthetic-fast"],
+      async () => undefined,
+      { label: "synthetic.fast" },
+    );
+    expect(entries).toHaveLength(0);
+
+    // Slow hold (>= 250ms) emits one warning with mode, waitMs, holdMs, scopeCount, label.
+    await withMoneyScope(
+      ctx.db,
+      ["product:synthetic-slow-hold"],
+      async () => {
+        await sleep(265);
+      },
+      { label: "synthetic.slow_hold" },
+    );
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      level: "warn",
+      scope: "money-lock",
+      message: "slow money lock",
+      fields: {
+        mode: "shared",
+        scopeCount: 1,
+        label: "synthetic.slow_hold",
+      },
+    });
+    expect(Number(entries[0]!.fields.holdMs)).toBeGreaterThanOrEqual(250);
+    // Must not contain raw scope keys or household PII.
+    expect(JSON.stringify(entries[0]!.fields)).not.toContain(
+      "synthetic-slow-hold",
+    );
+
+    entries.length = 0;
+
+    // Slow wait (>= 100ms) emits a warning for the waiter.
+    const holderReady = Promise.withResolvers<void>();
+    const holder = withMoneyLock(
+      ctx.db,
+      async () => {
+        holderReady.resolve();
+        await sleep(140);
+      },
+      { label: "synthetic.holder" },
+    );
+    await holderReady.promise;
+    await withMoneyLock(ctx.db, async () => undefined, {
+      label: "synthetic.waiter",
+    });
+    await holder;
+
+    const waiterEntry = entries.find(
+      (entry) => entry.fields.label === "synthetic.waiter",
+    );
+    expect(waiterEntry).toBeDefined();
+    expect(waiterEntry).toMatchObject({
+      level: "warn",
+      scope: "money-lock",
+      message: "slow money lock",
+      fields: {
+        mode: "exclusive",
+        scopeCount: 0,
+        label: "synthetic.waiter",
+      },
+    });
+    expect(Number(waiterEntry!.fields.waitMs)).toBeGreaterThanOrEqual(100);
   });
 });

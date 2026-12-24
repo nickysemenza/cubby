@@ -53,11 +53,13 @@ export async function replaceExpenseAttributionRole(
   role: AttributionReplacement["role"],
   values: readonly LedgerAttributionInput[],
   actor: ActorContext = systemActor(),
+  options: { scopes?: readonly string[] } = {},
 ) {
   await replaceExpenseAttributionRoles(
     tx,
     [{ expenseId, role, values }],
     actor,
+    options,
   );
 }
 
@@ -65,6 +67,7 @@ export async function replaceExpenseAttributionRoles(
   tx: DrizzleTransaction,
   replacements: readonly AttributionReplacement[],
   actor: ActorContext,
+  options: { scopes?: readonly string[] } = {},
 ) {
   if (!replacements.length) return;
   const parties = await lockLedgerPartiesForReference(
@@ -104,7 +107,14 @@ export async function replaceExpenseAttributionRoles(
       notDeleted(expenseAttribution),
     ),
     actor,
+    options,
   );
   if (rows.length)
-    await insertPurchaseEventRows(tx, "ExpenseAttribution", rows, actor);
+    await insertPurchaseEventRows(
+      tx,
+      "ExpenseAttribution",
+      rows,
+      actor,
+      options,
+    );
 }
