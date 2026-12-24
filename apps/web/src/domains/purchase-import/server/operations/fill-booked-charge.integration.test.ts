@@ -14,7 +14,10 @@ import {
 } from "@cubby/schemas/identifiers";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
-import { mailResearchRunInput } from "@cubby/schemas/run-fields";
+import {
+  mailResearchRunInput,
+  MAIL_IMPORT_SKILL_REVISION,
+} from "@cubby/schemas/run-fields";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
@@ -40,6 +43,7 @@ import { corroboratesOrderId } from "~/domains/purchase-import/server/policy/mai
 import { answerEmailPurchase } from "~/domains/purchase-import/server/repo/email-actions";
 import { reviewImportEvidence } from "~/domains/purchase-import/server/repo/findings";
 import { importPendingEmails } from "~/domains/purchase-import/server/repo/mail-import-run";
+import { setMailImport } from "~/domains/purchase-import/server/repo/mail-import-settings";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import {
@@ -61,12 +65,14 @@ import { getDb } from "~/server/db/helpers/core";
 import { unwithdrawnMailEventSql } from "~/server/db/helpers/mail-event";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
+  account,
   email as emailTable,
   expense,
   externalSource,
   financialTransaction,
   financialTransactionAllocation,
   needsYouQuestion,
+  orderMail,
   orderMailEvent,
   purchase,
   run,
@@ -278,6 +284,7 @@ describe("an order mail whose charge is already booked", () => {
           | "missing_evidence"
           | "member_decision"
           | "transient_failure" = "member_decision",
+        question?: "purchase_link",
       ) =>
         resolveMail(
           ctx.db,
@@ -289,7 +296,8 @@ describe("an order mail whose charge is already booked", () => {
               kind: "unresolved",
               category,
               reason: "Synthetic: the import was refused.",
-              ...(category === "missing_evidence" && {
+              question,
+              ...((category === "missing_evidence" || question) && {
                 waitingOn: {
                   kind: "order" as const,
                   orderId: ORDER,
@@ -2056,6 +2064,24 @@ describe("an order mail whose charge is already booked", () => {
         .update(run)
         .set({ status: "completed", endedAt: new Date(), trigger })
         .where(eq(run.id, order.runId()));
+    /** The sweep that admits mail; it reads only a connected mailbox. */
+    const sweep = async (order: Mail) => {
+      const { mailboxId } = order.retained;
+      await getDb(ctx.db)
+        .insert(account)
+        .values({
+          id: mailboxId,
+          accountId: mailboxId,
+          providerId: "google",
+          userId: ctx.actor.userId,
+          updatedAt: new Date(),
+        })
+        .onConflictDoNothing();
+      await setMailImport(ctx.db, { mailboxId, enabled: true });
+      await settle();
+      expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+      return (await offers(order)).row.runId;
+    };
     const vendorChanges = async (target: { id: PurchaseId }) => {
       const other = await insertWithShortcode(ctx.db, "vendor", {
         name: "Synthetic Other Workshop",
@@ -2149,9 +2175,7 @@ describe("an order mail whose charge is already booked", () => {
       };
       const { purchases, expenses, allocations } = before;
       expect(await live()).toEqual({ purchases, expenses, allocations });
-      expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
-      const { row } = await offers(order);
-      expect(row.runId).toBe(order.runId());
+      expect(await sweep(order)).toBe(order.runId());
       expect(await live()).toEqual({ purchases, expenses, allocations });
     });
 
@@ -2395,6 +2419,111 @@ describe("an order mail whose charge is already booked", () => {
       await offerPurchases(ctx.db, order.retained.id, []);
       await order.readmit();
       await expect(order.prepare("-2")).rejects.toMatchObject(mustAsk);
+    });
+
+    /** A charge that no order fills: an agent chose its project and total. */
+    const agentEdited = async () => {
+      const { w, target, project } = await editedCharge();
+      await getDb(ctx.db).update(expense).set({ projectId: project.id });
+      await getDb(ctx.db)
+        .insert(decision)
+        .values({
+          channel: "assignment",
+          kind: "set",
+          subject: `purchase:${target.id}`,
+          slot: "statedTotal",
+          field: "statedTotal",
+          value: 4000,
+          actorKind: "agent",
+          actorId: "synthetic-agent",
+        });
+      return { w, target, before: await w.books() };
+    };
+
+    it("about a charge an agent edited, and their link changes nothing on it", async () => {
+      const { w, target, before } = await agentEdited();
+      const order = await w.mail("order");
+      await order.leaveOpen();
+      expect(await states(order)).toEqual({
+        outcome: "needs_member",
+        links: [[target.shortcode, "suggested"]],
+      });
+      await answer(order, target, "linked");
+      expect(await w.books()).toEqual(before);
+      await expect(
+        order.prepare("-2").then(() => order.commit("-2")),
+      ).rejects.toMatchObject(asks);
+      await order.leaveOpen();
+      expect((await states(order)).outcome).toBe("linked");
+      await order.readmit();
+      await expect(
+        order.prepare("-3").then(() => order.commit("-3")),
+      ).rejects.toMatchObject(asks);
+      await expect((await w.mail("later")).send()).rejects.toMatchObject(asks);
+      expect(await w.books()).toEqual(before);
+    });
+
+    it("about a charge an agent edited, and distinct books the mail apart", async () => {
+      const { w, target, before } = await agentEdited();
+      const order = await w.mail("order");
+      await order.leaveOpen();
+      await answer(order, target, "distinct");
+      expect(
+        await order.prepare("-2").then(() => order.commit("-2")),
+      ).toMatchObject({ outcome: "created" });
+      const { purchases, expenses, allocations } = await w.books();
+      expect(purchases).toEqual(expect.arrayContaining(before.purchases));
+      expect(expenses).toEqual(expect.arrayContaining(before.expenses));
+      expect(allocations).toEqual(before.allocations);
+    });
+
+    it("about one of two equal charges, and not about the other once linked", async () => {
+      const { w, target } = await agentEdited();
+      await w.charge();
+      const order = await w.mail("order");
+      await order.leaveOpen();
+      await answer(order, target, "linked");
+      await order.leaveOpen();
+      expect((await states(order)).outcome).toBe("linked");
+    });
+
+    it("nothing they cannot answer, and no sweep reads that mail again", async () => {
+      const w = await world();
+      // The number's own Purchase; nothing links the mail to it.
+      await w.charge({ orderId: ORDER }, 99);
+      const order = await w.mail("order");
+      await getDb(ctx.db)
+        .update(emailTable)
+        .set({
+          orderKeys: [ORDER],
+          mailKeysChecksum: order.retained.rawChecksum,
+        })
+        .where(eq(emailTable.orderMailId, order.retained.id));
+      await getDb(ctx.db)
+        .update(orderMail)
+        .set({ vendorId: w.vendor.id })
+        .where(eq(orderMail.id, order.retained.id));
+      await order.leaveOpen("member_decision", "purchase_link");
+      const { row, links } = await offers(order);
+      expect(row).toMatchObject({
+        status: "unsettled",
+        latestOutcome: "needs_research",
+        latestOutcomeDetail: { waitingOn: null },
+      });
+      expect(links).toEqual([]);
+      const first = order.runId();
+      await endRun(order);
+      const readBy = (skillRevision: string) =>
+        getDb(ctx.db)
+          .update(run)
+          .set({ skillRevision })
+          .where(eq(run.id, first));
+      await readBy(MAIL_IMPORT_SKILL_REVISION);
+      expect(await sweep(order)).toBe(first);
+      expect(await sweep(order)).toBe(first);
+      // A newer importer may know more.
+      await readBy("purchase-import@0");
+      expect(await sweep(order)).not.toBe(first);
     });
 
     it("and may still mark a charge distinct that they dismissed", async () => {

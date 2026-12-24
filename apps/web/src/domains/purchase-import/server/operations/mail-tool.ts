@@ -1803,7 +1803,12 @@ export async function settleMail(
               input.offers,
             )
           : awaited,
-        input.namedWait,
+        // A question nobody could answer may be left with nothing to name.
+        input.namedWait &&
+          !(
+            awaited.kind === "unresolved" &&
+            awaited.question === "purchase_link"
+          ),
       );
       const purchaserGroup =
         judgment.kind === "unresolved" && judgment.question === "purchaser"
@@ -1966,7 +1971,8 @@ async function withAwaitedOrder(
 }
 
 /** A Mail import asks only what a member can answer: about the charges it
- * offers, or an order a Purchase has. Until then it waits for that. */
+ * offers, or a Purchase the Email is tied to. Else it waits for its order, or
+ * for nothing it can name when a Purchase already has that order. */
 async function withAnswerableQuestion(
   db: Database,
   { id: emailId, orderMailId, orderKeys }: typeof emailTable.$inferSelect,
@@ -1991,20 +1997,27 @@ async function withAnswerableQuestion(
         question: "purchase_link",
       };
   }
-  if (judgment.kind !== "unresolved" || judgment.question !== "purchase_link")
+  if (
+    judgment.kind !== "unresolved" ||
+    judgment.question !== "purchase_link" ||
+    (await readLinks()).some(
+      ({ kind }) => kind === "suggested" || kind === "linked",
+    )
+  )
     return judgment;
-  const { question: _question, ...rest } = judgment;
-  const { waitingOn: wait } = rest;
-  if (wait?.kind !== "order" || !wait.vendorId) return judgment;
-  const { vendorId, orderId } = wait;
-  const order = { vendorId: parseEntityId("vendor", vendorId), orderId };
-  const [owner, links] = await Promise.all([
-    findVendorOrderOwner(db, order),
-    readLinks(),
-  ]);
-  return owner.kind !== "none" || links.length
-    ? judgment
-    : { ...rest, category: "missing_evidence" };
+  const { question: _question, waitingOn: wait, ...rest } = judgment;
+  const owner =
+    wait?.kind === "order" && wait.vendorId
+      ? await findVendorOrderOwner(db, {
+          vendorId: parseEntityId("vendor", wait.vendorId),
+          orderId: wait.orderId,
+        })
+      : null;
+  return {
+    ...rest,
+    category: "missing_evidence",
+    waitingOn: owner && owner.kind !== "none" ? null : wait,
+  };
 }
 
 /**
@@ -2708,7 +2721,7 @@ async function settleOnChosenCharge(
   reason: string,
   actor: ActorContext,
 ) {
-  if (!settling.importRunId || offers?.length !== 0) return false;
+  if (!settling.importRunId || !offers) return false;
   const chosen = await memberChosenCharge(db, settling.mail);
   if (!chosen) return false;
   await settleMail(

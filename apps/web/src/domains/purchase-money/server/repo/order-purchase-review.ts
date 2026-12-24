@@ -776,7 +776,10 @@ async function assertExistingOrdersReviewed(
       orderId: cited ? null : orderId,
       memberChose: !!chosen && !!input.memberChooses,
     });
-    if (fits)
+    if (
+      fits &&
+      (await isUneditedBankLump(db, fits, !!chosen && !!input.memberChooses))
+    )
       return { id: fits, others: possible.filter((id) => id !== booked.id) };
   }
   if (chosen) return null;
@@ -946,9 +949,7 @@ export async function fittingCharge(
         ),
       ),
     );
-  return fits && (await isUneditedBankLump(db, fits.id, order.memberChose))
-    ? fits.id
-    : null;
+  return fits?.id ?? null;
 }
 
 /**

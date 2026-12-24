@@ -1110,10 +1110,11 @@ describe("Mail import claim", () => {
     },
   );
 
-  it("waits for an order no Purchase has instead of asking about it", async () => {
+  it("waits instead of asking about an order when no charge is offered", async () => {
     const { party, seller, order, retain } = await world();
-    const notice = await retain("no-order", "Order SYN-7101", "Order SYN-7101");
-    const ask = async () => {
+    const ask = async (orderId: string) => {
+      const text = `Order ${orderId}`;
+      const notice = await retain(`ask-${orderId}`, text, text);
       const { owner, pi } = await admit(party, [notice]);
       await claimMailImportWork(ctx.db, owner.id);
       await resolveMail(
@@ -1128,7 +1129,7 @@ describe("Mail import claim", () => {
             question: "purchase_link",
             waitingOn: {
               kind: "order",
-              orderId: "SYN-7101",
+              orderId,
               vendorId: seller.shortcode,
             },
             reason: "Synthetic question.",
@@ -1139,15 +1140,17 @@ describe("Mail import claim", () => {
       const { id } = await emailOf(notice);
       return (await loadEmailImportOutcomes(ctx.db, [{ id }])).get(id);
     };
-    expect(await ask()).toMatchObject({
+    expect(await ask("SYN-7101")).toMatchObject({
       outcome: "waiting",
       category: "missing_evidence",
       waitingOn: { kind: "order", orderId: "SYN-7101" },
     });
-    await order("SYN-7101");
-    expect(await ask()).toMatchObject({
-      outcome: "needs_member",
-      category: "member_decision",
+    // Waiting for an order that a Purchase has would name nothing new.
+    await order("SYN-7102");
+    expect(await ask("SYN-7102")).toMatchObject({
+      outcome: "needs_research",
+      category: "missing_evidence",
+      waitingOn: null,
     });
   });
 
