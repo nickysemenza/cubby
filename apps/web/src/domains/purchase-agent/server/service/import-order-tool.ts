@@ -30,6 +30,15 @@ import {
   workItemHandoff,
 } from "./work-item-context";
 
+// Pi commits by the preparation's operationId. It once sent the order's own ID
+// instead, so the result leaves that one out.
+const shownPreparation = preparePurchaseImportOut.extend({
+  orders: z.array(
+    preparePurchaseImportOut.shape.orders.element.omit({
+      itemOperationId: true,
+    }),
+  ),
+});
 const output = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("commit_result"),
@@ -38,7 +47,7 @@ const output = z.discriminatedUnion("kind", [
   }),
   z.object({
     kind: z.literal("needs_resolution"),
-    preparation: preparePurchaseImportOut,
+    preparation: shownPreparation,
   }),
   z.object({ kind: z.literal("incomplete"), reason: z.string() }),
   z.object({
@@ -330,7 +339,10 @@ export function importExtractedOrderTool(
           order.lines.filter((line) => line.requiresProductResolution),
         ).length
       )
-        return finish({ kind: "needs_resolution", preparation: prepared.data });
+        return finish({
+          kind: "needs_resolution",
+          preparation: shownPreparation.parse(prepared.data),
+        });
       const defaults = {
         defaultTrade: args.defaultTrade,
         defaultProjectId: args.defaultProjectId,

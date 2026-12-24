@@ -1965,6 +1965,10 @@ refused. PostgreSQL tests check the mark for proven, similar, unkeyed and
 SKU-owned Products. Whether Pi then skips the Product lookup needs a live
 multi-order Run: count its calls between the claim and the first commit.
 
+The one-call result leaves out the order's own operation ID, which Pi once sent
+to commit in place of the preparation's. A unit test checks the result. Only
+live Runs can show that these refusals stop.
+
 ### Mail settlement under an active claim
 
 J9 · Local PostgreSQL. An accepted receipt and a unique posted charge used to fail the order check because it compared a Purchase event with a transaction ID. The MCP catalog test now calls both `finance.allocate_settlement` and `finance.converge` through a delegated Mail claim and reads the saved allocation independently. The Run cannot request merchant confirmation.

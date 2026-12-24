@@ -81,25 +81,6 @@ export function memoryCheckpoint(
   }
 }
 
-let located = false;
-/**
- * Logs once per isolate which data center it runs in, as Cloudflare's own echo
- * page reports it: a Durable Object has no API for its location.
- */
-export async function logIsolateLocation() {
-  if (located) return;
-  located = true;
-  try {
-    const echo = await fetch("https://cloudflare.com/cdn-cgi/trace", {
-      signal: AbortSignal.timeout(2_000),
-    });
-    const colo = /^colo=(\w+)$/mu.exec(await echo.text())?.[1];
-    log.info("isolate location", { isolateId: currentIsolateId(), colo });
-  } catch {
-    // SILENT: only a measurement; the call it runs beside goes on.
-  }
-}
-
 export async function withModelActivity<T>(
   bytes: number,
   fn: () => Promise<T>,
