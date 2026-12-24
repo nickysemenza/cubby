@@ -929,7 +929,8 @@ Commit checks again under the money lock and saves the receipt that "Undo
 itemization" uses. The undo also reopens the questions the fill closed and
 leaves the mail waiting for a member. A mail import now fills one booked charge
 only when review or an explicit target chose it. If settlement matches another,
-commit asks. The claim lists booked charges up to 14 days from the order on
+commit asks. Charges that match each payment the order prints still settle as a
+set. The claim lists booked charges up to 14 days from the order on
 either side, the window settlement uses. The model is the same. The playbook
 tells Pi to submit without a target.
 

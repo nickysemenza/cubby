@@ -6,7 +6,7 @@
  * same order undoes the undo.
  */
 import type { ActorContext } from "@cubby/schemas/context";
-import type { RunId } from "@cubby/schemas/identifiers";
+import { parseEntityId, type RunId } from "@cubby/schemas/identifiers";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { mailResearchRunInput } from "@cubby/schemas/run-fields";
@@ -29,6 +29,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   email as emailTable,
   expense,
+  externalSource,
   financialTransaction,
   financialTransactionAllocation,
   needsYouQuestion,
@@ -478,6 +479,65 @@ describe("an order mail whose charge is already booked", () => {
     },
   );
 
+  type World = Awaited<ReturnType<typeof world>>;
+  /** The bank booked the order's two payments as two Purchases. */
+  const inTwoCharges = async (w: World) => {
+    const booked = [await w.charge({}, 30), await w.charge({}, 10)];
+    await getDb(ctx.db)
+      .insert(externalSource)
+      .values({ slug: "monarch", label: "Synthetic feed" })
+      .onConflictDoNothing();
+    const feed = await insertWithShortcode(ctx.db, "transactionImport", {
+      source: "monarch",
+      label: "Synthetic feed",
+      fingerprint: "synthetic-feed",
+    });
+    const charges = await getDb(ctx.db).select().from(financialTransaction);
+    for (const charge of charges) {
+      const id = parseEntityId("sourceTransactionRecord", crypto.randomUUID());
+      await insertWithShortcode(ctx.db, "sourceTransactionRecord", {
+        id,
+        eventId: id,
+        source: "monarch",
+        batchId: feed.id,
+        identityScope: `monarch:${charge.accountId}`,
+        identityKind: "provider",
+        providerIdentity: id,
+        providerTransactionId: id,
+        accountId: charge.accountId,
+        accountDescriptor: "Synthetic card",
+        statementDate: DAY,
+        amount: charge.amount,
+        providerAmount: charge.amount,
+        rawDescription: charge.merchant!,
+        providerStatus: "posted",
+        factFingerprint: id,
+        acceptedTransactionId: charge.id,
+      });
+    }
+    const payments = [30, 10].map((amount) => ({
+      amount,
+      chargedAt: `${DAY}T18:00:00Z`,
+    }));
+    return { booked, order: { payments } };
+  };
+
+  it("leaves an order whose payments are all booked to settlement", async () => {
+    const w = await world();
+    const { order } = await inTwoCharges(w);
+    const before = await w.books();
+    await (await w.mail("order", { order })).send();
+    const folded = await w.books();
+    expect(folded.purchases).toMatchObject([
+      { orderId: ORDER, statedTotal: 4000n },
+    ]);
+    expect(folded.expenses.map(({ name }) => name).toSorted()).toEqual([
+      "Workshop admission",
+      "Workshop kit",
+    ]);
+    expect(folded.charges).toEqual(before.charges);
+  });
+
   it("links a mail whose items leave the total open and keeps the charge's line", async () => {
     const w = await world();
     const target = await w.charge();
@@ -501,7 +561,6 @@ describe("an order mail whose charge is already booked", () => {
     expect(await w.books()).toEqual(before);
   });
 
-  type World = Awaited<ReturnType<typeof world>>;
   const refusals: [
     string,
     (w: World) => Promise<unknown>,

@@ -102,7 +102,8 @@ const asks = (message: string) =>
  * A mail order fills a booked charge only when review chose it. Read what the
  * chosen charges hold before settlement. The returned step proves each order
  * filled exactly its own, records the undo receipt, and refuses any other
- * booked charge settlement matched by itself.
+ * booked charge settlement matched by itself. A proven set of charges, one for
+ * each payment the order prints, is settlement's own and has its own undo.
  */
 export async function beginMailSettlement(
   tx: Database,
@@ -123,7 +124,7 @@ export async function beginMailSettlement(
       )?.result;
       if (
         (result?.kind === "enriched_bank_purchase" ||
-          result?.kind === "merged_duplicate" ||
+          (result?.kind === "merged_duplicate" && !result.settlementFoldId) ||
           (result?.kind === "noop" &&
             result.reason === "incomplete_order_linked")) &&
         result.purchaseId !== (bookedChargeId ?? targetPurchaseId)
