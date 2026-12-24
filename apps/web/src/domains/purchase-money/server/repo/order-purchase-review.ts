@@ -87,6 +87,7 @@ import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibli
 import { resolveImportSourceOrder } from "~/domains/purchase-money/server/repo/source-claim-family";
 import { sourceObservationIdentityMatches } from "~/domains/purchase-money/server/repo/source-observation-identity";
 import { sourceOrderKey } from "~/domains/purchase-money/server/repo/source-order-key";
+import { purchaseDigestRow } from "~/domains/purchase/server/policy/purchase-points";
 import { loadPurchaseFinancialAggregates } from "~/domains/purchase/server/repo/purchase-financial-aggregates";
 import { purchasePurchaserSql } from "~/domains/purchase/server/repo/purchase-purchaser";
 import { printedAmounts } from "~/domains/retailer-capture/server/policy/printed-order";
@@ -1498,7 +1499,7 @@ export async function reviewOrderTarget(db: Database, given: ReviewOrderInput) {
         : null,
       target: target
         ? {
-            ...target,
+            ...purchaseDigestRow(target),
             statedTotal:
               target.statedTotal === null
                 ? null

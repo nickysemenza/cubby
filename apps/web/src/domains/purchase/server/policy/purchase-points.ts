@@ -44,6 +44,17 @@ export const pointsConflict = (left: Spender, right: Spender): boolean => {
   );
 };
 
+/**
+ * An ordinary merge adds separate bookings into one, but a row holds a single
+ * points payment. Only copies of one numbered order may repeat it.
+ */
+export const mergeWouldDropPoints = (
+  rows: readonly { orderId: string | null; pointsUsed: number | null }[],
+): boolean => {
+  const spent = rows.filter((row) => row.pointsUsed !== null);
+  return spent.length > 1 && spent.some((row) => row.orderId === null);
+};
+
 /** Program and number move together, and only onto a Purchase that has neither. */
 export const carryPoints = (survivor: Points, dead: Points): Partial<Points> =>
   survivor.pointsUsed === null && dead.pointsUsed !== null

@@ -18,7 +18,12 @@ import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { purchase } from "~/server/db/schema";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 
-import { purchaseScaffold, readPurchase, updatePurchase } from "./purchase";
+import {
+  mergePurchases,
+  purchaseScaffold,
+  readPurchase,
+  updatePurchase,
+} from "./purchase";
 
 describe("points used on a Purchase", () => {
   const ctx = withTestDb();
@@ -112,6 +117,23 @@ describe("points used on a Purchase", () => {
         foldChargeInto(tx, returned.id, empty.id, ctx.actor),
       ),
     ).rejects.toThrow(/only one is cancelled/u);
+  });
+
+  it("keeps two points payments apart in an ordinary merge", async () => {
+    const { buy, miles } = await world();
+    const spent = { pointsAccountId: miles.id, pointsUsed: 5_000 };
+    const [kept, other] = [await buy(spent), await buy(spent)];
+    const merge = (sameOrder?: true) =>
+      mergePurchases(
+        ctx.db,
+        { keepId: kept.shortcode, mergeIds: [other.shortcode], sameOrder },
+        ctx.actor,
+      );
+    await expect(merge()).rejects.toThrow(/one points payment/u);
+    await merge(true);
+    expect(await readPurchase(ctx.db, kept.shortcode)).toMatchObject({
+      pointsUsed: 5_000,
+    });
   });
 
   it("hashes a Purchase without points as it did before the columns existed", async () => {

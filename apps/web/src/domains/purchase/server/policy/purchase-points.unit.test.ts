@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   carryPoints,
+  mergeWouldDropPoints,
   pointsConflict,
   purchaseDigestRow,
 } from "./purchase-points";
@@ -46,6 +47,17 @@ describe("purchase points", () => {
     expect(pointsConflict(spent, { ...spent, pointsAccountId: other })).toBe(
       true,
     );
+  });
+
+  it("refuses to add two points payments into one row, but not copies of an order", () => {
+    const row = (orderId: string | null, pointsUsed: number | null) => ({
+      orderId,
+      pointsUsed,
+    });
+    expect(mergeWouldDropPoints([row(null, 5), row(null, 5)])).toBe(true);
+    expect(mergeWouldDropPoints([row("A-1", 5), row(null, 5)])).toBe(true);
+    expect(mergeWouldDropPoints([row("A-1", 5), row("A-1", 5)])).toBe(false);
+    expect(mergeWouldDropPoints([row(null, 5), row(null, null)])).toBe(false);
   });
 
   it("refuses to fold points across a cancellation, either way round", () => {
