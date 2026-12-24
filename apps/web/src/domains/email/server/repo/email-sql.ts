@@ -24,6 +24,7 @@ import { historicalMailImportEnabledSql } from "~/domains/purchase-import/server
 import {
   acceptedOrdersBoundToSql,
   acceptedOrdersForEmailSql,
+  currentMailSourceSql,
 } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { purchaseOwnerMatchesPartySql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -90,7 +91,7 @@ export const emailAcceptedEvidenceSql = (
   purchaseIds?: SQL,
 ): SQL => sql`
  SELECT accepted.id AS "sourceOrderId", p.id AS "purchaseId", accepted.checksum AS "evidenceChecksum",
-   accepted."createdAt" AS "acceptedAt", accepted.checksum IS DISTINCT FROM "Email".checksum AS changed
+   accepted."createdAt" AS "acceptedAt", NOT ${currentMailSourceSql(sql`accepted`, sql`"Email"`)} AS changed
  FROM ${acceptedOrdersForEmailSql(sql`"Email".id`, sql`"Email"."ledgerPartyId"`)} accepted
  JOIN "Purchase" p ON p.id=${includeDeleted ? sql`accepted."acceptedPurchaseId"` : sql`accepted."boundPurchaseId"`} AND ${includeDeleted ? sql`true` : notDeleted("p")}
  LEFT JOIN "VendorAccount" account ON account.id=p."vendorAccountId" AND ${notDeleted("account")}

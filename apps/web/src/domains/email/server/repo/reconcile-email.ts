@@ -1200,7 +1200,7 @@ async function reconcileEmailLocked(
       eventId: null,
       decisionId: null,
       kind: "accepted",
-      changed: obs.checksum !== row.checksum,
+      changed: obs.changed,
       proposedBy: "import",
       acceptedAt: obs.createdAt,
     });

@@ -50,6 +50,7 @@ import type { z } from "zod";
 
 import { completedControlledSearches } from "~/domains/purchase-import/server/repo/controlled-mail-import";
 import { readMailImportSettings } from "~/domains/purchase-import/server/repo/mail-import-settings";
+import { currentMailSourceSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import {
   buildSenderAttributions,
   SENDER_EVIDENCE_PREVIEW_LIMIT,
@@ -471,12 +472,13 @@ async function loadCoverageEvidenceAndCounts(
         v.shortcode AS "purchaseVendorShortcode",
         v.name AS "purchaseVendorName",
         (v.id IS NOT NULL) AS "vendorLive",
-        (accepted.checksum IS NOT DISTINCT FROM e.checksum) AS "checksumMatch"
+        ${currentMailSourceSql(sql`accepted`, sql`e`)} AS "checksumMatch"
       FROM (
         SELECT
           observation."emailId",
           observation."ledgerPartyId",
           observation.checksum,
+          observation."sourceKind",
           coalesce(owner."mergedIntoId", observation."purchaseId") AS "boundPurchaseId"
         FROM "SourceOrderObservation" observation
         LEFT JOIN "Entity" owner
@@ -488,6 +490,7 @@ async function loadCoverageEvidenceAndCounts(
           observation."emailId",
           observation."ledgerPartyId",
           observation.checksum,
+          observation."sourceKind",
           coalesce(owner."mergedIntoId", (reimport.value->>'purchaseId')::uuid) AS "boundPurchaseId"
         FROM "Decision" reimport
         JOIN "SourceOrderObservation" observation

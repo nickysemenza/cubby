@@ -23,11 +23,15 @@ import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { readEmailPurchaseEvidence } from "~/domains/email/server/repo/email-purchase-links";
+import { emailAcceptedEvidenceSql } from "~/domains/email/server/repo/email-sql";
+import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { effectiveExpenseTradeSql } from "~/domains/expense/server/repo/expense-inheritance";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { readMailCoverage } from "~/domains/purchase-import/server/repo/gmail/mail-coverage";
 import { appendOrderEvidence } from "~/domains/purchase-money/server/repo/order-evidence";
+import { readSenderAttributions } from "~/domains/purchase-money/server/repo/sender-attribution-read";
 import { sourceOrderKey } from "~/domains/purchase-money/server/repo/source-order-key";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { controlRun } from "~/domains/run/server/repo/run-control";
@@ -52,6 +56,7 @@ import {
   importSourceClaim,
   inventoryEntry,
   email as emailTable,
+  emailPurchaseLink,
   orderMail,
   orderMailAttachment,
   orderMailEvent,
@@ -2461,10 +2466,56 @@ describe("caller-driven purchase import writes", () => {
       },
     ]);
     const [message] = await getDb(ctx.db)
-      .select({ status: emailTable.status })
+      .select({ id: emailTable.id, status: emailTable.status })
       .from(emailTable)
       .where(eq(emailTable.messageId, mail.messageId));
     expect(message?.status).toBe("completed");
+    // The Email still holds that attachment, so it proves the sender and the
+    // link stands. A replaced attachment does neither.
+    const evidence = async () => {
+      await reconcileEmail(ctx.db, message!.id);
+      const coverage = await readMailCoverage(
+        ctx.db,
+        ctx.actor.userId,
+        async (_db, names) =>
+          names.map(() => ({ status: "missing", id: null, candidates: [] })),
+      );
+      const [computed] = (
+        await getDb(ctx.db).execute<{ changed: boolean }>(
+          sql`SELECT evidence.changed FROM "Email" CROSS JOIN LATERAL (${emailAcceptedEvidenceSql()}) evidence WHERE "Email".id = ${message!.id}`,
+        )
+      ).rows;
+      const [stored] = await getDb(ctx.db)
+        .select({ changed: emailPurchaseLink.changed })
+        .from(emailPurchaseLink)
+        .where(
+          and(
+            eq(emailPurchaseLink.emailId, message!.id),
+            eq(emailPurchaseLink.kind, "accepted"),
+          ),
+        );
+      const proof = [
+        ...(await readSenderAttributions(ctx.db, ["orders@shop.example"])),
+        ...coverage.senderAttributions,
+      ];
+      return {
+        proof: proof.map((sender) => sender.evidenceCount),
+        changed: [computed?.changed, stored?.changed],
+      };
+    };
+    expect(await evidence()).toEqual({
+      proof: [1, 1],
+      changed: [false, false],
+    });
+    await getDb(ctx.db)
+      .update(orderMailAttachment)
+      .set({ checksum: await sha256Hex("another receipt") });
+    expect(await evidence()).toMatchObject({ changed: [true, true] });
+    expect(
+      (await readSenderAttributions(ctx.db, ["orders@shop.example"])).map(
+        (sender) => sender.evidenceCount,
+      ),
+    ).toEqual([0]);
     // The immutable capture keeps the attachment's own checksum under
     // the stored key form Email source identity matches.
     expect(
