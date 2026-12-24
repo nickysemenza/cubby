@@ -340,7 +340,7 @@ export const run: NonNullable<UserConfig["run"]> = {
       "test --project workers --project capability",
       undefined,
       false,
-      [...source, "docs/**", ".agents/**"],
+      [...source, "AGENTS.md", "apps/*/AGENTS.md", "docs/**", ".agents/**"],
     ),
     "vitest-integration": test(
       'test:postgres --shard="${CUBBY_VITEST_SHARD:-1/1}"',
