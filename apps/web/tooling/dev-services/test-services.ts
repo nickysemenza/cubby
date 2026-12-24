@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { signalStatus, spawnToExit } from "cubby/tooling/run";
-import { startPostgres } from "./postgres.ts";
+import { startTemporaryPostgres } from "./postgres.ts";
 
 async function runWithTestServices(
   command: readonly string[],
@@ -50,10 +50,7 @@ async function runWithTestServices(
   process.on("SIGTERM", onTerm);
   let status = 1;
   try {
-    const postgres = await startPostgres(
-      join(directory, "postgres"),
-      "temporary",
-    );
+    const postgres = await startTemporaryPostgres(join(directory, "postgres"));
     stop = postgres.stop;
     if (!interrupted) {
       status = await spawnToExit(executable, args, {
@@ -64,6 +61,9 @@ async function runWithTestServices(
           CUBBY_TEST_DATABASE_URL: postgres.url,
           CUBBY_TEST_DIRECTORY: directory,
           CUBBY_TEST_RUN: run,
+          ...(postgres.preMigratedTemplate
+            ? { CUBBY_TEST_PREMIGRATED_TEMPLATE: postgres.preMigratedTemplate }
+            : {}),
         },
         onSpawn: (child) => {
           group = child.pid;
