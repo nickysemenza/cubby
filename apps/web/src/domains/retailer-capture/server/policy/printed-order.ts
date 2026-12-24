@@ -1115,24 +1115,45 @@ const sameCharge = (left: string, right: string) => {
 };
 
 /**
- * A mail can print an item's option on the line of its name, right above the
- * price: "Garden Bowl LARGE No onion". The claim must be that whole line, and
- * the other reading its opening words. No other line may start with them, and
- * a number in the rest can be a count or another item's size.
+ * The other reading can stop before the end of an item's line. The claim must
+ * be that whole line, right above its price or its count and price, and no
+ * other item's line may start with the words read. They end at a printed bar,
+ * as in "Oat Rings, 12 oz | 9g of Fiber". A mail can also print an option
+ * after the name, "Garden Bowl LARGE No onion". Without a bar, a number in the
+ * rest can be a count or another item's size.
  */
 const isNameOnLine = (
   lines: readonly string[],
-  claimed: string,
+  { title, quantity, amount }: BrowserExtractedOrder["lines"][number],
   read: string,
-  price: number | null,
-) =>
-  read !== "" &&
-  opens(read, claimed) &&
-  !/\d/u.test(claimed.slice(read.length)) &&
-  lines.map(tokens).every((line) => line === claimed || !opens(read, line)) &&
-  blocksAbove(lines, price).some(
-    ({ first, block }) => first === claimed && block.length === 1,
+  mailed: boolean,
+) => {
+  const claimed = tokens(title);
+  const count = `${quantity ?? 1}`;
+  // A table repeats the line with its count and price.
+  const isOwn = (line: string) =>
+    tokens(line) === claimed ||
+    (tokens(line).startsWith(`${claimed} ${count} `) &&
+      !/\p{L}/u.test(tokens(line).slice(claimed.length)) &&
+      printedAmounts(line).has(toCents(amount ?? Number.NaN)));
+  return (
+    read !== "" &&
+    opens(read, claimed) &&
+    lines.every((line) => isOwn(line) || !opens(read, tokens(line))) &&
+    blocksAbove(lines, amount).some(
+      ({ line, first, block: [, ...between] }) =>
+        first === claimed &&
+        between.every((row) => row === count) &&
+        (line
+          .split("|")
+          .some(
+            (_, at, parts) =>
+              at > 0 && tokens(parts.slice(0, at).join("|")) === read,
+          ) ||
+          (mailed && !/\d/u.test(claimed.slice(read.length)))),
+    )
   );
+};
 
 type Payment = BrowserExtractedOrder["payments"][number];
 const endingsOf = ({ label, cardLastFour }: Payment) => [
@@ -1202,13 +1223,15 @@ export function checkReadingsAgree(
   const parts: [string, (left: Line, right: Line) => boolean][] = [
     [
       "title",
-      ({ title, amount }, right) =>
-        sameTitle(lines, title, right.title) ||
+      (left, right) =>
+        sameTitle(lines, left.title, right.title) ||
         (lone &&
-          sameBlock(lines, [title, right.title].map(tokens), amount) !==
-            undefined) ||
-        (mailed &&
-          isNameOnLine(lines, tokens(title), tokens(right.title), amount)),
+          sameBlock(
+            lines,
+            [left.title, right.title].map(tokens),
+            left.amount,
+          ) !== undefined) ||
+        isNameOnLine(lines, left, tokens(right.title), mailed),
     ],
     ["count", (left, right) => count(left) === count(right)],
     ["unit", (left, right) => unit(left.unit) === unit(right.unit)],

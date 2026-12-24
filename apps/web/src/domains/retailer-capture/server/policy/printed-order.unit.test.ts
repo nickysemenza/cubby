@@ -688,6 +688,82 @@ describe("an item's option on the line of its name", () => {
   it("refuses it on a store's page", () => {
     expect(() => agree(reading(BOWL), short, MAIL, false)).toThrow(refused);
   });
+
+  describe("after a printed bar", () => {
+    const OATS = "Oat Rings, 12 oz | 9g of Fiber; Vegan | 12 oz";
+    const PAGE = MAIL.replace(`${BOWL}\n$12.00`, `${OATS}\n1\n$12.00`);
+    const ROW = `${OATS} 1 $12.00`;
+    const cut = reading("Oat Rings, 12 oz");
+
+    it.each([
+      ["with its count under it", PAGE],
+      ["right above its price", PAGE.replace(`${OATS}\n1`, OATS)],
+      ["that a table repeats", `${PAGE}\n${ROW}`],
+    ])("takes the whole line %s", (_where, text) => {
+      for (const mailed of [true, false]) {
+        expect(() => agree(reading(OATS), cut, text, mailed)).not.toThrow();
+        const later = reading("Oat Rings, 12 oz | 9g of Fiber; Vegan");
+        expect(() => agree(reading(OATS), later, text, mailed)).not.toThrow();
+      }
+    });
+
+    it.each<[string, BrowserExtractedOrder, BrowserExtractedOrder, string?]>([
+      ["a claim that stops at the bar", cut, reading(OATS)],
+      ["a reading that stops before the bar", reading(OATS), reading("Oat")],
+      ["only what follows the bar", reading(OATS), reading("9g of Fiber")],
+      ["the other item", reading(OATS), reading(SIDE)],
+      ["the words for the other item", reading(SIDE), cut],
+      [
+        "another item with the same words before its bar",
+        reading(OATS),
+        cut,
+        `${PAGE}\nOat Rings, 12 oz | Honey\n1\n$12.00`,
+      ],
+      [
+        "another item named by those words",
+        reading(OATS),
+        cut,
+        `${PAGE}\nOat Rings, 12 oz\n1\n$12.00`,
+      ],
+      ...[
+        `${OATS} 24`,
+        `${ROW} Large`,
+        `${OATS} 2 $12.00`,
+        `${OATS} 1 $9.00`,
+      ].map(
+        (
+          line,
+        ): [string, BrowserExtractedOrder, BrowserExtractedOrder, string] => [
+          `another item on the line "${line}"`,
+          reading(OATS),
+          cut,
+          `${PAGE}\n${line}`,
+        ],
+      ),
+      ["another price", reading(OATS), cut, PAGE.replace("$12", "$11")],
+      [
+        "another count",
+        reading(OATS),
+        cut,
+        PAGE.replace("\n1\n$12", "\n3\n$12"),
+      ],
+      [
+        "another line above the price",
+        reading(OATS),
+        cut,
+        PAGE.replace("\n1\n$12", "\nExtra honey\n$12"),
+      ],
+      [
+        "a line without a bar",
+        reading("Oat Rings, 12 oz with 9g of Fiber"),
+        cut,
+        PAGE.replace(OATS, "Oat Rings, 12 oz with 9g of Fiber"),
+      ],
+    ])("refuses %s", (_what, claimed, read, text = PAGE) => {
+      for (const mailed of [true, false])
+        expect(() => agree(claimed, read, text, mailed)).toThrow(refused);
+    });
+  });
 });
 
 describe("a mail's own total", () => {
