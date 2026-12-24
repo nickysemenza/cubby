@@ -1,4 +1,7 @@
 import {
+  differingGroupFactKeys,
+  formatGroupMemberDiff,
+  productGroupFactKey,
   productGroupFoldKind,
   type ProductGroupFacts,
 } from "@cubby/schemas/product-group";
@@ -80,9 +83,17 @@ export function foldSearchResultGroups(
     if (slot.siblings.length === 0) continue;
     const leader = out[slot.index];
     if (!leader) continue;
+    const differing = differingGroupFactKeys(slot.factsList);
+    const siblings = slot.siblings.map((sibling, i) => {
+      const facts = slot.factsList[i + 1] ?? {};
+      const summary =
+        formatGroupMemberDiff(facts, differing) ??
+        formatGroupMemberDiff(facts, productGroupFactKey.options);
+      return summary ? { ...sibling, factSummary: summary } : sibling;
+    });
     out[slot.index] = {
       ...leader,
-      foldedSiblings: slot.siblings,
+      foldedSiblings: siblings,
       foldedKind: productGroupFoldKind(slot.factsList),
     };
   }

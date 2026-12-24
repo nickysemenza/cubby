@@ -306,11 +306,20 @@ export function ProductGroupSection({
   const isEmpty = members.length < 2;
   useSectionEmpty(isEmpty);
 
-  const factKeys = useMemo(
-    () => differingGroupFactKeys(members.map(({ facts }) => facts)),
-    [members],
+  const differingFacts = useMemo(
+    () =>
+      groupQuery.data?.differingFacts ??
+      differingGroupFactKeys(members.map(({ facts }) => facts)).map((key) => ({
+        key,
+        label: PRODUCT_GROUP_FACT_LABELS[key],
+      })),
+    [groupQuery.data?.differingFacts, members],
   );
-  const title = useMemo(() => productGroupTitle(factKeys), [factKeys]);
+  const factKeys = useMemo(
+    () => differingFacts.map((fact) => fact.key),
+    [differingFacts],
+  );
+  const title = groupQuery.data?.title ?? productGroupTitle(factKeys);
   const showUnitPrice = useMemo(
     () => members.some(({ unitPrice }) => unitPrice !== null),
     [members],
@@ -331,8 +340,8 @@ export function ProductGroupSection({
         variables.correction.productId === productId
       ) {
         queryClient.setQueryData(key, {
+          ...updated,
           productId,
-          members: updated.members,
         });
       } else if (variables.correction.kind === "not_with") {
         queryClient.setQueryData<ProductGroupOut>(key, (current) => {
@@ -340,9 +349,18 @@ export function ProductGroupSection({
           const remaining = current.members.filter(
             (member) => member.id !== variables.id,
           );
+          const nextMembers = remaining.length < 2 ? [] : remaining;
+          const nextKeys = differingGroupFactKeys(
+            nextMembers.map(({ facts }) => facts),
+          );
           return {
             productId: current.productId,
-            members: remaining.length < 2 ? [] : remaining,
+            title: productGroupTitle(nextKeys),
+            differingFacts: nextKeys.map((factKey) => ({
+              key: factKey,
+              label: PRODUCT_GROUP_FACT_LABELS[factKey],
+            })),
+            members: nextMembers,
           };
         });
       }

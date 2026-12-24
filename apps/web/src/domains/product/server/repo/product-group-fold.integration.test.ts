@@ -537,6 +537,8 @@ describe("product list server-side group folding", () => {
 
     // 1. Product detail group read returns empty
     const detail = await readProductGroup(ctx.db, first.id);
+    expect(detail.title).toBe("Versions");
+    expect(detail.differingFacts).toEqual([]);
     expect(detail.members).toEqual([]);
 
     // 2. Folded list stays flat for system-brand Products

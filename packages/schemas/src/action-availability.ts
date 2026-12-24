@@ -54,6 +54,12 @@ export const actionAvailabilityRules = {
       reason: "Link a Product to receive this line into inventory.",
     },
   },
+  groupWithProduct: {
+    requires: {
+      path: "brandId",
+      reason: "Set a brand in Edit before grouping this product.",
+    },
+  },
 } as const satisfies Readonly<Record<string, ActionAvailabilityRule>>;
 
 export const actionAvailabilityRuleFor = (

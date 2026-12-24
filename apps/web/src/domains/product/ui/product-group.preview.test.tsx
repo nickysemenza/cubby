@@ -181,7 +181,15 @@ it("renders Product Sizes table cleanly", async () => {
   harness = createEditorBrowserTestHarness();
   restoreDispatch = overrideOperationDispatch(async (operation) => {
     if (operation === "product.group") {
-      return { ok: true, data: { productId: oil32Id, members: groupMembers } };
+      return {
+        ok: true,
+        data: {
+          productId: oil32Id,
+          title: "Sizes",
+          differingFacts: [{ key: "amount", label: "Amount" }],
+          members: groupMembers,
+        },
+      };
     }
     throw new Error(`Unexpected operation ${operation}`);
   });

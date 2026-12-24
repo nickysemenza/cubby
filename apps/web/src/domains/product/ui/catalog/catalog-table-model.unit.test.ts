@@ -1,6 +1,7 @@
-import type {
-  CatalogRowOut,
-  CatalogTableSectionOut,
+import {
+  finalizeCatalogTableSection,
+  type CatalogTableSectionOut,
+  type RawCatalogRow,
 } from "@cubby/schemas/catalog-table";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
@@ -19,8 +20,8 @@ import {
 
 function makeRow(
   seed: string,
-  overrides: Partial<CatalogRowOut> & Pick<CatalogRowOut, "name">,
-): CatalogRowOut {
+  overrides: Partial<RawCatalogRow> & Pick<RawCatalogRow, "name">,
+): RawCatalogRow {
   return {
     id: testShortcode("product", seed),
     brand: "Cedar",
@@ -44,7 +45,7 @@ function rowIds(
   );
 }
 
-const sampleTable: CatalogTableSectionOut = {
+const sampleTable: CatalogTableSectionOut = finalizeCatalogTableSection({
   id: "fasteners",
   title: "Machine screws",
   specColumns: [
@@ -102,14 +103,14 @@ const sampleTable: CatalogTableSectionOut = {
       },
     }),
   ],
-};
+});
 
 function makeTableWithRows(
   count: number,
-  buildSpec: (index: number) => CatalogRowOut["specs"],
+  buildSpec: (index: number) => RawCatalogRow["specs"],
   specColumns: CatalogTableSectionOut["specColumns"],
 ): CatalogTableSectionOut {
-  return {
+  return finalizeCatalogTableSection({
     id: `tbl-${count}`,
     title: "Synthetic parts",
     specColumns,
@@ -120,7 +121,7 @@ function makeTableWithRows(
         specs: buildSpec(index),
       }),
     ),
-  };
+  });
 }
 
 describe("catalog-table-model", () => {
@@ -221,7 +222,7 @@ describe("catalog-table-model", () => {
 
   describe("repeated-size rule", () => {
     it("hides Size when a column repeats Size on every row that has Size", () => {
-      const table: CatalogTableSectionOut = {
+      const table: CatalogTableSectionOut = finalizeCatalogTableSection({
         id: "fittings",
         title: "Press fittings",
         specColumns: [
@@ -254,7 +255,7 @@ describe("catalog-table-model", () => {
             },
           }),
         ],
-      };
+      });
 
       const resolved = resolveCatalogColumns(table);
       expect(resolved.showSizeColumn).toBe(false);
@@ -265,7 +266,7 @@ describe("catalog-table-model", () => {
     });
 
     it("keeps Size and drops a repeating column when Size has extra values the column omits", () => {
-      const table: CatalogTableSectionOut = {
+      const table: CatalogTableSectionOut = finalizeCatalogTableSection({
         id: "partial",
         title: "Pipe parts",
         specColumns: [
@@ -290,7 +291,7 @@ describe("catalog-table-model", () => {
             },
           }),
         ],
-      };
+      });
 
       const resolved = resolveCatalogColumns(table);
       expect(resolved.showSizeColumn).toBe(true);
@@ -308,7 +309,7 @@ describe("catalog-table-model", () => {
     });
 
     it("drops generic Size when the table has its own size column or no row has a size", () => {
-      const own: CatalogTableSectionOut = {
+      const own: CatalogTableSectionOut = finalizeCatalogTableSection({
         id: "shoes",
         title: "Shoes",
         specColumns: [
@@ -326,7 +327,7 @@ describe("catalog-table-model", () => {
             specs: { size: { text: "9", sortValue: null } },
           }),
         ],
-      };
+      });
       expect(resolveCatalogColumns(own)).toEqual({
         showSizeColumn: false,
         specColumns: own.specColumns,
@@ -339,16 +340,19 @@ describe("catalog-table-model", () => {
         ).entries.map((entry) => entry.kind === "row" && entry.row.name),
       ).toEqual(["Runner 9", "Runner 10.5"]);
       expect(
-        resolveCatalogColumns({
-          ...own,
-          specColumns: [],
-          rows: own.rows.map((row) => ({ ...row, size: null })),
-        }).showSizeColumn,
+        resolveCatalogColumns(
+          finalizeCatalogTableSection({
+            id: own.id,
+            title: own.title,
+            specColumns: [],
+            rows: own.rows.map((row) => ({ ...row, size: null })),
+          }),
+        ).showSizeColumn,
       ).toBe(false);
     });
 
     it("keeps at most one column when two columns both repeat Size", () => {
-      const table: CatalogTableSectionOut = {
+      const table: CatalogTableSectionOut = finalizeCatalogTableSection({
         id: "double",
         title: "Tubes",
         specColumns: [
@@ -365,7 +369,7 @@ describe("catalog-table-model", () => {
             },
           }),
         ],
-      };
+      });
 
       const resolved = resolveCatalogColumns(table);
       expect(resolved.showSizeColumn).toBe(false);
@@ -464,12 +468,12 @@ describe("catalog-table-model", () => {
   });
 
   it("hides the Other heading only when Other is the sole table", () => {
-    const otherSection: CatalogTableSectionOut = {
+    const otherSection: CatalogTableSectionOut = finalizeCatalogTableSection({
       id: "other",
       title: "Other",
       specColumns: [],
       rows: [sampleTable.rows[0]!],
-    };
+    });
     expect(shouldHideCatalogTableHeading([otherSection], otherSection)).toBe(
       true,
     );

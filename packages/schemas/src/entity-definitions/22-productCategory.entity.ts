@@ -185,7 +185,6 @@ const { definition, readSchemas } = defineEntityModel({
           id: "catalog",
           title: null,
           group: "standalone",
-          surfaces: ["web"],
         },
         {
           kind: "fields",

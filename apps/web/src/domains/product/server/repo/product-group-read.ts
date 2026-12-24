@@ -5,7 +5,10 @@ import {
   type ProductId,
 } from "@cubby/schemas/identifiers";
 import {
+  differingGroupFactKeys,
+  PRODUCT_GROUP_FACT_LABELS,
   productGroupFacts,
+  productGroupTitle,
   type ProductGroupOut,
 } from "@cubby/schemas/product-group";
 import { sql } from "drizzle-orm";
@@ -59,8 +62,21 @@ export async function readProductGroup(
   const own = parsedMembers.find((member) => member.id === id);
   if (!own) throw createAppError("PRODUCT_NOT_FOUND", "Product not found");
   if (parsedMembers.length < 2)
-    return { productId: own.shortcode, members: [] };
+    return {
+      productId: own.shortcode,
+      title: "Versions",
+      differingFacts: [],
+      members: [],
+    };
   const members = sortProductGroupMembers(parsedMembers);
+  const differingKeys = differingGroupFactKeys(
+    members.map((member) => member.facts),
+  );
+  const title = productGroupTitle(differingKeys);
+  const differingFacts = differingKeys.map((key) => ({
+    key,
+    label: PRODUCT_GROUP_FACT_LABELS[key],
+  }));
 
   const ids = members.map((member) => member.id);
   const [covers, quantities, lastPaid] = await Promise.all([
@@ -76,6 +92,8 @@ export async function readProductGroup(
   );
   return {
     productId: own.shortcode,
+    title,
+    differingFacts,
     members: members.map(({ id, shortcode, name, facts }) => ({
       id: shortcode,
       name,

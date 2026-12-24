@@ -1,8 +1,10 @@
-import type {
-  CatalogHomeCategory,
-  CatalogRowOut,
-  ProductCatalogHomeOut,
-  ProductCatalogOut,
+import {
+  finalizeCatalogTableSection,
+  type CatalogHomeCategory,
+  type CatalogRowOut,
+  type ProductCatalogHomeOut,
+  type ProductCatalogOut,
+  type RawCatalogRow,
 } from "@cubby/schemas/catalog-table";
 import { testShortcode } from "@cubby/schemas/testing";
 import { render, screen, waitFor, within } from "@testing-library/react";
@@ -74,9 +76,9 @@ const PRD_NIPPLE_2 = testShortcode("product", "nipple-tq-3");
 const VEN_ALDER = testShortcode("vendor", "ven-alder");
 
 function makeCatalogRow(
-  id: CatalogRowOut["id"],
-  overrides: Partial<CatalogRowOut> & Pick<CatalogRowOut, "name">,
-): CatalogRowOut {
+  id: RawCatalogRow["id"],
+  overrides: Partial<RawCatalogRow> & Pick<RawCatalogRow, "name">,
+): RawCatalogRow {
   return {
     id,
     brand: "Alder Brass",
@@ -97,7 +99,7 @@ const FITTINGS_CATALOG: ProductCatalogOut = {
   categoryName: "Copper fittings",
   productCount: 10,
   tables: [
-    {
+    finalizeCatalogTableSection({
       id: "t-0-copper-press-fittings",
       title: "Copper press fittings",
       specColumns: [
@@ -214,8 +216,8 @@ const FITTINGS_CATALOG: ProductCatalogOut = {
           },
         }),
       ],
-    },
-    {
+    }),
+    finalizeCatalogTableSection({
       id: "t-1-galvanized-nipples",
       title: "Galvanized pipe nipples",
       specColumns: [
@@ -241,7 +243,7 @@ const FITTINGS_CATALOG: ProductCatalogOut = {
           specs: { length: { text: "3 in.", sortValue: 3 } },
         }),
       ],
-    },
+    }),
   ],
 };
 
@@ -372,12 +374,12 @@ const PLAIN_OTHER_CATALOG: ProductCatalogOut = {
   categoryName: "Unorganized hardware",
   productCount: 2,
   tables: [
-    {
+    finalizeCatalogTableSection({
       id: "other",
       title: "Other",
       specColumns: [],
       rows: FITTINGS_CATALOG.tables[1]!.rows,
-    },
+    }),
   ],
 };
 

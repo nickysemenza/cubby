@@ -126,9 +126,18 @@ const productGroupMember = z.object({
     .nullable(),
 });
 
+const productGroupTitleSchema = z.enum(["Sizes", "Versions"]);
+
+const productGroupDifferingFactSchema = z.object({
+  key: productGroupFactKey,
+  label: z.string(),
+});
+
 /** `members` is empty for an ungrouped Product; otherwise it includes it. */
 export const productGroupOut = z.object({
   productId: productShortcode,
+  title: productGroupTitleSchema,
+  differingFacts: z.array(productGroupDifferingFactSchema),
   members: z.array(productGroupMember),
 });
 export type ProductGroupOut = z.infer<typeof productGroupOut>;

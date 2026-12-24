@@ -206,6 +206,8 @@ describe("catalog tables", () => {
       "Wood screws",
       "Other",
     ]);
+    expect(catalog.tables[0]!.showSizeColumn).toBe(false);
+    expect(catalog.tables[0]!.filterColumns).toEqual([]);
     expect(catalog.tables[0]!.specColumns.map((c) => c.key)).toEqual([
       "thread",
       "length",
@@ -217,8 +219,8 @@ describe("catalog tables", () => {
       lastPriceDate: "2026-11-01",
       onHandUnits: 40,
       specs: {
-        thread: { text: "#8-32", sortValue: null },
-        length: { text: "1 in", sortValue: 25.4 },
+        thread: { text: "#8-32", sortValue: null, filterOption: null },
+        length: { text: "1 in", sortValue: 25.4, filterOption: null },
       },
     });
     expect(catalog.tables[2]!.rows.map((r) => r.id)).toEqual([odd.shortcode]);

@@ -236,7 +236,10 @@ describe("product groups", () => {
         productId: small.id,
       }),
     ).rejects.toThrow(/no brand/u);
-    expect((await readProductGroup(ctx.db, small.id)).members).toHaveLength(3);
+    const group = await readProductGroup(ctx.db, small.id);
+    expect(group.title).toBe("Sizes");
+    expect(group.differingFacts).toEqual([{ key: "amount", label: "Amount" }]);
+    expect(group.members).toHaveLength(3);
   });
 
   it("never groups the system brand's Products or listings that state no difference", async () => {

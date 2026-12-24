@@ -120,7 +120,7 @@ function CatalogTableBlock({
   const [sort, setSort] = useState<CatalogSortState | null>(null);
 
   const { showSizeColumn, specColumns } = resolveCatalogColumns(table);
-  const filterColumns = collectSpecFilterColumns(table, specColumns);
+  const filterColumns = collectSpecFilterColumns(table);
   const activeFilterCount = countActiveFilters(filters);
   const processed = filterAndSortCatalogTable(table, filters, sort);
 

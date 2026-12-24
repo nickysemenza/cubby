@@ -6,13 +6,14 @@
 import {
   catalogCellsSchema,
   catalogTableColumnSchema,
+  finalizeCatalogTableSection,
   type CatalogCells,
   type CatalogHomeCategory,
-  type CatalogRowOut,
   type CatalogTableSectionOut,
   type CatalogUndoCategorySkip,
   type ProductCatalogHomeOut,
   type ProductCatalogOut,
+  type RawCatalogRow,
 } from "@cubby/schemas/catalog-table";
 import type { ActorContext } from "@cubby/schemas/context";
 import {
@@ -651,10 +652,13 @@ export async function readProductCatalog(
       }
     }
     units.sort((a, b) => cmp(a.label, b.label) || a.tie.localeCompare(b.tie));
-    const outRows: CatalogRowOut[] = units.flatMap(({ group, members }) =>
+    const outRows: RawCatalogRow[] = units.flatMap(({ group, members }) =>
       members.map((m) => {
         const paidInfo = lastPaid.get(m.shortcode);
-        const specs: CatalogRowOut["specs"] = {};
+        const specs: Record<
+          string,
+          { text: string | null; sortValue: number | null }
+        > = {};
         for (const col of specColumns) {
           const text = cellText(m, col.key);
           specs[col.key] = {
@@ -677,7 +681,12 @@ export async function readProductCatalog(
         };
       }),
     );
-    return { id, title, specColumns, rows: outRows };
+    return finalizeCatalogTableSection({
+      id,
+      title,
+      specColumns,
+      rows: outRows,
+    });
   };
 
   const sections = tables.flatMap((t) => {
