@@ -316,7 +316,7 @@ const discoveryCursor = z.object({
   /** When the last newest-first pass over stored mail began. */
   mailPassAt: z.string().nullable().default(null),
   /** Looking for stored mail used up the last page. */
-  phaseFirst: z.boolean().optional(),
+  phaseFirst: z.boolean().default(false),
   watermarkAt: z.string().nullable().default(null),
   fullVerification: z.boolean().default(false),
 });
@@ -338,6 +338,7 @@ const startPhase = (
   deferredMail,
   sweepStartedAt: sweep?.sweepStartedAt ?? null,
   mailPassAt: sweep?.mailPassAt ?? null,
+  phaseFirst: false,
   watermarkAt: sweep?.watermarkAt ?? null,
   fullVerification: sweep?.fullVerification ?? false,
 });
@@ -591,7 +592,7 @@ export async function discoverPurchases(
       if (Date.now() >= claim.deadline.getTime())
         return page({ ...cursor, phaseFirst: true });
     }
-    cursor = { ...cursor, phaseFirst: undefined };
+    cursor = { ...cursor, phaseFirst: false };
     switch (cursor.phase) {
       case "pending_emails":
       case "unsettled_emails": {
@@ -617,6 +618,7 @@ export async function discoverPurchases(
           retained: mail.resume,
           capacityWaits: 0,
           deferredMail: false,
+          phaseFirst: false,
           ...sweep,
         };
         if (mail.capacityReached) {

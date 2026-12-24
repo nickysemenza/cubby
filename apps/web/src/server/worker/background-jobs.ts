@@ -352,13 +352,16 @@ const log = createLogger("background-jobs");
  * leaves Email ready for Mail import, so it need not wait for the next cron
  * tick. A chain already running absorbs the wake (`CronGateDO` slot check).
  */
-export async function wakePurchaseDiscovery(reason: string): Promise<void> {
+export async function wakePurchaseDiscovery(reason: string, delaySeconds = 0) {
   try {
-    await enqueueBackgroundJob({
-      version: BACKGROUND_JOB_MESSAGE_VERSION,
-      kind: "scheduled_job",
-      jobKey: "purchase-discovery",
-    });
+    await enqueueBackgroundJob(
+      {
+        version: BACKGROUND_JOB_MESSAGE_VERSION,
+        kind: "scheduled_job",
+        jobKey: "purchase-discovery",
+      },
+      { delaySeconds },
+    );
   } catch (error) {
     log.warn("purchase_discovery_wake_failed", {
       reason,

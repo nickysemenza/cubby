@@ -2917,9 +2917,15 @@ describe("newest-first pending admission", () => {
   const sweepPage = (
     cursor: Parameters<typeof discoverPurchases>[1],
     deadline = new Date(Date.now() + 25_000),
+    sent: { body: unknown; delaySeconds?: number }[] = [],
   ) =>
     withCfEnv(
       fromPartial<Env>({
+        BACKGROUND_QUEUE: {
+          sendBatch: async (batch: Iterable<(typeof sent)[number]>) => {
+            sent.push(...batch);
+          },
+        },
         GOOGLE_CLIENT_ID: "synthetic-google-id",
         GOOGLE_CLIENT_SECRET: "synthetic-google-secret",
       }),
@@ -2977,7 +2983,8 @@ describe("newest-first pending admission", () => {
         const mails = await pendingMail(party, 3);
         await missingOriginal(mails[1]!.id);
         const at = phase && { phase, sweepStartedAt };
-        const page = await sweepPage(at);
+        const sent: { body: unknown; delaySeconds?: number }[] = [];
+        const page = await sweepPage(at, undefined, sent);
         expect((await importRuns()).flatMap((row) => row.sources)).toEqual(
           expect.arrayContaining([mails[0]!.id, mails[2]!.id]),
         );
@@ -2991,7 +2998,18 @@ describe("newest-first pending admission", () => {
             eq(emailTable.id, emailRetrievalFailure.emailId),
           );
         expect(await failures).toEqual([{ messageId: "synthetic-pending-2" }]);
-        expect((await sweepPage(at)).itemError).toBeUndefined();
+        const wake = expect.objectContaining({
+          body: expect.objectContaining({ jobKey: "purchase-discovery" }),
+        });
+        expect(sent).toContainEqual({
+          body: expect.objectContaining({ jobKey: "purchase-discovery" }),
+          delaySeconds: 3600,
+        });
+        sent.length = 0;
+        expect(
+          (await sweepPage(at, undefined, sent)).itemError,
+        ).toBeUndefined();
+        expect(sent).not.toContainEqual(wake);
 
         // An hour later it is tried again, and a restored original imports.
         await getDb(ctx.db)

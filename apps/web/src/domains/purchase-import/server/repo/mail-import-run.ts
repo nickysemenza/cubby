@@ -160,6 +160,7 @@ import { findPgError } from "~/server/errors/db-errors";
 import { WorkDeferredError } from "~/server/errors/work-errors";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { wakePurchaseDiscovery } from "~/server/worker/background-jobs";
 
 type PassDeadline = { deadline: number | Date };
 type PassPageTransaction = <T>(
@@ -2237,6 +2238,9 @@ async function orderKeyAdmission<
     const originals = await readableOriginals(db, rows, errors);
     for (const { id } of rows)
       if (!originals.some((mail) => mail.id === id)) unreadable.add(id);
+    // When a first failure's hold ends. After a longer one, the next sweep retries.
+    if (unreadable.size)
+      await wakePurchaseDiscovery("unreadable_original", 60 * 60);
     for (const [id, keys] of await transaction((tx) =>
       readEmailMailKeysForMails(tx, originals),
     ))
