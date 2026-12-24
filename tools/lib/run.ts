@@ -74,10 +74,15 @@ export function runSyncChecked(
   program: string,
   args: readonly string[],
   cwd: string,
+  env?: NodeJS.ProcessEnv,
 ): void {
   process.stdout.write(`$ ${program} ${args.join(" ")}\n`);
   const started = performance.now();
-  const result = spawnSync(program, args, { cwd, stdio: "inherit" });
+  const result = spawnSync(program, args, {
+    cwd,
+    stdio: "inherit",
+    ...(env ? { env } : {}),
+  });
   if (result.error) throw result.error;
   if (result.status !== 0)
     throw new Error(`${program} exited with status ${result.status}`);
