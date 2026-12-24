@@ -846,7 +846,7 @@ function linkCommands(
     confirm: replaces
       ? `Link this Email to ${link.purchaseId}? This replaces its link to ${replaces}.`
       : isAsked
-        ? `Link this Email to ${link.purchaseId}? Cubby reads it again and adds its items to that charge. The amount and date stay. If the Email's total isn't clear, or the charge was edited, Cubby only links it.`
+        ? `Link this Email to ${link.purchaseId}? Cubby reads it again and adds its items to that charge. The amount and date stay. If the Email's total isn't clear, or the charge was edited or paid only a part, Cubby only links it.`
         : null,
     request: request("linked"),
   };

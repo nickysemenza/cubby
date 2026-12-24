@@ -58,7 +58,6 @@ import {
 } from "~/domains/retailer-capture/server/policy/printed-order";
 import { releaseHold } from "~/domains/retailer-capture/server/repo/held-receipts";
 import { repairWritesEnabled } from "~/domains/retailer-capture/server/repo/itemization-switch";
-import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -116,7 +115,7 @@ export async function mailFillsBooked(
 
 /**
  * The booked charges to ask a member about: each of the mail's proven Vendor,
- * near its day, for an amount it prints, that they did not decide on yet. An
+ * within 14 days, for an amount it prints, that they did not decide on yet. An
  * answer only links, so also a charge that someone edited, which no order
  * fills. The fill still needs `mailFillsBooked`.
  */
@@ -145,15 +144,15 @@ export async function chargesToOffer(
     .select({ id: decided.purchaseId })
     .from(decided)
     .where(and(eq(decided.active, true), eq(decided.authority, "member")));
-  const day = householdLocalDate(found.receivedAt);
   const fits = await Promise.all(
-    charges.flatMap(({ amount, id }) =>
-      amount && printed.has(Math.round(amount * 100))
+    charges.flatMap(({ amount, date, id }) =>
+      amount && date && printed.has(Math.round(amount * 100))
         ? fittingCharge(tx, {
             mail: original,
             vendorId,
             code: id,
-            date: day,
+            // Import asks about each of these, so offer each, whatever its day.
+            date,
             totalMinor: moneyToMinor(amount),
             orderId: null,
             memberChose: true,

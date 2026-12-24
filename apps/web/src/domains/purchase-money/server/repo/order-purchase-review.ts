@@ -48,6 +48,7 @@ import {
   RETAINED_MAIL_PROVIDERS,
   type RetainedMail,
 } from "~/domains/mail/server/repo/retained-mail";
+import { readCompleteMail } from "~/domains/purchase-import/server/repo/gmail/read-content";
 import { printedOrderDate } from "~/domains/purchase-money/server/policy/order-booking";
 import {
   explicitReceiptTarget,
@@ -55,6 +56,7 @@ import {
   RECEIPT_DAYS,
   resolvePurchaseOwner,
 } from "~/domains/purchase-money/server/policy/order-identity";
+import { sumMinor } from "~/domains/purchase-money/server/policy/order-match";
 import {
   acceptedOrders,
   acceptedOrdersBoundTo,
@@ -85,6 +87,7 @@ import { resolveImportSourceOrder } from "~/domains/purchase-money/server/repo/s
 import { sourceObservationIdentityMatches } from "~/domains/purchase-money/server/repo/source-observation-identity";
 import { sourceOrderKey } from "~/domains/purchase-money/server/repo/source-order-key";
 import { purchasePurchaserSql } from "~/domains/purchase/server/repo/purchase-purchaser";
+import { printedAmounts } from "~/domains/retailer-capture/server/policy/printed-order";
 import {
   householdLocalDate,
   plainDateDaysBetween,
@@ -841,6 +844,54 @@ async function assertExistingOrdersReviewed(
 }
 
 /**
+ * A booked charge that paid a part of this order would count twice beside it.
+ * So ask about each one near the order for an amount below the total that the
+ * mail prints or Pi read as a payment. Settlement pairs the charges itself only
+ * when every payment has one and they make the total.
+ */
+async function assertNoPartBooked(
+  db: Database,
+  { mail, vendorId, candidate: order, distinctFrom }: ReviewOrderInput,
+) {
+  if (!mail || order.currency !== "USD" || order.printedGrandTotal === null)
+    return null;
+  const totalMinor = moneyToMinor(order.printedGrandTotal);
+  const paid = order.payments.map(({ amount }) => moneyToMinor(amount ?? 0));
+  const { text } = readCompleteMail(mail.content);
+  const said = new Set([...Array.from(printedAmounts(text), BigInt), ...paid]);
+  const near = await readOrderReviewCandidates(
+    db,
+    { ...mail, vendorId },
+    {
+      receipt: order.orderedAt
+        ? {
+            date: printedOrderDate(order.orderedAt),
+            totalMinor,
+            orderId: null,
+            cited: false,
+            lineAmountsMinor: [],
+          }
+        : null,
+    },
+  );
+  const parts = near.flatMap(({ id, basis, amount }) => {
+    const minor = moneyToMinor(amount ?? 0);
+    const isPart = minor > 0n && minor < totalMinor && said.has(minor);
+    return basis === "statement_lump" && isPart && !distinctFrom.includes(id)
+      ? [{ id, minor }]
+      : [];
+  });
+  const isSet =
+    sumMinor(paid) === totalMinor &&
+    paid.every((amount) => parts.some(({ minor }) => minor === amount));
+  if (!parts.length || isSet) return null;
+  throw createAppError(
+    "ORDER_IDENTITY_CANDIDATE",
+    `This Email's total is higher than the booked charge of ${parts.map(({ id }) => id).join(", ")}, but it also names that amount, so the charge may have paid part of this order. Nothing was imported. Leave the Email unresolved as missing_evidence. Cubby then asks the member about the charge if they can answer. Do not target it.`,
+  );
+}
+
+/**
  * A statement booking the order fills without a question: an unnumbered
  * Purchase of this member, or of nobody known, within the receipt window, paid
  * by one whole posted charge of the order's total, that no member edited or
@@ -1396,7 +1447,9 @@ export async function reviewOrderTarget(db: Database, given: ReviewOrderInput) {
     );
   const fill = target
     ? null
-    : (named ?? (await assertExistingOrdersReviewed(db, input)));
+    : (named ??
+      (await assertExistingOrdersReviewed(db, input)) ??
+      (await assertNoPartBooked(db, input)));
   const original =
     input.phase === "commit" && retained
       ? await restoreOrderOriginal(
