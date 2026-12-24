@@ -601,46 +601,125 @@ export async function prepareGuestBeneficiaryExclusionWeightsSql(
     ledgerPartyKind,
     ledgerPartyKind.enum.guest,
   );
-  const guestIdsResult = await unwrapDb(db).execute<{ id: string }>(sql`
-    -- includes-deleted: retained attributions for soft-deleted guests must still trigger exclusion
+  const condition = storedScopeCondition(scope);
+  const dirtyIdsExclusion =
+    dirty.dirtyIds.length > 0
+      ? sql`AND ec."expenseId" <> ALL(${uuidArrayParam(dirty.dirtyIds)})`
+      : sql``;
+  const dirtyExplicitExclusion =
+    dirty.dirtyIds.length > 0
+      ? sql`AND (${expense.cost} IS NULL OR ea."expenseId" <> ALL(${uuidArrayParam(dirty.dirtyIds)}))`
+      : sql``;
+  const dirtyLiveBranch =
+    dirty.dirtyIds.length > 0
+      ? sql`
+          UNION ALL
+          SELECT
+            live."expenseId",
+            live."ledgerPartyId",
+            live."partyDeleted",
+            live.weight
+          FROM (
+            ${expenseAllocationSeedsSql({
+              expenseIds: dirty.dirtyIds,
+              expandPurchaseSiblings: true,
+              includeFuture: true,
+            })}
+            SELECT
+              seeded."expenseId",
+              seeded."ledgerPartyId",
+              seeded."partyDeleted",
+              seeded.weight
+            FROM seeded
+            WHERE seeded.role = ${roleSql}
+              AND seeded."expenseId" = ANY(${uuidArrayParam(dirty.dirtyIds)})
+          ) live
+        `
+      : sql``;
+  const isLive = sql`lp.id IS NOT NULL AND NOT raw."partyDeleted" AND ${notDeleted("lp")}`;
+  const isDeletedGuest = sql`lp.id IS NOT NULL AND lp.kind = ${guestKindSql} AND (raw."partyDeleted" OR NOT (${notDeleted("lp")}))`;
+
+  return sql`
+    -- includes-deleted: discover guest-bearing expenses inside the caller's MVCC snapshot so concurrent moves never split candidate discovery from share reads
     WITH guest_parties AS MATERIALIZED (
       SELECT lp.id
       FROM "LedgerParty" lp
       WHERE lp.kind = ${guestKindSql}
+    ),
+    guest_candidate_ids AS MATERIALIZED (
+      SELECT ec."expenseId" AS id
+      FROM "ExpenseContribution" ec
+      JOIN guest_parties gp ON gp.id = ec."ledgerPartyId"
+      WHERE ec.role = ${roleSql}
+      UNION
+      SELECT ea."expenseId" AS id
+      FROM ${expenseAttribution} ea
+      JOIN guest_parties gp ON gp.id = ea."ledgerPartyId"
+      WHERE ea.role = ${roleSql}
+        AND ${notDeleted("ea")}
+    ),
+    explicit_guest_candidates AS MATERIALIZED (
+      SELECT DISTINCT ea."expenseId" AS id
+      FROM ${expenseAttribution} ea
+      JOIN guest_candidate_ids gc ON gc.id = ea."expenseId"
+      WHERE ea.role = ${roleSql}
+        AND ${notDeleted("ea")}
     )
-    SELECT ec."expenseId"::text AS id
-    FROM "ExpenseContribution" ec
-    JOIN guest_parties gp ON gp.id = ec."ledgerPartyId"
-    JOIN ${expense} ON ${expense.id} = ec."expenseId"
-    WHERE ec.role = ${roleSql}
-      AND ${notDeleted(expense)}
-    UNION
-    SELECT ea."expenseId"::text AS id
-    FROM ${expenseAttribution} ea
-    JOIN guest_parties gp ON gp.id = ea."ledgerPartyId"
-    JOIN ${expense} ON ${expense.id} = ea."expenseId"
-    WHERE ea.role = ${roleSql}
-      AND ${notDeleted("ea")}
-      AND ${notDeleted(expense)}
-  `);
-
-  const candidateIds = [
-    ...new Set([
-      ...guestIdsResult.rows.map((r) => parseEntityId("expense", r.id)),
-      ...dirty.dirtyIds,
-    ]),
-  ];
-  if (candidateIds.length === 0) {
-    return undefined;
-  }
-
-  return buildExpenseContributionWeightsSql({
-    role: "beneficiary",
-    scope: { ...scope, expenseIds: candidateIds },
-    dirty,
-    unattributedKey: "__unattributed_beneficiary__",
-    unattributedLabel: "Unattributed",
-  });
+    SELECT
+      raw."expenseId",
+      CASE
+        WHEN ${isLive} THEN lp.shortcode
+        WHEN ${isDeletedGuest} THEN ${DELETED_PARTY_ALLOCATION_PREFIX} || lp.shortcode
+        ELSE ${"__unattributed_beneficiary__"}
+      END AS "partyKey",
+      CASE
+        WHEN ${isLive} OR ${isDeletedGuest} THEN lp.name
+        ELSE ${"Unattributed"}
+      END AS "partyLabel",
+      CASE
+        WHEN ${isLive} OR ${isDeletedGuest} THEN lp.kind::text
+        ELSE NULL::text
+      END AS "partyKind",
+      sum(raw.weight)::bigint AS weight
+    FROM (
+      SELECT
+        ec."expenseId",
+        ec."ledgerPartyId",
+        ec."partyDeleted",
+        ec.weight
+      FROM "ExpenseContribution" ec
+      JOIN guest_candidate_ids gc ON gc.id = ec."expenseId"
+      JOIN ${expense} ON ${expense.id} = ec."expenseId"
+      WHERE ec.role = ${roleSql}
+        AND ${condition}
+        ${dirtyIdsExclusion}
+        AND NOT EXISTS (
+          SELECT 1
+          FROM explicit_guest_candidates egc
+          WHERE egc.id = ec."expenseId"
+        )
+      UNION ALL
+      SELECT
+        ea."expenseId",
+        ea."ledgerPartyId",
+        (ea."ledgerPartyId" IS NOT NULL AND lp_check.id IS NULL) AS "partyDeleted",
+        ea.weight::bigint AS weight
+      FROM ${expenseAttribution} ea
+      JOIN explicit_guest_candidates egc ON egc.id = ea."expenseId"
+      JOIN ${expense} ON ${expense.id} = ea."expenseId"
+      LEFT JOIN "LedgerParty" lp_check
+        ON lp_check.id = ea."ledgerPartyId"
+       AND ${notDeleted("lp_check")}
+      WHERE ea.role = ${roleSql}
+        AND ${notDeleted("ea")}
+        AND ${notDeleted(expense)}
+        ${dirtyExplicitExclusion}
+      ${dirtyLiveBranch}
+    ) raw
+    LEFT JOIN "LedgerParty" lp
+      ON lp.id = raw."ledgerPartyId"
+    GROUP BY 1, 2, 3, 4
+  `;
 }
 
 /**

@@ -9,9 +9,11 @@ import { z } from "zod";
 
 import { expenseAnalytics } from "~/domains/expense/server/repo/analytics";
 import {
+  executeExpenseDerivedBatch,
   expenseDerivedReadSql,
   expenseProjectCandidateIdsSql,
   expenseProjectMembershipSql,
+  expenseSelectionForWhere,
 } from "~/domains/expense/server/repo/expense-derived-read";
 import { expenseJointAllocationSql } from "~/domains/expense/server/repo/expense-project-allocation";
 import {
@@ -683,5 +685,73 @@ describe("expense-share-store diff-upsert and hoisted CTE parity", () => {
     };
     visitLoops(candidateExplain[0]!["QUERY PLAN"][0]!.Plan);
     expect(maxProductCatLoops).toBeLessThanOrEqual(2);
+  });
+
+  it("discovers guest candidates inside the analytics MVCC snapshot when attribution moves concurrently", async () => {
+    const db = ctx.db;
+    const q = getDb(db);
+
+    const guest = await insertWithShortcode(db, "ledgerParty", {
+      name: "Synthetic Concurrent Guest",
+      kind: "guest",
+    });
+    const expA = await insertWithShortcode(db, "expense", {
+      name: "Synthetic Concurrent Line A",
+      date: DATE,
+      cost: moneyToMinor(50),
+      costType: "materials",
+      lineKind: "principal",
+      future: false,
+    });
+    const expB = await insertWithShortcode(db, "expense", {
+      name: "Synthetic Concurrent Line B",
+      date: DATE,
+      cost: moneyToMinor(50),
+      costType: "materials",
+      lineKind: "principal",
+      future: false,
+    });
+
+    await q.insert(expenseAttribution).values({
+      expenseId: expA.id,
+      role: "beneficiary",
+      ledgerPartyId: guest.id,
+      weight: 1,
+    });
+
+    const ids: ExpenseId[] = [expA.id, expB.id];
+    await drainStoredDerived(db);
+    await refreshExpenseShares(db, ids);
+    await refreshExpenseContributions(db, ids);
+
+    // Prepare guest weights SQL BEFORE the concurrent attribution move.
+    const guestBeneficiaryWeightsSql =
+      await prepareGuestBeneficiaryExclusionWeightsSql(db);
+    expect(guestBeneficiaryWeightsSql).toBeDefined();
+
+    // Concurrent edit moves 100% guest attribution from expA to expB and refreshes.
+    await q
+      .update(expenseAttribution)
+      .set({ expenseId: expB.id })
+      .where(eq(expenseAttribution.expenseId, expA.id));
+    await refreshExpenseContributions(db, ids);
+
+    // Executing the already-prepared SQL must observe the post-move snapshot (net = $50, never $100).
+    const whereClause = inArray(expense.id, ids);
+    const { summary } = await executeExpenseDerivedBatch(
+      db,
+      {
+        scope: undefined,
+        where: whereClause,
+        expenseIds: expenseSelectionForWhere(whereClause),
+      },
+      (read) => ({
+        summary: read
+          .select({ net: sql<number>`coalesce(sum(${read.cost}), 0)::float8` })
+          .where(whereClause),
+      }),
+      { guestBeneficiaryWeightsSql },
+    );
+    expect(summary[0]?.net).toBeCloseTo(50, 2);
   });
 });
