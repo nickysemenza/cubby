@@ -1,14 +1,21 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
+  renameSync,
+  rmSync,
   statSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
   ROOT,
@@ -120,8 +127,186 @@ export async function wasmFingerprints(): Promise<
   };
 }
 
-const moduleFile = ({ crate, output }: (typeof WASM_BUILDS)[number]) =>
-  join(ROOT, "packages/wasm", output, `${crate.replaceAll("-", "_")}_bg.wasm`);
+const moduleFile = (
+  { crate, output }: (typeof WASM_BUILDS)[number],
+  root = ROOT,
+) =>
+  join(root, "packages/wasm", output, `${crate.replaceAll("-", "_")}_bg.wasm`);
+
+const wasmFileName = ({ crate }: (typeof WASM_BUILDS)[number]) =>
+  `${crate.replaceAll("-", "_")}_bg.wasm`;
+
+const WASM_RECIPE_PATH = fileURLToPath(import.meta.url);
+const MAX_WASM_CACHE_ENTRIES = 16;
+
+export function wasmMachineCacheKey(
+  artifact: WasmArtifact,
+  fingerprint: string,
+  recipeSource = readFileSync(WASM_RECIPE_PATH, "utf8"),
+): string {
+  return createHash("sha256")
+    .update(`${artifact}\0${fingerprint}\0${recipeSource}`)
+    .digest("hex");
+}
+
+function readCachedKeyFile(
+  artifact: WasmArtifact,
+  root = ROOT,
+): string | undefined {
+  const keyPath = join(root, ".cubby-tasks", `${artifact}.key`);
+  try {
+    const value = readFileSync(keyPath, "utf8").trim();
+    return value || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isValidCacheEntry(
+  entryDir: string,
+  builds: readonly (typeof WASM_BUILDS)[number][],
+): boolean {
+  return builds.every((build) =>
+    isValidModule(join(entryDir, build.output, wasmFileName(build))),
+  );
+}
+
+function pruneMachineCache(
+  cacheRoot: string,
+  keepEntryName: string,
+  maxEntries = MAX_WASM_CACHE_ENTRIES,
+): void {
+  try {
+    const entries = readdirSync(cacheRoot, { withFileTypes: true })
+      .filter(
+        (entry) =>
+          entry.isDirectory() &&
+          !entry.name.startsWith(".") &&
+          !entry.name.endsWith(".lock"),
+      )
+      .map((entry) => {
+        const fullPath = join(cacheRoot, entry.name);
+        let mtimeMs = 0;
+        try {
+          mtimeMs = statSync(fullPath).mtimeMs;
+        } catch {
+          // Ignore races with concurrent pruners.
+        }
+        return { name: entry.name, fullPath, mtimeMs };
+      })
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    for (const stale of entries.slice(maxEntries)) {
+      if (stale.name === keepEntryName) continue;
+      rmSync(stale.fullPath, { recursive: true, force: true });
+    }
+  } catch {
+    // Cache pruning is best-effort.
+  }
+}
+
+export interface WasmMachineCacheOptions {
+  root?: string;
+  cacheRoot?: string;
+  env?: NodeJS.ProcessEnv;
+  fingerprint?: string;
+  recipeSource?: string;
+  maxEntries?: number;
+  build?: (builds: readonly (typeof WASM_BUILDS)[number][]) => Promise<void>;
+}
+
+/**
+ * Share built WASM output directories across local worktrees on the same host
+ * so fresh checkouts reuse identical LTO artifacts instead of recompiling them.
+ * Bypassed in CI and under CUBBY_FRESH.
+ */
+export async function buildWasmWithMachineCache(
+  artifact: WasmArtifact,
+  options: WasmMachineCacheOptions = {},
+): Promise<"restored" | "built" | "bypassed"> {
+  const builds = selectBuilds(artifact);
+  const env = options.env ?? process.env;
+  const runBuild = options.build ?? buildWasm;
+  if (env.CI || env.CUBBY_FRESH || env.CUBBY_WASM_CACHE === "off") {
+    await runBuild(builds);
+    return "bypassed";
+  }
+
+  const root = options.root ?? ROOT;
+  const fingerprint =
+    options.fingerprint ??
+    readCachedKeyFile(artifact, root) ??
+    (await wasmFingerprints())[artifact];
+  const key = wasmMachineCacheKey(artifact, fingerprint, options.recipeSource);
+  const entryName = `${artifact}-${key.slice(0, 32)}`;
+  const cacheRoot =
+    options.cacheRoot ??
+    env.CUBBY_WASM_CACHE_DIR ??
+    join(homedir(), ".cache/cubby/wasm-artifacts");
+  mkdirSync(cacheRoot, { recursive: true });
+
+  const { default: lockfile } = await import("proper-lockfile");
+  const release = await lockfile.lock(cacheRoot, {
+    lockfilePath: join(cacheRoot, `${entryName}.lock`),
+    stale: 600_000,
+    retries: { forever: true, minTimeout: 100, maxTimeout: 1000 },
+  });
+
+  const entryDir = join(cacheRoot, entryName);
+  try {
+    if (isValidCacheEntry(entryDir, builds)) {
+      for (const build of builds) {
+        const destDir = join(root, "packages/wasm", build.output);
+        rmSync(destDir, { recursive: true, force: true });
+        mkdirSync(destDir, { recursive: true });
+        cpSync(join(entryDir, build.output), destDir, {
+          recursive: true,
+          force: true,
+        });
+        const file = moduleFile(build, root);
+        if (!isValidModule(file)) {
+          throw new Error(`Invalid cached WASM module after restore: ${file}`);
+        }
+        console.log(`wasm: restored packages/wasm/${build.output} from cache`);
+      }
+      const now = new Date();
+      try {
+        utimesSync(entryDir, now, now);
+      } catch {
+        // Best-effort LRU touch.
+      }
+      return "restored";
+    }
+
+    await runBuild(builds);
+
+    const stageDir = join(
+      cacheRoot,
+      `.tmp-${entryName}-${process.pid}-${Date.now()}`,
+    );
+    try {
+      mkdirSync(stageDir, { recursive: true });
+      for (const build of builds) {
+        cpSync(
+          join(root, "packages/wasm", build.output),
+          join(stageDir, build.output),
+          { recursive: true, force: true },
+        );
+      }
+      if (isValidCacheEntry(stageDir, builds)) {
+        rmSync(entryDir, { recursive: true, force: true });
+        renameSync(stageDir, entryDir);
+        pruneMachineCache(cacheRoot, entryName, options.maxEntries);
+      } else {
+        rmSync(stageDir, { recursive: true, force: true });
+      }
+    } catch {
+      rmSync(stageDir, { recursive: true, force: true });
+    }
+    return "built";
+  } finally {
+    await release();
+  }
+}
 
 function isValidModule(path: string): boolean {
   try {
@@ -345,6 +530,9 @@ export async function prepareWasm(
   mode: "--build" | "--validate",
   artifact: WasmArtifact,
 ): Promise<void> {
-  const builds = selectBuilds(artifact);
-  await (mode === "--build" ? buildWasm(builds) : validateWasm(builds));
+  if (mode === "--build") {
+    await buildWasmWithMachineCache(artifact);
+    return;
+  }
+  await validateWasm(selectBuilds(artifact));
 }

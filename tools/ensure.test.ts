@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import {
+  existsSync,
   mkdtempSync,
   mkdirSync,
+  readdirSync,
+  readFileSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -19,7 +22,12 @@ import {
   sourceDigest,
   sourceInputs,
 } from "./rust-fingerprint.ts";
-import { wasmBuildEnv, wasmFingerprints } from "./wasm.ts";
+import {
+  buildWasmWithMachineCache,
+  wasmBuildEnv,
+  wasmFingerprints,
+  wasmMachineCacheKey,
+} from "./wasm.ts";
 
 test("WASM inputs follow contents across checkouts, including local dependency assets", (t) => {
   const root = mkdtempSync(join(tmpdir(), "cubby-wasm-inputs-"));
@@ -241,4 +249,173 @@ test("normalizeEnsureEnv strips only pnpm's injected NODE_PATH ESM hook from NOD
     normalizeEnsureEnv({ NODE_OPTIONS: "--conditions=custom" }).NODE_OPTIONS,
     "--conditions=custom",
   );
+});
+
+// Minimal valid WebAssembly module header (magic + version 1).
+const VALID_WASM = Uint8Array.of(
+  0x00,
+  0x61,
+  0x73,
+  0x6d,
+  0x01,
+  0x00,
+  0x00,
+  0x00,
+);
+
+test("WASM machine cache restores full output directories across checkouts, invalidates on recipe change, recovers corrupt entries, and prunes stale entries", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "cubby-wasm-cache-"));
+  t.onTestFinished(() =>
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 }),
+  );
+  const cacheRoot = join(root, "cache");
+  const checkoutA = join(root, "checkout-a");
+  const checkoutB = join(root, "checkout-b");
+  mkdirSync(checkoutA, { recursive: true });
+  mkdirSync(checkoutB, { recursive: true });
+
+  let buildCalls = 0;
+  const fakeBuild =
+    (checkout: string, glueMarker: string) =>
+    async (builds: readonly { crate: string; output: string }[]) => {
+      buildCalls += 1;
+      for (const { crate, output } of builds) {
+        const outDir = join(checkout, "packages/wasm", output);
+        mkdirSync(outDir, { recursive: true });
+        writeFileSync(
+          join(outDir, `${crate.replaceAll("-", "_")}_bg.wasm`),
+          VALID_WASM,
+        );
+        writeFileSync(join(outDir, "glue.js"), glueMarker);
+      }
+    };
+
+  // Cold miss in checkout A populates the machine cache.
+  assert.equal(
+    await buildWasmWithMachineCache("capture-web", {
+      root: checkoutA,
+      cacheRoot,
+      env: {},
+      fingerprint: "fp-1",
+      recipeSource: "recipe-v1",
+      maxEntries: 2,
+      build: fakeBuild(checkoutA, "glue-v1"),
+    }),
+    "built",
+  );
+  assert.equal(buildCalls, 1);
+
+  // Fresh checkout B with stale leftover file gets a clean full-directory restore.
+  const staleFile = join(checkoutB, "packages/wasm/capture-web/stale.js");
+  mkdirSync(join(checkoutB, "packages/wasm/capture-web"), { recursive: true });
+  writeFileSync(staleFile, "stale");
+  assert.equal(
+    await buildWasmWithMachineCache("capture-web", {
+      root: checkoutB,
+      cacheRoot,
+      env: {},
+      fingerprint: "fp-1",
+      recipeSource: "recipe-v1",
+      maxEntries: 2,
+      build: fakeBuild(checkoutB, "should-not-run"),
+    }),
+    "restored",
+  );
+  assert.equal(buildCalls, 1);
+  assert.equal(existsSync(staleFile), false);
+  assert.equal(
+    readFileSync(join(checkoutB, "packages/wasm/capture-web/glue.js"), "utf8"),
+    "glue-v1",
+  );
+
+  // Recipe change changes the machine cache key and triggers a rebuild.
+  assert.notEqual(
+    wasmMachineCacheKey("capture-web", "fp-1", "recipe-v1"),
+    wasmMachineCacheKey("capture-web", "fp-1", "recipe-v2"),
+  );
+  assert.equal(
+    await buildWasmWithMachineCache("capture-web", {
+      root: checkoutB,
+      cacheRoot,
+      env: {},
+      fingerprint: "fp-1",
+      recipeSource: "recipe-v2",
+      maxEntries: 2,
+      build: fakeBuild(checkoutB, "glue-v2"),
+    }),
+    "built",
+  );
+  assert.equal(buildCalls, 2);
+
+  // Corrupt cached wasm binary triggers a rebuild instead of restoring invalid bytes.
+  const key2 = wasmMachineCacheKey("capture-web", "fp-1", "recipe-v2");
+  const entry2 = join(cacheRoot, `capture-web-${key2.slice(0, 32)}`);
+  writeFileSync(
+    join(entry2, "capture-web/cubby_capture_bg.wasm"),
+    Uint8Array.of(0x00),
+  );
+  assert.equal(
+    await buildWasmWithMachineCache("capture-web", {
+      root: checkoutB,
+      cacheRoot,
+      env: {},
+      fingerprint: "fp-1",
+      recipeSource: "recipe-v2",
+      maxEntries: 2,
+      build: fakeBuild(checkoutB, "glue-v2-rebuilt"),
+    }),
+    "built",
+  );
+  assert.equal(buildCalls, 3);
+  assert.equal(
+    readFileSync(join(checkoutB, "packages/wasm/capture-web/glue.js"), "utf8"),
+    "glue-v2-rebuilt",
+  );
+
+  // CI and CUBBY_FRESH bypass the machine cache completely.
+  assert.equal(
+    await buildWasmWithMachineCache("capture-web", {
+      root: checkoutB,
+      cacheRoot,
+      env: { CI: "true" },
+      fingerprint: "fp-1",
+      recipeSource: "recipe-v2",
+      build: fakeBuild(checkoutB, "ci"),
+    }),
+    "bypassed",
+  );
+  assert.equal(
+    await buildWasmWithMachineCache("capture-web", {
+      root: checkoutB,
+      cacheRoot,
+      env: { CUBBY_FRESH: "1" },
+      fingerprint: "fp-1",
+      recipeSource: "recipe-v2",
+      build: fakeBuild(checkoutB, "fresh"),
+    }),
+    "bypassed",
+  );
+  assert.equal(buildCalls, 5);
+
+  // A third distinct entry prunes the oldest entry down to maxEntries=2.
+  const key1 = wasmMachineCacheKey("capture-web", "fp-1", "recipe-v1");
+  const entry1 = join(cacheRoot, `capture-web-${key1.slice(0, 32)}`);
+  utimesSync(entry1, 1, 1);
+  assert.equal(
+    await buildWasmWithMachineCache("capture-web", {
+      root: checkoutB,
+      cacheRoot,
+      env: {},
+      fingerprint: "fp-3",
+      recipeSource: "recipe-v3",
+      maxEntries: 2,
+      build: fakeBuild(checkoutB, "glue-v3"),
+    }),
+    "built",
+  );
+  const dirs = readdirSync(cacheRoot).filter(
+    (name) => !name.startsWith(".") && !name.endsWith(".lock"),
+  );
+  assert.equal(dirs.length, 2);
+  assert.equal(existsSync(entry1), false);
 });
