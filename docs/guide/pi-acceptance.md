@@ -906,9 +906,60 @@ stopped this way. The claim now marks a sender on the store's own site, and the
 tool, playbook and refusal then name that store. A relay, a storefront page and
 an address at another domain follow the earlier rule.
 
-**Proof gap.** Postgres tests cover the mark, both refusals and that the check
-then accepts the named store. No model has read the new text, and no live marketplace mail has imported
-with it. Rerun the refused mails after the deploy and record the result here.
+Postgres tests cover the mark, both refusals and that the check then accepts the
+named store. After the deploy, a marketplace order mail that had ended as
+`needs_member` was read again. One Pi Run imported it with its order number and
+total. A second Run linked the order's remaining mails and its parcel.
+
+**Proof gap.** An operator started both reruns. A new marketplace mail that
+imports without a person has not been seen.
+
+### An order mail whose charge is already booked · J1, G1, G2
+
+23 December 2026 · Baseline `09a81871d8`. When the bank booked a charge before
+its order mail was read, prepare refused the order as a possible duplicate, and
+a delegated Run could only ask. Cubby now fills that Purchase when exactly one
+booked charge fits. It must be the member's own, posted, whole, unnumbered and
+unitemized, at the Vendor the sender proves, within three days, for the one
+total the mail states. An estimated, signed, foreign, revised or competing
+total asks, and so does one that shares its line with other words. The subject
+counts too, and so does any line that names a sum Cubby cannot read. A mail
+that may show a part payment asks: a gift card, credit, deposit or refund, or
+a payment beside any figure but the total, also zero or an item's price. So
+does any other figure that is not the order's own, unless one card or wallet
+prints the whole total. "Total paid" is a sum and proves no single payment. An
+edit to the line, or to more than the Purchase's
+owner, category, project or trade, still asks. So do a link refused for this
+mail, a parcel in the mail and the household stop. Commit checks again under
+the money lock and saves the receipt that "Undo itemization" uses. The undo
+also reopens the questions the fill closed and leaves the mail waiting for a
+member. A mail import now fills one booked charge only when review or an
+explicit target chose it. If settlement matches another, commit asks. Charges
+that match each payment the order prints still settle as a set. An order named
+distinct from a charge stays apart from it for later mails until the Purchase
+that holds the order is deleted or merged. The claim lists booked charges up to
+14 days from the order on either side, the window settlement uses. The model is
+the same. The playbook tells Pi to submit without a target.
+
+Postgres tests cover each condition, two mails of one order, two orders
+committed at the same time and an exact undo. In one local subscription replay
+with invented data, Astra submitted the order without a target. Cubby filled the
+booked Purchase and saved one receipt, in one turn and 13 seconds after
+dispatch. In another, the total shared its line with the payment. Prepare
+refused, and Pi left the Email open as an ambiguous identity without a second
+Purchase. Cubby had refused its typed Purchase question first. Repeat the fill
+with
+`pnpm --dir apps/web test:pi-mail:subscription -t "booked charge"`.
+
+**Proof gap.** One replay of each is not a rate. No live mail has filled a
+charge yet, and a refusal with several fits was not replayed. Why the typed
+question was refused is not known.
+
+**Known limit.** The text check knows common words for a payment, not every
+name. "Shopbux $15.00" and "Otherpay $25.00" can pass when the order also has
+prices of $15 and $25. The wrong charge is filled only when, in addition, a
+second order of the same total at the same store is the only one booked within
+three days. "Undo itemization" takes such a fill back.
 
 ### A product picture that loads late · J1, G4
 

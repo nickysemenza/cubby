@@ -1,6 +1,10 @@
 import type { R2Bucket, Queue } from "@cloudflare/workers-types";
 import { agentConversationSchema } from "@cubby/schemas/agent-conversation";
-import { parseEntityId } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type LedgerPartyId,
+} from "@cubby/schemas/identifiers";
 import {
   importRunAgentManifest,
   EXTRACT_ORDER_TOOL,
@@ -40,12 +44,14 @@ import {
   storedMailOutcome,
   mailOutcomeOfEmailSql,
 } from "~/domains/purchase-money/server/repo/mail-outcome";
+import { readUndoableWrites } from "~/domains/retailer-capture/server/repo/repair-writes";
 import { mcpSpan, mcpReadTiming } from "~/lib/mcp-read-timing";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import {
   CF_ACCOUNT_ID,
   testAiGatewayEnvironment,
 } from "~/server/ai/gateway-metadata";
+import type { Database } from "~/server/db";
 import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -64,6 +70,7 @@ import {
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 
 import {
+  bookedChargeFixture,
   memberImportWorld,
   retainedMailFixture,
 } from "../../operations/order-import.fixtures";
@@ -583,6 +590,28 @@ async function verifyHostedReceipt(
   expect(peer.turns()).toBe(1);
 }
 
+/** The order filled the Purchase its charge booked, with one undo receipt. */
+async function verifyBookedCharge(
+  db: Database,
+  partyId: LedgerPartyId,
+  booked: Pick<typeof purchase.$inferSelect, "id" | "shortcode"> | null,
+) {
+  if (!booked) return;
+  expect(
+    await getDb(db)
+      .select({ id: purchase.id, orderId: purchase.orderId })
+      .from(purchase)
+      .where(notDeleted(purchase)),
+  ).toEqual([{ id: booked.id, orderId: "SYN-1001" }]);
+  expect(
+    await readUndoableWrites(
+      db,
+      partyId,
+      parseShortcodeFor("purchase", booked.shortcode),
+    ),
+  ).toHaveLength(1);
+}
+
 const hostedReceipt = {
   ...syntheticOwnOrder,
   sender: "Receipts <receipts@platform.example.test>",
@@ -598,6 +627,13 @@ const hostedReceipt = {
     category: "identity_ambiguity",
     reason: "The platform does not prove the seller.",
   },
+};
+// The bank booked this order's charge before its mail was read.
+const bookedOrder = {
+  ...syntheticOwnOrder,
+  subject: "Your Synthetic Shop order SYN-1001 is paid and confirmed",
+  // A fill needs the total alone on its line.
+  bodyText: syntheticOwnOrder.bodyText.replace(", charged to", "\nCharged to"),
 };
 const handoffOrder = {
   ...deferredOrder,
@@ -679,6 +715,7 @@ const scenarioLabels = new Map([
   ],
   [handoffOrder.subject, " deferred handoff"],
   [parcelCase.subject, " parcel lifecycle"],
+  [bookedOrder.subject, " booked charge"],
   [citedOrder.subject, " cited order"],
   [hostedReceipt.subject, " hosted receipt"],
   [catalogOrder.subject, " catalog reuse"],
@@ -709,7 +746,7 @@ const synthetic = [
   parcelCase,
   citedOrder,
   ...(subscription
-    ? [hostedReceipt, catalogOrder, variantOrder, basketOrder]
+    ? [hostedReceipt, catalogOrder, variantOrder, basketOrder, bookedOrder]
     : []),
   ...(scripted ? [deferredOrder, handoffOrder] : []),
   ...(subscription
@@ -960,6 +997,15 @@ describe("isolated Mail coordinator replay", () => {
                   vendorId: vendor.id,
                   orderId: parcelOrder,
                   purchaserOverrideId: party.id,
+                })
+              : null;
+          const booked =
+            subject === bookedOrder.subject
+              ? await bookedChargeFixture(ctx.db, ctx.actor, {
+                  party,
+                  vendor,
+                  amount: 22.89,
+                  date: "2026-09-20",
                 })
               : null;
           // Insert the same models in other sizes or colors first. Only the
@@ -1784,6 +1830,7 @@ describe("isolated Mail coordinator replay", () => {
                     await waitForSettlement();
                     if (sample.subject === hostedReceipt.subject)
                       await verifyHostedReceipt(getDb(ctx.db), runId, peer);
+                    await verifyBookedCharge(ctx.db, party.id, booked);
                     if (!peer.completed())
                       throw new Error(
                         "No subscription turns reached the model",

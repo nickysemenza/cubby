@@ -1,5 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import { parseEntityId } from "@cubby/schemas/identifiers";
+import { parseEntityId, type PurchaseId } from "@cubby/schemas/identifiers";
 import {
   commitPurchaseImportOut,
   importOperationStatusOut,
@@ -52,6 +52,7 @@ export async function commitOrderEvidence(
     reimportProofs: Parameters<typeof verifyDeletedPurchaseReimport>[1];
     explicitReceiptObservationIds: readonly string[];
     applyDefaultTrade: boolean;
+    distinctFrom?: ReadonlyMap<string, readonly PurchaseId[]>;
   },
 ) {
   const {
@@ -173,7 +174,10 @@ export async function commitOrderEvidence(
   }
 
   const { result: outcomes, auditIds } = await withAuditReceipts(() =>
-    settleOrderEvidence(database, observations, { actor }),
+    settleOrderEvidence(database, observations, {
+      actor,
+      distinctFrom: input.distinctFrom,
+    }),
   );
   // The reconciler books one item Expense per accepted line, in line order.
   // Record that correspondence so accepted-line reads, merges and later

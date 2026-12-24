@@ -1,0 +1,276 @@
+import type { ActorContext } from "@cubby/schemas/context";
+import {
+  parseEntityId,
+  type PurchaseId,
+  type RunId,
+  type VendorId,
+} from "@cubby/schemas/identifiers";
+import { and, eq } from "drizzle-orm";
+
+import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
+import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
+import { watchNeedsYouQuestions } from "~/domains/needs-you/server/repo/needs-you";
+import { readCompleteMail } from "~/domains/purchase-import/server/repo/gmail/read-content";
+import { isOpenTotal } from "~/domains/purchase-money/server/policy/import-plan";
+import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-undo";
+import { orderEventKey } from "~/domains/purchase-money/server/repo/order-evidence";
+import {
+  loadItemizationGraph,
+  partyCents,
+  recordItemization,
+} from "~/domains/purchase-money/server/repo/purchase-itemization";
+import {
+  loadDistinctPurchaseIds,
+  openGroupedDuplicateSettlementReview,
+} from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
+import type { SettleOrderOutcome } from "~/domains/purchase-money/server/repo/settle-order-evidence";
+import { statesTotal } from "~/domains/retailer-capture/server/policy/printed-order";
+import { repairWritesEnabled } from "~/domains/retailer-capture/server/repo/itemization-switch";
+import type { Database } from "~/server/db";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { entityLink, sourceOrderObservation } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
+import { createAppError } from "~/server/errors/app-error";
+import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
+import { resolveShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
+
+type Observation = typeof sourceOrderObservation.$inferSelect;
+
+/**
+ * Whether this mail may fill the one booked charge it fits: a whole order
+ * confirmation that labels exactly this total. A parcel it brings is not part
+ * of the undo, so such a mail still asks.
+ */
+export async function mailFillsBooked(
+  tx: Database,
+  mail: RetainedMail | null,
+  extraction: Observation["extraction"],
+): Promise<boolean> {
+  const order = extraction.candidate;
+  if (
+    !mail ||
+    !order ||
+    !(extraction.status === "ready" || isOpenTotal(extraction)) ||
+    (order.sourceEvent ?? "confirmation") !== "confirmation" ||
+    order.shipments?.length ||
+    order.currency !== "USD" ||
+    order.printedGrandTotal === null ||
+    order.payments.some(
+      ({ amount }) => amount !== null && amount !== order.printedGrandTotal,
+    )
+  )
+    return false;
+  const { text, truncated } = readCompleteMail(mail.content);
+  // An order number is no sum, also not in "Order 1001 is paid".
+  const lines = [mail.subject, text].join("\n");
+  const printed = order.orderId ? lines.replaceAll(order.orderId, " ") : lines;
+  return (
+    !truncated &&
+    statesTotal(printed, order.printedGrandTotal, order.lines) &&
+    (await repairWritesEnabled(tx))
+  );
+}
+
+/** What review chose for the mail order whose evidence stands at `at`. */
+export type ReviewedMailOrder = {
+  mail: RetainedMail;
+  vendorId: VendorId;
+  extractionRevision: string;
+  at: number;
+  targetPurchaseId: PurchaseId | null;
+  /** The booked charge this commit must fill, chosen without a question. */
+  bookedChargeId: PurchaseId | null;
+  distinctFrom: readonly string[];
+};
+
+/** By observation: the Purchases its order was named distinct from. */
+export async function namedDistinct(
+  tx: Database,
+  orders: readonly ReviewedMailOrder[],
+  observations: readonly Observation[],
+): Promise<ReadonlyMap<string, readonly PurchaseId[]>> {
+  const targets = await resolveShortcodes(
+    tx,
+    orders.flatMap(({ distinctFrom }) => distinctFrom),
+  );
+  return new Map(
+    orders.map(({ at, distinctFrom }) => [
+      observations[at]!.id,
+      distinctFrom.flatMap((code) => {
+        const target = targets.get(code);
+        return target ? [parseEntityId("purchase", target.id)] : [];
+      }),
+    ]),
+  );
+}
+
+const asks = (message: string) =>
+  createAppError(
+    "ORDER_IDENTITY_CANDIDATE",
+    `${message} Compare them, then prepare again with targetPurchaseId set to that Purchase if it is this order, or name it in distinctFromPurchases if it is another.`,
+  );
+
+/**
+ * A mail order fills a booked charge only when review chose it. Read what the
+ * chosen charges hold before settlement. The returned step proves each order
+ * filled exactly its own, records the undo receipt, and refuses any other
+ * booked charge settlement matched by itself. A proven set of charges, one for
+ * each payment the order prints, is settlement's own and has its own undo.
+ *
+ * The Purchase that holds an order stays apart from the ones the order was named
+ * distinct from, also for its next mail. A fill stores no such pair. The pair
+ * names the holder, so it means nothing once that is deleted.
+ */
+export async function beginMailSettlement(
+  tx: Database,
+  orders: readonly ReviewedMailOrder[],
+  observations: readonly Observation[],
+  distinctFrom: Awaited<ReturnType<typeof namedDistinct>>,
+) {
+  const records: Awaited<ReturnType<typeof beginBookedFill>>[] = [];
+  for (const { bookedChargeId, ...order } of orders)
+    if (bookedChargeId)
+      records.push(
+        await beginBookedFill(tx, order, bookedChargeId, observations),
+      );
+  return async (...settled: Parameters<(typeof records)[number]>) => {
+    for (const record of records) await record(...settled);
+    for (const { at, targetPurchaseId, bookedChargeId } of orders) {
+      const result = settled[2].find(
+        (row) => row.observationId === observations[at]!.id,
+      )?.result;
+      if (
+        (result?.kind === "enriched_bank_purchase" ||
+          (result?.kind === "merged_duplicate" && !result.settlementFoldId) ||
+          (result?.kind === "noop" &&
+            result.reason === "incomplete_order_linked")) &&
+        result.purchaseId !== (bookedChargeId ?? targetPurchaseId)
+      )
+        throw asks(
+          `${result.purchaseShortcode} is a booked charge that may be this order, and nobody chose it.`,
+        );
+      const named = distinctFrom.get(observations[at]!.id) ?? [];
+      if (bookedChargeId || !named.length) continue;
+      const [holder] = await repositoryQueries(tx)
+        .select({ id: sourceOrderObservation.purchaseId })
+        .from(sourceOrderObservation)
+        .where(eq(sourceOrderObservation.id, observations[at]!.id));
+      if (!holder?.id) continue;
+      const { id } = holder;
+      const stored = await loadDistinctPurchaseIds(tx, [`purchase:${id}`]);
+      const apart = [...new Set(named)].filter(
+        (other) => other !== id && !stored.has(other),
+      );
+      if (!apart.length) continue;
+      await repositoryQueries(tx)
+        .insert(decision)
+        .values(
+          apart.map((another) => {
+            const [subject, other] = [
+              `purchase:${another}`,
+              `purchase:${id}`,
+            ].toSorted();
+            return {
+              channel: "identity" as const,
+              kind: "distinct" as const,
+              subject: subject!,
+              slot: other!,
+              ...decisionActor(settled[0]),
+              other: other!,
+            };
+          }),
+        );
+      // Settlement asked whether they are one before it could read the choice.
+      await openGroupedDuplicateSettlementReview(tx, id);
+    }
+  };
+}
+
+async function beginBookedFill(
+  tx: Database,
+  fill: Omit<ReviewedMailOrder, "bookedChargeId">,
+  purchaseId: PurchaseId,
+  observations: readonly Observation[],
+) {
+  const { mail } = fill;
+  const observation = observations[fill.at]!;
+  const event = orderEventKey(observation);
+  const orderSubjects = [
+    event,
+    `purchaseEvent:${event}`,
+    `purchase:${purchaseId}`,
+  ];
+  const read = async () => {
+    const graph = await loadItemizationGraph(tx, purchaseId, orderSubjects);
+    const products = await repositoryQueries(tx).$count(
+      entityLink,
+      and(
+        eq(entityLink.fromEntityId, purchaseId),
+        liveLinks("purchaseProduct"),
+      ),
+    );
+    return { graph, kept: `${products}:${await partyCents(tx, graph)}` };
+  };
+  const before = await read();
+  const closedQuestions = await watchNeedsYouQuestions(tx, [
+    purchaseId,
+    ...[...before.graph.expenses, ...before.graph.transactions].map(
+      ({ id }) => id,
+    ),
+  ]);
+  return async (
+    actor: ActorContext,
+    run: { id: RunId; operationId: string },
+    outcomes: readonly SettleOrderOutcome[],
+  ) => {
+    const result = outcomes.find(
+      (row) => row.observationId === observation.id,
+    )?.result;
+    const createdExpenseIds =
+      result?.kind === "enriched_bank_purchase"
+        ? result.createdExpenseIds
+        : result?.kind === "noop" && result.reason === "incomplete_order_linked"
+          ? []
+          : null;
+    const after = await read();
+    const receipt =
+      createdExpenseIds &&
+      result &&
+      "purchaseId" in result &&
+      result.purchaseId === purchaseId &&
+      before.kept === after.kept
+        ? await recordItemization(tx, actor, {
+            runId: run.id,
+            requestKey: `${run.operationId}:${observation.id}`,
+            requestDigest: digestValue(observation.extraction),
+            pageRef: null,
+            commandId: null,
+            mail: {
+              emailId: mail.emailId,
+              checksum: mail.rawChecksum,
+              imported: true,
+            },
+            closedQuestions: await closedQuestions(),
+            claimModel: null,
+            readerModel: fill.extractionRevision,
+            readingDigest: digestValue(observation.extraction),
+            includedDiscount: null,
+            generation: run.operationId,
+            observationId: observation.id,
+            effectiveVendorId: fill.vendorId,
+            createdExpenseIds: [...createdExpenseIds],
+            closedReviews: [],
+            joined: null,
+            purchaseId,
+            heldCopies: [],
+            orderSubjects,
+            before: before.graph,
+            after: after.graph,
+          })
+        : null;
+    if (!receipt)
+      throw asks(
+        "A booked charge fits this order, but Cubby could not fill it in a way it can undo.",
+      );
+  };
+}

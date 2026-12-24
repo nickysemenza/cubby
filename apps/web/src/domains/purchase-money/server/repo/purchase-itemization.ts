@@ -23,6 +23,7 @@ import {
   withoutBrowserReviewHold,
   type ImportExtractionOutcome,
 } from "@cubby/schemas/purchase-import";
+import { mailImportOutcome } from "@cubby/schemas/suggestion";
 import {
   and,
   desc,
@@ -37,6 +38,7 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 
+import { emailLinkWithdrawals } from "~/domains/email/server/repo/email-link-write";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import { restoreSettlementAllocations } from "~/domains/financial-transaction/server/repo/financial-transaction-allocations";
@@ -307,9 +309,15 @@ const receiptSchema = z.object({
       emailId: z.string(),
       checksum: z.string(),
       status: emailStatus.optional(),
+      /** The mail's own import wrote this, and linked the mail to it. */
+      imported: z.literal(true).optional(),
     })
     .nullable()
     .default(null),
+  /** The open questions about the Purchase this write closed. */
+  closedQuestions: z
+    .array(z.object({ id: z.string(), updatedAt: z.iso.datetime() }))
+    .default([]),
   /** The model behind the claim, the one behind the blind reading, and that
    * reading's digest. */
   claimModel: z.string().nullable(),
@@ -738,16 +746,17 @@ export async function recordItemization(
     | "createdExpenseIds"
     | "closedReviews"
     | "joined"
-  > & {
-    purchaseId: PurchaseId;
-    heldCopies: readonly {
-      copy: Observation;
-      question: ItemizationReceipt["heldCopies"][number]["question"];
-    }[];
-    orderSubjects: string[];
-    before: ItemizationGraph;
-    after: ItemizationGraph;
-  },
+  > &
+    Partial<Pick<ItemizationReceipt, "closedQuestions">> & {
+      purchaseId: PurchaseId;
+      heldCopies: readonly {
+        copy: Observation;
+        question: ItemizationReceipt["heldCopies"][number]["question"];
+      }[];
+      orderSubjects: string[];
+      before: ItemizationGraph;
+      after: ItemizationGraph;
+    },
 ): Promise<ItemizationReceipt | null> {
   const { purchaseId, before: prior, after, ...identity } = input;
   const heldCopies = [
@@ -803,6 +812,7 @@ export async function recordItemization(
   const decided = new Map(before.decisions.map((state) => [key(state), state]));
   const receipt: ItemizationReceipt = {
     ...identity,
+    closedQuestions: input.closedQuestions ?? [],
     receiptRef: `itemization_${crypto.randomUUID().replaceAll("-", "")}`,
     expenseShortcodes: after.expenses.flatMap((line) =>
       created.has(line.id) ? [z.string().parse(line.shortcode)] : [],
@@ -908,6 +918,52 @@ async function holdUndoneEvidence(
     .where(eq(sourceOrderObservation.id, observation.id))
     .returning();
   return { observation: updated!, holdDigest: holdDigestOf(held) };
+}
+
+/**
+ * Take back what the mail's own import said about it: the links it made, so
+ * its order event proves nothing, and that it was imported. Where its order
+ * belongs is then the member's to say.
+ */
+async function withdrawImportedMail(
+  tx: Database,
+  actor: ActorContext,
+  receipt: ItemizationReceipt,
+  mail: { emailId: string; checksum: string },
+) {
+  const q = repositoryQueries(tx);
+  const subject = `email:${mail.emailId}`;
+  const [owner] = await q
+    .select({ id: email.id, originalId: email.orderMailId })
+    .from(email)
+    .where(eq(email.id, parseEntityId("email", mail.emailId)));
+  const links = receipt.decisionsBefore.flatMap((state) =>
+    state.subject === subject && state.kind === null
+      ? [{ subject, field: state.slot }]
+      : [],
+  );
+  const field = `outcome:${mail.checksum}`;
+  await q.insert(decision).values([
+    ...emailLinkWithdrawals(links, owner!, actor.userId).map((row) => ({
+      ...row,
+      // The release that restores the link's slot must stay the later one.
+      at: sql`transaction_timestamp() - interval '1 millisecond'`,
+    })),
+    {
+      channel: "assignment" as const,
+      kind: "set" as const,
+      subject,
+      slot: field,
+      field,
+      value: mailImportOutcome.parse({
+        kind: "unresolved",
+        reason: "The items this mail's import booked were taken back.",
+        category: "member_decision",
+        question: "purchase_link",
+      }),
+      ...decisionActor(actor),
+    },
+  ]);
 }
 
 /** The undone receipts' evidence that still carries exactly the undo's hold. */
@@ -1103,7 +1159,11 @@ export async function undoPurchaseItemization(
         .where(sql`${sourceOrderObservation.id} = ${id}::uuid`);
       if (question) await reopenNeedsYouQuestion(tx, question);
     }
+    for (const question of receipt.closedQuestions)
+      await reopenNeedsYouQuestion(tx, question);
     await reopenImportReviews(tx, receipt.closedReviews);
+    if (receipt.mail?.imported)
+      await withdrawImportedMail(tx, actor, receipt, receipt.mail);
 
     const by = decisionActor(actor);
     await q.insert(decision).values([
@@ -1145,11 +1205,14 @@ export async function undoPurchaseItemization(
     for (const emailId of emailIds) await reconcileEmail(tx, emailId);
     // Booking it settled a mail the import still had open. Open it again,
     // unless something else has settled it since.
-    if (receipt.mail?.status === emailStatus.enum.unsettled) {
+    if (
+      receipt.mail?.imported ||
+      receipt.mail?.status === emailStatus.enum.unsettled
+    ) {
       const { imported, linked, unrelated } = emailImportOutcome.enum;
       const [open] = await q
         .update(email)
-        .set({ status: receipt.mail.status, updatedAt: now })
+        .set({ status: emailStatus.enum.unsettled, updatedAt: now })
         .where(
           and(
             eq(email.id, parseEntityId("email", receipt.mail.emailId)),

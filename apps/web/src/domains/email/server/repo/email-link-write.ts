@@ -245,6 +245,31 @@ export async function publishEmailLinkDecision(
   });
 }
 
+/** The Decisions that withdraw an Email's automatic links: the order number
+ * their events copied from the Purchase then proves nothing. */
+export const emailLinkWithdrawals = (
+  links: readonly { subject: string; field: string }[],
+  owner: { id: string; originalId: string | null },
+  actorId: string,
+) =>
+  links.map(({ subject, field }) => ({
+    channel: "assignment" as const,
+    kind: "none" as const,
+    subject,
+    slot: field,
+    field,
+    value: {
+      emailId: owner.id,
+      originalId: owner.originalId,
+      withdrawn: true,
+      purchaseId: field.split(":")[1]!,
+      eventId: field.split(":")[2]!,
+    },
+    other: null,
+    actorKind: "system" as const,
+    actorId,
+  }));
+
 /** Retract only one Email's unsupported automatic links; receipts and siblings remain intact. */
 export async function retractAutomaticEmailLinks(
   db: Database,
@@ -299,28 +324,9 @@ export async function retractAutomaticEmailLinks(
       throw new Error(
         "Email link decisions changed; refresh before correcting",
       );
-    const actor = buildActorContext(
-      userId.parse(input.decidedByUserId),
-      "system",
-    );
-    const clears = fields.map(({ subject, field }) => ({
-      channel: "assignment" as const,
-      kind: "none" as const,
-      subject,
-      slot: field,
-      field,
-      value: {
-        emailId: input.emailId,
-        originalId: owner.originalId,
-        withdrawn: true,
-        purchaseId: field.split(":")[1]!,
-        eventId: field.split(":")[2]!,
-      },
-      other: null,
-      actorKind: "system" as const,
-      actorId: actor.agentId ?? actor.userId,
-    }));
-    await q.insert(storedDecision).values(clears);
+    await q
+      .insert(storedDecision)
+      .values(emailLinkWithdrawals(fields, owner, input.decidedByUserId));
     await reconcileEmail(database, input.emailId);
     return [input.emailId];
   });

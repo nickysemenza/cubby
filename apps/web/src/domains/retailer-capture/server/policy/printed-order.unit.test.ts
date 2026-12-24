@@ -12,6 +12,7 @@ import {
   claimedDayIsInferred,
   provenCard,
   readingsGiveCard,
+  statesTotal,
 } from "./printed-order";
 
 const page = (
@@ -659,5 +660,170 @@ describe("an item's option on the line of its name", () => {
 
   it("refuses it on a store's page", () => {
     expect(() => agree(reading(BOWL), short, MAIL, false)).toThrow(refused);
+  });
+});
+
+describe("a mail's own total", () => {
+  it.each([
+    "Order total $40.00",
+    "Order Total: $40.00 USD",
+    "Grand total\n$40.00",
+    "Total (3 items): US$40.00",
+    "Subtotal $36.00\nTax $4.00\nTotal $40.00\nTotal paid $40.00",
+    "Estimated delivery: Friday\nOrder total $40.00\nPaid with a synthetic card",
+    "Order is paid and confirmed\nTotal $40.00\nCharged to Visa ending in 4242",
+  ])("is stated by %j", (text) => {
+    expect(
+      statesTotal(text, 40, [
+        { amount: 36, lineKind: "principal" },
+        { amount: 4, lineKind: "tax" },
+      ]),
+    ).toBe(true);
+  });
+});
+
+describe("a confirmation's layout", () => {
+  const ITEMS = "Workshop admission\n$30.00\nWorkshop kit\n$10.00";
+  const TOTAL = "Order total\n$40.00";
+  const VISA_LINE = "Visa ending in 4242";
+  const states = (...parts: string[]) =>
+    statesTotal(parts.join("\n"), 40, [
+      { amount: 30, lineKind: "principal" },
+      { amount: 10, lineKind: "principal" },
+    ]);
+
+  it.each([
+    [
+      "one card after a summary",
+      `${ITEMS}\nSubtotal\n$40.00\nShipping\n$0.00\nTax\n$0.00\n${TOTAL}\nPayment method\n${VISA_LINE}`,
+    ],
+    [
+      "the card and its whole charge on lines of their own",
+      `${ITEMS}\n${TOTAL}\nPayment\n${VISA_LINE}\n$40.00`,
+    ],
+    [
+      "the payment before the items",
+      `Order total $40.00\nPaid with ${VISA_LINE}\nBilling address\n12 Sample Street\nYour items\n${ITEMS}`,
+    ],
+    [
+      "a wallet, a delivery day and a refund policy",
+      `Workshop admission $30.00\nWorkshop kit $10.00\nTotal: $40.00\nPayPal\nArrives Sep 24\nRefund policy: 30 days`,
+    ],
+    [
+      "a sentence about payments above a price",
+      `Order total $40.00\nWe send this mail once your payment is confirmed and your order is on its way\n$30.00 Workshop admission`,
+    ],
+  ])("states its total with %s", (_, text) => {
+    expect(states(text)).toBe(true);
+  });
+
+  it.each([
+    [
+      "a gift card and the rest on a card",
+      "Gift card applied: $15.00\nCard payment amount:\n$25.00",
+    ],
+    ["a labelled part payment", "Payment:\n$25.00"],
+    ["the reader's part payment", "Your payment:\n$25.00"],
+    ["what is left to pay", "Amount to pay:\n$25.00"],
+    ["a part payment without a currency", "Payment:\n25"],
+    [
+      "two cards, each figure on its own line",
+      `${VISA_LINE}\n$25.00\nMastercard ending in 1111\n$15.00`,
+    ],
+    [
+      "a card's part below its label and its name",
+      `Payment\n${VISA_LINE}\n$25.00`,
+    ],
+    [
+      "a sentence above the card's part",
+      `We have charged the amount below to the card you gave us today\n$25.00`,
+    ],
+    ["a card's part on its own line", `${VISA_LINE} - $25.00`],
+    ["the part above its card", `$25.00\nCharged to ${VISA_LINE}`],
+    ["a wallet and a card", "PayPal\n$25.00\nVisa\n$15.00"],
+    [
+      "two tenders with names we do not know",
+      "Shopbux $15.00\nOtherpay $25.00",
+    ],
+    ["two halves", "Shopbux $20.00\nOtherpay $20.00"],
+    [
+      "a gift card without its figure",
+      `Paid with a gift card and ${VISA_LINE}`,
+    ],
+    ["store credit", "Store credit\n-$15.00"],
+    ["points", "1,500 points redeemed"],
+    ["a voucher", "Used voucher SYNTH15"],
+    ["a deposit", "Deposit today\n$10.00\nRemaining at pickup\n$30.00"],
+    ["installments", "4 interest-free payments of $10.00"],
+    ["a preorder", "Pre-order: your card is charged at release"],
+    ["a refund line", `Refund to ${VISA_LINE}\n$10.00`],
+    ["a refund without its figure", "One item was refunded"],
+    [
+      "two shipments charged apart",
+      "Shipment 1\n$30.00\nShipment 2\n$10.00\nEach shipment is charged when it leaves",
+    ],
+    ["a table of labels, then of figures", "Gift card\nCard\n$15.00\n$25.00"],
+    [
+      "cash on delivery for a part",
+      "Paid online\n$25.00\nCash at pickup\n$15.00",
+    ],
+  ])("asks about %s", (_, payment) => {
+    expect(states(ITEMS, TOTAL, payment)).toBe(false);
+  });
+
+  it.each([
+    "Payment\nVisa\nEnding in 4242\nApproved\n$25.00",
+    "Mastercard\nxxxx 1111\n15.00\nVisa\nxxxx 4242\n25.00",
+    "Rewards: $15.00\nVisa ending in 4242",
+    "Trade-in value\n$15.00",
+    "Half now: $20.00",
+    "You covered $15.00 with Shopbux",
+    "Tendered\n$50.00\nChange\n$10.00",
+    "Charged now\n$0.00\nCharged when shipped\n$40.00",
+    "The final charge may vary once we weigh your items",
+    "Cash on delivery",
+    "Payment failed",
+    "Total paid $40.00\nShopbux $15.00\nOtherpay $25.00",
+  ])("asks about %j", (payment) => {
+    expect(states(ITEMS, TOTAL, payment)).toBe(false);
+  });
+
+  it.each([
+    "Total paid $40.00\nRewards redemption: $15.00\n•••• 4242: $25.00",
+    "Total paid $40.00\nShopbux: $15.00\n•••• 4242: $25.00",
+    "Total paid $40.00\nShopbux: $15.00\n**** 4242\n$25.00",
+    "Total paid $40.00\nSNAP $15.00",
+    "Total paid $40.00\nCash $20.00\nxxxx 4242 $20.00",
+    "Total charged $40.00\nShopbux $12.00",
+    "Amount paid $40.00\nShopbux $12.00",
+    `Payment method: ${VISA_LINE}\n$0.00\nRewards redemption: $40.00`,
+    `Payment method: ${VISA_LINE}\n$0.00\nCash: $40.00`,
+    `Payment method: ${VISA_LINE}\n$0.00\nSNAP: $40.00`,
+    `${VISA_LINE}: $0.00\nShopbux: $40.00`,
+    "•••• 4242\n$0.00\nShopbux: $40.00",
+    `${VISA_LINE}\nShopbux $12.00`,
+    `Shopbux $12.00\n${VISA_LINE}\nTotal paid $40.00`,
+    `Shopbux $12.00\n${VISA_LINE}\nTotal paid\n$40.00`,
+  ])("asks when a price of the order can be a payment: %j", (payment) => {
+    const lines = [20, 15].map((amount) => ({
+      amount,
+      lineKind: "principal" as const,
+    }));
+    expect(
+      statesTotal(
+        `Shirt $20.00\nHat $15.00\nShipping $5.00\n${TOTAL}\n${payment}`,
+        40,
+        [...lines, { amount: 5, lineKind: "shipping" }],
+      ),
+    ).toBe(false);
+  });
+
+  it("takes another price only beside a payment of the whole total", () => {
+    const offer = "Workshop kit was $12.00";
+    expect(states(ITEMS, TOTAL, offer)).toBe(false);
+    expect(states(ITEMS, TOTAL, offer, `${VISA_LINE}\n$40.00`)).toBe(true);
+    expect(
+      states(ITEMS, TOTAL, offer, "•••• 4242\n9/20/26 1:05 PM\n$40.00"),
+    ).toBe(true);
   });
 });

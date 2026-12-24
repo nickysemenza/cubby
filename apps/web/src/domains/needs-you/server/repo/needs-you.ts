@@ -7,6 +7,7 @@ import {
   like,
   ne,
   or,
+  type SQL,
   sql,
 } from "drizzle-orm";
 
@@ -150,6 +151,44 @@ export async function closeNeedsYouQuestions(
     id,
     updatedAt: updatedAt.toISOString(),
   }));
+}
+
+/**
+ * Notes the open questions about these records. The returned step says which
+ * a write has closed since, for {@link reopenNeedsYouQuestion}.
+ */
+export async function watchNeedsYouQuestions(
+  db: Database,
+  recordIds: readonly string[],
+) {
+  const read = (
+    which: SQL | undefined,
+    status: NeedsYouQuestionRow["status"],
+  ) =>
+    repositoryQueries(db)
+      .select({
+        id: needsYouQuestion.id,
+        updatedAt: needsYouQuestion.updatedAt,
+      })
+      .from(needsYouQuestion)
+      .where(and(which, eq(needsYouQuestion.status, status)));
+  const open = await read(
+    or(
+      inArray(needsYouQuestion.primaryEntityId, [...recordIds]),
+      inArray(needsYouQuestion.secondaryEntityId, [...recordIds]),
+    ),
+    needsYouQuestionStatus.enum.open,
+  );
+  return async () =>
+    (
+      await read(
+        inArray(
+          needsYouQuestion.id,
+          open.map(({ id }) => id),
+        ),
+        needsYouQuestionStatus.enum.dismissed,
+      )
+    ).map(({ id, updatedAt }) => ({ id, updatedAt: updatedAt.toISOString() }));
 }
 
 /** Undoes that close, unless the question changed since. */

@@ -411,6 +411,8 @@ export type ReconcilePurchaseOrderOptions = {
   /** The bank placeholder the order's items may replace although a member
    * renamed it or chose its category. */
   placeholderId?: string;
+  /** Purchases a reviewer named as other orders than this one. */
+  distinctFrom?: readonly PurchaseId[];
 };
 
 /** The `noop` reason of an observation a member has not released yet. */
@@ -834,6 +836,8 @@ async function loadPurchaseIdentityDecisions(
       tx,
       peer.slice("purchase:".length),
     );
+    // Merged since then: a Purchase is not distinct from itself.
+    if (subjectSet.has(`purchase:${pid}`)) continue;
     if (!latestByPair.has(pid)) {
       latestByPair.set(pid, { kind: row.kind, at: row.at, id: row.id });
     }
@@ -871,7 +875,7 @@ async function loadPurchaseIdentityDecisions(
   return { distinctIds, sameIds, distinctAtById };
 }
 
-async function loadDistinctPurchaseIds(
+export async function loadDistinctPurchaseIds(
   tx: Database,
   subjects: readonly string[],
 ): Promise<Set<string>> {
@@ -8217,6 +8221,71 @@ const SHARED_DEFAULTS = [
   "purchaserOverrideId",
 ];
 
+/** The Purchases a member edited, counting no edit of only `ignored` fields. */
+async function loadEditedPurchaseIds(
+  tx: Database,
+  purchaseIds: readonly PurchaseId[],
+  ignored: readonly string[],
+): Promise<Set<string>> {
+  const q = repositoryQueries(tx);
+  const [updates, decisions] = await Promise.all([
+    q
+      .select({ entityId: auditLog.entityId })
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.entityKind, "purchase"),
+          inArray(auditLog.entityId, [...purchaseIds]),
+          eq(auditLog.action, "update"),
+          ne(auditLog.channel, "system"),
+          ignored.length
+            ? sql`coalesce(${auditLog.changes} - ${textArrayParam(ignored)} <> '{}'::jsonb, true)`
+            : undefined,
+        ),
+      ),
+    q
+      .select({ subject: decisionCurrentState.subject })
+      .from(decisionCurrentState)
+      .where(
+        and(
+          eq(decisionCurrentState.channel, "assignment"),
+          inArray(
+            decisionCurrentState.subject,
+            purchaseIds.map((id) => `purchase:${id}`),
+          ),
+          ne(decisionCurrentState.kind, "release"),
+          ignored.length
+            ? notInArray(decisionCurrentState.slot, [...ignored])
+            : undefined,
+        ),
+      ),
+  ]);
+  return new Set([
+    ...updates.map((row) => row.entityId),
+    ...decisions.map((row) => row.subject.slice("purchase:".length)),
+  ]);
+}
+
+/** Whether an order may replace this Purchase's one booked line: no member
+ * edited the line, or more of the Purchase than its shared defaults. */
+export async function isUneditedBankLump(
+  tx: Database,
+  purchaseId: PurchaseId,
+): Promise<boolean> {
+  const lines = await repositoryQueries(tx)
+    .select()
+    .from(expense)
+    .where(and(eq(expense.purchaseId, purchaseId), notDeleted(expense)));
+  const [edited, editedLines] = await Promise.all([
+    loadEditedPurchaseIds(tx, [purchaseId], SHARED_DEFAULTS),
+    loadProtectedExpenseIds(
+      tx,
+      lines.map((row) => row.id),
+    ),
+  ]);
+  return !edited.size && isReplaceableBankLumpPurchase(lines, editedLines);
+}
+
 /** Set, and not the value of the Purchase a part joins. */
 const ownValue = (value: string | null, joined: string | null | undefined) =>
   value !== null && value !== joined;
@@ -8321,17 +8390,13 @@ async function loadCandidateBankLumpGraphs(
         .filter((id): id is EntityId<"vendorAccount"> => id !== null),
     ),
   ];
-  const lumpPurchaseSubjects = candidateLumpPurchaseIds.map(
-    (id) => `purchase:${id}`,
-  );
   const [
     protectedIds,
     bookingFacts,
     lumpVas,
     reviewPairs,
     lumpPurchaseAttachments,
-    lumpPurchaseAuditUpdates,
-    lumpPurchaseDecisions,
+    purchaseMemberEditedSet,
     lumpShipments,
   ] = await Promise.all([
     loadProtectedExpenseIds(
@@ -8377,30 +8442,11 @@ async function loadCandidateBankLumpGraphs(
           notDeleted(entityAttachment),
         ),
       ),
-    q
-      .select({ entityId: auditLog.entityId })
-      .from(auditLog)
-      .where(
-        and(
-          eq(auditLog.entityKind, "purchase"),
-          inArray(auditLog.entityId, [...candidateLumpPurchaseIds]),
-          eq(auditLog.action, "update"),
-          ne(auditLog.channel, "system"),
-          joinInto &&
-            sql`coalesce(${auditLog.changes} - ${textArrayParam(SHARED_DEFAULTS)} <> '{}'::jsonb, true)`,
-        ),
-      ),
-    q
-      .select({ subject: decisionCurrentState.subject })
-      .from(decisionCurrentState)
-      .where(
-        and(
-          eq(decisionCurrentState.channel, "assignment"),
-          inArray(decisionCurrentState.subject, lumpPurchaseSubjects),
-          ne(decisionCurrentState.kind, "release"),
-          joinInto && notInArray(decisionCurrentState.slot, SHARED_DEFAULTS),
-        ),
-      ),
+    loadEditedPurchaseIds(
+      tx,
+      candidateLumpPurchaseIds,
+      joinInto ? SHARED_DEFAULTS : [],
+    ),
     q
       .select({ purchaseId: shipment.purchaseId })
       .from(shipment)
@@ -8417,14 +8463,6 @@ async function loadCandidateBankLumpGraphs(
   const purchaseAttachmentSet = new Set(
     lumpPurchaseAttachments.map((row) => row.purchaseId),
   );
-  const purchaseMemberEditedSet = new Set<string>(
-    lumpPurchaseAuditUpdates.map((row) => row.entityId),
-  );
-  for (const row of lumpPurchaseDecisions) {
-    if (row.subject.startsWith("purchase:")) {
-      purchaseMemberEditedSet.add(row.subject.slice("purchase:".length));
-    }
-  }
   const purchaseShipmentSet = new Set(
     lumpShipments
       .map((row) => row.purchaseId)
@@ -8773,6 +8811,7 @@ async function loadOrderSettlementCandidates(
     kinds: readonly (typeof financialTransaction.$inferSelect)["kind"][];
     includeBankLumps: boolean;
     joinInto?: typeof purchase.$inferSelect;
+    distinctFrom?: readonly PurchaseId[];
   },
 ): Promise<{
   candidates: SettlementCandidateCharge[];
@@ -8958,7 +8997,7 @@ async function loadOrderSettlementCandidates(
   } = await loadCandidateBankLumpGraphs(
     tx,
     candidateLumpPurchaseIds,
-    distinctPurchaseIds,
+    new Set([...distinctPurchaseIds, ...(input.distinctFrom ?? [])]),
     input.joinInto,
   );
 
@@ -10908,6 +10947,7 @@ async function evaluateOrderSettlementSetForObservation(
       allocs: readonly (typeof financialTransactionAllocation.$inferSelect)[];
     } | null;
     requiredTransactionId?: string;
+    distinctFrom?: readonly PurchaseId[];
     /** The order's parts join this Purchase, which a repair Run itemizes. */
     joinInto?: typeof purchase.$inferSelect;
   },
@@ -11097,6 +11137,7 @@ async function evaluateOrderSettlementSetForObservation(
           kinds: ["purchase"],
           includeBankLumps: true,
           joinInto: input.joinInto,
+          distinctFrom: input.distinctFrom,
         })
       : emptyLoaded;
 
@@ -13731,6 +13772,7 @@ async function loadOrderCandidateGraph(
     windowDays: number;
     siblingVendorIds: readonly VendorId[];
     placeholderId?: string;
+    distinctFrom?: readonly PurchaseId[];
   },
 ) {
   const {
@@ -13933,6 +13975,7 @@ async function loadOrderCandidateGraph(
     purchaseRows.map((p) => [p.id, p]),
   );
 
+  for (const id of input.distinctFrom ?? []) distinctPurchaseIds.add(id);
   // Prevent distinct orderless receipts from heuristically collapsing onto
   // another orderless Purchase already owned by a different source observation.
   if (!canonOrderId && !linkedPurchaseId) {
@@ -17657,6 +17700,11 @@ async function reconcileShipmentInvoice(
   };
 }
 
+type ReviewedOrderOptions = Pick<
+  ReconcilePurchaseOrderOptions,
+  "placeholderId" | "distinctFrom"
+>;
+
 async function reconcileOrderObservationTarget(
   tx: Database,
   observationId: string,
@@ -17664,7 +17712,7 @@ async function reconcileOrderObservationTarget(
   windowDays: number,
   /** Set when a bank charge, not the observation, started this reconcile. */
   bankTrigger?: { bankTransactionId: string },
-  placeholderId?: string,
+  options: ReviewedOrderOptions = {},
 ): Promise<ReconcilePurchaseOrderResult> {
   const loaded = await loadReconcilableObservation(tx, observationId);
   if (loaded.kind === "noop") return loaded;
@@ -17722,7 +17770,7 @@ async function reconcileOrderObservationTarget(
     actor,
     windowDays,
     bankTrigger,
-    placeholderId,
+    options,
   );
 }
 
@@ -17867,6 +17915,7 @@ function mapBlockedMultiChargePlanOutcome(input: {
   const hasPlausibleBankLump = candidates.some(
     (c) =>
       c.allocation.kind === "bank_lump" &&
+      !c.allocation.lump.isDistinctFromOrder &&
       !c.isDistinctFromOrder &&
       !c.hasRemovedSettlement,
   );
@@ -17971,6 +18020,7 @@ async function tryReconcileMultiChargeOrderSettlementSet(
     windowDays: number;
     actor: ActorContext;
     bankTrigger?: { bankTransactionId: string };
+    distinctFrom?: readonly PurchaseId[];
   },
 ): Promise<ReconcilePurchaseOrderResult | null> {
   const {
@@ -18030,6 +18080,7 @@ async function tryReconcileMultiChargeOrderSettlementSet(
     purchaserId,
     existingSurvivor,
     requiredTransactionId: bankTrigger?.bankTransactionId,
+    distinctFrom: input.distinctFrom,
   });
 
   if (
@@ -18476,7 +18527,7 @@ async function reconcileRegularOrderObservationTarget(
   actor: ActorContext,
   windowDays: number,
   bankTrigger?: { bankTransactionId: string },
-  placeholderId?: string,
+  { placeholderId, distinctFrom }: ReviewedOrderOptions = {},
 ): Promise<ReconcilePurchaseOrderResult> {
   const {
     effectiveVendorId,
@@ -18574,6 +18625,7 @@ async function reconcileRegularOrderObservationTarget(
     windowDays,
     siblingVendorIds,
     placeholderId,
+    distinctFrom,
   });
 
   const matchTotalMinor = await resolveOrderMatchTotalMinor(
@@ -18674,6 +18726,7 @@ async function reconcileRegularOrderObservationTarget(
       windowDays,
       actor,
       bankTrigger,
+      distinctFrom,
     },
   );
   if (multiChargeOutcome) {
@@ -18941,7 +18994,7 @@ export async function reconcilePurchaseOrder(
       actor,
       windowDays,
       undefined,
-      options?.placeholderId,
+      options,
     );
     if (
       "purchaseId" in result &&

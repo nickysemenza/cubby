@@ -1,3 +1,4 @@
+import type { PurchaseId } from "@cubby/schemas/identifiers";
 import { isBrowserReviewHeld } from "@cubby/schemas/purchase-import";
 
 import { requestOrderLineEnrichment } from "~/domains/purchase-import/server/repo/order-line-enrichment";
@@ -205,7 +206,10 @@ export async function settleOrderEvidence(
   db: Database,
   orders: readonly (typeof sourceOrderObservation.$inferSelect)[],
   /** `placeholderId` counts only for a single order. */
-  options?: Pick<ReconcilePurchaseOrderOptions, "actor" | "placeholderId">,
+  options?: Pick<ReconcilePurchaseOrderOptions, "actor" | "placeholderId"> & {
+    /** By observation: the Purchases its reviewer named as other orders. */
+    distinctFrom?: ReadonlyMap<string, readonly PurchaseId[]>;
+  },
 ): Promise<SettleOrderOutcome[]> {
   if (!orders.length) return [];
   const outcomes: SettleOrderOutcome[] = [];
@@ -228,7 +232,12 @@ export async function settleOrderEvidence(
       const reconciled = await reconcilePurchaseOrder(
         tx,
         { kind: "order", observationId: order.id },
-        orders.length === 1 ? options : { actor: options?.actor },
+        {
+          actor: options?.actor,
+          placeholderId:
+            orders.length === 1 ? options?.placeholderId : undefined,
+          distinctFrom: options?.distinctFrom?.get(order.id),
+        },
       );
       if (
         ENRICHABLE_RESULTS.has(reconciled.kind) &&

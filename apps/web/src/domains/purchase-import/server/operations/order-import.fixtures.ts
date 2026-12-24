@@ -8,9 +8,12 @@ import {
   type preparedProductResolution,
 } from "@cubby/schemas/purchase-import";
 import type { Trade } from "@cubby/schemas/task-fields";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq } from "drizzle-orm";
 import type { z } from "zod";
 
+import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
+import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import {
   compactOrderMailHeaders,
   hasRetainedMailBody,
@@ -30,6 +33,7 @@ import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   expense,
+  financialTransactionAllocation,
   ledgerParty,
   orderMail,
   product,
@@ -71,6 +75,74 @@ export async function memberImportWorld(
     ...input.vendor,
   });
   return { party, vendor: seller };
+}
+
+/** A Purchase the bank booked: one posted card charge, one unitemized line. */
+export async function bookedChargeFixture(
+  db: Database,
+  actor: ActorContext,
+  input: {
+    party: Pick<typeof ledgerParty.$inferSelect, "id">;
+    vendor: Pick<typeof vendor.$inferSelect, "id" | "name">;
+    amount: number;
+    date: string;
+    own?: Partial<typeof purchase.$inferInsert>;
+  },
+) {
+  const { party, vendor: seller, date } = input;
+  const minor = moneyToMinor(input.amount);
+  const card = await insertWithShortcode(db, "financialAccount", {
+    name: "Synthetic card",
+    identity: { kind: "credit_card", network: "visa" },
+    ledgerPartyId: party.id,
+  });
+  const paid = await seedBankTransaction(db, {
+    accountId: card.id,
+    kind: "purchase",
+    status: "posted",
+    amount: minor,
+    transactionDate: date,
+    postedDate: date,
+    merchant: seller.name,
+  });
+  const [target] = await createPurchaseEventRecords(
+    db,
+    "purchase",
+    [
+      {
+        vendorId: seller.id,
+        date,
+        purchaserOverrideId: party.id,
+        ...input.own,
+      },
+    ],
+    actor,
+  );
+  await getDb(db).insert(financialTransactionAllocation).values({
+    transactionId: paid.id,
+    purchaseId: target!.id,
+    amountMinor: minor,
+  });
+  await createPurchaseEventRecords(
+    db,
+    "expense",
+    [
+      {
+        purchaseId: target!.id,
+        name: seller.name,
+        cost: minor,
+        date,
+        lineBasis: "allocation",
+        lineKind: "principal",
+        costType: "materials",
+        trade: "other",
+        economicRole: "vendor",
+        bookingTransactionCode: paid.shortcode,
+      },
+    ],
+    actor,
+  );
+  return target!;
 }
 
 type HistoryLine = {

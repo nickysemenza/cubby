@@ -2,6 +2,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { entityExternalIdKind } from "@cubby/schemas/external-id";
+import { ORDER_BANK_MATCH_WINDOW_DAYS } from "@cubby/schemas/financial-transaction";
 import {
   parseShortcodeFor,
   parseEntityId,
@@ -38,6 +39,7 @@ import {
 import { alias, type SelectedFields } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 
+import { emailLinkDecisionsReadForEmail } from "~/domains/email/server/repo/email-decision-sql";
 import { readEmailPurchaseAssociations } from "~/domains/email/server/repo/email-purchase-associations";
 import { emailPurchaseAssociationsSql } from "~/domains/email/server/repo/email-sql";
 import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
@@ -45,6 +47,7 @@ import {
   RETAINED_MAIL_PROVIDERS,
   type RetainedMail,
 } from "~/domains/mail/server/repo/retained-mail";
+import { printedOrderDate } from "~/domains/purchase-money/server/policy/order-booking";
 import {
   explicitReceiptTarget,
   ORDER_ID_REUSE_DAYS,
@@ -56,6 +59,7 @@ import {
   acceptedOrdersBoundTo,
   acceptedOrdersForEmailSql,
 } from "~/domains/purchase-money/server/repo/accepted-order-read";
+import { purchaseOwnerMatchesPartySql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import { purchaseForOrderAliases } from "~/domains/purchase-money/server/repo/order-aliases";
 import {
   canonicalOrderId,
@@ -66,7 +70,9 @@ import {
   vendorOrderOwners,
 } from "~/domains/purchase-money/server/repo/order-identity";
 import { matchingOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
+import { isUneditedBankLump } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { recordRunWrites } from "~/domains/purchase-money/server/repo/run-audit";
+import { senderProofVendor } from "~/domains/purchase-money/server/repo/sender-vendors";
 import { lockPartySettlement } from "~/domains/purchase-money/server/repo/settlement-lock";
 import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
 import { resolveImportSourceOrder } from "~/domains/purchase-money/server/repo/source-claim-family";
@@ -98,9 +104,6 @@ import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolv
 
 /** Most existing-order candidates a claim shows of each kind. */
 export const ORDER_REVIEW_CANDIDATES_MAX = 5;
-/** Days before and after an Email that a statement booking may sit. */
-const LUMP_DAYS_BEFORE = 10;
-const LUMP_DAYS_AFTER = 3;
 /**
  * A live Purchase that may be the order this Email describes, shown to the
  * coordinator so it targets the Purchase instead of creating a second one.
@@ -260,11 +263,11 @@ export async function readOrderReviewCandidates(
                 purchase.date,
                 shiftPlainDate(
                   householdLocalDate(input.receivedAt),
-                  -LUMP_DAYS_BEFORE,
+                  -ORDER_BANK_MATCH_WINDOW_DAYS,
                 ),
                 shiftPlainDate(
                   householdLocalDate(input.receivedAt),
-                  LUMP_DAYS_AFTER,
+                  ORDER_BANK_MATCH_WINDOW_DAYS,
                 ),
               ),
               // Accepted import sources already itemize; only a bare booking qualifies.
@@ -554,14 +557,15 @@ async function assertExistingOrdersReviewed(
     /** Commit: orders this batch already wrote, compared under the gate. */
     batch?: OrderBatch[];
     stableOrderId?: string;
+    fillsBooked?: boolean;
   },
-) {
+): Promise<PurchaseId | null> {
   const { mail, candidate: order } = input;
-  if (!mail) return;
+  if (!mail) return null;
   const orderId = canonicalOrderId(order.orderId);
   const total = order.currency === "USD" ? order.printedGrandTotal : null;
   const receiptDate = order.orderedAt
-    ? householdLocalDate(new Date(order.orderedAt))
+    ? printedOrderDate(order.orderedAt)
     : mail.receivedAt
       ? householdLocalDate(mail.receivedAt)
       : null;
@@ -635,9 +639,7 @@ async function assertExistingOrdersReviewed(
     ...(receiptDate ? [receiptDate] : []),
     ...(mail.receivedAt ? [householdLocalDate(mail.receivedAt)] : []),
     ...order.payments.flatMap(({ amount, chargedAt }) =>
-      amount === total && chargedAt
-        ? [householdLocalDate(new Date(chargedAt))]
-        : [],
+      amount === total && chargedAt ? [printedOrderDate(chargedAt)] : [],
     ),
   ]);
   const installments =
@@ -701,6 +703,14 @@ async function assertExistingOrdersReviewed(
           })
         ).targets
       : [];
+  // Every Purchase it may be, also one the caller names distinct.
+  const possible = [
+    ...new Set([
+      ...plausible.map(({ id }) => id),
+      ...installments.map(({ id }) => id),
+      ...woken,
+    ]),
+  ];
   const owner = resolvePurchaseOwner(
     {
       vendorId: input.vendorId,
@@ -708,18 +718,9 @@ async function assertExistingOrdersReviewed(
       date: receiptDate,
       distinctFrom: input.distinctFrom,
     },
-    {
-      purchases: [],
-      idless: [
-        ...new Set([
-          ...plausible.map(({ id }) => id),
-          ...installments.map(({ id }) => id),
-          ...woken,
-        ]),
-      ],
-    },
+    { purchases: [], idless: possible },
   );
-  if (owner.kind !== "review") return;
+  if (owner.kind !== "review") return null;
   const payments = installments.filter(({ id }) =>
     owner.candidates.includes(id),
   );
@@ -741,6 +742,23 @@ async function assertExistingOrdersReviewed(
       "ORDER_IDENTITY_CANDIDATE",
       `${unreviewedWakes.join(", ")} (the evidence that reopened this Email's wait) may already hold this order. Prepare again with targetPurchaseId set to it, or name it in distinctFromPurchases.`,
     );
+  const [booked] = plausible;
+  if (
+    input.fillsBooked &&
+    total !== null &&
+    receiptDate &&
+    possible.length === 1 &&
+    booked?.basis === "statement_lump"
+  ) {
+    const fits = await fittingCharge(db, {
+      mail,
+      vendorId: input.vendorId,
+      code: booked.id,
+      date: receiptDate,
+      totalMinor: moneyToMinor(total),
+    });
+    if (fits) return fits;
+  }
   const describe = (candidate: OrderReviewCandidate) =>
     `${candidate.id} (${
       candidate.basis === "thread"
@@ -760,6 +778,77 @@ async function assertExistingOrdersReviewed(
         input.phase === "commit" ? "prepare again with " : "set "
       }targetPurchaseId to the same order or name each in distinctFromPurchases. Matching amounts alone do not prove identity. If the originals confirm the same accepted order, link the Email instead of importing.`,
     );
+  return null;
+}
+
+/**
+ * A statement booking the order fills without a question: this member's own
+ * unnumbered Purchase within the receipt window, paid by one whole posted
+ * charge of the order's total, that no member edited or refused for this Email.
+ */
+async function fittingCharge(
+  db: Database,
+  order: {
+    mail: RetainedMail;
+    vendorId: VendorId;
+    code: ShortcodeFor<"purchase">;
+    date: string;
+    totalMinor: bigint;
+  },
+): Promise<PurchaseId | null> {
+  if (
+    (await senderProofVendor(db, order.mail.sender))?.vendor.id !==
+    order.vendorId
+  )
+    return null;
+  const links = emailLinkDecisionsReadForEmail(
+    sql`${order.mail.emailId}::uuid`,
+  );
+  const [fits] = await getDb(db)
+    .select({ id: purchase.id })
+    .from(purchase)
+    .leftJoin(
+      vendorAccount,
+      and(
+        eq(vendorAccount.id, purchase.vendorAccountId),
+        notDeleted(vendorAccount),
+      ),
+    )
+    .where(
+      and(
+        eq(purchase.shortcode, order.code),
+        notDeleted(purchase),
+        isNull(purchase.orderId),
+        eq(purchase.lifecycleDisposition, "active"),
+        between(
+          purchase.date,
+          shiftPlainDate(order.date, -RECEIPT_DAYS),
+          shiftPlainDate(order.date, RECEIPT_DAYS),
+        ),
+        purchaseOwnerMatchesPartySql({
+          purchaserOverrideId: purchase.purchaserOverrideId,
+          accountPartyId: vendorAccount.ledgerPartyId,
+          partyId: sql`${order.mail.ledgerPartyId}::uuid`,
+          mode: "requireKnownOwner",
+        }),
+        sql`(SELECT array_agg(CASE WHEN t.status = ${"posted"} AND t.kind = ${"purchase"} AND t."amountMinor" = a."amountMinor" THEN a."amountMinor" END)
+          FROM ${financialTransactionAllocation} a JOIN ${financialTransaction} t ON t.id = a."transactionId" AND ${notDeleted("t")}
+          WHERE a."purchaseId" = ${purchase.id} AND ${notDeleted("a")}) = ARRAY[${order.totalMinor}::bigint]`,
+        notExists(
+          getDb(db)
+            .select({ id: links.id })
+            .from(links)
+            .where(
+              and(
+                eq(links.purchaseId, purchase.id),
+                eq(links.decision, "dismissed"),
+                eq(links.active, true),
+              ),
+            ),
+        ),
+      ),
+    );
+  return fits && (await isUneditedBankLump(db, fits.id)) ? fits.id : null;
 }
 
 /**
@@ -895,6 +984,9 @@ type ReviewOrderInput = {
   candidate: ExtractedOrderCandidate;
   mail: RetainedMail | null;
   distinctFrom: readonly string[];
+  /** The mail states this order's final total, so it may fill the one booked
+   * charge it fits. */
+  fillsBooked?: boolean;
 } & (
   | { phase: "prepare"; requestedPurchase?: ShortcodeFor<"purchase"> | null }
   | {
@@ -1003,7 +1095,7 @@ async function resolveDocumentOwner(
         `An accepted document on ${unknown.map((row) => row.code).join(", ")} uses this order number. Link the evidence or review distinctFromPurchases.`,
       );
   }
-  return { resolution, replay };
+  return resolution;
 }
 
 export async function reviewOrderTarget(db: Database, input: ReviewOrderInput) {
@@ -1053,7 +1145,7 @@ export async function reviewOrderTarget(db: Database, input: ReviewOrderInput) {
       "ORDER_IDENTITY_CANDIDATE",
       "The selected Purchase and order identifiers disagree.",
     );
-  const { resolution, replay } = await resolveDocumentOwner(
+  const resolution = await resolveDocumentOwner(
     db,
     input,
     orderKey,
@@ -1065,7 +1157,7 @@ export async function reviewOrderTarget(db: Database, input: ReviewOrderInput) {
   if (resolution.kind === "review") {
     const messages = {
       ambiguous_order:
-        "Several Purchases of this Vendor carry this order ID. Choose a reviewed Purchase or review a source-order merge.",
+        "Several Purchases of this Vendor carry this order ID, or the chosen one does not carry it. Choose a Purchase that does, or merge them if they are one order.",
       target_conflict: resolution.candidates.length
         ? "The reviewed Purchase target has a different vendor or order identity."
         : "The reviewed Purchase target no longer exists.",
@@ -1082,14 +1174,10 @@ export async function reviewOrderTarget(db: Database, input: ReviewOrderInput) {
   }
   const target =
     resolution.kind === "existing" ? resolution.purchase : undefined;
-  if (
-    (aliasOwner || receiptTargetId || replay) &&
-    target &&
-    input.distinctFrom.includes(target.shortcode)
-  )
+  if (target && input.distinctFrom.includes(target.shortcode))
     throw createAppError(
       "ORDER_IDENTITY_CANDIDATE",
-      "The order identifier belongs to a Purchase marked distinct.",
+      `${target.shortcode} already holds this order, by its order number or by the chosen target, so it cannot be distinct from it. Prepare again without it in distinctFromPurchases.`,
     );
   if (target && claim && claim.purchaseId !== target.id)
     throw new Error("This source already belongs to a different Purchase.");
@@ -1145,7 +1233,9 @@ export async function reviewOrderTarget(db: Database, input: ReviewOrderInput) {
   );
   if (input.phase === "commit" && fingerprint !== input.targetFingerprint)
     throw new Error("Prepared target or evidence changed before commit");
-  if (!target) await assertExistingOrdersReviewed(db, input);
+  const bookedChargeId = target
+    ? null
+    : await assertExistingOrdersReviewed(db, input);
   const original =
     input.phase === "commit" && retained
       ? await restoreOrderOriginal(
@@ -1162,6 +1252,8 @@ export async function reviewOrderTarget(db: Database, input: ReviewOrderInput) {
       : null,
     targetFingerprint: fingerprint,
     receiptTargetId,
+    /** Settlement must fill this Purchase, or the commit fails. */
+    bookedChargeId,
     orderKey: retained?.association.orderKey ?? orderKey,
     retained,
     original,
