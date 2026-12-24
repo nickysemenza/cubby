@@ -23,6 +23,7 @@ import type { parseIngredientLinesHybrid } from "~/domains/recipe/server/service
 import type { USDAService } from "~/domains/usda-food/server/service/usda.service";
 import type { UsdaReleaseRpc } from "~/domains/usda-release/server/operations/rpc";
 import { STRONG_READ_HEADER } from "~/lib/read-consistency";
+import { afterResponse } from "~/server/cf-env";
 import type { USDAClient } from "~/server/clients/usda";
 import type { Database } from "~/server/db";
 import { boundedStaleDb, db } from "~/server/db";
@@ -40,8 +41,11 @@ import { getAuth } from "~/server/http/auth";
 import { deferredService } from "~/server/http/deferred-service";
 import { memoizeInRequest } from "~/server/http/request-memo";
 import type { RequestOrigin } from "~/server/http/workload";
+import { createLogger } from "~/server/observability/log";
 import type { SpanAttr } from "~/server/observability/span";
 import { annotateActiveSpan } from "~/server/observability/tracing";
+
+const requestContextLog = createLogger("request-context");
 
 const deferredRecipeCosting = (
   load: () => Promise<RecipeCostingService>,
@@ -164,21 +168,54 @@ type ResolvedRequestDevice = {
   deviceInstallId: DeviceInstallId | null;
 };
 
+export const DEVICE_LAST_SEEN_THROTTLE_MS = 5 * 60_000;
+
+function parseLastSeenMs(
+  value: Date | string | null | undefined,
+): number | null {
+  if (value == null) return null;
+  if (value instanceof Date) {
+    const ms = value.getTime();
+    return Number.isNaN(ms) ? null : ms;
+  }
+  const normalized = /[zZ]|[+-]\d{2}:?\d{2}$/u.test(value)
+    ? value
+    : `${value.replace(" ", "T")}Z`;
+  const ms = Date.parse(normalized);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+export function isDeviceLastSeenStale(
+  lastSeenAt: Date | string | null | undefined,
+  nowMs = Date.now(),
+): boolean {
+  const seenMs = parseLastSeenMs(lastSeenAt);
+  return seenMs === null || nowMs - seenMs >= DEVICE_LAST_SEEN_THROTTLE_MS;
+}
+
 /**
  * The Apple Device + DeviceInstall behind `X-Cubby-Device`; nulls for unknown
  * or absent. Only endpoints that can short-circuit in the companion doorbell
  * check its device cache; other requests already query PostgreSQL, and calling
  * a hibernated Durable Object adds ~2 s of cold-wake latency after brief idle
- * gaps. When `bumpLastSeen` is true (authenticated non-quiet, non-doorbell
- * requests already hitting primary Postgres), `DeviceInstall.lastSeenAt` is
- * conditionally bumped in the same round trip with a 5-minute throttle.
+ * gaps.
+ *
+ * The lookup always runs as a plain `SELECT` (using `boundedStaleDb` unless
+ * strong consistency is requested, with a strong fallback on miss so newly
+ * registered installs remain visible immediately). When `bumpLastSeen` is true
+ * and `lastSeenAt` is null or older than 5 minutes, `DeviceInstall.lastSeenAt`
+ * is bumped asynchronously via `afterResponse` on the strong database handle so
+ * Apple reads never open a strong write CTE inline.
  */
-async function resolveRequestDevice(
+export async function resolveRequestDevice(
   database: Database,
   headers: Headers,
   options: {
     preferDoorbellDeviceCache?: boolean;
     bumpLastSeen?: boolean;
+    readDb?: Database;
+    now?: Date;
+    scheduleAfterResponse?: typeof afterResponse;
   } = {},
 ): Promise<ResolvedRequestDevice> {
   const installationId = headers.get("x-cubby-device")?.trim().toLowerCase();
@@ -194,48 +231,62 @@ async function resolveRequestDevice(
       };
     }
   }
-  const result = options.bumpLastSeen
-    ? await getDb(database).execute<{
-        deviceId: string;
-        deviceInstallId: string;
-      }>(sql`
-        WITH found AS (
-          SELECT di.id AS "deviceInstallId", d.id AS "deviceId"
-          FROM "DeviceInstall" di
-          INNER JOIN "Device" d ON d.id = di."deviceId"
-          WHERE di."installationId" = ${installationId}
-            AND ${notDeleted("di")}
-            AND ${notDeleted("d")}
-          LIMIT 1
-        ),
-        touched AS (
+  const forceStrong = headers.get(STRONG_READ_HEADER) === "strong";
+  const lookupDb =
+    options.readDb ??
+    (!forceStrong && database === db ? boundedStaleDb : database);
+  const selectDevice = (target: Database) =>
+    getDb(target).execute<{
+      deviceId: string;
+      deviceInstallId: string;
+      lastSeenAt: Date | string | null;
+    }>(sql`
+      SELECT
+        di.id AS "deviceInstallId",
+        d.id AS "deviceId",
+        di."lastSeenAt" AS "lastSeenAt"
+      FROM "DeviceInstall" di
+      INNER JOIN "Device" d ON d.id = di."deviceId"
+      WHERE di."installationId" = ${installationId}
+        AND ${notDeleted("di")}
+        AND ${notDeleted("d")}
+      LIMIT 1
+    `);
+
+  let result = await selectDevice(lookupDb);
+  if (!result.rows[0] && lookupDb !== database) {
+    result = await selectDevice(database);
+  }
+  const row = result.rows[0];
+  if (!row) return { deviceId: null, deviceInstallId: null };
+
+  const deviceId = parseEntityId("device", row.deviceId);
+  const deviceInstallId = parseEntityId("deviceInstall", row.deviceInstallId);
+
+  if (
+    options.bumpLastSeen &&
+    isDeviceLastSeenStale(row.lastSeenAt, options.now?.getTime())
+  ) {
+    const schedule = options.scheduleAfterResponse ?? afterResponse;
+    await schedule(async () => {
+      try {
+        await getDb(database).execute(sql`
           UPDATE "DeviceInstall" di
           SET "lastSeenAt" = now()
-          FROM found f
-          WHERE di.id = f."deviceInstallId"
+          WHERE di.id = ${deviceInstallId}
+            AND ${notDeleted("di")}
             AND (di."lastSeenAt" IS NULL OR di."lastSeenAt" < now() - interval '5 minutes')
-        )
-        SELECT "deviceId", "deviceInstallId" FROM found
-      `)
-    : await getDb(database).execute<{
-        deviceId: string;
-        deviceInstallId: string;
-      }>(sql`
-        SELECT di.id AS "deviceInstallId", d.id AS "deviceId"
-        FROM "DeviceInstall" di
-        INNER JOIN "Device" d ON d.id = di."deviceId"
-        WHERE di."installationId" = ${installationId}
-          AND ${notDeleted("di")}
-          AND ${notDeleted("d")}
-        LIMIT 1
-      `);
-  const row = result.rows[0];
-  return row
-    ? {
-        deviceId: parseEntityId("device", row.deviceId),
-        deviceInstallId: parseEntityId("deviceInstall", row.deviceInstallId),
+        `);
+      } catch (error) {
+        requestContextLog.warn("device lastSeenAt touch failed", {
+          deviceInstallId,
+          error: String(error),
+        });
       }
-    : { deviceId: null, deviceInstallId: null };
+    });
+  }
+
+  return { deviceId, deviceInstallId };
 }
 
 export type { CurrentParty } from "~/domains/ledger-party/server/repo/current-member-party";

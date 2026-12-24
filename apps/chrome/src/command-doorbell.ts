@@ -38,6 +38,20 @@ export function disconnectCommandDoorbell() {
   previous.socket?.close();
 }
 
+/**
+ * True while the command doorbell WebSocket is open and has completed its
+ * server handshake (`ready`/`ring`) for `grantId` with no active failures.
+ */
+export function isCommandDoorbellHealthy(grantId?: string): boolean {
+  if (!active) return false;
+  if (grantId !== undefined && active.grant !== grantId) return false;
+  return (
+    active.socket?.readyState === WebSocket.OPEN &&
+    active.revision !== undefined &&
+    active.failures === 0
+  );
+}
+
 // Coalesce simultaneous signals, including a command enqueued while the
 // preceding one is being acknowledged. Never start evidence discovery.
 async function wake(channel: Subscription) {

@@ -411,16 +411,45 @@ export async function recordHeartbeat(
     );
 }
 
-export async function touchGrant(db: Database, grantId: string) {
-  await repositoryQueries(db)
+export const GRANT_LAST_SEEN_THROTTLE_MS = 5 * 60_000;
+
+export function isGrantLastSeenFresh(
+  lastSeenAt: Date | null | undefined,
+  nowMs = Date.now(),
+): boolean {
+  return (
+    lastSeenAt != null &&
+    nowMs - lastSeenAt.getTime() < GRANT_LAST_SEEN_THROTTLE_MS
+  );
+}
+
+export async function touchGrant(
+  db: Database,
+  grantId: string,
+  options?: { lastSeenAt?: Date | null; now?: Date },
+): Promise<boolean> {
+  if (
+    options &&
+    "lastSeenAt" in options &&
+    isGrantLastSeenFresh(options.lastSeenAt, options.now?.getTime())
+  ) {
+    return false;
+  }
+  const updated = await repositoryQueries(db)
     .update(browserCompanionGrant)
-    .set({ lastSeenAt: new Date() })
+    .set({ lastSeenAt: sql`now()` })
     .where(
       and(
         eq(browserCompanionGrant.id, grantId),
         isNull(browserCompanionGrant.revokedAt),
+        or(
+          isNull(browserCompanionGrant.lastSeenAt),
+          sql`${browserCompanionGrant.lastSeenAt} < now() - interval '5 minutes'`,
+        ),
       ),
-    );
+    )
+    .returning({ id: browserCompanionGrant.id });
+  return updated.length > 0;
 }
 
 export async function revokeBrowserInstance(

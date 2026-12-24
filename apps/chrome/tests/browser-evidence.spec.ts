@@ -582,6 +582,7 @@ for (const sameOrigin of [false, true]) {
       release = resolve;
     });
     try {
+      mock.doorbell.setRejectStatus(400);
       mock.setConfig((config) => {
         config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
         config.trackingSites = DEFAULT_TRACKING_SITES;
@@ -927,6 +928,7 @@ test("a pending-only poll still reaches Pi", async () => {
   const harness = await launch("consented");
   try {
     const { mock } = harness;
+    mock.doorbell.setRejectStatus(400);
     mock.setEvidence(() => ({ action: "claim", version: 1, claim: null }));
     mock.setConfig((config) => {
       config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
@@ -1846,6 +1848,13 @@ test("interactive command wake leaves due parcel discovery to the alarm", async 
         .slice(before, before + 2)
         .map((call) => call.body),
     ).toEqual([{ skipImages: true }, { skipImages: true }]);
+    await harness.worker.evaluate(
+      (grantId) =>
+        chrome.storage.local.set({
+          [`lastCommandPoll:${grantId}`]: Date.now() - 15 * 60_000,
+        }),
+      harness.mock.config.grant.id,
+    );
     await fireAlarm(harness, "cubby-tasks");
     await expect
       .poll(() => polls().at(-1)?.body)
@@ -2009,6 +2018,7 @@ test("local check diagnostics distinguish missing site access from an address Ca
 test("scheduled poll drains multiple automatic parcels before recording lastTracking", async () => {
   const harness = await launch("consented");
   try {
+    harness.mock.doorbell.setRejectStatus(400);
     harness.mock.setConfig((config) => {
       config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
       config.trackingSites = DEFAULT_TRACKING_SITES;
@@ -2165,6 +2175,7 @@ test("scheduled poll drains multiple automatic parcels before recording lastTrac
 test("scheduled poll skips lastTracking cooldown when server reports busy null claim", async () => {
   const harness = await launch("consented");
   try {
+    harness.mock.doorbell.setRejectStatus(400);
     harness.mock.setConfig((config) => {
       config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
       config.trackingSites = DEFAULT_TRACKING_SITES;

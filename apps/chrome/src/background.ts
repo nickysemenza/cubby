@@ -35,9 +35,11 @@ import {
   releaseFinishedRun,
   hasBusyEvidenceSlots,
   isEvidenceRunnerTab,
+  lastCommandPollKey,
   openForMember,
   waitingSite,
   runAgentCommands,
+  shouldPollCommandsOnTasksAlarm,
   wakeAgentCommandsBurst,
   waitForLoad,
   waitForTabDom,
@@ -53,6 +55,7 @@ import {
 } from "./clip.ts";
 import {
   disconnectCommandDoorbell,
+  isCommandDoorbellHealthy,
   syncCommandDoorbell,
 } from "./command-doorbell.ts";
 import {
@@ -80,6 +83,7 @@ import type {
 } from "./messages.ts";
 import { isQuietHoursNow } from "./quiet-hours.ts";
 import {
+  activeGrantId,
   evidencePaused,
   effectiveTrackingOrigins,
   ensureDefaultConnection,
@@ -343,7 +347,24 @@ chrome.alarms.onAlarm.addListener((alarm) => {
       await runnerReady;
       void syncCommandDoorbell().catch(() => {});
       try {
-        await runAgentCommands();
+        const current = await readState();
+        const grantId = current.connection
+          ? activeGrantId(current.connection, current)
+          : null;
+        const doorbellHealthy =
+          grantId !== null && isCommandDoorbellHealthy(grantId);
+        let shouldPoll = !doorbellHealthy;
+        if (!shouldPoll && grantId !== null) {
+          const key = lastCommandPollKey(grantId);
+          const raw = (await chrome.storage.local.get(key))[key];
+          const lastCommandPollAt =
+            typeof raw === "number" && Number.isFinite(raw) ? raw : null;
+          shouldPoll = shouldPollCommandsOnTasksAlarm({
+            doorbellHealthy,
+            lastCommandPollAt,
+          });
+        }
+        if (shouldPoll) await runAgentCommands();
       } finally {
         await retryDeferredUpdate(isUpdaterBusy);
       }

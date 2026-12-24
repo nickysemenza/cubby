@@ -53,7 +53,7 @@ import {
   BROWSER_PRODUCT_EXTRACTION_FEATURE,
 } from "~/server/ai/policy/features";
 import { runStructuredFeature } from "~/server/ai/run-feature";
-import { getExecutionCtx } from "~/server/cf-env";
+import { afterResponse, getExecutionCtx } from "~/server/cf-env";
 import { deleteStoredObjects } from "~/server/clients/s3";
 import { db as productionDb, type Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -99,6 +99,8 @@ import { handleBrowserEvidence } from "../repo/browser-evidence";
 import { stageCapturedLabel } from "../repo/captured-label";
 import {
   fenceGrant,
+  GrantFenceError,
+  isGrantLastSeenFresh,
   lockCapture,
   memberAccounts,
   orderAccountConflict,
@@ -1319,6 +1321,16 @@ export function captureDepsForDatabase(
     authenticateSession?: CaptureDeps["authenticateSession"];
   } = {},
 ): CaptureDeps {
+  const resolvedLastSeen = new Map<string, Date | null>();
+  const rememberLastSeen = (grantId: string, lastSeenAt: Date | null) => {
+    resolvedLastSeen.delete(grantId);
+    resolvedLastSeen.set(grantId, lastSeenAt);
+    if (resolvedLastSeen.size > 500) {
+      const oldest = resolvedLastSeen.keys().next().value;
+      if (oldest !== undefined) resolvedLastSeen.delete(oldest);
+    }
+  };
+
   return {
     authenticateSession:
       options.authenticateSession ??
@@ -1353,17 +1365,42 @@ export function captureDepsForDatabase(
           ...(setCookies.length > 0 ? { setCookies } : {}),
         };
       }),
-    resolveInstance: (uid, installationId, opts) =>
-      resolveBrowserInstance(db, uid, installationId, opts),
+    resolveInstance: async (uid, installationId, opts) => {
+      const lookup = await resolveBrowserInstance(
+        db,
+        uid,
+        installationId,
+        opts,
+      );
+      if (lookup.kind === "active") {
+        rememberLastSeen(lookup.grant.id, lookup.grant.lastSeenAt);
+      }
+      return lookup;
+    },
     revokeInstance: (uid, installationId) =>
       revokeBrowserInstance(db, uid, installationId),
 
     config: async (grant) => {
-      await withGrantFence(db, grant, (tx) => touchGrant(tx, grant.grantId));
+      const knownLastSeen = resolvedLastSeen.get(grant.grantId);
+      const needsTouch =
+        knownLastSeen === undefined || !isGrantLastSeenFresh(knownLastSeen);
       const [version, trackingSiteConfig] = await Promise.all([
         knownIndexVersion(db, grant.member),
         listTrackingSiteConfig(db),
       ]);
+      if (needsTouch) {
+        await afterResponse(async () => {
+          try {
+            const updated = await withGrantFence(db, grant, (tx) =>
+              touchGrant(tx, grant.grantId),
+            );
+            if (updated) rememberLastSeen(grant.grantId, new Date());
+          } catch (error) {
+            if (error instanceof GrantFenceError) return;
+            gapLog.warn("grant touch failed", { error });
+          }
+        });
+      }
       return {
         version: BROWSER_COMPANION_CONFIG_VERSION,
         labelReview: true as const,
