@@ -41,7 +41,9 @@ media, writes, and recovery when Code Mode is unavailable.
    order on direct mail now has an accepted receipt, or an order number the
    member set, at the same seller and member account. Preserve explicit member choices. Otherwise keep the member_decision with `disposition.question`
    set to `purchase_link` and the same `disposition.waitingOn`. Explain the
-   evidence gap. Otherwise follow `importTool` when extracting.
+   evidence gap. When the claim links the Email to a booked charge and its
+   import is still open, a member chose that charge: submit the order without a
+   target, and Cubby fills it. Do not link it instead. Otherwise follow `importTool` when extracting.
 2. The claim's `read` is the Email's first `mcp__cubby__purchase_import_read` `mail_read`
    read; `readError` instead names why Cubby could not read it. Call
    `purchase_import_read` `mail_read` only for an attachment's original (`attachmentId`,
@@ -144,8 +146,10 @@ media, writes, and recovery when Code Mode is unavailable.
      the import returns that Purchase. When several could fit, another Purchase
      near the order has its total, or the Email's total is estimated, signed,
      foreign, revised or contradicted, or the Email may show a part payment,
-     prepare or commit refuses. Then ask. Naming one of several charges as the
-     target does not settle it. Only a member can choose.
+     prepare or commit refuses. Then leave the Email `unresolved` and say why.
+     Cubby offers the member each booked charge that fits, also when the Email
+     prints no order number. Naming one of several charges as the target does
+     not settle it. Only a member can choose.
 
      Delegated Runs must omit `distinctFromPurchases`. Preserve member
      decisions. Link only a proven target after comparing accepted source,

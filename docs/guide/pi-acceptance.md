@@ -1031,7 +1031,19 @@ with
 
 **Proof gap.** One replay of each is not a rate. A first live sample filled no
 wrong charge, but it was small. A refusal with several fits was not replayed.
-Why the typed question was refused is not known.
+The typed question was refused because it needs one stored order number and a
+Vendor in its wait.
+
+When a Run leaves an Email open, Cubby now looks for charges to ask about: whole
+posted charges of the Email's proven Vendor within three days of it, for an
+amount it prints. Each appears on the Email with Link and Mark distinct. The
+answer reads the Email again. Link fills the charge under the checks above, or
+only links it when the total is not clear. Once every offered charge is distinct,
+the Email can import as its own Purchase. A fill that a member takes back asks
+the same way. An Email with several order numbers is not asked about.
+
+**Proof gap.** Postgres tests cover the question, each answer and both undos. How
+often Pi submits the order again after a Link is not measured.
 
 Some live mails were refused only for amounts outside the order, such as offers
 below it. Their words alone tell an offer from an unknown payment, so these

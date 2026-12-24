@@ -828,6 +828,7 @@ function linkCommands(
   link: EmailPurchaseLink,
 ): ReportCommand[] {
   if (!link.choiceBasis) return [];
+  const isAsked = email.latestOutcome === "needs_member";
   const request = (decision: "linked" | "dismissed" | "distinct") =>
     operationCommandRequest(purchaseImportContract, "emailPurchaseDecide", {
       id: shortcode,
@@ -841,10 +842,12 @@ function linkCommands(
     id: `link:${shortcode}:${link.purchaseId}`,
     label: "Link",
     prominent: link.state === "suggested",
-    // Only a link that takes another Purchase's place asks first.
+    // Only a link that takes another Purchase's place, or adds items, asks first.
     confirm: replaces
       ? `Link this Email to ${link.purchaseId}? This replaces its link to ${replaces}.`
-      : null,
+      : isAsked
+        ? `Link this Email to ${link.purchaseId}? Cubby reads it again and adds its items to that charge. The amount and date stay. If the Email's total isn't clear, Cubby only links it.`
+        : null,
     request: request("linked"),
   };
   const dismiss: ReportCommand = {
@@ -858,7 +861,7 @@ function linkCommands(
     id: `distinct:${shortcode}:${link.purchaseId}`,
     label: "Mark distinct",
     prominent: false,
-    confirm: `Mark this Email as a separate order from ${link.purchaseId} and return it to Agent research?`,
+    confirm: `Mark this Email as a separate order from ${link.purchaseId}? Cubby can then import it as its own Purchase, which adds its total to your spending. You can undo that import.`,
     request: request("distinct"),
   };
   if (link.state === "suggested") return [link_, dismiss, distinct];

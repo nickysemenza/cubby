@@ -834,7 +834,7 @@ const mailResolveDisposition = z.discriminatedUnion("kind", [
       question: mailImportQuestion
         .optional()
         .describe(
-          "purchaser: with identity_ambiguity, asks which member bought it. purchase_link: asks whether a source belongs to an existing Purchase or is a distinct Purchase. These questions remain member-owned until explicitly answered.",
+          "purchaser: with identity_ambiguity, asks which member bought it. purchase_link: asks whether a source belongs to an existing Purchase or is a distinct Purchase; name the sole order and Vendor in waitingOn. When a Run leaves an Email open and a booked charge of its proven Vendor fits, Cubby asks this itself. These questions remain member-owned until explicitly answered.",
         ),
     })
     .describe(

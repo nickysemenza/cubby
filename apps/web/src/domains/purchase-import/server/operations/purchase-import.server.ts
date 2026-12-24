@@ -1,4 +1,3 @@
-import { decideEmailPurchase } from "~/domains/email/server/repo/email-purchase-decision";
 import { purchaseImportContract } from "~/domains/purchase-import/purchase-import.contract";
 import {
   previewControlledMailMatches,
@@ -24,7 +23,10 @@ import {
   resolveMail,
   searchMail,
 } from "~/domains/purchase-import/server/operations/mail-tool";
-import { startEmailImport } from "~/domains/purchase-import/server/repo/email-actions";
+import {
+  answerEmailPurchase,
+  startEmailImport,
+} from "~/domains/purchase-import/server/repo/email-actions";
 import { listEmailDecisions } from "~/domains/purchase-import/server/repo/email-decisions";
 import { reviewImportEvidence } from "~/domains/purchase-import/server/repo/findings";
 import { readMailCoverage } from "~/domains/purchase-import/server/repo/gmail/mail-coverage";
@@ -82,7 +84,7 @@ export const purchaseImportHandlers = implementOperationDomain(
     emailImport: (context, input) =>
       startEmailImport(context.db, input, context.actorContext),
     emailPurchaseDecide: (context, input) =>
-      decideEmailPurchase(context.db, input, context.actorContext),
+      answerEmailPurchase(context.db, input, context.actorContext),
     emailReclassify: (context, input) =>
       reclassifyEmails(context.db, input, context.actorContext),
     emailPreviewRerun: (context, input) =>

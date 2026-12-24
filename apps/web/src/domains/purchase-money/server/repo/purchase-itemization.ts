@@ -9,6 +9,7 @@ import {
 import {
   parseEntityId,
   parseShortcodeFor,
+  type EmailId,
   type ExpenseId,
   type PurchaseId,
   type RunId,
@@ -39,6 +40,7 @@ import {
 import { z } from "zod";
 
 import { emailLinkWithdrawals } from "~/domains/email/server/repo/email-link-write";
+import { offerPurchases } from "~/domains/email/server/repo/email-purchase-links";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import { restoreSettlementAllocations } from "~/domains/financial-transaction/server/repo/financial-transaction-allocations";
@@ -942,28 +944,36 @@ async function withdrawImportedMail(
       ? [{ subject, field: state.slot }]
       : [],
   );
-  const field = `outcome:${mail.checksum}`;
   await q.insert(decision).values([
     ...emailLinkWithdrawals(links, owner!, actor.userId).map((row) => ({
       ...row,
       // The release that restores the link's slot must stay the later one.
       at: sql`transaction_timestamp() - interval '1 millisecond'`,
     })),
-    {
-      channel: "assignment" as const,
-      kind: "set" as const,
-      subject,
-      slot: field,
-      field,
-      value: mailImportOutcome.parse({
-        kind: "unresolved",
-        reason: "The items this mail's import booked were taken back.",
-        category: "member_decision",
-        question: "purchase_link",
-      }),
-      ...decisionActor(actor),
-    },
+    undoneMailQuestion(actor, mail),
   ]);
+}
+
+/** Leaves the mail open until its member says which Purchase its order is. */
+function undoneMailQuestion(
+  actor: ActorContext,
+  mail: { emailId: string; checksum: string },
+) {
+  const field = `outcome:${mail.checksum}`;
+  return {
+    channel: "assignment" as const,
+    kind: "set" as const,
+    subject: `email:${mail.emailId}`,
+    slot: field,
+    field,
+    value: mailImportOutcome.parse({
+      kind: "unresolved",
+      reason: "The items this mail booked were taken back.",
+      category: "member_decision",
+      question: "purchase_link",
+    }),
+    ...decisionActor(actor),
+  };
 }
 
 /** The undone receipts' evidence that still carries exactly the undo's hold. */
@@ -1205,12 +1215,13 @@ export async function undoPurchaseItemization(
     for (const emailId of emailIds) await reconcileEmail(tx, emailId);
     // Booking it settled a mail the import still had open. Open it again,
     // unless something else has settled it since.
+    let reopened: { id: EmailId; originalId: string | null } | undefined;
     if (
       receipt.mail?.imported ||
       receipt.mail?.status === emailStatus.enum.unsettled
     ) {
       const { imported, linked, unrelated } = emailImportOutcome.enum;
-      const [open] = await q
+      [reopened] = await q
         .update(email)
         .set({ status: emailStatus.enum.unsettled, updatedAt: now })
         .where(
@@ -1222,8 +1233,8 @@ export async function undoPurchaseItemization(
             notInArray(email.latestOutcome, [imported, linked, unrelated]),
           ),
         )
-        .returning({ id: email.id });
-      if (open) await reconcileEmail(tx, open.id);
+        .returning({ id: email.id, originalId: email.orderMailId });
+      if (reopened) await reconcileEmail(tx, reopened.id);
     }
 
     const restored = await load();
@@ -1236,6 +1247,15 @@ export async function undoPurchaseItemization(
       return constraintViolation(
         "The itemization could not be put back exactly, so nothing was undone.",
       );
+    // The member can link the mail back to its charge, or say it is another.
+    if (reopened?.originalId && receipt.mail) {
+      if (!receipt.mail.imported)
+        await q
+          .insert(decision)
+          .values(undoneMailQuestion(actor, receipt.mail));
+      await offerPurchases(tx, reopened.originalId, [purchaseId]);
+      await reconcileEmail(tx, reopened.id);
+    }
 
     await withTransaction(tx, (inner) =>
       refreshPurchaseReadSnapshots(inner, [purchaseId, ...partIds]),

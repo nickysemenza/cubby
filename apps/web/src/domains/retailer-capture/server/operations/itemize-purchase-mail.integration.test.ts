@@ -17,6 +17,7 @@ import { and, asc, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { readEmailPurchaseLinks } from "~/domains/email/server/repo/email-purchase-links";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
@@ -811,18 +812,12 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ["without an order number", undefined],
       ["with its number in the mail", ORDER],
     ])(
-      "takes an unlinked receipt for a purchase %s, and undo gives the mail back",
+      "takes an unlinked receipt for a purchase %s, and undo asks about the mail",
       async (_shape, orderId) => {
         const home = await household();
         const target = await bankPurchase(home, { orderId });
         const mail = await receive(home, target, GIVEN_UP);
         await giveUp(home, mail.emailId);
-        const before = await mailState();
-        expect(before.emails).toMatchObject([
-          {
-            row: { status: "unsettled", latestOutcome: "unresolved_exhausted" },
-          },
-        ]);
         const { itemize } = await repairRun(home, target);
         const receipt = applied(await itemize(mail.cite));
         expect(await mailState()).toMatchObject({
@@ -830,7 +825,17 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           links: [{ row: { purchaseId: target.id, kind: "accepted" } }],
         });
         await undo(target.id, receipt.receiptRef);
-        expect(await mailState()).toEqual(before);
+        expect((await mailState()).emails).toMatchObject([
+          { row: { status: "unsettled", latestOutcome: "needs_member" } },
+        ]);
+        const asked = await readEmailPurchaseLinks(
+          ctx.db,
+          [mail.emailId],
+          null,
+        );
+        expect(asked.get(mail.emailId)).toMatchObject([
+          { purchaseId: target.shortcode, state: "suggested" },
+        ]);
       },
     );
 

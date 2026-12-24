@@ -8,7 +8,6 @@ import {
   parseEntityId,
   parseShortcodeFor,
   type EmailId,
-  type LedgerPartyId,
   type PurchaseId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
@@ -20,9 +19,7 @@ import { z } from "zod";
 
 import {
   emailLinkDecisionsReadForEmail,
-  emailLinkDecisionsReadForEmails,
   emailLinkDecisionHistoryReadForEmail,
-  emailLinkDecisionHistoryReadForEmails,
 } from "~/domains/email/server/repo/email-decision-sql";
 import { readEmailFinancialAssociations } from "~/domains/email/server/repo/email-financial-associations";
 import {
@@ -32,6 +29,7 @@ import {
 import { readEmailAcceptedSourceOrders } from "~/domains/email/server/repo/email-purchase-associations";
 import {
   emailPurchaseChoiceBasis,
+  offerPurchases,
   readEmailPurchaseEvidence,
   readExactOrderLinkCandidates,
 } from "~/domains/email/server/repo/email-purchase-links";
@@ -42,6 +40,7 @@ import { settleableExpenseTotal } from "~/domains/financial-transaction/server/r
 import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
 import { mailReadContent } from "~/domains/purchase-import/server/repo/gmail/read-content";
 import { acceptedOrdersBoundToSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
+import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-undo";
 import {
   mailOutcomeOfEmailSql,
   storedMailOutcome,
@@ -53,9 +52,7 @@ import { senderWebsiteVendors } from "~/domains/purchase-money/server/repo/sende
 import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
 import { contradictsTotal } from "~/domains/retailer-capture/server/policy/printed-order";
 import { requireMemberControl } from "~/domains/run/server/repo/agent-capabilities";
-import { mapConcurrently } from "~/lib/concurrency-limiter";
 import type { Database } from "~/server/db";
-import { uuidArrayParam } from "~/server/db/helpers/query";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
@@ -71,20 +68,6 @@ import {
 } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-
-type PurchaseLinkGapAction = {
-  channel: "assignment";
-  kind: "set";
-  subject: string;
-  field: string;
-  value: {
-    purchaseId: string;
-    choiceBasis: string;
-    expectedChecksum: string;
-    decision: "linked" | "distinct";
-  };
-  label: string;
-};
 
 type OrderedMailOutcome = {
   checksum: string;
@@ -630,21 +613,57 @@ export async function readPurchaseLinkResolutionHistory(
   return history;
 }
 
-async function memberDistinctTargets(db: Database, mail: MailLinkEvidence) {
-  if (!mail.emailId || !mail.rawChecksum) return new Set<PurchaseId>();
+async function memberTargets(
+  db: Database,
+  mail: MailLinkEvidence,
+  decided: "linked" | "distinct",
+) {
+  if (!mail.emailId || !mail.rawChecksum) return new Map<PurchaseId, string>();
   const links = emailLinkDecisionsReadForEmail(sql`${mail.emailId}::uuid`);
   const rows = await repositoryQueries(db)
-    .select({ purchaseId: links.purchaseId })
+    .select({ purchaseId: links.purchaseId, code: purchase.shortcode })
     .from(links)
+    .innerJoin(
+      purchase,
+      and(eq(purchase.id, links.purchaseId), isNull(purchase.deletedAt)),
+    )
     .where(
       and(
         eq(links.active, true),
         eq(links.authority, "member"),
-        eq(links.decision, "distinct"),
+        eq(links.decision, decided),
         eq(links.evidenceChecksum, mail.rawChecksum),
       ),
     );
-  return new Set(rows.map((row) => row.purchaseId));
+  return new Map(rows.map((row) => [row.purchaseId, row.code]));
+}
+
+const memberDistinctTargets = (db: Database, mail: MailLinkEvidence) =>
+  memberTargets(db, mail, "distinct");
+
+/** The one Purchase a member linked this Email to. */
+export async function memberChosenCharge(db: Database, mail: MailLinkEvidence) {
+  const [chosen, ...others] = (await memberTargets(db, mail, "linked")).keys();
+  return chosen && !others.length ? chosen : null;
+}
+
+/** Purchases named distinct, at prepare also by the Email's member, but none
+ * that this member links it to now. */
+export async function distinctPurchases(
+  db: Database,
+  mail: MailLinkEvidence | null | undefined,
+  phase: "prepare" | "commit",
+  named: readonly string[] = [],
+) {
+  if (!mail) return [...named];
+  const [distinct, linked] = await Promise.all([
+    phase === "prepare" ? memberDistinctTargets(db, mail) : new Map(),
+    memberTargets(db, mail, "linked"),
+  ]);
+  const together = new Set<string>(linked.values());
+  return [...new Set<string>([...named, ...distinct.values()])].filter(
+    (code) => !together.has(code),
+  );
 }
 
 export async function assertNoMemberDistinctForStandaloneCompletion(
@@ -698,7 +717,13 @@ export async function assertMemberDistinctForImport(
     emailId: input.emailId,
     rawChecksum: input.checksum,
   });
-  if (!distinct.size)
+  if (
+    !distinct.size &&
+    !(await memberChosenCharge(db, {
+      emailId: input.emailId,
+      rawChecksum: input.checksum,
+    }))
+  )
     throw createAppError(
       "MAIL_MEMBER_DECISION_REQUIRED",
       "This Email has a Purchase-link question. A member must mark it distinct from the candidate before importing it as a new Purchase.",
@@ -748,6 +773,70 @@ async function loadOwnedMailForDecision(
       "Email evidence changed; refresh before deciding.",
     );
   return mail;
+}
+
+/**
+ * What a member's answer does to the question Cubby asked. Another charge it
+ * asked about keeps the question open. Returns whether the answer closed it, so
+ * the Email can be read again.
+ */
+async function settleLinkQuestion(
+  db: Database,
+  mail: typeof email.$inferSelect,
+  { decision: answer, expectedChecksum }: EmailPurchaseDecisionInput,
+  by: ReturnType<typeof decisionActor>,
+  hasOtherOffer: boolean,
+) {
+  const asked = await pendingPurchaseLinkQuestion(
+    db,
+    mail.id,
+    expectedChecksum,
+  );
+  if (asked && answer === "linked")
+    await offerPurchases(db, mail.orderMailId!, []);
+  if (asked ? answer !== "linked" && hasOtherOffer : answer !== "distinct")
+    return false;
+  const said = {
+    channel: "assignment" as const,
+    kind: "set" as const,
+    subject: `email:${mail.id}`,
+    ...by,
+  };
+  const outcome = `outcome:${expectedChecksum}`;
+  await repositoryQueries(db)
+    .insert(decision)
+    .values([
+      {
+        ...said,
+        slot: outcome,
+        field: outcome,
+        value: {
+          kind: "unresolved",
+          category:
+            answer === "dismissed" ? "missing_evidence" : "identity_ambiguity",
+          waitingOn: null,
+          reason: {
+            linked:
+              "A member linked this Email to its charge; read it again to add its items.",
+            distinct:
+              "A member marked this order distinct from the selected Purchase; resume research from the retained Email.",
+            dismissed: "A member dismissed the charge Cubby asked about.",
+          }[answer],
+        },
+      },
+      {
+        ...said,
+        slot: "classification",
+        field: "classification",
+        value: "related",
+      },
+    ]);
+  await writeEmailStateWhere(
+    db,
+    { status: "unsettled" },
+    eq(email.id, mail.id),
+  );
+  return asked && answer !== "dismissed";
 }
 
 export async function decideEmailPurchase(
@@ -978,13 +1067,7 @@ export async function decideEmailPurchase(
         ledgerPartyId: mail.row.ledgerPartyId,
         orders: [{ orderId: target.row.orderId, vendorId: target.vendorId }],
       });
-    const decisionActorKind =
-      actor.channel === "system"
-        ? ("system" as const)
-        : actor.agentId
-          ? ("agent" as const)
-          : ("member" as const);
-    const decisionActorId = actor.agentId ?? actor.userId;
+    const by = decisionActor(actor);
     if (input.decision === "linked")
       await repositoryQueries(database)
         .insert(decision)
@@ -995,276 +1078,28 @@ export async function decideEmailPurchase(
           slot: "classification",
           field: "classification",
           value: "related",
-          other: null,
-          actorKind: decisionActorKind,
-          actorId: decisionActorId,
+          ...by,
         });
-    if (input.decision === "distinct") {
-      const judgment = {
-        kind: "unresolved" as const,
-        category: "identity_ambiguity" as const,
-        waitingOn: null,
-        reason:
-          "A member marked this order distinct from the selected Purchase; resume research from the retained Email.",
-      };
-      await repositoryQueries(database)
-        .insert(decision)
-        .values([
-          {
-            channel: "assignment",
-            kind: "set",
-            subject: `email:${mail.row.id}`,
-            slot: `outcome:${input.expectedChecksum}`,
-            field: `outcome:${input.expectedChecksum}`,
-            value: judgment,
-            other: null,
-            actorKind: decisionActorKind,
-            actorId: decisionActorId,
-          },
-          {
-            channel: "assignment",
-            kind: "set",
-            subject: `email:${mail.row.id}`,
-            slot: "classification",
-            field: "classification",
-            value: "related",
-            other: null,
-            actorKind: decisionActorKind,
-            actorId: decisionActorId,
-          },
-        ]);
-      await writeEmailStateWhere(
-        database,
-        { status: "unsettled" },
-        eq(email.id, mail.row.id),
-      );
-    }
+    const isAnswered = await settleLinkQuestion(
+      database,
+      mail.row,
+      input,
+      by,
+      currentEvidence.some(
+        (link) => link.kind === "suggested" && link.purchaseId !== purchaseId,
+      ),
+    );
     await republishEmailRelationship(database, mail.row.id, actor);
-    return emailPurchaseDecisionOut.parse({
-      id: input.id,
-      purchaseId: input.purchaseId,
-      state: input.decision,
-    });
+    return {
+      decided: emailPurchaseDecisionOut.parse({
+        id: input.id,
+        purchaseId: input.purchaseId,
+        state: input.decision,
+      }),
+      /** The answer closed Cubby's question, so the Email can be read again. */
+      isAnswered,
+    };
   });
-}
-
-/** A current typed Purchase-link wait offers a member both supported answers. */
-export async function purchaseLinkQuestionActions(
-  db: Database,
-  shortcodes: readonly string[],
-  memberPartyId?: LedgerPartyId,
-): Promise<Map<string, PurchaseLinkGapAction[]>> {
-  if (!shortcodes.length) return new Map();
-  const q = repositoryQueries(db);
-  const emails = await q
-    .select({
-      id: email.id,
-      shortcode: email.shortcode,
-      checksum: email.checksum,
-      purchaserAtMicros: sql<string | null>`(
-        SELECT floor(extract(epoch from max(purchaser.at)) * 1000000)::bigint::text
-        FROM "Decision" purchaser
-        WHERE purchaser.subject = 'email:' || "Email".id::text
-          AND purchaser.channel = ${"assignment"}
-          AND purchaser.slot = ${"purchaser"}
-          AND purchaser.kind = ${"set"}
-          AND purchaser.value->>'checksum' = "Email".checksum
-      )`,
-    })
-    .from(email)
-    .where(
-      and(
-        inArray(email.shortcode, [...shortcodes]),
-        isNull(email.deletedAt),
-        memberPartyId ? eq(email.ledgerPartyId, memberPartyId) : undefined,
-      ),
-    );
-  if (!emails.length) return new Map();
-  const links = emailLinkDecisionsReadForEmails(
-    uuidArrayParam(emails.map((row) => row.id)),
-  );
-  const historyView = emailLinkDecisionHistoryReadForEmails(
-    uuidArrayParam(emails.map((row) => row.id)),
-  );
-  const [candidates, historyLinks] = await Promise.all([
-    q
-      .select()
-      .from(links)
-      .where(
-        and(
-          inArray(
-            links.emailId,
-            emails.map((row) => row.id),
-          ),
-          eq(links.active, true),
-        ),
-      ),
-    q
-      .select()
-      .from(
-        emails.length === 1
-          ? emailLinkDecisionHistoryReadForEmail(sql`${emails[0]!.id}::uuid`)
-          : historyView,
-      )
-      .where(
-        inArray(
-          historyView.emailId,
-          emails.map((row) => row.id),
-        ),
-      ),
-  ]);
-  const waits = await mapConcurrently(
-    emails,
-    2,
-    async (mail) =>
-      [
-        mail.id,
-        mail.checksum
-          ? await currentPurchaseLinkWait(
-              db,
-              parseEntityId("email", mail.id),
-              mail.checksum,
-            )
-          : null,
-      ] as const,
-  );
-  const waitByEmail = new Map(waits);
-  const purchaserAnsweredAfterWait = (mail: (typeof emails)[number]) => {
-    if (mail.purchaserAtMicros === null) return false;
-    const wait = waitByEmail.get(mail.id);
-    return (
-      !wait || BigInt(mail.purchaserAtMicros) >= BigInt(wait.timestampMicros)
-    );
-  };
-  const eligibleEmails = new Set(
-    emails.flatMap((mail) => {
-      if (purchaserAnsweredAfterWait(mail)) return [];
-      const currentDistinctChoice = historyLinks.some(
-        (link) =>
-          link.emailId === mail.id &&
-          link.evidenceChecksum === mail.checksum &&
-          link.active &&
-          link.authority === "member" &&
-          link.decision === "distinct",
-      );
-      return waitByEmail.get(mail.id)?.validPrevious || currentDistinctChoice
-        ? [mail.id]
-        : [];
-    }),
-  );
-  const historicalOptions = await Promise.all(
-    emails.map(async (mail) => {
-      if (!mail.checksum || purchaserAnsweredAfterWait(mail)) return [];
-      const wait = waitByEmail.get(mail.id);
-      const currentMemberChoices = historyLinks.filter(
-        (link) =>
-          link.emailId === mail.id &&
-          link.active &&
-          link.authority === "member" &&
-          ["linked", "dismissed", "distinct"].includes(link.decision),
-      );
-      const hasCurrentDistinctChoice = currentMemberChoices.some(
-        (link) =>
-          link.evidenceChecksum === mail.checksum &&
-          link.decision === "distinct",
-      );
-      if (!wait?.validPrevious && !hasCurrentDistinctChoice) return [];
-      return historyLinks.flatMap((link) => {
-        const memberChoice = currentMemberChoices.find(
-          (choice) => choice.purchaseId === link.purchaseId,
-        );
-        const agentLink =
-          link.decision === "linked" &&
-          link.authority === "automatic" &&
-          link.proposedBy === "agent";
-        const memberDistinct =
-          link.active &&
-          link.decision === "distinct" &&
-          link.authority === "member";
-        const currentLink = candidates.some(
-          (current) =>
-            current.emailId === mail.id &&
-            current.purchaseId === link.purchaseId,
-        );
-        return link.emailId === mail.id &&
-          link.evidenceChecksum === mail.checksum &&
-          Boolean(link.eventId) &&
-          (agentLink || memberDistinct) &&
-          (!memberChoice || memberChoice.id === link.id) &&
-          (!currentLink || memberDistinct)
-          ? [link]
-          : [];
-      });
-    }),
-  ).then((rows) => rows.flat());
-  const targetIds = [
-    ...new Set([
-      ...candidates.map((row) => row.purchaseId),
-      ...historicalOptions.map((row) => row.purchaseId),
-    ]),
-  ];
-  const targets = targetIds.length
-    ? await q
-        .select({ id: purchase.id, shortcode: purchase.shortcode })
-        .from(purchase)
-        .where(inArray(purchase.id, targetIds))
-    : [];
-  return new Map(
-    emails.flatMap((row) => {
-      if (!row.checksum || !eligibleEmails.has(row.id)) return [];
-      const actions = candidates
-        .filter(
-          (link) =>
-            link.emailId === row.id &&
-            link.evidenceChecksum === row.checksum &&
-            link.decision === "linked" &&
-            link.authority === "automatic" &&
-            link.proposedBy === "agent" &&
-            link.eventId !== null,
-        )
-        .concat(
-          historicalOptions.filter(
-            (link) => link.emailId === row.id && link.eventId,
-          ),
-        )
-        .flatMap((link) => {
-          const target = targets.find(
-            (candidate) => candidate.id === link.purchaseId,
-          );
-          if (!target) return [];
-          const common = {
-            channel: "assignment" as const,
-            kind: "set" as const,
-            subject: `email:${row.id}`,
-            field: "emailPurchaseLink",
-          };
-          const valueFor = (decision: "linked" | "distinct") => ({
-            purchaseId: parseShortcodeFor("purchase", target.shortcode),
-            choiceBasis: emailPurchaseChoiceBasis({
-              emailId: row.id,
-              purchaseId: link.purchaseId,
-              eventId: link.eventId,
-              decisionId: link.id,
-            }),
-            expectedChecksum: row.checksum,
-            decision,
-          });
-          return [
-            {
-              ...common,
-              value: valueFor("linked"),
-              label: `Link to ${target.shortcode}`,
-            },
-            {
-              ...common,
-              value: valueFor("distinct"),
-              label: `Mark distinct from ${target.shortcode}`,
-            },
-          ];
-        });
-      return actions.length ? [[row.shortcode, actions] as const] : [];
-    }),
-  );
 }
 
 async function republishEmailRelationship(

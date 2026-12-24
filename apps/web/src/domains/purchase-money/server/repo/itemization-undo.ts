@@ -205,13 +205,18 @@ export async function recordUndoneOrder(
     );
 }
 
-/** An explicit new itemization of this order answers its earlier undo. */
+/** An explicit new itemization of this order answers its earlier undo, or only
+ * the undo on `purchaseIds`, when a member said whether these are its order. */
 export async function releaseUndoneOrder(
   tx: Database,
   actor: ActorContext,
   scope: OrderScope,
+  purchaseIds?: readonly string[],
 ): Promise<void> {
-  const found = await undoneOrders(tx, scope);
+  const found = (await undoneOrders(tx, scope)).filter(
+    ({ value }) =>
+      !purchaseIds || purchaseIds.includes(undoneOrder.parse(value).purchaseId),
+  );
   if (!found.length) return;
   await repositoryQueries(tx)
     .insert(decision)
