@@ -52,6 +52,12 @@ const log = createLogger("derived-refresh");
 
 /** Past this many dependents a write sweeps its declaration instead. */
 const REFRESH_TARGET_LIMIT = 250;
+/**
+ * Reconcilers have no keyset sweep fallback (dropping a batch leaves rows stale
+ * until the daily pass), so allow bounded bursts up to 500 IDs (e.g., routine
+ * mail discovery batches) to reconcile by exact ID.
+ */
+const RECONCILE_TARGET_LIMIT = 500;
 
 /** A check run inside each publish transaction before it writes. */
 type PublishFence = (tx: Database) => Promise<void>;
@@ -319,10 +325,10 @@ export async function refreshDerivedForWrite(
             declaration,
             input,
             write,
-            REFRESH_TARGET_LIMIT,
+            RECONCILE_TARGET_LIMIT,
           ))
             ids.add(id);
-          if (ids.size > REFRESH_TARGET_LIMIT)
+          if (ids.size > RECONCILE_TARGET_LIMIT)
             throw new BroadDerivedWrite(declaration.target);
         }
     } catch (error) {
@@ -331,6 +337,8 @@ export async function refreshDerivedForWrite(
       // reconciliation own a write this broad.
       log.warn("derived write too broad to reconcile by ID", {
         target: declaration.target,
+        tables: writes.map((write) => write.table),
+        writeIds: writes.reduce((sum, write) => sum + write.ids.length, 0),
       });
       continue;
     }

@@ -298,17 +298,26 @@ export async function resolveInputTargets(
   const target = sql.identifier(declaration.table);
   const live = sql`JOIN "Entity" identity ON identity.id = target.id AND identity.kind = ${declaration.entity}`;
   const liveWhere = sql`${notDeleted("identity")} AND identity."mergedIntoId" IS NULL`;
-  if (input.targetWhere) {
-    const conditions = Object.entries(input.targetWhere).map(([name, value]) =>
-      value === null
-        ? sql`${column("target", name)} IS NULL`
-        : sql`${column("target", name)}::text = ${value}`,
-    );
+  const targetWhereConditions = input.targetWhere
+    ? Object.entries(input.targetWhere).map(([name, value]) =>
+        value === null
+          ? sql`${column("target", name)} IS NULL`
+          : sql`${column("target", name)}::text = ${value}`,
+      )
+    : [];
+  // Only treat `targetWhere` as a whole-table target filter when no explicit
+  // join `path`/`paths` narrows the written rows to specific target IDs. When
+  // both are declared (e.g. `EMAIL_RELATIONSHIP_INPUTS`), follow `match` +
+  // `path` first and apply `targetWhere` as an additional filter on the
+  // reached targets so routine single-row writes do not escalate to broad
+  // full-table scans.
+  const hasPath = Boolean(input.path?.length || input.paths?.length);
+  if (targetWhereConditions.length && !hasPath) {
     return bounded(
       await distinctValues(
         db,
         sql`SELECT target.id::text AS value FROM ${target} target ${live}
-          WHERE ${sql.join(conditions, sql` AND `)} AND ${liveWhere}
+          WHERE ${sql.join(targetWhereConditions, sql` AND `)} AND ${liveWhere}
           LIMIT ${limit + 1}`,
       ),
     );
@@ -364,6 +373,7 @@ export async function resolveInputTargets(
       db,
       sql`SELECT target.id::text AS value FROM ${target} target ${live}
         WHERE ${column("target", targetColumn)} = ANY(${columnArrayParam(candidates)})
+          ${and(targetWhereConditions)}
           AND ${liveWhere}
         LIMIT ${limit + 1}`,
     ),
