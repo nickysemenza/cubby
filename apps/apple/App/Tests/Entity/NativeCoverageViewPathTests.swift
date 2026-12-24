@@ -27,8 +27,21 @@ struct NativeCoverageViewPathTests {
 
     @Test func nativeCoverageDecodesAndHandsUnknownSlotsOffToTheRecord() {
         #expect(NativePresentationCoverage.detailSlot("purchase.receiving") == .implemented)
+        #expect(NativePresentationCoverage.detailSlot("product.product-group") == .implemented)
+        #expect(NativePresentationCoverage.detailSlot("productCategory.catalog") == .implemented)
+        #expect(NativePresentationCoverage.listSlot("product.catalog") == .implemented)
         let unknown = NativePresentationCoverage.detailSlot("not.a-slot").handoff
         #expect(unknown?.section == nil && unknown?.reason == "Unknown native detail slot.")
+    }
+
+    @Test func groupWithProductFlowRequiresBrandId() throws {
+        let plan = try #require(HeroActionRunner.plan(for: .groupWithProduct, on: .product))
+        guard case .flow(let flow, let requirement) = plan.kind else {
+            Issue.record("Expected native flow plan for groupWithProduct")
+            return
+        }
+        #expect(flow == .groupWithProduct)
+        #expect(requirement?.path == "brandId")
     }
 
     /// Reconciliation and its verbs are web's; receiving what an expense bought stays native.

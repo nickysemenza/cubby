@@ -227,22 +227,75 @@ struct SearchContent: View {
         ) {
             ForEach(groups) { group in
                 Section(group.heading ?? EntityCatalog[group.key].plural) {
-                    ForEach(group.hits) { hit in
+                    ForEach(group.entries) { entry in
+                        let hasSiblings = !entry.foldedSiblings.isEmpty
+                        let isExpanded = search.expandedFoldedIDs.contains(entry.id)
+
                         #if os(macOS)
-                            SearchHitRow(hit: hit)
-                                .tag(RecordSelection(key: group.key, id: hit.id))
-                                .recordListRowInsets()
-                                .accessibilityIdentifier("search.result.\(hit.id)")
-                        #else
-                            Button {
-                                openEntity(group.key, id: hit.id)
-                            } label: {
-                                SearchHitRow(hit: hit)
+                            HStack(spacing: 0) {
+                                SearchHitRow(hit: entry.hit)
+                                if hasSiblings, let foldLabel = entry.foldLabel {
+                                    foldedDisclosureButton(
+                                        label: foldLabel,
+                                        title: entry.hit.title,
+                                        expanded: isExpanded
+                                    ) {
+                                        search.toggleFoldedGroup(entry.id)
+                                    }
+                                    .accessibilityIdentifier("search.result.expand.\(entry.id)")
+                                }
                             }
-                            .buttonStyle(.plain)
+                            .tag(RecordSelection(key: group.key, id: entry.id))
                             .recordListRowInsets()
-                            .accessibilityIdentifier("search.result.\(hit.id)")
+                            .accessibilityIdentifier("search.result.\(entry.id)")
+                        #else
+                            HStack(spacing: 0) {
+                                // Primary hit stays directly tappable; disclosure chevron sits outside this button.
+                                Button {
+                                    openEntity(group.key, id: entry.id)
+                                } label: {
+                                    SearchHitRow(hit: entry.hit)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                if hasSiblings, let foldLabel = entry.foldLabel {
+                                    foldedDisclosureButton(
+                                        label: foldLabel,
+                                        title: entry.hit.title,
+                                        expanded: isExpanded
+                                    ) {
+                                        search.toggleFoldedGroup(entry.id)
+                                    }
+                                    .accessibilityIdentifier("search.result.expand.\(entry.id)")
+                                }
+                            }
+                            .recordListRowInsets()
+                            .accessibilityIdentifier("search.result.\(entry.id)")
                         #endif
+
+                        if hasSiblings, isExpanded {
+                            ForEach(entry.foldedSiblings) { sibling in
+                                #if os(macOS)
+                                    SearchFoldedSiblingRow(key: group.key, sibling: sibling)
+                                        .tag(RecordSelection(key: group.key, id: sibling.id))
+                                        .recordListRowInsets()
+                                        .listRowBackground(CubbyTokens.well.opacity(0.45))
+                                        .accessibilityIdentifier("search.result.sibling.\(sibling.id)")
+                                #else
+                                    Button {
+                                        openEntity(group.key, id: sibling.id)
+                                    } label: {
+                                        SearchFoldedSiblingRow(key: group.key, sibling: sibling)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .recordListRowInsets()
+                                    .listRowBackground(CubbyTokens.well.opacity(0.45))
+                                    .accessibilityIdentifier("search.result.sibling.\(sibling.id)")
+                                #endif
+                            }
+                        }
                     }
                 }
             }
@@ -251,6 +304,45 @@ struct SearchContent: View {
         #if os(macOS)
             .copyable(copyItems(groups))
         #endif
+    }
+
+    private func foldedDisclosureButton(
+        label: String,
+        title: String,
+        expanded: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Text(label)
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(CubbyTokens.interaction)
+                    .padding(.horizontal, CubbyTokens.Space.sm)
+                    .padding(.vertical, 3)
+                    .background(
+                        Capsule().fill(CubbyTokens.positiveSurface)
+                    )
+                    .overlay(
+                        Capsule().strokeBorder(
+                            CubbyTokens.interaction.opacity(0.25),
+                            lineWidth: CubbyTokens.hairlineWidth
+                        )
+                    )
+                Image(expanded ? .chevronDown : .chevronRight)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(
+                        expanded ? CubbyTokens.interaction : CubbyTokens.graphiteSecondary
+                    )
+                    .frame(width: 24)
+            }
+            .frame(minHeight: CubbyTokens.touchTarget)
+            .padding(.leading, CubbyTokens.Space.xs)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(
+            expanded ? "Hide \(label) for \(title)" : "Show \(label) for \(title)"
+        )
     }
 
     #if os(macOS)
@@ -360,5 +452,75 @@ struct SearchHitRow: View {
         ) {
             if let context = hit.context ?? fallbackContext { Text(context) }
         }
+    }
+}
+
+/// An expanded folded sibling hit under a Search leader row: 3 pt left rail, thumbnail, title,
+/// server-formatted distinguishing fact pill, and mono shortcode.
+struct SearchFoldedSiblingRow: View {
+    let key: EntityKey
+    let sibling: SearchModel.FoldedSibling
+
+    var body: some View {
+        HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
+            Thumb(
+                url: sibling.imageURL,
+                size: 36,
+                symbol: entitySymbol(for: key),
+                contentMode: .fit
+            )
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(sibling.title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(CubbyTokens.foreground)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+
+                HStack(spacing: CubbyTokens.Space.xs) {
+                    if let factSummary = sibling.factSummary, !factSummary.isEmpty {
+                        Text(factSummary)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(CubbyTokens.foregroundSecondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                RoundedRectangle(
+                                    cornerRadius: CubbyTokens.Radius.chip, style: .continuous
+                                )
+                                .fill(CubbyTokens.surface)
+                            )
+                            .overlay(
+                                RoundedRectangle(
+                                    cornerRadius: CubbyTokens.Radius.chip, style: .continuous
+                                )
+                                .strokeBorder(
+                                    CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
+                            )
+                    }
+                    if let context = sibling.hit.context, !context.isEmpty {
+                        Text(context)
+                            .font(.caption)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Text(sibling.id)
+                .font(.cubbyCode)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                .lineLimit(1)
+        }
+        .padding(.leading, CubbyTokens.Space.md)
+        .padding(.vertical, CubbyTokens.Space.xs)
+        .frame(minHeight: CubbyTokens.touchTarget)
+        .overlay(alignment: .leading) {
+            Rectangle()
+                .fill(CubbyTokens.hairlineStrong)
+                .frame(width: 3)
+        }
+        .accessibilityElement(children: .combine)
     }
 }

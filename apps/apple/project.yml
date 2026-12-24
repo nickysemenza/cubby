@@ -358,6 +358,7 @@ targets:
       - path: App/Tests/AppShell/NavigationTests.swift
       - path: App/Tests/Auth
       - path: App/Tests/Entity
+      - path: App/Tests/Search/SearchModelTests.swift
       - path: App/Tests/DesignSystem/WebHandoffTests.swift
       - path: App/Tests/DesignSystem/SceneRefreshTests.swift
       - path: App/Tests/DesignSystem/CompactEntityRowRenderingTests.swift
