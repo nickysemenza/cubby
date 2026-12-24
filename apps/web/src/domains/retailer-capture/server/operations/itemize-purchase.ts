@@ -92,7 +92,6 @@ import {
   provesTotal,
   readingsGiveCard,
   refuse,
-  withoutEarlySubtotal,
   withoutIncluded,
 } from "../policy/printed-order";
 import { isUnattended } from "../policy/unattended-repair";
@@ -812,7 +811,7 @@ async function writeItemization(
       )
     : reading.order;
   const read = withoutIncluded(
-    withoutEarlySubtotal(withWholePayment(stated), facts.lines),
+    withWholePayment(stated),
     facts.lines,
     order.subtotal,
   );

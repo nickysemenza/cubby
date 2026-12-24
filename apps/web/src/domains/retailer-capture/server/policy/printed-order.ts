@@ -600,15 +600,7 @@ export const printsName = (page: BrowserCommandObservation, name: string) =>
 
 const SUBTOTAL = /\bsub ?total\b/u;
 const SAVED = /\b(?:sav(?:ed?|ings?)|discounts?|promo\w*|coupons?)\b/u;
-/** A row's own name for a saving, which "coupon book" is not. */
-const SAVING = new RegExp(`${SAVED.source}$`, "u");
 const TAKEN_OFF = new RegExp(`-\\s?(?:${MONEY.source})`, "gu");
-const takesOff = (line: string, amount: number) =>
-  printedAmounts(line.match(TAKEN_OFF)?.join(" ") ?? "").has(amount);
-
-/** What a row says beside its amounts. */
-const says = (line = "") =>
-  tokens(line.replace(MONEY, " ")).replace(/ ?\busd\b/u, "");
 
 /**
  * The order without the discount its printed prices already contain. The page
@@ -628,10 +620,14 @@ export function withoutIncluded(
   if (!included || others.length || subtotal !== toCents(order.subtotal!))
     return { ...order, included: null };
   const off = -toCents(included.amount);
+  const says = (line: string) =>
+    tokens(line.replace(MONEY, " ")).replace(/ ?\busd\b/u, "");
   const named = [
     ...order.lines.map(({ title, amount }) => ({ label: title, amount })),
     ...order.charges,
   ].filter(({ amount }) => Math.abs(toCents(amount!)) === off);
+  const takesOff = (line: string) =>
+    printedAmounts(line.match(TAKEN_OFF)?.join(" ") ?? "").has(off);
   let label = "";
   const isStray = (line: string, index: number, rows: string[]) => {
     label = says(line) || label;
@@ -642,10 +638,10 @@ export function withoutIncluded(
       !says(line) &&
       printedAmounts(before).size &&
       !says(next) &&
-      takesOff(next, off);
+      takesOff(next);
     return (
       printedAmounts(line).has(off) &&
-      !takesOff(line, off) &&
+      !takesOff(line) &&
       !isName &&
       !SAVED.test(label) &&
       !named.some((own) => says(own.label) === label)
@@ -663,9 +659,8 @@ const sumOf = (rows: readonly { amount: number | null }[]) =>
 /**
  * The one discount the item prices already contain while the subtotal is from
  * before it: the two differ by exactly that, the page prints it only as a
- * saving that is taken off, and the items and the other charges make the total.
- * Any other printed amount, or an item's price once more, may be an item that
- * was missed.
+ * saving, and the items and the other charges make the total. It only words a
+ * refusal: a missed item can look the same, and the second reading settles it.
  */
 function discountBeforeSubtotal(
   { subtotal, total, lines: items, charges: all }: BrowserExtractedOrder,
@@ -677,40 +672,17 @@ function discountBeforeSubtotal(
       charge.kind === "discount" && toCents(charge.amount) === -amount,
   );
   const charges = all.filter((charge) => !own.includes(charge));
+  const says = (line = "") => tokens(line.replace(MONEY, " "));
   const rows = lines.flatMap((line, at) =>
-    printedAmounts(line).has(amount)
-      ? takesOff(line, amount) && (says(line) || says(lines[at - 1]))
-      : [],
+    printedAmounts(line).has(amount) ? says(line) || says(lines[at - 1]) : [],
   );
-  const printed = lines.flatMap(amountsIn);
-  const known = [
-    0,
-    amount / 100,
-    subtotal,
-    total,
-    ...[...items, ...charges].map((row) => row.amount),
-    ...items.map((row) => (row.unitPrice === row.amount ? 0 : row.unitPrice)),
-  ].map((value) => toCents(value ?? 0));
-  const times = (all: number[], { amount: price }: { amount: number | null }) =>
-    all.filter((value) => value === toCents(price ?? 0)).length;
   return amount > 0 &&
     own.length < 2 &&
     rows.length > 0 &&
-    rows.every((row) => row && SAVING.test(row)) &&
-    printed.every((value) => known.includes(value)) &&
-    items.every((item) => times(printed, item) <= times(known, item)) &&
+    rows.every((row) => SAVED.test(row)) &&
     sumOf(items) + sumOf(charges) === toCents(total ?? 0)
-    ? { amount, charges, label: own[0]?.label }
+    ? { amount, label: own[0]?.label }
     : null;
-}
-
-/** A second reading without a subtotal its lower item prices do not make. */
-export function withoutEarlySubtotal(
-  order: BrowserExtractedOrder,
-  lines: readonly string[],
-) {
-  const early = discountBeforeSubtotal(order, lines);
-  return early ? { ...order, subtotal: null, charges: early.charges } : order;
 }
 
 /**

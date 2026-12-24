@@ -3017,6 +3017,7 @@ Visa ending in 4242 $61.39`;
         EARLY.replace("Subtotal", "Elm bowl $14.60\nSubtotal"),
         "not the subtotal of 66.00",
       ],
+      // The advice alone books none of these: the reader still has to agree.
       ...(
         [
           ["two missed items", "Elm bowl $10.00\nFir spoon $4.60"],
@@ -3027,7 +3028,7 @@ Visa ending in 4242 $61.39`;
         `with ${what}`,
         order([cut], early),
         EARLY.replace("Subtotal", `${missed}\nSubtotal`),
-        "which is 14.60 less than the total",
+        "Send this claim again without that discount and without the subtotal",
       ]),
       [
         "with a subtotal nothing explains",
@@ -3057,12 +3058,8 @@ Visa ending in 4242 $61.39`;
       },
     );
 
-    it.each<[string, Claim]>([
-      ["neither", bare([])],
-      ["the subtotal", order([], early)],
-      ["the discount and the subtotal", order([cut], early)],
-    ])("then books it when the reader gives %s", async (_, read) => {
-      expect(await answer(bare([]), read, EARLY)).toEqual(books(null));
+    it("then books it when the reader leaves out the same", async () => {
+      expect(await answer(bare([]), bare([]), EARLY)).toEqual(books(null));
     });
 
     const part = (label: string, amount: number) =>
@@ -3071,6 +3068,8 @@ Visa ending in 4242 $61.39`;
     const unclear = "order_unclear";
     const differs = "readings_disagree";
     it.each<[string, Claim, unknown, string?]>([
+      ["the subtotal", order([], early), unclear],
+      ["the discount and the subtotal", order([cut], early), differs],
       ["a subtotal one cent off", order([], { subtotal: 66.01 }), unclear],
       ["both, one cent off", order([cut], { subtotal: 66.01 }), differs],
       [
@@ -3111,6 +3110,7 @@ Visa ending in 4242 $61.39`;
         "Coupon book $14.60",
         "Coupon book - $14.60",
         "Oak tray $20.00",
+        "Elm bowl $9.99\nFir spoon $9.99",
       ].map((missed): [string, Claim, unknown, string] => [
         `the discount and both miss "${missed}"`,
         order([cut], early),

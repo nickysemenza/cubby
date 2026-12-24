@@ -930,19 +930,18 @@ link or behind a redirect service leaves no trace.
 23 December 2026 · Baseline `4304261978`. Some receipts print item prices after a
 discount, and then the subtotal from before it and the discount itself. Pi claimed
 both, was told that the amounts disagree, removed one of them and was refused
-again. The refusal now says in one message what to leave out. The playbook lets Pi
-follow it, and the second reading is treated alike. This needs one discount that is
-exactly the difference, always printed as taken off, with a total that then adds
-up. Every printed amount must belong to the claim, and an item's price may not be
-printed more often than the claim has it, since either could be a missed item. A
-receipt that also prints each item's price before the discount is refused.
+again. The refusal now says in one message what to leave out, and the playbook lets
+Pi follow it. This needs one discount that is exactly the difference, always printed
+as a saving, with a total that then adds up. The refusal books nothing: the second
+reading must still agree, with no exception for such a subtotal.
 
 In the subscription replay with a fictional receipt and the server's own check, Pi
 failed 3 of 3 times on the baseline and succeeded with one correction 4 of 4 times
-after the change. Postgres tests cover the second reading and the near misses.
+after the change. Postgres tests cover the near misses.
 
-**Proof gap.** The replay has no second reader. No production Run has filled such a
-receipt yet.
+**Proof gap.** The replay has no second reader. One that gives the subtotal or the
+discount still disagrees with the corrected claim, so such a receipt can stay
+refused.
 
 ### An order that changed before its import · J1, G1
 
