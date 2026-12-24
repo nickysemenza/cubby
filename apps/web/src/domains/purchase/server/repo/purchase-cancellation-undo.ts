@@ -6,6 +6,7 @@ import { z } from "zod";
 
 import { updatePurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { hasCompleteCancellationOffsets } from "~/domains/purchase-money/server/policy/cancellation-offsets";
+import { purchaseDigestRow } from "~/domains/purchase/server/policy/purchase-points";
 import type { DrizzleTransaction } from "~/server/db";
 import { databaseForTransaction } from "~/server/db/helpers/core";
 import {
@@ -79,7 +80,13 @@ export async function readPurchaseUndoEvidence(
       (allocation) => allocation.deletedAt === null,
     ),
     digest: await sha256CanonicalJson(
-      jsonSnapshot.parse({ row, lines, allocations, claims, orders }),
+      jsonSnapshot.parse({
+        row: purchaseDigestRow(row),
+        lines,
+        allocations,
+        claims,
+        orders,
+      }),
     ),
   };
 }

@@ -1615,9 +1615,15 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       amountMinor: 7500n,
       confirmsMerchant: false,
     });
+    const program = await insertFieldsFixture(ctx.db, "financialAccount", {
+      name: "Synthetic miles",
+      identity: { kind: "other" },
+      ledgerPartyId: member.id,
+    });
+    const points = { pointsAccountId: program.id, pointsUsed: 35_000 };
     await db
       .update(purchase)
-      .set({ notes: "Donor receipt note" })
+      .set({ notes: "Donor receipt note", ...points })
       .where(eq(purchase.id, lump.id));
     const docImage = await insertWithShortcode(ctx.db, "image", {
       key: "synthetic-docs/donor-receipt.pdf",
@@ -1676,6 +1682,7 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       .where(eq(purchase.id, order.id));
     expect(survivorAfter!.notes).toContain("Order note before fold");
     expect(survivorAfter!.notes).toContain("Donor receipt note");
+    expect(survivorAfter).toMatchObject(points);
 
     const survivorDocs = await db
       .select()
@@ -1722,12 +1729,17 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       .from(purchase)
       .where(eq(purchase.id, order.id));
     expect(restoredOrder!.notes).toBe("Order note before fold");
+    // The points go back to the donor alone, so no total counts them twice.
+    expect(restoredOrder).toMatchObject({
+      pointsAccountId: null,
+      pointsUsed: null,
+    });
 
     const [restoredLump] = await db
       .select()
       .from(purchase)
       .where(and(eq(purchase.id, lump.id), notDeleted(purchase)));
-    expect(restoredLump).toBeDefined();
+    expect(restoredLump).toMatchObject(points);
 
     const [restoredExpense] = await db
       .select()

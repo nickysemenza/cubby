@@ -25,6 +25,8 @@ const purchaseColumns: readonly string[] = [
   "fxStatus",
   "fxRate",
   "fxRateDate",
+  "pointsAccountId",
+  "pointsUsed",
   "notes",
 ];
 

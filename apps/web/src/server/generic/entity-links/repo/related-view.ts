@@ -202,6 +202,10 @@ const SQL_RELATED_VIEWS = {
     `COALESCE(NULLIF(t."orderId", ''), t."shortcode")`,
     `COALESCE(t."date"::timestamp, t."createdAt")`,
   ),
+  "financialAccount.points-purchases": dated(
+    `COALESCE(NULLIF(t."orderId", ''), t."shortcode")`,
+    `COALESCE(t."date"::timestamp, t."createdAt")`,
+  ),
   "financialAccount.vendors": named(),
   "financialTransaction.vendor": named(),
   "financialTransaction.expenses": dated(

@@ -58,6 +58,23 @@ const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
+      column: "Purchase.pointsAccountId",
+      from: "purchase",
+      to: "financialAccount",
+      toEnd: {
+        role: "reference",
+        label: "points purchases",
+        description: "Purchases that spent points or miles from this account.",
+      },
+      order: 2,
+      onDelete: {
+        code: "block-live-points-purchase",
+        effect: "block",
+        description:
+          "An account cannot be deleted while a live purchase says its points were spent there.",
+      },
+    }),
+    fkEdge({
       column: "SourceTransactionRecord.accountId",
       from: "sourceTransactionRecord",
       to: "financialAccount",
@@ -860,6 +877,14 @@ export default defineEntity(
         },
       ])
       .named("purchases", "Purchases", {
+        view: { columnGroup: "Activity", order: "newest" },
+      }),
+    // Points are not money, so these need no transaction on the account.
+    r
+      .path("purchase", "many", [
+        { edge: "Purchase.pointsAccountId", direction: "incoming" },
+      ])
+      .named("points-purchases", "Points purchases", {
         view: { columnGroup: "Activity", order: "newest" },
       }),
     r

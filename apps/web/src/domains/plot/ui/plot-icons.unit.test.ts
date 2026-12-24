@@ -43,6 +43,7 @@ describe("plot icon & unit presentation", () => {
       kilowatt_hours: "kWh",
       therms: "therms",
       gallons: "gal",
+      points: "points",
     };
     for (const [unit, label] of Object.entries(expected)) {
       expect(plotUnitLabel(unit as PlotUnit)).toBe(label);

@@ -20,6 +20,11 @@ export const purchasePresentation = defineEntityPresentation({
         ],
       },
       {
+        id: "points",
+        title: "Points and miles",
+        fields: ["pointsAccountId", "pointsUsed"],
+      },
+      {
         id: "order",
         title: "Order",
         fields: [
@@ -135,6 +140,12 @@ export const purchasePresentation = defineEntityPresentation({
         group: "standalone",
         title: "Financial settlement",
         explanationField: "financialReconciliation",
+      },
+      {
+        kind: "fields",
+        id: "points",
+        title: "Points and miles",
+        fields: ["pointsUsed", "pointsAccountId"],
       },
       {
         kind: "slot",

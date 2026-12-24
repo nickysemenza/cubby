@@ -52,6 +52,7 @@ const PRELOADED_REFERENCE_SHORTCODE_COLUMNS: Partial<
     spendingCategoryId: "spendingCategoryShortcode",
     defaultProjectId: "defaultProjectShortcode",
     defaultOutingId: "defaultOutingShortcode",
+    pointsAccountId: "pointsAccountShortcode",
   },
 };
 

@@ -8,6 +8,8 @@ export const purchaseReconciliation = z.enum([
   "mismatch",
 ]);
 export const purchaseExpenseStatus = z.enum(["empty", "unpriced", "priced"]);
+/** Points or miles spent on one Purchase: a whole number of points, never money. */
+export const pointsAmount = z.number().int().positive().max(1_000_000_000_000);
 export const purchaseDocumentKindValues = [
   "order_confirmation",
   "sales_order",

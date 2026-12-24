@@ -16,7 +16,7 @@ interface CompiledEntityAnalyticsMeasure {
   readonly dateField: string;
   readonly dateKind: "date" | "timestamp";
   readonly dateFilterId: string;
-  readonly value: "count";
+  readonly value: "count" | Readonly<{ sum: string; unit: string }>;
   readonly defaultChart: string;
   readonly countNoun: readonly [string, string];
   readonly dimensions: readonly Readonly<{
@@ -27,6 +27,10 @@ interface CompiledEntityAnalyticsMeasure {
   readonly filters: readonly Readonly<{
     key: string;
     filterId: string;
+  }>[];
+  readonly population: readonly Readonly<{
+    filterId: string;
+    values: readonly string[];
   }>[];
   readonly supportsCompare: boolean;
 }
@@ -151,6 +155,31 @@ const compileEntityAnalyticsMeasures = (
         };
       });
 
+      const { value } = measure;
+      if (
+        value !== "count" &&
+        !entity.fieldModel.fields.some(
+          (field) => field.key === value.sum && field.kind === "number",
+        )
+      ) {
+        throw new EntityDeclarationError(
+          `${where}.value.sum "${value.sum}" must be a number field on ${entity.key}.`,
+        );
+      }
+
+      for (const { filterId } of measure.population) {
+        const filter = filterByColumnId.get(filterId);
+        if (
+          !filter ||
+          filter.wire.kind !== "param" ||
+          !["multiselect", "idMulti"].includes(filter.kind)
+        ) {
+          throw new EntityDeclarationError(
+            `${where}.population "${filterId}" must name a declared multi-value filter on ${entity.key}.`,
+          );
+        }
+      }
+
       compiled.push({
         id: wireId,
         entity: entity.key,
@@ -167,6 +196,7 @@ const compileEntityAnalyticsMeasures = (
         countNoun: measure.countNoun,
         dimensions,
         filters,
+        population: measure.population,
         supportsCompare: measure.supportsCompare,
       });
     }
