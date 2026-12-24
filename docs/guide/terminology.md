@@ -643,7 +643,7 @@ The Inventory entries whose Owner is the viewing member. Wardrobe narrows My stu
 _Avoid_: my products, belongings
 
 **Background result alert**:
-An optional message telling a household member what Cubby added through unattended processing. Related additions share one result, and several results can arrive as a digest.
+An optional message telling a household member what Cubby added through unattended processing. Related additions share one result, and several results can arrive as a digest. A member hears only about records that are Mine to them, or whose owner is unknown. When another member's package is delivered, they hear whose it is and nothing else.
 _Avoid_: change notification, review request
 
 **Device**:
