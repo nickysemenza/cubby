@@ -62,7 +62,9 @@ import {
   notInArray,
   or,
   sql,
+  notExists,
 } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import { emailLinkDecisionsForPurchasesSql } from "~/domains/email/server/repo/email-decision-sql";
@@ -8267,13 +8269,17 @@ const SHARED_DEFAULTS = [
   "purchaserOverrideId",
 ];
 
-/** The Purchases a member edited, counting no edit of only `ignored` fields. */
+/** The Purchases a member edited, counting no edit of only `ignored` fields,
+ * nor with `exceptItemizing` what an itemization or its undo wrote. */
 async function loadEditedPurchaseIds(
   tx: Database,
   purchaseIds: readonly PurchaseId[],
   ignored: readonly string[],
+  exceptItemizing = false,
 ): Promise<Set<string>> {
   const q = repositoryQueries(tx);
+  // Rows of one write share its transaction's time.
+  const itemizing = alias(auditLog, "itemizing");
   const [updates, decisions] = await Promise.all([
     q
       .select({ entityId: auditLog.entityId })
@@ -8286,6 +8292,21 @@ async function loadEditedPurchaseIds(
           ne(auditLog.channel, "system"),
           ignored.length
             ? sql`coalesce(${auditLog.changes} - ${textArrayParam(ignored)} <> '{}'::jsonb, true)`
+            : undefined,
+          exceptItemizing
+            ? notExists(
+                q
+                  .select({ id: itemizing.id })
+                  .from(itemizing)
+                  .where(
+                    and(
+                      eq(itemizing.entityKind, "purchase"),
+                      eq(itemizing.entityId, auditLog.entityId),
+                      eq(itemizing.createdAt, auditLog.createdAt),
+                      sql`${itemizing.changes} ?| ${textArrayParam(["itemized", "itemizationUndone"])}`,
+                    ),
+                  ),
+              )
             : undefined,
         ),
       ),
@@ -8314,10 +8335,12 @@ async function loadEditedPurchaseIds(
 
 /** Whether an order may replace this Purchase's one booked line: no member
  * edited more of the line than the choices its items take over, or more of the
- * Purchase than its shared defaults. */
+ * Purchase than its shared defaults. An undone itemization counts as an edit
+ * until a member chooses the Purchase again. */
 export async function isUneditedBankLump(
   tx: Database,
   purchaseId: PurchaseId,
+  memberChose: boolean,
 ): Promise<boolean> {
   const lines = await repositoryQueries(tx)
     .select()
@@ -8326,12 +8349,12 @@ export async function isUneditedBankLump(
   const [line] = lines;
   if (!line) return false;
   const [edited, editedLines, choices] = await Promise.all([
-    loadEditedPurchaseIds(tx, [purchaseId], SHARED_DEFAULTS),
+    loadEditedPurchaseIds(tx, [purchaseId], SHARED_DEFAULTS, memberChose),
     loadProtectedExpenseIds(
       tx,
       lines.map((row) => row.id),
       line.id,
-      [],
+      memberChose ? [line.id] : [],
       CARRIED_CHOICES,
     ),
     loadCarriedChoices(tx, line.id),

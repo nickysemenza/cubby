@@ -41,6 +41,7 @@ import { z } from "zod";
 import { emailLinkDecisionsReadForEmails } from "~/domains/email/server/repo/email-decision-sql";
 import {
   assertMemberDistinctForImport,
+  distinctPurchases,
   reconcileEmailOrderInputs,
 } from "~/domains/email/server/repo/email-purchase-decision";
 import { decideExpenseLineRole } from "~/domains/expense/server/service/expense-line-role";
@@ -81,6 +82,7 @@ import {
   beginMailSettlement,
   mailFillsBooked,
   namedDistinct,
+  releaseAnsweredUndo,
   type ReviewedMailOrder,
 } from "~/domains/purchase-import/server/repo/fill-booked-charge";
 import { readCompleteMail } from "~/domains/purchase-import/server/repo/gmail/read-content";
@@ -1628,7 +1630,7 @@ async function prepareInRun(
                       order.targetPurchaseId,
                     ),
                   )
-                : null,
+                : undefined,
             });
         }
         const sourceOwners = await fenceOwnMailSources(
@@ -1644,6 +1646,7 @@ async function prepareInRun(
         /** Orders whose Vendor this preparation created. */
         const createdVendors = new Set<string>();
         const memberChosen = new Set<string>();
+        const distinctNamed = new Map<string, readonly string[]>();
         for (const order of input.orders) {
           const { vendorId, vendorCandidates, createdVendor } =
             await preparedOrderVendor(
@@ -1692,6 +1695,13 @@ async function prepareInRun(
               return { ...line, lineKind: role };
             },
           );
+          const distinctFrom = await distinctPurchases(
+            transactionDb,
+            retainedMail.get(order),
+            "prepare",
+            order.distinctFromPurchases,
+          );
+          distinctNamed.set(order.stableOrderId, distinctFrom);
           const {
             targetPurchaseId,
             preparedTargetId,
@@ -1708,7 +1718,7 @@ async function prepareInRun(
             memberChooses: !actor.runId,
             candidate,
             mail: retainedMail.get(order) ?? null,
-            distinctFrom: order.distinctFromPurchases ?? [],
+            distinctFrom,
             fillsBooked: await mailFillsBooked(
               transactionDb,
               retainedMail.get(order) ?? null,
@@ -1867,7 +1877,8 @@ async function prepareInRun(
                 vendorDistinctFrom: (order.vendor?.distinctFrom ?? []).map(
                   ({ vendorId }) => vendorId,
                 ),
-                distinctFromPurchases: order.distinctFromPurchases ?? [],
+                distinctFromPurchases:
+                  distinctNamed.get(order.stableOrderId) ?? [],
                 memberSelectedTarget: order.targetPurchaseId != null,
                 memberChooses: memberChosen.has(order.stableOrderId),
               };
@@ -2483,6 +2494,12 @@ async function commitInRun(
               throw new Error(
                 "Prepared target or evidence changed before commit",
               );
+            const distinctFrom = await distinctPurchases(
+              database,
+              mail,
+              "commit",
+              reviewed?.distinctFromPurchases,
+            );
             const {
               retained: retainedOrder,
               original: retainedOriginal,
@@ -2503,7 +2520,7 @@ async function commitInRun(
               memberChooses: reviewed?.memberChooses,
               targetFingerprint: order.targetFingerprint,
               mail,
-              distinctFrom: reviewed?.distinctFromPurchases ?? [],
+              distinctFrom,
               fillsBooked: await mailFillsBooked(database, mail, extraction),
               batch: batchReceipts,
               stableOrderId: order.stableOrderId,
@@ -2519,10 +2536,7 @@ async function commitInRun(
                 at: evidence.length,
                 targetPurchaseId,
                 bookedChargeId,
-                distinctFrom: [
-                  ...(reviewed?.distinctFromPurchases ?? []),
-                  ...unchosen,
-                ],
+                distinctFrom: [...distinctFrom, ...unchosen],
               });
             if (receiptTargetId) receiptTargetOrders.add(order.id);
             // The same bytes this member's accepted source already holds,
@@ -3033,15 +3047,22 @@ async function commitInRun(
           mailOrders,
           observations,
         );
-        const { settleMailOrders, placeholderId } = await beginMailSettlement(
+        const answered = await releaseAnsweredUndo(
           database,
+          actor,
           mailOrders,
           observations,
           distinctFrom,
         );
+        const { settleMailOrders, placeholderId } = await beginMailSettlement(
+          database,
+          mailOrders,
+          answered,
+          distinctFrom,
+        );
         await retainPreparedDecisions();
         const settlement = await commitOrderEvidence(database, actor, {
-          observations,
+          observations: answered,
           decisions,
           acceptedReplayObservations,
           reimportProofs: reimports.proofs,

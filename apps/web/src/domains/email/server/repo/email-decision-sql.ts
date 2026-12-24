@@ -201,15 +201,12 @@ export const emailLinkDecisionsReadForOrderMail = (orderMailId: SQL) =>
 const emailLinkDecisionHistoryProjection = (
   decisionId?: SQL,
   emailId?: SQL,
-  emailIds?: SQL,
 ) => {
   const liveLinks = decisionId
     ? emailLinkDecisionsForDecisionSql(decisionId)
     : emailId
       ? emailLinkDecisionsForEmailSql(emailId)
-      : emailIds
-        ? emailLinkDecisionsForEmailsSql(emailIds)
-        : emailLinkDecisionsSql;
+      : emailLinkDecisionsSql;
   return sql`(
   SELECT d.id, (d.value->>'eventId')::uuid AS "eventId",
     coalesce(history_target."mergedIntoId",history_target.id,${decisionPurchaseId("d")}) AS "purchaseId", d.value->>${"decision"} AS decision,
@@ -227,7 +224,6 @@ const emailLinkDecisionHistoryProjection = (
     AND d.field LIKE 'link:%' AND (d.subject LIKE 'email:%' OR d.subject LIKE 'mailOriginal:%')
     ${decisionId ? sql`AND d.id=${decisionId}` : sql``}
     ${emailId ? sql`AND d.subject='email:'||${emailId}` : sql``}
-    ${emailIds ? sql`AND d.subject = ANY(SELECT 'email:' || scoped.id::text FROM unnest(${emailIds}) scoped(id))` : sql``}
  )`;
 };
 /** One receipt by id, whichever subject retains it. */
@@ -246,15 +242,6 @@ export const emailLinkDecisionHistoryReadForEmail = (emailId: SQL) =>
       sql`${emailLinkDecisionHistoryProjection(undefined, emailId)} "EmailPurchaseDecision"`,
     )
     .as("EmailPurchaseDecision");
-/** All link receipts for a bounded Email page, including inactive choices. */
-export const emailLinkDecisionHistoryReadForEmails = (emailIds: SQL) =>
-  new QueryBuilder()
-    .select(decisionProjectionColumns(emailLinkProjection))
-    .from(
-      sql`${emailLinkDecisionHistoryProjection(undefined, undefined, emailIds)} "EmailPurchaseDecision"`,
-    )
-    .as("EmailPurchaseDecision");
-
 const emailReviewProjection = (subjectScope?: SQL) => sql`(
   SELECT d.id, d.at AS "createdAt", r.*
   FROM "Decision" d CROSS JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(d.value)='object' THEN d.value ELSE '{}'::jsonb END) AS r(

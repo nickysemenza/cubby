@@ -310,12 +310,14 @@ describe("Mail import claim", () => {
     receipts: { own: number; sister: number; both?: number },
     policy: "learned" | "confirmed" = "learned",
     address = "orders@lumora.example",
+    website: string | null = null,
   ) {
     const { party, retain, itemize } = await world();
     const from = `Lumora <${address}>`;
     const own = await insertWithShortcode(ctx.db, "vendor", {
       name: "Lumora",
       aliases: ["Lumora Club"],
+      website,
       orderEmailSenders: [address],
       orderEmailSenderPolicies: { [address]: policy },
     });
@@ -365,6 +367,46 @@ describe("Mail import claim", () => {
   }
   const proven = { vendor: "Lumora", held: false };
   const unproven = { vendor: null, held: true };
+
+  it.each([
+    ["writes from its store's website", {}, true],
+    ["writes from no website of its store", { website: null }, false],
+    ["also has a receipt of a sister store", { sister: 1 }, false],
+    ["writes from a mail service", { address: "lumora@gmail.com" }, false],
+    ["is excluded by another store", { rival: "excludes" }, false],
+    ["is on another store's website too", { rival: "shares" }, false],
+  ] as const)(
+    "judges a learned address without a receipt of its store that %s",
+    async (_case, given, proves) => {
+      const {
+        address = "orders@lumora.example",
+        website = `https://${address.split("@")[1]}`,
+        sister = 0,
+        rival,
+      }: {
+        address?: string;
+        website?: string | null;
+        sister?: number;
+        rival?: "excludes" | "shares";
+      } = given;
+      const { claim } = await contestedSender(
+        { own: 0, sister },
+        "learned",
+        address,
+        website,
+      );
+      if (rival)
+        await insertWithShortcode(ctx.db, "vendor", {
+          name: "Lumora Outlet",
+          ...(rival === "shares"
+            ? { website }
+            : { orderEmailSenderPolicies: { [address]: "excluded" as const } }),
+        });
+      expect(await claim("Your order", "Lamp $15.00")).toEqual(
+        proves ? proven : unproven,
+      );
+    },
+  );
 
   it("lets an Email name its sender's store when an address also wrote for a sister store", async () => {
     const { address, claim } = await contestedSender({ own: 9, sister: 1 });

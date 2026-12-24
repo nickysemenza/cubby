@@ -456,7 +456,7 @@ const amountsIn = (text: string) =>
       ),
     ),
   );
-const printedAmounts = (text: string) => new Set(amountsIn(text));
+export const printedAmounts = (text: string) => new Set(amountsIn(text));
 
 /** How often a page prints a total. Its tables can repeat its text. */
 export const timesPrinted = (page: BrowserCommandObservation, total: number) =>

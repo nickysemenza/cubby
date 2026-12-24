@@ -8,20 +8,35 @@ import {
   userId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq, gt, inArray, isNull, notExists, sql } from "drizzle-orm";
 
+import { emailLinkDecisionsReadForEmail } from "~/domains/email/server/repo/email-decision-sql";
+import { memberChosenCharge } from "~/domains/email/server/repo/email-purchase-decision";
 import { updateExpenses } from "~/domains/expense/server/repo/crud";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
-import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
+import type {
+  RetainedMail,
+  RetainedMailRow,
+} from "~/domains/mail/server/repo/retained-mail";
 import { watchNeedsYouQuestions } from "~/domains/needs-you/server/repo/needs-you";
 import { readCompleteMail } from "~/domains/purchase-import/server/repo/gmail/read-content";
 import { isOpenTotal } from "~/domains/purchase-money/server/policy/import-plan";
 import { acceptedOrdersBoundTo } from "~/domains/purchase-money/server/repo/accepted-order-read";
-import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-undo";
+import {
+  decisionActor,
+  releaseUndoneOrder,
+} from "~/domains/purchase-money/server/repo/itemization-undo";
 import { orderEventKey } from "~/domains/purchase-money/server/repo/order-evidence";
 import {
+  fittingCharge,
+  readOrderReviewCandidates,
+} from "~/domains/purchase-money/server/repo/order-purchase-review";
+import {
   loadItemizationGraph,
+  ownUndoneHolds,
   partyCents,
+  readItemizations,
   recordItemization,
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import {
@@ -30,9 +45,19 @@ import {
   loadDistinctPurchaseIds,
   openGroupedDuplicateSettlementReview,
 } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
+import {
+  mailProofVendor,
+  senderProofVendor,
+} from "~/domains/purchase-money/server/repo/sender-vendors";
 import type { SettleOrderOutcome } from "~/domains/purchase-money/server/repo/settle-order-evidence";
-import { statesTotal } from "~/domains/retailer-capture/server/policy/printed-order";
+import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
+import {
+  printedAmounts,
+  statesTotal,
+} from "~/domains/retailer-capture/server/policy/printed-order";
+import { releaseHold } from "~/domains/retailer-capture/server/repo/held-receipts";
 import { repairWritesEnabled } from "~/domains/retailer-capture/server/repo/itemization-switch";
+import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -86,6 +111,57 @@ export async function mailFillsBooked(
   );
 }
 
+/**
+ * The booked charges to ask a member about: each of the mail's proven Vendor,
+ * near its day, for an amount it prints, that they did not decide on yet. An
+ * answer only links. The fill still needs `mailFillsBooked`.
+ */
+export async function chargesToOffer(
+  tx: Database,
+  found: RetainedMailRow,
+  readOriginal: () => Promise<RetainedMail>,
+): Promise<PurchaseId[]> {
+  if (!found.receivedAt) return [];
+  // An address alone proves most Vendors; only a contested one needs the text.
+  let mail: RetainedMail | undefined;
+  let vendorId = (await senderProofVendor(tx, found.sender))?.vendor.id;
+  if (!vendorId) {
+    mail = await readOriginal();
+    vendorId = (await mailProofVendor(tx, mail))?.vendor.id;
+  }
+  if (!vendorId) return [];
+  const charges = (
+    await readOrderReviewCandidates(tx, { ...found, vendorId })
+  ).filter(({ basis }) => basis === "statement_lump");
+  if (!charges.length) return [];
+  const original = mail ?? (await readOriginal());
+  const printed = printedAmounts(readCompleteMail(original.content).text);
+  const decided = emailLinkDecisionsReadForEmail(sql`${found.emailId}::uuid`);
+  const choices = await repositoryQueries(tx)
+    .select({ id: decided.purchaseId })
+    .from(decided)
+    .where(and(eq(decided.active, true), eq(decided.authority, "member")));
+  const day = householdLocalDate(found.receivedAt);
+  const fits = await Promise.all(
+    charges.flatMap(({ amount, id }) =>
+      amount && printed.has(Math.round(amount * 100))
+        ? fittingCharge(tx, {
+            mail: original,
+            vendorId,
+            code: id,
+            date: day,
+            totalMinor: moneyToMinor(amount),
+            orderId: null,
+            memberChose: true,
+          })
+        : [],
+    ),
+  );
+  return fits.flatMap((id) =>
+    id && !choices.some((choice) => choice.id === id) ? [id] : [],
+  );
+}
+
 /** What review chose for the mail order whose evidence stands at `at`. */
 export type ReviewedMailOrder = {
   mail: RetainedMail;
@@ -117,6 +193,44 @@ export async function namedDistinct(
       }),
     ]),
   );
+}
+
+/** A member who links a mail to a charge whose fill they took back, or marks it
+ * distinct from that charge, answers the undo. Returns the evidence without the
+ * hold that undo left on it. */
+export async function releaseAnsweredUndo(
+  tx: Database,
+  actor: ActorContext,
+  orders: readonly ReviewedMailOrder[],
+  observations: readonly Observation[],
+  distinctFrom: Awaited<ReturnType<typeof namedDistinct>>,
+): Promise<Observation[]> {
+  const answers = [...observations];
+  for (const { at, mail, vendorId, bookedChargeId } of orders) {
+    const { id, extraction } = observations[at]!;
+    const linked = await memberChosenCharge(tx, mail);
+    const answered = [
+      ...(distinctFrom.get(id) ?? []),
+      ...(linked && linked === bookedChargeId ? [linked] : []),
+    ];
+    if (!answered.length) continue;
+    await releaseUndoneOrder(
+      tx,
+      actor,
+      {
+        vendorIds: [vendorId, ...(await loadSiblingVendorIds(tx, vendorId))],
+        ledgerPartyId: mail.ledgerPartyId,
+        candidate: extraction.candidate,
+      },
+      answered,
+    );
+    const receipts = await Promise.all(
+      answered.map((purchaseId) => readItemizations(tx, purchaseId)),
+    );
+    if ((await ownUndoneHolds(tx, receipts.flat())).includes(id))
+      answers[at] = await releaseHold(tx, actor, observations[at]!);
+  }
+  return answers;
 }
 
 const isReversal = (order: Observation["extraction"]["candidate"]) =>

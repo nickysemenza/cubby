@@ -3,10 +3,12 @@ import {
   emailImportInput,
   emailImportOut,
   type EmailImportInput,
+  type EmailPurchaseDecisionInput,
 } from "@cubby/schemas/email-actions";
 import { parseShortcodeFor, runEntityId } from "@cubby/schemas/identifiers";
 import { and, eq, inArray } from "drizzle-orm";
 
+import { decideEmailPurchase } from "~/domains/email/server/repo/email-purchase-decision";
 import { hasRetainedEmailImportContent } from "~/domains/purchase-import/server/repo/email-content";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -22,6 +24,31 @@ import { createAppError } from "~/server/errors/app-error";
 import { startMailImport } from "./mail-import-run";
 
 type ImportPorts = { launch?: typeof startMailImport };
+
+/** A member's choice about one link. When it answers Cubby's question, the
+ * Email goes through the normal import again. */
+export async function answerEmailPurchase(
+  db: Database,
+  input: EmailPurchaseDecisionInput,
+  actor: ActorContext,
+  ports: ImportPorts = {},
+) {
+  const { decided, isAnswered } = await decideEmailPurchase(db, input, actor);
+  if (isAnswered)
+    await startEmailImport(
+      db,
+      { items: [{ id: decided.id, expectedChecksum: input.expectedChecksum }] },
+      actor,
+      ports,
+    ).catch((error: unknown) => {
+      throw createAppError(
+        "WRITE_COMMITTED_READBACK_FAILED",
+        "Your answer is saved, but the import did not start. Press Reprocess email to start it.",
+        error,
+      );
+    });
+  return decided;
+}
 
 /**
  * A member's explicit authorization to import selected Emails. Every Email

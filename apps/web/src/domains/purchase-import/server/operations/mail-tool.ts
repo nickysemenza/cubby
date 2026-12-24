@@ -15,6 +15,7 @@ import {
   ledgerPartyId,
   parseEntityId,
   parseShortcodeFor,
+  type PurchaseId,
   type RunId,
   runShortcode,
   type UserId,
@@ -59,10 +60,14 @@ import {
   assertNoMemberDistinctForTargets,
   assertPurchaseLinkQuestion,
   answeredPurchaseLink,
-  purchaseLinkQuestionActions,
+  memberChosenCharge,
   readPurchaseLinkResolutionHistory,
   reopenAmbiguousAgentLink,
 } from "~/domains/email/server/repo/email-purchase-decision";
+import {
+  offerPurchases,
+  readEmailPurchaseEvidence,
+} from "~/domains/email/server/repo/email-purchase-links";
 import { writeUnreconciledEmailStateWhere } from "~/domains/email/server/repo/email-state-mutations";
 import { parseEmailImportOutcomeDetail } from "~/domains/email/server/repo/import-outcome";
 import { reopenMissingOriginalResearch } from "~/domains/email/server/repo/missing-original-disposition";
@@ -76,11 +81,13 @@ import {
   matchesPreloadedMail,
   readRetainedMail,
   readRetainedMailIdentity,
+  readRetainedMailRows,
   retainedMailJoin,
   retainedMailRowProjection,
   type RetainedMail,
 } from "~/domains/mail/server/repo/retained-mail";
 import { controlledMailScopeForRun } from "~/domains/purchase-import/server/repo/controlled-mail-import";
+import { chargesToOffer } from "~/domains/purchase-import/server/repo/fill-booked-charge";
 import { GmailApiError } from "~/domains/purchase-import/server/repo/gmail/types";
 import { openMailSearchDefect } from "~/domains/purchase-import/server/repo/gmail/vendor-mail-scope";
 import { loadImportScope } from "~/domains/purchase-import/server/repo/import-scope";
@@ -1678,6 +1685,8 @@ export async function settleMail(
     /** The Mail import rule revision that applied a classification. */
     ruleRevision?: string;
     judgment?: z.input<typeof mailImportOutcome>;
+    /** Booked charges to ask the member about instead of waiting. */
+    offers?: readonly PurchaseId[] | null;
   },
   actor?: ActorContext,
 ) {
@@ -1789,8 +1798,9 @@ export async function settleMail(
         input.importRunId
           ? await withAnswerableQuestion(
               databaseForTransaction(tx),
-              originalEmail.shortcode,
+              originalEmail,
               awaited,
+              input.offers,
             )
           : awaited,
         input.namedWait,
@@ -1955,12 +1965,32 @@ async function withAwaitedOrder(
   };
 }
 
-/** A Mail import asks only what a member can answer. Until a Purchase has the order, it waits for that. */
+/** A Mail import asks only what a member can answer: about the charges it
+ * offers, or an order a Purchase has. Until then it waits for that. */
 async function withAnswerableQuestion(
   db: Database,
-  email: string,
+  { id: emailId, orderMailId, orderKeys }: typeof emailTable.$inferSelect,
   judgment: z.infer<typeof mailImportOutcome>,
+  offers: readonly PurchaseId[] | null = null,
 ): Promise<z.infer<typeof mailImportOutcome>> {
+  const readLinks = () =>
+    readEmailPurchaseEvidence(db, [emailId], null, "respect", "live");
+  // One answer cannot say which of several printed orders it is about.
+  if (
+    judgment.kind === "unresolved" &&
+    offers?.length &&
+    orderMailId &&
+    (orderKeys?.length ?? 0) <= 1
+  ) {
+    await offerPurchases(db, orderMailId, offers);
+    // The member may have decided since the charges were read.
+    if ((await readLinks()).some(({ kind }) => kind === "suggested"))
+      return {
+        ...judgment,
+        category: "member_decision",
+        question: "purchase_link",
+      };
+  }
   if (judgment.kind !== "unresolved" || judgment.question !== "purchase_link")
     return judgment;
   const { question: _question, ...rest } = judgment;
@@ -1968,11 +1998,11 @@ async function withAnswerableQuestion(
   if (wait?.kind !== "order" || !wait.vendorId) return judgment;
   const { vendorId, orderId } = wait;
   const order = { vendorId: parseEntityId("vendor", vendorId), orderId };
-  const [owner, actions] = await Promise.all([
+  const [owner, links] = await Promise.all([
     findVendorOrderOwner(db, order),
-    purchaseLinkQuestionActions(db, [email]),
+    readLinks(),
   ]);
-  return owner.kind !== "none" || actions.get(email)?.length
+  return owner.kind !== "none" || links.length
     ? judgment
     : { ...rest, category: "missing_evidence" };
 }
@@ -2634,6 +2664,69 @@ function assertResolveMailPreconditions(input: {
     );
 }
 
+/** Gaps a member can close by naming the order's charge. */
+const ANSWERABLE_GAPS: ReadonlySet<string> = new Set([
+  "missing_evidence",
+  "identity_ambiguity",
+  "member_decision",
+  "invalid_extraction",
+]);
+
+/** Before the money lock: the charges to ask the Email's member about, or null
+ * when this is no gap they could close. The original is read only when a charge
+ * is near. */
+async function answerableCharges(
+  db: Database,
+  { mailboxId, messageId, checksum, disposition }: MailResolveInput,
+  actor: ActorContext,
+): Promise<PurchaseId[] | null> {
+  if (
+    disposition.kind !== "unresolved" ||
+    !actor.runId ||
+    disposition.question === "purchaser" ||
+    !ANSWERABLE_GAPS.has(disposition.category)
+  )
+    return null;
+  const ledgerPartyIds = await memberPartyIds(db, actor.userId);
+  const [mail] = ledgerPartyIds.length
+    ? await readRetainedMailRows(db, { ledgerPartyIds, mailboxId, messageId })
+    : [];
+  return mail?.rawChecksum === checksum
+    ? chargesToOffer(db, mail, () => hydrateRetainedMailRow(mail))
+    : null;
+}
+
+/** An Email whose member chose its charge, but that says too little to fill it,
+ * ends as a link. Its items are not booked. */
+async function settleOnChosenCharge(
+  db: Database,
+  settling: Pick<
+    Parameters<typeof settleMail>[1],
+    "importRunId" | "receiptRunId" | "memberSessionReceipt"
+  > & { mail: RetainedMail },
+  offers: readonly PurchaseId[] | null,
+  reason: string,
+  actor: ActorContext,
+) {
+  if (!settling.importRunId || offers?.length !== 0) return false;
+  const chosen = await memberChosenCharge(db, settling.mail);
+  if (!chosen) return false;
+  await settleMail(
+    db,
+    {
+      ...settling,
+      status: "completed",
+      detail: `linked without its items: ${reason}`,
+      judgment: await linkedMailJudgment(db, {
+        purchaseIds: [chosen],
+        event: "other",
+      }),
+    },
+    actor,
+  );
+  return true;
+}
+
 async function preloadShipmentResolveMail(
   db: Database,
   input: MailResolveInput,
@@ -2857,6 +2950,10 @@ export async function resolveMail(
     actor,
     rule?.mail,
   );
+  const offers = await answerableCharges(db, input, actor);
+  const hasOffers = Boolean(offers?.length);
+  const needsRetainedContent =
+    disposition.kind === "linked" || disposition.kind === "shipment";
   const preflightScopes = await preflightResolveMailScopes(
     db,
     input,
@@ -2908,8 +3005,6 @@ export async function resolveMail(
         };
       }
     }
-    const needsRetainedContent =
-      disposition.kind === "linked" || disposition.kind === "shipment";
     const { mail, importRunId } = await ownedMail(
       tdb,
       input,
@@ -2920,12 +3015,7 @@ export async function resolveMail(
         actorRun: lockedActorRun,
         parties,
         hydrateContent: needsRetainedContent,
-        preloadedMail:
-          disposition.kind === "linked"
-            ? linkedPreparation?.mail
-            : disposition.kind === "shipment"
-              ? preloadedShipmentMail
-              : undefined,
+        preloadedMail: linkedPreparation?.mail ?? preloadedShipmentMail,
       },
     );
     if (
@@ -3203,7 +3293,18 @@ export async function resolveMail(
         importRunId,
       });
     if (disposition.kind === "unresolved") {
-      if (disposition.question === "purchase_link")
+      const settling = { mail, importRunId, ...receiptMetadata };
+      if (
+        await settleOnChosenCharge(
+          tdb,
+          settling,
+          offers,
+          disposition.reason,
+          actor,
+        )
+      )
+        return { mail, purchaseIds: [], status: "completed" as const };
+      if (disposition.question === "purchase_link" && !hasOffers)
         await assertPurchaseLinkWait(tdb, {
           emailId: mail.emailId,
           checksum: input.checksum,
@@ -3213,12 +3314,11 @@ export async function resolveMail(
       await settleMail(
         tdb,
         {
-          mail,
-          importRunId,
-          ...receiptMetadata,
+          ...settling,
           namedWait: true,
           status: "unsettled",
           detail: disposition.reason,
+          offers,
           judgment: {
             ...gap,
             waitingOn: waitingOn ? await storedWaitingOn(tdb, waitingOn) : null,

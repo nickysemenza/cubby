@@ -43,6 +43,7 @@ import {
 } from "~/server/db/helpers/query";
 import { type RepositoryQueryTransaction as DrizzleTransaction } from "~/server/db/repository-access.boundary";
 import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
+import { orderMailEvent } from "~/server/db/tables/mail";
 import {
   purchase,
   vendorAccount,
@@ -145,7 +146,8 @@ const correlatedEmailLinkDecisionsSql = emailLinkDecisionsForEmailsSql(
  * sender-proof Vendor's Purchases when either side lacks an order id — whose
  * amount matches the stated total within a cent inside the window. A nearby
  * date alone is not a suggestion: every order from that Vendor that month
- * would match. Deleted Purchases and another member's account never relate.
+ * would match. So are the charges Cubby asked the member about
+ * (`offerPurchases`). Deleted Purchases and another member's account never relate.
  */
 /**
  * Stored accepted and linked Purchase evidence relating the correlated `"Email"`
@@ -216,6 +218,10 @@ const emailSuggestedEvidenceSql = (
         AND p."date" BETWEEN
           ${sql.raw(householdDaySqlText(`"Email"."receivedAt"`))} - ${SUGGESTION_WINDOW_DAYS}::integer
           AND ${sql.raw(householdDaySqlText(`"Email"."receivedAt"`))} + ${SUGGESTION_WINDOW_DAYS}::integer
+    UNION ALL
+    SELECT p."id", p."vendorId", p."vendorAccountId", p."deletedAt", p."purchaserOverrideId" FROM "Purchase" p
+    WHERE p."id" = ANY(ARRAY(SELECT jsonb_array_elements_text(event."payload"->'offeredPurchaseIds')::uuid))
+        ${purchaseIds ? sql`AND p."id" IN (${purchaseIds})` : sql``}
   ) p ON ${notDeleted(livePurchase)}
   LEFT JOIN "VendorAccount" account ON account."id" = p."vendorAccountId" AND ${notDeleted(liveAccount)}
   WHERE original."id" = "Email"."orderMailId"
@@ -242,6 +248,28 @@ const emailSuggestedEvidenceSql = (
         AND member_choice."decision" IN (${KIND.dismissed}, ${KIND.distinct})
     )
 `;
+
+const OFFER = "offered-purchases";
+
+/** Ask the Email's member which of these Purchases, if any, is its order. Each
+ * is a suggestion until they decide on it. */
+export const offerPurchases = (
+  db: Database | DrizzleTransaction,
+  orderMailId: string,
+  offeredPurchaseIds: readonly string[],
+) =>
+  unwrapDb(db)
+    .insert(orderMailEvent)
+    .values({
+      orderMailId,
+      event: "other",
+      sourceKey: OFFER,
+      payload: { offeredPurchaseIds },
+    })
+    .onConflictDoUpdate({
+      target: [orderMailEvent.orderMailId, orderMailEvent.sourceKey],
+      set: { payload: { offeredPurchaseIds } },
+    });
 
 const exactOrderLinkCandidate = z.object({
   emailId: z.guid(),

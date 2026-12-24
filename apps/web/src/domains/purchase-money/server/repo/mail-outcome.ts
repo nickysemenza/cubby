@@ -16,7 +16,13 @@ import type { Database } from "~/server/db";
 import { expenseCostDollarsSql } from "~/server/db/computed/expense-aggregate-sql";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { expense, purchase, runOperation, vendor } from "~/server/db/schema";
+import {
+  type decision,
+  expense,
+  purchase,
+  runOperation,
+  vendor,
+} from "~/server/db/schema";
 
 /** Freeze every Purchase reached by this Email commit, including credits and unknown costs. */
 export async function importedMailJudgment(
@@ -181,4 +187,22 @@ export async function writeMailOutcomeReceipt(
     })
     .returning({ id: runOperation.id });
   return recorded?.id;
+}
+
+/** An Email's import outcome, decided outside its Runs. */
+export function outcomeDecision(
+  mail: { emailId: string; checksum: string },
+  by: Pick<typeof decision.$inferInsert, "actorKind" | "actorId">,
+  judgment: z.input<typeof mailImportOutcome>,
+) {
+  const field = `outcome:${mail.checksum}`;
+  return {
+    channel: "assignment" as const,
+    kind: "set" as const,
+    subject: `email:${mail.emailId}`,
+    slot: field,
+    field,
+    value: mailImportOutcome.parse(judgment),
+    ...by,
+  };
 }

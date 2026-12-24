@@ -17,6 +17,8 @@ import { and, asc, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { memberChosenCharge } from "~/domains/email/server/repo/email-purchase-decision";
+import { readEmailPurchaseLinks } from "~/domains/email/server/repo/email-purchase-links";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
@@ -811,18 +813,12 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ["without an order number", undefined],
       ["with its number in the mail", ORDER],
     ])(
-      "takes an unlinked receipt for a purchase %s, and undo gives the mail back",
+      "takes an unlinked receipt for a purchase %s, and undo asks about the mail",
       async (_shape, orderId) => {
         const home = await household();
         const target = await bankPurchase(home, { orderId });
         const mail = await receive(home, target, GIVEN_UP);
         await giveUp(home, mail.emailId);
-        const before = await mailState();
-        expect(before.emails).toMatchObject([
-          {
-            row: { status: "unsettled", latestOutcome: "unresolved_exhausted" },
-          },
-        ]);
         const { itemize } = await repairRun(home, target);
         const receipt = applied(await itemize(mail.cite));
         expect(await mailState()).toMatchObject({
@@ -830,7 +826,17 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           links: [{ row: { purchaseId: target.id, kind: "accepted" } }],
         });
         await undo(target.id, receipt.receiptRef);
-        expect(await mailState()).toEqual(before);
+        expect((await mailState()).emails).toMatchObject([
+          { row: { status: "unsettled", latestOutcome: "needs_member" } },
+        ]);
+        const asked = await readEmailPurchaseLinks(
+          ctx.db,
+          [mail.emailId],
+          null,
+        );
+        expect(asked.get(mail.emailId)).toMatchObject([
+          { purchaseId: target.shortcode, state: "suggested" },
+        ]);
       },
     );
 
@@ -1447,7 +1453,10 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     it("undo gives back the mail as it was when booked, not when read", async () => {
       const home = await household();
       const target = await bankPurchase(home);
-      const mail = await receive(home, target, GIVEN_UP);
+      const mail = await receive(home, target, {
+        ...GIVEN_UP,
+        linked: true,
+      });
       const { itemize } = await repairRun(home, target);
       const read = async () => {
         await q()
@@ -1457,10 +1466,18 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         return readingOf();
       };
       const receipt = applied(await itemize(mail.cite, {}, { read }));
+      const chosen = () =>
+        memberChosenCharge(ctx.db, {
+          emailId: mail.emailId,
+          rawChecksum: "a".repeat(64),
+        });
+      expect(await chosen()).toBe(target.id);
       await undo(target.id, receipt.receiptRef);
       expect((await mailState()).emails).toMatchObject([
         { row: { status: "completed" } },
       ]);
+      // Its link stays, but permits no import from before the undo.
+      expect(await chosen()).toBeNull();
     });
 
     it("trusts a rival's order number only from its current text", async () => {

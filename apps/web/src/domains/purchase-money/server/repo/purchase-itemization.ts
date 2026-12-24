@@ -23,7 +23,6 @@ import {
   withoutBrowserReviewHold,
   type ImportExtractionOutcome,
 } from "@cubby/schemas/purchase-import";
-import { mailImportOutcome } from "@cubby/schemas/suggestion";
 import {
   and,
   desc,
@@ -39,11 +38,13 @@ import {
 import { z } from "zod";
 
 import { emailLinkWithdrawals } from "~/domains/email/server/repo/email-link-write";
+import { offerPurchases } from "~/domains/email/server/repo/email-purchase-links";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import { restoreSettlementAllocations } from "~/domains/financial-transaction/server/repo/financial-transaction-allocations";
 import { loadExpenseAllocations } from "~/domains/household-contribution/server/repo/allocation";
 import { reopenNeedsYouQuestion } from "~/domains/needs-you/server/repo/needs-you";
+import { outcomeDecision } from "~/domains/purchase-money/server/repo/mail-outcome";
 import { updatePurchaseRowWithOrderIdentity } from "~/domains/purchase/server/repo/purchase-order-identity";
 import { refreshPurchaseReadSnapshots } from "~/domains/purchase/server/repo/purchase-read-snapshot";
 import {
@@ -380,6 +381,12 @@ type ItemizationReceipt = z.output<typeof receiptSchema>;
 
 const FIELD = "itemization";
 const subjectOf = (purchaseId: string) => `purchaseItemization:${purchaseId}`;
+
+/** Whether the items of this Purchase were taken back at that time or later. */
+export const undoneSinceSql = (purchaseId: AnyColumn, at: SQL.Aliased) =>
+  sql`EXISTS (SELECT 1 FROM "Decision" undone
+    WHERE undone.subject = ${subjectOf("")} || ${purchaseId}::text
+      AND undone.kind = ${decisionKind.enum.none} AND undone.at >= ${at})`;
 
 const undoneValue = z.object({
   receiptRef: z.string(),
@@ -921,49 +928,64 @@ async function holdUndoneEvidence(
 }
 
 /**
- * Take back what the mail's own import said about it: the links it made, so
- * its order event proves nothing, and that it was imported. Where its order
- * belongs is then the member's to say.
+ * Whoever linked it before: once undone, where the mail's order belongs is the
+ * member's to say again. The links end with the undo, so their order event
+ * proves nothing. The mail stays closed only if something else settled it.
  */
-async function withdrawImportedMail(
+async function askAboutUndoneMail(
   tx: Database,
   actor: ActorContext,
-  receipt: ItemizationReceipt,
-  mail: { emailId: string; checksum: string },
+  mail: NonNullable<ItemizationReceipt["mail"]>,
+  purchaseId: PurchaseId,
+  decided: ItemizationGraph["decisions"],
 ) {
   const q = repositoryQueries(tx);
-  const subject = `email:${mail.emailId}`;
+  const id = parseEntityId("email", mail.emailId);
   const [owner] = await q
     .select({ id: email.id, originalId: email.orderMailId })
     .from(email)
-    .where(eq(email.id, parseEntityId("email", mail.emailId)));
-  const links = receipt.decisionsBefore.flatMap((state) =>
-    state.subject === subject && state.kind === null
-      ? [{ subject, field: state.slot }]
+    .where(eq(email.id, id));
+  const question = outcomeDecision(mail, decisionActor(actor), {
+    kind: "unresolved",
+    reason: "The items this mail booked were taken back.",
+    category: "member_decision",
+    question: "purchase_link",
+  });
+  const links = decided.flatMap(({ subject, slot, kind }) =>
+    subject === `email:${id}` && kind === decisionKind.enum.set
+      ? [{ subject, field: slot }]
       : [],
   );
-  const field = `outcome:${mail.checksum}`;
-  await q.insert(decision).values([
-    ...emailLinkWithdrawals(links, owner!, actor.userId).map((row) => ({
-      ...row,
-      // The release that restores the link's slot must stay the later one.
-      at: sql`transaction_timestamp() - interval '1 millisecond'`,
-    })),
-    {
-      channel: "assignment" as const,
-      kind: "set" as const,
-      subject,
-      slot: field,
-      field,
-      value: mailImportOutcome.parse({
-        kind: "unresolved",
-        reason: "The items this mail's import booked were taken back.",
-        category: "member_decision",
-        question: "purchase_link",
-      }),
-      ...decisionActor(actor),
-    },
-  ]);
+  // Later than all that the undo restores.
+  const at = sql`clock_timestamp()`;
+  const withdrawn = [
+    ...emailLinkWithdrawals(links, owner!, actor.userId),
+    ...(mail.imported ? [question] : []),
+  ];
+  if (withdrawn.length)
+    await q.insert(decision).values(withdrawn.map((row) => ({ ...row, at })));
+  await reconcileEmail(tx, id);
+  const { imported, linked, unrelated } = emailImportOutcome.enum;
+  const { completed, unsettled } = emailStatus.enum;
+  const [reopened] = await q
+    .update(email)
+    .set({
+      status: sql`CASE WHEN ${email.status} = ${completed} THEN ${unsettled} ELSE ${email.status} END`,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(email.id, id),
+        eq(email.checksum, mail.checksum),
+        eq(email.classification, "related"),
+        notInArray(email.latestOutcome, [imported, linked, unrelated]),
+      ),
+    )
+    .returning({ id: email.id });
+  if (!reopened || !owner?.originalId) return;
+  if (!mail.imported) await q.insert(decision).values({ ...question, at });
+  await offerPurchases(tx, owner.originalId, [purchaseId]);
+  await reconcileEmail(tx, id);
 }
 
 /** The undone receipts' evidence that still carries exactly the undo's hold. */
@@ -1162,8 +1184,6 @@ export async function undoPurchaseItemization(
     for (const question of receipt.closedQuestions)
       await reopenNeedsYouQuestion(tx, question);
     await reopenImportReviews(tx, receipt.closedReviews);
-    if (receipt.mail?.imported)
-      await withdrawImportedMail(tx, actor, receipt, receipt.mail);
 
     const by = decisionActor(actor);
     await q.insert(decision).values([
@@ -1203,28 +1223,6 @@ export async function undoPurchaseItemization(
     );
     if (receipt.mail) emailIds.add(receipt.mail.emailId);
     for (const emailId of emailIds) await reconcileEmail(tx, emailId);
-    // Booking it settled a mail the import still had open. Open it again,
-    // unless something else has settled it since.
-    if (
-      receipt.mail?.imported ||
-      receipt.mail?.status === emailStatus.enum.unsettled
-    ) {
-      const { imported, linked, unrelated } = emailImportOutcome.enum;
-      const [open] = await q
-        .update(email)
-        .set({ status: emailStatus.enum.unsettled, updatedAt: now })
-        .where(
-          and(
-            eq(email.id, parseEntityId("email", receipt.mail.emailId)),
-            eq(email.checksum, receipt.mail.checksum),
-            eq(email.status, emailStatus.enum.completed),
-            eq(email.classification, "related"),
-            notInArray(email.latestOutcome, [imported, linked, unrelated]),
-          ),
-        )
-        .returning({ id: email.id });
-      if (open) await reconcileEmail(tx, open.id);
-    }
 
     const restored = await load();
     if (
@@ -1235,6 +1233,17 @@ export async function undoPurchaseItemization(
     )
       return constraintViolation(
         "The itemization could not be put back exactly, so nothing was undone.",
+      );
+    if (
+      receipt.mail?.imported ||
+      receipt.mail?.status === emailStatus.enum.unsettled
+    )
+      await askAboutUndoneMail(
+        tx,
+        actor,
+        receipt.mail,
+        purchaseId,
+        current.decisions,
       );
 
     await withTransaction(tx, (inner) =>

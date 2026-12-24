@@ -29,12 +29,13 @@ import { shipmentEvidence } from "@cubby/schemas/shipment-evidence";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { fromAny, fromPartial } from "@total-typescript/shoehorn";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { emailLinkDecisionHistoryReadForEmail } from "~/domains/email/server/repo/email-decision-sql";
 import { readEmailFinancialAssociations } from "~/domains/email/server/repo/email-financial-associations";
 import { publishEmailLinkDecision } from "~/domains/email/server/repo/email-link-write";
 import {
@@ -46,11 +47,13 @@ import {
   assertMemberDistinctForImport,
   assertPurchaseLinkQuestion,
   decideEmailPurchase,
-  purchaseLinkQuestionActions,
   pendingPurchaseLinkQuestion,
   readPurchaseLinkResolutionHistory,
 } from "~/domains/email/server/repo/email-purchase-decision";
-import { readEmailPurchaseLinks } from "~/domains/email/server/repo/email-purchase-links";
+import {
+  emailPurchaseChoiceBasis,
+  readEmailPurchaseLinks,
+} from "~/domains/email/server/repo/email-purchase-links";
 import { loadEmailImportOutcomes } from "~/domains/email/server/repo/import-outcome";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import {
@@ -1753,17 +1756,29 @@ describe("public mail tool", () => {
         purchaseIds: [],
         state: { status: "unsettled", outcome: "needs_member" },
       });
-      const actions = await purchaseLinkQuestionActions(ctx.db, [
-        identity.shortcode,
-      ]);
-      expect(actions.get(identity.shortcode)).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            field: "emailPurchaseLink",
-            value: expect.objectContaining({ decision: "distinct" }),
+      /** The member's choice about the newest link of this Email to it. */
+      const choose = async (choice: "linked" | "distinct") => {
+        const links = emailLinkDecisionHistoryReadForEmail(
+          sql`${source.emailId}::uuid`,
+        );
+        const [link] = await getDb(ctx.db)
+          .select()
+          .from(links)
+          .where(eq(links.purchaseId, target.id))
+          .orderBy(desc(links.createdAt), desc(links.id));
+        return emailPurchaseDecisionInput.parse({
+          id: parseShortcodeFor("email", identity.shortcode!),
+          purchaseId: target.shortcode,
+          expectedChecksum: source.rawChecksum,
+          choiceBasis: emailPurchaseChoiceBasis({
+            emailId: source.emailId,
+            purchaseId: target.id,
+            eventId: link!.eventId,
+            decisionId: link!.id,
           }),
-        ]),
-      );
+          decision: choice,
+        });
+      };
       await expect(
         assertMemberDistinctForImport(ctx.db, {
           emailId: source.emailId,
@@ -1814,29 +1829,7 @@ describe("public mail tool", () => {
         ),
       ).rejects.toMatchObject({ reason: "MAIL_MEMBER_DECISION_REQUIRED" });
 
-      const distinctAction = actions.get(identity.shortcode)?.find((action) => {
-        const parsed = action.value;
-        return (
-          typeof parsed === "object" &&
-          parsed !== null &&
-          "decision" in parsed &&
-          parsed.decision === "distinct"
-        );
-      });
-      if (
-        !distinctAction ||
-        typeof distinctAction.value !== "object" ||
-        distinctAction.value === null
-      )
-        throw new Error("Synthetic distinct action missing");
-      await decideEmailPurchase(
-        ctx.db,
-        emailPurchaseDecisionInput.parse({
-          id: parseShortcodeFor("email", identity.shortcode),
-          ...distinctAction.value,
-        }),
-        ctx.actor,
-      );
+      await decideEmailPurchase(ctx.db, await choose("distinct"), ctx.actor);
       const distinct = await readMail(ctx.db, ref, ctx.actor);
       expect(distinct.purchaseIds).toEqual([]);
       const [shipped] = await getDb(ctx.db)
@@ -1921,40 +1914,15 @@ describe("public mail tool", () => {
           checksum: source.rawChecksum,
         }),
       ).resolves.toBeUndefined();
-      const changeActions = await purchaseLinkQuestionActions(ctx.db, [
-        identity.shortcode,
-      ]);
-      const relink = changeActions
-        .get(identity.shortcode)
-        ?.find(
-          (action) =>
-            typeof action.value === "object" &&
-            action.value !== null &&
-            "decision" in action.value &&
-            action.value.decision === "linked",
-        );
-      expect(relink).toBeDefined();
-      if (!relink || typeof relink.value !== "object" || relink.value === null)
-        throw new Error("Synthetic member relink action missing");
-      await decideEmailPurchase(
-        ctx.db,
-        emailPurchaseDecisionInput.parse({
-          id: parseShortcodeFor("email", identity.shortcode),
-          ...relink.value,
-        }),
-        ctx.actor,
-      );
+      const relink = await choose("linked");
+      await decideEmailPurchase(ctx.db, relink, ctx.actor);
       expect((await readMail(ctx.db, ref, ctx.actor)).purchaseIds).toEqual([
         target.shortcode,
       ]);
       await expect(
         decideEmailPurchase(
           ctx.db,
-          emailPurchaseDecisionInput.parse({
-            id: parseShortcodeFor("email", identity.shortcode),
-            ...relink.value,
-            decision: "distinct",
-          }),
+          { ...relink, decision: "distinct" },
           ctx.actor,
         ),
       ).rejects.toMatchObject({ reason: "MAIL_EVIDENCE_STALE" });

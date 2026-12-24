@@ -523,7 +523,7 @@ async function soleLinkedPurchase(
   const [only] = linked;
   if (!only || linked.length !== 1) return null;
   const [target] = await getDb(db)
-    .select({ vendorId: purchase.vendorId })
+    .select({ vendorId: purchase.vendorId, orderId: purchase.orderId })
     .from(purchase)
     .where(eq(purchase.id, only.id))
     .limit(1);
@@ -543,6 +543,7 @@ async function soleLinkedPurchase(
   if (byMember.some(({ decision }) => decision === "distinct")) return null;
   return {
     id: only.id,
+    orderId: target.orderId,
     byMember: byMember.some(({ decision }) => decision === "linked"),
   };
 }
@@ -820,7 +821,7 @@ async function assertExistingOrdersReviewed(
  * Unless a member chose it, no other Purchase near the order may have its total:
  * a later mail can split that total differently. Two different numbers part them.
  */
-async function fittingCharge(
+export async function fittingCharge(
   db: Database,
   order: {
     mail: RetainedMail;
@@ -925,7 +926,9 @@ async function fittingCharge(
         ),
       ),
     );
-  return fits && (await isUneditedBankLump(db, fits.id)) ? fits.id : null;
+  return fits && (await isUneditedBankLump(db, fits.id, order.memberChose))
+    ? fits.id
+    : null;
 }
 
 /**
@@ -1218,10 +1221,10 @@ async function requestedTarget(
       id: await resolveOrThrow(db, "purchase", input.requestedPurchase),
       memberChooses: input.memberChooses,
     };
+  const sole = await soleLinkedPurchase(db, input.mail, input.vendorId);
+  // A printed number finds its own Purchase, unless a member chose a charge.
   const linked =
-    orderId === null
-      ? await soleLinkedPurchase(db, input.mail, input.vendorId)
-      : null;
+    orderId === null || (sole?.byMember && sole.orderId === null) ? sole : null;
   // The member's link chose it, so it counts only while that link stands.
   if (
     input.phase === "commit" &&
