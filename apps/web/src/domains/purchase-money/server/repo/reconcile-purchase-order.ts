@@ -427,6 +427,19 @@ export const BROWSER_REVIEW_HOLD =
 export const CANCELLED_ORDER_WITHOUT_PURCHASE =
   "cancelled_order_without_purchase";
 
+/** A cancellation or refund may not book the order it names, so it waits. */
+async function awaitOrderPurchase(
+  tx: Database,
+  observation: typeof sourceOrderObservation.$inferSelect,
+  effectiveVendorId: VendorId,
+): Promise<ReconcilePurchaseOrderResult> {
+  await syncObservationFactKeys(tx, observation, {
+    effectiveVendorId,
+    purchaseId: null,
+  });
+  return { kind: "noop", reason: CANCELLED_ORDER_WITHOUT_PURCHASE };
+}
+
 export type ReconcilePurchaseOrderResult =
   | {
       kind: "noop";
@@ -14318,13 +14331,8 @@ async function handleOrderCancellation(
     actor,
   } = input;
 
-  if (!existingRow) {
-    await syncObservationFactKeys(tx, observation, {
-      effectiveVendorId,
-      purchaseId: null,
-    });
-    return { kind: "noop", reason: CANCELLED_ORDER_WITHOUT_PURCHASE };
-  }
+  if (!existingRow)
+    return awaitOrderPurchase(tx, observation, effectiveVendorId);
 
   const holdConflict = async (
     hold: OrderCancellationHold,
@@ -16917,6 +16925,9 @@ async function createNewPurchaseFromOrder(
     actor,
   } = input;
 
+  if (booking.cancelled || booking.restatesOrder)
+    return awaitOrderPurchase(tx, observation, effectiveVendorId);
+
   const incomplete = isIncompleteOrderBooking(booking);
 
   const displayLabel =
@@ -18251,7 +18262,7 @@ async function replayWaitingOrderCancellations(
       and(
         isNull(sourceOrderObservation.purchaseId),
         ne(sourceOrderObservation.id, input.excludeObservationId),
-        sql`${sourceOrderObservation.extraction}->'candidate'->>'sourceEvent' = ${mailEvent.enum.cancelled}`,
+        sql`${sourceOrderObservation.extraction}->'candidate'->>'sourceEvent' IN (${mailEvent.enum.cancelled}, ${mailEvent.enum.refunded})`,
         or(
           arrayOverlaps(sourceOrderObservation.factKeys, scopeKeys),
           and(

@@ -150,8 +150,8 @@ function outcomesFromResult(
             {
               kind: "evidence",
               input: orderId
-                ? `Waiting for the Purchase for order ${orderId} before applying cancellation.`
-                : "Waiting for the order's Purchase before applying cancellation.",
+                ? `Waiting for the Purchase for order ${orderId} before applying its cancellation or refund.`
+                : "Waiting for the order's Purchase before applying its cancellation or refund.",
               actor: "system",
               workClass: "evidence_wait",
               holdKind: null,

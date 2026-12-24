@@ -5,7 +5,7 @@ import {
   type RunId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
-import { and, eq, gt, inArray, isNull, notExists, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, notExists, sql } from "drizzle-orm";
 
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
@@ -156,25 +156,6 @@ async function bareCharges(tx: Database, ids: readonly PurchaseId[]) {
   return new Set(rows.map(({ id }) => id));
 }
 
-/** Whether settlement booked a cost above zero on any of these. */
-async function booksCost(tx: Database, ids: readonly string[]) {
-  const [cost] = await repositoryQueries(tx)
-    .select({ id: expense.id })
-    .from(expense)
-    .where(
-      and(
-        inArray(
-          expense.id,
-          ids.map((id) => parseEntityId("expense", id)),
-        ),
-        gt(expense.cost, 0n),
-        notDeleted(expense),
-      ),
-    )
-    .limit(1);
-  return cost !== undefined;
-}
-
 /**
  * A mail order fills a booked charge only when review chose it. Read what the
  * chosen charges hold before settlement. The returned step proves each order
@@ -228,16 +209,6 @@ export async function beginMailSettlement(
         throw createAppError(
           "ORDER_IDENTITY_CANDIDATE",
           `The target is one booked charge, and this Email does not prove enough to fill it. Nothing was imported. Leave the Email unresolved and ask the member. Linking it would not book its items.`,
-        );
-      if (
-        isReversal(observations[at]!.extraction.candidate) &&
-        result &&
-        "createdExpenseIds" in result &&
-        (await booksCost(tx, result.createdExpenseIds))
-      )
-        throw createAppError(
-          "ORDER_IDENTITY_CANDIDATE",
-          "A cancellation or refund cannot book what the order bought. Nothing was imported. Link the Email to the order's Purchase, or leave it unresolved until Cubby has one.",
         );
       const named = distinctFrom.get(observations[at]!.id) ?? [];
       if (bookedChargeId || !named.length) continue;
