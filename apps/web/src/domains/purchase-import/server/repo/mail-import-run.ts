@@ -1980,10 +1980,15 @@ const waitRecheckRevisionSql = sql`encode(sha256(convert_to('["waiting-on",' || 
 const waitingOn = (field: string) =>
   sql.raw(`newest.result #>> '{mailOutcome,judgment,waitingOn,${field}}'`);
 
+/** Whether this is the awaited Vendor, or the wait names none. */
+const atAwaitedVendor = (vendorId: SQL) =>
+  sql`(${waitingOn("vendorId")} IS NULL OR coalesce(${vendorId} = ${waitingOn("vendorId")}, false))`;
+
 const exactOrderWait = sql<boolean>`(${waitingOn("kind")} = ${"order"}
   AND ${waitingOn("vendorId")} IS NOT NULL)`;
 const preexistingOrderWait = sql<boolean>`(${exactOrderWait} AND settled.at <= newest."completedAt")`;
-const exactOrderKey = sql`${waitingOn("vendorId")} || ':' || ${normalizedOrderIdSql(waitingOn("orderId"))}`;
+// The store that holds the order, so a repeated wait naming another has this key.
+const exactOrderKey = sql`settled."vendorId" || ':' || ${normalizedOrderIdSql(waitingOn("orderId"))}`;
 // An exact wait can move from newer to preexisting after its successor
 // repeats the wait. Both paths spend the same Purchase evidence revision.
 const exactOrderRevision = sql`encode(sha256(convert_to('["order-wait",' || to_json(${exactOrderKey})::text || ',' || to_json(settled.evidence)::text || ']', 'UTF8')), 'hex')`;
@@ -1991,33 +1996,41 @@ const exactOrderRevision = sql`encode(sha256(convert_to('["order-wait",' || to_j
 /**
  * The newest evidence that settles what an unresolved outcome waits on, with
  * when it settled and its identity at that revision: a live, owner-eligible
- * Purchase holding the awaited order (at the awaited Vendor when known) was
- * created or gained an accepted source; the awaited Email was imported or
- * linked; a live accepted bank transaction of the awaited signed amount (on
- * the awaited account when named) posted within 14 days of the awaited date;
- * the awaited Purchase gained an accepted source or a bank allocation; or a
- * live Purchase at the awaited Vendor and date with the awaited total was
- * created or gained an accepted source. No row while none has.
+ * Purchase holding the awaited order was created, first got that number or
+ * gained an accepted source, or is the member's own at another Vendor (this
+ * counts once, and only while the awaited Vendor has none); the awaited Email
+ * was imported or linked; a live accepted bank transaction of the awaited
+ * signed amount (on the awaited account when named) posted within 14 days of
+ * the awaited date; the awaited Purchase gained an accepted source or a bank
+ * allocation; or a live Purchase at the awaited Vendor and date with the
+ * awaited total was created or gained an accepted source. No row while none
+ * has.
  */
-const waitedSourceSettledSql = sql`SELECT at, evidence FROM (
-  SELECT greatest(p."createdAt", newest_accepted."createdAt") AS at,
-    'purchase:' || p.id::text || ':' || coalesce(newest_accepted.id::text, '') AS evidence
+const waitedSourceSettledSql = sql`SELECT at, evidence, "vendorId" FROM (
+  SELECT greatest(p."createdAt", newest_accepted."createdAt", numbered."createdAt") AS at,
+    'purchase:' || p.id::text || ':' || CASE WHEN ${atAwaitedVendor(sql`p."vendorId"::text`)}
+      THEN coalesce(newest_accepted.id::text, '') ELSE '' END AS evidence,
+    coalesce(p."vendorId"::text, '') AS "vendorId"
   FROM ${purchase} p
   LEFT JOIN LATERAL (SELECT accepted.id, accepted."createdAt" FROM ${acceptedOrdersBoundToSql((id) => sql`${id} = p.id`)} accepted
     ORDER BY accepted."createdAt" DESC, accepted.id DESC LIMIT 1) newest_accepted ON true
+  LEFT JOIN LATERAL (SELECT min(a."createdAt") AS "createdAt" FROM "AuditLog" a
+    WHERE a."entityKind" = ${sqlEnumConstant(entitySchema, entitySchema.enum.purchase)}
+      AND a."entityId" = p.id AND a.action = ${"update"}
+      AND ${matchingOrderIdSql(sql`a.changes->'orderId'->>'to'`, waitingOn("orderId"))}) numbered ON true
   LEFT JOIN ${vendorAccount} account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
   WHERE ${waitingOn("kind")} = ${"order"}
     AND ${notDeleted("p")}
     AND ${matchingOrderIdSql(sql`p."orderId"`, waitingOn("orderId"))}
-    AND (${waitingOn("vendorId")} IS NULL OR p."vendorId"::text = ${waitingOn("vendorId")})
-    AND (coalesce(p."purchaserOverrideId", account."ledgerPartyId") IS NULL
+    AND ((coalesce(p."purchaserOverrideId", account."ledgerPartyId") IS NULL
+        AND ${atAwaitedVendor(sql`p."vendorId"::text`)})
       OR coalesce(p."purchaserOverrideId", account."ledgerPartyId") = ${emailTable.ledgerPartyId})
   UNION ALL
   -- Late arrivals: an order, platform or order-status id recorded on a
   -- Purchase whose own order id differs, a ShopOrder printing the order, or a
   -- Shipment joining the Purchase that holds it. Each evidence string
   -- re-admits a wait once.
-  SELECT x."createdAt", 'external-id:' || x.id::text
+  SELECT x."createdAt", 'external-id:' || x.id::text, ${waitingOn("vendorId")}
   FROM "EntityExternalId" x
   JOIN ${purchase} p ON p.id = x."entityId" AND x."entityKind" = ${"purchase"} AND ${notDeleted("p")}
   LEFT JOIN ${vendorAccount} account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
@@ -2030,7 +2043,7 @@ const waitedSourceSettledSql = sql`SELECT at, evidence FROM (
     AND (coalesce(p."purchaserOverrideId", account."ledgerPartyId") IS NULL
       OR coalesce(p."purchaserOverrideId", account."ledgerPartyId") = ${emailTable.ledgerPartyId})
   UNION ALL
-  SELECT so."updatedAt", 'shop-order:' || so.id::text || ':' || coalesce(so."linkedPurchaseId"::text, '')
+  SELECT so."updatedAt", 'shop-order:' || so.id::text || ':' || coalesce(so."linkedPurchaseId"::text, ''), ${waitingOn("vendorId")}
   FROM "ShopOrder" so
   WHERE ${waitingOn("kind")} = ${"order"}
     AND ${notDeleted("so")}
@@ -2039,7 +2052,7 @@ const waitedSourceSettledSql = sql`SELECT at, evidence FROM (
       OR ${matchingOrderIdSql(sql`so."shopOrderId"`, waitingOn("orderId"))})
     AND (${waitingOn("vendorId")} IS NULL OR so."vendorId"::text = ${waitingOn("vendorId")})
   UNION ALL
-  SELECT s."createdAt", 'shipment:' || s.id::text || ':' || p.id::text
+  SELECT s."createdAt", 'shipment:' || s.id::text || ':' || p.id::text, ${waitingOn("vendorId")}
   FROM "Shipment" s
   JOIN ${purchase} p ON p.id = s."purchaseId" AND ${notDeleted("p")}
   LEFT JOIN ${vendorAccount} account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
@@ -2050,7 +2063,7 @@ const waitedSourceSettledSql = sql`SELECT at, evidence FROM (
     AND (coalesce(p."purchaserOverrideId", account."ledgerPartyId") IS NULL
       OR coalesce(p."purchaserOverrideId", account."ledgerPartyId") = ${emailTable.ledgerPartyId})
   UNION ALL
-  SELECT awaited."completedAt", 'email-outcome:' || awaited.id::text FROM "RunOperation" awaited
+  SELECT awaited."completedAt", 'email-outcome:' || awaited.id::text, ${waitingOn("vendorId")} FROM "RunOperation" awaited
   WHERE ${waitingOn("kind")} = ${"email"}
     AND awaited.kind = ${"target_outcome"} AND awaited.state = ${runStatus.enum.completed}
     AND awaited."hasMailOutcome" = true
@@ -2058,7 +2071,7 @@ const waitedSourceSettledSql = sql`SELECT at, evidence FROM (
     AND awaited.result #>> '{mailOutcome,judgment,kind}' IN (${"imported"}, ${"linked"})
   UNION ALL
   SELECT greatest(t."createdAt", observation."createdAt", posted_audit."createdAt"),
-    'transaction:' || t.id::text || ':' || coalesce(o."currentObservationId"::text, '') || ':posted' || coalesce(':' || posted_audit.id::text, '')
+    'transaction:' || t.id::text || ':' || coalesce(o."currentObservationId"::text, '') || ':posted' || coalesce(':' || posted_audit.id::text, ''), ${waitingOn("vendorId")}
   FROM "FinancialTransaction" t
   JOIN "SourceTransactionRecord" o ON o.id = o."eventId" AND o."retiredAt" IS NULL AND o."acceptedTransactionId" = t.id AND o."withdrawnAt" IS NULL
   LEFT JOIN "SourceTransactionRecord" observation ON observation.id = o."currentObservationId"
@@ -2078,7 +2091,7 @@ const waitedSourceSettledSql = sql`SELECT at, evidence FROM (
     AND (${waitingOn("accountId")} IS NULL OR t."accountId"::text = ${waitingOn("accountId")})
   UNION ALL
   SELECT greatest(newest_accepted."createdAt", newest_allocation."createdAt"),
-    'purchase:' || p.id::text || ':' || coalesce(newest_accepted.id::text, '') || ':' || coalesce(newest_allocation.id::text, '')
+    'purchase:' || p.id::text || ':' || coalesce(newest_accepted.id::text, '') || ':' || coalesce(newest_allocation.id::text, ''), ${waitingOn("vendorId")}
   FROM ${purchase} p
   LEFT JOIN LATERAL (SELECT accepted.id, accepted."createdAt" FROM ${acceptedOrdersBoundToSql((id) => sql`${id} = p.id`)} accepted
     ORDER BY accepted."createdAt" DESC, accepted.id DESC LIMIT 1) newest_accepted ON true
@@ -2089,7 +2102,7 @@ const waitedSourceSettledSql = sql`SELECT at, evidence FROM (
     AND ${notDeleted("p")} AND p.id::text = ${waitingOn("purchaseId")}
   UNION ALL
   SELECT greatest(p."createdAt", newest_accepted."createdAt"),
-    'purchase:' || p.id::text || ':' || coalesce(newest_accepted.id::text, '')
+    'purchase:' || p.id::text || ':' || coalesce(newest_accepted.id::text, ''), ${waitingOn("vendorId")}
   FROM ${purchase} p
   LEFT JOIN LATERAL (SELECT accepted.id, accepted."createdAt" FROM ${acceptedOrdersBoundToSql((id) => sql`${id} = p.id`)} accepted
     ORDER BY accepted."createdAt" DESC, accepted.id DESC LIMIT 1) newest_accepted ON true
@@ -2099,7 +2112,8 @@ const waitedSourceSettledSql = sql`SELECT at, evidence FROM (
     AND p.date = (${waitingOn("on")})::date
     AND coalesce(p."statedTotalMinor", (SELECT sum(line."costMinor") FROM "Expense" line
       WHERE line."purchaseId" = p.id AND ${notDeleted("line")})) = (${waitingOn("totalMinor")})::bigint
-) source WHERE at IS NOT NULL ORDER BY at DESC, evidence LIMIT 1`;
+) source WHERE at IS NOT NULL
+  ORDER BY ${atAwaitedVendor(sql`source."vendorId"`)} DESC, at DESC, evidence LIMIT 1`;
 
 /** Revalidate each original's exact wait under the admission write gate. */
 async function currentExactOrderWaits(
