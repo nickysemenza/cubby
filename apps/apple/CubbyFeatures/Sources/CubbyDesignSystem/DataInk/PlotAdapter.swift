@@ -452,15 +452,6 @@ nonisolated package struct PlotDrillDestination: Hashable, Sendable {
     /// The web can pivot this list by `pivotGroupBy`; native opens the plain list.
     package let supportsPivot: Bool
     package let pivotGroupBy: String?
-
-    package nonisolated init(
-        entity: EntityKey, filters: EntityFilterState, supportsPivot: Bool, pivotGroupBy: String?
-    ) {
-        self.entity = entity
-        self.filters = filters
-        self.supportsPivot = supportsPivot
-        self.pivotGroupBy = pivotGroupBy
-    }
 }
 
 nonisolated package enum PlotDrillMapper {

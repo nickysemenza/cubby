@@ -12,12 +12,6 @@ public struct CompanionDrainState: Sendable, Equatable {
     /// Recorded results the server has not acknowledged.
     public let pendingResults: Int
 
-    public init(connected: Bool, outstandingCommands: Int, pendingResults: Int) {
-        self.connected = connected
-        self.outstandingCommands = outstandingCommands
-        self.pendingResults = pendingResults
-    }
-
     /// Nothing accepted remains to execute, record, or deliver.
     public var isSettled: Bool { outstandingCommands == 0 && pendingResults == 0 }
 }

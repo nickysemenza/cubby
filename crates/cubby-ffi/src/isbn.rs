@@ -1,40 +1,24 @@
+pub type NormalizedIsbn = recipebridge::NormalizedIsbn;
 /// Mirrors `recipebridge::NormalizedIsbn` (`isbn13`, `isbn10`, `gtin14`) at the
-/// UniFFI boundary, exhaustively destructured for the same reason `Amount`
-/// is: a field added in recipebridge fails this to compile instead of
-/// silently dropping data.
-#[derive(uniffi::Record)]
+/// UniFFI boundary.
+#[uniffi::remote(Record)]
 pub struct NormalizedIsbn {
     pub isbn13: String,
     pub isbn10: Option<String>,
     pub gtin14: String,
 }
 
-impl From<recipebridge::NormalizedIsbn> for NormalizedIsbn {
-    fn from(isbn: recipebridge::NormalizedIsbn) -> Self {
-        let recipebridge::NormalizedIsbn {
-            isbn13,
-            isbn10,
-            gtin14,
-        } = isbn;
-        Self {
-            isbn13,
-            isbn10,
-            gtin14,
-        }
-    }
-}
-
 /// Validate either ISBN encoding and return the single identity Cubby
 /// stores, or `None` when `value` is neither a valid ISBN-10 nor ISBN-13.
 #[uniffi::export]
 pub fn normalize_isbn(value: String) -> Option<NormalizedIsbn> {
-    recipebridge::normalize_isbn(&value).map(NormalizedIsbn::from)
+    recipebridge::normalize_isbn(&value)
 }
 
 /// Recognize an ISBN from canonical storage using recipebridge's validated rule.
 #[uniffi::export]
 pub fn isbn_from_gtin(value: String) -> Option<NormalizedIsbn> {
-    recipebridge::isbn_from_gtin(&value).map(NormalizedIsbn::from)
+    recipebridge::isbn_from_gtin(&value)
 }
 
 /// Classify a raw scanner code as a GTIN-14 (ISBN check-digit match, or a

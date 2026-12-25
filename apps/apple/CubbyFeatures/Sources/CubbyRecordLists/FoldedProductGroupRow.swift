@@ -138,10 +138,6 @@ package struct FoldedProductGroupStatusRow: View {
 
     package let state: State
 
-    package init(state: State) {
-        self.state = state
-    }
-
     package var body: some View {
         Group {
             switch state {

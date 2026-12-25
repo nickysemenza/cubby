@@ -44,34 +44,17 @@ struct EntityRowTests {
         #expect(product.row(from: object) == nil)
     }
 
-    @Test func titleUsesTheDescriptorsTitleField() {
-        let object: JSONValue = ["id": "PRD-2345", "name": "Sample Product"]
-        let row = product.row(from: object)
-        #expect(row?.title == "Sample Product")
-    }
-
-    @Test func titleFallsBackToIdWhenTitleFieldIsMissing() {
-        let object: JSONValue = ["id": "PRD-2345"]
-        let row = product.row(from: object)
-        #expect(row?.title == "PRD-2345")
-    }
-
-    @Test func titleFallsBackToIdWhenTitleFieldIsEmpty() {
-        let object: JSONValue = ["id": "PRD-2345", "name": ""]
-        let row = product.row(from: object)
-        #expect(row?.title == "PRD-2345")
-    }
-
-    @Test func titleFallsBackToIdWhenTitleFieldIsNull() {
-        let object: JSONValue = ["id": "PRD-2345", "name": nil]
-        let row = product.row(from: object)
-        #expect(row?.title == "PRD-2345")
-    }
-
-    @Test func titleFallsBackToIdWhenTitleFieldIsNonString() {
-        let object: JSONValue = ["id": "PRD-2345", "name": 42]
-        let row = product.row(from: object)
-        #expect(row?.title == "PRD-2345")
+    /// The descriptor's title field, else the id when it is missing, empty, null or not a string.
+    @Test(
+        arguments: [
+            (["id": "PRD-2345", "name": "Sample Product"], "Sample Product"),
+            (["id": "PRD-2345"], "PRD-2345"),
+            (["id": "PRD-2345", "name": ""], "PRD-2345"),
+            (["id": "PRD-2345", "name": nil], "PRD-2345"),
+            (["id": "PRD-2345", "name": 42], "PRD-2345"),
+        ] as [(JSONValue, String)])
+    func titleUsesTheTitleFieldAndFallsBackToTheID(object: JSONValue, title: String) {
+        #expect(product.row(from: object)?.title == title)
     }
 
     @Test func imageURLPrefersDisplayImagesFirstEntry() {

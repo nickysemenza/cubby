@@ -7,16 +7,6 @@ public struct PeeledProvenanceFact: Sendable, Hashable {
     public let effectiveCandidate: ProvenanceFactCandidate?
     public let effectiveValue: String?
     public let changedByPeel: Bool
-
-    public init(
-        effectiveCandidate: ProvenanceFactCandidate?,
-        effectiveValue: String?,
-        changedByPeel: Bool
-    ) {
-        self.effectiveCandidate = effectiveCandidate
-        self.effectiveValue = effectiveValue
-        self.changedByPeel = changedByPeel
-    }
 }
 
 /// Normalized ring geometry for Option A Concentric Influence Rings (0...1 circle trim fractions).
@@ -28,22 +18,6 @@ public struct ProvenanceRingSegment: Sendable, Hashable, Identifiable {
     public let endFraction: Double
     public let ringIndex: Int
     public let ring: ProvenanceTierRing
-
-    public init(
-        tier: ProvenanceLayerTier,
-        label: String,
-        startFraction: Double,
-        endFraction: Double,
-        ringIndex: Int,
-        ring: ProvenanceTierRing
-    ) {
-        self.tier = tier
-        self.label = label
-        self.startFraction = startFraction
-        self.endFraction = endFraction
-        self.ringIndex = ringIndex
-        self.ring = ring
-    }
 }
 
 /// Lazy state and pure transforms for the entity-level fact provenance inspector

@@ -215,7 +215,7 @@ package final class PhotoGridSnapshotModel {
     /// Bumped only when `snapshot`'s membership changes. Key grid identity off this.
     package private(set) var gridRevision = 0
     package private(set) var scope: PhotoPickerScope
-    package private(set) var attachTarget: PhotoAttachTarget?
+    package let attachTarget: PhotoAttachTarget?
 
     @ObservationIgnored private var input: Input?
     @ObservationIgnored private var builtStructureRevision: StructureRevision?
@@ -255,12 +255,6 @@ package final class PhotoGridSnapshotModel {
     package func setScope(_ scope: PhotoPickerScope) {
         guard self.scope != scope else { return }
         self.scope = scope
-        schedule(debounced: false)
-    }
-
-    package func setAttachTarget(_ target: PhotoAttachTarget?) {
-        guard attachTarget != target else { return }
-        attachTarget = target
         schedule(debounced: false)
     }
 

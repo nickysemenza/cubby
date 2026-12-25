@@ -297,19 +297,6 @@ public actor CubbyClient {
         )
     }
 
-    public func exploreRelationships(root: EntityRef, depth: Int) async throws -> EntityGraph {
-        let depth = min(3, max(1, depth))
-        let output = try await native_entity_explore(
-            body:
-                .init(
-                    root: root.graphRootInput,
-                    depth: .init(rawValue: Double(depth))
-                )
-
-        )
-        return EntityGraph(root: root, output: output)
-    }
-
     public func relationshipPage(
         root: EntityRef,
         relationshipKey: String,
@@ -334,19 +321,6 @@ public actor CubbyClient {
             return .init(status: .unavailable, items: [])
         }
         return try await native_relatedness_forEntity(body: .init(entity: entity, id: source.entityId))
-    }
-
-    public func moveInventory(_ inventoryID: String, to locationID: String) async throws -> EntityRef {
-        let result = try await native_inventory_moveEntries(
-            body:
-                .init(items: [
-                    .init(
-                        inventoryEntryId: InventoryEntryCode(inventoryID),
-                        targetLocationId: LocationCode(locationID))
-                ])
-        )
-        guard let survivor = result.items.first else { throw URLError(.cannotParseResponse) }
-        return EntityRef(entity: .inventory, id: survivor.id.rawValue)
     }
 
     // MARK: - Images
@@ -470,35 +444,12 @@ public actor CubbyClient {
         )
     }
 
-    /// Creates an inventory row counted in units ("each"). Returns the new entry's shortcode.
-    public func createInventory(
-        product: ProductCode,
-        at location: LocationCode,
-        count: Double
-    ) async throws -> InventoryEntryCode {
-        let body: JSONValue = [
-            "productId": .string(product.rawValue), "locationId": .string(location.rawValue),
-            "amount": try JSONValue(encoding: PositiveAmount(count)),
-        ]
-        return InventoryEntryCode(try await EntityCatalog[.inventory].create(body, client: self))
-    }
-
     /// Products stocked in more than one location, for the Duplicate badge.
     public func findDuplicates() async throws -> Set<ProductCode> {
         return Set(try await native_inventory_findDuplicates(body: .init()).map(\.id))
     }
 
     // MARK: - Tasks
-
-    public func reorderTask(_ id: String, rank: Double) async throws {
-        try await reorderTasks([(id, rank)])
-    }
-
-    public func reorderTasks(_ ranks: [(String, Double)]) async throws {
-        let input = TaskBulkReorderInput(
-            ranks: ranks.map { .init(id: .init($0.0), sortOrder: $0.1) })
-        _ = try await native_task_bulkReorder(body: input)
-    }
 
     public func todayBriefing() async throws -> EntityReportOut {
         try await entityReport(
@@ -670,8 +621,6 @@ public actor CubbyClient {
     }
 
 }
-
-extension CubbyClient: EntityRelationshipsClient {}
 
 /// One location as the bin pickers list it.
 public struct LocationChoice: Identifiable, Sendable, Hashable {

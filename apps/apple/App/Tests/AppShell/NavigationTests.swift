@@ -462,11 +462,6 @@ struct NavigationTests {
             #expect(navigator.path(for: PhoneTab.work).wrappedValue == [])
             #expect(navigator.selectedActivity == .serverRun("RUN-4K7M"))
 
-            navigator.openPhotoReview(runID: "RUN-4K7M")
-            #expect(navigator.selectedActivity == nil)
-            #expect(
-                navigator.path(for: PhoneTab.work).wrappedValue == [.entityDetail(.run, id: "RUN-4K7M")])
-
             navigator.openCamera(mode: .photo)
             #expect(navigator.phoneTab == .capture)
         }

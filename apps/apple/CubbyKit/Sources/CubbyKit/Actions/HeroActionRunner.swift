@@ -52,21 +52,6 @@ public struct HeroActionReview: Sendable, Equatable {
     public let cacheStatus: String
     /// The entity kinds the run changed, so the screens showing them refresh.
     public let changed: Set<EntityKey>
-
-    public init(
-        label: String, previous: String?, proposed: String, confidence: String, reasoning: String,
-        model: String, analyzedAt: Date, cacheStatus: String, changed: Set<EntityKey>
-    ) {
-        self.label = label
-        self.previous = previous
-        self.proposed = proposed
-        self.confidence = confidence
-        self.reasoning = reasoning
-        self.model = model
-        self.analyzedAt = analyzedAt
-        self.cacheStatus = cacheStatus
-        self.changed = changed
-    }
 }
 
 /// The server's answer to "what will this do?" for a verb that has one.

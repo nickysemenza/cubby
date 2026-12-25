@@ -127,11 +127,6 @@ public enum RecountResolution: Sendable, Hashable {
     case remove
     case relocate(LocationCode, name: String)
 
-    public var isChange: Bool {
-        if case .verify = self { return false }
-        return true
-    }
-
     /// The wire arm for `inventory.reconcileSession`; each carries only its own keys, since an
     /// unexpected key fails validation.
     public func resolution(for id: InventoryEntryCode) -> InventorySessionResolution {

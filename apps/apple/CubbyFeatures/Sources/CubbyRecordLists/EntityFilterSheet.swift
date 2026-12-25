@@ -288,12 +288,6 @@ struct EntityFilterDraft: Hashable {
         var from = ""
         var to = ""
         var presence = ""
-
-        init(from: String = "", to: String = "", presence: String = "") {
-            self.from = from
-            self.to = to
-            self.presence = presence
-        }
     }
 
     func range(_ filter: FilterDescriptor) -> Range {

@@ -20,7 +20,6 @@ package final class NativeWorkspaceContext {
     /// hosts holding the same dead session only the first forces a new one.
     package struct Lease: Equatable {
         private let id = UUID()
-        package init() {}
     }
 
     package typealias Bootstrap =

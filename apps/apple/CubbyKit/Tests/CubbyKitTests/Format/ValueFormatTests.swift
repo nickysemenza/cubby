@@ -9,65 +9,68 @@ import Testing
 /// The Rust tests own the rules; these check the UniFFI bindings against the same vectors.
 @Suite("ValueFormat")
 struct ValueFormatTests {
-    private struct MoneyVector: Decodable {
+    private protocol Vector: Decodable {
+        var out: String { get }
+    }
+    private struct MoneyVector: Vector {
         let value: Double
         let out: String
     }
-    private struct DateVector: Decodable {
+    private struct DateVector: Vector {
         let `in`: String
         let out: String
     }
-    private struct TextVector: Decodable {
+    private struct TextVector: Vector {
         let value: String?
         let emptyLabel: String?
         let detail: Bool
         let out: String
     }
-    private struct CountVector: Decodable {
+    private struct CountVector: Vector {
         let value: Double
         let decimals: UInt32
         let out: String
     }
-    private struct EstimateVector: Decodable {
+    private struct EstimateVector: Vector {
         let unit: String
         let estimate: MeasureEstimate
         let out: String
     }
-    private struct LabelVector: Decodable {
+    private struct LabelVector: Vector {
         let measure: String
         let unit: String?
         let estimate: MeasureEstimate
         let out: String
     }
-    private struct AmountVector: Decodable {
+    private struct AmountVector: Vector {
         let unit: String
         let value: Double
         let upper: Double?
         let out: String
     }
-    private struct QuantityVector: Decodable {
+    private struct QuantityVector: Vector {
         let unit: String
         let value: Double
         let out: String
     }
-    private struct CurrencyRangeVector: Decodable {
+    private struct CurrencyRangeVector: Vector {
         let lower: Double
         let upper: Double?
         let out: String
     }
-    private struct SourceMoneyVector: Decodable {
+    private struct SourceMoneyVector: Vector {
         let minor: Int64
         let currency: String
         let minorDigits: Int
         let out: String
     }
-    private struct FxRateVector: Decodable {
+    private struct FxRateVector: Vector {
         let rate: Double
         let source: String
         let quote: String
         let out: String
     }
-    private struct MachineryCostVector: Decodable {
+    private struct MachineryCostVector: Vector {
         let micros: Int64
         let out: String
     }
@@ -94,74 +97,51 @@ struct ValueFormatTests {
         try GoldenVectors.decode(File.self, named: "display-format")
     }
 
-    @Test func currencyMatchesTheSharedVectors() throws {
-        for vector in try vectors().currency {
-            #expect(
-                ValueFormat.columnCurrency(vector.value) == vector.out,
-                "value \(vector.value)")
+    private func check<V: Vector>(_ vectors: KeyPath<File, [V]>, _ format: (V) throws -> String) throws {
+        for vector in try self.vectors()[keyPath: vectors] {
+            #expect(try format(vector) == vector.out, "\(vector)")
         }
+    }
+
+    @Test func currencyMatchesTheSharedVectors() throws {
+        try check(\.currency) { ValueFormat.columnCurrency($0.value) }
     }
 
     @Test func signedCurrencyMatchesTheSharedVectors() throws {
-        for vector in try vectors().signedCurrency {
-            #expect(
-                ValueFormat.currency(vector.value, minFractionDigits: 2) == vector.out,
-                "value \(vector.value)")
-        }
+        try check(\.signedCurrency) { ValueFormat.currency($0.value, minFractionDigits: 2) }
     }
 
     @Test func moneyMatchesTheSharedVectors() throws {
-        for vector in try vectors().money {
-            #expect(ValueFormat.currency(vector.value) == vector.out, "value \(vector.value)")
-        }
+        try check(\.money) { ValueFormat.currency($0.value) }
     }
 
     @Test func currencyRangeMatchesTheSharedVectors() throws {
-        for vector in try vectors().currencyRange {
-            #expect(
-                ValueFormat.currencyRange(lower: vector.lower, upper: vector.upper) == vector.out,
-                "range starting at \(vector.lower)")
-        }
+        try check(\.currencyRange) { ValueFormat.currencyRange(lower: $0.lower, upper: $0.upper) }
     }
 
     @Test func kcalMatchesTheSharedVectors() throws {
-        for vector in try vectors().kcal {
-            #expect(ValueFormat.kcal(vector.value) == vector.out, "value \(vector.value)")
-        }
+        try check(\.kcal) { ValueFormat.kcal($0.value) }
     }
 
     @Test func plainDateMatchesTheSharedVectors() throws {
-        for vector in try vectors().plainDate {
-            #expect(ValueFormat.plainDate(vector.in) == vector.out, "input \(vector.in)")
-        }
+        try check(\.plainDate) { ValueFormat.plainDate($0.in) }
     }
 
     @Test func numberMatchesTheSharedVectors() throws {
-        for vector in try vectors().number {
-            #expect(ValueFormat.number(vector.value) == vector.out, "value \(vector.value)")
-        }
+        try check(\.number) { ValueFormat.number($0.value) }
     }
 
     @Test func textMatchesTheSharedVectors() throws {
-        for vector in try vectors().text {
-            #expect(
-                ValueFormat.text(vector.value, emptyLabel: vector.emptyLabel, detail: vector.detail)
-                    == vector.out)
-        }
+        try check(\.text) { ValueFormat.text($0.value, emptyLabel: $0.emptyLabel, detail: $0.detail) }
     }
 
     @Test func countMatchesTheSharedVectors() throws {
-        for vector in try vectors().count {
-            #expect(ValueFormat.count(vector.value, maxFractionDigits: vector.decimals) == vector.out)
-        }
+        try check(\.count) { ValueFormat.count($0.value, maxFractionDigits: $0.decimals) }
     }
 
     @Test func compactEstimateMatchesTheSharedVectors() throws {
-        for vector in try vectors().compactEstimate {
-            let unit: ValueFormat.CompactUnit = vector.unit == "kcal" ? .kcal : .macro
-            #expect(
-                ValueFormat.compactEstimate(vector.estimate, unit: unit) == vector.out,
-                "\(vector.unit) \(vector.out)")
+        try check(\.compactEstimate) {
+            ValueFormat.compactEstimate($0.estimate, unit: $0.unit == "kcal" ? .kcal : .macro)
         }
     }
 
@@ -169,21 +149,13 @@ struct ValueFormatTests {
         let measures: [String: ValueFormat.EstimateMeasure] = [
             "cost": .cost, "kcal": .kcal, "macro": .macro, "share": .share,
         ]
-        for vector in try vectors().estimate {
-            let measure = try #require(measures[vector.measure])
-            #expect(
-                ValueFormat.estimate(vector.estimate, measure: measure, unit: vector.unit) == vector.out,
-                "\(vector.measure) \(vector.out)")
+        try check(\.estimate) {
+            ValueFormat.estimate($0.estimate, measure: try #require(measures[$0.measure]), unit: $0.unit)
         }
     }
 
     @Test func amountMatchesTheSharedVectors() throws {
-        for vector in try vectors().amount {
-            #expect(
-                ValueFormat.amount(unit: vector.unit, value: vector.value, upperValue: vector.upper)
-                    == vector.out,
-                "\(vector.unit) \(vector.value)")
-        }
+        try check(\.amount) { ValueFormat.amount(unit: $0.unit, value: $0.value, upperValue: $0.upper) }
     }
 
     @Test func aMissingUnitIsABareCount() {
@@ -191,31 +163,21 @@ struct ValueFormatTests {
     }
 
     @Test func quantityMatchesTheSharedVectors() throws {
-        for vector in try vectors().quantity {
-            #expect(
-                ValueFormat.displayQuantity(value: vector.value, unit: vector.unit) == vector.out,
-                "\(vector.unit) \(vector.value)")
-        }
+        try check(\.quantity) { ValueFormat.displayQuantity(value: $0.value, unit: $0.unit) }
     }
 
     @Test func sourceMoneyMatchesTheSharedVectors() throws {
+        try check(\.sourceMoney) { ValueFormat.sourceMoney(minor: $0.minor, currency: $0.currency) }
         for vector in try vectors().sourceMoney {
             #expect(
                 ValueFormat.currencyMinorDigits(vector.currency) == vector.minorDigits,
                 "minorDigits \(vector.currency)")
-            #expect(
-                ValueFormat.sourceMoney(minor: vector.minor, currency: vector.currency) == vector.out,
-                "sourceMoney \(vector.minor) \(vector.currency)")
         }
     }
 
     @Test func fxRateMatchesTheSharedVectors() throws {
-        for vector in try vectors().fxRate {
-            #expect(
-                ValueFormat.fxRate(
-                    vector.rate, sourceCurrency: vector.source, quoteCurrency: vector.quote)
-                    == vector.out,
-                "fxRate \(vector.rate) \(vector.source)/\(vector.quote)")
+        try check(\.fxRate) {
+            ValueFormat.fxRate($0.rate, sourceCurrency: $0.source, quoteCurrency: $0.quote)
         }
         #expect(ValueFormat.fxRate(0, sourceCurrency: "EUR", quoteCurrency: "USD") == "")
         #expect(
@@ -224,17 +186,11 @@ struct ValueFormatTests {
     }
 
     @Test func machineryCostMatchesTheSharedVectors() throws {
-        for vector in try vectors().machineryCost {
-            #expect(
-                ValueFormat.machineryCost(micros: vector.micros) == vector.out,
-                "machineryCost \(vector.micros)")
-        }
+        try check(\.machineryCost) { ValueFormat.machineryCost(micros: $0.micros) }
     }
 
     @Test func swiftDriftFixesMatchWebContract() throws {
-        // C.8 FieldEnvelopePresentation: columnLabel("cost"), unknownCallNote, pinned timeZone
-        #expect(FieldEnvelopePresentation.columnLabel("cost") == "Work cost")
-        #expect(FieldEnvelopePresentation.unknownCallNote.contains("Work Overview"))
+        // C.8 FieldEnvelopePresentation: pinned timeZone
         let sample = try #require(DatePresentation.parse("2026-07-22T07:00:00Z"))
         let utc = FieldEnvelopePresentation.instant(sample, timeZone: TimeZone(identifier: "UTC")!)
         let la = FieldEnvelopePresentation.instant(

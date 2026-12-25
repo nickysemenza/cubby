@@ -1,20 +1,12 @@
 //! Display formatting and estimate arithmetic UniFFI exports backed by `recipebridge`.
 
+pub type CompactUnit = recipebridge::WCompactUnit;
 /// Which rounding convention a compact nutrition figure uses; mirrors
 /// `recipebridge::WCompactUnit`.
-#[derive(uniffi::Enum)]
+#[uniffi::remote(Enum)]
 pub enum CompactUnit {
     Kcal,
     Macro,
-}
-
-impl From<CompactUnit> for recipebridge::WCompactUnit {
-    fn from(unit: CompactUnit) -> Self {
-        match unit {
-            CompactUnit::Kcal => Self::Kcal,
-            CompactUnit::Macro => Self::Macro,
-        }
-    }
 }
 
 /// A nutrition/cost estimate as the display formatters read it: mirrors
@@ -79,37 +71,9 @@ impl From<EstimateFigure> for recipebridge::WMeasureEstimate {
     }
 }
 
-impl From<recipebridge::WMeasureEstimate> for EstimateFigure {
-    fn from(estimate: recipebridge::WMeasureEstimate) -> Self {
-        match estimate {
-            recipebridge::WMeasureEstimate::Complete {
-                lower,
-                upper,
-                coverage,
-            } => Self::Complete {
-                lower,
-                upper,
-                inferred_zero: coverage.inferred_zero,
-            },
-            recipebridge::WMeasureEstimate::Partial {
-                lower,
-                upper,
-                coverage,
-            } => Self::Partial {
-                lower,
-                upper,
-                inferred_zero: coverage.inferred_zero,
-            },
-            recipebridge::WMeasureEstimate::Unavailable { reason, .. } => Self::Unavailable {
-                not_applicable: reason == recipebridge::WUnavailableReason::NotApplicable,
-            },
-            recipebridge::WMeasureEstimate::Pending { .. } => Self::Pending,
-        }
-    }
-}
-
+pub type EstimateCoverage = recipebridge::WEstimateCoverage;
 /// Full-fidelity contributor and alternative coverage for estimate arithmetic.
-#[derive(uniffi::Record, Clone, Default, Debug, PartialEq)]
+#[uniffi::remote(Record)]
 pub struct EstimateCoverage {
     pub covered: u32,
     pub total: u32,
@@ -122,39 +86,8 @@ pub struct EstimateCoverage {
     pub upper_product_id: Option<String>,
 }
 
-impl From<EstimateCoverage> for recipebridge::WEstimateCoverage {
-    fn from(c: EstimateCoverage) -> Self {
-        Self {
-            covered: c.covered,
-            total: c.total,
-            inferred_zero: c.inferred_zero,
-            supplement_fdc_ids: c.supplement_fdc_ids,
-            alternatives_covered: c.alternatives_covered,
-            alternatives_total: c.alternatives_total,
-            mean: c.mean,
-            lower_product_id: c.lower_product_id,
-            upper_product_id: c.upper_product_id,
-        }
-    }
-}
-
-impl From<recipebridge::WEstimateCoverage> for EstimateCoverage {
-    fn from(c: recipebridge::WEstimateCoverage) -> Self {
-        Self {
-            covered: c.covered,
-            total: c.total,
-            inferred_zero: c.inferred_zero,
-            supplement_fdc_ids: c.supplement_fdc_ids,
-            alternatives_covered: c.alternatives_covered,
-            alternatives_total: c.alternatives_total,
-            mean: c.mean,
-            lower_product_id: c.lower_product_id,
-            upper_product_id: c.upper_product_id,
-        }
-    }
-}
-
-#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub type UnavailableReason = recipebridge::WUnavailableReason;
+#[uniffi::remote(Enum)]
 pub enum UnavailableReason {
     NoData,
     YieldMissing,
@@ -162,54 +95,16 @@ pub enum UnavailableReason {
     NotApplicable,
 }
 
-impl From<UnavailableReason> for recipebridge::WUnavailableReason {
-    fn from(r: UnavailableReason) -> Self {
-        match r {
-            UnavailableReason::NoData => Self::NoData,
-            UnavailableReason::YieldMissing => Self::YieldMissing,
-            UnavailableReason::Empty => Self::Empty,
-            UnavailableReason::NotApplicable => Self::NotApplicable,
-        }
-    }
-}
-
-impl From<recipebridge::WUnavailableReason> for UnavailableReason {
-    fn from(r: recipebridge::WUnavailableReason) -> Self {
-        match r {
-            recipebridge::WUnavailableReason::NoData => Self::NoData,
-            recipebridge::WUnavailableReason::YieldMissing => Self::YieldMissing,
-            recipebridge::WUnavailableReason::Empty => Self::Empty,
-            recipebridge::WUnavailableReason::NotApplicable => Self::NotApplicable,
-        }
-    }
-}
-
-#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub type PendingReason = recipebridge::WPendingReason;
+#[uniffi::remote(Enum)]
 pub enum PendingReason {
     TotalsMissing,
     TotalsStale,
 }
 
-impl From<PendingReason> for recipebridge::WPendingReason {
-    fn from(r: PendingReason) -> Self {
-        match r {
-            PendingReason::TotalsMissing => Self::TotalsMissing,
-            PendingReason::TotalsStale => Self::TotalsStale,
-        }
-    }
-}
-
-impl From<recipebridge::WPendingReason> for PendingReason {
-    fn from(r: recipebridge::WPendingReason) -> Self {
-        match r {
-            recipebridge::WPendingReason::TotalsMissing => Self::TotalsMissing,
-            recipebridge::WPendingReason::TotalsStale => Self::TotalsStale,
-        }
-    }
-}
-
+pub type MeasureEstimateRecord = recipebridge::WMeasureEstimate;
 /// Full-fidelity estimate record mirroring `recipebridge::WMeasureEstimate`.
-#[derive(uniffi::Enum, Clone, Debug, PartialEq)]
+#[uniffi::remote(Enum)]
 pub enum MeasureEstimateRecord {
     Complete {
         lower: f64,
@@ -230,101 +125,29 @@ pub enum MeasureEstimateRecord {
     },
 }
 
-impl From<MeasureEstimateRecord> for recipebridge::WMeasureEstimate {
-    fn from(est: MeasureEstimateRecord) -> Self {
-        match est {
-            MeasureEstimateRecord::Complete {
-                lower,
-                upper,
-                coverage,
-            } => Self::Complete {
-                lower,
-                upper,
-                coverage: coverage.into(),
-            },
-            MeasureEstimateRecord::Partial {
-                lower,
-                upper,
-                coverage,
-            } => Self::Partial {
-                lower,
-                upper,
-                coverage: coverage.into(),
-            },
-            MeasureEstimateRecord::Unavailable { reason, coverage } => Self::Unavailable {
-                reason: reason.into(),
-                coverage: coverage.map(Into::into),
-            },
-            MeasureEstimateRecord::Pending { reason } => Self::Pending {
-                reason: reason.into(),
-            },
-        }
-    }
-}
-
-impl From<recipebridge::WMeasureEstimate> for MeasureEstimateRecord {
-    fn from(est: recipebridge::WMeasureEstimate) -> Self {
-        match est {
-            recipebridge::WMeasureEstimate::Complete {
-                lower,
-                upper,
-                coverage,
-            } => Self::Complete {
-                lower,
-                upper,
-                coverage: coverage.into(),
-            },
-            recipebridge::WMeasureEstimate::Partial {
-                lower,
-                upper,
-                coverage,
-            } => Self::Partial {
-                lower,
-                upper,
-                coverage: coverage.into(),
-            },
-            recipebridge::WMeasureEstimate::Unavailable { reason, coverage } => Self::Unavailable {
-                reason: reason.into(),
-                coverage: coverage.map(Into::into),
-            },
-            recipebridge::WMeasureEstimate::Pending { reason } => Self::Pending {
-                reason: reason.into(),
-            },
-        }
-    }
-}
-
-#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub type NamedEstimateRecord = recipebridge::WNamedEstimate;
+#[uniffi::remote(Record)]
 pub struct NamedEstimateRecord {
     pub code: String,
     pub estimate: MeasureEstimateRecord,
 }
 
-#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub type NutritionTotalsRecord = recipebridge::WNutritionTotals;
+#[uniffi::remote(Record)]
 pub struct NutritionTotalsRecord {
     pub cost: MeasureEstimateRecord,
     pub nutrition: Vec<NamedEstimateRecord>,
 }
 
+pub type EstimateMeasure = recipebridge::WEstimateMeasure;
 /// Which number rule a long-form estimate label uses; mirrors
 /// `recipebridge::WEstimateMeasure`.
-#[derive(uniffi::Enum)]
+#[uniffi::remote(Enum)]
 pub enum EstimateMeasure {
     Cost,
     Kcal,
     Macro,
     Share,
-}
-
-impl From<EstimateMeasure> for recipebridge::WEstimateMeasure {
-    fn from(measure: EstimateMeasure) -> Self {
-        match measure {
-            EstimateMeasure::Cost => Self::Cost,
-            EstimateMeasure::Kcal => Self::Kcal,
-            EstimateMeasure::Macro => Self::Macro,
-            EstimateMeasure::Share => Self::Share,
-        }
-    }
 }
 
 /// A `{ value, unit }` amount as the web renders it (`2 cup`, `3 each`,
@@ -429,7 +252,7 @@ pub fn format_text(value: Option<String>, empty_label: Option<String>, detail: b
 /// The one-line macro/cost cell: a partial figure ends in `+`, unknown is `—`.
 #[uniffi::export]
 pub fn format_compact_estimate(figure: EstimateFigure, unit: CompactUnit) -> String {
-    recipebridge::format_compact_estimate(figure.into(), unit.into())
+    recipebridge::format_compact_estimate(figure.into(), unit)
 }
 
 /// The long-form estimate label (`420 kcal known · partial`, `Pending`, `N/A`).
@@ -439,7 +262,7 @@ pub fn format_estimate(
     measure: EstimateMeasure,
     unit: Option<String>,
 ) -> String {
-    recipebridge::format_estimate(figure.into(), measure.into(), unit)
+    recipebridge::format_estimate(figure.into(), measure, unit)
 }
 
 /// Scale a single `MeasureEstimateRecord` by a factor or range.
@@ -449,7 +272,7 @@ pub fn scale_estimate(
     lower_factor: f64,
     upper_factor: Option<f64>,
 ) -> MeasureEstimateRecord {
-    recipebridge::scale_estimate(estimate.into(), lower_factor, upper_factor).into()
+    recipebridge::scale_estimate(estimate, lower_factor, upper_factor)
 }
 
 /// Scale a `NutritionTotalsRecord` (cost + every named nutrient estimate) in one call.
@@ -459,57 +282,19 @@ pub fn scale_nutrition_totals(
     lower_factor: f64,
     upper_factor: Option<f64>,
 ) -> NutritionTotalsRecord {
-    recipebridge::scale_nutrition_totals(totals.into(), lower_factor, upper_factor).into()
+    recipebridge::scale_nutrition_totals(totals, lower_factor, upper_factor)
 }
 
 /// Aggregate a set of estimates with the same range and coverage rules as web.
 #[uniffi::export]
 pub fn aggregate_estimates(entries: Vec<MeasureEstimateRecord>) -> MeasureEstimateRecord {
-    recipebridge::aggregate_estimates(recipebridge::WMeasureEstimates(
-        entries.into_iter().map(Into::into).collect(),
-    ))
-    .into()
+    recipebridge::aggregate_estimates(recipebridge::WMeasureEstimates(entries))
 }
 
 /// Aggregate cost and each named nutrient across contributors in one call.
 #[uniffi::export]
 pub fn aggregate_nutrition_totals(entries: Vec<NutritionTotalsRecord>) -> NutritionTotalsRecord {
-    recipebridge::aggregate_nutrition_totals(recipebridge::WNutritionTotalsList(
-        entries.into_iter().map(Into::into).collect(),
-    ))
-    .into()
-}
-
-impl From<NutritionTotalsRecord> for recipebridge::WNutritionTotals {
-    fn from(totals: NutritionTotalsRecord) -> Self {
-        Self {
-            cost: totals.cost.into(),
-            nutrition: totals
-                .nutrition
-                .into_iter()
-                .map(|entry| recipebridge::WNamedEstimate {
-                    code: entry.code,
-                    estimate: entry.estimate.into(),
-                })
-                .collect(),
-        }
-    }
-}
-
-impl From<recipebridge::WNutritionTotals> for NutritionTotalsRecord {
-    fn from(totals: recipebridge::WNutritionTotals) -> Self {
-        Self {
-            cost: totals.cost.into(),
-            nutrition: totals
-                .nutrition
-                .into_iter()
-                .map(|entry| NamedEstimateRecord {
-                    code: entry.code,
-                    estimate: entry.estimate.into(),
-                })
-                .collect(),
-        }
-    }
+    recipebridge::aggregate_nutrition_totals(recipebridge::WNutritionTotalsList(entries))
 }
 
 #[cfg(test)]

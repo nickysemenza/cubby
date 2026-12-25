@@ -29,11 +29,6 @@ package struct PhotoImportRunBatch: Identifiable {
     package let id = UUID()
     package let items: [PhotoSelectionItem]
     package let flow: PhotoImportRunFlow
-
-    package init(items: [PhotoSelectionItem], flow: PhotoImportRunFlow) {
-        self.items = items
-        self.flow = flow
-    }
 }
 
 /// The one Assign sheet. A tap on a suggestion, search result or record assigns the scoped

@@ -40,7 +40,7 @@ const COVERAGE_EPSILON: f64 = 1e-6;
 
 /// One need: an authored amount plus the index of the line that needs it, echoed
 /// back in `sources` so the caller can attribute each contribution to its meal.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "wasm", derive(Tsify), tsify(from_wasm_abi))]
 pub struct WAvailabilityNeed {
     pub amount: WAmount,
@@ -69,7 +69,7 @@ pub struct WAvailabilityNeed {
 
 /// One product backing an ingredient: its synthesis input (mappings derived
 /// Rust-side) plus the on-hand inventory entries for that product.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "wasm", derive(Tsify), tsify(from_wasm_abi))]
 pub struct WAvailabilityProduct {
     pub product: WProductInput,
@@ -78,7 +78,7 @@ pub struct WAvailabilityProduct {
 
 /// One substitutable alternate ingredient (for `"buttermilk or plain yogurt"`,
 /// or quantified `"3 garlic bulbs or 180g fresh root ginger"`).
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "wasm", derive(Tsify), tsify(from_wasm_abi))]
 pub struct WAvailabilityAlternate {
     pub ingredient_id: String,
@@ -103,7 +103,7 @@ pub struct WAvailabilityAlternate {
 /// One ingredient's needs against its inventory. `key` is opaque — echoed back so
 /// the caller can zip results onto its own rows (a row index for recipe
 /// availability, an ingredient id for the aggregated shopping list).
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "wasm", derive(Tsify), tsify(from_wasm_abi))]
 pub struct WAvailabilityGroup {
     pub key: String,
@@ -2079,13 +2079,9 @@ mod tests {
     ) -> WAvailabilityProduct {
         WAvailabilityProduct {
             product: WProductInput {
-                name: None,
-                package_form: None,
-                formulation_id: None,
                 id: id.to_string(),
-                price: None,
                 unit_mappings: mappings,
-                food: None,
+                ..Default::default()
             },
             on_hand,
         }
@@ -2104,10 +2100,7 @@ mod tests {
         WAvailabilityNeed {
             amount: amt(value, unit),
             line_index,
-            optional: false,
-            usage: None,
-            density_qualifier: None,
-            co_product_part: None,
+            ..Default::default()
         }
     }
 
@@ -2130,9 +2123,7 @@ mod tests {
             usually_on_hand,
             needs,
             products,
-            alternates: vec![],
-            pinned: false,
-            stock_scope: None,
+            ..Default::default()
         }
     }
 
@@ -2150,12 +2141,10 @@ mod tests {
         WAvailabilityProduct {
             product: WProductInput {
                 name: Some(name.to_string()),
-                package_form: None,
-                formulation_id: None,
                 id: id.to_string(),
                 price,
                 unit_mappings: mappings,
-                food: None,
+                ..Default::default()
             },
             on_hand: vec![],
         }
@@ -2691,62 +2680,51 @@ mod tests {
         assert!(empty.get("checkout_cost").is_none());
     }
 
-    #[test]
-    fn gram_basis_ok_when_enough_on_hand() {
-        // need 100 g, have 1 cup = 120 g → ok.
-        let g = eval(group(
-            "k",
-            false,
-            vec![need(100.0, "g", 0)],
-            vec![product(
-                "p",
-                vec![mapping(1.0, "cup", 120.0, "g")],
-                vec![amt(1.0, "cup")],
-            )],
-        ));
-        assert_eq!(g.basis_unit, "g");
-        assert_eq!(g.need_value, Some(100.0));
-        assert_eq!(g.have_value, Some(120.0));
-        assert_eq!(g.status, WAvailabilityStatus::Ok);
+    /// A product weighing 120 g per cup, with `on_hand` on the shelf.
+    fn cup_120g(on_hand: Vec<WAmount>) -> WAvailabilityProduct {
+        product("p", vec![mapping(1.0, "cup", 120.0, "g")], on_hand)
     }
 
-    /// A sub-gram need must survive the conversion to the weight basis. When the
-    /// unit engine rounded to whole grams, a 1 pinch need became 0 g — and
-    /// `have_total + EPSILON >= 0` reported `Ok` no matter how little was on hand,
-    /// so an empty shelf read as "you have enough".
-    #[test]
-    fn sub_gram_need_keeps_its_weight() {
-        // 1 cup = 120 g ⇒ 1 tsp = 2.5 g ⇒ 1 pinch (1/16 tsp) = 0.15625 g.
-        let g = eval(group(
-            "k",
-            false,
-            vec![need(1.0, "pinch", 0)],
-            vec![product(
-                "p",
-                vec![mapping(1.0, "cup", 120.0, "g")],
-                vec![amt(0.05, "g")],
-            )],
-        ));
-        assert_eq!(g.basis_unit, "g");
-        assert_eq!(g.need_value, Some(0.15625));
-        // 0.05 g on hand against a 0.15625 g need is short, not satisfied.
-        assert_eq!(g.status, WAvailabilityStatus::Short);
-    }
-
-    #[test]
-    fn short_when_some_but_not_enough() {
-        let g = eval(group(
-            "k",
-            false,
-            vec![need(200.0, "g", 0)],
-            vec![product(
-                "p",
-                vec![mapping(1.0, "cup", 120.0, "g")],
-                vec![amt(1.0, "cup")],
-            )],
-        ));
-        assert_eq!(g.status, WAvailabilityStatus::Short);
-        assert_eq!(g.have_value, Some(120.0));
+    #[rstest]
+    #[case::enough_on_hand(
+        vec![need(100.0, "g", 0)], vec![cup_120g(vec![amt(1.0, "cup")])],
+        ("g", 100.0, 120.0), WAvailabilityStatus::Ok)]
+    // A sub-gram need must survive the conversion to the weight basis. When the
+    // unit engine rounded to whole grams, a 1 pinch need became 0 g — and
+    // `have_total + EPSILON >= 0` reported `Ok` no matter how little was on hand,
+    // so an empty shelf read as "you have enough".
+    // 1 cup = 120 g ⇒ 1 tsp = 2.5 g ⇒ 1 pinch (1/16 tsp) = 0.15625 g.
+    #[case::sub_gram_need_keeps_its_weight(
+        vec![need(1.0, "pinch", 0)], vec![cup_120g(vec![amt(0.05, "g")])],
+        ("g", 0.15625, 0.05), WAvailabilityStatus::Short)]
+    #[case::some_but_not_enough(
+        vec![need(200.0, "g", 0)], vec![cup_120g(vec![amt(1.0, "cup")])],
+        ("g", 200.0, 120.0), WAvailabilityStatus::Short)]
+    // No mappings: need "2 clove", on hand "5 clove" → same-unit compare, ok.
+    #[case::authored_unit_without_a_weight_path(
+        vec![need(2.0, "clove", 0)], vec![product("p", vec![], vec![amt(5.0, "clove")])],
+        ("clove", 2.0, 5.0), WAvailabilityStatus::Ok)]
+    // Two lines needing 60 g each (120 total), 120 g on hand → exactly ok.
+    // Summing inventory per-line would double it to 240 and wrongly pass big.
+    #[case::inventory_counted_once_across_lines(
+        vec![need(60.0, "g", 0), need(60.0, "g", 1)], vec![cup_120g(vec![amt(1.0, "cup")])],
+        ("g", 120.0, 120.0), WAvailabilityStatus::Ok)]
+    // A's density also completes B's inventory conversion.
+    #[case::another_product_completes_the_weight_path(
+        vec![need(100.0, "g", 0)],
+        vec![cup_120g(vec![]), product("b", vec![], vec![amt(1.0, "cup")])],
+        ("g", 100.0, 120.0), WAvailabilityStatus::Ok)]
+    fn compares_need_and_stock_in_one_basis(
+        #[case] needs: Vec<WAvailabilityNeed>,
+        #[case] products: Vec<WAvailabilityProduct>,
+        #[case] (basis, need_value, have_value): (&str, f64, f64),
+        #[case] status: WAvailabilityStatus,
+    ) {
+        let g = eval(group("k", false, needs, products));
+        assert_eq!(g.basis_unit, basis);
+        assert_eq!(g.need_value, Some(need_value));
+        assert_eq!(g.have_value, Some(have_value));
+        assert_eq!(g.status, status);
     }
 
     #[test]
@@ -2811,21 +2789,6 @@ mod tests {
         // need has no weight path either → authored-unit basis "g"; the clove
         // on-hand doesn't match "g" → nothing convertible.
         assert_eq!(g.status, WAvailabilityStatus::Unconvertible);
-    }
-
-    #[test]
-    fn authored_unit_basis_when_no_weight_path() {
-        // No mappings: need "2 clove", on hand "5 clove" → same-unit compare, ok.
-        let g = eval(group(
-            "k",
-            false,
-            vec![need(2.0, "clove", 0)],
-            vec![product("p", vec![], vec![amt(5.0, "clove")])],
-        ));
-        assert_eq!(g.basis_unit, "clove");
-        assert_eq!(g.need_value, Some(2.0));
-        assert_eq!(g.have_value, Some(5.0));
-        assert_eq!(g.status, WAvailabilityStatus::Ok);
     }
 
     #[test]
@@ -3073,25 +3036,6 @@ mod tests {
     }
 
     #[test]
-    fn inventory_counted_once_across_lines_not_per_line() {
-        // Two lines needing 60 g each (120 total), 120 g on hand → exactly ok.
-        // Summing inventory per-line would double it to 240 and wrongly pass big.
-        let g = eval(group(
-            "ing",
-            false,
-            vec![need(60.0, "g", 0), need(60.0, "g", 1)],
-            vec![product(
-                "p",
-                vec![mapping(1.0, "cup", 120.0, "g")],
-                vec![amt(1.0, "cup")],
-            )],
-        ));
-        assert_eq!(g.need_value, Some(120.0));
-        assert_eq!(g.have_value, Some(120.0));
-        assert_eq!(g.status, WAvailabilityStatus::Ok);
-    }
-
-    #[test]
     fn mixed_units_are_incoherent_not_a_bogus_total() {
         // "2 cup" + "300 g" with no shared weight basis: the old TS summed
         // 2 + 300 = 302 "cup". Now → unconvertible, inventory not trusted, and
@@ -3110,22 +3054,6 @@ mod tests {
         // line indices are preserved so the UI still knows which lines contributed.
         assert_eq!(g.sources.len(), 2);
         assert_eq!(g.sources[1].line_index, 1);
-    }
-
-    #[test]
-    fn multi_product_completes_the_weight_path() {
-        // A's density also completes B's inventory conversion.
-        let g = eval(group(
-            "ing",
-            false,
-            vec![need(100.0, "g", 0)],
-            vec![
-                product("a", vec![mapping(1.0, "cup", 120.0, "g")], vec![]),
-                product("b", vec![], vec![amt(1.0, "cup")]),
-            ],
-        ));
-        assert_eq!(g.have_value, Some(120.0));
-        assert_eq!(g.status, WAvailabilityStatus::Ok);
     }
 
     #[test]
@@ -3293,9 +3221,7 @@ mod tests {
                 amount: amt(0.5, "cup"),
                 line_index: 0,
                 optional: true,
-                usage: None,
-                density_qualifier: None,
-                co_product_part: None,
+                ..Default::default()
             }],
             vec![],
         ));
@@ -3313,9 +3239,7 @@ mod tests {
                     amount: amt(50.0, "g"),
                     line_index: 1,
                     optional: true,
-                    usage: None,
-                    density_qualifier: None,
-                    co_product_part: None,
+                    ..Default::default()
                 },
             ],
             vec![product("p", vec![], vec![amt(100.0, "g")])],
@@ -3333,10 +3257,8 @@ mod tests {
                 WAvailabilityNeed {
                     amount: amt(0.0, "whole"),
                     line_index: 1,
-                    optional: false,
                     usage: Some(IngredientUsage::Seasoning),
-                    density_qualifier: None,
-                    co_product_part: None,
+                    ..Default::default()
                 },
             ],
             vec![product("p", vec![], vec![amt(50.0, "g")])],
@@ -3347,19 +3269,15 @@ mod tests {
         // Alternates: buttermilk missing, plain yogurt in stock -> satisfied by yogurt!
         let alt_satisfied = eval(WAvailabilityGroup {
             key: "buttermilk".into(),
-            usually_on_hand: false,
             needs: vec![need(1.0, "cup", 0)],
             products: vec![product("bm", vec![], vec![])],
             alternates: vec![WAvailabilityAlternate {
                 ingredient_id: "plain-yogurt".into(),
                 option_index: 1,
-                usually_on_hand: false,
                 products: vec![product("yogurt", vec![], vec![amt(2.0, "cup")])],
-                needs: None,
-                need_indices: None,
+                ..Default::default()
             }],
-            pinned: false,
-            stock_scope: None,
+            ..Default::default()
         });
         assert_eq!(alt_satisfied.status, WAvailabilityStatus::Ok);
         assert!(alt_satisfied.covered);
@@ -3373,13 +3291,9 @@ mod tests {
     #[test]
     fn convert_derived_needs_uses_only_derived_product_graph() {
         let cooked_cup_product = WProductInput {
-            name: None,
-            package_form: None,
-            formulation_id: None,
             id: "p-cooked-rice".to_string(),
-            price: None,
             unit_mappings: vec![mapping(1.0, "cup", 158.0, "g")],
-            food: None,
+            ..Default::default()
         };
         let out = convert_derived_needs(WDerivedNeedsInput {
             items: vec![
@@ -3422,36 +3336,26 @@ mod tests {
     fn shortfall_cost_bridges_density_across_sibling_products() {
         let priced_bag = WAvailabilityProduct {
             product: WProductInput {
-                name: None,
-                package_form: None,
-                formulation_id: None,
                 id: "p-bag".into(),
                 price: Some(10.0),
                 unit_mappings: vec![mapping(1.0, "each", 500.0, "g")],
-                food: None,
+                ..Default::default()
             },
             on_hand: vec![],
         };
         let density_sibling = WAvailabilityProduct {
             product: WProductInput {
-                name: None,
-                package_form: None,
-                formulation_id: None,
                 id: "p-density".into(),
-                price: None,
                 unit_mappings: vec![mapping(1.0, "cup", 200.0, "g")],
-                food: None,
+                ..Default::default()
             },
             on_hand: vec![],
         };
         let result = eval(WAvailabilityGroup {
             key: "flour".into(),
-            usually_on_hand: false,
             products: vec![priced_bag, density_sibling],
             needs: vec![need(1.0, "cup", 0)],
-            alternates: vec![],
-            pinned: false,
-            stock_scope: None,
+            ..Default::default()
         });
         assert_eq!(result.status, WAvailabilityStatus::Missing);
         let cost = result

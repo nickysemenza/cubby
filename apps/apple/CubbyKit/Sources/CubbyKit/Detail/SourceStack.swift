@@ -35,11 +35,6 @@ public struct SourceStackLevel: Sendable, Hashable, Identifiable {
     public struct Target: Sendable, Hashable {
         public let entity: EntityKey
         public let id: String
-
-        public init(entity: EntityKey, id: String) {
-            self.entity = entity
-            self.id = id
-        }
     }
 
     public let id: String
@@ -48,14 +43,6 @@ public struct SourceStackLevel: Sendable, Hashable, Identifiable {
     public let status: Status
     public let title: String
     public let target: Target?
-
-    public init(id: String, index: Int, status: Status, title: String, target: Target?) {
-        self.id = id
-        self.index = index
-        self.status = status
-        self.title = title
-        self.target = target
-    }
 }
 
 public enum SourceStack {

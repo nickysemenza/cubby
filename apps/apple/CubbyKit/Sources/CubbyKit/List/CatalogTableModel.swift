@@ -73,12 +73,6 @@ public struct CatalogFilterState: Hashable, Sendable {
         }
     }
 
-    public func toggling(columnKey: String, value: String) -> CatalogFilterState {
-        var copy = self
-        copy.toggle(columnKey: columnKey, value: value)
-        return copy
-    }
-
     public mutating func clear() {
         selections = [:]
     }

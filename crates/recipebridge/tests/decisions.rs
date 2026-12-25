@@ -1,69 +1,32 @@
 //! Synthetic integration tests for transitive `RecipeDecisions` across
 //! `costing`, `needs`, and `availability`.
 
-use std::collections::BTreeMap;
+mod common;
 
-use recipebridge::{
-    WAmount, WCostingIngredient, WCostingInput, WCostingRecipe, WCostingRow, WDecisionSource,
-    WLineOption, WNeedsBlockReason, WNeedsInput, WNeedsLine, WNeedsRecipe, WNeedsRow,
-    WNutrientTarget, WProductInput, WRecipeDecisions, WRecipeLineDecision, WRowKind,
-    WSourceMetadata, WSubRecipeDecisionMode, WUnitMapping, cost_recipes_impl,
-    expand_recipe_needs_impl,
+use common::{
+    amount as amt, ingredient, line, mapping, nutrient, nutrient_targets, option, product, recipe,
+    sub_line,
 };
 use recipebridge::{
     WAvailabilityAlternate, WAvailabilityGroup, WAvailabilityInput, WAvailabilityNeed,
-    WAvailabilityProduct, WAvailabilityStatus, evaluate_availability,
+    WAvailabilityProduct, WAvailabilityStatus, WCostingIngredient, WCostingInput, WDecisionSource,
+    WLineOption, WNeedsBlockReason, WNeedsInput, WNeedsLine, WNeedsResult, WNutrientAmount,
+    WRecipe, WRecipeCosting, WRecipeDecisions, WRecipeLineDecision, WRecipeRow, WRowKind,
+    WSubRecipeDecisionMode, cost_recipes_impl, evaluate_availability, expand_recipe_needs_impl,
 };
 
-fn amt(value: f64, unit: &str) -> WAmount {
-    WAmount {
-        unit: unit.to_string(),
-        value,
-        upper_value: None,
-    }
-}
-
-fn mapping(a: (f64, &str), b: (f64, &str)) -> WUnitMapping {
-    WUnitMapping {
-        a: amt(a.0, a.1),
-        b: amt(b.0, b.1),
-        source: Some("synthetic".to_string()),
-        source_metadata: Some(WSourceMetadata::Manual),
-    }
-}
-
 fn costing_ing(id: &str, price_per_100g: f64, kcal_per_100g: f64) -> WCostingIngredient {
-    WCostingIngredient {
-        id: id.to_string(),
-        nutrient_opt_out_codes: vec![],
-        derived_from: None,
-        products: vec![WProductInput {
-            name: None,
-            package_form: None,
-            formulation_id: None,
-            id: format!("prod-{id}"),
-            price: None,
-            unit_mappings: vec![
-                mapping((100.0, "g"), (price_per_100g, "dollar")),
-                mapping((100.0, "g"), (kcal_per_100g, "kcal")),
-            ],
-            food: None,
-        }],
-    }
+    ingredient(
+        id,
+        vec![
+            mapping((100.0, "g"), (price_per_100g, "dollar")),
+            mapping((100.0, "g"), (kcal_per_100g, "kcal")),
+        ],
+    )
 }
 
-fn kcal_targets() -> Vec<WNutrientTarget> {
-    vec![WNutrientTarget {
-        code: "208".to_string(),
-        unit: "kcal".to_string(),
-    }]
-}
-
-fn kcal_of(nutrients: &[recipebridge::WNutrientAmount]) -> f64 {
-    nutrients
-        .iter()
-        .find(|n| n.code == "208")
-        .map_or_default(|n| n.value)
+fn kcal_of(nutrients: &[WNutrientAmount]) -> f64 {
+    nutrient(nutrients, "208")
 }
 
 fn close(actual: f64, expected: f64) {
@@ -73,6 +36,63 @@ fn close(actual: f64, expected: f64) {
     );
 }
 
+/// An ingredient line for `target`, in grams.
+fn ing(id: &str, target: &str, grams: f64) -> WRecipeRow {
+    line(id, target, grams, "g")
+}
+
+/// A sub-recipe line for `target`, in grams.
+fn sub(id: &str, target: &str, grams: f64) -> WRecipeRow {
+    sub_line(id, target, grams, "g")
+}
+
+fn decide<const N: usize>(lines: [(&str, WRecipeLineDecision); N]) -> WRecipeDecisions {
+    lines
+        .map(|(path, decision)| (path.to_string(), decision))
+        .into()
+}
+
+fn pick(option_index: u32) -> WRecipeLineDecision {
+    WRecipeLineDecision {
+        option_index: Some(option_index),
+        ..Default::default()
+    }
+}
+
+/// Costs `recipes[0]` once per decision set, all in ONE call.
+#[cfg(test)]
+fn cost(
+    recipes: Vec<WRecipe>,
+    ingredients: Vec<WCostingIngredient>,
+    root_decisions: Vec<WRecipeDecisions>,
+) -> Vec<WRecipeCosting> {
+    cost_recipes_impl(&WCostingInput {
+        root_ids: vec![recipes[0].id.clone(); root_decisions.len()],
+        recipes,
+        ingredients,
+        nutrient_targets: nutrient_targets(&[("208", "kcal")]),
+        explain: false,
+        root_decisions,
+    })
+    .expect("costing succeeds")
+    .recipes
+}
+
+/// Expands `recipes[0]` once per decision set in ONE call; `line_index` is the set's position.
+#[cfg(test)]
+fn needs(recipes: Vec<WRecipe>, scale: f64, decisions: Vec<WRecipeDecisions>) -> WNeedsResult {
+    let lines = (0..)
+        .zip(decisions)
+        .map(|(line_index, decisions)| WNeedsLine {
+            recipe_id: recipes[0].id.clone(),
+            scale,
+            line_index,
+            decisions,
+        })
+        .collect();
+    expand_recipe_needs_impl(&WNeedsInput { lines, recipes }).expect("needs expand")
+}
+
 #[test]
 fn three_level_transitive_switching_and_sibling_memoization_safety() {
     // Root -> Sauce (r-sauce) -> SpiceMix (r-sauce/r-spice)
@@ -80,210 +100,68 @@ fn three_level_transitive_switching_and_sibling_memoization_safety() {
     // SpiceMix homemade uses 100 g spice-seed ($10, 400 kcal) per 100 g batch.
     // Option 1 on both SpiceMix rows is store-bought spice-jar ($2 per 100 g, 200 kcal).
     // Sauce yields 100 g from 100 g SpiceMix (1 batch) + 100 g base ($1, 100 kcal).
-    let spice_opt = WLineOption {
-        kind: WRowKind::Ingredient,
-        target_id: "spice-jar".to_string(),
-        name: "store-bought spice".to_string(),
-        amounts: vec![],
-        quantity: None,
-        modifier: None,
-        density_qualifier: None,
+    let jar = || vec![option("spice-jar", "store-bought spice", vec![])];
+    let recipes = || {
+        vec![
+            recipe(
+                "root",
+                None,
+                vec![
+                    sub("r-sauce", "sauce", 100.0),
+                    WRecipeRow {
+                        options: jar(),
+                        ..sub("r-direct-spice", "spice-mix", 100.0)
+                    },
+                ],
+            ),
+            recipe(
+                "sauce",
+                Some(amt(100.0, "g")),
+                vec![
+                    WRecipeRow {
+                        options: jar(),
+                        ..sub("r-spice", "spice-mix", 100.0)
+                    },
+                    ing("r-base", "base", 100.0),
+                ],
+            ),
+            recipe(
+                "spice-mix",
+                Some(amt(100.0, "g")),
+                vec![ing("r-seed", "spice-seed", 100.0)],
+            ),
+        ]
     };
-
-    let spice_mix_costing = WCostingRecipe {
-        id: "spice-mix".to_string(),
-        recipe_yield: Some(amt(100.0, "g")),
-        rows: vec![WCostingRow {
-            id: "r-seed".to_string(),
-            kind: WRowKind::Ingredient,
-            target_id: "spice-seed".to_string(),
-            name: "whole spice seeds".to_string(),
-            amounts: vec![amt(100.0, "g")],
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-    let sauce_costing = WCostingRecipe {
-        id: "sauce".to_string(),
-        recipe_yield: Some(amt(100.0, "g")),
-        rows: vec![
-            WCostingRow {
-                id: "r-spice".to_string(),
-                kind: WRowKind::Recipe,
-                target_id: "spice-mix".to_string(),
-                name: "Spice Mix".to_string(),
-                amounts: vec![amt(100.0, "g")],
-                options: vec![spice_opt.clone()],
-                ..Default::default()
-            },
-            WCostingRow {
-                id: "r-base".to_string(),
-                kind: WRowKind::Ingredient,
-                target_id: "base".to_string(),
-                name: "sauce base".to_string(),
-                amounts: vec![amt(100.0, "g")],
-                ..Default::default()
-            },
-        ],
-        ..Default::default()
-    };
-    let root_costing = WCostingRecipe {
-        id: "root".to_string(),
-        rows: vec![
-            WCostingRow {
-                id: "r-sauce".to_string(),
-                kind: WRowKind::Recipe,
-                target_id: "sauce".to_string(),
-                name: "Sauce".to_string(),
-                amounts: vec![amt(100.0, "g")],
-                ..Default::default()
-            },
-            WCostingRow {
-                id: "r-direct-spice".to_string(),
-                kind: WRowKind::Recipe,
-                target_id: "spice-mix".to_string(),
-                name: "Spice Mix".to_string(),
-                amounts: vec![amt(100.0, "g")],
-                options: vec![spice_opt.clone()],
-                ..Default::default()
-            },
-        ],
-        ..Default::default()
-    };
-
-    let ingredients = vec![
-        costing_ing("spice-seed", 10.0, 400.0),
-        costing_ing("spice-jar", 2.0, 200.0),
-        costing_ing("base", 1.0, 100.0),
-    ];
 
     // Run 3 roots in ONE call to prove sub_totals memoization never poisons siblings:
     // root[0]: override ONLY nested "r-sauce/r-spice" -> store-bought ($2 + $1 + $10 = $13)
     // root[1]: default (no decisions) -> homemade everywhere ($10 + $1 + $10 = $21)
     // root[2]: override BOTH "r-sauce/r-spice" and "r-direct-spice" -> store-bought ($2 + $1 + $2 = $5)
-    let mut only_nested: WRecipeDecisions = BTreeMap::new();
-    only_nested.insert(
-        "r-sauce/r-spice".to_string(),
-        WRecipeLineDecision {
-            option_index: Some(1),
-            ..Default::default()
-        },
-    );
-    let mut both_switched = only_nested.clone();
-    both_switched.insert(
-        "r-direct-spice".to_string(),
-        WRecipeLineDecision {
-            option_index: Some(1),
-            ..Default::default()
-        },
+    let decisions = vec![
+        decide([("r-sauce/r-spice", pick(1))]),
+        decide([]),
+        decide([("r-sauce/r-spice", pick(1)), ("r-direct-spice", pick(1))]),
+    ];
+
+    let costing = cost(
+        recipes(),
+        vec![
+            costing_ing("spice-seed", 10.0, 400.0),
+            costing_ing("spice-jar", 2.0, 200.0),
+            costing_ing("base", 1.0, 100.0),
+        ],
+        decisions.clone(),
     );
 
-    let costing = cost_recipes_impl(&WCostingInput {
-        root_ids: vec!["root".to_string(), "root".to_string(), "root".to_string()],
-        recipes: vec![root_costing, sauce_costing, spice_mix_costing],
-        ingredients,
-        nutrient_targets: kcal_targets(),
-        explain: false,
-        root_decisions: vec![only_nested.clone(), BTreeMap::new(), both_switched.clone()],
-    })
-    .expect("costing succeeds");
-
-    close(costing.recipes[0].price, 13.0);
-    close(kcal_of(&costing.recipes[0].nutrients), 700.0);
-    close(costing.recipes[1].price, 21.0);
-    close(kcal_of(&costing.recipes[1].nutrients), 900.0);
-    close(costing.recipes[2].price, 5.0);
-    close(kcal_of(&costing.recipes[2].nutrients), 500.0);
+    close(costing[0].price, 13.0);
+    close(kcal_of(&costing[0].nutrients), 700.0);
+    close(costing[1].price, 21.0);
+    close(kcal_of(&costing[1].nutrients), 900.0);
+    close(costing[2].price, 5.0);
+    close(kcal_of(&costing[2].nutrients), 500.0);
 
     // Same topology in needs expansion (single Expander call with 3 lines).
-    let spice_mix_needs = WNeedsRecipe {
-        id: "spice-mix".to_string(),
-        name: "Spice Mix".to_string(),
-        recipe_yield: Some(amt(100.0, "g")),
-        rows: vec![WNeedsRow {
-            id: "r-seed".to_string(),
-            kind: WRowKind::Ingredient,
-            target_id: "spice-seed".to_string(),
-            name: "whole spice seeds".to_string(),
-            amounts: vec![amt(100.0, "g")],
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-    let sauce_needs = WNeedsRecipe {
-        id: "sauce".to_string(),
-        name: "Sauce".to_string(),
-        recipe_yield: Some(amt(100.0, "g")),
-        rows: vec![
-            WNeedsRow {
-                id: "r-spice".to_string(),
-                kind: WRowKind::Recipe,
-                target_id: "spice-mix".to_string(),
-                name: "Spice Mix".to_string(),
-                amounts: vec![amt(100.0, "g")],
-                options: vec![spice_opt.clone()],
-                ..Default::default()
-            },
-            WNeedsRow {
-                id: "r-base".to_string(),
-                kind: WRowKind::Ingredient,
-                target_id: "base".to_string(),
-                name: "sauce base".to_string(),
-                amounts: vec![amt(100.0, "g")],
-                ..Default::default()
-            },
-        ],
-        ..Default::default()
-    };
-    let root_needs = WNeedsRecipe {
-        id: "root".to_string(),
-        name: "Root Dish".to_string(),
-        rows: vec![
-            WNeedsRow {
-                id: "r-sauce".to_string(),
-                kind: WRowKind::Recipe,
-                target_id: "sauce".to_string(),
-                name: "Sauce".to_string(),
-                amounts: vec![amt(100.0, "g")],
-                ..Default::default()
-            },
-            WNeedsRow {
-                id: "r-direct-spice".to_string(),
-                kind: WRowKind::Recipe,
-                target_id: "spice-mix".to_string(),
-                name: "Spice Mix".to_string(),
-                amounts: vec![amt(100.0, "g")],
-                options: vec![spice_opt],
-                ..Default::default()
-            },
-        ],
-        ..Default::default()
-    };
-
-    let needs_res = expand_recipe_needs_impl(&WNeedsInput {
-        lines: vec![
-            WNeedsLine {
-                recipe_id: "root".to_string(),
-                scale: 1.0,
-                line_index: 0,
-                decisions: only_nested,
-            },
-            WNeedsLine {
-                recipe_id: "root".to_string(),
-                scale: 1.0,
-                line_index: 1,
-                decisions: BTreeMap::new(),
-            },
-            WNeedsLine {
-                recipe_id: "root".to_string(),
-                scale: 1.0,
-                line_index: 2,
-                decisions: both_switched,
-            },
-        ],
-        recipes: vec![root_needs, sauce_needs, spice_mix_needs],
-    })
-    .expect("needs expand");
+    let needs_res = needs(recipes(), 1.0, decisions);
 
     let ids_for = |idx: u32| -> Vec<(&str, &str)> {
         needs_res
@@ -321,118 +199,43 @@ fn three_level_transitive_switching_and_sibling_memoization_safety() {
 
 #[test]
 fn on_hand_drops_child_needs_while_preserving_full_cost_and_nutrition() {
-    let sauce_costing = WCostingRecipe {
-        id: "sauce".to_string(),
-        recipe_yield: Some(amt(200.0, "g")),
-        rows: vec![WCostingRow {
-            id: "r-tomato".to_string(),
-            kind: WRowKind::Ingredient,
-            target_id: "tomato".to_string(),
-            name: "tomato".to_string(),
-            amounts: vec![amt(200.0, "g")],
-            ..Default::default()
-        }],
-        ..Default::default()
+    let recipes = |sauce_yield| {
+        vec![
+            recipe(
+                "root",
+                None,
+                vec![
+                    sub("r-sauce", "sauce", 100.0),
+                    ing("r-pasta", "pasta", 100.0),
+                ],
+            ),
+            recipe("sauce", sauce_yield, vec![ing("r-tomato", "tomato", 200.0)]),
+        ]
     };
-    let root_costing = WCostingRecipe {
-        id: "root".to_string(),
-        rows: vec![
-            WCostingRow {
-                id: "r-sauce".to_string(),
-                kind: WRowKind::Recipe,
-                target_id: "sauce".to_string(),
-                name: "Sauce".to_string(),
-                amounts: vec![amt(100.0, "g")],
-                ..Default::default()
-            },
-            WCostingRow {
-                id: "r-pasta".to_string(),
-                kind: WRowKind::Ingredient,
-                target_id: "pasta".to_string(),
-                name: "pasta".to_string(),
-                amounts: vec![amt(100.0, "g")],
-                ..Default::default()
-            },
-        ],
-        ..Default::default()
-    };
-
-    let mut decisions: WRecipeDecisions = BTreeMap::new();
-    decisions.insert(
-        "r-sauce".to_string(),
+    let decisions = decide([(
+        "r-sauce",
         WRecipeLineDecision {
             sub_recipe_mode: Some(WSubRecipeDecisionMode::OnHand),
             ..Default::default()
         },
-    );
+    )]);
 
-    let costing = cost_recipes_impl(&WCostingInput {
-        root_ids: vec!["root".to_string()],
-        recipes: vec![root_costing, sauce_costing],
-        ingredients: vec![
+    let costing = cost(
+        recipes(Some(amt(200.0, "g"))),
+        vec![
             costing_ing("tomato", 4.0, 50.0),
             costing_ing("pasta", 1.0, 350.0),
         ],
-        nutrient_targets: kcal_targets(),
-        explain: false,
-        root_decisions: vec![decisions.clone()],
-    })
-    .expect("costing succeeds");
+        vec![decisions.clone()],
+    );
 
     // 100g of 200g sauce = $4, 50 kcal + 100g pasta = $1, 350 kcal -> $5, 400 kcal!
-    close(costing.recipes[0].price, 5.0);
-    close(kcal_of(&costing.recipes[0].nutrients), 400.0);
+    close(costing[0].price, 5.0);
+    close(kcal_of(&costing[0].nutrients), 400.0);
 
     // Needs expansion: sauce is OnHand -> tomato is NOT requested and no blocked warning!
     // Even if sauce had NO yield, OnHand must not emit a MissingYield blocked warning.
-    let sauce_needs = WNeedsRecipe {
-        id: "sauce".to_string(),
-        name: "Sauce".to_string(),
-        recipe_yield: None,
-        rows: vec![WNeedsRow {
-            id: "r-tomato".to_string(),
-            kind: WRowKind::Ingredient,
-            target_id: "tomato".to_string(),
-            name: "tomato".to_string(),
-            amounts: vec![amt(200.0, "g")],
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-    let root_needs = WNeedsRecipe {
-        id: "root".to_string(),
-        name: "Dinner".to_string(),
-        rows: vec![
-            WNeedsRow {
-                id: "r-sauce".to_string(),
-                kind: WRowKind::Recipe,
-                target_id: "sauce".to_string(),
-                name: "Sauce".to_string(),
-                amounts: vec![amt(100.0, "g")],
-                ..Default::default()
-            },
-            WNeedsRow {
-                id: "r-pasta".to_string(),
-                kind: WRowKind::Ingredient,
-                target_id: "pasta".to_string(),
-                name: "pasta".to_string(),
-                amounts: vec![amt(100.0, "g")],
-                ..Default::default()
-            },
-        ],
-        ..Default::default()
-    };
-
-    let needs_res = expand_recipe_needs_impl(&WNeedsInput {
-        lines: vec![WNeedsLine {
-            recipe_id: "root".to_string(),
-            scale: 1.0,
-            line_index: 0,
-            decisions,
-        }],
-        recipes: vec![root_needs, sauce_needs],
-    })
-    .expect("needs expand");
+    let needs_res = needs(recipes(None), 1.0, vec![decisions]);
 
     assert!(needs_res.blocked.is_empty());
     assert_eq!(needs_res.needs.len(), 1);
@@ -448,62 +251,35 @@ fn on_hand_drops_child_needs_while_preserving_full_cost_and_nutrition() {
 
 #[test]
 fn excluded_rows_drop_from_totals_and_needs_while_preserving_row_alignment() {
-    let root_costing = WCostingRecipe {
-        id: "root".to_string(),
-        rows: vec![
-            WCostingRow {
-                id: "r-flour".to_string(),
-                kind: WRowKind::Ingredient,
-                target_id: "flour".to_string(),
-                name: "all-purpose flour".to_string(),
-                amounts: vec![amt(100.0, "g")],
-                ..Default::default()
-            },
-            WCostingRow {
-                id: "r-garnish".to_string(),
-                kind: WRowKind::Ingredient,
-                target_id: "missing-herb".to_string(),
-                name: "fancy garnish".to_string(),
-                amounts: vec![amt(50.0, "g")],
-                optional: true,
-                ..Default::default()
-            },
-            WCostingRow {
-                id: "r-salt".to_string(),
-                kind: WRowKind::Ingredient,
-                target_id: "salt".to_string(),
-                name: "salt".to_string(),
-                amounts: vec![],
-                modifier: Some("to taste".to_string()),
-                ..Default::default()
-            },
-        ],
-        ..Default::default()
+    let flour = || ing("r-flour", "flour", 100.0);
+    let garnish = || WRecipeRow {
+        name: "fancy garnish".to_string(),
+        optional: true,
+        ..ing("r-garnish", "missing-herb", 50.0)
     };
-
-    let mut decisions: WRecipeDecisions = BTreeMap::new();
-    decisions.insert(
-        "r-garnish".to_string(),
+    let salt = WRecipeRow {
+        amounts: vec![],
+        modifier: Some("to taste".to_string()),
+        ..ing("r-salt", "salt", 0.0)
+    };
+    let decisions = decide([(
+        "r-garnish",
         WRecipeLineDecision {
             excluded: Some(true),
             ..Default::default()
         },
-    );
+    )]);
 
-    let costing = cost_recipes_impl(&WCostingInput {
-        root_ids: vec!["root".to_string()],
-        recipes: vec![root_costing],
-        ingredients: vec![
+    let costing = cost(
+        vec![recipe("root", None, vec![flour(), garnish(), salt])],
+        vec![
             costing_ing("flour", 2.0, 360.0),
             costing_ing("salt", 0.1, 0.0),
         ],
-        nutrient_targets: kcal_targets(),
-        explain: false,
-        root_decisions: vec![decisions.clone()],
-    })
-    .expect("costing succeeds");
+        vec![decisions.clone()],
+    );
 
-    let rec = &costing.recipes[0];
+    let rec = &costing[0];
     // 1:1 row alignment preserved (3 rows), but total_ingredients is 2 active rows.
     assert_eq!(rec.rows.len(), 3);
     assert_eq!(rec.baker_percentages.len(), 3);
@@ -520,40 +296,11 @@ fn excluded_rows_drop_from_totals_and_needs_while_preserving_row_alignment() {
     assert_eq!(rec.nutrient_coverage[0].covered, 2);
 
     // Needs: excluded row emits a decision node with excluded=true, and zero needs.
-    let root_needs = WNeedsRecipe {
-        id: "root".to_string(),
-        name: "Bread".to_string(),
-        rows: vec![
-            WNeedsRow {
-                id: "r-flour".to_string(),
-                kind: WRowKind::Ingredient,
-                target_id: "flour".to_string(),
-                name: "all-purpose flour".to_string(),
-                amounts: vec![amt(100.0, "g")],
-                ..Default::default()
-            },
-            WNeedsRow {
-                id: "r-garnish".to_string(),
-                kind: WRowKind::Ingredient,
-                target_id: "missing-herb".to_string(),
-                name: "fancy garnish".to_string(),
-                amounts: vec![amt(50.0, "g")],
-                optional: true,
-                ..Default::default()
-            },
-        ],
-        ..Default::default()
-    };
-    let needs_res = expand_recipe_needs_impl(&WNeedsInput {
-        lines: vec![WNeedsLine {
-            recipe_id: "root".to_string(),
-            scale: 1.0,
-            line_index: 0,
-            decisions,
-        }],
-        recipes: vec![root_needs],
-    })
-    .expect("needs expand");
+    let needs_res = needs(
+        vec![recipe("root", None, vec![flour(), garnish()])],
+        1.0,
+        vec![decisions],
+    );
 
     assert_eq!(needs_res.needs.len(), 1);
     assert_eq!(needs_res.needs[0].ingredient_id, "flour");
@@ -567,93 +314,56 @@ fn default_substitute_three_layer_precedence() {
     // Sub-recipe `garam` has `default_substitute_ingredient_id = Some("garam-jar")`.
     // Homemade `garam` costs $10 / 100g; store-bought `garam-jar` costs $2 / 100g;
     // ad-hoc substitute `curry-powder` costs $3 / 100g.
-    let garam_costing = WCostingRecipe {
-        id: "garam".to_string(),
-        recipe_yield: Some(amt(100.0, "g")),
+    let garam = WRecipe {
         default_substitute_ingredient_id: Some("garam-jar".to_string()),
         default_substitute_ingredient_name: Some("store-bought garam".to_string()),
-        rows: vec![WCostingRow {
-            id: "r-cardamom".to_string(),
-            kind: WRowKind::Ingredient,
-            target_id: "cardamom".to_string(),
-            name: "cardamom".to_string(),
-            amounts: vec![amt(100.0, "g")],
-            ..Default::default()
-        }],
-        ..Default::default()
+        ..recipe(
+            "garam",
+            Some(amt(100.0, "g")),
+            vec![ing("r-cardamom", "cardamom", 100.0)],
+        )
     };
     // Row 1 lists `garam-jar` as Option 1 with custom amount 50 g -> should pick Option 1 ($1)!
     // Row 2 has NO options -> should substitute `garam-jar` directly inheriting 100 g ($2)!
-    let root_costing = WCostingRecipe {
-        id: "root".to_string(),
-        rows: vec![
-            WCostingRow {
-                id: "r-with-opt".to_string(),
-                kind: WRowKind::Recipe,
-                target_id: "garam".to_string(),
-                name: "Garam Masala".to_string(),
-                amounts: vec![amt(100.0, "g")],
-                options: vec![WLineOption {
-                    kind: WRowKind::Ingredient,
-                    target_id: "garam-jar".to_string(),
-                    name: "jarred garam".to_string(),
-                    amounts: vec![amt(50.0, "g")],
-                    quantity: None,
-                    modifier: None,
-                    density_qualifier: None,
-                }],
-                ..Default::default()
+    let root = recipe(
+        "root",
+        None,
+        vec![
+            WRecipeRow {
+                options: vec![option("garam-jar", "jarred garam", vec![amt(50.0, "g")])],
+                ..sub("r-with-opt", "garam", 100.0)
             },
-            WCostingRow {
-                id: "r-no-opt".to_string(),
-                kind: WRowKind::Recipe,
-                target_id: "garam".to_string(),
-                name: "Garam Masala".to_string(),
-                amounts: vec![amt(100.0, "g")],
-                ..Default::default()
-            },
+            sub("r-no-opt", "garam", 100.0),
         ],
-        ..Default::default()
-    };
-
-    let ingredients = vec![
-        costing_ing("cardamom", 10.0, 300.0),
-        costing_ing("garam-jar", 2.0, 250.0),
-        costing_ing("curry-powder", 3.0, 200.0),
-    ];
+    );
 
     // Layer 2 (no decision): r-with-opt -> Option 1 (50g = $1), r-no-opt -> default sub (100g = $2) => $3.
     // Layer 1 override: r-with-opt -> option_index 0 (homemade 100g = $10), r-no-opt -> ad-hoc curry-powder with 200g override ($6) => $16.
-    let mut override_decisions: WRecipeDecisions = BTreeMap::new();
-    override_decisions.insert(
-        "r-with-opt".to_string(),
-        WRecipeLineDecision {
-            option_index: Some(0),
-            ..Default::default()
-        },
-    );
-    override_decisions.insert(
-        "r-no-opt".to_string(),
-        WRecipeLineDecision {
-            substitute_ingredient_id: Some("curry-powder".to_string()),
-            substitute_ingredient_name: Some("curry powder".to_string()),
-            amounts_override: Some(vec![amt(200.0, "g")]),
-            ..Default::default()
-        },
-    );
+    let override_decisions = decide([
+        ("r-with-opt", pick(0)),
+        (
+            "r-no-opt",
+            WRecipeLineDecision {
+                substitute_ingredient_id: Some("curry-powder".to_string()),
+                substitute_ingredient_name: Some("curry powder".to_string()),
+                amounts_override: Some(vec![amt(200.0, "g")]),
+                ..Default::default()
+            },
+        ),
+    ]);
 
-    let result = cost_recipes_impl(&WCostingInput {
-        root_ids: vec!["root".to_string(), "root".to_string()],
-        recipes: vec![root_costing, garam_costing],
-        ingredients,
-        nutrient_targets: kcal_targets(),
-        explain: false,
-        root_decisions: vec![BTreeMap::new(), override_decisions],
-    })
-    .expect("costing succeeds");
+    let result = cost(
+        vec![root, garam],
+        vec![
+            costing_ing("cardamom", 10.0, 300.0),
+            costing_ing("garam-jar", 2.0, 250.0),
+            costing_ing("curry-powder", 3.0, 200.0),
+        ],
+        vec![decide([]), override_decisions],
+    );
 
     // RecipeDefault layer
-    let def = &result.recipes[0];
+    let def = &result[0];
     close(def.price, 3.0);
     assert_eq!(def.rows[0].active_option_index, Some(1));
     assert_eq!(def.rows[0].effective_target_id, "garam-jar");
@@ -663,7 +373,7 @@ fn default_substitute_three_layer_precedence() {
     assert_eq!(def.rows[1].name, "store-bought garam");
 
     // Decision layer overrides RecipeDefault
-    let ovr = &result.recipes[1];
+    let ovr = &result[1];
     close(ovr.price, 16.0);
     assert_eq!(ovr.rows[0].active_option_index, Some(0));
     assert_eq!(ovr.rows[0].effective_target_id, "garam");
@@ -676,78 +386,29 @@ fn default_substitute_three_layer_precedence() {
 #[test]
 fn quantified_or_alternatives_across_costing_needs_and_availability() {
     // "100 g garlic or 200 g ginger"
-    let ginger_opt = WLineOption {
-        kind: WRowKind::Ingredient,
-        target_id: "ginger".to_string(),
-        name: "fresh ginger".to_string(),
-        amounts: vec![amt(200.0, "g")],
-        quantity: None,
-        modifier: None,
-        density_qualifier: None,
+    let paste = || {
+        let garlic_or_ginger = WRecipeRow {
+            options: vec![option("ginger", "fresh ginger", vec![amt(200.0, "g")])],
+            ..ing("r-aro", "garlic", 100.0)
+        };
+        vec![recipe("paste", None, vec![garlic_or_ginger])]
     };
 
     // Costing: garlic $5/100g, ginger $1/100g -> Option 0 costs $5, Option 1 (200g) costs $2.
-    let recipe_costing = WCostingRecipe {
-        id: "paste".to_string(),
-        rows: vec![WCostingRow {
-            id: "r-aro".to_string(),
-            kind: WRowKind::Ingredient,
-            target_id: "garlic".to_string(),
-            name: "garlic".to_string(),
-            amounts: vec![amt(100.0, "g")],
-            options: vec![ginger_opt.clone()],
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-    let mut pick_ginger: WRecipeDecisions = BTreeMap::new();
-    pick_ginger.insert(
-        "r-aro".to_string(),
-        WRecipeLineDecision {
-            option_index: Some(1),
-            ..Default::default()
-        },
-    );
-    let costing = cost_recipes_impl(&WCostingInput {
-        root_ids: vec!["paste".to_string(), "paste".to_string()],
-        recipes: vec![recipe_costing],
-        ingredients: vec![
+    let costing = cost(
+        paste(),
+        vec![
             costing_ing("garlic", 5.0, 150.0),
             costing_ing("ginger", 1.0, 80.0),
         ],
-        nutrient_targets: kcal_targets(),
-        explain: false,
-        root_decisions: vec![BTreeMap::new(), pick_ginger],
-    })
-    .expect("costing succeeds");
-    close(costing.recipes[0].price, 5.0);
-    close(costing.recipes[1].price, 2.0);
-    close(costing.recipes[1].weight, 200.0);
+        vec![decide([]), decide([("r-aro", pick(1))])],
+    );
+    close(costing[0].price, 5.0);
+    close(costing[1].price, 2.0);
+    close(costing[1].weight, 200.0);
 
     // Needs at 2x scale: garlic = 200g, alternate ginger = 400g!
-    let needs_res = expand_recipe_needs_impl(&WNeedsInput {
-        lines: vec![WNeedsLine {
-            recipe_id: "paste".to_string(),
-            scale: 2.0,
-            line_index: 0,
-            decisions: BTreeMap::new(),
-        }],
-        recipes: vec![WNeedsRecipe {
-            id: "paste".to_string(),
-            name: "Paste".to_string(),
-            rows: vec![WNeedsRow {
-                id: "r-aro".to_string(),
-                kind: WRowKind::Ingredient,
-                target_id: "garlic".to_string(),
-                name: "garlic".to_string(),
-                amounts: vec![amt(100.0, "g")],
-                options: vec![ginger_opt],
-                ..Default::default()
-            }],
-            ..Default::default()
-        }],
-    })
-    .expect("needs expand");
+    let needs_res = needs(paste(), 2.0, vec![decide([])]);
 
     let need = &needs_res.needs[0];
     close(need.amount.as_ref().unwrap().value, 200.0);
@@ -761,47 +422,25 @@ fn quantified_or_alternatives_across_costing_needs_and_availability() {
 
     // Availability: 0g garlic on hand, 500g ginger on hand vs 400g ginger alternate need -> Ok via option_index 1!
     {
+        let need = |grams| WAvailabilityNeed {
+            amount: amt(grams, "g"),
+            ..Default::default()
+        };
         let avail = evaluate_availability(WAvailabilityInput {
             groups: vec![WAvailabilityGroup {
                 key: "garlic".to_string(),
-                usually_on_hand: false,
-                needs: vec![WAvailabilityNeed {
-                    amount: amt(200.0, "g"),
-                    line_index: 0,
-                    optional: false,
-                    usage: None,
-                    density_qualifier: None,
-                    co_product_part: None,
-                }],
-                products: vec![],
+                needs: vec![need(200.0)],
                 alternates: vec![WAvailabilityAlternate {
                     ingredient_id: "ginger".to_string(),
                     option_index: 1,
-                    usually_on_hand: false,
                     products: vec![WAvailabilityProduct {
-                        product: WProductInput {
-                            name: None,
-                            package_form: None,
-                            formulation_id: None,
-                            id: "p-ginger".to_string(),
-                            price: None,
-                            unit_mappings: vec![],
-                            food: None,
-                        },
+                        product: product("p-ginger", None, vec![]),
                         on_hand: vec![amt(500.0, "g")],
                     }],
-                    needs: Some(vec![WAvailabilityNeed {
-                        amount: amt(400.0, "g"),
-                        line_index: 0,
-                        optional: false,
-                        usage: None,
-                        density_qualifier: None,
-                        co_product_part: None,
-                    }]),
-                    need_indices: None,
+                    needs: Some(vec![need(400.0)]),
+                    ..Default::default()
                 }],
-                pinned: false,
-                stock_scope: None,
+                ..Default::default()
             }],
         });
         let g = &avail.groups[0];
@@ -817,80 +456,28 @@ fn quantified_or_alternatives_across_costing_needs_and_availability() {
 fn out_of_bounds_option_index_fallback_and_cycle_safety() {
     // Recipe A -> Recipe B (with Option 1 = Recipe A creating a cycle if chosen).
     // Also tests out-of-bounds option_index = 99 falling back cleanly to Option 0.
-    let mut decisions: WRecipeDecisions = BTreeMap::new();
-    decisions.insert(
-        "r-oob".to_string(),
-        WRecipeLineDecision {
-            option_index: Some(99),
-            ..Default::default()
-        },
+    let recipe_a = recipe(
+        "rec-a",
+        Some(amt(100.0, "g")),
+        vec![ing("r-oob", "flour", 100.0), sub("r-b", "rec-b", 100.0)],
     );
-    decisions.insert(
-        "r-b/r-cycle".to_string(),
-        WRecipeLineDecision {
-            option_index: Some(1),
-            ..Default::default()
-        },
-    );
-
-    let recipe_a = WNeedsRecipe {
-        id: "rec-a".to_string(),
-        name: "A".to_string(),
-        recipe_yield: Some(amt(100.0, "g")),
-        rows: vec![
-            WNeedsRow {
-                id: "r-oob".to_string(),
-                kind: WRowKind::Ingredient,
-                target_id: "flour".to_string(),
-                name: "flour".to_string(),
-                amounts: vec![amt(100.0, "g")],
-                ..Default::default()
-            },
-            WNeedsRow {
-                id: "r-b".to_string(),
-                kind: WRowKind::Recipe,
-                target_id: "rec-b".to_string(),
-                name: "B".to_string(),
-                amounts: vec![amt(100.0, "g")],
-                ..Default::default()
-            },
-        ],
-        ..Default::default()
-    };
-    let recipe_b = WNeedsRecipe {
-        id: "rec-b".to_string(),
-        name: "B".to_string(),
-        recipe_yield: Some(amt(100.0, "g")),
-        rows: vec![WNeedsRow {
-            id: "r-cycle".to_string(),
-            kind: WRowKind::Ingredient,
-            target_id: "salt".to_string(),
-            name: "salt".to_string(),
-            amounts: vec![amt(10.0, "g")],
+    let recipe_b = recipe(
+        "rec-b",
+        Some(amt(100.0, "g")),
+        vec![WRecipeRow {
             options: vec![WLineOption {
                 kind: WRowKind::Recipe,
-                target_id: "rec-a".to_string(),
-                name: "A".to_string(),
-                amounts: vec![amt(50.0, "g")],
-                quantity: None,
-                modifier: None,
-                density_qualifier: None,
+                ..option("rec-a", "A", vec![amt(50.0, "g")])
             }],
-            ..Default::default()
+            ..ing("r-cycle", "salt", 10.0)
         }],
-        ..Default::default()
-    };
+    );
 
-    let needs_res = expand_recipe_needs_impl(&WNeedsInput {
-        lines: vec![WNeedsLine {
-            recipe_id: "rec-a".to_string(),
-            scale: 1.0,
-            line_index: 0,
-            decisions,
-        }],
-        recipes: vec![recipe_a, recipe_b],
-    })
-    .expect("cycle terminates cleanly");
+    let needs_res = needs(
+        vec![recipe_a, recipe_b],
+        1.0,
+        vec![decide([("r-oob", pick(99)), ("r-b/r-cycle", pick(1))])],
+    );
 
     // Out-of-bounds option_index 99 fell back to Option 0 (flour).
     assert_eq!(needs_res.needs.len(), 1);
@@ -905,120 +492,57 @@ fn out_of_bounds_option_index_fallback_and_cycle_safety() {
 #[test]
 fn needs_decision_nodes_surface_authored_and_synthetic_recipe_defaults() {
     // Sub-recipe 1: homemade syrup with store-bought default `syrup-bottle`.
-    let syrup_recipe = WNeedsRecipe {
-        id: "rec-syrup".to_string(),
-        name: "Homemade Citrus Syrup".to_string(),
-        recipe_yield: Some(amt(450.0, "ml")),
+    let syrup_recipe = WRecipe {
         default_substitute_ingredient_id: Some("syrup-bottle".to_string()),
         default_substitute_ingredient_name: Some("commercial syrup".to_string()),
-        rows: vec![
-            WNeedsRow {
-                id: "r-sugar".to_string(),
-                kind: WRowKind::Ingredient,
-                target_id: "sugar".to_string(),
-                name: "sugar".to_string(),
-                amounts: vec![amt(250.0, "g")],
-                ..Default::default()
-            },
-            WNeedsRow {
-                id: "r-acid".to_string(),
-                kind: WRowKind::Ingredient,
-                target_id: "citric-acid".to_string(),
-                name: "citric acid".to_string(),
-                amounts: vec![amt(25.0, "g")],
-                ..Default::default()
-            },
-        ],
-        ..Default::default()
+        ..recipe(
+            "rec-syrup",
+            Some(amt(450.0, "ml")),
+            vec![
+                ing("r-sugar", "sugar", 250.0),
+                ing("r-acid", "citric-acid", 25.0),
+            ],
+        )
     };
 
     // Sub-recipe 2: homemade spice blend with store-bought default `blend-jar`,
     // NOT listed as an authored option on the parent line (synthetic default).
-    let blend_recipe = WNeedsRecipe {
-        id: "rec-blend".to_string(),
-        name: "Homemade Spice Blend".to_string(),
-        recipe_yield: Some(amt(100.0, "g")),
+    let blend_recipe = WRecipe {
         default_substitute_ingredient_id: Some("blend-jar".to_string()),
         default_substitute_ingredient_name: Some("jarred spice blend".to_string()),
-        rows: vec![WNeedsRow {
-            id: "r-seed".to_string(),
-            kind: WRowKind::Ingredient,
-            target_id: "whole-spice".to_string(),
-            name: "whole spice".to_string(),
-            amounts: vec![amt(100.0, "g")],
-            ..Default::default()
-        }],
-        ..Default::default()
+        ..recipe(
+            "rec-blend",
+            Some(amt(100.0, "g")),
+            vec![ing("r-seed", "whole-spice", 100.0)],
+        )
     };
 
-    let drink_recipe = WNeedsRecipe {
-        id: "rec-drink".to_string(),
-        name: "Citrus Drink".to_string(),
-        rows: vec![
-            WNeedsRow {
-                id: "r-syrup".to_string(),
-                kind: WRowKind::Recipe,
-                target_id: "rec-syrup".to_string(),
-                name: "Homemade Citrus Syrup".to_string(),
-                amounts: vec![amt(27.0, "ml")],
-                options: vec![WLineOption {
-                    kind: WRowKind::Ingredient,
-                    target_id: "syrup-bottle".to_string(),
-                    name: "commercial syrup".to_string(),
-                    amounts: vec![amt(40.0, "ml")],
-                    quantity: None,
-                    modifier: None,
-                    density_qualifier: None,
-                }],
-                ..Default::default()
+    let drink_recipe = recipe(
+        "rec-drink",
+        None,
+        vec![
+            WRecipeRow {
+                options: vec![option(
+                    "syrup-bottle",
+                    "commercial syrup",
+                    vec![amt(40.0, "ml")],
+                )],
+                ..sub_line("r-syrup", "rec-syrup", 27.0, "ml")
             },
-            WNeedsRow {
-                id: "r-blend".to_string(),
-                kind: WRowKind::Recipe,
-                target_id: "rec-blend".to_string(),
-                name: "Homemade Spice Blend".to_string(),
-                amounts: vec![amt(2.0, "g")],
-                ..Default::default()
-            },
+            sub("r-blend", "rec-blend", 2.0),
         ],
-        ..Default::default()
-    };
+    );
 
     // 1. Run both default (line 0) and explicit `option_index: 0` override (line 1)
     // in one expansion pass at scale 25.
-    let mut explicit = BTreeMap::new();
-    explicit.insert(
-        "r-syrup".to_string(),
-        WRecipeLineDecision {
-            option_index: Some(0),
-            ..Default::default()
-        },
-    );
-    explicit.insert(
-        "r-blend".to_string(),
-        WRecipeLineDecision {
-            option_index: Some(0),
-            ..Default::default()
-        },
-    );
-    let res = expand_recipe_needs_impl(&WNeedsInput {
-        lines: vec![
-            WNeedsLine {
-                recipe_id: "rec-drink".to_string(),
-                scale: 25.0,
-                line_index: 0,
-                decisions: BTreeMap::new(),
-            },
-            WNeedsLine {
-                recipe_id: "rec-drink".to_string(),
-                scale: 25.0,
-                line_index: 1,
-                decisions: explicit,
-            },
+    let res = needs(
+        vec![drink_recipe, syrup_recipe, blend_recipe],
+        25.0,
+        vec![
+            decide([]),
+            decide([("r-syrup", pick(0)), ("r-blend", pick(0))]),
         ],
-        recipes: vec![drink_recipe, syrup_recipe, blend_recipe],
-    })
-    .expect("expand succeeds");
+    );
 
     // Line 0 (no explicit decisions): both sub-recipes resolve via `recipe_default`.
     let syrup_need = res

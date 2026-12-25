@@ -19,14 +19,6 @@ package struct PendingLocalPhoto: Identifiable {
     package let entityID: String
     package let image: CGImage
     package var statusLabel: String
-
-    package init(id: String, entity: EntityKey, entityID: String, image: CGImage, statusLabel: String) {
-        self.id = id
-        self.entity = entity
-        self.entityID = entityID
-        self.image = image
-        self.statusLabel = statusLabel
-    }
 }
 
 package struct PresentedError: Identifiable {
@@ -296,11 +288,6 @@ package final class AppModel {
     package func addPendingLocalPhoto(_ photo: PendingLocalPhoto) {
         pendingLocalPhotos.removeAll { $0.id == photo.id }
         pendingLocalPhotos.append(photo)
-    }
-
-    package func updatePendingLocalPhoto(id: String, statusLabel: String) {
-        guard let index = pendingLocalPhotos.firstIndex(where: { $0.id == id }) else { return }
-        pendingLocalPhotos[index].statusLabel = statusLabel
     }
 
     package func removePendingLocalPhoto(id: String) {

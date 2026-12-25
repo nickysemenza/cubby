@@ -1,43 +1,12 @@
+pub type Amount = recipebridge::WAmount;
 /// Mirrors `recipebridge::WAmount` (`unit`, `value`, `upper_value`) at the
 /// UniFFI boundary, both ways: parsed amounts come out as it and
 /// `scale_amount` takes it back in.
-#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+#[uniffi::remote(Record)]
 pub struct Amount {
     pub unit: String,
     pub value: f64,
     pub upper_value: Option<f64>,
-}
-
-impl From<recipebridge::WAmount> for Amount {
-    fn from(amount: recipebridge::WAmount) -> Self {
-        // Exhaustive destructure (no `..`): a field added to `WAmount` fails this
-        // to compile instead of silently being dropped from the FFI boundary.
-        let recipebridge::WAmount {
-            unit,
-            value,
-            upper_value,
-        } = amount;
-        Self {
-            unit,
-            value,
-            upper_value,
-        }
-    }
-}
-
-impl From<Amount> for recipebridge::WAmount {
-    fn from(amount: Amount) -> Self {
-        let Amount {
-            unit,
-            value,
-            upper_value,
-        } = amount;
-        Self {
-            unit,
-            value,
-            upper_value,
-        }
-    }
 }
 
 /// A reduced projection of `recipebridge::WIngredient`: `usage` and
@@ -59,11 +28,7 @@ impl ParsedIngredient {
         let name = ingredient.primary_name().to_string();
         Self {
             name,
-            amounts: ingredient
-                .effective_amounts
-                .into_iter()
-                .map(Amount::from)
-                .collect(),
+            amounts: ingredient.effective_amounts,
             modifier: ingredient.modifier,
             optional: ingredient.optional,
             display,
@@ -84,9 +49,7 @@ impl From<recipebridge::WRichItem> for RichTextChunk {
         match item {
             recipebridge::WRichItem::Text(text) => Self::Text { text },
             recipebridge::WRichItem::Ing(name) => Self::Ingredient { name },
-            recipebridge::WRichItem::Measure(amounts) => Self::Measure {
-                amounts: amounts.into_iter().map(Amount::from).collect(),
-            },
+            recipebridge::WRichItem::Measure(amounts) => Self::Measure { amounts },
         }
     }
 }
@@ -125,7 +88,7 @@ pub fn parse_quantity(input: String) -> Option<f64> {
 /// or `None` when not a valid measurement.
 #[uniffi::export]
 pub fn parse_amount(input: String) -> Option<Amount> {
-    recipebridge::parse_amount(&input).ok().map(Amount::from)
+    recipebridge::parse_amount(&input).ok()
 }
 
 /// Parse instruction rich text highlighting referenced ingredients and inline measures.

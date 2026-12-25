@@ -311,16 +311,9 @@ public enum FieldEnvelopePresentation {
 }
 
 extension FieldEnvelopePresentation {
-    public static let waitingLabel = "Waiting for Cubby"
     public static let staleLabel = "out of date"
     public static let resetLabel = "Let Cubby decide"
     public static let vetoLabel = "Wrong, clear it"
-    public static let releasedLabel = "Cubby decides this"
-    public static let unknownCallNote =
-        "The request was sent and its outcome is unknown. Authorize a priced retry in Work Overview."
-    public static let decidedNote = "Recorded. Cubby reworks this next; the stage shows its progress."
-    public static let noGapLabel = "Nothing is waiting on this."
-    public static let emptyMachineryLabel = "Cubby has recorded no work on this yet."
 
     public static func dataQualityLabel(_ status: String) -> String {
         switch status {
@@ -345,130 +338,7 @@ extension FieldEnvelopePresentation {
         }
     }
 
-    public static func actorLabel(_ actor: String) -> String {
-        switch actor {
-        case "you": "you"
-        case "cubby": "Cubby"
-        case "agent": "an agent"
-        case "time": "time"
-        default: actor.hasPrefix("source:") ? String(actor.dropFirst(7)) : "Unsupported actor: \(actor)"
-        }
-    }
-
-    /// A record held for a member's decision.
-    public static let memberHoldLabel = "Your call"
-
-    /// A list row's machinery in one line. A record waiting on evidence says what it waits for and
-    /// a record held for a member says it is their call, in place of the stage's own name.
-    /// The whole gap reads; the row's own line limit truncates it with an ellipsis rather than a
-    /// word cap that cut "Cubby's answer to the open question" into "Cubby's answer to the open".
-    public static func listLine(_ read: MachineryListFields) -> String {
-        let gap = read.firstGap
-        switch read.stage {
-        case .waiting:
-            if let gap {
-                return "Waiting for " + sourced(gap, actor: read.nextActor)
-            }
-        case .needsYou where read.nextActor == nil || read.nextActor == "you":
-            return [memberHoldLabel, gap].compactMap { $0 }.joined(separator: " · ")
-        default:
-            break
-        }
-        let actor = read.nextActor.map { actorLabel($0) }
-        return [stageLabel(read.stage.rawValue), actor, gap].compactMap { $0 }.joined(separator: " · ")
-    }
-
-    /// "<input> from <actor>", unless the input already names the actor: "Cubby's answer", not
-    /// "Cubby's answer from Cubby".
-    static func sourced(_ input: String, actor: String?) -> String {
-        guard let actor else { return input }
-        let label = actorLabel(actor)
-        let words = Set(input.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }))
-        if let name = label.lowercased().split(separator: " ").last, words.contains(name) {
-            return input
-        }
-        return "\(input) from \(label)"
-    }
-
-    public static func rowStatusLabel(_ status: String) -> String {
-        switch status {
-        case "used": "Used"
-        case "skipped": "Skipped"
-        case "gap": "Gap"
-        case "blocked": "Blocked"
-        case "failed": "Failed"
-        default: "Unsupported status: \(status)"
-        }
-    }
-
-    public static func inputKindLabel(_ kind: String) -> String {
-        switch kind {
-        case "evidence": "Evidence"
-        case "answer": "Answer"
-        case "decision": "Decision"
-        case "default": "Default"
-        default: "Unsupported input: \(kind)"
-        }
-    }
-
-    public static func decisionKindLabel(_ kind: String) -> String {
-        switch kind {
-        case "set": "Set"
-        case "none": "Set to none"
-        case "release": "Released"
-        case "veto": "Vetoed"
-        case "same": "Same record"
-        case "distinct": "Different records"
-        case "reject": "Rejected"
-        default: "Unsupported decision: \(kind)"
-        }
-    }
-
-    public static func decisionChannelLabel(_ channel: String) -> String {
-        switch channel {
-        case "assignment": "Assignment"
-        case "veto": "Veto"
-        case "identity": "Identity"
-        case "rejection": "Rejection"
-        default: "Unsupported channel: \(channel)"
-        }
-    }
-
-    public static func costLabel(_ micros: Int) -> String {
-        ValueFormat.machineryCost(micros: Int64(micros))
-    }
-
-    public static func etaLabel(_ formatted: String?) -> String {
-        formatted.map { "expected by \($0)" } ?? "ETA unknown"
-    }
-    public static func attemptsLabel(n: Int, max: Int, nextAt: String?) -> String {
-        let base = "Attempt \(n) of \(max)"
-        return nextAt.map { "\(base) · next try \($0)" } ?? base
-    }
-    public static func coverageLabel(shown: Int, total: Int) -> String? {
-        total > shown ? "Showing \(shown) of \(total)" : nil
-    }
-    public static func resetPendingNote(_ n: Int) -> String? {
-        n == 0 ? nil : "after \(plural(n, "more answer", "more answers"))"
-    }
-    public static func absorbedRecordNotice(_ code: String) -> String {
-        "\(code) was merged into this record."
-    }
-    public static func columnLabel(_ column: String) -> String {
-        switch column {
-        case "stage": "Stage"
-        case "actor": "Actor"
-        case "gap": "Gap"
-        case "attempts": "Attempts"
-        case "cost": "Work cost"
-        case "eta": "ETA"
-        default: "Unsupported column: \(column)"
-        }
-    }
     public static func instant(_ date: Date, timeZone: TimeZone = HouseholdDay.timeZone) -> String {
         DatePresentation.format(date, as: .monthDayTime, timeZone: timeZone)
-    }
-    private static func plural(_ n: Int, _ one: String, _ many: String) -> String {
-        "\(n) \(n == 1 ? one : many)"
     }
 }

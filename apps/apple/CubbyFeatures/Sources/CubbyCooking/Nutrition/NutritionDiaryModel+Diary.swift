@@ -27,11 +27,6 @@ extension NutritionDiaryModel {
         }
     }
 
-    var weekDays: [String] {
-        guard let weekStart = weekStart ?? DiaryWeekMath.weekStart(for: day) else { return [] }
-        return DiaryWeekMath.days(from: weekStart)
-    }
-
     func weekDay(_ date: String) -> DiaryWeekDaySummary? {
         guard activePersonID == weekPersonID else { return nil }
         return week.first(where: { $0.date == date })

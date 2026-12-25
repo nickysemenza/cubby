@@ -480,13 +480,10 @@ mod tests {
 
     fn product(id: &str, mappings: Vec<WUnitMapping>, price: Option<f64>) -> WProductInput {
         WProductInput {
-            name: None,
-            package_form: None,
-            formulation_id: None,
             id: id.to_string(),
             price,
             unit_mappings: mappings,
-            food: None,
+            ..Default::default()
         }
     }
 

@@ -18,10 +18,6 @@ package enum NutritionEntryState: String, Hashable, Sendable, CaseIterable {
         }
     }
 
-    package var countsAsConsumed: Bool {
-        self == .logged || self == .assumed
-    }
-
     package var countsAsProjected: Bool {
         self != .skipped
     }
@@ -128,19 +124,6 @@ package struct NutritionBudgetTarget: Codable, Hashable, Sendable {
     package var carbs: Double
     package var fat: Double
     package var fiber: Double?
-    package init(
-        calories: Double,
-        protein: Double,
-        carbs: Double,
-        fat: Double,
-        fiber: Double? = nil
-    ) {
-        self.calories = calories
-        self.protein = protein
-        self.carbs = carbs
-        self.fat = fat
-        self.fiber = fiber
-    }
 }
 
 /// The nutrients the diary budgets, each with its own unit, target and reading of success.

@@ -231,16 +231,6 @@ public enum PhotoEvidenceScorer {
         public let classifierConfidence: Double?
         public let meetsMinimumScore: Bool
         public let minimumScore: Double
-
-        public init(
-            classifierIdentifier: String?, classifierConfidence: Double?, meetsMinimumScore: Bool,
-            minimumScore: Double
-        ) {
-            self.classifierIdentifier = classifierIdentifier
-            self.classifierConfidence = classifierConfidence
-            self.meetsMinimumScore = meetsMinimumScore
-            self.minimumScore = minimumScore
-        }
     }
 
     /// The best of `analysis`'s classifications whose identifier *is* one of `policy`'s labels
@@ -307,11 +297,6 @@ public enum PhotoEvidenceScorer {
     /// is read for display.
     public static func candidateFieldValues(_ row: EntityRow, policy: PhotoRoutingPolicy?) -> [String] {
         policy?.candidateFields.compactMap { row.raw.recordValue($0)?.stringValue } ?? []
-    }
-
-    /// Title plus the policy's declared candidate fields, space-joined.
-    public static func searchableText(_ row: EntityRow, policy: PhotoRoutingPolicy?) -> String {
-        ([row.title] + candidateFieldValues(row, policy: policy)).joined(separator: " ")
     }
 
     /// Title, aliases and non-secondary candidate fields: the text a label would print.

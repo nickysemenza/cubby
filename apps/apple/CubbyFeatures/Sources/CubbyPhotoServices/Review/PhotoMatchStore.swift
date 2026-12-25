@@ -177,10 +177,6 @@ package final class PhotoMatchStore {
             .flatMap { directOwnersByImageID[$0.id.rawValue] ?? [] }
     }
 
-    package func directOwnerShortcodes(for imageID: ImageCode) -> [String] {
-        directOwnersByImageID[imageID.rawValue] ?? []
-    }
-
     /// Installs record names (shortcode → name) for owner labels and suggestion hints, and
     /// republishes the cells already on screen. Names never change match state.
     package func setOwnerDisplayNames(_ names: [String: String]) {

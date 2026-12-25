@@ -177,50 +177,21 @@ struct AuthFlowTests {
         #expect(capturedOrigin.withLock { $0 } == "cubby-mobile://")
     }
 
-    @Test func signInWithoutTokenHeaderThrowsAndStoresNothing() async throws {
+    /// 200 without the token header, then each rejected status. None stores a credential.
+    @Test(arguments: [
+        (200, AuthError.missingToken), (401, .invalidCredentials), (403, .originRejected),
+        (429, .rateLimited),
+    ])
+    func signInFailureThrowsAndStoresNothing(status: Int, error: AuthError) async throws {
         defer { resetHandlerAfterTest() }
         AuthStub.handler.withLock { handler in
-            handler = { _ in (200, [:], Data("{}".utf8)) }
+            handler = { _ in (status, [:], Data("{}".utf8)) }
         }
         let (flow, credentials) = try makeFlow()
-        await #expect(throws: AuthError.missingToken) {
+        await #expect(throws: error) {
             _ = try await flow.signIn(email: "nicky@example.com", password: "hunter2")
         }
         #expect(await credentials.current() == nil)
-    }
-
-    @Test func signInWithBadCredentialsThrowsInvalidCredentials() async throws {
-        defer { resetHandlerAfterTest() }
-        AuthStub.handler.withLock { handler in
-            handler = { _ in (401, [:], Data("{}".utf8)) }
-        }
-        let (flow, credentials) = try makeFlow()
-        await #expect(throws: AuthError.invalidCredentials) {
-            _ = try await flow.signIn(email: "nicky@example.com", password: "wrong")
-        }
-        #expect(await credentials.current() == nil)
-    }
-
-    @Test func signInRejectedOriginThrowsOriginRejected() async throws {
-        defer { resetHandlerAfterTest() }
-        AuthStub.handler.withLock { handler in
-            handler = { _ in (403, [:], Data("{}".utf8)) }
-        }
-        let (flow, _) = try makeFlow()
-        await #expect(throws: AuthError.originRejected) {
-            _ = try await flow.signIn(email: "nicky@example.com", password: "hunter2")
-        }
-    }
-
-    @Test func signInRateLimitedThrowsRateLimited() async throws {
-        defer { resetHandlerAfterTest() }
-        AuthStub.handler.withLock { handler in
-            handler = { _ in (429, [:], Data("{}".utf8)) }
-        }
-        let (flow, _) = try makeFlow()
-        await #expect(throws: AuthError.rateLimited) {
-            _ = try await flow.signIn(email: "nicky@example.com", password: "hunter2")
-        }
     }
 
     @Test(arguments: [AppleAppIdentity.production, .development])

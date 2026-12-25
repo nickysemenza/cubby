@@ -260,18 +260,6 @@ package actor PhotoLibraryIO {
             options: options)
     }
 
-    /// Month-wide preheat at the hash-source size, kept for the current grid until it adopts
-    /// `updatePreheatWindow`.
-    package func startCaching(_ assets: [PHAsset]) {
-        manager.startCachingImages(
-            for: assets, targetSize: Self.hashTargetSize, contentMode: .aspectFit, options: nil)
-    }
-
-    package func stopCaching(_ assets: [PHAsset]) {
-        manager.stopCachingImages(
-            for: assets, targetSize: Self.hashTargetSize, contentMode: .aspectFit, options: nil)
-    }
-
     // MARK: - Request plumbing
 
     nonisolated private static func decode(_ image: PhotoKitImage?) -> CGImage? {

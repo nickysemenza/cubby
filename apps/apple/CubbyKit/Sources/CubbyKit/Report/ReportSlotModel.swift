@@ -74,12 +74,6 @@ public struct CookbookChunkResult: Sendable, Equatable {
     public let done: Int
     public let failureText: String?
     public let next: Int?
-
-    public init(done: Int, failureText: String?, next: Int?) {
-        self.done = done
-        self.failureText = failureText
-        self.next = next
-    }
 }
 
 /// What happened when a report action ran.

@@ -5,8 +5,6 @@ public struct LenientISO8601DateTranscoder: Sendable {
     private let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
     private let plain = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
 
-    public init() {}
-
     public func encode(_ date: Date) throws -> String {
         // FormatStyle truncates floating-point fractions, changing some revision timestamps by 1ms.
         Self.formatter.string(from: date)

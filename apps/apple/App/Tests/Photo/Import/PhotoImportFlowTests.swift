@@ -344,7 +344,6 @@ struct PhotoImportFlowTests {
         manifest.stageCreate(option: option, source: plantingB, body: [:])
 
         #expect(manifest.groups.count == 2)
-        #expect(manifest.commitButtonTitle.contains("2"))
     }
 
     @Test func stageCreateMergesTheSameSourceRecordOnTheSameDayIntoOneDraft() throws {
@@ -676,7 +675,6 @@ struct PhotoImportFlowTests {
 
         #expect(manifest.groups.first?.title == "Synthetic Gray Crew Shirt")
         #expect(manifest.groups.first?.evidence == "New Product")
-        #expect(manifest.commitButtonTitle == "Add 1 photo + Product")
     }
 
     @Test func aSharedVisionSuggestionTakesSelectedPhotosStraightToTheirSourceType() {

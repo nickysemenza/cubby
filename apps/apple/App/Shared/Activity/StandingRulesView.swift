@@ -72,8 +72,6 @@ final class StandingRulesModel {
         }
     }
 
-    func clearActionError() { actionError = nil }
-
     private func mutate(
         _ rule: StandingRuleRecord, context: String,
         _ change: (CubbyClient) async throws -> StandingRuleRecord

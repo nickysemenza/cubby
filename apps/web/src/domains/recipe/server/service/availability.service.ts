@@ -6,7 +6,7 @@ import type {
   WAvailabilityProduct,
   WDerivedNeedItem,
   WDisplayUnit,
-  WNeedsRecipe,
+  WNeedsInput,
   WQuantityPresentation,
 } from "@cubby/recipebridge";
 import type {
@@ -51,8 +51,8 @@ import {
 } from "~/domains/recipe/server/repo/crud";
 import {
   fromWAmount,
+  recipeWasmInput,
   toWAmount,
-  toWLineOption,
   toWProductInput,
 } from "~/lib/recipe-costing";
 import {
@@ -456,47 +456,11 @@ const recipeIngredientAvailabilityForGroup = (
   };
 };
 
-const toWNeedsRecipe = (recipe: CostingRecipeGraph): WNeedsRecipe => ({
-  id: recipe.id,
+const toWNeedsRecipe = (
+  recipe: CostingRecipeGraph,
+): WNeedsInput["recipes"][number] => ({
+  ...recipeWasmInput(recipe, getRecipeIngredientName),
   name: recipe.name,
-  recipe_yield: recipe.yield ? toWAmount(recipe.yield) : null,
-  ...(recipe.yield?.equivalents && recipe.yield.equivalents.length > 0
-    ? { recipe_yield_equivalents: recipe.yield.equivalents.map(toWAmount) }
-    : {}),
-  ...(recipe.defaultSubstituteIngredientId
-    ? {
-        default_substitute_ingredient_id: recipe.defaultSubstituteIngredientId,
-      }
-    : {}),
-  ...(recipe.defaultSubstituteIngredientName
-    ? {
-        default_substitute_ingredient_name:
-          recipe.defaultSubstituteIngredientName,
-      }
-    : {}),
-  rows: recipe.sections.flatMap((section) =>
-    section.ingredients.map((si) => {
-      const options = (si.options ?? []).map(toWLineOption);
-      return {
-        id: si.id,
-        kind:
-          si.type === "recipe" ? ("recipe" as const) : ("ingredient" as const),
-        target_id: si.type === "recipe" ? si.recipe.id : si.ingredient.id,
-        name: getRecipeIngredientName(si),
-        amounts: si.amounts.map(toWAmount),
-        ...(si.quantity ? { quantity: si.quantity } : {}),
-        ...(si.modifier != null ? { modifier: si.modifier } : {}),
-        ...(si.rawLine != null ? { raw_line: si.rawLine } : {}),
-        ...(section.name != null ? { section_name: section.name } : {}),
-        optional: si.optional ?? false,
-        ...(si.usage ? { usage: si.usage } : {}),
-        ...(si.densityQualifier
-          ? { density_qualifier: si.densityQualifier }
-          : {}),
-        ...(options.length > 0 ? { options } : {}),
-      };
-    }),
-  ),
 });
 
 const toVia = (via: { recipe_id: string; name: string }[]): NeedVia[] =>

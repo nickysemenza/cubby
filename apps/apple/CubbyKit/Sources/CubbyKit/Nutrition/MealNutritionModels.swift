@@ -148,10 +148,6 @@ extension MealNutritionPerson {
     public var hasPlannedEntries: Bool {
         foods.contains { $0.intakeState == .planned }
     }
-
-    public var hasSkippedEntries: Bool {
-        foods.contains { $0.intakeState == .skipped }
-    }
 }
 
 extension MealNutritionOut {

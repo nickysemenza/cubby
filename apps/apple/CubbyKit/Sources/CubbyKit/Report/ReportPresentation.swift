@@ -16,10 +16,6 @@ public struct ReportPresentation: Hashable, Sendable {
     public struct Ref: Hashable, Sendable {
         public let entity: String
         public let id: String
-        public init(entity: String, id: String) {
-            self.entity = entity
-            self.id = id
-        }
     }
 
     public struct Figure: Hashable, Sendable, Identifiable {

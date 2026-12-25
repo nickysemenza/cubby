@@ -142,7 +142,6 @@ struct PhotoSuggestionEngineTests {
         manifest.markCommitted(PhotoImportCommitResult(committedClientIDs: [first.id]))
         #expect(manifest.isLocked(first.id))
         #expect(manifest.pendingPhotoIDs == [second.id])
-        #expect(manifest.committedDestinations.map(\.title) == ["First choice"])
 
         manifest.selectedIDs = [first.id, second.id]
         manifest.moveSelected(to: product, row: row("PRD-0002", "Second choice"))

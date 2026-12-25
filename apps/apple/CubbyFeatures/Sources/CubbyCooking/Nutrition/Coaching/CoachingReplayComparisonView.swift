@@ -14,20 +14,6 @@ package struct CoachingReplayComparisonView: View {
     package let recomputeError: String?
     package let onRecompute: @MainActor () async -> Void
 
-    package init(
-        overview: CoachingOverviewOut,
-        isRecomputing: Bool,
-        recomputeNotice: String?,
-        recomputeError: String?,
-        onRecompute: @escaping @MainActor () async -> Void
-    ) {
-        self.overview = overview
-        self.isRecomputing = isRecomputing
-        self.recomputeNotice = recomputeNotice
-        self.recomputeError = recomputeError
-        self.onRecompute = onRecompute
-    }
-
     package var body: some View {
         List {
             if let readiness = overview.readiness {

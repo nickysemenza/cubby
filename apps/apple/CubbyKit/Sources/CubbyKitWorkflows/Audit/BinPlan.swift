@@ -8,13 +8,6 @@ public struct AdoptableBin: Sendable, Hashable, Identifiable {
     public let type: String?
     /// Where it sits now: the sentence the review row reads out.
     public let currentParentName: String
-
-    public init(id: LocationCode, name: String, type: String?, currentParentName: String) {
-        self.id = id
-        self.name = name
-        self.type = type
-        self.currentParentName = currentParentName
-    }
 }
 
 public enum BinVerdict: Sendable, Hashable {

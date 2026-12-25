@@ -134,15 +134,6 @@ private struct GeneratedMealEstimate {
 }
 
 enum FoodEstimateEngine {
-    static var isTextEstimationAvailable: Bool {
-        SystemLanguageModel.default.availability == .available
-    }
-
-    static var isPhotoEstimationAvailable: Bool {
-        let model = SystemLanguageModel.default
-        return model.availability == .available && model.capabilities.contains(.vision)
-    }
-
     static var photoUnavailableReason: String? {
         let model = SystemLanguageModel.default
         if case .unavailable(let reason) = model.availability {

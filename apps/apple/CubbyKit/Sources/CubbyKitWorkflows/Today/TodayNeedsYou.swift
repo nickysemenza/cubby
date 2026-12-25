@@ -77,13 +77,6 @@ public struct NeedsYouAction: Identifiable, Hashable, Sendable {
     public let label: String
     /// True when answering also stands as a rule for future records.
     public let standing: Bool
-
-    public init(id: String, kind: Kind, label: String, standing: Bool) {
-        self.id = id
-        self.kind = kind
-        self.label = label
-        self.standing = standing
-    }
 }
 
 /// Uniform reads over the `NeedsYouQuestion` discriminated union (ADR 0036).
@@ -198,11 +191,6 @@ extension NeedsYouQuestionWire {
     /// What looked wrong in the world, on a `world_anomaly` alert.
     public var anomaly: NeedsYouAnomaly? { common?.anomaly }
 
-    public var isWorldAnomaly: Bool {
-        if case .worldAnomaly = self { return true }
-        return false
-    }
-
     public var isDuplicateOrConflict: Bool {
         if case .duplicateOrConflict = self { return true }
         return false
@@ -267,16 +255,6 @@ extension NeedsYouQuestionWire {
 extension NeedsYouListResponse {
     /// Open alerts: the only count a badge may show. Missing facts stay quiet.
     public var badgeCount: Int { alertCount }
-
-    /// Cluster summaries in the alert band, in server order.
-    public var alertGroups: [NeedsYouListResponseGroupsItem] {
-        groups.filter { $0.urgency == .alert }
-    }
-
-    /// Cluster summaries in the quiet missing-fact band (and any band this build does not know).
-    public var missingFactGroups: [NeedsYouListResponseGroupsItem] {
-        groups.filter { $0.urgency != .alert }
-    }
 }
 
 extension NeedsYouListResponseGroupsItem {

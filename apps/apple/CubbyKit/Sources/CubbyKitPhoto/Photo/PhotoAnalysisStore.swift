@@ -131,18 +131,6 @@ public struct PhotoAnalysisStorageSummary: Sendable, Equatable {
     public let hashedCount: Int
     public let classifiedCount: Int
     public let syncedSightingCount: Int
-
-    public init(
-        url: URL?, bytesOnDisk: Int64, rowCount: Int, hashedCount: Int, classifiedCount: Int,
-        syncedSightingCount: Int
-    ) {
-        self.url = url
-        self.bytesOnDisk = bytesOnDisk
-        self.rowCount = rowCount
-        self.hashedCount = hashedCount
-        self.classifiedCount = classifiedCount
-        self.syncedSightingCount = syncedSightingCount
-    }
 }
 
 /// A small, actor-isolated SQLite cache for perceptual hashes and local classifications.

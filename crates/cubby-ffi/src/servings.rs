@@ -14,9 +14,8 @@ pub fn recipe_serving_bounds(
         inherited,
         declared_min,
         declared_max,
-        WAmounts(yields.into_iter().map(Into::into).collect()),
+        WAmounts(yields),
     )
-    .map(Into::into)
 }
 
 #[derive(uniffi::Record)]
@@ -43,8 +42,8 @@ pub fn product_serving_grams(
         unit_mappings: edges
             .into_iter()
             .map(|edge| WUnitMapping {
-                a: edge.a.into(),
-                b: edge.b.into(),
+                a: edge.a,
+                b: edge.b,
                 source: None,
                 source_metadata: None,
             })

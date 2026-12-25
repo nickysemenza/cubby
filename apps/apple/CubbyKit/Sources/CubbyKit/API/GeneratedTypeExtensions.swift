@@ -45,9 +45,8 @@ extension EntityRef: Identifiable {
     }
 }
 
-extension EntityGraphNode: Identifiable {
+extension EntityGraphNode {
     public var reference: EntityRef { EntityRef(entityKind: entityKind, entityId: entityId) }
-    public var id: String { reference.stableKey }
     public var imageURL: URL? { image.flatMap { URL(string: $0.url) } }
 }
 
@@ -63,17 +62,6 @@ extension DetailActivityEvent {
     public var imageURL: URL? {
         image.flatMap { URL(string: $0.representations?.preferred ?? $0.url) }
     }
-}
-
-extension EntityGraphBranch: Identifiable {
-    public var id: String { "\(root.stableKey)|\(relationshipKey)" }
-}
-
-extension EntityGraphPath: Identifiable {
-    public var id: String {
-        "\(nodeRefs.map(\.stableKey).joined(separator: ">"))|\(edgeIds.joined(separator: ">"))"
-    }
-    public var destination: EntityRef? { nodeRefs.last }
 }
 
 // MARK: - Scanning
@@ -260,16 +248,5 @@ extension FinanceCategoryApplyInput {
         if let field { body["field"] = .string(field) }
         for (key, value) in values { body[key] = .string(value) }
         self = try JSONValue.object(body).decoded()
-    }
-}
-
-extension FinanceCategoryApplyOut {
-    func reviewedValue(_ key: String) -> String? {
-        switch key {
-        case "spendingCategoryId": spendingCategoryId
-        case "defaultSpendingCategoryId": defaultSpendingCategoryId
-        case "spendingProfile": spendingProfile?.rawValue
-        default: nil
-        }
     }
 }

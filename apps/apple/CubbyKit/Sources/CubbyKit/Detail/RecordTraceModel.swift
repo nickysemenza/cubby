@@ -26,26 +26,6 @@ public struct RecordTraceLinkedItem: Sendable, Hashable, Identifiable {
         guard let entity, !isCurrentRecord, !shortcode.isEmpty else { return false }
         return entity.nativeActions.contains(.get)
     }
-
-    public init(
-        id: String,
-        role: Role,
-        entity: EntityKey?,
-        entityRaw: String,
-        shortcode: String,
-        rawTitle: String?,
-        displayLabel: String,
-        isCurrentRecord: Bool
-    ) {
-        self.id = id
-        self.role = role
-        self.entity = entity
-        self.entityRaw = entityRaw
-        self.shortcode = shortcode
-        self.rawTitle = rawTitle
-        self.displayLabel = displayLabel
-        self.isCurrentRecord = isCurrentRecord
-    }
 }
 
 /// One presented step in a record's provenance trace, oldest first.
@@ -93,38 +73,6 @@ public struct RecordTraceStep: Sendable, Hashable, Identifiable {
 
     public var metadataLine: String? {
         metadataParts.isEmpty ? nil : metadataParts.joined(separator: " · ")
-    }
-
-    public init(
-        id: String,
-        key: String,
-        stepNumber: Int,
-        kind: RecordTraceHopsItemKind,
-        label: String,
-        at: Date?,
-        actor: String?,
-        clientName: String?,
-        routeLabel: String?,
-        reason: String?,
-        isInferred: Bool,
-        incomingConnector: Connector,
-        record: RecordTraceLinkedItem?,
-        run: RecordTraceLinkedItem?
-    ) {
-        self.id = id
-        self.key = key
-        self.stepNumber = stepNumber
-        self.kind = kind
-        self.label = label
-        self.at = at
-        self.actor = actor
-        self.clientName = clientName
-        self.routeLabel = routeLabel
-        self.reason = reason
-        self.isInferred = isInferred
-        self.incomingConnector = incomingConnector
-        self.record = record
-        self.run = run
     }
 }
 
@@ -434,10 +382,6 @@ public final class RecordTraceModel {
     /// or for entities outside `tracedEntities`.
     public var isVisible: Bool {
         Self.isTraced(subject.entity) && (!hasLoaded || errorMessage != nil || !steps.isEmpty)
-    }
-
-    public var hasInferredStep: Bool {
-        steps.contains(where: \.isInferred)
     }
 
     public init(subject: EntityRef, client: CubbyClient) {

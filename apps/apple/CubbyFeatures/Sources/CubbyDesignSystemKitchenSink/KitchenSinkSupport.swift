@@ -36,11 +36,6 @@ nonisolated package struct KitchenSinkConfig: Hashable, Sendable {
     package var worstCase = false
     package var reduceMotion = false
 
-    package init(worstCase: Bool = false, reduceMotion: Bool = false) {
-        self.worstCase = worstCase
-        self.reduceMotion = reduceMotion
-    }
-
     package func pick<T>(_ normal: T, _ stress: T) -> T {
         worstCase ? stress : normal
     }

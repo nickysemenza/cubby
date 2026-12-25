@@ -150,15 +150,6 @@ public struct PhotoMatchVerdict: Codable, Sendable, Hashable, Equatable {
         }
     }
 
-    public init(confidence: Confidence, reason: Reason) {
-        self.confidence = confidence
-        self.reason = reason
-    }
-
-    /// Every distance above this is `.rejected` regardless of aspect ratio, which lets
-    /// `HashIndex.candidates(for:)` skip the verdict for the overwhelming majority of pairs.
-    public static let maxCandidateDistance = 6
-
     public static func evaluate(
         distance: Int, leftAspectRatio: Double?, rightAspectRatio: Double?
     ) -> Self {

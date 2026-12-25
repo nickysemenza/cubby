@@ -189,25 +189,6 @@ public final class GenericEntityEditModel {
         editedKeys.contains(key)
     }
 
-    /// A reviewed command saved one field independently of the editor's remaining draft.
-    /// Advance only its diff base; a newer local choice must remain dirty against that base.
-    /// The saved envelope's controls predate that write, so they are dropped rather than reused
-    /// as action authority until the record is read again.
-    public func acknowledgeSavedField(
-        _ key: String, value: JSONValue, reviewedDraftValue: JSONValue
-    ) {
-        guard case .update = mode, var saved = original?.objectValue else { return }
-        saved[key] = value
-        if var envelopes = saved["fields"]?.objectValue {
-            envelopes.removeValue(forKey: key)
-            if let readKey = descriptor.field(key)?.readKey { envelopes.removeValue(forKey: readKey) }
-            saved["fields"] = .object(envelopes)
-        }
-        original = .object(saved)
-        initialDraft[key] = value
-        if (draft[key] ?? .null) == reviewedDraftValue { draft[key] = value }
-    }
-
     /// The saved envelope while it still describes the draft. Resolver dependencies are not a
     /// complete editable-key roster, so any changed draft invalidates its result and controls.
     public func resolutionForEditor(_ field: FieldDescriptor) -> FieldEnvelope? {

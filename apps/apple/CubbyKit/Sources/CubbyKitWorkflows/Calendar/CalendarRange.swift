@@ -72,11 +72,6 @@ public struct GoogleCalendarList: Hashable, Sendable {
     public let sources: [GoogleCalendarSource]
     public let ownSourceIDs: Set<String>
 
-    public init(sources: [GoogleCalendarSource], ownSourceIDs: Set<String>) {
-        self.sources = sources
-        self.ownSourceIDs = ownSourceIDs
-    }
-
     /// What a calendar read depends on: which sources show, their metadata, and when each last imported.
     var readSignature: [String: String] {
         Dictionary(

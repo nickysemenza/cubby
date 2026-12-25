@@ -240,7 +240,6 @@ public actor PhotoStagingSession {
 
     public func stagedImage(for clientID: String) -> PhotoStagedImage? { staged[clientID] }
     public var stagedImages: [String: PhotoStagedImage] { staged }
-    public func isStaging(_ clientID: String) -> Bool { inFlight[clientID] != nil }
 
     /// Records an already staged image (a manifest handing its uploads to a bulk run, a journal
     /// recovered from disk).
@@ -466,13 +465,6 @@ public struct PhotoImportCommitDraft: Codable, Sendable, Hashable {
     public let routeID: String
     public let capturedAt: Date?
     public let body: [String: JSONValue]
-
-    public init(draftID: String, routeID: String, capturedAt: Date?, body: [String: JSONValue]) {
-        self.draftID = draftID
-        self.routeID = routeID
-        self.capturedAt = capturedAt
-        self.body = body
-    }
 }
 
 /// One confirmed group's whole commit: its frozen items and create drafts.
@@ -1087,7 +1079,6 @@ public actor PhotoImportTransaction {
     private let deviceID: String?
     private var committed: [String: ImageCode] = [:]
     private var unresolved: PhotoImportCommitTransaction?
-    public private(set) var createdDestinations: [String: String] = [:]
     public var committedImageIDs: [String: ImageCode] { committed }
 
     public init(
@@ -1186,7 +1177,6 @@ public actor PhotoImportTransaction {
 
     private func record(_ result: PhotoImportCommitResult) {
         for (clientID, imageID) in result.committedImageIDs { committed[clientID] = imageID }
-        createdDestinations.merge(result.createdDestinations) { first, _ in first }
     }
 }
 

@@ -1137,17 +1137,6 @@ nonisolated enum HealthSpecializedReaders {
         }
     }
 
-    private static func prismBaseLabel(_ base: HKPrismBase) -> String {
-        switch base {
-        case .none: "none"
-        case .up: "up"
-        case .down: "down"
-        case .in: "in"
-        case .out: "out"
-        @unknown default: "unknown(\(base.rawValue))"
-        }
-    }
-
     private static func biologicalSexLabel(_ sex: HKBiologicalSex) -> String {
         switch sex {
         case .notSet: "notSet"

@@ -28,10 +28,10 @@ pub enum WRowKind {
     Recipe,
 }
 
-/// One flattened section-ingredient row, as the engine consumes it.
+/// One flattened section-ingredient row, as costing and needs expansion consume it.
 #[derive(Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "wasm", derive(Tsify))]
-pub struct WCostingRow {
+pub struct WRecipeRow {
     /// The section-ingredient row id (diagnostics key).
     pub id: String,
     pub kind: WRowKind,
@@ -91,11 +91,15 @@ pub struct WCostingRow {
     pub options: Vec<WLineOption>,
 }
 
-/// One recipe in the costing closure (a root or a transitively-reached sub).
+/// One recipe in a costing or needs closure (a root or a transitively-reached sub).
 #[derive(Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "wasm", derive(Tsify))]
-pub struct WCostingRecipe {
+pub struct WRecipe {
     pub id: String,
+    /// Names the hops of a need's `via` chain; costing never reads it.
+    #[serde(default)]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub name: String,
     /// Primary structured yield — required for this recipe to be costable as a
     /// sub-recipe of another (unless referenced by `"batch"`/`"recipe"`).
     #[serde(default)]
@@ -112,7 +116,15 @@ pub struct WCostingRecipe {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
     pub default_substitute_ingredient_name: Option<String>,
-    pub rows: Vec<WCostingRow>,
+    pub rows: Vec<WRecipeRow>,
+}
+
+impl WRecipe {
+    /// Household default store-bought substitute as `(id, name)`.
+    pub(crate) fn default_substitute(&self) -> Option<(&str, Option<&str>)> {
+        let id = self.default_substitute_ingredient_id.as_deref()?;
+        Some((id, self.default_substitute_ingredient_name.as_deref()))
+    }
 }
 
 /// How a derived ingredient resolves nutrition relative to its source ingredient.
@@ -137,7 +149,7 @@ pub struct WDerivedFrom {
 
 /// An ingredient with its linked products (each serialized ONCE per call,
 /// however many rows reference it).
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "wasm", derive(Tsify))]
 pub struct WCostingIngredient {
     pub id: String,
@@ -163,13 +175,13 @@ pub struct WNutrientTarget {
 
 /// Everything one `cost_recipes` call needs: the recipe closure, the deduped
 /// ingredient map, the nutrient targets, and the explain flag.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "wasm", derive(Tsify), tsify(from_wasm_abi))]
 pub struct WCostingInput {
     /// Recipes to produce results for (each must appear in `recipes`).
     pub root_ids: Vec<String>,
     /// The full closure: roots plus every transitively-reachable sub-recipe.
-    pub recipes: Vec<WCostingRecipe>,
+    pub recipes: Vec<WRecipe>,
     pub ingredients: Vec<WCostingIngredient>,
     /// All tier-1 targets including kcal, in TIER1_NUTRIENTS order (the order
     /// drives nutrient output + sub-recipe yield-mapping construction).

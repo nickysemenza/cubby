@@ -3,39 +3,23 @@
 
 use std::sync::Arc;
 
-#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub type PhotoMatchBasis = cubby_media::PhotoMatchBasis;
+#[uniffi::remote(Enum)]
 pub enum PhotoMatchBasis {
     Content,
     Source,
 }
 
-impl From<cubby_media::PhotoMatchBasis> for PhotoMatchBasis {
-    fn from(basis: cubby_media::PhotoMatchBasis) -> Self {
-        match basis {
-            cubby_media::PhotoMatchBasis::Content => Self::Content,
-            cubby_media::PhotoMatchBasis::Source => Self::Source,
-        }
-    }
-}
-
-#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub type PhotoMatchConfidence = cubby_media::PhotoMatchConfidence;
+#[uniffi::remote(Enum)]
 pub enum PhotoMatchConfidence {
     Strong,
     Possible,
     Rejected,
 }
 
-impl From<cubby_media::PhotoMatchConfidence> for PhotoMatchConfidence {
-    fn from(conf: cubby_media::PhotoMatchConfidence) -> Self {
-        match conf {
-            cubby_media::PhotoMatchConfidence::Strong => Self::Strong,
-            cubby_media::PhotoMatchConfidence::Possible => Self::Possible,
-            cubby_media::PhotoMatchConfidence::Rejected => Self::Rejected,
-        }
-    }
-}
-
-#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub type PhotoMatchReason = cubby_media::PhotoMatchReason;
+#[uniffi::remote(Enum)]
 pub enum PhotoMatchReason {
     ExactDistance,
     AspectRatiosAgree,
@@ -44,34 +28,15 @@ pub enum PhotoMatchReason {
     DistanceTooLarge,
 }
 
-impl From<cubby_media::PhotoMatchReason> for PhotoMatchReason {
-    fn from(reason: cubby_media::PhotoMatchReason) -> Self {
-        match reason {
-            cubby_media::PhotoMatchReason::ExactDistance => Self::ExactDistance,
-            cubby_media::PhotoMatchReason::AspectRatiosAgree => Self::AspectRatiosAgree,
-            cubby_media::PhotoMatchReason::MissingAspectRatio => Self::MissingAspectRatio,
-            cubby_media::PhotoMatchReason::AspectRatiosDiffer => Self::AspectRatiosDiffer,
-            cubby_media::PhotoMatchReason::DistanceTooLarge => Self::DistanceTooLarge,
-        }
-    }
-}
-
-#[derive(uniffi::Record, Clone, Copy, Debug, PartialEq, Eq)]
+pub type PhotoMatchVerdict = cubby_media::PhotoMatchVerdict;
+#[uniffi::remote(Record)]
 pub struct PhotoMatchVerdict {
     pub confidence: PhotoMatchConfidence,
     pub reason: PhotoMatchReason,
 }
 
-impl From<cubby_media::PhotoMatchVerdict> for PhotoMatchVerdict {
-    fn from(verdict: cubby_media::PhotoMatchVerdict) -> Self {
-        Self {
-            confidence: verdict.confidence.into(),
-            reason: verdict.reason.into(),
-        }
-    }
-}
-
-#[derive(uniffi::Record, Clone, Debug)]
+pub type PhotoHashIndexEntry = cubby_media::PhotoHashIndexEntry;
+#[uniffi::remote(Record)]
 pub struct PhotoHashIndexEntry {
     pub id: String,
     pub perceptual_hash: Option<u64>,
@@ -81,20 +46,8 @@ pub struct PhotoHashIndexEntry {
     pub height: Option<i64>,
 }
 
-impl From<PhotoHashIndexEntry> for cubby_media::PhotoHashIndexEntry {
-    fn from(entry: PhotoHashIndexEntry) -> Self {
-        Self {
-            id: entry.id,
-            perceptual_hash: entry.perceptual_hash,
-            source_hash: entry.source_hash,
-            source_aspect_ratio: entry.source_aspect_ratio,
-            width: entry.width,
-            height: entry.height,
-        }
-    }
-}
-
-#[derive(uniffi::Record, Clone, Debug)]
+pub type PhotoHashQuery = cubby_media::PhotoHashQuery;
+#[uniffi::remote(Record)]
 pub struct PhotoHashQuery {
     pub perceptual_hash: u64,
     pub aspect_ratio: f64,
@@ -102,34 +55,13 @@ pub struct PhotoHashQuery {
     pub source_aspect_ratio: Option<f64>,
 }
 
-impl From<PhotoHashQuery> for cubby_media::PhotoHashQuery {
-    fn from(query: PhotoHashQuery) -> Self {
-        Self {
-            perceptual_hash: query.perceptual_hash,
-            aspect_ratio: query.aspect_ratio,
-            source_hash: query.source_hash,
-            source_aspect_ratio: query.source_aspect_ratio,
-        }
-    }
-}
-
-#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub type PhotoDedupCandidate = cubby_media::PhotoDedupCandidate;
+#[uniffi::remote(Record)]
 pub struct PhotoDedupCandidate {
     pub id: String,
     pub basis: PhotoMatchBasis,
     pub confidence: PhotoMatchConfidence,
     pub distance: u32,
-}
-
-impl From<cubby_media::PhotoDedupCandidate> for PhotoDedupCandidate {
-    fn from(candidate: cubby_media::PhotoDedupCandidate) -> Self {
-        Self {
-            id: candidate.id,
-            basis: candidate.basis.into(),
-            confidence: candidate.confidence.into(),
-            distance: candidate.distance,
-        }
-    }
 }
 
 /// Compute the 64-bit perceptual DCT hash from a 32×32 RGBA8 pixel buffer (4096 bytes).
@@ -145,7 +77,7 @@ pub fn evaluate_photo_match(
     left_aspect_ratio: Option<f64>,
     right_aspect_ratio: Option<f64>,
 ) -> PhotoMatchVerdict {
-    cubby_media::evaluate_photo_match(distance, left_aspect_ratio, right_aspect_ratio).into()
+    cubby_media::evaluate_photo_match(distance, left_aspect_ratio, right_aspect_ratio)
 }
 
 /// Exact Hamming-radius-6 Multi-Index Hash lookup table held in native memory across queries.
@@ -158,22 +90,13 @@ pub struct PhotoHashIndex {
 impl PhotoHashIndex {
     #[uniffi::constructor]
     pub fn new(entries: Vec<PhotoHashIndexEntry>) -> Arc<Self> {
-        let converted = entries
-            .into_iter()
-            .map(cubby_media::PhotoHashIndexEntry::from)
-            .collect();
         Arc::new(Self {
-            inner: cubby_media::PhotoHashIndex::new(converted),
+            inner: cubby_media::PhotoHashIndex::new(entries),
         })
     }
 
     pub fn candidates(&self, query: PhotoHashQuery) -> Vec<PhotoDedupCandidate> {
-        let q: cubby_media::PhotoHashQuery = query.into();
-        self.inner
-            .candidates(&q)
-            .into_iter()
-            .map(PhotoDedupCandidate::from)
-            .collect()
+        self.inner.candidates(&query)
     }
 
     pub fn candidates_batch(&self, queries: Vec<PhotoHashQuery>) -> Vec<Vec<PhotoDedupCandidate>> {

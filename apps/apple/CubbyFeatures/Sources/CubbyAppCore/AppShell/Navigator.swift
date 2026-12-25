@@ -364,13 +364,6 @@ package final class Navigator {
         }
     }
 
-    /// A photo Run's review leads its Run detail, so this opens the Run under Activity.
-    package func openPhotoReview(runID: String) {
-        selectedActivity = nil
-        section = .activity
-        paths[.activity] = [.entityDetail(.run, id: runID)]
-    }
-
     /// Opens Camera at its root. `mode` nil keeps the last mode. Count opens the recount for
     /// `location` (resuming its saved walk) unless `count` says sweep; neither writes until the
     /// member acts inside the panel.
@@ -412,8 +405,6 @@ package final class Navigator {
 package struct BrowserCompanionRequest: Hashable, Identifiable {
     package let token = UUID()
     package var id: UUID { token }
-
-    package init() {}
 }
 
 /// One request to show Camera: the mode (nil keeps the current one), Count's write mode, and
