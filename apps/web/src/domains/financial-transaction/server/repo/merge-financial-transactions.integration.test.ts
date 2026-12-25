@@ -400,6 +400,65 @@ describe("financialTransaction merge (entity.merge + entity_read.preview)", () =
     expect(liveAllocs[0]?.amountMinor).toBe(moneyToMinor(30));
   });
 
+  it("counts a folded Purchase's points once when a second copy is on it", async () => {
+    const account = await mkAccount("Synthetic Card Two Copies");
+    const kept = await mkPurchase(
+      "Synthetic Roasters",
+      "2026-08-10",
+      "ORD-SYN-200",
+    );
+    const copied = await mkPurchase("Synthetic Roasters", "2026-08-10");
+    await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: kept.entityId,
+      name: "Synthetic Espresso Beans",
+      date: "2026-08-10",
+      cost: moneyToMinor(30),
+      costType: "materials",
+      lineBasis: "item_line",
+      lineKind: "principal",
+      economicRole: "vendor",
+    });
+    await unwrapDb(ctx.db)
+      .update(purchase)
+      .set({ pointsAccountId: account.entityId, pointsUsed: 5_000 })
+      .where(eq(purchase.id, copied.entityId));
+    const charge = (purchaseId: PurchaseShortcode) =>
+      mkTx(account.output.id, {
+        amount: 30,
+        allocations: [{ purchaseId, amount: 30 }],
+      });
+    const keeper = await charge(kept.output.id);
+    const copies = [
+      (await charge(copied.output.id)).output.id,
+      (await charge(copied.output.id)).output.id,
+    ];
+
+    const preview = await previewFinancialTransactionMerge(ctx.db, {
+      keepId: keeper.output.id,
+      mergeIds: copies,
+    });
+    expect(preview.blockers).toEqual([]);
+    expect(preview.plannedPurchaseFolds).toEqual([
+      { keepId: kept.output.id, mergeId: copied.output.id },
+    ]);
+
+    const result = await mergeViaKernel(keeper.output.id, copies);
+    expect(result.mergeSummary).toMatchObject({
+      merged: 2,
+      foldedPurchases: [
+        { keepId: kept.output.id, deletedId: copied.output.id },
+      ],
+    });
+    const [survivor] = await unwrapDb(ctx.db)
+      .select()
+      .from(purchase)
+      .where(eq(purchase.id, kept.entityId));
+    expect(survivor).toMatchObject({
+      pointsAccountId: account.entityId,
+      pointsUsed: 5_000,
+    });
+  });
+
   it("refuses when both allocated Purchases are itemized", async () => {
     const account = await mkAccount("Synthetic Card BothItemized");
     const purchaseA = await mkPurchase("Synthetic Grocer", "2026-08-10");

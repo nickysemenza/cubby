@@ -833,9 +833,12 @@ export async function previewFinancialTransactionMerge(
 
   // Track virtual keeper state across multiple losers in mergeIds.
   let virtualKeeperTransferId = keeperRow.ledgerTransferId;
-  let virtualKeeperAllocs: Array<{ purchaseId: PurchaseId }> = allocations
-    .filter((a) => a.transactionId === keepId)
-    .map((a) => ({ purchaseId: a.purchaseId }));
+  let virtualAllocs = allocations.map(({ transactionId, purchaseId }) => ({
+    transactionId,
+    purchaseId,
+  }));
+  let virtualKeeperAllocs: Array<{ purchaseId: PurchaseId }> =
+    virtualAllocs.filter((a) => a.transactionId === keepId);
 
   for (const loserId of loserIds) {
     const loser = byId.get(loserId);
@@ -843,7 +846,9 @@ export async function previewFinancialTransactionMerge(
       blockers.push(`Financial transaction not found: ${loserId}`);
       continue;
     }
-    const loserAllocs = allocations.filter((a) => a.transactionId === loserId);
+    const loserAllocs = virtualAllocs.filter(
+      (a) => a.transactionId === loserId,
+    );
     const validation = validateMemberFinancialTransactionPair({
       keeper: { ...keeperRow, ledgerTransferId: virtualKeeperTransferId },
       loser,
@@ -890,12 +895,17 @@ export async function previewFinancialTransactionMerge(
         keepId: plan.survivingPurchase.shortcode,
         mergeId: plan.foldedPurchase.shortcode,
       });
-      const survivor = plan.survivingPurchase;
+      const { survivingPurchase: survivor, foldedPurchase: folded } = plan;
       virtualKeeperAllocs = [{ purchaseId: survivor.id }];
       purchasesById.set(survivor.id, {
         ...survivor,
-        ...carryPoints(survivor, plan.foldedPurchase),
+        ...carryPoints(survivor, folded),
       });
+      // The fold moves every allocation, so a later copy on the folded
+      // Purchase is already on the survivor.
+      virtualAllocs = virtualAllocs.map((a) =>
+        a.purchaseId === folded.id ? { ...a, purchaseId: survivor.id } : a,
+      );
     }
 
     if (loser.ledgerTransferId !== null && virtualKeeperTransferId === null) {
