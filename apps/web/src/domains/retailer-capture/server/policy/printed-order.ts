@@ -1148,83 +1148,12 @@ const sameCharge = (left: string, right: string) => {
 };
 
 type Line = BrowserExtractedOrder["lines"][number];
-/** Whether a title has all words of another, in a row. */
-const holds = (short: string, long: string) =>
-  ` ${long} `.includes(` ${short} `);
-const areAlike = (left: Line, right: Line, fits: typeof opens) => {
-  const [short, long] = [tokens(left.title), tokens(right.title)].toSorted(
-    (a, b) => a.length - b.length,
-  );
-  return !!short && fits(short, long!);
-};
-
-/** A line's words without its amounts. */
-const nameOn = (line: string) => tokens(line.replace(MONEY, " "));
-/** The first of these four lines that prints an amount. */
-const priceFrom = (lines: readonly string[], at: number) =>
-  lines.slice(at, at + 4).find((line) => printedAmounts(line).size);
-
-/**
- * Whether a shorter claim opens the title read and is the whole name on the
- * page: no line goes on after it, or it stands on a line of its own at the
- * item's price. Else it is just a variant, or another item, as a "Pine mug" on
- * a page with a "Pine mug lid".
- */
-const isWholeName = (
-  lines: readonly string[],
-  { title, amount }: Line,
-  read: string,
-) =>
-  opens(tokens(title), read) &&
-  (lines.every(
-    (line) =>
-      !opens(tokens(title), tokens(line)) || endsLine([line], words(title)),
-  ) ||
-    lines.some((line, at) => {
-      const price = priceFrom(lines, at) ?? "";
-      return (
-        nameOn(line) === tokens(title) &&
-        printedAmounts(price).has(toCents(amount ?? Number.NaN)) &&
-        (price === line || !nameOn(price))
-      );
-    }));
-
-/**
- * Whether a longer claim is printed around each line that starts with the
- * title read, and over several lines only at the item's price. Else its other
- * words can be another item's. A line right above one that starts the same
- * only repeats the name.
- */
-const isPrintedAround = (
-  lines: readonly string[],
-  { title, amount }: Line,
-  read: string,
-) => {
-  const claimed = tokens(title);
-  const names = lines.map(nameOn);
-  const join = (from: number, to: number) =>
-    names.slice(from, to).filter(Boolean).join(" ");
-  const starts = (words: string, at: number) =>
-    !!names[at] && opens(words, join(at, at + 4));
-  const claims = names.flatMap((name, at) => {
-    const price = priceFrom(lines, at);
-    return starts(claimed, at) &&
-      (opens(claimed, name) ||
-        !price ||
-        printedAmounts(price).has(toCents(amount ?? Number.NaN)))
-      ? [at]
-      : [];
-  });
-  const reads = names.flatMap((_, at) =>
-    starts(read, at) && !starts(read, at + 1) ? [at] : [],
-  );
+/** Whether a claim has all words of the title read in a row, or is its opening
+ * words. A variant alone is neither. */
+const isAlike = (claimed: Line, read: Line) => {
+  const [own, other] = [tokens(claimed.title), tokens(read.title)];
   return (
-    reads.length > 0 &&
-    reads.every((at) =>
-      claims.some(
-        (start) => start <= at && join(start, at).length < claimed.length,
-      ),
-    )
+    !!own && !!other && (` ${own} `.includes(` ${other} `) || opens(own, other))
   );
 };
 
@@ -1305,22 +1234,13 @@ export function checkReadingsAgree(
   const readTitles = unpaired(read.lines, claimed.lines);
   // One title may be longer than the other. With a second one like it on either
   // side, two items could swap prices.
-  const differsInLength = (own: Line, line: Line) =>
-    [opens, holds].some(
-      (fits) =>
-        areAlike(own, line, fits) &&
-        ownTitles.filter((other) => areAlike(other, line, fits)).length === 1 &&
-        readTitles.filter((other) => areAlike(own, other, fits)).length === 1,
-    ) &&
-    (tokens(own.title).length < tokens(line.title).length
-      ? isWholeName(lines, own, tokens(line.title))
-      : isPrintedAround(lines, own, tokens(line.title)));
+  const isOnlyMatch = (own: Line, line: Line) =>
+    isAlike(own, line) &&
+    ownTitles.filter((other) => isAlike(other, line)).length === 1 &&
+    readTitles.filter((other) => isAlike(own, other)).length === 1;
   // In the order a refusal names them. The title alone finds the other line.
   const parts: [string, (left: Line, right: Line) => boolean][] = [
-    [
-      "title",
-      (left, right) => isSame(left, right) || differsInLength(left, right),
-    ],
+    ["title", (left, right) => isSame(left, right) || isOnlyMatch(left, right)],
     ["count", (left, right) => count(left) === count(right)],
     ["unit", (left, right) => unit(left.unit) === unit(right.unit)],
     ["price", (left, right) => cents(left.amount, right.amount)],

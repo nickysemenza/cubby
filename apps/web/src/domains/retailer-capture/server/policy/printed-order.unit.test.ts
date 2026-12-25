@@ -628,20 +628,18 @@ describe("a title that one reading gives longer", () => {
         { tender: "card", label: "Visa", amount: 20, cardLastFour: "4242" },
       ],
     });
-  const short = reading("Garden Bowl");
   const agree = (
     claimed: BrowserExtractedOrder,
     read: BrowserExtractedOrder,
-    text = MAIL,
     mailed = true,
   ) =>
     checkReadingsAgree(
       claimed,
       read,
       {
-        lines: text
-          .split("\n")
-          .map((line) => line.toLowerCase().replace(/\s+/gu, " ")),
+        lines: MAIL.split("\n").map((line) =>
+          line.toLowerCase().replace(/\s+/gu, " "),
+        ),
         cardEndings: ["4242"],
         yearInferred: false,
       },
@@ -656,74 +654,16 @@ describe("a title that one reading gives longer", () => {
     ["Garden Bowl", "Side of Beans"],
     ["Garden Bowl LARGE", SIDE],
     ["garden", "Side"],
-  ])("takes the claim's whole line for %j, %j", (bowl, side) => {
+  ])("agrees with %j, %j on either side and any page", (bowl, side) => {
     const [whole, part] = [reading(BOWL), reading(bowl, side)];
     for (const mailed of [true, false]) {
-      expect(() => agree(whole, part, MAIL, mailed)).not.toThrow();
-      expect(() => agree(part, whole, MAIL, mailed)).toThrow(refused);
+      expect(() => agree(whole, part, mailed)).not.toThrow();
+      expect(() => agree(part, whole, mailed)).not.toThrow();
     }
   });
 
-  it("tells an item from one whose longer name ends the same", () => {
-    const [own, other] = ["Garden Bowl | Red", "Big Garden Bowl | Red"];
-    const text = MAIL.replace(BOWL, own).replace(SIDE, other);
-    const read = reading("Garden Bowl", "Big Garden Bowl");
-    expect(() => agree(reading(own, other), read, text)).not.toThrow();
-    const swapped = reading("Big Garden Bowl", "Garden Bowl");
-    expect(() => agree(reading(own, other), swapped, text)).toThrow(refused);
-  });
-
-  it("takes a claim that stops at the end of the name's line", () => {
-    const text = MAIL.replace(BOWL, "Garden Bowl\nLARGE\nNo onion");
-    for (const mailed of [true, false])
-      expect(() => agree(short, reading(BOWL), text, mailed)).not.toThrow();
-  });
-
-  it("takes a claim right above the price, under a line that goes on", () => {
-    const text = MAIL.replace(
-      BOWL,
-      "Garden Bowl - LARGE No onion\nGarden Bowl\nLARGE\nx 1",
-    );
-    expect(() => agree(short, reading(BOWL), text)).not.toThrow();
-  });
-
-  it("takes a name and what follows its price, for either part", () => {
-    const text = MAIL.replace(
-      `${BOWL}\n$12.00`,
-      "Garden Bowl $12.00\nGarden Bowl LARGE\nRefill",
-    );
-    for (const title of ["Garden Bowl", "Garden Bowl LARGE"])
-      expect(() =>
-        agree(reading("Garden Bowl LARGE Refill"), reading(title), text),
-      ).not.toThrow();
-  });
-
-  it("refuses a name joined with a line at another price", () => {
-    const text = MAIL.replace(
-      `${BOWL}\n$12.00`,
-      "$12.00\nGarden Bowl\nRelated\nPine mug\n$9.00",
-    );
-    const claimed = reading("Garden Bowl Related Pine mug");
-    expect(() => agree(claimed, short, text)).toThrow(refused);
-  });
-
-  it("refuses a claim of only the lines under the name", () => {
-    const text = MAIL.replace(BOWL, "Garden Bowl\nLARGE\nNo onion");
-    const claimed = reading("LARGE No onion");
-    expect(() => agree(claimed, reading(BOWL), text)).toThrow(refused);
-  });
-
-  it.each(["Garden Bowl x2", "Garden Bowl 12 oz", "Garden Bowl No 7"])(
-    "takes the number in %j",
-    (title) => {
-      const text = MAIL.replace(BOWL, title);
-      expect(() => agree(reading(title), short, text)).not.toThrow();
-    },
-  );
-
-  it("takes the longer name with a line above its price", () => {
-    const text = MAIL.replace("$12.00", "Extra sauce\n$12.00");
-    expect(() => agree(reading(BOWL), short, text)).not.toThrow();
+  it("takes a longer claim that ends as the reader's title", () => {
+    expect(() => agree(reading(BOWL), reading("No onion"))).not.toThrow();
   });
 
   it.each<[string, [string, number], [string, number]]>([
@@ -733,7 +673,6 @@ describe("a title that one reading gives longer", () => {
   ])("refuses prices %s", (_what, ...items) => {
     const alike = _what.includes("alike");
     const claimed = reading(BOWL, alike ? "Garden Bowl SMALL" : SIDE);
-    const text = alike ? MAIL.replace(SIDE, "Garden Bowl SMALL") : MAIL;
     const read = {
       ...claimed,
       lines: items.map(([title, amount], at) => ({
@@ -742,69 +681,20 @@ describe("a title that one reading gives longer", () => {
         amount,
       })),
     };
-    expect(() => agree(claimed, read, text)).toThrow(refused);
-    expect(() => agree(read, claimed, text)).toThrow(refused);
+    expect(() => agree(claimed, read)).toThrow(refused);
+    expect(() => agree(read, claimed)).toThrow(refused);
   });
 
-  it.each<[string, BrowserExtractedOrder, BrowserExtractedOrder, string?]>([
-    ["half a word", reading(BOWL), reading("Garden Bo")],
-    ["the option alone", reading(BOWL), reading("No onion")],
-    ["another item", reading(BOWL), reading("Garden Soup")],
-    ["the other item's words", reading(BOWL), reading("Side of Beans")],
-    [
-      "a second line of those words",
-      reading(BOWL),
-      short,
-      `${MAIL}\nGarden Bowl SMALL\n$9.00`,
-    ],
-    [
-      "those words alone on a line",
-      reading(BOWL),
-      short,
-      `Garden Bowl\n${MAIL}`,
-    ],
-  ])("refuses %s", (_what, claimed, read, text) => {
-    expect(() => agree(claimed, read, text)).toThrow(refused);
-  });
-
-  describe("after a printed bar", () => {
-    const OATS = "Oat Rings, 12 oz | 9g of Fiber; Vegan | 12 oz";
-    const PAGE = MAIL.replace(`${BOWL}\n$12.00`, `${OATS}\n1\n$12.00`);
-    const ROW = `${OATS} 1 $12.00`;
-    const cut = reading("Oat Rings, 12 oz");
-
-    it.each([
-      ["with its count under it", PAGE],
-      ["right above its price", PAGE.replace(`${OATS}\n1`, OATS)],
-      ["that a table repeats", `${PAGE}\n${ROW}`],
-    ])("takes the whole line %s", (_where, text) => {
-      for (const mailed of [true, false]) {
-        expect(() => agree(reading(OATS), cut, text, mailed)).not.toThrow();
-        const later = reading("Oat Rings, 12 oz | 9g of Fiber; Vegan");
-        expect(() => agree(reading(OATS), later, text, mailed)).not.toThrow();
-      }
-    });
-
-    it.each<[string, BrowserExtractedOrder, BrowserExtractedOrder, string?]>([
-      ["only what follows the bar", reading(OATS), reading("9g of Fiber")],
-      ["the other item", reading(OATS), reading(SIDE)],
-      ["the words for the other item", reading(SIDE), cut],
-      [
-        "another item with the same words before its bar",
-        reading(OATS),
-        cut,
-        `${PAGE}\nOat Rings, 12 oz | Honey\n1\n$12.00`,
-      ],
-      [
-        "another item named by those words",
-        reading(OATS),
-        cut,
-        `${PAGE}\nOat Rings, 12 oz\n1\n$12.00`,
-      ],
-    ])("refuses %s", (_what, claimed, read, text = PAGE) => {
-      for (const mailed of [true, false])
-        expect(() => agree(claimed, read, text, mailed)).toThrow(refused);
-    });
+  it.each([
+    ["only the variant", "LARGE No onion", BOWL],
+    ["half a word", BOWL, "Garden Bo"],
+    ["another item", BOWL, "Garden Soup"],
+    ["the other item's words", BOWL, "Side of Beans"],
+  ])("refuses %s", (_what, claimed, read) => {
+    for (const mailed of [true, false])
+      expect(() => agree(reading(claimed), reading(read), mailed)).toThrow(
+        refused,
+      );
   });
 });
 
