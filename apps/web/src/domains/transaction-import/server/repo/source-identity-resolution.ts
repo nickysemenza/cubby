@@ -12,7 +12,6 @@ import { databaseForTransaction } from "~/server/db/helpers/core";
 import { acquireMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sourceTransactionRecord } from "~/server/db/schema";
-import { createAppError } from "~/server/errors/app-error";
 
 import {
   lockAndLoadSourceIdentity,
@@ -39,7 +38,7 @@ export async function resolveSourceIdentity(
       .select()
       .from(sourceTransactionRecord)
       .where(eq(sourceTransactionRecord.id, observationId));
-    const outcome = await decideStatement(db, actor, {
+    await decideStatement(db, actor, {
       observationId: parseShortcodeFor(
         "sourceTransactionRecord",
         observation!.shortcode,
@@ -51,13 +50,6 @@ export async function resolveSourceIdentity(
         rejectedCandidateIds: [],
       },
     });
-    if (outcome.status !== "applied") {
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        outcome.gaps[0] ??
-          "Could not attach this statement observation to the selected transaction.",
-      );
-    }
   }
   return result;
 }

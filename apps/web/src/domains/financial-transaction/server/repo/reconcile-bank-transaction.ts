@@ -1467,12 +1467,10 @@ async function refreshAcceptedBankTransaction(
   const pageCache = options?.pageCache;
   const q = repositoryQueries(tx);
   const nextAccountId = parseEntityId("financialAccount", resolvedAccount.id);
-  const effectiveKindAmount = options?.plannedAmountMinor ?? acceptedTx.amount;
   const refresh = planAcceptedTransactionRefresh({
     acceptedTx,
     record,
     effectiveAmount,
-    effectiveKindAmount,
     observationDescription,
     dateKind,
     decisions,
@@ -1490,15 +1488,14 @@ async function refreshAcceptedBankTransaction(
       ? acceptedTx.accountId
       : nextAccountId;
   const kindBlocked =
-    refresh.kindSignConflict ||
-    (refresh.patchValues.kind !== acceptedTx.kind &&
-      (await transactionKindChangeViolation(tx, [
-        {
-          id: acceptedTx.id,
-          nextKind: refresh.patchValues.kind,
-          nextAmountMinor: effectiveKindAmount,
-        },
-      ])) !== null);
+    refresh.patchValues.kind !== acceptedTx.kind &&
+    (await transactionKindChangeViolation(tx, [
+      {
+        id: acceptedTx.id,
+        nextKind: refresh.patchValues.kind,
+        nextAmountMinor: options?.plannedAmountMinor ?? acceptedTx.amount,
+      },
+    ])) !== null;
   const patchValues = {
     accountId: effectiveAccountId,
     ...refresh.patchValues,
@@ -3686,72 +3683,18 @@ async function inspectBankRecord(
 }
 
 /**
- * Computes the effective booked amount in minor units for a statement record
- * using the same account resolution and loan movement rules as
- * `reconcileBankTransaction`, falling back to raw `record.amount` when the
- * account is unmapped.
+ * The signed amount {@link reconcileBankTransaction} would book for a record
+ * (loan rows can flip it), or `null` when it would not book one yet.
  */
 export async function resolveStatementEffectiveAmountMinor(
   tx: Database,
-  sourceRecordId: SourceTransactionRecordId,
+  recordId: SourceTransactionRecordId,
 ): Promise<bigint | null> {
-  const record = await readSourceRecord(tx, sourceRecordId, undefined);
-  if (!record) return null;
-  const owner =
-    record.id === record.eventId
-      ? record
-      : await readSourceRecord(tx, record.eventId, undefined);
-  if (!owner) return record.amount;
-  const decisionSubjects = [
-    `bank:${owner.id}`,
-    `sourceTransactionRecord:${owner.id}`,
-    ...(record.id !== owner.id ? [`sourceTransactionRecord:${record.id}`] : []),
-    ...(owner.acceptedTransactionId
-      ? [`financialTransaction:${owner.acceptedTransactionId}`]
-      : []),
-  ];
-  const [decisions, accounts] = await Promise.all([
-    readDecisions(tx, decisionSubjects, undefined),
-    loadLiveEnrichedAccounts(tx),
-  ]);
-  const [acceptedTx] = owner.acceptedTransactionId
-    ? await repositoryQueries(tx)
-        .select({ accountId: financialTransaction.accountId })
-        .from(financialTransaction)
-        .where(eq(financialTransaction.id, owner.acceptedTransactionId))
-        .limit(1)
-    : [];
-  const row = buildStatementRow(record);
-  const accountResolution = resolveBankAccountWithDecisions({
-    decisions,
-    existingTransactionAccountId: acceptedTx?.accountId ?? null,
-    ownerAccountId: owner.accountId,
-    statementRow: row,
-    accounts,
-  });
-  if (accountResolution.kind === "unmapped") return record.amount;
-  const eventObservations = await readEventObservations(
-    tx,
-    owner.id,
-    undefined,
-  );
-  const movement = statementEffectiveMovement({
-    providerAmountMinor: record.providerAmount,
-    description: resolveRawDescription(record),
-    merchant: record.merchant,
-    sourceCategory: record.sourceCategory,
-    loan: statementLoanInput(
-      {
-        source: record.source,
-        account: record.accountDescriptor,
-        providerAccountId: row.providerAccountId,
-      },
-      accountResolution.account,
-      accounts,
-      eventObservations,
-    ),
-  });
-  return movement.effectiveAmountMinor;
+  const inspected = await inspectBankRecord(tx, recordId, undefined);
+  if (inspected.step === "refresh") return inspected.effectiveAmount;
+  if (inspected.step === "attach_or_create")
+    return inspected.input.effectiveAmount;
+  return null;
 }
 
 /**

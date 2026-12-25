@@ -606,43 +606,6 @@ describe("settlement refresh, attached booking upgrade, and twin merge enrichmen
       },
       promotedToPosted: true,
       amountMismatch: false,
-      kindSignConflict: false,
-    });
-
-    // Wrong-sign member kind decision (refund on positive amount) flags kindSignConflict and keeps kind/tier unchanged.
-    const wrongSignKind = planAcceptedTransactionRefresh({
-      acceptedTx: {
-        amount: 2_500n,
-        kind: "purchase",
-        proofTier: "proven",
-        status: "pending",
-        transactionDate: "2026-05-09",
-        postedDate: null,
-        merchant: "Harbor Bakery",
-        rawDescription: null,
-        sourceCategory: null,
-      },
-      record: {
-        providerStatus: "posted",
-        statementDate: "2026-05-11",
-        merchant: "HARBOR BAKERY #12",
-        sourceCategory: "Dining",
-      },
-      effectiveAmount: 2_500n,
-      observationDescription: "HARBOR BAKERY #12",
-      dateKind: "posted",
-      decisions: [
-        makeDecision({
-          channel: "assignment",
-          slot: "kind",
-          kind: "set",
-          value: "refund",
-        }),
-      ],
-    });
-    expect(wrongSignKind).toMatchObject({
-      kindSignConflict: true,
-      patchValues: { kind: "purchase", proofTier: "proven" },
     });
 
     // Replay with pending observation never downgrades status or postedDate, even with invalid/cleared kind decisions.
@@ -679,7 +642,6 @@ describe("settlement refresh, attached booking upgrade, and twin merge enrichmen
       patchValues: { ...postedAcceptedPatch, transactionDate: "2026-05-10" },
       promotedToPosted: false,
       amountMismatch: false,
-      kindSignConflict: false,
     });
 
     expect(
@@ -698,7 +660,6 @@ describe("settlement refresh, attached booking upgrade, and twin merge enrichmen
       patchValues: postedAcceptedPatch,
       promotedToPosted: false,
       amountMismatch: false,
-      kindSignConflict: false,
     });
   });
 

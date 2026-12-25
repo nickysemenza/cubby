@@ -189,9 +189,9 @@ export async function assertTransactionKindChangeAllowed(
 /**
  * Keeps each statement event's `assignment:kind` slot aligned with the
  * surviving transaction's kind after an attach or merge, so an older
- * conflicting decision cannot resurface on a later replay. Writes a strictly
- * later timestamp so `ORDER BY at DESC, id DESC` never ties with rows inserted
- * earlier in the same transaction.
+ * conflicting decision cannot resurface on a later replay. Uses the database
+ * transaction time, moved only just past the row it replaces, so it never ties
+ * with that row and never outranks a member edit waiting on the money lock.
  */
 export async function syncBankEventKindDecision(
   tx: Database,
@@ -232,29 +232,22 @@ export async function syncBankEventKindDecision(
         ? ("agent" as const)
         : ("member" as const);
   const actorId = actor.agentId ?? actor.userId;
-  const nowMs = Date.now();
-  const inserts: (typeof decision.$inferInsert)[] = [];
-
-  for (const subject of subjects) {
-    const latest = latestBySubject.get(subject);
-    if (!latest || latest.kind !== "set" || latest.value === survivingKind) {
-      continue;
-    }
-    inserts.push({
-      channel: "assignment",
-      subject,
+  const stale = [...latestBySubject.values()].filter(
+    (latest) => latest.kind === "set" && latest.value !== survivingKind,
+  );
+  if (stale.length === 0) return;
+  await q.insert(decision).values(
+    stale.map((latest) => ({
+      channel: "assignment" as const,
+      subject: latest.subject,
       slot: "kind",
       field: "kind",
-      kind: "set",
+      kind: "set" as const,
       value: survivingKind,
       other: null,
       actorKind,
       actorId,
-      at: new Date(Math.max(nowMs, latest.at.getTime() + 1)),
-    });
-  }
-
-  if (inserts.length > 0) {
-    await q.insert(decision).values(inserts);
-  }
+      at: sql`greatest(now()::timestamp, ${latest.at.toISOString()}::timestamptz::timestamp + interval '1 millisecond')`,
+    })),
+  );
 }

@@ -5,7 +5,10 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { reconcileBankTransaction } from "~/domains/financial-transaction/server/repo/reconcile-bank-transaction";
-import { answerNeedsYouQuestion } from "~/domains/needs-you/server/repo/answer-needs-you";
+import {
+  answerNeedsYouCluster,
+  answerNeedsYouQuestion,
+} from "~/domains/needs-you/server/repo/answer-needs-you";
 import { upsertNeedsYouQuestion } from "~/domains/needs-you/server/repo/needs-you";
 import { saveMemberStandingRule } from "~/domains/standing-rules/server/repo/standing-rules";
 import { recordSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record";
@@ -487,5 +490,66 @@ describe("answerNeedsYouQuestion and bank triage sign guards", () => {
       kind: "purchase",
       amount: 120_000n,
     });
+  });
+
+  it("skips one refused card in a cluster answer without undoing its siblings, and refuses when nothing applies", async () => {
+    const q = getDb(ctx.db);
+    const seeded = [];
+    for (const [tag, providerAmount] of [
+      ["ok1", -20],
+      ["bad", 55],
+      ["ok2", -30],
+    ] as const) {
+      const { obs } = await seedAccountAndObs({
+        fingerprint: `syn-ny-cluster-${tag}`,
+        providerTransactionId: `mon-ny-cluster-${tag}`,
+        providerAmount,
+        merchant: "Synthetic Cluster Merchant",
+        rawDescription: "SYN CLUSTER MERCHANT",
+      });
+      // A fee is a positive amount, so the inflow row must refuse it.
+      const question = await upsertNeedsYouQuestion(ctx.db, {
+        dedupeKey: `triage:bank:${obs.id}`,
+        kind: "triage_decision",
+        clusterKey: "triage:syn-cluster",
+        prompt: "What kind of transaction is this statement record?",
+        primaryEntity: "sourceTransactionRecord",
+        primaryEntityId: obs.id,
+        primaryShortcode: obs.shortcode,
+        actions: [
+          {
+            id: "kind:fee",
+            label: "fee",
+            kind: "classify_kind",
+            payload: { kind: "fee" },
+          },
+        ],
+      });
+      seeded.push({ tag, obs, questionId: question!.id });
+    }
+
+    const answer = () =>
+      answerNeedsYouCluster(ctx.db, ctx.actor, {
+        clusterKey: "triage:syn-cluster",
+        actionId: "kind:fee",
+      });
+    expect(await answer()).toMatchObject({ applied: 2, skipped: 1 });
+    // Only the refused card is left, so answering again reports why.
+    await expect(answer()).rejects.toMatchObject({
+      reason: "CONSTRAINT_VIOLATION",
+    });
+
+    for (const { tag, obs, questionId } of seeded) {
+      const [question] = await q
+        .select({ status: needsYouQuestion.status })
+        .from(needsYouQuestion)
+        .where(eq(needsYouQuestion.id, questionId));
+      const decisions = await q
+        .select()
+        .from(decision)
+        .where(eq(decision.subject, `bank:${obs.eventId}`));
+      expect(question?.status === "open").toBe(tag === "bad");
+      expect(decisions).toHaveLength(tag === "bad" ? 0 : 1);
+    }
   });
 });

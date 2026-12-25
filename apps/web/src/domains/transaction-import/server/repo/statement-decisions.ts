@@ -680,6 +680,8 @@ export async function decideStatement(
         attaching &&
         targetRow &&
         occurrence.disposition === "ignored" &&
+        (!occurrence.acceptedTransactionId ||
+          occurrence.acceptedTransactionId === targetTxId) &&
         bankOutcome.kind === "skipped" &&
         bankOutcome.reason === "not_current" &&
         input.application.fields.length === 0 &&
@@ -696,7 +698,15 @@ export async function decideStatement(
         };
       }
       const gap = bankOutcomeGapMessage(bankOutcome);
-      if (attaching) {
+      // An unclassified loan row keeps the member's chosen link and waits, as
+      // long as the member asked for nothing else that would go unapplied.
+      const linkedLoanReview =
+        bankOutcome.kind === "needs_review" &&
+        bankOutcome.reason !== "amount_mismatch" &&
+        input.application.fields.length === 0 &&
+        !input.application.kindOverride &&
+        (!requestedAccountId || targetRow?.accountId === requestedAccountId);
+      if (attaching && !linkedLoanReview) {
         throw createAppError(
           "CONSTRAINT_VIOLATION",
           gap ||
@@ -961,7 +971,7 @@ export async function decideStatement(
       ]);
       throw createAppError(
         "CONSTRAINT_VIOLATION",
-        `Cannot apply kind ${input.application.kindOverride} to ${finalTx.shortcode} (${finalTx.kind}): ${violation?.message ?? "reconcile the matched transaction before reclassifying it."}`,
+        `Cannot apply kind ${input.application.kindOverride} to ${finalTx.shortcode} (${finalTx.kind}): ${violation?.message ?? "change that transaction's kind first, then retry."}`,
       );
     }
 

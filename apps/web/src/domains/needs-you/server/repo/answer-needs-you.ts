@@ -56,7 +56,10 @@ import type { Database } from "~/server/db/database";
 import { withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  repositoryQueries,
+  repositoryTransactionDatabase,
+} from "~/server/db/repository-access.boundary";
 import {
   email,
   financialAccount,
@@ -74,7 +77,7 @@ import {
   type NeedsYouQuestionKind,
   type NeedsYouQuestionRow,
 } from "~/server/db/tables/needs-you";
-import { createAppError } from "~/server/errors/app-error";
+import { AppError, createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { PHOTO_PURCHASE_DUPLICATE_CLUSTER } from "~/server/generic/data-quality/repo/sql";
 
@@ -1028,7 +1031,7 @@ async function applyFinanceOutcomeToRecord(
       ]);
       throw createAppError(
         "CONSTRAINT_VIOLATION",
-        `Cannot classify as ${outcome.kind.replaceAll("_", " ")}: matched ${resultTx.shortcode} (${resultTx.kind}). ${violation?.message ?? "Reconcile the matched transaction before reclassifying it."}`,
+        `Cannot classify as ${outcome.kind.replaceAll("_", " ")}: matched ${resultTx.shortcode} (${resultTx.kind}). ${violation?.message ?? "Change that transaction's kind first, then answer again."}`,
       );
     }
   }
@@ -1612,6 +1615,7 @@ export async function answerNeedsYouCluster(
       }
     }
 
+    let refusal: AppError | null = null;
     let applied = 0;
     let skipped = (requested?.length ?? rows.length) - rows.length;
     for (const candidate of rows) {
@@ -1631,12 +1635,27 @@ export async function answerNeedsYouCluster(
         skipped += 1;
         continue;
       }
-      await answerNeedsYouQuestion(tx, actor, {
-        questionId: row.id,
-        actionId: action.id,
-      });
-      applied += 1;
+      try {
+        await repositoryTransactionDatabase(tx, (savepoint) =>
+          answerNeedsYouQuestion(savepoint, actor, {
+            questionId: row.id,
+            actionId: action.id,
+          }),
+        );
+        applied += 1;
+      } catch (error) {
+        if (
+          !(error instanceof AppError) ||
+          error.reason !== "CONSTRAINT_VIOLATION"
+        )
+          throw error;
+        // One refused card stays open without undoing its siblings.
+        refusal ??= error;
+        skipped += 1;
+      }
     }
+    // Nothing applied: report why, and leave no standing rule behind.
+    if (applied === 0 && refusal) throw refusal;
     if (ruleId) await recordStandingRuleHit(tx, ruleId, applied);
 
     const remainingRows = await q
