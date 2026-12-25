@@ -13,6 +13,7 @@ import {
 import { decideEmailPurchase } from "~/domains/email/server/repo/email-purchase-decision";
 import {
   emailPurchaseChoiceBasis,
+  emailInScopeFilterSql,
   emailInScopeSql,
   foldScopedEmailPurchaseFacts,
   emailLinkStateSql,
@@ -21,6 +22,7 @@ import {
   readEmailPurchaseEvidence,
   readEmailPurchaseLinks,
   cachedEmailLinkedSql,
+  type EmailPurchaseScope,
 } from "~/domains/email/server/repo/email-purchase-links";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { emailReviewReport } from "~/domains/email/server/repo/report-email";
@@ -1042,6 +1044,286 @@ describe("Email Purchase link decisions", () => {
       true,
     );
   });
+  it("enforces identical owner visibility across correlated linked, state, and scope filter SQL", async () => {
+    const ownerA = await insert(ctx.db, "ledgerParty", {
+      name: "Synthetic Owner A",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const ownerB = await insert(ctx.db, "ledgerParty", {
+      name: "Synthetic Owner B",
+      kind: "member",
+    });
+    const ownerC = await insert(ctx.db, "ledgerParty", {
+      name: "Synthetic Owner C",
+      kind: "member",
+    });
+    const shop = await insert(ctx.db, "vendor", {
+      name: "Synthetic Visibility Shop",
+    });
+    const accountA = await insert(ctx.db, "vendorAccount", {
+      vendorId: shop.id,
+      ledgerPartyId: ownerA.id,
+    });
+    const accountB = await insert(ctx.db, "vendorAccount", {
+      vendorId: shop.id,
+      ledgerPartyId: ownerB.id,
+    });
+    const deletedAccountB = await insert(ctx.db, "vendorAccount", {
+      vendorId: shop.id,
+      ledgerPartyId: ownerC.id,
+      deletedAt: new Date(),
+    });
+
+    const ownPurchase = await insert(ctx.db, "purchase", {
+      vendorId: shop.id,
+      vendorAccountId: accountA.id,
+      orderId: "SYN-VIS-OWN",
+    });
+    const otherAccountPurchase = await insert(ctx.db, "purchase", {
+      vendorId: shop.id,
+      vendorAccountId: accountB.id,
+      orderId: "SYN-VIS-OTHER",
+    });
+    const overrideToAPurchase = await insert(ctx.db, "purchase", {
+      vendorId: shop.id,
+      vendorAccountId: accountB.id,
+      purchaserOverrideId: ownerA.id,
+      orderId: "SYN-VIS-OVERRIDE-A",
+    });
+    const overrideToBPurchase = await insert(ctx.db, "purchase", {
+      vendorId: shop.id,
+      vendorAccountId: accountA.id,
+      purchaserOverrideId: ownerB.id,
+      orderId: "SYN-VIS-OVERRIDE-B",
+    });
+    const deletedAccountPurchase = await insert(ctx.db, "purchase", {
+      vendorId: shop.id,
+      vendorAccountId: deletedAccountB.id,
+      orderId: "SYN-VIS-DEL-ACCT",
+    });
+    const deletedPurchase = await insert(ctx.db, "purchase", {
+      vendorId: shop.id,
+      vendorAccountId: accountA.id,
+      orderId: "SYN-VIS-DEL-PUR",
+      deletedAt: new Date(),
+    });
+    const unownedPurchase = await insert(ctx.db, "purchase", {
+      vendorId: shop.id,
+      orderId: "SYN-VIS-UNOWNED",
+    });
+
+    const makeMail = async (
+      partyId: typeof ownerA.id,
+      tag: string,
+      opts?: { vendorId?: typeof shop.id; uncomputed?: boolean },
+    ) => {
+      const retained = await syntheticRetainedMail(ctx.db, {
+        ledgerPartyId: partyId,
+        vendorId: opts?.vendorId ?? null,
+        mailboxId: `vis-${tag}`,
+        messageId: `msg-${tag}`,
+        sender: "orders@vis.example",
+        subject: `Visibility ${tag}`,
+        rawChecksum: tag.padEnd(64, "a"),
+      });
+      await getDb(ctx.db)
+        .update(email)
+        .set({
+          projectionComputedAt: opts?.uncomputed ? null : new Date(),
+        })
+        .where(eq(email.id, retained.emailId));
+      return retained.emailId;
+    };
+
+    const mailOwn = await makeMail(ownerA.id, "own");
+    const mailWrongOwner = await makeMail(ownerA.id, "wrong-owner");
+    const mailOverrideAllow = await makeMail(ownerA.id, "override-allow");
+    const mailOverrideDeny = await makeMail(ownerA.id, "override-deny");
+    const mailDeletedAccount = await makeMail(ownerA.id, "deleted-acct");
+    const mailDeletedPurchase = await makeMail(ownerA.id, "deleted-pur");
+    const mailUnownedB = await makeMail(ownerB.id, "unowned-b");
+    const mailSenderProofA = await makeMail(ownerA.id, "sender-proof-a", {
+      vendorId: shop.id,
+    });
+    const mailSenderProofB = await makeMail(ownerB.id, "sender-proof-b", {
+      vendorId: shop.id,
+    });
+    const mailUncomputed = await makeMail(ownerA.id, "uncomputed", {
+      uncomputed: true,
+    });
+
+    const link = async (
+      emailId: typeof mailOwn,
+      purchaseId: typeof ownPurchase.id,
+      kind: "linked" | "suggested" = "linked",
+    ) => {
+      await getDb(ctx.db).insert(emailPurchaseLink).values({
+        emailId,
+        purchaseId,
+        kind,
+        source: "member",
+        changed: false,
+        ownerEligible: true,
+      });
+    };
+
+    await link(mailOwn, ownPurchase.id, "linked");
+    await link(mailWrongOwner, otherAccountPurchase.id, "linked");
+    await link(mailOverrideAllow, overrideToAPurchase.id, "linked");
+    await link(mailOverrideDeny, overrideToBPurchase.id, "linked");
+    await link(mailDeletedAccount, deletedAccountPurchase.id, "suggested");
+    await link(mailDeletedPurchase, deletedPurchase.id, "linked");
+    await link(mailUnownedB, unownedPurchase.id, "linked");
+
+    const allMailIds = [
+      mailOwn,
+      mailWrongOwner,
+      mailOverrideAllow,
+      mailOverrideDeny,
+      mailDeletedAccount,
+      mailDeletedPurchase,
+      mailUnownedB,
+      mailSenderProofA,
+      mailSenderProofB,
+      mailUncomputed,
+    ];
+
+    // 1. Unscoped linked flag (opening one Email by shortcode) must honor live
+    // ownership, purchaserOverrideId, deleted VendorAccount, deleted Purchase,
+    // and uncomputed projection nulls.
+    const linkedRows = await getDb(ctx.db)
+      .select({
+        id: email.id,
+        linked: cachedEmailLinkedSql(),
+        state: emailLinkStateSql(null),
+      })
+      .from(email)
+      .where(and(isNull(email.deletedAt)));
+    const linkedById = new Map(linkedRows.map((row) => [row.id, row]));
+    expect(linkedById.get(mailOwn)).toEqual({
+      id: mailOwn,
+      linked: true,
+      state: "linked",
+    });
+    expect(linkedById.get(mailWrongOwner)).toEqual({
+      id: mailWrongOwner,
+      linked: false,
+      state: "none",
+    });
+    expect(linkedById.get(mailOverrideAllow)).toEqual({
+      id: mailOverrideAllow,
+      linked: true,
+      state: "linked",
+    });
+    expect(linkedById.get(mailOverrideDeny)).toEqual({
+      id: mailOverrideDeny,
+      linked: false,
+      state: "none",
+    });
+    expect(linkedById.get(mailDeletedAccount)).toEqual({
+      id: mailDeletedAccount,
+      linked: false,
+      state: "suggested",
+    });
+    expect(linkedById.get(mailDeletedPurchase)).toEqual({
+      id: mailDeletedPurchase,
+      linked: false,
+      state: "none",
+    });
+    expect(linkedById.get(mailUnownedB)).toEqual({
+      id: mailUnownedB,
+      linked: true,
+      state: "linked",
+    });
+    expect(linkedById.get(mailUncomputed)).toEqual({
+      id: mailUncomputed,
+      linked: null,
+      state: null,
+    });
+
+    // 2. emailInScopeFilterSql must match the exact same Email IDs as
+    // emailInScopeSql for every scope kind (purchase, vendor, vendorAccount,
+    // purchases with and without excludeEmailId).
+    const scopes: EmailPurchaseScope[] = [
+      { kind: "purchase", purchaseId: ownPurchase.id },
+      { kind: "purchase", purchaseId: otherAccountPurchase.id },
+      { kind: "purchase", purchaseId: overrideToAPurchase.id },
+      { kind: "purchase", purchaseId: overrideToBPurchase.id },
+      { kind: "purchase", purchaseId: deletedAccountPurchase.id },
+      { kind: "purchase", purchaseId: deletedPurchase.id },
+      { kind: "purchase", purchaseId: unownedPurchase.id },
+      { kind: "vendor", vendorId: shop.id },
+      { kind: "vendorAccount", vendorId: shop.id, ownerId: ownerA.id },
+      { kind: "vendorAccount", vendorId: shop.id, ownerId: ownerB.id },
+      {
+        kind: "purchases",
+        purchaseIds: [
+          ownPurchase.id,
+          otherAccountPurchase.id,
+          overrideToAPurchase.id,
+          unownedPurchase.id,
+        ],
+        excludeEmailId: null,
+      },
+      {
+        kind: "purchases",
+        purchaseIds: [
+          ownPurchase.id,
+          overrideToAPurchase.id,
+          unownedPurchase.id,
+        ],
+        excludeEmailId: mailOwn,
+      },
+    ];
+
+    for (const scope of scopes) {
+      const [fromOldShape, fromFilter] = await Promise.all([
+        getDb(ctx.db)
+          .select({ id: email.id })
+          .from(email)
+          .where(and(isNull(email.deletedAt), emailInScopeSql(scope))),
+        getDb(ctx.db)
+          .select({ id: email.id })
+          .from(email)
+          .where(and(isNull(email.deletedAt), emailInScopeFilterSql(scope))),
+      ]);
+      const oldIds = fromOldShape
+        .map((r) => r.id)
+        .filter((id) => allMailIds.includes(id))
+        .sort();
+      const newIds = fromFilter
+        .map((r) => r.id)
+        .filter((id) => allMailIds.includes(id))
+        .sort();
+      expect(newIds, `scope mismatch for ${JSON.stringify(scope)}`).toEqual(
+        oldIds,
+      );
+    }
+
+    // Spot-check key boundary outcomes on vendorAccount scope.
+    const accountAMails = (
+      await getDb(ctx.db)
+        .select({ id: email.id })
+        .from(email)
+        .where(
+          and(
+            isNull(email.deletedAt),
+            emailInScopeFilterSql({
+              kind: "vendorAccount",
+              vendorId: shop.id,
+              ownerId: ownerA.id,
+            }),
+          ),
+        )
+    )
+      .map((r) => r.id)
+      .sort();
+    expect(accountAMails).toEqual(
+      [mailOwn, mailOverrideAllow, mailDeletedAccount, mailSenderProofA].sort(),
+    );
+  });
+
   it("refuses a stale checksum and another member before recording intent", async () => {
     const f = await fixture();
     const before = await getDb(ctx.db).select().from(decision);

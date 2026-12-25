@@ -36,7 +36,7 @@ import { emailReviewsReadForEmails } from "~/domains/email/server/repo/email-dec
 import { readEmailFinancialAssociations } from "~/domains/email/server/repo/email-financial-associations";
 import { readEmailPurchaseAssociations } from "~/domains/email/server/repo/email-purchase-associations";
 import {
-  emailInScopeSql,
+  emailInScopeFilterSql,
   cachedEmailLinkedSql,
   emailLinkRankSql,
   emailLinkStateSql,
@@ -228,7 +228,7 @@ const emailScopeFilters = emailFiltersSchema.pick({
 // One scope record across the three filters (`resolveEmailScope`), so each
 // filter that names it applies the same condition.
 const inScope = emailScope.predicate(({ scope }) =>
-  scope ? emailInScopeSql(scope) : undefined,
+  scope ? emailInScopeFilterSql(scope) : undefined,
 );
 
 /** Each in-scope Email beside the Product, Expense or Email that scoped it. */
@@ -238,7 +238,7 @@ const scopeSubjectsRows = emailScope.rows(({ scope, subject }) =>
         ${subject.entity === "product" ? subject.id : null}::uuid AS "product",
         ${subject.entity === "expense" ? subject.id : null}::uuid AS "expense",
         ${subject.entity === "email" ? subject.id : null}::uuid AS "email"
-      FROM "Email" WHERE ${notDeleted("Email")} AND ${emailInScopeSql(scope)}`
+      FROM "Email" WHERE ${notDeleted("Email")} AND ${emailInScopeFilterSql(scope)}`
     : sql`SELECT NULL::uuid AS "owner", NULL::uuid AS "product", NULL::uuid AS "expense", NULL::uuid AS "email" WHERE false`,
 );
 
