@@ -36,7 +36,11 @@ import { currentRunExecution } from "~/server/workflows/runs/execution";
 
 import { ensureRun } from "../repo/ensure-run";
 import { runFieldAnswerCount } from "../repo/run-field-answers";
-import type { StepRunOwner } from "../repo/run-step";
+import {
+  type StepRunOwner,
+  widenQueuedScheduledSweep,
+  withRefreshTurn,
+} from "../repo/run-step";
 import type { StepDriversFor } from "./run-step-registry";
 import {
   estimateFieldRecords,
@@ -112,6 +116,23 @@ function scopeOf<F extends SweepFamily>(
   // SAFETY: the discriminant matched, so the scope is this family's.
   return entry.scope as FamilyScope<F>;
 }
+
+type FieldTarget = NonNullable<FamilyScope<"field">["targets"]>[number];
+
+/** One form per scope, so the same request is recognised in any order. */
+export const normalizeFieldTargets = (
+  targets: readonly FieldTarget[],
+): FieldTarget[] =>
+  targets.map((target) => {
+    const ids = z.array(z.string()).safeParse(target.filters.ids).data;
+    return {
+      ...target,
+      fields: [...new Set(target.fields)].sort(),
+      filters: ids
+        ? { ...target.filters, ids: [...new Set(ids)].sort() }
+        : target.filters,
+    };
+  });
 
 /** The entity × decision-field targets a field Sweep covers. */
 function fieldTargets(
@@ -325,8 +346,75 @@ export const sweepStepDrivers = {
   field_evaluate: fieldEvaluate,
 } satisfies StepDriversFor<"sweep">;
 
+/** The list filter accepts 500 IDs and a Sweep accepts 50 targets. */
+const REFRESH_TARGET_IDS = 500;
+const REFRESH_SWEEP_TARGETS = 50;
+
+type RefreshSlot = { entity: string; field: string; ids: readonly string[] };
+
+const refreshTargets = (slots: readonly RefreshSlot[]): FieldTarget[] =>
+  slots.flatMap(({ entity, field, ids }) =>
+    Array.from(
+      { length: Math.ceil(ids.length / REFRESH_TARGET_IDS) },
+      (_, page) => ({
+        entity,
+        fields: [field],
+        filters: {
+          ids: ids.slice(
+            page * REFRESH_TARGET_IDS,
+            (page + 1) * REFRESH_TARGET_IDS,
+          ),
+        },
+      }),
+    ),
+  );
+
+/** A waiting refresh's input with these records added, or null when it is
+ * another Sweep or full. */
+function withRefreshSlots(
+  input: z.infer<typeof sweepRunInput>,
+  added: readonly RefreshSlot[],
+) {
+  const [entry] = input.families;
+  if (input.families.length !== 1 || entry?.family !== "field") return null;
+  const bySlot = new Map<
+    string,
+    { entity: string; field: string; ids: Set<string> }
+  >();
+  const add = ({ entity, field, ids }: RefreshSlot) => {
+    const key = `${entity}.${field}`;
+    const slot = bySlot.get(key) ?? { entity, field, ids: new Set<string>() };
+    for (const id of ids) slot.ids.add(id);
+    bySlot.set(key, slot);
+  };
+  for (const { entity, fields, filters } of entry.scope.targets ?? []) {
+    const ids = z.strictObject({ ids: z.array(z.string()) }).safeParse(filters)
+      .data?.ids;
+    const [field] = fields;
+    if (!ids || !field || fields.length !== 1) return null;
+    add({ entity, field, ids });
+  }
+  if (!bySlot.size) return null;
+  for (const slot of added) add(slot);
+  const targets = refreshTargets(
+    [...bySlot.values()].map((slot) => ({
+      ...slot,
+      ids: [...slot.ids].sort(),
+    })),
+  );
+  return targets.length > REFRESH_SWEEP_TARGETS
+    ? null
+    : {
+        ...input,
+        families: [{ family: "field" as const, scope: { targets } }],
+      };
+}
+
 /** Revisit only previously predicted fields. The ordinary worker checks the
- * current fingerprint, preserves direct assignments and enforces funding. */
+ * current fingerprint, preserves direct assignments and enforces funding.
+ * Every edit in a burst asks for nearly the same records, so they join the
+ * refresh still waiting its turn. One that has started may be past a record
+ * this edit changed, so it is never joined. */
 export async function refreshTaxonomyPredictions(
   db: Database,
   job: Extract<BackgroundJobMessage, { kind: "taxonomy_refresh" }>,
@@ -353,23 +441,31 @@ export async function refreshTaxonomyPredictions(
     linkedProducts,
     vendorIds,
   );
-  const targets = [];
-  for (const { entity, field, ids } of rows) {
-    // The list filter accepts 500 IDs and a Sweep accepts 50 targets.
-    for (let i = 0; i < ids.length; i += 500)
-      targets.push({
-        entity,
-        fields: [field],
-        filters: { ids: ids.slice(i, i + 500) },
+  const targets = refreshTargets(rows);
+  if (!targets.length) return;
+  const cause = "evidence_changed";
+  const parentRunId = job.parentRunId ?? null;
+  await withRefreshTurn(db, job.userId, parentRunId, async (tx) => {
+    if (
+      await widenQueuedScheduledSweep(
+        tx,
+        parentRunId,
+        (input) => withRefreshSlots(input, rows),
+        { actorUserId: job.userId, channel: job.channel, cause },
+      )
+    )
+      return;
+    for (let i = 0; i < targets.length; i += REFRESH_SWEEP_TARGETS)
+      await startSweep(tx, buildActorContext(job.userId, job.channel), {
+        trigger: "scheduled",
+        cause,
+        parentRunId: parentRunId ?? undefined,
+        families: [
+          {
+            family: "field",
+            scope: { targets: targets.slice(i, i + REFRESH_SWEEP_TARGETS) },
+          },
+        ],
       });
-  }
-  for (let i = 0; i < targets.length; i += 50)
-    await startSweep(db, buildActorContext(job.userId, job.channel), {
-      trigger: "scheduled",
-      cause: "evidence_changed",
-      parentRunId: job.parentRunId ?? undefined,
-      families: [
-        { family: "field", scope: { targets: targets.slice(i, i + 50) } },
-      ],
-    });
+  });
 }

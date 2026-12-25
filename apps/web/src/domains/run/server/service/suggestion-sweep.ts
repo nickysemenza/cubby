@@ -3,6 +3,7 @@ import type { RunId } from "@cubby/schemas/identifiers";
 import { sweepFieldTargets } from "@cubby/schemas/run-fields";
 import { z } from "zod";
 
+import { settledPredictions } from "~/server/ai/fields/repo/field-answer";
 import {
   canFillInBackground,
   namedFieldsPlanOf,
@@ -40,12 +41,11 @@ async function readFieldPage(
 ) {
   const input = sweepRunInputSchema.parse(target);
   const requested = new Set(input.fields);
-  const fields = namedFieldsPlanOf(input.entity)
-    ?.fields.filter(
-      (field) => requested.has(field.key) && canFillInBackground(field),
-    )
-    .map((field) => field.key);
-  if (!fields?.length) return null;
+  const plan = namedFieldsPlanOf(input.entity);
+  const fields = plan?.fields.filter(
+    (field) => requested.has(field.key) && canFillInBackground(field),
+  );
+  if (!plan || !fields?.length) return null;
   const command = entityCommandSchema.parse({
     action: "list",
     entity: input.entity,
@@ -57,7 +57,7 @@ async function readFieldPage(
     throw new Error("Suggestion sweep target read returned a non-list result");
   const items = z.array(sweepListRowSchema).parse(listed.items);
   const totalCount = z.number().parse(listed.meta.totalCount);
-  return { input, fields, items, totalCount };
+  return { input, plan, fields, items, totalCount };
 }
 
 export async function estimateFieldRecords(
@@ -80,7 +80,8 @@ export async function estimateFieldRecords(
 
 /**
  * Queues the `fields` job for one bounded page of listed records, owned by
- * the Sweep.
+ * the Sweep. A page checks its stored answers together, so a record with
+ * nothing left to ask costs no job.
  */
 export async function rosterSuggestionTargetsPage(
   db: Database,
@@ -92,25 +93,36 @@ export async function rosterSuggestionTargetsPage(
 ): Promise<RosterSuggestionTargetsPageResult> {
   const page = await readFieldPage(target, context, pageIndex, pageSize);
   if (!page) return { queued: 0, rowsSeen: 0, totalCount: 0, hasMore: false };
-  const { input, fields, items, totalCount } = page;
+  const { input, plan, fields, items, totalCount } = page;
   const rowsSeen = pageIndex * pageSize + items.length;
   const recordIds = await resolveLiveShortcodes(
     db,
     items.map((row) => row.id),
     input.entity,
   );
-  const jobs = [...new Set(recordIds.values())].map((recordId) => ({
-    version: BACKGROUND_JOB_MESSAGE_VERSION,
-    kind: "field_fill" as const,
-    entity: input.entity,
-    recordId,
-    fields,
-    runId,
-  }));
+  const listed = [...new Set(recordIds.values())];
+  const settled = await settledPredictions(db, plan, fields, listed);
+  const jobs = listed.flatMap((recordId) => {
+    const open = fields.flatMap(({ key }) =>
+      settled.get(recordId)?.has(key) ? [] : [key],
+    );
+    return open.length
+      ? [
+          {
+            version: BACKGROUND_JOB_MESSAGE_VERSION,
+            kind: "field_fill" as const,
+            entity: input.entity,
+            recordId,
+            fields: open,
+            runId,
+          },
+        ]
+      : [];
+  });
   if (jobs.length && !(await enqueueBackgroundJobs(jobs)))
     throw new Error("The field sweep queue is unavailable");
   return {
-    queued: jobs.length * fields.length,
+    queued: jobs.reduce((count, job) => count + job.fields.length, 0),
     rowsSeen,
     totalCount,
     hasMore: items.length > 0 && rowsSeen < totalCount,

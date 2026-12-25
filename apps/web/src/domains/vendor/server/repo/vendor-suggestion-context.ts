@@ -1,14 +1,17 @@
 import { createHash } from "node:crypto";
 
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { categoryMappingSchema } from "@cubby/schemas/spending-classification";
-import { and, asc, eq, ne, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import { categoryMappingSql } from "~/domains/product-category/server/repo/category-connections";
-import { spendingSuggestionOptions } from "~/domains/spending-category/server/repo/suggestion-options";
+import {
+  type SpendingCategoryCandidate,
+  spendingSuggestionOptions,
+} from "~/domains/spending-category/server/repo/suggestion-options";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { expenseCostDollarsSql } from "~/server/db/computed/expense-aggregate-sql";
 import { unwrapDb } from "~/server/db/helpers/core";
@@ -37,9 +40,22 @@ export async function loadVendorSuggestionContext(
   code: string,
 ) {
   const id = await resolveOrThrow(db, "vendor", code);
+  const context = (await loadVendorSuggestionContexts(db, [id])).get(id);
+  if (!context) throw new Error(`Vendor ${code} was not found`);
+  return context;
+}
+
+/** Every live Vendor's evidence by id, exactly as it reads on its own. */
+export async function loadVendorSuggestionContexts(
+  db: Database | DrizzleTransaction,
+  ids: readonly string[],
+): Promise<Map<string, VendorSuggestionContext>> {
+  if (!ids.length) return new Map();
   const database = unwrapDb(db);
-  const [root] = await database
+  const roots = await database
     .select({
+      id: vendor.id,
+      code: vendor.shortcode,
       name: vendor.name,
       website: vendor.website,
       notes: vendor.notes,
@@ -47,12 +63,21 @@ export async function loadVendorSuggestionContext(
       defaultSpendingCategoryId: vendor.defaultSpendingCategoryId,
     })
     .from(vendor)
-    .where(and(eq(vendor.id, id), notDeleted(vendor)));
-  if (!root) throw new Error(`Vendor ${code} was not found`);
+    .where(
+      and(
+        inArray(
+          vendor.id,
+          ids.map((id) => parseEntityId("vendor", id)),
+        ),
+        notDeleted(vendor),
+      ),
+    );
+  if (!roots.length) return new Map();
   const lineCategory = alias(spendingCategory, "lineSpendingCategory");
   const purchaseCategory = alias(spendingCategory, "purchaseSpendingCategory");
   const rows = await database
     .select({
+      vendorId: purchase.vendorId,
       shortcode: expense.shortcode,
       name: expense.name,
       cost: expenseCostDollarsSql(),
@@ -99,19 +124,73 @@ export async function loadVendorSuggestionContext(
       ),
     )
     .where(
-      and(
-        eq(purchase.vendorId, id),
-        notDeleted(expense),
-        eq(expense.lineKind, "principal"),
-      ),
+      // Each Vendor keeps its own limit.
+      sql`${expense.id} IN (
+        SELECT line.id FROM unnest(${uuidArrayParam(roots.map(({ id }) => id))}) AS seller(id)
+        CROSS JOIN LATERAL (
+          SELECT e.id FROM "Expense" e
+          JOIN "Purchase" p ON p.id = e."purchaseId" AND ${notDeleted("p")}
+          WHERE p."vendorId" = seller.id AND ${notDeleted("e")} AND e."lineKind" = ${principalLine}
+          ORDER BY e.shortcode LIMIT 201
+        ) line
+      )`,
     )
-    .orderBy(asc(expense.shortcode))
-    .limit(201);
-  const lines = rows.map((row) => ({
-    ...row,
-    mapping: categoryMappingSchema.nullable().parse(row.mapping),
-  }));
+    .orderBy(asc(expense.shortcode));
+  const linesByVendor = new Map<string, VendorEvidenceLine[]>();
+  for (const { vendorId, ...row } of rows) {
+    if (!vendorId) continue;
+    const line = {
+      ...row,
+      mapping: categoryMappingSchema.nullable().parse(row.mapping),
+    };
+    const owned = linesByVendor.get(vendorId);
+    if (owned) owned.push(line);
+    else linesByVendor.set(vendorId, [line]);
+  }
   const categories = await spendingSuggestionOptions(db);
+  return new Map(
+    roots.map(({ id, code, ...root }) => [
+      id,
+      vendorSuggestionContext(
+        code,
+        root,
+        linesByVendor.get(id) ?? [],
+        categories,
+      ),
+    ]),
+  );
+}
+
+type VendorSuggestionContext = ReturnType<typeof vendorSuggestionContext>;
+type VendorEvidenceLine = {
+  shortcode: string;
+  name: string;
+  cost: number | null;
+  purchase: string;
+  product: string | null;
+  productName: string | null;
+  productCategoryId: string | null;
+  productCategory: string | null;
+  productCategoryEmoji: string | null;
+  mapping: z.output<typeof categoryMappingSchema> | null;
+  explicitSpendingCategory: string | null;
+  purchaseSpendingCategory: string | null;
+  economicRole: typeof expense.$inferSelect.economicRole;
+};
+
+function vendorSuggestionContext(
+  code: string,
+  root: Pick<
+    typeof vendor.$inferSelect,
+    | "name"
+    | "website"
+    | "notes"
+    | "spendingProfile"
+    | "defaultSpendingCategoryId"
+  >,
+  lines: VendorEvidenceLine[],
+  categories: SpendingCategoryCandidate[],
+) {
   const truncated = lines.length > 200;
   const evidenceRule =
     "Explicit line and purchase categories and ProductCategory mappings are independent evidence. The saved vendor default and profile are review targets, never evidence proving themselves. Costs retain their signs; refunds, reimbursements and adjustments are not new purchased goods.";

@@ -4,6 +4,7 @@ import {
   type FinanceCategoryApplyInput,
   financeCategoryReviewSchema,
 } from "@cubby/schemas/ai";
+import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import {
   financeReviewFields,
   isFinanceReviewEntity,
@@ -15,7 +16,7 @@ import {
   sourceTransactionRecordDisposition,
   sourceTransactionRecordProviderStatus,
 } from "@cubby/schemas/source-transaction-record-fields";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -24,11 +25,17 @@ import {
   expenseCategoryRepeatsSql,
   vendorItemEvidenceSql,
   parseExpenseCategoryResolution,
-  spendingClassificationRevision,
+  spendingClassificationDigest,
 } from "~/domains/expense/server/repo/expense-category-resolution";
-import { loadExpenseSpendingAllocations } from "~/domains/expense/server/repo/expense-spending-allocation";
+import {
+  type ExpenseSpendingAllocationRow,
+  loadExpenseSpendingAllocations,
+} from "~/domains/expense/server/repo/expense-spending-allocation";
 import { withReviewedSpendingClassification } from "~/domains/spending-category/server/repo/spending-classification-review-authorization";
-import { spendingSuggestionOptions } from "~/domains/spending-category/server/repo/suggestion-options";
+import {
+  type SpendingCategoryCandidate,
+  spendingSuggestionOptions,
+} from "~/domains/spending-category/server/repo/suggestion-options";
 import {
   sourceObservationFacts,
   statementRejected,
@@ -40,6 +47,7 @@ import { minorToDollarsSql } from "~/server/db/computed/money";
 import { sourceOccurrenceHasUnresolvedHistory } from "~/server/db/computed/source-occurrence-history-sql";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { withMoneyLock } from "~/server/db/money-lock";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { executeEntityAs } from "~/server/entity-kernel/execute";
@@ -181,14 +189,61 @@ const statementFacts = sql`(
     AND fact <> '{}'::jsonb
 )`;
 
+/** Each owner's own bounded evidence, in order. `evidence` reads `owner.id`. */
+async function evidenceByOwner(
+  db: Database,
+  ownerIds: readonly string[],
+  evidence: SQL,
+  order: SQL,
+): Promise<Map<string, z.infer<typeof rowsSchema>>> {
+  const byOwner = new Map<string, z.infer<typeof rowsSchema>>();
+  if (!ownerIds.length) return byOwner;
+  const rows = rowsSchema.parse(
+    await unwrapDb(db).execute(
+      sql`SELECT evidence.*, owner.id AS "evidenceOwner"
+        FROM unnest(${uuidArrayParam(ownerIds)}) AS owner(id)
+        CROSS JOIN LATERAL (${evidence}) evidence ORDER BY ${order}`,
+      "objects",
+    ),
+  );
+  for (const { evidenceOwner, ...row } of rows) {
+    const owner = z.string().parse(evidenceOwner);
+    const owned = byOwner.get(owner);
+    if (owned) owned.push(row);
+    else byOwner.set(owner, [row]);
+  }
+  return byOwner;
+}
+
 /** Saved evidence only: no client edits or unrelated household records enter a reviewed proposal. */
 export async function loadFinanceSuggestionContext(
   db: Database,
   entity: FinanceEntity,
   entityId: string,
 ) {
-  const shortcode = parseShortcodeFor(entity, entityId);
-  const id = await resolveOrThrow(db, entity, shortcode);
+  const id = await resolveOrThrow(
+    db,
+    entity,
+    parseShortcodeFor(entity, entityId),
+  );
+  const context = (await loadFinanceSuggestionContexts(db, entity, [id])).get(
+    id,
+  );
+  if (!context)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Finance category suggestions require a live saved record.",
+    );
+  return context;
+}
+
+/** Every live record's evidence by id, exactly as it reads on its own. */
+export async function loadFinanceSuggestionContexts(
+  db: Database,
+  entity: FinanceEntity,
+  ids: readonly string[],
+): Promise<Map<string, FinanceSuggestionContext>> {
+  if (!ids.length) return new Map();
   const database = unwrapDb(db);
   // The inspector and the prediction use the same self-excluding matches.
   // Only category paths enter the prompt, never another receipt's identifiers.
@@ -215,6 +270,7 @@ export async function loadFinanceSuggestionContext(
   const rootRows = z
     .array(
       z.object({
+        id: z.string(),
         data: evidenceRow,
         otherItems: rowsSchema.nullable(),
         repeatCodes: z.array(z.string()).nullable(),
@@ -223,34 +279,34 @@ export async function loadFinanceSuggestionContext(
     .parse(
       await database.execute(
         sql`
-    SELECT to_jsonb(saved) AS data, ${otherItems} AS "otherItems", ${repeatCodes} AS "repeatCodes" FROM ${sql.identifier(financeTables[entity])} saved WHERE id = ${id} AND ${notDeleted("saved")}
+    SELECT saved.id, to_jsonb(saved) AS data, ${otherItems} AS "otherItems", ${repeatCodes} AS "repeatCodes" FROM ${sql.identifier(financeTables[entity])} saved WHERE saved.id = ANY(${uuidArrayParam(ids)}) AND ${notDeleted("saved")}
   `,
         "objects",
       ),
     );
-  const row = rootRows[0]?.data;
-  if (!row)
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "Finance category suggestions require a live saved record.",
-    );
-  const root = Object.fromEntries(
-    rootFields[entity].map((key) => [key, row[key] ?? null]),
-  );
-  const purchaseId = entity === "purchase" ? id : (row.purchaseId ?? null);
-  const links = sql`SELECT p.id FROM "Purchase" p WHERE p.id = ${purchaseId} AND ${notDeleted("p")}`;
-  const purchases = rowsSchema.parse(
-    await database.execute(
-      sql`
+  if (!rootRows.length) return new Map();
+  const purchaseIdOf = ({ id, data }: (typeof rootRows)[number]) =>
+    entity === "purchase"
+      ? id
+      : z
+          .string()
+          .nullable()
+          .parse(data.purchaseId ?? null);
+  const purchaseIds = [
+    ...new Set(rootRows.flatMap((root) => purchaseIdOf(root) ?? [])),
+  ];
+  const purchasesById = await evidenceByOwner(
+    db,
+    purchaseIds,
+    sql`
     SELECT p.shortcode, p."displayLabel", p."orderId", p.date, p.notes,
       v.shortcode AS "vendorId", v.name AS vendor, v.notes AS "vendorNotes",
       p."spendingCategoryId" AS "storedSpendingCategoryId", p."spendingCategoryOrigin", c.shortcode AS "spendingCategoryId", c.name AS "spendingCategory"
     FROM "Purchase" p LEFT JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
     LEFT JOIN "SpendingCategory" c ON c.id = p."spendingCategoryId" AND ${notDeleted("c")}
-    WHERE p.id IN (${links}) ORDER BY p.shortcode LIMIT 101
+    WHERE p.id = owner.id AND ${notDeleted("p")}
   `,
-      "objects",
-    ),
+    sql`evidence.shortcode`,
   );
   // Resolve dependent facts as they would appear after Reset. Keep the raw
   // stored fields in evidence so an edit still invalidates a pending review.
@@ -258,19 +314,22 @@ export async function loadFinanceSuggestionContext(
   const draft: ExpenseSpendingCategoryResolutionDraft = {
     withoutSuggestions: true,
     ...(entity === "purchase" && {
-      purchases: [
-        { id: parseEntityId("purchase", id), spendingCategoryId: null },
-      ],
+      purchases: rootRows.map(({ id }) => ({
+        id: parseEntityId("purchase", id),
+        spendingCategoryId: null,
+      })),
     }),
     ...(entity === "expense" && {
-      expenses: [
-        { id: parseEntityId("expense", id), spendingCategoryId: null },
-      ],
+      expenses: rootRows.map(({ id }) => ({
+        id: parseEntityId("expense", id),
+        spendingCategoryId: null,
+      })),
     }),
   };
-  const lines = rowsSchema.parse(
-    await database.execute(
-      sql`
+  const linesByOwner = await evidenceByOwner(
+    db,
+    rootRows.map(({ id }) => id),
+    sql`
     SELECT e.shortcode, e.name, (e."costMinor"::float8 / 100) AS cost, e."productQuantity", e.date, e.notes, e."lineKind", e."lineBasis", e."economicRole", e."costType", e.trade,
       p.shortcode AS purchase, g.shortcode AS product, g.name AS "productName", (SELECT b.name FROM "Vendor" b WHERE b.id=g."brandId" AND ${notDeleted("b")}) AS "brandName", g.model, g.notes AS "productNotes",
       pc.shortcode AS "productCategoryId", pc.name AS "productCategory",
@@ -280,18 +339,17 @@ export async function loadFinanceSuggestionContext(
     LEFT JOIN "Product" g ON g.id = e."productId" AND ${notDeleted("g")}
     LEFT JOIN "ProductCategory" pc ON pc.id = g."categoryId" AND ${notDeleted("pc")}
     LEFT JOIN "SpendingCategory" c ON c.id = e."spendingCategoryId" AND ${notDeleted("c")}
-    WHERE ${notDeleted("e")} AND ${entity === "expense" ? sql`e.id = ${id}` : sql`e."purchaseId" IN (${links})`}
+    WHERE ${notDeleted("e")} AND ${entity === "expense" ? sql`e.id = owner.id` : sql`e."purchaseId" = owner.id`}
     ORDER BY e.shortcode LIMIT 201
   `,
-      "objects",
-    ),
+    sql`evidence.shortcode`,
   );
   // A split charge contributes only this order's signed share. Keep bank
   // facts independent of any category inferred from the order itself.
-  const allocations: z.infer<typeof rowsSchema> = rowsSchema
-    .parse(
-      await database.execute(
-        sql`
+  const allocationsByPurchase = await evidenceByOwner(
+    db,
+    purchaseIds,
+    sql`
     SELECT p.shortcode AS purchase, t.shortcode AS transaction,
       ${minorToDollarsSql(sql`a."amountMinor"`, "float8")} AS amount,
       t.merchant, t."rawDescription", t."sourceCategory", t.kind, t.status, t.notes,
@@ -301,13 +359,90 @@ export async function loadFinanceSuggestionContext(
     JOIN "Purchase" p ON p.id = a."purchaseId" AND ${notDeleted("p")}
     JOIN "FinancialTransaction" t ON t.id = a."transactionId" AND ${notDeleted("t")}
     WHERE ${notDeleted("a")} AND t.status <> ${"void"}
-      AND p.id IN (${links})
+      AND p.id = owner.id
     ORDER BY p.shortcode, t.shortcode LIMIT 101
   `,
-        "objects",
-      ),
-    )
-    .map(({ notes, statementFacts, ...payment }) => {
+    sql`evidence.purchase, evidence.transaction`,
+  );
+  const categories = await spendingSuggestionOptions(db);
+  const classificationRevision = await spendingClassificationDigest(db);
+  const categoryAllocations = new Map<string, ExpenseSpendingAllocationRow[]>();
+  if (entity === "expense") {
+    // An item line reads only its own category, so every one can be drafted at
+    // once. A tax or fee line reads its siblings' categories: drafting those
+    // away because they share this batch would change its evidence. Its own
+    // category is never read, so it needs no draft.
+    const isItem = ({ data }: (typeof rootRows)[number]) =>
+      data.lineKind === expenseLineKindSchema.enum.principal;
+    for (const [rows, rowDraft] of [
+      [rootRows.filter(isItem), draft],
+      [
+        rootRows.filter((root) => !isItem(root)),
+        { withoutSuggestions: true as const },
+      ],
+    ] as const) {
+      if (!rows.length) continue;
+      const allocated = await loadExpenseSpendingAllocations(
+        db,
+        rows.map(({ id }) => parseEntityId("expense", id)),
+        rowDraft,
+      );
+      for (const [id, shares] of allocated) categoryAllocations.set(id, shares);
+    }
+  }
+  return new Map(
+    rootRows.map((root) => {
+      const purchaseId = purchaseIdOf(root) ?? "";
+      return [
+        root.id,
+        financeSuggestionContext(entity, {
+          row: root.data,
+          siblings: root.otherItems ?? [],
+          matches: root.repeatCodes,
+          purchases: purchasesById.get(purchaseId) ?? [],
+          lines: linesByOwner.get(root.id) ?? [],
+          payments: allocationsByPurchase.get(purchaseId) ?? [],
+          categoryAllocations: categoryAllocations.get(root.id) ?? [],
+          categories,
+          classificationRevision,
+        }),
+      ];
+    }),
+  );
+}
+
+type FinanceSuggestionContext = ReturnType<typeof financeSuggestionContext>;
+
+function financeSuggestionContext(
+  entity: FinanceEntity,
+  {
+    row,
+    siblings,
+    matches,
+    purchases,
+    lines,
+    payments,
+    categoryAllocations,
+    categories,
+    classificationRevision,
+  }: {
+    row: z.infer<typeof evidenceRow>;
+    siblings: z.infer<typeof rowsSchema>;
+    matches: string[] | null;
+    purchases: z.infer<typeof rowsSchema>;
+    lines: z.infer<typeof rowsSchema>;
+    payments: z.infer<typeof rowsSchema>;
+    categoryAllocations: ExpenseSpendingAllocationRow[];
+    categories: SpendingCategoryCandidate[];
+    classificationRevision: string;
+  },
+) {
+  const shortcode = parseShortcodeFor(entity, String(row.shortcode));
+  const root = Object.fromEntries(
+    rootFields[entity].map((key) => [key, row[key] ?? null]),
+  );
+  const allocations: z.infer<typeof rowsSchema> = payments.map(
+    ({ notes, statementFacts, ...payment }) => {
       // Omit empty additions so unrelated payments retain their existing fingerprint.
       const memo = typeof notes === "string" ? notes.trim() : "";
       return {
@@ -315,25 +450,12 @@ export async function loadFinanceSuggestionContext(
         ...(memo && { notes: memo }),
         ...(statementFacts && { statementFacts }),
       };
-    });
-  const categories = await spendingSuggestionOptions(db);
-  const classificationRevision = await spendingClassificationRevision(db);
-  const categoryAllocations =
-    entity === "expense"
-      ? ((
-          await loadExpenseSpendingAllocations(
-            db,
-            [parseEntityId("expense", id)],
-            draft,
-          )
-        ).get(parseEntityId("expense", id)) ?? [])
-      : [];
-  const siblings = rootRows[0]?.otherItems ?? [];
+    },
+  );
   const truncated =
     purchases.length > 100 ||
     lines.length + siblings.length > 200 ||
     allocations.length > 100;
-  const matches = rootRows[0]?.repeatCodes;
   const evidence = {
     ...(matches?.length ? { matchingOverrides: matches } : {}),
     ...(siblings.length ? { otherItems: siblings } : {}),
