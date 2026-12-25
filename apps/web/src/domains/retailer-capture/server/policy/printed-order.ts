@@ -1077,6 +1077,25 @@ const sameBlock = (
   })?.line;
 
 /**
+ * Whether the claim is whole lines right above a mail's one item's price, and
+ * the other reading left out the first of them, such as an app above its plan.
+ */
+const addsLinesAbove = (
+  lines: readonly string[],
+  { title, amount }: BrowserExtractedOrder["lines"][number],
+  read: string,
+) =>
+  blocksAbove(lines, amount).some(({ block }) =>
+    block.some((_, end) => {
+      const own = block.slice(0, end + 1);
+      return (
+        own.join(" ") === tokens(title) &&
+        own.some((_line, at) => own.slice(at).join(" ") === read)
+      );
+    }),
+  );
+
+/**
  * Whether a mail's one item has its name above this title: a line, and under it
  * a shorter one that repeats its opening words. Any other line above can be a
  * heading or the store.
@@ -1231,6 +1250,7 @@ export function checkReadingsAgree(
             [left.title, right.title].map(tokens),
             left.amount,
           ) !== undefined) ||
+        (lone && addsLinesAbove(lines, left, tokens(right.title))) ||
         isNameOnLine(lines, left, tokens(right.title), mailed),
     ],
     ["count", (left, right) => count(left) === count(right)],
