@@ -150,7 +150,7 @@ export function PhaseCosts({
         headClassName="px-1 first:pl-0 last:pr-0 sm:px-1.5"
         cellClassName="px-1 py-1.5 align-top first:pl-0 last:pr-0 sm:px-1.5"
         rowClassName={(row) => (row.total ? "font-medium" : undefined)}
-        columns={[
+        columns={(col) => [
           {
             id: "who",
             header: <span className="sr-only">Vendor</span>,
@@ -168,12 +168,7 @@ export function PhaseCosts({
           amount("services", "Services"),
           amount("materials", "Materials"),
           amount("tools", "Tools"),
-          {
-            id: "net",
-            header: "Total",
-            numeric: true,
-            cell: (row) => money(row.net),
-          },
+          col.number("Total", (row) => money(row.net)),
         ]}
       />
       {folds ? (

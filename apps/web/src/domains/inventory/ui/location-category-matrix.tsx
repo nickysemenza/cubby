@@ -200,65 +200,42 @@ function LocationCategorySliceTable({
           rows={rows}
           rowKey={(row) => row.id}
           emptyMessage="No stock entries match this location and category slice."
-          columns={[
-            {
-              id: "product",
-              header: "Product",
-              cell: (row) => (
+          columns={(col) => [
+            col.text("Product", (row) => (
+              <EntityRefLink
+                entity="product"
+                id={row.product.id}
+                name={row.product.name}
+              />
+            )),
+            col.text("Location", (row) => (
+              <EntityRefLink
+                entity="location"
+                id={row.location.id}
+                name={row.location.name}
+              />
+            )),
+            col.text("Item category", (row) =>
+              row.product.category ? (
                 <EntityRefLink
-                  entity="product"
-                  id={row.product.id}
-                  name={row.product.name}
+                  entity="productCategory"
+                  id={row.product.category.id}
+                  name={row.product.category.name}
                 />
+              ) : (
+                <Badge variant="warning" size="xs">
+                  Uncategorized
+                </Badge>
               ),
-            },
-            {
-              id: "location",
-              header: "Location",
-              cell: (row) => (
-                <EntityRefLink
-                  entity="location"
-                  id={row.location.id}
-                  name={row.location.name}
-                />
-              ),
-            },
-            {
-              id: "category",
-              header: "Item category",
-              cell: (row) =>
-                row.product.category ? (
-                  <EntityRefLink
-                    entity="productCategory"
-                    id={row.product.category.id}
-                    name={row.product.category.name}
-                  />
-                ) : (
-                  <Badge variant="warning" size="xs">
-                    Uncategorized
-                  </Badge>
-                ),
-            },
-            {
-              id: "amount",
-              header: "Qty",
-              headClassName: "text-right",
-              cellClassName: "text-right font-mono tabular-nums",
-              cell: (row) => {
-                const amount = fieldValueOf(row.fields.amount);
-                return amount ? `${amount.value} ${amount.unit}` : "—";
-              },
-            },
-            {
-              id: "valuation",
-              header: "Value",
-              headClassName: "text-right",
-              cellClassName: "text-right font-mono tabular-nums",
-              cell: (row) => {
-                const val = fieldValueOf(row.fields.valuation);
-                return val != null ? <CurrencyValue value={val} /> : "—";
-              },
-            },
+            ),
+            col.number("Qty", (row) => {
+              const amount = fieldValueOf(row.fields.amount);
+              return amount ? `${amount.value} ${amount.unit}` : "—";
+            }),
+            col.number("Value", (row) => {
+              const val = fieldValueOf(row.fields.valuation);
+              return val != null ? <CurrencyValue value={val} /> : "—";
+            }),
           ]}
         />
       )}

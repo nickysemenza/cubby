@@ -360,7 +360,7 @@ export function GoogleCalendarPicker({
             )}
             rowClassName={({ blocked }) => (blocked ? "opacity-60" : undefined)}
             emptyMessage="No calendars match that filter."
-            columns={[
+            columns={(col) => [
               {
                 id: "calendar",
                 header: "Calendar",
@@ -408,15 +408,12 @@ export function GoogleCalendarPicker({
                   </div>
                 ),
               },
-              {
-                id: "account",
-                header: "Account",
+              col.text("Account", ({ accountEmail }) => accountEmail ?? "—", {
                 hidden: !multipleAccounts,
                 width: "180px",
                 truncate: true,
                 cellClassName: "text-muted-foreground",
-                cell: ({ accountEmail }) => accountEmail ?? "—",
-              },
+              }),
               {
                 id: "member",
                 header: "Member",
@@ -486,13 +483,10 @@ export function GoogleCalendarPicker({
                   );
                 },
               },
-              {
-                id: "sync",
-                header: "Sync",
+              col.text("Sync", ({ source }) => <SyncCell source={source} />, {
                 hidden: compact,
                 width: "152px",
-                cell: ({ source }) => <SyncCell source={source} />,
-              },
+              }),
               {
                 id: "import",
                 header: "Import",

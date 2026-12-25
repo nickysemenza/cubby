@@ -337,7 +337,7 @@ function TypedEvidence({
         rowKey={(row) => `${row.kind}/${row.entityType}`}
         className="min-w-xl"
         emptyMessage="No typed evidence recorded."
-        columns={[
+        columns={(col) => [
           {
             id: "kind",
             header: "Adapter",
@@ -346,23 +346,16 @@ function TypedEvidence({
               <KindTag option={{ label: EVIDENCE_LABEL[row.kind] }} />
             ),
           },
-          {
-            id: "entity",
-            header: "Entity",
+          col.text("Entity", (row) => labelFor(row.entityType), {
             cellClassName: "whitespace-nowrap",
-            cell: (row) => labelFor(row.entityType),
-          },
-          {
-            id: "coverage",
-            header: "Coverage",
-            cell: (row) => (
-              <Coverage
-                covered={row.coveredEntities}
-                eligible={row.eligibleEntities}
-                pct={share(row.coveredEntities, row.eligibleEntities)}
-              />
-            ),
-          },
+          }),
+          col.text("Coverage", (row) => (
+            <Coverage
+              covered={row.coveredEntities}
+              eligible={row.eligibleEntities}
+              pct={share(row.coveredEntities, row.eligibleEntities)}
+            />
+          )),
         ]}
       />
     </Section>
@@ -412,32 +405,25 @@ function DisagreementInbox({
                 rows={group}
                 rowKey={(row, index) => `${row.entityType}/${index}`}
                 className="min-w-xl"
-                columns={[
-                  {
-                    id: "entity",
-                    header: "Entity",
+                columns={(col) => [
+                  col.text("Entity", (row) => labelFor(row.entityType), {
                     rowHeader: true,
                     cellClassName: "w-40 font-medium whitespace-nowrap",
-                    cell: (row) => labelFor(row.entityType),
-                  },
-                  {
-                    id: "summary",
-                    header: "Conflict",
-                    cell: (row) => row.summary,
-                  },
-                  {
-                    id: "count",
-                    header: "Records",
-                    headClassName: NUM_HEAD,
-                    cellClassName: `${NUM_CELL} w-20`,
-                    cell: (row) => <Count value={row.count} tone="warning" />,
-                  },
-                  {
-                    id: "sample",
-                    header: "Sample",
-                    cellClassName: "w-32",
-                    cell: (row) => <CodeLink code={row.sampleShortcode} />,
-                  },
+                  }),
+                  col.text("Conflict", (row) => row.summary),
+                  col.text(
+                    "Records",
+                    (row) => <Count value={row.count} tone="warning" />,
+                    {
+                      headClassName: NUM_HEAD,
+                      cellClassName: `${NUM_CELL} w-20`,
+                    },
+                  ),
+                  col.text(
+                    "Sample",
+                    (row) => <CodeLink code={row.sampleShortcode} />,
+                    { cellClassName: "w-32" },
+                  ),
                 ]}
               />
             </Section>

@@ -194,41 +194,29 @@ export function CategoryDeltas({
       rows={moved}
       rowKey={(row) => row.spendingCategoryId ?? "unknown"}
       className="text-sm"
-      columns={[
-        {
-          id: "category",
-          header: "Category",
-          cell: (row) =>
-            row.spendingCategoryId ? (
-              <SpendingCategoryLabel
-                id={row.spendingCategoryId}
-                name={row.spendingCategoryName}
-              />
-            ) : (
-              <span className="text-muted-foreground">Uncategorized</span>
-            ),
-        },
-        {
-          id: "before",
-          header: "Before",
+      columns={(col) => [
+        col.text("Category", (row) =>
+          row.spendingCategoryId ? (
+            <SpendingCategoryLabel
+              id={row.spendingCategoryId}
+              name={row.spendingCategoryName}
+            />
+          ) : (
+            <span className="text-muted-foreground">Uncategorized</span>
+          ),
+        ),
+        col.text("Before", (row) => dollars(row.beforeCents), {
           headClassName: "text-right",
           cellClassName: "text-right tabular-nums",
-          cell: (row) => dollars(row.beforeCents),
-        },
-        {
-          id: "delta",
-          header: "Change",
+        }),
+        col.text("Change", (row) => dollars(row.deltaCents), {
           headClassName: "text-right",
           cellClassName: "text-right tabular-nums",
-          cell: (row) => dollars(row.deltaCents),
-        },
-        {
-          id: "after",
-          header: "After",
+        }),
+        col.text("After", (row) => dollars(row.afterCents), {
           headClassName: "text-right",
           cellClassName: "text-right tabular-nums",
-          cell: (row) => dollars(row.afterCents),
-        },
+        }),
       ]}
     />
   );

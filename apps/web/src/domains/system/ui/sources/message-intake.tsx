@@ -224,7 +224,7 @@ export function MessageIntakePanel({ timeline }: { timeline: Timeline }) {
           aria-label="Recent forwarded messages"
           className="min-w-3xl"
           emptyMessage="No message has been forwarded yet."
-          columns={[
+          columns={(col) => [
             {
               id: "received",
               header: "Received",
@@ -236,43 +236,23 @@ export function MessageIntakePanel({ timeline }: { timeline: Timeline }) {
                 </span>
               ),
             },
-            {
-              id: "member",
-              header: "Member",
-              cell: (row) =>
-                row.ledgerPartyId ? (
-                  <EntityRefLink entity="ledgerParty" id={row.ledgerPartyId} />
-                ) : (
-                  <span className="text-muted-foreground">—</span>
-                ),
-            },
-            {
-              id: "sender",
-              header: "Sender",
-              cellClassName: MONO,
-              cell: (row) => row.sender,
-            },
-            {
-              id: "status",
-              header: "Status",
-              cell: (row) => (
-                <Status status={row.status} title={row.error ?? undefined} />
+            col.text("Member", (row) =>
+              row.ledgerPartyId ? (
+                <EntityRefLink entity="ledgerParty" id={row.ledgerPartyId} />
+              ) : (
+                <span className="text-muted-foreground">—</span>
               ),
-            },
-            {
-              id: "summary",
-              header: "Result",
-              cell: (row) => (
-                <span title={row.retainedSnippet ?? undefined}>
-                  {row.summary ?? "—"}
-                </span>
-              ),
-            },
-            {
-              id: "records",
-              header: "Records",
-              cell: (row) => <Refs refs={row.entityRefs} />,
-            },
+            ),
+            col.text("Sender", (row) => row.sender, { cellClassName: MONO }),
+            col.text("Status", (row) => (
+              <Status status={row.status} title={row.error ?? undefined} />
+            )),
+            col.text("Result", (row) => (
+              <span title={row.retainedSnippet ?? undefined}>
+                {row.summary ?? "—"}
+              </span>
+            )),
+            col.text("Records", (row) => <Refs refs={row.entityRefs} />),
             {
               id: "retry",
               header: "",

@@ -424,26 +424,19 @@ function LeverageRanking({
         rows={ranked}
         rowKey={(row) => row.shortcode}
         emptyMessage="No shared-cause gaps."
-        columns={[
-          {
-            id: "rank",
-            header: "#",
+        columns={(col) => [
+          col.text("#", (_, index) => index + 1, {
             headClassName: NUM_HEAD,
             cellClassName: `${NUM_CELL} w-6 text-muted-foreground`,
-            cell: (_, index) => index + 1,
-          },
-          {
-            id: "record",
-            header: "Record",
-            rowHeader: true,
-            cell: (row) => <CodeLink code={row.shortcode} name={row.label} />,
-          },
-          {
-            id: "entity",
-            header: "Entity",
+          }),
+          col.text(
+            "Record",
+            (row) => <CodeLink code={row.shortcode} name={row.label} />,
+            { rowHeader: true },
+          ),
+          col.text("Entity", (row) => labelFor(row.entityType), {
             cellClassName: "whitespace-nowrap text-muted-foreground",
-            cell: (row) => labelFor(row.entityType),
-          },
+          }),
           {
             id: "gap",
             header: "Gap",
@@ -469,12 +462,9 @@ function LeverageRanking({
               </span>
             ),
           },
-          {
-            id: "impact",
-            header: "Impact",
+          col.text("Impact", (row) => row.impactSummaries.join(" · "), {
             cellClassName: "text-muted-foreground",
-            cell: (row) => row.impactSummaries.join(" · "),
-          },
+          }),
         ]}
       />
     </Section>

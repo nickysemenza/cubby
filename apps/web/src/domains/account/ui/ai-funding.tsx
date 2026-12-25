@@ -172,26 +172,17 @@ function FundingPlaceholder() {
         rows={SOURCES}
         rowKey={(row) => row.id}
         className="min-w-3xl"
-        columns={[
-          {
-            id: "source",
-            header: "Funding",
+        columns={(col) => [
+          col.text("Funding", (row) => row.source, {
             headClassName: "w-28",
             rowHeader: true,
-            cell: (row) => row.source,
-          },
-          {
-            id: "status",
-            header: "Status",
+          }),
+          col.text("Status", () => <Skeleton className="h-5 w-24" />, {
             headClassName: "w-72",
-            cell: () => <Skeleton className="h-5 w-24" />,
-          },
-          {
-            id: "window",
-            header: "This window",
+          }),
+          col.text("This window", () => <Skeleton className="h-3 w-24" />, {
             headClassName: "w-44",
-            cell: () => <Skeleton className="h-3 w-24" />,
-          },
+          }),
           {
             id: "action",
             header: <span className="sr-only">Action</span>,
@@ -317,14 +308,11 @@ function FundingTable({
       // Phones scroll the table sideways rather than crushing its controls.
       className="min-w-3xl"
       cellClassName="tabular-nums"
-      columns={[
-        {
-          id: "source",
-          header: "Funding",
+      columns={(col) => [
+        col.text("Funding", (row) => row.source, {
           headClassName: "w-28",
           rowHeader: true,
-          cell: (row) => row.source,
-        },
+        }),
         {
           id: "status",
           header: "Status",

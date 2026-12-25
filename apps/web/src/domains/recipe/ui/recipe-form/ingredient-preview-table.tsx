@@ -191,7 +191,7 @@ export function IngredientPreviewTable({
             !item.match && !item.isLoading && "bg-warning/10",
           )
         }
-        columns={[
+        columns={(col) => [
           {
             id: "ingredient",
             header: "Ingredient",
@@ -244,13 +244,14 @@ export function IngredientPreviewTable({
                 <NoneValue />
               ),
           },
-          {
-            id: "modifier",
-            header: "Modifier",
-            headClassName: showRaw ? "w-[16%]" : "w-1/4",
-            cellClassName: "text-muted-foreground",
-            cell: (item) => item.parsed.modifier || <NoneValue />,
-          },
+          col.text(
+            "Modifier",
+            (item) => item.parsed.modifier || <NoneValue />,
+            {
+              headClassName: showRaw ? "w-[16%]" : "w-1/4",
+              cellClassName: "text-muted-foreground",
+            },
+          ),
           // The raw carve complements the parser's structured reading and wraps within its column.
           {
             id: "raw",

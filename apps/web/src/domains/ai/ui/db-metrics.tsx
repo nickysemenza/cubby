@@ -454,7 +454,7 @@ function ReleaseBreakdownPanel({
                 rows={releases}
                 rowKey={(item) => item.release}
                 emptyMessage="No per-release breakdown recorded."
-                columns={[
+                columns={(col) => [
                   {
                     id: "release",
                     header: "Release",
@@ -466,29 +466,17 @@ function ReleaseBreakdownPanel({
                       </span>
                     ),
                   },
-                  {
-                    id: "invocations",
-                    header: "Calls",
-                    headClassName: "text-right",
-                    cellClassName: "font-mono text-right tabular-nums",
-                    cell: (item) => formatCount(item.invocations),
-                  },
-                  {
-                    id: "errors",
-                    header: "Err / 429·503",
-                    headClassName: "text-right",
-                    cellClassName: "font-mono text-right tabular-nums",
-                    cell: (item) =>
+                  col.number("Calls", (item) => formatCount(item.invocations)),
+                  col.number(
+                    "Err / 429·503",
+                    (item) =>
                       `${formatCount(item.errorCount ?? 0)} / ${formatCount(item.refusalCount ?? 0)}`,
-                  },
-                  {
-                    id: "duration",
-                    header: "p50 / p95",
-                    headClassName: "text-right",
-                    cellClassName: "font-mono text-right tabular-nums",
-                    cell: (item) =>
+                  ),
+                  col.number(
+                    "p50 / p95",
+                    (item) =>
                       `${formatDuration(item.durationMsP50)} / ${formatDuration(item.durationMsP95)}`,
-                  },
+                  ),
                 ]}
               />
             </>

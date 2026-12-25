@@ -174,7 +174,7 @@ export function RepairOrderReview({
               rowClassName="@max-2xl:grid @max-2xl:grid-cols-2 @max-2xl:py-1"
               rows={rows}
               rowKey={({ code }) => code}
-              columns={[
+              columns={(col) => [
                 {
                   id: "order",
                   header: "Order",
@@ -188,12 +188,7 @@ export function RepairOrderReview({
                     />
                   ),
                 },
-                {
-                  id: "total",
-                  header: "Total",
-                  numeric: true,
-                  cell: ({ order }) => total(order),
-                },
+                col.number("Total", ({ order }) => total(order)),
                 {
                   id: "settlement",
                   header: "Settlement",

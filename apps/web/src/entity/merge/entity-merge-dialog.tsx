@@ -208,10 +208,8 @@ function ProductMergeDecisions({
               rows={visibleDecisions}
               rowKey={(decision) => decision.field}
               rowClassName={() => "border-t border-border align-top"}
-              columns={[
-                {
-                  id: "column-0",
-                  header: "Field",
+              columns={(col) => [
+                col.text("Field", (decision) => fieldLabel(decision.field), {
                   rowHeader: true,
                   headProps: {
                     scope: "col",
@@ -221,22 +219,15 @@ function ProductMergeDecisions({
                     scope: "row",
                     className: "sticky left-0 bg-card p-2 font-medium",
                   }),
-                  cell: (decision) => fieldLabel(decision.field),
-                },
-                {
-                  id: "column-1",
-                  header: "Keep product",
+                }),
+                col.text("Keep product", (decision) => decision.keeper, {
                   headProps: { scope: "col", className: "p-2" },
                   cellClassName: "p-2 break-words whitespace-normal",
-                  cell: (decision) => decision.keeper,
-                },
-                {
-                  id: "column-2",
-                  header: "Merge in",
+                }),
+                col.text("Merge in", (decision) => decision.incoming, {
                   headProps: { scope: "col", className: "p-2" },
                   cellClassName: "p-2 break-words whitespace-normal",
-                  cell: (decision) => decision.incoming,
-                },
+                }),
                 {
                   id: "column-3",
                   header: "Action",
@@ -246,14 +237,11 @@ function ProductMergeDecisions({
                     <MergeActionChip action={decision.action} />
                   ),
                 },
-                {
-                  id: "column-4",
-                  header: "Result",
+                col.text("Result", (decision) => decision.result, {
                   headProps: { scope: "col", className: "p-2" },
                   cellClassName:
                     "p-2 font-medium break-words whitespace-normal",
-                  cell: (decision) => decision.result,
-                },
+                }),
               ]}
             />
           </Panel>

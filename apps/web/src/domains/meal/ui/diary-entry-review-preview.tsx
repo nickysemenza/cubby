@@ -140,15 +140,12 @@ function DayTotals({ label, totals }: { label: string; totals: Totals }) {
           rowKey={(key) => key}
           aria-label={label}
           className="text-left tabular-nums"
-          columns={[
-            {
-              id: "nutrient",
-              header: "Nutrient",
+          columns={(col) => [
+            col.text("Nutrient", (key) => TIER1_NUTRIENTS[key].displayName, {
               rowHeader: true,
               headClassName: "w-1/3 px-1",
               cellClassName: "p-1 align-top break-words whitespace-normal",
-              cell: (key) => TIER1_NUTRIENTS[key].displayName,
-            },
+            }),
             {
               id: "before",
               header: "Before",

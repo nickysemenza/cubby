@@ -99,20 +99,14 @@ function ProvenanceMix({
           rowKey={(row) => row.entityType}
           className="min-w-4xl"
           emptyMessage="No field envelopes recorded."
-          columns={[
-            {
-              id: "entity",
-              header: "Entity",
+          columns={(col) => [
+            col.text("Entity", (row) => labelFor(row.entityType), {
               rowHeader: true,
               cellClassName: "font-medium whitespace-nowrap",
-              cell: (row) => labelFor(row.entityType),
-            },
-            {
-              id: "mix",
-              header: "Mix",
+            }),
+            col.text("Mix", (row) => <ProvenanceBar row={row} />, {
               cellClassName: "w-1/4",
-              cell: (row) => <ProvenanceBar row={row} />,
-            },
+            }),
             ...PROVENANCE.map(([state, label]) => ({
               id: state,
               header: label,
@@ -155,13 +149,12 @@ function StandingAnswers({ rows }: { rows: readonly StandingAnswer[] }) {
         rowKey={(row) => row.shortcode}
         className="min-w-xl"
         emptyMessage="No standing answers apply yet."
-        columns={[
-          {
-            id: "rule",
-            header: "Rule",
-            rowHeader: true,
-            cell: (row) => <CodeLink code={row.shortcode} name={row.label} />,
-          },
+        columns={(col) => [
+          col.text(
+            "Rule",
+            (row) => <CodeLink code={row.shortcode} name={row.label} />,
+            { rowHeader: true },
+          ),
           {
             id: "affected",
             header: "Records",
@@ -216,33 +209,25 @@ function RecipeResolutionCoverage({
       <StaticTable
         rows={steps}
         rowKey={(step) => step.key}
-        columns={[
-          {
-            id: "step",
-            header: "Coverage dimension",
+        columns={(col) => [
+          col.text("Coverage dimension", (step) => step.label, {
             rowHeader: true,
             cellClassName: "w-44 whitespace-nowrap",
-            cell: (step) => step.label,
-          },
+          }),
           {
             id: "bar",
             header: <span className="sr-only">Share of lines</span>,
             cell: (step) => <MeterBar value={step.count} max={total} />,
           },
-          {
-            id: "count",
-            header: "Lines",
+          col.text("Lines", (step) => formatCount(step.count), {
             headClassName: NUM_HEAD,
             cellClassName: `${NUM_CELL} w-20`,
-            cell: (step) => formatCount(step.count),
-          },
-          {
-            id: "share",
-            header: "Of total",
-            headClassName: NUM_HEAD,
-            cellClassName: `${NUM_CELL} w-20`,
-            cell: (step) => <Pct value={share(step.count, total)} />,
-          },
+          }),
+          col.text(
+            "Of total",
+            (step) => <Pct value={share(step.count, total)} />,
+            { headClassName: NUM_HEAD, cellClassName: `${NUM_CELL} w-20` },
+          ),
         ]}
       />
     </Section>

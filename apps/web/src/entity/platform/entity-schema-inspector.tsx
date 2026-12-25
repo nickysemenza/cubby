@@ -219,14 +219,11 @@ function Overrides({
       className="w-full table-fixed border-collapse text-sm"
       rows={overrides}
       rowKey={(override) => override.path}
-      columns={[
-        {
-          id: "column-0",
-          header: "Override path",
+      columns={(col) => [
+        col.text("Override path", (override) => override.path, {
           headClassName: cn(head, "w-[26%]"),
           cellClassName: cn(cell, "font-mono text-2xs break-all"),
-          cell: (override) => override.path,
-        },
+        }),
         {
           id: "column-1",
           header: "Declared",
@@ -259,13 +256,11 @@ function Overrides({
               </pre>
             ),
         },
-        {
-          id: "column-3",
-          header: "Outcome",
-          headClassName: cn(head, "w-[14%]"),
-          cellClassName: cell,
-          cell: (override) => <OutcomeBadge status={override.status} />,
-        },
+        col.text(
+          "Outcome",
+          (override) => <OutcomeBadge status={override.status} />,
+          { headClassName: cn(head, "w-[14%]"), cellClassName: cell },
+        ),
       ]}
     />
   );
@@ -293,18 +288,15 @@ function Relations({
       containerClassName="max-h-[65dvh] overflow-auto [&_thead]:sticky [&_thead]:top-0 [&_thead]:z-20"
       rows={relationships}
       rowKey={(relation) => relation.key}
-      columns={[
-        {
-          id: "column-0",
-          header: "Key",
+      columns={(col) => [
+        col.text("Key", (relation) => relation.key, {
           rowHeader: true,
           headClassName: cn(head, "sticky left-0 z-10 bg-card"),
           cellClassName: cn(
             cell,
             "sticky left-0 z-10 max-w-[min(40vw,15rem)] border-r border-border bg-card font-mono [overflow-wrap:anywhere] whitespace-normal",
           ),
-          cell: (relation) => relation.key,
-        },
+        }),
         {
           id: "column-1",
           header: "Target",
@@ -321,21 +313,15 @@ function Relations({
             </span>
           ),
         },
-        {
-          id: "column-2",
-          header: "Card.",
+        col.text("Card.", (relation) => relation.cardinality, {
           headProps: { className: head, title: "Cardinality" },
           cellClassName: cell,
-          cell: (relation) => relation.cardinality,
-        },
-        {
-          id: "column-3",
-          header: "Origin",
-          hidden: !full,
-          headClassName: head,
-          cellClassName: cell,
-          cell: (relation) => (relation.derived ? "derived" : "declared"),
-        },
+        }),
+        col.text(
+          "Origin",
+          (relation) => (relation.derived ? "derived" : "declared"),
+          { hidden: !full, headClassName: head, cellClassName: cell },
+        ),
         {
           id: "column-4",
           header: "Detail table",
@@ -388,7 +374,7 @@ function Filters({ presentation }: { presentation: SchemaEntity }) {
       className="w-full table-auto border-collapse text-sm"
       rows={filters}
       rowKey={(filter) => filter.urlKey}
-      columns={[
+      columns={(col) => [
         {
           id: "column-0",
           header: "URL key",
@@ -401,27 +387,18 @@ function Filters({ presentation }: { presentation: SchemaEntity }) {
             </span>
           ),
         },
-        {
-          id: "column-1",
-          header: "Kind",
+        col.text("Kind", (filter) => filter.kind, {
           headClassName: head,
           cellClassName: cn(cell, "font-mono"),
-          cell: (filter) => filter.kind,
-        },
-        {
-          id: "column-2",
-          header: "Field",
+        }),
+        col.text("Field", (filter) => filter.field ?? dash, {
           headClassName: head,
           cellClassName: cn(cell, "font-mono"),
-          cell: (filter) => filter.field ?? dash,
-        },
-        {
-          id: "column-3",
-          header: "Label",
+        }),
+        col.text("Label", (filter) => filter.label ?? dash, {
           headClassName: head,
           cellClassName: cell,
-          cell: (filter) => filter.label ?? dash,
-        },
+        }),
       ]}
     />
   );
@@ -434,35 +411,23 @@ function DetailSectionsTable({ presentation }: { presentation: SchemaEntity }) {
       className="w-full table-auto border-collapse text-sm"
       rows={sections}
       rowKey={(section) => section.id}
-      columns={[
-        {
-          id: "column-0",
-          header: "Section",
+      columns={(col) => [
+        col.text("Section", (section) => section.id, {
           headClassName: head,
           cellClassName: cn(cell, "font-mono"),
-          cell: (section) => section.id,
-        },
-        {
-          id: "column-1",
-          header: "Kind",
+        }),
+        col.text("Kind", (section) => section.kind, {
           headClassName: head,
           cellClassName: cn(cell, "font-mono"),
-          cell: (section) => section.kind,
-        },
-        {
-          id: "column-2",
-          header: "Title",
+        }),
+        col.text("Title", (section) => section.title ?? dash, {
           headClassName: head,
           cellClassName: cell,
-          cell: (section) => section.title ?? dash,
-        },
-        {
-          id: "column-3",
-          header: "Group",
+        }),
+        col.text("Group", (section) => section.group, {
           headClassName: head,
           cellClassName: cell,
-          cell: (section) => section.group,
-        },
+        }),
       ]}
     />
   );

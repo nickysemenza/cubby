@@ -11,8 +11,6 @@ type Data = NonNullable<SourcesOverview["data"]>;
 type Bank = Data["bankBalanceSheet"];
 type Attachments = Data["attachmentSearch"];
 
-const NUM = "font-mono tabular-nums whitespace-nowrap text-right";
-
 const BANK_STEPS = [
   ["declaredRows", "Declared CSV rows"],
   ["retainedMemberships", "Retained memberships"],
@@ -35,35 +33,20 @@ export function BankBalanceSheet({ bank }: { bank: Bank }) {
           rows={steps}
           rowKey={(row) => row.key}
           aria-label="Bank import balance sheet"
-          columns={[
-            {
-              id: "step",
-              header: "Step",
-              rowHeader: true,
-              cell: (row) => row.label,
-            },
-            {
-              id: "count",
-              header: "Count",
-              headClassName: "text-right",
-              cellClassName: NUM,
-              cell: (row) => formatCount(row.count),
-            },
-            {
-              id: "share",
-              header: "Of declared",
-              cell: (row) => (
-                <ProgressMeter
-                  variant="row"
-                  label={null}
-                  value={countedProgress({
-                    done: Math.min(row.count, bank.declaredRows),
-                    total: bank.declaredRows,
-                    unit: "rows",
-                  })}
-                />
-              ),
-            },
+          columns={(col) => [
+            col.text("Step", (row) => row.label, { rowHeader: true }),
+            col.number("Count", (row) => formatCount(row.count)),
+            col.text("Of declared", (row) => (
+              <ProgressMeter
+                variant="row"
+                label={null}
+                value={countedProgress({
+                  done: Math.min(row.count, bank.declaredRows),
+                  total: bank.declaredRows,
+                  unit: "rows",
+                })}
+              />
+            )),
           ]}
         />
         <Facts

@@ -11,13 +11,10 @@ export function PtouchPreview({ items }: { items: LabelItem[] }) {
       className="table-auto"
       rows={items}
       rowKey={(item) => item.shortcode}
-      columns={[
-        {
-          id: "column-0",
-          header: "Shortcode",
+      columns={(col) => [
+        col.text("Shortcode", (item) => item.shortcode, {
           cellClassName: "font-mono",
-          cell: (item) => item.shortcode,
-        },
+        }),
         {
           id: "column-1",
           header: "Name",
@@ -33,12 +30,9 @@ export function PtouchPreview({ items }: { items: LabelItem[] }) {
             </>
           ),
         },
-        {
-          id: "column-2",
-          header: "URL",
+        col.text("URL", (item) => getShortcodeUrl(item.shortcode), {
           cellClassName: "text-muted-foreground",
-          cell: (item) => getShortcodeUrl(item.shortcode),
-        },
+        }),
       ]}
     />
   );

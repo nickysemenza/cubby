@@ -137,7 +137,7 @@ function EstimateLines({ estimate }: { estimate: ProjectReportEstimate }) {
           rows={estimate.lines}
           rowKey={(line, index) => `${line.trade}-${index}`}
           className="text-sm"
-          columns={[
+          columns={(col) => [
             {
               id: "what",
               header: "Work",
@@ -154,13 +154,9 @@ function EstimateLines({ estimate }: { estimate: ProjectReportEstimate }) {
                 </>
               ),
             },
-            {
-              id: "likely",
-              header: "Likely",
-              numeric: true,
+            col.number("Likely", (line) => money(line.likely), {
               cellClassName: "align-top",
-              cell: (line) => money(line.likely),
-            },
+            }),
             {
               id: "materials",
               header: "Of which materials",
@@ -170,20 +166,13 @@ function EstimateLines({ estimate }: { estimate: ProjectReportEstimate }) {
               cell: (line) =>
                 line.materials === null ? "–" : money(line.materials),
             },
-            {
-              id: "range",
-              header: "Range",
-              numeric: true,
+            col.number("Range", (line) => moneyRange(line), {
               cellClassName: "align-top whitespace-nowrap",
-              cell: (line) => moneyRange(line),
-            },
-            {
-              id: "why",
-              header: "Reasoning",
+            }),
+            col.text("Reasoning", (line) => line.reasoning, {
               cellClassName:
                 "min-w-64 align-top text-xs whitespace-normal text-foreground-secondary",
-              cell: (line) => line.reasoning,
-            },
+            }),
           ]}
         />
         <p className="max-w-[68ch] text-sm text-foreground-secondary">

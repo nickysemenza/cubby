@@ -179,24 +179,13 @@ function ExpensesSliceTab({
               rows={rows}
               rowKey={(row) => row.id}
               emptyMessage="No expenses match this category slice."
-              columns={[
-                {
-                  id: "date",
-                  header: "Date",
-                  cell: (row) =>
-                    row.date ? <DateDisplay start={row.date} /> : "—",
-                },
-                {
-                  id: "expense",
-                  header: "Expense",
-                  cell: (row) => (
-                    <EntityRefLink
-                      entity="expense"
-                      id={row.id}
-                      name={row.name}
-                    />
-                  ),
-                },
+              columns={(col) => [
+                col.text("Date", (row) =>
+                  row.date ? <DateDisplay start={row.date} /> : "—",
+                ),
+                col.text("Expense", (row) => (
+                  <EntityRefLink entity="expense" id={row.id} name={row.name} />
+                )),
                 {
                   id: "spendingCategory",
                   header: "Spending category",
@@ -219,14 +208,9 @@ function ExpensesSliceTab({
                     );
                   },
                 },
-                {
-                  id: "cost",
-                  header: "Amount",
-                  headClassName: "text-right",
-                  cellClassName: "text-right font-mono tabular-nums",
-                  cell: (row) =>
-                    row.cost != null ? <CurrencyValue value={row.cost} /> : "—",
-                },
+                col.number("Amount", (row) =>
+                  row.cost != null ? <CurrencyValue value={row.cost} /> : "—",
+                ),
               ]}
             />
           </Stack>
@@ -273,44 +257,30 @@ function ProductsSliceTab({
           rows={rows}
           rowKey={(row) => row.id}
           emptyMessage="No products in this branch."
-          columns={[
-            {
-              id: "product",
-              header: "Product",
-              cell: (row) => (
-                <EntityRefLink entity="product" id={row.id} name={row.name} />
-              ),
-            },
-            {
-              id: "category",
-              header: "Item category",
-              cell: (row) => {
-                const catId = fieldValueOf(row.fields.categoryId);
-                if (!catId) return "—";
-                const cat = workspace.productById.get(catId);
-                return (
-                  <EntityRefLink
-                    entity="productCategory"
-                    id={catId}
-                    name={cat?.name}
-                  />
-                );
-              },
-            },
-            {
-              id: "price",
-              header: "Price",
-              headClassName: "text-right",
-              cellClassName: "text-right font-mono tabular-nums",
-              cell: (row) => {
-                const cost = fieldValueOf(row.fields.cost);
-                return cost?.amount != null ? (
-                  <CurrencyValue value={cost.amount} />
-                ) : (
-                  "—"
-                );
-              },
-            },
+          columns={(col) => [
+            col.text("Product", (row) => (
+              <EntityRefLink entity="product" id={row.id} name={row.name} />
+            )),
+            col.text("Item category", (row) => {
+              const catId = fieldValueOf(row.fields.categoryId);
+              if (!catId) return "—";
+              const cat = workspace.productById.get(catId);
+              return (
+                <EntityRefLink
+                  entity="productCategory"
+                  id={catId}
+                  name={cat?.name}
+                />
+              );
+            }),
+            col.number("Price", (row) => {
+              const cost = fieldValueOf(row.fields.cost);
+              return cost?.amount != null ? (
+                <CurrencyValue value={cost.amount} />
+              ) : (
+                "—"
+              );
+            }),
           ]}
         />
       )}
@@ -344,36 +314,24 @@ function PurchasesSliceTab({
           rows={rows}
           rowKey={(row) => row.id}
           emptyMessage="No purchases directly classified under this Spending category."
-          columns={[
-            {
-              id: "date",
-              header: "Date",
-              cell: (row) =>
-                row.date ? <DateDisplay start={row.date} /> : "—",
-            },
-            {
-              id: "purchase",
-              header: "Purchase",
-              cell: (row) => (
-                <EntityRefLink
-                  entity="purchase"
-                  id={row.id}
-                  name={row.displayLabel ?? row.orderId ?? undefined}
-                />
+          columns={(col) => [
+            col.text("Date", (row) =>
+              row.date ? <DateDisplay start={row.date} /> : "—",
+            ),
+            col.text("Purchase", (row) => (
+              <EntityRefLink
+                entity="purchase"
+                id={row.id}
+                name={row.displayLabel ?? row.orderId ?? undefined}
+              />
+            )),
+            col.number("Stated total", (row) =>
+              row.statedTotal != null ? (
+                <CurrencyValue value={row.statedTotal} />
+              ) : (
+                "—"
               ),
-            },
-            {
-              id: "total",
-              header: "Stated total",
-              headClassName: "text-right",
-              cellClassName: "text-right font-mono tabular-nums",
-              cell: (row) =>
-                row.statedTotal != null ? (
-                  <CurrencyValue value={row.statedTotal} />
-                ) : (
-                  "—"
-                ),
-            },
+            ),
           ]}
         />
       )}
@@ -407,38 +365,25 @@ function TransactionsSliceTab({
           rows={rows}
           rowKey={(row) => row.id}
           emptyMessage="No financial transactions directly classified under this Spending category."
-          columns={[
-            {
-              id: "date",
-              header: "Date",
-              cell: (row) => {
-                const day = row.postedDate ?? row.transactionDate;
-                return day ? <DateDisplay start={day} /> : "—";
-              },
-            },
-            {
-              id: "tx",
-              header: "Transaction",
-              cell: (row) => (
-                <EntityRefLink
-                  entity="financialTransaction"
-                  id={row.id}
-                  name={
-                    fieldValueOf(row.fields.merchant) ??
-                    row.rawDescription ??
-                    undefined
-                  }
-                />
-              ),
-            },
-            {
-              id: "amount",
-              header: "Amount",
-              headClassName: "text-right",
-              cellClassName: "text-right font-mono tabular-nums",
-              cell: (row) =>
-                row.amount != null ? <CurrencyValue value={row.amount} /> : "—",
-            },
+          columns={(col) => [
+            col.text("Date", (row) => {
+              const day = row.postedDate ?? row.transactionDate;
+              return day ? <DateDisplay start={day} /> : "—";
+            }),
+            col.text("Transaction", (row) => (
+              <EntityRefLink
+                entity="financialTransaction"
+                id={row.id}
+                name={
+                  fieldValueOf(row.fields.merchant) ??
+                  row.rawDescription ??
+                  undefined
+                }
+              />
+            )),
+            col.number("Amount", (row) =>
+              row.amount != null ? <CurrencyValue value={row.amount} /> : "—",
+            ),
           ]}
         />
       )}
@@ -472,26 +417,18 @@ function VendorsSliceTab({
           rows={rows}
           rowKey={(row) => row.id}
           emptyMessage="No vendors default to this Spending category."
-          columns={[
-            {
-              id: "vendor",
-              header: "Vendor",
-              cell: (row) => (
-                <EntityRefLink entity="vendor" id={row.id} name={row.name} />
-              ),
-            },
-            {
-              id: "profile",
-              header: "Merchant context",
-              cell: (row) => {
-                const profile = fieldValueOf(row.fields.spendingProfile);
-                return (
-                  <Badge variant="secondary" size="xs">
-                    {profile ?? "unspecified"}
-                  </Badge>
-                );
-              },
-            },
+          columns={(col) => [
+            col.text("Vendor", (row) => (
+              <EntityRefLink entity="vendor" id={row.id} name={row.name} />
+            )),
+            col.text("Merchant context", (row) => {
+              const profile = fieldValueOf(row.fields.spendingProfile);
+              return (
+                <Badge variant="secondary" size="xs">
+                  {profile ?? "unspecified"}
+                </Badge>
+              );
+            }),
           ]}
         />
       )}

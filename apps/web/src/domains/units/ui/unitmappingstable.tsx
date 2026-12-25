@@ -145,13 +145,10 @@ export const UnitMappingsTable: React.FC<{
       // eyebrow look; this override only tightens the dense table.
       headClassName="h-auto p-1"
       cellClassName="p-1 align-top whitespace-nowrap"
-      columns={[
-        {
-          id: "from",
-          header: "From",
+      columns={(col) => [
+        col.text("From", (m) => tryFormatAmount(m.a), {
           cellClassName: "pr-4 tabular-nums",
-          cell: (m) => tryFormatAmount(m.a),
-        },
+        }),
         {
           id: "to",
           header: "To",
@@ -163,13 +160,10 @@ export const UnitMappingsTable: React.FC<{
             </Row>
           ),
         },
-        {
-          id: "source",
-          header: "Source",
+        col.text("Source", (m) => <MappingSource mapping={m} />, {
           headClassName: "w-full",
           cellClassName: "w-full truncate text-muted-foreground",
-          cell: (m) => <MappingSource mapping={m} />,
-        },
+        }),
       ]}
     />
   );

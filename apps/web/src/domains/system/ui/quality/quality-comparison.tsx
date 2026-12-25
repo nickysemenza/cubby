@@ -122,13 +122,10 @@ export function QualityComparison({
             rows={result.data.rows}
             rowKey={(row) => row.shortcode}
             emptyMessage="No matching records."
-            columns={[
-              {
-                id: "record",
-                header: "Record",
+            columns={(col) => [
+              col.text("Record", (row) => <CodeLink code={row.shortcode} />, {
                 rowHeader: true,
-                cell: (row) => <CodeLink code={row.shortcode} />,
-              },
+              }),
               {
                 id: "score",
                 header: "Completeness",
@@ -204,14 +201,11 @@ export function QualityComparison({
                   );
                 },
               })),
-              {
-                id: "time",
-                header: "Published",
-                cell: (row) =>
-                  row.computedAt
-                    ? formatInstant(row.computedAt, "timestampExact")
-                    : "Unavailable",
-              },
+              col.text("Published", (row) =>
+                row.computedAt
+                  ? formatInstant(row.computedAt, "timestampExact")
+                  : "Unavailable",
+              ),
             ]}
           />
           <div className="flex items-center gap-2">

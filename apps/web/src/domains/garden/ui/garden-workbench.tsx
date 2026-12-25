@@ -182,14 +182,11 @@ function PracticeView({ crop }: { crop?: GardenCropKey }) {
         className="hidden md:table"
         rows={rows}
         rowKey={({ key }) => key}
-        columns={[
-          {
-            id: "column-0",
-            header: "Crop",
+        columns={(col) => [
+          col.text("Crop", ({ key }) => cropName(key), {
             headClassName: "w-[20%]",
             cellClassName: "font-medium",
-            cell: ({ key }) => cropName(key),
-          },
+          }),
           {
             id: "column-1",
             header: "Starts",
@@ -208,13 +205,11 @@ function PracticeView({ crop }: { crop?: GardenCropKey }) {
                 ? `Every ${practice.successionWeeks} weeks`
                 : "—",
           },
-          {
-            id: "column-3",
-            header: "First harvest",
-            headClassName: "w-[27%]",
-            cellClassName: "whitespace-normal",
-            cell: ({ practice }) => maturityText(practice.maturity),
-          },
+          col.text(
+            "First harvest",
+            ({ practice }) => maturityText(practice.maturity),
+            { headClassName: "w-[27%]", cellClassName: "whitespace-normal" },
+          ),
           {
             id: "column-4",
             header: "Maturity basis",

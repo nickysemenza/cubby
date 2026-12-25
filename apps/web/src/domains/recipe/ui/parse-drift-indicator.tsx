@@ -40,25 +40,21 @@ export function ParseSuggestion({
           rowKey={(change) => change.label}
           headClassName="px-1 whitespace-normal"
           cellClassName="px-1 align-top whitespace-normal [overflow-wrap:anywhere]"
-          columns={[
-            {
-              id: "field",
-              header: "Field",
+          columns={(col) => [
+            col.text("Field", (change) => change.label, {
               width: "28%",
               rowHeader: true,
-              cell: (change) => change.label,
-            },
+            }),
             {
               id: "before",
               header: editing ? "In form" : "Saved",
               cell: (change) => change.before || "None",
             },
-            {
-              id: "after",
-              header: "Suggested",
-              cell: (change) =>
+            col.text(
+              "Suggested",
+              (change) =>
                 change.after || `Remove ${change.label.toLowerCase()}`,
-            },
+            ),
           ]}
         />
       </div>

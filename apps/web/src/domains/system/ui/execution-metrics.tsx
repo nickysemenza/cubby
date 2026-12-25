@@ -64,49 +64,24 @@ function PassTimings({ passes }: { passes: ExecutionMetrics["passes"] }) {
         rows={rows}
         rowKey={(row) => row.name}
         emptyMessage="No Pass pages recorded in this window."
-        columns={[
-          {
-            id: "name",
-            header: "Pass",
+        columns={(col) => [
+          col.text("Pass", (row) => row.name, {
             rowHeader: true,
             cellClassName: "font-mono",
-            cell: (row) => row.name,
-          },
-          {
-            id: "pages",
-            header: "Pages",
-            headClassName: NUM_HEAD,
-            cellClassName: NUM,
-            cell: (row) => formatCount(row.pages),
-          },
-          {
-            id: "p50",
-            header: "p50",
-            headClassName: NUM_HEAD,
-            cellClassName: NUM,
-            cell: (row) => formatDuration(row.durationMsP50),
-          },
-          {
-            id: "p95",
-            header: "p95",
-            headClassName: NUM_HEAD,
-            cellClassName: NUM,
-            cell: (row) => formatDuration(row.durationMsP95),
-          },
-          {
-            id: "spread",
-            header: "p50–p95 spread",
-            cell: (row) => (
-              <EChartRangePill
-                min={0}
-                max={max}
-                low={row.durationMsP50}
-                high={row.durationMsP95}
-                p50={row.durationMsP50}
-                label={`p50 ${formatDuration(row.durationMsP50)}, p95 ${formatDuration(row.durationMsP95)}`}
-              />
-            ),
-          },
+          }),
+          col.number("Pages", (row) => formatCount(row.pages)),
+          col.number("p50", (row) => formatDuration(row.durationMsP50)),
+          col.number("p95", (row) => formatDuration(row.durationMsP95)),
+          col.text("p50–p95 spread", (row) => (
+            <EChartRangePill
+              min={0}
+              max={max}
+              low={row.durationMsP50}
+              high={row.durationMsP95}
+              p50={row.durationMsP50}
+              label={`p50 ${formatDuration(row.durationMsP50)}, p95 ${formatDuration(row.durationMsP95)}`}
+            />
+          )),
           {
             id: "errors",
             header: "Errors",
@@ -140,27 +115,14 @@ function WakeSources({ wakes }: { wakes: ExecutionMetrics["wakes"] }) {
         rows={wakes}
         rowKey={(row) => row.source}
         emptyMessage="No wakes recorded in this window."
-        columns={[
-          {
-            id: "source",
-            header: "Source",
+        columns={(col) => [
+          col.text("Source", (row) => WAKE_SOURCE_LABEL[row.source], {
             rowHeader: true,
-            cell: (row) => WAKE_SOURCE_LABEL[row.source],
-          },
-          {
-            id: "count",
-            header: "Wakes",
-            headClassName: NUM_HEAD,
-            cellClassName: NUM,
-            cell: (row) => formatCount(row.count),
-          },
-          {
-            id: "fallback",
-            header: "Cron fallback",
-            headClassName: NUM_HEAD,
-            cellClassName: NUM,
-            cell: (row) => formatCount(row.cronFallbackCount),
-          },
+          }),
+          col.number("Wakes", (row) => formatCount(row.count)),
+          col.number("Cron fallback", (row) =>
+            formatCount(row.cronFallbackCount),
+          ),
         ]}
       />
     </Section>
@@ -187,20 +149,9 @@ function LaneContention({
         rows={lanes}
         rowKey={(row) => row.lane}
         emptyMessage="No gate contention in this window."
-        columns={[
-          {
-            id: "lane",
-            header: "Lane",
-            rowHeader: true,
-            cell: (row) => LANE_LABEL[row.lane],
-          },
-          {
-            id: "waits",
-            header: "Waits",
-            headClassName: NUM_HEAD,
-            cellClassName: NUM,
-            cell: (row) => formatCount(row.count),
-          },
+        columns={(col) => [
+          col.text("Lane", (row) => LANE_LABEL[row.lane], { rowHeader: true }),
+          col.number("Waits", (row) => formatCount(row.count)),
           {
             id: "heat",
             header: <span className="sr-only">Relative contention</span>,
@@ -646,30 +597,15 @@ function AskTiers({ asks }: { asks: ExecutionMetrics["asks"] }) {
         rows={rows}
         rowKey={(row) => `${row.feature}:${row.tier}:${row.rung}`}
         emptyMessage="No Asks recorded in this window."
-        columns={[
-          {
-            id: "feature",
-            header: "Feature",
+        columns={(col) => [
+          col.text("Feature", (row) => row.feature, {
             rowHeader: true,
             cellClassName: "font-mono",
-            cell: (row) => row.feature,
-          },
-          { id: "tier", header: "Tier", cell: (row) => row.tier },
-          { id: "rung", header: "Rung", cell: (row) => row.rung },
-          {
-            id: "calls",
-            header: "Calls",
-            headClassName: NUM_HEAD,
-            cellClassName: NUM,
-            cell: (row) => formatCount(row.calls),
-          },
-          {
-            id: "limited",
-            header: "Rate limited",
-            headClassName: NUM_HEAD,
-            cellClassName: NUM,
-            cell: (row) => formatCount(row.rateLimited),
-          },
+          }),
+          col.text("Tier", (row) => row.tier),
+          col.text("Rung", (row) => row.rung),
+          col.number("Calls", (row) => formatCount(row.calls)),
+          col.number("Rate limited", (row) => formatCount(row.rateLimited)),
         ]}
       />
     </Section>
@@ -746,56 +682,26 @@ function DerivedRecompute({
             rows={status.pending}
             rowKey={(row) => row.table}
             emptyMessage="No captured write is waiting."
-            columns={[
-              {
-                id: "table",
-                header: "Captured table",
+            columns={(col) => [
+              col.text("Captured table", (row) => row.table, {
                 rowHeader: true,
                 cellClassName: "font-mono",
-                cell: (row) => row.table,
-              },
-              {
-                id: "rows",
-                header: "Writes",
-                headClassName: NUM_HEAD,
-                cellClassName: NUM,
-                cell: (row) => formatCount(row.rows),
-              },
-              {
-                id: "oldest",
-                header: "Oldest",
-                headClassName: NUM_HEAD,
-                cellClassName: NUM,
-                cell: (row) => waited(row.oldestAgeMs),
-              },
+              }),
+              col.number("Writes", (row) => formatCount(row.rows)),
+              col.number("Oldest", (row) => waited(row.oldestAgeMs)),
             ]}
           />
           <StaticTable
             rows={status.sweeps}
             rowKey={(row) => row.target}
             emptyMessage="No full sweep is pending."
-            columns={[
-              {
-                id: "target",
-                header: "Sweep target",
+            columns={(col) => [
+              col.text("Sweep target", (row) => row.target, {
                 rowHeader: true,
                 cellClassName: "font-mono",
-                cell: (row) => row.target,
-              },
-              {
-                id: "requests",
-                header: "Requests",
-                headClassName: NUM_HEAD,
-                cellClassName: NUM,
-                cell: (row) => formatCount(row.requests),
-              },
-              {
-                id: "oldest",
-                header: "Oldest",
-                headClassName: NUM_HEAD,
-                cellClassName: NUM,
-                cell: (row) => waited(row.oldestAgeMs),
-              },
+              }),
+              col.number("Requests", (row) => formatCount(row.requests)),
+              col.number("Oldest", (row) => waited(row.oldestAgeMs)),
               {
                 id: "chain",
                 header: "Chain",

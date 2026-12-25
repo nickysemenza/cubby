@@ -119,16 +119,12 @@ export function ProductCategoryConnections({ id }: { id: CategoryRow["id"] }) {
           <StaticTable
             rows={data.rows}
             rowKey={(row) => row.key}
-            columns={[
-              {
-                id: "category",
-                header: "Spending category",
-                cell: (row) => (
-                  <Button variant="ghost" onClick={() => setDestination(row)}>
-                    {row.label}
-                  </Button>
-                ),
-              },
+            columns={(col) => [
+              col.text("Spending category", (row) => (
+                <Button variant="ghost" onClick={() => setDestination(row)}>
+                  {row.label}
+                </Button>
+              )),
               {
                 id: "net",
                 header: "Net",
@@ -229,20 +225,16 @@ export function ContributingCategories({
         <StaticTable
           rows={data.rows}
           rowKey={(row) => row.key}
-          columns={[
-            {
-              id: "productCategory",
-              header: "Product category",
-              cell: (row) => (
-                <RecordBucketLabel
-                  entity="productCategory"
-                  id={row.key}
-                  emoji={row.emoji}
-                >
-                  {row.label}
-                </RecordBucketLabel>
-              ),
-            },
+          columns={(col) => [
+            col.text("Product category", (row) => (
+              <RecordBucketLabel
+                entity="productCategory"
+                id={row.key}
+                emoji={row.emoji}
+              >
+                {row.label}
+              </RecordBucketLabel>
+            )),
             {
               id: "net",
               header: "Net",
