@@ -5,7 +5,7 @@ use crate::Amount;
 /// spelling is kept.
 #[uniffi::export]
 pub fn scale_amount(amount: Amount, factor: f64) -> Amount {
-    recipebridge::scale_amount(amount.into(), factor).into()
+    recipebridge::scale_amount(amount, factor)
 }
 
 /// A usable scale factor: finite, positive, floored at 0.01; anything else is 1 (unscaled).
@@ -47,7 +47,7 @@ pub fn scale_and_format_amounts(amounts: Vec<Amount>, factor: f64) -> Vec<String
     amounts
         .into_iter()
         .map(|amount| {
-            let scaled = recipebridge::scale_amount(amount.into(), factor);
+            let scaled = recipebridge::scale_amount(amount, factor);
             recipebridge::format_amount_labeled(scaled)
         })
         .collect()

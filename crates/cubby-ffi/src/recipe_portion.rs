@@ -1,7 +1,7 @@
 //! Swift access to the same recipe portion factors and unit conversions used on the web.
 
 use crate::Amount;
-use recipebridge::{WAmount, WFoodYieldBasis, WFoodYieldBasisKind};
+use recipebridge::{WFoodYieldBasis, WFoodYieldBasisKind};
 
 #[derive(uniffi::Record)]
 pub struct RecipePortionBounds {
@@ -43,12 +43,11 @@ pub fn recipe_portion_factor(
         lower_grams: yield_grams.as_ref().map(|grams| grams.lower),
         upper_grams: yield_grams.and_then(|grams| grams.upper),
     };
-    let yields: Vec<WAmount> = yields.into_iter().map(Into::into).collect();
     let (primary, equivalents) = yields
         .split_first()
         .map_or_default(|(first, rest)| (Some(first), rest));
     let (lower, upper) = recipebridge::recipe_factor(
-        &amount.into(),
+        &amount,
         &yield_basis,
         primary,
         equivalents,
@@ -66,5 +65,5 @@ pub fn recipe_unit_kind(unit: String) -> Option<String> {
 
 #[uniffi::export]
 pub fn convert_recipe_amount(amount: Amount, target_unit: String) -> Option<Amount> {
-    recipebridge::convert_recipe_amount(&amount.into(), &target_unit).map(Into::into)
+    recipebridge::convert_recipe_amount(&amount, &target_unit)
 }

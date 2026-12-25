@@ -1,7 +1,10 @@
 //! UniFFI boundary exposing `recipebridge` to Swift on iOS and macOS. Same Rust
 //! source as the wasm builds the web app uses, compiled without recipebridge's
 //! `wasm` feature; this crate only translates its types into UniFFI records at
-//! the boundary. Modules mirror the recipebridge modules they wrap:
+//! the boundary. A type Swift receives whole is a `#[uniffi::remote]` definition
+//! over an alias to the real one, so a field or variant added upstream fails this
+//! crate to compile instead of silently dropping data. Modules mirror the
+//! recipebridge modules they wrap:
 //! - [`ingredient`] — ingredient-line parsing, quantities, rich text, and `Amount`
 //! - [`isbn`] — ISBN normalization, scan-code GTIN-14 identity, and search terms
 //! - [`display`] — currency, FX, micro-dollar cost, number, amount, and estimate labels

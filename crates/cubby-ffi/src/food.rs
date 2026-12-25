@@ -38,7 +38,7 @@ pub fn food_basis(
             })
             .collect(),
         unit: recipebridge::serving_basis_unit(unit),
-        serving: recipebridge::food_serving(&food).map(|mapping| mapping.b.into()),
+        serving: recipebridge::food_serving(&food).map(|mapping| mapping.b),
     }
 }
 
