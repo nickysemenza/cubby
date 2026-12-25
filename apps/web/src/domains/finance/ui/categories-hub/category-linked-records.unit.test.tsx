@@ -117,13 +117,21 @@ function makeExpenseRow(options: {
 async function renderLinkedRecords({
   rows,
   reclassifyOpen = false,
+  initialTab,
+  target = {
+    spendingCategoryId: testShortcode("spendingCategory", "SPC-CAT1"),
+  },
 }: {
   rows: ReturnType<typeof makeExpenseRow>[];
   reclassifyOpen?: boolean;
-}) {
+} & Partial<
+  Pick<
+    React.ComponentProps<typeof CategoryLinkedRecords>,
+    "initialTab" | "target"
+  >
+>) {
   harness = createEditorBrowserTestHarness();
   const previews: unknown[] = [];
-  const spendingCategoryId = testShortcode("spendingCategory", "SPC-CAT1");
 
   restore = overrideOperationDispatch(async (operation, input) => {
     if (operation === "entity.list") {
@@ -157,6 +165,7 @@ async function renderLinkedRecords({
         },
       };
     }
+    if (operation === "entity.detail") return new Promise<never>(() => {});
     if (operation === "spendingClassification.preview") {
       const req = (input as { request: unknown }).request;
       previews.push(req);
@@ -182,7 +191,8 @@ async function renderLinkedRecords({
   const rootRoute = createRootRoute({
     component: () => (
       <CategoryLinkedRecords
-        target={{ spendingCategoryId }}
+        target={target}
+        initialTab={initialTab}
         workspace={makeWorkspace()}
         reclassifyOpen={reclassifyOpen}
       />
@@ -203,6 +213,22 @@ async function renderLinkedRecords({
 
   return { previews };
 }
+
+describe("Categories Hub edit tab", () => {
+  it.each([
+    [
+      { spendingCategoryId: testShortcode("spendingCategory", "SPC-CAT1") },
+      "Loading Spending category policies…",
+    ],
+    [
+      { productCategoryId: testShortcode("productCategory", "CAT-CAT1") },
+      "Loading Item category mapping editor…",
+    ],
+  ])("opens with only one kind of category", async (target, loading) => {
+    await renderLinkedRecords({ rows: [], initialTab: "edit", target });
+    expect(await screen.findByText(loading)).toBeTruthy();
+  });
+});
 
 describe("Categories Hub bulk expense review", () => {
   it("excludes non-principal and read-only lines and derives canReset from eligible rows", async () => {

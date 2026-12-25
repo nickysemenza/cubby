@@ -186,72 +186,58 @@ function ExpenseReclassify({
   );
 }
 
-function CategoryEditSliceTab({
-  productCategoryId,
-  spendingCategoryId,
-  suggestedMappingCategory,
+function ProductCategoryEditTab({
+  id,
+  suggestedCategory,
 }: {
-  productCategoryId?: ProductCategoryShortcode | null;
-  spendingCategoryId?: SpendingCategoryShortcode | null;
-  suggestedMappingCategory?: SuggestedSpendingCategory | null;
+  id: ProductCategoryShortcode;
+  suggestedCategory?: SuggestedSpendingCategory | null;
 }) {
-  const productDetailQuery = useQuery({
-    ...entityDetailFor("productCategory").queryOptions(
-      productCategoryId as ProductCategoryShortcode,
-    ),
-    enabled: Boolean(productCategoryId),
-  });
-
-  const spendingDetailQuery = useQuery({
-    ...entityDetailFor("spendingCategory").queryOptions(
-      spendingCategoryId as SpendingCategoryShortcode,
-    ),
-    enabled: Boolean(!productCategoryId && spendingCategoryId),
-  });
-
+  const query = useQuery(entityDetailFor("productCategory").queryOptions(id));
   return (
-    <Stack gap="sm">
-      {productCategoryId ? (
-        <QuerySlice
-          query={productDetailQuery}
-          loadingLabel="Loading Item category mapping editor…"
-        >
-          {(record) => (
-            <>
-              <EntityRecordFields
-                entity="productCategory"
-                record={record}
-                fields={["groupOnly"]}
-              />
-              <ProductCategoryClassification
-                record={record}
-                suggestedCategory={suggestedMappingCategory}
-              />
-            </>
-          )}
-        </QuerySlice>
-      ) : (
-        <QuerySlice
-          query={spendingDetailQuery}
-          loadingLabel="Loading Spending category policies…"
-        >
-          {(record) => (
-            <EntityRecordFields
-              entity="spendingCategory"
-              record={record}
-              fields={[
-                "name",
-                "parentId",
-                "itemizationExpectation",
-                "productExpectation",
-                "stockTracked",
-                "groupOnly",
-              ]}
-            />
-          )}
-        </QuerySlice>
+    <QuerySlice
+      query={query}
+      loadingLabel="Loading Item category mapping editor…"
+    >
+      {(record) => (
+        <>
+          <EntityRecordFields
+            entity="productCategory"
+            record={record}
+            fields={["groupOnly"]}
+          />
+          <ProductCategoryClassification
+            record={record}
+            suggestedCategory={suggestedCategory}
+          />
+        </>
       )}
-    </Stack>
+    </QuerySlice>
+  );
+}
+
+function SpendingCategoryEditTab({ id }: { id: SpendingCategoryShortcode }) {
+  const query = useQuery(entityDetailFor("spendingCategory").queryOptions(id));
+  return (
+    <QuerySlice
+      query={query}
+      loadingLabel="Loading Spending category policies…"
+    >
+      {(record) => (
+        <EntityRecordFields
+          entity="spendingCategory"
+          record={record}
+          fields={[
+            "name",
+            "parentId",
+            "itemizationExpectation",
+            "productExpectation",
+            "stockTracked",
+            "groupOnly",
+          ]}
+        />
+      )}
+    </QuerySlice>
   );
 }
 
@@ -557,17 +543,20 @@ export function CategoryLinkedRecords({
         />
       ),
     });
-  if (productCategoryId || spendingCategoryId)
+  // Each tab mounts only the category it has, so neither reads a missing code.
+  const editor = productCategoryId ? (
+    <ProductCategoryEditTab
+      id={productCategoryId}
+      suggestedCategory={suggestedMappingCategory}
+    />
+  ) : spendingCategoryId ? (
+    <SpendingCategoryEditTab id={spendingCategoryId} />
+  ) : null;
+  if (editor)
     tabs.push({
       value: "edit",
       label: productCategoryId ? "Mapping & parent" : "Policies",
-      body: (
-        <CategoryEditSliceTab
-          productCategoryId={productCategoryId}
-          spendingCategoryId={spendingCategoryId}
-          suggestedMappingCategory={suggestedMappingCategory}
-        />
-      ),
+      body: <Stack gap="sm">{editor}</Stack>,
     });
 
   return (
