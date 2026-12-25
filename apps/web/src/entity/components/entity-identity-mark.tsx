@@ -90,7 +90,8 @@ export function EntityIdentityMark({
             size={avatarSize}
             className={cn(
               people.length === 1 && "size-full",
-              people.length > 1 && "absolute size-2/3 ring-1 ring-sheet",
+              people.length > 1 &&
+                "absolute size-2/3 ring-1 ring-sheet [&_span>span]:scale-50",
               people.length > 1 && index === 0 && "top-0 left-0",
               people.length > 1 && index === 1 && "right-0 bottom-0",
             )}

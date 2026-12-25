@@ -187,7 +187,9 @@ function publicAuditChanges(
   for (const [field, diff] of Object.entries(changes)) {
     if (
       (entityKind === "purchase" && field === "statedTotal") ||
-      (entityKind === "expense" && field === "cost")
+      (entityKind === "expense" && field === "cost") ||
+      (entityKind === "financialTransaction" && field === "amount") ||
+      (entityKind === "ledgerTransfer" && field === "amount")
     ) {
       remapped[field] = {
         from: auditDollars(diff.from),

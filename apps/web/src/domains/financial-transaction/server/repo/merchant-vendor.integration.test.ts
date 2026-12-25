@@ -71,10 +71,20 @@ describe("merchant vendor on a transaction", () => {
       );
     };
 
-    expect((await release([bank.id])).output).toMatchObject({
+    const kept = (await release([bank.id])).output;
+    expect(kept).toMatchObject({
       merchantVendorId: bank.id,
       purchaseId: null,
     });
+    const { entries } = await listAuditLog(ctx.db, {
+      entityId: kept.id,
+      limit: 20,
+    });
+    expect(
+      entries.filter(
+        ({ changes }) => changes?.merchantVendorId?.to === bank.id,
+      ),
+    ).toHaveLength(1);
     // Silence keeps it; an explicit null, or two vendors, leaves none.
     expect(
       (await release([bank.id], { merchantVendorId: null })).output

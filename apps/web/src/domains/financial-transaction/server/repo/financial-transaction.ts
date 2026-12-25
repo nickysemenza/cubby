@@ -1,6 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { financialTransactionRawOut as rawFinancialTransactionOut } from "@cubby/schemas/entity-contracts/financialTransaction";
-import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import type {
   FinancialTransactionCreateInput,
   FinancialTransactionSourceOptionsOut,
@@ -35,7 +34,6 @@ import {
   loadTransactionSpendingCategorySummaries,
 } from "~/domains/expense/server/repo/expense-category-summary";
 import {
-  BANK_TRANSACTION_COLUMNS,
   createBankTransactions,
   updateBankTransactions,
 } from "~/domains/financial-transaction/server/repo/bank-mutations";
@@ -134,11 +132,7 @@ import {
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
-import {
-  distinctRuns,
-  moneyPatchSql,
-  rethrowMoneyRefusal,
-} from "./money-patches";
+import { moneyPatchSql, rethrowMoneyRefusal } from "./money-patches";
 import { refreshPaidPurchases } from "./spending-predictions";
 
 const accountName = sql<string | null>`(
@@ -510,9 +504,12 @@ export async function createFinancialTransactions(
     tx,
     inputs.map((data) => data.merchantVendorId),
   );
+  // Fresh evidence can land on an existing transaction; its own link stays.
   const identified = created.flatMap((row, index) => {
     const merchantVendorId = merchantVendors[index];
-    return merchantVendorId ? [{ id: row.id, merchantVendorId }] : [];
+    return merchantVendorId && row.merchantVendorId === null
+      ? [{ id: row.id, merchantVendorId }]
+      : [];
   });
   if (identified.length) {
     await tx.execute(
@@ -1261,8 +1258,10 @@ export async function updateFinancialTransactions(
     );
     const released = await releasedMerchantVendors(
       tx,
-      updates.flatMap(({ shortcode, data }, index) =>
-        nonSpending.includes(shortcode) &&
+      updates.flatMap(({ data }, index) =>
+        !purchaseSettlementKinds.some(
+          (kind) => kind === (data.kind ?? befores[index]!.kind),
+        ) &&
         data.merchantVendorId === undefined &&
         befores[index]!.merchantVendorId === null
           ? [ids[index]!]
@@ -1309,7 +1308,7 @@ export async function updateFinancialTransactions(
           )
         : null,
     );
-    // Reconciled values become decisions; ordinary metadata keeps its writer.
+    // Reconciled values become decisions; the same writer audits every column.
     const columnValues = valuesFor.map((values) =>
       Object.fromEntries(
         Object.entries(values).filter(([key]) =>
@@ -1325,24 +1324,6 @@ export async function updateFinancialTransactions(
       })),
       actor,
     );
-    const metadata = columnValues.flatMap((values, index) => {
-      const ordinary = Object.fromEntries(
-        Object.entries(values).filter(
-          ([field]) => !BANK_TRANSACTION_COLUMNS.some((col) => col === field),
-        ),
-      );
-      return Object.keys(ordinary).length
-        ? [{ id: ids[index]!, values: { ...ordinary, updatedAt: new Date() } }]
-        : [];
-    });
-    for (const run of distinctRuns(metadata))
-      await tx.execute(
-        moneyPatchSql(
-          financialTransaction,
-          run,
-          notDeleted(financialTransaction),
-        ),
-      );
     const acceptedSourceChanges = await replaceFinancialSourceRefsFor(
       tx,
       updates.flatMap(({ data }, index) =>
@@ -1365,28 +1346,20 @@ export async function updateFinancialTransactions(
     );
     for (const [index, { data }] of updates.entries()) {
       const id = ids[index]!;
-      const before = befores[index]!;
-      const values = valuesFor[index]!;
-      const beforeState = {
-        ...before,
-        sourceRefs:
-          data.sourceRefs === undefined ? [] : (beforeSourceRefs.get(id) ?? []),
-      };
+      const beforeRefs = beforeSourceRefs.get(id) ?? [];
       // Stored references have no order; compare in the canonical order
       // `financialSourceRefsFor` reads them in, so a reordered resubmission is no diff.
-      const canonicalRefs = sortBy(data.sourceRefs ?? beforeState.sourceRefs, [
+      const canonicalRefs = sortBy(data.sourceRefs ?? beforeRefs, [
         (ref) => ref.source,
         (ref) => ref.externalId,
       ]);
       const changes = computeChanges(
-        beforeState,
         {
-          ...beforeState,
-          ...values,
-          amount: data.amount ?? before.amount,
-          sourceRefs: canonicalRefs,
+          sourceRefs:
+            data.sourceRefs === undefined ? canonicalRefs : beforeRefs,
         },
-        [...entityFieldModels.financialTransaction.audit],
+        { sourceRefs: canonicalRefs },
+        ["sourceRefs"],
       );
       if (changes)
         audits.push({

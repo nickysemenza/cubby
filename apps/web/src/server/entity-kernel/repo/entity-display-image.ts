@@ -2020,7 +2020,7 @@ const LOGO_SOURCES = DISPLAY_SOURCES.filter(
 /**
  * Logos for deleted records in a history: each keeps the Vendor it was booked
  * under, through deleted steps too (a deleted Expense on its deleted
- * Purchase). A path naming several Vendors picks none. Live records and those
+ * Purchase). The record's own link comes first; a path naming several Vendors picks none. Live records and those
  * without a live Vendor are absent.
  */
 export async function resolveDeletedRecordLogos(
@@ -2048,7 +2048,8 @@ export async function resolveDeletedRecordLogos(
       .map((hop) => ({ ...hop, softDelete: false }));
     return [
       sql`SELECT ${source.entity}::text AS "entityKind", s.id AS "entityId",
-          ${aliasColumn(hops.at(-1)!.alias, "id")} AS "vendorId", ${source.priority}::integer AS priority
+          ${aliasColumn(hops.at(-1)!.alias, "id")} AS "vendorId",
+          ${hops.length}::integer AS distance, ${source.priority}::integer AS priority
         FROM ${sql.raw(`"${traversal.rootTable}"`)} s
         ${renderJoins({ hops })}
         WHERE s.id = ANY(${textArrayParam([...ids])}::uuid[])
@@ -2063,12 +2064,12 @@ export async function resolveDeletedRecordLogos(
   }>(sql`
     SELECT DISTINCT ON ("entityId") "entityKind", "entityId", "vendorId"
     FROM (
-      SELECT "entityKind", "entityId", priority, min("vendorId"::text) AS "vendorId"
+      SELECT "entityKind", "entityId", distance, priority, min("vendorId"::text) AS "vendorId"
       FROM (${sql.join(branches, sql` UNION ALL `)}) paths
-      GROUP BY "entityKind", "entityId", priority
+      GROUP BY "entityKind", "entityId", distance, priority
       HAVING count(DISTINCT "vendorId") = 1
     ) logos
-    ORDER BY "entityId", priority`);
+    ORDER BY "entityId", distance, priority`);
   const logos = await resolveEntityDisplayImages(
     db,
     rows.map((row) => ({ entityKind: "vendor", entityId: row.vendorId })),
