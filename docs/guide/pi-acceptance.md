@@ -2096,6 +2096,14 @@ before or after the item, a repeated title, and two items. Pi can also join a
 heading that stands right above the item. Live proof is a repair Run that fills
 such a receipt.
 
+Older receipts print the name beside its price and the plan or term on the line
+under it. Pi gave the priced line, the second reader added the next one or some of
+its words. Pi's title now stands there too when it is all of that line but the price,
+the added words stand in order on the next line, that line has no price, and the
+title is printed nowhere else. The dropped words are not booked. Tests refuse a
+recommendation of the same title, an inserted word and a size printed nowhere.
+Live proof is one repair Run for each layout.
+
 ### A refused prepare format spends no attempt · J1
 
 25 December 2026 · Baseline `7919c73869`. When the server refused the format of
