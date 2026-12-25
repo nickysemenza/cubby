@@ -615,8 +615,8 @@ function mailPrepareSchema() {
     stableOrderId: order.stableOrderId,
     itemOperationId: order.itemOperationId,
     extractionRevision: order.extractionRevision,
-    source: order.source.extend({ kind: z.literal("mail_message") }),
-    evidenceChecksum: order.evidenceChecksum,
+    source: order.source.extend({ kind: z.literal("mail_message") }).optional(),
+    evidenceChecksum: order.evidenceChecksum.optional(),
     lineIds: order.lineIds,
     vendorId: order.vendorId,
     vendor: order.vendor.unwrap().pick({ name: true }).optional(),
@@ -685,7 +685,7 @@ function describeMailWriters(response: z.infer<typeof callResult>) {
       return {
         ...action,
         description:
-          "Prepare all orders from the claimed Email together. Use a unique stableOrderId and itemOperationId per order, extractionRevision mail-extraction@2, and one unique lineId per line in order. Copy the Email checksum into source.checksum and evidenceChecksum. Use the sender-proven Vendor only. Put a verbatim quote on every line and payment. Cubby supplies the Run and returns each line's Product candidates, so look up no Products first. Commit with purchase_import.commit.",
+          "Prepare all orders from the claimed Email together. Use a unique stableOrderId and itemOperationId per order, extractionRevision mail-extraction@2, and one unique lineId per line in order. Omit source and evidenceChecksum: Cubby supplies them from the claim. Use the sender-proven Vendor only. Put a verbatim quote on every line and payment. Cubby supplies the Run and returns each line's Product candidates, so look up no Products first. Commit with purchase_import.commit.",
         inputSchema: mailPrepareSchema(),
       };
     }

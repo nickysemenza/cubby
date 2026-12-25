@@ -3,6 +3,7 @@ import {
   completeMailClaim,
   mailMessageRef,
 } from "@cubby/schemas/mailbox-research";
+import type { JsonValue } from "@earendil-works/chord/json";
 import type { ToolCall } from "@earendil-works/pi-ai";
 import type { AgentState } from "@earendil-works/pi-durable";
 import { z } from "zod";
@@ -15,6 +16,56 @@ export const isMailExtractionCall = (
   call.name === EXTRACT_ORDER_TOOL ||
   (call.name === "mcp__cubby__purchase_import" &&
     call.arguments.action === "prepare");
+
+/** A model call that writes the claimed Email. */
+const isClaimedMailCall = (call: Pick<ToolCall, "name" | "arguments">) =>
+  isMailExtractionCall(call) ||
+  (call.name === "mcp__cubby__purchase_import" &&
+    call.arguments.action === "mail_resolve");
+
+const record = z.record(z.string(), z.unknown());
+/**
+ * The call with the claimed Email as its source. A model that copies a checksum
+ * drops or swaps digits. A call that names another Email stays as it is, for the
+ * claim check to refuse.
+ */
+export function withClaimedMail<C extends Pick<ToolCall, "name" | "arguments">>(
+  call: C,
+  { provider = "gmail", mailboxId, messageId, checksum }: MailAttemptEvidence,
+): C {
+  const mail = { mailboxId, messageId, checksum };
+  const isClaimed = (named: unknown, field: string, value: string) =>
+    [undefined, value].includes(
+      record.safeParse(named).data?.[field] as string,
+    );
+  const args = call.arguments;
+  if (call.name === EXTRACT_ORDER_TOOL)
+    return isClaimed(args.source, "messageId", messageId)
+      ? { ...call, arguments: { ...args, source: { kind: "mail", ...mail } } }
+      : call;
+  const input = record.safeParse(args.input).data;
+  if (!input || !isClaimedMailCall(call)) return call;
+  if (args.action === "mail_resolve")
+    return isClaimed(input, "messageId", messageId)
+      ? { ...call, arguments: { ...args, input: { ...input, ...mail } } }
+      : call;
+  const orders = z.array(record).safeParse(input.orders).data;
+  if (!orders) return call;
+  const externalKey = `${provider}:${mailboxId}:${messageId}`;
+  const stamped = orders.map((order) =>
+    isClaimed(order.source, "externalKey", externalKey)
+      ? {
+          ...order,
+          source: { kind: "mail_message", externalKey, checksum },
+          evidenceChecksum: checksum,
+        }
+      : order,
+  );
+  return {
+    ...call,
+    arguments: { ...args, input: { ...input, orders: stamped } },
+  };
+}
 
 const evidence = mailMessageRef.extend({
   provider: z.string().optional(),
@@ -96,8 +147,39 @@ export function mailAttempts(store: EscalationStore) {
     return raw ? currentEvidence.parse(JSON.parse(raw)) : undefined;
   }
 
+  const callKey = (call: Pick<ToolCall, "id">) => `mail-call-source:${call.id}`;
+
   return {
     source: () => current()?.source,
+    /** Remember the claim the model saw when it wrote this call. */
+    bindCall(call: ToolCall) {
+      const source = current()?.source;
+      if (source && isClaimedMailCall(call))
+        store.write(callKey(call), JSON.stringify(source));
+    },
+    /**
+     * The arguments this call runs with. Pi stores them, so a replay keeps its
+     * source. Another call of the same response can settle the Email and claim
+     * the next one, which this call was not written for.
+     */
+    claimedCall(
+      call: Pick<ToolCall, "id" | "name" | "arguments">,
+    ): { block?: string; arguments?: Record<string, JsonValue> } | undefined {
+      if (!isClaimedMailCall(call)) return undefined;
+      const source = current()?.source;
+      if (store.read(callKey(call)) !== JSON.stringify(source))
+        return {
+          block:
+            "The claimed Email changed after this call was written. Nothing was written and no attempt was charged. Continue with the current claim.",
+        };
+      return source
+        ? {
+            arguments: z
+              .record(z.string(), z.json())
+              .parse(withClaimedMail(call, source).arguments),
+          }
+        : undefined;
+    },
     extractionBlock: (toolName: string) => {
       const value = current();
       if (value?.orderImportHold) return value.orderImportHold;

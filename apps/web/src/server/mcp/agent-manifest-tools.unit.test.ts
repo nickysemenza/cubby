@@ -76,9 +76,7 @@ describe("household action catalog", () => {
     expect(writer?.description).toContain(
       "mcp__cubby__purchase_import, action mail_resolve",
     );
-    expect(writer?.description).toContain(
-      "{mailboxId, messageId, checksum, disposition}",
-    );
+    expect(writer?.description).toContain("Its input is {disposition}.");
     expect(writer?.description).toContain("identity_ambiguity");
     expect(writer?.description).toContain("waitingOn");
     expect(writer?.description).toContain(

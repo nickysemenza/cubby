@@ -57,7 +57,7 @@ const writers = {
 // Give the model the common write shape where it chooses a tool. Fetching
 // the full disposition union costs a model turn and includes member-only paths.
 const mailResolution = [
-  "Write the current Email outcome with mcp__cubby__purchase_import, action mail_resolve. Its input is {mailboxId, messageId, checksum, disposition}. Copy the IDs and checksum from the claim. Cubby supplies _runExecution.",
+  "Write the current Email outcome with mcp__cubby__purchase_import, action mail_resolve. Its input is {disposition}. Cubby supplies the claimed Email's IDs and checksum, and _runExecution.",
   "When present, known.linkablePurchaseIds limits link candidates for this claim. An empty list means no proven target. Check ownership and prior dismissals before linking. A sibling Email cannot authorize a link. Omit shipments without printed tracking or a proven open Shipment.",
   "When the available evidence cannot resolve the Email, use disposition {kind:'unresolved', category, reason}. Name the specific gap. Categories: " +
     mailImportGapCategory
@@ -127,7 +127,7 @@ function delegatedTools(
           ? [
               mailResolution,
               "Call with {action, input}. Use describe with input.actions for schemas.",
-              "- prepare: Supply orders from the claimed Email with extractionRevision and evidenceChecksum on each. Cubby supplies the Run.",
+              "- prepare: Supply orders from the claimed Email with extractionRevision on each. Cubby supplies the source, evidenceChecksum and Run.",
               "- commit: Supply prepareOperationId and resolutions, with defaultTrade when known. For multiple orders include stableOrderId on each resolution.",
               "- mail_resolve: Record the current Email outcome as described above.",
             ].join("\n")

@@ -645,9 +645,11 @@ describe("Mail decisions on one prepared order", () => {
         orders: [{ ...first, source: { ...first.source, unlisted: true } }],
       }),
     ).toBe(false);
+    // Cubby supplies the source from the claim.
+    const supplied = ["source", "evidenceChecksum"];
     for (const field of Object.keys(first)) {
       expect(validate({ orders: [{ ...first, [field]: undefined }] })).toBe(
-        false,
+        supplied.includes(field),
       );
     }
     expect(

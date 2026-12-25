@@ -114,6 +114,7 @@ import {
   type MailAttemptEvidence,
   mailAttempts,
   mailClaimTools,
+  withClaimedMail,
 } from "./mail-attempts";
 import { readPiModelUsage } from "./model-usage";
 import { readCodeExtension } from "./read-code";
@@ -906,7 +907,7 @@ export class PurchaseImportRunAgent
         ),
     });
     const reserveExtraction = async (
-      call: Pick<
+      made: Pick<
         import("@earendil-works/pi-ai").ToolCall,
         "id" | "name" | "arguments"
       >,
@@ -923,8 +924,9 @@ export class PurchaseImportRunAgent
         };
       // A route handoff is not a failed extraction. Apply this before both
       // malformed-call accounting and writer admission so exception repair keeps its budget.
-      const extractionBlock = attempts.extractionBlock(call.name);
+      const extractionBlock = attempts.extractionBlock(made.name);
       if (extractionBlock) return { block: extractionBlock };
+      const call = withClaimedMail(made, source);
       const named = z
         .object({
           source: mailMessageRef.extend({
@@ -1070,11 +1072,15 @@ export class PurchaseImportRunAgent
           ...(attempts || escalation.active
             ? [
                 hook(ToolTask, {
-                  beforeTool: (call, api, context) => {
+                  beforeTool: async (call, api, context) => {
                     checkpoint("tool.start");
-                    if (!attempts || call.parent || !isMailExtractionCall(call))
-                      return;
-                    return reserveExtraction(call, api, context);
+                    if (!attempts || call.parent) return;
+                    const claimed = attempts.claimedCall(call);
+                    if (claimed?.block || !isMailExtractionCall(call))
+                      return claimed;
+                    return (
+                      (await reserveExtraction(call, api, context)) ?? claimed
+                    );
                   },
                   afterTool: async (call, result, api, context) => {
                     if (attempts)
@@ -1122,15 +1128,16 @@ export class PurchaseImportRunAgent
                       );
                       if (source?.evidenceVersion && generation) {
                         const action = mailAttemptOutcome(call.name, result);
+                        const claimedCall = withClaimedMail(call, source);
                         await this.services().mailAttempt({
                           source: {
                             ...source,
                             evidenceVersion: source.evidenceVersion,
                           },
                           generation,
-                          identity: await extractionIdentity(call),
+                          identity: await extractionIdentity(claimedCall),
                           invocation: call.id,
-                          publicationPossible: validExtraction(call),
+                          publicationPossible: validExtraction(claimedCall),
                           stage: escalation.escalated()
                             ? "escalation"
                             : "primary",
@@ -1385,6 +1392,7 @@ export class PurchaseImportRunAgent
               // submissions here too, but not transient failed generations.
               if (attempts && message.stopReason === "toolUse") {
                 for (const part of message.content) {
+                  if (part.type === "toolCall") attempts.bindCall(part);
                   if (part.type === "toolCall" && isMailExtractionCall(part)) {
                     try {
                       await reserveExtraction(part, api, context, true);

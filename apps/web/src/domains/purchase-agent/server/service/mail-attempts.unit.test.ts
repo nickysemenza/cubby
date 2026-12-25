@@ -1,6 +1,9 @@
 import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
+import { validateToolArguments, type ToolCall } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vite-plus/test";
+import { z } from "zod";
 
+import { importExtractedOrderTool } from "./import-order-tool";
 import { claimImportTool, mailAttempts, mailClaimTools } from "./mail-attempts";
 
 // A stale claim must never authorize ordinary extraction for the next source.
@@ -152,5 +155,127 @@ describe("Mail extraction attempts", () => {
 
     budget.observeClaim({ kind: "none" });
     expect(budget.source()).toBeUndefined();
+  });
+
+  describe("source of a call", () => {
+    const json = z.record(z.string(), z.json());
+    const checksum = "c".repeat(64);
+    const mail = { mailboxId: "synthetic", messageId: "original", checksum };
+    const claimOf = (messageId: string) => ({
+      kind: "email",
+      email: { ...mail, messageId },
+    });
+    const writer = (action: string, input: object): ToolCall => ({
+      type: "toolCall",
+      id: "call-1",
+      name: "mcp__cubby__purchase_import",
+      arguments: json.parse({ action, input }),
+    });
+    const extract = (source?: object): ToolCall => ({
+      type: "toolCall",
+      id: "call-1",
+      name: EXTRACT_ORDER_TOOL,
+      arguments: json.parse({ ...source, vendorId: "VEN-2222" }),
+    });
+    const claimed = () => {
+      const data = new Map<string, string>();
+      const budget = mailAttempts({
+        read: (key) => data.get(key),
+        write: (key, value) => {
+          data.set(key, value);
+        },
+      });
+      budget.observeClaim(claimOf("original"));
+      return budget;
+    };
+    const run = (call: ToolCall) => {
+      const budget = claimed();
+      budget.bindCall(call);
+      return budget.claimedCall(call);
+    };
+
+    it("takes it from the claim, also when the model copies a checksum wrong", () => {
+      const disposition = { kind: "unresolved" };
+      const short = { ...mail, checksum: "c".repeat(60) };
+      for (const source of [{}, { source: { kind: "mail", ...short } }])
+        expect(run(extract(source))?.arguments).toMatchObject({
+          source: { kind: "mail", ...mail },
+          vendorId: "VEN-2222",
+        });
+      for (const source of [{}, short])
+        expect(
+          run(writer("mail_resolve", { ...source, disposition }))?.arguments,
+        ).toEqual({ action: "mail_resolve", input: { ...mail, disposition } });
+      const externalKey = "gmail:synthetic:original";
+      const copied = { kind: "mail_message", externalKey, checksum: "cc" };
+      for (const source of [{}, { source: copied }])
+        expect(
+          run(writer("prepare", { orders: [{ ...source, lineIds: [] }] }))
+            ?.arguments,
+        ).toEqual({
+          action: "prepare",
+          input: {
+            orders: [
+              {
+                source: { kind: "mail_message", externalKey, checksum },
+                evidenceChecksum: checksum,
+                lineIds: [],
+              },
+            ],
+          },
+        });
+    });
+
+    it("leaves a call that names another Email for the claim check to refuse", () => {
+      const other = { ...mail, messageId: "another" };
+      const orders = [
+        { source: { externalKey: "gmail:synthetic:another", checksum } },
+      ];
+      for (const call of [
+        extract({ source: { kind: "mail", ...other } }),
+        writer("mail_resolve", other),
+        writer("prepare", { orders }),
+      ])
+        expect(run(call)).toEqual({ arguments: call.arguments });
+    });
+
+    it("refuses a call written for a claim that has moved or was lost", () => {
+      const call = writer("mail_resolve", { disposition: {} });
+      const next = claimed();
+      next.bindCall(call);
+      next.observeClaim(claimOf("next"));
+      expect(next.claimedCall(call)?.block).toContain("changed");
+      next.observeClaim({ kind: "none" });
+      expect(next.claimedCall(call)?.block).toContain("changed");
+      expect(claimed().claimedCall(call)?.block).toContain("changed");
+    });
+
+    it("lets the model omit the source of an extraction", () => {
+      const { parameters } = importExtractedOrderTool("run", () => undefined);
+      const call = extract();
+      const candidate = {
+        orderId: null,
+        orderedAt: null,
+        merchant: null,
+        currency: "USD",
+        printedGrandTotal: null,
+        lines: [],
+        payments: [],
+        sourceReferences: {
+          orderId: null,
+          orderedAt: null,
+          printedGrandTotal: null,
+        },
+      };
+      call.arguments.extraction = {
+        status: "unreadable",
+        detail: "Synthetic gap",
+        candidate,
+      };
+      const tool = { name: EXTRACT_ORDER_TOOL, description: "", parameters };
+      expect(validateToolArguments(tool, call)).toEqual(call.arguments);
+      const stamped = { ...call, arguments: run(call)!.arguments! };
+      expect(validateToolArguments(tool, stamped)).toEqual(stamped.arguments);
+    });
   });
 });
