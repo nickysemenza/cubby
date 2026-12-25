@@ -4,7 +4,8 @@ import {
   type TransactionImportInput,
 } from "@cubby/schemas/source-transaction-record";
 import { testUserId } from "@cubby/schemas/testing";
-import { eq } from "drizzle-orm";
+import { recordUtilityInput } from "@cubby/schemas/utility";
+import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -23,6 +24,7 @@ import {
   setMailImport,
 } from "~/domains/purchase-import/server/repo/mail-import-settings";
 import { recordSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-intake";
+import { recordUtility } from "~/domains/utility/server/repo/utility";
 import {
   householdDateTime,
   householdLocalDate,
@@ -41,6 +43,8 @@ import {
   runOperation,
   sourceOrderObservation,
   transactionImport,
+  utilityBill,
+  utilityDay,
 } from "~/server/db/schema";
 import { WorkDeferredError } from "~/server/errors/work-errors";
 import { systemPrincipal } from "~/server/http/authenticate";
@@ -195,6 +199,166 @@ describe("source freshness and overdue reminders", () => {
       computeSourceStatus(
         afterEmpty,
         householdDateTime(shiftPlainDate(syncDay, 8), 12 * 60),
+      ).state,
+    ).toBe("overdue");
+  });
+
+  it("computes utility source freshness from UtilityDay and UtilityBill with 30-day rhythm and never-synced state", async () => {
+    const conn = getDb(ctx.db);
+    const readByKey = async (
+      key: "home_assistant" | "water_portal" | "utility_bills",
+    ) =>
+      (await readHouseholdSourceFacts(ctx.db, NO_CONNECTIONS)).find(
+        (s) => s.key === key,
+      )!;
+
+    for (const key of [
+      "home_assistant",
+      "water_portal",
+      "utility_bills",
+    ] as const) {
+      const empty = await readByKey(key);
+      expect(empty).toEqual({
+        key,
+        lastReportedAt: null,
+        lastSuccessfulCheckAt: null,
+        lastNewEvidenceAt: null,
+        connected: null,
+      });
+      expect(computeSourceStatus(empty).state).toBe("never");
+    }
+
+    await recordUtility(
+      ctx.db,
+      recordUtilityInput.parse({
+        days: [
+          { stream: "electricity", date: "2026-11-10", value: 18.5 },
+          { stream: "electricity_peak", date: "2026-11-10", value: 4.2 },
+          { stream: "gas", date: "2026-11-12", value: 2.1 },
+        ],
+      }),
+    );
+    const haSyncedAt = new Date("2026-11-15T18:30:00.000Z");
+    await conn
+      .update(utilityDay)
+      .set({ createdAt: haSyncedAt, updatedAt: haSyncedAt })
+      .where(eq(utilityDay.date, "2026-11-10"));
+    await conn
+      .update(utilityDay)
+      .set({ createdAt: haSyncedAt, updatedAt: haSyncedAt })
+      .where(eq(utilityDay.date, "2026-11-12"));
+
+    const haFacts = await readByKey("home_assistant");
+    expect(haFacts).toEqual({
+      key: "home_assistant",
+      lastReportedAt: haSyncedAt.toISOString(),
+      lastSuccessfulCheckAt: haSyncedAt.toISOString(),
+      lastNewEvidenceAt: householdDateTime("2026-11-12").toISOString(),
+      connected: null,
+    });
+    expect(computeSourceStatus(await readByKey("water_portal")).state).toBe(
+      "never",
+    );
+    expect(computeSourceStatus(await readByKey("utility_bills")).state).toBe(
+      "never",
+    );
+
+    // Updating an earlier day advances last synced while keeping newest data date.
+    const haRevisedAt = new Date("2026-11-20T19:00:00.000Z");
+    await conn
+      .update(utilityDay)
+      .set({ updatedAt: haRevisedAt })
+      .where(
+        and(
+          eq(utilityDay.stream, "electricity"),
+          eq(utilityDay.date, "2026-11-10"),
+        ),
+      );
+    expect(await readByKey("home_assistant")).toMatchObject({
+      lastReportedAt: haRevisedAt.toISOString(),
+      lastSuccessfulCheckAt: haRevisedAt.toISOString(),
+      lastNewEvidenceAt: householdDateTime("2026-11-12").toISOString(),
+    });
+
+    await recordUtility(
+      ctx.db,
+      recordUtilityInput.parse({
+        days: [{ stream: "water", date: "2026-11-14", value: 120 }],
+      }),
+    );
+    const waterSyncedAt = new Date("2026-11-16T20:00:00.000Z");
+    await conn
+      .update(utilityDay)
+      .set({ createdAt: waterSyncedAt, updatedAt: waterSyncedAt })
+      .where(eq(utilityDay.stream, "water"));
+    const waterFacts = await readByKey("water_portal");
+    expect(waterFacts).toEqual({
+      key: "water_portal",
+      lastReportedAt: waterSyncedAt.toISOString(),
+      lastSuccessfulCheckAt: waterSyncedAt.toISOString(),
+      lastNewEvidenceAt: householdDateTime("2026-11-14").toISOString(),
+      connected: null,
+    });
+
+    const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
+    const accountRow = await insertFieldsFixture(ctx.db, "vendorAccount", {
+      vendorId: vendor.id,
+      ledgerPartyId: party.id,
+    });
+    await recordUtility(
+      ctx.db,
+      recordUtilityInput.parse({
+        bills: [
+          {
+            vendorAccountId: accountRow.shortcode,
+            statementDate: "2026-11-18",
+            dueDate: "2026-12-08",
+            amount: 42,
+            purchaseId: null,
+            lines: [
+              {
+                service: "electricity",
+                periodStart: "2026-10-19",
+                periodEnd: "2026-11-17",
+                quantity: 100,
+                amount: 42,
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    const billSyncedAt = new Date("2026-11-19T21:15:00.000Z");
+    await conn
+      .update(utilityBill)
+      .set({ createdAt: billSyncedAt, updatedAt: billSyncedAt });
+    const billFacts = await readByKey("utility_bills");
+    expect(billFacts).toEqual({
+      key: "utility_bills",
+      lastReportedAt: billSyncedAt.toISOString(),
+      lastSuccessfulCheckAt: billSyncedAt.toISOString(),
+      lastNewEvidenceAt: householdDateTime("2026-11-18").toISOString(),
+      connected: null,
+    });
+
+    // Monthly (30-day) rhythm boundary: +29 ok, +30 due, +31 overdue.
+    const waterSyncDay = householdLocalDate(waterSyncedAt);
+    expect(
+      computeSourceStatus(
+        waterFacts,
+        householdDateTime(shiftPlainDate(waterSyncDay, 29), 12 * 60),
+      ).state,
+    ).toBe("ok");
+    expect(
+      computeSourceStatus(
+        waterFacts,
+        householdDateTime(shiftPlainDate(waterSyncDay, 30), 12 * 60),
+      ).state,
+    ).toBe("due");
+    expect(
+      computeSourceStatus(
+        waterFacts,
+        householdDateTime(shiftPlainDate(waterSyncDay, 31), 12 * 60),
       ).state,
     ).toBe("overdue");
   });

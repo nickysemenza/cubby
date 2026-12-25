@@ -8,8 +8,8 @@ import {
 import { defineContract, mutation, query } from "~/contracts/define";
 
 /**
- * Household utility use, loaded by hand from the sources in
- * `docs/guide/manual-sources.md`. Graphs read the days through `plot.query`.
+ * Household utility use, loaded by hand per `docs/guide/utility-sync.md`.
+ * Graphs read the days through `plot.query`.
  */
 export const utilityContract = defineContract(
   "utility",

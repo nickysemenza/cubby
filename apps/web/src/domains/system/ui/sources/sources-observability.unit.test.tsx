@@ -606,6 +606,7 @@ describe("SourcesObservability", () => {
     expect(monarchCells[2]).not.toHaveTextContent("reported");
     expect(monarchCells[2]!.querySelector("time")).not.toBeNull();
     expect(monarchCells[3]).toHaveTextContent("By hand");
+    expect(monarchCells[3]).toHaveTextContent("every 7 days");
 
     // Browser capture (by hand, no rhythm, report-only): no due status, uses "Last reported".
     const captureCells = within(rows[1]!).getAllByRole("cell");
@@ -722,5 +723,61 @@ describe("SourcesObservability", () => {
     expect(within(monarchRow).getAllByRole("cell")[1]).toHaveTextContent(
       "Up to date",
     );
+  });
+
+  it("renders monthly utility sources with rhythm, overdue days, and never-synced state", async () => {
+    const daysAgo = (days: number) =>
+      new Date(NOW - days * 24 * 60 * 60_000).toISOString();
+
+    serve({
+      ...populated,
+      sourceStatuses: [
+        {
+          key: "home_assistant",
+          lastReportedAt: daysAgo(12),
+          lastSuccessfulCheckAt: daysAgo(12),
+          lastNewEvidenceAt: daysAgo(13),
+          connected: null,
+          state: "ok",
+        },
+        {
+          key: "water_portal",
+          lastReportedAt: daysAgo(36),
+          lastSuccessfulCheckAt: daysAgo(36),
+          lastNewEvidenceAt: daysAgo(37),
+          connected: null,
+          state: "overdue",
+        },
+        {
+          key: "utility_bills",
+          lastReportedAt: null,
+          lastSuccessfulCheckAt: null,
+          lastNewEvidenceAt: null,
+          connected: null,
+          state: "never",
+        },
+      ],
+    });
+    renderConsole("overview");
+
+    const table = await screen.findByRole("table", { name: "Data sources" });
+    const rows = within(table.querySelector("tbody")!).getAllByRole("row");
+    expect(
+      rows.map((row) => within(row).getAllByRole("cell")[0]!.textContent),
+    ).toEqual(["Water portal", "Home Assistant", "Utility bills"]);
+
+    const waterCells = within(rows[0]!).getAllByRole("cell");
+    expect(waterCells[1]).toHaveTextContent("Overdue by 6 days");
+    expect(waterCells[3]).toHaveTextContent("By hand");
+    expect(waterCells[3]).toHaveTextContent("every 30 days");
+
+    const haCells = within(rows[1]!).getAllByRole("cell");
+    expect(haCells[1]).toHaveTextContent("Up to date");
+    expect(haCells[3]).toHaveTextContent("every 30 days");
+
+    const billsCells = within(rows[2]!).getAllByRole("cell");
+    expect(billsCells[1]).toHaveTextContent("None recorded yet");
+    expect(billsCells[2]).toHaveTextContent("—");
+    expect(billsCells[3]).toHaveTextContent("every 30 days");
   });
 });
