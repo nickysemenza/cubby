@@ -806,47 +806,62 @@ describe("a mail's own total", () => {
 });
 
 describe("a subscription receipt that never says total", () => {
-  const RECEIPT =
-    "Garden club (Monthly)\nRenews October 20, 2026\n$40.00\nSubtotal\n$40.00\nSample Card\n$40.00";
+  const ITEM = "Garden club (Monthly)\nRenews October 20, 2026\n$40.00";
+  const RECEIPT = `${ITEM}\nSubtotal\n$40.00\nSample Card\n$40.00`;
   const states = (text: string) =>
     statesTotal(text, 40, [{ amount: 40, lineKind: "principal" }]);
 
   it.each([
     "",
-    "You will be billed each plan period until you cancel.",
-    "Your card will be charged the recurring price above on the next billing date.",
-    "Ask for a refund within 15 days of a monthly upgrade or 45 days after a yearly payment. Partial refunds are available where required by law.",
-    "Cover is provided under an annual policy billed in monthly installments.",
+    "Thank you. You will be billed each plan period until you cancel in your settings.",
+    "Your payment method will be charged the recurring monthly Garden Club price indicated above on the Next Billing Date.",
+    "Your payment method will be charged the recurring price indicated above on the renewal date.",
+    "Ask for a refund within 15 days of a monthly plan upgrade or within 45 days after a yearly payment. Partial refunds are available where required by law.",
+    "Cover (License #100200) is provided under annual policy billed in monthly installments.",
   ])("states it by its one payment, and explains: %j", (terms) => {
     expect(states(`${RECEIPT}\n${terms}`)).toBe(true);
   });
 
   it.each([
-    ["no payment", RECEIPT.replace("\nSample Card\n$40.00", "")],
-    ["a payment of a part", RECEIPT.replace(/40\.00$/u, "25.00")],
-    ["a tax after it", RECEIPT.replace("Sample", "Tax\n$4.00\nSample")],
-    ["a free charge after it", `${RECEIPT}\nShipping\n$0.00`],
-    ["another price for later", `${RECEIPT}\nRenews monthly at $45.00`],
-    [
-      "the next charge",
-      `${RECEIPT}\nRenews monthly: your card will be charged $40.00`,
-    ],
-    ["a charge to come", `${RECEIPT}\nYour card will be charged at dispatch`],
-    ["parcels charged apart", `${RECEIPT}\nEach shipment is charged alone`],
-    ["counted payments", `${RECEIPT}\nPay in 4 monthly installments`],
-    ["counted yearly ones", `${RECEIPT}\nBilled as 12 monthly payments`],
-    ["a gift card", `${RECEIPT}\nGift card applied`],
-    ["a failed payment", `${RECEIPT}\nPayment failed`],
-    ["an estimate", `${RECEIPT}\nEstimated monthly price`],
-  ])("asks when it shows %s", (_, text) => {
-    expect(states(text)).toBe(false);
+    "Your monthly payment failed. Please update your payment method.",
+    "Your monthly renewal was declined.",
+    "Monthly installment payment 1 of 4.",
+    "Pay in 4 monthly installments",
+    "Billed as 12 monthly payments",
+    "You will be billed each plan period until you cancel. This payment failed.",
+    "You will be billed each shipment period separately",
+    "Your payment method will be charged the recurring price indicated above at dispatch.",
+    "Your card will be charged at dispatch",
+    "Renews monthly: your card will be charged $40.00",
+    "Renews monthly at $45.00",
+    "Each shipment is charged alone",
+    "Gift card applied",
+    "Estimated monthly price",
+    "Shipping\n$0.00",
+  ])("asks when it also says %j", (terms) => {
+    expect(states(`${RECEIPT}\n${terms}`)).toBe(false);
   });
 
-  it("asks about the same terms when another figure is printed", () => {
-    const total =
-      "Garden club\nWelcome gift\n$5.00\nTotal $40.00\nSample Card\n$40.00";
-    expect(states(total)).toBe(true);
-    expect(states(`${total}\nYou will be billed each plan period`)).toBe(false);
+  it.each([
+    ["none", `${ITEM}\nSubtotal\n$40.00`],
+    ["a part", RECEIPT.replace(/40\.00$/u, "25.00")],
+    [
+      "only the subtotal below a card",
+      `${ITEM}\nPayment method: Sample Card\nSubtotal\n$40.00\nTax added at dispatch`,
+    ],
+    [
+      "only the item's price below a card",
+      `Payment method: Sample Card\n${ITEM}\nSubtotal\n$40.00`,
+    ],
+    [
+      "a card above the only other figure",
+      `Sample Card\nGarden club\n$40.00\nSubtotal $40.00`,
+    ],
+    ["a payment due", RECEIPT.replace("Sample Card", "Card payment due later")],
+    ["a tax between", RECEIPT.replace("Sample", "Tax\n$4.00\nSample")],
+    ["a gift card", RECEIPT.replace("Sample Card", "Gift Card")],
+  ])("asks when its payment is %s", (_, text) => {
+    expect(states(text)).toBe(false);
   });
 });
 

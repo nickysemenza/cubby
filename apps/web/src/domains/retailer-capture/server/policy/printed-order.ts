@@ -214,11 +214,24 @@ const PART_PAID = anyWord(
 );
 /** A sum that replaced another one. */
 const REVISED = /\b(?:revis|amend|adjust|correct)(?:ed|ion|ment)s?\b/u;
-/** What a subscription does in its other periods, or on what terms. */
-const RECURRING =
-  /\b(?:recurring|renew(?:s|al|als)?|monthly|yearly|annual(?:ly)?|each \w+ period)\b/u;
-/** Counts the payments of one price: "in 4 monthly installments". */
-const PAID_IN_PARTS = /\d (?:\S+ )?(?:payments|instal?lments)\b/u;
+/** A subtotal and right below it one card or wallet, each with its own figure. */
+const PAID_SUBTOTAL = new RegExp(
+  `^sub[- ]?total:?\\s\\$[\\d,]+\\.\\d{2}\\n(?:\\p{L}+ )?(?:${PAID_WITH})\\s\\$[\\d,]+\\.\\d{2}$`,
+  "mu",
+);
+/** Whole phrases about other periods than the one a receipt is for. */
+const SUBSCRIPTION_TERMS = new RegExp(
+  [
+    "you will be billed each (?:plan|billing) period until you cancel",
+    "your payment method will be charged the recurring (?:[\\p{L}\\d]+ ){1,5}indicated above on the (?:next billing|renewal) date",
+    "within \\d+ days (?:of|after) a (?:monthly|yearly) (?:payment|\\p{L}+ upgrade)",
+    "partial refunds are available where required by law",
+    "annual policy billed in monthly installments",
+  ]
+    .map((phrase) => `\\b${phrase}\\b`)
+    .join("|"),
+  "gu",
+);
 /** Dollars that {@link MONEY} does not read, once what it reads is gone. */
 const UNREAD_DOLLARS = /(?:\$|\busd) ?\d|\d ?usd\b|\bdollars\b/u;
 const SIGNED =
@@ -236,10 +249,10 @@ const ESTIMATED =
  * figure at a payment, also a price of the order or zero. Elsewhere a figure
  * that is not the order's own asks, unless one payment prints the whole total.
  *
- * A receipt with one figure can call it "Subtotal" and never "Total". Beside a
- * payment of that same figure, and with no other figure in the text, it is the
- * total. Such a receipt may also explain its subscription: a sentence about
- * that, without a figure, is about another payment than this one.
+ * A receipt can say "Subtotal" and never "Total". It states the total only when
+ * one payment of the same figure stands right below, and the text prints no
+ * other figure. Of such a receipt the known subscription terms are left out, and
+ * what is left must pass every check above.
  */
 export function statesTotal(
   text: string,
@@ -249,8 +262,14 @@ export function statesTotal(
     "amount" | "quantity" | "lineKind"
   >[],
 ) {
-  const lines = text.split("\n").map(words).filter(Boolean);
+  const printed = text.split("\n").map(words).filter(Boolean);
   const cents = toCents(total);
+  const paidSubtotal =
+    printed.flatMap(amountsIn).every((amount) => amount === cents) &&
+    PAID_SUBTOTAL.test(printed.join("\n"));
+  const lines = paidSubtotal
+    ? printed.map((line) => line.replace(SUBSCRIPTION_TERMS, " "))
+    : printed;
   const rest = (line: string) => line.replace(MONEY, " ");
   const isThis = (line: string) =>
     !SIGNED.test(line) &&
@@ -311,22 +330,12 @@ export function statesTotal(
   }
   for (const sum of sums) own.add(Math.abs(sum));
   const others = lines.flatMap(amountsIn).filter((amount) => !own.has(amount));
-  const paidOnce =
-    lines.flatMap(amountsIn).every((amount) => amount === cents) &&
-    lines.some(paysTotal);
-  const ofOtherPeriods = (line: string) =>
-    paidOnce &&
-    !amountsIn(line).length &&
-    RECURRING.test(line) &&
-    !PAID_IN_PARTS.test(line);
-  const asTotal = (line: string) =>
-    paidOnce ? line.replace(/^sub[- ]?total\b/u, "total") : line;
   return (
     !FOREIGN_CURRENCY.test(lines.join("\n")) &&
     (!others.length || lines.some(paysTotal)) &&
     !lines.some(
       (line, at) =>
-        (PART_PAID.test(line) && !ofOtherPeriods(line)) ||
+        PART_PAID.test(line) ||
         ((TENDER.test(line) || masked(line)) &&
           (/^\d{1,3}$/u.test(lines[at + 1] ?? "") ||
             paidAt(line, at).some((amount) => amount !== cents))) ||
@@ -338,15 +347,15 @@ export function statesTotal(
     lines.every(
       (line, at) =>
         !namesSum(line) ||
-        ofOtherPeriods(line) ||
         isThis(amountsIn(line).length ? line : (lines[at + 1] ?? "")),
     ) &&
-    lines.some((line, at) =>
-      [line, `${line} ${lines[at + 1] ?? ""}`].some(
-        (stated) =>
-          STATED_TOTAL.test(asTotal(stated)) && amountsIn(stated).length === 1,
-      ),
-    )
+    (paidSubtotal ||
+      lines.some((line, at) =>
+        [line, `${line} ${lines[at + 1] ?? ""}`].some(
+          (stated) =>
+            STATED_TOTAL.test(stated) && amountsIn(stated).length === 1,
+        ),
+      ))
   );
 }
 
