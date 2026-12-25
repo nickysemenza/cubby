@@ -85,7 +85,7 @@ struct AuditEntryFoldingTests {
         #expect(entries[2].writerText == nil)
         #expect(entries[3].writerText == nil)
         #expect(entries[4].writerText == "Same Client")
-        #expect(entries[5].writerText == "OAuth Client · Reported App")
+        #expect(entries[5].writerText == "Reported App")
     }
 
     @Test func entriesWithProvenanceDoNotFold() throws {

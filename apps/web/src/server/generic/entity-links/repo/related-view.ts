@@ -178,6 +178,10 @@ const SQL_RELATED_VIEWS = {
     `COALESCE(NULLIF(t."merchant", ''), NULLIF(t."rawDescription", ''), t."shortcode")`,
     `COALESCE(t."postedDate", t."transactionDate", ${householdDaySqlText('t."createdAt"')})`,
   ),
+  "vendor.merchant-transactions": dated(
+    `COALESCE(NULLIF(t."merchant", ''), NULLIF(t."rawDescription", ''), t."shortcode")`,
+    `COALESCE(t."postedDate", t."transactionDate", ${householdDaySqlText('t."createdAt"')})`,
+  ),
   "purchase.expenses": dated(
     `t."name"`,
     `COALESCE(t."date"::timestamp, t."createdAt")`,

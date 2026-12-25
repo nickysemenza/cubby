@@ -41,6 +41,6 @@ Keep internal implementation details out of feature files. Record only user path
 
 - [Today dashboard](./today-dashboard.md) covers authenticated landing, pulse and vitals, Needs you digest, key numbers, quick actions, and signed-out redirect.
 - [Global search and command menu](./global-search.md) covers `/search`, type filters, preview inspection, empty and clear states, and the command palette.
-- [Work and Needs you queue](./work-needs-you.md) covers `/work`, Handled and Rules navigation, quiet retry status, and System Pipelines cause drill-down.
+- [Work and Needs you queue](./work-needs-you.md) covers `/work`, Changes and Rules navigation, quiet retry status, and System Pipelines cause drill-down.
 - [Recipes and meal nutrition](./recipes-and-meals.md) covers creating a recipe with costed ingredients, unsaved-edit discard confirmation, and logging or editing meal product nutrition.
 - [Products, inventory, and locations](./products-and-inventory.md) covers inspecting seeded products, valuation explanations, inventory placements, and nested locations with garden plantings.

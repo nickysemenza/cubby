@@ -24,7 +24,7 @@ import {
 import { createTestRequestContext } from "./request-context";
 
 /** The kernel context every repository method takes, acting as `actor`. */
-const createTestKernelContext = (
+export const createTestKernelContext = (
   db: Database,
   actor: ActorContext,
 ): EntityKernelContext =>

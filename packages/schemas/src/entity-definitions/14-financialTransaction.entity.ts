@@ -42,6 +42,7 @@ import {
   financialTransactionShortcode,
   ledgerTransferShortcode,
   purchaseShortcode,
+  vendorShortcode,
 } from "../identifier-fields.js";
 import { z } from "zod";
 const settlementFields = [
@@ -56,6 +57,7 @@ const settlementFields = [
 const captureFields = [
   ...settlementFields,
   "merchant",
+  "merchantVendorId",
   "rawDescription",
   "sourceCategory",
   "sourceRefs",
@@ -779,6 +781,21 @@ const { definition, readSchemas } = defineEntityModel(
           validation: defaultVal(z.string().nullable(), null),
         },
         {
+          key: "merchantVendorId",
+          column: true,
+          kind: "identifier",
+          nullable: true,
+          description:
+            "The Vendor behind the statement label when no Purchase links one, such as the bank whose ATM gave the cash. Identity only: it never settles a Purchase, books spending or confirms a merchant label.",
+          reference: { entity: "vendor" },
+          control: entitySelect(),
+          display: {
+            columnGroup: "Transaction",
+            listHidden: true,
+          },
+          validation: defaultVal(vendorShortcode.nullable(), null),
+        },
+        {
           key: "rawDescription",
           column: true,
           kind: "text",
@@ -935,6 +952,9 @@ const { definition, readSchemas } = defineEntityModel(
           nullable: true,
         }),
         hiddenField("accountName", "text", z.string().nullable(), {
+          nullable: true,
+        }),
+        hiddenField("merchantVendorName", "text", z.string().nullable(), {
           nullable: true,
         }),
         {
@@ -1105,6 +1125,7 @@ const { definition, readSchemas } = defineEntityModel(
         // account; a serializable read locks only that account's date range.
         { on: ["accountId", "postedDate"], where: "{deletedAt} IS NULL" },
         { on: ["accountId", "transactionDate"], where: "{deletedAt} IS NULL" },
+        { on: ["merchantVendorId"], where: "{merchantVendorId} IS NOT NULL" },
         // Bank-event candidates look up by absolute amount and effective
         // day across accounts. Day numbers keep the expression immutable.
         {
@@ -1211,6 +1232,10 @@ const { definition, readSchemas } = defineEntityModel(
           },
           {
             relationPath: ["vendor"],
+            sourceClass: "brand-mark",
+          },
+          {
+            relationPath: ["merchant-vendor"],
             sourceClass: "brand-mark",
           },
         ],
@@ -1705,6 +1730,7 @@ export default defineEntity(
       }),
     r.field("accountId").named("account", "Financial account"),
     r.field("ledgerTransferId").named("ledger-transfer", "Ledger transfer"),
+    r.field("merchantVendorId").named("merchant-vendor", "Merchant vendor"),
     r
       .path("purchase", "many", [
         {

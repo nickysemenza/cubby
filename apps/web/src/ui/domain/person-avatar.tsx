@@ -104,7 +104,7 @@ export function PersonAvatar({
         )}
       >
         {scaled ? (
-          <span className="inline-block scale-[0.76] leading-none">
+          <span className="inline-block scale-[0.76] leading-none whitespace-nowrap">
             {initials}
           </span>
         ) : (

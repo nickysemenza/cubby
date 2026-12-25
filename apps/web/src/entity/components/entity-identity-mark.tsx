@@ -10,6 +10,7 @@ import { EntityCover } from "~/entity/components/entity-cover";
 
 import { MemberAvatar } from "./member-avatar";
 import { RecordEmoji } from "./record-emoji";
+import { transferPeople } from "./transfer-people";
 
 export type EntityIdentityMarkSize =
   | "compact"
@@ -76,8 +77,28 @@ export function EntityIdentityMark({
             : "default";
   const glyphSize =
     pixels <= 14 ? 10 : pixels <= 18 ? 12 : pixels <= 28 ? 16 : 20;
+  const people =
+    entity === "ledgerTransfer" && name && !emoji ? transferPeople(name) : [];
   const fallbackMark =
-    entity === "ledgerParty" && id && name ? (
+    people.length > 0 ? (
+      // Two people share the box, giver above receiver.
+      <span className="relative flex size-full items-center justify-center">
+        {people.map((person, index) => (
+          <MemberAvatar
+            key={person}
+            name={person}
+            size={avatarSize}
+            className={cn(
+              people.length === 1 && "size-full",
+              people.length > 1 &&
+                "absolute size-2/3 ring-1 ring-sheet [&_span>span]:scale-50",
+              people.length > 1 && index === 0 && "top-0 left-0",
+              people.length > 1 && index === 1 && "right-0 bottom-0",
+            )}
+          />
+        ))}
+      </span>
+    ) : entity === "ledgerParty" && id && name ? (
       <MemberAvatar
         ledgerPartyId={id}
         name={name}

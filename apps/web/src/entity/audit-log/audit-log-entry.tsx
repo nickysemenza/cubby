@@ -434,13 +434,16 @@ function ChangesList({
 const auditVia = (entry: AuditLogEntry): string | null =>
   entry.writeSource
     ? writeSourceLabels[entry.writeSource]
-    : entry.oauthClient
-      ? (entry.oauthClient.name ?? "OAuth client")
-      : entry.device
-        ? (entry.device.name ?? entry.device.id)
-        : entry.channel === "web"
-          ? null
-          : entry.channel;
+    : // The app itself says more than the OAuth client that relayed it.
+      entry.clientName
+      ? entry.clientName
+      : entry.oauthClient
+        ? (entry.oauthClient.name ?? "OAuth client")
+        : entry.device
+          ? (entry.device.name ?? entry.device.id)
+          : entry.channel === "web"
+            ? null
+            : entry.channel;
 
 const actorName = (entry: AuditLogEntry) =>
   !entry.user || entry.channel === "system"
@@ -479,11 +482,7 @@ function AuditActor({ entry }: { entry: AuditLogEntry }) {
 /** Who wrote a change, through which client, device or channel, and its Run as an icon link. */
 export function AuditOrigin({ entry }: { entry: AuditLogEntry }) {
   const via = auditVia(entry);
-  const oauthNameShown = !entry.writeSource ? entry.oauthClient?.name : null;
-  const reportedClient =
-    entry.clientName && entry.clientName !== oauthNameShown
-      ? entry.clientName
-      : null;
+  const reportedClient = entry.writeSource ? entry.clientName : null;
   const label = [via, reportedClient].filter(Boolean).join(" · ") || null;
   return (
     <span className="flex min-w-0 shrink-0 items-center gap-1.5 text-xs text-muted-foreground sm:shrink">
@@ -573,6 +572,7 @@ export function AuditRecordRow({
             name={entry.entityName}
             displayImage={entry.displayImage}
             compact
+            className={entry.action === "delete" ? "opacity-60" : undefined}
           />
         ) : (
           <span className="shrink-0 font-medium">{actionLabel}</span>

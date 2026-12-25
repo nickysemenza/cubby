@@ -8,6 +8,7 @@ import {
 } from "@cubby/schemas/audit";
 import {
   auditChannelSchema,
+  clientAppName,
   type AuditChannel,
   type WriteSource,
 } from "@cubby/schemas/context";
@@ -53,7 +54,10 @@ import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { getRelationalDb } from "~/server/db/relational";
 import { auditLog } from "~/server/db/schema";
 import { loadRecordPartyHooks } from "~/server/entity-kernel/plugins";
-import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
+import {
+  resolveDeletedRecordLogos,
+  resolveEntityDisplayImages,
+} from "~/server/entity-kernel/repo/entity-display-image";
 import { identityShortcodes } from "~/server/entity-kernel/repo/entity-identity";
 import {
   type EntityRef,
@@ -183,7 +187,9 @@ function publicAuditChanges(
   for (const [field, diff] of Object.entries(changes)) {
     if (
       (entityKind === "purchase" && field === "statedTotal") ||
-      (entityKind === "expense" && field === "cost")
+      (entityKind === "expense" && field === "cost") ||
+      (entityKind === "financialTransaction" && field === "amount") ||
+      (entityKind === "ledgerTransfer" && field === "amount")
     ) {
       remapped[field] = {
         from: auditDollars(diff.from),
@@ -387,20 +393,29 @@ export async function getAuditLog(
   // Change refs share the subject's label and image batches so a
   // relationship diff renders as the record it points at.
   const labelRefs = [...entryRefs, ...changeRefs];
-  const [nameByRef, displayImageByRef, identities] = await Promise.all([
-    lookupEntityLabels(db, labelRefs),
-    resolveEntityDisplayImages(
-      db,
-      labelRefs.map(({ entity, id }) => ({
-        entityKind: entity,
-        entityId: id,
-      })),
-    ),
-    identityShortcodes(
-      db,
-      changeRefs.map((ref) => ref.id),
-    ),
-  ]);
+  const [nameByRef, displayImageByRef, identities, deletedLogoByRef] =
+    await Promise.all([
+      lookupEntityLabels(db, labelRefs),
+      resolveEntityDisplayImages(
+        db,
+        labelRefs.map(({ entity, id }) => ({
+          entityKind: entity,
+          entityId: id,
+        })),
+      ),
+      identityShortcodes(
+        db,
+        changeRefs.map((ref) => ref.id),
+      ),
+      // A deleted record resolves no image; its history still names the business.
+      resolveDeletedRecordLogos(
+        db,
+        entryRefs.map(({ entity, id }) => ({
+          entityKind: entity,
+          entityId: id,
+        })),
+      ),
+    ]);
   const shortcodeByRef = new Map(
     changeRefs.flatMap((ref) => {
       const identity = identities.get(ref.id);
@@ -442,6 +457,7 @@ export async function getAuditLog(
             }
           : null,
         runId: run ? parseShortcodeFor("run", run.shortcode) : null,
+        clientName: entry.clientName ? clientAppName(entry.clientName) : null,
         entryKey: encodeAuditCursor({ id, createdAt: entry.createdAt }),
         // `Entity` still knows a hard-deleted payload's code.
         entityId: identity?.shortcode ?? null,
@@ -450,6 +466,7 @@ export async function getAuditLog(
           nameByRef.get(entityRefKey(entry.entityKind, entityId)) ?? null,
         displayImage:
           displayImageByRef.get(entityRefKey(entry.entityKind, entityId)) ??
+          deletedLogoByRef.get(entityRefKey(entry.entityKind, entityId)) ??
           null,
         changes: publicAuditChanges(entry.entityKind, changes, shortcodeByRef),
         references: Object.fromEntries(

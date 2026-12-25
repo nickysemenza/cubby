@@ -139,6 +139,29 @@ const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
+      column: "FinancialTransaction.merchantVendorId",
+      from: "financialTransaction",
+      to: "vendor",
+      toEnd: {
+        role: "reference",
+        label: "transactions without a purchase",
+        description:
+          "Charges whose statement label names this vendor though nothing was bought from it, such as cash from its ATM.",
+      },
+      order: 15,
+      onDelete: {
+        code: "block-merchant-transactions",
+        effect: "block",
+        description:
+          "Transactions retain the vendor their statement label names until explicitly reassigned.",
+      },
+      onMerge: {
+        code: "repoint-merchant-transactions",
+        effect: "repoint",
+        description: "Transactions name the surviving vendor.",
+      },
+    }),
+    fkEdge({
       column: "VendorAccount.vendorId",
       from: "vendorAccount",
       to: "vendor",
@@ -641,6 +664,14 @@ const { definition, readSchemas } = defineEntityModel({
           relation: "products",
           filter: { descriptor: "related:product.vendors" },
           columns: ["name", "brandId", "categoryId", "expenseTotal"],
+        },
+        {
+          kind: "relation",
+          id: "merchant-transactions",
+          title: "Transactions without a purchase",
+          relation: "merchant-transactions",
+          filter: { descriptor: "merchantVendorId" },
+          columns: ["transactionDate", "amount", "kind", "accountId"],
         },
       ],
     },
@@ -2195,6 +2226,16 @@ export default defineEntity(
         },
       ])
       .named("transactions", "Financial transactions", {
+        view: { columnGroup: "Purchasing", order: "newest" },
+      }),
+    r
+      .path("financialTransaction", "many", [
+        {
+          edge: "FinancialTransaction.merchantVendorId",
+          direction: "incoming",
+        },
+      ])
+      .named("merchant-transactions", "Transactions without a purchase", {
         view: { columnGroup: "Purchasing", order: "newest" },
       }),
   ],

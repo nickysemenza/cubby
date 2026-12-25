@@ -36,7 +36,7 @@ enum KitchenSinkDataInkSection {
             "monogramTile",
             layer: .dataInk,
             title: "MonogramTile",
-            files: ["DataInk/MonogramTile.swift"],
+            files: ["DataInk/MonogramTile.swift", "DataInk/PeopleMark.swift"],
             summary:
                 "Domain-hued monogram fallback tiles across all 7 AppDomains and non-Latin/numeric/empty titles."
         ) { MonogramTileSpecimen(config: $0) },
@@ -272,6 +272,12 @@ private struct MonogramTileSpecimen: View {
                 tileExample("東京 タワー", domain: .plan, size: 40)
                 tileExample("— Dash first", domain: .garden, size: 40)
                 tileExample(config.worstCase ? "   " : "Flour", domain: .cook, size: 44)
+            }
+
+            Text("People: one, or two who differ").cubbyEyebrow()
+            HStack(spacing: CubbyTokens.Space.sm) {
+                PeopleMark(people: PeopleMark.inTransferTitle("Avery Lane → Avery Lane"), size: 36)
+                PeopleMark(people: PeopleMark.inTransferTitle("Avery Lane → Blake Moss"), size: 36)
             }
         }
     }

@@ -1,0 +1,3 @@
+ALTER TABLE "FinancialTransaction" ADD COLUMN "merchantVendorId" uuid;--> statement-breakpoint
+CREATE INDEX "FinancialTransaction_merchantVendorId_idx" ON "FinancialTransaction" ("merchantVendorId") WHERE "merchantVendorId" IS NOT NULL;--> statement-breakpoint
+ALTER TABLE "FinancialTransaction" ADD CONSTRAINT "FinancialTransaction_merchantVendorId_Vendor_id_fk" FOREIGN KEY ("merchantVendorId") REFERENCES "Vendor"("id");

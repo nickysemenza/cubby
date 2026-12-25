@@ -46,6 +46,7 @@ import {
 } from "~/server/testing/mcp-test-utils";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
+import { updateFinancialTransaction } from "./financial-transaction";
 import { previewFinancialTransactionMerge } from "./merge-financial-transactions";
 
 describe("financialTransaction merge (entity.merge + entity_read.preview)", () => {
@@ -180,6 +181,14 @@ describe("financialTransaction merge (entity.merge + entity_read.preview)", () =
       merchant: "Synthetic Bakery",
     });
 
+    const bank = await mkVendor("Synthetic ATM Bank");
+    await updateFinancialTransaction(
+      ctx.db,
+      copy.output.id,
+      { merchantVendorId: bank.id },
+      ctx.actor,
+    );
+
     // Attach an accepted SourceTransactionRecord to the copy.
     await unwrapDb(ctx.db)
       .insert(externalSource)
@@ -262,6 +271,7 @@ describe("financialTransaction merge (entity.merge + entity_read.preview)", () =
       .from(financialTransaction)
       .where(eq(financialTransaction.id, keeper.entityId));
     expect(keeperRow?.merchant).toBe("Synthetic Bakery");
+    expect(keeperRow?.merchantVendorId).not.toBeNull();
 
     // Audit entries recorded for keeper and loser.
     const audits = await unwrapDb(ctx.db)

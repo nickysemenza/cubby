@@ -1,6 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { financialTransactionRawOut as rawFinancialTransactionOut } from "@cubby/schemas/entity-contracts/financialTransaction";
-import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import type {
   FinancialTransactionCreateInput,
   FinancialTransactionSourceOptionsOut,
@@ -23,10 +22,11 @@ import {
   parseShortcodeFor,
   type PurchaseId,
   type PurchaseShortcode,
+  type VendorId,
 } from "@cubby/schemas/identifiers";
 import { minorToMoney, moneyToMinor } from "@cubby/schemas/values/money";
 import { and, getTableColumns, inArray, isNotNull, sql } from "drizzle-orm";
-import { sortBy, uniq } from "es-toolkit";
+import { countBy, sortBy, uniq } from "es-toolkit";
 import { z } from "zod";
 
 import {
@@ -34,7 +34,6 @@ import {
   loadTransactionSpendingCategorySummaries,
 } from "~/domains/expense/server/repo/expense-category-summary";
 import {
-  BANK_TRANSACTION_COLUMNS,
   createBankTransactions,
   updateBankTransactions,
 } from "~/domains/financial-transaction/server/repo/bank-mutations";
@@ -109,6 +108,7 @@ import {
   financialTransactionAllocation,
   purchase,
   sourceTransactionRecord,
+  vendor,
 } from "~/server/db/schema";
 import {
   financialAllocationItems,
@@ -132,11 +132,7 @@ import {
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
-import {
-  distinctRuns,
-  moneyPatchSql,
-  rethrowMoneyRefusal,
-} from "./money-patches";
+import { moneyPatchSql, rethrowMoneyRefusal } from "./money-patches";
 import { refreshPaidPurchases } from "./spending-predictions";
 
 const accountName = sql<string | null>`(
@@ -238,6 +234,12 @@ export const financialTransactionScaffold = listScaffold(
         spendingCategoryShortcode: sql<
           string | null
         >`(SELECT shortcode FROM "SpendingCategory" WHERE id = "FinancialTransaction"."spendingCategoryId" AND ${notDeleted("SpendingCategory")})`,
+        merchantVendorShortcode: sql<
+          string | null
+        >`(SELECT shortcode FROM "Vendor" WHERE id = "FinancialTransaction"."merchantVendorId")`,
+        merchantVendorName: sql<
+          string | null
+        >`(SELECT name FROM "Vendor" WHERE id = "FinancialTransaction"."merchantVendorId")`,
         accountShortcode: sql<string>`(SELECT fa.shortcode FROM "FinancialAccount" fa WHERE fa.id = "FinancialTransaction"."accountId")`,
         // Derived mirror, also the write receipt's value: the sole live
         // Purchase this transaction settles, NULL for none or several.
@@ -264,6 +266,7 @@ export const financialTransactionScaffold = listScaffold(
         const helper = z.object({
           coverageSummary: rawFinancialTransactionOut.shape.coverage,
           ledgerTransferShortcode: z.string().nullable(),
+          merchantVendorShortcode: z.string().nullable(),
           spendingCategoryShortcode: z.string().nullable(),
           accountShortcode: z.string(),
           allocationRows: z.array(
@@ -340,6 +343,12 @@ export const financialTransactionScaffold = listScaffold(
               spendingCategoryId: code
                 ? parseShortcodeFor("spendingCategory", code)
                 : null,
+            };
+          }),
+          bind(transactionFields.pick({ merchantVendorId: true }), (row) => {
+            const code = helper.parse(row).merchantVendorShortcode;
+            return {
+              merchantVendorId: code ? parseShortcodeFor("vendor", code) : null,
             };
           }),
           bind(transactionFields.pick({ accountId: true }), (row) => ({
@@ -443,6 +452,33 @@ export const createFinancialTransaction = defineMutationWriter({
 });
 
 /**
+ * Resolve named merchant Vendors in input order. The row lock keeps a
+ * concurrent Vendor delete from passing its incoming-edge check first.
+ */
+const resolveMerchantVendors = async (
+  tx: DrizzleTransaction,
+  codes: readonly FinancialTransactionUpdateData["merchantVendorId"][],
+): Promise<(VendorId | null | undefined)[]> => {
+  const ids = await resolveAllOrThrow(
+    tx,
+    "vendor",
+    codes.flatMap((code) => (code == null ? [] : [code])),
+  );
+  if (ids.length) {
+    const live = await tx
+      .select({ id: vendor.id })
+      .from(vendor)
+      .where(and(inArray(vendor.id, uniq(ids)), notDeleted(vendor)))
+      .orderBy(vendor.id)
+      .for("share");
+    if (live.length !== new Set(ids).size)
+      throw createAppError("VENDOR_NOT_FOUND", "The merchant vendor is gone.");
+  }
+  let next = 0;
+  return codes.map((code) => (code == null ? code : ids[next++]!));
+};
+
+/**
  * The create path for one or many transactions: one account resolution, one
  * locked occurrence proof, one identity insert, one acceptance statement and
  * one audit insert. Named allocations follow as one set. Rows are created and
@@ -464,6 +500,38 @@ export async function createFinancialTransactions(
     inputs.map((data, index) => ({ data, accountId: accountIds[index]! })),
     actor,
   );
+  const merchantVendors = await resolveMerchantVendors(
+    tx,
+    inputs.map((data) => data.merchantVendorId),
+  );
+  // Fresh evidence can land on an existing transaction; its own link stays.
+  const identified = created.flatMap((row, index) => {
+    const merchantVendorId = merchantVendors[index];
+    return merchantVendorId && row.merchantVendorId === null
+      ? [{ id: row.id, merchantVendorId }]
+      : [];
+  });
+  if (identified.length) {
+    await tx.execute(
+      moneyPatchSql(
+        financialTransaction,
+        identified.map(({ id, merchantVendorId }) => ({
+          id,
+          values: { merchantVendorId },
+        })),
+      ),
+    );
+    await logAuditEntries(
+      tx,
+      actor,
+      identified.map(({ id, merchantVendorId }) => ({
+        entityKind: "financialTransaction" as const,
+        entityId: id,
+        action: "update" as const,
+        changes: { merchantVendorId: { from: null, to: merchantVendorId } },
+      })),
+    );
+  }
   const named = await resolveAllocationInputs(
     tx,
     inputs.flatMap((data) =>
@@ -757,6 +825,50 @@ type AllocationUpdate = {
   data: FinancialTransactionUpdateData;
   state: ReturnType<typeof deriveUpdatedTransactionState>;
   priorCharge: FinancialTransactionDbRow;
+};
+
+/**
+ * A settled charge that becomes non-spending (an ATM withdrawal booked as a
+ * purchase) loses its Purchase, the only link to its Vendor. Keep the one
+ * Vendor its confirmed allocations named; competing Vendors name none.
+ */
+const releasedMerchantVendors = async (
+  tx: DrizzleTransaction,
+  ids: readonly FinancialTransactionId[],
+): Promise<Map<FinancialTransactionId, VendorId>> => {
+  if (!ids.length) return new Map();
+  const rows = await tx
+    .selectDistinct({
+      transactionId: financialTransactionAllocation.transactionId,
+      vendorId: purchase.vendorId,
+    })
+    .from(financialTransactionAllocation)
+    .innerJoin(
+      purchase,
+      and(
+        sql`${purchase.id} = ${financialTransactionAllocation.purchaseId}`,
+        notDeleted(purchase),
+      ),
+    )
+    .innerJoin(
+      vendor,
+      and(sql`${vendor.id} = ${purchase.vendorId}`, notDeleted(vendor)),
+    )
+    .where(
+      and(
+        inArray(financialTransactionAllocation.transactionId, [...ids]),
+        sql`${financialTransactionAllocation.confirmsMerchant}`,
+        notDeleted(financialTransactionAllocation),
+      ),
+    );
+  const seen = countBy(rows, (row) => row.transactionId);
+  return new Map(
+    rows.flatMap((row) =>
+      seen[row.transactionId] === 1
+        ? [[row.transactionId, row.vendorId] as const]
+        : [],
+    ),
+  );
 };
 
 /** Every allocation-changing update's set, conflicts and follow-ups together. */
@@ -1140,6 +1252,23 @@ export async function updateFinancialTransactions(
       ),
     );
 
+    const merchantVendors = await resolveMerchantVendors(
+      tx,
+      updates.map(({ data }) => data.merchantVendorId),
+    );
+    const released = await releasedMerchantVendors(
+      tx,
+      updates.flatMap(({ data }, index) =>
+        !purchaseSettlementKinds.some(
+          (kind) => kind === (data.kind ?? befores[index]!.kind),
+        ) &&
+        data.merchantVendorId === undefined &&
+        befores[index]!.merchantVendorId === null
+          ? [ids[index]!]
+          : [],
+      ),
+    );
+
     // `purchaseId` is input sugar only — there is no such column any more, so it
     // never reaches the physical update. `sourceRefs` addresses occurrences or retained evidence aliases.
     const valuesFor = updates.map(({ data }, index) => {
@@ -1153,6 +1282,11 @@ export async function updateFinancialTransactions(
         amount:
           data.amount === undefined ? undefined : moneyToMinor(data.amount),
         accountId: accountIds[index]!,
+        // An explicit null clears the link; only silence keeps a released one.
+        merchantVendorId:
+          merchantVendors[index] === undefined
+            ? released.get(ids[index]!)
+            : merchantVendors[index],
       });
     });
     // The create input rejects a purchaseId/allocations pair that disagrees;
@@ -1174,7 +1308,7 @@ export async function updateFinancialTransactions(
           )
         : null,
     );
-    // Reconciled values become decisions; ordinary metadata keeps its writer.
+    // Reconciled values become decisions; the same writer audits every column.
     const columnValues = valuesFor.map((values) =>
       Object.fromEntries(
         Object.entries(values).filter(([key]) =>
@@ -1190,24 +1324,6 @@ export async function updateFinancialTransactions(
       })),
       actor,
     );
-    const metadata = columnValues.flatMap((values, index) => {
-      const ordinary = Object.fromEntries(
-        Object.entries(values).filter(
-          ([field]) => !BANK_TRANSACTION_COLUMNS.some((col) => col === field),
-        ),
-      );
-      return Object.keys(ordinary).length
-        ? [{ id: ids[index]!, values: { ...ordinary, updatedAt: new Date() } }]
-        : [];
-    });
-    for (const run of distinctRuns(metadata))
-      await tx.execute(
-        moneyPatchSql(
-          financialTransaction,
-          run,
-          notDeleted(financialTransaction),
-        ),
-      );
     const acceptedSourceChanges = await replaceFinancialSourceRefsFor(
       tx,
       updates.flatMap(({ data }, index) =>
@@ -1230,28 +1346,20 @@ export async function updateFinancialTransactions(
     );
     for (const [index, { data }] of updates.entries()) {
       const id = ids[index]!;
-      const before = befores[index]!;
-      const values = valuesFor[index]!;
-      const beforeState = {
-        ...before,
-        sourceRefs:
-          data.sourceRefs === undefined ? [] : (beforeSourceRefs.get(id) ?? []),
-      };
+      const beforeRefs = beforeSourceRefs.get(id) ?? [];
       // Stored references have no order; compare in the canonical order
       // `financialSourceRefsFor` reads them in, so a reordered resubmission is no diff.
-      const canonicalRefs = sortBy(data.sourceRefs ?? beforeState.sourceRefs, [
+      const canonicalRefs = sortBy(data.sourceRefs ?? beforeRefs, [
         (ref) => ref.source,
         (ref) => ref.externalId,
       ]);
       const changes = computeChanges(
-        beforeState,
         {
-          ...beforeState,
-          ...values,
-          amount: data.amount ?? before.amount,
-          sourceRefs: canonicalRefs,
+          sourceRefs:
+            data.sourceRefs === undefined ? canonicalRefs : beforeRefs,
         },
-        [...entityFieldModels.financialTransaction.audit],
+        { sourceRefs: canonicalRefs },
+        ["sourceRefs"],
       );
       if (changes)
         audits.push({

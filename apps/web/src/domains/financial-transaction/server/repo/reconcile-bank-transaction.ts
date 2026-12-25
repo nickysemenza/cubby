@@ -3911,10 +3911,12 @@ export async function mergeTwinFinancialTransactions(
       .returning({ id: sourceTransactionRecord.id });
 
     // 4. Carry forward settlement evidence and fill missing keeper metadata.
-    const { enrichedKeeper, promotedToPosted } = planTwinMergeKeeperEnrichment({
-      keeper,
-      loser,
-    });
+    const { enrichedKeeper: statementEvidence, promotedToPosted } =
+      planTwinMergeKeeperEnrichment({ keeper, loser });
+    const enrichedKeeper = {
+      ...statementEvidence,
+      merchantVendorId: keeper.merchantVendorId ?? loser.merchantVendorId,
+    };
     const keeperEnrichChanges = computeChanges(keeper, enrichedKeeper, [
       "status",
       "transactionDate",
@@ -3922,6 +3924,7 @@ export async function mergeTwinFinancialTransactions(
       "merchant",
       "rawDescription",
       "sourceCategory",
+      "merchantVendorId",
     ]);
     if (keeperEnrichChanges) {
       await q

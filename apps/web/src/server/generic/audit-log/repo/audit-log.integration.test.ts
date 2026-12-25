@@ -181,7 +181,7 @@ describe("getAuditLog — channel + time window", () => {
     });
     const names = entries.map(({ clientName }) => clientName);
     expect(names).toHaveLength(3);
-    expect(names.filter((name) => name === named.clientName)).toHaveLength(2);
+    expect(names.filter((name) => name === "synthetic-client")).toHaveLength(2);
     expect(names).toContain(null);
   });
 

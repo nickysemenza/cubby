@@ -108,6 +108,13 @@ export const financialTransactionFilters = defineEntityFilters({
       deriveSchema: true,
     },
     {
+      columnId: "merchantVendorId",
+      kind: "idMulti",
+      placeholder: "Filter by merchant vendor...",
+      brandRef: { entity: "vendor" },
+      deriveSchema: true,
+    },
+    {
       columnId: "cardholderId",
       urlKey: "cardholder",
       kind: "idMulti",

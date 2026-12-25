@@ -1,5 +1,9 @@
 import { auditLogActionSchema } from "@cubby/schemas/audit";
-import { writeSourceLabels, writeSourceSchema } from "@cubby/schemas/context";
+import {
+  clientAppName,
+  writeSourceLabels,
+  writeSourceSchema,
+} from "@cubby/schemas/context";
 import {
   DATA_SOURCES,
   evidenceRoute,
@@ -396,7 +400,7 @@ async function readAuditEvents(
       at: row.at,
       label: auditEventLabel(row, isAutomatic, isPi),
       actor,
-      clientName: row.clientName,
+      clientName: row.clientName ? clientAppName(row.clientName) : null,
       run: isSession ? null : makeRef("run", row.runId, row.runShortcode),
       visible: row.runId === null || row.runVisible,
       changes: parseAuditChanges(row.changes, columnToField),
