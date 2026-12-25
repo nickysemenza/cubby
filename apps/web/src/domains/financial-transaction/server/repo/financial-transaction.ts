@@ -14,6 +14,7 @@ import {
 } from "@cubby/schemas/financial-transaction";
 import {
   descriptorProcessors,
+  financialTransactionStatus,
   purchaseSettlementKinds,
 } from "@cubby/schemas/financial-transaction-fields";
 import {
@@ -469,6 +470,7 @@ async function refuseRepeatedPayment(
       AND same."amountMinor" = own."amountMinor" AND ${notDeleted("same")}
     JOIN "FinancialTransaction" other ON other.id = same."transactionId"
       AND other.id <> saved.id AND ${notDeleted("other")}
+      AND other.status NOT IN (${financialTransactionStatus.enum.void}, ${financialTransactionStatus.enum.expected})
     WHERE saved.id = ${id}
       AND (other."accountId", other.kind, other."transactionDate", other."postedDate",
         other.merchant, other."rawDescription", other.notes, other."amountMinor")

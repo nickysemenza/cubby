@@ -160,6 +160,19 @@ describe("settlement allocations — write path", () => {
     expect(await stored()).toBe(7);
   });
 
+  it.each(["void", "expected"] as const)(
+    "saves a payment by hand after an equal one that is %s",
+    async (status) => {
+      const card = await mkAccount();
+      const { id: purchaseId } = await mkPurchase();
+      const payment = { kind: "purchase", amount: 20, purchaseId } as const;
+      await mkTransaction(card.id, { ...payment, status });
+      expect(await mkTransaction(card.id, payment)).toMatchObject({
+        status: "posted",
+      });
+    },
+  );
+
   it("derives global labels from confirmations without reinforcing inferred MCP allocations", async () => {
     const accounts = await Promise.all([
       mkAccount("Synthetic card A"),
