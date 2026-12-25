@@ -3,6 +3,7 @@ import {
   completeMailClaim,
   mailMessageRef,
 } from "@cubby/schemas/mailbox-research";
+import type { JsonValue } from "@earendil-works/chord/json";
 import type { ToolCall } from "@earendil-works/pi-ai";
 import type { AgentState } from "@earendil-works/pi-durable";
 import { z } from "zod";
@@ -15,6 +16,65 @@ export const isMailExtractionCall = (
   call.name === EXTRACT_ORDER_TOOL ||
   (call.name === "mcp__cubby__purchase_import" &&
     call.arguments.action === "prepare");
+
+/** A model call that writes the claimed Email. */
+const isClaimedMailCall = (call: Pick<ToolCall, "name" | "arguments">) =>
+  isMailExtractionCall(call) ||
+  (call.name === "mcp__cubby__purchase_import" &&
+    call.arguments.action === "mail_resolve");
+
+const record = z.record(z.string(), z.unknown());
+const namedMail = mailMessageRef
+  .partial()
+  .extend({ externalKey: z.string().optional() });
+export const OTHER_MAIL =
+  "This call names a different Email than the claimed one. Omit the source. Nothing was written and no attempt was charged.";
+/**
+ * The call with the claimed Email as its source, or undefined when it names
+ * another mailbox or message. A model that copies a checksum drops or swaps
+ * digits, so a wrong checksum alone is replaced.
+ */
+export function withClaimedMail<C extends Pick<ToolCall, "name" | "arguments">>(
+  call: C,
+  { provider = "gmail", mailboxId, messageId, checksum }: MailAttemptEvidence,
+): C | undefined {
+  const mail = { mailboxId, messageId, checksum };
+  const externalKey = `${provider}:${mailboxId}:${messageId}`;
+  const isClaimed = (named: unknown = {}) => {
+    const { data } = namedMail.safeParse(named);
+    return (
+      data !== undefined &&
+      [undefined, mailboxId].includes(data.mailboxId) &&
+      [undefined, messageId].includes(data.messageId) &&
+      [undefined, externalKey].includes(data.externalKey)
+    );
+  };
+  if (!isClaimedMailCall(call)) return call;
+  const args = call.arguments;
+  const input = record.safeParse(args.input).data;
+  const orders = z.array(record).safeParse(input?.orders).data;
+  const named = [args.source, input, ...(orders ?? []).map((o) => o.source)];
+  if (!named.every((source) => isClaimed(source))) return undefined;
+  if (call.name === EXTRACT_ORDER_TOOL)
+    return {
+      ...call,
+      arguments: { ...args, source: { kind: "mail", ...mail } },
+    };
+  if (args.action === "mail_resolve")
+    return input
+      ? { ...call, arguments: { ...args, input: { ...input, ...mail } } }
+      : call;
+  if (!orders) return call;
+  const stamped = orders.map((order) => ({
+    ...order,
+    source: { kind: "mail_message", externalKey, checksum },
+    evidenceChecksum: checksum,
+  }));
+  return {
+    ...call,
+    arguments: { ...args, input: { ...input, orders: stamped } },
+  };
+}
 
 const evidence = mailMessageRef.extend({
   provider: z.string().optional(),
@@ -96,8 +156,39 @@ export function mailAttempts(store: EscalationStore) {
     return raw ? currentEvidence.parse(JSON.parse(raw)) : undefined;
   }
 
+  const callKey = (call: Pick<ToolCall, "id">) => `mail-call-source:${call.id}`;
+
   return {
     source: () => current()?.source,
+    /** Remember the claim the model saw when it wrote this call. */
+    bindCall(call: ToolCall) {
+      const source = current()?.source;
+      if (source && isClaimedMailCall(call))
+        store.write(callKey(call), JSON.stringify(source));
+    },
+    /**
+     * The arguments this call runs with. Pi stores them, so a replay keeps its
+     * source. Another call of the same response can settle the Email and claim
+     * the next one, which this call was not written for.
+     */
+    claimedCall(
+      call: Pick<ToolCall, "id" | "name" | "arguments">,
+    ): { block?: string; arguments?: Record<string, JsonValue> } | undefined {
+      if (!isClaimedMailCall(call)) return undefined;
+      const source = current()?.source;
+      if (store.read(callKey(call)) !== JSON.stringify(source))
+        return {
+          block:
+            "The claimed Email changed after this call was written. Nothing was written and no attempt was charged. Continue with the current claim.",
+        };
+      if (!source) return undefined;
+      const claimed = withClaimedMail(call, source);
+      return claimed
+        ? {
+            arguments: z.record(z.string(), z.json()).parse(claimed.arguments),
+          }
+        : { block: OTHER_MAIL };
+    },
     extractionBlock: (toolName: string) => {
       const value = current();
       if (value?.orderImportHold) return value.orderImportHold;

@@ -18,7 +18,6 @@ import {
   importRunAgentIdentity,
   importRunAgentManifest,
 } from "@cubby/schemas/import-run-agent";
-import { mailMessageRef } from "@cubby/schemas/mailbox-research";
 import { preparePurchaseImportInput } from "@cubby/schemas/purchase-import";
 import {
   runProgressStamp,
@@ -114,6 +113,8 @@ import {
   type MailAttemptEvidence,
   mailAttempts,
   mailClaimTools,
+  OTHER_MAIL,
+  withClaimedMail,
 } from "./mail-attempts";
 import { readPiModelUsage } from "./model-usage";
 import { readCodeExtension } from "./read-code";
@@ -906,7 +907,7 @@ export class PurchaseImportRunAgent
         ),
     });
     const reserveExtraction = async (
-      call: Pick<
+      made: Pick<
         import("@earendil-works/pi-ai").ToolCall,
         "id" | "name" | "arguments"
       >,
@@ -923,57 +924,10 @@ export class PurchaseImportRunAgent
         };
       // A route handoff is not a failed extraction. Apply this before both
       // malformed-call accounting and writer admission so exception repair keeps its budget.
-      const extractionBlock = attempts.extractionBlock(call.name);
+      const extractionBlock = attempts.extractionBlock(made.name);
       if (extractionBlock) return { block: extractionBlock };
-      const named = z
-        .object({
-          source: mailMessageRef.extend({
-            kind: z.literal("mail"),
-            checksum: z.string().optional(),
-          }),
-        })
-        .safeParse(call.arguments);
-      const namedOrders = z
-        .object({
-          orders: z.array(
-            z.object({
-              source: z.unknown(),
-              evidenceChecksum: z.string().optional(),
-            }),
-          ),
-        })
-        .safeParse(call.arguments.input);
-      const foreignMail =
-        named.success &&
-        (named.data.source.mailboxId !== source.mailboxId ||
-          named.data.source.messageId !== source.messageId ||
-          (named.data.source.checksum !== undefined &&
-            named.data.source.checksum !== source.checksum));
-      const foreignOrder =
-        namedOrders.success &&
-        namedOrders.data.orders.some((order) => {
-          const mail = z
-            .object({
-              kind: z.literal("mail_message"),
-              externalKey: z.string(),
-              checksum: z.string().optional(),
-            })
-            .safeParse(order.source);
-          return (
-            mail.success &&
-            (mail.data.externalKey !==
-              `${source.provider ?? "gmail"}:${source.mailboxId}:${source.messageId}` ||
-              (mail.data.checksum !== undefined &&
-                mail.data.checksum !== source.checksum) ||
-              (order.evidenceChecksum !== undefined &&
-                order.evidenceChecksum !== source.checksum))
-          );
-        });
-      if (foreignMail || foreignOrder)
-        return {
-          block:
-            "This extraction names a different Email or checksum. Claim its current evidence before extracting; no attempt was charged.",
-        };
+      const call = withClaimedMail(made, source);
+      if (!call) return { block: OTHER_MAIL };
       this.writeState(`mail-attempt-source:${call.id}`, JSON.stringify(source));
       const stage = escalation.escalated() ? "escalation" : "primary";
       const identity = await extractionIdentity(call);
@@ -1070,11 +1024,15 @@ export class PurchaseImportRunAgent
           ...(attempts || escalation.active
             ? [
                 hook(ToolTask, {
-                  beforeTool: (call, api, context) => {
+                  beforeTool: async (call, api, context) => {
                     checkpoint("tool.start");
-                    if (!attempts || call.parent || !isMailExtractionCall(call))
-                      return;
-                    return reserveExtraction(call, api, context);
+                    if (!attempts || call.parent) return;
+                    const claimed = attempts.claimedCall(call);
+                    if (claimed?.block || !isMailExtractionCall(call))
+                      return claimed;
+                    return (
+                      (await reserveExtraction(call, api, context)) ?? claimed
+                    );
                   },
                   afterTool: async (call, result, api, context) => {
                     if (attempts)
@@ -1109,6 +1067,7 @@ export class PurchaseImportRunAgent
                       const source = savedSource
                         ? z
                             .object({
+                              provider: z.string().optional(),
                               mailboxId: z.string(),
                               messageId: z.string(),
                               checksum: z.string(),
@@ -1122,15 +1081,17 @@ export class PurchaseImportRunAgent
                       );
                       if (source?.evidenceVersion && generation) {
                         const action = mailAttemptOutcome(call.name, result);
+                        const claimedCall =
+                          withClaimedMail(call, source) ?? call;
                         await this.services().mailAttempt({
                           source: {
                             ...source,
                             evidenceVersion: source.evidenceVersion,
                           },
                           generation,
-                          identity: await extractionIdentity(call),
+                          identity: await extractionIdentity(claimedCall),
                           invocation: call.id,
-                          publicationPossible: validExtraction(call),
+                          publicationPossible: validExtraction(claimedCall),
                           stage: escalation.escalated()
                             ? "escalation"
                             : "primary",
@@ -1385,6 +1346,7 @@ export class PurchaseImportRunAgent
               // submissions here too, but not transient failed generations.
               if (attempts && message.stopReason === "toolUse") {
                 for (const part of message.content) {
+                  if (part.type === "toolCall") attempts.bindCall(part);
                   if (part.type === "toolCall" && isMailExtractionCall(part)) {
                     try {
                       await reserveExtraction(part, api, context, true);

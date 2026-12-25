@@ -2060,6 +2060,19 @@ The one-call result leaves out the order's own operation ID, which Pi once sent
 to commit in place of the preparation's. A unit test checks the result. Only
 live Runs can show that these refusals stop.
 
+### Mail source from the claim · J1
+
+25 December 2026 · Baseline `79a6137c4a`. Pi had to copy the claimed Email's IDs
+and 64-character checksum into each import and resolve, and it dropped or
+swapped digits. A wrong copy spent no extraction attempt, but each retry spent
+one of the 16 model requests an Email may take, so some Emails ended as
+unreadable. The Run now fills in the source from the claim that Pi saw when it
+wrote the call. A call that names another Email, or whose claim moved before it
+ran, is still refused, and the writer still checks the claim. Unit tests check
+the three writers, a moved claim and a lost one. Pi's own instructions still say
+to copy the source, which does no harm. Whether these retries stop needs live
+Runs: count the calls between a claim and its settlement.
+
 ### Mail settlement under an active claim
 
 J9 · Local PostgreSQL. An accepted receipt and a unique posted charge used to fail the order check because it compared a Purchase event with a transaction ID. The MCP catalog test now calls both `finance.allocate_settlement` and `finance.converge` through a delegated Mail claim and reads the saved allocation independently. The Run cannot request merchant confirmation.
