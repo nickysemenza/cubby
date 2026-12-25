@@ -1947,7 +1947,7 @@ function assertNamedWait(
   )
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
-      "An Evidence wait names what it proves when it arrives: waitingOn the bank charge (payment), the Purchase, the receipt identity, the order or the Email. This Email prints no single order to infer; name one, or resolve the gap under another category.",
+      "An Evidence wait names what it proves when it arrives: waitingOn the bank charge (payment), the Purchase, the receipt identity, the order or another Email. This Email prints no single order to infer and cannot wait for itself; name one, or resolve the gap under another category.",
     );
   return judgment;
 }
@@ -2735,6 +2735,34 @@ async function answerableCharges(
     : null;
 }
 
+/** An Email that names itself as its wait names nothing: it could never end. */
+async function withoutSelfWait(
+  db: Database,
+  input: MailResolveInput,
+): Promise<MailResolveInput> {
+  const { disposition } = input;
+  if (
+    disposition.kind !== "unresolved" ||
+    disposition.waitingOn?.kind !== "email"
+  )
+    return input;
+  const [self] = await getDb(db)
+    .select({ id: emailTable.id })
+    .from(emailTable)
+    .where(
+      and(
+        eq(emailTable.shortcode, disposition.waitingOn.emailId),
+        eq(emailTable.mailboxId, input.mailboxId),
+        eq(emailTable.messageId, input.messageId),
+        notDeleted(emailTable),
+      ),
+    )
+    .limit(1);
+  return self
+    ? { ...input, disposition: { ...disposition, waitingOn: undefined } }
+    : input;
+}
+
 /** Before the money lock: what an open Email waits for. An order that a Run
  * names for an open identity, but that neither the index nor the text of the
  * Email has, is left out. Nothing is refused, so Pi cannot repeat it. */
@@ -3066,7 +3094,8 @@ export async function resolveMail(
   },
 ) {
   const started = Date.now();
-  const input = mailResolveInput.parse(rawInput);
+  const given = mailResolveInput.parse(rawInput);
+  const input = await withoutSelfWait(db, given);
   const { disposition, dryRun, expected } = input;
   const automaticFinancial =
     disposition.kind === "financial" &&
@@ -3092,7 +3121,7 @@ export async function resolveMail(
           mailboxId: input.mailboxId,
           messageId: input.messageId,
           checksum: input.checksum,
-          disposition,
+          disposition: given.disposition,
           expected: input.expected ?? null,
         }),
       )

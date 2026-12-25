@@ -23,9 +23,13 @@ import type {
   RetainedMailRow,
 } from "~/domains/mail/server/repo/retained-mail";
 import { watchNeedsYouQuestions } from "~/domains/needs-you/server/repo/needs-you";
-import { bareWord } from "~/domains/purchase-import/server/policy/mail-order-proof";
+import {
+  bareWord,
+  printedNumbers,
+} from "~/domains/purchase-import/server/policy/mail-order-proof";
 import { readCompleteMail } from "~/domains/purchase-import/server/repo/gmail/read-content";
 import { isOpenTotal } from "~/domains/purchase-money/server/policy/import-plan";
+import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { acceptedOrdersBoundTo } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { releaseUndoneOrder } from "~/domains/purchase-money/server/repo/itemization-undo";
 import { joinedCharge } from "~/domains/purchase-money/server/repo/open-order-charge";
@@ -153,7 +157,8 @@ export async function undecidedCharges(
 
 /**
  * The booked charges to ask a member about: each of the mail's proven Vendor,
- * within 14 days, for an amount it prints, that they did not decide on yet. A
+ * within 14 days, for an amount it prints, that they did not decide on yet. One
+ * that already has an order number counts only if the mail prints it. A
  * mail that names an order without its total asks about the only charge near
  * it. An answer only links, so also a charge that someone edited, which no
  * order fills. The fill still needs `mailFillsBooked`.
@@ -176,11 +181,14 @@ export async function chargesToOffer(
   const charges = await undecidedCharges(tx, found, vendorId, unpriced);
   if (!charges.length) return [];
   const original = mail ?? (await readOriginal());
-  const printed = printedAmounts(readCompleteMail(original.content).text);
+  const { text } = readCompleteMail(original.content);
+  const printed = printedAmounts(text);
+  const numbers = printedNumbers(text);
   const fits = await Promise.all(
-    charges.flatMap(({ amount, date, id }) =>
+    charges.flatMap(({ amount, date, id, orderId }) =>
       amount &&
       date &&
+      (orderId === null || numbers.includes(normalizeOrderKey(orderId))) &&
       (printed.has(Math.round(amount * 100)) ||
         (unpriced && charges.length === 1))
         ? fittingCharge(tx, {
@@ -191,6 +199,7 @@ export async function chargesToOffer(
             date,
             totalMinor: moneyToMinor(amount),
             orderId: null,
+            heldNumber: orderId,
             memberChose: true,
           })
         : [],

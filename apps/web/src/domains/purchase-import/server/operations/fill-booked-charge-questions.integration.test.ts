@@ -137,6 +137,37 @@ describe("an order mail whose charge is already booked", () => {
       expect(await w.books()).toEqual(before);
     });
 
+    it.each([
+      ["the same", "Booking 20417700", true],
+      ["no", "Thank you", false],
+    ])(
+      "about a charge that has a number, when the mail prints %s number",
+      async (_case, line, asked) => {
+        const orderId = "20417700";
+        const w = await world();
+        const target = await w.charge({ orderId, statedTotal: 4000n });
+        const order = await w.mail("order", {
+          cited: true,
+          order: { orderId },
+          text: `${line}\nAccount 30518811\nWorkshop admission $30.00\nWorkshop kit $10.00\nOrder total $40.00`,
+        });
+        await order.leaveOpen();
+        expect(await states(order)).toMatchObject({
+          links: asked ? [[target.shortcode, "suggested"]] : [],
+        });
+        if (!asked) return;
+
+        const before = await w.books();
+        await answer(order, target, "linked");
+        await order.leaveOpen();
+        expect(await states(order)).toEqual({
+          outcome: "linked",
+          links: [[target.shortcode, "linked"]],
+        });
+        expect(await w.books()).toEqual(before);
+      },
+    );
+
     it("nothing when no charge fits, and the mail waits as before", async () => {
       const w = await world();
       await w.charge({}, 41);

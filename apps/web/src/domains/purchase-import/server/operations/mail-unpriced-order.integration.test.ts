@@ -403,12 +403,17 @@ describe("a mail that names an order without its total", () => {
   );
 
   /** Pi leaves a mail open whose order number the index lacks. */
+  type Gap = Omit<
+    Extract<MailResolveInput["disposition"], { kind: "unresolved" }>,
+    "kind"
+  >;
   async function leaveOpen(
     bodyText: string,
-    gap: Omit<
-      Extract<MailResolveInput["disposition"], { kind: "unresolved" }>,
-      "kind"
-    >,
+    given:
+      | Gap
+      | ((
+          mail: Awaited<ReturnType<typeof retainedMailFixture>>,
+        ) => Promise<Gap>),
   ) {
     const w = await world();
     const mail = await retainedMailFixture(ctx.db, {
@@ -419,6 +424,7 @@ describe("a mail that names an order without its total", () => {
       content: { snippet: null, bodyHtml: null, bodyText },
     });
     const pi: ActorContext = { ...ctx.actor, runId: await w.admit(mail) };
+    const gap = typeof given === "function" ? await given(mail) : given;
     await resolveMail(
       ctx.db,
       {
@@ -477,6 +483,50 @@ describe("a mail that names an order without its total", () => {
         reason: "The mail prints 800-555-0199 and no total.",
       }),
     ).rejects.toMatchObject({ reason: "MAIL_REQUEST_REFUSED" });
+  });
+
+  const waitsFor =
+    (category: Gap["category"], own: boolean) =>
+    async (mail: Awaited<ReturnType<typeof retainedMailFixture>>) => {
+      const awaited = own
+        ? mail
+        : await retainedMailFixture(ctx.db, {
+            ledgerPartyId: mail.ledgerPartyId,
+            messageId: "synthetic-other",
+            checksum: "d".repeat(64),
+          });
+      const [row] = await getDb(ctx.db)
+        .select({ shortcode: emailTable.shortcode })
+        .from(emailTable)
+        .where(eq(emailTable.orderMailId, awaited.id));
+      return {
+        category,
+        reason: "The mail prints no order number.",
+        waitingOn: {
+          kind: "email" as const,
+          emailId: parseShortcodeFor("email", row!.shortcode),
+        },
+      };
+    };
+
+  it("never lets a mail wait for itself", async () => {
+    await expect(
+      leaveOpen("Your parcel is here.", waitsFor("missing_evidence", true)),
+    ).rejects.toMatchObject({
+      reason: "MAIL_REQUEST_REFUSED",
+      message: expect.stringContaining("cannot wait for itself"),
+    });
+  });
+
+  it.each([
+    ["not for itself", true, null],
+    ["for another mail", false, "email"],
+  ])("holds a source that waits %s", async (_case, own, kind) => {
+    const wait = await leaveOpen(
+      "Your parcel is here.",
+      waitsFor("source_held", own),
+    );
+    expect(wait?.kind ?? null).toBe(kind);
   });
 
   it("starts nothing from a carrier's mail", async () => {

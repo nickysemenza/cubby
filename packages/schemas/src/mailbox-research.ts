@@ -829,7 +829,7 @@ const mailResolveDisposition = z.discriminatedUnion("kind", [
       waitingOn: mailImportWaitingOnOut
         .optional()
         .describe(
-          "What an Evidence wait (missing_evidence) or a held source proves when it arrives, by public code: the bank charge (payment), the Purchase it would itemize or settle, the receipt identity, the order, or the Email. When omitted Cubby names the one order the Email prints; a missing_evidence wait that names nothing refuses.",
+          "What an Evidence wait (missing_evidence) or a held source proves when it arrives, by public code: the bank charge (payment), the Purchase it would itemize or settle, the receipt identity, the order, or another Email. When omitted Cubby names the one order the Email prints; a missing_evidence wait that names nothing refuses.",
         ),
       question: mailImportQuestion
         .optional()
