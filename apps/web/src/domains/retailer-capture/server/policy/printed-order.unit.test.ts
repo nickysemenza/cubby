@@ -805,6 +805,51 @@ describe("a mail's own total", () => {
   });
 });
 
+describe("a subscription receipt that never says total", () => {
+  const RECEIPT =
+    "Garden club (Monthly)\nRenews October 20, 2026\n$40.00\nSubtotal\n$40.00\nSample Card\n$40.00";
+  const states = (text: string) =>
+    statesTotal(text, 40, [{ amount: 40, lineKind: "principal" }]);
+
+  it.each([
+    "",
+    "You will be billed each plan period until you cancel.",
+    "Your card will be charged the recurring price above on the next billing date.",
+    "Ask for a refund within 15 days of a monthly upgrade or 45 days after a yearly payment. Partial refunds are available where required by law.",
+    "Cover is provided under an annual policy billed in monthly installments.",
+  ])("states it by its one payment, and explains: %j", (terms) => {
+    expect(states(`${RECEIPT}\n${terms}`)).toBe(true);
+  });
+
+  it.each([
+    ["no payment", RECEIPT.replace("\nSample Card\n$40.00", "")],
+    ["a payment of a part", RECEIPT.replace(/40\.00$/u, "25.00")],
+    ["a tax after it", RECEIPT.replace("Sample", "Tax\n$4.00\nSample")],
+    ["a free charge after it", `${RECEIPT}\nShipping\n$0.00`],
+    ["another price for later", `${RECEIPT}\nRenews monthly at $45.00`],
+    [
+      "the next charge",
+      `${RECEIPT}\nRenews monthly: your card will be charged $40.00`,
+    ],
+    ["a charge to come", `${RECEIPT}\nYour card will be charged at dispatch`],
+    ["parcels charged apart", `${RECEIPT}\nEach shipment is charged alone`],
+    ["counted payments", `${RECEIPT}\nPay in 4 monthly installments`],
+    ["counted yearly ones", `${RECEIPT}\nBilled as 12 monthly payments`],
+    ["a gift card", `${RECEIPT}\nGift card applied`],
+    ["a failed payment", `${RECEIPT}\nPayment failed`],
+    ["an estimate", `${RECEIPT}\nEstimated monthly price`],
+  ])("asks when it shows %s", (_, text) => {
+    expect(states(text)).toBe(false);
+  });
+
+  it("asks about the same terms when another figure is printed", () => {
+    const total =
+      "Garden club\nWelcome gift\n$5.00\nTotal $40.00\nSample Card\n$40.00";
+    expect(states(total)).toBe(true);
+    expect(states(`${total}\nYou will be billed each plan period`)).toBe(false);
+  });
+});
+
 describe("a confirmation's layout", () => {
   const ITEMS = "Workshop admission\n$30.00\nWorkshop kit\n$10.00";
   const TOTAL = "Order total\n$40.00";

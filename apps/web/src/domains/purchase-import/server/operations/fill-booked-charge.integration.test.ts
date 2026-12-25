@@ -359,6 +359,64 @@ describe("an order mail whose charge is already booked", () => {
     },
   );
 
+  describe("by a subscription receipt that never says total", () => {
+    const receipt = {
+      order: {
+        orderedAt: "2026-09-19",
+        lines: [
+          {
+            title: "Garden club",
+            amount: 40,
+            lineKind: "principal" as const,
+          },
+        ],
+        payments: [{ amount: 40, tender: "card" as const }],
+      },
+      text: "Garden club (Monthly)\n$40.00\nSubtotal\n$40.00\nSample Card\n$40.00\nYou will be billed each plan period until you cancel.",
+    };
+
+    it("fills the charge booked a day later, and restores it", async () => {
+      const { w, target, category, choices, change } = await editedCharge();
+      await change({ spendingCategoryId: choices.spendingCategoryId });
+      const before = await w.books();
+      expect(await (await w.mail("receipt", receipt)).send()).toMatchObject({
+        outcome: "updated",
+        purchaseId: target.shortcode,
+      });
+      const filled = await w.books();
+      expect(filled.purchases).toMatchObject([
+        { id: target.id, orderId: ORDER, date: DAY },
+      ]);
+      expect(filled.expenses).toMatchObject([
+        { name: "Garden club", cost: 4000n, spendingCategoryId: category.id },
+      ]);
+      expect(filled.allocations).toEqual(before.allocations);
+      await w.undo(target);
+      expect(await w.books()).toEqual(before);
+      await expect(
+        (await w.mail("later", receipt)).send(),
+      ).rejects.toMatchObject(asks);
+    });
+
+    it("asks when two charges fit, or a member changed the line", async () => {
+      const { w, change } = await editedCharge();
+      const other = await w.charge();
+      await expect((await w.mail("two", receipt)).send()).rejects.toMatchObject(
+        asks,
+      );
+      await getDb(ctx.db)
+        .update(purchase)
+        .set({ date: "2026-08-01" })
+        .where(eq(purchase.id, other.id));
+      await change({ name: "Synthetic gift" });
+      const before = await w.books();
+      await expect(
+        (await w.mail("changed", receipt)).send(),
+      ).rejects.toMatchObject(asks);
+      expect(await w.books()).toEqual(before);
+    });
+  });
+
   it.each<
     [string, (edited: Awaited<ReturnType<typeof editedCharge>>) => unknown]
   >([
