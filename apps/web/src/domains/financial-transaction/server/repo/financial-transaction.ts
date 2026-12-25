@@ -444,12 +444,42 @@ export const createFinancialTransaction = defineMutationWriter({
     data: FinancialTransactionCreateInput,
     actor: ActorContext,
   ) => {
-    const [id] = await withTransaction(db, (tx) =>
-      createFinancialTransactions(tx, [data], actor),
-    );
-    return readOutput({ entityId: id! });
+    const id = await withTransaction(db, async (tx) => {
+      const [created] = await createFinancialTransactions(tx, [data], actor);
+      if (!data.sourceRefs.length) await refuseRepeatedPayment(tx, created!);
+      return created!;
+    });
+    return readOutput({ entityId: id });
   },
 });
+
+/**
+ * Two open forms can save one payment twice. The money lock that the create
+ * took makes the second save see the first.
+ */
+async function refuseRepeatedPayment(
+  tx: DrizzleTransaction,
+  id: FinancialTransactionId,
+) {
+  const { rows } = await tx.execute<{ shortcode: string }>(sql`
+    SELECT other.shortcode FROM "FinancialTransaction" saved
+    JOIN "FinancialTransactionAllocation" own ON own."transactionId" = saved.id
+    JOIN "FinancialTransactionAllocation" same ON same."purchaseId" = own."purchaseId"
+      AND same."amountMinor" = own."amountMinor"
+    JOIN "FinancialTransaction" other ON other.id = same."transactionId"
+      AND other.id <> saved.id AND ${notDeleted("other")}
+    WHERE saved.id = ${id}
+      AND (other."accountId", other.kind, other."transactionDate", other."postedDate",
+        other.merchant, other."rawDescription", other.notes, other."amountMinor")
+      IS NOT DISTINCT FROM (saved."accountId", saved.kind, saved."transactionDate", saved."postedDate",
+        saved.merchant, saved."rawDescription", saved.notes, saved."amountMinor")
+    LIMIT 1`);
+  if (rows[0])
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      `This Purchase already has this payment (${rows[0].shortcode}). If it was paid twice, say so in the notes.`,
+    );
+}
 
 /**
  * Resolve named merchant Vendors in input order. The row lock keeps a

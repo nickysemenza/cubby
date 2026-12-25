@@ -268,6 +268,7 @@ describe("entity display image resolver", () => {
         amount: 1,
         postedDate: "2026-01-01",
         merchant,
+        notes: crypto.randomUUID(),
         allocations: [{ purchaseId, amount: 1 }],
       });
     const ref = {
