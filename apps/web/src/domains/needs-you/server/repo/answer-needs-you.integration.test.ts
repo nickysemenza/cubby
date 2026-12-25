@@ -388,41 +388,52 @@ describe("answerNeedsYouQuestion and bank triage sign guards", () => {
 
     // Escrow disbursement ("PROPERTY TAX") reported with positive providerAmount (+1200):
     // raw sourceTransactionRecord.amount is -120000n, but effective booked amount is +120000n.
-    await recordSourceTransactionRecords(
-      ctx.db,
-      recordSourceTransactionRecordsInput.parse({
-        import: {
-          source: "monarch",
-          label: "syn-loan-escrow.json",
-          fingerprint: "syn-loan-escrow",
-          dateKind: "posted",
-          rowCountDeclared: 1,
-          notes: null,
-        },
-        rows: [
-          {
-            rowPosition: 1,
-            providerTransactionId: "mon-loan-escrow-1",
-            providerAccountId: "syn-loan-acct-1",
-            accountDescriptor: "Synthetic Home Mortgage (...1234)",
-            statementDate: "2026-11-15",
-            providerAmount: 1200,
-            merchant: "PROPERTY TAX",
-            rawDescription: "PROPERTY TAX DISBURSEMENT",
-            sourceCategory: "Taxes",
-            providerStatus: "posted",
-            providerNotes: null,
-            providerData: {
-              transaction: {
-                id: "mon-loan-escrow-1",
-                account_id: "syn-loan-acct-1",
-              },
-              account: { id: "syn-loan-acct-1" },
-            },
+    const recordLoanRow = (
+      fingerprint: string,
+      observedAt: string,
+      providerStatus: "pending" | "posted",
+    ) =>
+      recordSourceTransactionRecords(
+        ctx.db,
+        recordSourceTransactionRecordsInput.parse({
+          import: {
+            source: "monarch",
+            label: `${fingerprint}.json`,
+            fingerprint,
+            observedAt,
+            dateKind: "posted",
+            rowCountDeclared: 1,
+            notes: null,
           },
-        ],
-      }),
-      ctx.actor,
+          rows: [
+            {
+              rowPosition: 1,
+              providerTransactionId: "mon-loan-escrow-1",
+              providerAccountId: "syn-loan-acct-1",
+              accountDescriptor: "Synthetic Home Mortgage (...1234)",
+              statementDate: "2026-11-15",
+              providerAmount: 1200,
+              merchant: "PROPERTY TAX",
+              rawDescription: "PROPERTY TAX DISBURSEMENT",
+              sourceCategory: "Taxes",
+              providerStatus,
+              providerNotes: null,
+              providerData: {
+                transaction: {
+                  id: "mon-loan-escrow-1",
+                  account_id: "syn-loan-acct-1",
+                },
+                account: { id: "syn-loan-acct-1" },
+              },
+            },
+          ],
+        }),
+        ctx.actor,
+      );
+    await recordLoanRow(
+      "syn-loan-escrow",
+      "2026-11-15T10:00:00.000Z",
+      "pending",
     );
     const rows = await q
       .select()
@@ -434,6 +445,13 @@ describe("answerNeedsYouQuestion and bank triage sign guards", () => {
     const loanObs = rows.find((r) => r.id === owner.currentObservationId)!;
     // Confirm raw amount is negative while effective booked amount is positive.
     expect(loanObs.amount).toBe(-120_000n);
+    // A newer version arrives; the older version's card must still judge signs
+    // by the booked amount.
+    await recordLoanRow(
+      "syn-loan-escrow-2",
+      "2026-11-16T10:00:00.000Z",
+      "posted",
+    );
 
     const question = await upsertNeedsYouQuestion(ctx.db, {
       dedupeKey: `triage:bank:${loanObs.id}`,
@@ -482,6 +500,15 @@ describe("answerNeedsYouQuestion and bank triage sign guards", () => {
       actionId: "kind:purchase",
     });
     expect(answer.notice).toBe("Classified as purchase.");
+    // The import books the newer version, using the kind just chosen.
+    const [event] = await q
+      .select({ currentId: sourceTransactionRecord.currentObservationId })
+      .from(sourceTransactionRecord)
+      .where(eq(sourceTransactionRecord.id, loanObs.eventId));
+    expect(event!.currentId).not.toBe(loanObs.id);
+    await reconcileBankTransaction(ctx.db, event!.currentId!, {
+      actor: ctx.actor,
+    });
     const [bookedLoanTx] = await q
       .select()
       .from(financialTransaction)
@@ -496,16 +523,16 @@ describe("answerNeedsYouQuestion and bank triage sign guards", () => {
     const q = getDb(ctx.db);
     const seeded = [];
     for (const [tag, providerAmount] of [
-      ["ok1", -20],
       ["bad", 55],
+      ["ok1", -20],
       ["ok2", -30],
     ] as const) {
       const { obs } = await seedAccountAndObs({
         fingerprint: `syn-ny-cluster-${tag}`,
         providerTransactionId: `mon-ny-cluster-${tag}`,
         providerAmount,
-        merchant: "Synthetic Cluster Merchant",
-        rawDescription: "SYN CLUSTER MERCHANT",
+        merchant: `Synthetic Cluster ${tag}`,
+        rawDescription: `SYN CLUSTER ${tag}`,
       });
       // A fee is a positive amount, so the inflow row must refuse it.
       const question = await upsertNeedsYouQuestion(ctx.db, {
@@ -532,13 +559,24 @@ describe("answerNeedsYouQuestion and bank triage sign guards", () => {
       answerNeedsYouCluster(ctx.db, ctx.actor, {
         clusterKey: "triage:syn-cluster",
         actionId: "kind:fee",
+        saveAsStandingRule: true,
       });
+    const rules = () =>
+      q
+        .select({ match: standingRule.match, hitCount: standingRule.hitCount })
+        .from(standingRule);
     expect(await answer()).toMatchObject({ applied: 2, skipped: 1 });
+    // The saved rule comes from a card that applied, not the refused one.
+    const saved = await rules();
+    expect(saved).toMatchObject([
+      { match: { pattern: "Synthetic Cluster ok1" }, hitCount: 2 },
+    ]);
     // Only the refused card is left, so answering again reports why.
     await expect(answer()).rejects.toMatchObject({
       reason: "CONSTRAINT_VIOLATION",
     });
 
+    expect(await rules()).toEqual(saved);
     for (const { tag, obs, questionId } of seeded) {
       const [question] = await q
         .select({ status: needsYouQuestion.status })

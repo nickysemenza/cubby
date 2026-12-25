@@ -703,6 +703,8 @@ export async function decideStatement(
       const linkedLoanReview =
         bankOutcome.kind === "needs_review" &&
         bankOutcome.reason !== "amount_mismatch" &&
+        (!occurrence.acceptedTransactionId ||
+          occurrence.acceptedTransactionId === targetTxId) &&
         input.application.fields.length === 0 &&
         !input.application.kindOverride &&
         (!requestedAccountId || targetRow?.accountId === requestedAccountId);

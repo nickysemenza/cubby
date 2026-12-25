@@ -3395,9 +3395,11 @@ describe("finance.apply (decideStatement) explicit booking.purchaseId & booking 
     const obs = await provisionsRow("syn-loan-row", {
       providerAccountId: "syn-loan",
       accountDescriptor: "Synthetic Loan (...3333)",
+      providerStatus: "pending",
+      observedAt: "2026-10-10T10:00:00.000Z",
       ...adjustment,
     });
-    const attach = (kindOverride?: string) =>
+    const attach = (kindOverride?: string, transactionId = target.output.id) =>
       decideStatement(
         ctx.db,
         ctx.actor,
@@ -3405,7 +3407,7 @@ describe("finance.apply (decideStatement) explicit booking.purchaseId & booking 
           observationId: obs!.shortcode,
           application: {
             action: "attach",
-            transactionId: target.output.id,
+            transactionId,
             fields: [],
             ...(kindOverride ? { kindOverride } : {}),
           },
@@ -3422,6 +3424,43 @@ describe("finance.apply (decideStatement) explicit booking.purchaseId & booking 
       gaps: ["Loan movement requires review."],
     });
     expect(await acceptedTransactionId(obs!.eventId)).toBe(target.entityId);
+
+    // Moving the held row to another transaction is refused, so the other
+    // transaction's kind can't reach this one on a later replay.
+    const other = await provisionsTransaction(loan.output.id, "2026-10-20", {
+      ...adjustment,
+    });
+    await getDb(ctx.db)
+      .insert(decision)
+      .values({
+        channel: "assignment",
+        subject: `bank:${obs!.eventId}`,
+        slot: "kind",
+        field: "kind",
+        kind: "set",
+        value: "account_transfer",
+        other: null,
+        actorKind: "member",
+        actorId: ctx.actor.userId,
+      });
+    await expect(attach(undefined, other.output.id)).rejects.toMatchObject({
+      reason: "CONSTRAINT_VIOLATION",
+    });
+    const recognised = await provisionsRow("syn-loan-row", {
+      fingerprint: "syn-loan-row-2",
+      providerAccountId: "syn-loan",
+      accountDescriptor: "Synthetic Loan (...3333)",
+      merchant: "PROPERTY TAX",
+      rawDescription: "PROPERTY TAX DISBURSEMENT",
+      statementDate: "2026-10-12",
+      observedAt: "2026-10-12T10:00:00.000Z",
+    });
+    await reconcileBankTransaction(ctx.db, recognised!.id, {
+      actor: ctx.actor,
+    });
+    expect((await transactionRow(target.output.id)).kind).toBe(
+      "account_transfer",
+    );
   });
 
   it("says to change the matched transaction's kind when an unallocated twin has another kind", async () => {

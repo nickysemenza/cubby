@@ -969,9 +969,21 @@ async function applyFinanceOutcomeToRecord(
       "REFERENCED_RECORD_MISSING",
       "The statement record is no longer live.",
     );
+  const [occurrence] = await repositoryQueries(tx)
+    .select({
+      acceptedTransactionId: sourceTransactionRecord.acceptedTransactionId,
+      currentObservationId: sourceTransactionRecord.currentObservationId,
+    })
+    .from(sourceTransactionRecord)
+    .where(eq(sourceTransactionRecord.id, record.eventId))
+    .limit(1);
+  // The decision applies to the event, so an older card's answer is checked
+  // against the event's current observation.
   const effectiveAmount =
-    (await resolveStatementEffectiveAmountMinor(tx, observationId)) ??
-    record.amount;
+    (await resolveStatementEffectiveAmountMinor(
+      tx,
+      occurrence?.currentObservationId ?? observationId,
+    )) ?? record.amount;
   const signViolation = financialTransactionSettlementViolation({
     linked: false,
     kind: outcome.kind,
@@ -983,13 +995,6 @@ async function applyFinanceOutcomeToRecord(
       `Cannot classify this statement record as ${outcome.kind.replaceAll("_", " ")}: ${signViolation.message}.`,
     );
   }
-  const [occurrence] = await repositoryQueries(tx)
-    .select({
-      acceptedTransactionId: sourceTransactionRecord.acceptedTransactionId,
-    })
-    .from(sourceTransactionRecord)
-    .where(eq(sourceTransactionRecord.id, record.eventId))
-    .limit(1);
   if (occurrence?.acceptedTransactionId) {
     await assertTransactionKindChangeAllowed(tx, [
       { id: occurrence.acceptedTransactionId, nextKind: outcome.kind },
@@ -1599,22 +1604,7 @@ export async function answerNeedsYouCluster(
         "Selected action is not offered in this cluster.",
       );
 
-    let ruleId: string | null = null;
-    let ruleShortcode: string | null = null;
-    if (input.saveAsStandingRule) {
-      if (template.kind === "approve_rule") {
-        ruleShortcode = approveRulePayloadSchema.parse(template.payload).ruleId;
-      } else {
-        const rule = await saveMemberStandingRule(
-          tx,
-          await draftClusterRule(tx, template, sample, input.ruleLabel),
-          actor,
-        );
-        ruleId = rule.id;
-        ruleShortcode = rule.shortcode;
-      }
-    }
-
+    let firstApplied: NeedsYouQuestionRow | null = null;
     let refusal: AppError | null = null;
     let applied = 0;
     let skipped = (requested?.length ?? rows.length) - rows.length;
@@ -1643,6 +1633,7 @@ export async function answerNeedsYouCluster(
           }),
         );
         applied += 1;
+        firstApplied ??= row;
       } catch (error) {
         if (
           !(error instanceof AppError) ||
@@ -1654,9 +1645,28 @@ export async function answerNeedsYouCluster(
         skipped += 1;
       }
     }
-    // Nothing applied: report why, and leave no standing rule behind.
     if (applied === 0 && refusal) throw refusal;
-    if (ruleId) await recordStandingRuleHit(tx, ruleId, applied);
+
+    let ruleShortcode: string | null = null;
+    if (input.saveAsStandingRule) {
+      if (template.kind === "approve_rule") {
+        ruleShortcode = approveRulePayloadSchema.parse(template.payload).ruleId;
+      } else {
+        // Drafted from a card the answer applied to, never a refused one.
+        const rule = await saveMemberStandingRule(
+          tx,
+          await draftClusterRule(
+            tx,
+            template,
+            firstApplied ?? sample,
+            input.ruleLabel,
+          ),
+          actor,
+        );
+        await recordStandingRuleHit(tx, rule.id, applied);
+        ruleShortcode = rule.shortcode;
+      }
+    }
 
     const remainingRows = await q
       .select({ id: needsYouQuestion.id })
