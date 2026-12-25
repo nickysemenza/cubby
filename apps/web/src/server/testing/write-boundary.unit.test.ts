@@ -400,6 +400,7 @@ describe("table write boundary", () => {
     it("follows a name assigned after its declaration", () => {
       const column = columns?.[0] ?? "purchaseId";
       for (const source of [
+        `const removeRows = async (tx, options) => {};\nremoveRows(tx, { table: ${symbol} });`,
         `let run;\nrun = insertAndReturn;\nrun(tx, ${symbol}, row);`,
         `let run = read;\nrun = insertAndReturn;\nrun(tx, ${symbol}, row);`,
         `let edge;\nedge = "${sqlName}.${column}";\nrepointEdge(tx, "vendor", edge, ids);`,
@@ -408,8 +409,34 @@ describe("table write boundary", () => {
         expect(writesIn(source)[0]?.tables).toEqual([sqlName]);
     });
 
+    it("follows a reassigned table name into SQL text", () => {
+      for (const source of [
+        `let t = '"Other"';\nt = '"${sqlName}"';\ntx.execute(sql.raw("DELETE FROM " + t));`,
+        `let t = 'public."Other"';\nt = 'public."${sqlName}"';\ntx.execute(sql\`DELETE FROM \${t}\`);`,
+        `let verb = "DELETE FROM ";\nverb = "SELECT ";\ntx.execute(sql.raw(verb + '"${sqlName}"'));`,
+        `let q = "DELETE FROM ";\nq = q + '"${sqlName}"';\ntx.execute(sql.raw(q));`,
+        `let t = "Other";\nt = ${symbol};\ntx.execute(sql\`DELETE FROM \${sql.identifier(t)}\`);`,
+      ])
+        expect(writesIn(source)[0]?.tables).toEqual([sqlName]);
+    });
+
+    it("trusts no key that could name a protected column or table", () => {
+      const column = columns?.[0] ?? "purchaseId";
+      expect(
+        writesIn(
+          `let k = "notes";\nk = "${column}";\nconst key = k;\ntx.update(${symbol}).set({ [key]: next });`,
+        )[0]?.tables,
+      ).toEqual([sqlName]);
+      expect(
+        writesIn(
+          'let k = "expense";\nk = kind;\nconst key = k;\ntx.delete(schema[key]);',
+        )[0]?.tables,
+      ).toContain(sqlName);
+    });
+
     it("catches a run-time key into a renamed schema", () => {
       for (const source of [
+        "const f = (ctx: Ctx, key: string) => tx.delete(ctx.schema[key]);",
         'import { schema as db } from "~/server/db/schema";\nconst f = (key: string) => tx.delete(db[key]);',
         "const s = schema;\nconst f = (key: string) => tx.delete(s[key]);",
         "const f = (key: string) => tx.delete(schema?.[key]);",
@@ -491,6 +518,40 @@ describe("table write boundary", () => {
       ["tx.insert(purchaseEventTables.expense.table);", []],
     ] as const)
       expect(writesIn(source).flatMap((write) => write.tables)).toEqual(tables);
+  });
+
+  it("accepts no guard a name might not hold", () => {
+    const write =
+      "write: (target) => tx.update(table).set(patch).where(target)";
+    for (const body of [
+      `let guard = writeRowsWithIdentityGuard; guard = noop; guard(tx, { loadGuards: loadShipmentIdentityGuard, ${write} });`,
+      `let load = loadShipmentIdentityGuard; load = noop; writeRowsWithIdentityGuard(tx, { loadGuards: load, ${write} });`,
+    ])
+      expect(
+        unguardedRowWrites("src/x.ts", `function f() { ${body} }`, "f"),
+      ).toHaveLength(1);
+    expect(
+      callOrder(
+        "src/x.ts",
+        "function f() { let defer = deferPurchaseVendorOrderIdentity; defer = noop; defer(tx); }",
+        "f",
+      ),
+    ).toEqual(["defer"]);
+  });
+
+  it("finishes on names that refer to themselves", () => {
+    const repeat = (line: string) => Array(24).fill(line).join("\n");
+    const start = performance.now();
+    for (const source of [
+      `let q = 'DELETE FROM "Purchase"';\n${repeat("q = q + ' AND active';")}\ntx.execute(sql.raw(q));`,
+      `let x = '"Purchase"';\n${repeat("x = x;")}\ntx.execute(sql\`DELETE FROM \${x}\`);`,
+      `let a = '"Purchase"';\nlet b = '"Other"';\n${repeat("a = b;\nb = a;")}\ntx.execute(sql\`DELETE FROM \${a}\`);`,
+      `let edge = "Purchase.vendorId";\n${repeat("edge = edge;")}\nrepointEdge(tx, "vendor", edge, ids);`,
+      `let run = insertAndReturn;\n${repeat("run = run;")}\nrun(tx, purchase, row);`,
+      `let t = purchase;\n${repeat("t = c ? t : t.table;")}\ntx.delete(t);`,
+    ])
+      expect(writesIn(source)[0]?.tables).toEqual(["Purchase"]);
+    expect(performance.now() - start).toBeLessThan(2000);
   });
 
   it("allows the owners' guarded entry points", () => {

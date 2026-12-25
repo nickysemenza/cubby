@@ -117,7 +117,7 @@ const guarded = new Map(GUARDED_TABLES.map((table) => [table.symbol, table]));
 const names = GUARDED_TABLES.flatMap((table) => [table.symbol, table.sqlName]);
 /** Parsing only files that name a guarded table and a write keeps this quick. */
 const NAMES_TABLE = new RegExp(
-  `\\b(?:${[...names, ...Object.keys(REGISTRIES)].join("|")})\\b|(?<![\\w./-])schema(?![\\w"'])|\\* as `,
+  `\\b(?:${[...names, ...Object.keys(REGISTRIES)].join("|")})\\b|(?<![\\w/-])schema(?![\\w"'])|\\* as `,
   "u",
 );
 const NAMES_WRITE = new RegExp(
@@ -320,24 +320,38 @@ function readModule(file: string, source: string) {
         )
       : [];
 
-  /** Every string an expression can be, known from the source alone. */
-  const literals = (node: Node, seen: readonly Node[] = []): string[] => {
-    const expr = bare(node);
-    if (seen.includes(expr)) return [];
+  /** `given`, less what this search has already followed. */
+  const unfollowed = (node: Node, followed: Set<Binding>): Binding[] => {
+    const next = given(node).filter((binding) => !followed.has(binding));
+    for (const binding of next) followed.add(binding);
+    return next;
+  };
+
+  const ownText = (expr: Node): string | null => {
     if (expr.type === "Literal")
-      return typeof expr.value === "string" ? [expr.value] : [];
-    if (expr.type === "TemplateLiteral" && expr.expressions.length === 0)
-      return [expr.quasis[0]!.value.cooked ?? ""];
-    return given(expr).flatMap(({ value, path }) =>
-      value && path.length === 0 ? literals(value, [...seen, expr]) : [],
+      return typeof expr.value === "string" ? expr.value : null;
+    return expr.type === "TemplateLiteral" && expr.expressions.length === 0
+      ? expr.quasis[0]!.value.cooked
+      : null;
+  };
+
+  /** Every string an expression could be. Use it to find writes. */
+  const literals = (node: Node, followed = new Set<Binding>()): string[] => {
+    const expr = bare(node);
+    const own = ownText(expr);
+    if (own !== null) return [own];
+    return unfollowed(expr, followed).flatMap(({ value, path }) =>
+      value && path.length === 0 ? literals(value, followed) : [],
     );
   };
 
-  /** The string an expression must be; null if it could be anything else. */
+  /** The one string an expression must be, or null. Use it to allow writes. */
   const literal = (node: Node): string | null => {
     const expr = bare(node);
-    const isFixed = expr.type !== "Identifier" || only(expr) !== null;
-    return isFixed ? (literals(expr)[0] ?? null) : null;
+    const binding = only(expr);
+    return binding?.value && binding.path.length === 0
+      ? literal(binding.value)
+      : ownText(expr);
   };
 
   const memberKey = (node: Node): string | null => {
@@ -365,12 +379,13 @@ function readModule(file: string, source: string) {
   const tablesOf = (
     node: Node,
     path: Path = [],
-    seen: readonly Node[] = [],
+    followed = new Map<Binding, Set<string>>(),
   ): string[] => {
     const expr = bare(node);
-    if (seen.includes(expr)) return [];
+    // `x = x.next` lengthens the path each time round.
+    if (path.length > 8) return [];
     const go = (next: Node, nextPath = path) =>
-      tablesOf(next, nextPath, [...seen, expr]);
+      tablesOf(next, nextPath, followed);
     if (expr.type === "ConditionalExpression")
       return [...go(expr.consequent), ...go(expr.alternate)];
     if (expr.type === "LogicalExpression")
@@ -397,15 +412,21 @@ function readModule(file: string, source: string) {
         const tables = GUARDED_TABLES.filter(({ sqlName }) =>
           keys.includes(sqlName),
         );
-        return tables.length > 0
-          ? tables.map(({ symbol }) => symbol)
-          : go(expr.arguments[0]);
+        return [
+          ...tables.map(({ symbol }) => symbol),
+          ...go(expr.arguments[0]),
+        ];
       }
     }
     if (expr.type !== "Identifier") return named("", path);
     const found = lookup(expr.name, expr);
     if (!found) return named(expr.name, path);
-    return found.flatMap(({ value, path: inner, imported }) => {
+    return found.flatMap((binding) => {
+      const { value, path: inner, imported } = binding;
+      const paths = followed.get(binding) ?? new Set();
+      const key = JSON.stringify(path);
+      if (paths.has(key)) return [];
+      followed.set(binding, paths.add(key));
       if (value) return go(value, [...inner, ...path]);
       if (!imported) return named("", [...inner, ...path]);
       const isSchema = /schema|tables/u.test(imported.source);
@@ -421,63 +442,90 @@ function readModule(file: string, source: string) {
       ? property.key.name
       : literal(property.key);
 
-  /** The exported names a call can run, through import and local aliases. */
-  function calleeNames(node: Node, seen: readonly Node[] = []): string[] {
+  /** Every exported name a call could run. Use it to find writes. */
+  function calleeNames(node: Node, followed = new Set<Binding>()): string[] {
     const expr = bare(node);
-    if (seen.includes(expr)) return [];
-    if (expr.type === "MemberExpression") {
+    if (expr.type !== "Identifier") {
       const key = memberKey(expr);
       return key ? [key] : [];
     }
-    if (expr.type !== "Identifier") return [];
-    const names = given(expr).flatMap(({ value, path, imported }) => {
-      const name = imported?.name ?? path.at(-1);
-      if (name) return [name];
-      return value ? calleeNames(value, [...seen, expr]) : [];
-    });
+    const names = unfollowed(expr, followed).flatMap(
+      ({ value, path, imported }) => {
+        const name = imported?.name ?? path.at(-1);
+        if (name) return [name];
+        return value ? calleeNames(value, followed) : [];
+      },
+    );
     return names.length > 0 ? names : [expr.name];
   }
 
-  const calleeName = (node: Node): string | null =>
-    calleeNames(node)[0] ?? null;
-
-  /** SQL text with table references named and other values as `${source}`. */
-  const render = (node: Node, depth = 0): string => {
+  /** The exported name a call must run, if one. Use it to prove a guard ran. */
+  function calleeName(node: Node): string | null {
     const expr = bare(node);
-    const go = (next: Node) => render(next, depth + 1);
+    if (expr.type !== "Identifier") return memberKey(expr);
+    const binding = only(expr);
+    if (binding?.imported) return binding.imported.name;
+    if (!binding?.value) return expr.name;
+    return binding.path.at(-1) ?? calleeName(binding.value) ?? expr.name;
+  }
+
+  const texts = new Map<Binding, string[]>();
+  /** The texts one assignment can give a name; one that refers back adds none. */
+  const textsOf = (binding: Binding): string[] => {
+    const known = texts.get(binding);
+    if (known) return known;
+    texts.set(binding, []);
+    const { value, path } = binding;
+    if (!value || path.length > 0) return [];
+    const isMember = bare(value).type === "MemberExpression";
+    const found = render(value).filter(
+      (each) => isMember || !each.startsWith("${"),
+    );
+    texts.set(binding, found);
+    return found;
+  };
+
+  /**
+   * Each SQL text an expression can be, up to 64, with table references named
+   * and other values as `${source}`.
+   */
+  function render(node: Node): string[] {
+    const expr = bare(node);
     const tables = tablesOf(expr);
     if (tables.length > 0)
-      return `"${[...new Set(tables)].map((symbol) => guarded.get(symbol)!.sqlName).join("|")}"`;
+      return [
+        `"${[...new Set(tables)].map((symbol) => guarded.get(symbol)!.sqlName).join("|")}"`,
+      ];
+    const join = (parts: readonly string[][]) =>
+      parts.reduce(
+        (starts, ends) =>
+          starts
+            .flatMap((start) => ends.map((end) => start + end))
+            .slice(0, 64),
+        [""],
+      );
     if (expr.type === "Literal" && typeof expr.value === "string")
-      return expr.value;
+      return [expr.value];
     if (expr.type === "TemplateLiteral")
-      return expr.quasis
-        .map(({ value }, index) => {
+      return join(
+        expr.quasis.flatMap(({ value }, index) => {
           const hole = expr.expressions[index];
-          return (value.cooked ?? value.raw) + (hole ? go(hole) : "");
-        })
-        .join("");
-    if (expr.type === "TaggedTemplateExpression") return go(expr.quasi);
+          return [[value.cooked ?? value.raw], ...(hole ? [render(hole)] : [])];
+        }),
+      );
+    if (expr.type === "TaggedTemplateExpression") return render(expr.quasi);
     if (expr.type === "BinaryExpression" && expr.operator === "+")
-      return go(expr.left) + go(expr.right);
+      return join([render(expr.left), render(expr.right)]);
     const [arg] = expr.type === "CallExpression" ? expr.arguments : [];
     if (expr.type === "CallExpression" && arg) {
       const called = calleeNames(expr.callee);
-      if (called.includes("identifier")) return `"${go(arg)}"`;
-      if (called.some((name) => SQL_NAME_CALLS.has(name))) return go(arg);
+      if (called.includes("identifier"))
+        return render(arg).map((name) => `"${name}"`);
+      if (called.some((name) => SQL_NAME_CALLS.has(name))) return render(arg);
     }
-    const values = (depth < 20 ? given(expr) : []).flatMap(
-      ({ value: held, path }) => {
-        if (!held || path.length > 0) return [];
-        const value = go(held);
-        return bare(held).type === "MemberExpression" || !value.startsWith("${")
-          ? [value]
-          : [];
-      },
-    );
-    if (values.length > 0) return values.join("|");
-    return `\${${text(expr)}}`;
-  };
+    const values = [...new Set(given(expr).flatMap(textsOf))].slice(0, 64);
+    return values.length > 0 ? values : [`\${${text(expr)}}`];
+  }
 
   /**
    * True when a patch is an object literal naming none of `columns`. A patch
@@ -706,9 +754,14 @@ export function guardedWrites(file: string, source: string): Write[] {
   }
 
   for (const site of module.strings) {
-    const sql = module.render(site.node).replaceAll(SQL_COMMENT, " ");
-    for (const match of sql.matchAll(SQL_WRITE)) {
-      const tail = sql.slice(match.index + match[0].length);
+    const matches = module.render(site.node).flatMap((rendered) => {
+      const sql = rendered.replaceAll(SQL_COMMENT, " ");
+      return [...sql.matchAll(SQL_WRITE)].map((match) => ({
+        match,
+        tail: sql.slice(match.index + match[0].length),
+      }));
+    });
+    for (const { match, tail } of matches) {
       if (/^UPDATE/iu.test(match[0]) && !SQL_SET.test(tail)) continue;
       const tables = match[1]!.split("|");
       report(
