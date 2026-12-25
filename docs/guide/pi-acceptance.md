@@ -2084,6 +2084,16 @@ use the repaired arguments. A unit test checks three repaired calls and one that
 cannot be repaired. No test drives the hooks themselves. Live proof is a new Run
 with one attempt per call.
 
+### A refused prepare format spends no attempt · J1
+
+25 December 2026 · Baseline `7919c73869`. When the server refused the format of
+Pi's `prepare` call, Cubby counted it as a failed extraction. Stored Runs show
+calls without `orders`, `lineIds` or an order ID, up to 18 December. Such a
+refusal now releases the attempt, as an unreadable `import_extracted_order` call
+does. Every other refusal still counts, and an Email may still take 16 model
+requests. A unit test checks the classification. Live proof is a new Run whose
+refused `prepare` leaves an uncharged receipt.
+
 ### Mail settlement under an active claim
 
 J9 · Local PostgreSQL. An accepted receipt and a unique posted charge used to fail the order check because it compared a Purchase event with a transaction ID. The MCP catalog test now calls both `finance.allocate_settlement` and `finance.converge` through a delegated Mail claim and reads the saved allocation independently. The Run cannot request merchant confirmation.

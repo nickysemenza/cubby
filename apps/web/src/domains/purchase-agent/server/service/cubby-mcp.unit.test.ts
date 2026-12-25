@@ -297,6 +297,37 @@ describe("cubbyToolResult Email reads", () => {
     ).toBe("complete");
   });
 
+  it("releases a prepare call the server refuses for its input format", () => {
+    const refused = (reason?: string) =>
+      cubbyToolResult({
+        isError: true,
+        content: [{ type: "text", text: "INVALID_INPUT" }],
+        ...(reason && {
+          _meta: { "cubby/error": { message: "Synthetic refusal", reason } },
+        }),
+      });
+    const prepare = "mcp__cubby__purchase_import";
+    expect(mailAttemptOutcome(prepare, refused("INVALID_INPUT"))).toBe(
+      "refused",
+    );
+    for (const reason of [
+      "CONSTRAINT_VIOLATION",
+      "MACHINERY_DECISION_NOT_OFFERED",
+      "UNKNOWN_ERROR",
+    ])
+      expect(mailAttemptOutcome(prepare, refused(reason))).toBe("invalid");
+    // The Email's text cannot release an attempt.
+    expect(mailAttemptOutcome(prepare, refused())).toBe("exempt");
+    // This tool writes the nested prepare itself, so its format is not Pi's.
+    for (const stage of ["prepare", "commit"])
+      expect(
+        mailAttemptOutcome(EXTRACT_ORDER_TOOL, {
+          ...refused("INVALID_INPUT"),
+          structuredOutput: { kind: "writer_refusal", stage },
+        }),
+      ).toBe("invalid");
+  });
+
   it("keeps an attachment read's agent text under the cap", () => {
     const content = mailReadContent(
       {
