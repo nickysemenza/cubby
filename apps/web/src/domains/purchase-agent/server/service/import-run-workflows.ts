@@ -208,6 +208,8 @@ save what they prove and report the rest with citations.
       ${SUBSCRIPTION_TITLE_RULE}
       A receipt that prints no total or no quantity is still a claim to send:
       \`total\` is then its one card payment and \`quantity\` null.
+      When a receipt prints no order date, \`orderedAt\` is the \`receivedOn\` that
+      comes with its text, and that does not lower \`confidence\`.
       A total or quantity the receipt does not print does not lower
       \`confidence\`. A name that is cut off, or a value you had to guess or
       choose between, does. Send the claim even when the amounts do not add up.
@@ -216,7 +218,9 @@ save what they prove and report the rest with citations.
       claim of one that prints the whole order before you open any page, also
       before \`initialUrl\`. When no order page is known or can be read, a
       receipt's claim has its \`emailShortcode\` instead of \`pageRef\`. One
-      marked unlinked may be another order's.
+      marked unlinked may be another order's. When it prints the order number
+      this purchase already has, it is this order's: send its claim, and Cubby
+      checks it.
       The \`inspect_target_purchase\` behind it gives the new Expense shortcodes.
       When it is refused and step 6 allows no correction, that is the result:
       skip b, and still do c and d.

@@ -2106,6 +2106,19 @@ does. Every other refusal still counts, and an Email may still take 16 model
 requests. A unit test checks the classification. Live proof is a new Run whose
 refused `prepare` leaves an uncharged receipt.
 
+### The day a receipt came · J1
+
+25 December 2026 · Baseline `c8c32bbfe9`. A receipt without an order date is claimed
+with the day its mail came, but nothing told Pi that day, so a Run with every other
+fact sent no claim. `repair_receipt` now gives it as `receivedOn`, from the same
+helper as the server's check. Pi's instructions say to use it only when no order
+date is printed, and that it does not lower `confidence`. Integration tests read a
+linked and an unlinked mail from just after midnight UTC, and one without a day.
+The instructions also say to claim from an unlinked receipt that prints the order
+number the purchase already has, which one Run had left out for being unlinked.
+What the server accepts is unchanged. Live proof is a repair Run that claims each
+kind of receipt.
+
 ### Mail settlement under an active claim
 
 J9 · Local PostgreSQL. An accepted receipt and a unique posted charge used to fail the order check because it compared a Purchase event with a transaction ID. The MCP catalog test now calls both `finance.allocate_settlement` and `finance.converge` through a delegated Mail claim and reads the saved allocation independently. The Run cannot request merchant confirmation.

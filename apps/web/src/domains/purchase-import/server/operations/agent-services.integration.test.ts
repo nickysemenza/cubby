@@ -7527,6 +7527,7 @@ ending with 4242`.replaceAll("\n", "\r\n"),
       ...input,
       checksum: source.checksum,
       text: "Synthetic private body for SYN-0",
+      receivedOn: expect.stringMatching(/^\d{4}-\d\d-\d\d$/u),
       truncated: false,
     };
     expect((await read()).structuredContent).toEqual(expected);
@@ -7636,6 +7637,7 @@ ending with 4242`.replaceAll("\n", "\r\n"),
       emailShortcode: changed,
       checksum: retained.rawChecksum,
       text: "Order TEST-495",
+      receivedOn: expected.receivedOn,
       truncated: false,
     };
     await editAccepted(invalidQuote);
