@@ -416,6 +416,11 @@ describe("table write boundary", () => {
         `let verb = "DELETE FROM ";\nverb = "SELECT ";\ntx.execute(sql.raw(verb + '"${sqlName}"'));`,
         `let q = "DELETE FROM ";\nq = q + '"${sqlName}"';\ntx.execute(sql.raw(q));`,
         `let t = "Other";\nt = ${symbol};\ntx.execute(sql\`DELETE FROM \${sql.identifier(t)}\`);`,
+        `let q = "DELETE FROM ";\nq += '"${sqlName}"';\ntx.execute(sql.raw(q));`,
+        `tx.execute(sql\`DELETE FROM \${sql.identifier(c ? "Other" : "${sqlName}")}\`);`,
+        `const t = c ? '"${sqlName}"' : '"Other"';\ntx.execute(sql.raw("DELETE FROM " + t));`,
+        `const t = name ?? '"${sqlName}"';\ntx.execute(sql.raw("DELETE FROM " + t));`,
+        `repointEdge(tx, "vendor", c ? "Other.id" : "${sqlName}.${columns?.[0] ?? "purchaseId"}", ids);`,
       ])
         expect(writesIn(source)[0]?.tables).toEqual([sqlName]);
     });
@@ -490,6 +495,7 @@ describe("table write boundary", () => {
           `${helper}(tx, "${entityWrites!.entity}", row);`,
           `const run = ${helper};\nconst key = "${entityWrites!.entity}";\nrun(tx, key, row);`,
           `let key = "expense";\nkey = "${entityWrites!.entity}";\n${helper}(tx, key, row);`,
+          `${helper}(tx, c ? "expense" : "${entityWrites!.entity}", row);`,
         ])
           expect(writesIn(source)[0]?.tables).toEqual([sqlName]);
     });
@@ -551,6 +557,19 @@ describe("table write boundary", () => {
       `let t = purchase;\n${repeat("t = c ? t : t.table;")}\ntx.delete(t);`,
     ])
       expect(writesIn(source)[0]?.tables).toEqual(["Purchase"]);
+    const unwrap = Array.from(
+      { length: 24 },
+      (_, index) => `if (cur.f${index}) cur = cur.f${index};`,
+    ).join("\n");
+    const source = (first: string, use: string) =>
+      `tx.select().from(purchase);\nlet cur = ${first};\n${unwrap}\n${use}`;
+    for (const use of ["seen.delete(cur);", "log(`update ${cur}`);"])
+      expect(writesIn(source("payload", use))).toEqual([]);
+    expect(
+      writesIn(
+        "let t = { a: { b: purchase } };\nt = t.a;\nt = t.b;\ntx.delete(t);",
+      )[0]?.tables,
+    ).toEqual(["Purchase"]);
     expect(performance.now() - start).toBeLessThan(2000);
   });
 

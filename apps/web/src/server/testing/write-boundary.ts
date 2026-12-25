@@ -244,8 +244,27 @@ function readModule(file: string, source: string) {
     }
     if (node.type === "VariableDeclarator")
       bindPattern(node.id, scope, node.init);
-    if (node.type === "AssignmentExpression" && node.left.type === "Identifier")
-      assignments.push({ name: node.left.name, at: node, value: node.right });
+    if (
+      node.type === "AssignmentExpression" &&
+      node.left.type === "Identifier"
+    ) {
+      const { left, right, start, end } = node;
+      let value = right;
+      if (node.operator === "+=") {
+        // `q += x` builds the string `q + x`.
+        value = {
+          type: "BinaryExpression",
+          operator: "+",
+          left,
+          right,
+          start,
+          end,
+        };
+        strings.push({ node: value, ...site });
+        operands.add(right);
+      }
+      assignments.push({ name: left.name, at: node, value });
+    }
 
     const isFunction =
       node.type === "FunctionDeclaration" ||
@@ -335,11 +354,20 @@ function readModule(file: string, source: string) {
       : null;
   };
 
+  /** Both sides of a choice such as `a ? b : c` or `a ?? b`; else null. */
+  const choices = (expr: Node): [Node, Node] | null => {
+    if (expr.type === "ConditionalExpression")
+      return [expr.consequent, expr.alternate];
+    return expr.type === "LogicalExpression" ? [expr.left, expr.right] : null;
+  };
+
   /** Every string an expression could be. Use it to find writes. */
   const literals = (node: Node, followed = new Set<Binding>()): string[] => {
     const expr = bare(node);
     const own = ownText(expr);
     if (own !== null) return [own];
+    const either = choices(expr);
+    if (either) return either.flatMap((side) => literals(side, followed));
     return unfollowed(expr, followed).flatMap(({ value, path }) =>
       value && path.length === 0 ? literals(value, followed) : [],
     );
@@ -380,16 +408,13 @@ function readModule(file: string, source: string) {
     node: Node,
     path: Path = [],
     followed = new Map<Binding, Set<string>>(),
+    active = new Set<Binding>(),
   ): string[] => {
     const expr = bare(node);
-    // `x = x.next` lengthens the path each time round.
-    if (path.length > 8) return [];
     const go = (next: Node, nextPath = path) =>
-      tablesOf(next, nextPath, followed);
-    if (expr.type === "ConditionalExpression")
-      return [...go(expr.consequent), ...go(expr.alternate)];
-    if (expr.type === "LogicalExpression")
-      return [...go(expr.left), ...go(expr.right)];
+      tablesOf(next, nextPath, followed, active);
+    const either = choices(expr);
+    if (either) return either.flatMap((side) => go(side));
     if (expr.type === "MemberExpression")
       return go(expr.object, [memberKey(expr), ...path]);
     if (expr.type === "ArrayExpression" && path.length > 0)
@@ -425,9 +450,16 @@ function readModule(file: string, source: string) {
       const { value, path: inner, imported } = binding;
       const paths = followed.get(binding) ?? new Set();
       const key = JSON.stringify(path);
-      if (paths.has(key)) return [];
+      // Each `x = x.next` applies once per chain, and a name is followed along
+      // at most 64 paths, so many such lines cannot multiply without end.
+      if (active.has(binding) || paths.has(key) || paths.size >= 64) return [];
       followed.set(binding, paths.add(key));
-      if (value) return go(value, [...inner, ...path]);
+      if (value) {
+        active.add(binding);
+        const found = go(value, [...inner, ...path]);
+        active.delete(binding);
+        return found;
+      }
       if (!imported) return named("", [...inner, ...path]);
       const isSchema = /schema|tables/u.test(imported.source);
       return named(
@@ -513,6 +545,8 @@ function readModule(file: string, source: string) {
           return [[value.cooked ?? value.raw], ...(hole ? [render(hole)] : [])];
         }),
       );
+    const either = choices(expr);
+    if (either) return either.flatMap(render).slice(0, 64);
     if (expr.type === "TaggedTemplateExpression") return render(expr.quasi);
     if (expr.type === "BinaryExpression" && expr.operator === "+")
       return join([render(expr.left), render(expr.right)]);
