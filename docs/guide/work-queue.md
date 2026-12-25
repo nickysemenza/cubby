@@ -344,6 +344,8 @@ once when its own copy of the page is incomplete, shows a refund or a second ord
 second reader then extracts the order from that copy without seeing Pi's
 values. Both must agree on the order number, date, currency, total, items,
 charges and payment. Cubby books Pi's values or nothing, never a mix.
+One title may be longer than the other when only that one item fits both, and
+either may give no payment.
 A struck-out price or "You're saving" is no charge. For a weighed item the
 quantity is the final weight, not a count of pieces beside it. When a page folds
 its items away, Pi itemizes from the page's own item list, invoice or print
@@ -355,7 +357,8 @@ as does either of these on a charge whose tip was charged apart.
 The order then goes through ordinary settlement. It must match the Run's
 Purchase, and its total and each person's share must stay the same. Every
 card a reading names must stand on the page, and every card on the page must
-belong to the paying account. If the page prints no year or no paid amount, the recorded bank payment must
+belong to the paying account. If the page prints no year or no paid amount, or
+a reading gives no payment, a recorded bank payment of the whole total must
 supply it. A refusal saves nothing and returns the reason, with the field
 when the readings disagree.
 

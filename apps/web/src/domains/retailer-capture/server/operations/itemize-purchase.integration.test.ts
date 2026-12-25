@@ -1727,13 +1727,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       refused: disagree("orderId"),
       honest: ONE_MUG,
     },
-    "a name that goes on in the next line": {
-      page: receipt("Mug\nWarmer\n$20.00"),
-      reading: { lines: [read("Mug Warmer", 20)] },
-      wrong: { lines: [item("Mug", 20)] },
-      refused: disagree("lines"),
-      honest: { lines: [item("Mug Warmer", 20)] },
-    },
     "a name that both readings cut off": {
       page: receipt("Pine mug lid\n$20.00"),
       reading: { lines: [read("Pine mug", 20)] },

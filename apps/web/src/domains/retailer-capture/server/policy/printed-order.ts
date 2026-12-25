@@ -1110,43 +1110,6 @@ const besidePrice = (
 };
 
 /**
- * Whether the claim is whole lines at a mail's one item's price, and the other
- * reading only differs by a line. It gives just the last of the lines above, as
- * a plan without its app, or adds words of the line under the price's own, as a
- * plan's term. A second place that prints the shorter title can be another item.
- */
-const differsByLine = (
-  lines: readonly string[],
-  { title, amount }: BrowserExtractedOrder["lines"][number],
-  read: string,
-) => {
-  const own = tokens(title);
-  // Two spaces, so that a title right after itself counts twice.
-  const isOnce = (words: string, text: readonly string[]) =>
-    ` ${tokens(text.join(" ")).replaceAll(" ", "  ")} `.split(
-      ` ${words.replaceAll(" ", "  ")} `,
-    ).length === 2;
-  const priced = `${title} ${formatDecimal(amount ?? Number.NaN, 2)}`;
-  const under = lines.map(tokens).indexOf(tokens(priced)) + 1;
-  const below = lines[under] ?? "";
-  const added = read.slice(own.length + 1).split(" ");
-  for (const word of tokens(below).split(" "))
-    if (word === added[0]) added.shift();
-  return (
-    (isOnce(read, lines) &&
-      blocksAbove(lines, amount).some(
-        ({ block }) =>
-          block.slice(0, block.indexOf(read) + 1).join(" ") === own,
-      )) ||
-    (under > 0 &&
-      opens(own, read) &&
-      !added.length &&
-      !printedAmounts(below).size &&
-      isOnce(own, lines.toSpliced(under, 1)))
-  );
-};
-
-/**
  * Whether a mail's one item has its name above this title: a line, and under it
  * a shorter one that repeats its opening words. Any other line above can be a
  * heading or the store.
@@ -1184,43 +1147,83 @@ const sameCharge = (left: string, right: string) => {
   );
 };
 
+type Line = BrowserExtractedOrder["lines"][number];
+/** Whether a title has all words of another, in a row. */
+const holds = (short: string, long: string) =>
+  ` ${long} `.includes(` ${short} `);
+const areAlike = (left: Line, right: Line, fits: typeof opens) => {
+  const [short, long] = [tokens(left.title), tokens(right.title)].toSorted(
+    (a, b) => a.length - b.length,
+  );
+  return !!short && fits(short, long!);
+};
+
+/** A line's words without its amounts. */
+const nameOn = (line: string) => tokens(line.replace(MONEY, " "));
+/** The first of these four lines that prints an amount. */
+const priceFrom = (lines: readonly string[], at: number) =>
+  lines.slice(at, at + 4).find((line) => printedAmounts(line).size);
+
 /**
- * The other reading can stop before the end of an item's line. The claim must
- * be that whole line, right above its price or its count and price, and no
- * other item's line may start with the words read. They end at a printed bar,
- * as in "Oat Rings, 12 oz | 9g of Fiber". A mail can also print an option
- * after the name, "Garden Bowl LARGE No onion". Without a bar, a number in the
- * rest can be a count or another item's size.
+ * Whether a shorter claim opens the title read and is the whole name on the
+ * page: no line goes on after it, or it stands on a line of its own at the
+ * item's price. Else it is just a variant, or another item, as a "Pine mug" on
+ * a page with a "Pine mug lid".
  */
-const isNameOnLine = (
+const isWholeName = (
   lines: readonly string[],
-  { title, quantity, amount }: BrowserExtractedOrder["lines"][number],
+  { title, amount }: Line,
   read: string,
-  mailed: boolean,
+) =>
+  opens(tokens(title), read) &&
+  (lines.every(
+    (line) =>
+      !opens(tokens(title), tokens(line)) || endsLine([line], words(title)),
+  ) ||
+    lines.some((line, at) => {
+      const price = priceFrom(lines, at) ?? "";
+      return (
+        nameOn(line) === tokens(title) &&
+        printedAmounts(price).has(toCents(amount ?? Number.NaN)) &&
+        (price === line || !nameOn(price))
+      );
+    }));
+
+/**
+ * Whether a longer claim is printed around each line that starts with the
+ * title read, and over several lines only at the item's price. Else its other
+ * words can be another item's. A line right above one that starts the same
+ * only repeats the name.
+ */
+const isPrintedAround = (
+  lines: readonly string[],
+  { title, amount }: Line,
+  read: string,
 ) => {
   const claimed = tokens(title);
-  const count = `${quantity ?? 1}`;
-  // A table repeats the line with its count and price.
-  const isOwn = (line: string) =>
-    tokens(line) === claimed ||
-    (tokens(line).startsWith(`${claimed} ${count} `) &&
-      !/\p{L}/u.test(tokens(line).slice(claimed.length)) &&
-      printedAmounts(line).has(toCents(amount ?? Number.NaN)));
+  const names = lines.map(nameOn);
+  const join = (from: number, to: number) =>
+    names.slice(from, to).filter(Boolean).join(" ");
+  const starts = (words: string, at: number) =>
+    !!names[at] && opens(words, join(at, at + 4));
+  const claims = names.flatMap((name, at) => {
+    const price = priceFrom(lines, at);
+    return starts(claimed, at) &&
+      (opens(claimed, name) ||
+        !price ||
+        printedAmounts(price).has(toCents(amount ?? Number.NaN)))
+      ? [at]
+      : [];
+  });
+  const reads = names.flatMap((_, at) =>
+    starts(read, at) && !starts(read, at + 1) ? [at] : [],
+  );
   return (
-    read !== "" &&
-    opens(read, claimed) &&
-    lines.every((line) => isOwn(line) || !opens(read, tokens(line))) &&
-    blocksAbove(lines, amount).some(
-      ({ line, first, block: [, ...between] }) =>
-        first === claimed &&
-        between.every((row) => row === count) &&
-        (line
-          .split("|")
-          .some(
-            (_, at, parts) =>
-              at > 0 && tokens(parts.slice(0, at).join("|")) === read,
-          ) ||
-          (mailed && !/\d/u.test(claimed.slice(read.length)))),
+    reads.length > 0 &&
+    reads.every((at) =>
+      claims.some(
+        (start) => start <= at && join(start, at).length < claimed.length,
+      ),
     )
   );
 };
@@ -1251,13 +1254,17 @@ export const readingsGiveCard = (
       }),
   );
 
-/** Refuse unless both readings are one order, paid with a card on the page. */
+/**
+ * Refuse unless both readings are one order, paid with a card on the page.
+ * Returns whether one of them gives no payment, which only a recorded one of
+ * the whole total can stand for.
+ */
 export function checkReadingsAgree(
   claimed: BrowserExtractedOrder,
   read: BrowserExtractedOrder,
   { lines, cardEndings }: PageFacts,
   mailed = false,
-) {
+): boolean {
   const lone = mailed && claimed.lines.length === 1;
   const agree = (
     field: ItemizationField,
@@ -1286,23 +1293,33 @@ export function checkReadingsAgree(
   );
   const unit = (value: string | null) => value?.trim().toLowerCase() || null;
   // An unprinted count is one. An unprinted weight is unknown.
-  const count = (line: BrowserExtractedOrder["lines"][number]) =>
-    line.quantity ?? (unit(line.unit) ? null : 1);
-  type Line = BrowserExtractedOrder["lines"][number];
+  const count = (line: Line) => line.quantity ?? (unit(line.unit) ? null : 1);
+  const isSame = (left: Line, right: Line) =>
+    sameTitle(lines, left.title, right.title) ||
+    (lone &&
+      sameBlock(lines, [left.title, right.title].map(tokens), left.amount) !==
+        undefined);
+  const unpaired = (own: readonly Line[], others: readonly Line[]) =>
+    own.filter((line) => !others.some((other) => isSame(line, other)));
+  const ownTitles = unpaired(claimed.lines, read.lines);
+  const readTitles = unpaired(read.lines, claimed.lines);
+  // One title may be longer than the other. With a second one like it on either
+  // side, two items could swap prices.
+  const differsInLength = (own: Line, line: Line) =>
+    [opens, holds].some(
+      (fits) =>
+        areAlike(own, line, fits) &&
+        ownTitles.filter((other) => areAlike(other, line, fits)).length === 1 &&
+        readTitles.filter((other) => areAlike(own, other, fits)).length === 1,
+    ) &&
+    (tokens(own.title).length < tokens(line.title).length
+      ? isWholeName(lines, own, tokens(line.title))
+      : isPrintedAround(lines, own, tokens(line.title)));
   // In the order a refusal names them. The title alone finds the other line.
   const parts: [string, (left: Line, right: Line) => boolean][] = [
     [
       "title",
-      (left, right) =>
-        sameTitle(lines, left.title, right.title) ||
-        (lone &&
-          sameBlock(
-            lines,
-            [left.title, right.title].map(tokens),
-            left.amount,
-          ) !== undefined) ||
-        (lone && differsByLine(lines, left, tokens(right.title))) ||
-        isNameOnLine(lines, left, tokens(right.title), mailed),
+      (left, right) => isSame(left, right) || differsInLength(left, right),
     ],
     ["count", (left, right) => count(left) === count(right)],
     ["unit", (left, right) => unit(left.unit) === unit(right.unit)],
@@ -1342,20 +1359,23 @@ export function checkReadingsAgree(
     ),
   );
   const tender = (value: string) => (value === "wallet" ? "card" : value);
+  const isOneSided = !claimed.payments.length || !read.payments.length;
   agree(
     "payments",
-    claimed.payments.length > 0 &&
-      sameEntries(
-        claimed.payments,
-        read.payments,
-        (left, right) =>
-          tender(left.tender) === tender(right.tender) &&
-          cents(left.amount, right.amount) &&
-          left.cardLastFour === right.cardLastFour &&
-          new Set([...endingsOf(left), ...endingsOf(right)]).size <= 1,
-      ),
+    isOneSided
+      ? claimed.payments.length + read.payments.length <= 1
+      : sameEntries(
+          claimed.payments,
+          read.payments,
+          (left, right) =>
+            tender(left.tender) === tender(right.tender) &&
+            cents(left.amount, right.amount) &&
+            left.cardLastFour === right.cardLastFour &&
+            new Set([...endingsOf(left), ...endingsOf(right)]).size <= 1,
+        ),
   );
   for (const payment of [...claimed.payments, ...read.payments])
     if (endingsOf(payment).some((ending) => !cardEndings.includes(ending)))
       missing("payments", "the stated card's last digits");
+  return isOneSided;
 }
