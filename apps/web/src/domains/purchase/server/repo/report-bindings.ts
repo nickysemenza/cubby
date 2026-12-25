@@ -4,6 +4,7 @@ import { purchaseFinancialSettlementReport } from "~/domains/purchase/server/rep
 import { purchaseOperatorReport } from "~/domains/purchase/server/repo/report-purchase-operator";
 import { purchaseProjectAllocationReport } from "~/domains/purchase/server/repo/report-purchase-project-allocation";
 import { purchaseReconciliationReport } from "~/domains/purchase/server/repo/report-purchase-reconciliation";
+import { heldPageNote } from "~/domains/retailer-capture/server/repo/held-page-note";
 import { listRuns } from "~/domains/run/server/repo/run-target";
 import {
   reportBuilder,
@@ -35,11 +36,17 @@ export const reportBindings = {
       ),
     };
   }),
-  "purchase.reconciliation": reportDependency(async (execution) => ({
-    blocks: purchaseReconciliationReport(
-      (await execution.read(purchaseFinance)).reconciliation!,
-    ),
-  })),
+  "purchase.reconciliation": reportDependency(async (execution) => {
+    const { db, viewer } = execution.request;
+    const id = await execution.read(purchaseId);
+    const { reconciliation, settlement } =
+      await execution.read(purchaseFinance);
+    const isPaid = settlement!.financialReconciliation.expectedRemainder === 0;
+    const text = await heldPageNote(db, (await viewer())?.id, id, isPaid);
+    const blocks = purchaseReconciliationReport(reconciliation!);
+    if (text) blocks.unshift({ kind: "note", text });
+    return { blocks };
+  }),
   "purchase.project-allocation": reportDependency(async (execution) => ({
     blocks: await purchaseProjectAllocationReport(
       execution.request.db,

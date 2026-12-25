@@ -49,6 +49,7 @@ import {
 } from "../policy/ai-receipt-extraction";
 import { ClipRefusal } from "../policy/clip-refusal";
 import { registrableDomain, sameStoreOrigin } from "../policy/domain-scope";
+import { heldSentence } from "../policy/held-sentence";
 import {
   canFirstVisitEnrich,
   decidePreReadOrderRoute,
@@ -566,10 +567,23 @@ type ClipBody = Omit<
 > &
   Partial<Pick<BrowserClipOut, "deduped" | "enrichment">>;
 
-const orderPreview = (order: BrowserExtractedOrder | null) => ({
-  summary: order
-    ? `${order.merchantName ?? "Order"}${order.orderId ? ` #${order.orderId}` : ""}${order.total !== null ? ` · ${formatCurrency(order.total, 2, { fixedCents: true })}` : ""}`
-    : "No order could be read from this page.",
+const orderPreview = (
+  order: BrowserExtractedOrder | null,
+  held: readonly string[],
+  known: ClipPurchase | null = null,
+) => ({
+  summary: [
+    order &&
+      `${order.merchantName ?? "Order"}${order.orderId ? ` #${order.orderId}` : ""}${order.total !== null ? ` · ${formatCurrency(order.total, 2, { fixedCents: true })}` : ""}`,
+    held.length &&
+      heldSentence([
+        ...held,
+        ...(order?.payments ?? []).map(({ tender }) => tender),
+        known?.state.stage === "settled" ? "recorded" : "",
+      ]),
+  ]
+    .filter(Boolean)
+    .join(". "),
   lines:
     order?.lines.map((line) => ({
       title: line.title,
@@ -811,7 +825,7 @@ const heldBody = (
 ): ClipBody => ({
   stage: "needs_review",
   entity: null,
-  preview: orderPreview(extracted),
+  preview: orderPreview(extracted, reasons),
   attachedMedia: [],
   reviewReasons: reasons,
 });
@@ -1600,7 +1614,7 @@ async function clipOrder(
     entity: outcome.purchaseShortcode
       ? purchaseEntity(outcome.purchaseShortcode, extracted.merchantName)
       : null,
-    preview: orderPreview(extracted),
+    preview: orderPreview(extracted, outcome.reviewReasons, existing),
     attachedMedia,
     reviewReasons: outcome.reviewReasons,
     enrichment,

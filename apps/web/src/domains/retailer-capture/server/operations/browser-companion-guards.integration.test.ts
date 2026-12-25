@@ -12,6 +12,7 @@ import {
   type PurchaseId,
   type UserId,
 } from "@cubby/schemas/identifiers";
+import { withoutBrowserReviewHold } from "@cubby/schemas/purchase-import";
 import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
 import { testUserId } from "@cubby/schemas/testing";
 import { moneyToMinor } from "@cubby/schemas/values/money";
@@ -76,6 +77,7 @@ import { decision } from "~/server/db/tables/field-provenance";
 import { image } from "~/server/generated/entity-table-definitions.gen";
 import { ingredient } from "~/server/generated/identity-storage-tables.gen";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
+import { buildEntityReport } from "~/server/generic/entity-report/repo";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { verifyR2Grant } from "~/server/http/r2-grants";
@@ -1247,7 +1249,7 @@ describe("Browser Companion guards", () => {
         (await a.post(t.endpoint.context, "/api/capture/context", body))
           .body as BrowserContextOut;
       return {
-        db,
+        ...t,
         saved: saved!,
         reviewReasons,
         holds,
@@ -1376,6 +1378,53 @@ describe("Browser Companion guards", () => {
         stage: "needs_review",
         reviewReasons: ["existing_browser_hold"],
       });
+    });
+
+    it("says on the purchase why its page is held, to that member only", async () => {
+      const t = await holdComplete("SYN-1327");
+      const { db } = t;
+      const q = repositoryQueries(db);
+      const note = async (partyId: string) => {
+        const { blocks } = await buildEntityReport(
+          db,
+          {
+            slot: "purchase.reconciliation",
+            scope: { kind: "record", id: t.saved.shortcode },
+          },
+          async () => fromPartial({ id: partyId }),
+          t.actor,
+        );
+        const [first] = blocks;
+        return first?.kind === "note" ? first.text : null;
+      };
+      const [hold] = await t.holds();
+      const because = (change: (hold: Hold) => object) =>
+        q
+          .update(sourceOrderObservation)
+          .set({ extraction: change(hold!) as Hold["extraction"] })
+          .where(eq(sourceOrderObservation.id, hold!.id));
+      const own = t.first.party.id;
+      expect(await note(own)).toMatch(/there is nothing to do/u);
+      expect(await note(t.second.party.id)).toBeNull();
+      await because(detail("ambiguous_tender, refund_present"));
+      expect(await note(own)).toMatch(/mentions a refund/u);
+      // What the purchase lacks is no longer "nothing to do".
+      await because((held) => held.extraction);
+      await q
+        .update(expense)
+        .set({ cost: 2200n })
+        .where(eq(expense.purchaseId, t.saved.id));
+      expect(await note(own)).toMatch(/couldn't confirm how/u);
+      await because(
+        candidate({
+          payments: [{ ...paid, tender: "stored_value", amount: 23 }],
+        }),
+      );
+      expect(await note(own)).toMatch(/with a gift card or points/u);
+      expect(await t.holds()).toHaveLength(1);
+      expect((await t.save()).preview.summary).toMatch(/wasn't sure about/u);
+      await because((held) => withoutBrowserReviewHold(held.extraction));
+      expect(await note(own)).toBeNull();
     });
 
     it("stays held while the purchase states another total", async () => {

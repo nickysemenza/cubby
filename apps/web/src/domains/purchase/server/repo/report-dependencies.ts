@@ -10,7 +10,8 @@ export const purchaseFinance = reportDependency(async (execution) => {
   const id = await execution.read(purchaseId);
   const reconciliation = slots.includes("purchase.reconciliation");
   const allocation = slots.includes("purchase.project-allocation");
-  const settlement = slots.includes("purchase.financial-settlement");
+  const settlement =
+    reconciliation || slots.includes("purchase.financial-settlement");
   const projection = [
     ...(reconciliation
       ? [

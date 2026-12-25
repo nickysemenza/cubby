@@ -218,6 +218,9 @@ describe("order clips", () => {
       entity: null,
       reviewReasons: ["uncorroborated"],
     });
+    expect(out.preview.summary).toMatch(
+      /\. Cubby couldn't confirm how this order was paid\. .*ask an agent\.$/u,
+    );
   });
 
   it.each([
