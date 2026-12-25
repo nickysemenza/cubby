@@ -175,6 +175,7 @@ export const ICONS = {
   insights: { iconify: "ph:lightbulb", sfSymbol: "lightbulb" },
   cashFlow: { iconify: "ph:chart-line", sfSymbol: "chart.xyaxis.line" },
   contributions: { iconify: "ph:hand-coins", sfSymbol: "person.2.circle" },
+  points: { iconify: "ph:medal" },
   rules: { iconify: "ph:scales", sfSymbol: "scalemass" },
   pipelines: { iconify: "ph:flow-arrow", sfSymbol: "arrow.triangle.branch" },
   infrastructure: { iconify: "ph:cpu", sfSymbol: "server.rack" },
