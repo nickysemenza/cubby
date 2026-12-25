@@ -833,6 +833,8 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
       path: derivedPathSchema.optional(),
       paths: z.array(derivedPathSchema).min(1).optional(),
       targetWhere: derivedTargetWhereSchema.optional(),
+      /** The compute adapter's `peers` narrows `targetWhere` to what a write reaches. */
+      peers: z.literal(true).optional(),
       capture: z.literal(false).optional(),
       selection: z
         .strictObject({

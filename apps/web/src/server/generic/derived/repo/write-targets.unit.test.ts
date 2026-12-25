@@ -114,6 +114,22 @@ describe("stored derived inputs", () => {
   });
 });
 
+describe("peers inputs", () => {
+  it("share one targetWhere per declaration, since one lookup serves them all", () => {
+    const declared = entityStoredDerivedDeclarations().flatMap((entry) => {
+      const peers = entry.inputs.filter((input) => input.peers);
+      return peers.length
+        ? [new Set(peers.map((input) => JSON.stringify(input.targetWhere)))]
+        : [];
+    });
+    expect(declared).toHaveLength(1);
+    for (const targets of declared) {
+      expect(targets.size).toBe(1);
+      expect(targets).not.toContain(undefined);
+    }
+  });
+});
+
 describe("writtenInputs", () => {
   const observation = {
     table: "ShipmentObservation",

@@ -41,6 +41,7 @@ const storedInput = z.strictObject({
     ])
     .optional(),
   targetWhere: z.record(z.string(), z.string().nullable()).optional(),
+  peers: z.literal(true).optional(),
   selection: z
     .strictObject({
       key: z.string(),

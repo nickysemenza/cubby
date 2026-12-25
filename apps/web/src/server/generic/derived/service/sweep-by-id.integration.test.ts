@@ -627,7 +627,8 @@ describe("derived sweeps by ID", () => {
       rebuildDeclarations().find((entry) => entry.target === "expense.shares")!;
     const reach = async (writes: readonly DerivedWrite[]) =>
       [
-        ...((await resolveReach(ctx.db, shares(), { writes }, 100)).ids ?? []),
+        ...((await resolveReach(ctx.db, {}, shares(), { writes }, 100)).ids ??
+          []),
       ].sort();
     const line = async (name: string) => {
       const item = await insertFieldsFixture(ctx.db, "product", {

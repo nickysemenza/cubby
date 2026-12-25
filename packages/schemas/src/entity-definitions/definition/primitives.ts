@@ -29,6 +29,11 @@ export type DerivedStoredInput = {
   json?: { array?: string[]; key: string } | { elements: true };
   /** Fixed target rows selected during deferred fanout, never inside the source save. */
   targetWhere?: Record<string, string | null>;
+  /**
+   * The compute adapter's `peers` lists which `targetWhere` rows a write
+   * reaches, where no column path can; all of them when it cannot tell.
+   */
+  peers?: true;
   /** Canonical discovery plus references in this target's retained publication. */
   selection?: {
     key: string;

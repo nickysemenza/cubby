@@ -197,6 +197,7 @@ export async function drainDerivedWrites(
           continue;
         const { ids } = await resolveReach(
           db,
+          computes,
           declaration,
           { writes },
           SWEEP_ID_LIMIT,

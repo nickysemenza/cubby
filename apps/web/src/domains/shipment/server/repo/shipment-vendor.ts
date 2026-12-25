@@ -13,6 +13,7 @@ import { sql, type SQL } from "drizzle-orm";
 
 import { acceptedOrderPurchasesSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { carrierFamilyName } from "~/domains/shipment/server/repo/carrier-recognition";
+import { shipmentSellerPeers } from "~/domains/shipment/server/repo/shipment-seller-peers";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { DERIVED_BROAD_ENTITY_ID } from "~/server/db/derived-write-schema";
 import { unwrapDb } from "~/server/db/helpers/core";
@@ -68,25 +69,16 @@ const vendorTokens = (vAlias: string) =>
 const relayHaystack = (searchText: SQL, subject: SQL) =>
   sql`(${searchText} || ' ' || upper(regexp_replace(coalesce(${subject}, ''), '\\s', '', 'g')))`;
 
-/**
- * Captures whose live observations all cite one tracking number, plus any
- * aggregate `columns`. `captures` narrows which captures are grouped; the
- * tracking count always spans every Shipment those captures touch.
- */
-const singleTrackingCapturesSql = ({
-  columns = sql``,
-  captures,
-}: { columns?: SQL; captures?: SQL } = {}) => sql`
-  SELECT oc2."captureId" AS capture_id${columns}
+/** Captures whose live observations all cite one tracking number. */
+const singleTrackingCapturesCte = sql`
+  SELECT oc2."captureId" AS capture_id
   FROM "ShipmentObservationCapture" oc2
   JOIN "ShipmentObservation" o2
     ON o2.id = oc2."observationId" AND o2."supersededById" IS NULL
   JOIN "Shipment" s2 ON s2.id = o2."shipmentId"
-  ${captures ? sql`WHERE oc2."captureId" IN (${captures})` : sql``}
   GROUP BY oc2."captureId"
   HAVING count(DISTINCT s2."trackingNumber") = 1
 `;
-const singleTrackingCapturesCte = singleTrackingCapturesSql();
 
 const singleTrackingCapturesMapSql = sql`coalesce(
   (SELECT jsonb_object_agg(capture_id::text, true) FROM (${singleTrackingCapturesCte}) stc),
@@ -784,19 +776,14 @@ function learnedRuleCtesSql({
   `;
 }
 
+/**
+ * Every hop reads its rows by one `= ANY(ARRAY(...))` lookup, not one probe per
+ * joined row: a batch's captures share observations, Shipments and senders.
+ */
 function shipmentSellerCtesSql(shipmentIds?: readonly string[]): SQL {
   const scopeFilter = shipmentIds
     ? sql`AND s.id = ANY(${uuidArrayParam(shipmentIds)})`
     : sql``;
-  const batchSingleTrackingCaptures = singleTrackingCapturesSql({
-    captures: sql`
-      SELECT oc."captureId"
-      FROM scoped s
-      JOIN "ShipmentObservation" o ON o."shipmentId" = s.id AND o."supersededById" IS NULL
-      JOIN "ShipmentObservationCapture" oc ON oc."observationId" = o.id
-      WHERE s."purchaseId" IS NULL AND s.purpose = ${SHIPMENT_INCOMING_PURPOSE_SQL}
-    `,
-  });
   return sql`
     WITH scoped AS MATERIALIZED (
       SELECT s.id, s."purchaseId", s.purpose, s."carrierId", s."trackingNumber", s."orderId"
@@ -804,8 +791,56 @@ function shipmentSellerCtesSql(shipmentIds?: readonly string[]): SQL {
       WHERE ${notDeleted("s")}
         ${scopeFilter}
     ),
+    batch_observations AS MATERIALIZED (
+      SELECT o.id AS observation_id, o."shipmentId" AS shipment_id
+      FROM "ShipmentObservation" o
+      WHERE o."supersededById" IS NULL
+        AND o."shipmentId" = ANY(ARRAY(
+          SELECT s.id FROM scoped s
+          WHERE s."purchaseId" IS NULL AND s.purpose = ${SHIPMENT_INCOMING_PURPOSE_SQL}
+        ))
+    ),
+    batch_links AS MATERIALIZED (
+      SELECT DISTINCT bo.shipment_id, oc."captureId" AS capture_id
+      FROM "ShipmentObservationCapture" oc
+      JOIN batch_observations bo ON bo.observation_id = oc."observationId"
+      WHERE oc."observationId" = ANY(ARRAY(SELECT observation_id FROM batch_observations))
+    ),
+    -- Every live observation on those captures, whichever Shipment holds it.
+    capture_links AS MATERIALIZED (
+      SELECT oc."captureId" AS capture_id, oc."observationId" AS observation_id
+      FROM "ShipmentObservationCapture" oc
+      WHERE oc."captureId" = ANY(ARRAY(SELECT capture_id FROM batch_links))
+    ),
+    capture_observations AS MATERIALIZED (
+      SELECT o.id AS observation_id, o."shipmentId" AS shipment_id
+      FROM "ShipmentObservation" o
+      WHERE o."supersededById" IS NULL
+        AND o.id = ANY(ARRAY(SELECT observation_id FROM capture_links))
+    ),
+    capture_shipments AS MATERIALIZED (
+      SELECT s2.id, s2."trackingNumber"
+      FROM "Shipment" s2
+      WHERE s2.id = ANY(ARRAY(SELECT shipment_id FROM capture_observations))
+    ),
     batch_single_tracking_captures AS MATERIALIZED (
-      ${batchSingleTrackingCaptures}
+      SELECT cl.capture_id
+      FROM capture_links cl
+      JOIN capture_observations co ON co.observation_id = cl.observation_id
+      JOIN capture_shipments s2 ON s2.id = co.shipment_id
+      GROUP BY cl.capture_id
+      HAVING count(DISTINCT s2."trackingNumber") = 1
+    ),
+    batch_sources AS MATERIALIZED (
+      SELECT c.id, c.checksum, c."searchText", c.source, c."emailId", c."shopOrderId"
+      FROM "ShipmentSourceCapture" c
+      WHERE c.id = ANY(ARRAY(SELECT capture_id FROM batch_links))
+    ),
+    batch_emails AS MATERIALIZED (
+      SELECT e.id, e.checksum, e.subject, e.sender, e."ledgerPartyId", e."mailKeysChecksum", e."orderKeys"
+      FROM "Email" e
+      WHERE ${notDeleted("e")}
+        AND e.id = ANY(ARRAY(SELECT "emailId" FROM batch_sources))
     ),
     batch_captures AS MATERIALIZED (
       SELECT
@@ -861,15 +896,17 @@ function shipmentSellerCtesSql(shipmentIds?: readonly string[]): SQL {
             searchText: sql`c."searchText"`,
           })}
         ) AS is_relay_eligible_base
-      FROM scoped s
-      JOIN "ShipmentObservation" o ON o."shipmentId" = s.id AND o."supersededById" IS NULL
-      JOIN "ShipmentObservationCapture" oc ON oc."observationId" = o.id
-      JOIN "ShipmentSourceCapture" c ON c.id = oc."captureId"
+      FROM batch_links bl
+      JOIN scoped s ON s.id = bl.shipment_id
+      JOIN batch_sources c ON c.id = bl.capture_id
       LEFT JOIN batch_single_tracking_captures stc ON stc.capture_id = c.id
       LEFT JOIN "ShopOrder" so ON so.id = c."shopOrderId" AND ${notDeleted("so")}
-      LEFT JOIN "Email" e ON e.id = c."emailId" AND ${notDeleted("e")}
-      WHERE s."purchaseId" IS NULL
-        AND s.purpose = ${SHIPMENT_INCOMING_PURPOSE_SQL}
+      LEFT JOIN batch_emails e ON e.id = c."emailId"
+    ),
+    carriers AS MATERIALIZED (
+      SELECT DISTINCT sh."carrierId" AS vendor_id
+      FROM "Shipment" sh
+      WHERE sh."carrierId" IS NOT NULL AND ${notDeleted("sh")}
     ),
     batch_receipts AS MATERIALIZED (
       SELECT DISTINCT
@@ -933,9 +970,14 @@ function shipmentSellerCtesSql(shipmentIds?: readonly string[]): SQL {
           coalesce(v."orderEmailSenderPolicies"->>u.address, ${SENDER_POLICY_CONFIRMED_SQL})
             IN (${SENDER_POLICY_CONFIRMED_SQL}, ${SENDER_POLICY_LEARNED_SQL})
         )
-        AND NOT bool_or(EXISTS (
-          SELECT 1 FROM "Shipment" sh WHERE sh."carrierId" = v.id AND ${notDeleted("sh")}
-        ))
+        AND NOT bool_or(v.id IN (SELECT vendor_id FROM carriers))
+    ),
+    -- Read from the index alone, so a sender's other mail costs no lookup below.
+    observed_emails AS MATERIALIZED (
+      SELECT DISTINCT obs."emailId" AS email_id
+      FROM "SourceOrderObservation" obs
+      WHERE EXISTS (SELECT 1 FROM vendor_senders)
+        AND obs."emailId" IS NOT NULL
     ),
     vendor_sender_emails AS MATERIALIZED (
       SELECT
@@ -947,6 +989,7 @@ function shipmentSellerCtesSql(shipmentIds?: readonly string[]): SQL {
       WHERE EXISTS (SELECT 1 FROM vendor_senders)
         AND ${notDeleted("m")}
         AND ${senderAddressSql(sql`m.sender`)} = ANY(ARRAY(SELECT address FROM vendor_senders))
+        AND m.id IN (SELECT email_id FROM observed_emails)
     ),
     vendor_sender_obs AS MATERIALIZED (
       SELECT
@@ -963,40 +1006,48 @@ function shipmentSellerCtesSql(shipmentIds?: readonly string[]): SQL {
       WHERE EXISTS (SELECT 1 FROM vendor_sender_emails)
         AND obs."emailId" = ANY(ARRAY(SELECT id FROM vendor_sender_emails))
     ),
+    proof_bindings AS MATERIALIZED (
+      SELECT obs.sender, obs."ledgerPartyId", obs."purchaseId" AS purchase_id
+      FROM vendor_sender_obs obs
+      WHERE obs."purchaseId" IS NOT NULL
+      UNION
+      SELECT obs.sender, obs."ledgerPartyId", (reimport.value->>'purchaseId')::uuid
+      FROM "Decision" reimport
+      JOIN vendor_sender_obs obs ON obs.id::text = reimport.value->>'observationId'
+      WHERE reimport.channel = ${DECISION_CHANNEL_ASSIGNMENT_SQL}
+        AND reimport.field = ${DECISION_FIELD_REIMPORT_PURCHASE_SQL}
+        AND reimport.kind = ${DECISION_KIND_SET_SQL}
+        AND reimport.value->>'observationId' = ANY(ARRAY(SELECT id::text FROM vendor_sender_obs))
+    ),
+    proof_owners AS MATERIALIZED (
+      SELECT o.id, o."mergedIntoId"
+      FROM "Entity" o
+      WHERE o."mergedIntoId" IS NOT NULL
+        AND o.id = ANY(ARRAY(SELECT purchase_id FROM proof_bindings))
+    ),
+    bound_proof AS MATERIALIZED (
+      SELECT DISTINCT b.sender, b."ledgerPartyId",
+        coalesce(owner."mergedIntoId", b.purchase_id) AS purchase_id
+      FROM proof_bindings b
+      LEFT JOIN proof_owners owner ON owner.id = b.purchase_id
+    ),
+    proof_purchases AS MATERIALIZED (
+      SELECT p.id, p."vendorId", p."vendorAccountId"
+      FROM "Purchase" p
+      WHERE ${notDeleted("p")}
+        AND p.id = ANY(ARRAY(SELECT purchase_id FROM bound_proof))
+    ),
+    proof_accounts AS MATERIALIZED (
+      SELECT a.id, a."ledgerPartyId"
+      FROM "VendorAccount" a
+      WHERE ${notDeleted("a")}
+        AND a.id = ANY(ARRAY(SELECT "vendorAccountId" FROM proof_purchases))
+    ),
     vendor_sender_proof AS MATERIALIZED (
-      SELECT DISTINCT
-        src.sender,
-        p."vendorId"
-      FROM (
-        SELECT
-          obs.sender,
-          obs."ledgerPartyId",
-          coalesce(owner."mergedIntoId", obs."purchaseId") AS bound_purchase_id
-        FROM vendor_sender_obs obs
-        LEFT JOIN LATERAL (
-          SELECT o."mergedIntoId" FROM "Entity" o WHERE o.id = obs."purchaseId"
-        ) owner ON true
-        UNION ALL
-        SELECT
-          obs.sender,
-          obs."ledgerPartyId",
-          coalesce(owner."mergedIntoId", (reimport.value->>'purchaseId')::uuid) AS bound_purchase_id
-        FROM vendor_sender_obs obs
-        JOIN "Decision" reimport
-          ON reimport.channel = ${DECISION_CHANNEL_ASSIGNMENT_SQL}
-          AND reimport.field = ${DECISION_FIELD_REIMPORT_PURCHASE_SQL}
-          AND reimport.kind = ${DECISION_KIND_SET_SQL}
-          AND reimport.value->>'observationId' = obs.id::text
-        LEFT JOIN LATERAL (
-          SELECT o."mergedIntoId" FROM "Entity" o WHERE o.id = (reimport.value->>'purchaseId')::uuid
-        ) owner ON true
-      ) src
-      JOIN LATERAL (
-        SELECT p_in."vendorId", p_in."vendorAccountId"
-        FROM "Purchase" p_in
-        WHERE p_in.id = src.bound_purchase_id AND ${notDeleted("p_in")}
-      ) p ON true
-      LEFT JOIN "VendorAccount" a ON a.id = p."vendorAccountId" AND ${notDeleted("a")}
+      SELECT DISTINCT src.sender, p."vendorId"
+      FROM bound_proof src
+      JOIN proof_purchases p ON p.id = src.purchase_id
+      LEFT JOIN proof_accounts a ON a.id = p."vendorAccountId"
       WHERE a."ledgerPartyId" IS NULL OR a."ledgerPartyId" = src."ledgerPartyId"
     ),
     order_senders AS MATERIALIZED (
@@ -1019,9 +1070,7 @@ function shipmentSellerCtesSql(shipmentIds?: readonly string[]): SQL {
         AND ${urlHost(sql`v.website`)} IN (SELECT host FROM needed_tracking_hosts)
       GROUP BY 1
       HAVING count(DISTINCT v.id) = 1
-        AND NOT bool_or(EXISTS (
-          SELECT 1 FROM "Shipment" sh WHERE sh."carrierId" = v.id AND ${notDeleted("sh")}
-        ))
+        AND NOT bool_or(v.id IN (SELECT vendor_id FROM carriers))
     ),
     needed_relay_senders AS MATERIALIZED (
       SELECT DISTINCT bc.mail_sender AS sender
@@ -1078,16 +1127,11 @@ function shipmentSellerCtesSql(shipmentIds?: readonly string[]): SQL {
     })},
     carrier_tokens AS MATERIALIZED (
       SELECT DISTINCT tok.token
-      FROM (
-        SELECT DISTINCT sh."carrierId" AS vendor_id
-        FROM "Shipment" sh
-        WHERE EXISTS (SELECT 1 FROM relay_sellers)
-          AND sh."carrierId" IS NOT NULL
-          AND ${notDeleted("sh")}
-      ) carriers
+      FROM carriers
       JOIN "Vendor" v ON v.id = carriers.vendor_id AND ${notDeleted("v")}
       CROSS JOIN LATERAL unnest(${vendorTokens("v")}) AS tok(token)
-      WHERE tok.token IS NOT NULL
+      WHERE EXISTS (SELECT 1 FROM relay_sellers)
+        AND tok.token IS NOT NULL
         AND length(tok.token) >= 3
     ),
     incoming_candidates AS (
@@ -1225,8 +1269,10 @@ export async function refreshShipmentSellers(
 }
 
 export const shipmentSellerSink = derivedSink({
-  preparationBatchSize: 200,
+  // The largest page: a batch's cost follows its senders more than its Shipments.
+  preparationBatchSize: 250,
   prepare: async (_db, ids) => ids,
+  peers: shipmentSellerPeers,
   publish: async (tx, ids) => {
     await refreshShipmentSellers(tx, ids);
   },
