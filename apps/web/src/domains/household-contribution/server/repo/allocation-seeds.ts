@@ -90,18 +90,13 @@ export type ExpenseAllocationScope = {
 const scopeCondition = (
   scope: ExpenseAllocationScope,
   includeUnpriced: boolean,
+  usesTargetCte: boolean,
 ): SQL =>
   and(
     notDeleted(expense),
-    scope.expenseIdsSql
-      ? scope.expandPurchaseSiblings
-        ? sql`(${expense.id} IN (${scope.expenseIdsSql}) OR ${expense.purchaseId} IN (SELECT DISTINCT target."purchaseId" FROM "Expense" target WHERE target.id IN (${scope.expenseIdsSql}) AND target."purchaseId" IS NOT NULL))`
-        : sql`${expense.id} IN (${scope.expenseIdsSql})`
-      : scope.expenseIds
-        ? scope.expandPurchaseSiblings
-          ? sql`(${expense.id} = ANY(${uuidArrayParam(scope.expenseIds)}) OR ${expense.purchaseId} IN (SELECT DISTINCT target."purchaseId" FROM "Expense" target WHERE target.id = ANY(${uuidArrayParam(scope.expenseIds)}) AND target."purchaseId" IS NOT NULL))`
-          : sql`${expense.id} = ANY(${uuidArrayParam(scope.expenseIds)})`
-        : undefined,
+    !usesTargetCte && scope.expenseIds
+      ? sql`${expense.id} = ANY(${uuidArrayParam(scope.expenseIds)})`
+      : undefined,
     scope.since ? gte(expense.date, scope.since) : undefined,
     scope.asOf ? lte(expense.date, scope.asOf) : undefined,
     scope.includeFuture ? undefined : actualExpense(),
@@ -239,8 +234,44 @@ export const expenseAllocationSeedsSql = (
       LEFT JOIN food_product_categories food_cat
         ON food_cat.id = eff_product."categoryId"`
     : sql``;
+  const usesTargetCte = Boolean(
+    scope.expenseIdsSql || (scope.expenseIds && scope.expandPurchaseSiblings),
+  );
+  // Materialize requested ids (and purchase siblings via UNION rather than OR)
+  // before joining Expense so PostgreSQL keeps an index plan and accurate row
+  // estimates for scoped refreshes instead of scanning the full Expense table.
+  const targetIdCtes = scope.expenseIdsSql
+    ? scope.expandPurchaseSiblings
+      ? sql`requested_expense_ids AS MATERIALIZED (
+      SELECT DISTINCT id FROM (${scope.expenseIdsSql}) _req
+    ), scoped_target_ids AS MATERIALIZED (
+      SELECT id FROM requested_expense_ids
+      UNION
+      SELECT sibling.id
+      FROM requested_expense_ids _req
+      JOIN ${expense} target
+        ON target.id = _req.id AND target."purchaseId" IS NOT NULL
+      JOIN ${expense} sibling
+        ON sibling."purchaseId" = target."purchaseId" AND ${notDeleted("sibling")}
+    ), `
+      : sql`scoped_target_ids AS MATERIALIZED (
+      SELECT DISTINCT id FROM (${scope.expenseIdsSql}) _req
+    ), `
+    : scope.expenseIds && scope.expandPurchaseSiblings
+      ? sql`scoped_target_ids AS MATERIALIZED (
+      SELECT unnest(${uuidArrayParam(scope.expenseIds)}) AS id
+      UNION
+      SELECT sibling.id
+      FROM ${expense} target
+      JOIN ${expense} sibling
+        ON sibling."purchaseId" = target."purchaseId"
+      WHERE target.id = ANY(${uuidArrayParam(scope.expenseIds)})
+        AND target."purchaseId" IS NOT NULL
+        AND ${notDeleted("sibling")}
+    ), `
+      : sql``;
   return sql`
-    WITH ${effectiveProjectCtes}scoped_expense AS MATERIALIZED (
+    WITH ${effectiveProjectCtes}${targetIdCtes}scoped_expense AS MATERIALIZED (
       SELECT
         ${expense.id} AS "expenseId",
         ${expense.shortcode} AS "expenseShortcode",
@@ -252,10 +283,10 @@ export const expenseAllocationSeedsSql = (
         ${expense.lineKind} AS "lineKind",
         ${expense.economicRole} AS "economicRole",
         ${scope.projectIds ? sql`derived_cost."costCents"` : sql`${expense.cost}`} AS cost_cents
-      FROM ${expense}
+      FROM ${usesTargetCte ? sql`scoped_target_ids _st JOIN ${expense} ON ${expense.id} = _st.id` : expense}
       ${scope.projectIds ? sql`JOIN (${expenseDerivedCostsSql({ projectIds: scope.projectIds }, scope.expenseIds)}) derived_cost ON derived_cost."expenseId" = ${expense.id}` : sql``}
       ${effectiveProjectJoins}
-      WHERE ${scopeCondition(scope, includeUnpriced)}
+      WHERE ${scopeCondition(scope, includeUnpriced, usesTargetCte)}
     ), roles(role) AS (
       VALUES (${roleBeneficiary}::text), (${roleFunder}::text)
     ), purchase_settlement_activity AS MATERIALIZED (
@@ -641,22 +672,6 @@ export const expenseAllocationSeedsSql = (
       JOIN beneficiary_payment_weight n ON n."expenseId" = e."expenseId"
       WHERE n.has_known_owner
         AND NOT EXISTS (SELECT 1 FROM explicit_attr a WHERE a."expenseId" = e."expenseId" AND a.role = ${roleBeneficiary})
-    ), purchaser_sources AS MATERIALIZED (
-      ${purchasePurchasersSql(sql`${purchaseRowSql(sql`"Purchase"`)} FROM "Purchase"
-        WHERE "Purchase".id IN (SELECT "purchaseId" FROM scoped_expense)
-          AND ${notDeleted(purchase)}`)}
-    ), beneficiary_purchaser AS (
-      SELECT e."expenseId", e."expenseShortcode", e."projectId", e.cost_cents,
-        ${roleBeneficiary}::text AS role, purchaser_party.id AS "ledgerPartyId",
-        purchaser_party.shortcode AS "allocationKey", false AS "partyDeleted", 1::bigint AS weight,
-        ${basisDerivedPurchaser}::text AS basis
-      FROM scoped_expense e
-      JOIN ${purchase} ON ${purchase.id} = e."purchaseId" AND ${notDeleted(purchase)}
-      JOIN purchaser_sources purchaser_source ON purchaser_source.id = ${purchase.id}
-      JOIN ${ledgerParty} purchaser_party
-        ON purchaser_party.shortcode = purchaser_source.value AND ${notDeleted(purchaserParty)}
-      WHERE NOT EXISTS (SELECT 1 FROM explicit_attr a WHERE a."expenseId" = e."expenseId" AND a.role = ${roleBeneficiary})
-        AND NOT EXISTS (SELECT 1 FROM beneficiary_payment b WHERE b."expenseId" = e."expenseId")
     ), household_party AS (
       SELECT id, shortcode, "activeFrom" AS active_from
       FROM ${ledgerParty}
@@ -687,6 +702,63 @@ export const expenseAllocationSeedsSql = (
           SELECT 1 FROM funder_derived f
           WHERE f."expenseId" = e."expenseId"
         )
+    ), purchaser_needed_purchases AS MATERIALIZED (
+      -- Resolve purchase mail/card purchaser evidence only for Purchases that
+      -- can actually reach beneficiary_purchaser or funder_solo_purchaser.
+      SELECT DISTINCT e."purchaseId" AS id
+      FROM scoped_expense e
+      WHERE e."purchaseId" IS NOT NULL
+        AND (
+          (
+            NOT EXISTS (
+              SELECT 1 FROM explicit_attr a
+              WHERE a."expenseId" = e."expenseId" AND a.role = ${roleBeneficiary}
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM beneficiary_payment b
+              WHERE b."expenseId" = e."expenseId"
+            )
+          )
+          OR (
+            NOT e.future
+            AND EXISTS (
+              SELECT 1
+              FROM household_party h
+              JOIN ${purchase} p_dt
+                ON p_dt.id = e."purchaseId" AND ${notDeleted("p_dt")}
+              WHERE h.active_from IS NOT NULL AND p_dt.date < h.active_from
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM explicit_attr a
+              WHERE a."expenseId" = e."expenseId" AND a.role = ${roleFunder}
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM purchase_settlement_activity psa
+              WHERE psa."purchaseId" = e."purchaseId"
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM funder_not_charged nc
+              WHERE nc."expenseId" = e."expenseId"
+            )
+          )
+        )
+    ), purchaser_sources AS MATERIALIZED (
+      SELECT ps.*
+      FROM (${purchasePurchasersSql(sql`${purchaseRowSql(sql`"Purchase"`)} FROM purchaser_needed_purchases pnp
+        JOIN "Purchase" ON "Purchase".id = pnp.id AND ${notDeleted(purchase)}`)}) ps
+      WHERE EXISTS (SELECT 1 FROM purchaser_needed_purchases)
+    ), beneficiary_purchaser AS (
+      SELECT e."expenseId", e."expenseShortcode", e."projectId", e.cost_cents,
+        ${roleBeneficiary}::text AS role, purchaser_party.id AS "ledgerPartyId",
+        purchaser_party.shortcode AS "allocationKey", false AS "partyDeleted", 1::bigint AS weight,
+        ${basisDerivedPurchaser}::text AS basis
+      FROM scoped_expense e
+      JOIN ${purchase} ON ${purchase.id} = e."purchaseId" AND ${notDeleted(purchase)}
+      JOIN purchaser_sources purchaser_source ON purchaser_source.id = ${purchase.id}
+      JOIN ${ledgerParty} purchaser_party
+        ON purchaser_party.shortcode = purchaser_source.value AND ${notDeleted(purchaserParty)}
+      WHERE NOT EXISTS (SELECT 1 FROM explicit_attr a WHERE a."expenseId" = e."expenseId" AND a.role = ${roleBeneficiary})
+        AND NOT EXISTS (SELECT 1 FROM beneficiary_payment b WHERE b."expenseId" = e."expenseId")
     ), funder_solo_purchaser AS (
       -- Before the Household LedgerParty activeFrom date, unbacked orders with an
       -- unambiguous live member purchaser inherit that member as solo funder.

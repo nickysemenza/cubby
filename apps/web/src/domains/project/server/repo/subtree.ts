@@ -14,7 +14,10 @@ import {
   type ProjectDateWindow,
   type ProjectStatus,
 } from "@cubby/schemas/project";
-import type { ProjectEstimateMode } from "@cubby/schemas/project-fields";
+import {
+  HOUSEHOLD_PROJECT_SHORTCODE,
+  type ProjectEstimateMode,
+} from "@cubby/schemas/project-fields";
 import { projectRollupResult } from "@cubby/schemas/project-output-fields";
 import { cents, dollars } from "@cubby/schemas/values/money";
 import type { RawProjectOut } from "@cubby/schemas/work-raw-read";
@@ -418,19 +421,38 @@ export async function loadProjectTree(db: Database): Promise<ProjectTree> {
   };
 }
 
-/** Lightweight whole-tree date fold without loading spend/task rollups. */
+/** Lightweight whole-tree or subtree date fold without loading spend/task rollups. */
 export async function loadProjectDateWindows(
   db: Database,
   tree?: ProjectTree | Promise<ProjectTree>,
+  ids?: ProjectId[],
 ): Promise<{
   tree: ProjectTree;
   dateWindows: Map<ProjectId, ProjectDateWindow>;
 }> {
-  // The content dates need no tree: read both at once, not one after the other.
-  const [loaded, contentDates] = await Promise.all([
-    tree ?? loadProjectTree(db),
-    projectContentDates(db),
+  if (ids === undefined) {
+    // The content dates need no tree: read both at once, not one after the other.
+    const [loaded, contentDates] = await Promise.all([
+      tree ?? loadProjectTree(db),
+      projectContentDates(db),
+    ]);
+    return {
+      tree: loaded,
+      dateWindows: aggregateSubtreeDates(loaded.allRows, contentDates),
+    };
+  }
+  const loaded = await (tree ?? loadProjectTree(db));
+  const rollupIds = uniq([
+    ...ids,
+    ...ids.flatMap((id) => collectDescendantIds(loaded.childrenByParent, id)),
   ]);
+  const includesHousehold = rollupIds.some(
+    (id) => loaded.shortcodeById.get(id) === HOUSEHOLD_PROJECT_SHORTCODE,
+  );
+  const contentDates = await projectContentDates(
+    db,
+    includesHousehold ? undefined : rollupIds,
+  );
   return {
     tree: loaded,
     dateWindows: aggregateSubtreeDates(loaded.allRows, contentDates),
@@ -460,21 +482,32 @@ export async function loadProjectSubtreeRollups(
   ids?: ProjectId[],
   tree?: ProjectTree | Promise<ProjectTree>,
 ): Promise<LiveProjectSubtreeRollups> {
-  // Rollup inputs do not need the tree. Read them beside it, then apply the
-  // descendant scope in memory so a list does not add a third SQL stage.
-  const [loaded, inputs] = await Promise.all([
-    tree ?? loadProjectTree(db),
-    projectRollupsAndContentDates(db),
-  ]);
-  const rollupIds =
-    ids === undefined
-      ? loaded.allRows.map((r) => r.id)
-      : uniq([
-          ...ids,
-          ...ids.flatMap((id) =>
-            collectDescendantIds(loaded.childrenByParent, id),
-          ),
-        ]);
+  let loaded: ProjectTree;
+  let rollupIds: ProjectId[];
+  let inputs: Awaited<ReturnType<typeof projectRollupsAndContentDates>>;
+
+  if (ids === undefined) {
+    // Whole-tree callers read the tree and rollup inputs in parallel.
+    [loaded, inputs] = await Promise.all([
+      tree ?? loadProjectTree(db),
+      projectRollupsAndContentDates(db),
+    ]);
+    rollupIds = loaded.allRows.map((r) => r.id);
+  } else {
+    // Scoped callers expand descendants from the tree first so expense/task
+    // aggregates only touch the requested subtrees.
+    loaded = await (tree ?? loadProjectTree(db));
+    rollupIds = uniq([
+      ...ids,
+      ...ids.flatMap((id) => collectDescendantIds(loaded.childrenByParent, id)),
+    ]);
+    const includesHousehold = rollupIds.some(
+      (id) => loaded.shortcodeById.get(id) === HOUSEHOLD_PROJECT_SHORTCODE,
+    );
+    inputs = await projectRollupsAndContentDates(db, rollupIds, {
+      includesHousehold,
+    });
+  }
 
   const ownRollups = new Map(
     rollupIds.map((id) => [

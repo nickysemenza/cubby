@@ -1,8 +1,16 @@
+import { moneyToMinor } from "@cubby/schemas/values/money";
+import { eq } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { updateTask } from "~/domains/task/server/repo/crud";
+import { getDb } from "~/server/db/helpers/core";
+import {
+  entityIdentity,
+  expense,
+  project as projectTable,
+} from "~/server/db/schema";
 import { drainStoredDerived } from "~/server/testing/background-queue";
 
 import { projectEstimateCoverage } from "./budget";
@@ -10,7 +18,7 @@ import { readProjectById, updateProject } from "./crud";
 import { projectScaffold } from "./lookup";
 import { projectPortfolioAnalytics } from "./portfolio-analytics";
 import { projectBudgetReport } from "./report-project";
-import { loadProjectSubtreeRollups } from "./subtree";
+import { loadProjectDateWindows, loadProjectSubtreeRollups } from "./subtree";
 
 describe("project repository", () => {
   const ctx = withTestDb();
@@ -242,5 +250,180 @@ describe("project repository — sub-projects (parentProjectId)", () => {
 
     const aAfter = await readProjectById(ctx.db, aEntityId);
     expect(aAfter.parentProjectId).toBeNull();
+  });
+
+  it("matches whole-tree rollups to the cent when scoped, including refunds, splits, deleted records and future expenses", async () => {
+    const parent = await createRepoEntity(ctx, "project", {
+      name: "Synthetic scoped parent",
+    });
+    const child = await createRepoEntity(ctx, "project", {
+      name: "Synthetic scoped child",
+      parentProjectId: parent.output.id,
+    });
+    const deletedChild = await createRepoEntity(ctx, "project", {
+      name: "Synthetic deleted child",
+      parentProjectId: parent.output.id,
+    });
+    const other = await createRepoEntity(ctx, "project", {
+      name: "Synthetic other project",
+    });
+    const vendor = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic split vendor",
+    });
+    const splitPurchase = await createRepoEntity(ctx, "purchase", {
+      vendorId: vendor.output.id,
+      date: "2026-03-10",
+    });
+
+    // Split purchase across child (70%) and other (30%) with a $10.01 shared shipping adjustment.
+    await createRepoEntity(ctx, "expense", {
+      purchaseId: splitPurchase.output.id,
+      projectId: child.output.id,
+      date: "2026-03-10",
+      trade: "other",
+      costType: "materials",
+      lineKind: "principal",
+      name: "Synthetic split item child",
+      cost: 70,
+      future: false,
+    });
+    await createRepoEntity(ctx, "expense", {
+      purchaseId: splitPurchase.output.id,
+      projectId: other.output.id,
+      date: "2026-03-10",
+      trade: "other",
+      costType: "materials",
+      lineKind: "principal",
+      name: "Synthetic split item other",
+      cost: 30,
+      future: false,
+    });
+    await createRepoEntity(ctx, "expense", {
+      purchaseId: splitPurchase.output.id,
+      date: "2026-03-10",
+      trade: "other",
+      costType: "materials",
+      lineKind: "shipping",
+      name: "Synthetic shared shipping",
+      cost: 10.01,
+      future: false,
+    });
+
+    // Refund (negative actual), future expense, unpriced expense, and a soft-deleted expense.
+    await createRepoEntity(ctx, "expense", {
+      projectId: parent.output.id,
+      date: "2026-03-12",
+      trade: "other",
+      costType: "materials",
+      name: "Synthetic refund line",
+      cost: -15.25,
+      future: false,
+    });
+    await createRepoEntity(ctx, "expense", {
+      projectId: parent.output.id,
+      date: "2026-06-01",
+      trade: "other",
+      costType: "materials",
+      name: "Synthetic future line",
+      cost: 42.5,
+      future: true,
+    });
+    const unpriced = await createRepoEntity(ctx, "expense", {
+      projectId: child.output.id,
+      date: "2026-03-15",
+      trade: "other",
+      costType: "materials",
+      name: "Synthetic unpriced line",
+      cost: 1,
+      future: false,
+    });
+    await getDb(ctx.db)
+      .update(expense)
+      .set({ cost: null })
+      .where(eq(expense.id, unpriced.entityId));
+
+    const deletedExpense = await createRepoEntity(ctx, "expense", {
+      projectId: parent.output.id,
+      date: "2026-01-01",
+      trade: "other",
+      costType: "materials",
+      name: "Synthetic deleted line",
+      cost: 999.99,
+      future: false,
+    });
+    await createRepoEntity(ctx, "expense", {
+      projectId: deletedChild.output.id,
+      date: "2026-02-01",
+      trade: "other",
+      costType: "materials",
+      name: "Synthetic expense on deleted child",
+      cost: 500,
+      future: false,
+    });
+    const deletedAt = new Date();
+    await getDb(ctx.db)
+      .update(expense)
+      .set({ deletedAt, cost: moneyToMinor(999.99) })
+      .where(eq(expense.id, deletedExpense.entityId));
+    await getDb(ctx.db)
+      .update(entityIdentity)
+      .set({ deletedAt })
+      .where(eq(entityIdentity.id, deletedExpense.entityId));
+    await getDb(ctx.db)
+      .update(projectTable)
+      .set({ deletedAt })
+      .where(eq(projectTable.id, deletedChild.entityId));
+    await getDb(ctx.db)
+      .update(entityIdentity)
+      .set({ deletedAt })
+      .where(eq(entityIdentity.id, deletedChild.entityId));
+
+    // Check parity both before draining ExpenseShare (live fallback) and after draining (stored shares).
+    for (const stage of ["live", "stored"] as const) {
+      if (stage === "stored") await drainStoredDerived(ctx.db);
+
+      const whole = await loadProjectSubtreeRollups(ctx.db);
+      const scoped = await loadProjectSubtreeRollups(ctx.db, [parent.entityId]);
+
+      for (const id of [parent.entityId, child.entityId]) {
+        expect(scoped.ownRollups.get(id)).toEqual(whole.ownRollups.get(id));
+        expect(scoped.subtreeRollups.get(id)).toEqual(
+          whole.subtreeRollups.get(id),
+        );
+        expect(scoped.dateWindows.get(id)).toEqual(whole.dateWindows.get(id));
+        expect(scoped.ownContentDates.get(id)).toEqual(
+          whole.ownContentDates.get(id),
+        );
+        expect(scoped.unpricedExpenseIds.get(id)).toEqual(
+          whole.unpricedExpenseIds.get(id),
+        );
+      }
+
+      const wholeDates = await loadProjectDateWindows(ctx.db);
+      const scopedDates = await loadProjectDateWindows(ctx.db, undefined, [
+        parent.entityId,
+      ]);
+      expect(scopedDates.dateWindows.get(parent.entityId)).toEqual(
+        wholeDates.dateWindows.get(parent.entityId),
+      );
+      expect(scopedDates.dateWindows.get(child.entityId)).toEqual(
+        wholeDates.dateWindows.get(child.entityId),
+      );
+
+      // Verify exact cent arithmetic: child gets 70.00 + 7.01 = 77.01 actual;
+      // parent gets -15.25 credit + 42.50 committed = +27.25 net; subtree = 104.26.
+      expect(scoped.ownRollups.get(child.entityId)).toMatchObject({
+        actualSpent: 77.01,
+        committedSpent: 0,
+        credits: 0,
+        spent: 77.01,
+      });
+      expect(scoped.subtreeRollups.get(parent.entityId)).toMatchObject({
+        actualSpent: 77.01,
+        committedSpent: 42.5,
+        credits: 15.25,
+        spent: 104.26,
+      });
+    }
   });
 });

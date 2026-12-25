@@ -1064,22 +1064,98 @@ describe("seller-history expense category suggestions", () => {
       .parse(evidenceExplain[0]?.["QUERY PLAN"])[0]!;
 
     const pageStart = performance.now();
-    const firstPage = await refreshHistoryCategorySuggestionsPage(ctx.db, {
-      batchSize: 500,
-    });
+    const firstPage = await refreshHistoryCategorySuggestionsPage(ctx.db);
     const pageMs = performance.now() - pageStart;
 
     // Report timings in test output for inspection and assert sane bounds.
     console.info(
       `[EXPLAIN 10k expenses] targetBatch=${targetPlan["Execution Time"].toFixed(2)}ms ` +
         `evidenceBatch(${vendorIds.length} vendors)=${evidencePlan["Execution Time"].toFixed(2)}ms ` +
-        `fullPage500=${pageMs.toFixed(2)}ms saved=${firstPage.saved}`,
+        `fullPage=${pageMs.toFixed(2)}ms saved=${firstPage.saved}`,
     );
 
-    expect(firstPage.scanned).toBe(500);
+    expect(firstPage.scanned).toBe(2_500);
     expect(firstPage.saved).toBeGreaterThan(0);
     expect(firstPage.nextAfterId).not.toBeNull();
     expect(targetPlan["Execution Time"]).toBeLessThan(2_000);
     expect(evidencePlan["Execution Time"]).toBeLessThan(2_000);
+  });
+
+  it("visits each expense once across pages, with multiple vendors, refunds, deleted records, future expenses and vendorless lines", async () => {
+    const catA = await makeCategory("paged a");
+    const catB = await makeCategory("paged b");
+    const vendorA = await makeVendor("paged vendor a");
+    const vendorB = await makeVendor("paged vendor b");
+
+    // Seed strong history for both vendors + a soft-deleted and future expense that must be ignored.
+    const histA = await makePurchase(vendorA.id, "2026-05-01");
+    await makeLine(histA.id, "hist a", 40, { spendingCategoryId: catA.id });
+    const histB = await makePurchase(vendorB.id, "2026-05-02");
+    await makeLine(histB.id, "hist b", 50, { spendingCategoryId: catB.id });
+    await makeLine(histB.id, "future b", 50, {
+      spendingCategoryId: catA.id,
+      future: true,
+    });
+
+    // Undecided targets spread across vendorA, vendorB, a refund, and a vendorless expense.
+    const pA1 = await makePurchase(vendorA.id, "2026-06-01");
+    const tA1 = await makeLine(pA1.id, "target a1", 40);
+    const pA2 = await makePurchase(vendorA.id, "2026-06-02");
+    const tA2 = await makeLine(pA2.id, "target a2 refund", -40);
+    const pB1 = await makePurchase(vendorB.id, "2026-06-03");
+    const tB1 = await makeLine(pB1.id, "target b1", 50);
+    const pB2 = await makePurchase(vendorB.id, "2026-06-04");
+    const tDeleted = await makeLine(pB2.id, "target deleted", 50);
+    await getDb(ctx.db)
+      .update(expenseTable)
+      .set({ deletedAt: new Date() })
+      .where(eq(expenseTable.id, tDeleted.id));
+    const tVendorless = await createPurchaseEventRecord(ctx.db, "expense", {
+      name: "Synthetic vendorless target",
+      date: "2026-06-05",
+      cost: nullableWholeCentToMinor(20),
+      costType: "materials",
+      trade: "other",
+      lineKind: "principal",
+      future: false,
+    });
+
+    // Live, current principal lines without a set category: a1, a2, b1
+    // and the vendorless one. A skipped or repeated line changes the count.
+    let afterId: ExpenseId | null = null;
+    let pages = 0;
+    let totalSaved = 0;
+    let totalScanned = 0;
+    do {
+      const page = await refreshHistoryCategorySuggestionsPage(ctx.db, {
+        afterId,
+        batchSize: 2,
+      });
+      pages += 1;
+      totalScanned += page.scanned;
+      totalSaved += page.saved;
+      afterId = page.nextAfterId;
+      expect(pages).toBeLessThan(20);
+    } while (afterId);
+
+    expect(pages).toBeGreaterThanOrEqual(2);
+    expect(totalScanned).toBe(4);
+    expect(totalSaved).toBe(3);
+    expect(await effective(tA1.id)).toEqual({
+      category: catA.id,
+      suggested: true,
+    });
+    expect(await effective(tA2.id)).toEqual({
+      category: catA.id,
+      suggested: true,
+    });
+    expect(await effective(tB1.id)).toEqual({
+      category: catB.id,
+      suggested: true,
+    });
+    expect(await effective(tVendorless.id)).toEqual({
+      category: null,
+      suggested: false,
+    });
   });
 });

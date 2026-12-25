@@ -26,14 +26,18 @@ const readDatabase = (db: Database | DrizzleTransaction): Database => {
 };
 
 const completionYearCompute: DerivedCompute = async (db, ids) => {
+  // SAFETY: the drain passes ids of `project.completionYear` marks only.
+  const projectIds = ids as ProjectId[];
   const tree = await loadProjectTree(readDatabase(db));
-  const { dateWindows } = await loadProjectDateWindows(readDatabase(db), tree);
+  const { dateWindows } = await loadProjectDateWindows(
+    readDatabase(db),
+    tree,
+    projectIds,
+  );
   const out = new Map<string, DerivedComputed>();
-  for (const id of ids) {
-    // SAFETY: the drain passes ids of `project.completionYear` marks only.
-    const projectId = id as ProjectId;
-    const row = tree.rowsById.get(projectId);
-    const window = dateWindows.get(projectId);
+  for (const id of projectIds) {
+    const row = tree.rowsById.get(id);
+    const window = dateWindows.get(id);
     if (!row || !window) continue;
     const year = projectCompletionYear(row, window);
     out.set(id, { value: year, sort: year });
@@ -42,10 +46,13 @@ const completionYearCompute: DerivedCompute = async (db, ids) => {
 };
 
 const rollupsCompute: DerivedCompute = async (db, ids) => {
-  const loaded = await loadProjectSubtreeRollups(readDatabase(db));
+  // SAFETY: the drain passes ids of `project.rollups` marks only.
+  const projectIds = ids as ProjectId[];
+  const loaded = await loadProjectSubtreeRollups(readDatabase(db), projectIds);
+  const requested = new Set<ProjectId>(projectIds);
   const out = new Map<string, DerivedComputed>();
   for (const row of loaded.allRows) {
-    if (!ids.includes(row.id)) continue;
+    if (!requested.has(row.id)) continue;
     const own = loaded.ownRollups.get(row.id);
     const subtree = loaded.subtreeRollups.get(row.id);
     const dateWindow = loaded.dateWindows.get(row.id);

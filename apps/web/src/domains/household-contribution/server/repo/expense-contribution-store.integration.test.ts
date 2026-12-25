@@ -534,4 +534,202 @@ describe("expense-contribution-store diff-upsert and hoisted allocation-seeds pa
     expect(maxProductCatLoops).toBeLessThanOrEqual(2);
     expect(maxProjectLoops).toBeLessThanOrEqual(1);
   });
+
+  it("matches live allocations to the cent across refunds, splits, soft-deleted siblings, future lines, and unsettled purchaser lookups", async () => {
+    const db = ctx.db;
+    const q = getDb(db);
+
+    const alpha = await insertWithShortcode(db, "ledgerParty", {
+      name: "Synthetic Parity Alpha",
+      kind: "member",
+    });
+    const beta = await insertWithShortcode(db, "ledgerParty", {
+      name: "Synthetic Parity Beta",
+      kind: "member",
+    });
+    const accountAlpha = await insertWithShortcode(db, "financialAccount", {
+      name: "Synthetic Account Alpha",
+      identity: { kind: "cash" },
+      ledgerPartyId: alpha.id,
+    });
+    const accountBeta = await insertWithShortcode(db, "financialAccount", {
+      name: "Synthetic Account Beta",
+      identity: { kind: "cash" },
+      ledgerPartyId: beta.id,
+    });
+    const vendor = await insertWithShortcode(db, "vendor", {
+      name: "Synthetic Parity Merchant",
+    });
+
+    // 1. Settled split purchase with a refund + a soft-deleted sibling.
+    const settledPurchase = await insertWithShortcode(db, "purchase", {
+      vendorId: vendor.id,
+      date: DATE,
+      statedTotal: moneyToMinor(75),
+    });
+    const mainItem = await insertWithShortcode(db, "expense", {
+      purchaseId: settledPurchase.id,
+      name: "Synthetic Main Item",
+      date: DATE,
+      cost: moneyToMinor(100),
+      costType: "materials",
+      lineKind: "principal",
+      future: false,
+    });
+    const refundItem = await insertWithShortcode(db, "expense", {
+      purchaseId: settledPurchase.id,
+      name: "Synthetic Refund Item",
+      date: DATE,
+      cost: moneyToMinor(-25),
+      costType: "materials",
+      lineKind: "principal",
+      future: false,
+    });
+    const deletedSibling = await insertWithShortcode(db, "expense", {
+      purchaseId: settledPurchase.id,
+      name: "Synthetic Deleted Sibling",
+      date: DATE,
+      cost: moneyToMinor(10),
+      costType: "materials",
+      lineKind: "principal",
+      future: false,
+    });
+    await insertSettlementTransaction(db, {
+      accountId: accountAlpha.id,
+      purchaseId: settledPurchase.id,
+      kind: "purchase",
+      status: "posted",
+      amount: 60,
+      transactionDate: DATE,
+      postedDate: DATE,
+    });
+    await insertSettlementTransaction(db, {
+      accountId: accountBeta.id,
+      purchaseId: settledPurchase.id,
+      kind: "purchase",
+      status: "posted",
+      amount: 40,
+      transactionDate: DATE,
+      postedDate: DATE,
+    });
+    await insertSettlementTransaction(db, {
+      accountId: accountBeta.id,
+      purchaseId: settledPurchase.id,
+      kind: "refund",
+      status: "posted",
+      amount: -25,
+      transactionDate: DATE,
+      postedDate: DATE,
+    });
+    await q.insert(expenseAttribution).values([
+      {
+        expenseId: mainItem.id,
+        role: "beneficiary",
+        ledgerPartyId: alpha.id,
+        weight: 2,
+      },
+      {
+        expenseId: mainItem.id,
+        role: "beneficiary",
+        ledgerPartyId: beta.id,
+        weight: 1,
+      },
+    ]);
+
+    // 2. Unsettled purchase with purchaserOverrideId (exercises purchaser_needed_purchases) + future expense.
+    const unsettledPurchase = await insertWithShortcode(db, "purchase", {
+      vendorId: vendor.id,
+      date: DATE,
+      statedTotal: moneyToMinor(55),
+      purchaserOverrideId: alpha.id,
+    });
+    const unsettledItem = await insertWithShortcode(db, "expense", {
+      purchaseId: unsettledPurchase.id,
+      name: "Synthetic Unsettled Item",
+      date: DATE,
+      cost: moneyToMinor(35),
+      costType: "materials",
+      lineKind: "principal",
+      future: false,
+    });
+    const futureItem = await insertWithShortcode(db, "expense", {
+      purchaseId: unsettledPurchase.id,
+      name: "Synthetic Future Item",
+      date: "2026-11-15",
+      cost: moneyToMinor(20),
+      costType: "materials",
+      lineKind: "principal",
+      future: true,
+    });
+
+    // Soft-delete the sibling before running a scoped refresh naming ONLY the deleted sibling + unsettledItem.
+    const deletedAt = new Date();
+    await q
+      .update(expense)
+      .set({ deletedAt })
+      .where(eq(expense.id, deletedSibling.id));
+    await q
+      .update(entityIdentity)
+      .set({ deletedAt })
+      .where(eq(entityIdentity.id, deletedSibling.id));
+
+    await drainStoredDerived(db);
+    // Naming only deletedSibling + unsettledItem must still refresh live siblings on both purchases.
+    await refreshExpenseContributions(db, [
+      deletedSibling.id,
+      unsettledItem.id,
+    ]);
+
+    const allIds: ExpenseId[] = [
+      mainItem.id,
+      refundItem.id,
+      deletedSibling.id,
+      unsettledItem.id,
+      futureItem.id,
+    ];
+    const [stored, live] = await Promise.all([
+      loadExpenseAllocations(db, { expenseIds: allIds, includeFuture: true }),
+      loadExpenseAllocationsLive(db, {
+        expenseIds: allIds,
+        includeFuture: true,
+      }),
+    ]);
+    expect(stored).toEqual(live);
+    // Deleted sibling produces no contribution rows.
+    expect(stored.filter((r) => r.expenseId === deletedSibling.id)).toEqual([]);
+    // Refund pairs 1-to-1 to beta's -$25 refund allocation.
+    expect(
+      stored.filter(
+        (r) => r.expenseId === refundItem.id && r.role === "funder",
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        ledgerPartyId: beta.id,
+        cents: -2500n,
+      }),
+    ]);
+    // Unsettled purchase still resolves beneficiary from purchaserOverrideId (alpha).
+    expect(
+      stored.filter(
+        (r) => r.expenseId === unsettledItem.id && r.role === "beneficiary",
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        ledgerPartyId: alpha.id,
+        basis: "derived_from_purchaser",
+        cents: 3500n,
+      }),
+    ]);
+    // Future expense keeps not_yet_paid funder basis.
+    expect(
+      stored.filter(
+        (r) => r.expenseId === futureItem.id && r.role === "funder",
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        basis: "not_yet_paid",
+        cents: 2000n,
+      }),
+    ]);
+  });
 });
