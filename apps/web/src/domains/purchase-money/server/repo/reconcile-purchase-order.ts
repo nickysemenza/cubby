@@ -16865,8 +16865,9 @@ async function handleExistingOrderPurchase(
   }
 
   // Incomplete / identity-only observation onto an existing Purchase:
-  // enrich missing header metadata only, never touch existing expenses.
-  if (incomplete) {
+  // enrich missing header metadata only, never touch existing expenses. An
+  // exchange gave money back, so on a booked order it asks below.
+  if (incomplete && !(booking.exchange && existingExpenses.length)) {
     await applyPurchaseEnrichment(
       tx,
       existingRow,
