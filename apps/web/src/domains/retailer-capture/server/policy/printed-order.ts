@@ -22,9 +22,10 @@ import {
   jsonLdOrderIds,
   orderFromJsonLd,
   pageConflictCues,
-  storedTender,
+  isStored,
+  TENDER_KINDS,
   tenderKind,
-  type TenderKind,
+  type PrintedTender,
 } from "./ai-receipt-extraction";
 import { documentOrder } from "./order-finding";
 
@@ -460,6 +461,8 @@ export type PageFacts = {
   /** The page prints the claimed day without its year, or a mail none. */
   yearInferred: boolean;
   lines: string[];
+  /** The one payment by points, a gift card or a balance that both say. */
+  tender: PrintedTender | null;
 };
 
 const printedLines = (page: BrowserCommandObservation) =>
@@ -499,6 +502,63 @@ export const timesPrinted = (page: BrowserCommandObservation, total: number) =>
     ),
   );
 
+const BALANCE_LEFT =
+  /\bbalance\b(?!.*(?:\b(?:applied|used|redeemed|paid)\b|-))/u;
+const BEFORE_AMOUNT =
+  /^(?:[^\p{L}]|\b(?:card|total|amount|payment|ending|ends|in|number|usd)\b)*$/u;
+/**
+ * The payments by points, a gift card or a balance that these lines print with
+ * their amount: after the name on its line, or alone on the next. A balance
+ * paid only when its line says so, and no other name stands between.
+ */
+const tendersIn = (lines: readonly string[]) =>
+  lines.flatMap((line, at) => {
+    const kind = tenderKind(line);
+    const name = kind && TENDER_KINDS[kind].exec(line);
+    if (!name || BALANCE_LEFT.test(line)) return [];
+    const next = lines[at + 1] ?? "";
+    const isAlone = !/[\p{L}\d]/u.test(next.replace(MONEY, ""));
+    const text = amountsIn(line).length || !isAlone ? line : `${line} ${next}`;
+    const [amount] = text.matchAll(MONEY);
+    const from = name.index + name[0].length;
+    if (!amount || amount.index < from) return [];
+    const between = text.slice(from, amount.index);
+    return BEFORE_AMOUNT.test(between)
+      ? {
+          kind,
+          cents: amountsIn(amount[0])[0]!,
+          endings: cardEndingsIn(name[0] + between),
+          name: name[0].replace(/ (?:balance|applied|used|redeemed)/gu, ""),
+        }
+      : [];
+  });
+/** Those of a page. Its tables can repeat its text. */
+const tendersOn = (page: BrowserCommandObservation) =>
+  [
+    [...printedLines({ ...page, tables: [] }), ...(page.collapsedItems ?? [])],
+    printedLines({ ...page, title: "", headings: [], text: "" }),
+  ].map(tendersIn);
+
+/** The claim's one stored value payment, if the page prints it and no other. */
+function printedTender(
+  page: BrowserCommandObservation,
+  { payments }: Pick<BrowserExtractedOrder, "payments">,
+): PrintedTender | null {
+  const [paid] = payments.filter(isStored);
+  const found = tendersOn(page);
+  const [own, ...others] = found.flat();
+  return own &&
+    paid?.amount &&
+    found.every(({ length }) => length < 2) &&
+    others.every(
+      ({ name, cents }) => name === own.name && cents === own.cents,
+    ) &&
+    own.kind === tenderKind(paid.label) &&
+    own.cents === toCents(paid.amount)
+    ? own
+    : null;
+}
+
 /** Plain nouns and nothing else, as in "Store Credit & Refunds". */
 const MENU_ENTRY =
   /^(?=.*\b(?:refunds|returns|orders)\b)(?:(?:^|,? (?:&|and) |, )(?:store credits?|gift cards?|refunds|returns|rewards|orders)){2,}$/u;
@@ -508,11 +568,16 @@ const REFUND_BUTTON = /^request (?:an? )?(?:item )?refund$/u;
 const REFUND_STATE =
   /\d|\b(?:requested|submitted|received|pending|processing|progress|review|approved|accepted|denied|declined|sent|completed?|done)\b/u;
 /** Refuse a page that says more than a plain paid order, menu entries aside:
- * a link, or a line with nothing under it. Capture drops some links. A line
- * that names the claim's own points or gift card payment says nothing more. */
-function refuseCues(page: BrowserCommandObservation, paidWith?: TenderKind) {
-  const isOwn = (line: string) =>
-    paidWith !== undefined && tenderKind(line) === paidWith;
+ * a link, or a line with nothing under it. Capture drops some links. The name
+ * of the payment that the page proves says no more, but all beside it does. */
+function refuseCues(
+  page: BrowserCommandObservation,
+  tender: PrintedTender | null,
+) {
+  const withoutName = (line: string) =>
+    tender && tenderKind(line) === tender.kind
+      ? line.replace(TENDER_KINDS[tender.kind], " ")
+      : line;
   const isMenu = (line: string, next?: string, afterNext = "") => {
     const own = page.links.filter(({ label }) => words(label) === words(line));
     const isLast = next === undefined ? !page.truncated : next.trim() === "---";
@@ -537,13 +602,13 @@ function refuseCues(page: BrowserCommandObservation, paidWith?: TenderKind) {
     ...printedLines({ ...page, text }),
     ...(page.collapsedItems ?? []),
   ]
-    .filter((line) => !isOwn(line))
+    .map(withoutName)
     .join("\n");
   const cues = pageConflictCues({
     compactText: withoutRefundPolicy(printed),
     tables: page.tables.map((table) => ({
       ...table,
-      rows: table.rows.filter((row) => !isOwn(row.join(" "))),
+      rows: table.rows.map((row) => [withoutName(row.join(" "))]),
     })),
     jsonLd: documents(page.jsonLdSummary),
   });
@@ -809,14 +874,20 @@ export function checkStoredPage(
     );
   const jsonLd = documents(page.jsonLdSummary);
   const key = normalizeOrderKey(order.orderId);
-  const paidWith =
-    receivedOn === null
-      ? storedTender(claimAsExtraction(order))?.kind
-      : undefined;
-  refuseCues(page, paidWith);
+  const tender = receivedOn === null ? printedTender(page, order) : null;
+  if (receivedOn === null && !tender && order.payments.some(isStored))
+    refuse(
+      "order_unclear",
+      "The page does not print exactly one payment by points, a gift card or a balance with this amount beside its name.",
+      "payments",
+    );
+  refuseCues(page, tender);
   for (const other of pages) {
     const part = partAbout(other, key);
-    if (part) refuseCues(part, paidWith);
+    const agrees = (own: PrintedTender) =>
+      own.kind === tender?.kind && own.cents === tender.cents;
+    if (part)
+      refuseCues(part, tendersOn(part).flat().every(agrees) ? tender : null);
   }
   const lines = printedLines(page);
   const text = lines.join(" ");
@@ -835,7 +906,8 @@ export function checkStoredPage(
 
   if (!prints(text, words(order.orderId).replace(/^#\s*/u, "")))
     missing("orderId", "this order number");
-  checkOwnSums(order, lines);
+  // What stored value paid can be missing in the total. It is added up later.
+  if (!tender) checkOwnSums(order, lines);
   const amounts = printedAmounts(text);
   const amount = (field: ItemizationField, ...values: (number | null)[]) => {
     for (const value of values)
@@ -908,18 +980,13 @@ export function checkStoredPage(
   // Cash paid at a store never reached the bank, whatever the claim calls it.
   if (order.payments.some(({ label }) => /\bcash\b(?! ?back)/iu.test(label)))
     refuse("order_unclear", "The order was paid in cash.", "payments");
-  if (paidWith && !lines.some((line) => tenderKind(line) === paidWith))
-    missing("payments", "the points or gift card as what paid");
   const unnamed = [...lines.join("\n").matchAll(UNNAMED_CARD)];
-  const cards = lines.filter((line) => !paidWith || !tenderKind(line));
   return {
     lines,
     cardEndings: [
-      ...new Set([
-        ...cardEndingsIn(cards.join(" ")),
-        ...unnamed.map((own) => own[1]!),
-      ]),
-    ],
+      ...new Set([...cardEndingsIn(text), ...unnamed.map((own) => own[1]!)]),
+    ].filter((ending) => !tender?.endings.includes(ending)),
+    tender,
     yearInferred: claimedDayIsInferred(page, order, receivedOn),
   };
 }
@@ -1206,7 +1273,7 @@ export const readingsGiveCard = (
 export function checkReadingsAgree(
   claimed: BrowserExtractedOrder,
   read: BrowserExtractedOrder,
-  { lines, cardEndings }: PageFacts,
+  { lines, cardEndings, tender: stored }: PageFacts,
   mailed = false,
 ) {
   const lone = mailed && claimed.lines.length === 1;
@@ -1308,8 +1375,11 @@ export function checkReadingsAgree(
   );
   for (const payment of [...claimed.payments, ...read.payments])
     if (
-      !tenderKind(payment.label) &&
-      endingsOf(payment).some((ending) => !cardEndings.includes(ending))
+      endingsOf(payment).some(
+        (ending) =>
+          !cardEndings.includes(ending) &&
+          !(isStored(payment) && stored?.endings.includes(ending)),
+      )
     )
       missing("payments", "the stated card's last digits");
 }

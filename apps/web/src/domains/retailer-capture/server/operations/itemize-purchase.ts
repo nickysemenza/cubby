@@ -81,6 +81,7 @@ import {
   previewOnlyReasons,
   storedTender,
   tenderClean,
+  withFullPrice,
   withWholePayment,
 } from "../policy/ai-receipt-extraction";
 import {
@@ -191,7 +192,7 @@ function checkRecordedMoney(
   )
     refuse(
       "total_differs",
-      "The printed total is not what Cubby recorded for this purchase.",
+      `The printed total is not what Cubby recorded for this purchase.${tender ? " If the points or gift card payment is there alone, the card's payment must be there too." : ""}`,
     );
   return spent.length + paid.length > 0;
 }
@@ -211,10 +212,16 @@ type Paid = Pick<BrowserExtractedOrder, "payments" | "total">;
  * Run that Cubby starts itself books stored value. */
 function printedMoney(
   order: Paid & Parameters<typeof storedTender>[0],
-  mail: unknown,
+  facts: PageFacts,
   run: Parameters<typeof isUnattended>[0],
 ) {
-  const tender = mail ? null : storedTender(order);
+  const tender = storedTender(order, facts.tender);
+  if (facts.tender && !tender)
+    refuse(
+      "order_unclear",
+      "The points or gift card and the card do not make the printed total, or the order names another payment, a refund or a discount of that kind.",
+      "payments",
+    );
   if (tender && isUnattended(run))
     refuse(
       "needs_member",
@@ -226,7 +233,6 @@ function printedMoney(
     tender,
     totalMinor,
     cardMinor: tender?.cardMinor ?? totalMinor,
-    storedMinor: tender && Number(tender.storedMinor),
   };
 }
 
@@ -857,7 +863,10 @@ async function writeItemization(
   const { member } = loaded;
   if (digestValue(checked.bundle) !== reading.pageDigest)
     refuse("page_unusable", "The stored page changed while it was read.");
-  const order = withoutIncluded(claimAsExtraction(request.order), facts.lines);
+  const order = withoutIncluded(
+    withFullPrice(claimAsExtraction(request.order), facts.tender),
+    facts.lines,
+  );
   const stated = mail
     ? withMailFacts(
         withPaidTotal(reading.order, facts),
@@ -869,14 +878,14 @@ async function writeItemization(
       )
     : reading.order;
   const read = withoutIncluded(
-    withWholePayment(stated),
+    withFullPrice(withWholePayment(stated), facts.tender),
     facts.lines,
     order.subtotal,
   );
   checkReadingsAgree(order, read, facts, mail !== null);
-  const { tender, totalMinor, cardMinor, storedMinor } = printedMoney(
+  const { tender, totalMinor, cardMinor } = printedMoney(
     order,
-    mail,
+    facts,
     loaded.run,
   );
 
@@ -947,7 +956,7 @@ async function writeItemization(
       conservation: conservationRefusal(candidate),
       vendor: "resolved",
       tenderClean: tender
-        ? storedTender(candidate)?.kind === tender.kind
+        ? storedTender(candidate, facts.tender) !== null
         : tenderClean(candidate, paidInFull),
       corroboratedByLedger: corroborated,
       confidence: candidate.confidence,
@@ -1112,7 +1121,7 @@ async function writeItemization(
           refuse("held", `${heldSince(copy)} cannot be linked to this order.`),
       );
   if (mail) await reconcileEmail(tx, mail.emailId);
-  const createdPaymentId = await bookTender(tx, actor, {
+  const stored = await bookTender(tx, actor, {
     target,
     tender,
     vendorIds: [...new Set([...vendor.vendorIds, target.vendorId])],
@@ -1164,8 +1173,7 @@ async function writeItemization(
     before: parts?.before ?? before,
     after,
     joined: parts?.joined ?? null,
-    createdPaymentId,
-    storedMinor,
+    stored,
   });
   if (!receipt)
     return refuse(

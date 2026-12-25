@@ -643,6 +643,7 @@ describe("an item's option on the line of its name", () => {
           .map((line) => line.toLowerCase().replace(/\s+/gu, " ")),
         cardEndings: ["4242"],
         yearInferred: false,
+        tender: null,
       },
       mailed,
     );

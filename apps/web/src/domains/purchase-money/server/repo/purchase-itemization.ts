@@ -41,6 +41,7 @@ import { emailLinkWithdrawals } from "~/domains/email/server/repo/email-link-wri
 import { offerPurchases } from "~/domains/email/server/repo/email-purchase-links";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
+import { financialSourceRefsFor } from "~/domains/financial-transaction/server/repo/financial-source-evidence";
 import { restoreSettlementAllocations } from "~/domains/financial-transaction/server/repo/financial-transaction-allocations";
 import { loadExpenseAllocations } from "~/domains/household-contribution/server/repo/allocation";
 import { reopenNeedsYouQuestion } from "~/domains/needs-you/server/repo/needs-you";
@@ -384,10 +385,17 @@ const receiptSchema = z.object({
     })
     .nullable()
     .default(null),
-  /** The payment by points, gift card or balance this write made, if any. */
-  createdPaymentId: z.string().nullable().default(null),
-  /** What such a payment paid, new or not. The card's part may come later. */
-  storedMinor: z.number().nullable().default(null),
+  /** What points, a gift card or a balance paid. The card's part can come
+   * later. The payment's id if this write made it, and the references this
+   * write gave to it, or to the payment that was there. */
+  stored: z
+    .object({
+      minor: z.number(),
+      createdId: z.string().nullable(),
+      aliasIds: z.array(z.string()),
+    })
+    .nullable()
+    .default(null),
 });
 type ItemizationReceipt = z.output<typeof receiptSchema>;
 
@@ -791,12 +799,7 @@ export async function recordItemization(
     | "closedReviews"
     | "joined"
   > &
-    Partial<
-      Pick<
-        ItemizationReceipt,
-        "closedQuestions" | "createdPaymentId" | "storedMinor"
-      >
-    > & {
+    Partial<Pick<ItemizationReceipt, "closedQuestions" | "stored">> & {
       purchaseId: PurchaseId;
       heldCopies: readonly {
         copy: Observation;
@@ -808,8 +811,7 @@ export async function recordItemization(
     },
 ): Promise<ItemizationReceipt | null> {
   const { purchaseId, before: prior, after, ...identity } = input;
-  const { createdPaymentId = null, storedMinor = null } = input;
-  const settled = withoutPayment(after, createdPaymentId);
+  const settled = withoutPayment(after, input.stored?.createdId);
   const heldCopies = [
     ...input.heldCopies,
     ...(await settleUndoneReadings(tx, purchaseId, input.observationId)),
@@ -863,8 +865,7 @@ export async function recordItemization(
   const decided = new Map(before.decisions.map((state) => [key(state), state]));
   const receipt: ItemizationReceipt = {
     ...identity,
-    createdPaymentId,
-    storedMinor,
+    stored: input.stored ?? null,
     closedQuestions: input.closedQuestions ?? [],
     receiptRef: `itemization_${crypto.randomUUID().replaceAll("-", "")}`,
     expenseShortcodes: after.expenses.flatMap((line) =>
@@ -1064,7 +1065,7 @@ export async function ownUndoneHolds(
 /** The graph without what this transaction paid. */
 const withoutPayment = (
   graph: ItemizationGraph,
-  transactionId: string | null,
+  transactionId: string | null | undefined,
 ): ItemizationGraph => ({
   ...graph,
   allocations: graph.allocations.filter(
@@ -1076,13 +1077,12 @@ const withoutPayment = (
  * paid. */
 function chargesOfTheRest(
   { purchase: bought, allocations, transactions }: ItemizationGraph,
-  storedMinor: number | null,
+  stored: ItemizationReceipt["stored"],
 ) {
-  if (allocations.length !== (storedMinor ? 2 : 1)) return [];
-  const rest =
-    z.number().nullable().parse(bought.statedTotalMinor) ?? Number.NaN;
+  if (allocations.length !== (stored ? 2 : 1)) return [];
+  const rest = Number(bought.statedTotalMinor) - (stored?.minor ?? 0);
   return transactions.flatMap(({ id, amountMinor }) =>
-    amountMinor === rest - (storedMinor ?? 0) &&
+    amountMinor === rest &&
     allocations.some(
       (entry) =>
         entry.transactionId === id && entry.amountMinor === amountMinor,
@@ -1128,7 +1128,7 @@ export async function undoPurchaseItemization(
       digestValue(graph) === receipt.afterDigest;
     const paidSince = isAsLeft(current)
       ? null
-      : chargesOfTheRest(current, receipt.storedMinor).find((id) =>
+      : chargesOfTheRest(current, receipt.stored).find((id) =>
           isAsLeft(withoutPayment(current, id)),
         );
     if (
@@ -1182,25 +1182,27 @@ export async function undoPurchaseItemization(
         .set({ deletedAt: now, updatedAt: now })
         .where(inArray(entityExternalId.id, receipt.createdAliasIds));
 
-    const { createdPaymentId } = receipt;
-    const made = current.allocations.find(
-      ({ transactionId }) => transactionId === createdPaymentId,
-    );
-    if (made && createdPaymentId) {
-      const removeAllocationIds = [made.id];
+    const { createdId = null, aliasIds = [] } = receipt.stored ?? {};
+    if (aliasIds.length)
+      // The key goes too, so the same receipt can book the payment again.
+      await q
+        .update(financialEvidenceAlias)
+        .set({ deletedAt: now })
+        .where(inArray(financialEvidenceAlias.id, aliasIds));
+    if (createdId) {
+      if ((await financialSourceRefsFor(tx, [createdId])).size)
+        return constraintViolation(
+          "Another source has since confirmed the payment that this created. Undo would delete it, so nothing changed. Review that payment first.",
+        );
+      const removeAllocationIds = current.allocations.flatMap((entry) =>
+        entry.transactionId === createdId ? [entry.id] : [],
+      );
       await restoreSettlementAllocations(tx, { removeAllocationIds }, actor);
-      // Its key goes too, so the same receipt can book it again.
       await removeEntity(tx, {
         entity: "financialTransaction",
-        ids: [parseEntityId("financialTransaction", createdPaymentId)],
+        ids: [parseEntityId("financialTransaction", createdId)],
         removal: "soft",
         actor,
-        children: [
-          {
-            table: financialEvidenceAlias,
-            parentColumns: [financialEvidenceAlias.historicalTransactionId],
-          },
-        ],
       });
     }
 

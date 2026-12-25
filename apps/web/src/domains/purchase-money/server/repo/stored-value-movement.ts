@@ -23,6 +23,7 @@ import {
 } from "~/domains/financial-transaction/server/repo/financial-transaction";
 import { shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import {
   withTransaction,
   withTransactionDatabase,
@@ -35,6 +36,8 @@ import {
   financialTransactionAllocation,
 } from "~/server/db/schema";
 import { financialEvidenceAlias } from "~/server/db/tables/finance";
+
+import { matchingOrderIdSql } from "./order-identity-sql";
 
 /**
  * The explicit transaction reference every receipt-evidenced stored-value
@@ -149,6 +152,16 @@ async function allocationsByTransaction(
   return out;
 }
 
+/** One of these keys, or the debit of an order that one names: any spelling of
+ * its number names the same Purchase. */
+const namesMovement = (keys: readonly string[]) => {
+  const { value } = financialEvidenceAlias;
+  return sql`EXISTS (SELECT 1 FROM unnest(${textArrayParam(keys)}) AS wanted(key)
+    WHERE ${value} = wanted.key OR (wanted.key LIKE 'gift-card-debit:%'
+      AND split_part(${value}, '/order/', 1) = split_part(wanted.key, '/order/', 1)
+      AND ${matchingOrderIdSql(sql`split_part(${value}, '/order/', 2)`, sql`split_part(wanted.key, '/order/', 2)`)}))`;
+};
+
 /** Live transactions holding a live receipt key under {@link RECEIPT_MOVEMENT_SOURCE}. */
 export async function receiptMovementsByKey(
   db: Database,
@@ -174,7 +187,7 @@ export async function receiptMovementsByKey(
         eq(financialEvidenceAlias.kind, "transaction_ref"),
         isNull(financialEvidenceAlias.deletedAt),
         notDeleted(financialTransaction),
-        inArray(financialEvidenceAlias.value, [...keys]),
+        namesMovement(keys),
       ),
     );
   return rows.map(({ movement, key }) => ({ ...movement, key }));

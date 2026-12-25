@@ -948,19 +948,22 @@ of its own beside any card's.
 | Total printed is only what was left, and the sums prove it      | refused | booked  |
 | Payments or sums miss by a cent                                 | refused | refused |
 | Reward, promotion, discount, earned points, refund, two tenders | refused | refused |
-| No earlier order proves the account, or several accounts fit    | refused | refused |
+| The payment's name and amount stand apart, or two are printed   | refused | refused |
+| Points without a chosen account, or no one account at the store | refused | refused |
 | A Run that Cubby started, or a receipt mail                     | refused | refused |
 
-The account must have paid an earlier order at the store with the same kind of stored
-value, or the member chooses it under "Payment accounts" for this order alone. The
-undo takes back the payment it made and leaves one that stood before. A later card
-charge of exactly the rest joins the order and stays after an undo.
+A gift card or a balance comes from the member's one account at the store. Points can
+be another company's, so the member chooses their account under "Payment accounts",
+for this order alone. The undo takes back the payment it made and leaves one that stood
+before. It refuses once another source confirmed the payment. A later card charge of
+exactly the rest joins the order and stays after an undo.
 
 **Proof gap.** The second reader's prompt is unchanged, and no model run measured how
 it labels these payments. Both readings must name the same kind, so a wrong label
 refuses. A number of points and award tickets are not booked yet. A loose card charge
 that settlement would link in the same write refuses, because the undo could not take
-that link back.
+that link back. An order whose books have the stored value's payment but not the card's
+refuses too.
 
 ### An order's page read before its charge · J1, G1
 

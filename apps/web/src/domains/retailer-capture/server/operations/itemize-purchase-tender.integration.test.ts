@@ -1,15 +1,24 @@
+import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
 import { systemActor } from "@cubby/schemas/context";
-import type { PurchaseId } from "@cubby/schemas/identifiers";
+import { financialTransactionCreateInput } from "@cubby/schemas/financial-transaction";
+import { parseShortcodeFor, type PurchaseId } from "@cubby/schemas/identifiers";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
+import {
+  createFinancialTransactions,
+  updateFinancialTransactions,
+} from "~/domains/financial-transaction/server/repo/financial-transaction";
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
-import { withTransactionDatabase } from "~/server/db/helpers/core";
+import {
+  withTransaction,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
@@ -21,6 +30,7 @@ import {
   purchase,
   sourceOrderObservation,
 } from "~/server/db/schema";
+import { financialEvidenceAlias } from "~/server/db/tables/finance";
 import { linkValues } from "~/server/generic/entity-links/repo/entity-links";
 
 import {
@@ -41,7 +51,6 @@ const {
   verifiedByBank,
   emptyPurchase,
   repairRun,
-  importOrder,
   refusal,
   applied,
   undo,
@@ -61,6 +70,7 @@ const POINTS = leg("points", "Rewards Points", 5);
 const GIFT = leg("gift_card", "Gift card", 5);
 const card = (amount: number | null) => ({ ...VISA!, amount });
 
+type Page = Partial<BrowserCommandObservation> & { text: string };
 /** An order page: what it prints as its total, and below it what paid. */
 const pageOf = (total: string, paid: string) => ({
   text: `Order details
@@ -95,47 +105,15 @@ const GIFT_SPLIT = pageOf(
 const account = (
   { party, vendor }: Household,
   name: string,
-  change: { atStore?: boolean; kind?: "stored_value" | "other" } = {},
+  change: { atStore?: boolean } = {},
 ) =>
   insert(ctx.db, "financialAccount", {
     name,
-    identity: { kind: change.kind ?? "stored_value" },
+    identity: { kind: "stored_value" },
     ledgerPartyId: party.id,
     ...(change.atStore ? { providerVendorId: vendor.id } : {}),
   });
 type Account = Awaited<ReturnType<typeof account>>;
-
-/** An earlier order at the store that this account paid with this label. */
-async function paidBefore(
-  home: Household,
-  { id }: Account,
-  tender: Leg["tender"],
-  label: string,
-  orderId = "TEST-0900",
-) {
-  await importOrder(home, {
-    orderId,
-    payments: [leg(tender, label, 20)],
-  });
-  const [booked] = await q()
-    .select({ id: purchase.id })
-    .from(purchase)
-    .where(eq(purchase.orderId, orderId));
-  const paid = await seedBankTransaction(ctx.db, {
-    accountId: id,
-    kind: "purchase",
-    status: "posted",
-    amount: 2000n,
-    transactionDate: DAY,
-    postedDate: DAY,
-    merchant: "Synthetic ceramics",
-  });
-  await q().insert(financialTransactionAllocation).values({
-    transactionId: paid.id,
-    purchaseId: booked!.id,
-    amountMinor: 2000n,
-  });
-}
 
 /** What paid for a Purchase, by account. */
 const paidBy = async (purchaseId: PurchaseId) =>
@@ -183,7 +161,7 @@ const named = async (purchaseId: PurchaseId) =>
 const press = async (
   home: Household,
   target: Awaited<ReturnType<typeof emptyPurchase>>,
-  page: { text: string },
+  page: Page,
   order: Claim,
   read: Partial<Claim> = order,
 ) => {
@@ -201,17 +179,46 @@ const press = async (
 };
 
 describe("an order page that points or a gift card paid in part", () => {
-  it("books the points on the account that paid with points before, and undoes it", async () => {
+  type Case = {
+    page: Page;
+    order: Claim;
+    read?: Partial<Claim>;
+    /** The member's balances at the store. */
+    accounts?: string[];
+  };
+  const start = async (accounts = ["Store gift card"]) => {
     const home = await household();
+    const known: Account[] = [];
+    for (const name of accounts)
+      known.push(await account(home, name, { atStore: true }));
+    return { home, known, target: await emptyPurchase(home) };
+  };
+  const choose = (
+    { card: { id } }: Household,
+    purchaseId: PurchaseId,
+    own: Account,
+  ) =>
+    q()
+      .insert(entityLink)
+      .values(
+        [own.id, id].map((accountId) =>
+          linkValues("purchasePaymentAccount", purchaseId, accountId),
+        ),
+      );
+
+  it("books points on the account the member chose, and undoes it", async () => {
+    const { home, target } = await start();
     const points = await account(home, "Synthetic points");
-    await account(home, "Store gift card", { atStore: true });
-    await paidBefore(home, points, "points", "Reward points");
-    const target = await emptyPurchase(home);
+    const order = orderOf([POINTS, card(15)]);
+    expect(await press(home, target, SPLIT, order)).toMatchObject({
+      status: "refused",
+      reason: "needs_member",
+      detail: expect.stringContaining('"Payment accounts"'),
+    });
+    await choose(home, target.id, points);
     const before = await stateOf(target.id);
 
-    const first = applied(
-      await press(home, target, SPLIT, orderOf([POINTS, card(15)])),
-    );
+    const first = applied(await press(home, target, SPLIT, order));
     expect(await named(target.id)).toEqual(ITEMS);
     expect(await paidBy(target.id)).toEqual([[points.id, 500]]);
     expect(await counted(target.id)).toEqual({
@@ -224,31 +231,11 @@ describe("an order page that points or a gift card paid in part", () => {
     expect(await stateOf(target.id)).toEqual(before);
     expect(await paidBy(target.id)).toEqual([]);
 
-    const again = applied(
-      await press(home, target, SPLIT, orderOf([POINTS, card(15)])),
-    );
+    const again = applied(await press(home, target, SPLIT, order));
     expect(await paidBy(target.id)).toEqual([[points.id, 500]]);
     await undo(target.id, again.receiptRef);
     expect(await stateOf(target.id)).toEqual(before);
   });
-
-  type Case = {
-    page: { text: string };
-    order: Claim;
-    read?: Partial<Claim>;
-    /** Which account paid earlier orders with a label of its own. */
-    history?: [tender: Leg["tender"], label: string][];
-  };
-  const GIFTS: Case["history"] = [["gift_card", "Gift Card"]];
-  const start = async (history: Case["history"] = GIFTS) => {
-    const home = await household();
-    const known: Account[] = [];
-    for (const [at, [tender, label]] of history.entries()) {
-      known.push(await account(home, `Synthetic balance ${at}`));
-      await paidBefore(home, known[at]!, tender, label, `TEST-090${at}`);
-    }
-    return { home, known, target: await emptyPurchase(home) };
-  };
 
   it.each<[string, Case, number]>([
     [
@@ -301,8 +288,33 @@ describe("an order page that points or a gift card paid in part", () => {
       },
       2000,
     ],
-  ])("books %s", async (_what, { page, order, read, history }, cents) => {
-    const { home, known, target } = await start(history);
+    [
+      "both payments on one line",
+      {
+        page: pageOf(FULL, "Gift card -$5.00 Visa ending in 4242 $15.00"),
+        order: orderOf([GIFT, card(15)]),
+      },
+      500,
+    ],
+    [
+      "a gift card with digits of its own, and a table that repeats it",
+      {
+        page: {
+          ...pageOf(
+            FULL,
+            "Gift card ending in 9876\n-$5.00\nVisa ending in 4242 $15.00",
+          ),
+          tables: [{ rows: [["Gift card applied", "-$5.00"]] }],
+        },
+        order: orderOf([
+          { ...GIFT, label: "Gift card ending in 9876", cardLastFour: "9876" },
+          card(15),
+        ]),
+      },
+      500,
+    ],
+  ])("books %s", async (_what, { page, order, read }, cents) => {
+    const { home, known, target } = await start();
     const before = await stateOf(target.id);
     const { receiptRef } = applied(
       await press(home, target, page, order, read),
@@ -314,40 +326,170 @@ describe("an order page that points or a gift card paid in part", () => {
     expect(await stateOf(target.id)).toEqual(before);
   });
 
-  const POINTS_BEFORE: Case["history"] = [["points", "Points"]];
   it.each<[string, Case, string]>([
     [
-      "points, when only a gift card paid before",
-      { page: SPLIT, order: orderOf([POINTS, card(15)]) },
-      "needs_member",
-    ],
-    [
-      "a gift card, when only points paid before",
+      "a gift card where the one account at the store holds points",
       {
         page: GIFT_SPLIT,
         order: orderOf([GIFT, card(15)]),
-        history: POINTS_BEFORE,
+        accounts: ["Store Rewards"],
       },
       "needs_member",
     ],
     [
-      "points that two accounts paid with before",
-      {
-        page: SPLIT,
-        order: orderOf([POINTS, card(15)]),
-        history: [
-          ["points", "Points"],
-          ["points", "Rewards points"],
-        ],
-      },
+      "a gift card without an account at the store",
+      { page: GIFT_SPLIT, order: orderOf([GIFT, card(15)]), accounts: [] },
       "needs_member",
+    ],
+    [
+      "amounts that both readings swap",
+      {
+        page: GIFT_SPLIT,
+        order: orderOf([leg("gift_card", "Gift card", 15), card(5)]),
+      },
+      "order_unclear",
+    ],
+    [
+      "a discount beside a balance that is left",
+      {
+        page: pageOf(
+          "Gift card balance $5.00\nMember discount -$5.00\nOrder total $15.00",
+          "Visa ending in 4242 $15.00",
+        ),
+        order: orderOf([GIFT, card(15)], { total: 15 }),
+      },
+      "order_unclear",
+    ],
+    [
+      "a discount under a menu entry",
+      {
+        page: pageOf(
+          "Gift Cards\nMember discount -$5.00\nOrder total $15.00",
+          "Visa ending in 4242 $15.00",
+        ),
+        order: orderOf([GIFT, card(15)], { total: 15 }),
+      },
+      "order_unclear",
+    ],
+    [
+      "a gift card whose amount nobody read",
+      {
+        page: pageOf(FULL, "Gift card balance available"),
+        order: orderOf([leg("gift_card", "Gift card", null)]),
+      },
+      "order_unclear",
+    ],
+    [
+      "a points balance without a price",
+      {
+        page: pageOf(FULL, "Rewards points balance 5,000"),
+        order: orderOf([leg("points", "Rewards points", null)]),
+      },
+      "order_unclear",
+    ],
+    [
+      "a gift card that was charged back",
+      {
+        page: pageOf(
+          FULL,
+          "Gift card -$5.00 Chargeback\nVisa ending in 4242 $15.00",
+        ),
+        order: orderOf([GIFT, card(15)]),
+      },
+      "order_unclear",
+    ],
+    ...["Refunded", "Cancelled", "Voided", "Returned"].map(
+      (mark): [string, Case, string] => [
+        `a gift card marked ${mark}`,
+        {
+          page: pageOf(
+            FULL,
+            `Gift card -$5.00 ${mark}\nVisa ending in 4242 $15.00`,
+          ),
+          order: orderOf([GIFT, card(15)]),
+        },
+        "order_unclear",
+      ],
+    ),
+    [
+      "a price adjustment on the gift card's row",
+      {
+        page: {
+          ...GIFT_SPLIT,
+          tables: [
+            { rows: [["Gift card", "-$5.00", "Price adjustment", "$1.00"]] },
+          ],
+        },
+        order: orderOf([GIFT, card(15)]),
+      },
+      "order_unclear",
+    ],
+    [
+      "two payments that a reading adds up",
+      {
+        page: pageOf(
+          FULL,
+          "Gift card -$5.00\nStore credit -$5.00\nVisa ending in 4242 $10.00",
+        ),
+        order: orderOf([leg("gift_card", "Gift card", 10), card(10)]),
+      },
+      "order_unclear",
+    ],
+    [
+      "one of two equal payments, and a card without its amount",
+      {
+        page: pageOf(
+          FULL,
+          "Gift card -$5.00\nGift card -$5.00\nVisa ending in 4242",
+        ),
+        order: orderOf([GIFT, card(null)]),
+      },
+      "order_unclear",
+    ],
+    [
+      "miles given as a discount",
+      {
+        page: pageOf(
+          "Miles redeemed -$5.00\nOrder total $15.00",
+          "Visa ending in 4242 $15.00",
+        ),
+        order: orderOf([card(15)], {
+          total: 15,
+          tender: "single_payment",
+          charges: [{ kind: "discount", label: "Miles redeemed", amount: -5 }],
+        }),
+      },
+      "order_unclear",
+    ],
+    [
+      "miles given as a discount beside a gift card",
+      {
+        page: pageOf(
+          "Miles redeemed -$5.00\nOrder total $15.00",
+          "Gift card -$5.00\nVisa ending in 4242 $10.00",
+        ),
+        order: orderOf([GIFT, card(10)], {
+          total: 15,
+          charges: [{ kind: "discount", label: "Miles redeemed", amount: -5 }],
+        }),
+      },
+      "order_unclear",
+    ],
+    [
+      "a card called after miles whose digits the page does not print",
+      {
+        page: pageOf(FULL, "Visa $20.00"),
+        order: orderOf([{ ...card(20), label: "Visa Miles ending in 4242" }], {
+          tender: "single_payment",
+        }),
+      },
+      "not_printed",
     ],
     [
       "a reward, which can be a discount",
       {
         page: pageOf(FULL, "Rewards -$5.00\nVisa ending in 4242 $15.00"),
         order: orderOf([leg("points", "Rewards", 5), card(15)]),
-        history: POINTS_BEFORE,
       },
       "order_unclear",
     ],
@@ -356,7 +498,6 @@ describe("an order page that points or a gift card paid in part", () => {
       {
         page: pageOf(FULL, "Points earned $5.00\nVisa ending in 4242 $15.00"),
         order: orderOf([leg("points", "Points earned", 5), card(15)]),
-        history: POINTS_BEFORE,
       },
       "order_unclear",
     ],
@@ -444,40 +585,24 @@ describe("an order page that points or a gift card paid in part", () => {
       },
       "needs_member",
     ],
-  ])("holds %s", async (_what, { page, order, read, history }, reason) => {
-    const { home, target } = await start(history);
+  ])("holds %s", async (_what, { page, order, read, accounts }, reason) => {
+    const { home, target } = await start(accounts);
     expect(await refusal(() => press(home, target, page, order, read))).toBe(
       reason,
     );
   });
 
-  const choose = (
-    { card: { id } }: Household,
-    purchaseId: PurchaseId,
-    own: Account,
-  ) =>
-    q()
-      .insert(entityLink)
-      .values(
-        [own.id, id].map((accountId) =>
-          linkValues("purchasePaymentAccount", purchaseId, accountId),
-        ),
-      );
-
   it("names the accounts that fit, and takes the one the member chose", async () => {
-    const { home, known, target } = await start([
-      ["points", "Points"],
-      ["points", "Points"],
-    ]);
-    const order = orderOf([POINTS, card(15)]);
-    expect(await press(home, target, SPLIT, order)).toMatchObject({
+    const { home, known, target } = await start(["Balance A", "Balance B"]);
+    const order = orderOf([GIFT, card(15)]);
+    expect(await press(home, target, GIFT_SPLIT, order)).toMatchObject({
       status: "refused",
       detail: expect.stringMatching(
-        /Synthetic balance 0, Synthetic balance 1.*"Payment accounts"/u,
+        /Balance A, Balance B.*"Payment accounts"/u,
       ),
     });
     await choose(home, target.id, known[1]!);
-    applied(await press(home, target, SPLIT, order));
+    applied(await press(home, target, GIFT_SPLIT, order));
     expect(await paidBy(target.id)).toEqual([[known[1]!.id, 500]]);
   });
 
@@ -658,6 +783,7 @@ describe("an order page that points or a gift card paid in part", () => {
   it("uses a payment that was there before, and its undo leaves it", async () => {
     const { home, known, target } = await start();
     await cardCharge({ ...home, card: known[0]! }, target.id, 2000n);
+    const was = await references();
     const { receiptRef } = applied(
       await press(
         home,
@@ -670,6 +796,7 @@ describe("an order page that points or a gift card paid in part", () => {
     await undo(target.id, receiptRef);
     expect(await lines(target.id)).toEqual([]);
     expect(await paidBy(target.id)).toEqual([[known[0]!.id, 2000]]);
+    expect(await references()).toEqual(was);
   });
 
   it("holds a charge whose cost several people share", async () => {
@@ -708,5 +835,120 @@ describe("an order page that points or a gift card paid in part", () => {
     expect(await refusal(() => press(home, target, GIFT_SPLIT, order))).toBe(
       "already_itemized",
     );
+  });
+
+  it("does not let another card pay the rest beside chosen points", async () => {
+    const { home, target } = await start();
+    await choose(home, target.id, await account(home, "Synthetic points"));
+    applied(await press(home, target, SPLIT, orderOf([POINTS, card(15)])));
+    const other = await insert(ctx.db, "financialAccount", {
+      name: "Another card",
+      identity: { kind: "cash" },
+      ledgerPartyId: home.party.id,
+    });
+    await expect(
+      createPayment(other, 15, { purchase: target.shortcode }),
+    ).rejects.toThrow(/not among the accounts that paid/u);
+  });
+
+  /** A payment the member or a statement booked through the usual writer. */
+  const createPayment = (
+    { shortcode }: Account,
+    amount: number,
+    to: { purchase?: string; key?: string },
+  ) =>
+    withTransaction(ctx.db, (tx) =>
+      createFinancialTransactions(
+        tx,
+        [
+          financialTransactionCreateInput.parse({
+            accountId: shortcode,
+            kind: "purchase",
+            status: "posted",
+            amount,
+            transactionDate: DAY,
+            postedDate: DAY,
+            merchant: "Synthetic ceramics",
+            ...(to.purchase && {
+              allocations: [{ purchaseId: to.purchase, amount }],
+            }),
+            ...(to.key && {
+              sourceRefs: [{ source: "retailer-capture", externalId: to.key }],
+            }),
+          }),
+        ],
+        ctx.actor,
+      ),
+    );
+
+  it("finds the debit of an order whose number was spelled another way", async () => {
+    const { home, known, target } = await start();
+    const scope = `gift-card-debit:${home.party.id}:${home.vendor.id}/order/`;
+    await createPayment(known[0]!, 5, { key: scope + ORDER.toLowerCase() });
+    const was = await booked();
+    expect(
+      await refusal(() =>
+        press(home, target, GIFT_SPLIT, orderOf([GIFT, card(15)])),
+      ),
+    ).toBe("needs_member");
+    expect(await booked()).toEqual(was);
+  });
+
+  const references = async () =>
+    (
+      await q()
+        .select({
+          id: financialEvidenceAlias.id,
+          source: financialEvidenceAlias.source,
+          externalId: financialEvidenceAlias.value,
+        })
+        .from(financialEvidenceAlias)
+        .where(notDeleted(financialEvidenceAlias))
+    ).toSorted((a, b) => a.id.localeCompare(b.id));
+
+  it("refuses to undo once another source confirmed the payment", async () => {
+    const { home, target } = await start();
+    const { receiptRef } = applied(
+      await press(home, target, GIFT_SPLIT, orderOf([GIFT, card(15)])),
+    );
+    const [payment] = await q()
+      .select({ code: financialTransaction.shortcode })
+      .from(financialTransaction)
+      .where(eq(financialTransaction.amount, 500n));
+    const own = (await references()).map(({ source, externalId }) => ({
+      source,
+      externalId,
+    }));
+    await updateFinancialTransactions(
+      ctx.db,
+      [
+        {
+          shortcode: parseShortcodeFor("financialTransaction", payment!.code),
+          data: {
+            sourceRefs: [
+              ...own,
+              { source: "statement", externalId: "synthetic-later" },
+            ],
+          },
+        },
+      ],
+      ctx.actor,
+    );
+    const was = [await stateOf(target.id), await references()];
+    await expect(undo(target.id, receiptRef)).rejects.toThrow(
+      /Another source has since confirmed/u,
+    );
+    expect([await stateOf(target.id), await references()]).toEqual(was);
+  });
+
+  it("holds a gift card payment that is there without the card's", async () => {
+    const { home, known, target } = await start();
+    await cardCharge({ ...home, card: known[0]! }, target.id, 500n);
+    expect(
+      await press(home, target, GIFT_SPLIT, orderOf([GIFT, card(15)])),
+    ).toMatchObject({
+      reason: "total_differs",
+      detail: expect.stringContaining("is there alone"),
+    });
   });
 });

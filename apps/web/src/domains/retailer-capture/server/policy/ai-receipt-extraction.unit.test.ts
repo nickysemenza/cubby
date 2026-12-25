@@ -11,6 +11,7 @@ import {
   storedTender,
   tenderClean,
   tenderKind,
+  withFullPrice,
   withWholePayment,
 } from "./ai-receipt-extraction";
 
@@ -439,29 +440,35 @@ describe("stored value that paid", () => {
     expect(tenderKind(label)).toBe(kind);
   });
 
-  const paid = (
-    total: number,
-    ...legs: [
-      tender: "card" | "points" | "gift_card",
-      label: string,
-      amount: number | null,
-    ][]
-  ) =>
-    withWholePayment({
-      ...orderFromJsonLd([order("Visa")])!,
-      total,
-      subtotal: null,
-      tender: "split_or_stored_value",
-      payments: legs.map(([tender, label, amount]) => ({
-        tender,
-        label,
-        amount,
-        cardLastFour: null,
-      })),
-    });
+  type Leg = [
+    tender: "card" | "points" | "gift_card",
+    label: string,
+    amount: number | null,
+  ];
+  const paid = (total: number, ...legs: [Leg, ...Leg[]]) =>
+    withFullPrice(
+      withWholePayment({
+        ...orderFromJsonLd([order("Visa")])!,
+        total,
+        subtotal: null,
+        tender: "split_or_stored_value",
+        payments: legs.map(([tender, label, amount]) => ({
+          tender,
+          label,
+          amount,
+          cardLastFour: null,
+        })),
+      }),
+      onPage(legs[0]),
+    );
+  /** The page prints the first payment as the order has it. */
+  const onPage = ([, label, amount]: Leg) => {
+    const kind = tenderKind(label);
+    return kind && amount ? { kind, cents: amount * 100, endings: [] } : null;
+  };
   const parts = (...given: Parameters<typeof paid>) => {
     const order = paid(...given);
-    const tender = storedTender(order);
+    const tender = storedTender(order, onPage(given[1]));
     return tender && [order.total, tender.storedMinor, tender.cardMinor];
   };
 
@@ -513,9 +520,15 @@ describe("stored value that paid", () => {
 
   it("holds beside another tender, a refund or a discount of its kind", () => {
     const good = paid(10, ["points", "Points", 4], ["card", "Visa", 6]);
+    const printed = { kind: "points" as const, cents: 400, endings: [] };
     expect(
-      storedTender({ ...good, tenderNotes: ["Paid with points and Visa"] }),
+      storedTender(
+        { ...good, tenderNotes: ["Paid with points and Visa"] },
+        printed,
+      ),
     ).not.toBeNull();
+    expect(storedTender(good, null)).toBeNull();
+    expect(storedTender(good, { ...printed, cents: 600 })).toBeNull();
     for (const change of [
       { tenderNotes: ["Voucher"] },
       { tenderNotes: ["Refund pending"] },
@@ -533,6 +546,6 @@ describe("stored value that paid", () => {
       },
       { charges: [{ kind: "fee" as const, label: "Points", amount: 0 }] },
     ])
-      expect(storedTender({ ...good, ...change })).toBeNull();
+      expect(storedTender({ ...good, ...change }, printed)).toBeNull();
   });
 });

@@ -1,15 +1,12 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { financialAccountIdentityKind } from "@cubby/schemas/financial-account-fields";
-import { financialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
 import type {
   FinancialAccountId,
   LedgerPartyId,
   PurchaseId,
   VendorId,
 } from "@cubby/schemas/identifiers";
-import { paymentTender } from "@cubby/schemas/purchase-import";
-import { sql } from "drizzle-orm";
-import { uniqBy } from "es-toolkit";
+import { and, eq, sql } from "drizzle-orm";
 
 import { sourceOrderKey } from "~/domains/purchase-money/server/repo/source-order-key";
 import {
@@ -21,26 +18,21 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import type { purchase } from "~/server/db/schema";
+import { financialEvidenceAlias } from "~/server/db/tables/finance";
 
-import {
-  tenderKind,
-  type storedTender,
-  type TenderKind,
-} from "../policy/ai-receipt-extraction";
+import type { storedTender, TenderKind } from "../policy/ai-receipt-extraction";
 import { refuse } from "../policy/printed-order";
 
-const POINTS = "points" satisfies TenderKind;
+const HOLDS_POINTS = /points?\b|\bpts\b|miles\b|\brewards?\b/iu;
 
 /**
  * The member's account that points, a gift card or a balance came from. What
- * the member chose as this Purchase's payment account wins, and proves nothing
- * for another one. Otherwise earlier
- * orders at the store must prove it: a stored copy lists the same kind of
- * payment, and this account paid that amount, or holds the points an order
- * used. Being the store's only account proves nothing, as its points can be
- * another company's. None or several: only the member can say.
+ * the member chose as this Purchase's payment account wins, and says nothing
+ * of another one. Without a choice, a gift card or credit is the store's one
+ * account, unless that holds points. Points can be another company's, so only
+ * the member can say whose they are.
  */
-async function provenTenderAccount(
+async function tenderAccount(
   tx: Database,
   input: {
     purchaseId: PurchaseId;
@@ -54,53 +46,32 @@ async function provenTenderAccount(
     shortcode: string;
     name: string;
     chosen: boolean;
-    label: string | null;
+    atStore: boolean;
   }>(sql`
-    WITH own AS (
-      SELECT fa.id, fa.shortcode, fa.name FROM "FinancialAccount" fa
-      WHERE ${notDeleted("fa")} AND fa."ledgerPartyId" = ${input.ledgerPartyId}
-        AND fa.identity->>'kind' = ${financialAccountIdentityKind.enum.stored_value}
-    ), choice AS (
-      SELECT link."fromEntityId" AS "purchaseId", link."toEntityId" AS "accountId" FROM "EntityLink" link
-      WHERE link.kind = 'purchasePaymentAccount' AND ${notDeleted("link")}
-    ), earlier AS (
-      SELECT p.id, p."pointsAccountId" FROM "Purchase" p
-      WHERE ${notDeleted("p")} AND p."vendorId" = ANY(${uuidArrayParam(input.vendorIds)}) AND p.id <> ${input.purchaseId}
-        AND NOT EXISTS (SELECT 1 FROM choice WHERE choice."purchaseId" = p.id)
-    )
-    SELECT own.*, true AS chosen, NULL AS label FROM own
-      JOIN choice ON choice."accountId" = own.id AND choice."purchaseId" = ${input.purchaseId}
-    UNION
-    SELECT own.*, false, ${POINTS}::text FROM own JOIN earlier ON earlier."pointsAccountId" = own.id
-    UNION
-    SELECT own.*, false, payment->>'description' FROM own
-      JOIN "FinancialTransaction" t ON t."accountId" = own.id AND ${notDeleted("t")}
-        AND t.status <> ${financialTransactionStatus.enum.void}
-      JOIN "FinancialTransactionAllocation" a ON a."transactionId" = t.id AND ${notDeleted("a")}
-      JOIN earlier ON earlier.id = a."purchaseId"
-      JOIN "SourceOrderObservation" copy ON copy."purchaseId" = earlier.id
-      CROSS JOIN jsonb_array_elements(copy.extraction#>'{candidate,payments}') payment
-      WHERE payment->>'tender' = ${paymentTender.enum.stored_value}
-        AND round((payment->>'amount')::numeric * 100) = a."amountMinor"`);
+    SELECT fa.id, fa.shortcode, fa.name,
+      coalesce(fa."providerVendorId" = ANY(${uuidArrayParam(input.vendorIds)}), false) AS "atStore",
+      EXISTS (SELECT 1 FROM "EntityLink" link WHERE link."toEntityId" = fa.id
+        AND link."fromEntityId" = ${input.purchaseId}
+        AND link.kind = 'purchasePaymentAccount' AND ${notDeleted("link")}) AS chosen
+    FROM "FinancialAccount" fa
+    WHERE ${notDeleted("fa")} AND fa."ledgerPartyId" = ${input.ledgerPartyId}
+      AND fa.identity->>'kind' = ${financialAccountIdentityKind.enum.stored_value}
+    ORDER BY fa.name`);
   const chosen = rows.filter((row) => row.chosen);
-  const fitting = uniqBy(
-    chosen.length
+  const fitting =
+    chosen.length || input.kind === "points"
       ? chosen
-      : rows.filter(({ label }) => tenderKind(label ?? "") === input.kind),
-    ({ id }) => id,
-  );
+      : rows.filter((row) => row.atStore);
   const [account, ...others] = fitting;
-  if (account && !others.length) return account;
-  const paidWith = input.kind === POINTS ? "points" : "gift card or balance";
+  const isPoints = !account?.chosen && HOLDS_POINTS.test(account?.name ?? "");
+  if (account && !others.length && !isPoints) return account;
+  const names = fitting.map(({ name }) => name).join(", ");
   return refuse(
     "needs_member",
     `${
-      account
-        ? `More than one of the member's accounts can be the ${paidWith} that paid: ${fitting
-            .map(({ name }) => name)
-            .toSorted()
-            .join(", ")}.`
-        : `Cubby does not know which account the ${paidWith} came from, as no earlier order at this store shows it.`
+      others.length
+        ? `More than one of the member's accounts fits: ${names}.`
+        : `Cubby does not know which account the ${input.kind === "points" ? "points" : "gift card or balance"} came from${isPoints ? `, as ${names} holds points` : ""}.`
     } On the purchase, the member can choose it under "Payment accounts", with the card that paid the rest, and then ask again.`,
     "payments",
   );
@@ -108,8 +79,8 @@ async function provenTenderAccount(
 
 /**
  * Book what the member's points, gift card or balance paid, in the dollars the
- * page prints. Returns the payment only when it is new, for the undo to take
- * back.
+ * page prints. Returns what the undo takes back: the payment if it is new, and the
+ * references that it got here.
  */
 export async function bookTender(
   tx: Database,
@@ -126,7 +97,7 @@ export async function bookTender(
 ) {
   const { target, tender, order, ledgerPartyId } = input;
   if (!tender) return null;
-  const account = await provenTenderAccount(tx, {
+  const account = await tenderAccount(tx, {
     ...input,
     purchaseId: target.id,
     kind: tender.kind,
@@ -151,8 +122,24 @@ export async function bookTender(
   if (paid.status === "held")
     return refuse(
       "needs_member",
-      `The payment by ${tender.kind === POINTS ? "points" : "gift card or balance"} cannot be booked. ${paid.detail}`,
+      `The payment by ${tender.kind === "points" ? "points" : "gift card or balance"} cannot be booked. ${paid.detail}`,
       "payments",
     );
-  return paid.status === "created" ? paid.transactionId : null;
+  const { id, value, historicalTransactionId } = financialEvidenceAlias;
+  const own = await repositoryQueries(tx)
+    .select({ id })
+    .from(financialEvidenceAlias)
+    .where(
+      and(
+        eq(historicalTransactionId, paid.transactionId),
+        eq(value, key(input.orderKey)),
+        notDeleted(financialEvidenceAlias),
+      ),
+    );
+  return {
+    minor: Number(tender.storedMinor),
+    createdId: paid.status === "created" ? paid.transactionId : null,
+    aliasIds:
+      paid.status === "already_settled" ? [] : own.map((alias) => alias.id),
+  };
 }

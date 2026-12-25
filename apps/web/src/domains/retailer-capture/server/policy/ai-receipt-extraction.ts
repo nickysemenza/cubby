@@ -776,6 +776,18 @@ export function conservationRefusal(
 
 const TENDER_PATTERN =
   /\b(gift ?cards?|e-?gift|vouchers?|rewards?|points?|store ?credit|(?:account |gift )?balance (?:applied|used)|promo(?:tional)? credit|refund|pending|split (?:payment|tender)|partial(?:ly)? paid|partial payment)\b/iu;
+/** The stored value that can pay an order, in a payment and in a charge. */
+export const TENDER_KINDS = {
+  points:
+    /\b(?:rewards? )?(?:points?|pts|miles)(?: balance)?(?: (?:applied|used|redeemed))?\b/iu,
+  credit:
+    /\b(?:gift ?(?:cards?|certificates?)|store ?credits?|(?:account|gift|store) balance)(?: balance)?(?: (?:applied|used|redeemed))?\b/iu,
+};
+export type TenderKind = keyof typeof TENDER_KINDS;
+const namesTender = (label: string, amount: number | null) =>
+  TENDER_PATTERN.test(label) ||
+  ((amount ?? 0) < 0 &&
+    Object.values(TENDER_KINDS).some((kind) => kind.test(label)));
 const LOYALTY_WORDS = /\b(?:rewards?|points?)\b/giu;
 const ONLY_LOYALTY =
   /^(?:[^\p{L}]|\b(?:rewards?|points?|loyalty|member|my|your|cash|certificates?|discount|applied|used|redeemed|redemption|earned)\b)+$/iu;
@@ -788,7 +800,7 @@ const isTenderLine = ({
   title,
   amount,
 }: BrowserExtractedOrder["lines"][number]) =>
-  TENDER_PATTERN.test(title) &&
+  namesTender(title, amount) &&
   (amount === null ||
     amount <= 0 ||
     ONLY_LOYALTY.test(title) ||
@@ -806,7 +818,7 @@ export function includedDiscount(order: BrowserExtractedOrder) {
     (charge) =>
       charge.kind === "discount" &&
       charge.amount < 0 &&
-      !TENDER_PATTERN.test(charge.label) &&
+      !namesTender(charge.label, charge.amount) &&
       conservationRefusal({
         ...order,
         charges: order.charges.filter((other) => other !== charge),
@@ -877,17 +889,11 @@ export function tenderClean(
         ),
     ) &&
     !order.warnings.some((warning) => TENDER_PATTERN.test(warning)) &&
-    !order.charges.some((charge) => TENDER_PATTERN.test(charge.label)) &&
+    !order.charges.some(({ label, amount }) => namesTender(label, amount)) &&
     !order.lines.some(isTenderLine)
   );
 }
 
-const TENDER_KINDS = {
-  points: /\b(?:points?|pts|miles)\b/iu,
-  credit:
-    /\bgift ?(?:cards?|certificates?)\b|\bstore ?credits?\b|\b(?:account|gift|store) balance\b/iu,
-};
-export type TenderKind = keyof typeof TENDER_KINDS;
 /** Value gained, taken off a price or given back: it paid for nothing here. A
  * bare "reward" can be a discount. "Rewards points" are points. */
 const NO_TENDER =
@@ -900,24 +906,43 @@ export function tenderKind(label: string): TenderKind | null {
   return credit.test(label) ? "credit" : null;
 }
 
-const isStored = ({ tender }: BrowserExtractedOrder["payments"][number]) =>
+export const isStored = ({ tender }: { tender: string }) =>
   STORED_VALUE_TENDERS.has(tender);
+/** A payment that a page prints with its amount, and the digits it names. */
+export type PrintedTender = {
+  kind: TenderKind;
+  cents: number;
+  endings: string[];
+};
+/** The order's one stored value payment, if it is the one the page prints. */
+const printedLeg = (
+  { payments }: Pick<BrowserExtractedOrder, "payments">,
+  printed: PrintedTender | null,
+) => {
+  const [stored, ...more] = payments.filter(isStored);
+  return stored?.amount &&
+    !more.length &&
+    tenderKind(stored.label) === printed?.kind &&
+    cents(stored.amount) === printed.cents
+    ? { ...stored, amount: stored.amount }
+    : null;
+};
 
 /**
  * The one points, gift card or store balance payment of an order, and what its
- * one card, bank or wallet paid besides. Null unless each label says what it
- * is and what it paid, nothing else is named, and the payments make the total
- * to the cent.
+ * one card, bank or wallet paid besides. Null unless the page prints it with
+ * its amount, nothing else is named, and the payments make the total to the
+ * cent.
  */
-export function storedTender(order: BrowserExtractedOrder) {
-  const [stored, ...more] = order.payments.filter(isStored);
+export function storedTender(
+  order: BrowserExtractedOrder,
+  printed: PrintedTender | null,
+) {
+  const stored = printedLeg(order, printed);
   const [card, ...others] = order.payments.filter((leg) => !isStored(leg));
-  const kind = stored ? tenderKind(stored.label) : null;
+  if (!stored || !printed || others.length) return null;
+  const { kind } = printed;
   if (
-    !stored?.amount ||
-    !kind ||
-    more.length ||
-    others.length ||
     (stored.tender === "points") !== (kind === "points") ||
     (card &&
       (!CLEAN_TENDERS.has(card.tender) ||
@@ -932,7 +957,7 @@ export function storedTender(order: BrowserExtractedOrder) {
         tenderKind(note) !== kind &&
         [TENDER_PATTERN, NON_CARD_LABEL].some((other) => other.test(note)),
     ) ||
-    order.charges.some(({ label }) => TENDER_PATTERN.test(label)) ||
+    order.charges.some(({ label, amount }) => namesTender(label, amount)) ||
     order.lines.some(isTenderLine)
   )
     return null;
@@ -951,9 +976,12 @@ export function storedTender(order: BrowserExtractedOrder) {
  * one card paid the rest, also when its amount is not printed, and nothing
  * when none was left.
  */
-function withFullPrice(order: BrowserExtractedOrder): BrowserExtractedOrder {
-  const [stored, ...more] = order.payments.filter(isStored);
-  if (order.total === null || !stored?.amount || more.length) return order;
+export function withFullPrice(
+  order: BrowserExtractedOrder,
+  printed: PrintedTender | null,
+): BrowserExtractedOrder {
+  const stored = printedLeg(order, printed);
+  if (order.total === null || !stored) return order;
   const full = (cents(order.total) + cents(stored.amount)) / 100;
   const total =
     conservationRefusal({ ...order, payments: [] }) === "sum_mismatch" &&
@@ -1175,26 +1203,24 @@ export const isOnlyEstimated = (order: { warnings: readonly string[] }) =>
 export const withWholePayment = (
   order: BrowserExtractedOrder,
 ): BrowserExtractedOrder =>
-  withFullPrice(
-    normalizeCountedLineAmounts({
-      ...withoutUnavailable(order),
-      ...(isOnlyEstimated(order) && { warnings: [], confidence: "high" }),
-      tender:
-        order.tender === "not_printed" &&
-        order.payments.length === 1 &&
-        order.payments[0]!.amount === null &&
-        CLEAN_TENDERS.has(order.payments[0]!.tender)
-          ? "single_payment"
-          : order.tender,
-      payments:
-        order.payments.length === 1
-          ? order.payments.map((payment) => ({
-              ...payment,
-              amount: payment.amount ?? order.total,
-            }))
-          : order.payments,
-    }),
-  );
+  normalizeCountedLineAmounts({
+    ...withoutUnavailable(order),
+    ...(isOnlyEstimated(order) && { warnings: [], confidence: "high" }),
+    tender:
+      order.tender === "not_printed" &&
+      order.payments.length === 1 &&
+      order.payments[0]!.amount === null &&
+      CLEAN_TENDERS.has(order.payments[0]!.tender)
+        ? "single_payment"
+        : order.tender,
+    payments:
+      order.payments.length === 1 && !order.payments.some(isStored)
+        ? order.payments.map((payment) => ({
+            ...payment,
+            amount: payment.amount ?? order.total,
+          }))
+        : order.payments,
+  });
 
 /** Whether at most what its one card paid is unclear about the tender: the page
  * prints no payment, one without an amount, or one of the whole total. */
