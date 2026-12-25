@@ -131,7 +131,11 @@ import {
 } from "~/server/workflows/runs/run-purposes";
 
 import { retryRunStep } from "../service/step-run";
-import { startSweep, estimateSweep } from "../service/sweep";
+import {
+  startSweep,
+  estimateSweep,
+  normalizeFieldTargets,
+} from "../service/sweep";
 import { repairContextPage } from "./repair-context-page";
 
 /** Import runs belong to a household member's ledger party. */
@@ -231,7 +235,9 @@ function sweepScopes(input: SweepStartInput): SweepFamilyScope[] {
     if (entry.family === "field")
       return {
         family: entry.family,
-        scope: entry.targets?.length ? { targets: entry.targets } : {},
+        scope: entry.targets?.length
+          ? { targets: normalizeFieldTargets(entry.targets) }
+          : {},
       };
     const records = new Map(
       entry.records.map((record) => {
@@ -782,10 +788,7 @@ export const runHandlers = implementOperationDomain(runContract, {
       throw error;
     }
     return withTransactionDatabase(context.db, async (database) => {
-      if (
-        !context.actorContext.runId &&
-        families.some((f) => f.family === "reconciliation")
-      ) {
+      if (!context.actorContext.runId) {
         const active = await joinActiveManualRun(
           getDb(database),
           { userId: context.actorContext.userId, ledgerPartyId: party.id },

@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
-import { type RunId } from "@cubby/schemas/identifiers";
+import { type RunId, type UserId } from "@cubby/schemas/identifiers";
 import {
   isMemberStartedRun,
   runPurpose,
@@ -91,6 +91,14 @@ export async function listRunStepsForRuns(
     .orderBy(asc(runStep.position));
 }
 
+/** Whether any step of the Run has left the queue. */
+export async function runStepStarted(db: Database, runId: RunId) {
+  const steps = await listRunSteps(db, runId);
+  return steps.some(
+    (step) => step.state !== runStepState.enum.queued || step.pages > 0,
+  );
+}
+
 const TERMINAL: readonly RunStepState[] = ["done", "failed"];
 export const isTerminalStep = (state: RunStepState) => TERMINAL.includes(state);
 
@@ -105,6 +113,9 @@ function stableJson(value: unknown): string {
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableJson(v)}`).join(",")}}`;
 }
+
+export const sameRunInput = (a: unknown, b: unknown) =>
+  stableJson(a ?? null) === stableJson(b ?? null);
 
 const hostedRunInputSnapshot = new AsyncLocalStorage<{
   runId: RunId;
@@ -553,13 +564,15 @@ export async function wakeNextScheduledSweep(db: Database, finished: RunId) {
  * Offers `parentRunId`'s newest scheduled Sweep no page has started to
  * `merge`, which returns its widened input or null to decline. A Sweep
  * spends under its parent's funding grant and actor, so it only gathers its
- * own parent's Products. The Run row is locked until the write commits, so no
+ * own parent's Products. A Sweep no import owns names the actor and cause it
+ * must share in `owner`. The Run row is locked until the write commits, so no
  * page reads the input it replaces.
  */
 export async function widenQueuedScheduledSweep(
   db: Database,
   parentRunId: RunId | null,
   merge: (input: SweepRunInput) => SweepRunInput | null,
+  owner?: Pick<StepRunOwner, "actorUserId" | "channel" | "cause">,
 ): Promise<RunId | null> {
   return withTransactionDatabase(db, async (tx) => {
     const [queued] = (
@@ -574,12 +587,16 @@ export async function widenQueuedScheduledSweep(
           AND ${notDeleted("r")}
           AND r."retiredAt" IS NULL
           AND r."parentRunId" IS NOT DISTINCT FROM ${parentRunId}::uuid
+          ${owner ? sql`AND r."actorUserId" = ${owner.actorUserId} AND r.channel = ${owner.channel} AND r.cause = ${owner.cause}` : sql``}
           AND NOT EXISTS (SELECT 1 FROM "RunStep" s WHERE s."runId" = r.id
             AND (s.state <> ${runStepState.enum.queued} OR s.pages > 0))
         ORDER BY r."createdAt" DESC, r.id DESC LIMIT 1
         FOR UPDATE OF r SKIP LOCKED`)
     ).rows;
     if (!queued) return null;
+    // The step can start between that statement's snapshot and its lock. A new
+    // statement sees it, and none can start while this holds the Run.
+    if (await runStepStarted(tx, queued.id)) return null;
     const stored = sweepRunInput.safeParse(queued.input);
     if (!stored.success) return null;
     const input = merge(stored.data);
@@ -589,6 +606,23 @@ export async function widenQueuedScheduledSweep(
       .set({ input, updatedAt: new Date() })
       .where(eq(run.id, queued.id));
     return queued.id;
+  });
+}
+
+/** Runs `start` in one transaction, one at a time per member and parent, so
+ * refreshes delivered together see each other's Sweep. */
+export async function withRefreshTurn(
+  db: Database,
+  userId: UserId,
+  parentRunId: RunId | null,
+  start: (tx: Database) => Promise<void>,
+) {
+  await withTransactionDatabase(db, async (tx) => {
+    const key = `cubby:taxonomy-refresh:${userId}:${parentRunId ?? ""}`;
+    await getDb(tx).execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${key},0))`,
+    );
+    await start(tx);
   });
 }
 

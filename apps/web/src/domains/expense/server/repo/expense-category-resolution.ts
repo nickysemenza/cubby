@@ -771,18 +771,31 @@ export async function resolveAggregateExpenseCategories(
   );
 }
 
+const classificationPolicySql = (): SQL => sql`jsonb_build_object(
+      'categories',(SELECT jsonb_agg(jsonb_build_array(id,name,"parentId") ORDER BY id) FROM "SpendingCategory" WHERE ${notDeleted("SpendingCategory")}),
+      'mappings',(SELECT jsonb_agg(jsonb_build_array(id,"parentId",feature,"spendingCategoryMode","spendingCategoryId") ORDER BY id) FROM "ProductCategory" WHERE ${notDeleted("ProductCategory")}),
+      'vendors',(SELECT jsonb_agg(jsonb_build_array(id,"spendingProfile","defaultSpendingCategoryId") ORDER BY id) FROM "Vendor" WHERE ${notDeleted("Vendor")}))`;
+
+/** The policy hash stored with a review, so its value must never change. */
 export async function spendingClassificationRevision(
   db: Database,
 ): Promise<string> {
   const result = await unwrapDb(db).execute(
-    sql`
-    SELECT jsonb_build_object(
-      'categories',(SELECT jsonb_agg(jsonb_build_array(id,name,"parentId") ORDER BY id) FROM "SpendingCategory" WHERE ${notDeleted("SpendingCategory")}),
-      'mappings',(SELECT jsonb_agg(jsonb_build_array(id,"parentId",feature,"spendingCategoryMode","spendingCategoryId") ORDER BY id) FROM "ProductCategory" WHERE ${notDeleted("ProductCategory")}),
-      'vendors',(SELECT jsonb_agg(jsonb_build_array(id,"spendingProfile","defaultSpendingCategoryId") ORDER BY id) FROM "Vendor" WHERE ${notDeleted("Vendor")})) AS policy
-  `,
+    sql`SELECT ${classificationPolicySql()} AS policy`,
     "objects",
   );
   const policy = z.object({ policy: z.json() }).parse(result[0]).policy;
   return sha256Hex(JSON.stringify(policy));
+}
+
+/** Changes with the same policy, but hashed in Postgres: the policy names
+ * every Vendor, too much to send for each record's evidence. */
+export async function spendingClassificationDigest(
+  db: Database,
+): Promise<string> {
+  const result = await unwrapDb(db).execute(
+    sql`SELECT encode(sha256(convert_to(${classificationPolicySql()}::text, 'UTF8')), 'hex') AS digest`,
+    "objects",
+  );
+  return z.object({ digest: z.string() }).parse(result[0]).digest;
 }

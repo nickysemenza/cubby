@@ -32,6 +32,7 @@ import { readFieldPrecedents } from "./precedents";
 import { recordScopeKey } from "./provenance-keys";
 import {
   isProductSavedContext,
+  savedFinanceContexts,
   savedSuggestionContext,
   type SavedSuggestionContext,
 } from "./saved-context";
@@ -240,6 +241,36 @@ export async function readFieldAnswer(
   input: FieldAskInput,
   predictionHash: string,
 ) {
+  const [found] = await readFieldAnswers(db, [{ input, predictionHash }]);
+  return found ?? null;
+}
+
+type FieldAnswerQuestion = { input: FieldAskInput; predictionHash: string };
+
+/** Each question's stored answer, in order, read in one statement. */
+async function readFieldAnswers(
+  db: Database,
+  questions: readonly FieldAnswerQuestion[],
+) {
+  if (!questions.length) return [];
+  const keyed = await Promise.all(
+    questions.map(async (question) => ({
+      ...question,
+      ...(await answerHashes(db, question)),
+    })),
+  );
+  const rows = await answerRows(
+    db,
+    keyed.flatMap(({ hashes }) => hashes),
+  );
+  const byHash = new Map(rows.map((row) => [row.inputHash, row]));
+  return keyed.map((question) => matchFieldAnswer(question, byHash));
+}
+
+async function answerHashes(
+  db: Database,
+  { input, predictionHash }: FieldAnswerQuestion,
+) {
   const researchHash =
     input.itemization || financeReviewContext(input.entity, input.field)
       ? null
@@ -256,7 +287,11 @@ export async function readFieldAnswer(
       : null;
   if (researchHash) hashes.push(researchHash);
   else if (legacyWithIconsHash) hashes.push(legacyWithIconsHash);
-  const rows = await repositoryQueries(db)
+  return { hashes, researchHash, legacyWithIconsHash };
+}
+
+const answerRows = (db: Database, hashes: readonly string[]) =>
+  repositoryQueries(db)
     .select({
       inputHash: answer.inputHash,
       askId: answer.askId,
@@ -279,9 +314,20 @@ export async function readFieldAnswer(
         isNull(run.retiredAt),
       ),
     )
-    .where(inArray(answer.inputHash, hashes));
+    .where(inArray(answer.inputHash, [...hashes]));
+
+function matchFieldAnswer(
+  {
+    input,
+    predictionHash,
+    hashes,
+    researchHash,
+    legacyWithIconsHash,
+  }: FieldAnswerQuestion & Awaited<ReturnType<typeof answerHashes>>,
+  byHash: ReadonlyMap<string, Awaited<ReturnType<typeof answerRows>>[number]>,
+) {
   for (const hash of hashes) {
-    const row = rows.find((r) => r.inputHash === hash);
+    const row = byHash.get(hash);
     if (
       !row ||
       row.producer !== "model" ||
@@ -322,10 +368,60 @@ export async function readFieldAnswer(
       };
     }
   }
-  return rows.some((r) => r.inputHash === predictionHash)
+  return byHash.has(predictionHash)
     ? {
         kind: "skipped" as const,
         reason: "The stored answer does not match this field question",
       }
     : null;
+}
+
+/**
+ * The fields of each record a `fields` job would neither ask nor write, by
+ * record id. Only a finance prediction qualifies: it waits for review, so its
+ * job ends once the answer to the current evidence is stored. The key is built
+ * from evidence read now, so any changed input leaves its field out.
+ */
+export async function settledPredictions(
+  db: Database,
+  plan: EntityFieldsPlan,
+  fields: readonly FieldPlan[],
+  recordIds: readonly string[],
+): Promise<Map<string, Set<string>>> {
+  const settled = new Map<string, Set<string>>();
+  const settle = (recordId: string, field: string) =>
+    settled.set(recordId, (settled.get(recordId) ?? new Set()).add(field));
+  const predicted = fields.filter(
+    (field) =>
+      field.apply === "review" && financeReviewContext(plan.entity, field.key),
+  );
+  if (!predicted.length) return settled;
+  const contexts = await savedFinanceContexts(db, plan.entity, recordIds);
+  const questions: FieldAnswerQuestion[] = [];
+  for (const [recordId, context] of contexts)
+    for (const field of predicted) {
+      // The job never asks with incomplete evidence.
+      if (context.truncated) {
+        settle(recordId, field.key);
+        continue;
+      }
+      // The context is this question's whole key; its row only adds columns
+      // the key leaves out.
+      const input = await fieldQuestionInput(
+        db,
+        plan,
+        field,
+        recordId,
+        {},
+        context,
+      );
+      questions.push({
+        input,
+        predictionHash: await fieldPredictionHash(db, input),
+      });
+    }
+  const answers = await readFieldAnswers(db, questions);
+  for (const [index, { input }] of questions.entries())
+    if (answers[index]) settle(input.recordId, input.field);
+  return settled;
 }

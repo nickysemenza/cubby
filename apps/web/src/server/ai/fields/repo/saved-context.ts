@@ -3,9 +3,15 @@ import {
   isFinanceReviewEntity,
 } from "@cubby/schemas/field-suggestion-policy";
 
-import { loadFinanceSuggestionContext } from "~/domains/financial-transaction/server/repo/finance-suggestion-context";
+import {
+  loadFinanceSuggestionContext,
+  loadFinanceSuggestionContexts,
+} from "~/domains/financial-transaction/server/repo/finance-suggestion-context";
 import { loadProductSuggestionContext } from "~/domains/product/server/repo/product-suggestion-context";
-import { loadVendorSuggestionContext } from "~/domains/vendor/server/repo/vendor-suggestion-context";
+import {
+  loadVendorSuggestionContext,
+  loadVendorSuggestionContexts,
+} from "~/domains/vendor/server/repo/vendor-suggestion-context";
 import type { Database } from "~/server/db/database";
 
 /** Load linked facts once for a saved record, across all review targets. */
@@ -25,6 +31,19 @@ export async function savedSuggestionContext(
   if (isFinanceReviewEntity(entity, "vendor"))
     return loadVendorSuggestionContext(db, code);
   return null;
+}
+
+/** The same linked facts for many saved finance records, by record id. */
+export async function savedFinanceContexts(
+  db: Database,
+  entity: string,
+  ids: readonly string[],
+): Promise<ReadonlyMap<string, FinanceSavedSuggestionContext>> {
+  if (isFinanceReviewEntity(entity, "finance"))
+    return loadFinanceSuggestionContexts(db, entity, ids);
+  if (isFinanceReviewEntity(entity, "vendor"))
+    return loadVendorSuggestionContexts(db, ids);
+  return new Map();
 }
 
 export type SavedSuggestionContext = Awaited<
