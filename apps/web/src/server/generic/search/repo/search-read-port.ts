@@ -56,6 +56,14 @@ export type SearchReadPort = {
     productId: (candidateId: SQL) => SQL;
   };
   normalizeKeywords?: (keywords: readonly string[]) => string[];
+  /**
+   * The ids that both `document` and `embedding` would return, without loading
+   * either. Declare it where those projections cost far more than existence.
+   */
+  liveIds?: (
+    db: Database | DrizzleTransaction,
+    ids: readonly string[],
+  ) => Promise<string[]>;
   embedding: (
     db: Database | DrizzleTransaction,
     options?: EmbeddingLoadOptions,

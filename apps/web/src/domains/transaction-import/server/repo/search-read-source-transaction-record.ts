@@ -76,4 +76,21 @@ export const sourceTransactionRecordSearch = {
         r.source, ARRAY[r."externalId"]::text[], ${storedKeywords("sourceTransactionRecord", "r")} || ARRAY[r.notes]::text[]
       FROM ${sourceObservationFacts} r WHERE ${notDeleted(alias(searchTablesourceTransactionRecord, "r"))} AND 'sourceTransactionRecord' IN (${types}) AND ${requested?.match({ entity: "sourceTransactionRecord", id: sql`r.id` }) ?? sql`TRUE`} AND ${bounded(sql`r."createdAt"`)}`,
   embedding: loadEmbeddingText,
+  // Observation facts add only joins that cannot drop a record (`eventId` is a
+  // required reference), so soft deletion alone decides existence.
+  liveIds: async (db, ids) => {
+    const rows = await unwrapDb(db)
+      .select({ id: sourceTransactionRecord.id })
+      .from(sourceTransactionRecord)
+      .where(
+        and(
+          notDeleted(sourceTransactionRecord),
+          inArray(
+            sourceTransactionRecord.id,
+            ids.map((id) => parseEntityId("sourceTransactionRecord", id)),
+          ),
+        ),
+      );
+    return rows.map((row) => row.id);
+  },
 } satisfies SearchReadPort;
