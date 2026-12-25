@@ -65,6 +65,7 @@ import {
   sql,
   notExists,
 } from "drizzle-orm";
+import type { SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
@@ -375,6 +376,53 @@ import {
   type GroupedDuplicateSettlementResult,
 } from "~/server/generic/problems/repo/unsettled-order-duplicates";
 import { jsonSnapshot, sha256CanonicalJson } from "~/server/lib/canonical-json";
+
+type Queries = ReturnType<typeof repositoryQueries>;
+const readPurchases = (q: Queries, ids: readonly PurchaseId[]) =>
+  q
+    .select()
+    .from(purchase)
+    .where(and(inArray(purchase.id, [...ids]), notDeleted(purchase)));
+const readExpensesOf = (q: Queries, purchaseIds: readonly PurchaseId[]) =>
+  q
+    .select()
+    .from(expense)
+    .where(
+      and(inArray(expense.purchaseId, [...purchaseIds]), notDeleted(expense)),
+    );
+const readAllocations = (q: Queries, where: SQL) =>
+  q
+    .select()
+    .from(financialTransactionAllocation)
+    .where(and(where, notDeleted(financialTransactionAllocation)));
+const readAllocationsOf = (q: Queries, purchaseIds: readonly PurchaseId[]) =>
+  readAllocations(
+    q,
+    inArray(financialTransactionAllocation.purchaseId, [...purchaseIds]),
+  );
+const readAllocationsFrom = (
+  q: Queries,
+  transactionIds: readonly FinancialTransactionId[],
+) =>
+  readAllocations(
+    q,
+    inArray(financialTransactionAllocation.transactionId, [...transactionIds]),
+  );
+
+function groupRows<K extends string, T extends Record<K, string | null>>(
+  rows: readonly T[],
+  key: K,
+): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const row of rows) {
+    const id = row[key];
+    if (!id) continue;
+    const group = groups.get(id);
+    if (group) group.push(row);
+    else groups.set(id, [row]);
+  }
+  return groups;
+}
 
 const RECEIPT_DATE_NOTE =
   "Order date uses email receipt time because the confirmation supplies no order date.";
@@ -1185,21 +1233,8 @@ async function buildPurchaseCapacities(
   const purchaseIds = purchaseRows.map((p) => p.id);
 
   const [expenses, allocations] = await Promise.all([
-    q
-      .select()
-      .from(expense)
-      .where(
-        and(inArray(expense.purchaseId, purchaseIds), notDeleted(expense)),
-      ),
-    q
-      .select()
-      .from(financialTransactionAllocation)
-      .where(
-        and(
-          inArray(financialTransactionAllocation.purchaseId, purchaseIds),
-          notDeleted(financialTransactionAllocation),
-        ),
-      ),
+    readExpensesOf(q, purchaseIds),
+    readAllocationsOf(q, purchaseIds),
   ]);
 
   const txIds = [...new Set(allocations.map((a) => a.transactionId))];
@@ -1211,15 +1246,7 @@ async function buildPurchaseCapacities(
             .select()
             .from(financialTransaction)
             .where(inArray(financialTransaction.id, txIds)),
-          q
-            .select()
-            .from(financialTransactionAllocation)
-            .where(
-              and(
-                inArray(financialTransactionAllocation.transactionId, txIds),
-                notDeleted(financialTransactionAllocation),
-              ),
-            ),
+          readAllocationsFrom(q, txIds),
         ])
       : [[], []];
 
@@ -1790,10 +1817,7 @@ async function restoreCancelledPurchaseIfBankProven(
       .select()
       .from(sourceOrderObservation)
       .where(eq(sourceOrderObservation.purchaseId, purchaseRow.id)),
-    q
-      .select()
-      .from(expense)
-      .where(and(eq(expense.purchaseId, purchaseRow.id), notDeleted(expense))),
+    readExpensesOf(q, [purchaseRow.id]),
     q
       .select({
         transactionId: financialTransactionAllocation.transactionId,
@@ -2458,11 +2482,7 @@ async function reconcileExplicitPurchaseTarget(
     };
   }
   const targetPurchaseId = parseEntityId("purchase", resolvedId);
-  const [targetRow] = await q
-    .select()
-    .from(purchase)
-    .where(and(eq(purchase.id, targetPurchaseId), notDeleted(purchase)))
-    .limit(1);
+  const [targetRow] = await readPurchases(q, [targetPurchaseId]);
   if (!targetRow) {
     return {
       kind: "conservation_mismatch",
@@ -2596,11 +2616,7 @@ async function reconcileExplicitPurchaseTarget(
           actualMinor: null,
         };
       }
-      const [restoredRow] = await scopeQ
-        .select()
-        .from(purchase)
-        .where(and(eq(purchase.id, targetRow.id), notDeleted(purchase)))
-        .limit(1);
+      const [restoredRow] = await readPurchases(scopeQ, [targetRow.id]);
       if (!restoredRow) {
         return {
           kind: "conservation_mismatch",
@@ -3215,11 +3231,7 @@ async function reconcileAnchoredBankCharge(
     cardLastFours: cardLastFoursOn(account.cardNumbers, txDate),
     storedValue: false,
   };
-  const isConfirmation = (
-    candidate: NonNullable<
-      (typeof sourceOrderObservation.$inferSelect)["extraction"]["candidate"]
-    >,
-  ) =>
+  const isConfirmation = (candidate: ExtractedOrderCandidate) =>
     candidate.sourceEvent === undefined ||
     candidate.sourceEvent === "confirmation";
   // The confirmation describes the original basket. Only a paired credit
@@ -3625,12 +3637,7 @@ async function tryReconsiderObservationForBankLump(
   const linkedPurchaseId = linkedResult.linkedPurchaseId;
   const linkedPurchaseIsImplicit = linkedResult.isImplicit;
   const preLinkedPurchase = linkedPurchaseId
-    ? await q
-        .select()
-        .from(purchase)
-        .where(and(eq(purchase.id, linkedPurchaseId), notDeleted(purchase)))
-        .limit(1)
-        .then((rows) => rows[0] ?? null)
+    ? await readPurchases(q, [linkedPurchaseId]).then((rows) => rows[0] ?? null)
     : null;
 
   const initialBooking = orderBookingInput(ctx.effectiveObs, {
@@ -3803,11 +3810,7 @@ async function tryReconsiderBankLumpAllocation(
     return null;
   }
   const q = repositoryQueries(tx);
-  const [lumpPurchase] = await q
-    .select()
-    .from(purchase)
-    .where(and(eq(purchase.id, allocation.purchaseId), notDeleted(purchase)))
-    .limit(1);
+  const [lumpPurchase] = await readPurchases(q, [allocation.purchaseId]);
   if (
     !lumpPurchase ||
     lumpPurchase.orderId !== null ||
@@ -3815,10 +3818,7 @@ async function tryReconsiderBankLumpAllocation(
   ) {
     return null;
   }
-  const lumpExpenses = await q
-    .select()
-    .from(expense)
-    .where(and(eq(expense.purchaseId, lumpPurchase.id), notDeleted(expense)));
+  const lumpExpenses = await readExpensesOf(q, [lumpPurchase.id]);
   if (
     lumpExpenses.length !== 1 ||
     lumpExpenses[0]!.lineBasis !== "allocation" ||
@@ -3983,19 +3983,8 @@ async function tryConvergeUnallocatedBankTxForMultiLegOrder(
     return { kind: "noop", reason: "awaiting_complete_payment_proof" };
   }
   const [survivorExpenses, survivorAllocs] = await Promise.all([
-    q
-      .select()
-      .from(expense)
-      .where(and(eq(expense.purchaseId, purchaseRow.id), notDeleted(expense))),
-    q
-      .select()
-      .from(financialTransactionAllocation)
-      .where(
-        and(
-          eq(financialTransactionAllocation.purchaseId, purchaseRow.id),
-          notDeleted(financialTransactionAllocation),
-        ),
-      ),
+    readExpensesOf(q, [purchaseRow.id]),
+    readAllocationsOf(q, [purchaseRow.id]),
   ]);
   const existingSurvivor = {
     row: purchaseRow,
@@ -5277,41 +5266,11 @@ export async function applyGroupedDuplicateSettlementReconcile(
       lumpAllocs,
       distinctDecisionRows,
     ] = await Promise.all([
-      q
-        .select()
-        .from(purchase)
-        .where(
-          and(
-            inArray(purchase.id, [orderId, ...lumpIds]),
-            notDeleted(purchase),
-          ),
-        ),
-      q
-        .select()
-        .from(expense)
-        .where(and(eq(expense.purchaseId, orderId), notDeleted(expense))),
-      q
-        .select()
-        .from(expense)
-        .where(and(inArray(expense.purchaseId, lumpIds), notDeleted(expense))),
-      q
-        .select()
-        .from(financialTransactionAllocation)
-        .where(
-          and(
-            eq(financialTransactionAllocation.purchaseId, orderId),
-            notDeleted(financialTransactionAllocation),
-          ),
-        ),
-      q
-        .select()
-        .from(financialTransactionAllocation)
-        .where(
-          and(
-            inArray(financialTransactionAllocation.purchaseId, lumpIds),
-            notDeleted(financialTransactionAllocation),
-          ),
-        ),
+      readPurchases(q, [orderId, ...lumpIds]),
+      readExpensesOf(q, [orderId]),
+      readExpensesOf(q, lumpIds),
+      readAllocationsOf(q, [orderId]),
+      readAllocationsOf(q, lumpIds),
       q
         .select({
           subject: decisionCurrentState.subject,
@@ -5371,18 +5330,7 @@ export async function applyGroupedDuplicateSettlementReconcile(
               .select()
               .from(financialTransaction)
               .where(inArray(financialTransaction.id, allRelevantTxIds)),
-            q
-              .select()
-              .from(financialTransactionAllocation)
-              .where(
-                and(
-                  inArray(
-                    financialTransactionAllocation.transactionId,
-                    allRelevantTxIds,
-                  ),
-                  notDeleted(financialTransactionAllocation),
-                ),
-              ),
+            readAllocationsFrom(q, allRelevantTxIds),
           ])
         : [[], []];
 
@@ -8035,12 +7983,7 @@ function orderPaymentReads(
     tender?: "card" | "stored_value" | "unknown";
   }[],
   orderDate: string,
-  candidate?: Pick<
-    NonNullable<
-      (typeof sourceOrderObservation.$inferSelect)["extraction"]["candidate"]
-    >,
-    "shipments" | "sourceEvent"
-  > | null,
+  candidate?: Pick<ExtractedOrderCandidate, "shipments" | "sourceEvent"> | null,
 ): PaymentMatchRead[] {
   return payments.map((p) => {
     const anchor = paymentProofAnchor(p, candidate ?? null, orderDate);
@@ -8140,9 +8083,7 @@ async function checkOrderBankProof(
   input: {
     effectiveVendorId: VendorId;
     vendorRow: typeof vendor.$inferSelect;
-    candidate: NonNullable<
-      (typeof sourceOrderObservation.$inferSelect)["extraction"]["candidate"]
-    >;
+    candidate: ExtractedOrderCandidate;
     booking: ReturnType<typeof orderBookingInput>;
     purchaserId: LedgerPartyId | null;
     ownPurchaseId: PurchaseId | null;
@@ -8287,15 +8228,7 @@ async function checkOrderBankProof(
   const txIds = rawTxs.map((t) => t.id);
   const accountIds = [...new Set(rawTxs.map((t) => t.accountId))];
   const [allocs, accounts] = await Promise.all([
-    q
-      .select()
-      .from(financialTransactionAllocation)
-      .where(
-        and(
-          inArray(financialTransactionAllocation.transactionId, txIds),
-          notDeleted(financialTransactionAllocation),
-        ),
-      ),
+    readAllocationsFrom(q, txIds),
     q
       .select()
       .from(financialAccount)
@@ -8307,15 +8240,7 @@ async function checkOrderBankProof(
       ),
   ]);
   const accountById = new Map(accounts.map((a) => [a.id, a]));
-  const allocsByTx = new Map<
-    string,
-    (typeof financialTransactionAllocation.$inferSelect)[]
-  >();
-  for (const a of allocs) {
-    const list = allocsByTx.get(a.transactionId) ?? [];
-    list.push(a);
-    allocsByTx.set(a.transactionId, list);
-  }
+  const allocsByTx = groupRows(allocs, "transactionId");
 
   const merchantNames = [
     candidate.merchant,
@@ -8375,9 +8300,7 @@ async function checkOrderBankProof(
 }
 
 function billedUnitsByAmountMinor(
-  candidate: NonNullable<
-    (typeof sourceOrderObservation.$inferSelect)["extraction"]["candidate"]
-  >,
+  candidate: ExtractedOrderCandidate,
 ): Map<bigint, number> {
   const counts = new Map<bigint, number>();
   for (const line of candidate.lines) {
@@ -8406,9 +8329,7 @@ function billedUnitsByAmountMinor(
 }
 
 function provedOrderChargeAnchors(
-  candidate: NonNullable<
-    (typeof sourceOrderObservation.$inferSelect)["extraction"]["candidate"]
-  >,
+  candidate: ExtractedOrderCandidate,
 ): ProvedChargeAnchor[] {
   const anchors: ProvedChargeAnchor[] = [];
   const seen = new Set<string>();
@@ -8531,10 +8452,7 @@ export async function isUneditedBankLump(
   purchaseId: PurchaseId,
   memberChose: boolean,
 ): Promise<boolean> {
-  const lines = await repositoryQueries(tx)
-    .select()
-    .from(expense)
-    .where(and(eq(expense.purchaseId, purchaseId), notDeleted(expense)));
+  const lines = await readExpensesOf(repositoryQueries(tx), [purchaseId]);
   const [line] = lines;
   if (!line) return false;
   const [edited, editedLines, choices] = await Promise.all([
@@ -8601,35 +8519,9 @@ async function loadCandidateBankLumpGraphs(
     lumpImportOrders,
     lumpEmailLinks,
   ] = await Promise.all([
-    q
-      .select()
-      .from(purchase)
-      .where(
-        and(
-          inArray(purchase.id, [...candidateLumpPurchaseIds]),
-          notDeleted(purchase),
-        ),
-      ),
-    q
-      .select()
-      .from(expense)
-      .where(
-        and(
-          inArray(expense.purchaseId, [...candidateLumpPurchaseIds]),
-          notDeleted(expense),
-        ),
-      ),
-    q
-      .select()
-      .from(financialTransactionAllocation)
-      .where(
-        and(
-          inArray(financialTransactionAllocation.purchaseId, [
-            ...candidateLumpPurchaseIds,
-          ]),
-          notDeleted(financialTransactionAllocation),
-        ),
-      ),
+    readPurchases(q, [...candidateLumpPurchaseIds]),
+    readExpensesOf(q, [...candidateLumpPurchaseIds]),
+    readAllocationsOf(q, [...candidateLumpPurchaseIds]),
     q
       .select({ purchaseId: sourceOrderObservation.purchaseId })
       .from(sourceOrderObservation)
@@ -9584,24 +9476,9 @@ async function tryAttachMultiLegUnallocatedTransactionsForOrder(
   const candidate = observation.extraction.candidate ?? null;
   const [existingPurchaseRows, existingExpenses, existingAllocs] =
     await Promise.all([
-      q
-        .select()
-        .from(purchase)
-        .where(and(eq(purchase.id, purchaseId), notDeleted(purchase)))
-        .limit(1),
-      q
-        .select()
-        .from(expense)
-        .where(and(eq(expense.purchaseId, purchaseId), notDeleted(expense))),
-      q
-        .select()
-        .from(financialTransactionAllocation)
-        .where(
-          and(
-            eq(financialTransactionAllocation.purchaseId, purchaseId),
-            notDeleted(financialTransactionAllocation),
-          ),
-        ),
+      readPurchases(q, [purchaseId]),
+      readExpensesOf(q, [purchaseId]),
+      readAllocationsOf(q, [purchaseId]),
     ]);
   const targetPurchase = existingPurchaseRows[0];
   if (!targetPurchase || targetPurchase.lifecycleDisposition !== "active") {
@@ -10751,9 +10628,7 @@ async function applyBankOrderFold(
     priorAcceptedObs: readonly (typeof sourceOrderObservation.$inferSelect)[];
     memberEditedExpenseIds: ReadonlySet<string>;
     booking: ReturnType<typeof orderBookingInput>;
-    candidate: NonNullable<
-      (typeof sourceOrderObservation.$inferSelect)["extraction"]["candidate"]
-    >;
+    candidate: ExtractedOrderCandidate;
     enrichment: PurchaseEnrichmentIncoming;
     orderDate: string | null;
     orderTotalMinor: bigint | null;
@@ -10922,18 +10797,7 @@ async function applyBankOrderFold(
         const [windowAllocs, windowAccounts] =
           windowTxIds.length > 0
             ? await Promise.all([
-                q
-                  .select()
-                  .from(financialTransactionAllocation)
-                  .where(
-                    and(
-                      inArray(
-                        financialTransactionAllocation.transactionId,
-                        windowTxIds,
-                      ),
-                      notDeleted(financialTransactionAllocation),
-                    ),
-                  ),
+                readAllocationsFrom(q, windowTxIds),
                 q
                   .select()
                   .from(financialAccount)
@@ -10945,15 +10809,7 @@ async function applyBankOrderFold(
                   ),
               ])
             : [[], []];
-        const allocsByTx = new Map<
-          string,
-          (typeof financialTransactionAllocation.$inferSelect)[]
-        >();
-        for (const alloc of windowAllocs) {
-          const list = allocsByTx.get(alloc.transactionId) ?? [];
-          list.push(alloc);
-          allocsByTx.set(alloc.transactionId, list);
-        }
+        const allocsByTx = groupRows(windowAllocs, "transactionId");
         const accountById = new Map(windowAccounts.map((a) => [a.id, a]));
         const merchantNames = [
           candidate.merchant,
@@ -11056,10 +10912,7 @@ async function applyBankOrderFold(
       };
     }
 
-    activeSurvivorExpenses = await q
-      .select()
-      .from(expense)
-      .where(and(eq(expense.purchaseId, survivorRow.id), notDeleted(expense)));
+    activeSurvivorExpenses = await readExpensesOf(q, [survivorRow.id]);
     promotedTransactions = verifiedBankTxs;
     supersededIds = new Set(priorOtherObs.map((p) => p.id));
     appliedFoldRevision = true;
@@ -11206,9 +11059,7 @@ async function evaluateOrderSettlementSetForObservation(
     vendorRow: typeof vendor.$inferSelect;
     eventKey: string;
     booking: ReturnType<typeof orderBookingInput>;
-    candidate: NonNullable<
-      (typeof sourceOrderObservation.$inferSelect)["extraction"]["candidate"]
-    >;
+    candidate: ExtractedOrderCandidate;
     purchaserId: LedgerPartyId | null;
     existingSurvivor: {
       row: typeof purchase.$inferSelect;
@@ -11547,9 +11398,7 @@ type BankOrderSetFoldInput = {
   purchaserOverrideId: LedgerPartyId | null;
   canonOrderId: string | null;
   booking: ReturnType<typeof orderBookingInput>;
-  candidate: NonNullable<
-    (typeof sourceOrderObservation.$inferSelect)["extraction"]["candidate"]
-  >;
+  candidate: ExtractedOrderCandidate;
   enrichment: PurchaseEnrichmentIncoming;
   orderDate: string;
   orderTotalMinor: bigint;
@@ -11611,48 +11460,10 @@ async function validateSettlementSetPreconditions(
           notDeleted(financialTransaction),
         ),
       ),
-    q
-      .select()
-      .from(financialTransactionAllocation)
-      .where(
-        and(
-          inArray(financialTransactionAllocation.transactionId, allLegTxIds),
-          notDeleted(financialTransactionAllocation),
-        ),
-      ),
-    lumpPurchaseIds.length > 0
-      ? q
-          .select()
-          .from(purchase)
-          .where(
-            and(inArray(purchase.id, lumpPurchaseIds), notDeleted(purchase)),
-          )
-      : Promise.resolve([]),
-    lumpPurchaseIds.length > 0
-      ? q
-          .select()
-          .from(expense)
-          .where(
-            and(
-              inArray(expense.purchaseId, lumpPurchaseIds),
-              notDeleted(expense),
-            ),
-          )
-      : Promise.resolve([]),
-    lumpPurchaseIds.length > 0
-      ? q
-          .select()
-          .from(financialTransactionAllocation)
-          .where(
-            and(
-              inArray(
-                financialTransactionAllocation.purchaseId,
-                lumpPurchaseIds,
-              ),
-              notDeleted(financialTransactionAllocation),
-            ),
-          )
-      : Promise.resolve([]),
+    readAllocationsFrom(q, allLegTxIds),
+    lumpPurchaseIds.length > 0 ? readPurchases(q, lumpPurchaseIds) : [],
+    lumpPurchaseIds.length > 0 ? readExpensesOf(q, lumpPurchaseIds) : [],
+    lumpPurchaseIds.length > 0 ? readAllocationsOf(q, lumpPurchaseIds) : [],
   ]);
 
   const unallocatedIdSet = new Set<string>(unallocatedTxIds);
@@ -11675,15 +11486,7 @@ async function validateSettlementSetPreconditions(
   const txById = new Map<string, typeof financialTransaction.$inferSelect>(
     liveTxs.map((row) => [row.id, row]),
   );
-  const allocsByTx = new Map<
-    string,
-    (typeof financialTransactionAllocation.$inferSelect)[]
-  >();
-  for (const alloc of liveAllocsForTxs) {
-    const list = allocsByTx.get(alloc.transactionId) ?? [];
-    list.push(alloc);
-    allocsByTx.set(alloc.transactionId, list);
-  }
+  const allocsByTx = groupRows(liveAllocsForTxs, "transactionId");
   const bookedCodes = new Set(
     liveBookedForUnalloc
       .map((row) => row.code)
@@ -11746,25 +11549,8 @@ async function validateSettlementSetPreconditions(
   }
 
   const lumpRowById = new Map(liveLumpPurchases.map((row) => [row.id, row]));
-  const lumpExpensesByPurchase = new Map<
-    string,
-    (typeof expense.$inferSelect)[]
-  >();
-  for (const exp of liveLumpExpenses) {
-    if (!exp.purchaseId) continue;
-    const list = lumpExpensesByPurchase.get(exp.purchaseId) ?? [];
-    list.push(exp);
-    lumpExpensesByPurchase.set(exp.purchaseId, list);
-  }
-  const lumpAllocsByPurchase = new Map<
-    string,
-    (typeof financialTransactionAllocation.$inferSelect)[]
-  >();
-  for (const alloc of liveLumpAllocs) {
-    const list = lumpAllocsByPurchase.get(alloc.purchaseId) ?? [];
-    list.push(alloc);
-    lumpAllocsByPurchase.set(alloc.purchaseId, list);
-  }
+  const lumpExpensesByPurchase = groupRows(liveLumpExpenses, "purchaseId");
+  const lumpAllocsByPurchase = groupRows(liveLumpAllocs, "purchaseId");
 
   const validatedLumpExpenses: (typeof expense.$inferSelect)[] = [];
   for (const lump of plan.bankLumpsToFold) {
@@ -11844,13 +11630,7 @@ async function resolveOrCreateSettlementSetSurvivor(
   const q = repositoryQueries(tx);
 
   if (existingSurvivor) {
-    const [freshSurvivor] = await q
-      .select()
-      .from(purchase)
-      .where(
-        and(eq(purchase.id, existingSurvivor.row.id), notDeleted(purchase)),
-      )
-      .limit(1);
+    const [freshSurvivor] = await readPurchases(q, [existingSurvivor.row.id]);
     if (!freshSurvivor || freshSurvivor.lifecycleDisposition === "cancelled") {
       return {
         ok: false,
@@ -11865,21 +11645,8 @@ async function resolveOrCreateSettlementSetSurvivor(
       };
     }
     const [freshExpenses, freshAllocs] = await Promise.all([
-      q
-        .select()
-        .from(expense)
-        .where(
-          and(eq(expense.purchaseId, freshSurvivor.id), notDeleted(expense)),
-        ),
-      q
-        .select()
-        .from(financialTransactionAllocation)
-        .where(
-          and(
-            eq(financialTransactionAllocation.purchaseId, freshSurvivor.id),
-            notDeleted(financialTransactionAllocation),
-          ),
-        ),
+      readExpensesOf(q, [freshSurvivor.id]),
+      readAllocationsOf(q, [freshSurvivor.id]),
     ]);
     if (freshExpenses.some((e) => e.offsetsExpenseId !== null)) {
       return {
@@ -12045,10 +11812,7 @@ async function resolveOrCreateSettlementSetSurvivor(
   if (canonOrderId) {
     await writeExactOrderEmailLinks(tx, survivorRow.id);
   }
-  const survivorExpenses = await q
-    .select()
-    .from(expense)
-    .where(and(eq(expense.purchaseId, survivorRow.id), notDeleted(expense)));
+  const survivorExpenses = await readExpensesOf(q, [survivorRow.id]);
   return {
     ok: true,
     survivorRow,
@@ -12085,30 +11849,9 @@ async function verifySettlementSetPostState(
     finalTxAllocs,
     stillLiveLumps,
   ] = await Promise.all([
-    q
-      .select()
-      .from(financialTransactionAllocation)
-      .where(
-        and(
-          eq(financialTransactionAllocation.purchaseId, survivorId),
-          notDeleted(financialTransactionAllocation),
-        ),
-      ),
-    q
-      .select()
-      .from(expense)
-      .where(and(eq(expense.purchaseId, survivorId), notDeleted(expense))),
-    q
-      .select()
-      .from(financialTransactionAllocation)
-      .where(
-        and(
-          inArray(financialTransactionAllocation.transactionId, [
-            ...allLegTxIds,
-          ]),
-          notDeleted(financialTransactionAllocation),
-        ),
-      ),
+    readAllocationsOf(q, [survivorId]),
+    readExpensesOf(q, [survivorId]),
+    readAllocationsFrom(q, [...allLegTxIds]),
     lumpPurchaseIds.length > 0
       ? q
           .select({ id: purchase.id })
@@ -12346,26 +12089,10 @@ async function computeSettlementFoldDependencyDigest(
       .from(purchase)
       .where(eq(purchase.id, ids.survivorPurchaseId))
       .limit(1),
-    q
-      .select()
-      .from(expense)
-      .where(
-        and(
-          eq(expense.purchaseId, ids.survivorPurchaseId),
-          notDeleted(expense),
-        ),
-      )
-      .orderBy(asc(expense.id)),
-    q
-      .select()
-      .from(financialTransactionAllocation)
-      .where(
-        and(
-          eq(financialTransactionAllocation.purchaseId, ids.survivorPurchaseId),
-          notDeleted(financialTransactionAllocation),
-        ),
-      )
-      .orderBy(asc(financialTransactionAllocation.id)),
+    readExpensesOf(q, [ids.survivorPurchaseId]).orderBy(asc(expense.id)),
+    readAllocationsOf(q, [ids.survivorPurchaseId]).orderBy(
+      asc(financialTransactionAllocation.id),
+    ),
     ids.lumpPurchaseIds.length > 0
       ? q
           .select({
@@ -13694,9 +13421,7 @@ async function prepareEnrichBankLumpBooking(
   tx: Database,
   input: {
     booking: ReturnType<typeof orderBookingInput>;
-    candidate: NonNullable<
-      (typeof sourceOrderObservation.$inferSelect)["extraction"]["candidate"]
-    >;
+    candidate: ExtractedOrderCandidate;
     lumpCostMinor: bigint | null;
     settledMinor: bigint;
     grossAllocs: readonly (typeof financialTransactionAllocation.$inferSelect)[];
@@ -13868,9 +13593,7 @@ async function executeEnrichBankPurchase(
     bankExpenses: readonly (typeof expense.$inferSelect)[];
     bankAllocs: readonly (typeof financialTransactionAllocation.$inferSelect)[];
     booking: ReturnType<typeof orderBookingInput>;
-    candidate: NonNullable<
-      (typeof sourceOrderObservation.$inferSelect)["extraction"]["candidate"]
-    >;
+    candidate: ExtractedOrderCandidate;
     enrichment: PurchaseEnrichmentIncoming;
     orderDate: string | null;
     actor: ActorContext;
@@ -14125,28 +13848,8 @@ async function loadOrderCandidateGraph(
   const purchaseIds = purchaseRows.map((p) => p.id);
   const [allExpenses, allAllocs, distinctPurchaseIds, boundObsRows] =
     await Promise.all([
-      purchaseIds.length > 0
-        ? q
-            .select()
-            .from(expense)
-            .where(
-              and(
-                inArray(expense.purchaseId, purchaseIds),
-                notDeleted(expense),
-              ),
-            )
-        : Promise.resolve([]),
-      purchaseIds.length > 0
-        ? q
-            .select()
-            .from(financialTransactionAllocation)
-            .where(
-              and(
-                inArray(financialTransactionAllocation.purchaseId, purchaseIds),
-                notDeleted(financialTransactionAllocation),
-              ),
-            )
-        : Promise.resolve([]),
+      purchaseIds.length > 0 ? readExpensesOf(q, purchaseIds) : [],
+      purchaseIds.length > 0 ? readAllocationsOf(q, purchaseIds) : [],
       loadDistinctPurchaseIds(tx, [
         `orderObservation:${observation.id}`,
         eventKey,
@@ -14190,22 +13893,8 @@ async function loadOrderCandidateGraph(
     candidateVAs.map((va) => [va.id, va.ledgerPartyId]),
   );
 
-  const expensesByPurchase = new Map<string, (typeof expense.$inferSelect)[]>();
-  for (const exp of allExpenses) {
-    if (!exp.purchaseId) continue;
-    const list = expensesByPurchase.get(exp.purchaseId) ?? [];
-    list.push(exp);
-    expensesByPurchase.set(exp.purchaseId, list);
-  }
-  const allocsByPurchase = new Map<
-    string,
-    (typeof financialTransactionAllocation.$inferSelect)[]
-  >();
-  for (const alloc of allAllocs) {
-    const list = allocsByPurchase.get(alloc.purchaseId) ?? [];
-    list.push(alloc);
-    allocsByPurchase.set(alloc.purchaseId, list);
-  }
+  const expensesByPurchase = groupRows(allExpenses, "purchaseId");
+  const allocsByPurchase = groupRows(allAllocs, "purchaseId");
   const allocTxIds = [...new Set(allAllocs.map((a) => a.transactionId))];
   const allocAccountByTx = new Map(
     (allocTxIds.length
@@ -14246,16 +13935,7 @@ async function loadOrderCandidateGraph(
       },
     ]),
   );
-  const observationsByPurchase = new Map<
-    string,
-    (typeof sourceOrderObservation.$inferSelect)[]
-  >();
-  for (const obs of boundObsRows) {
-    if (!obs.purchaseId) continue;
-    const list = observationsByPurchase.get(obs.purchaseId) ?? [];
-    list.push(obs);
-    observationsByPurchase.set(obs.purchaseId, list);
-  }
+  const observationsByPurchase = groupRows(boundObsRows, "purchaseId");
   const purchaseRowById = new Map<string, typeof purchase.$inferSelect>(
     purchaseRows.map((p) => [p.id, p]),
   );
@@ -14582,9 +14262,7 @@ async function handleOrderCancellation(
     existingAllocs: readonly (typeof financialTransactionAllocation.$inferSelect)[];
     priorObservations: readonly (typeof sourceOrderObservation.$inferSelect)[];
     booking: ReturnType<typeof orderBookingInput>;
-    candidate: NonNullable<
-      (typeof sourceOrderObservation.$inferSelect)["extraction"]["candidate"]
-    >;
+    candidate: ExtractedOrderCandidate;
     actor: ActorContext;
   },
 ): Promise<ReconcilePurchaseOrderResult> {
@@ -14823,9 +14501,7 @@ type ExistingOrderPurchaseInput = {
   isReplaceableLump: boolean;
   placeholderId?: string;
   booking: ReturnType<typeof orderBookingInput>;
-  candidate: NonNullable<
-    (typeof sourceOrderObservation.$inferSelect)["extraction"]["candidate"]
-  >;
+  candidate: ExtractedOrderCandidate;
   enrichment: PurchaseEnrichmentIncoming;
   orderDate: string | null;
   orderTotalMinor: bigint | null;
@@ -17204,9 +16880,7 @@ async function createNewPurchaseFromOrder(
     orderDate: string | null;
     orderTotalMinor: bigint | null;
     booking: ReturnType<typeof orderBookingInput>;
-    candidate: NonNullable<
-      (typeof sourceOrderObservation.$inferSelect)["extraction"]["candidate"]
-    >;
+    candidate: ExtractedOrderCandidate;
     reimport?: {
       priorPurchaseId: PurchaseId;
       reattachExpenseIds: readonly ExpenseId[];
@@ -17795,9 +17469,7 @@ async function executeDeletedPurchaseReimport(
     purchaserOverrideId: LedgerPartyId | null;
     canonOrderId: string | null;
     initialBooking: ReturnType<typeof orderBookingInput>;
-    candidate: NonNullable<
-      (typeof sourceOrderObservation.$inferSelect)["extraction"]["candidate"]
-    >;
+    candidate: ExtractedOrderCandidate;
     priorPurchaseId: PurchaseId;
     actor: ActorContext;
   },
@@ -18327,9 +17999,7 @@ async function tryReconcileMultiChargeOrderSettlementSet(
     vendorRow: typeof vendor.$inferSelect;
     eventKey: string;
     scopeDecisions: OrderScopeDecisions;
-    candidate: NonNullable<
-      (typeof sourceOrderObservation.$inferSelect)["extraction"]["candidate"]
-    >;
+    candidate: ExtractedOrderCandidate;
     booking: ReturnType<typeof orderBookingInput>;
     match: OrderMatchDecision;
     canonOrderId: string | null;
@@ -18526,12 +18196,9 @@ async function loadPreLinkedOrderState(
   const linkedPurchaseIsImplicit =
     linkedResult.kind === "resolved" ? linkedResult.isImplicit : false;
   const preLinkedPurchase = linkedPurchaseId
-    ? await repositoryQueries(tx)
-        .select()
-        .from(purchase)
-        .where(and(eq(purchase.id, linkedPurchaseId), notDeleted(purchase)))
-        .limit(1)
-        .then((rows) => rows[0] ?? null)
+    ? await readPurchases(repositoryQueries(tx), [linkedPurchaseId]).then(
+        (rows) => rows[0] ?? null,
+      )
     : null;
   return {
     kind: "ready" as const,
@@ -18677,9 +18344,7 @@ async function reconcileCancellationOrderTarget(
     priorScopeObservations: readonly (typeof sourceOrderObservation.$inferSelect)[];
     incomingPurchaserId: LedgerPartyId | null;
     booking: ReturnType<typeof orderBookingInput>;
-    candidate: NonNullable<
-      (typeof sourceOrderObservation.$inferSelect)["extraction"]["candidate"]
-    >;
+    candidate: ExtractedOrderCandidate;
     actor: ActorContext;
   },
 ): Promise<ReconcilePurchaseOrderResult> {
@@ -19594,15 +19259,7 @@ export async function retireMatchingBankLumpBeforeFold(
   options: RetireBankLumpOptions = {},
 ): Promise<void> {
   const q = repositoryQueries(tx);
-  const liveExpenses = await q
-    .select()
-    .from(expense)
-    .where(
-      and(
-        inArray(expense.purchaseId, [keeperId, loserId]),
-        notDeleted(expense),
-      ),
-    );
+  const liveExpenses = await readExpensesOf(q, [keeperId, loserId]);
   const keeperExpenses = liveExpenses.filter((e) => e.purchaseId === keeperId);
   const loserExpenses = liveExpenses.filter((e) => e.purchaseId === loserId);
   await retireMatchingBankLumpFromLoaded(
@@ -19705,15 +19362,10 @@ export async function preparePurchasePairMerge(
   loser: { id: PurchaseId; shortcode: string; orderId: string | null };
 }> {
   const q = repositoryQueries(tx);
-  const liveExpenses = await q
-    .select()
-    .from(expense)
-    .where(
-      and(
-        inArray(expense.purchaseId, [input.primary.id, input.secondary.id]),
-        notDeleted(expense),
-      ),
-    );
+  const liveExpenses = await readExpensesOf(q, [
+    input.primary.id,
+    input.secondary.id,
+  ]);
   const primaryExpenses = liveExpenses.filter(
     (e) => e.purchaseId === input.primary.id,
   );
