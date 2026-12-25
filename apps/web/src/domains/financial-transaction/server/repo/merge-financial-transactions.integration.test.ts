@@ -163,6 +163,8 @@ describe("financialTransaction merge (entity.merge + entity_read.preview)", () =
         overrides.merchant !== undefined
           ? overrides.merchant
           : "Synthetic Coffee",
+      // Entering one payment twice by hand is refused.
+      rawDescription: crypto.randomUUID(),
       allocations: overrides.allocations ?? [],
     });
 

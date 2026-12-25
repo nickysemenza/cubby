@@ -123,6 +123,56 @@ describe("settlement allocations — write path", () => {
     return items.find((row) => row.id === id);
   };
 
+  it("saves the same payment of a purchase by hand only once", async () => {
+    const card = await mkAccount();
+    const { id: purchaseId } = await mkPurchase();
+    const pay = (overrides: TransactionOverrides = {}) =>
+      mkTransaction(card.id, {
+        kind: "purchase",
+        amount: 20,
+        merchant: "Synthetic market",
+        purchaseId,
+        ...overrides,
+      });
+    const stored = async () => {
+      const { rows } = await getDb(ctx.db).execute<{ id: string }>(
+        sql`SELECT id FROM "FinancialTransaction" WHERE "deletedAt" IS NULL`,
+      );
+      return rows.length;
+    };
+    const saved = await Promise.allSettled([pay(), pay()]);
+    expect(saved.map(({ status }) => status).sort()).toEqual([
+      "fulfilled",
+      "rejected",
+    ]);
+    await expect(pay()).rejects.toThrow("already has this payment");
+    expect(await stored()).toBe(1);
+    await pay({ notes: "Second of two equal payments" });
+    await pay({ purchaseId: (await mkPurchase()).id });
+    await pay({ purchaseId: undefined });
+    await pay({ purchaseId: undefined });
+    expect(await stored()).toBe(5);
+    // A payment that was taken off the purchase does not count.
+    const other = { purchaseId: (await mkPurchase()).id };
+    const { id } = await pay(other);
+    await update(id, { allocations: [] });
+    await pay(other);
+    expect(await stored()).toBe(7);
+  });
+
+  it.each(["void", "expected"] as const)(
+    "saves a payment by hand after an equal one that is %s",
+    async (status) => {
+      const card = await mkAccount();
+      const { id: purchaseId } = await mkPurchase();
+      const payment = { kind: "purchase", amount: 20, purchaseId } as const;
+      await mkTransaction(card.id, { ...payment, status });
+      expect(await mkTransaction(card.id, payment)).toMatchObject({
+        status: "posted",
+      });
+    },
+  );
+
   it("derives global labels from confirmations without reinforcing inferred MCP allocations", async () => {
     const accounts = await Promise.all([
       mkAccount("Synthetic card A"),
