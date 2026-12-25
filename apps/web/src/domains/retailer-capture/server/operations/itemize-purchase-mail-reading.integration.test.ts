@@ -3,10 +3,12 @@ import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import {
   expense,
   financialAccount,
   financialTransaction,
+  financialTransactionAllocation,
 } from "~/server/db/schema";
 
 import { claimAsExtraction } from "../policy/ai-receipt-extraction";
@@ -110,6 +112,8 @@ Manage your subscription in your account settings.`,
       confidence: "high",
       tender: "single_payment",
     };
+    /** A sum named without a figure, as a renewal notice does. */
+    const NOTICE = "Your card will be charged again on the next billing date.";
     const deducted = (label: string) => ({
       text: receipt(`$16.00\nSubtotal\n$16.00\n${label}\n-$5.00`),
       order: {
@@ -132,6 +136,8 @@ Manage your subscription in your account settings.`,
           status?: BankStatus;
           /** How long ago the payment was. */
           days?: number;
+          /** The bank's charges, when not one of the whole amount. */
+          charges?: { cost: number; part: number }[];
         },
       ]
     >([
@@ -272,15 +278,58 @@ Manage your subscription in your account settings.`,
         "Due today $0.00",
         "Grand Total\nUSD\n25.00",
         "Grand total 25",
-        "Due on delivery",
         "Account balance -5",
+        "Account balance\n-5",
+        "5 due",
         "Receipt for a cedar bowl $7.00",
         "Subtotal $11.00",
-        "Item subtotal",
       ].map((end): [string, string, { text: string }] => [
         "readings_disagree",
         end,
         { text: receipt(undefined, end) },
+      ]),
+      ...[NOTICE, "Due on delivery", "Item subtotal"].map(
+        (end): [string, string, { text: string; reading: Reading }] => [
+          "applied",
+          end,
+          { text: receipt(undefined, end), reading: MADE_UP },
+        ],
+      ),
+      ...(
+        [
+          ["a pending payment", { status: "pending" }],
+          ["a fresh one without a status", { status: "observed" }],
+          ["a payment of a part", { charges: [{ cost: 5, part: 5 }] }],
+          [
+            "two payments",
+            {
+              charges: [
+                { cost: 5, part: 5 },
+                { cost: 6, part: 6 },
+              ],
+            },
+          ],
+          ["a part of a payment", { charges: [{ cost: 25, part: 11 }] }],
+          ["no payment", { charges: [] }],
+          [
+            "another figure",
+            { text: receipt(undefined, NOTICE, "Next month $25.00") },
+          ],
+        ] satisfies [string, object][]
+      ).map(([what, rest]): [string, string, object] => [
+        "readings_disagree",
+        `a renewal notice and ${what}`,
+        { text: receipt(undefined, NOTICE), reading: MADE_UP, ...rest },
+      ]),
+      ...[
+        "We refunded this order.",
+        "Refund issued",
+        "Your order was cancelled. You will not be charged.",
+        "Order canceled",
+      ].map((end): [string, string, object] => [
+        "order_unclear",
+        `a renewal notice and "${end}"`,
+        { text: receipt(undefined, NOTICE, end), reading: MADE_UP },
       ]),
       ["total_differs", "another recorded payment", { amount: 25 }],
       ...(["pending", "expected", "void"] as const).map(
@@ -311,10 +360,40 @@ Manage your subscription in your account settings.`,
       async (
         answer,
         _what,
-        { text = receipt(), order, reading, amount = 11, status, days = 1 },
+        {
+          text = receipt(),
+          order,
+          reading,
+          amount = 11,
+          status,
+          days = 1,
+          charges,
+        },
       ) => {
         const home = await household();
         const target = await bankPurchase(home, { amount, status });
+        if (charges)
+          await q()
+            .delete(financialTransactionAllocation)
+            .where(eq(financialTransactionAllocation.purchaseId, target.id));
+        for (const { cost, part } of charges ?? []) {
+          const paid = await seedBankTransaction(ctx.db, {
+            accountId: home.card.id,
+            kind: "purchase",
+            status: "posted",
+            amount: moneyToMinor(cost),
+            transactionDate: DAY,
+            postedDate: DAY,
+            merchant: "Synthetic store",
+          });
+          await q()
+            .insert(financialTransactionAllocation)
+            .values({
+              transactionId: paid.id,
+              purchaseId: target.id,
+              amountMinor: moneyToMinor(part),
+            });
+        }
         const mail = await receive(home, target, { text });
         const claimed = { ...plan, ...order };
         const { itemize } = await repairRun(home, target, {

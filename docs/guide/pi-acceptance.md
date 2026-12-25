@@ -2094,6 +2094,17 @@ does. Every other refusal still counts, and an Email may still take 16 model
 requests. A unit test checks the classification. Live proof is a new Run whose
 refused `prepare` leaves an uncharged receipt.
 
+### The bank proves a total the mail leaves out · J1
+
+25 December 2026 · Baseline `a20cf079af`. A plain receipt without a total takes
+its one card payment as the total. A footer about the next charge had it refused,
+as any word for a sum did. When one final bank charge of exactly the claimed total
+is all that was paid, such a word now counts only with a figure on its line or the
+next one. Every amount in the mail must still be the order's own. Integration
+tests refuse a pending, partial, second or missing payment, a part of a larger
+charge, another figure, a refund and a cancelled order. Live proof is a repair Run
+that fills such a receipt.
+
 ### Mail settlement under an active claim
 
 J9 · Local PostgreSQL. An accepted receipt and a unique posted charge used to fail the order check because it compared a Purchase event with a transaction ID. The MCP catalog test now calls both `finance.allocate_settlement` and `finance.converge` through a delegated Mail claim and reads the saved allocation independently. The Run cannot request merchant confirmation.

@@ -122,6 +122,7 @@ import { isOrderTakenBack } from "../repo/order-number-guard";
 import { ORDER_READING } from "../repo/printed-counts";
 import {
   checkRecordedPayment,
+  isPaidAtOnce,
   recordedPayments,
 } from "../repo/recorded-payments";
 import { mayContinue } from "../repo/repair-admission";
@@ -749,7 +750,11 @@ const NO_TOTAL =
  * printed subtotal, the charges make up the rest, nothing is deducted, and it
  * prints no other card or amount. The bank's final charge must then match. A
  * total the reader gives and the mail does not print counts for nothing. */
-function withPaidTotal(read: BrowserExtractedOrder, facts: PageFacts) {
+function withPaidTotal(
+  read: BrowserExtractedOrder,
+  facts: PageFacts,
+  isPaid: boolean,
+) {
   if (printsTotal(facts, read.total)) return read;
   const [paid, ...more] = read.payments;
   const order = { ...read, total: paid?.amount ?? null };
@@ -759,7 +764,7 @@ function withPaidTotal(read: BrowserExtractedOrder, facts: PageFacts) {
     facts.cardEndings.length > 1 ||
     conservationRefusal(order) ||
     [...read.lines, ...read.charges].some(({ amount }) => amount! < 0) ||
-    !printsOnly(facts, order)
+    !printsOnly(facts, order, isPaid)
   )
     return { ...read, total: null };
   if (read.tender === "not_printed") order.tender = "single_payment";
@@ -818,9 +823,11 @@ async function writeItemization(
   if (digestValue(checked.bundle) !== reading.pageDigest)
     refuse("page_unusable", "The stored page changed while it was read.");
   const order = withoutIncluded(claimAsExtraction(request.order), facts.lines);
+  const totalMinor = moneyToMinor(request.order.total);
+  const payments = await recordedPayments(tx, target.id);
   const stated = mail
     ? withMailFacts(
-        withPaidTotal(reading.order, facts),
+        withPaidTotal(reading.order, facts, isPaidAtOnce(payments, totalMinor)),
         {
           orderId: target.orderId,
           orderedAt: facts.yearInferred ? order.orderedAt : null,
@@ -845,7 +852,6 @@ async function writeItemization(
   const before = await loadItemizationGraph(tx, target.id, orderSubjects);
   if (before.expenses.some((line) => line.lineBasis === "item_line"))
     refuse("already_itemized", "This purchase already has its items.");
-  const totalMinor = moneyToMinor(request.order.total);
   let namesAccount = true;
   let paidInFull = false;
   const checkMoney = async (graph: ItemizationGraph) => {

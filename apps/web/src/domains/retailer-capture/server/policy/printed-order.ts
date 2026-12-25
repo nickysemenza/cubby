@@ -590,11 +590,17 @@ const WEIGHED =
   /(?<![\d.,])(\d*\.?\d+)\s?(?:lbs?|pounds?|k?g|grams?|oz|ounces?)\b[^\d$]*\$\s?[\d.,]+\s?(?:\/|per)\s?(?:lb|pound|k?g|gram|oz|ounce)\b/gu;
 
 /** Whether a page prints the order's subtotal on a line of its own, no other
- * sum or balance, and no money besides the order's own amounts. */
-export function printsOnly({ lines }: PageFacts, order: BrowserExtractedOrder) {
+ * sum or balance, and no money besides the order's own amounts. Once the bank
+ * shows the total paid, a sum may be named with no figure there or right under. */
+export function printsOnly(
+  { lines }: PageFacts,
+  order: BrowserExtractedOrder,
+  isPaid: boolean,
+) {
   const text = lines.join("\n");
   const [own = ""] =
     /^sub[- ]?total:?[ \n]\$? ?[\d,]+\.\d\d$/mu.exec(text) ?? [];
+  const rest = text.replace(own, "").split("\n");
   const known = [
     order.subtotal,
     order.total,
@@ -603,8 +609,10 @@ export function printsOnly({ lines }: PageFacts, order: BrowserExtractedOrder) {
   ].map((value) => toCents(value ?? Number.NaN));
   return (
     amountsIn(own)[0] === toCents(order.subtotal ?? Number.NaN) &&
-    !/\b(?:(?:sub)?totals?|due|owed|charged|balance|paid)\b/u.test(
-      text.replace(own, ""),
+    rest.every(
+      (line, at) =>
+        !/\b(?:(?:sub)?totals?|due|owed|charged|balance|paid)\b/u.test(line) ||
+        (isPaid && !/\d/u.test(line + (rest[at + 1] ?? ""))),
     ) &&
     amountsIn(text).every((amount) => known.includes(amount))
   );

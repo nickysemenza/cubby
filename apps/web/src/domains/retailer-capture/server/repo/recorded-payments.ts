@@ -57,6 +57,19 @@ export async function recordedPayments(db: Database, purchaseId: PurchaseId) {
   });
 }
 
+/** Whether one final charge of exactly this total is all that was paid. */
+export const isPaidAtOnce = (
+  payments: Awaited<ReturnType<typeof recordedPayments>>,
+  totalMinor: bigint,
+) =>
+  payments.length === 1 &&
+  payments.every(
+    ({ status, paidAt, amountMinor, chargeMinor }) =>
+      (status === "posted" || isOldObserved(status, paidAt)) &&
+      amountMinor === totalMinor &&
+      chargeMinor === totalMinor,
+  );
+
 /** Whether another member alone uses the card of one of these payments. The
  * card may be shared, or its holder unknown. */
 export async function onAnothersCard(
@@ -163,14 +176,9 @@ export async function checkRecordedPayment(
       status === "posted" || isOldObserved(status, paidAt),
   );
   const paidInFull =
-    isFinal &&
     cardEndings.length === 1 &&
-    payments.length === 1 &&
-    payments.every(
-      ({ known, chargeMinor }) =>
-        paidByCard(known) && chargeMinor === totalMinor,
-    ) &&
-    paid === totalMinor;
+    isPaidAtOnce(payments, totalMinor) &&
+    payments.every(({ known }) => paidByCard(known));
   // The day a mail came says less about the order's day than a printed one.
   const window =
     orderedAt === mailedOn ? POSTING_WINDOW_DAYS : ORDER_BANK_MATCH_WINDOW_DAYS;
