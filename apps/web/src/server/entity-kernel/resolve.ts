@@ -14,7 +14,10 @@ import type { ActorContext } from "@cubby/schemas/context";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import { isAuditableEntity } from "@cubby/schemas/entity-manifest";
 import { type EntityId, parseEntityId } from "@cubby/schemas/identifiers";
-import { searchableEntitySchema } from "@cubby/schemas/search";
+import {
+  fuzzyExcludedEntityKinds,
+  searchableEntitySchema,
+} from "@cubby/schemas/search";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import {
   and,
@@ -39,7 +42,10 @@ import {
   logAuditEntries,
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
-import { buildAnyPrefixTsQuery } from "~/server/generic/search/repo/search-lexical";
+import {
+  buildAnyPrefixTsQuery,
+  fuzzyEntityKindSql,
+} from "~/server/generic/search/repo/search-lexical";
 import {
   SHORTCODE_TABLE,
   type ShortcodeTable,
@@ -102,6 +108,13 @@ const candidateRowSchema = z.object({
   id: z.string(),
   shortcode: z.string(),
   name: z.string(),
+});
+const probeRowSchema = z.object({
+  key: z.string(),
+  complete: z.boolean(),
+  id: z.string().nullable(),
+  shortcode: z.string().nullable(),
+  name: z.string().nullable(),
 });
 type MatchRow = z.infer<typeof matchRowSchema> & { matchValues: string[] };
 
@@ -385,6 +398,21 @@ const createMisses = async <E extends ResolvableEntity>(
  * any request token prefixes the row's search vector (ranked by how many),
  * then a trigram-similar title. The search-document arms are additive: a row
  * not yet indexed still matches through the stored columns.
+ *
+ * Strategy (exact-result, bounded I/O):
+ * 1. Scan the entity table once into a narrow pool, shortlist each key's
+ *    stored matches (tiers 0-1, keeping all ties at rank <= limit) plus the
+ *    top `probeK` remaining rows by `similarity(name, key)`, and fetch
+ *    `SearchDocument` only for those shortlisted ids. Because ranking orders
+ *    by `(tier, similarity(name, key))` first, any key that already has
+ *    `limit` tier 0-2 hits strictly above the probe's `cutoff_sim` (or no
+ *    unprobed rows) is mathematically complete without scanning
+ *    `SearchDocument` indexes or detoasting non-candidate vectors.
+ * 2. Only incomplete keys (typically rare/unmatched names, punctuation-only
+ *    queries, or body-only matches with zero name similarity) fall back to
+ *    per-key GIN token search (tiers 0-2, pruned to `rank <= limit` before
+ *    fetching search documents) and — only for keys still under `limit` with
+ *    `char_length >= 3` — trigram search (tier 3).
  */
 const candidatesFor = async <E extends ResolvableEntity>(
   db: Db,
@@ -394,96 +422,460 @@ const candidatesFor = async <E extends ResolvableEntity>(
 ): Promise<Map<string, ResolvedName<E>["candidates"]>> => {
   // A resolvable entity that declares `candidates` must be indexed for search.
   const entityKind = searchableEntitySchema.parse(plan.entity);
-  const column = (alias: string, column: PgColumn) =>
-    sql.raw(`${alias}.${JSON.stringify(column.name)}`);
-  const storedMatch = (alias: string) => {
-    const name = column(alias, plan.name.column);
-    return {
-      name,
-      contains: or(
-        ...plan.match.map(({ column: match, array }) =>
-          array
-            ? textArraySomeSql(
-                column(alias, match),
-                (value) => sql`${value} ILIKE m.pattern`,
-              )
-            : sql`${column(alias, match)} ILIKE m.pattern`,
-        ),
+  const column = (alias: string, col: PgColumn) =>
+    sql.raw(`${alias}.${JSON.stringify(col.name)}`);
+  const nameCol = (alias: string) => column(alias, plan.name.column);
+  const matchProjection = sql.join(
+    plan.match.map(({ column: match }) => column("t", match)),
+    sql`, `,
+  );
+  const containsOn = (alias: string) =>
+    or(
+      ...plan.match.map(({ column: match, array }) =>
+        array
+          ? sql`(COALESCE(cardinality(${column(alias, match)}), 0) > 0 AND ${textArraySomeSql(
+              column(alias, match),
+              (value) => sql`${value} ILIKE m.pattern`,
+            )})`
+          : sql`${column(alias, match)} ILIKE m.pattern`,
       ),
-      contained: sql`(char_length(${name}) >= 3 AND strpos(m.key, lower(${name})) > 0)`,
-      scoped: sql.join(
-        plan.scope.map((scope) => sql` AND ${column(alias, scope)} IS NULL`),
-        sql``,
-      ),
-    };
-  };
-  const { name, contains, contained, scoped } = storedMatch("t");
-  const stored = storedMatch("c");
-  const tokenQuery = sql`to_tsquery('simple', NULLIF(m.tsq, ''))`;
-  const tokenMatch = sql`sd."searchVector" @@ ${tokenQuery}`;
+    );
+  const containedOn = (alias: string) =>
+    sql`(${sql.raw(alias)}."_resolve_name_len" >= 3 AND strpos(m.key, ${sql.raw(alias)}."_resolve_lower_name") > 0)`;
+  const scopedOn = (alias: string) =>
+    sql.join(
+      plan.scope.map((scope) => sql` AND ${column(alias, scope)} IS NULL`),
+      sql``,
+    );
   const table = sql.identifier(getTableName(plan.table));
-  // One OR across the record and its joined search document defeats every
-  // index, so each name scanned the table and computed similarity per row.
-  // The page starts from candidate ids instead: each arm uses its own index
-  // (search-vector GIN, trigram GiST) or scans only stored names, and the
-  // outer predicate and ranking are unchanged.
-  const candidateIds = sql`
-          SELECT c."id" FROM ${table} c
-          WHERE ${notDeleted("c")}${stored.scoped}
-            AND (${stored.contains} OR ${stored.contained})
-          UNION
-          SELECT ts."entityId" FROM "SearchDocument" ts
-          WHERE ts."entityKind" = ${entityKind} AND ${notDeleted("ts")}
-            AND ts."searchVector" @@ ${tokenQuery}
-          UNION
-          SELECT tg."entityId" FROM "SearchDocument" tg
-          WHERE tg."entityKind" = ${entityKind} AND ${notDeleted("tg")}
-            AND char_length(m.key) >= 3 AND tg."normalizedText" % m.key`;
-  const result = await unwrapDb(db).execute(
+  const poolCte = sql`
+    SELECT
+      t."id" AS id,
+      t."shortcode" AS shortcode,
+      ${matchProjection},
+      lower(${nameCol("t")}) AS "_resolve_lower_name",
+      char_length(${nameCol("t")}) AS "_resolve_name_len"
+    FROM ${table} t
+    WHERE ${notDeleted("t")}${scopedOn("t")}`;
+  const probeK = Math.max(32, limit * 8);
+
+  const byKey = new Map<string, ResolvedName<E>["candidates"]>();
+  const appendRow = (row: {
+    key: string;
+    id: string;
+    shortcode: string;
+    name: string;
+  }) => {
+    const list = byKey.get(row.key);
+    const entry = {
+      id: parseEntityId(plan.entity, row.id),
+      shortcode: row.shortcode,
+      name: row.name,
+    };
+    if (list) list.push(entry);
+    else byKey.set(row.key, [entry]);
+  };
+
+  // Pass 1: single scan of the entity table + targeted SearchDocument lookups.
+  const probeResult = await unwrapDb(db).execute(
     sql`
-    SELECT m.key AS key, cand.id AS id, cand.shortcode AS shortcode, cand.name AS name
-    FROM unnest(
-      ARRAY[${textList(lowered)}]::text[],
-      ARRAY[${textList(lowered.map(buildAnyPrefixTsQuery))}]::text[],
-      ARRAY[${textList(lowered.map(ilikeContains))}]::text[]
-    ) AS m(key, tsq, pattern)
-    CROSS JOIN LATERAL (
-      SELECT t."id" AS id, t."shortcode" AS shortcode, ${name} AS name
-      FROM (${candidateIds}) ids(id)
-      JOIN ${table} t ON t."id" = ids.id
-      LEFT JOIN "SearchDocument" sd
-        ON sd."entityId" = t."id"
-        AND sd."entityKind" = ${entityKind}
-        AND ${notDeleted("sd")}
-      WHERE ${notDeleted("t")}${scoped}
-        AND (
-          ${contains}
-          OR ${contained}
-          OR ${tokenMatch}
-          OR (char_length(m.key) >= 3 AND sd."normalizedText" % m.key)
+    WITH reqs AS MATERIALIZED (
+      SELECT
+        m.key,
+        to_tsquery('simple', NULLIF(m.tsq, '')) AS tsquery,
+        m.pattern
+      FROM unnest(
+        ARRAY[${textList(lowered)}]::text[],
+        ARRAY[${textList(lowered.map(buildAnyPrefixTsQuery))}]::text[],
+        ARRAY[${textList(lowered.map(ilikeContains))}]::text[]
+      ) AS m(key, tsq, pattern)
+    ),
+    pool AS MATERIALIZED (${poolCte}),
+    shortlist AS MATERIALIZED (
+      SELECT
+        m.key,
+        m.tsquery,
+        s.id,
+        s.shortcode,
+        s.name,
+        s.stored_tier,
+        s.name_sim,
+        s.cutoff_sim,
+        s.rest_overflow
+      FROM reqs m
+      CROSS JOIN LATERAL (
+        WITH stored AS MATERIALIZED (
+          SELECT
+            p.id,
+            p.shortcode,
+            ${nameCol("p")} AS name,
+            CASE WHEN ${containsOn("p")} THEN 0 ELSE 1 END AS stored_tier,
+            similarity(${nameCol("p")}, m.key) AS name_sim
+          FROM pool p
+          WHERE ${containsOn("p")} OR ${containedOn("p")}
+        ),
+        stored_ranked AS (
+          SELECT
+            id, shortcode, name, stored_tier, name_sim,
+            rank() OVER (ORDER BY stored_tier ASC, name_sim DESC) AS rk
+          FROM stored
+        ),
+        stored_meta AS (
+          SELECT count(*) AS cnt FROM stored
+        ),
+        rest_top AS MATERIALIZED (
+          SELECT
+            p.id,
+            p.shortcode,
+            ${nameCol("p")} AS name,
+            similarity(${nameCol("p")}, m.key) AS name_sim
+          FROM pool p
+          WHERE (SELECT cnt FROM stored_meta) < ${limit}
+            AND NOT EXISTS (SELECT 1 FROM stored st WHERE st.id = p.id)
+          ORDER BY similarity(${nameCol("p")}, m.key) DESC, p.id ASC
+          LIMIT ${probeK + 1}
+        ),
+        rest_numbered AS (
+          SELECT
+            id, shortcode, name, name_sim,
+            row_number() OVER (ORDER BY name_sim DESC, id ASC) AS rn,
+            count(*) OVER () AS fetched,
+            min(name_sim) OVER () AS min_sim
+          FROM rest_top
         )
-      ORDER BY
-        CASE WHEN ${contains} THEN 0 WHEN ${contained} THEN 1 WHEN ${tokenMatch} THEN 2 ELSE 3 END,
-        -- Repeated sizes in a search document can outweigh the actual item name.
-        similarity(${name}, m.key) DESC,
-        COALESCE(ts_rank_cd(sd."searchVector", ${tokenQuery}), 0) DESC,
-        COALESCE(similarity(sd."normalizedText", m.key), 0) DESC,
-        ${name} ASC, t."shortcode" ASC, t."id" ASC
-      LIMIT ${limit}
-    ) cand
+        SELECT
+          sr.id, sr.shortcode, sr.name, sr.stored_tier, sr.name_sim,
+          NULL::real AS cutoff_sim,
+          false AS rest_overflow
+        FROM stored_ranked sr
+        WHERE sr.rk <= ${limit}
+        UNION ALL
+        SELECT
+          rn.id, rn.shortcode, rn.name, 2 AS stored_tier, rn.name_sim,
+          rn.min_sim AS cutoff_sim,
+          (rn.fetched > ${probeK}) AS rest_overflow
+        FROM rest_numbered rn
+        WHERE rn.rn <= ${probeK}
+      ) s
+    ),
+    unique_ids AS MATERIALIZED (
+      SELECT DISTINCT id FROM shortlist
+    ),
+    docs AS MATERIALIZED (
+      SELECT
+        u.id,
+        sd."searchVector" AS search_vector,
+        sd."normalizedText" AS normalized_text
+      FROM unique_ids u
+      JOIN LATERAL (
+        SELECT sd."searchVector", sd."normalizedText"
+        FROM "SearchDocument" sd
+        WHERE sd."entityKind" = ${entityKind}
+          AND sd."entityId" = u.id
+          AND ${notDeleted("sd")}
+        LIMIT 1
+      ) sd ON true
+    ),
+    evaluated AS MATERIALIZED (
+      SELECT
+        s.key,
+        s.id,
+        s.shortcode,
+        s.name,
+        s.stored_tier,
+        s.name_sim,
+        s.cutoff_sim,
+        s.rest_overflow,
+        CASE
+          WHEN s.stored_tier < 2 THEN s.stored_tier
+          WHEN d.search_vector @@ s.tsquery THEN 2
+          WHEN char_length(s.key) >= 3 AND d.normalized_text % s.key THEN 3
+          ELSE NULL
+        END AS final_tier,
+        COALESCE(ts_rank_cd(d.search_vector, s.tsquery), 0) AS ts_rank,
+        COALESCE(similarity(d.normalized_text, s.key), 0) AS norm_sim
+      FROM shortlist s
+      LEFT JOIN docs d ON d.id = s.id
+    ),
+    status AS (
+      SELECT
+        r.key,
+        (
+          COALESCE(st.stored_cnt, 0) >= ${limit}
+          OR NOT COALESCE(st.rest_overflow, false)
+          OR COALESCE(st.proven_cnt, 0) >= ${limit}
+        ) AS complete
+      FROM reqs r
+      LEFT JOIN (
+        SELECT
+          key,
+          count(*) FILTER (WHERE stored_tier < 2) AS stored_cnt,
+          bool_or(rest_overflow) AS rest_overflow,
+          count(*) FILTER (
+            WHERE final_tier <= 2
+              AND (stored_tier < 2 OR name_sim > cutoff_sim)
+          ) AS proven_cnt
+        FROM evaluated
+        GROUP BY key
+      ) st ON st.key = r.key
+    )
+    SELECT
+      st.key AS key,
+      st.complete AS complete,
+      e.id AS id,
+      e.shortcode AS shortcode,
+      e.name AS name
+    FROM status st
+    LEFT JOIN LATERAL (
+      SELECT sub.id, sub.shortcode, sub.name, row_number() OVER () AS rn
+      FROM (
+        SELECT ev.id, ev.shortcode, ev.name
+        FROM evaluated ev
+        WHERE ev.key = st.key AND ev.final_tier IS NOT NULL
+        ORDER BY
+          ev.final_tier ASC,
+          ev.name_sim DESC,
+          ev.ts_rank DESC,
+          ev.norm_sim DESC,
+          ev.name ASC,
+          ev.shortcode ASC,
+          ev.id ASC
+        LIMIT ${limit}
+      ) sub
+    ) e ON st.complete
+    ORDER BY st.key, e.rn NULLS LAST
   `,
     "objects",
   );
-  const byKey = new Map<string, ResolvedName<E>["candidates"]>();
-  for (const row of z.array(candidateRowSchema).parse(result))
-    byKey.set(row.key, [
-      ...(byKey.get(row.key) ?? []),
-      {
-        id: parseEntityId(plan.entity, row.id),
+
+  const incompleteSet = new Set<string>();
+  for (const row of z.array(probeRowSchema).parse(probeResult)) {
+    if (!row.complete) {
+      incompleteSet.add(row.key);
+      continue;
+    }
+    if (row.id !== null && row.shortcode !== null && row.name !== null)
+      appendRow({
+        key: row.key,
+        id: row.id,
         shortcode: row.shortcode,
         name: row.name,
-      },
-    ]);
+      });
+  }
+  const incomplete = lowered.filter((key) => incompleteSet.has(key));
+  if (incomplete.length === 0) return byKey;
+
+  // Pass 2a: Tiers 0-2 for incomplete keys. Each non-empty token query runs as
+  // its own UNION ALL branch so Postgres can plan BitmapAnd against
+  // SearchDocument without touching non-matching kinds or TOASTed vectors,
+  // then `rank() <= limit` prunes before loading SearchDocument for tie-breaks.
+  const incompleteTsQueries = incomplete.map(buildAnyPrefixTsQuery);
+  const tier2Arms = incomplete.flatMap((key, index) => {
+    const tsq = incompleteTsQueries[index];
+    return tsq
+      ? [
+          sql`
+            SELECT ${key}::text AS key, ts."entityId" AS id
+            FROM "SearchDocument" ts
+            WHERE ts."entityKind" = ${entityKind}
+              AND ${notDeleted("ts")}
+              AND ts."searchVector" @@ to_tsquery('simple', ${tsq})`,
+        ]
+      : [];
+  });
+  const tier2Union =
+    tier2Arms.length > 0
+      ? sql`
+        UNION ALL
+        SELECT key, id, 2 AS tier
+        FROM (${sql.join(tier2Arms, sql` UNION ALL `)}) t2`
+      : sql``;
+
+  const fallback012Result = await unwrapDb(db).execute(
+    sql`
+    WITH reqs AS MATERIALIZED (
+      SELECT
+        m.key,
+        to_tsquery('simple', NULLIF(m.tsq, '')) AS tsquery,
+        m.pattern
+      FROM unnest(
+        ARRAY[${textList(incomplete)}]::text[],
+        ARRAY[${textList(incompleteTsQueries)}]::text[],
+        ARRAY[${textList(incomplete.map(ilikeContains))}]::text[]
+      ) AS m(key, tsq, pattern)
+    ),
+    pool AS MATERIALIZED (${poolCte}),
+    tier01 AS (
+      SELECT
+        m.key,
+        p.id AS id,
+        CASE WHEN ${containsOn("p")} THEN 0 ELSE 1 END AS tier
+      FROM reqs m
+      JOIN pool p ON ${containsOn("p")} OR ${containedOn("p")}
+    ),
+    combined AS (
+      SELECT key, id, min(tier) AS tier
+      FROM (
+        SELECT key, id, tier FROM tier01${tier2Union}
+      ) raw_hits
+      GROUP BY key, id
+    ),
+    ranked AS MATERIALIZED (
+      SELECT
+        c.key,
+        p.id AS id,
+        p.shortcode AS shortcode,
+        ${nameCol("p")} AS name,
+        c.tier,
+        similarity(${nameCol("p")}, c.key) AS name_sim,
+        rank() OVER (
+          PARTITION BY c.key
+          ORDER BY c.tier ASC, similarity(${nameCol("p")}, c.key) DESC
+        ) AS rk
+      FROM combined c
+      JOIN pool p ON p.id = c.id
+    ),
+    surviving AS MATERIALIZED (
+      SELECT key, id, shortcode, name, tier, name_sim
+      FROM ranked
+      WHERE rk <= ${limit}
+    ),
+    unique_ids AS MATERIALIZED (
+      SELECT DISTINCT id FROM surviving
+    ),
+    docs AS MATERIALIZED (
+      SELECT
+        u.id,
+        sd."searchVector" AS search_vector,
+        sd."normalizedText" AS normalized_text
+      FROM unique_ids u
+      JOIN LATERAL (
+        SELECT sd."searchVector", sd."normalizedText"
+        FROM "SearchDocument" sd
+        WHERE sd."entityKind" = ${entityKind}
+          AND sd."entityId" = u.id
+          AND ${notDeleted("sd")}
+        LIMIT 1
+      ) sd ON true
+    ),
+    ordered AS (
+      SELECT
+        s.key,
+        s.id,
+        s.shortcode,
+        s.name,
+        row_number() OVER (
+          PARTITION BY s.key
+          ORDER BY
+            s.tier ASC,
+            s.name_sim DESC,
+            COALESCE(ts_rank_cd(d.search_vector, r.tsquery), 0) DESC,
+            COALESCE(similarity(d.normalized_text, s.key), 0) DESC,
+            s.name ASC,
+            s.shortcode ASC,
+            s.id ASC
+        ) AS rn
+      FROM surviving s
+      JOIN reqs r ON r.key = s.key
+      LEFT JOIN docs d ON d.id = s.id
+    )
+    SELECT key, id, shortcode, name
+    FROM ordered
+    WHERE rn <= ${limit}
+    ORDER BY key, rn
+  `,
+    "objects",
+  );
+
+  for (const row of z.array(candidateRowSchema).parse(fallback012Result))
+    appendRow(row);
+
+  // Pass 2b: Tier 3 (`normalizedText % key`) only for incomplete keys that
+  // still have fewer than `limit` hits and at least 3 characters. Because
+  // every tier 0-2 hit sorts strictly ahead of tier 3 (and tier 3 rows have
+  // `ts_rank_cd = 0` since `searchVector @@ tsquery` is false), we fetch the
+  // top `limit` trigram matches per key and append the first non-duplicate
+  // ones until `limit` is filled.
+  const trigramKeys = incomplete.filter(
+    (key) =>
+      (byKey.get(key)?.length ?? 0) < limit && Array.from(key).length >= 3,
+  );
+  if (trigramKeys.length === 0) return byKey;
+
+  const canUseGist = !(fuzzyExcludedEntityKinds as readonly string[]).includes(
+    entityKind,
+  );
+  const tier3HitsCte =
+    canUseGist && trigramKeys.length <= 2
+      ? sql`hits AS MATERIALIZED (
+          ${sql.join(
+            trigramKeys.map(
+              (key) => sql`
+                SELECT
+                  ${key}::text AS key,
+                  tg."entityId" AS id,
+                  tg."normalizedText" AS normalized_text
+                FROM "SearchDocument" tg
+                WHERE tg."entityKind" = ${entityKind}
+                  AND ${fuzzyEntityKindSql(sql`tg."entityKind"`)}
+                  AND ${notDeleted("tg")}
+                  AND tg."normalizedText" % ${key}`,
+            ),
+            sql` UNION ALL `,
+          )}
+        )`
+      : sql`entity_docs AS MATERIALIZED (
+          SELECT
+            sd."entityId" AS id,
+            sd."normalizedText" AS normalized_text
+          FROM "SearchDocument" sd
+          WHERE sd."entityKind" = ${entityKind}
+            AND ${notDeleted("sd")}
+        ),
+        hits AS MATERIALIZED (
+          SELECT k.key AS key, d.id AS id, d.normalized_text AS normalized_text
+          FROM unnest(ARRAY[${textList(trigramKeys)}]::text[]) AS k(key)
+          JOIN entity_docs d ON d.normalized_text % k.key
+        )`;
+
+  const tier3Result = await unwrapDb(db).execute(
+    sql`
+    WITH ${tier3HitsCte},
+    ordered AS (
+      SELECT
+        h.key,
+        t."id" AS id,
+        t."shortcode" AS shortcode,
+        ${nameCol("t")} AS name,
+        row_number() OVER (
+          PARTITION BY h.key
+          ORDER BY
+            similarity(${nameCol("t")}, h.key) DESC,
+            COALESCE(similarity(h.normalized_text, h.key), 0) DESC,
+            ${nameCol("t")} ASC,
+            t."shortcode" ASC,
+            t."id" ASC
+        ) AS rn
+      FROM hits h
+      JOIN ${table} t
+        ON t."id" = h.id
+        AND ${notDeleted("t")}${scopedOn("t")}
+    )
+    SELECT key, id, shortcode, name
+    FROM ordered
+    WHERE rn <= ${limit}
+    ORDER BY key, rn
+  `,
+    "objects",
+  );
+
+  for (const row of z.array(candidateRowSchema).parse(tier3Result)) {
+    const existing = byKey.get(row.key) ?? [];
+    if (existing.length >= limit) continue;
+    const id = parseEntityId(plan.entity, row.id);
+    if (existing.some((entry) => entry.id === id)) continue;
+    appendRow(row);
+  }
   return byKey;
 };
 

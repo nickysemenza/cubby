@@ -1,13 +1,19 @@
-import { sql } from "drizzle-orm";
+import { searchableEntitySchema } from "@cubby/schemas/search";
+import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
+import { z } from "zod";
 
 import { resolveOrCreatePlants } from "~/domains/plant/server/repo/plant";
-import { getDb } from "~/server/db/helpers/core";
-import { ingredient } from "~/server/db/schema";
+import { getDb, unwrapDb } from "~/server/db/helpers/core";
+import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
+import { ingredient, product, searchDocument } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity, resolveEntity } from "~/server/entity-kernel/execute";
 import { refreshSearchDocument } from "~/server/generic/search/repo/search-document";
+import { buildAnyPrefixTsQuery } from "~/server/generic/search/repo/search-lexical";
+import { insertManyWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { textArraySomeSql } from "~/server/lib/name-alias-match";
 import {
   createProductFixture,
   makeProductInput,
@@ -199,5 +205,276 @@ describe("entity kernel resolve", () => {
         candidates: [{ id: soy.id, name: soy.name }],
       },
     ]);
+  });
+
+  it("matches the previous candidate ranking over synthetic names, aliases, accents, punctuation, wildcards, ties, and deleted or merged rows", async () => {
+    const legacyRowSchema = z.object({
+      key: z.string(),
+      shortcode: z.string(),
+      name: z.string(),
+    });
+    const textList = (values: readonly string[]) =>
+      sql.join(
+        values.map((value) => sql`${value}`),
+        sql`, `,
+      );
+    const runLegacyCandidates = async (
+      lowered: readonly string[],
+      limit = 3,
+    ) => {
+      const entityKind = searchableEntitySchema.parse("product");
+      const contains = (alias: string) =>
+        sql`(${sql.raw(alias)}."name" ILIKE m.pattern OR ${textArraySomeSql(
+          sql.raw(`${alias}."aliases"`),
+          (value) => sql`${value} ILIKE m.pattern`,
+        )})`;
+      const contained = (alias: string) =>
+        sql`(char_length(${sql.raw(alias)}."name") >= 3 AND strpos(m.key, lower(${sql.raw(alias)}."name")) > 0)`;
+      const tokenQuery = sql`to_tsquery('simple', NULLIF(m.tsq, ''))`;
+      const tokenMatch = sql`sd."searchVector" @@ ${tokenQuery}`;
+      const rows = await unwrapDb(ctx.db).execute(
+        sql`
+        SELECT m.key AS key, cand.shortcode AS shortcode, cand.name AS name
+        FROM unnest(
+          ARRAY[${textList(lowered)}]::text[],
+          ARRAY[${textList(lowered.map(buildAnyPrefixTsQuery))}]::text[],
+          ARRAY[${textList(lowered.map(ilikeContains))}]::text[]
+        ) AS m(key, tsq, pattern)
+        CROSS JOIN LATERAL (
+          SELECT t."shortcode" AS shortcode, t."name" AS name
+          FROM (
+            SELECT c."id" FROM "Product" c
+            WHERE ${notDeleted("c")}
+              AND (${contains("c")} OR ${contained("c")})
+            UNION
+            SELECT ts."entityId" FROM "SearchDocument" ts
+            WHERE ts."entityKind" = ${entityKind} AND ${notDeleted("ts")}
+              AND ts."searchVector" @@ ${tokenQuery}
+            UNION
+            SELECT tg."entityId" FROM "SearchDocument" tg
+            WHERE tg."entityKind" = ${entityKind} AND ${notDeleted("tg")}
+              AND char_length(m.key) >= 3 AND tg."normalizedText" % m.key
+          ) ids(id)
+          JOIN "Product" t ON t."id" = ids.id
+          LEFT JOIN "SearchDocument" sd
+            ON sd."entityId" = t."id"
+            AND sd."entityKind" = ${entityKind}
+            AND ${notDeleted("sd")}
+          WHERE ${notDeleted("t")}
+            AND (
+              ${contains("t")}
+              OR ${contained("t")}
+              OR ${tokenMatch}
+              OR (char_length(m.key) >= 3 AND sd."normalizedText" % m.key)
+            )
+          ORDER BY
+            CASE
+              WHEN ${contains("t")} THEN 0
+              WHEN ${contained("t")} THEN 1
+              WHEN ${tokenMatch} THEN 2
+              ELSE 3
+            END,
+            similarity(t."name", m.key) DESC,
+            COALESCE(ts_rank_cd(sd."searchVector", ${tokenQuery}), 0) DESC,
+            COALESCE(similarity(sd."normalizedText", m.key), 0) DESC,
+            t."name" ASC, t."shortcode" ASC, t."id" ASC
+          LIMIT ${limit}
+        ) cand
+      `,
+        "objects",
+      );
+      const byKey = new Map<string, Array<{ id: string; name: string }>>();
+      for (const row of z.array(legacyRowSchema).parse(rows)) {
+        const list = byKey.get(row.key) ?? [];
+        list.push({ id: row.shortcode, name: row.name });
+        byKey.set(row.key, list);
+      }
+      return byKey;
+    };
+
+    const seed = async (
+      input: Parameters<typeof makeProductInput>[0],
+      index = true,
+    ) => {
+      const created = await createProductFixture(
+        ctx.db,
+        makeProductInput(input),
+        ctx.actor,
+      );
+      if (index)
+        await refreshSearchDocument(ctx.db, "product", created.entityId);
+      return created;
+    };
+
+    // Accents, punctuation, wildcards, aliases, contained short names, and unindexed rows.
+    await seed({
+      name: "Café Crème Roast 250g",
+      aliases: ["Cafe Creme 250g"],
+    });
+    await seed({
+      name: "Jalapeño Citrus Salsa",
+      aliases: ["Spicy Citrus Jar"],
+    });
+    await seed({
+      name: "50% Cocoa Baking Bar",
+      aliases: ["half_pct_bar", "c\\d test bar"],
+    });
+    await seed({
+      name: "500g Cocoa Baking Bar",
+      aliases: ["halfXpctXbar"],
+    });
+    await seed({
+      name: "Maker's (Reserve) 50/50 Blend",
+    });
+    await seed({
+      name: "Oat Milk",
+    });
+    await seed({
+      name: "Ox",
+    });
+    // Unindexed product (no SearchDocument) must still match through stored columns.
+    await seed({ name: "Unindexed Cobalt Kettle" }, false);
+
+    // Trigram-only targets (distinct spelling so contains/contained/token miss).
+    await seed({ name: "Fermented Kombucha Ginger" });
+    await seed({ name: "Pressurized Espresso Tamper" });
+    await seed({ name: "Artisan Brioche Loaf" });
+
+    // Body-only token matches with zero name similarity to force Pass 2a fallback
+    // and test ts_rank_cd tie-breaking when > 32 non-stored products exist.
+    await seed({
+      name: "Alpha Vessel One",
+      notes: "quasarflux quasarflux quasarflux",
+    });
+    await seed({
+      name: "Alpha Vessel Two",
+      notes: "quasarflux",
+    });
+    await seed({
+      name: "Alpha Vessel Three",
+      notes: "quasarflux quasarflux",
+    });
+    await seed({
+      name: "Alpha Vessel Four",
+      notes: "quasarflux quasarflux",
+    });
+
+    // Exact-similarity Tier 0 ties broken by ts_rank_cd, normalizedText similarity, name, shortcode.
+    for (let i = 1; i <= 5; i++) {
+      await seed({
+        name: `Mirror Tie Jar ${i}`,
+        aliases: ["shared-tie-token"],
+        notes: i === 4 ? "shared tie token shared tie token" : undefined,
+      });
+    }
+
+    // Deleted product and deleted SearchDocument rows.
+    const deleted = await seed({ name: "Deleted Phantom Olive Oil" });
+    await getDb(ctx.db)
+      .update(product)
+      .set({ deletedAt: new Date() })
+      .where(eq(product.id, deleted.entityId));
+
+    const staleDoc = await seed({
+      name: "Live Ceramic Bowl",
+      notes: "orphanedtoken",
+    });
+    await getDb(ctx.db)
+      .update(searchDocument)
+      .set({ deletedAt: new Date() })
+      .where(eq(searchDocument.entityId, staleDoc.entityId));
+
+    // Merged donor product: donor is excluded, keeper remains live with merged aliases.
+    const keeper = await seed({ name: "Keeper Linen Towel" });
+    const donor = await seed({
+      name: "Donor Linen Towel",
+      aliases: ["Donor Bath Cloth"],
+    });
+    await executeEntity(context(), {
+      action: "merge",
+      entity: "product",
+      data: { keepId: keeper.id, mergeIds: [donor.id] },
+    });
+    await refreshSearchDocument(ctx.db, "product", keeper.entityId);
+
+    // Pad past probeK (32) in one batch insert so rest_overflow = true for
+    // fallback and tie-boundary cases without spending minutes in fixture hooks.
+    await insertManyWithShortcode(
+      ctx.db,
+      "product",
+      Array.from({ length: 36 }, (_, index) => ({
+        name: `Catalog Filler Item ${String(index + 1).padStart(2, "0")}`,
+      })),
+    );
+
+    const assertBatchMatchesLegacy = async (names: readonly string[]) => {
+      const resolved = await resolveEntity(context(), {
+        action: "resolve",
+        entity: "product",
+        names: [...names],
+      });
+      const misses = resolved.items.filter((item) => !item.matched);
+      const legacy = await runLegacyCandidates([
+        ...new Set(misses.map((item) => item.name.toLowerCase())),
+      ]);
+      for (const item of misses) {
+        expect(item.candidates, `mismatch for "${item.name}"`).toEqual(
+          legacy.get(item.name.toLowerCase()) ?? [],
+        );
+      }
+      return new Map(resolved.items.map((item) => [item.name, item]));
+    };
+
+    // Main mixed batch: exercises Pass 1 completion, Pass 2a fallback, and Pass 2b (>= 3 trigram keys).
+    const mainResults = await assertBatchMatchesLegacy([
+      "cafe creme",
+      "café crème",
+      "jalapeno salsa",
+      "50%",
+      "half_pct",
+      "c\\d test",
+      "maker's (reserve) 50/50",
+      "Organic Oat Milk 32 oz",
+      "Ox Cart",
+      "cobalt kettle",
+      "quasarflux",
+      "shared-tie-token",
+      "deleted phantom",
+      "orphanedtoken",
+      "donor bath",
+      "---",
+      "ab",
+      "kombuhca ginger",
+      "espresos tamper",
+      "brioceh loaf",
+      "zqxjvk plmnb",
+    ]);
+
+    // Sanity-check key invariants directly (not just agreement with legacy).
+    // Wildcard chars (% / _ / \) stay escaped in Tier 0 ILIKE, so the literal
+    // row always ranks first ahead of prefix-token Tier 2 hits.
+    expect(mainResults.get("50%")?.candidates[0]?.name).toBe(
+      "50% Cocoa Baking Bar",
+    );
+    expect(mainResults.get("half_pct")?.candidates[0]?.name).toBe(
+      "50% Cocoa Baking Bar",
+    );
+    expect(mainResults.get("c\\d test")?.candidates[0]?.name).toBe(
+      "50% Cocoa Baking Bar",
+    );
+    expect(mainResults.get("deleted phantom")?.candidates).toEqual([]);
+    expect(mainResults.get("orphanedtoken")?.candidates).toEqual([]);
+    expect(
+      mainResults.get("donor bath")?.candidates.map((c) => c.id),
+    ).not.toContain(donor.id);
+    expect(mainResults.get("quasarflux")?.candidates[0]?.name).toBe(
+      "Alpha Vessel One",
+    );
+    expect(mainResults.get("kombuhca ginger")?.candidates[0]?.name).toBe(
+      "Fermented Kombucha Ginger",
+    );
+
+    // Small trigram batch (<= 2 trigram keys): exercises the GiST branch in Pass 2b.
+    await assertBatchMatchesLegacy(["kombuhca ginger", "espresos tamper"]);
   });
 });
