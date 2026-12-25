@@ -1,15 +1,14 @@
-import type { ReportBlock } from "@cubby/schemas/entity-report";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { useState } from "react";
 
 import {
   LinkedTransactions,
   type LinkedAmounts,
 } from "~/domains/finance/ui/linked-transactions";
+import { CreateDialogAction } from "~/entity/editing/create-dialog-action";
 import { captureRequest } from "~/entity/editing/editor-requests";
-import { EntityEditDialog } from "~/entity/editing/entity-edit-dialog";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
+import { Row } from "~/ui/surfaces/row";
 
 import { ImportUndo } from "./import-undo";
 
@@ -28,47 +27,31 @@ export const PurchaseFinancialSettlement: DetailSlotComponent<"purchase"> = ({
       id={purchase.id}
       record={purchase}
       entity="purchase"
-      recordsList={(block) => (
-        <Transactions purchaseId={purchase.id} block={block} />
-      )}
+      recordsList={(block) => {
+        const amounts: LinkedAmounts = new Map(
+          block.rows.flatMap((row) =>
+            row.key !== undefined && row.trailing
+              ? [[row.key, row.trailing] as const]
+              : [],
+          ),
+        );
+        return (
+          <>
+            <Row justify="end">
+              <CreateDialogAction
+                request={captureRequest("financialTransaction", {
+                  purchaseId: parseShortcodeFor("purchase", purchase.id),
+                  ...block.newTransaction,
+                })}
+              >
+                Add transaction
+              </CreateDialogAction>
+            </Row>
+            <LinkedTransactions purchaseId={purchase.id} amounts={amounts} />
+          </>
+        );
+      }}
     />
     <ImportUndo key={purchase.id} id={purchase.id} />
   </>
 );
-
-function Transactions({
-  purchaseId,
-  block,
-}: {
-  purchaseId: string;
-  block: Extract<ReportBlock, { kind: "records" }>;
-}) {
-  const [adding, setAdding] = useState(false);
-  const amounts: LinkedAmounts = new Map(
-    block.rows.flatMap((row) =>
-      row.key !== undefined && row.trailing
-        ? [[row.key, row.trailing] as const]
-        : [],
-    ),
-  );
-  return (
-    <>
-      <LinkedTransactions
-        purchaseId={purchaseId}
-        amounts={amounts}
-        onAddTransaction={() => setAdding(true)}
-      />
-      {adding ? (
-        <EntityEditDialog
-          open
-          onOpenChange={setAdding}
-          request={captureRequest("financialTransaction", {
-            purchaseId: parseShortcodeFor("purchase", purchaseId),
-            ...block.newTransaction,
-          })}
-          onSuccess={() => setAdding(false)}
-        />
-      ) : null}
-    </>
-  );
-}

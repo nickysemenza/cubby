@@ -15,6 +15,7 @@ import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { requestOrderLineEnrichment } from "~/domains/purchase-import/server/repo/order-line-enrichment";
+import { readItemizations } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
 import type { Database } from "~/server/db";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -22,7 +23,10 @@ import { expense } from "~/server/db/schema";
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import { product } from "~/server/generated/identity-storage-tables.gen";
 
-import { bookedLineTitle } from "../policy/ai-receipt-extraction";
+import {
+  bookedLineTitle,
+  type StoredPart,
+} from "../policy/ai-receipt-extraction";
 import { sameStoreOrigin } from "../policy/domain-scope";
 import { pairMutuallyUnique } from "../policy/pair-lines";
 import {
@@ -120,7 +124,7 @@ const itemLinesOf = (purchase: Pick<ClipPurchase, "id">) =>
 /**
  * Whether the page prints exactly the Purchase's item lines, and one posted
  * bank charge paid exactly the page's total, on the card if it prints one.
- * With `anyPayment`, whatever paid it.
+ * With `stored`, whatever paid it, if it was booked with that same part.
  */
 export async function isRecordedInFull(
   db: Database,
@@ -133,8 +137,15 @@ export async function isRecordedInFull(
     >[];
     payments: readonly { cardLastFour?: string | null | undefined }[];
   },
-  anyPayment = false,
+  stored: Pick<StoredPart, "label" | "storedMinor"> | null = null,
 ): Promise<boolean> {
+  if (stored) {
+    const booked = (
+      await readItemizations(db, parseEntityId("purchase", purchase.id))
+    ).find(({ undone }) => !undone)?.receipt.stored;
+    if (booked?.minor !== stored.storedMinor || booked.label !== stored.label)
+      return false;
+  }
   const lines = await repositoryQueries(db)
     .select({ name: expense.name, cost: expense.cost })
     .from(expense)
@@ -154,7 +165,7 @@ export async function isRecordedInFull(
     lines.every((line) => line.cost !== null) &&
     rows.length === lines.length &&
     pairLines(rows, lines).pairs.size === lines.length &&
-    (anyPayment ||
+    (stored !== null ||
       (more.length === 0 &&
         paid?.status === "posted" &&
         paid.amountMinor === total &&

@@ -1,5 +1,5 @@
 import type { ReportBlock } from "@cubby/schemas/entity-report";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { afterAll, expect, it, vi } from "vite-plus/test";
 
@@ -28,31 +28,25 @@ vi.mock("~/entity/entity-detail/report-slot", () => ({
 }));
 // oxlint-disable-next-line vitest/no-restricted-vi-methods -- the ledger table queries the server.
 vi.mock("~/domains/finance/ui/linked-transactions", () => ({
-  LinkedTransactions: (props: { onAddTransaction: () => void }) => (
-    <button type="button" onClick={props.onAddTransaction}>
-      Add transaction
-    </button>
-  ),
+  LinkedTransactions: () => null,
 }));
 // oxlint-disable-next-line vitest/no-restricted-vi-methods -- the spy observes what the form starts with.
-vi.mock("~/entity/editing/entity-edit-dialog", () => ({
-  EntityEditDialog: (props: unknown) => {
+vi.mock("~/entity/editing/create-dialog-action", () => ({
+  CreateDialogAction: (props: { children: React.ReactNode }) => {
     dialog(props);
-    return null;
+    return <button type="button">{props.children}</button>;
   },
 }));
 // oxlint-disable-next-line vitest/no-restricted-vi-methods -- stubs a sibling panel that queries the server.
 vi.mock("./import-undo", () => ({ ImportUndo: () => null }));
 
-it("starts a new transaction with what the server says is open", () => {
+it("starts a new transaction with the payment the page names", () => {
   render(
     <PurchaseFinancialSettlement record={fromPartial({ id: "PUR-2345" })} />,
   );
-  expect(dialog).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Add transaction" }));
+  screen.getByRole("button", { name: "Add transaction" });
   expect(dialog).toHaveBeenCalledWith(
     expect.objectContaining({
-      open: true,
       request: expect.objectContaining({
         entity: "financialTransaction",
         operation: "create",

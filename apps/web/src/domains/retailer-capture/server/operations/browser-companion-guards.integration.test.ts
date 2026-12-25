@@ -3647,8 +3647,8 @@ describe("Browser Companion guards", () => {
     const ORDER = "SYN-8101";
     const DAY = "2026-04-02";
     const PAGE = `https://${SHOP_HOST}/orders/${ORDER}`;
-    const PRINTED =
-      "Order total $20.00\nGift card -$5.00\nSynthetic card $15.00";
+    const PRICES = "Synthetic item 12 $12.00\nSynthetic item 8 $8.00";
+    const PRINTED = `${PRICES}\nOrder total $20.00\nGift card -$5.00\nSynthetic card $15.00`;
     const paid = (
       tender: BrowserExtractedOrder["payments"][number]["tender"],
       amount: number | null,
@@ -3669,7 +3669,11 @@ describe("Browser Companion guards", () => {
       imageId: null,
     });
 
-    async function start({ accounts = 1, numbered = true } = {}) {
+    async function start({
+      accounts = 1,
+      numbered = true,
+      mailed = true,
+    } = {}) {
       const t = await setup();
       const { db, first, shop } = t;
       const q = repositoryQueries(db);
@@ -3680,6 +3684,10 @@ describe("Browser Companion guards", () => {
           ledgerPartyId: first.party.id,
           providerVendorId: shop.id,
         });
+      await q
+        .update(financialAccount)
+        .set({ identity: { kind: "bank_account" } as never })
+        .where(eq(financialAccount.id, first.card.id));
       const own = numbered
         ? await insert(db, "purchase", {
             vendorId: shop.id,
@@ -3688,12 +3696,37 @@ describe("Browser Companion guards", () => {
             date: DAY,
           })
         : null;
+      if (numbered && mailed) {
+        const mail = await insert(db, "email", {
+          ledgerPartyId: first.party.id,
+          mailboxId: "synthetic",
+          messageId: "synthetic-order-mail",
+          checksum: "synthetic-order-mail",
+          status: "completed",
+        });
+        await q.insert(sourceOrderObservation).values({
+          ledgerPartyId: first.party.id,
+          vendorId: shop.id,
+          emailId: mail.id,
+          orderKey: `${shop.id}/order/${ORDER}`,
+          sourceKind: "mail_message",
+          sourceExternalKey: "synthetic-mail",
+          checksum: "d".repeat(64),
+          contentFingerprint: "b".repeat(64),
+          productBindings: [],
+          extraction: {
+            status: "needs_review",
+            reason: "no items",
+            candidate: null,
+          } as never,
+        });
+      }
       const press = async (
         read: Partial<BrowserExtractedOrder> = {},
         page: Record<string, unknown> = {},
         who = first,
       ) => {
-        extractedOverrides.set(PAGE, {
+        extractedOverrides.set(String(page.pageUrl ?? PAGE), {
           ...mockOrder(
             ORDER,
             [12, 8].map((amount) => line(`Synthetic item ${amount}`, amount)),
@@ -3765,7 +3798,7 @@ describe("Browser Companion guards", () => {
         );
         return charge;
       };
-      const add = async () => {
+      const add = async (change: Record<string, unknown> = {}) => {
         const { starts } = await report();
         const [made] = await withTransaction(db, (tx) =>
           createFinancialTransactions(
@@ -3776,6 +3809,7 @@ describe("Browser Companion guards", () => {
                 merchant: "Synthetic shop",
                 purchaseId: ownCode,
                 ...starts,
+                ...change,
               }),
             ],
             t.actor,
@@ -3817,6 +3851,12 @@ describe("Browser Companion guards", () => {
       return { ...t, code: ownCode, press, report, pay, add, undo, money };
     }
     const ITEMS = ["Synthetic item 12 1200", "Synthetic item 8 800"];
+    const HALF = {
+      payments: [paid("gift_card", 10, "Gift card"), paid("card", 10)],
+    };
+    const HALF_PAGE = {
+      compactText: `Order ${ORDER}\n${PRICES}\nOrder total $20.00\nGift card -$10.00\nSynthetic card $10.00`,
+    };
     const NOTE =
       "The page says $5.00 was paid with “Gift card”. Add that payment, or undo if it was a discount.";
 
@@ -3871,7 +3911,7 @@ describe("Browser Companion guards", () => {
     it("books an order that the card did not pay, and undoes it", async () => {
       const t = await start({ accounts: 2 });
       const all = { payments: [paid("points", 20, "Points")], total: 0 };
-      const text = `Order ${ORDER}\nPoints -$20.00\nOrder total $0.00`;
+      const text = `Order ${ORDER}\n${PRICES}\nPoints -$20.00\nOrder total $0.00`;
       expect(await t.press(all, { compactText: text })).toMatchObject({
         reviewReasons: [],
       });
@@ -3905,12 +3945,11 @@ describe("Browser Companion guards", () => {
 
     it("refuses to undo beside either of two payments of one amount", async () => {
       const t = await start();
-      const half = [paid("gift_card", 10, "Gift card"), paid("card", 10)];
-      expect((await t.press({ payments: half })).reviewReasons).toEqual([]);
+      expect((await t.press(HALF, HALF_PAGE)).reviewReasons).toEqual([]);
       const first = "Remove the payment of $10.00 first, then undo.";
       const added = await t.add();
       await expect(t.undo()).rejects.toThrow(first);
-      expect((await t.report()).note).toHaveLength(1);
+      expect((await t.report()).note).toEqual([]);
       await deleteThroughKernel(t.db, t.actor, "financialTransaction", [added]);
       const charge = await t.pay(10);
       await expect(t.undo()).rejects.toThrow(first);
@@ -3945,6 +3984,159 @@ describe("Browser Companion guards", () => {
       expect((await t.press()).reviewReasons).toContain("ambiguous_tender");
       expect(await t.money()).toEqual({ lines: [], paid: [] });
     });
+
+    it.each([
+      ["two of the card's part", 15, 2, true],
+      ["one of the full price", 20, 1, true],
+      ["one that the bank has not verified", 15, 1, false],
+      ["one of another merchant", 15, 1, true, "Synthetic diner"],
+    ])(
+      "holds beside loose charges: %s",
+      async (_, amount, count, isVerified, merchant = "Synthetic shop") => {
+        const t = await start();
+        for (let each = 0; each < count; each++) {
+          const charge = await t.first.charge(amount, DAY, merchant);
+          if (isVerified)
+            await verifiedByBank(t.first, charge.id, { amount, date: DAY });
+        }
+        expect((await t.press()).reviewReasons).toContain("ambiguous_tender");
+        expect(await t.money()).toEqual({ lines: [], paid: [] });
+      },
+    );
+
+    it("holds beside another member's charge of the same amount", async () => {
+      const t = await start();
+      await t.second.charge(15, DAY, "Synthetic shop");
+      expect((await t.press()).reviewReasons).toContain("ambiguous_tender");
+    });
+
+    it("holds beside a bank purchase without a date", async () => {
+      const t = await start();
+      const bank = await bankPurchase(
+        { ...t.first, vendor: t.shop },
+        { amount: 15, date: DAY },
+      );
+      const q = repositoryQueries(t.db);
+      await q
+        .update(purchase)
+        .set({ date: null })
+        .where(eq(purchase.id, bank.id));
+      const was = await t.money();
+      expect((await t.press()).reviewReasons).toContain("ambiguous_tender");
+      await q
+        .update(financialTransaction)
+        .set({ status: "pending", transactionDate: null, postedDate: null });
+      expect(
+        (await t.press({}, { pageUrl: `${PAGE}?again=1` })).reviewReasons,
+      ).not.toEqual([]);
+      expect(await t.money()).toEqual(was);
+    });
+
+    it("offers the payment once when both paid the same", async () => {
+      const t = await start();
+      await t.press(HALF, HALF_PAGE);
+      await t.add();
+      const { note, starts } = await t.report();
+      expect({ note, starts }).toEqual({ note: [], starts: undefined });
+      await t.pay(10);
+      expect(await t.report()).toMatchObject({
+        note: [],
+        status: "Settled · 2",
+      });
+    });
+
+    it("keeps asking, with an empty form, when a card paid that amount", async () => {
+      const t = await start();
+      await t.press();
+      await t.add({ accountId: t.first.card.shortcode });
+      const { note, starts } = await t.report();
+      expect({ note, starts }).toEqual({ note: [NOTE], starts: undefined });
+    });
+
+    it("does not leave a payment from a balance behind", async () => {
+      const t = await start();
+      await t.press();
+      const added = await t.add({ amount: 15 });
+      await expect(t.undo()).rejects.toThrow(
+        "Remove the payment of $15.00 first, then undo.",
+      );
+      await deleteThroughKernel(t.db, t.actor, "financialTransaction", [added]);
+      await t.undo();
+      expect(await t.money()).toEqual({ lines: [], paid: [] });
+    });
+
+    it("undoes a press that brought its photo, but not once a line has one", async () => {
+      const t = await start();
+      const objects = memoryBucket();
+      const staged = async () => {
+        const out = await t.first.post(
+          t.endpoint.mediaUpload,
+          "/api/capture/media-upload",
+          {
+            files: [
+              { contentType: "image/png", byteLength: ONE_PIXEL_PNG.length },
+            ],
+          },
+        );
+        const [file] = (out.body as BrowserMediaUploadOut).uploads;
+        const [row] = await repositoryQueries(t.db)
+          .select({ id: image.id, key: image.key })
+          .from(image)
+          .where(eq(image.shortcode, file!.stagedMediaKey));
+        objects.set(row!.key, new Uint8Array(ONE_PIXEL_PNG));
+        return { id: row!.id, key: file!.stagedMediaKey };
+      };
+      const photo = await staged();
+      const out = await t.press({}, { stagedMediaKeys: [photo.key] });
+      expect(out.reviewReasons).toEqual([]);
+      expect(out.attachedMedia).toHaveLength(1);
+      const q = repositoryQueries(t.db);
+      const [booked] = await q
+        .select({ id: expense.id })
+        .from(expense)
+        .where(isNull(expense.deletedAt))
+        .limit(1);
+      const [other] = await q
+        .insert(entityAttachment)
+        .values({
+          entityKind: "expense",
+          entityId: booked!.id,
+          imageId: (await staged()).id,
+        })
+        .returning({ id: entityAttachment.id });
+      await expect(t.undo()).rejects.toThrow("changed after the itemization");
+      await q
+        .update(entityAttachment)
+        .set({ deletedAt: new Date() })
+        .where(eq(entityAttachment.id, other!.id));
+      await t.undo();
+      expect(await t.money()).toEqual({ lines: [], paid: [] });
+    });
+
+    it.each([
+      ["amount", HALF, HALF_PAGE],
+      [
+        "name",
+        { payments: [paid("gift_card", 5, "Store gift"), paid("card", 15)] },
+        { compactText: `Order ${ORDER}\n${PRINTED}\nStore gift` },
+      ],
+    ])(
+      "holds the booked order when the page changes the payment's %s",
+      async (_, read, page) => {
+        const t = await start();
+        await t.press();
+        const changed = await t.press(read, {
+          ...page,
+          pageUrl: `${PAGE}?again=1`,
+        });
+        expect(changed.deduped).toBeFalsy();
+        expect(changed.reviewReasons).not.toEqual([]);
+        expect(await t.money()).toEqual({ lines: ITEMS, paid: [] });
+        expect((await t.report()).note).toEqual([NOTE]);
+        await t.undo();
+        expect(await t.money()).toEqual({ lines: [], paid: [] });
+      },
+    );
 
     it("keeps why a press after an undo is held", async () => {
       const t = await start();
@@ -4049,7 +4241,7 @@ describe("Browser Companion guards", () => {
     it.each(CARD_ONLY)(
       "treats an order with %s as before",
       async (_, held, read = {}, text = "") => {
-        const t = await start();
+        const t = await start({ mailed: false });
         const total = read.total ?? 20;
         await t.first.charge(total, DAY, "Synthetic shop");
         const { reviewReasons } = await t.press(
@@ -4096,6 +4288,46 @@ describe("Browser Companion guards", () => {
         },
       ],
       ["a doubt of the reader", { warnings: ["Synthetic doubt"] }],
+      [
+        "items the page prices otherwise",
+        {
+          total: 25,
+          subtotal: 25,
+          lines: [line("Synthetic item 12", 17), line("Synthetic item 8", 8)],
+          payments: [GIFT, paid("card", 20)],
+        },
+      ],
+      ...[
+        "Synthetic card $20.00",
+        "Gift card -$3.00\nSynthetic card $17.00",
+        "Gift card -$2.00\nGift card -$3.00\nSynthetic card $15.00",
+        "Voucher -$5.00\nSynthetic card $15.00",
+      ].map((printed): (typeof HELD)[number] => [
+        `a payment the page prints as ${printed.replaceAll("\n", ", ")}`,
+        {},
+        {
+          compactText: `Order ${ORDER}\n${PRICES}\nOrder total $20.00\n${printed}`,
+        },
+      ]),
+      [
+        "a count whose price can be for one or for all",
+        {
+          total: 5,
+          subtotal: null,
+          lines: [
+            {
+              ...line("Synthetic item", 5),
+              amount: null,
+              unitPrice: 5,
+              quantity: 2,
+            },
+          ],
+          payments: [GIFT],
+        },
+        {
+          compactText: `Order ${ORDER}\nSynthetic item Qty 2 @ $5.00 each\nGift card -$5.00\nOrder total $5.00`,
+        },
+      ],
       ...[
         "Refunded",
         "Order cancelled",
@@ -4143,6 +4375,40 @@ describe("Browser Companion guards", () => {
         expect((await t.money()).lines).toEqual([]);
       },
     );
+
+    it("books a count that adds up in one way only", async () => {
+      const t = await start();
+      const { reviewReasons } = await t.press(
+        {
+          total: 15,
+          subtotal: null,
+          lines: [
+            {
+              ...line("Synthetic item 5", 5),
+              amount: null,
+              unitPrice: 5,
+              quantity: 2,
+            },
+            line("Synthetic item 10", 10),
+          ],
+          payments: [GIFT],
+        },
+        {
+          compactText: `Order ${ORDER}\nSynthetic item 5 Qty 2 @ $5.00 each\nSynthetic item 10 $10.00\nGift card -$5.00\nOrder total $15.00`,
+        },
+      );
+      expect(reviewReasons).toEqual([]);
+      expect((await t.money()).lines).toEqual([
+        "Synthetic item 10 1000",
+        "Synthetic item 5 1000",
+      ]);
+    });
+
+    it("holds when no mail and no charge vouches for the order", async () => {
+      const t = await start({ mailed: false });
+      expect((await t.press()).reviewReasons).toContain("uncorroborated");
+      expect(await t.money()).toEqual({ lines: [], paid: [] });
+    });
 
     it("holds a page that nobody pressed for", async () => {
       const t = await start();

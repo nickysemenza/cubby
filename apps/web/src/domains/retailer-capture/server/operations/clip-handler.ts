@@ -31,6 +31,7 @@ import {
   autoSettleDecision,
   bookedLineTitle,
   conservationRefusal,
+  cueText,
   hasOnlyRefundReturnCancelConflictCues,
   jsonLdConflicts,
   jsonLdOrderIds,
@@ -55,6 +56,7 @@ import {
   canFirstVisitEnrich,
   decidePreReadOrderRoute,
 } from "../policy/order-clip-route";
+import { printsStoredPart } from "../policy/printed-order";
 import { receiptFingerprint } from "../policy/receipt-fingerprint";
 import type { AccountRow } from "../repo/grants";
 import type { PurchaseState } from "../repo/purchase-state";
@@ -167,12 +169,12 @@ export type ClipPorts = {
   }): Promise<void>;
   /** The member-owned Purchase with this shortcode, or null. */
   readPurchase(purchaseShortcode: string): Promise<ClipPurchase | null>;
-  /** Whether the Purchase has exactly this order's lines, paid in full or,
-   * with `anyPayment`, whatever paid them. */
+  /** Whether the Purchase has exactly this order's lines, paid in full or
+   * booked with the same stored part. */
   isRecordedInFull(
     purchase: ClipPurchase,
     order: BrowserExtractedOrder,
-    anyPayment?: boolean,
+    stored: StoredPart | null,
   ): Promise<boolean>;
   /**
    * Bind browser-observed line evidence to an itemized Purchase's existing
@@ -1356,11 +1358,29 @@ const addsNothingTo = (
         (holdAnswered && !gateReasons.length)) &&
       lacksOnlyPaidAmount(order)));
 
-/** Only a member's own press on "save" books such an order. */
-const ifPressed = (
-  { trigger, intent }: BrowserClipInput,
+/** Only a member's own press on "save" books such an order, and only when the
+ * page prints it and a mail or a charge vouches for one of its two prices. */
+async function bookablePart(
+  ports: ClipPorts,
+  { trigger, intent, ...page }: BrowserClipInput,
+  vendorId: string,
+  read: BrowserExtractedOrder,
   stored: StoredPart | null,
-) => (trigger === "passive" || intent === "enrich" ? null : stored);
+) {
+  if (
+    !stored ||
+    trigger === "passive" ||
+    intent === "enrich" ||
+    !printsStoredPart(cueText(page), read, stored.label)
+  )
+    return null;
+  const { orderId, orderedAt, total } = stored.order;
+  const isVouched = (total: number) =>
+    ports.ledgerCorroborates({ vendorId, orderId, orderedAt, total });
+  return (await isVouched(total)) || (await isVouched(stored.restMinor / 100))
+    ? stored
+    : null;
+}
 
 async function clipOrder(
   { ports }: ClipContext,
@@ -1574,13 +1594,14 @@ async function clipOrder(
       // through the now-recorded locator will compute it.
       fingerprint: effectiveFingerprint,
     });
-  const stored = storedPartOf(extracted, gateReasons, input);
+  const asRead = { ...extracted, lines: read.lines };
+  const stored = storedPartOf(asRead, gateReasons, input);
   const spent = stored?.order ?? extracted;
   const isPart = stored !== null;
   const { holdAnswered } = memory;
   if (
     addsNothingTo(existing, spent, gateReasons, holdAnswered, isPart) &&
-    (await ports.isRecordedInFull(existing, spent, isPart))
+    (await ports.isRecordedInFull(existing, spent, stored))
   ) {
     await remember(existing.id);
     return dedupedRevisit({ ...memory, purchase: existing });
@@ -1601,7 +1622,13 @@ async function clipOrder(
       ]),
     ].toSorted(),
     gateReasons,
-    stored: ifPressed(input, stored),
+    stored: await bookablePart(
+      ports,
+      input,
+      account.account.vendorId,
+      asRead,
+      stored,
+    ),
     lineLinks,
   });
   if (outcome.kind === "refused")

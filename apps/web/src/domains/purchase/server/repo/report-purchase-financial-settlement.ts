@@ -11,7 +11,10 @@ import {
 import type { RawPurchaseOut } from "@cubby/schemas/purchase-raw-read";
 
 import { financialTransactionScaffold } from "~/domains/financial-transaction/server/repo/financial-transaction";
-import { readItemizations } from "~/domains/purchase-money/server/repo/purchase-itemization";
+import {
+  paymentsByAccountKind,
+  readItemizations,
+} from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { soleStoredValueAccount } from "~/domains/purchase-money/server/repo/stored-value-movement";
 import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
@@ -72,8 +75,6 @@ const composeFinancialSettlementSection = (
   stored: Awaited<ReturnType<typeof missingStoredPayment>>,
 ) => {
   const settlement = purchase.financialReconciliation;
-  const { expectedRemainder, postedTotal, projectedTotal } = settlement;
-  const open = (expectedRemainder ?? 0) + postedTotal - projectedTotal;
   return sectionOut({
     rows: [
       {
@@ -123,7 +124,7 @@ const composeFinancialSettlementSection = (
       ...(stored ? [stored.note] : []),
       "Only posted transactions confirm payment. Expense lines determine spend.",
     ],
-    newTransaction: stored?.payment ?? (open > 0 ? { amount: open } : {}),
+    newTransaction: stored?.payment,
     items: linked.map((transaction) => linkedItem(purchase.id, transaction)),
     emptyText:
       "No linked transactions. An unmatched amount does not establish a balance due or identify who paid.",
@@ -138,37 +139,40 @@ const composeFinancialSettlementSection = (
   });
 };
 
-/** What the order page says stored value paid, until the member added that
- * payment. The card can have paid the same amount. */
+/** What the order page says stored value paid, until such an account paid it.
+ * Another payment of that amount can be it, so then the form starts empty. */
 async function missingStoredPayment(
   db: Database,
   id: PurchaseId,
   ledgerPartyId: LedgerPartyId | undefined,
-  { expectedRemainder, postedTotal }: RawPurchaseOut["financialReconciliation"],
-  paid: readonly (number | null)[],
 ) {
   const { receipt } =
     (await readItemizations(db, id)).find(({ undone }) => !undone) ?? {};
-  if (!receipt?.stored || expectedRemainder === 0) return null;
+  if (!receipt?.stored) return null;
   const { minor, label, date: transactionDate } = receipt.stored;
   const amount = minor / 100;
-  const isHalf = (expectedRemainder ?? 0) + postedTotal === 2 * amount;
-  if (paid.filter((each) => each === amount).length > Number(isHalf))
-    return null;
+  const same = (await paymentsByAccountKind(db, id)).filter(
+    (paid) => Number(paid.minor) === minor,
+  );
+  if (same.some(({ kind }) => kind === "stored_value")) return null;
   const vendorId = parseEntityId("vendor", receipt.effectiveVendorId);
   const own =
     ledgerPartyId &&
     (await soleStoredValueAccount(db, { vendorId, ledgerPartyId }));
+  const accountId =
+    own?.kind === "one"
+      ? parseShortcodeFor("financialAccount", own.account.shortcode)
+      : undefined;
   return {
     note: `The page says ${formatCurrency(amount, 2, { fixedCents: true })} was paid with “${label}”. Add that payment, or undo if it was a discount.`,
-    payment: {
-      amount,
-      status: "posted" as const,
-      transactionDate,
-      ...(own?.kind === "one" && {
-        accountId: parseShortcodeFor("financialAccount", own.account.shortcode),
-      }),
-    },
+    payment: same.length
+      ? undefined
+      : {
+          amount,
+          status: "posted" as const,
+          transactionDate,
+          accountId,
+        },
   };
 }
 
@@ -186,17 +190,14 @@ export const purchaseFinancialSettlementReport = async (
       pagination,
     }),
   );
-  const rows = linked.data.map((row) => rawFinancialTransactionOut.parse(row));
-  const stored = await missingStoredPayment(
-    db,
-    id,
-    viewerId,
-    purchase.financialReconciliation,
-    rows
-      .filter(({ status }) => status !== "void")
-      .map((row) => linkedItem(purchaseId, row).amount),
-  );
+  const { expectedRemainder } = purchase.financialReconciliation;
   return sectionBlocks(
-    composeFinancialSettlementSection(purchase, rows, stored),
+    composeFinancialSettlementSection(
+      purchase,
+      linked.data.map((row) => rawFinancialTransactionOut.parse(row)),
+      expectedRemainder === 0
+        ? null
+        : await missingStoredPayment(db, id, viewerId),
+    ),
   );
 };

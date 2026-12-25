@@ -422,7 +422,8 @@ type CuePage = {
   jsonLd?: readonly unknown[] | undefined;
 };
 
-function settlementCues(bundle: CuePage, without?: RegExp) {
+/** Everything a page bundle prints. */
+export function cueText(bundle: CuePage) {
   const tableText = (bundle.tables ?? [])
     .map((table) =>
       [table.caption ?? "", ...table.rows.map((row) => row.join(" "))].join(
@@ -433,12 +434,16 @@ function settlementCues(bundle: CuePage, without?: RegExp) {
   const evidenceText = (bundle.evidenceDoc?.blocks ?? [])
     .map((block) => block.text)
     .join("\n");
-  const text = [
+  return [
     bundle.title ?? "",
     bundle.compactText ?? "",
     tableText,
     evidenceText,
   ].join("\n");
+}
+
+function settlementCues(bundle: CuePage, without?: RegExp) {
+  const text = cueText(bundle);
   return captureWasm.detect_settlement_cues(
     without ? text.replace(without, " ") : text,
     [...(bundle.jsonLd ?? [])],
@@ -944,14 +949,32 @@ const STORED_PART_REASONS = new Set([
   "uncorroborated",
   "page_conflict_cue",
 ]);
-export type StoredPart = NonNullable<ReturnType<typeof storedPartOf>>;
+export type StoredPart = NonNullable<ReturnType<typeof storedPartIn>>;
+
+/** As `storedPartIn`. Null too when a lone unit price beside a count gives an
+ * order of another price once it is read as the line's total. */
+export function storedPartOf(
+  read: BrowserExtractedOrder,
+  reasons: readonly string[],
+  page: CuePage,
+) {
+  const { lines } = normalizeCountedLineAmounts({ ...read, total: null });
+  const part = storedPartIn({ ...read, lines }, reasons, page);
+  const asPrinted = read.lines.map((line) =>
+    line.amount === null
+      ? { ...line, unitPrice: null, amount: line.unitPrice }
+      : line,
+  );
+  const other = storedPartIn({ ...read, lines: asPrinted }, reasons, page);
+  return other && other.order.total !== part?.order.total ? null : part;
+}
 
 /**
  * An order that points, a gift card or a balance helped to pay, at its full
  * price: exactly one such payment is printed, and the price without it is, to
  * the cent, the printed total or what the one card paid. Else null.
  */
-export function storedPartOf(
+function storedPartIn(
   printed: BrowserExtractedOrder,
   reasons: readonly string[],
   page: CuePage,

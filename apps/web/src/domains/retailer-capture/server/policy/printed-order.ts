@@ -631,6 +631,24 @@ export function isLabelled({ lines }: PageFacts, id: string) {
 export const printsAmount = (page: BrowserCommandObservation, amount: number) =>
   printedAmounts(printedLines(page).join(" ")).has(toCents(amount));
 
+/** Whether a text prints what stored value paid, by its name, and every sum
+ * of the reading. */
+export function printsStoredPart(
+  text: string,
+  { total, lines, charges, payments }: BrowserExtractedOrder,
+  label: string,
+) {
+  const printed = printedAmounts(text);
+  return (
+    prints(words(text), words(label)) &&
+    [
+      total,
+      ...[...charges, ...payments].map(({ amount }) => amount),
+      ...lines.map(({ amount, unitPrice }) => amount ?? unitPrice),
+    ].every((sum) => !sum || printed.has(Math.abs(toCents(sum))))
+  );
+}
+
 /** Whether the page's own text, not its title, prints this name. */
 export const printsName = (page: BrowserCommandObservation, name: string) =>
   prints(words(page.text), words(name));

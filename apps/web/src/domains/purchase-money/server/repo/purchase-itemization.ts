@@ -6,6 +6,7 @@ import {
   decisionChannel,
   decisionKind,
 } from "@cubby/schemas/field-provenance";
+import { financialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
 import {
   parseEntityId,
   parseShortcodeFor,
@@ -71,6 +72,9 @@ import {
   entityExternalId,
   expense,
   expenseAttribution,
+  financialAccount,
+  financialTransaction,
+  financialTransactionAllocation,
   purchase,
   run,
   sourceOrderObservation,
@@ -1062,6 +1066,25 @@ function isPaidByOneCharge(graph: ItemizationGraph, storedMinor = 0) {
     )
   );
 }
+/** What live transactions paid for a Purchase, and from which kind of account. */
+export const paymentsByAccountKind = async (db: Database, id: PurchaseId) =>
+  (
+    await repositoryQueries(db).execute<{ minor: string; kind: string }>(sql`
+      SELECT paid."amountMinor" AS minor, a.identity->>'kind' AS kind
+      FROM ${financialTransactionAllocation} paid
+        JOIN ${financialTransaction} t ON t.id = paid."transactionId"
+        JOIN ${financialAccount} a ON a.id = t."accountId"
+      WHERE paid."purchaseId" = ${id} AND ${notDeleted("paid")}
+        AND ${notDeleted("t")} AND t.status <> ${financialTransactionStatus.enum.void}`)
+  ).rows;
+/** Without the Purchase's own photos: a press attaches its photo once it has
+ * booked, and an undo leaves every photo where it is. */
+export const withoutPhotos = (graph: ItemizationGraph): ItemizationGraph => ({
+  ...graph,
+  attachments: graph.attachments.filter(
+    ({ entityId }) => entityId !== graph.purchase.id,
+  ),
+});
 const unpaid = (graph: ItemizationGraph): ItemizationGraph => ({
   ...graph,
   allocations: [],
@@ -1094,8 +1117,16 @@ export async function undoPurchaseItemization(
     const partIds = (joined?.partIds ?? []).map((id) =>
       parseEntityId("purchase", id),
     );
-    const load = () =>
-      loadItemizationGraph(tx, purchaseId, receipt.orderSubjects, partIds);
+    const load = async () => {
+      const { orderSubjects, stored } = receipt;
+      const graph = await loadItemizationGraph(
+        tx,
+        purchaseId,
+        orderSubjects,
+        partIds,
+      );
+      return stored ? withoutPhotos(graph) : graph;
+    };
     const current = await load();
     const copies = await Promise.all(
       receipt.heldCopies.map(({ id }) => heldCopyDigest(tx, id)),
@@ -1103,14 +1134,19 @@ export async function undoPurchaseItemization(
     const isAsLeft = (graph: ItemizationGraph) =>
       digestValue(graph) === receipt.afterDigest;
     const added = receipt.stored?.minor;
-    // The card can have paid the same amount: either one goes first.
-    if (
+    // The card can have paid the same amount: either one goes first. Only a
+    // card's or a bank's own charge may stay.
+    const first =
       added &&
       !isAsLeft(current) &&
-      current.allocations.some(({ amountMinor }) => amountMinor === added)
-    )
+      (await paymentsByAccountKind(tx, purchaseId)).find(
+        ({ minor, kind }) =>
+          Number(minor) === added ||
+          !["credit_card", "bank_account"].includes(kind),
+      );
+    if (first)
       return constraintViolation(
-        `Remove the payment of ${formatCurrency(added / 100, 2, { fixedCents: true })} first, then undo.`,
+        `Remove the payment of ${formatCurrency(Number(first.minor) / 100, 2, { fixedCents: true })} first, then undo.`,
       );
     const paidSince =
       !isAsLeft(current) &&

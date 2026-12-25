@@ -1,4 +1,8 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import {
+  financialTransactionKind,
+  financialTransactionStatus,
+} from "@cubby/schemas/financial-transaction-fields";
 import { parseEntityId, type VendorId } from "@cubby/schemas/identifiers";
 import { sql } from "drizzle-orm";
 import { sumBy } from "es-toolkit";
@@ -10,6 +14,7 @@ import {
   digestOtherPurchases,
   loadItemizationGraph,
   recordItemization,
+  withoutPhotos,
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
 import { SETTLEMENT_CANDIDATE_WINDOW_DAYS } from "~/domains/purchase/server/repo/settlement-predicates";
@@ -18,7 +23,11 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { financialTransactionAllocation, purchase } from "~/server/db/schema";
+import {
+  financialTransaction,
+  financialTransactionAllocation,
+  purchase,
+} from "~/server/db/schema";
 
 import type { StoredPart } from "../policy/ai-receipt-extraction";
 import { ItemizationRefused, refuse } from "../policy/printed-order";
@@ -52,15 +61,22 @@ export async function bookStoredPart<
   if (!own || others.length || own.state.itemized || own.vendorId !== vendorId)
     return null;
   const purchaseId = parseEntityId("purchase", own.id);
-  // The bank can have booked the same order without its number.
-  const apart = await repositoryQueries(db).execute<{ id: string }>(sql`
-    SELECT p.id FROM ${purchase} p JOIN ${financialTransactionAllocation} paid
-      ON paid."purchaseId" = p.id AND ${notDeleted("paid")}
-        AND paid."amountMinor" IN (${restMinor}, ${totalMinor})
-    WHERE ${notDeleted("p")} AND p."orderId" IS NULL AND p.id <> ${purchaseId}
-      AND p."vendorId"::text = ANY(${textArrayParam(vendorIds)})
-      AND abs(p.date - ${orderedAt}::date) <= ${SETTLEMENT_CANDIDATE_WINDOW_DAYS}`);
-  if (apart.rows.length) return null;
+  // The bank can have this order's charge already, on a purchase without the
+  // number or on none. Either day can be the near one, or missing.
+  const near = await repositoryQueries(db).execute<{ id: string }>(sql`
+    SELECT t.id FROM ${financialTransaction} t
+      LEFT JOIN ${financialTransactionAllocation} paid
+        ON paid."transactionId" = t.id AND ${notDeleted("paid")}
+      LEFT JOIN ${purchase} p ON p.id = paid."purchaseId"
+    WHERE ${notDeleted("t")} AND t.status <> ${financialTransactionStatus.enum.void}
+      AND coalesce(paid."amountMinor", t."amountMinor") IN (${restMinor}, ${totalMinor})
+      AND (paid.id IS NULL AND t.kind = ${financialTransactionKind.enum.purchase} OR p."orderId" IS NULL
+        AND p.id <> ${purchaseId} AND p."vendorId"::text = ANY(${textArrayParam(vendorIds)}))
+      AND coalesce(least(abs(p.date - ${orderedAt}::date),
+        abs(coalesce(t."transactionDate", t."postedDate") - ${orderedAt}::date))
+        <= ${SETTLEMENT_CANDIDATE_WINDOW_DAYS}, true)
+    LIMIT 1`);
+  if (near.rows.length) return null;
   const orderSubjects = vendorIds.flatMap((id) => {
     const key = orderKeyAt(id, member.ledgerPartyId, orderId);
     return [key, `purchaseEvent:${key}`];
@@ -68,7 +84,10 @@ export async function bookStoredPart<
   orderSubjects.push(`purchase:${purchaseId}`);
   try {
     return await withTransactionDatabase(db, async (tx) => {
-      const load = () => loadItemizationGraph(tx, purchaseId, orderSubjects);
+      const load = async () =>
+        withoutPhotos(
+          await loadItemizationGraph(tx, purchaseId, orderSubjects),
+        );
       const before = await load();
       const stated = before.purchase.statedTotalMinor;
       if (
