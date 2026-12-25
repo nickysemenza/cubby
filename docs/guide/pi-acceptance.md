@@ -2104,6 +2104,14 @@ title is printed nowhere else. The dropped words are not booked. Tests refuse a
 recommendation of the same title, an inserted word and a size printed nowhere.
 Live proof is one repair Run for each layout.
 
+On the same receipts Pi more often gave both lines, as its instructions say, and was
+refused because the price stands between them (baseline `b0aaf74d61`). For a mail
+with one item that title now counts as printed when it is all of the priced line but
+its price, then all of the next line. The next line may have no price, on it or alone
+under it. The second reading must still agree. Tests refuse part of either line, a
+line between, a second item and a different price. A reading that gives only the
+priced line is still refused. Live proof is a repair Run that fills such a receipt.
+
 ### A refused prepare format spends no attempt · J1
 
 25 December 2026 · Baseline `7919c73869`. When the server refused the format of

@@ -836,7 +836,9 @@ export function checkStoredPage(
   const printedAs = ({ title, amount: price }: (typeof order.lines)[number]) =>
     prints(text, words(title)) || !lone
       ? words(title)
-      : (sameBlock(lines, [tokens(title)], price) ?? words(title));
+      : (sameBlock(lines, [tokens(title)], price) ??
+        besidePrice(lines, words(title), price) ??
+        words(title));
   // Titles and, after each, what the page prints up to the next one.
   const rows = lines
     .join("\n")
@@ -1085,6 +1087,27 @@ const sameBlock = (
         (opens(title, first) || !lines.map(tokens).includes(title)),
     );
   })?.line;
+
+/**
+ * A mail can print its one item's price between the two lines of its name. The
+ * title must be all of both. Returns the first, unless the second has a price,
+ * on its line or alone under it, and so can be another item.
+ */
+const besidePrice = (
+  lines: readonly string[],
+  title: string,
+  price: number | null,
+) => {
+  const names = lines.map((line) => line.replace(MONEY, "").trim());
+  return names.find(
+    (name, at) =>
+      `${name} ${lines[at + 1] ?? ""}` === title &&
+      [...printedAmounts(lines[at]!)].join() ===
+        `${toCents(price ?? Number.NaN)}` &&
+      !printedAmounts(lines[at + 1]!).size &&
+      names[at + 2] !== "",
+  );
+};
 
 /**
  * Whether the claim is whole lines at a mail's one item's price, and the other

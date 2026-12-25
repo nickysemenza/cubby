@@ -368,6 +368,9 @@ Manage your subscription in your account settings.`,
     const RENEWAL = "Birch (Automatic Renewal)";
     const TERM = `${RENEWAL} $11.00\n${RENEWAL} (Monthly)\nRenews March 3`;
     const LISTS = "Birch: Notes & Lists";
+    const NOTES = "Birch - Notes Monthly Plan (Monthly)";
+    const RENEWS = "\nRenews March 3";
+    const BESIDE = `Birch - Notes $11.00\nMonthly Plan (Monthly)${RENEWS}`;
     const CLOUDS = `Birch\n${CLOUD}\nRenews March 3\n$11.00`;
     it.each<[string, string, string[], string[], string, string?]>([
       ["applied", "a name's first line", [NAME], [JOINED], PRINTED],
@@ -507,6 +510,103 @@ Manage your subscription in your account settings.`,
         [`${RENEWAL} (Monthly)`, "Oak tray"],
         `${TERM.replace("11", "6")}\nOak tray\n$5.00`,
       ],
+      // The price stands between the two lines of the title.
+      ...(
+        [
+          ["applied", "", BESIDE],
+          ["applied", ", with nothing under it", BESIDE.replace(RENEWS, "")],
+          [
+            "not_printed",
+            " that has a price",
+            `${BESIDE.replace(RENEWS, "")} $9.00`,
+          ],
+          [
+            "not_printed",
+            " with a price under it",
+            BESIDE.replace(RENEWS, "\n$9.00"),
+          ],
+          ["not_printed", " that goes on", BESIDE.replace(RENEWS, " Family")],
+          ["not_printed", ", beside a longer name", `Pine ${BESIDE}`],
+          [
+            "not_printed",
+            ", with a line between",
+            BESIDE.replace("\n", "\nFamily\n"),
+          ],
+          ["not_printed", ", beside another price", BESIDE.replace("11", "9")],
+          [
+            "not_printed",
+            ", beside two prices",
+            BESIDE.replace("$", "$15.00 $"),
+          ],
+        ] as const
+      ).map(
+        ([answer, what, printed]): [
+          string,
+          string,
+          string[],
+          string[],
+          string,
+        ] => [
+          answer,
+          `the line beside the price and the next one${what}`,
+          [NOTES],
+          [NOTES],
+          printed,
+        ],
+      ),
+      ...(
+        [
+          [
+            "part of the line beside the price and the next one",
+            NOTES.replace("Birch - ", ""),
+          ],
+          [
+            "the line beside the price and part of the next one",
+            NOTES.replace(" (Monthly)", ""),
+          ],
+          [
+            "the line beside the price and the next two",
+            `${NOTES} Renews March 3`,
+          ],
+          [
+            "the line beside the price and the second one below",
+            "Birch - Notes Renews March 3",
+          ],
+          [
+            "the line under the price before the one beside it",
+            "Monthly Plan (Monthly) Birch - Notes",
+          ],
+        ] as const
+      ).map(([what, title]): [string, string, string[], string[], string] => [
+        "not_printed",
+        what,
+        [title],
+        [title],
+        BESIDE,
+      ]),
+      [
+        "not_printed",
+        "the line beside the price and the next one, with a second item",
+        [NOTES, "Oak tray"],
+        [NOTES, "Oak tray"],
+        `${BESIDE.replace("11", "6")}\nOak tray\n$5.00`,
+      ],
+      [
+        "not_printed",
+        "the line beside the price and the next one with its price",
+        [`${NOTES} 9.00`],
+        [`${NOTES} 9.00`],
+        BESIDE.replace(RENEWS, " 9.00"),
+      ],
+      ...["Birch - Notes", "Birch - Notes Yearly Plan (Yearly)"].map(
+        (read): [string, string, string[], string[], string] => [
+          "readings_disagree",
+          `the line beside the price and the next one, where the reader gives "${read}"`,
+          [NOTES],
+          [read],
+          BESIDE,
+        ],
+      ),
       // The reader's title in a second place can be another item.
       ...(
         [
