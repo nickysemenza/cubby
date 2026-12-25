@@ -9569,8 +9569,12 @@ const noCharges = (): Awaited<
   lumpAllocsById: new Map(),
 });
 
-/** Load the charges that could pay an order, and what else claims them, then plan. */
-async function planOrderCharges(
+/**
+ * Load the charges that could pay an order. `plan` then reads what else claims
+ * them; it also converts billed lines, which throws on a fraction of a cent, so
+ * a caller with nothing to attach must return before calling it.
+ */
+async function loadOrderCharges(
   tx: Database,
   input: Omit<
     Parameters<typeof loadOrderSettlementCandidates>[1],
@@ -9605,28 +9609,30 @@ async function planOrderCharges(
         kinds: ["purchase"],
       })
     : noCharges();
-  const competingOrdersByTransactionId = loaded.candidates.length
-    ? await findCompetingOrdersForCharges(tx, {
-        ...input,
-        charges: loaded.candidates,
-      })
-    : new Map<string, string[]>();
-  const plan = planOrderSettlementSet({
-    order: {
-      ...order,
-      vendorId: input.effectiveVendorId,
-      payments,
-      billedUnitsByAmountMinor: candidate
-        ? billedUnitsByAmountMinor(candidate)
-        : undefined,
-    },
-    candidates: input.joinInto
-      ? await withOldObservedCharges(tx, loaded.candidates)
-      : loaded.candidates,
-    competingOrdersByTransactionId,
-    requiredTransactionId: input.requiredTransactionId,
-  });
-  return { plan, loaded };
+  const plan = async () => {
+    const competingOrdersByTransactionId = loaded.candidates.length
+      ? await findCompetingOrdersForCharges(tx, {
+          ...input,
+          charges: loaded.candidates,
+        })
+      : new Map<string, string[]>();
+    return planOrderSettlementSet({
+      order: {
+        ...order,
+        vendorId: input.effectiveVendorId,
+        payments,
+        billedUnitsByAmountMinor: candidate
+          ? billedUnitsByAmountMinor(candidate)
+          : undefined,
+      },
+      candidates: input.joinInto
+        ? await withOldObservedCharges(tx, loaded.candidates)
+        : loaded.candidates,
+      competingOrdersByTransactionId,
+      requiredTransactionId: input.requiredTransactionId,
+    });
+  };
+  return { loaded, plan };
 }
 
 async function tryAttachMultiLegUnallocatedTransactionsForOrder(
@@ -9696,7 +9702,7 @@ async function tryAttachMultiLegUnallocatedTransactionsForOrder(
       ? candidate.payments
       : input.payments;
 
-  const { plan, loaded } = await planOrderCharges(tx, {
+  const { loaded, plan: planCharges } = await loadOrderCharges(tx, {
     observation,
     effectiveVendorId,
     vendorRow,
@@ -9720,6 +9726,7 @@ async function tryAttachMultiLegUnallocatedTransactionsForOrder(
   });
   if (loaded.candidates.length === 0) return nothingAttached();
 
+  const plan = await planCharges();
   if (plan.kind === "ambiguous") {
     const isContended = plan.reason === "competing_order";
     return paymentChoice(
@@ -11138,7 +11145,7 @@ async function evaluateOrderSettlementSetForObservation(
       orderTotalMinor - sumMinor(grossAllocs.map((a) => a.amountMinor));
   }
 
-  const { plan, loaded } = await planOrderCharges(tx, {
+  const { loaded, plan } = await loadOrderCharges(tx, {
     observation,
     effectiveVendorId,
     vendorRow,
@@ -11159,7 +11166,7 @@ async function evaluateOrderSettlementSetForObservation(
     distinctFrom: input.distinctFrom,
   });
 
-  return { plan, loaded, orderDate, orderTotalMinor };
+  return { plan: await plan(), loaded, orderDate, orderTotalMinor };
 }
 
 /**
