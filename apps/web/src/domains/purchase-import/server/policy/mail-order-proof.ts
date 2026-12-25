@@ -54,6 +54,23 @@ const words = (text: string) =>
     .split(/[^\S\uFEFF]+/u)
     .map(bareWord)
     .filter((word) => /[\p{L}\p{N}]/u.test(word));
+/** Whether a number is a package's, which a carrier or the mail's tracking has. */
+const isPackageNumber = (id: string, tracking: EmailTrackingKeys) => {
+  const number = shipmentTrackingComparisonKey(id);
+  return (
+    carrierFromNumber(number) !== null ||
+    tracking.some((key) =>
+      shipmentTrackingComparisonKey(key.number).includes(number),
+    )
+  );
+};
+/** Whether a mail prints this number as a whole word, and not as a package's.
+ * Enough to wait for the order that Pi named, but it proves no link. */
+export const printsOrderNumber = (
+  id: string,
+  text: string,
+  tracking: EmailTrackingKeys,
+) => words(text).includes(bareWord(id)) && !isPackageNumber(id, tracking);
 type CitedOrder = Pick<
   ExtractedOrderCandidate,
   "orderId" | "currency" | "printedGrandTotal" | "sourceReferences"
@@ -79,14 +96,7 @@ export function corroboratesOrderId(
   const amounts = [...printedAmounts(totalQuote)].join();
   if (currency !== "USD" || total === null) return false;
   if (amounts !== String(Math.round(total * 100))) return false;
-  const number = shipmentTrackingComparisonKey(id);
-  if (
-    carrierFromNumber(number) ||
-    tracking.some((key) =>
-      shipmentTrackingComparisonKey(key.number).includes(number),
-    )
-  )
-    return false;
+  if (isPackageNumber(id, tracking)) return false;
   const printed = words(content.bodyText);
   const cited = [quotes.orderId, totalQuote].map(words);
   return (

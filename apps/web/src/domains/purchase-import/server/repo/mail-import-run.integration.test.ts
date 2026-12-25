@@ -586,6 +586,179 @@ describe("mail research admission", () => {
     expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
     expect(await owner()).toBe(successor);
   });
+
+  /** One mail that waits for its order, and the shops the order can be at. */
+  async function waitingMail(orderId: string) {
+    const { party, mail } = await source({
+      subject: `Order ${orderId} shipped`,
+      bodyText: `Your order ${orderId} shipped.`,
+    });
+    const [awaited, sibling] = await Promise.all(
+      ["Synthetic awaited shop", "Synthetic sibling shop"].map(async (name) => {
+        const shop = await insertWithShortcode(ctx.db, "vendor", { name });
+        const own = await insertWithShortcode(ctx.db, "vendorAccount", {
+          vendorId: shop.id,
+          ledgerPartyId: party.id,
+        });
+        return { id: shop.id, accountId: own.id };
+      }),
+    );
+    if (!awaited || !sibling) throw new Error("Synthetic shops missing");
+    await getDb(ctx.db).insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: mail.mailboxId,
+      providerId: "google",
+      userId: ctx.actor.userId,
+      updatedAt: new Date(),
+    });
+    await setMailImport(ctx.db, { mailboxId: mail.mailboxId, enabled: true });
+    const holder = async () => {
+      const [row] = await getDb(ctx.db)
+        .select({ runId: emailTable.runId })
+        .from(emailTable)
+        .where(eq(emailTable.orderMailId, mail.id));
+      if (!row?.runId) throw new Error("Synthetic holder missing");
+      return row.runId;
+    };
+    return {
+      party,
+      awaited,
+      sibling,
+      /** The Run that holds the mail reads it and leaves it waiting. */
+      wait: async (vendorId: string | null) => {
+        const runId = await holder();
+        await settleMail(ctx.db, {
+          mail,
+          importRunId: runId,
+          status: "unsettled",
+          detail: "Waiting for the order.",
+          judgment: {
+            kind: "unresolved",
+            reason: "Waiting for the order.",
+            category: "source_held",
+            waitingOn: { kind: "order", orderId, vendorId },
+          },
+        });
+        await getDb(ctx.db)
+          .update(run)
+          .set({ status: "completed", endedAt: new Date() })
+          .where(eq(run.id, runId));
+      },
+      /** Whether a discovery pass gives the mail to a new Run. */
+      wakes: async () => {
+        const before = await holder();
+        expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+        return (await holder()) !== before;
+      },
+      admit: () =>
+        admitMailImport(ctx.db, {
+          ledgerPartyId: party.id,
+          userId: ctx.actor.userId,
+          mailboxId: mail.mailboxId,
+          messageIds: [mail.id],
+          automatic: true,
+        }),
+    };
+  }
+
+  it.each(["before", "after"])(
+    "wakes a wait once for the member's own order at another store, booked %s it",
+    async (booked) => {
+      const w = await waitingMail("SYN-SIBLING-1");
+      const book = () =>
+        createPurchaseEventRecord(ctx.db, "purchase", {
+          vendorId: w.sibling.id,
+          vendorAccountId: w.sibling.accountId,
+          orderId: "SYN-SIBLING-1",
+        });
+      await w.admit();
+      if (booked === "before") await book();
+      await w.wait(w.awaited.id);
+      const early = await w.wakes();
+      expect(early).toBe(booked === "before");
+      if (booked === "after") await book();
+      expect(early || (await w.wakes())).toBe(true);
+      await w.wait(w.awaited.id);
+      expect(await w.wakes()).toBe(false);
+      // The same order, now also at the awaited store, is new.
+      await createPurchaseEventRecord(ctx.db, "purchase", {
+        vendorId: w.awaited.id,
+        vendorAccountId: w.awaited.accountId,
+        orderId: "SYN-SIBLING-1",
+      });
+      expect(await w.wakes()).toBe(true);
+    },
+  );
+
+  it.each(["the store that has it", "no store"])(
+    "does not wake again for an order at another store when the wait then names %s",
+    async (then) => {
+      const w = await waitingMail("SYN-SIBLING-2");
+      await w.admit();
+      await w.wait(w.awaited.id);
+      await createPurchaseEventRecord(ctx.db, "purchase", {
+        vendorId: w.sibling.id,
+        vendorAccountId: w.sibling.accountId,
+        orderId: "SYN-SIBLING-2",
+      });
+      expect(await w.wakes()).toBe(true);
+      await w.wait(then === "no store" ? null : w.sibling.id);
+      expect(await w.wakes()).toBe(false);
+    },
+  );
+
+  it.each(["another member's", "nobody's"])(
+    "leaves a wait for an order at another store that is %s",
+    async (whose) => {
+      const w = await waitingMail("SYN-SIBLING-3");
+      await w.admit();
+      await w.wait(w.awaited.id);
+      const other = await insertWithShortcode(ctx.db, "ledgerParty", {
+        name: "Synthetic other member",
+        kind: "member",
+      });
+      await createPurchaseEventRecord(ctx.db, "purchase", {
+        vendorId: w.sibling.id,
+        purchaserOverrideId: whose === "nobody's" ? null : other.id,
+        orderId: "SYN-SIBLING-3",
+      });
+      expect(await w.wakes()).toBe(false);
+    },
+  );
+
+  it.each(["a store", "no store"])(
+    "wakes a wait that names %s once when an older Purchase gets its number",
+    async (named) => {
+      const w = await waitingMail("SYN-NUMBERED-1");
+      const charge = await createPurchaseEventRecord(ctx.db, "purchase", {
+        vendorId: w.awaited.id,
+        vendorAccountId: w.awaited.accountId,
+        orderId: null,
+      });
+      const vendorId = named === "no store" ? null : w.awaited.id;
+      await w.admit();
+      await w.wait(vendorId);
+      expect(await w.wakes()).toBe(false);
+      const number = (orderId: string) =>
+        updatePurchaseEventWhere(
+          ctx.db,
+          "purchase",
+          { orderId },
+          eq(purchase.id, charge.id),
+          ctx.actor,
+        );
+      await number("SYN-NUMBERED-1");
+      expect(await w.wakes()).toBe(true);
+      await w.wait(vendorId);
+      expect(await w.wakes()).toBe(false);
+      // The same number written another way is not new.
+      await number("#SYN-NUMBERED-1");
+      expect(await w.wakes()).toBe(false);
+      await number("Order #SYN-NUMBERED-1");
+      expect(await w.wakes()).toBe(false);
+    },
+  );
+
   it("reopens six verified signals for one exact order in a single Run", async () => {
     const orderId = "SYN-GROUP-6";
     const subject = `Your order #${orderId} has shipped.`;

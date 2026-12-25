@@ -65,6 +65,7 @@ const mailResolution = [
       .options.join(", ") +
     ".",
   "For missing_evidence include waitingOn unless the Email identifies one order.",
+  "For identity_ambiguity, when known.orderIds is empty and the Email prints an order number, include waitingOn {kind:'order', orderId, vendorId:null}. Copy the number as printed. Never use a tracking number.",
   "Only for a confirmed false positive with nothing to record, use disposition {kind:'dismissed_non_actionable', category, reason}. Categories: " +
     mailDismissalCategory.options.join(", ") +
     ". Never dismiss orders, payments, shipments, cancellations, returns, refunds or ambiguous evidence.",

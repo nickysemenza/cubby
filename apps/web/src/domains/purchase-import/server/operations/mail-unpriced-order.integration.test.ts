@@ -3,6 +3,7 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
+import type { MailResolveInput } from "@cubby/schemas/mailbox-research";
 import { mailResearchRunInput } from "@cubby/schemas/run-fields";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { eq, isNull } from "drizzle-orm";
@@ -258,7 +259,7 @@ describe("a mail that names an order without its total", () => {
       });
       return claimMailImportWork(ctx.db, await admit(mail));
     };
-    return { party, vendor, arrive, claim, confirm };
+    return { party, vendor, admit, arrive, claim, confirm };
   }
 
   const purchases = () =>
@@ -400,6 +401,83 @@ describe("a mail that names an order without its total", () => {
       expect(await purchases()).toEqual([]);
     },
   );
+
+  /** Pi leaves a mail open whose order number the index lacks. */
+  async function leaveOpen(
+    bodyText: string,
+    gap: Omit<
+      Extract<MailResolveInput["disposition"], { kind: "unresolved" }>,
+      "kind"
+    >,
+  ) {
+    const w = await world();
+    const mail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: w.party.id,
+      messageId: "synthetic-open",
+      subject: "Your order has been received",
+      checksum: "c".repeat(64),
+      content: { snippet: null, bodyHtml: null, bodyText },
+    });
+    const pi: ActorContext = { ...ctx.actor, runId: await w.admit(mail) };
+    await resolveMail(
+      ctx.db,
+      {
+        mailboxId: mail.mailboxId,
+        messageId: mail.messageId,
+        checksum: mail.rawChecksum,
+        disposition: { kind: "unresolved", ...gap },
+        _runExecution: { runId: pi.runId!, operationId: "resolve-open" },
+      },
+      pi,
+      undefined,
+      recipient,
+    );
+    const [saved] = await getDb(ctx.db)
+      .select()
+      .from(emailTable)
+      .where(eq(emailTable.orderMailId, mail.id));
+    expect(saved!.orderKeys ?? []).toEqual([]);
+    return saved!.latestOutcomeDetail?.waitingOn ?? null;
+  }
+  const DETAILS =
+    "Order Details: 100-2000001-3000001\nParcel 1Z999AA10123456791\nAccount 5550100123, sent 20260920\nQuestions? 800-555-0199, Springfield 12345-6789";
+
+  it.each([
+    ["the printed order", "100-2000001-3000001", true],
+    ["an order the mail does not print", "100-2000009-3000009", false],
+    ["a parcel", "1Z999AA10123456791", false],
+  ])("waits at any store when Pi names %s", async (_case, orderId, waits) => {
+    const wait = { kind: "order" as const, orderId, vendorId: null };
+    expect(
+      await leaveOpen(DETAILS, {
+        category: "identity_ambiguity",
+        reason: "No store is proven.",
+        waitingOn: wait,
+      }),
+    ).toEqual(waits ? wait : null);
+  });
+
+  it.each([
+    ["an order", "100-2000001-3000001"],
+    ["a phone number", "800-555-0199"],
+    ["a compact date", "20260920"],
+    ["a ZIP code", "12345-6789"],
+    ["an account", "5550100123"],
+  ])("takes no order from a reason that names %s", async (_case, number) => {
+    const reason = `The mail prints ${number}, but no store is proven.`;
+    expect(
+      await leaveOpen(DETAILS, { category: "identity_ambiguity", reason }),
+    ).toBeNull();
+  });
+
+  it("still asks what missing evidence waits for when only the reason names a number", async () => {
+    await expect(
+      leaveOpen(DETAILS, {
+        category: "missing_evidence",
+        reason: "The mail prints 800-555-0199 and no total.",
+      }),
+    ).rejects.toMatchObject({ reason: "MAIL_REQUEST_REFUSED" });
+  });
 
   it("starts nothing from a carrier's mail", async () => {
     const w = await world({ vendor: { name: "OnTrac" } });

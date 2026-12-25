@@ -87,6 +87,7 @@ import {
   retainedMailRowProjection,
   type RetainedMail,
 } from "~/domains/mail/server/repo/retained-mail";
+import { printsOrderNumber } from "~/domains/purchase-import/server/policy/mail-order-proof";
 import { controlledMailScopeForRun } from "~/domains/purchase-import/server/repo/controlled-mail-import";
 import {
   chargesToOffer,
@@ -229,6 +230,7 @@ import type { MailOwnerContext } from "../repo/mail-owner-types";
 import {
   countRetainedMailAttachments,
   extractMailKeys,
+  readEmailMailKeys,
 } from "../repo/mail-rule-evidence";
 import {
   assertPurchaserBinding,
@@ -2733,6 +2735,43 @@ async function answerableCharges(
     : null;
 }
 
+/** Before the money lock: what an open Email waits for. An order that a Run
+ * names for an open identity, but that neither the index nor the text of the
+ * Email has, is left out. Nothing is refused, so Pi cannot repeat it. */
+async function readNamedWait(
+  db: Database,
+  { mailboxId, messageId, checksum, disposition }: MailResolveInput,
+  actor: ActorContext,
+) {
+  if (disposition.kind !== "unresolved") return null;
+  const { category, question, waitingOn = null } = disposition;
+  if (
+    category !== "identity_ambiguity" ||
+    question ||
+    waitingOn?.kind !== "order" ||
+    boundTransaction(db) ||
+    !(await mailImportRun(db, actor.runId))
+  )
+    return waitingOn;
+  const [mail] = await readRetainedMail(db, {
+    ledgerPartyIds: await memberPartyIds(db, actor.userId),
+    mailboxId,
+    messageId,
+  });
+  if (mail?.rawChecksum !== checksum) return waitingOn;
+  const { orderKeys, trackingKeys } = await readEmailMailKeys(db, mail);
+  const { text, truncated } = readCompleteMail(mail.content);
+  return truncated ||
+    orderKeys.length ||
+    printsOrderNumber(
+      waitingOn.orderId,
+      `${mail.subject ?? ""}\n${text}`,
+      trackingKeys,
+    )
+    ? waitingOn
+    : null;
+}
+
 /** Before the money lock: the order a Run's Email may start, or whose number
  * its member's charge takes, although it says too little to import, with what
  * its link needs; null when it proves none. */
@@ -3116,6 +3155,7 @@ export async function resolveMail(
   );
   const unpriced = await prepareUnpricedOrder(db, input, actor);
   const offers = await answerableCharges(db, input, actor, unpriced);
+  const namedWait = await readNamedWait(db, input, actor);
   const hasOffers = Boolean(offers?.length);
   const needsRetainedContent =
     disposition.kind === "linked" || disposition.kind === "shipment";
@@ -3474,7 +3514,6 @@ export async function resolveMail(
           checksum: input.checksum,
           disposition,
         });
-      const { waitingOn, ...gap } = disposition;
       await settleMail(
         tdb,
         {
@@ -3484,8 +3523,8 @@ export async function resolveMail(
           detail: disposition.reason,
           offers,
           judgment: {
-            ...gap,
-            waitingOn: waitingOn ? await storedWaitingOn(tdb, waitingOn) : null,
+            ...disposition,
+            waitingOn: namedWait ? await storedWaitingOn(tdb, namedWait) : null,
           },
         },
         actor,

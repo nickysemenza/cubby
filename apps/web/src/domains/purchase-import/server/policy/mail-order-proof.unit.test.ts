@@ -5,6 +5,7 @@ import {
   linksNameAnotherOrder,
   mailLinkTargets,
   printedNumbers,
+  printsOrderNumber,
 } from "./mail-order-proof";
 const id = "SYN-1001";
 type Citation = [
@@ -196,4 +197,22 @@ it.each([
   expect(linksNameAnotherOrder([{ href }], "123-7654321-0000001")).toBe(
     expected,
   );
+});
+
+it.each([
+  ["a plain number", "100-2000001-3000001", true],
+  ["one with dots", "SYN.3395-0000-9490", true],
+  ["letters only, in another case", "synabc", true],
+  ["another order", "100-2000009-3000009", false],
+  ["a part of a number", "2000001", false],
+  ["a carrier's parcel", "1Z999AA10123456791", false],
+  ["the mail's own tracking", "SYN-TRACK-778899", false],
+])("reads whether a mail prints an order number: %s", (_case, id, expected) => {
+  const text =
+    "Order #100-2000001-3000001.\nReceipt (SYN.3395-0000-9490)\nBooking: SYNABC\nParcels 1Z999AA10123456791, SYN-TRACK-778899";
+  expect(
+    printsOrderNumber(id, text, [
+      { number: "SYN-TRACK-778899", carrier: null },
+    ]),
+  ).toBe(expected);
 });
