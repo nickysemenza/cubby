@@ -46,6 +46,7 @@ import {
   persistGmailEvents,
   readEmail,
   saveMailboxMetadata,
+  upsertOrderMail,
 } from "./persistence";
 import {
   GmailApiError,
@@ -276,6 +277,32 @@ describe("Gmail ingestion and attachment storage", () => {
     } finally {
       clock.mockRestore();
     }
+  });
+
+  it("leaves the Email untouched when the same original is saved again", async () => {
+    const party = await seedParty();
+    const { mail } = normalizeMessage(
+      "synthetic-google-subject",
+      message("msg-same-original", 0),
+    );
+    const checksum = "a".repeat(64);
+    await saveMailboxMetadata(ctx.db, {
+      ledgerPartyId: party.id,
+      mail,
+      checksum,
+      executionPolicy: "classification_only",
+    });
+    const save = () => upsertOrderMail(ctx.db, party.id, mail, checksum);
+    const saved = await save();
+    const identity = {
+      ledgerPartyId: party.id,
+      mailboxId: mail.mailboxId,
+      messageId: mail.messageId,
+    };
+    const before = await readEmail(ctx.db, identity);
+    expect(before?.orderMailId).toBe(saved);
+    expect(await save()).toBe(saved);
+    expect(await readEmail(ctx.db, identity)).toEqual(before);
   });
 
   it("cleans uploaded reservations when newer metadata refuses publication", async () => {

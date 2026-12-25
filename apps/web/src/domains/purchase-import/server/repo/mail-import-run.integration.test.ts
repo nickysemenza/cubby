@@ -23,6 +23,7 @@ import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server
 import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { withEmailEvidenceWrite } from "~/domains/purchase-import/server/repo/email-evidence-write-scope";
 import { recordEmailClassificationObservation } from "~/domains/purchase-import/server/repo/gmail/observations";
+import { saveMailboxMetadata } from "~/domains/purchase-import/server/repo/gmail/persistence";
 import { reviewEmailEvidence } from "~/domains/purchase-import/server/repo/mail-decision-review";
 import { promoteHistoricalAcceptedObservation } from "~/domains/purchase-import/server/repo/reconciliation-observations";
 import { paidRunPreflight } from "~/domains/purchase-import/server/service/execution-transport";
@@ -50,6 +51,7 @@ import {
 } from "~/server/db/helpers/core";
 import {
   aiUsage,
+  decision,
   emailRetrievalFailure,
   orderMail,
   email as emailTable,
@@ -625,14 +627,17 @@ describe("mail research admission", () => {
       awaited,
       sibling,
       /** The Run that holds the mail reads it and leaves it waiting. */
-      wait: async (vendorId: string | null) => {
+      wait: async (
+        vendorId: string | null,
+        judgment?: Parameters<typeof settleMail>[1]["judgment"],
+      ) => {
         const runId = await holder();
         await settleMail(ctx.db, {
           mail,
           importRunId: runId,
           status: "unsettled",
           detail: "Waiting for the order.",
-          judgment: {
+          judgment: judgment ?? {
             kind: "unresolved",
             reason: "Waiting for the order.",
             category: "source_held",
@@ -658,8 +663,123 @@ describe("mail research admission", () => {
           messageIds: [mail.id],
           automatic: true,
         }),
+      /** Discovery fetches the unchanged mail again; only Gmail's history id moved. */
+      refetch: async () => {
+        const changed = () =>
+          getDb(ctx.db)
+            .select({ at: emailTable.updatedAt })
+            .from(emailTable)
+            .where(eq(emailTable.orderMailId, mail.id));
+        const [before] = await changed();
+        await saveMailboxMetadata(
+          ctx.db,
+          fromPartial({
+            ledgerPartyId: party.id,
+            mail: {
+              mailboxId: mail.mailboxId,
+              messageId: mail.messageId,
+              historyId: crypto.randomUUID(),
+              labelIds: [],
+            },
+            checksum: mail.rawChecksum,
+            executionPolicy: "classification_only",
+          }),
+        );
+        const [after] = await changed();
+        expect(after!.at.getTime()).toBeGreaterThan(before!.at.getTime());
+      },
+      /** A member's own decision on the mail. */
+      decide: (field: string, value: (typeof decision.$inferInsert)["value"]) =>
+        getDb(ctx.db)
+          .insert(decision)
+          .values({
+            channel: "assignment",
+            kind: "set",
+            subject: `email:${mail.emailId}`,
+            slot: field,
+            field,
+            value,
+            actorKind: "member",
+            actorId: ctx.actor.userId,
+            at: new Date(),
+          }),
+      outcomeField: `outcome:${mail.rawChecksum}`,
+      checksum: mail.rawChecksum,
     };
   }
+
+  it.each([
+    { order: "older", decided: "nothing", wakes: true },
+    { order: "newer", decided: "nothing", wakes: true },
+    { order: "older", decided: "after the reading", wakes: false },
+    { order: "newer", decided: "after the reading", wakes: false },
+    { order: "newer", decided: "before the reading", wakes: true },
+  ] as const)(
+    "a wait for the $order order, fetched again, wakes unless a member decided later (decided: $decided)",
+    async ({ order, decided, wakes }) => {
+      const w = await waitingMail("SYN-REFETCH-1");
+      const book = () =>
+        createPurchaseEventRecord(ctx.db, "purchase", {
+          vendorId: w.awaited.id,
+          vendorAccountId: w.awaited.accountId,
+          orderId: "SYN-REFETCH-1",
+        });
+      const decide = () =>
+        w.decide(w.outcomeField, {
+          kind: "unresolved",
+          category: "member_decision",
+          reason: "A member left this open.",
+        });
+      await w.admit();
+      if (order === "older") await book();
+      if (decided === "before the reading") await decide();
+      await w.wait(w.awaited.id);
+      if (decided === "after the reading") await decide();
+      if (order === "newer") await book();
+      await w.refetch();
+      expect(await w.wakes()).toBe(wakes);
+      if (!wakes) return;
+      // The same order wakes the mail once, however often it is fetched.
+      await w.wait(w.awaited.id);
+      await w.refetch();
+      expect(await w.wakes()).toBe(false);
+    },
+  );
+
+  it("still wakes an unfetched wait whose own reading stored a member's judgment", async () => {
+    const w = await waitingMail("SYN-REFETCH-2");
+    await w.admit();
+    await w.wait(w.awaited.id);
+    // A Member session stores its judgment just after the outcome it settles.
+    await w.decide(w.outcomeField, {
+      kind: "unresolved",
+      category: "source_held",
+      reason: "Waiting for the order.",
+    });
+    await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: w.awaited.id,
+      vendorAccountId: w.awaited.accountId,
+      orderId: "SYN-REFETCH-2",
+    });
+    expect(await w.wakes()).toBe(true);
+  });
+
+  it("wakes a purchaser question for the member's answer after the mail is fetched again", async () => {
+    const w = await waitingMail("SYN-REFETCH-3");
+    await w.admit();
+    await w.wait(null, {
+      kind: "unresolved",
+      reason: "Synthetic purchaser question.",
+      category: "identity_ambiguity",
+      question: "purchaser",
+    });
+    await w.decide("purchaser", {
+      partyId: w.party.id,
+      checksum: w.checksum,
+    });
+    await w.refetch();
+    expect(await w.wakes()).toBe(true);
+  });
 
   it.each(["before", "after"])(
     "wakes a wait once for the member's own order at another store, booked %s it",

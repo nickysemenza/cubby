@@ -1107,10 +1107,6 @@ export const upsertOrderMail = async (
         existing.contentObjectKey === null &&
         !existing.hasRetainedText;
       if (sameChecksum && !needsRestore) {
-        await tx
-          .update(emailTable)
-          .set({ orderMailId: existing.id })
-          .where(eq(emailTable.id, email.id));
         await recordChange(tx, { kind: "source", categories: ["email"] });
         return existing.id;
       }
