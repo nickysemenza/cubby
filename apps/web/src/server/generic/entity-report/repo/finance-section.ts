@@ -38,6 +38,7 @@ export interface Section {
   emptyText: string | null;
   footer: string | null;
   actions: SectionAction[];
+  newTransaction?: Records["newTransaction"];
 }
 
 /** A section with only the parts it draws. */
@@ -135,6 +136,7 @@ export function sectionBlocks(section: Section): ReportBlock[] {
       empty: section.emptyText ?? "",
       actions: [],
       verbs: section.actions,
+      newTransaction: section.newTransaction,
     };
     if (section.footer !== null) records.footer = section.footer;
     blocks.push(records);

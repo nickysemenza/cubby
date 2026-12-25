@@ -422,7 +422,7 @@ type CuePage = {
   jsonLd?: readonly unknown[] | undefined;
 };
 
-function settlementCues(bundle: CuePage) {
+function settlementCues(bundle: CuePage, without?: RegExp) {
   const tableText = (bundle.tables ?? [])
     .map((table) =>
       [table.caption ?? "", ...table.rows.map((row) => row.join(" "))].join(
@@ -433,13 +433,14 @@ function settlementCues(bundle: CuePage) {
   const evidenceText = (bundle.evidenceDoc?.blocks ?? [])
     .map((block) => block.text)
     .join("\n");
+  const text = [
+    bundle.title ?? "",
+    bundle.compactText ?? "",
+    tableText,
+    evidenceText,
+  ].join("\n");
   return captureWasm.detect_settlement_cues(
-    [
-      bundle.title ?? "",
-      bundle.compactText ?? "",
-      tableText,
-      evidenceText,
-    ].join("\n"),
+    without ? text.replace(without, " ") : text,
     [...(bundle.jsonLd ?? [])],
   );
 }
@@ -447,6 +448,12 @@ function settlementCues(bundle: CuePage) {
 /** Whether a page's conflict cue is a refund, or has one beside it. */
 export const printsRefund = (bundle: CuePage) =>
   settlementCues(bundle).cues.includes("refund");
+
+const STORED_VALUE_WORDS =
+  /\b(?:e-?gift(?: ?cards?)?|gift ?cards?|store ?credit|rewards?|points?|pts|balance (?:applied|used))\b/giu;
+/** Whether a page's conflict cue only names points, a gift card or a balance. */
+const printsOnlyStoredValue = (bundle: CuePage) =>
+  !settlementCues(bundle, STORED_VALUE_WORDS).conflict;
 
 /**
  * The deterministic conflicts of a page bundle, read straight from it before
@@ -928,6 +935,69 @@ const paymentTenderOf = (tender: string) =>
     : tender === "card" || tender === "wallet"
       ? ("card" as const)
       : ("unknown" as const);
+
+/** What only says that stored value paid a part. Any other doubt holds. */
+const STORED_PART_REASONS = new Set([
+  "sum_mismatch",
+  "payment_mismatch",
+  "ambiguous_tender",
+  "uncorroborated",
+  "page_conflict_cue",
+]);
+export type StoredPart = NonNullable<ReturnType<typeof storedPartOf>>;
+
+/**
+ * An order that points, a gift card or a balance helped to pay, at its full
+ * price: exactly one such payment is printed, and the price without it is, to
+ * the cent, the printed total or what the one card paid. Else null.
+ */
+export function storedPartOf(
+  printed: BrowserExtractedOrder,
+  reasons: readonly string[],
+  page: CuePage,
+) {
+  const isStored = ({ tender }: { tender: string }) =>
+    STORED_VALUE_TENDERS.has(tender);
+  const [stored, ...more] = printed.payments.filter(isStored);
+  const [card, ...others] = printed.payments.filter((paid) => !isStored(paid));
+  if (
+    !reasons.every((reason) => STORED_PART_REASONS.has(reason)) ||
+    (reasons.includes("page_conflict_cue") && !printsOnlyStoredValue(page)) ||
+    !stored?.amount ||
+    more.length + others.length + printed.refunds.length ||
+    printed.total === null ||
+    (card &&
+      (!CLEAN_TENDERS.has(card.tender) || NON_CARD_LABEL.test(card.label))) ||
+    printed.charges.some(({ label }) => TENDER_PATTERN.test(label)) ||
+    printed.lines.some(isTenderLine)
+  )
+    return null;
+  const priced = [...printed.lines, ...printed.charges];
+  const full = priced.reduce((sum, { amount }) => sum + cents(amount ?? 0), 0);
+  const storedMinor = cents(stored.amount);
+  const restMinor = full - storedMinor;
+  const total = cents(printed.total);
+  const isRest = card?.amount != null && cents(card.amount) === restMinor;
+  if (
+    storedMinor < 0 ||
+    restMinor < 0 ||
+    (card?.amount != null && !isRest) ||
+    (total !== restMinor && (total !== full || (restMinor > 0 && !isRest)))
+  )
+    return null;
+  const rest = {
+    ...(card ?? { tender: "other" as const, label: "", cardLastFour: null }),
+    amount: restMinor / 100,
+  };
+  const order = {
+    ...printed,
+    total: full / 100,
+    payments: restMinor ? [stored, rest] : [stored],
+  };
+  if (conservationRefusal(order)) return null;
+  const label = stored.label.trim() || stored.tender.replace("_", " ");
+  return { order, label, storedMinor, restMinor };
+}
 
 /**
  * The booked title for an extracted order line: weighed or measured lines keep

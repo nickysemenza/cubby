@@ -43,9 +43,11 @@ import {
   printsRefund,
   previewOnlyReasons,
   productFromJsonLd,
+  storedPartOf,
   tenderClean,
   type BrowserExtractedOuting,
   type LineLinks,
+  type StoredPart,
 } from "../policy/ai-receipt-extraction";
 import { ClipRefusal } from "../policy/clip-refusal";
 import { registrableDomain, sameStoreOrigin } from "../policy/domain-scope";
@@ -165,10 +167,12 @@ export type ClipPorts = {
   }): Promise<void>;
   /** The member-owned Purchase with this shortcode, or null. */
   readPurchase(purchaseShortcode: string): Promise<ClipPurchase | null>;
-  /** Whether the Purchase has exactly this order's lines, paid in full. */
+  /** Whether the Purchase has exactly this order's lines, paid in full or,
+   * with `anyPayment`, whatever paid them. */
   isRecordedInFull(
     purchase: ClipPurchase,
     order: BrowserExtractedOrder,
+    anyPayment?: boolean,
   ): Promise<boolean>;
   /**
    * Bind browser-observed line evidence to an itemized Purchase's existing
@@ -204,6 +208,8 @@ export type ClipPorts = {
      */
     replayAliases: readonly string[];
     gateReasons: string[];
+    /** Book the items at their full price instead of holding, if it can. */
+    stored?: StoredPart | null;
     lineLinks?: ReadonlyMap<number, LineLinks>;
   }): Promise<
     | {
@@ -1336,16 +1342,25 @@ const addsNothingTo = (
   order: BrowserExtractedOrder,
   gateReasons: readonly string[],
   holdAnswered = false,
+  isStoredPart = false,
 ): existing is ClipPurchase =>
   !!existing?.orderId &&
   !!order.orderId &&
   sameOrder(existing.orderId, order.orderId) &&
   existing.state.itemized &&
-  !existing.state.hasHeldEvidence &&
-  existing.state.stage !== "needs_review" &&
   existing.totalMinor === BigInt(Math.round(order.total! * 100)) &&
-  (isAnsweredByRecord(gateReasons) || (holdAnswered && !gateReasons.length)) &&
-  lacksOnlyPaidAmount(order);
+  (isStoredPart ||
+    (!existing.state.hasHeldEvidence &&
+      existing.state.stage !== "needs_review" &&
+      (isAnsweredByRecord(gateReasons) ||
+        (holdAnswered && !gateReasons.length)) &&
+      lacksOnlyPaidAmount(order)));
+
+/** Only a member's own press on "save" books such an order. */
+const ifPressed = (
+  { trigger, intent }: BrowserClipInput,
+  stored: StoredPart | null,
+) => (trigger === "passive" || intent === "enrich" ? null : stored);
 
 async function clipOrder(
   { ports }: ClipContext,
@@ -1559,9 +1574,13 @@ async function clipOrder(
       // through the now-recorded locator will compute it.
       fingerprint: effectiveFingerprint,
     });
+  const stored = storedPartOf(extracted, gateReasons, input);
+  const spent = stored?.order ?? extracted;
+  const isPart = stored !== null;
+  const { holdAnswered } = memory;
   if (
-    addsNothingTo(existing, extracted, gateReasons, memory.holdAnswered) &&
-    (await ports.isRecordedInFull(existing, extracted))
+    addsNothingTo(existing, spent, gateReasons, holdAnswered, isPart) &&
+    (await ports.isRecordedInFull(existing, spent, isPart))
   ) {
     await remember(existing.id);
     return dedupedRevisit({ ...memory, purchase: existing });
@@ -1582,6 +1601,7 @@ async function clipOrder(
       ]),
     ].toSorted(),
     gateReasons,
+    stored: ifPressed(input, stored),
     lineLinks,
   });
   if (outcome.kind === "refused")

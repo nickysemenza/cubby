@@ -2,9 +2,17 @@ import {
   type FinancialTransactionRawOut as RawFinancialTransactionOut,
   financialTransactionRawOut as rawFinancialTransactionOut,
 } from "@cubby/schemas/entity-contracts/financialTransaction";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type LedgerPartyId,
+  type PurchaseId,
+} from "@cubby/schemas/identifiers";
 import type { RawPurchaseOut } from "@cubby/schemas/purchase-raw-read";
 
 import { financialTransactionScaffold } from "~/domains/financial-transaction/server/repo/financial-transaction";
+import { readItemizations } from "~/domains/purchase-money/server/repo/purchase-itemization";
+import { soleStoredValueAccount } from "~/domains/purchase-money/server/repo/stored-value-movement";
 import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
 import {
@@ -61,8 +69,11 @@ const linkedItem = (
 const composeFinancialSettlementSection = (
   purchase: Pick<RawPurchaseOut, "id" | "financialReconciliation">,
   linked: readonly RawFinancialTransactionOut[],
+  stored: Awaited<ReturnType<typeof missingStoredPayment>>,
 ) => {
   const settlement = purchase.financialReconciliation;
+  const { expectedRemainder, postedTotal, projectedTotal } = settlement;
+  const open = (expectedRemainder ?? 0) + postedTotal - projectedTotal;
   return sectionOut({
     rows: [
       {
@@ -109,8 +120,10 @@ const composeFinancialSettlementSection = (
           ]),
     ],
     notes: [
+      ...(stored ? [stored.note] : []),
       "Only posted transactions confirm payment. Expense lines determine spend.",
     ],
+    newTransaction: stored?.payment ?? (open > 0 ? { amount: open } : {}),
     items: linked.map((transaction) => linkedItem(purchase.id, transaction)),
     emptyText:
       "No linked transactions. An unmatched amount does not establish a balance due or identify who paid.",
@@ -125,9 +138,45 @@ const composeFinancialSettlementSection = (
   });
 };
 
+/** What the order page says stored value paid, until the member added that
+ * payment. The card can have paid the same amount. */
+async function missingStoredPayment(
+  db: Database,
+  id: PurchaseId,
+  ledgerPartyId: LedgerPartyId | undefined,
+  { expectedRemainder, postedTotal }: RawPurchaseOut["financialReconciliation"],
+  paid: readonly (number | null)[],
+) {
+  const { receipt } =
+    (await readItemizations(db, id)).find(({ undone }) => !undone) ?? {};
+  if (!receipt?.stored || expectedRemainder === 0) return null;
+  const { minor, label, date: transactionDate } = receipt.stored;
+  const amount = minor / 100;
+  const isHalf = (expectedRemainder ?? 0) + postedTotal === 2 * amount;
+  if (paid.filter((each) => each === amount).length > Number(isHalf))
+    return null;
+  const vendorId = parseEntityId("vendor", receipt.effectiveVendorId);
+  const own =
+    ledgerPartyId &&
+    (await soleStoredValueAccount(db, { vendorId, ledgerPartyId }));
+  return {
+    note: `The page says ${formatCurrency(amount, 2, { fixedCents: true })} was paid with “${label}”. Add that payment, or undo if it was a discount.`,
+    payment: {
+      amount,
+      status: "posted" as const,
+      transactionDate,
+      ...(own?.kind === "one" && {
+        accountId: parseShortcodeFor("financialAccount", own.account.shortcode),
+      }),
+    },
+  };
+}
+
 export const purchaseFinancialSettlementReport = async (
   db: Database,
   purchase: Pick<RawPurchaseOut, "id" | "financialReconciliation">,
+  id: PurchaseId,
+  viewerId: LedgerPartyId | undefined,
 ) => {
   const purchaseId = purchase.id;
   const linked = await listAll((pagination) =>
@@ -137,10 +186,17 @@ export const purchaseFinancialSettlementReport = async (
       pagination,
     }),
   );
+  const rows = linked.data.map((row) => rawFinancialTransactionOut.parse(row));
+  const stored = await missingStoredPayment(
+    db,
+    id,
+    viewerId,
+    purchase.financialReconciliation,
+    rows
+      .filter(({ status }) => status !== "void")
+      .map((row) => linkedItem(purchaseId, row).amount),
+  );
   return sectionBlocks(
-    composeFinancialSettlementSection(
-      purchase,
-      linked.data.map((row) => rawFinancialTransactionOut.parse(row)),
-    ),
+    composeFinancialSettlementSection(purchase, rows, stored),
   );
 };

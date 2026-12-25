@@ -1221,7 +1221,10 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect(await liveBooks()).toEqual(before);
     });
 
-    it("undoes a receipt written before parts could join", async () => {
+    it.each([
+      ["parts could join", "joined"],
+      ["stored value was noted", "stored"],
+    ])("undoes a receipt written before %s", async (_, field) => {
       const home = await household();
       const target = await bankPurchase(home);
       const before = await stateOf(target.id);
@@ -1231,8 +1234,11 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         .select()
         .from(decision)
         .where(eq(decision.slot, "itemization"));
-      const { joined, ...older } = stored!.value as Record<string, unknown>;
-      expect(joined).toBeNull();
+      const { [field]: later, ...older } = stored!.value as Record<
+        string,
+        unknown
+      >;
+      expect(later).toBeNull();
       await q()
         .insert(decision)
         .values({

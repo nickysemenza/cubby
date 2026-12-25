@@ -9,7 +9,11 @@ import {
   type CollectionActionId,
 } from "./entity-definitions/collection-actions";
 import { SECTION_ACTION_IDS } from "./entity-section-actions";
-import { cookbookShortcode, runShortcode } from "./identifiers";
+import {
+  cookbookShortcode,
+  financialAccountShortcode,
+  runShortcode,
+} from "./identifiers";
 import {
   workflowCommandRequest,
   workflowCommandInput,
@@ -482,6 +486,15 @@ export const reportRecordsBlock = z.object({
   thumbnail: z.enum(["small", "large"]).optional(),
   /** One line under the rows, such as a total. */
   footer: z.string().optional(),
+  /** What a transaction that a member adds to this list starts with. */
+  newTransaction: z
+    .object({
+      amount: z.number().optional(),
+      accountId: financialAccountShortcode.optional(),
+      status: z.literal("posted").optional(),
+      transactionDate: z.string().optional(),
+    })
+    .optional(),
   /** Related workspaces for this report's scope, separate from its record list. */
   links: z
     .array(

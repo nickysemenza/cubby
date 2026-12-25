@@ -120,6 +120,7 @@ const itemLinesOf = (purchase: Pick<ClipPurchase, "id">) =>
 /**
  * Whether the page prints exactly the Purchase's item lines, and one posted
  * bank charge paid exactly the page's total, on the card if it prints one.
+ * With `anyPayment`, whatever paid it.
  */
 export async function isRecordedInFull(
   db: Database,
@@ -132,6 +133,7 @@ export async function isRecordedInFull(
     >[];
     payments: readonly { cardLastFour?: string | null | undefined }[];
   },
+  anyPayment = false,
 ): Promise<boolean> {
   const lines = await repositoryQueries(db)
     .select({ name: expense.name, cost: expense.cost })
@@ -152,11 +154,12 @@ export async function isRecordedInFull(
     lines.every((line) => line.cost !== null) &&
     rows.length === lines.length &&
     pairLines(rows, lines).pairs.size === lines.length &&
-    more.length === 0 &&
-    paid?.status === "posted" &&
-    paid.amountMinor === total &&
-    paid.chargeMinor === total &&
-    (!card || !paid.known.length || paid.known.includes(card))
+    (anyPayment ||
+      (more.length === 0 &&
+        paid?.status === "posted" &&
+        paid.amountMinor === total &&
+        paid.chargeMinor === total &&
+        (!card || !paid.known.length || paid.known.includes(card))))
   );
 }
 

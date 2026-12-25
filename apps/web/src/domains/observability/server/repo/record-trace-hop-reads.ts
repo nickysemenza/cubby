@@ -670,7 +670,7 @@ async function readReceiptEvents(
     db,
     receiptMetaRowSchema,
     sql`SELECT x."receiptRef",
-        (${runVisibleSql(member)}
+        ((x."runId" IS NULL OR ${runVisibleSql(member)})
           AND (x."commandId" IS NULL OR ${partyMatchesSql(sql`c."ledgerPartyId"`, member)})
           AND (x."mailEmailId" IS NULL OR (${notDeleted("em")} AND ${partyMatchesSql(sql`em."ledgerPartyId"`, member)}))) AS visible,
         r.shortcode AS "runShortcode", r.purpose AS "runPurpose", r."actorName" AS "runActor",

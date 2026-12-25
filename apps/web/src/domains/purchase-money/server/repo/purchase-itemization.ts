@@ -52,6 +52,7 @@ import {
   closedImportReview,
   reopenImportReviews,
 } from "~/domains/run/server/repo/import-review-gaps";
+import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import {
@@ -293,7 +294,8 @@ const ENRICHED_FIELDS = new Set(Object.keys(purchaseBefore.shape));
 
 const receiptSchema = z.object({
   receiptRef: z.string(),
-  runId: z.string(),
+  /** Null where the member saved the page. */
+  runId: z.string().nullable(),
   requestKey: z.string(),
   requestDigest: z.string(),
   expenseShortcodes: z.array(z.string()),
@@ -375,6 +377,11 @@ const receiptSchema = z.object({
         z.object({ allocationId: z.string(), purchaseId: z.string() }),
       ),
     })
+    .nullable()
+    .default(null),
+  /** What the page says points, a gift card or a balance paid. Not booked. */
+  stored: z
+    .object({ minor: z.number(), label: z.string(), date: z.string() })
     .nullable()
     .default(null),
 });
@@ -780,7 +787,7 @@ export async function recordItemization(
     | "closedReviews"
     | "joined"
   > &
-    Partial<Pick<ItemizationReceipt, "closedQuestions">> & {
+    Partial<Pick<ItemizationReceipt, "closedQuestions" | "stored">> & {
       purchaseId: PurchaseId;
       heldCopies: readonly {
         copy: Observation;
@@ -845,6 +852,7 @@ export async function recordItemization(
   const decided = new Map(before.decisions.map((state) => [key(state), state]));
   const receipt: ItemizationReceipt = {
     ...identity,
+    stored: input.stored ?? null,
     closedQuestions: input.closedQuestions ?? [],
     receiptRef: `itemization_${crypto.randomUUID().replaceAll("-", "")}`,
     expenseShortcodes: after.expenses.flatMap((line) =>
@@ -1041,14 +1049,16 @@ export async function ownUndoneHolds(
   });
 }
 
-/** Whether one charge of the exact total is all that was ever paid. */
-function isPaidByOneCharge(graph: ItemizationGraph) {
+/** Whether one charge of what the page says was not paid with stored value is
+ * all that was ever paid. */
+function isPaidByOneCharge(graph: ItemizationGraph, storedMinor = 0) {
   const { purchase: bought, allocations, transactions } = graph;
   return (
     allocations.length === 1 &&
     transactions.length === 1 &&
     [...allocations, ...transactions].every(
-      ({ amountMinor }) => amountMinor === bought.statedTotalMinor,
+      ({ amountMinor }) =>
+        Number(amountMinor) + storedMinor === bought.statedTotalMinor,
     )
   );
 }
@@ -1092,9 +1102,19 @@ export async function undoPurchaseItemization(
     );
     const isAsLeft = (graph: ItemizationGraph) =>
       digestValue(graph) === receipt.afterDigest;
+    const added = receipt.stored?.minor;
+    // The card can have paid the same amount: either one goes first.
+    if (
+      added &&
+      !isAsLeft(current) &&
+      current.allocations.some(({ amountMinor }) => amountMinor === added)
+    )
+      return constraintViolation(
+        `Remove the payment of ${formatCurrency(added / 100, 2, { fixedCents: true })} first, then undo.`,
+      );
     const paidSince =
       !isAsLeft(current) &&
-      isPaidByOneCharge(current) &&
+      isPaidByOneCharge(current, added) &&
       isAsLeft(unpaid(current));
     if (
       !(isAsLeft(current) || paidSince) ||

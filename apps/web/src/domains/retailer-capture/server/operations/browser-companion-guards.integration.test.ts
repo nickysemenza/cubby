@@ -5,6 +5,7 @@ import {
   type BrowserMediaUploadInput,
   type BrowserMediaUploadOut,
 } from "@cubby/schemas/browser-companion";
+import { financialTransactionCreateInput } from "@cubby/schemas/financial-transaction";
 import {
   parseEntityId,
   parseShortcodeFor,
@@ -12,6 +13,7 @@ import {
   type PurchaseId,
   type UserId,
 } from "@cubby/schemas/identifiers";
+import { browserHoldReasons } from "@cubby/schemas/purchase-import";
 import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
 import { testUserId } from "@cubby/schemas/testing";
 import { moneyToMinor } from "@cubby/schemas/values/money";
@@ -28,6 +30,7 @@ import {
 } from "vite-plus/test";
 
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
+import { createFinancialTransactions } from "~/domains/financial-transaction/server/repo/financial-transaction";
 import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import {
   createUploadedImageRecord,
@@ -36,6 +39,7 @@ import {
 import { importRecipeImageFromUrl } from "~/domains/image/server/repo/image-import";
 import { attachFileToEntity } from "~/domains/image/server/repo/image-storage";
 import { resolveIngredientLinesBatch } from "~/domains/ingredient/server/service/ingredient-resolver.service";
+import { readRecordTrace } from "~/domains/observability/server/repo/record-trace";
 import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
 import { convergeFinancialEvidence } from "~/domains/purchase-money/server/repo/financial-convergence";
 import {
@@ -56,7 +60,11 @@ import {
   browserProductEvidence,
 } from "~/server/db/browser-companion-schema";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
-import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import {
+  getDb,
+  withTransaction,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   dataExceptionRecord,
@@ -76,6 +84,7 @@ import { decision } from "~/server/db/tables/field-provenance";
 import { image } from "~/server/generated/entity-table-definitions.gen";
 import { ingredient } from "~/server/generated/identity-storage-tables.gen";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
+import { buildEntityReport } from "~/server/generic/entity-report/repo";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { verifyR2Grant } from "~/server/http/r2-grants";
@@ -96,11 +105,13 @@ import {
 } from "../repo/grants";
 import { findUnreleasedHold, releaseHeldReceipt } from "../repo/held-receipts";
 import { readMemberPurchase } from "../repo/order-memory";
+import { printedCounts } from "../repo/printed-counts";
 import {
   productsByEvidence,
   recordProductEvidence,
 } from "../repo/product-evidence";
 import { readPurchaseStates } from "../repo/purchase-state";
+import { readUndoableWrites } from "../repo/repair-writes";
 import { resolveStoreVendor } from "../repo/store-resolver";
 import {
   BROWSER_INSTANCE_HEADER,
@@ -111,7 +122,9 @@ import { captureDepsForDatabase, captureForDatabase } from "./capture-routes";
 import { replayAliases } from "./clip-handler";
 import { ledgerCorroborates } from "./clip-vendor";
 import { matchProduct } from "./context-lookup";
+import { itemizePurchaseFixture } from "./itemize-purchase.fixtures";
 import { addRecipeCover } from "./recipe-cover";
+import { undoRepairWrite } from "./save-order-page";
 
 const ORIGIN = "https://cubby.example.test";
 const SHOP_HOST = "shop.example.test";
@@ -3627,6 +3640,527 @@ describe("Browser Companion guards", () => {
         repairableGapCount: 0,
         openGaps: [],
       });
+    });
+  });
+
+  describe("an order that stored value helped to pay", () => {
+    const ORDER = "SYN-8101";
+    const DAY = "2026-04-02";
+    const PAGE = `https://${SHOP_HOST}/orders/${ORDER}`;
+    const PRINTED =
+      "Order total $20.00\nGift card -$5.00\nSynthetic card $15.00";
+    const paid = (
+      tender: BrowserExtractedOrder["payments"][number]["tender"],
+      amount: number | null,
+      label = "Synthetic card",
+    ) => ({ tender, label, amount, cardLastFour: null });
+    const GIFT = paid("gift_card", 5, "Gift card");
+    const { bankPurchase, verifiedByBank } = itemizePurchaseFixture(ctx);
+
+    const line = (title: string, amount: number) => ({
+      title,
+      quantity: 1,
+      unit: null,
+      unitPrice: null,
+      amount,
+      sku: null,
+      sourceBlockIds: [],
+      productLinkId: null,
+      imageId: null,
+    });
+
+    async function start({ accounts = 1, numbered = true } = {}) {
+      const t = await setup();
+      const { db, first, shop } = t;
+      const q = repositoryQueries(db);
+      for (let each = 0; each < accounts; each++)
+        await insert(db, "financialAccount", {
+          name: `Synthetic balance ${each}`,
+          identity: { kind: "stored_value" },
+          ledgerPartyId: first.party.id,
+          providerVendorId: shop.id,
+        });
+      const own = numbered
+        ? await insert(db, "purchase", {
+            vendorId: shop.id,
+            vendorAccountId: first.account.id,
+            orderId: ORDER,
+            date: DAY,
+          })
+        : null;
+      const press = async (
+        read: Partial<BrowserExtractedOrder> = {},
+        page: Record<string, unknown> = {},
+        who = first,
+      ) => {
+        extractedOverrides.set(PAGE, {
+          ...mockOrder(
+            ORDER,
+            [12, 8].map((amount) => line(`Synthetic item ${amount}`, amount)),
+          ),
+          payments: [GIFT, paid("card", 15)],
+          tenderNotes: ["Gift card"],
+          tender: "split_or_stored_value",
+          ...read,
+        });
+        const response = await who.post(t.endpoint.clip, "/api/capture/clip", {
+          destination: "order",
+          trigger: "manual",
+          pageUrl: PAGE,
+          title: `Order ${ORDER}`,
+          orderId: ORDER,
+          compactText: `Order ${ORDER}\n${PRINTED}`,
+          ...page,
+        });
+        expect(response.status).toBe(200);
+        return response.body as BrowserClipOut;
+      };
+      const ownCode = own?.shortcode ?? "";
+      const report = async (code = ownCode) => {
+        const { blocks } = await buildEntityReport(
+          db,
+          {
+            slot: "purchase.financial-settlement",
+            scope: { kind: "record", id: code },
+          },
+          async () => fromPartial({ id: first.party.id }),
+          t.actor,
+        );
+        const [status] = blocks.flatMap((block) =>
+          block.kind === "stats" ? block.figures : [],
+        );
+        return {
+          status: status?.text,
+          note: blocks.flatMap((block) =>
+            block.kind === "note" && block.text.startsWith("The page says")
+              ? [block.text]
+              : [],
+          ),
+          starts: blocks.flatMap((block) =>
+            block.kind === "records" ? [block.newTransaction] : [],
+          )[0],
+        };
+      };
+      /** A card charge that the bank reports later, on this purchase. */
+      const pay = async (amount: number, accountId = first.card.id) => {
+        const charge = await seedBankTransaction(db, {
+          accountId,
+          kind: "purchase",
+          status: "posted",
+          amount: moneyToMinor(amount),
+          transactionDate: DAY,
+          postedDate: DAY,
+          merchant: "Synthetic shop",
+        });
+        await verifiedByBank(first, charge.id, { amount, date: DAY });
+        await convergeFinancialEvidence(
+          db,
+          {
+            transactionId: parseShortcodeFor(
+              "financialTransaction",
+              charge.shortcode,
+            ),
+          },
+          t.actor,
+        );
+        return charge;
+      };
+      const add = async () => {
+        const { starts } = await report();
+        const [made] = await withTransaction(db, (tx) =>
+          createFinancialTransactions(
+            tx,
+            [
+              financialTransactionCreateInput.parse({
+                kind: "purchase",
+                merchant: "Synthetic shop",
+                purchaseId: ownCode,
+                ...starts,
+              }),
+            ],
+            t.actor,
+          ),
+        );
+        const [row] = await q
+          .select({ shortcode: financialTransaction.shortcode })
+          .from(financialTransaction)
+          .where(eq(financialTransaction.id, made!));
+        return row!.shortcode;
+      };
+      const undo = async (code = ownCode) => {
+        const [write] = await readUndoableWrites(
+          db,
+          first.party.id,
+          parseShortcodeFor("purchase", code),
+        );
+        return undoRepairWrite(db, t.actor, first.party.id, {
+          purchaseShortcode: code,
+          receiptRef: write!.receiptRef,
+        });
+      };
+      const money = async () => ({
+        lines: (
+          await q
+            .select({ name: expense.name, cost: expense.cost })
+            .from(expense)
+            .where(isNull(expense.deletedAt))
+        )
+          .map(({ name, cost }) => `${name} ${cost}`)
+          .toSorted(),
+        paid: (
+          await q
+            .select({ cents: financialTransactionAllocation.amountMinor })
+            .from(financialTransactionAllocation)
+            .where(isNull(financialTransactionAllocation.deletedAt))
+        ).map(({ cents }) => Number(cents)),
+      });
+      return { ...t, code: ownCode, press, report, pay, add, undo, money };
+    }
+    const ITEMS = ["Synthetic item 12 1200", "Synthetic item 8 800"];
+    const NOTE =
+      "The page says $5.00 was paid with “Gift card”. Add that payment, or undo if it was a discount.";
+
+    it("books the items, asks for the payment, settles and undoes", async () => {
+      const t = await start();
+      const out = await t.press();
+      expect(out).toMatchObject({
+        reviewReasons: [],
+        entity: { shortcode: t.code },
+      });
+      expect(await t.money()).toEqual({ lines: ITEMS, paid: [] });
+      const [account] = await repositoryQueries(t.db)
+        .select()
+        .from(financialAccount)
+        .where(eq(financialAccount.name, "Synthetic balance 0"));
+      const starts = {
+        amount: 5,
+        status: "posted",
+        transactionDate: DAY,
+        accountId: account!.shortcode,
+      };
+      expect(await t.report()).toMatchObject({ note: [NOTE], starts });
+
+      await t.pay(15);
+      expect(await t.money()).toEqual({ lines: ITEMS, paid: [1500] });
+      expect(await t.report()).toMatchObject({ note: [NOTE], starts });
+
+      const added = await t.add();
+      expect(new Set((await t.money()).paid)).toEqual(new Set([1500, 500]));
+      expect(await t.report()).toMatchObject({
+        note: [],
+        status: "Settled · 2",
+      });
+      expect(await t.press()).toMatchObject({
+        deduped: true,
+        reviewReasons: [],
+      });
+
+      await expect(t.undo()).rejects.toThrow(
+        "Remove the payment of $5.00 first, then undo.",
+      );
+      await deleteThroughKernel(t.db, t.actor, "financialTransaction", [added]);
+      expect(await t.report()).toMatchObject({ note: [NOTE] });
+      await t.undo();
+      expect(await t.money()).toEqual({ lines: [], paid: [1500] });
+      expect(await t.report()).toMatchObject({ note: [] });
+      expect(await t.press()).toMatchObject({
+        reviewReasons: ["existing_browser_hold"],
+      });
+    });
+
+    it("books an order that the card did not pay, and undoes it", async () => {
+      const t = await start({ accounts: 2 });
+      const all = { payments: [paid("points", 20, "Points")], total: 0 };
+      const text = `Order ${ORDER}\nPoints -$20.00\nOrder total $0.00`;
+      expect(await t.press(all, { compactText: text })).toMatchObject({
+        reviewReasons: [],
+      });
+      const { note, starts } = await t.report();
+      expect(note).toEqual([
+        NOTE.replace("5.00", "20.00").replace("Gift card", "Points"),
+      ]);
+      expect(starts).toEqual({
+        amount: 20,
+        status: "posted",
+        transactionDate: DAY,
+      });
+      await t.undo();
+      expect(await t.money()).toEqual({ lines: [], paid: [] });
+    });
+
+    it("replaces the bank's own line for the card's part, and undoes it", async () => {
+      const t = await start({ numbered: false });
+      const { first, shop: vendor } = t;
+      const { shortcode: code } = await bankPurchase(
+        { ...first, vendor },
+        { orderId: ORDER, amount: 15, date: DAY },
+      );
+      const was = await t.money();
+      expect((await t.press()).reviewReasons).toEqual([]);
+      expect(await t.money()).toEqual({ lines: ITEMS, paid: [1500] });
+      expect((await t.report(code)).note).toEqual([NOTE]);
+      await t.undo(code);
+      expect(await t.money()).toEqual(was);
+    });
+
+    it("refuses to undo beside either of two payments of one amount", async () => {
+      const t = await start();
+      const half = [paid("gift_card", 10, "Gift card"), paid("card", 10)];
+      expect((await t.press({ payments: half })).reviewReasons).toEqual([]);
+      const first = "Remove the payment of $10.00 first, then undo.";
+      const added = await t.add();
+      await expect(t.undo()).rejects.toThrow(first);
+      expect((await t.report()).note).toHaveLength(1);
+      await deleteThroughKernel(t.db, t.actor, "financialTransaction", [added]);
+      const charge = await t.pay(10);
+      await expect(t.undo()).rejects.toThrow(first);
+      expect(await t.money()).toEqual({ lines: ITEMS, paid: [1000] });
+      await deleteThroughKernel(t.db, t.actor, "financialTransaction", [
+        charge.shortcode,
+      ]);
+      await t.undo();
+      expect(await t.money()).toEqual({ lines: [], paid: [] });
+    });
+
+    it("leaves lines and a history that can be read without a run", async () => {
+      const t = await start();
+      await t.press();
+      const lines = await repositoryQueries(t.db)
+        .select({ id: expense.id })
+        .from(expense);
+      expect(lines).toHaveLength(2);
+      const counts = await printedCounts(
+        t.db,
+        lines.map(({ id }) => id),
+      );
+      expect(counts.size).toBe(0);
+      const { hops } = await readRecordTrace(t.db, t.code, t.first.party.id);
+      expect(hops.map(({ label }) => label)).toContain("Added items");
+    });
+
+    it("holds while the card's charge is on no purchase yet", async () => {
+      const t = await start();
+      const charge = await t.first.charge(15, DAY, "Synthetic shop");
+      await verifiedByBank(t.first, charge.id, { amount: 15, date: DAY });
+      expect((await t.press()).reviewReasons).toContain("ambiguous_tender");
+      expect(await t.money()).toEqual({ lines: [], paid: [] });
+    });
+
+    it("keeps why a press after an undo is held", async () => {
+      const t = await start();
+      await t.press();
+      await t.undo();
+      expect((await t.press()).reviewReasons).toEqual([
+        "existing_browser_hold",
+      ]);
+      const held = await observationFor(t.db, ORDER);
+      expect(browserHoldReasons(held!.extraction)).toContain(
+        "Held because its itemization was undone.",
+      );
+      expect(await t.money()).toEqual({ lines: [], paid: [] });
+    });
+
+    const off = (label: string) => ({
+      total: 15,
+      charges: [{ kind: "discount" as const, label, amount: -5 }],
+      payments: [paid("card", 15)],
+    });
+    // What main answered for each before stored value could be noted.
+    const CARD_ONLY: [
+      name: string,
+      held: string,
+      read?: Partial<BrowserExtractedOrder>,
+      text?: string,
+    ][] = [
+      ["a card", ""],
+      ["a wallet", "", { payments: [paid("wallet", 20, "Synthetic Pay")] }],
+      [
+        "a bank transfer",
+        "",
+        { payments: [paid("bank", 20, "Synthetic bank")] },
+      ],
+      [
+        "a card without its amount",
+        "ambiguous_tender",
+        { payments: [paid("card", null)] },
+      ],
+      [
+        "a card a cent off",
+        "payment_mismatch ambiguous_tender uncorroborated",
+        { payments: [paid("card", 19.99)] },
+      ],
+      [
+        "no payment",
+        "ambiguous_tender",
+        { payments: [], tender: "not_printed" },
+      ],
+      [
+        "two cards",
+        "ambiguous_tender",
+        {
+          payments: [paid("card", 5), paid("card", 15)],
+          tender: "split_or_stored_value",
+        },
+      ],
+      [
+        "a rewards card",
+        "ambiguous_tender",
+        { payments: [paid("card", 20, "Rewards Card")] },
+      ],
+      ["a miles card", "", { payments: [paid("card", 20, "Miles Card")] }],
+      [
+        "cash as a card",
+        "ambiguous_tender",
+        { payments: [paid("card", 20, "Cash")] },
+      ],
+      ["a member discount", "", off("Member discount")],
+      ["a rewards discount", "ambiguous_tender", off("Rewards discount")],
+      ["a gift card discount", "ambiguous_tender", off("Gift card discount")],
+      [
+        "a note of earned points",
+        "ambiguous_tender",
+        { tenderNotes: ["Earned 20 points"] },
+      ],
+      [
+        "points to earn",
+        "page_conflict_cue",
+        {},
+        "Earn 40 reward points with this order",
+      ],
+      [
+        "a gift card balance",
+        "page_conflict_cue",
+        {},
+        "Gift card balance $5.00",
+      ],
+      ["a refund", "page_conflict_cue", {}, "Refunded $5.00"],
+      ["a cancellation", "page_conflict_cue", {}, "Order cancelled"],
+      [
+        "a gift card that was bought",
+        "ambiguous_tender",
+        { lines: [line("Synthetic gift card", 20)] },
+      ],
+      [
+        "an item named after points",
+        "",
+        { lines: [line("Synthetic Points Game", 20)] },
+      ],
+    ];
+    it.each(CARD_ONLY)(
+      "treats an order with %s as before",
+      async (_, held, read = {}, text = "") => {
+        const t = await start();
+        const total = read.total ?? 20;
+        await t.first.charge(total, DAY, "Synthetic shop");
+        const { reviewReasons } = await t.press(
+          {
+            payments: [paid("card", 20)],
+            tenderNotes: [],
+            tender: "single_payment",
+            ...read,
+          },
+          { compactText: `Order ${ORDER}\nOrder total $${total}.00\n${text}` },
+        );
+        expect(reviewReasons.join(" ")).toBe(held);
+        const { lines, paid: charged } = await t.money();
+        expect(charged).toEqual(held ? [] : [total * 100]);
+        expect(lines.length > 0).toBe(!held);
+      },
+    );
+
+    const HELD: [
+      string,
+      Partial<BrowserExtractedOrder>,
+      Record<string, unknown>?,
+    ][] = [
+      [
+        "two stored payments",
+        { payments: [GIFT, paid("points", 3, "Points"), paid("card", 12)] },
+      ],
+      ["a card payment a cent off", { payments: [GIFT, paid("card", 14.99)] }],
+      [
+        "a total a cent off",
+        { total: 14.99, payments: [GIFT, paid("card", null)] },
+      ],
+      ["no card payment beside the full total", { payments: [GIFT] }],
+      [
+        "a stored payment without its amount",
+        { payments: [paid("gift_card", null, "Gift card"), paid("card", 15)] },
+      ],
+      [
+        "a charge named like another tender",
+        {
+          payments: [GIFT, paid("card", 12)],
+          total: 17,
+          charges: [{ kind: "discount", label: "Rewards applied", amount: -3 }],
+        },
+      ],
+      ["a doubt of the reader", { warnings: ["Synthetic doubt"] }],
+      ...[
+        "Refunded",
+        "Order cancelled",
+        "Returned",
+        "Voided",
+        "Split payment",
+        "Promotional credit -$2.00",
+        "Price adjustment",
+      ].map((mark): (typeof HELD)[number] => [
+        mark,
+        {},
+        { compactText: `Order ${ORDER}\n${PRINTED}\n${mark}` },
+      ]),
+    ];
+    it.each(HELD)("still holds %s", async (_, read, page) => {
+      const t = await start();
+      const { reviewReasons, entity } = await t.press(read, page);
+      expect(reviewReasons).not.toEqual([]);
+      expect(entity).toBeNull();
+      expect(await t.money()).toEqual({ lines: [], paid: [] });
+      expect(await t.report()).toMatchObject({ note: [] });
+    });
+
+    it.each([
+      ["the card's part", 15],
+      ["the full price", 20],
+    ])(
+      "holds beside a bank purchase of %s without a number",
+      async (_, amount) => {
+        const t = await start();
+        const { db, first, shop } = t;
+        const charge = await first.charge(amount, DAY, "Synthetic shop");
+        const bank = await insert(db, "purchase", {
+          vendorId: shop.id,
+          date: "2026-04-05",
+        });
+        await repositoryQueries(db)
+          .insert(financialTransactionAllocation)
+          .values({
+            transactionId: charge.id,
+            purchaseId: bank.id as never,
+            amountMinor: moneyToMinor(amount),
+          });
+        expect((await t.press()).reviewReasons).toContain("ambiguous_tender");
+        expect((await t.money()).lines).toEqual([]);
+      },
+    );
+
+    it("holds a page that nobody pressed for", async () => {
+      const t = await start();
+      const { reviewReasons } = await t.press({}, { trigger: "passive" });
+      expect(reviewReasons).toContain("ambiguous_tender");
+      expect(await t.money()).toEqual({ lines: [], paid: [] });
+    });
+
+    it("leaves another member's purchase alone", async () => {
+      const t = await start();
+      await expect(t.press({}, {}, t.second)).rejects.toThrow("409");
+      expect(await t.money()).toEqual({ lines: [], paid: [] });
+    });
+
+    it("holds when the member has no purchase with the number", async () => {
+      const t = await start({ numbered: false });
+      expect((await t.press()).reviewReasons).toContain("ambiguous_tender");
+      expect(await t.money()).toEqual({ lines: [], paid: [] });
     });
   });
 });

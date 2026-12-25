@@ -52,6 +52,7 @@ import {
   BROWSER_ORDER_EXTRACTION_FEATURE,
   BROWSER_PRODUCT_EXTRACTION_FEATURE,
 } from "~/server/ai/policy/features";
+import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import { afterResponse, getExecutionCtx } from "~/server/cf-env";
 import { deleteStoredObjects } from "~/server/clients/s3";
@@ -185,6 +186,7 @@ import {
 } from "./order-enrichment";
 import { phaseLog } from "./phase-log";
 import { addRecipeCover, queueRecipeCover } from "./recipe-cover";
+import { bookStoredPart } from "./stored-part";
 
 const gapLog = createLogger("purchase-gap");
 
@@ -561,7 +563,7 @@ function clipPorts(
       clipPurchaseOf(
         await readMemberPurchaseByShortcode(db, member, shortcode),
       ),
-    isRecordedInFull: (known, order) => isRecordedInFull(db, known, order),
+    isRecordedInFull: (...known) => isRecordedInFull(db, ...known),
     enrichOrder: (input) =>
       enrichOrderLines(
         {
@@ -802,6 +804,7 @@ function clipPorts(
       alternateExternalKeys,
       replayAliases,
       gateReasons,
+      stored,
       lineLinks,
     }) =>
       withMoneyLock(db, async (tx) => {
@@ -879,70 +882,82 @@ function clipPorts(
             reviewReasons: ["existing_browser_hold"],
           };
         }
-        const reasons = [...gateReasons];
-        const reviewHold = reasons.length ? browserHoldDetail(reasons) : null;
-        const out = await ingestRetailerCapture(
-          tx,
-          actor,
-          member.ledgerPartyId,
-          captureInputFromExtraction(order, {
-            vendorShortcode: binding.vendorShortcode,
-            vendorName: binding.vendorName,
-            vendorAccountShortcode: binding.vendorAccountShortcode,
-            externalKey,
-            ...(lineLinks ? { lineLinks } : {}),
-          }),
-          // The hold carries every durable replay alias of the receipt, so
-          // a later clip from any of its URLs, numbered or not, finds it.
-          {
-            // Every capture names its browser installation. Safari's arrives
-            // over the app's bearer token, and is still the extension's.
-            route: "browser_capture",
-            ...(reviewHold && {
-              reviewHold: { detail: reviewHold, aliases: replayAliases },
+        const save = async (
+          tx: Database,
+          order: BrowserExtractedOrder,
+          reasons: string[],
+        ) => {
+          const reviewHold = reasons.length ? browserHoldDetail(reasons) : null;
+          const out = await ingestRetailerCapture(
+            tx,
+            actor,
+            member.ledgerPartyId,
+            captureInputFromExtraction(order, {
+              vendorShortcode: binding.vendorShortcode,
+              vendorName: binding.vendorName,
+              vendorAccountShortcode: binding.vendorAccountShortcode,
+              externalKey,
+              ...(lineLinks ? { lineLinks } : {}),
             }),
-          },
-        );
-        const item = out.items[0]!;
-        let purchaseId: string | null = null;
-        // Settlement that did not settle (waiting, conflict, failed, or no
-        // observation to settle) is a review outcome, never `captured`.
-        let settlementReason: string | null = null;
-        if (!reviewHold && item.extractionStatus === "ok") {
-          const settled = await settleCapturedReceipt(tx, actor, {
-            vendorId: binding.vendorId,
-            vendorAccountId: binding.vendorAccountId,
-            ledgerPartyId: member.ledgerPartyId,
-            orderId: order.orderId ?? "",
-            externalKey: item.externalKey,
-            checksum: item.checksum,
-          });
-          purchaseId = settled.purchaseId;
-          if (settled.status !== "settled")
-            settlementReason = `settlement_${settled.status}`;
-        }
-        if (item.status === "ingested")
-          await recordGrantCapture(tx, grant.grantId);
-        const reviewReasons = reviewHold
-          ? reasons
-          : item.extractionStatus !== "ok"
-            ? [item.extractionReason ?? "needs_review"]
-            : settlementReason
-              ? [settlementReason]
-              : [];
-        const outcome = await purchaseOutcome(
-          tx,
-          member,
-          purchaseId,
-          reviewReasons.length > 0,
-        );
-        return {
-          kind: "ingested" as const,
-          purchaseId,
-          purchaseShortcode: outcome.purchaseShortcode,
-          stage: outcome.stage,
-          reviewReasons,
+            // The hold carries every durable replay alias of the receipt, so
+            // a later clip from any of its URLs, numbered or not, finds it.
+            {
+              // Every capture names its browser installation. Safari's arrives
+              // over the app's bearer token, and is still the extension's.
+              route: "browser_capture",
+              ...(reviewHold && {
+                reviewHold: { detail: reviewHold, aliases: replayAliases },
+              }),
+            },
+          );
+          const item = out.items[0]!;
+          let purchaseId: string | null = null;
+          // Settlement that did not settle (waiting, conflict, failed, or no
+          // observation to settle) is a review outcome, never `captured`.
+          let settlementReason: string | null = null;
+          if (!reviewHold && item.extractionStatus === "ok") {
+            const settled = await settleCapturedReceipt(tx, actor, {
+              vendorId: binding.vendorId,
+              vendorAccountId: binding.vendorAccountId,
+              ledgerPartyId: member.ledgerPartyId,
+              orderId: order.orderId ?? "",
+              externalKey: item.externalKey,
+              checksum: item.checksum,
+            });
+            purchaseId = settled.purchaseId;
+            if (settled.status !== "settled")
+              settlementReason = `settlement_${settled.status}`;
+          }
+          if (item.status === "ingested")
+            await recordGrantCapture(tx, grant.grantId);
+          const reviewReasons = reviewHold
+            ? reasons
+            : item.extractionStatus !== "ok"
+              ? [item.extractionReason ?? "needs_review"]
+              : settlementReason
+                ? [settlementReason]
+                : [];
+          const outcome = await purchaseOutcome(
+            tx,
+            member,
+            purchaseId,
+            reviewReasons.length > 0,
+          );
+          return {
+            kind: "ingested" as const,
+            purchaseId,
+            purchaseShortcode: outcome.purchaseShortcode,
+            stage: outcome.stage,
+            reviewReasons,
+          };
         };
+        const { vendorId } = binding;
+        const booked =
+          stored &&
+          (await bookStoredPart(tx, actor, member, vendorId, stored, (own) =>
+            save(own, stored.order, []),
+          ));
+        return booked ?? save(tx, order, [...gateReasons]);
       }),
     findProduct: async ({
       url,

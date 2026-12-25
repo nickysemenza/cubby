@@ -280,7 +280,7 @@ export function itemizePurchaseFixture(ctx: TestContext) {
   }
   /** Give a charge the bank record that proves it is a charge of its own. */
   async function verifiedByBank(
-    { card }: Household,
+    { card }: { card: { id: Household["card"]["id"] } },
     transactionId: EntityId<"financialTransaction">,
     {
       amount,
@@ -663,6 +663,7 @@ export function itemizePurchaseFixture(ctx: TestContext) {
     setRepairWritesSwitch,
     q,
     household,
+    verifiedByBank,
     bankPurchase,
     chargedPart,
     repairRun,

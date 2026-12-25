@@ -50,6 +50,8 @@ export const reportBindings = {
     blocks: await purchaseFinancialSettlementReport(
       execution.request.db,
       (await execution.read(purchaseFinance)).settlement!,
+      await execution.read(purchaseId),
+      (await execution.request.viewer())?.id,
     ),
   })),
 };

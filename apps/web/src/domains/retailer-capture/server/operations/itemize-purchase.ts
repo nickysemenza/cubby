@@ -1216,7 +1216,7 @@ function refuseUnlessAgreeing(
 }
 type HeldCopy = Awaited<ReturnType<typeof findUnreleasedHolds>>[number];
 
-const orderKeyAt = (
+export const orderKeyAt = (
   vendorId: PurchaseVendorId,
   ledgerPartyId: LedgerPartyId,
   orderId: string,

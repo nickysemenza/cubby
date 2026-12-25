@@ -49,6 +49,8 @@ export async function printedCounts(
         inArray(expense.id, [...expenseIds]),
         isNull(expense.productId),
         notDeleted(expense),
+        // A member's own press books without a Run, so without a second reader.
+        sql`${decision.value}->>'runId' IS NOT NULL`,
       ),
     );
   if (!lines.length) return counts;
