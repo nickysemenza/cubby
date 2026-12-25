@@ -249,11 +249,23 @@ describe("Mail extraction attempts", () => {
             extract({ source: externalKey }),
             writer("prepare", orders({ externalKey, checksum })),
             writer("prepare", orders(externalKey)),
+            extract({ input: orders({ externalKey }) }),
           ],
         ),
       ];
       const block = expect.stringContaining("names a different Email");
       expect(calls.map(run)).toEqual(calls.map(() => ({ block })));
+    });
+
+    it("accepts the claimed mailbox and message with spaces around them", () => {
+      const padded = { mailboxId: " synthetic", messageId: "original " };
+      expect(
+        run(extract({ source: { kind: "mail", ...padded } }))?.arguments,
+      ).toMatchObject({ source: { kind: "mail", ...mail } });
+      expect(run(writer("mail_resolve", padded))?.arguments).toEqual({
+        action: "mail_resolve",
+        input: mail,
+      });
     });
 
     it("refuses a call written for a claim that has moved or was lost", () => {

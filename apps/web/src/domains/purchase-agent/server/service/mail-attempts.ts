@@ -24,6 +24,9 @@ const isClaimedMailCall = (call: Pick<ToolCall, "name" | "arguments">) =>
     call.arguments.action === "mail_resolve");
 
 const record = z.record(z.string(), z.unknown());
+const namedMail = mailMessageRef
+  .partial()
+  .extend({ externalKey: z.string().optional() });
 export const OTHER_MAIL =
   "This call names a different Email than the claimed one. Omit the source. Nothing was written and no attempt was charged.";
 /**
@@ -38,29 +41,30 @@ export function withClaimedMail<C extends Pick<ToolCall, "name" | "arguments">>(
   const mail = { mailboxId, messageId, checksum };
   const externalKey = `${provider}:${mailboxId}:${messageId}`;
   const isClaimed = (named: unknown = {}) => {
-    const fields = record.safeParse(named).data;
+    const { data } = namedMail.safeParse(named);
     return (
-      fields !== undefined &&
-      Object.entries({ mailboxId, messageId, externalKey }).every(
-        ([field, value]) =>
-          [undefined, value].includes(fields[field] as string),
-      )
+      data !== undefined &&
+      [undefined, mailboxId].includes(data.mailboxId) &&
+      [undefined, messageId].includes(data.messageId) &&
+      [undefined, externalKey].includes(data.externalKey)
     );
   };
+  if (!isClaimedMailCall(call)) return call;
   const args = call.arguments;
-  if (call.name === EXTRACT_ORDER_TOOL)
-    return isClaimed(args.source)
-      ? { ...call, arguments: { ...args, source: { kind: "mail", ...mail } } }
-      : undefined;
   const input = record.safeParse(args.input).data;
-  if (!input || !isClaimedMailCall(call)) return call;
+  const orders = z.array(record).safeParse(input?.orders).data;
+  const named = [args.source, input, ...(orders ?? []).map((o) => o.source)];
+  if (!named.every((source) => isClaimed(source))) return undefined;
+  if (call.name === EXTRACT_ORDER_TOOL)
+    return {
+      ...call,
+      arguments: { ...args, source: { kind: "mail", ...mail } },
+    };
   if (args.action === "mail_resolve")
-    return isClaimed(input)
+    return input
       ? { ...call, arguments: { ...args, input: { ...input, ...mail } } }
-      : undefined;
-  const orders = z.array(record).safeParse(input.orders).data;
+      : call;
   if (!orders) return call;
-  if (!orders.every((order) => isClaimed(order.source))) return undefined;
   const stamped = orders.map((order) => ({
     ...order,
     source: { kind: "mail_message", externalKey, checksum },
