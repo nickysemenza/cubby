@@ -209,6 +209,16 @@ describe("AI receipt gates", () => {
     expect(withWholePayment(read)).toEqual(order());
   });
 
+  it("prices no sole item without a printed total", () => {
+    const read = order({
+      total: null,
+      lines: [{ ...missing, amount: null, unitPrice: null }],
+      charges: [off("Coupon", -4)],
+      payments: [],
+    });
+    expect(withWholePayment(read).lines).toEqual(read.lines);
+  });
+
   it.each<[string, Partial<BrowserExtractedOrder>]>([
     ["no line of that price", { charges: [off("Out of stock", -3)] }],
     [

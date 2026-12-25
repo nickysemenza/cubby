@@ -912,10 +912,9 @@ Manage your subscription in your account settings.`,
 
     describe("for a sole item without a price", () => {
       const tax = { kind: "tax" as const, label: "Road tax", amount: 0.5 };
-      const ALSO = "You may also like\nUS$9.00\nUS$12.00";
       const RIDE =
         "Thanks for riding with Synthetic Cars!\nFebruary 3, 2026 at 9:09 PM\nDistance 1.3 miles\nRoad tax $0.50\nCREDIT_CARD ••••\nTotal\n$11.00";
-      const SHOP = `Order date: February 3, 2026\nPine mug\nPCS: 2 PCS X1\n${ALSO}\nTotal: US$11.00`;
+      const SHOP = `Order date: February 3, 2026\nPine mug\nPCS: 2 PCS X1\nTotal: US$11.00`;
       const TWO = SHOP.replace("Pine mug", "Pine mug\nOak tray");
       const none = { payments: [], tender: "not_printed" as const };
       it.each<[string, string, string, Partial<Claim>, Reading, bigint[]]>([
@@ -942,6 +941,22 @@ Manage your subscription in your account settings.`,
           RIDE,
           { lines: [line("Synthetic Cars", null)], charges: [tax] },
           { charges: [] },
+          [],
+        ],
+        [
+          "order_unclear",
+          "a mail that counts more items",
+          SHOP.replace("Total", "and 2 more items\nTotal"),
+          {},
+          {},
+          [],
+        ],
+        [
+          "order_unclear",
+          "a priced item that both readings drop",
+          SHOP.replace("PCS: 2 PCS X1", "$5.00\nOak tray\n$6.00"),
+          {},
+          {},
           [],
         ],
         [
@@ -989,6 +1004,46 @@ Manage your subscription in your account settings.`,
           );
           if (isBooked) await undo(target.id, result.receiptRef);
           expect(await stateOf(target.id)).toEqual(before);
+        },
+      );
+
+      const markup = JSON.stringify({
+        "@type": "Order",
+        orderNumber: ORDER,
+        orderedItem: ["Pine mug", "Oak tray"].map((name) => ({ name })),
+      });
+      it.each([
+        ["applied", "nothing else", {}],
+        [
+          "order_unclear",
+          "a folded item",
+          { collapsedItems: ["Oak tray $6.00"] },
+        ],
+        ["order_unclear", "two items in its markup", { jsonLdSummary: markup }],
+      ])(
+        "answers %s for an order page with %s",
+        async (answer, _what, page) => {
+          const home = await household();
+          const target = await bankPurchase(home, { amount: 11 });
+          const order: Claim = {
+            ...plan,
+            subtotal: null,
+            lines: [line("Pine mug", null)],
+          };
+          const { itemize } = await repairRun(home, target, {
+            page: {
+              text: `Order # ${ORDER}\nOrder placed February 3, 2026\nPine mug\nGrand total $11.00\nVisa ending in 4242 $11.00`,
+              ...page,
+            },
+            reading: {
+              ...claimAsExtraction(order),
+              lines: [{ ...claimAsExtraction(order).lines[0]!, amount: null }],
+            },
+          });
+          const result = await itemize({ order });
+          expect("reason" in result ? result.reason : result.status).toBe(
+            answer,
+          );
         },
       );
     });

@@ -85,6 +85,7 @@ import {
 } from "../policy/ai-receipt-extraction";
 import {
   checkReadingsAgree,
+  checkSolePrice,
   checkStoredPage,
   ItemizationRefused,
   type PageFacts,
@@ -841,6 +842,7 @@ async function writeItemization(
     order.subtotal,
   );
   const lacksPayment = checkReadingsAgree(order, read, facts, mail !== null);
+  checkSolePrice(page, facts, order, [request.order, stated]);
 
   const orderSubjects = [
     ...new Set([...vendor.vendorIds, target.vendorId]),

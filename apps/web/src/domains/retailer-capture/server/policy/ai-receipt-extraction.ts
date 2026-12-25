@@ -1077,14 +1077,21 @@ export const isOnlyEstimated = (order: { warnings: readonly string[] }) =>
   order.warnings.length > 0 &&
   order.warnings.every((warning) => ESTIMATE_LABEL.test(warning));
 
-/** A sole item printed without a price cost the total less the charges. */
+/** A sole item printed without a price cost the total less the charges. Before
+ * that is booked, `checkSolePrice` checks the page. */
 const withSolePrice = (order: BrowserExtractedOrder) => {
   const [line, ...more] = order.lines;
-  if (!line || more.length || line.amount !== null || line.unitPrice !== null)
+  if (
+    order.total === null ||
+    !line ||
+    more.length ||
+    line.amount !== null ||
+    line.unitPrice !== null
+  )
     return order;
   const price = order.charges.reduce(
     (rest, { amount }) => rest - cents(amount),
-    cents(order.total ?? 0),
+    cents(order.total),
   );
   return price > 0
     ? { ...order, lines: [{ ...line, amount: price / 100 }] }

@@ -20,6 +20,7 @@ import {
   includedDiscount,
   jsonLdConflicts,
   jsonLdOrderIds,
+  jsonLdOrders,
   orderFromJsonLd,
   pageConflictCues,
 } from "./ai-receipt-extraction";
@@ -589,24 +590,62 @@ function partAbout(page: BrowserCommandObservation, key: string) {
 const WEIGHED =
   /(?<![\d.,])(\d*\.?\d+)\s?(?:lbs?|pounds?|k?g|grams?|oz|ounces?)\b[^\d$]*\$\s?[\d.,]+\s?(?:\/|per)\s?(?:lb|pound|k?g|gram|oz|ounce)\b/gu;
 
-/** Whether a page prints the order's subtotal on a line of its own, no other
- * sum or balance, and no money besides the order's own amounts. */
-export function printsOnly({ lines }: PageFacts, order: BrowserExtractedOrder) {
-  const text = lines.join("\n");
-  const [own = ""] =
-    /^sub[- ]?total:?[ \n]\$? ?[\d,]+\.\d\d$/mu.exec(text) ?? [];
+/** Whether a page prints no money besides the order's own amounts. */
+function printsOwnAmounts({ lines }: PageFacts, order: BrowserExtractedOrder) {
   const known = [
     order.subtotal,
     order.total,
     ...order.lines.flatMap(({ amount, unitPrice }) => [amount, unitPrice]),
     ...order.charges.map(({ amount }) => amount),
   ].map((value) => toCents(value ?? Number.NaN));
+  return amountsIn(lines.join("\n")).every((amount) => known.includes(amount));
+}
+
+const MORE_ITEMS =
+  /\b(?:[2-9]|\d{2,}) (?:more |other |additional )?(?:items|products)\b|\bitems:? ?\(?(?:[2-9]|\d{2,})\b|\b(?:1|an|one|two|three|several) (?:more|other|additional) (?:items?|products?)\b|(?:\+|\band) ?\d+ (?:more|others?)\b/u;
+
+/** Refuse a price that a reading left out, and Cubby took from the total, when
+ * the page speaks against a sole item: by a folded one, a count of more, a
+ * second one in its markup, or money that is not the order's own. */
+export function checkSolePrice(
+  page: BrowserCommandObservation,
+  facts: PageFacts,
+  order: BrowserExtractedOrder,
+  readings: readonly Pick<ItemizedOrderClaim, "lines">[],
+) {
+  const isPriced = readings.every(({ lines }) =>
+    lines.every((line) => line.amount !== null || line.unitPrice !== null),
+  );
+  if (isPriced) return;
+  const marked = jsonLdOrders(documents(page.jsonLdSummary)).map(
+    (node) => orderFromJsonLd([node])?.lines ?? [],
+  );
+  if (
+    page.collapsedItems?.length ||
+    marked.some((items) => items.length > 1) ||
+    uniq(marked.flat().map(({ title }) => title)).length > 1 ||
+    MORE_ITEMS.test(facts.lines.join(" ")) ||
+    !printsOwnAmounts(facts, order)
+  )
+    refuse(
+      "order_unclear",
+      "The item has no price of its own, and the page does not show that it is the only item.",
+      "lines",
+    );
+}
+
+/** Whether a page prints the order's subtotal on a line of its own, no other
+ * sum or balance, and no money besides the order's own amounts. */
+export function printsOnly(facts: PageFacts, order: BrowserExtractedOrder) {
+  const text = facts.lines.join("\n");
+  const [own = ""] =
+    /^sub[- ]?total:?[ \n]\$? ?[\d,]+\.\d\d$/mu.exec(text) ?? [];
   return (
     amountsIn(own)[0] === toCents(order.subtotal ?? Number.NaN) &&
     !/\b(?:(?:sub)?totals?|due|owed|charged|balance|paid)\b/u.test(
       text.replace(own, ""),
     ) &&
-    amountsIn(text).every((amount) => known.includes(amount))
+    printsOwnAmounts(facts, order)
   );
 }
 
