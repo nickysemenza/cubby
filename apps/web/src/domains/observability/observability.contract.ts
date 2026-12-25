@@ -50,6 +50,10 @@ export const observabilityContract = defineContract(
         "Recurring bills, spending spikes and unmatched settlements from household records.",
     }),
     recordTrace: query({
+      native: {
+        method: "recordTrace",
+        doc: "Trace a record to its source evidence, booking and fulfillment.",
+      },
       exposure: "view",
       readPolicy: "strong",
       input: traceInput,

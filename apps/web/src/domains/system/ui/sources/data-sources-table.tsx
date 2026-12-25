@@ -231,17 +231,27 @@ const dataSourceColumns = createCubbyColumnCollection<DataSourceRow>((add) => {
     dataSourceHelper.accessor("arrivalLabel", {
       id: "arrival",
       header: "How it syncs",
-      size: 100,
-      cell: ({ row }) =>
-        row.original.arrival === "by_hand" ? (
-          <Badge variant="secondary" size="sm">
-            {row.original.arrivalLabel}
-          </Badge>
-        ) : (
-          <span className="text-xs text-muted-foreground">
-            {row.original.arrivalLabel}
-          </span>
-        ),
+      size: 152,
+      cell: ({ row }) => {
+        const { arrival, arrivalLabel, rhythmDays } = row.original;
+        if (arrival === "by_hand") {
+          return (
+            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+              <Badge variant="secondary" size="sm">
+                {arrivalLabel}
+              </Badge>
+              {rhythmDays !== null ? (
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  every {formatCount(rhythmDays)} days
+                </span>
+              ) : null}
+            </span>
+          );
+        }
+        return (
+          <span className="text-xs text-muted-foreground">{arrivalLabel}</span>
+        );
+      },
     }),
   );
   add(

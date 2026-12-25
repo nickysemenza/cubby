@@ -6,12 +6,24 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { createLedgerParty } from "~/domains/ledger-party/server/repo/ledger-party";
 import { createLedgerTransfer } from "~/domains/ledger-transfer/server/repo/ledger-transfer";
-import { matchTransferPair } from "~/domains/ledger-transfer/server/repo/match-transfer-pair";
+import {
+  linkConfirmedTransferPair,
+  matchTransferPair,
+} from "~/domains/ledger-transfer/server/repo/match-transfer-pair";
 import { updateTransferEvent } from "~/domains/ledger-transfer/server/repo/transfer-mutations";
+import { answerNeedsYouQuestion } from "~/domains/needs-you/server/repo/answer-needs-you";
+import { upsertNeedsYouQuestion } from "~/domains/needs-you/server/repo/needs-you";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { unwrapDb } from "~/server/db/helpers/core";
-import { financialTransaction, ledgerTransfer } from "~/server/db/schema";
+import {
+  expense,
+  financialAccount,
+  financialTransaction,
+  financialTransactionAllocation,
+  ledgerTransfer,
+} from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
+import { needsYouQuestion } from "~/server/db/tables/needs-you";
 import { shortcodeGenerator } from "~/server/entity-kernel/repo/entity-identity-writer";
 
 describe("matchTransferPair with a taken code", () => {
@@ -548,5 +560,178 @@ describe("matchTransferPair one-sided transfer completion", () => {
       kind: "matched",
       outflowId: replacementOutflowId,
     });
+  });
+
+  it("refuses allocated, booked, void/expected, deleted-account, or same-account legs in linkConfirmedTransferPair and answerNeedsYouQuestion", async () => {
+    const [{ output: memberA }, { output: memberB }] = await Promise.all([
+      createLedgerParty(
+        ctx.db,
+        { name: "Synthetic Linker A", kind: "member", notes: null },
+        ctx.actor,
+      ),
+      createLedgerParty(
+        ctx.db,
+        { name: "Synthetic Linker B", kind: "member", notes: null },
+        ctx.actor,
+      ),
+    ]);
+    const [{ output: acctA }, { output: acctB }, { output: closedAcct }] =
+      await Promise.all([
+        createRepoEntity(ctx, "financialAccount", {
+          name: "Synthetic Linker Checking A",
+          identity: { kind: "bank_account", accountType: "checking" },
+          ledgerPartyId: memberA.id,
+        }),
+        createRepoEntity(ctx, "financialAccount", {
+          name: "Synthetic Linker Checking B",
+          identity: { kind: "bank_account", accountType: "checking" },
+          ledgerPartyId: memberB.id,
+        }),
+        createRepoEntity(ctx, "financialAccount", {
+          name: "Synthetic Linker Closed",
+          identity: { kind: "bank_account", accountType: "checking" },
+          ledgerPartyId: memberB.id,
+        }),
+      ]);
+
+    const mkLeg = (
+      accountId: typeof acctA.id,
+      amount: number,
+      status: "posted" | "void" | "expected" = "posted",
+      kind: "account_transfer" | "purchase" = "account_transfer",
+    ) =>
+      createRepoEntity(ctx, "financialTransaction", {
+        accountId,
+        kind,
+        status,
+        amount,
+        transactionDate: "2030-10-01",
+        postedDate: status === "posted" ? "2030-10-01" : null,
+        rawDescription: "Synthetic transfer candidate",
+      });
+
+    const cleanOut = await mkLeg(acctA.id, 90);
+    const sameAcctIn = await mkLeg(acctA.id, -90);
+    const voidIn = await mkLeg(acctB.id, -90, "void");
+    const expectedIn = await mkLeg(acctB.id, -90, "expected");
+    const allocatedIn = await mkLeg(acctB.id, -90);
+    const bookedIn = await mkLeg(acctB.id, -90);
+    const closedIn = await mkLeg(closedAcct.id, -90);
+
+    const vendor = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Linker Vendor",
+    });
+    const pur = await createRepoEntity(ctx, "purchase", {
+      vendorId: vendor.output.id,
+      date: "2030-10-01",
+      purchaserOverrideId: memberB.id,
+      defaultTrade: "other",
+    });
+    await unwrapDb(ctx.db).insert(financialTransactionAllocation).values({
+      transactionId: allocatedIn.entityId,
+      purchaseId: pur.entityId,
+      amountMinor: -9_000n,
+      confirmsMerchant: false,
+    });
+    const bookedExp = await createRepoEntity(ctx, "expense", {
+      name: "Synthetic Booked Leg",
+      cost: -90,
+      date: "2030-10-01",
+      trade: "other",
+    });
+    await unwrapDb(ctx.db)
+      .update(expense)
+      .set({ bookingTransactionCode: bookedIn.output.id })
+      .where(eq(expense.id, bookedExp.entityId));
+    await unwrapDb(ctx.db)
+      .update(financialAccount)
+      .set({ deletedAt: new Date() })
+      .where(eq(financialAccount.shortcode, closedAcct.id));
+
+    const badCases: Array<[typeof cleanOut, RegExp]> = [
+      [sameAcctIn, new RegExp(`both on account ${acctA.id}`)],
+      [voidIn, new RegExp(`${voidIn.output.id} is void`)],
+      [expectedIn, new RegExp(`${expectedIn.output.id} is expected`)],
+      [
+        allocatedIn,
+        new RegExp(`${allocatedIn.output.id} has 1 live allocation`),
+      ],
+      [bookedIn, new RegExp(`${bookedIn.output.id} has 1 live booked Expense`)],
+      [
+        closedIn,
+        new RegExp(
+          `${closedIn.output.id} is on deleted account ${closedAcct.id}`,
+        ),
+      ],
+    ];
+
+    for (const [badLeg, expectedMsg] of badCases) {
+      await expect(
+        linkConfirmedTransferPair(
+          ctx.db,
+          {
+            firstTransactionId: cleanOut.entityId,
+            secondTransactionId: badLeg.entityId,
+          },
+          ctx.actor,
+        ),
+      ).rejects.toMatchObject({
+        reason: "CONSTRAINT_VIOLATION",
+        message: expect.stringMatching(expectedMsg),
+      });
+    }
+
+    // Via answerNeedsYouQuestion (applyPairAction): refusal rolls back question answer and decision.
+    const question = await upsertNeedsYouQuestion(ctx.db, {
+      dedupeKey: `duplicate:transfer:${[cleanOut.entityId, allocatedIn.entityId].sort().join("|")}`,
+      kind: "duplicate_or_conflict",
+      clusterKey: "transfer-pair-test",
+      prompt: "Are these two transactions legs of the same transfer?",
+      primaryEntity: "financialTransaction",
+      primaryEntityId: cleanOut.entityId,
+      primaryShortcode: cleanOut.output.id,
+      secondaryEntity: "financialTransaction",
+      secondaryEntityId: allocatedIn.entityId,
+      secondaryShortcode: allocatedIn.output.id,
+      actions: [
+        {
+          id: "merge",
+          label: "Link transfer",
+          kind: "merge_same",
+          payload: {},
+        },
+      ],
+    });
+    const questionId = question!.id;
+
+    const decisionsBefore = (
+      await unwrapDb(ctx.db).select({ id: decision.id }).from(decision)
+    ).length;
+
+    await expect(
+      answerNeedsYouQuestion(ctx.db, ctx.actor, {
+        questionId,
+        actionId: "merge",
+      }),
+    ).rejects.toMatchObject({
+      reason: "CONSTRAINT_VIOLATION",
+      message: expect.stringMatching(
+        new RegExp(`${allocatedIn.output.id} has 1 live allocation`),
+      ),
+    });
+
+    const [questionAfter] = await unwrapDb(ctx.db)
+      .select({ status: needsYouQuestion.status })
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.id, questionId));
+    expect(questionAfter?.status).toBe("open");
+    expect(
+      await unwrapDb(ctx.db)
+        .select({ id: ledgerTransfer.id })
+        .from(ledgerTransfer),
+    ).toHaveLength(0);
+    expect(
+      await unwrapDb(ctx.db).select({ id: decision.id }).from(decision),
+    ).toHaveLength(decisionsBefore);
   });
 });

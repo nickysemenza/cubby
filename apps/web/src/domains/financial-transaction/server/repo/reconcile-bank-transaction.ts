@@ -94,6 +94,10 @@ import {
 import { POSTING_WINDOW_DAYS } from "~/domains/financial-transaction/server/policy/settlement-window";
 import { matchStatementAccount } from "~/domains/financial-transaction/server/policy/statement-account";
 import { repointTransactionAllocations } from "~/domains/financial-transaction/server/repo/financial-transaction-allocations";
+import {
+  syncBankEventKindDecision,
+  transactionKindChangeViolation,
+} from "~/domains/financial-transaction/server/repo/transaction-kind-guard";
 import { snapForeignPurchasesFxAfterCommit } from "~/domains/fx/server/repo/fx-snap";
 import { isTransferPairKind } from "~/domains/ledger-transfer/server/policy/transfer-kind";
 import { matchTransferPair } from "~/domains/ledger-transfer/server/repo/match-transfer-pair";
@@ -212,6 +216,11 @@ export type ReconcileBankTransactionOptions = {
    * on an amount mismatch inside refresh.
    */
   allowAmountMismatchRefresh?: boolean;
+  /**
+   * Planned replacement amount in minor units when the caller's decision also
+   * updates the transaction's amount in the same transaction.
+   */
+  plannedAmountMinor?: bigint;
   /**
    * The live account roster from {@link loadLiveEnrichedAccounts}, loaded once
    * by a caller that reconciles many rows in one money-locked transaction.
@@ -1473,9 +1482,26 @@ async function refreshAcceptedBankTransaction(
       reason: "amount_mismatch",
     };
   }
+  const effectiveAccountId =
+    acceptedTx.ledgerTransferId !== null &&
+    nextAccountId !== acceptedTx.accountId
+      ? acceptedTx.accountId
+      : nextAccountId;
+  const kindBlocked =
+    refresh.patchValues.kind !== acceptedTx.kind &&
+    (await transactionKindChangeViolation(tx, [
+      {
+        id: acceptedTx.id,
+        nextKind: refresh.patchValues.kind,
+        nextAmountMinor: options?.plannedAmountMinor ?? acceptedTx.amount,
+      },
+    ])) !== null;
   const patchValues = {
-    accountId: nextAccountId,
+    accountId: effectiveAccountId,
     ...refresh.patchValues,
+    ...(kindBlocked
+      ? { kind: acceptedTx.kind, proofTier: acceptedTx.proofTier }
+      : {}),
   };
   const changes = computeChanges(acceptedTx, patchValues, [
     "accountId",
@@ -1510,7 +1536,7 @@ async function refreshAcceptedBankTransaction(
   await dismissOpenNeedsYou(tx, record.id, pageCache);
   await runDownstreamConvergence(
     tx,
-    { id: acceptedTx.id, kind: refresh.patchValues.kind },
+    { id: acceptedTx.id, kind: patchValues.kind },
     actor,
     skipDownstream,
   );
@@ -2827,6 +2853,7 @@ async function baseCreatePlan(
     rule,
     record,
     observationDescription,
+    effectiveAmount: input.effectiveAmount,
     resolvedAccount,
     accounts,
     movementClass: input.movementClass,
@@ -3656,6 +3683,21 @@ async function inspectBankRecord(
 }
 
 /**
+ * The signed amount {@link reconcileBankTransaction} would book for a record
+ * (loan rows can flip it), or `null` when it would not book one yet.
+ */
+export async function resolveStatementEffectiveAmountMinor(
+  tx: Database,
+  recordId: SourceTransactionRecordId,
+): Promise<bigint | null> {
+  const inspected = await inspectBankRecord(tx, recordId, undefined);
+  if (inspected.step === "refresh") return inspected.effectiveAmount;
+  if (inspected.step === "attach_or_create")
+    return inspected.input.effectiveAmount;
+  return null;
+}
+
+/**
  * Direct transactional replacement for `bankEvent` reconciler (ADR 0036).
  *
  * Serialized under `withMoneyLock`:
@@ -3908,7 +3950,16 @@ export async function mergeTwinFinancialTransactions(
       .update(sourceTransactionRecord)
       .set({ acceptedTransactionId: keepEntityId, updatedAt: now })
       .where(eq(sourceTransactionRecord.acceptedTransactionId, loserEntityId))
-      .returning({ id: sourceTransactionRecord.id });
+      .returning({
+        id: sourceTransactionRecord.id,
+        eventId: sourceTransactionRecord.eventId,
+      });
+    await syncBankEventKindDecision(
+      tx,
+      movedSources.map((source) => source.eventId),
+      keeper.kind,
+      actor,
+    );
 
     // 4. Carry forward settlement evidence and fill missing keeper metadata.
     const { enrichedKeeper: statementEvidence, promotedToPosted } =

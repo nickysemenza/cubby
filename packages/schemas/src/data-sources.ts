@@ -12,6 +12,9 @@ export const householdDataSourceKey = z.enum([
   "order_export",
   "monarch",
   "statement_import",
+  "home_assistant",
+  "water_portal",
+  "utility_bills",
 ]);
 /** Sources whose freshness only their own member may see. */
 const memberDataSourceKey = z.enum(["health"]);
@@ -117,6 +120,28 @@ export const DATA_SOURCES: Record<
     rhythmDays: null,
     visibility: "household",
     description: "A member imports a statement file from a bank or card.",
+  },
+  home_assistant: {
+    label: "Home Assistant",
+    arrival: "by_hand",
+    rhythmDays: 30,
+    visibility: "household",
+    description:
+      "A member asks an agent to load daily electricity and gas use.",
+  },
+  water_portal: {
+    label: "Water portal",
+    arrival: "by_hand",
+    rhythmDays: 30,
+    visibility: "household",
+    description: "A member exports daily water use for an agent to load.",
+  },
+  utility_bills: {
+    label: "Utility bills",
+    arrival: "by_hand",
+    rhythmDays: 30,
+    visibility: "household",
+    description: "A member downloads utility bill PDFs for an agent to record.",
   },
 };
 

@@ -1,10 +1,12 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import { financialTransactionSettlementViolation } from "@cubby/schemas/financial-transaction";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import {
   statementDecisionInput,
   type StatementDecisionInput,
   type StatementDecisionOut,
 } from "@cubby/schemas/statement-decision";
+import { minorToMoney } from "@cubby/schemas/values/money";
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
 
 import {
@@ -12,12 +14,19 @@ import {
   promoteBankStatus,
 } from "~/domains/financial-transaction/server/policy/bank-status";
 import { updateBankTransactions } from "~/domains/financial-transaction/server/repo/bank-mutations";
+import { assertLedgerTransferUpdateAllowed } from "~/domains/financial-transaction/server/repo/financial-transaction";
 import {
   mergeTwinFinancialTransactions,
   reconcileBankTransaction,
   snapAllocatedForeignPurchasesAfterCommit,
   type ReconcileBankTransactionResult,
 } from "~/domains/financial-transaction/server/repo/reconcile-bank-transaction";
+import {
+  assertTransactionKindChangeAllowed,
+  syncBankEventKindDecision,
+  transactionKindChangeViolation,
+  type TransactionKindChangeCheck,
+} from "~/domains/financial-transaction/server/repo/transaction-kind-guard";
 import { isTransferPairKind } from "~/domains/ledger-transfer/server/policy/transfer-kind";
 import { matchTransferPair } from "~/domains/ledger-transfer/server/repo/match-transfer-pair";
 import { dismissNeedsYouForRecord } from "~/domains/needs-you/server/repo/needs-you";
@@ -501,6 +510,120 @@ export async function decideStatement(
       }
     }
 
+    const action = input.application.action;
+    const attaching = action === "attach" || action === "supersede";
+    let attachedExisting = false;
+    let targetTxId: ReturnType<
+      typeof parseEntityId<"financialTransaction">
+    > | null = null;
+
+    if (attaching) {
+      const target = input.application.transactionId
+        ? await resolveLiveRecord(tx, input.application.transactionId)
+        : null;
+      if (!target || target.entity !== "financialTransaction")
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "The reviewed financial transaction is not live.",
+        );
+      targetTxId = parseEntityId("financialTransaction", target.id);
+    }
+
+    const precheckIds = [
+      ...new Set(
+        [targetTxId, occurrence.acceptedTransactionId].filter(
+          (txId): txId is NonNullable<typeof txId> => txId !== null,
+        ),
+      ),
+    ];
+    const precheckRows = precheckIds.length
+      ? await q
+          .select({
+            id: financialTransaction.id,
+            shortcode: financialTransaction.shortcode,
+            accountId: financialTransaction.accountId,
+            kind: financialTransaction.kind,
+            status: financialTransaction.status,
+            amount: financialTransaction.amount,
+            ledgerTransferId: financialTransaction.ledgerTransferId,
+          })
+          .from(financialTransaction)
+          .where(
+            and(
+              sql`${financialTransaction.id} = ANY(ARRAY[${sql.join(
+                precheckIds.map((txId) => sql`${txId}::uuid`),
+                sql`, `,
+              )}])`,
+              notDeleted(financialTransaction),
+            ),
+          )
+      : [];
+    const targetRow = targetTxId
+      ? precheckRows.find((row) => row.id === targetTxId)
+      : undefined;
+    const acceptedRow = occurrence.acceptedTransactionId
+      ? precheckRows.find((row) => row.id === occurrence.acceptedTransactionId)
+      : undefined;
+
+    const requestedAccount = input.accountId
+      ? await resolveLiveRecord(tx, input.accountId)
+      : null;
+    const requestedAccountId =
+      requestedAccount?.entity === "financialAccount"
+        ? parseEntityId("financialAccount", requestedAccount.id)
+        : null;
+
+    let plannedTargetAmountMinor: bigint | undefined;
+    if (targetRow && input.application.fields.includes("amount")) {
+      const incomingAmount =
+        !occurrence.acceptedTransactionId ||
+        occurrence.acceptedTransactionId === targetTxId
+          ? observation.amount
+          : (acceptedRow?.amount ?? targetRow.amount);
+      if (incomingAmount !== targetRow.amount) {
+        plannedTargetAmountMinor = incomingAmount;
+      }
+    }
+
+    if (action === "void" && acceptedRow?.status === "void") {
+      return {
+        status: "applied",
+        transactionId: parseShortcodeFor(
+          "financialTransaction",
+          acceptedRow.shortcode,
+        ),
+        gaps: [],
+      };
+    }
+
+    if (input.application.kindOverride) {
+      const checks: TransactionKindChangeCheck[] = [];
+      if (targetTxId) {
+        checks.push({
+          id: targetTxId,
+          nextKind: input.application.kindOverride,
+          nextAmountMinor: plannedTargetAmountMinor,
+        });
+      }
+      if (
+        occurrence.acceptedTransactionId &&
+        occurrence.acceptedTransactionId !== targetTxId
+      ) {
+        checks.push({
+          id: occurrence.acceptedTransactionId,
+          nextKind: input.application.kindOverride,
+        });
+      }
+      await assertTransactionKindChangeAllowed(tx, checks);
+    } else if (attaching && targetRow) {
+      await syncBankEventKindDecision(
+        tx,
+        [occurrence.id],
+        targetRow.kind,
+        actor,
+      );
+    }
+
     const assignments: DirectDecision[] = [];
     if (input.accountId)
       assignments.push({
@@ -518,40 +641,25 @@ export async function decideStatement(
         field: "kind",
         value: input.application.kindOverride,
       });
-    if (["create", "book", "void"].includes(input.application.action))
+    if (["create", "book", "void"].includes(action))
       assignments.push(statementAcceptance(occurrence.id));
     await insertDecisions(tx, actor, assignments);
 
-    const action = input.application.action;
-    const attaching = action === "attach" || action === "supersede";
-    let attachedExisting = false;
-
-    if (attaching) {
-      const target = input.application.transactionId
-        ? await resolveLiveRecord(tx, input.application.transactionId)
-        : null;
-      if (!target || target.entity !== "financialTransaction")
-        throw createAppError(
-          "CONSTRAINT_VIOLATION",
-          "The reviewed financial transaction is not live.",
-        );
-      const targetTxId = parseEntityId("financialTransaction", target.id);
-      if (!occurrence.acceptedTransactionId) {
-        attachedExisting = true;
-        await insertDecisions(tx, actor, [
-          {
-            channel: "assignment",
-            kind: "set",
-            subject,
-            field: "transactionAttachment",
-            value: { observationId: observation.id, transactionId: target.id },
-          },
-        ]);
-        await q
-          .update(sourceTransactionRecord)
-          .set({ acceptedTransactionId: targetTxId })
-          .where(eq(sourceTransactionRecord.id, occurrence.id));
-      }
+    if (attaching && targetTxId && !occurrence.acceptedTransactionId) {
+      attachedExisting = true;
+      await insertDecisions(tx, actor, [
+        {
+          channel: "assignment",
+          kind: "set",
+          subject,
+          field: "transactionAttachment",
+          value: { observationId: observation.id, transactionId: targetTxId },
+        },
+      ]);
+      await q
+        .update(sourceTransactionRecord)
+        .set({ acceptedTransactionId: targetTxId })
+        .where(eq(sourceTransactionRecord.id, occurrence.id));
     }
 
     const bankOutcome = await reconcileBankTransaction(tx, observation.id, {
@@ -559,6 +667,7 @@ export async function decideStatement(
       kindHint: input.application.kindOverride ?? undefined,
       allowSignKind: action === "create" || action === "book",
       allowAmountMismatchRefresh: attaching,
+      plannedAmountMinor: plannedTargetAmountMinor,
       skipDownstream: true,
     });
 
@@ -567,10 +676,49 @@ export async function decideStatement(
       bankOutcome.kind !== "updated" &&
       bankOutcome.kind !== "attached"
     ) {
+      if (
+        attaching &&
+        targetRow &&
+        occurrence.disposition === "ignored" &&
+        (!occurrence.acceptedTransactionId ||
+          occurrence.acceptedTransactionId === targetTxId) &&
+        bankOutcome.kind === "skipped" &&
+        bankOutcome.reason === "not_current" &&
+        input.application.fields.length === 0 &&
+        !input.application.kindOverride &&
+        (!requestedAccountId || targetRow.accountId === requestedAccountId)
+      ) {
+        return {
+          status: "applied",
+          transactionId: parseShortcodeFor(
+            "financialTransaction",
+            targetRow.shortcode,
+          ),
+          gaps: [],
+        };
+      }
+      const gap = bankOutcomeGapMessage(bankOutcome);
+      // An unclassified loan row keeps the member's chosen link and waits, as
+      // long as the member asked for nothing else that would go unapplied.
+      const linkedLoanReview =
+        bankOutcome.kind === "needs_review" &&
+        bankOutcome.reason !== "amount_mismatch" &&
+        (!occurrence.acceptedTransactionId ||
+          occurrence.acceptedTransactionId === targetTxId) &&
+        input.application.fields.length === 0 &&
+        !input.application.kindOverride &&
+        (!requestedAccountId || targetRow?.accountId === requestedAccountId);
+      if (attaching && !linkedLoanReview) {
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          gap ||
+            "Could not attach this statement observation to the selected transaction.",
+        );
+      }
       return {
         status: "waiting",
         transactionId: null,
-        gaps: [bankOutcomeGapMessage(bankOutcome)].filter(Boolean),
+        gaps: [gap].filter(Boolean),
       };
     }
 
@@ -601,24 +749,32 @@ export async function decideStatement(
       throw new Error("The bank event has no financial transaction");
 
     const [target] =
-      fields.includes("status") && targetId !== id
+      fields.length && targetId !== id
         ? await q
-            .select({ status: financialTransaction.status })
+            .select({
+              status: financialTransaction.status,
+              amount: financialTransaction.amount,
+              kind: financialTransaction.kind,
+              ledgerTransferId: financialTransaction.ledgerTransferId,
+            })
             .from(financialTransaction)
             .where(eq(financialTransaction.id, targetId))
             .limit(1)
         : [];
+    const targetCurrent = target ?? source;
     const values: Partial<typeof financialTransaction.$inferInsert> = {};
     // Re-attaching a revision to the transaction its occurrence already
     // accepted makes `source` the target itself; the amount to copy is then
     // the revised observation's, not the stale one already stored.
-    if (source && fields.includes("amount"))
-      values.amount =
+    if (source && targetCurrent && fields.includes("amount")) {
+      const nextAmount =
         attachedExisting || id === targetId
           ? observation.amount
           : source.amount;
-    if (source && fields.includes("status")) {
-      const currentStatus = target?.status ?? source.status;
+      if (nextAmount !== targetCurrent.amount) values.amount = nextAmount;
+    }
+    if (source && targetCurrent && fields.includes("status")) {
+      const currentStatus = targetCurrent.status;
       const incomingStatus =
         attachedExisting || id === targetId
           ? (observation.providerStatus ?? source.status)
@@ -636,6 +792,11 @@ export async function decideStatement(
     }
     if (attaching && input.application.kindOverride)
       values.kind = input.application.kindOverride;
+    if (targetCurrent && values.amount !== undefined) {
+      assertLedgerTransferUpdateAllowed(targetCurrent, {
+        amount: minorToMoney(values.amount),
+      });
+    }
     if (values.amount !== undefined) {
       const slices = await q
         .select()
@@ -655,6 +816,16 @@ export async function decideStatement(
           "CONSTRAINT_VIOLATION",
           "Reconcile the target's allocation split before changing its movement.",
         );
+      if (targetCurrent) {
+        const signViolation = financialTransactionSettlementViolation({
+          linked: slices.length > 0,
+          kind: values.kind ?? targetCurrent.kind,
+          amount: minorToMoney(values.amount),
+        });
+        if (signViolation) {
+          throw createAppError("CONSTRAINT_VIOLATION", signViolation.message);
+        }
+      }
     }
     if (Object.keys(values).length) {
       await updateBankTransactions(tx, [{ id: targetId, values }], actor);
@@ -677,11 +848,22 @@ export async function decideStatement(
     }
 
     if (action === "void") {
-      await updateBankTransactions(
-        tx,
-        [{ id, values: { status: "void" } }],
-        actor,
-      );
+      const [voidRow] = await q
+        .select({
+          status: financialTransaction.status,
+          ledgerTransferId: financialTransaction.ledgerTransferId,
+        })
+        .from(financialTransaction)
+        .where(eq(financialTransaction.id, id))
+        .limit(1);
+      if (voidRow && voidRow.status !== "void") {
+        assertLedgerTransferUpdateAllowed(voidRow, { status: "void" });
+        await updateBankTransactions(
+          tx,
+          [{ id, values: { status: "void" } }],
+          actor,
+        );
+      }
     }
 
     await q
@@ -782,8 +964,38 @@ export async function decideStatement(
       throw new Error("Final financial transaction is missing.");
     }
 
+    if (
+      input.application.kindOverride &&
+      finalTx.kind !== input.application.kindOverride
+    ) {
+      const violation = await transactionKindChangeViolation(tx, [
+        { id: finalTx.id, nextKind: input.application.kindOverride },
+      ]);
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `Cannot apply kind ${input.application.kindOverride} to ${finalTx.shortcode} (${finalTx.kind}): ${violation?.message ?? "change that transaction's kind first, then retry."}`,
+      );
+    }
+
+    if (requestedAccountId && finalTx.accountId !== requestedAccountId) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        finalTx.ledgerTransferId !== null
+          ? `Cannot move ${finalTx.shortcode} to account ${input.accountId}: A financial transaction linked as ledger-transfer evidence cannot be changed in a way that could invalidate that evidence. Update the transfer evidence set first.`
+          : `Cannot apply account ${input.accountId} to ${finalTx.shortcode}: it belongs to another financial account.`,
+      );
+    }
+
+    if (
+      finalTx.ledgerTransferId !== null &&
+      (resolvedBookingPurchaseId !== undefined ||
+        (action === "book" && !isTransferPairKind(finalTx.kind)))
+    ) {
+      assertLedgerTransferUpdateAllowed(finalTx, { purchaseId: null });
+    }
+
     let gaps: string[] = [];
-    if (isTransferPairKind(finalTx.kind)) {
+    if (isTransferPairKind(finalTx.kind) || finalTx.ledgerTransferId !== null) {
       if (resolvedBookingPurchaseId)
         throw createAppError(
           "CONSTRAINT_VIOLATION",

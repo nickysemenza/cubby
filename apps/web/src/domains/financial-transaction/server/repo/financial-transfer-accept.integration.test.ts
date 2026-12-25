@@ -21,6 +21,7 @@ import {
   financialTransaction,
   ledgerTransfer,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 
 import { acceptFinancialTransferPair } from "./financial-transfer-accept";
 
@@ -49,10 +50,11 @@ describe("acceptFinancialTransferPair", () => {
     date: string,
     ledgerTransferId: EntityId<"ledgerTransfer"> | null = null,
     status: typeof financialTransaction.$inferSelect.status = "posted",
+    kind: typeof financialTransaction.$inferSelect.kind = "account_transfer",
   ) => {
     const row = await seedBankTransaction(ctx.db, {
       accountId,
-      kind: "account_transfer",
+      kind,
       status,
       amount: moneyToMinor(amount),
       transactionDate: date,
@@ -353,5 +355,120 @@ describe("acceptFinancialTransferPair", () => {
     expect(mover!.position - (moverBefore?.position ?? 0)).toBe(30);
     expect(after.checks.transferNet).toBe(before.checks.transferNet);
     expect(after.checks.positionNet - before.checks.positionNet).toBe(0);
+  });
+
+  it("refuses allocated or booked non-transfer legs before nonTransferLegs rewrites kind and persists nothing", async () => {
+    const memberA = await party("Synthetic spending leg A", "member");
+    const memberB = await party("Synthetic spending leg B", "member");
+    const [accountA, accountB] = await Promise.all([
+      account("Synthetic spending checking A", memberA.id),
+      account("Synthetic spending checking B", memberB.id),
+    ]);
+    const allocatedPurchaseOut = await transaction(
+      accountA.id,
+      85,
+      "2026-07-02",
+      null,
+      "posted",
+      "purchase",
+    );
+    const bookedPurchaseOut = await transaction(
+      accountA.id,
+      85,
+      "2026-07-02",
+      null,
+      "posted",
+      "purchase",
+    );
+    const cleanRefundIn = await transaction(
+      accountB.id,
+      -85,
+      "2026-07-03",
+      null,
+      "posted",
+      "refund",
+    );
+
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic non-transfer guard vendor",
+    });
+    const purchase = await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-07-02",
+    });
+    const [allocatedRow] = await unwrapDb(ctx.db)
+      .select({ id: financialTransaction.id })
+      .from(financialTransaction)
+      .where(eq(financialTransaction.shortcode, allocatedPurchaseOut));
+    await insertPurchaseEventRows(ctx.db, "FinancialTransactionAllocation", {
+      transactionId: allocatedRow!.id,
+      purchaseId: purchase.id,
+      amountMinor: moneyToMinor(85),
+    });
+    await createPurchaseEventRecord(ctx.db, "expense", {
+      name: "Synthetic booked purchase leg",
+      cost: 8500n,
+      date: "2026-07-02",
+      lineKind: "principal",
+      costType: "materials",
+      trade: "other",
+      bookingTransactionCode: bookedPurchaseOut,
+    });
+
+    const transfersBefore = await liveTransferCount();
+    const decisionsBefore = (
+      await unwrapDb(ctx.db).select({ id: decision.id }).from(decision)
+    ).length;
+
+    const allocRefusal = await acceptFinancialTransferPair(
+      ctx.db,
+      {
+        outflowTransactionId: allocatedPurchaseOut,
+        inflowTransactionId: cleanRefundIn,
+      },
+      ctx.actor,
+    );
+    expect(allocRefusal).toMatchObject({
+      canProceed: false,
+      reason: expect.stringMatching(
+        new RegExp(`${allocatedPurchaseOut} has 1 live allocation`),
+      ),
+    });
+
+    const bookedRefusal = await acceptFinancialTransferPair(
+      ctx.db,
+      {
+        outflowTransactionId: bookedPurchaseOut,
+        inflowTransactionId: cleanRefundIn,
+      },
+      ctx.actor,
+    );
+    expect(bookedRefusal).toMatchObject({
+      canProceed: false,
+      reason: expect.stringMatching(
+        new RegExp(`${bookedPurchaseOut} has 1 live booked Expense`),
+      ),
+    });
+
+    // Neither non-transfer leg had its kind rewritten, no decision or transfer persisted.
+    for (const [code, expectedKind] of [
+      [allocatedPurchaseOut, "purchase"],
+      [bookedPurchaseOut, "purchase"],
+      [cleanRefundIn, "refund"],
+    ] as const) {
+      const [row] = await unwrapDb(ctx.db)
+        .select({
+          kind: financialTransaction.kind,
+          ledgerTransferId: financialTransaction.ledgerTransferId,
+        })
+        .from(financialTransaction)
+        .where(eq(financialTransaction.shortcode, code));
+      expect(row).toEqual({ kind: expectedKind, ledgerTransferId: null });
+    }
+    expect(await liveTransferCount()).toBe(transfersBefore);
+    expect(
+      (await unwrapDb(ctx.db).select({ id: decision.id }).from(decision))
+        .length,
+    ).toBe(decisionsBefore);
   });
 });

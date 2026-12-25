@@ -9,6 +9,10 @@ import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
 import { SourcesObservability } from "./sources-observability";
 
+const SHOT_DIR = import.meta.env.VITE_SOURCES_SHOT_DIR as string | undefined;
+const SHOT_PREFIX =
+  (import.meta.env.VITE_SOURCES_SHOT_PREFIX as string | undefined) ?? "sources";
+
 const NOW = Date.now();
 const at = (minutes: number) => new Date(NOW + minutes * 60_000).toISOString();
 const daysAgo = (days: number) =>
@@ -54,6 +58,30 @@ const syntheticOverview: SourcesOverview = {
       lastNewEvidenceAt: daysAgo(14),
       connected: null,
       state: "ok",
+    },
+    {
+      key: "home_assistant",
+      lastReportedAt: daysAgo(12),
+      lastSuccessfulCheckAt: daysAgo(12),
+      lastNewEvidenceAt: daysAgo(13),
+      connected: null,
+      state: "ok",
+    },
+    {
+      key: "water_portal",
+      lastReportedAt: daysAgo(36),
+      lastSuccessfulCheckAt: daysAgo(36),
+      lastNewEvidenceAt: daysAgo(37),
+      connected: null,
+      state: "overdue",
+    },
+    {
+      key: "utility_bills",
+      lastReportedAt: null,
+      lastSuccessfulCheckAt: null,
+      lastNewEvidenceAt: null,
+      connected: null,
+      state: "never",
     },
     {
       key: "gmail",
@@ -286,16 +314,18 @@ describe("SourcesObservability layout preview", () => {
     );
 
     const table = await screen.findByRole("table", { name: "Data sources" });
-    const monarchRow = within(table.querySelector("tbody")!).getAllByRole(
-      "row",
-    )[0]!;
+    const rows = within(table.querySelector("tbody")!).getAllByRole("row");
+    const overdueRow = rows[0]!;
+    expect(within(table).getByText("Home Assistant")).toBeInTheDocument();
+    expect(within(table).getByText("Water portal")).toBeInTheDocument();
+    expect(within(table).getByText("Utility bills")).toBeInTheDocument();
 
-    for (const [width, height] of [
-      [1440, 900],
-      [390, 844],
+    for (const [width, height, label] of [
+      [1440, 900, "desktop"],
+      [390, 844, "phone"],
     ] as const) {
       await page.viewport(width, height);
-      const cells = within(monarchRow).getAllByRole("cell");
+      const cells = within(overdueRow).getAllByRole("cell");
       const statusBox = cells[1]!.getBoundingClientRect();
       const syncedBox = cells[2]!.getBoundingClientRect();
       expect(statusBox.width).toBeGreaterThan(60);
@@ -312,6 +342,12 @@ describe("SourcesObservability layout preview", () => {
             );
           }
       });
+      if (SHOT_DIR) {
+        await page.screenshot({
+          path: `${SHOT_DIR}/${SHOT_PREFIX}-${label}.png`,
+          fullPage: true,
+        });
+      }
     }
   });
 });

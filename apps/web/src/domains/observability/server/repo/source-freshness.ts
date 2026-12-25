@@ -8,11 +8,13 @@ import type { LedgerPartyId } from "@cubby/schemas/identifiers";
 import type { SourcesOverview } from "@cubby/schemas/observability";
 import { runPurpose } from "@cubby/schemas/run-fields";
 import { shipmentTrackingLinkOutcome } from "@cubby/schemas/shipment-evidence";
+import { utilityStreamSchema } from "@cubby/schemas/utility";
 import { and, desc, eq, exists, ne, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import { upsertNeedsYouQuestion } from "~/domains/needs-you/server/repo/needs-you";
 import {
+  householdDateTime,
   householdLocalDate,
   plainDateDaysBetween,
   shiftPlainDate,
@@ -50,9 +52,14 @@ const TRACKING_OK = [
   shipmentTrackingLinkOutcome.enum.no_change,
   shipmentTrackingLinkOutcome.enum.no_match,
 ] as const;
-const REMINDER_SOURCES = householdDataSourceKey.options.filter(
-  (key) => DATA_SOURCES[key].rhythmDays !== null,
-);
+const HOME_ASSISTANT_STREAMS = [
+  utilityStreamSchema.enum.electricity,
+  utilityStreamSchema.enum.electricity_peak,
+  utilityStreamSchema.enum.gas,
+] as const;
+// Only sources backed by a shortcode entity can open `NeedsYouQuestion` rows;
+// utility overdue states show live on `/system/sources` without a question row.
+const REMINDER_SOURCES: readonly HouseholdDataSourceKey[] = ["monarch"];
 
 export const isReminderSource = (
   source: string,
@@ -60,6 +67,7 @@ export const isReminderSource = (
   REMINDER_SOURCES.some((key) => key === source);
 
 const stamp = z.iso.datetime().nullable();
+const plainDay = z.string().regex(PLAIN_DATE_RE).nullable();
 const rawHouseholdFacts = z.object({
   gmailOn: z.boolean(),
   gmailOk: stamp,
@@ -83,6 +91,12 @@ const rawHouseholdFacts = z.object({
   exportObs: stamp,
   ebayRep: stamp,
   ebayEv: stamp,
+  haSync: stamp,
+  haDay: plainDay,
+  waterSync: stamp,
+  waterDay: plainDay,
+  billsSync: stamp,
+  billsDay: plainDay,
 });
 
 const isoUtc = (expr: SQL): SQL =>
@@ -225,10 +239,22 @@ export async function readHouseholdSourceFacts(
           AND op.state = ${"completed"} AND op.kind IN (${"order_export_commit"}, ${"ebay_settlement_evidence"})) AS "ebayRep",
       (SELECT ${isoUtc(sql`max(op."completedAt")`)} FROM "RunOperation" op JOIN "Run" r ON r.id = op."runId"
         WHERE ${notDeleted("r")} AND r.purpose = ${fileImport} AND r."clientKey" LIKE 'order-export:ebay:%'
-          AND op.state = ${"completed"} AND op.kind = ${"ebay_settlement_evidence"}) AS "ebayEv"`,
+          AND op.state = ${"completed"} AND op.kind = ${"ebay_settlement_evidence"}) AS "ebayEv",
+      (SELECT ${isoUtc(sql`greatest(max("createdAt"), max("updatedAt"))`)} FROM "UtilityDay"
+        WHERE stream IN (${sqlEnumList(utilityStreamSchema, HOME_ASSISTANT_STREAMS)})) AS "haSync",
+      (SELECT to_char(max("date"), 'YYYY-MM-DD') FROM "UtilityDay"
+        WHERE stream IN (${sqlEnumList(utilityStreamSchema, HOME_ASSISTANT_STREAMS)})) AS "haDay",
+      (SELECT ${isoUtc(sql`greatest(max("createdAt"), max("updatedAt"))`)} FROM "UtilityDay"
+        WHERE stream = ${sqlEnumConstant(utilityStreamSchema, "water")}) AS "waterSync",
+      (SELECT to_char(max("date"), 'YYYY-MM-DD') FROM "UtilityDay"
+        WHERE stream = ${sqlEnumConstant(utilityStreamSchema, "water")}) AS "waterDay",
+      (SELECT ${isoUtc(sql`greatest(max("createdAt"), max("updatedAt"))`)} FROM "UtilityBill") AS "billsSync",
+      (SELECT to_char(max("statementDate"), 'YYYY-MM-DD') FROM "UtilityBill") AS "billsDay"`,
   );
   const { monarch, statementImport } = await readTransactionImportFreshness(db);
   const c = connections;
+  const dayToIso = (day: string | null): string | null =>
+    day ? householdDateTime(day).toISOString() : null;
   const f = (
     lastReportedAt: string | null,
     lastSuccessfulCheckAt: string | null,
@@ -263,6 +289,9 @@ export async function readHouseholdSourceFacts(
     ),
     monarch,
     statement_import: statementImport,
+    home_assistant: f(r.haSync, r.haSync, dayToIso(r.haDay)),
+    water_portal: f(r.waterSync, r.waterSync, dayToIso(r.waterDay)),
+    utility_bills: f(r.billsSync, r.billsSync, dayToIso(r.billsDay)),
   };
   return householdDataSourceKey.options.map((key) => ({ key, ...byKey[key] }));
 }

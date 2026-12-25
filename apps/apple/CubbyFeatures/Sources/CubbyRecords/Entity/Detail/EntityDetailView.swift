@@ -673,6 +673,7 @@ struct EntityDetailContent: View {
     @State private var activityError: String?
     @State private var activityLoaded = false
     @State private var loadingOlderActivity = false
+    @State private var trace: RecordTraceModel?
     @State private var rawExpanded = false
     @State private var openEvidence: Set<String> = []
     @State private var moreDetailsExpanded = false
@@ -726,6 +727,11 @@ struct EntityDetailContent: View {
             field.explanation != nil
         else { return }
         dock.pin(InspectionTrail(FieldInspection(field: field, subject: subject)))
+    }
+
+    private var shouldShowTrace: Bool {
+        guard RecordTraceModel.isTraced(descriptor.key) else { return false }
+        return trace?.isVisible ?? true
     }
 
     private var shouldShowActivity: Bool {
@@ -790,11 +796,16 @@ struct EntityDetailContent: View {
             .task(id: row.id) {
                 async let timelineLoad: Void = loadTimelineIfDeclared()
                 async let activityLoad: Void = loadActivity()
-                _ = await (timelineLoad, activityLoad)
+                async let traceLoad: Void = loadTrace(replacing: true)
+                _ = await (timelineLoad, activityLoad, traceLoad)
             }
             .onChange(of: detailRefreshToken) { _, token in
                 guard token > 0 else { return }
-                Task { await loadActivity(replacing: false) }
+                Task {
+                    async let activityReload: Void = loadActivity(replacing: false)
+                    async let traceReload: Void = loadTrace(replacing: false)
+                    _ = await (activityReload, traceReload)
+                }
             }
     }
 
@@ -930,6 +941,12 @@ struct EntityDetailContent: View {
                     Text("Evidence").detailContentsHeader()
                 }
                 .detailContentsAnchor(DetailBandID.evidence)
+            }
+            if shouldShowTrace {
+                DetailTraceSection(model: trace) {
+                    await loadTrace(replacing: false)
+                }
+                .detailContentsAnchor(DetailBandID.trace)
             }
             if EntityProvenanceModel.applies(to: descriptor.key) {
                 EntityProvenanceSection(descriptor: descriptor, subject: subject)
@@ -1207,6 +1224,9 @@ struct EntityDetailContent: View {
         if !visibleEvidence(bands).isEmpty {
             entries.append(.init(id: DetailBandID.evidence, title: "Evidence", group: "Record"))
         }
+        if shouldShowTrace {
+            entries.append(.init(id: DetailBandID.trace, title: "Trace", group: "Record"))
+        }
         if shouldShowActivity {
             entries.append(.init(id: DetailBandID.activity, title: "Activity", group: "Record"))
         }
@@ -1233,6 +1253,17 @@ struct EntityDetailContent: View {
             timelineError = error.userMessage
             Diagnostics.report(error, context: "detail.timeline")
         }
+    }
+
+    private func loadTrace(replacing: Bool) async {
+        guard RecordTraceModel.isTraced(descriptor.key) else {
+            trace = nil
+            return
+        }
+        if trace?.subject != subject {
+            trace = RecordTraceModel(subject: subject, client: appModel.client)
+        }
+        await trace?.reload(replacing: replacing)
     }
 
     private func loadActivity(replacing: Bool = true) async {
@@ -1367,6 +1398,7 @@ enum EntityDetailConcurrency {
 enum DetailBandID {
     static let relations = "relations"
     static let evidence = "evidence"
+    static let trace = "trace"
     static let activity = "activity"
 }
 

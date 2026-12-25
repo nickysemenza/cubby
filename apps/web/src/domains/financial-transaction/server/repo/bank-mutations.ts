@@ -5,6 +5,7 @@ import { moneyToMinor } from "@cubby/schemas/values/money";
 import { eq, inArray, sql } from "drizzle-orm";
 
 import { reconcileBankTransaction } from "~/domains/financial-transaction/server/repo/reconcile-bank-transaction";
+import { syncBankEventKindDecision } from "~/domains/financial-transaction/server/repo/transaction-kind-guard";
 import { dismissNeedsYouByDedupeKeys } from "~/domains/needs-you/server/repo/needs-you";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -239,6 +240,14 @@ export async function createBankTransactions(
             )
             .limit(1);
           txRow = found;
+          if (outcome.kind === "attached" && txRow) {
+            await syncBankEventKindDecision(
+              tx,
+              [occurrence.eventId],
+              txRow.kind,
+              actor,
+            );
+          }
         }
 
         if (!txRow) {

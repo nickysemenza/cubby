@@ -1355,15 +1355,17 @@ describe("classification plans, AI triage outcomes, book-always fallback, and cr
     const basePriority = {
       record: { merchant: "Jordan Taylor" },
       observationDescription: 'Jordan Taylor "Shared groceries"',
+      effectiveAmount: 5_000n,
       resolvedAccount: VENMO_ACCOUNT,
       accounts: ALL_ACCOUNTS,
       movementClass: "standard" as const,
     };
 
-    // 1. Member Decision (latest-first) outranks StandingRule and P2P member match.
+    // 1. Member Decision (latest-first) outranks StandingRule and P2P member match when sign-compatible.
     expect(
       resolvePriorityBankCreatePlan({
         ...basePriority,
+        effectiveAmount: -5_000n,
         decisions: [
           makeDecision({ slot: "kind", value: "refund" }),
           makeDecision({ slot: "kind", value: "fee" }),
@@ -1376,6 +1378,39 @@ describe("classification plans, AI triage outcomes, book-always fallback, and cr
       kindSource: null,
       notes: null,
     });
+
+    // Wrong-sign StandingRule (fee on negative amount) or wrong-sign Decision (refund on positive amount)
+    // is skipped rather than applied.
+    expect(
+      resolvePriorityBankCreatePlan({
+        ...basePriority,
+        effectiveAmount: -5_000n,
+        decisions: [],
+        rule,
+        record: { merchant: "Sam Outside" },
+        observationDescription: 'Sam Outside "Credit"',
+      }),
+    ).toBeNull();
+    expect(
+      resolvePriorityBankCreatePlan({
+        ...basePriority,
+        effectiveAmount: 5_000n,
+        decisions: [makeDecision({ slot: "kind", value: "refund" })],
+        rule: null,
+        record: { merchant: "Sam Outside" },
+        observationDescription: 'Sam Outside "Charge"',
+      }),
+    ).toBeNull();
+    expect(
+      resolvePriorityBankCreatePlan({
+        ...basePriority,
+        effectiveAmount: -5_000n,
+        decisions: [makeDecision({ slot: "kind", value: "purchase" })],
+        rule: null,
+        record: { merchant: "Sam Outside" },
+        observationDescription: 'Sam Outside "Credit"',
+      }),
+    ).toBeNull();
 
     // 2. StandingRule outranks P2P member match, including after cleared/invalid latest kind decisions.
     for (const decisions of [
@@ -1438,6 +1473,7 @@ describe("classification plans, AI triage outcomes, book-always fallback, and cr
         rule: null,
         record: { merchant: "Sam Outside" },
         observationDescription: 'Sam Outside "Concert"',
+        effectiveAmount: 5_000n,
         resolvedAccount: VENMO_ACCOUNT,
         accounts: ALL_ACCOUNTS,
         movementClass: "standard",
@@ -1725,6 +1761,45 @@ describe("classification plans, AI triage outcomes, book-always fallback, and cr
       suggestedKind: null,
       suggestion: { confidence: 0.4, rationale: "Ambiguous." },
     });
+
+    // Wrong-sign model answers (purchase/fee on negative, refund on positive) never auto-apply
+    // even with high confidence and bookAlways, and never propose a wrong-sign standing rule.
+    for (const bad of [
+      {
+        kind: "purchase" as const,
+        effectiveAmount: -2_000n,
+        direction: "inflow" as const,
+      },
+      {
+        kind: "fee" as const,
+        effectiveAmount: -2_000n,
+        direction: "inflow" as const,
+      },
+      {
+        kind: "refund" as const,
+        effectiveAmount: 2_000n,
+        direction: "outflow" as const,
+      },
+    ]) {
+      expect(
+        resolveStatementKindTriageOutcome({
+          answer: {
+            kind: bad.kind,
+            confidence: 0.99,
+            rationale: "Wrong sign guess.",
+            suggestedRulePattern: "harbor",
+          },
+          effectiveAmount: bad.effectiveAmount,
+          bookAlways: true,
+          accountShortcode: CARD_ACCOUNT.shortcode,
+          direction: bad.direction,
+        }),
+      ).toEqual({
+        kind: "hold",
+        suggestedKind: null,
+        suggestion: { confidence: 0.99, rationale: "Wrong sign guess." },
+      });
+    }
   });
 
   it("plans book-always fallback, proof-tier weakening, and initial create fields", () => {

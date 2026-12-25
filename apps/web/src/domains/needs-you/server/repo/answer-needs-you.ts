@@ -1,4 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import { financialTransactionSettlementViolation } from "@cubby/schemas/financial-transaction";
 import { financialTransactionKind } from "@cubby/schemas/financial-transaction-fields";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { sourceTransactionRecordDispositionReason } from "@cubby/schemas/source-transaction-record-fields";
@@ -9,6 +10,7 @@ import {
   type FinanceRuleOutcome,
   type StandingRuleDraft,
 } from "@cubby/schemas/standing-rule";
+import { minorToMoney } from "@cubby/schemas/values/money";
 import { and, asc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
 
@@ -16,7 +18,12 @@ import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import {
   mergeTwinFinancialTransactions,
   reconcileBankTransaction,
+  resolveStatementEffectiveAmountMinor,
 } from "~/domains/financial-transaction/server/repo/reconcile-bank-transaction";
+import {
+  assertTransactionKindChangeAllowed,
+  transactionKindChangeViolation,
+} from "~/domains/financial-transaction/server/repo/transaction-kind-guard";
 import {
   linkConfirmedTransferPair,
   matchTransferPair,
@@ -49,7 +56,10 @@ import type { Database } from "~/server/db/database";
 import { withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  repositoryQueries,
+  repositoryTransactionDatabase,
+} from "~/server/db/repository-access.boundary";
 import {
   email,
   financialAccount,
@@ -67,7 +77,7 @@ import {
   type NeedsYouQuestionKind,
   type NeedsYouQuestionRow,
 } from "~/server/db/tables/needs-you";
-import { createAppError } from "~/server/errors/app-error";
+import { AppError, createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { PHOTO_PURCHASE_DUPLICATE_CLUSTER } from "~/server/generic/data-quality/repo/sql";
 
@@ -942,7 +952,10 @@ async function applyFinanceOutcomeToRecord(
       "A classification sets exactly one of kind or disposition.",
     );
   const [record] = await repositoryQueries(tx)
-    .select({ eventId: sourceTransactionRecord.eventId })
+    .select({
+      eventId: sourceTransactionRecord.eventId,
+      amount: sourceTransactionRecord.amount,
+    })
     .from(sourceTransactionRecord)
     .where(
       and(
@@ -956,6 +969,37 @@ async function applyFinanceOutcomeToRecord(
       "REFERENCED_RECORD_MISSING",
       "The statement record is no longer live.",
     );
+  const [occurrence] = await repositoryQueries(tx)
+    .select({
+      acceptedTransactionId: sourceTransactionRecord.acceptedTransactionId,
+      currentObservationId: sourceTransactionRecord.currentObservationId,
+    })
+    .from(sourceTransactionRecord)
+    .where(eq(sourceTransactionRecord.id, record.eventId))
+    .limit(1);
+  // The decision applies to the event, so an older card's answer is checked
+  // against the event's current observation.
+  const effectiveAmount =
+    (await resolveStatementEffectiveAmountMinor(
+      tx,
+      occurrence?.currentObservationId ?? observationId,
+    )) ?? record.amount;
+  const signViolation = financialTransactionSettlementViolation({
+    linked: false,
+    kind: outcome.kind,
+    amount: minorToMoney(effectiveAmount),
+  });
+  if (signViolation) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      `Cannot classify this statement record as ${outcome.kind.replaceAll("_", " ")}: ${signViolation.message}.`,
+    );
+  }
+  if (occurrence?.acceptedTransactionId) {
+    await assertTransactionKindChangeAllowed(tx, [
+      { id: occurrence.acceptedTransactionId, nextKind: outcome.kind },
+    ]);
+  }
   await recordMemberDecision(tx, actor, {
     channel: "assignment",
     subject: `bank:${record.eventId}`,
@@ -964,7 +1008,38 @@ async function applyFinanceOutcomeToRecord(
     kind: "set",
     value: outcome.kind,
   });
-  await reconcileBankTransaction(tx, recordId, { actor });
+  const reconcileOutcome = await reconcileBankTransaction(tx, recordId, {
+    actor,
+  });
+  if (
+    reconcileOutcome.kind === "created" ||
+    reconcileOutcome.kind === "updated" ||
+    reconcileOutcome.kind === "attached"
+  ) {
+    const [resultTx] = await repositoryQueries(tx)
+      .select({
+        id: financialTransaction.id,
+        shortcode: financialTransaction.shortcode,
+        kind: financialTransaction.kind,
+      })
+      .from(financialTransaction)
+      .where(
+        eq(
+          financialTransaction.id,
+          parseEntityId("financialTransaction", reconcileOutcome.transactionId),
+        ),
+      )
+      .limit(1);
+    if (resultTx && resultTx.kind !== outcome.kind) {
+      const violation = await transactionKindChangeViolation(tx, [
+        { id: resultTx.id, nextKind: outcome.kind },
+      ]);
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `Cannot classify as ${outcome.kind.replaceAll("_", " ")}: matched ${resultTx.shortcode} (${resultTx.kind}). ${violation?.message ?? "Change that transaction's kind first, then answer again."}`,
+      );
+    }
+  }
   return `Classified as ${outcome.kind.replaceAll("_", " ")}.`;
 }
 
@@ -1529,22 +1604,8 @@ export async function answerNeedsYouCluster(
         "Selected action is not offered in this cluster.",
       );
 
-    let ruleId: string | null = null;
-    let ruleShortcode: string | null = null;
-    if (input.saveAsStandingRule) {
-      if (template.kind === "approve_rule") {
-        ruleShortcode = approveRulePayloadSchema.parse(template.payload).ruleId;
-      } else {
-        const rule = await saveMemberStandingRule(
-          tx,
-          await draftClusterRule(tx, template, sample, input.ruleLabel),
-          actor,
-        );
-        ruleId = rule.id;
-        ruleShortcode = rule.shortcode;
-      }
-    }
-
+    let firstApplied: NeedsYouQuestionRow | null = null;
+    let refusal: AppError | null = null;
     let applied = 0;
     let skipped = (requested?.length ?? rows.length) - rows.length;
     for (const candidate of rows) {
@@ -1564,13 +1625,48 @@ export async function answerNeedsYouCluster(
         skipped += 1;
         continue;
       }
-      await answerNeedsYouQuestion(tx, actor, {
-        questionId: row.id,
-        actionId: action.id,
-      });
-      applied += 1;
+      try {
+        await repositoryTransactionDatabase(tx, (savepoint) =>
+          answerNeedsYouQuestion(savepoint, actor, {
+            questionId: row.id,
+            actionId: action.id,
+          }),
+        );
+        applied += 1;
+        firstApplied ??= row;
+      } catch (error) {
+        if (
+          !(error instanceof AppError) ||
+          error.reason !== "CONSTRAINT_VIOLATION"
+        )
+          throw error;
+        // One refused card stays open without undoing its siblings.
+        refusal ??= error;
+        skipped += 1;
+      }
     }
-    if (ruleId) await recordStandingRuleHit(tx, ruleId, applied);
+    if (applied === 0 && refusal) throw refusal;
+
+    let ruleShortcode: string | null = null;
+    if (input.saveAsStandingRule) {
+      if (template.kind === "approve_rule") {
+        ruleShortcode = approveRulePayloadSchema.parse(template.payload).ruleId;
+      } else {
+        // Drafted from a card the answer applied to, never a refused one.
+        const rule = await saveMemberStandingRule(
+          tx,
+          await draftClusterRule(
+            tx,
+            template,
+            firstApplied ?? sample,
+            input.ruleLabel,
+          ),
+          actor,
+        );
+        await recordStandingRuleHit(tx, rule.id, applied);
+        ruleShortcode = rule.shortcode;
+      }
+    }
 
     const remainingRows = await q
       .select({ id: needsYouQuestion.id })

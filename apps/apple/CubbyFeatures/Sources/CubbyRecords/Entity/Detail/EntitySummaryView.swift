@@ -132,13 +132,15 @@ struct EntitySummaryView: View {
         }
     }
 
-    /// The counted ways back into the Full Record: its lead, Properties, Relations, Evidence and
-    /// Activity, each opening the Full Record at that band's anchor.
+    /// The counted ways back into the Full Record: its lead, Properties, Relations, Evidence,
+    /// Trace and Activity, each opening the Full Record at that band's anchor.
     private var bridgeLinks: [SummaryBridgeLink] {
-        Self.bridgeLinks(presentation: presentation, relationSections: relationSections)
+        Self.bridgeLinks(
+            entity: descriptor.key, presentation: presentation, relationSections: relationSections)
     }
 
     static func bridgeLinks(
+        entity: EntityKey? = nil,
         presentation: EntityPresentation,
         relationSections: [RelationSectionModel]
     ) -> [SummaryBridgeLink] {
@@ -163,6 +165,9 @@ struct EntitySummaryView: View {
         if !bands.evidence.isEmpty {
             links.append(
                 SummaryBridgeLink(id: DetailBandID.evidence, label: "Evidence", count: bands.evidence.count))
+        }
+        if let entity, RecordTraceModel.isTraced(entity) {
+            links.append(SummaryBridgeLink(id: DetailBandID.trace, label: "Trace"))
         }
         if !presentation.activityRelations.isEmpty {
             links.append(SummaryBridgeLink(id: DetailBandID.activity, label: "Activity"))

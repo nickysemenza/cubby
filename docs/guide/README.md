@@ -15,8 +15,8 @@ Documentation.
   explains how photos, purchases and research converge on one Product.
 - [Entity connections](entity-connections.md) explains how Cubby proposes links
   between existing records and how a member reviews them.
-- [Data sources synced by hand](manual-sources.md) lists what a session must
-  pull because Cubby does not fetch it on a schedule.
+- [Sync utility readings and bills](utility-sync.md) explains how a session
+  loads daily electricity, gas, water use and utility bills into Cubby.
 - [Burn-down](burn-down.md) explains how a Claude or Codex session completes
   research and reconciliation from the Work queue.
 - [Inheritance and explicit choices](terminology.md#inheritance-and-explicit-choices)
