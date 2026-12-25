@@ -1,11 +1,12 @@
 import {
   type FinancialTransactionShortcode,
+  type PurchaseId,
   type PurchaseShortcode,
   parseEntityId,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
 import { moneyToMinor } from "@cubby/schemas/values/money";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -26,6 +27,7 @@ import {
   externalSource,
   financialTransaction,
   financialTransactionAllocation,
+  purchase,
   sourceTransactionRecord,
 } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
@@ -326,6 +328,25 @@ describe("financialTransaction merge (entity.merge + entity_read.preview)", () =
         mergeId: lumpPurchase.output.id,
       },
     ]);
+
+    // Points on both sides cannot share one row, and the preview says so.
+    const spend = (pointsUsed: number | null, ids: PurchaseId[]) =>
+      unwrapDb(ctx.db)
+        .update(purchase)
+        .set({
+          pointsAccountId: pointsUsed === null ? null : account.entityId,
+          pointsUsed,
+        })
+        .where(inArray(purchase.id, ids));
+    const both = [itemizedPurchase.entityId, lumpPurchase.entityId];
+    await spend(5_000, both);
+    const refused = await previewFinancialTransactionMerge(ctx.db, {
+      keepId: keeper.output.id,
+      mergeIds: [copy.output.id],
+    });
+    expect(refused.canProceed).toBe(false);
+    expect(refused.blockers.join()).toMatch(/points used/u);
+    await spend(null, both);
 
     const result = await mergeViaKernel(keeper.output.id, [copy.output.id]);
     expect(result.mergeSummary).toMatchObject({

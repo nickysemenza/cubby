@@ -24,6 +24,10 @@ import {
 } from "~/domains/financial-transaction/server/repo/reconcile-bank-transaction";
 import { checkPurchaseMergeSet } from "~/domains/purchase-money/server/policy/order-identity";
 import { retireMatchingBankLumpBeforeFold } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
+import {
+  carryPoints,
+  pointsConflict,
+} from "~/domains/purchase/server/policy/purchase-points";
 import { mergePurchases } from "~/domains/purchase/server/repo/purchase";
 import { plainDateDaysBetween } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
@@ -158,7 +162,7 @@ type PurchaseForFold = {
   vendorId: string;
   orderId: string | null;
   itemized: boolean;
-};
+} & Parameters<typeof pointsConflict>[0];
 
 type AllocationFoldPlan =
   | { kind: "none" }
@@ -259,6 +263,14 @@ function planAllocationReconciliation(input: {
     };
   }
 
+  const pointsReason = pointsConflict(survivingPurchase, foldedPurchase);
+  if (pointsReason)
+    return {
+      kind: "refuse",
+      code: "CONSTRAINT_VIOLATION",
+      message: `Cannot merge ${loserShortcode} into ${keeperShortcode} (${keeperPurchase.shortcode} and ${loserPurchase.shortcode}): ${pointsReason}`,
+    };
+
   return {
     kind: "fold_purchases",
     survivingPurchase,
@@ -281,6 +293,9 @@ async function loadPurchasesForFold(
         shortcode: purchase.shortcode,
         vendorId: purchase.vendorId,
         orderId: purchase.orderId,
+        pointsAccountId: purchase.pointsAccountId,
+        pointsUsed: purchase.pointsUsed,
+        lifecycleDisposition: purchase.lifecycleDisposition,
       })
       .from(purchase)
       .where(and(inArray(purchase.id, uniqueIds), notDeleted(purchase))),
@@ -299,10 +314,8 @@ async function loadPurchasesForFold(
   );
   for (const row of purchaseRows) {
     map.set(row.id, {
-      id: row.id,
+      ...row,
       shortcode: parseShortcodeFor("purchase", row.shortcode),
-      vendorId: row.vendorId,
-      orderId: row.orderId,
       itemized: itemizedPurchaseIds.has(row.id),
     });
   }
@@ -877,7 +890,12 @@ export async function previewFinancialTransactionMerge(
         keepId: plan.survivingPurchase.shortcode,
         mergeId: plan.foldedPurchase.shortcode,
       });
-      virtualKeeperAllocs = [{ purchaseId: plan.survivingPurchase.id }];
+      const survivor = plan.survivingPurchase;
+      virtualKeeperAllocs = [{ purchaseId: survivor.id }];
+      purchasesById.set(survivor.id, {
+        ...survivor,
+        ...carryPoints(survivor, plan.foldedPurchase),
+      });
     }
 
     if (loser.ledgerTransferId !== null && virtualKeeperTransferId === null) {

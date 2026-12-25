@@ -1,4 +1,5 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
+import { eq } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -13,6 +14,7 @@ import {
   orderMailEvent,
   externalSource,
   ledgerSourceClaim,
+  purchase,
 } from "~/server/db/schema";
 import { insertWithShortcode as insert } from "~/server/generic/shortcode/repo/shortcode-utils";
 
@@ -212,6 +214,18 @@ describe("split order payments", () => {
       // Simulate groups that fail locked revalidation ahead of this real fold.
       const read = splitOrderPayments;
       const [valid] = await read(ctx.db);
+      // A member's points on a charge keep it out, so no sweep retries it.
+      const spend = (points: {
+        pointsAccountId: typeof account.entityId | null;
+        pointsUsed: number | null;
+      }) =>
+        getDb(ctx.db)
+          .update(purchase)
+          .set(points)
+          .where(eq(purchase.id, valid!.donors[0]!.id));
+      await spend({ pointsAccountId: account.entityId, pointsUsed: 5_000 });
+      expect(await read(ctx.db)).toEqual([]);
+      await spend({ pointsAccountId: null, pointsUsed: null });
       const refused = Array.from({ length: failures }, (_, i) => ({
         ...valid!,
         id: parseEntityId(
