@@ -117,7 +117,7 @@ const guarded = new Map(GUARDED_TABLES.map((table) => [table.symbol, table]));
 const names = GUARDED_TABLES.flatMap((table) => [table.symbol, table.sqlName]);
 /** Parsing only files that name a guarded table and a write keeps this quick. */
 const NAMES_TABLE = new RegExp(
-  `\\b(?:${[...names, ...Object.keys(REGISTRIES)].join("|")})\\b|schema\\[|\\* as `,
+  `\\b(?:${[...names, ...Object.keys(REGISTRIES)].join("|")})\\b|(?<![\\w./-])schema(?![\\w"'])|\\* as `,
   "u",
 );
 const NAMES_WRITE = new RegExp(
@@ -312,17 +312,32 @@ function readModule(file: string, source: string) {
     return found?.length === 1 ? found[0]! : null;
   };
 
-  /** A string known from the source alone. */
+  /** What a name was given: each initial value, assignment or import. */
+  const given = (node: Node): Binding[] =>
+    node.type === "Identifier"
+      ? (lookup(node.name, node) ?? []).filter(
+          ({ value, imported }) => value ?? imported,
+        )
+      : [];
+
+  /** Every string an expression can be, known from the source alone. */
+  const literals = (node: Node, seen: readonly Node[] = []): string[] => {
+    const expr = bare(node);
+    if (seen.includes(expr)) return [];
+    if (expr.type === "Literal")
+      return typeof expr.value === "string" ? [expr.value] : [];
+    if (expr.type === "TemplateLiteral" && expr.expressions.length === 0)
+      return [expr.quasis[0]!.value.cooked ?? ""];
+    return given(expr).flatMap(({ value, path }) =>
+      value && path.length === 0 ? literals(value, [...seen, expr]) : [],
+    );
+  };
+
+  /** The string an expression must be; null if it could be anything else. */
   const literal = (node: Node): string | null => {
     const expr = bare(node);
-    if (expr.type === "Literal")
-      return typeof expr.value === "string" ? expr.value : null;
-    if (expr.type === "TemplateLiteral" && expr.expressions.length === 0)
-      return expr.quasis[0]!.value.cooked;
-    const binding = only(expr);
-    return binding?.value && binding.path.length === 0
-      ? literal(binding.value)
-      : null;
+    const isFixed = expr.type !== "Identifier" || only(expr) !== null;
+    return isFixed ? (literals(expr)[0] ?? null) : null;
   };
 
   const memberKey = (node: Node): string | null => {
@@ -375,14 +390,16 @@ function readModule(file: string, source: string) {
             : [],
       );
     if (expr.type === "CallExpression" && expr.arguments[0]) {
-      const name = calleeName(expr.callee);
-      if (name && SQL_NAME_CALLS.has(name)) {
-        const key = literal(expr.arguments[0]);
-        const table = GUARDED_TABLES.find(
-          ({ sqlName }) =>
-            key?.replace(/^.*\./u, "").replaceAll('"', "") === sqlName,
+      if (calleeNames(expr.callee).some((name) => SQL_NAME_CALLS.has(name))) {
+        const keys = literals(expr.arguments[0]).map((key) =>
+          key.replace(/^.*\./u, "").replaceAll('"', ""),
         );
-        return table ? [table.symbol] : go(expr.arguments[0]);
+        const tables = GUARDED_TABLES.filter(({ sqlName }) =>
+          keys.includes(sqlName),
+        );
+        return tables.length > 0
+          ? tables.map(({ symbol }) => symbol)
+          : go(expr.arguments[0]);
       }
     }
     if (expr.type !== "Identifier") return named("", path);
@@ -404,16 +421,25 @@ function readModule(file: string, source: string) {
       ? property.key.name
       : literal(property.key);
 
-  /** The exported name a call runs, through import and local aliases. */
-  function calleeName(node: Node): string | null {
+  /** The exported names a call can run, through import and local aliases. */
+  function calleeNames(node: Node, seen: readonly Node[] = []): string[] {
     const expr = bare(node);
-    if (expr.type === "MemberExpression") return memberKey(expr);
-    if (expr.type !== "Identifier") return null;
-    const binding = only(expr);
-    if (binding?.imported) return binding.imported.name;
-    if (!binding?.value) return expr.name;
-    return binding.path.at(-1) ?? calleeName(binding.value) ?? expr.name;
+    if (seen.includes(expr)) return [];
+    if (expr.type === "MemberExpression") {
+      const key = memberKey(expr);
+      return key ? [key] : [];
+    }
+    if (expr.type !== "Identifier") return [];
+    const names = given(expr).flatMap(({ value, path, imported }) => {
+      const name = imported?.name ?? path.at(-1);
+      if (name) return [name];
+      return value ? calleeNames(value, [...seen, expr]) : [];
+    });
+    return names.length > 0 ? names : [expr.name];
   }
+
+  const calleeName = (node: Node): string | null =>
+    calleeNames(node)[0] ?? null;
 
   /** SQL text with table references named and other values as `${source}`. */
   const render = (node: Node, depth = 0): string => {
@@ -436,19 +462,20 @@ function readModule(file: string, source: string) {
       return go(expr.left) + go(expr.right);
     const [arg] = expr.type === "CallExpression" ? expr.arguments : [];
     if (expr.type === "CallExpression" && arg) {
-      const name = calleeName(expr.callee);
-      if (name === "identifier") return `"${go(arg)}"`;
-      if (name && SQL_NAME_CALLS.has(name)) return go(arg);
+      const called = calleeNames(expr.callee);
+      if (called.includes("identifier")) return `"${go(arg)}"`;
+      if (called.some((name) => SQL_NAME_CALLS.has(name))) return go(arg);
     }
-    const binding = depth < 20 ? only(expr) : null;
-    if (binding?.value && binding.path.length === 0) {
-      const value = go(binding.value);
-      if (
-        bare(binding.value).type === "MemberExpression" ||
-        !value.startsWith("${")
-      )
-        return value;
-    }
+    const values = (depth < 20 ? given(expr) : []).flatMap(
+      ({ value: held, path }) => {
+        if (!held || path.length > 0) return [];
+        const value = go(held);
+        return bare(held).type === "MemberExpression" || !value.startsWith("${")
+          ? [value]
+          : [];
+      },
+    );
+    if (values.length > 0) return values.join("|");
     return `\${${text(expr)}}`;
   };
 
@@ -485,9 +512,10 @@ function readModule(file: string, source: string) {
   return {
     calls,
     calleeName,
+    calleeNames,
     functions,
     leaves,
-    literal,
+    literals,
     render,
     setCalls,
     strings,
@@ -610,7 +638,7 @@ const calleeEnd = (node: CallExpression) => node.callee.end;
 export function guardedWrites(file: string, source: string): Write[] {
   if (!NAMES_TABLE.test(source) || !NAMES_WRITE.test(source)) return [];
   const module = readModule(file, source);
-  const { calleeName, leaves, literal, setCalls, tablesOf, text } = module;
+  const { calleeNames, leaves, literals, setCalls, tablesOf, text } = module;
   const writes: Write[] = [];
   const report = (
     site: Site,
@@ -639,10 +667,11 @@ export function guardedWrites(file: string, source: string): Write[] {
     });
   };
 
-  for (const site of module.calls) {
+  const callsByName = module.calls.flatMap((site) =>
+    [...new Set(calleeNames(site.node.callee))].map((name) => ({ site, name })),
+  );
+  for (const { site, name } of callsByName) {
     const { arguments: args } = site.node;
-    const name = calleeName(site.node.callee);
-    if (!name) continue;
     if (args[0] && /^(?:insert|update|delete)$/u.test(name))
       report(site, `.${name}(${text(args[0])})`, tablesOf(args[0]), (table) =>
         name === "update"
@@ -659,22 +688,19 @@ export function guardedWrites(file: string, source: string): Write[] {
         report(
           site,
           `${name}(…)`,
-          arg.type === "ObjectExpression"
-            ? tablesOf(arg, ["table"])
-            : tablesOf(arg),
+          [...tablesOf(arg), ...tablesOf(arg, ["table"])],
           ({ columns }) =>
             name === "touchUpdatedAt"
               ? columns !== undefined
               : patchAt !== undefined && leaves(columns, args[patchAt]),
         );
     for (const { symbol, sqlName, columns, entityWrites } of GUARDED_TABLES) {
-      const writesKey = (key: string | null) =>
-        key !== null &&
-        (name === "repointEdge"
+      const writesKey = (key: string) =>
+        name === "repointEdge"
           ? key.startsWith(`${sqlName}.`) &&
             (!columns || columns.includes(key.slice(sqlName.length + 1)))
-          : key === entityWrites?.entity && entityWrites.helper.test(name));
-      const key = args.map((arg) => literal(arg)).find(writesKey);
+          : key === entityWrites?.entity && entityWrites.helper.test(name);
+      const key = args.flatMap((arg) => literals(arg)).find(writesKey);
       if (key) report(site, `${name}("${key}")`, [symbol]);
     }
   }

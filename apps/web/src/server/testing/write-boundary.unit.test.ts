@@ -387,6 +387,36 @@ describe("table write boundary", () => {
         expect(writesIn(source)[0]?.tables).toContain(sqlName);
     });
 
+    it("catches a table inside wrapped or variable-held options", () => {
+      const options = `{ table: ${symbol}, where, mode: "soft" }`;
+      for (const source of [
+        `removeRows(tx, ${options} as const, now);`,
+        `const options = ${options};\nremoveRows(tx, options, now);`,
+        `const spec = { table: ${symbol}, fields };\npatchEntityRows(db, actor, spec, ids, patch);`,
+      ])
+        expect(writesIn(source)[0]?.tables).toEqual([sqlName]);
+    });
+
+    it("follows a name assigned after its declaration", () => {
+      const column = columns?.[0] ?? "purchaseId";
+      for (const source of [
+        `let run;\nrun = insertAndReturn;\nrun(tx, ${symbol}, row);`,
+        `let run = read;\nrun = insertAndReturn;\nrun(tx, ${symbol}, row);`,
+        `let edge;\nedge = "${sqlName}.${column}";\nrepointEdge(tx, "vendor", edge, ids);`,
+        `let name = "Other";\nname = "${sqlName}";\ntx.execute(sql\`DELETE FROM \${sql.identifier(name)}\`);`,
+      ])
+        expect(writesIn(source)[0]?.tables).toEqual([sqlName]);
+    });
+
+    it("catches a run-time key into a renamed schema", () => {
+      for (const source of [
+        'import { schema as db } from "~/server/db/schema";\nconst f = (key: string) => tx.delete(db[key]);',
+        "const s = schema;\nconst f = (key: string) => tx.delete(s[key]);",
+        "const f = (key: string) => tx.delete(schema?.[key]);",
+      ])
+        expect(writesIn(source)[0]?.tables).toContain(sqlName);
+    });
+
     it("allows reads, other tables and prose", () => {
       const flagged = readForms(symbol, sqlName).flatMap(writesIn);
       expect(flagged).toEqual([]);
@@ -432,6 +462,7 @@ describe("table write boundary", () => {
         for (const source of [
           `${helper}(tx, "${entityWrites!.entity}", row);`,
           `const run = ${helper};\nconst key = "${entityWrites!.entity}";\nrun(tx, key, row);`,
+          `let key = "expense";\nkey = "${entityWrites!.entity}";\n${helper}(tx, key, row);`,
         ])
           expect(writesIn(source)[0]?.tables).toEqual([sqlName]);
     });
@@ -496,7 +527,8 @@ describe("table write boundary", () => {
             .split("\n")
             .some(
               (line) =>
-                retired.test(line) && !/^\s*(?:\*|\/[/*]|--)/u.test(line),
+                retired.test(line.replaceAll(/\/\*.*?\*\//gu, "")) &&
+                !/^\s*(?:\*|\/\/|--)/u.test(line),
             )
         );
       }),
