@@ -82,6 +82,9 @@ it("reads a store's orders once, not for every mail near the purchase", async ()
   await receive("names-another-order-too", ["TEST-NEW", "TEST-7"]);
   await receive("was-never-read", null);
   await receive("was-read-before-it-changed", ["TEST-NEW"], { stale: true });
+  await receive("from-a-dotted-domain", [], {
+    sender: "Store <orders@store.example.>",
+  });
   for (let at = 0; at < OTHER_MAILS; at++)
     await receive(`elsewhere-${at}`, [], { sender: "news@other.example" });
 
@@ -134,8 +137,20 @@ it("reads a store's orders once, not for every mail near the purchase", async ()
       "names-no-order",
       "names-an-unknown-order",
       "names-a-deleted-order",
+      "from-a-dotted-domain",
     ]),
   );
   expect(read).toBeGreaterThanOrEqual(ORDERS);
   expect(read).toBeLessThan(ORDERS * 10);
+
+  // Two stores on one domain, the second spelled so that only a comparison of
+  // every website finds it, which a sender on such a domain asks for.
+  await insert(db, "vendor", {
+    name: "Synthetic lookalike",
+    website: "https://store\u3002example",
+  });
+  await receive("elsewhere-unicode", [], {
+    sender: "news@xn--bcher-kva.example",
+  });
+  expect(await offeredMails(db, { member, run }, target.id)).toEqual([]);
 });

@@ -46,14 +46,14 @@ import { senderProofVendors } from "~/domains/purchase-money/server/repo/sender-
 import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
 import { householdDateTime, shiftPlainDate } from "~/lib/household-date";
 import {
-  distinctWebsiteDomain,
+  distinctSenderDomain,
   isOrderingPlatform,
   senderAddress,
+  vendorWebsiteDomain,
 } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
-import { senderAddressSql } from "~/server/db/helpers/sender-address";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   email,
@@ -105,6 +105,40 @@ const comparedMails = <T extends { shortcode: string }>(
     : mails.filter(({ shortcode }) => shortcode === cited);
 
 /**
+ * Whether `senderProofVendors` could give a sender to one of `vendorIds`, read
+ * by the same domain rules. A sender on an internationalized domain always
+ * could: it makes that proof compare every Vendor's website, which can refuse
+ * the store another sender's match.
+ */
+async function storeSenderTest(tx: Database, vendorIds: VendorId[]) {
+  const stores = await repositoryQueries(tx)
+    .select({
+      orderEmailSenders: vendor.orderEmailSenders,
+      website: vendor.website,
+    })
+    .from(vendor)
+    .where(and(inArray(vendor.id, vendorIds), notDeleted(vendor)));
+  const addresses = new Set(
+    stores.flatMap((row) => row.orderEmailSenders.map(senderAddress)),
+  );
+  const domains = new Set(
+    stores.map(({ website }) => vendorWebsiteDomain(website)),
+  );
+  return (sender: string | null) => {
+    const address = senderAddress(sender);
+    if (!address) return false;
+    if (addresses.has(address)) return true;
+    const domain = distinctSenderDomain(address);
+    return (
+      !!domain &&
+      (domains.has(domain) ||
+        !/^[a-z0-9.-]+$/u.test(domain) ||
+        domain.includes("xn--"))
+    );
+  };
+}
+
+/**
  * The mails linked to a purchase, and the store's free mails near its date
  * that could be its receipt: those with its order number or, when it has none,
  * those without another purchase's.
@@ -146,90 +180,35 @@ async function storeMails(
     : null;
 
   // Narrow unbound candidates before evaluating `freeReceipt` and before calling
-  // `senderProofVendors`: order-keyed targets probe `Email_live_orderKeys_gin_idx`,
-  // and unkeyed targets pre-filter to senders/domains of `vendorIds` (the only
-  // senders `senderProofVendors` can attribute to this store).
+  // `senderProofVendors`: an order key probes `Email_live_orderKeys_gin_idx`,
+  // and without one only a sender the store could own is a candidate.
+  const related = sql`${email.classification} IS DISTINCT FROM ${mailboxClassification.enum.unrelated}`;
+  const orderKey = target.orderId ? normalizeOrderKey(target.orderId) : null;
   let unboundCandidateIds: string[] = [];
   if (near) {
-    if (target.orderId) {
-      const orderKey = normalizeOrderKey(target.orderId);
-      const candidates = await repositoryQueries(tx)
-        .select({ id: email.id })
-        .from(email)
-        .where(
+    const nearby = repositoryQueries(tx)
+      .select({ id: email.id, sender: email.sender })
+      .from(email);
+    const candidates = orderKey
+      ? await nearby.where(
           and(
             own,
             near,
-            sql`${email.classification} IS DISTINCT FROM ${mailboxClassification.enum.unrelated}`,
+            related,
             sql`${email.mailKeysChecksum} = ${email.checksum}`,
             sql`jsonb_typeof(${email.orderKeys}) = 'array'`,
             sql`${email.orderKeys} ? ${orderKey}`,
           ),
+        )
+      : await Promise.all([
+          nearby.where(and(own, near, related)),
+          storeSenderTest(tx, vendorIds),
+        ]).then(([mails, couldBeStores]) =>
+          mails.filter(({ sender }) => couldBeStores(sender)),
         );
-      unboundCandidateIds = candidates
-        .map(({ id }) => id)
-        .filter((id) => !linkedIdSet.has(id));
-    } else {
-      const storeVendors = await repositoryQueries(tx)
-        .select({
-          orderEmailSenders: vendor.orderEmailSenders,
-          website: vendor.website,
-        })
-        .from(vendor)
-        .where(and(inArray(vendor.id, vendorIds), notDeleted(vendor)));
-      const storeAddresses = [
-        ...new Set(
-          storeVendors.flatMap((row) =>
-            row.orderEmailSenders.flatMap((sender) => {
-              const address = senderAddress(sender);
-              return address ? [address] : [];
-            }),
-          ),
-        ),
-      ];
-      const storeDomains = [
-        ...new Set(
-          storeVendors.flatMap((row) => {
-            const domain = distinctWebsiteDomain(row.website);
-            return domain ? [domain] : [];
-          }),
-        ),
-      ];
-      const hasI18nDomain = storeDomains.some(
-        (domain) => !/^[a-z0-9.-]+$/u.test(domain) || domain.includes("xn--"),
-      );
-      if (hasI18nDomain || storeAddresses.length || storeDomains.length) {
-        const normalized = senderAddressSql(email.sender);
-        const domainPatterns = storeDomains.flatMap((domain) => [
-          `%@${domain}`,
-          `%@%.${domain}`,
-        ]);
-        const senderFilter = hasI18nDomain
-          ? undefined
-          : storeAddresses.length && domainPatterns.length
-            ? or(
-                sql`${normalized} = ANY(${textArrayParam(storeAddresses)})`,
-                sql`${normalized} LIKE ANY(${textArrayParam(domainPatterns)})`,
-              )
-            : storeAddresses.length
-              ? sql`${normalized} = ANY(${textArrayParam(storeAddresses)})`
-              : sql`${normalized} LIKE ANY(${textArrayParam(domainPatterns)})`;
-        const candidates = await repositoryQueries(tx)
-          .select({ id: email.id })
-          .from(email)
-          .where(
-            and(
-              own,
-              near,
-              sql`${email.classification} IS DISTINCT FROM ${mailboxClassification.enum.unrelated}`,
-              senderFilter,
-            ),
-          );
-        unboundCandidateIds = candidates
-          .map(({ id }) => id)
-          .filter((id) => !linkedIdSet.has(id));
-      }
-    }
+    unboundCandidateIds = candidates
+      .map(({ id }) => id)
+      .filter((id) => !linkedIdSet.has(id));
   }
 
   const allCandidateIds = [...linkedEmailIds, ...unboundCandidateIds];
@@ -251,8 +230,11 @@ async function storeMails(
     unboundCandidateIds.length > 0
       ? and(
           sql`${email.id} = ANY(${uuidArrayParam(unboundCandidateIds)})`,
-          target.orderId
-            ? sql`true`
+          near ?? undefined,
+          related,
+          // Checked again: a refresh may have replaced the keys read above.
+          orderKey
+            ? sql`coalesce(${currentOrderKeys} ? ${orderKey}, false)`
             : sql`NOT coalesce(${currentOrderKeys} ?| ${otherOrders}, false)`,
           freeReceipt,
         )
