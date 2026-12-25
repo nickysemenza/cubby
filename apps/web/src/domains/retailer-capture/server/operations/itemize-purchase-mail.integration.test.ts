@@ -257,6 +257,70 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect(await all()).toEqual(before);
     });
 
+    describe("beside the mail's own earlier observation", () => {
+      const observed = async (stored: {
+        number: string;
+        retired: boolean;
+        otherMember?: boolean;
+      }) => {
+        const home = await household();
+        const target = await bankPurchase(home, { orderId: ORDER });
+        const mail = await receive(home, target, {
+          linked: Boolean(stored.otherMember),
+        });
+        const { observationId } = await importMail(home, target, mail, []);
+        const retired = await insert(ctx.db, "vendor", {
+          name: "Synthetic store, retired",
+          deletedAt: new Date(),
+        });
+        const other = await insert(ctx.db, "ledgerParty", {
+          kind: "member",
+          name: "Other synthetic member",
+        });
+        const vendorId = stored.retired ? retired.id : home.vendor.id;
+        await q()
+          .update(sourceOrderObservation)
+          .set({
+            vendorId,
+            orderKey: sourceOrderKey({ vendorId, orderId: stored.number }),
+            ledgerPartyId: stored.otherMember ? other.id : home.party.id,
+          })
+          .where(eq(sourceOrderObservation.id, observationId));
+        const { itemize } = await repairRun(home, target);
+        return { target, itemize: () => itemize(mail.cite) };
+      };
+
+      it.each([
+        ["in other letters", { number: ORDER.toLowerCase(), retired: false }],
+        ["at a Vendor since merged away", { number: ORDER, retired: true }],
+      ])("itemizes the same order number %s", async (_what, stored) => {
+        const { target, itemize } = await observed(stored);
+        const before = await stateOf(target.id);
+        const receipt = applied(await itemize());
+        expect(await lines(target.id)).toMatchObject(ITEMS);
+        await undo(target.id, receipt.receiptRef);
+        expect(await stateOf(target.id)).toEqual(before);
+      });
+
+      it.each([
+        [
+          "another member's observation in other letters",
+          { number: ORDER.toLowerCase(), retired: false, otherMember: true },
+        ],
+        [
+          "another member's observation at the retired Vendor",
+          { number: ORDER, retired: true, otherMember: true },
+        ],
+        [
+          "another order number at the retired Vendor",
+          { number: "TEST-2002", retired: true },
+        ],
+      ])("refuses %s", async (_what, stored) => {
+        const { itemize } = await observed(stored);
+        expect(await refusal(itemize)).toBe("account_conflict");
+      });
+    });
+
     describe("when the import named the purchase of the order itself", () => {
       const reviews = async () =>
         (

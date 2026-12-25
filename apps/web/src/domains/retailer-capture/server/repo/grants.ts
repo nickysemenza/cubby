@@ -18,13 +18,20 @@ import {
   isNotNull,
   isNull,
   ne,
+  not,
   notInArray,
   or,
   sql,
 } from "drizzle-orm";
 
-import { vendorOrderIdsSql } from "~/domains/purchase-money/server/repo/order-identity";
-import { notPrivateToOthersSql } from "~/domains/purchase-money/server/repo/order-observation-keys";
+import {
+  observedOrderIdsSql,
+  vendorOrderIdsSql,
+} from "~/domains/purchase-money/server/repo/order-identity";
+import {
+  browserHoldSql,
+  notPrivateToOthersSql,
+} from "~/domains/purchase-money/server/repo/order-observation-keys";
 import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
 import { sourceOrderKey } from "~/domains/purchase-money/server/repo/source-order-key";
 import type { Database } from "~/server/db";
@@ -527,7 +534,8 @@ export async function listMemberGrants(
  * Vendor (Amazon and Whole Foods Market) shares its order numbers: the same
  * member's observation or Purchase there is not a conflict, since
  * reconciliation converges the two on one Purchase by the exact order id.
- * Another member's row at either sibling still is.
+ * Another member's row at either sibling still is. Order numbers compare as
+ * `normalizeOrderKey` compares them.
  */
 export async function orderAccountConflict(
   db: Database,
@@ -545,6 +553,10 @@ export async function orderAccountConflict(
     sourceOrderKey({ vendorId, orderId }),
   );
   const orderKeys = [orderKey, ...siblingOrderKeys];
+  const retiredVendors = q
+    .select({ id: vendor.id })
+    .from(vendor)
+    .where(isNotNull(vendor.deletedAt));
   const otherMemberPurchase = or(
     and(
       isNotNull(vendorAccount.ledgerPartyId),
@@ -582,10 +594,23 @@ export async function orderAccountConflict(
           isRepair ? notPrivateToOthersSql([binding.ledgerPartyId]) : undefined,
           or(
             // One capture key never changes merchant, even for its member,
-            // except between the sibling retailers of one order.
+            // except between the sibling retailers of one order, or from a
+            // Vendor since merged away: a merge moves the Purchase, not its
+            // observations. A hold there stays, as no later check finds it.
             and(
               eq(sourceOrderObservation.sourceExternalKey, captureKey),
-              notInArray(sourceOrderObservation.orderKey, orderKeys),
+              not(
+                and(
+                  observedOrderIdsSql([orderId]),
+                  or(
+                    inArray(sourceOrderObservation.vendorId, allowedVendorIds),
+                    and(
+                      inArray(sourceOrderObservation.vendorId, retiredVendors),
+                      not(browserHoldSql()),
+                    ),
+                  ),
+                )!,
+              ),
             ),
             and(
               isNotNull(sourceOrderObservation.ledgerPartyId),
