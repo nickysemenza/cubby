@@ -36,7 +36,10 @@ import { shopOrderSource } from "@cubby/schemas/shop-fields";
 import { and, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
-import { emailLinkDecisionsForEmailSql } from "~/domains/email/server/repo/email-decision-sql";
+import {
+  emailLinkDecisionsForEmailSql,
+  emailLinkDecisionsForPurchasesSql,
+} from "~/domains/email/server/repo/email-decision-sql";
 import { parseCarrierEmail } from "~/domains/purchase-import/server/repo/gmail/carrier-email-parsers";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { acceptedOrdersForEmailSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
@@ -955,6 +958,24 @@ export async function shipmentPurchaseSources(
   return captures.rows;
 }
 
+/** Whether a member took every Email that names this parcel's order off the
+ * Purchase. Carrier notices, polls, texts and tracking pages name no order. */
+export const onlyRefusedMailSql = (purchaseId: PurchaseId) => sql`(
+  SELECT bool_and(refused."emailId" IS NOT NULL)
+  FROM "ShipmentObservation" ob
+  LEFT JOIN "ShipmentObservationCapture" soc ON soc."observationId" = ob.id
+  JOIN "ShipmentSourceCapture" ssc ON ssc.id IN (ob."sourceCaptureId", soc."captureId")
+  LEFT JOIN "Email" e ON e.id = ssc."emailId"
+  LEFT JOIN (
+    SELECT link."emailId" FROM ${emailLinkDecisionsForPurchasesSql(sql`SELECT ${purchaseId}::uuid AS id`)} link
+    WHERE link.active GROUP BY 1 HAVING bool_and(link.decision <> ${"linked"})
+  ) refused ON refused."emailId" = e.id
+  WHERE ob."shipmentId" = ${shipment.id}
+    AND ssc.source->>'kind' <> ALL(${textArrayParam(["sms_export", "sms_message", "tracking_page", "carrier_api"] satisfies ShipmentEvidenceSource["kind"][])})
+    AND (refused."emailId" IS NOT NULL
+      OR ${carrierNotificationSql(sql`e`, sql`${shipment.trackingNumber}`)} IS NOT TRUE)
+)`;
+
 /**
  * The one authoritative Shipment-to-Purchase linker. Inspects an unlinked,
  * unreviewed live `Shipment` and all of its attached `ShipmentSourceCapture`s
@@ -969,7 +990,8 @@ export async function shipmentPurchaseSources(
  *    plus consistent `vendorId` (exact `(vendorId, orderId)` match, or
  *    unambiguous live `Purchase.orderId` when no vendor is attributed yet).
  *    The tracking bridge spans merchant and carrier order-number prefixes;
- *    when both resolve and disagree, nothing links.
+ *    when both resolve and disagree, nothing links. The number proves nothing
+ *    when only Emails a member took off that Purchase name it.
  */
 export async function resolveShipmentPurchaseFromSources(
   db: RepositoryQueryInput,
@@ -1232,6 +1254,12 @@ export async function resolveShipmentPurchaseFromSources(
   const windowEnd = captureDates.length
     ? new Date(Math.max(...captureDates))
     : shipmentRow.createdAt;
+  const isRefused =
+    orderPurchaseId &&
+    (await q.$count(
+      shipment,
+      and(eq(shipment.id, shipmentId), onlyRefusedMailSql(orderPurchaseId)),
+    ));
   const chosen = chooseShipmentPurchase({
     trackingLinked: await findTrackingLinkedPurchases(db, {
       trackingNumbers,
@@ -1239,7 +1267,7 @@ export async function resolveShipmentPurchaseFromSources(
       windowStart,
       windowEnd,
     }),
-    orderPurchaseId,
+    orderPurchaseId: isRefused ? null : orderPurchaseId,
     ownerIds,
     vendorIds,
   });

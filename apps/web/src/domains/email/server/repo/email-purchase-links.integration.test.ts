@@ -32,7 +32,11 @@ import {
   mergePurchases,
   deletePurchases,
 } from "~/domains/purchase/server/repo/purchase";
-import { associateShipment } from "~/domains/shipment/server/repo/evidence";
+import {
+  associateShipment,
+  convergeShipmentsPage,
+} from "~/domains/shipment/server/repo/evidence";
+import { updateShipmentWhere } from "~/domains/shipment/server/repo/shipment-mutations";
 import { createStandingRule } from "~/domains/standing-rules/server/repo/standing-rules";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
@@ -40,6 +44,9 @@ import { needsYouQuestion } from "~/server/db/schema";
 import {
   email,
   emailPurchaseLink,
+  emailTrackingRef,
+  shipmentItem,
+  shipmentObservationCapture,
   shipmentSourceCapture,
   shipmentSourcePackage,
   shipment,
@@ -874,6 +881,259 @@ describe("Email Purchase link decisions", () => {
       expect(await states()).toEqual([[wrong.shortcode, "linked"]]);
     },
   );
+  const PARCEL_NUMBER = "SYNTH-PARCEL-0042";
+  /** `wrongParcel`, where the parcel also has a tracking number. */
+  async function parcelOnLink() {
+    const world = await wrongParcel();
+    const q = getDb(ctx.db);
+    const [parcel] = await updateShipmentWhere(
+      ctx.db,
+      { trackingNumber: PARCEL_NUMBER },
+      eq(shipment.purchaseId, world.wrong.id),
+    );
+    const read = async () => {
+      const [row] = await q
+        .select()
+        .from(shipment)
+        .where(eq(shipment.id, parcel!.id));
+      return row!;
+    };
+    const seen = () =>
+      q
+        .select()
+        .from(shipmentObservation)
+        .where(eq(shipmentObservation.shipmentId, parcel!.id));
+    /** Adds a source to what the parcel's one observation rests on. */
+    const addSource = async (
+      source: (typeof shipmentSourceCapture.$inferInsert)["source"],
+      emailId: typeof email.$inferSelect.id | null = null,
+    ) => {
+      const [capture] = await q
+        .insert(shipmentSourceCapture)
+        .values({
+          sourceKey: `synthetic:${source.kind}`,
+          checksum: "a".repeat(64),
+          emailId,
+          actorUserId: ctx.actor.userId,
+          source,
+        })
+        .returning();
+      const [observation] = await seen();
+      const at = new Date("2026-06-11T10:00:00Z");
+      await q.insert(shipmentObservationCapture).values({
+        observationId: observation!.id,
+        captureId: capture!.id,
+        firstSeenAt: at,
+        lastSeenAt: at,
+      });
+    };
+    /** Another Email of the member that is linked to the same Purchase. */
+    const linkAnother = async () => {
+      const checksum = "c".repeat(64);
+      const other = await syntheticRetainedMail(ctx.db, {
+        ledgerPartyId: world.f.party.id,
+        vendorId: world.f.vendor.id,
+        mailboxId: "synthetic-mailbox",
+        messageId: "synthetic-second-message",
+        threadId: "synthetic-second-thread",
+        sender: "orders@example.test",
+        subject: "Synthetic second notice",
+        receivedAt: new Date("2026-10-02T12:00:00Z"),
+        rawChecksum: checksum,
+        content: { bodyText: "Synthetic", bodyHtml: null, snippet: null },
+      });
+      const [event] = await q
+        .insert(orderMailEvent)
+        .values({
+          orderMailId: other.id,
+          event: "shipped",
+          orderId: world.wrong.orderId,
+          sourceKey: "synthetic-second-event",
+        })
+        .returning();
+      const [mail] = await q
+        .select()
+        .from(email)
+        .where(eq(email.orderMailId, other.id));
+      await publishEmailLinkDecision(
+        ctx.db,
+        {
+          eventId: event!.id,
+          purchaseId: world.wrong.id,
+          decision: "linked",
+          evidenceChecksum: checksum,
+          decidedByUserId: ctx.actor.userId,
+          proposedBy: "agent",
+          emailId: mail!.id,
+        },
+        "automatic",
+      );
+      return mail!;
+    };
+    return { ...world, parcel: parcel!, read, seen, addSource, linkAnother };
+  }
+  type ParcelWorld = Awaited<ReturnType<typeof parcelOnLink>>;
+  const poll = {
+    kind: "carrier_api",
+    provider: "parcel",
+    externalAccountKey: "synthetic-account",
+    carrierCode: "ups",
+    trackingNumber: PARCEL_NUMBER,
+    capturedAt: "2026-06-11T09:00:00Z",
+    content: PARCEL_NUMBER,
+  } as const;
+  // Failure mode: the parcel stayed on the Purchase after the member said that
+  // its only Email is about something else, and the next sweep put it back.
+  it.each([
+    ["dismissed", "before"],
+    ["distinct", "after"],
+  ] as const)(
+    "takes the parcel off with a %s link, polled %s it, and puts it back",
+    async (choice, polled) => {
+      const world = await parcelOnLink();
+      const { wrong, decide, read, seen, addSource } = world;
+      const history = await seen();
+      if (polled === "before") await addSource(poll);
+      await decide(wrong, choice);
+      expect(await read()).toMatchObject({
+        purchaseId: null,
+        orderId: wrong.orderId,
+        trackingNumber: PARCEL_NUMBER,
+        deletedAt: null,
+      });
+      expect(await seen()).toEqual(history);
+      if (polled === "after") await addSource(poll);
+      await convergeShipmentsPage(ctx.db, null);
+      expect(await read()).toMatchObject({ purchaseId: null });
+      await decide(wrong, "linked");
+      await convergeShipmentsPage(ctx.db, null);
+      expect(await read()).toMatchObject({ purchaseId: wrong.id });
+    },
+  );
+  it.each<[string, (world: ParcelWorld) => Promise<unknown>]>([
+    [
+      "another linked Email reports it",
+      async ({ linkAnother, addSource }) => {
+        const mail = await linkAnother();
+        await addSource(
+          {
+            kind: "email",
+            emailId: parseShortcodeFor("email", mail.shortcode),
+            checksum: mail.checksum,
+          },
+          mail.id,
+        );
+      },
+    ],
+    [
+      "another linked Email has its tracking number",
+      async ({ linkAnother }) =>
+        getDb(ctx.db)
+          .insert(emailTrackingRef)
+          .values({
+            emailId: (await linkAnother()).id,
+            normalizedNumber: PARCEL_NUMBER.replaceAll("-", ""),
+            carrier: null,
+          }),
+    ],
+    [
+      "a store page reports it",
+      ({ addSource }) =>
+        addSource({
+          kind: "shop_order",
+          shopOrderId: parseShortcodeFor("shopOrder", "SHO-ABCDE"),
+          capturedAt: "2026-06-11T09:00:00Z",
+          trackingNumber: PARCEL_NUMBER,
+          carrierName: null,
+          content: "Synthetic store page",
+        }),
+    ],
+    [
+      "an order import has its tracking number",
+      ({ f, wrong }) =>
+        getDb(ctx.db)
+          .insert(sourceOrderObservation)
+          .values({
+            ledgerPartyId: f.party.id,
+            purchaseId: wrong.id,
+            vendorId: f.vendor.id,
+            orderKey: "synthetic-parcel-import",
+            sourceKind: "vendor_export",
+            sourceExternalKey: "synthetic-export",
+            checksum: "d".repeat(64),
+            contentFingerprint: "b".repeat(64),
+            productBindings: [],
+            extraction: {
+              status: "ready",
+              candidate: {
+                orderId: wrong.orderId,
+                orderedAt: "2026-10-01",
+                merchant: "Synthetic link merchant",
+                currency: "USD",
+                printedGrandTotal: 10,
+                lines: [
+                  {
+                    title: "Synthetic item",
+                    amount: 10,
+                    lineKind: "principal",
+                  },
+                ],
+                payments: [],
+                shipments: [
+                  {
+                    shipmentId: null,
+                    sourceShipmentKey: null,
+                    distinctPackageEvidence: null,
+                    carrierId: null,
+                    carrierName: null,
+                    trackingNumber: "synth parcel 0042",
+                    extraTrackingNumbers: [],
+                    purpose: "incoming",
+                    observations: [],
+                  },
+                ],
+              },
+            },
+          }),
+    ],
+    [
+      "it holds an item of a line there",
+      async ({ wrong, parcel }) => {
+        const product = await insert(ctx.db, "product", {
+          name: "Synthetic item",
+        });
+        const line = await insert(ctx.db, "expense", {
+          purchaseId: wrong.id,
+          name: "Synthetic item",
+          date: "2026-10-01",
+          cost: 1_000n,
+          costType: "materials",
+          lineKind: "principal",
+          economicRole: "vendor",
+          lineBasis: "item_line",
+          trade: "other",
+        });
+        await getDb(ctx.db).insert(shipmentItem).values({
+          shipmentId: parcel.id,
+          productId: product.id,
+          expenseId: line.id,
+        });
+      },
+    ],
+    ["the member put it there", ({ move, wrong }) => move(wrong)],
+    [
+      "nothing says why it is there",
+      ({ parcel }) =>
+        getDb(ctx.db)
+          .delete(shipmentObservation)
+          .where(eq(shipmentObservation.shipmentId, parcel.id)),
+    ],
+  ])("leaves the parcel on the Purchase when %s", async (_, support) => {
+    const world = await parcelOnLink();
+    await support(world);
+    await world.decide(world.wrong, "dismissed");
+    expect(await world.read()).toMatchObject({ purchaseId: world.wrong.id });
+  });
   // The two corrections a member can make, in either order, and their undo.
   it("corrects the parcel, then the Email's link", async () => {
     const { right, wrong, decide, states, move } = await wrongParcel();

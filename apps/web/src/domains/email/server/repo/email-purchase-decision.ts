@@ -14,7 +14,7 @@ import {
 import type { MailResolveInput } from "@cubby/schemas/mailbox-research";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -46,6 +46,7 @@ import { settleableExpenseTotal } from "~/domains/financial-transaction/server/r
 import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
 import { mailReadContent } from "~/domains/purchase-import/server/repo/gmail/read-content";
 import { acceptedOrdersBoundToSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
+import { onlyRefusedMailSql } from "~/domains/purchase-money/server/repo/fulfillment-graph";
 import { otherMemberPurchaseSql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-undo";
 import {
@@ -65,6 +66,7 @@ import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibli
 import { renameChargeOrderId } from "~/domains/purchase/server/repo/order-number-correction";
 import { contradictsTotal } from "~/domains/retailer-capture/server/policy/printed-order";
 import { requireMemberControl } from "~/domains/run/server/repo/agent-capabilities";
+import { shipmentTrackingComparisonKeySql } from "~/domains/shipment/server/repo/shipment-identity-sql";
 import { updateShipmentWhere } from "~/domains/shipment/server/repo/shipment-mutations";
 import type { Database } from "~/server/db";
 import { boundTransaction } from "~/server/db/helpers/core";
@@ -719,10 +721,10 @@ export async function numberChosenCharge(
 }
 
 /**
- * The member took back the link that gave this charge its order number: the
- * number goes, with the parcels and Emails that followed it. The charge and its
- * line stay as they are. An order imported there proves the number itself, so
- * then nothing happens.
+ * The member took back this link: parcels that no other Email, import or line
+ * puts here leave. If it gave this charge its order number, that goes too, with
+ * the parcels and Emails that followed it. The charge and its line stay as they
+ * are. An order imported there proves the number itself, so then it stays.
  */
 async function takeMailNumberBack(
   db: Database,
@@ -750,19 +752,38 @@ async function takeMailNumberBack(
         sql`NOT EXISTS (SELECT 1 FROM "SourceOrderObservation" o WHERE o."purchaseId" = ${purchase.id})`,
       ),
     );
-  if (!tx || !held) return false;
-  const { orderId, vendorId } = held;
-  await renameChargeOrderId(tx, purchaseId, null, actor);
+  if (!tx) return false;
+  if (held) await renameChargeOrderId(tx, purchaseId, null, actor);
   await updateShipmentWhere(
     db,
     { purchaseId: null },
     and(
       eq(shipment.purchaseId, purchaseId),
       eq(shipment.purchaseAssociationReviewed, false),
-      vendorOrderIdsSql(shipment.orderId, [orderId]),
+      or(
+        held && vendorOrderIdsSql(shipment.orderId, [held.orderId]),
+        sql`${onlyRefusedMailSql(purchaseId)}
+          AND NOT EXISTS (SELECT 1 FROM "ShipmentItem" item
+            WHERE item."shipmentId" = ${shipment.id} AND item."expenseId" IS NOT NULL)
+          AND NOT EXISTS (SELECT 1 FROM "SourceOrderObservation" o,
+              jsonb_path_query(o.extraction, '$.candidate.shipments[*]') sent
+            WHERE o."purchaseId" = ${purchaseId} AND (${shipment.trackingNumber} IS NULL
+              OR ${shipmentTrackingComparisonKeySql(sql`sent->>'trackingNumber'`)}
+                = ${shipmentTrackingComparisonKeySql(shipment.trackingNumber)}))
+          AND NOT EXISTS (SELECT 1
+            FROM ${emailLinkDecisionsForPurchasesSql(sql`SELECT ${purchaseId}::uuid AS id`)} link
+            JOIN "EmailTrackingRef" ref ON ref."emailId" = link."emailId"
+            JOIN "ShipmentTrackingKey" parcel
+              ON ${shipmentTrackingComparisonKeySql(sql`parcel."trackingKey"`)}
+                = ${shipmentTrackingComparisonKeySql(sql`ref."normalizedNumber"`)}
+            WHERE parcel."shipmentId" = ${shipment.id}
+              AND link.active AND link.decision = ${"linked"})`,
+      ),
       notDeleted(shipment),
     ),
   );
+  if (!held) return false;
+  const { orderId, vendorId } = held;
   const { rows } = await q.execute<{
     id: string;
     originalId: string;
