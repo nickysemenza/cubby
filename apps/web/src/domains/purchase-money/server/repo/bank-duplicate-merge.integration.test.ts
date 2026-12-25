@@ -49,6 +49,7 @@ import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-u
 
 import { convergeFinancialEvidence } from "./financial-convergence";
 import {
+  attachResidualOrderPayments,
   reconcilePurchaseOrder,
   undoOrderSettlementSetFold,
 } from "./reconcile-purchase-order";
@@ -3591,6 +3592,34 @@ describe("multi-charge settlement set convergence", () => {
     expect(summary.allocationAmounts).toEqual([3_500n, 25_000n, 25_000n]);
     expect(summary.allocationPurchaseIds).toEqual(summary.livePurchaseIds);
   };
+
+  it("attaches nothing when no charge matches a receipt priced in fractions of a cent", async () => {
+    const h = await setupMultiChargeHarness();
+    const orderId = "SYN-AIR-FRACTION";
+    const booked = await h.insertOrderObs(orderId, h.ticketCandidate(orderId));
+    const created = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: booked.id },
+      { actor: ctx.actor },
+    );
+    if (created.kind !== "created_from_order") throw new Error(created.kind);
+    const purchaseId = parseEntityId("purchase", created.purchaseId);
+
+    const candidate = h.ticketCandidate(orderId);
+    candidate.lines[0]!.amount = 250.005;
+    candidate.lines[1]!.amount = 249.995;
+    const receipt = await h.insertOrderObs(orderId, candidate, purchaseId);
+    expect(
+      await attachResidualOrderPayments(ctx.db, {
+        observation: receipt,
+        purchaseId,
+        purchaseDate: null,
+        purchaserId: h.member.id,
+        payments: candidate.payments,
+        actor: ctx.actor,
+      }),
+    ).toEqual({ matchedTransactionIds: [], paymentOutcomes: [] });
+  });
 
   it("converges 2 equal tickets + 1 add-on in receipt-first arrival order", async () => {
     const h = await setupMultiChargeHarness();
