@@ -1,6 +1,6 @@
 import type { VendorId } from "@cubby/schemas/identifiers";
 import type { SenderAttribution } from "@cubby/schemas/mail-coverage";
-import { and, ilike, or, sql } from "drizzle-orm";
+import { and, or, sql } from "drizzle-orm";
 
 import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
 import { readCompleteMail } from "~/domains/purchase-import/server/repo/gmail/read-content";
@@ -36,6 +36,22 @@ const senderVendorColumns = {
 };
 
 /**
+ * Narrows to the Vendors whose website could be on one of `domains`; the
+ * registrable-domain match stays in `vendorWebsiteDomain`, which SQL cannot
+ * reproduce. URL parsing rewrites a website with other than plain characters,
+ * so those are always read, and an internationalized domain reads them all. No
+ * domain's answer may depend on which others were asked beside it.
+ */
+const websiteCouldBeOn = (domains: readonly string[]) =>
+  domains.some(
+    (domain) => !/^[a-z0-9.-]+$/u.test(domain) || domain.includes("xn--"),
+  )
+    ? sql`true`
+    : domains.length
+      ? sql`(${vendor.website} ILIKE ANY(${textArrayParam(domains.map((domain) => `%${domain}%`))}) OR ${vendor.website} ~ '[^!-$&-~]')`
+      : sql`false`;
+
+/**
  * Every Vendor whose website is on the sender's domain, unless policy rules the
  * sender out. An address that writes for several stores counts only for a
  * caller that lets the order, not the sender, name the store.
@@ -51,19 +67,11 @@ export async function senderWebsiteVendors(
   const [attribution] = await readSenderAttributions(db, [address]);
   const refused = ["disputed", "excluded", ...(shared ? [] : ["shared"])];
   if (attribution && refused.includes(attribution.state)) return [];
-  // SQL narrows to websites naming the domain; the registrable-domain match
-  // stays in `vendorWebsiteDomain`, which SQL cannot reproduce. URL parsing
-  // punycodes an internationalized website, so such a domain scans them all.
-  const plainDomain = /^[a-z0-9.-]+$/u.test(domain) && !domain.includes("xn--");
   return (
     await unwrapDb(db)
       .select({ ...senderVendorColumns, website: vendor.website })
       .from(vendor)
-      .where(
-        plainDomain
-          ? and(notDeleted(vendor), ilike(vendor.website, `%${domain}%`))
-          : notDeleted(vendor),
-      )
+      .where(and(notDeleted(vendor), websiteCouldBeOn([domain])))
   ).filter((row) => vendorWebsiteDomain(row.website) === domain);
 }
 
@@ -114,12 +122,7 @@ export async function senderProofVendors(
         notDeleted(vendor),
         or(
           sql`${vendor.shortcode} = ANY(${textArrayParam(codes)})`,
-          domains.some(
-            (domain) =>
-              !/^[a-z0-9.-]+$/u.test(domain) || domain.includes("xn--"),
-          )
-            ? sql`true`
-            : sql`${vendor.website} ILIKE ANY(${textArrayParam(domains.map((domain) => `%${domain}%`))})`,
+          websiteCouldBeOn(domains),
         ),
       ),
     );

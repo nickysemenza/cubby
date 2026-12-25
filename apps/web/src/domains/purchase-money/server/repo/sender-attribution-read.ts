@@ -4,13 +4,10 @@ import {
   vendorEmailSenderList,
   vendorEmailSenderPolicies,
 } from "@cubby/schemas/vendor-import-fields";
-import { and, arrayOverlaps, eq, or, sql } from "drizzle-orm";
+import { and, arrayOverlaps, or, sql } from "drizzle-orm";
+import { z } from "zod";
 
-import {
-  acceptedOrderPurchasesSql,
-  acceptedOrdersForEmailIdsSql,
-  currentMailSourceSql,
-} from "~/domains/purchase-money/server/repo/accepted-order-read";
+import { currentMailSourceSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { broadcastSender, senderAddress } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -18,23 +15,31 @@ import { textArrayParam } from "~/server/db/helpers/query";
 import { senderAddressSql } from "~/server/db/helpers/sender-address";
 import type { RepositoryQueryTransaction as DrizzleTransaction } from "~/server/db/repository-access.boundary";
 import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
-import {
-  email,
-  purchase,
-  vendor,
-  vendorAccount,
-} from "~/server/db/retained-tables";
+import { vendor } from "~/server/db/retained-tables";
 type Db = Database | DrizzleTransaction;
-const normalizedSender = senderAddressSql(email.sender);
 export const SENDER_EVIDENCE_PREVIEW_LIMIT = 20;
 const SCOPED_EMAIL_INDEX_THRESHOLD = 50;
 
-type SenderEvidencePreviewRow = {
-  emailId: string;
-  purchaseId: string;
-  vendorId: string;
-  vendorName: string;
-};
+const senderEvidencePreviewRowSchema = z.object({
+  emailId: z.string(),
+  purchaseId: z.string(),
+  vendorId: z.string(),
+  vendorName: z.string(),
+});
+
+const senderEvidenceRowSchema = senderEvidencePreviewRowSchema.extend({
+  sender: z.string(),
+});
+
+const senderEvidenceSummaryRowSchema = z.object({
+  sender: z.string(),
+  evidenceCount: z.number(),
+  vendorIds: z.array(z.string()),
+  preview: z.array(senderEvidencePreviewRowSchema),
+});
+
+type SenderEvidencePreviewRow = z.infer<typeof senderEvidencePreviewRowSchema>;
+export type SenderEvidenceRow = z.infer<typeof senderEvidenceRowSchema>;
 
 export type SenderEvidenceSummaryRow = {
   sender: string;
@@ -181,67 +186,150 @@ export function buildSenderAttributions(
   });
 }
 
+const REIMPORT_FILTER_SQL = sql`reimport.channel = ${sql.raw("'assignment'")}
+  AND reimport.field = ${sql.raw("'reimport-purchase'")}
+  AND reimport.kind = ${sql.raw("'set'")}
+  AND reimport.value->>'observationId' IS NOT NULL`;
+
+/**
+ * Materialized CTEs for `distinct_evidence` (each accepted receipt's sender,
+ * Email, live Purchase and Vendor).
+ *
+ * - Small batches (<=50 senders): materialize `scoped_emails` via
+ *   `Email_sender_address_idx`, then probe `SourceOrderObservation_email_idx`
+ *   with `= ANY(ARRAY(SELECT id FROM scoped_emails))` so Postgres never flips
+ *   to scanning every observation and probing `Email` row by row.
+ * - Large/unscoped reads: materialize merged `Entity` rows via
+ *   `Entity_mergedIntoId_idx`, join observations to `Purchase`/`VendorAccount`/
+ *   `Vendor` with hash joins before probing only the observed `Email` PKs
+ *   (avoiding full `Email` and `Entity` seq scans and nested loops).
+ */
+function distinctEvidenceCtesSql(requested?: readonly string[]) {
+  if (requested && requested.length <= SCOPED_EMAIL_INDEX_THRESHOLD) {
+    return sql`
+      scoped_emails AS MATERIALIZED (
+        SELECT e.id, e."ledgerPartyId", e.shortcode, e.checksum, e."orderMailId",
+          ${senderAddressSql(sql`e.sender`)} AS sender
+        FROM "Email" e
+        WHERE ${notDeleted("e")}
+          AND ${senderAddressSql(sql`e.sender`)} = ANY(${textArrayParam(requested)})
+      ),
+      distinct_evidence AS (
+        SELECT DISTINCT se.sender,
+          se.shortcode AS "emailId",
+          p.shortcode AS "purchaseId",
+          v.shortcode AS "vendorId",
+          v.name AS "vendorName"
+        FROM (
+          SELECT observation."emailId", observation."ledgerPartyId", observation.checksum,
+            observation."sourceKind",
+            coalesce(owner."mergedIntoId", observation."purchaseId") AS "boundPurchaseId"
+          FROM "SourceOrderObservation" observation
+          LEFT JOIN "Entity" owner ON owner.id = observation."purchaseId"
+          WHERE observation."emailId" = ANY(ARRAY(SELECT id FROM scoped_emails))
+          UNION ALL
+          SELECT observation."emailId", observation."ledgerPartyId", observation.checksum,
+            observation."sourceKind",
+            coalesce(owner."mergedIntoId", (reimport.value->>'purchaseId')::uuid) AS "boundPurchaseId"
+          FROM "Decision" reimport
+          JOIN "SourceOrderObservation" observation
+            ON observation.id = (reimport.value->>'observationId')::uuid
+          JOIN scoped_emails se_r ON se_r.id = observation."emailId"
+          LEFT JOIN "Entity" owner ON owner.id = (reimport.value->>'purchaseId')::uuid
+          WHERE ${REIMPORT_FILTER_SQL}
+        ) accepted
+        INNER JOIN scoped_emails se
+          ON se.id = accepted."emailId"
+          AND se."ledgerPartyId" = accepted."ledgerPartyId"
+          AND ${currentMailSourceSql(sql`accepted`, sql`se`)}
+        INNER JOIN "Purchase" p
+          ON p.id = accepted."boundPurchaseId" AND ${notDeleted("p")}
+        LEFT JOIN "VendorAccount" va
+          ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
+        INNER JOIN "Vendor" v
+          ON v.id = p."vendorId" AND ${notDeleted("v")}
+        WHERE (va."ledgerPartyId" IS NULL OR va."ledgerPartyId" = se."ledgerPartyId")
+      )`;
+  }
+
+  return sql`
+    merged_entities AS MATERIALIZED (
+      SELECT id, "mergedIntoId" FROM "Entity" WHERE "mergedIntoId" IS NOT NULL
+    ),
+    obs AS MATERIALIZED (
+      SELECT accepted."emailId", accepted."ledgerPartyId", accepted.checksum,
+        accepted."sourceKind",
+        p.shortcode AS "purchaseId",
+        v.shortcode AS "vendorId",
+        v.name AS "vendorName",
+        va."ledgerPartyId" AS "accountPartyId"
+      FROM (
+        SELECT observation."emailId", observation."ledgerPartyId", observation.checksum,
+          observation."sourceKind",
+          coalesce(owner."mergedIntoId", observation."purchaseId") AS "boundPurchaseId"
+        FROM "SourceOrderObservation" observation
+        LEFT JOIN merged_entities owner ON owner.id = observation."purchaseId"
+        WHERE observation."emailId" IS NOT NULL
+        UNION ALL
+        SELECT observation."emailId", observation."ledgerPartyId", observation.checksum,
+          observation."sourceKind",
+          coalesce(owner."mergedIntoId", (reimport.value->>'purchaseId')::uuid) AS "boundPurchaseId"
+        FROM "Decision" reimport
+        JOIN "SourceOrderObservation" observation
+          ON observation.id = (reimport.value->>'observationId')::uuid
+        LEFT JOIN merged_entities owner ON owner.id = (reimport.value->>'purchaseId')::uuid
+        WHERE ${REIMPORT_FILTER_SQL}
+          AND observation."emailId" IS NOT NULL
+      ) accepted
+      INNER JOIN "Purchase" p
+        ON p.id = accepted."boundPurchaseId" AND ${notDeleted("p")}
+      LEFT JOIN "VendorAccount" va
+        ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
+      INNER JOIN "Vendor" v
+        ON v.id = p."vendorId" AND ${notDeleted("v")}
+    ),
+    obs_emails AS MATERIALIZED (
+      SELECT e.id, e."ledgerPartyId", e.shortcode, e.checksum, e."orderMailId",
+        ${senderAddressSql(sql`e.sender`)} AS sender
+      FROM "Email" e
+      WHERE e.id = ANY(ARRAY(SELECT DISTINCT "emailId" FROM obs))
+        AND ${notDeleted("e")}
+        AND ${
+          requested
+            ? sql`${senderAddressSql(sql`e.sender`)} = ANY(${textArrayParam(requested)})`
+            : sql`${senderAddressSql(sql`e.sender`)} IS NOT NULL`
+        }
+    ),
+    distinct_evidence AS (
+      SELECT DISTINCT e.sender,
+        e.shortcode AS "emailId",
+        accepted."purchaseId",
+        accepted."vendorId",
+        accepted."vendorName"
+      FROM obs accepted
+      INNER JOIN obs_emails e
+        ON e.id = accepted."emailId"
+        AND e."ledgerPartyId" = accepted."ledgerPartyId"
+        AND (accepted."accountPartyId" IS NULL OR accepted."accountPartyId" = e."ledgerPartyId")
+        AND ${currentMailSourceSql(sql`accepted`, sql`e`)}
+    )`;
+}
+
 /** Each accepted receipt's sender, Email, live Purchase and Vendor. */
-export function acceptedSenderEvidence(
+export async function acceptedSenderEvidence(
   client: ReturnType<typeof unwrapDb>,
   requested?: readonly string[],
-) {
-  // For small batches (e.g. a single email or SERIALIZABLE page), scope
-  // SourceOrderObservation through `Email_sender_address_idx` ->
-  // `SourceOrderObservation_email_idx`. For large address sets (>50), scanning
-  // SourceOrderObservation directly avoids probing thousands of unrelated
-  // Email rows for every sender.
-  const acceptedSource =
-    requested && requested.length <= SCOPED_EMAIL_INDEX_THRESHOLD
-      ? acceptedOrdersForEmailIdsSql(
-          sql`SELECT e.id FROM "Email" e WHERE ${notDeleted("e")} AND ${senderAddressSql(sql`e.sender`)} = ANY(${textArrayParam(requested)})`,
-        )
-      : acceptedOrderPurchasesSql;
-  return client
-    .selectDistinct({
-      sender: sql<string>`${normalizedSender}`.as("sender"),
-      emailId: sql<string>`${email.shortcode}`.as("emailId"),
-      purchaseId: sql<string>`${purchase.shortcode}`.as("purchaseId"),
-      vendorId: sql<string>`${vendor.shortcode}`.as("vendorId"),
-      vendorName: sql<string>`${vendor.name}`.as("vendorName"),
-    })
-    .from(sql`${acceptedSource} accepted`)
-    .innerJoin(
-      email,
-      and(
-        sql`${email.id} = accepted."emailId"`,
-        sql`${email.ledgerPartyId} = accepted."ledgerPartyId"`,
-        currentMailSourceSql(sql`accepted`, sql`${email}`),
-        notDeleted(email),
-      ),
-    )
-    .innerJoin(
-      purchase,
-      and(
-        sql`${purchase.id} = accepted."boundPurchaseId"`,
-        notDeleted(purchase),
-      ),
-    )
-    .leftJoin(
-      vendorAccount,
-      and(
-        eq(vendorAccount.id, purchase.vendorAccountId),
-        notDeleted(vendorAccount),
-      ),
-    )
-    .innerJoin(
-      vendor,
-      and(eq(vendor.id, purchase.vendorId), notDeleted(vendor)),
-    )
-    .where(
-      and(
-        sql`accepted."emailId" IS NOT NULL`,
-        sql`(${vendorAccount.ledgerPartyId} IS NULL OR ${vendorAccount.ledgerPartyId} = ${email.ledgerPartyId})`,
-        requested
-          ? sql`${normalizedSender} = ANY(${textArrayParam(requested)})`
-          : sql`${normalizedSender} IS NOT NULL`,
-      ),
-    );
+): Promise<SenderEvidenceRow[]> {
+  if (requested && requested.length === 0) return [];
+  const rows = await client.execute(
+    sql`
+      WITH ${distinctEvidenceCtesSql(requested)}
+      SELECT sender, "emailId", "purchaseId", "vendorId", "vendorName"
+      FROM distinct_evidence
+    `,
+    "objects",
+  );
+  return z.array(senderEvidenceRowSchema).parse(rows);
 }
 
 /** Whole accepted-source population establishes conflicts; only the evidence preview is capped. */
@@ -279,49 +367,41 @@ export async function readSenderAttributions(
           : undefined,
       ),
     );
-  const distinctEvidence = client
-    .$with("distinct_evidence")
-    .as(acceptedSenderEvidence(client, requested));
   // Reduce in SQL to one row per sender: full distinct vendor set for conflict
   // detection, exact distinct evidence count, and a capped deterministic
   // preview. The window sort key matches the 5-column DISTINCT key so Postgres
   // can satisfy DISTINCT, row_number(), and GROUP BY without extra passes.
-  const numberedEvidence = client.$with("numbered_evidence").as(
-    client
-      .select({
-        sender: distinctEvidence.sender,
-        emailId: distinctEvidence.emailId,
-        purchaseId: distinctEvidence.purchaseId,
-        vendorId: distinctEvidence.vendorId,
-        vendorName: distinctEvidence.vendorName,
-        rn: sql<number>`row_number() OVER (PARTITION BY ${distinctEvidence.sender} ORDER BY ${distinctEvidence.emailId}, ${distinctEvidence.purchaseId}, ${distinctEvidence.vendorId}, ${distinctEvidence.vendorName})`.as(
-          "rn",
-        ),
-      })
-      .from(distinctEvidence),
+  const rows = await client.execute(
+    sql`
+      WITH ${distinctEvidenceCtesSql(requested)},
+      numbered_evidence AS (
+        SELECT sender, "emailId", "purchaseId", "vendorId", "vendorName",
+          row_number() OVER (
+            PARTITION BY sender
+            ORDER BY "emailId", "purchaseId", "vendorId", "vendorName"
+          ) AS rn
+        FROM distinct_evidence
+      )
+      SELECT sender,
+        count(*)::int AS "evidenceCount",
+        array_agg(DISTINCT "vendorId") AS "vendorIds",
+        coalesce(
+          jsonb_agg(
+            jsonb_build_object(
+              'emailId', "emailId",
+              'purchaseId', "purchaseId",
+              'vendorId', "vendorId",
+              'vendorName', "vendorName"
+            )
+            ORDER BY rn
+          ) FILTER (WHERE rn <= ${sql.raw(String(SENDER_EVIDENCE_PREVIEW_LIMIT))}),
+          '[]'::jsonb
+        ) AS preview
+      FROM numbered_evidence
+      GROUP BY sender
+    `,
+    "objects",
   );
-  const evidence = await client
-    .with(distinctEvidence, numberedEvidence)
-    .select({
-      sender: numberedEvidence.sender,
-      evidenceCount: sql<number>`count(*)::int`,
-      vendorIds: sql<
-        string[]
-      >`array_agg(DISTINCT ${numberedEvidence.vendorId})`,
-      preview: sql<SenderEvidencePreviewRow[]>`coalesce(
-        jsonb_agg(
-          jsonb_build_object(
-            'emailId', ${numberedEvidence.emailId},
-            'purchaseId', ${numberedEvidence.purchaseId},
-            'vendorId', ${numberedEvidence.vendorId},
-            'vendorName', ${numberedEvidence.vendorName}
-          )
-          ORDER BY ${numberedEvidence.rn}
-        ) FILTER (WHERE ${numberedEvidence.rn} <= ${sql.raw(String(SENDER_EVIDENCE_PREVIEW_LIMIT))}),
-        '[]'::jsonb
-      )`,
-    })
-    .from(numberedEvidence)
-    .groupBy(numberedEvidence.sender);
+  const evidence = z.array(senderEvidenceSummaryRowSchema).parse(rows);
   return buildSenderAttributions(vendors, evidence, requested);
 }

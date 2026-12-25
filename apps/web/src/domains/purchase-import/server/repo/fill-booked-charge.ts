@@ -51,9 +51,10 @@ import {
   loadCarriedChoices,
   openGroupedDuplicateSettlementReview,
 } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
+import { readSenderAttributions } from "~/domains/purchase-money/server/repo/sender-attribution-read";
 import {
   mailProofVendor,
-  senderProofVendor,
+  senderProofVendors,
 } from "~/domains/purchase-money/server/repo/sender-vendors";
 import type { SettleOrderOutcome } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
@@ -63,6 +64,7 @@ import {
 } from "~/domains/retailer-capture/server/policy/printed-order";
 import { releaseHold } from "~/domains/retailer-capture/server/repo/held-receipts";
 import { repairWritesEnabled } from "~/domains/retailer-capture/server/repo/itemization-switch";
+import { senderAddress } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -170,10 +172,15 @@ export async function chargesToOffer(
   unpriced: UnpricedCharge | null,
 ): Promise<PurchaseId[]> {
   if (!found.receivedAt) return [];
-  // An address alone proves most Vendors; only a contested one needs the text.
+  // An address alone proves most Vendors; only a disputed one needs the text.
+  const address = senderAddress(found.sender);
+  if (!address) return [];
+  const known = await readSenderAttributions(tx, [address]);
   let mail: RetainedMail | undefined;
-  let vendorId = (await senderProofVendor(tx, found.sender))?.vendor.id;
-  if (!vendorId) {
+  let vendorId = (await senderProofVendors(tx, [address], known)).get(
+    address,
+  )?.id;
+  if (!vendorId && known[0]?.state === "disputed") {
     mail = await readOriginal();
     vendorId = (await mailProofVendor(tx, mail))?.vendor.id;
   }

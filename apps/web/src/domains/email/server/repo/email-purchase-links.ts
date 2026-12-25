@@ -449,40 +449,34 @@ const scopedPurchasesSql = (
     ? sql`p.id = ANY(${uuidArrayParam(scope.purchaseIds)})`
     : sql`p."vendorId" = ${scope.vendorId}::uuid`;
 
-/** Membership sets probe the relational `EmailPurchaseLink` index with live owner/deletion checks. */
+/** Correlated existence check probing `EmailPurchaseLink_email_kind_idx` for the outer `"Email"`. */
 function matchingRelationshipEmails(
   scope: EmailPurchaseScope | null,
   kinds: readonly string[] = [],
 ): SQL {
-  const liveOwner = sql`LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted(liveAccount)}
-    JOIN "Email" owner_mail ON owner_mail.id = epl."emailId"
-      AND ${purchaseOwnerMatchesPartySql({
-        purchaserOverrideId: sql`p."purchaserOverrideId"`,
-        accountPartyId: sql`account."ledgerPartyId"`,
-        partyId: sql`owner_mail."ledgerPartyId"`,
-      })}`;
   const kindFilter = kinds.length
     ? sql`AND epl.kind = ANY(${textArrayParam(kinds)})`
     : sql``;
-  if (scope) {
-    return sql`"Email".id IN (
-      SELECT epl."emailId"
-      FROM "Purchase" p
-      JOIN "EmailPurchaseLink" epl ON epl."purchaseId" = p.id ${kindFilter}
-      ${liveOwner}
-      WHERE ${notDeleted(livePurchase)} AND ${
+  const scopeFilter = scope
+    ? sql`AND ${
         scope.kind === "purchase"
           ? sql`p.id = ${scope.purchaseId}::uuid`
           : scopedPurchasesSql(scope)
-      }
-    )`;
-  }
-  return sql`"Email".id IN (
-    SELECT epl."emailId"
+      }`
+    : sql``;
+  return sql`EXISTS (
+    SELECT 1
     FROM "EmailPurchaseLink" epl
-    JOIN "Purchase" p ON p.id = epl."purchaseId" AND ${notDeleted(livePurchase)}
-    ${liveOwner}
-    WHERE true ${kindFilter}
+    JOIN "Purchase" p ON p.id = epl."purchaseId" AND ${notDeleted("p")}
+    LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
+    WHERE epl."emailId" = "Email".id
+      ${kindFilter}
+      ${scopeFilter}
+      AND ${purchaseOwnerMatchesPartySql({
+        purchaserOverrideId: sql`p."purchaserOverrideId"`,
+        accountPartyId: sql`account."ledgerPartyId"`,
+        partyId: sql`"Email"."ledgerPartyId"`,
+      })}
   )`;
 }
 
@@ -495,6 +489,61 @@ const senderProofSql = (
 
 /** A missing reconciliation is not a successful no-match result. */
 const emailRelationshipResultExistsSql = sql`"Email"."projectionComputedAt" IS NOT NULL`;
+
+/**
+ * Selective WHERE predicate equivalent to `emailInScopeSql(scope) IS TRUE`.
+ * Drives from the scoped Purchase/Vendor/OrderMail side into `"Email"` via
+ * `ANY(ARRAY(...))` so scoped lists and counts avoid scanning `"Email"`.
+ */
+export const emailInScopeFilterSql = (scope: EmailPurchaseScope): SQL => {
+  const scopedLinkedEmails = (ownerFilter: SQL = sql``) => sql`
+    SELECT epl."emailId"
+    FROM "Purchase" p
+    JOIN "EmailPurchaseLink" epl ON epl."purchaseId" = p.id
+    LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted(liveAccount)}
+    JOIN "Email" owner_mail ON owner_mail.id = epl."emailId"
+      ${ownerFilter}
+      AND ${purchaseOwnerMatchesPartySql({
+        purchaserOverrideId: sql`p."purchaserOverrideId"`,
+        accountPartyId: sql`account."ledgerPartyId"`,
+        partyId: sql`owner_mail."ledgerPartyId"`,
+      })}
+    WHERE ${notDeleted(livePurchase)} AND ${
+      scope.kind === "purchase"
+        ? sql`p.id = ${scope.purchaseId}::uuid`
+        : scopedPurchasesSql(scope)
+    }`;
+
+  switch (scope.kind) {
+    case "purchase":
+      return sql`"Email".id = ANY(ARRAY(${scopedLinkedEmails()}))`;
+    case "vendor":
+      return sql`"Email".id = ANY(ARRAY(
+        ${scopedLinkedEmails()}
+        UNION
+        SELECT sender_mail.id
+        FROM "OrderMail" original
+        JOIN "Email" sender_mail ON sender_mail."orderMailId" = original.id
+          AND sender_mail."ledgerPartyId" = original."ledgerPartyId"
+        WHERE original."vendorId" = ${scope.vendorId}::uuid
+      ))`;
+    case "vendorAccount":
+      return sql`("Email"."ledgerPartyId" = ${scope.ownerId}::uuid AND "Email".id = ANY(ARRAY(
+        ${scopedLinkedEmails(sql`AND owner_mail."ledgerPartyId" = ${scope.ownerId}::uuid`)}
+        UNION
+        SELECT sender_mail.id
+        FROM "OrderMail" original
+        JOIN "Email" sender_mail ON sender_mail."orderMailId" = original.id
+          AND sender_mail."ledgerPartyId" = original."ledgerPartyId"
+        WHERE original."vendorId" = ${scope.vendorId}::uuid
+          AND original."ledgerPartyId" = ${scope.ownerId}::uuid
+      )))`;
+    case "purchases":
+      return scope.excludeEmailId === null
+        ? sql`"Email".id = ANY(ARRAY(${scopedLinkedEmails()}))`
+        : sql`("Email".id <> ${scope.excludeEmailId}::uuid AND "Email".id = ANY(ARRAY(${scopedLinkedEmails()})))`;
+  }
+};
 
 export const emailInScopeSql = (scope: EmailPurchaseScope): SQL => {
   const matches = matchingRelationshipEmails(scope);
