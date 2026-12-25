@@ -94,7 +94,10 @@ import {
 import { POSTING_WINDOW_DAYS } from "~/domains/financial-transaction/server/policy/settlement-window";
 import { matchStatementAccount } from "~/domains/financial-transaction/server/policy/statement-account";
 import { repointTransactionAllocations } from "~/domains/financial-transaction/server/repo/financial-transaction-allocations";
-import { transactionKindChangeViolation } from "~/domains/financial-transaction/server/repo/transaction-kind-guard";
+import {
+  syncBankEventKindDecision,
+  transactionKindChangeViolation,
+} from "~/domains/financial-transaction/server/repo/transaction-kind-guard";
 import { snapForeignPurchasesFxAfterCommit } from "~/domains/fx/server/repo/fx-snap";
 import { isTransferPairKind } from "~/domains/ledger-transfer/server/policy/transfer-kind";
 import { matchTransferPair } from "~/domains/ledger-transfer/server/repo/match-transfer-pair";
@@ -213,6 +216,11 @@ export type ReconcileBankTransactionOptions = {
    * on an amount mismatch inside refresh.
    */
   allowAmountMismatchRefresh?: boolean;
+  /**
+   * Planned replacement amount in minor units when the caller's decision also
+   * updates the transaction's amount in the same transaction.
+   */
+  plannedAmountMinor?: bigint;
   /**
    * The live account roster from {@link loadLiveEnrichedAccounts}, loaded once
    * by a caller that reconciles many rows in one money-locked transaction.
@@ -1459,10 +1467,12 @@ async function refreshAcceptedBankTransaction(
   const pageCache = options?.pageCache;
   const q = repositoryQueries(tx);
   const nextAccountId = parseEntityId("financialAccount", resolvedAccount.id);
+  const effectiveKindAmount = options?.plannedAmountMinor ?? acceptedTx.amount;
   const refresh = planAcceptedTransactionRefresh({
     acceptedTx,
     record,
     effectiveAmount,
+    effectiveKindAmount,
     observationDescription,
     dateKind,
     decisions,
@@ -1474,35 +1484,27 @@ async function refreshAcceptedBankTransaction(
       reason: "amount_mismatch",
     };
   }
-  if (
+  const effectiveAccountId =
     acceptedTx.ledgerTransferId !== null &&
     nextAccountId !== acceptedTx.accountId
-  ) {
-    return {
-      kind: "needs_review",
-      sourceRecordId: record.id,
-      reason: "transfer_account_mismatch",
-    };
-  }
-  if (!(refresh.amountMismatch && options?.allowAmountMismatchRefresh)) {
-    const kindViolation = refresh.kindSignConflict
-      ? { id: acceptedTx.id, message: "sign_conflict" }
-      : refresh.patchValues.kind !== acceptedTx.kind
-        ? await transactionKindChangeViolation(tx, [
-            { id: acceptedTx.id, nextKind: refresh.patchValues.kind },
-          ])
-        : null;
-    if (kindViolation) {
-      return {
-        kind: "needs_review",
-        sourceRecordId: record.id,
-        reason: "kind_change_blocked",
-      };
-    }
-  }
+      ? acceptedTx.accountId
+      : nextAccountId;
+  const kindBlocked =
+    refresh.kindSignConflict ||
+    (refresh.patchValues.kind !== acceptedTx.kind &&
+      (await transactionKindChangeViolation(tx, [
+        {
+          id: acceptedTx.id,
+          nextKind: refresh.patchValues.kind,
+          nextAmountMinor: effectiveKindAmount,
+        },
+      ])) !== null);
   const patchValues = {
-    accountId: nextAccountId,
+    accountId: effectiveAccountId,
     ...refresh.patchValues,
+    ...(kindBlocked
+      ? { kind: acceptedTx.kind, proofTier: acceptedTx.proofTier }
+      : {}),
   };
   const changes = computeChanges(acceptedTx, patchValues, [
     "accountId",
@@ -1537,7 +1539,7 @@ async function refreshAcceptedBankTransaction(
   await dismissOpenNeedsYou(tx, record.id, pageCache);
   await runDownstreamConvergence(
     tx,
-    { id: acceptedTx.id, kind: refresh.patchValues.kind },
+    { id: acceptedTx.id, kind: patchValues.kind },
     actor,
     skipDownstream,
   );
@@ -3684,6 +3686,75 @@ async function inspectBankRecord(
 }
 
 /**
+ * Computes the effective booked amount in minor units for a statement record
+ * using the same account resolution and loan movement rules as
+ * `reconcileBankTransaction`, falling back to raw `record.amount` when the
+ * account is unmapped.
+ */
+export async function resolveStatementEffectiveAmountMinor(
+  tx: Database,
+  sourceRecordId: SourceTransactionRecordId,
+): Promise<bigint | null> {
+  const record = await readSourceRecord(tx, sourceRecordId, undefined);
+  if (!record) return null;
+  const owner =
+    record.id === record.eventId
+      ? record
+      : await readSourceRecord(tx, record.eventId, undefined);
+  if (!owner) return record.amount;
+  const decisionSubjects = [
+    `bank:${owner.id}`,
+    `sourceTransactionRecord:${owner.id}`,
+    ...(record.id !== owner.id ? [`sourceTransactionRecord:${record.id}`] : []),
+    ...(owner.acceptedTransactionId
+      ? [`financialTransaction:${owner.acceptedTransactionId}`]
+      : []),
+  ];
+  const [decisions, accounts] = await Promise.all([
+    readDecisions(tx, decisionSubjects, undefined),
+    loadLiveEnrichedAccounts(tx),
+  ]);
+  const [acceptedTx] = owner.acceptedTransactionId
+    ? await repositoryQueries(tx)
+        .select({ accountId: financialTransaction.accountId })
+        .from(financialTransaction)
+        .where(eq(financialTransaction.id, owner.acceptedTransactionId))
+        .limit(1)
+    : [];
+  const row = buildStatementRow(record);
+  const accountResolution = resolveBankAccountWithDecisions({
+    decisions,
+    existingTransactionAccountId: acceptedTx?.accountId ?? null,
+    ownerAccountId: owner.accountId,
+    statementRow: row,
+    accounts,
+  });
+  if (accountResolution.kind === "unmapped") return record.amount;
+  const eventObservations = await readEventObservations(
+    tx,
+    owner.id,
+    undefined,
+  );
+  const movement = statementEffectiveMovement({
+    providerAmountMinor: record.providerAmount,
+    description: resolveRawDescription(record),
+    merchant: record.merchant,
+    sourceCategory: record.sourceCategory,
+    loan: statementLoanInput(
+      {
+        source: record.source,
+        account: record.accountDescriptor,
+        providerAccountId: row.providerAccountId,
+      },
+      accountResolution.account,
+      accounts,
+      eventObservations,
+    ),
+  });
+  return movement.effectiveAmountMinor;
+}
+
+/**
  * Direct transactional replacement for `bankEvent` reconciler (ADR 0036).
  *
  * Serialized under `withMoneyLock`:
@@ -3936,7 +4007,16 @@ export async function mergeTwinFinancialTransactions(
       .update(sourceTransactionRecord)
       .set({ acceptedTransactionId: keepEntityId, updatedAt: now })
       .where(eq(sourceTransactionRecord.acceptedTransactionId, loserEntityId))
-      .returning({ id: sourceTransactionRecord.id });
+      .returning({
+        id: sourceTransactionRecord.id,
+        eventId: sourceTransactionRecord.eventId,
+      });
+    await syncBankEventKindDecision(
+      tx,
+      movedSources.map((source) => source.eventId),
+      keeper.kind,
+      actor,
+    );
 
     // 4. Carry forward settlement evidence and fill missing keeper metadata.
     const { enrichedKeeper: statementEvidence, promotedToPosted } =

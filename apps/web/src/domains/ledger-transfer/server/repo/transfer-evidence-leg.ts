@@ -30,8 +30,11 @@ type TransferEvidenceLeg = Pick<
   allocationCount: number;
 };
 
-export const transferEvidenceStatuses: readonly TransferEvidenceLeg["status"][] =
-  ["observed", "pending", "posted"];
+const transferEvidenceStatuses: readonly TransferEvidenceLeg["status"][] = [
+  "observed",
+  "pending",
+  "posted",
+];
 
 /** Why a leg cannot evidence a transfer, as a clause after its shortcode. */
 export const transferEvidenceLegProblem = (

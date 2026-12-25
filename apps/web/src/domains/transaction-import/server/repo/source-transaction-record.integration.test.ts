@@ -21,6 +21,7 @@ import { describe, expect, it } from "vite-plus/test";
 import type { z } from "zod";
 
 import { createPostgresPool } from "#web/tooling/db/postgres-pool.ts";
+import { resolveSourceIdentity } from "~/domains/transaction-import/server/repo/source-identity-resolution";
 import {
   sourceObservations,
   sourceObservationsForPage,
@@ -2225,5 +2226,93 @@ describe("statement row ledger", () => {
         version: 2,
       });
     }
+  });
+
+  it("refuses accept_existing and rolls back when attaching to an inactive (void) transaction", async () => {
+    const account = await createRepoEntity(ctx, "financialAccount", {
+      name: "Synthetic Void Attach Card",
+      identity: { kind: "credit_card", network: "visa" },
+      sourceAliases: [
+        {
+          source: "monarch",
+          alias: "Synthetic Void Attach Card",
+          externalAccountId: "syn-void-attach-acct",
+        },
+      ],
+    });
+    const voidTarget = await createRepoEntity(ctx, "financialTransaction", {
+      accountId: account.output.id,
+      kind: "purchase",
+      status: "void",
+      transactionDate: "2026-05-04",
+      amount: 128.5,
+      sourceRefs: [],
+    });
+    await record(
+      [
+        providerRow({
+          providerTransactionId: "syn-void-attach-1",
+          accountDescriptor: "Synthetic Void Attach Card",
+          providerAccountId: "syn-void-attach-acct",
+          providerAmount: -128.5,
+          providerData: {
+            transaction: {
+              id: "syn-void-attach-1",
+              account_id: "syn-void-attach-acct",
+            },
+            account: { id: "syn-void-attach-acct" },
+          },
+        }),
+      ],
+      { fingerprint: "syn-void-attach-import" },
+    );
+    const [obs] = (await listSourceTransactionRecords(ctx.db, {})).data.filter(
+      (row) => row.providerTransactionId === "syn-void-attach-1",
+    );
+    if (!obs) throw new Error("Synthetic observation missing");
+    const [ownerRow] = await getDb(ctx.db)
+      .select({
+        id: sourceTransactionRecord.id,
+        version: sourceTransactionRecord.version,
+      })
+      .from(sourceTransactionRecord)
+      .where(eq(sourceTransactionRecord.shortcode, obs.chargeKey));
+
+    const [obsDb] = await getDb(ctx.db)
+      .select({ id: sourceTransactionRecord.id })
+      .from(sourceTransactionRecord)
+      .where(eq(sourceTransactionRecord.shortcode, obs.id));
+    await expect(
+      withTransaction(ctx.db, (tx) =>
+        resolveSourceIdentity(
+          tx,
+          obsDb!.id,
+          {
+            decision: "accept_existing",
+            expectedDisposition: "open",
+            expectedFactFingerprint: obs.factFingerprint,
+            expectedOccurrenceVersion: ownerRow!.version,
+            expectedAcceptedTransactionId: null,
+            historicalTransactionIds: [],
+            accountId: account.output.id,
+            transactionId: voidTarget.output.id,
+            note: "Synthetic void attach test",
+            judgment: { disposition: "open" },
+          },
+          ctx.actor,
+        ),
+      ),
+    ).rejects.toMatchObject({
+      reason: "CONSTRAINT_VIOLATION",
+      message: expect.stringMatching(/must be live and match/i),
+    });
+
+    const [ownerAfter] = await getDb(ctx.db)
+      .select({
+        acceptedTransactionId: sourceTransactionRecord.acceptedTransactionId,
+      })
+      .from(sourceTransactionRecord)
+      .where(eq(sourceTransactionRecord.id, ownerRow!.id));
+    expect(ownerAfter?.acceptedTransactionId).toBeNull();
   });
 });

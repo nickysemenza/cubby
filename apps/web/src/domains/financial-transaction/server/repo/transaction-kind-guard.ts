@@ -1,3 +1,4 @@
+import type { ActorContext } from "@cubby/schemas/context";
 import {
   financialTransactionSettlementViolation,
   type FinancialTransactionKind,
@@ -5,7 +6,7 @@ import {
 import { purchaseSettlementKinds } from "@cubby/schemas/financial-transaction-fields";
 import type { FinancialTransactionId } from "@cubby/schemas/identifiers";
 import { minorToMoney } from "@cubby/schemas/values/money";
-import { and, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 
 import { allocationSetViolation } from "~/domains/financial-transaction/server/policy/allocation-set";
 import type { Database } from "~/server/db";
@@ -17,6 +18,7 @@ import {
   financialTransaction,
   financialTransactionAllocation,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { createAppError } from "~/server/errors/app-error";
 
 export type TransactionKindChangeCheck = {
@@ -181,5 +183,78 @@ export async function assertTransactionKindChangeAllowed(
   const violation = await transactionKindChangeViolation(tx, checks);
   if (violation) {
     throw createAppError("CONSTRAINT_VIOLATION", violation.message);
+  }
+}
+
+/**
+ * Keeps each statement event's `assignment:kind` slot aligned with the
+ * surviving transaction's kind after an attach or merge, so an older
+ * conflicting decision cannot resurface on a later replay. Writes a strictly
+ * later timestamp so `ORDER BY at DESC, id DESC` never ties with rows inserted
+ * earlier in the same transaction.
+ */
+export async function syncBankEventKindDecision(
+  tx: Database,
+  eventIds: readonly string[],
+  survivingKind: FinancialTransactionKind,
+  actor: ActorContext,
+): Promise<void> {
+  const subjects = [...new Set(eventIds)].map((eventId) => `bank:${eventId}`);
+  if (subjects.length === 0) return;
+  const q = repositoryQueries(tx);
+  const existing = await q
+    .select({
+      subject: decision.subject,
+      kind: decision.kind,
+      value: decision.value,
+      at: decision.at,
+    })
+    .from(decision)
+    .where(
+      and(
+        inArray(decision.subject, subjects),
+        eq(decision.channel, "assignment"),
+        eq(decision.slot, "kind"),
+      ),
+    )
+    .orderBy(desc(decision.at), desc(decision.id));
+
+  const latestBySubject = new Map<string, (typeof existing)[number]>();
+  for (const row of existing) {
+    if (!latestBySubject.has(row.subject))
+      latestBySubject.set(row.subject, row);
+  }
+
+  const actorKind =
+    actor.channel === "system" || actor.runId
+      ? ("system" as const)
+      : actor.agentId
+        ? ("agent" as const)
+        : ("member" as const);
+  const actorId = actor.agentId ?? actor.userId;
+  const nowMs = Date.now();
+  const inserts: (typeof decision.$inferInsert)[] = [];
+
+  for (const subject of subjects) {
+    const latest = latestBySubject.get(subject);
+    if (!latest || latest.kind !== "set" || latest.value === survivingKind) {
+      continue;
+    }
+    inserts.push({
+      channel: "assignment",
+      subject,
+      slot: "kind",
+      field: "kind",
+      kind: "set",
+      value: survivingKind,
+      other: null,
+      actorKind,
+      actorId,
+      at: new Date(Math.max(nowMs, latest.at.getTime() + 1)),
+    });
+  }
+
+  if (inserts.length > 0) {
+    await q.insert(decision).values(inserts);
   }
 }

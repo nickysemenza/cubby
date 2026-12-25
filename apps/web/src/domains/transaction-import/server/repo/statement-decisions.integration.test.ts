@@ -7,6 +7,8 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { createBankTransactions } from "~/domains/financial-transaction/server/repo/bank-mutations";
+import { updateFinancialTransactions } from "~/domains/financial-transaction/server/repo/financial-transaction";
+import { mergeFinancialTransactionsCore } from "~/domains/financial-transaction/server/repo/merge-financial-transactions";
 import { reconcileBankTransaction } from "~/domains/financial-transaction/server/repo/reconcile-bank-transaction";
 import { createLedgerTransfer } from "~/domains/ledger-transfer/server/repo/ledger-transfer";
 import { reconcilePurchaseOrder } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
@@ -2119,41 +2121,23 @@ describe("finance.apply (decideStatement) explicit booking.purchaseId & booking 
       postedObs!.id,
       { actor: ctx.actor },
     );
-    expect(directRefresh).toEqual({
-      kind: "needs_review",
-      sourceRecordId: postedObs!.id,
-      reason: "kind_change_blocked",
+    expect(directRefresh).toMatchObject({
+      kind: "updated",
+      changed: true,
     });
 
-    const historyRes = await acceptStatementHistory(ctx.db, ctx.actor, {
-      accounts: "all",
-    });
-    expect(historyRes.skipped.kind_change_blocked).toBe(1);
-
-    const decisionRes = await decideStatement(
-      ctx.db,
-      ctx.actor,
-      statementDecisionInput.parse({
-        observationId: postedObs!.shortcode,
-        accountId: cardA.output.id,
-        application: { action: "book" },
-      }),
-    );
-    expect(decisionRes.status).toBe("waiting");
-    expect(decisionRes.gaps[0]).toMatch(/Purchase allocations/i);
-
-    const [txStillUnchanged] = await q
+    const [txPromotedKeepingKind] = await q
       .select()
       .from(financialTransaction)
       .where(eq(financialTransaction.shortcode, accepted.transactionId!));
-    expect(txStillUnchanged).toMatchObject({
+    expect(txPromotedKeepingKind).toMatchObject({
       kind: "purchase",
-      status: "pending",
+      status: "posted",
+      postedDate: "2026-10-03",
     });
 
-    // 2. Transfer-linked pending leg: changing accountId via decision returns
-    // transfer_account_mismatch without modifying the leg, while a same-account replay
-    // promotes pending -> posted safely.
+    // 2. Transfer-linked pending leg: a conflicting accountId decision keeps the
+    // leg's current account while still promoting pending -> posted safely.
     const checkingA = await createRepoEntity(ctx, "financialAccount", {
       name: "Synthetic Checking Transfer A",
       ledgerPartyId: memberA.output.id,
@@ -2232,7 +2216,7 @@ describe("finance.apply (decideStatement) explicit booking.purchaseId & booking 
       observedAt: "2026-10-07T10:00:00.000Z",
     });
 
-    // Point accountId decision at checkingB -> blocked as transfer_account_mismatch.
+    // Point accountId decision at checkingB -> replay keeps checkingA and still promotes to posted.
     await q.insert(decision).values({
       channel: "assignment",
       subject: `bank:${transferPending!.eventId}`,
@@ -2240,37 +2224,6 @@ describe("finance.apply (decideStatement) explicit booking.purchaseId & booking 
       field: "accountId",
       kind: "set",
       value: checkingB.output.id,
-      other: null,
-      actorKind: "member",
-      actorId: ctx.actor.userId,
-    });
-    const accountMismatch = await reconcileBankTransaction(
-      ctx.db,
-      transferPosted!.id,
-      { actor: ctx.actor },
-    );
-    expect(accountMismatch).toEqual({
-      kind: "needs_review",
-      sourceRecordId: transferPosted!.id,
-      reason: "transfer_account_mismatch",
-    });
-    const [xferUnchanged] = await q
-      .select()
-      .from(financialTransaction)
-      .where(eq(financialTransaction.shortcode, transferBooked.transactionId!));
-    expect(xferUnchanged).toMatchObject({
-      accountId: checkingA.entityId,
-      status: "pending",
-    });
-
-    // Restoring accountId decision back to checkingA lets status promotion succeed safely.
-    await q.insert(decision).values({
-      channel: "assignment",
-      subject: `bank:${transferPending!.eventId}`,
-      slot: "accountId",
-      field: "accountId",
-      kind: "set",
-      value: checkingA.output.id,
       other: null,
       actorKind: "member",
       actorId: ctx.actor.userId,
@@ -2294,8 +2247,8 @@ describe("finance.apply (decideStatement) explicit booking.purchaseId & booking 
       postedDate: "2026-10-07",
     });
 
-    // 3. createBankTransactions attaching to an existing transaction clears the pre-reconcile
-    // kind slot when the existing row has a different kind so future replays promote safely.
+    // 3. createBankTransactions attaching to an existing transaction syncs bank:<event>'s
+    // kind slot to the surviving transaction's kind even when an older conflicting decision existed (I1).
     const existingPur = await createRepoEntity(ctx, "purchase", {
       vendorId: vendorRow.output.id,
       date: "2026-10-10",
@@ -2335,13 +2288,24 @@ describe("finance.apply (decideStatement) explicit booking.purchaseId & booking 
       dateKind: "posted",
       observedAt: "2026-10-10T10:00:00.000Z",
     });
+    await q.insert(decision).values({
+      channel: "assignment",
+      subject: `bank:${attachObsPending!.eventId}`,
+      slot: "kind",
+      field: "kind",
+      kind: "set",
+      value: "account_transfer",
+      other: null,
+      actorKind: "member",
+      actorId: ctx.actor.userId,
+    });
     const [attachedViaCbt] = await createBankTransactions(
       ctx.db,
       [
         {
           accountId: cardB.entityId,
           data: {
-            kind: "account_transfer",
+            kind: "fee",
             proofTier: "proven",
             status: "pending",
             amount: 55,
@@ -2471,7 +2435,8 @@ describe("finance.apply (decideStatement) explicit booking.purchaseId & booking 
         .where(eq(decision.subject, `bank:${diffAmountObs!.eventId}`)),
     ).toHaveLength(0);
 
-    // 2. fields: ["status"] that would promote pending -> posted on a transfer leg refuses atomically.
+    // 2. fields: ["status"] on a pending transfer leg (same amount and account) SUCCEEDS
+    // and promotes pending -> posted (A4).
     const postedStatusObs = await recordMonarchRow({
       fingerprint: "syn-ev-posted-status",
       providerTransactionId: "mon-ev-posted-status",
@@ -2483,35 +2448,29 @@ describe("finance.apply (decideStatement) explicit booking.purchaseId & booking 
       rawDescription: "SYN TRANSFER LEG POSTED",
       providerStatus: "posted",
     });
-    await expect(
-      decideStatement(
-        ctx.db,
-        ctx.actor,
-        statementDecisionInput.parse({
-          observationId: postedStatusObs!.shortcode,
-          accountId: transferChecking.output.id,
-          application: {
-            action: "attach",
-            transactionId: transferLeg.output.id,
-            fields: ["status"],
-          },
-        }),
-      ),
-    ).rejects.toMatchObject({
-      reason: "CONSTRAINT_VIOLATION",
-      message: expect.stringMatching(/ledger-transfer evidence/i),
+    const promotedAttach = await decideStatement(
+      ctx.db,
+      ctx.actor,
+      statementDecisionInput.parse({
+        observationId: postedStatusObs!.shortcode,
+        accountId: transferChecking.output.id,
+        application: {
+          action: "attach",
+          transactionId: transferLeg.output.id,
+          fields: ["status"],
+        },
+      }),
+    );
+    expect(promotedAttach).toMatchObject({
+      status: "applied",
+      transactionId: transferLeg.output.id,
+      gaps: [],
     });
-    const [legAfterStatusRefusal] = await q
+    const [legAfterStatusPromote] = await q
       .select()
       .from(financialTransaction)
       .where(eq(financialTransaction.id, transferLeg.entityId));
-    expect(legAfterStatusRefusal?.status).toBe("pending");
-    expect(
-      await q
-        .select()
-        .from(decision)
-        .where(eq(decision.subject, `bank:${postedStatusObs!.eventId}`)),
-    ).toHaveLength(0);
+    expect(legAfterStatusPromote?.status).toBe("posted");
 
     // 3. No-op fields: ["amount", "status"] (same amount, same status) on the transfer leg SUCCEEDS.
     const sameObs = await recordMonarchRow({
@@ -2523,7 +2482,7 @@ describe("finance.apply (decideStatement) explicit booking.purchaseId & booking 
       providerAmount: -100,
       merchant: "Synthetic Transfer Leg",
       rawDescription: "SYN TRANSFER LEG SAME",
-      providerStatus: "pending",
+      providerStatus: "posted",
     });
     const noopAttach = await decideStatement(
       ctx.db,
@@ -2563,7 +2522,7 @@ describe("finance.apply (decideStatement) explicit booking.purchaseId & booking 
       .select()
       .from(financialTransaction)
       .where(eq(financialTransaction.id, transferLeg.entityId));
-    expect(legAfterVoidRefusal?.status).toBe("pending");
+    expect(legAfterVoidRefusal?.status).toBe("posted");
 
     // 5. Re-voiding an already-void transaction changes nothing and succeeds.
     const alreadyVoidObs = await recordMonarchRow({
@@ -2663,5 +2622,549 @@ describe("finance.apply (decideStatement) explicit booking.purchaseId & booking 
           .where(eq(decision.subject, `bank:${flipObs!.eventId}`)),
       ).toHaveLength(0);
     }
+  });
+
+  it("handles review repro sequences: stale kind sync on attach/merge, false-success refusals, explicit account mismatch, and transfer-leg booking refusal", async () => {
+    const { memberA, cardA, vendorRow } = await seedBasics();
+    const q = getDb(ctx.db);
+
+    const makeAllocated = async (
+      amount: number,
+      status: "pending" | "posted",
+      date: string,
+    ) => {
+      const pur = await createRepoEntity(ctx, "purchase", {
+        vendorId: vendorRow.output.id,
+        date,
+        purchaserOverrideId: memberA.output.id,
+        defaultTrade: "other",
+      });
+      await createRepoEntity(ctx, "expense", {
+        purchaseId: pur.output.id,
+        name: "Synthetic Repro Item",
+        cost: amount,
+        date,
+      });
+      return createRepoEntity(ctx, "financialTransaction", {
+        accountId: cardA.output.id,
+        kind: "purchase",
+        status,
+        amount,
+        transactionDate: date,
+        ...(status === "posted" ? { postedDate: date } : {}),
+        merchant: "Synthetic Provisions",
+        rawDescription: "SYN PROVISIONS",
+        purchaseId: pur.output.id,
+      });
+    };
+
+    // A1 & A2: waiting create stores kindOverride="account_transfer" (unmapped account);
+    // later attach without override (equal amount AND mismatched amount) syncs bank:<event>
+    // to the target's kind and leaves the target's kind and allocations intact.
+    for (const [tag, obsAmount] of [
+      ["a1", -42],
+      ["a2", -43],
+    ] as const) {
+      const tx = await makeAllocated(42, "posted", "2026-11-01");
+      const obs = await recordMonarchRow({
+        fingerprint: `syn-repro-${tag}`,
+        providerTransactionId: `mon-repro-${tag}`,
+        providerAccountId: `unmapped-${tag}`,
+        accountDescriptor: "Unmapped Account (...9999)",
+        statementDate: "2026-11-01",
+        providerAmount: obsAmount,
+        merchant: "Synthetic Provisions",
+        rawDescription: "SYN PROVISIONS",
+      });
+      const waited = await decideStatement(
+        ctx.db,
+        ctx.actor,
+        statementDecisionInput.parse({
+          observationId: obs!.shortcode,
+          application: { action: "create", kindOverride: "account_transfer" },
+        }),
+      );
+      expect(waited.status).toBe("waiting");
+
+      const attached = await decideStatement(
+        ctx.db,
+        ctx.actor,
+        statementDecisionInput.parse({
+          observationId: obs!.shortcode,
+          application: {
+            action: "attach",
+            transactionId: tx.output.id,
+            fields: [],
+          },
+        }),
+      );
+      expect(attached).toMatchObject({
+        status: "applied",
+        transactionId: tx.output.id,
+        gaps: [],
+      });
+      const [afterTx] = await q
+        .select()
+        .from(financialTransaction)
+        .where(eq(financialTransaction.id, tx.entityId));
+      expect(afterTx?.kind).toBe("purchase");
+      const liveAllocs = await q
+        .select()
+        .from(financialTransactionAllocation)
+        .where(
+          and(
+            eq(financialTransactionAllocation.transactionId, tx.entityId),
+            notDeleted(financialTransactionAllocation),
+          ),
+        );
+      expect(liveAllocs).toHaveLength(1);
+    }
+
+    // D1 & D2: stale account_transfer kind + attach with fields:["amount"] on allocated (D1)
+    // and booked-only (D2) transactions never corrupts kind to account_transfer.
+    const d1Tx = await makeAllocated(42, "posted", "2026-11-02");
+    const d1Obs = await recordMonarchRow({
+      fingerprint: "syn-repro-d1",
+      providerTransactionId: "mon-repro-d1",
+      statementDate: "2026-11-02",
+      providerAmount: -43,
+      merchant: "Synthetic Provisions",
+      rawDescription: "SYN PROVISIONS",
+    });
+    await q.insert(decision).values({
+      channel: "assignment",
+      subject: `bank:${d1Obs!.eventId}`,
+      slot: "kind",
+      field: "kind",
+      kind: "set",
+      value: "account_transfer",
+      other: null,
+      actorKind: "member",
+      actorId: ctx.actor.userId,
+    });
+    await expect(
+      decideStatement(
+        ctx.db,
+        ctx.actor,
+        statementDecisionInput.parse({
+          observationId: d1Obs!.shortcode,
+          accountId: cardA.output.id,
+          application: {
+            action: "attach",
+            transactionId: d1Tx.output.id,
+            fields: ["amount"],
+          },
+        }),
+      ),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+    const [d1After] = await q
+      .select()
+      .from(financialTransaction)
+      .where(eq(financialTransaction.id, d1Tx.entityId));
+    expect(d1After).toMatchObject({ kind: "purchase", amount: 4_200n });
+
+    const d2Tx = await createRepoEntity(ctx, "financialTransaction", {
+      accountId: cardA.output.id,
+      kind: "purchase",
+      status: "posted",
+      amount: 42,
+      transactionDate: "2026-11-03",
+      postedDate: "2026-11-03",
+      merchant: "Synthetic Provisions",
+      rawDescription: "SYN PROVISIONS",
+    });
+    const d2Exp = await createRepoEntity(ctx, "expense", {
+      name: "Synthetic Booked D2",
+      cost: 42,
+      date: "2026-11-03",
+      trade: "other",
+    });
+    await q
+      .update(expense)
+      .set({ bookingTransactionCode: d2Tx.output.id })
+      .where(eq(expense.id, d2Exp.entityId));
+    const d2Obs = await recordMonarchRow({
+      fingerprint: "syn-repro-d2",
+      providerTransactionId: "mon-repro-d2",
+      providerAccountId: "unmapped-d2",
+      accountDescriptor: "Unmapped Account (...9999)",
+      statementDate: "2026-11-03",
+      providerAmount: -43,
+      merchant: "Synthetic Provisions",
+      rawDescription: "SYN PROVISIONS",
+    });
+    await decideStatement(
+      ctx.db,
+      ctx.actor,
+      statementDecisionInput.parse({
+        observationId: d2Obs!.shortcode,
+        application: { action: "create", kindOverride: "account_transfer" },
+      }),
+    );
+    const d2Res = await decideStatement(
+      ctx.db,
+      ctx.actor,
+      statementDecisionInput.parse({
+        observationId: d2Obs!.shortcode,
+        application: {
+          action: "attach",
+          transactionId: d2Tx.output.id,
+          fields: ["amount"],
+        },
+      }),
+    );
+    expect(d2Res).toMatchObject({
+      status: "applied",
+      transactionId: d2Tx.output.id,
+    });
+    const [d2After] = await q
+      .select()
+      .from(financialTransaction)
+      .where(eq(financialTransaction.id, d2Tx.entityId));
+    expect(d2After).toMatchObject({ kind: "purchase", amount: 4_300n });
+
+    // A3: attach with explicit accountId on another account to a transfer leg throws
+    // CONSTRAINT_VIOLATION naming the leg and leaves no claim or Decision behind.
+    const chkA = await createRepoEntity(ctx, "financialAccount", {
+      name: "Synthetic Repro Chk A",
+      ledgerPartyId: memberA.output.id,
+      identity: { kind: "bank_account", accountType: "checking" },
+      sourceAliases: [
+        {
+          source: "monarch",
+          alias: "Synthetic Repro Chk A (...7777)",
+          externalAccountId: "syn-repro-chk-a",
+        },
+      ],
+    });
+    const chkB = await createRepoEntity(ctx, "financialAccount", {
+      name: "Synthetic Repro Chk B",
+      ledgerPartyId: memberA.output.id,
+      identity: { kind: "bank_account", accountType: "checking" },
+      sourceAliases: [
+        {
+          source: "monarch",
+          alias: "Synthetic Repro Chk B (...8888)",
+          externalAccountId: "syn-repro-chk-b",
+        },
+      ],
+    });
+    const a3Leg = await createRepoEntity(ctx, "financialTransaction", {
+      accountId: chkA.output.id,
+      kind: "account_transfer",
+      status: "pending",
+      amount: 100,
+      transactionDate: "2026-11-04",
+      merchant: "Synthetic Leg",
+      rawDescription: "SYN LEG",
+    });
+    await createLedgerTransfer(
+      ctx.db,
+      {
+        fromPartyId: memberA.output.id,
+        toPartyId: memberA.output.id,
+        amount: 100,
+        date: "2026-11-04",
+        notes: null,
+        sourceClaims: null,
+        evidenceTransactionIds: [a3Leg.output.id],
+      },
+      ctx.actor,
+    );
+    const a3Obs = await recordMonarchRow({
+      fingerprint: "syn-repro-a3",
+      providerTransactionId: "mon-repro-a3",
+      providerAccountId: "syn-repro-chk-b",
+      accountDescriptor: "Synthetic Repro Chk B (...8888)",
+      statementDate: "2026-11-04",
+      providerAmount: -100,
+      merchant: "Synthetic Leg",
+      rawDescription: "SYN LEG",
+    });
+    await expect(
+      decideStatement(
+        ctx.db,
+        ctx.actor,
+        statementDecisionInput.parse({
+          observationId: a3Obs!.shortcode,
+          accountId: chkB.output.id,
+          application: {
+            action: "attach",
+            transactionId: a3Leg.output.id,
+            fields: [],
+          },
+        }),
+      ),
+    ).rejects.toMatchObject({
+      reason: "CONSTRAINT_VIOLATION",
+      message: expect.stringContaining(a3Leg.output.id),
+    });
+    const [a3Occ] = await q
+      .select()
+      .from(sourceTransactionRecord)
+      .where(eq(sourceTransactionRecord.id, a3Obs!.eventId));
+    expect(a3Occ?.acceptedTransactionId).toBeNull();
+    expect(
+      await q
+        .select()
+        .from(decision)
+        .where(eq(decision.subject, `bank:${a3Obs!.eventId}`)),
+    ).toHaveLength(0);
+
+    // B1: create with kindOverride="account_transfer" that auto-attaches to an allocated
+    // purchase twin throws CONSTRAINT_VIOLATION naming the twin and rolls back cleanly.
+    const b1Tx = await makeAllocated(55, "pending", "2026-11-05");
+    const b1Obs = await recordMonarchRow({
+      fingerprint: "syn-repro-b1",
+      providerTransactionId: "mon-repro-b1",
+      statementDate: "2026-11-05",
+      providerAmount: -55,
+      merchant: "Synthetic Provisions",
+      rawDescription: "SYN PROVISIONS",
+      providerStatus: "pending",
+    });
+    await expect(
+      decideStatement(
+        ctx.db,
+        ctx.actor,
+        statementDecisionInput.parse({
+          observationId: b1Obs!.shortcode,
+          accountId: cardA.output.id,
+          application: { action: "create", kindOverride: "account_transfer" },
+        }),
+      ),
+    ).rejects.toMatchObject({
+      reason: "CONSTRAINT_VIOLATION",
+      message: expect.stringContaining(b1Tx.output.id),
+    });
+    const [b1Occ] = await q
+      .select()
+      .from(sourceTransactionRecord)
+      .where(eq(sourceTransactionRecord.id, b1Obs!.eventId));
+    expect(b1Occ?.acceptedTransactionId).toBeNull();
+    expect(
+      await q
+        .select()
+        .from(decision)
+        .where(eq(decision.subject, `bank:${b1Obs!.eventId}`)),
+    ).toHaveLength(0);
+
+    // B2: create with sign-conflicting kindOverride="purchase" on a negative inflow throws
+    // CONSTRAINT_VIOLATION and rolls back (no transaction, no decision).
+    const b2Obs = await recordMonarchRow({
+      fingerprint: "syn-repro-b2",
+      providerTransactionId: "mon-repro-b2",
+      statementDate: "2026-11-06",
+      providerAmount: 55,
+      merchant: "Synthetic Provisions",
+      rawDescription: "SYN PROVISIONS",
+      providerStatus: "pending",
+    });
+    await expect(
+      decideStatement(
+        ctx.db,
+        ctx.actor,
+        statementDecisionInput.parse({
+          observationId: b2Obs!.shortcode,
+          accountId: cardA.output.id,
+          application: { action: "create", kindOverride: "purchase" },
+        }),
+      ),
+    ).rejects.toMatchObject({
+      reason: "CONSTRAINT_VIOLATION",
+      message: expect.stringMatching(/purchase amounts must be positive/i),
+    });
+    const [b2Occ] = await q
+      .select()
+      .from(sourceTransactionRecord)
+      .where(eq(sourceTransactionRecord.id, b2Obs!.eventId));
+    expect(b2Occ?.acceptedTransactionId).toBeNull();
+    expect(
+      await q
+        .select()
+        .from(decision)
+        .where(eq(decision.subject, `bank:${b2Obs!.eventId}`)),
+    ).toHaveLength(0);
+
+    // G1: created as account_transfer -> corrected to purchase -> merged into pending
+    // allocated purchase -> posted replay promotes cleanly with kind="purchase".
+    const g1Obs = await recordMonarchRow({
+      fingerprint: "syn-repro-g1",
+      providerTransactionId: "mon-repro-g1",
+      statementDate: "2026-11-07",
+      providerAmount: -58,
+      merchant: "Synthetic Provisions",
+      rawDescription: "SYN PROVISIONS",
+      providerStatus: "pending",
+      observedAt: "2026-11-07T10:00:00.000Z",
+    });
+    const g1Created = await decideStatement(
+      ctx.db,
+      ctx.actor,
+      statementDecisionInput.parse({
+        observationId: g1Obs!.shortcode,
+        accountId: cardA.output.id,
+        application: { action: "create", kindOverride: "account_transfer" },
+      }),
+    );
+    await updateFinancialTransactions(
+      ctx.db,
+      [{ shortcode: g1Created.transactionId!, data: { kind: "purchase" } }],
+      ctx.actor,
+    );
+    const g1Keeper = await makeAllocated(58, "pending", "2026-11-08");
+    await mergeFinancialTransactionsCore(
+      ctx.db,
+      { keepId: g1Keeper.output.id, mergeIds: [g1Created.transactionId!] },
+      ctx.actor,
+    );
+    const g1Posted = await recordMonarchRow({
+      fingerprint: "syn-repro-g1p",
+      providerTransactionId: "mon-repro-g1",
+      statementDate: "2026-11-09",
+      providerAmount: -58,
+      merchant: "Synthetic Provisions",
+      rawDescription: "SYN PROVISIONS",
+      providerStatus: "posted",
+      observedAt: "2026-11-09T10:00:00.000Z",
+    });
+    const g1Replay = await reconcileBankTransaction(ctx.db, g1Posted!.id, {
+      actor: ctx.actor,
+    });
+    expect(g1Replay).toMatchObject({ kind: "updated", changed: true });
+    const [g1After] = await q
+      .select()
+      .from(financialTransaction)
+      .where(eq(financialTransaction.id, g1Keeper.entityId));
+    expect(g1After).toMatchObject({ kind: "purchase", status: "posted" });
+
+    // H1: book with kindOverride="purchase" + booking.purchaseId on a transfer leg
+    // throws CONSTRAINT_VIOLATION and rolls back completely.
+    const h1Obs = await recordMonarchRow({
+      fingerprint: "syn-repro-h1",
+      providerTransactionId: "mon-repro-h1",
+      providerAccountId: "syn-repro-chk-a",
+      accountDescriptor: "Synthetic Repro Chk A (...7777)",
+      statementDate: "2026-11-10",
+      providerAmount: -130,
+      merchant: "Synthetic Provisions",
+      rawDescription: "SYN PROVISIONS",
+    });
+    const h1Created = await decideStatement(
+      ctx.db,
+      ctx.actor,
+      statementDecisionInput.parse({
+        observationId: h1Obs!.shortcode,
+        accountId: chkA.output.id,
+        application: { action: "create", kindOverride: "account_transfer" },
+      }),
+    );
+    await createLedgerTransfer(
+      ctx.db,
+      {
+        fromPartyId: memberA.output.id,
+        toPartyId: memberA.output.id,
+        amount: 130,
+        date: "2026-11-10",
+        notes: null,
+        sourceClaims: null,
+        evidenceTransactionIds: [h1Created.transactionId!],
+      },
+      ctx.actor,
+    );
+    const h1Pur = await createRepoEntity(ctx, "purchase", {
+      vendorId: vendorRow.output.id,
+      date: "2026-11-10",
+      purchaserOverrideId: memberA.output.id,
+      defaultTrade: "other",
+    });
+    await createRepoEntity(ctx, "expense", {
+      purchaseId: h1Pur.output.id,
+      name: "Synthetic H1 Item",
+      cost: 130,
+      date: "2026-11-10",
+    });
+    await expect(
+      decideStatement(
+        ctx.db,
+        ctx.actor,
+        statementDecisionInput.parse({
+          observationId: h1Obs!.shortcode,
+          application: {
+            action: "book",
+            kindOverride: "purchase",
+            booking: { purchaseId: h1Pur.output.id },
+          },
+        }),
+      ),
+    ).rejects.toMatchObject({
+      reason: "CONSTRAINT_VIOLATION",
+      message: expect.stringMatching(/ledger-transfer evidence/i),
+    });
+    const [h1After] = await q
+      .select()
+      .from(financialTransaction)
+      .where(eq(financialTransaction.shortcode, h1Created.transactionId!));
+    expect(h1After?.kind).toBe("account_transfer");
+    expect(h1After?.ledgerTransferId).not.toBeNull();
+    const h1Allocs = await q
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.transactionId, h1After!.id),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(h1Allocs).toHaveLength(0);
+
+    // Failed attach (e.g. attaching to a void transaction) throws CONSTRAINT_VIOLATION
+    // and leaves no acceptedTransactionId claim or Decision behind.
+    const voidTarget = await createRepoEntity(ctx, "financialTransaction", {
+      accountId: cardA.output.id,
+      kind: "purchase",
+      status: "void",
+      amount: 19,
+      transactionDate: "2026-11-11",
+      merchant: "Synthetic Void Target",
+      rawDescription: "SYN VOID TARGET",
+    });
+    const voidAttachObs = await recordMonarchRow({
+      fingerprint: "syn-repro-void-attach",
+      providerTransactionId: "mon-repro-void-attach",
+      statementDate: "2026-11-11",
+      providerAmount: -19,
+      merchant: "Synthetic Void Target",
+      rawDescription: "SYN VOID TARGET",
+    });
+    await expect(
+      decideStatement(
+        ctx.db,
+        ctx.actor,
+        statementDecisionInput.parse({
+          observationId: voidAttachObs!.shortcode,
+          accountId: cardA.output.id,
+          application: {
+            action: "attach",
+            transactionId: voidTarget.output.id,
+            fields: [],
+          },
+        }),
+      ),
+    ).rejects.toMatchObject({
+      reason: "CONSTRAINT_VIOLATION",
+      message: expect.stringMatching(/accepted_transaction_inactive/i),
+    });
+    const [voidAttachOcc] = await q
+      .select()
+      .from(sourceTransactionRecord)
+      .where(eq(sourceTransactionRecord.id, voidAttachObs!.eventId));
+    expect(voidAttachOcc?.acceptedTransactionId).toBeNull();
+    expect(
+      await q
+        .select()
+        .from(decision)
+        .where(eq(decision.subject, `bank:${voidAttachObs!.eventId}`)),
+    ).toHaveLength(0);
   });
 });

@@ -215,7 +215,6 @@ async function resolvePartyIds(
 export {
   transferEvidenceLegFields,
   transferEvidenceLegProblem,
-  transferEvidenceStatuses,
 } from "./transfer-evidence-leg";
 
 export const createLedgerTransfer = defineMutationWriter({

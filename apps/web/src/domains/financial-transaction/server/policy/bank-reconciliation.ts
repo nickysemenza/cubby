@@ -388,6 +388,8 @@ export function planAcceptedTransactionRefresh(input: {
     sourceCategory: string | null;
   };
   effectiveAmount: bigint;
+  /** Amount the transaction will carry after the caller's planned update, if any. */
+  effectiveKindAmount?: bigint;
   observationDescription: string;
   dateKind: StatementDateKind;
   decisions: readonly BankDecisionRecord[];
@@ -410,6 +412,7 @@ export function planAcceptedTransactionRefresh(input: {
     acceptedTx,
     record,
     effectiveAmount,
+    effectiveKindAmount,
     observationDescription,
     dateKind,
     decisions,
@@ -439,7 +442,8 @@ export function planAcceptedTransactionRefresh(input: {
     ? parsedKindDecision.data
     : null;
   const kindSignConflict =
-    memberKind !== null && hasKindSignViolation(memberKind, acceptedTx.amount);
+    memberKind !== null &&
+    hasKindSignViolation(memberKind, effectiveKindAmount ?? acceptedTx.amount);
   // A sign-compatible member kind Decision applies and pins the booking.
   const next =
     memberKind && !kindSignConflict

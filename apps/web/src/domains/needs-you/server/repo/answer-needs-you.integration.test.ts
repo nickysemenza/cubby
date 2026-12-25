@@ -268,4 +268,224 @@ describe("answerNeedsYouQuestion and bank triage sign guards", () => {
       .where(eq(standingRule.shortcode, rule.shortcode));
     expect(ruleAfter?.hitCount).toBe(0);
   });
+
+  it("refuses Needs you classify_kind when reconcile auto-attaches to an allocated twin of another kind (E1)", async () => {
+    const q = getDb(ctx.db);
+    const { account, obs } = await seedAccountAndObs({
+      fingerprint: "syn-ny-e1",
+      providerTransactionId: "mon-ny-e1",
+      providerAmount: -55,
+      merchant: "Synthetic E1 Merchant",
+      rawDescription: "SYN E1 MERCHANT",
+    });
+    const member = await createRepoEntity(ctx, "ledgerParty", {
+      name: "Synthetic E1 Buyer",
+      kind: "member",
+    });
+    const vendor = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic E1 Merchant",
+    });
+    const pur = await createRepoEntity(ctx, "purchase", {
+      vendorId: vendor.output.id,
+      date: "2026-11-01",
+      purchaserOverrideId: member.output.id,
+      defaultTrade: "other",
+    });
+    await createRepoEntity(ctx, "expense", {
+      purchaseId: pur.output.id,
+      name: "Synthetic E1 Item",
+      cost: 55,
+      date: "2026-11-01",
+    });
+    // Use account's own ledgerPartyId so settlement conflict check passes.
+    await q.execute(
+      `UPDATE "Purchase" SET "purchaserOverrideId" = (SELECT "ledgerPartyId" FROM "FinancialAccount" WHERE id = '${account.entityId}') WHERE id = '${pur.entityId}'`,
+    );
+    const allocatedTwin = await createRepoEntity(ctx, "financialTransaction", {
+      accountId: account.output.id,
+      kind: "purchase",
+      status: "pending",
+      amount: 55,
+      transactionDate: "2026-11-01",
+      merchant: "Synthetic E1 Merchant",
+      rawDescription: "SYN E1 MERCHANT",
+      purchaseId: pur.output.id,
+    });
+
+    const question = await upsertNeedsYouQuestion(ctx.db, {
+      dedupeKey: `triage:bank:${obs.id}`,
+      kind: "triage_decision",
+      clusterKey: "triage:syn-e1",
+      prompt: "What kind of transaction is this statement record?",
+      primaryEntity: "sourceTransactionRecord",
+      primaryEntityId: obs.id,
+      primaryShortcode: obs.shortcode,
+      actions: [
+        {
+          id: "kind:account_transfer",
+          label: "account transfer",
+          kind: "classify_kind",
+          payload: { kind: "account_transfer" },
+        },
+      ],
+    });
+
+    await expect(
+      answerNeedsYouQuestion(ctx.db, ctx.actor, {
+        questionId: question!.id,
+        actionId: "kind:account_transfer",
+      }),
+    ).rejects.toMatchObject({
+      reason: "CONSTRAINT_VIOLATION",
+      message: expect.stringContaining(allocatedTwin.output.id),
+    });
+
+    const [qAfter] = await q
+      .select({ status: needsYouQuestion.status })
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.id, question!.id));
+    expect(qAfter?.status).toBe("open");
+    const [occAfter] = await q
+      .select({
+        acceptedTransactionId: sourceTransactionRecord.acceptedTransactionId,
+      })
+      .from(sourceTransactionRecord)
+      .where(eq(sourceTransactionRecord.id, obs.eventId));
+    expect(occAfter?.acceptedTransactionId).toBeNull();
+    expect(
+      await q
+        .select()
+        .from(decision)
+        .where(eq(decision.subject, `bank:${obs.eventId}`)),
+    ).toHaveLength(0);
+  });
+
+  it("checks classify_kind sign against effective booked amount on proven household loan rows", async () => {
+    const q = getDb(ctx.db);
+    const household = await createRepoEntity(ctx, "ledgerParty", {
+      name: "Synthetic Loan Household",
+      kind: "household",
+    });
+    const lender = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Mortgage Co",
+    });
+    await createRepoEntity(ctx, "financialAccount", {
+      name: "Synthetic Home Mortgage",
+      ledgerPartyId: household.output.id,
+      providerVendorId: lender.output.id,
+      identity: { kind: "loan" },
+      sourceAliases: [
+        {
+          source: "monarch",
+          alias: "Synthetic Home Mortgage (...1234)",
+          externalAccountId: "syn-loan-acct-1",
+        },
+      ],
+    });
+
+    // Escrow disbursement ("PROPERTY TAX") reported with positive providerAmount (+1200):
+    // raw sourceTransactionRecord.amount is -120000n, but effective booked amount is +120000n.
+    await recordSourceTransactionRecords(
+      ctx.db,
+      recordSourceTransactionRecordsInput.parse({
+        import: {
+          source: "monarch",
+          label: "syn-loan-escrow.json",
+          fingerprint: "syn-loan-escrow",
+          dateKind: "posted",
+          rowCountDeclared: 1,
+          notes: null,
+        },
+        rows: [
+          {
+            rowPosition: 1,
+            providerTransactionId: "mon-loan-escrow-1",
+            providerAccountId: "syn-loan-acct-1",
+            accountDescriptor: "Synthetic Home Mortgage (...1234)",
+            statementDate: "2026-11-15",
+            providerAmount: 1200,
+            merchant: "PROPERTY TAX",
+            rawDescription: "PROPERTY TAX DISBURSEMENT",
+            sourceCategory: "Taxes",
+            providerStatus: "posted",
+            providerNotes: null,
+            providerData: {
+              transaction: {
+                id: "mon-loan-escrow-1",
+                account_id: "syn-loan-acct-1",
+              },
+              account: { id: "syn-loan-acct-1" },
+            },
+          },
+        ],
+      }),
+      ctx.actor,
+    );
+    const rows = await q
+      .select()
+      .from(sourceTransactionRecord)
+      .where(
+        eq(sourceTransactionRecord.providerTransactionId, "mon-loan-escrow-1"),
+      );
+    const owner = rows.find((r) => r.id === r.eventId)!;
+    const loanObs = rows.find((r) => r.id === owner.currentObservationId)!;
+    // Confirm raw amount is negative while effective booked amount is positive.
+    expect(loanObs.amount).toBe(-120_000n);
+
+    const question = await upsertNeedsYouQuestion(ctx.db, {
+      dedupeKey: `triage:bank:${loanObs.id}`,
+      kind: "triage_decision",
+      clusterKey: "triage:syn-loan-escrow",
+      prompt: "What kind of transaction is this statement record?",
+      primaryEntity: "sourceTransactionRecord",
+      primaryEntityId: loanObs.id,
+      primaryShortcode: loanObs.shortcode,
+      actions: [
+        {
+          id: "kind:refund",
+          label: "refund",
+          kind: "classify_kind",
+          payload: { kind: "refund" },
+        },
+        {
+          id: "kind:purchase",
+          label: "purchase",
+          kind: "classify_kind",
+          payload: { kind: "purchase" },
+        },
+      ],
+    });
+
+    // Refund contradicts positive effective amount (+120000n) -> refused before any Decision.
+    await expect(
+      answerNeedsYouQuestion(ctx.db, ctx.actor, {
+        questionId: question!.id,
+        actionId: "kind:refund",
+      }),
+    ).rejects.toMatchObject({
+      reason: "CONSTRAINT_VIOLATION",
+      message: expect.stringMatching(/refund amounts must be negative/i),
+    });
+    expect(
+      await q
+        .select()
+        .from(decision)
+        .where(eq(decision.subject, `bank:${loanObs.eventId}`)),
+    ).toHaveLength(0);
+
+    // Purchase matches positive effective amount (+120000n) -> accepted and booked positive.
+    const answer = await answerNeedsYouQuestion(ctx.db, ctx.actor, {
+      questionId: question!.id,
+      actionId: "kind:purchase",
+    });
+    expect(answer.notice).toBe("Classified as purchase.");
+    const [bookedLoanTx] = await q
+      .select()
+      .from(financialTransaction)
+      .where(notDeleted(financialTransaction));
+    expect(bookedLoanTx).toMatchObject({
+      kind: "purchase",
+      amount: 120_000n,
+    });
+  });
 });

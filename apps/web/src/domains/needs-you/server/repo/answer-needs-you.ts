@@ -18,8 +18,12 @@ import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import {
   mergeTwinFinancialTransactions,
   reconcileBankTransaction,
+  resolveStatementEffectiveAmountMinor,
 } from "~/domains/financial-transaction/server/repo/reconcile-bank-transaction";
-import { assertTransactionKindChangeAllowed } from "~/domains/financial-transaction/server/repo/transaction-kind-guard";
+import {
+  assertTransactionKindChangeAllowed,
+  transactionKindChangeViolation,
+} from "~/domains/financial-transaction/server/repo/transaction-kind-guard";
 import {
   linkConfirmedTransferPair,
   matchTransferPair,
@@ -962,10 +966,13 @@ async function applyFinanceOutcomeToRecord(
       "REFERENCED_RECORD_MISSING",
       "The statement record is no longer live.",
     );
+  const effectiveAmount =
+    (await resolveStatementEffectiveAmountMinor(tx, observationId)) ??
+    record.amount;
   const signViolation = financialTransactionSettlementViolation({
     linked: false,
     kind: outcome.kind,
-    amount: minorToMoney(record.amount),
+    amount: minorToMoney(effectiveAmount),
   });
   if (signViolation) {
     throw createAppError(
@@ -993,7 +1000,38 @@ async function applyFinanceOutcomeToRecord(
     kind: "set",
     value: outcome.kind,
   });
-  await reconcileBankTransaction(tx, recordId, { actor });
+  const reconcileOutcome = await reconcileBankTransaction(tx, recordId, {
+    actor,
+  });
+  if (
+    reconcileOutcome.kind === "created" ||
+    reconcileOutcome.kind === "updated" ||
+    reconcileOutcome.kind === "attached"
+  ) {
+    const [resultTx] = await repositoryQueries(tx)
+      .select({
+        id: financialTransaction.id,
+        shortcode: financialTransaction.shortcode,
+        kind: financialTransaction.kind,
+      })
+      .from(financialTransaction)
+      .where(
+        eq(
+          financialTransaction.id,
+          parseEntityId("financialTransaction", reconcileOutcome.transactionId),
+        ),
+      )
+      .limit(1);
+    if (resultTx && resultTx.kind !== outcome.kind) {
+      const violation = await transactionKindChangeViolation(tx, [
+        { id: resultTx.id, nextKind: outcome.kind },
+      ]);
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `Cannot classify as ${outcome.kind.replaceAll("_", " ")}: matched ${resultTx.shortcode} (${resultTx.kind}). ${violation?.message ?? "Reconcile the matched transaction before reclassifying it."}`,
+      );
+    }
+  }
   return `Classified as ${outcome.kind.replaceAll("_", " ")}.`;
 }
 
