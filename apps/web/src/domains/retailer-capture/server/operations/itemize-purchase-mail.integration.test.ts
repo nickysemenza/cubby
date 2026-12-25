@@ -8,6 +8,7 @@ import {
   type RunId,
 } from "@cubby/schemas/identifiers";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
+import { repairReceiptResult } from "@cubby/schemas/purchase-agent-services";
 import {
   isBrowserReviewHeld,
   importWriterInput,
@@ -51,7 +52,7 @@ import { jsonSnapshot } from "~/server/lib/canonical-json";
 
 import { claimAsExtraction } from "../policy/ai-receipt-extraction";
 import { offeredMails } from "../repo/order-mail";
-import { repairReceiptSource } from "../repo/repair-receipt";
+import { readRepairReceipt, repairReceiptSource } from "../repo/repair-receipt";
 import { loadRepairRun } from "./browser-command-lifecycle";
 import { loadPurchaseRepairContext } from "./browser-repair";
 import {
@@ -845,11 +846,70 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     const listed = async (runId: RunId) =>
       (await loadPurchaseRepairContext(ctx.db, runId)).purchase!.emails;
 
+    type EmailShortcode = Awaited<
+      ReturnType<typeof receive>
+    >["cite"]["emailShortcode"];
+    /** A receipt as a Run on this purchase reads it. */
+    const readReceipt = async (
+      { id, dispatchEventId }: Awaited<ReturnType<typeof repairRun>>["run"],
+      emailShortcode: EmailShortcode,
+    ) => {
+      const loaded = await loadRepairRun(ctx.db, id);
+      if (!loaded || !("purchaseId" in loaded.input)) throw new Error("target");
+      const { member, input } = loaded;
+      const request = {
+        purchaseShortcode: input.purchaseShortcode,
+        emailShortcode,
+      };
+      return repairReceiptResult.parse(
+        await readRepairReceipt(
+          request,
+          async (phase) => ({
+            dispatch: dispatchEventId!,
+            ...(await repairReceiptSource(
+              ctx.db,
+              member,
+              input,
+              request,
+              id,
+              dispatchEventId!,
+              phase,
+              (purchaseId) => offeredMails(ctx.db, loaded, purchaseId),
+            )),
+          }),
+          async () => null,
+        ),
+      );
+    };
+
+    it.each([
+      ["2026-02-04T00:30:00Z", DAY],
+      ["2026-02-04T08:30:00Z", "2026-02-04"],
+      [null, undefined],
+    ])(
+      "gives the household's day a linked receipt came: %s is %s",
+      async (receivedAt, day) => {
+        const home = await household();
+        const target = await bankPurchase(home);
+        const mail = await receive(home, target, {
+          receivedAt: receivedAt === null ? null : new Date(receivedAt),
+        });
+        const { run: active } = await repairRun(home, target);
+        const receipt = await readReceipt(active, mail.cite.emailShortcode);
+        expect(receipt.text).toContain(ORDER);
+        expect(receipt.receivedOn).toBe(day);
+      },
+    );
+
     it("lists the unlinked receipts of a Run's purchase, and lets it read only those", async () => {
       const home = await household();
       const target = await bankPurchase(home);
       const subject = "Your order".padEnd(300, "!");
-      const mail = await receive(home, target, { ...GIVEN_UP, subject });
+      const mail = await receive(home, target, {
+        ...GIVEN_UP,
+        subject,
+        receivedAt: new Date("2026-02-04T00:30:00Z"),
+      });
       const forged = await receive(home, target, {
         ...GIVEN_UP,
         mark: "b",
@@ -864,26 +924,11 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           unlinked: true,
         },
       ]);
-      const read = async (emailShortcode: typeof mail.cite.emailShortcode) => {
-        const loaded = await loadRepairRun(ctx.db, active.id);
-        if (!loaded || !("purchaseId" in loaded.input))
-          throw new Error("target");
-        return repairReceiptSource(
-          ctx.db,
-          loaded.member,
-          loaded.input,
-          {
-            purchaseShortcode: loaded.input.purchaseShortcode,
-            emailShortcode,
-          },
-          active.id,
-          active.dispatchEventId!,
-          "before",
-          (purchaseId) => offeredMails(ctx.db, loaded, purchaseId),
-        );
-      };
+      const read = (emailShortcode: EmailShortcode) =>
+        readReceipt(active, emailShortcode);
       expect(await read(mail.cite.emailShortcode)).toMatchObject({
-        emailId: mail.emailId,
+        emailShortcode: mail.cite.emailShortcode,
+        receivedOn: DAY,
       });
       await expect(read(forged.cite.emailShortcode)).rejects.toThrow(
         "This receipt is unavailable",

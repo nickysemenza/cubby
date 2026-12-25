@@ -44,11 +44,7 @@ import { purchaseOwnerMatchesPartySql } from "~/domains/purchase-money/server/re
 import { normalizedOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
 import { senderProofVendors } from "~/domains/purchase-money/server/repo/sender-vendors";
 import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
-import {
-  householdDateTime,
-  householdLocalDate,
-  shiftPlainDate,
-} from "~/lib/household-date";
+import { householdDateTime, shiftPlainDate } from "~/lib/household-date";
 import { isOrderingPlatform, senderAddress } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -72,6 +68,7 @@ import type { CaptureMember } from "./grants";
 import { memberOwnsPurchase } from "./purchase-scope";
 import {
   freeReceipt,
+  mailReceivedOn,
   repairReceiptSourcesSql,
   settledReceipt,
 } from "./repair-receipt";
@@ -491,7 +488,7 @@ export async function orderConfirmation(
   )
     return null;
   const total = moneyToMinor(candidate.printedGrandTotal);
-  const day = candidate.orderedAt ?? householdLocalDate(mail.receivedAt);
+  const day = candidate.orderedAt ?? mailReceivedOn(mail.receivedAt);
   if (
     normalizeOrderKey(candidate.orderId ?? "") !== key ||
     total !== target.statedTotal ||
@@ -642,8 +639,7 @@ export async function citedOrderMail(
 function mailPage(mail: LoadedMail): BrowserCommandObservation {
   const { text, truncated } = readCompleteMail(mail.content);
   const address = `email:${mail.shortcode}`;
-  // The household's day, not the server's, is the day the member received it.
-  const received = householdLocalDate(mail.receivedAt ?? mail.createdAt);
+  const received = mailReceivedOn(mail.receivedAt ?? mail.createdAt);
   return {
     url: address,
     finalUrl: address,

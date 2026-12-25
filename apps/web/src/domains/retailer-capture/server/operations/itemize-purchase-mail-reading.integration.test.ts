@@ -937,11 +937,12 @@ Manage your subscription in your account settings.`,
       const target = await bankPurchase(home);
       const mail = await receive(home, target, {
         text: pageText().replace("Order placed February 3, 2026\n", ""),
+        receivedAt: new Date("2026-02-04T00:30:00Z"),
       });
       const { itemize } = await repairRun(home, target, {
         reading: { orderedAt: null },
       });
-      const order = { ...claim, orderedAt: "2026-02-02" };
+      const order = { ...claim, orderedAt: "2026-02-04" };
       expect(await itemize({ ...mail.cite, order })).toMatchObject({
         reason: "not_printed",
         field: "orderedAt",

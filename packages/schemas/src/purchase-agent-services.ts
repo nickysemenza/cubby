@@ -656,6 +656,8 @@ export const repairReceiptResult = z
     ...receiptTarget,
     emailShortcode,
     checksum: z.hash("sha256"),
+    /** The household's day the mail came, on the first page of its body. */
+    receivedOn: z.iso.date().optional(),
     text: z.string(),
     images: z.array(receiptImageContext.strict()).optional(),
     pdfs: z.array(z.strictObject({ checksum: z.hash("sha256") })).optional(),

@@ -37,6 +37,7 @@ import {
   senderProofVendor,
   senderProofVendors,
 } from "~/domains/purchase-money/server/repo/sender-vendors";
+import { householdLocalDate } from "~/lib/household-date";
 import { senderAddress } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
 import { browserAgentCommand } from "~/server/db/browser-companion-schema";
@@ -254,6 +255,10 @@ export async function observedReceiptSources(
 
 const SHA256_HEX = /^[a-f0-9]{64}$/u;
 
+/** The household's day, not the server's, is the day the member received a mail. */
+export const mailReceivedOn = (receivedAt: Date) =>
+  householdLocalDate(receivedAt);
+
 type RepairReceiptPdfTarget = {
   orderMailId: string;
   attachmentRef: string;
@@ -266,6 +271,7 @@ type RepairReceiptSource = {
   orderMailId?: string;
   checksum: string;
   contentObjectKey: string;
+  receivedOn?: string;
   pdfs?: { checksum: string }[];
   pdf?: RepairReceiptPdfTarget;
 };
@@ -395,7 +401,16 @@ export async function repairReceiptSource(
   const pdfs = [
     ...new Set(retainedPdfs.map((entry) => entry.expectedChecksum)),
   ].map((checksum) => ({ checksum }));
-  return { ...row, ...(pdfs.length ? { pdfs } : {}) };
+  const [mail] = await repositoryQueries(db)
+    .select({ receivedAt: email.receivedAt })
+    .from(email)
+    .where(eq(email.shortcode, emailShortcode));
+  const receivedOn = mail?.receivedAt && mailReceivedOn(mail.receivedAt);
+  return {
+    ...row,
+    ...(receivedOn && { receivedOn }),
+    ...(pdfs.length ? { pdfs } : {}),
+  };
 }
 
 // Release the Run lock for object storage. A cancellation, grant revocation
@@ -484,6 +499,7 @@ export async function readRepairReceipt(
   return {
     ...(context.length && { images: context }),
     ...(pdfs.length && { pdfs }),
+    ...(current.receivedOn && { receivedOn: current.receivedOn }),
     ...(purchaseShortcode
       ? { purchaseShortcode }
       : { orderId: request.orderId }),
