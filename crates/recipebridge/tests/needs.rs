@@ -8,6 +8,7 @@ use recipebridge::{
     WAmount, WExpandedNeed, WNeedsBlockReason, WNeedsInput, WNeedsLine, WRecipe, WRecipeRow,
     WRowKind, expand_recipe_needs_impl,
 };
+use rstest::rstest;
 
 fn amount(unit: &str, value: f64) -> WAmount {
     WAmount {
@@ -176,67 +177,33 @@ fn resolves_a_mass_yield_against_a_gram_amount() {
     close(value(need(&needs, "flour")), 200.0); // 300/1500 × 1000
 }
 
-#[test]
-fn blocks_a_non_convertible_reference() {
+#[rstest]
+#[case::non_convertible_reference(Some(("servings", 8.0)), ("g", 200.0), WNeedsBlockReason::Unscalable)]
+// The load-bearing one: a 1/0 graph edge saturates rather than going
+// infinite, so a missing guard produces a FINITE ~9.2e16 need that no
+// is_finite() check would catch. Assert on the absence of a need, not
+// merely on finiteness.
+#[case::zero_yield(Some(("cup", 0.0)), ("cup", 2.0), WNeedsBlockReason::MissingYield)]
+#[case::no_yield(None, ("cup", 2.0), WNeedsBlockReason::MissingYield)]
+fn blocks_a_sub_recipe_without_emitting_a_need(
+    #[case] recipe_yield: Option<(&str, f64)>,
+    #[case] (unit, value): (&str, f64),
+    #[case] reason: WNeedsBlockReason,
+) {
     let (needs, blocked) = expand(WNeedsInput {
         lines: vec![line("parent", 1.0, 0)],
         recipes: vec![
-            recipe("parent", None, vec![sub_row("stew", "g", 200.0)]),
-            recipe(
-                "stew",
-                Some(amount("servings", 8.0)),
-                vec![ingredient_row("beef", "g", 900.0)],
-            ),
-        ],
-    });
-
-    assert!(ids(&needs).is_empty(), "{:?}", ids(&needs));
-    assert_eq!(
-        blocked,
-        vec![("stew".into(), WNeedsBlockReason::Unscalable)]
-    );
-}
-
-#[test]
-fn blocks_a_zero_yield_without_emitting_a_saturated_need() {
-    // The load-bearing one: a 1/0 graph edge saturates rather than going
-    // infinite, so a missing guard produces a FINITE ~9.2e16 need that no
-    // is_finite() check would catch. Assert on the absence of a need, not
-    // merely on finiteness.
-    let (needs, blocked) = expand(WNeedsInput {
-        lines: vec![line("parent", 1.0, 0)],
-        recipes: vec![
-            recipe("parent", None, vec![sub_row("sauce", "cup", 2.0)]),
+            recipe("parent", None, vec![sub_row("sauce", unit, value)]),
             recipe(
                 "sauce",
-                Some(amount("cup", 0.0)),
+                recipe_yield.map(|(unit, value)| amount(unit, value)),
                 vec![ingredient_row("tomato", "g", 400.0)],
             ),
         ],
     });
 
     assert!(ids(&needs).is_empty(), "{:?}", ids(&needs));
-    assert_eq!(
-        blocked,
-        vec![("sauce".into(), WNeedsBlockReason::MissingYield)]
-    );
-}
-
-#[test]
-fn flags_a_yield_less_sub_recipe() {
-    let (needs, blocked) = expand(WNeedsInput {
-        lines: vec![line("parent", 1.0, 0)],
-        recipes: vec![
-            recipe("parent", None, vec![sub_row("sauce", "cup", 2.0)]),
-            recipe("sauce", None, vec![ingredient_row("tomato", "g", 400.0)]),
-        ],
-    });
-
-    assert!(ids(&needs).is_empty());
-    assert_eq!(
-        blocked,
-        vec![("sauce".into(), WNeedsBlockReason::MissingYield)]
-    );
+    assert_eq!(blocked, vec![("sauce".into(), reason)]);
 }
 
 #[test]

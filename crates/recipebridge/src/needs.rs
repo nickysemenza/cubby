@@ -894,6 +894,7 @@ pub fn recipe_yield_fraction(input: WYieldFractionInput) -> WYieldFraction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rstest::rstest;
 
     fn amount(unit: &str, value: f64) -> WAmount {
         WAmount {
@@ -903,81 +904,44 @@ mod tests {
         }
     }
 
-    #[test]
-    fn resolves_a_fraction_against_a_matching_unit() {
-        let f = yield_fraction(&amount("cup", 4.0), &[amount("cup", 2.0)]);
-        assert_eq!(f, Some(0.5));
-    }
-
-    #[test]
-    fn resolves_a_mass_yield_across_units() {
-        // 1.5 kg normalizes to 1500 g, so a parent written in g reaches it.
-        let f = yield_fraction(&amount("kg", 1.5), &[amount("g", 300.0)]);
-        assert!(f.is_some_and(|v| (v - 0.2).abs() < 1e-6), "got {f:?}");
-    }
-
-    #[test]
-    fn resolves_a_volume_yield_across_units() {
-        // 1 quart = 4 cup, so half of an 8-cup batch.
-        let f = yield_fraction(&amount("cup", 8.0), &[amount("quart", 1.0)]);
-        assert!(f.is_some_and(|v| (v - 0.5).abs() < 1e-6), "got {f:?}");
-    }
-
-    #[test]
-    fn resolves_pint_to_two_cups() {
-        let f = yield_fraction(&amount("cup", 4.0), &[amount("pint", 1.0)]);
-        assert!(f.is_some_and(|v| (v - 0.5).abs() < 1e-6), "got {f:?}");
-    }
-
-    #[test]
-    fn treats_an_unrecognized_unit_as_unscalable() {
-        // "ladle" isn't in the unit table, so it parses as Unit::Other and has
-        // no edge to cup.
-        assert_eq!(
-            yield_fraction(&amount("cup", 4.0), &[amount("ladle", 1.0)]),
-            None
+    #[rstest]
+    #[case::matching_unit(("cup", 4.0), ("cup", 2.0), 0.5, 0.0)]
+    // 1.5 kg normalizes to 1500 g, so a parent written in g reaches it.
+    #[case::mass_across_units(("kg", 1.5), ("g", 300.0), 0.2, 1e-6)]
+    // 1 quart = 4 cup, so half of an 8-cup batch.
+    #[case::volume_across_units(("cup", 8.0), ("quart", 1.0), 0.5, 1e-6)]
+    #[case::pint_is_two_cups(("cup", 4.0), ("pint", 1.0), 0.5, 1e-6)]
+    #[case::count_through_singularization(("servings", 8.0), ("serving", 2.0), 0.25, 1e-6)]
+    #[case::fractional_batch(("cup", 3.0), ("cup", 1.0), 1.0 / 3.0, 1e-4)]
+    fn resolves_a_yield_fraction(
+        #[case] (yield_unit, yield_value): (&str, f64),
+        #[case] (unit, value): (&str, f64),
+        #[case] expected: f64,
+        #[case] tolerance: f64,
+    ) {
+        let f = yield_fraction(&amount(yield_unit, yield_value), &[amount(unit, value)]);
+        assert!(
+            f.is_some_and(|v| (v - expected).abs() <= tolerance),
+            "got {f:?}"
         );
     }
 
-    #[test]
-    fn resolves_a_count_yield_through_singularization() {
-        let f = yield_fraction(&amount("servings", 8.0), &[amount("serving", 2.0)]);
-        assert!(f.is_some_and(|v| (v - 0.25).abs() < 1e-6), "got {f:?}");
-    }
-
-    #[test]
-    fn keeps_a_fractional_batch() {
-        let f = yield_fraction(&amount("cup", 3.0), &[amount("cup", 1.0)]);
-        assert!(f.is_some_and(|v| (v - 1.0 / 3.0).abs() < 1e-4), "got {f:?}");
-    }
-
-    #[test]
-    fn refuses_a_non_convertible_parent_amount() {
-        // Nothing relates grams to servings without a density for the batch.
+    #[rstest]
+    // "ladle" isn't in the unit table, so it parses as Unit::Other and has no edge to cup.
+    #[case::unrecognized_unit(("cup", 4.0), ("ladle", 1.0))]
+    // Nothing relates grams to servings without a density for the batch.
+    #[case::non_convertible_parent_amount(("servings", 8.0), ("g", 200.0))]
+    // The regression that matters: a 1/0 edge saturates instead of going
+    // infinite, so without the guard this returns a finite ~9.2e16.
+    #[case::zero_yield(("cup", 0.0), ("cup", 2.0))]
+    #[case::nan_yield(("cup", f64::NAN), ("cup", 2.0))]
+    #[case::infinite_yield(("cup", f64::INFINITY), ("cup", 2.0))]
+    fn refuses_a_yield_fraction(
+        #[case] (yield_unit, yield_value): (&str, f64),
+        #[case] (unit, value): (&str, f64),
+    ) {
         assert_eq!(
-            yield_fraction(&amount("servings", 8.0), &[amount("g", 200.0)]),
-            None
-        );
-    }
-
-    #[test]
-    fn refuses_a_zero_yield_rather_than_saturating() {
-        // The regression that matters: a 1/0 edge saturates instead of going
-        // infinite, so without the guard this returns a finite ~9.2e16.
-        assert_eq!(
-            yield_fraction(&amount("cup", 0.0), &[amount("cup", 2.0)]),
-            None
-        );
-    }
-
-    #[test]
-    fn refuses_a_non_finite_yield() {
-        assert_eq!(
-            yield_fraction(&amount("cup", f64::NAN), &[amount("cup", 2.0)]),
-            None
-        );
-        assert_eq!(
-            yield_fraction(&amount("cup", f64::INFINITY), &[amount("cup", 2.0)]),
+            yield_fraction(&amount(yield_unit, yield_value), &[amount(unit, value)]),
             None
         );
     }

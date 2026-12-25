@@ -563,20 +563,20 @@ pub fn format_machinery_cost(micros: i64) -> String {
 mod tests {
     use super::*;
 
-    #[derive(Deserialize)]
+    #[derive(Debug, Deserialize)]
     struct ValueVector {
         value: f64,
         out: String,
     }
 
-    #[derive(Deserialize)]
+    #[derive(Debug, Deserialize)]
     struct EstimateVector {
         unit: WCompactUnit,
         estimate: WMeasureEstimate,
         out: String,
     }
 
-    #[derive(Deserialize)]
+    #[derive(Debug, Deserialize)]
     struct LabelVector {
         measure: WEstimateMeasure,
         unit: Option<String>,
@@ -584,14 +584,14 @@ mod tests {
         out: String,
     }
 
-    #[derive(Deserialize)]
+    #[derive(Debug, Deserialize)]
     struct RangeVector {
         lower: f64,
         upper: Option<f64>,
         out: String,
     }
 
-    #[derive(Deserialize)]
+    #[derive(Debug, Deserialize)]
     struct AmountVector {
         unit: String,
         value: f64,
@@ -599,14 +599,14 @@ mod tests {
         out: String,
     }
 
-    #[derive(Deserialize)]
+    #[derive(Debug, Deserialize)]
     struct DateVector {
         #[serde(rename = "in")]
         input: String,
         out: String,
     }
 
-    #[derive(Deserialize)]
+    #[derive(Debug, Deserialize)]
     struct TextVector {
         value: Option<String>,
         #[serde(rename = "emptyLabel")]
@@ -615,14 +615,14 @@ mod tests {
         out: String,
     }
 
-    #[derive(Deserialize)]
+    #[derive(Debug, Deserialize)]
     struct CountVector {
         value: f64,
         decimals: u32,
         out: String,
     }
 
-    #[derive(Deserialize)]
+    #[derive(Debug, Deserialize)]
     struct SourceMoneyVector {
         minor: i64,
         currency: String,
@@ -631,7 +631,7 @@ mod tests {
         out: String,
     }
 
-    #[derive(Deserialize)]
+    #[derive(Debug, Deserialize)]
     struct FxRateVector {
         rate: f64,
         source: String,
@@ -639,13 +639,13 @@ mod tests {
         out: String,
     }
 
-    #[derive(Deserialize)]
+    #[derive(Debug, Deserialize)]
     struct MachineryCostVector {
         micros: i64,
         out: String,
     }
 
-    #[derive(Deserialize)]
+    #[derive(Debug, Deserialize)]
     struct Vectors {
         currency: Vec<ValueVector>,
         #[serde(rename = "signedCurrency")]
@@ -681,113 +681,43 @@ mod tests {
         serde_json::from_str(&text).unwrap()
     }
 
-    #[test]
-    fn currency_matches_the_shared_vectors() {
-        for v in vectors()
-            .currency
-            .into_iter()
-            .chain(vectors().signed_currency)
-        {
-            assert_eq!(format_currency(v.value, 2, 2), v.out, "value {}", v.value);
-        }
+    /// One test per vector list: `test_name: list, |vector| formatted;`.
+    macro_rules! shared_vectors {
+        ($($test:ident: $list:ident, |$v:ident| $formatted:expr;)*) => {$(
+            #[test]
+            fn $test() {
+                for $v in vectors().$list {
+                    let label = format!("{:?}", $v);
+                    assert_eq!($formatted, $v.out, "{label}");
+                }
+            }
+        )*};
     }
 
-    #[test]
-    fn money_matches_the_shared_vectors() {
-        for v in vectors().money {
-            assert_eq!(format_money(v.value), v.out, "value {}", v.value);
-        }
-    }
-
-    #[test]
-    fn number_matches_the_shared_vectors() {
-        for v in vectors().number {
-            assert_eq!(format_number(v.value), v.out, "value {}", v.value);
-        }
-    }
-
-    #[test]
-    fn plain_date_matches_the_shared_vectors() {
-        for v in vectors().plain_date {
-            assert_eq!(format_plain_date(&v.input), v.out, "input {}", v.input);
-        }
-    }
-
-    #[test]
-    fn text_matches_the_shared_vectors() {
-        for v in vectors().text {
-            assert_eq!(format_text(v.value, v.empty_label, v.detail), v.out);
-        }
-    }
-
-    #[test]
-    fn count_matches_the_shared_vectors() {
-        for v in vectors().count {
-            assert_eq!(format_count(v.value, v.decimals), v.out);
-        }
-    }
-
-    #[test]
-    fn compact_estimate_matches_the_shared_vectors() {
-        for v in vectors().compact_estimate {
-            let label = format!("{:?}", v.estimate);
-            assert_eq!(
-                format_compact_estimate(v.estimate, v.unit),
-                v.out,
-                "{label}"
-            );
-        }
-    }
-
-    #[test]
-    fn estimate_label_matches_the_shared_vectors() {
-        for v in vectors().estimate {
-            let label = format!("{:?}", v.estimate);
-            assert_eq!(
-                format_estimate(v.estimate, v.measure, v.unit),
-                v.out,
-                "{label}"
-            );
-        }
-    }
-
-    #[test]
-    fn kcal_matches_the_shared_vectors() {
-        for v in vectors().kcal {
-            assert_eq!(format_kcal(v.value), v.out, "value {}", v.value);
-        }
-    }
-
-    #[test]
-    fn currency_range_matches_the_shared_vectors() {
-        for v in vectors().currency_range {
-            assert_eq!(format_currency_range(v.lower, v.upper), v.out);
-        }
-    }
-
-    #[test]
-    fn amount_matches_the_shared_vectors() {
-        for v in vectors().amount {
-            let label = format!("{:?} {} {:?}", v.unit, v.value, v.upper);
-            let amount = crate::WAmount {
-                unit: v.unit,
-                value: v.value,
-                upper_value: v.upper,
-            };
-            assert_eq!(crate::format_amount_labeled(amount), v.out, "{label}");
-        }
-    }
-
-    #[test]
-    fn quantity_matches_the_shared_vectors() {
-        for v in vectors().quantity {
-            let label = format!("{:?} {}", v.unit, v.value);
-            assert_eq!(
-                crate::parse::format_display_quantity(v.value, v.unit),
-                v.out,
-                "{label}"
-            );
-        }
+    shared_vectors! {
+        currency_matches_the_shared_vectors: currency, |v| format_currency(v.value, 2, 2);
+        signed_currency_matches_the_shared_vectors: signed_currency, |v| format_currency(v.value, 2, 2);
+        money_matches_the_shared_vectors: money, |v| format_money(v.value);
+        number_matches_the_shared_vectors: number, |v| format_number(v.value);
+        plain_date_matches_the_shared_vectors: plain_date, |v| format_plain_date(&v.input);
+        text_matches_the_shared_vectors: text, |v| format_text(v.value, v.empty_label, v.detail);
+        count_matches_the_shared_vectors: count, |v| format_count(v.value, v.decimals);
+        compact_estimate_matches_the_shared_vectors: compact_estimate,
+            |v| format_compact_estimate(v.estimate, v.unit);
+        estimate_label_matches_the_shared_vectors: estimate,
+            |v| format_estimate(v.estimate, v.measure, v.unit);
+        kcal_matches_the_shared_vectors: kcal, |v| format_kcal(v.value);
+        currency_range_matches_the_shared_vectors: currency_range,
+            |v| format_currency_range(v.lower, v.upper);
+        amount_matches_the_shared_vectors: amount, |v| crate::format_amount_labeled(crate::WAmount {
+            unit: v.unit,
+            value: v.value,
+            upper_value: v.upper,
+        });
+        quantity_matches_the_shared_vectors: quantity,
+            |v| crate::parse::format_display_quantity(v.value, v.unit);
+        fx_rate_matches_the_shared_vectors: fx_rate, |v| format_fx_rate(v.rate, &v.source, &v.quote);
+        machinery_cost_matches_the_shared_vectors: machinery_cost, |v| format_machinery_cost(v.micros);
     }
 
     #[test]
@@ -805,32 +735,6 @@ mod tests {
                 "minor {} {}",
                 v.minor,
                 v.currency
-            );
-        }
-    }
-
-    #[test]
-    fn fx_rate_matches_the_shared_vectors() {
-        for v in vectors().fx_rate {
-            assert_eq!(
-                format_fx_rate(v.rate, &v.source, &v.quote),
-                v.out,
-                "rate {} {}/{}",
-                v.rate,
-                v.source,
-                v.quote
-            );
-        }
-    }
-
-    #[test]
-    fn machinery_cost_matches_the_shared_vectors() {
-        for v in vectors().machinery_cost {
-            assert_eq!(
-                format_machinery_cost(v.micros),
-                v.out,
-                "micros {}",
-                v.micros
             );
         }
     }

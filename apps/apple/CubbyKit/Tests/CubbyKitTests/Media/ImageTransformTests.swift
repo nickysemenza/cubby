@@ -16,38 +16,25 @@ struct ImageTransformTests {
         #expect(ImageTransform.transformWidth(renderedWidth: CGFloat(renderedWidth)) == expectedRung)
     }
 
-    @Test func rewritesBucketURLExactly() throws {
-        let url = try #require(URL(string: "\(SharedConstants.mediaOrigin)/products/abc.jpg"))
-        let result = ImageTransform.transformed(url, renderedWidth: 64)
-        #expect(
-            result.absoluteString
-                == "\(SharedConstants.mediaOrigin)/cdn-cgi/image/width=128,quality=80,format=auto,fit=scale-down/products/abc.jpg"
-        )
-    }
+    private static let transformed =
+        "\(SharedConstants.mediaOrigin)/cdn-cgi/image/width=128,quality=80,format=auto,fit=scale-down"
 
-    @Test func leavesNonBucketHostUntouched() throws {
-        let url = try #require(URL(string: "https://example.com/products/abc.jpg"))
+    /// Bucket URLs are rewritten with their query kept; any other host, or a URL already
+    /// transformed, is untouched.
+    @Test(
+        arguments: [
+            ("\(SharedConstants.mediaOrigin)/products/abc.jpg", "\(transformed)/products/abc.jpg"),
+            ("\(SharedConstants.mediaOrigin)/products/abc.jpg?v=2", "\(transformed)/products/abc.jpg?v=2"),
+            ("https://example.com/products/abc.jpg", nil),
+            (
+                "\(SharedConstants.mediaOrigin)/cdn-cgi/image/width=640,quality=80,format=auto,fit=scale-down/products/abc.jpg",
+                nil
+            ),
+        ] as [(String, String?)])
+    func rewritesOnlyUntransformedBucketURLs(source: String, expected: String?) throws {
+        let url = try #require(URL(string: source))
         let result = ImageTransform.transformed(url, renderedWidth: 64)
-        #expect(result == url)
-    }
-
-    @Test func leavesAlreadyTransformedURLUntouched() throws {
-        let url = try #require(
-            URL(
-                string:
-                    "\(SharedConstants.mediaOrigin)/cdn-cgi/image/width=640,quality=80,format=auto,fit=scale-down/products/abc.jpg"
-            ))
-        let result = ImageTransform.transformed(url, renderedWidth: 64)
-        #expect(result == url)
-    }
-
-    @Test func preservesQueryString() throws {
-        let url = try #require(URL(string: "\(SharedConstants.mediaOrigin)/products/abc.jpg?v=2"))
-        let result = ImageTransform.transformed(url, renderedWidth: 64)
-        #expect(
-            result.absoluteString
-                == "\(SharedConstants.mediaOrigin)/cdn-cgi/image/width=128,quality=80,format=auto,fit=scale-down/products/abc.jpg?v=2"
-        )
+        #expect(result.absoluteString == expected ?? source)
     }
 
     @Test func hashSourceBoundsBothDimensionsAndPinsJPEG() throws {
