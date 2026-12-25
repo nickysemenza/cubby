@@ -17,7 +17,10 @@ import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
 import { mailAttemptOutcome } from "./cubby-mcp";
-import { importExtractedOrderTool } from "./import-order-tool";
+import {
+  importExtractedOrderTool,
+  repairedExtraction,
+} from "./import-order-tool";
 import { handoffWork } from "./work-item-context";
 
 const runId = "10000000-0000-4000-8000-000000000001";
@@ -345,6 +348,45 @@ describe("ordinary Email extraction", () => {
       BACKGROUND_CONTEXT,
     );
     expect(valid.structuredOutput).toMatchObject({ kind: "commit_result" });
+  });
+  it("accounts for a call by the arguments Pi repairs it to", async () => {
+    const { candidate } = extraction.extraction;
+    const [line] = candidate.lines;
+    const { lines, payments: _none, ...header } = candidate.sourceReferences;
+    const call = (value: object, fields: object = {}) => ({
+      type: "toolCall" as const,
+      id: "one-call",
+      name: EXTRACT_ORDER_TOOL,
+      arguments: zObject({
+        ...extraction,
+        extraction: {
+          ...fields,
+          status: "ready",
+          candidate: {
+            ...candidate,
+            sourceReferences: header,
+            lines: [{ ...line, quote: lines[0], ...value }],
+          },
+        },
+      }),
+    });
+    const identity = async (made: ReturnType<typeof call>) => {
+      const parsed = extractedMailOrderInput.safeParse(made.arguments).data;
+      return parsed && (await extractionProposalIdentity(parsed));
+    };
+    const clean = call({});
+    expect(await identity(clean)).toBeDefined();
+    for (const written of [
+      call({ quantity: "1" }),
+      call({ amount: "12" }),
+      call({}, { reason: null }),
+    ]) {
+      expect(await identity(written)).toBeUndefined();
+      expect(repairedExtraction(written)).toEqual(clean);
+    }
+    expect(repairedExtraction(clean)).toEqual(clean);
+    const malformed = call({ quantity: "one" });
+    expect(repairedExtraction(malformed)).toBe(malformed);
   });
   it("prepares omitted decisions without booking a Product and replays as explicit nulls", async () => {
     const { products: _products, ...facts } = extraction;

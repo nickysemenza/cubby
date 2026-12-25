@@ -2073,6 +2073,27 @@ the three writers, a moved claim and a lost one. Pi's own instructions still say
 to copy the source, which does no harm. Whether these retries stop needs live
 Runs: count the calls between a claim and its settlement.
 
+### One charge for a repaired extraction · J1
+
+25 December 2026 · Baseline `79a6137c4a`. Pi repairs a call before it runs it,
+such as a quantity sent as text or a null in an optional field. Cubby charged the
+call once as Pi's model wrote it and again as repaired. That spent both primary
+attempts, and the second one stayed pending, so a corrected retry was refused.
+Stored attempts from November and December show such pairs. The three hooks now
+use the repaired arguments. A unit test checks three repaired calls and one that
+cannot be repaired. No test drives the hooks themselves. Live proof is a new Run
+with one attempt per call.
+
+### A refused prepare format spends no attempt · J1
+
+25 December 2026 · Baseline `7919c73869`. When the server refused the format of
+Pi's `prepare` call, Cubby counted it as a failed extraction. Stored Runs show
+calls without `orders`, `lineIds` or an order ID, up to 18 December. Such a
+refusal now releases the attempt, as an unreadable `import_extracted_order` call
+does. Every other refusal still counts, and an Email may still take 16 model
+requests. A unit test checks the classification. Live proof is a new Run whose
+refused `prepare` leaves an uncharged receipt.
+
 ### Mail settlement under an active claim
 
 J9 · Local PostgreSQL. An accepted receipt and a unique posted charge used to fail the order check because it compared a Purchase event with a transaction ID. The MCP catalog test now calls both `finance.allocate_settlement` and `finance.converge` through a delegated Mail claim and reads the saved allocation independently. The Run cannot request merchant confirmation.

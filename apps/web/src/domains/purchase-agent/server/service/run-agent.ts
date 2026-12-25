@@ -104,7 +104,10 @@ import {
   type CoordinatorEscalation,
   type EscalationRequest,
 } from "./escalation";
-import { importExtractedOrderTool } from "./import-order-tool";
+import {
+  importExtractedOrderTool,
+  repairedExtraction,
+} from "./import-order-tool";
 import { workflowForRun } from "./import-run-workflows";
 import { initialMailEvidence, withInitialMail } from "./initial-mail";
 import {
@@ -926,7 +929,7 @@ export class PurchaseImportRunAgent
       // malformed-call accounting and writer admission so exception repair keeps its budget.
       const extractionBlock = attempts.extractionBlock(made.name);
       if (extractionBlock) return { block: extractionBlock };
-      const call = withClaimedMail(made, source);
+      const call = withClaimedMail(repairedExtraction(made), source);
       if (!call) return { block: OTHER_MAIL };
       this.writeState(`mail-attempt-source:${call.id}`, JSON.stringify(source));
       const stage = escalation.escalated() ? "escalation" : "primary";
@@ -1082,7 +1085,8 @@ export class PurchaseImportRunAgent
                       if (source?.evidenceVersion && generation) {
                         const action = mailAttemptOutcome(call.name, result);
                         const claimedCall =
-                          withClaimedMail(call, source) ?? call;
+                          withClaimedMail(repairedExtraction(call), source) ??
+                          call;
                         await this.services().mailAttempt({
                           source: {
                             ...source,

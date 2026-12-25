@@ -12,6 +12,7 @@ import {
   preparePurchaseImportOut,
 } from "@cubby/schemas/purchase-import";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
+import { type ToolCall, validateToolArguments } from "@earendil-works/pi-ai";
 import {
   defineTool,
   type NestedToolExecutionResult,
@@ -121,19 +122,44 @@ function prepareMailArguments(raw: unknown) {
   };
 }
 
+const { $schema: _inputDialect, ...parameters } = z.toJSONSchema(
+  // The Run host adds the claimed Email as `source` before the call runs.
+  extractedMailOrderParameters.omit({ source: true }),
+  { target: "draft-7", io: "input" },
+);
+/**
+ * An extraction with the arguments Pi runs it with. Pi repairs a call before it
+ * runs, such as a number sent as text, but the response and result hooks see
+ * what the model wrote. One call must have one identity in all three.
+ */
+export function repairedExtraction<
+  C extends Pick<ToolCall, "id" | "name" | "arguments">,
+>(call: C): C {
+  if (call.name !== EXTRACT_ORDER_TOOL) return call;
+  try {
+    const args = z
+      .record(z.string(), z.unknown())
+      .parse(prepareMailArguments(call.arguments));
+    const tool = { name: call.name, description: "", parameters };
+    return {
+      ...call,
+      arguments: validateToolArguments(tool, {
+        ...call,
+        type: "toolCall",
+        arguments: args,
+      }),
+    };
+  } catch {
+    // SILENT: Pi refuses this call itself, with the reason.
+    return call;
+  }
+}
+
 /** Pi supplies source facts once. Cubby assigns IDs and prepares and publishes the order. */
 export function importExtractedOrderTool(
   runId: string,
   ordinaryEvidence: () => (MailAttemptEvidence & { text: string }) | undefined,
 ) {
-  const { $schema: _inputDialect, ...parameters } = z.toJSONSchema(
-    // The Run host adds the claimed Email as `source` before the call runs.
-    extractedMailOrderParameters.omit({ source: true }),
-    {
-      target: "draft-7",
-      io: "input",
-    },
-  );
   const { $schema: _outputDialect, ...resultSchema } = z.toJSONSchema(output, {
     target: "draft-7",
   });

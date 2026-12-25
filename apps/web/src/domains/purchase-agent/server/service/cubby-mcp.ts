@@ -573,6 +573,12 @@ export function mailAttemptOutcome(
   >,
 ): "complete" | "exempt" | "invalid" | "pending" | "refused" {
   if (harnessRejected(result)) return "refused";
+  // The server refused the format of Pi's own prepare call before it ran.
+  if (
+    toolName !== EXTRACT_ORDER_TOOL &&
+    result.diagnostics?.some((item) => item.code === "cubby:INVALID_INPUT")
+  )
+    return "refused";
   const structured =
     toolName === EXTRACT_ORDER_TOOL
       ? parseExtractionOutput(result.structuredOutput)
