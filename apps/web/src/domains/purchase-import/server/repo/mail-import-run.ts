@@ -546,9 +546,20 @@ const outcomeFreeAttempt = (
       AND frozen->>'checksum' ${sourceChanged ? sql`<>` : sql`=`} ${emailTable.checksum})
   AND ${newEvidenceAt ? sql`${run.endedAt} < ${evidenceInstant(newEvidenceAt)}` : sql`true`})`;
 
+/**
+ * A re-fetch also moves `Email.updatedAt`, so a wait stays touched only by a
+ * member's later decision. Their purchaser answer is what a wait wakes for.
+ */
+const noLaterMemberDecision = sql`NOT EXISTS (
+  SELECT 1 FROM "Decision" d
+  WHERE d.subject = 'email:' || ${emailTable.id}::text
+    AND d."actorKind" = ${"member"} AND d.slot <> ${"purchaser"}
+    AND d.at > outcome."completedAt")`;
+
 const unresolvedOutcome = (
   sourceChanged: boolean,
   newEvidenceAt?: Date | SQL,
+  wait = false,
 ) =>
   sql`EXISTS (
   SELECT 1 FROM "RunOperation" outcome
@@ -564,7 +575,7 @@ const unresolvedOutcome = (
         WHERE frozen->>'orderMailId' = ${emailTable.orderMailId}::text
         AND frozen->>'checksum' = outcome.result->${runTargetOutcomeReceipt.keyof().enum.target}::text->>'targetFingerprint')`
         : sql`outcome.result->${runTargetOutcomeReceipt.keyof().enum.target}::text->>'targetFingerprint' = ${emailTable.checksum}
-        AND outcome."completedAt" >= ${emailTable.updatedAt}`
+        AND (outcome."completedAt" >= ${emailTable.updatedAt} OR ${wait ? noLaterMemberDecision : sql`false`})`
     }
     AND NOT EXISTS (SELECT 1 FROM "RunOperation" newer
       WHERE newer."runId" = outcome."runId" AND newer.kind = 'target_outcome'
@@ -586,7 +597,8 @@ const untouchedAutomaticUnresolved = (
   newEvidenceAt?: Date | SQL,
   /** Evidence recovery's page defers the member-stop check to admission. */
   memberStop = true,
-) => sql`(${unresolvedOutcome(sourceChanged, newEvidenceAt)} OR ${outcomeFreeAttempt(sourceChanged, newEvidenceAt)}) AND ${
+  wait = false,
+) => sql`(${unresolvedOutcome(sourceChanged, newEvidenceAt, wait)} OR ${outcomeFreeAttempt(sourceChanged, newEvidenceAt)}) AND ${
   memberStop
     ? sql`(NOT ${memberStoppedHolder} OR ${
         sourceChanged
@@ -934,7 +946,12 @@ async function partitionOwnership(
         .where(
           and(
             eq(emailTable.id, message.id),
-            untouchedAutomaticUnresolved(sourceChanged, newEvidenceAt),
+            untouchedAutomaticUnresolved(
+              sourceChanged,
+              newEvidenceAt,
+              true,
+              waitOutcome,
+            ),
             sourceChanged ? undefined : heldUnsettledSql(),
             unattemptedSenderMapping(sql`${senderRevision}`),
           ),
@@ -2172,6 +2189,8 @@ async function currentExactOrderWaits(
         untouchedAutomaticUnresolved(
           false,
           wait.preexistingOrder ? undefined : sql`settled.at`,
+          true,
+          true,
         ),
       ),
     );
@@ -3174,8 +3193,8 @@ export async function importPendingEmails(
                 // Admission's own eligibility: without it, a row admission refuses
                 // is re-admitted on every discovery pass.
                 sql`CASE WHEN ${preexistingOrderWait}
-                  THEN ${untouchedAutomaticUnresolved()}
-                  ELSE ${untouchedAutomaticUnresolved(false, sql`settled.at`)}
+                  THEN ${untouchedAutomaticUnresolved(false, undefined, true, true)}
+                  ELSE ${untouchedAutomaticUnresolved(false, sql`settled.at`, true, true)}
                   END`,
                 unattemptedSenderMapping(
                   sql`CASE WHEN ${exactOrderWait} THEN ${exactOrderRevision}
