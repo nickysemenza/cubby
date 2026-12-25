@@ -1095,11 +1095,13 @@ pub fn compact_email_html(html: &str) -> WCompactEmail {
         .collect::<Vec<_>>()
         .join("\n");
     let visible = format!("{}\n{text}", state.preheader.as_deref().unwrap_or_default());
-    let visible_lower = visible.to_lowercase();
+    // A hidden `USD 26.10` repeats a visible `$26.10`.
+    let as_dollars = |text: &str| text.to_lowercase().replace("usd ", "$");
+    let shown = as_dollars(&visible);
     state.truncated |= state
         .hidden_cues
         .iter()
-        .any(|cue| !contains_token(&visible_lower, &cue.to_lowercase()));
+        .any(|cue| !contains_token(&shown, &as_dollars(cue)));
     let WPurchaseCues {
         cues,
         omitted: cues_omitted,
@@ -1335,6 +1337,18 @@ mod tests {
             r#"<table><tr><td>Synthetic kettle</td><td>$24.00</td></tr><tr><td>Subtotal</td><td>$24.00</td></tr><tr><td>Total</td><td>$26.10</td></tr></table><p>Order #SYN-12345</p><div style="display:none">Subtotal $24.00 Total $26.10 Order #SYN-12345</div>"#,
         );
         assert!(!duplicate.truncated);
+
+        for (visible, hidden, truncated) in [
+            ("$26.10", "USD 26.10", false),
+            ("USD 26.10", "$26.10", false),
+            ("$126.10", "USD 26.10", true),
+            ("$26.10", "EUR 26.10", true),
+        ] {
+            let email = compact_email_html(&format!(
+                r#"<p>Total {visible}</p><div style="display:none">Total {hidden}</div>"#
+            ));
+            assert_eq!(email.truncated, truncated, "{visible}, {hidden}");
+        }
 
         let hidden_only = compact_email_html(
             r#"<p>Thanks for shopping.</p><p>Order #SYN-12345</p><div style="display:none">Total $26.10</div>"#,
