@@ -910,6 +910,89 @@ Manage your subscription in your account settings.`,
       expect(await stateOf(target.id)).toEqual(before);
     });
 
+    describe("for a sole item without a price", () => {
+      const tax = { kind: "tax" as const, label: "Road tax", amount: 0.5 };
+      const ALSO = "You may also like\nUS$9.00\nUS$12.00";
+      const RIDE =
+        "Thanks for riding with Synthetic Cars!\nFebruary 3, 2026 at 9:09 PM\nDistance 1.3 miles\nRoad tax $0.50\nCREDIT_CARD ••••\nTotal\n$11.00";
+      const SHOP = `Order date: February 3, 2026\nPine mug\nPCS: 2 PCS X1\n${ALSO}\nTotal: US$11.00`;
+      const TWO = SHOP.replace("Pine mug", "Pine mug\nOak tray");
+      const none = { payments: [], tender: "not_printed" as const };
+      it.each<[string, string, string, Partial<Claim>, Reading, bigint[]]>([
+        ["applied", "an item with its shipping", SHOP, {}, {}, [1100n]],
+        [
+          "applied",
+          "a ride with a tax",
+          RIDE,
+          { lines: [line("Synthetic Cars", null)], charges: [tax] },
+          {},
+          [1050n, 50n],
+        ],
+        [
+          "readings_disagree",
+          "a price that only one reading gives",
+          SHOP,
+          {},
+          { lines: [{ ...claimAsExtraction(claim).lines[0]!, amount: 9 }] },
+          [],
+        ],
+        [
+          "readings_disagree",
+          "a tax that only one reading gives",
+          RIDE,
+          { lines: [line("Synthetic Cars", null)], charges: [tax] },
+          { charges: [] },
+          [],
+        ],
+        [
+          "readings_disagree",
+          "two items without prices",
+          TWO,
+          { lines: [line("Pine mug", null), line("Oak tray", null)] },
+          {},
+          [],
+        ],
+      ])(
+        "answers %s for %s",
+        async (answer, _what, text, claimed, read, costs) => {
+          const home = await household();
+          const target = await bankPurchase(home, { amount: 11 });
+          const mail = await receive(home, target, {
+            text: `Order number ${ORDER}\n${text}`,
+          });
+          const order: Claim = {
+            ...plan,
+            subtotal: null,
+            lines: [line("Pine mug", null)],
+            ...none,
+            ...claimed,
+          };
+          const reading = {
+            ...claimAsExtraction(order),
+            // As the reader gives them, before Cubby fills the price.
+            lines: claimAsExtraction(order).lines.map((own) => ({
+              ...own,
+              amount: null,
+            })),
+            ...read,
+          };
+          const { itemize } = await repairRun(home, target, { reading });
+          const before = await stateOf(target.id);
+          const result = await itemize({ ...mail.cite, order });
+          expect("reason" in result ? result.reason : result.status).toBe(
+            answer,
+          );
+          const isBooked = "receiptRef" in result;
+          const booked = isBooked ? await lines(target.id) : [];
+          expect(new Set(booked.map(({ cost }) => cost))).toEqual(
+            new Set(costs),
+          );
+          if (isBooked) await undo(target.id, result.receiptRef);
+          expect(await stateOf(target.id)).toEqual(before);
+        },
+      );
+    });
+
     describe("when the readers' own words on the payment are in doubt", () => {
       type Bank = {
         status?: BankStatus;

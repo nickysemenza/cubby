@@ -1077,6 +1077,20 @@ export const isOnlyEstimated = (order: { warnings: readonly string[] }) =>
   order.warnings.length > 0 &&
   order.warnings.every((warning) => ESTIMATE_LABEL.test(warning));
 
+/** A sole item printed without a price cost the total less the charges. */
+const withSolePrice = (order: BrowserExtractedOrder) => {
+  const [line, ...more] = order.lines;
+  if (!line || more.length || line.amount !== null || line.unitPrice !== null)
+    return order;
+  const price = order.charges.reduce(
+    (rest, { amount }) => rest - cents(amount),
+    cents(order.total ?? 0),
+  );
+  return price > 0
+    ? { ...order, lines: [{ ...line, amount: price / 100 }] }
+    : order;
+};
+
 /** A sole payment printed without an amount paid the whole printed total. A
  * reader that calls such a card "not printed" means its amount. The bank must
  * show that total, which also settles an estimated one. */
@@ -1084,7 +1098,7 @@ export const withWholePayment = (
   order: BrowserExtractedOrder,
 ): BrowserExtractedOrder =>
   normalizeCountedLineAmounts({
-    ...withoutUnavailable(order),
+    ...withSolePrice(withoutUnavailable(order)),
     ...(isOnlyEstimated(order) && { warnings: [], confidence: "high" }),
     tender:
       order.tender === "not_printed" &&

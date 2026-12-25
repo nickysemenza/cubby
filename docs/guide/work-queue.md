@@ -346,6 +346,7 @@ values. Both must agree on the order number, date, currency, total, items,
 charges and payment. Cubby books Pi's values or nothing, never a mix.
 One title may be longer than the other when only that one item fits both, and
 either may give no payment.
+An order's only item, printed without a price, costs the total less the charges.
 A struck-out price or "You're saving" is no charge. For a weighed item the
 quantity is the final weight, not a count of pieces beside it. When a page folds
 its items away, Pi itemizes from the page's own item list, invoice or print
