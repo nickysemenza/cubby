@@ -3938,6 +3938,14 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
             },
           ],
           ["a payment", { payments: [paid(-14)] }],
+          [
+            "a payment, without a total,",
+            { printedGrandTotal: null, payments: [paid(-14)] },
+          ],
+          [
+            "a payment, without a date,",
+            { orderedAt: null, payments: [paid(-14)] },
+          ],
         ])("asks about %s given back on a booked order", async (_, given) => {
           const w = await world();
           const order = await w.send("order", [28, 14]);
