@@ -11,6 +11,7 @@ import { groupBy } from "es-toolkit";
 
 import {
   normalizeOrderKey,
+  observedOrderIdsSql,
   vendorOrderIdsSql,
 } from "~/domains/purchase-money/server/repo/order-identity";
 import { browserHoldSql } from "~/domains/purchase-money/server/repo/order-observation-keys";
@@ -180,7 +181,6 @@ export async function observedOrders(
 ) {
   const keys = [...new Set(orderIds.map(normalizeOrderKey).filter(Boolean))];
   if (!keys.length || !vendorIds.length) return new Map<string, never[]>();
-  const suffix = sql`substring(${sourceOrderObservation.orderKey} from position('/order/' in ${sourceOrderObservation.orderKey}) + 7)`;
   const rows = await repositoryQueries(db)
     .select()
     .from(sourceOrderObservation)
@@ -188,8 +188,7 @@ export async function observedOrders(
       and(
         eq(sourceOrderObservation.ledgerPartyId, member.ledgerPartyId),
         inArray(sourceOrderObservation.vendorId, [...vendorIds]),
-        sql`position('/order/' in ${sourceOrderObservation.orderKey}) > 0`,
-        vendorOrderIdsSql(suffix, keys),
+        observedOrderIdsSql(keys),
         onlyHeld ? browserHoldSql() : undefined,
       ),
     );

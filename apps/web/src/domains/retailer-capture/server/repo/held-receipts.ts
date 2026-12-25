@@ -17,7 +17,7 @@ import { releaseHeldCaptureDecisions } from "~/domains/purchase-import/server/re
 import { printedOrderDate } from "~/domains/purchase-money/server/policy/order-booking";
 import {
   normalizeOrderKey,
-  vendorOrderIdsSql,
+  observedOrderIdsSql,
 } from "~/domains/purchase-money/server/repo/order-identity";
 import { browserHoldSql } from "~/domains/purchase-money/server/repo/order-observation-keys";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
@@ -75,7 +75,6 @@ export async function findUnreleasedHolds(
   );
   if (!vendorIds.length) return [];
   const orderKey = receipt.orderId ? normalizeOrderKey(receipt.orderId) : "";
-  const orderSuffix = sql`substring(${sourceOrderObservation.orderKey} from position('/order/' in ${sourceOrderObservation.orderKey}) + 7)`;
   return repositoryQueries(db)
     .select()
     .from(sourceOrderObservation)
@@ -93,12 +92,7 @@ export async function findUnreleasedHolds(
                 sql`, `,
               )}]::text[])`
             : undefined,
-          orderKey
-            ? and(
-                sql`position('/order/' in ${sourceOrderObservation.orderKey}) > 0`,
-                vendorOrderIdsSql(orderSuffix, [orderKey]),
-              )
-            : undefined,
+          orderKey ? observedOrderIdsSql([orderKey]) : undefined,
           sql`false`,
         ),
         receipt.exceptIds?.length

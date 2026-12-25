@@ -26,7 +26,13 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
 import { withDecisionScopeRekey } from "~/server/db/owned-columns";
-import { expense, purchase, run, vendorAccount } from "~/server/db/schema";
+import {
+  expense,
+  purchase,
+  run,
+  sourceOrderObservation,
+  vendorAccount,
+} from "~/server/db/schema";
 
 export {
   canonicalOrderId,
@@ -42,6 +48,13 @@ export const vendorOrderIdsSql = (
   return sql<boolean>`${column} IS NOT NULL
     AND md5(${normalizedOrderIdSql(column)}) = ANY(ARRAY(SELECT md5(k) FROM unnest(${textArrayParam(keys)}) AS keys(k)))
     AND ${normalizedOrderIdSql(column)} = ANY(${textArrayParam(keys)})`;
+};
+
+/** Observations whose `sourceOrderKey` names any of `orderIds`, at any Vendor. */
+export const observedOrderIdsSql = (orderIds: readonly string[]) => {
+  const { orderKey } = sourceOrderObservation;
+  const at = sql`position('/order/' in ${orderKey})`;
+  return sql<boolean>`(${at} > 0 AND ${vendorOrderIdsSql(sql`substring(${orderKey} from ${at} + 7)`, orderIds)})`;
 };
 
 export type VendorOrderOwner =
