@@ -143,14 +143,11 @@ it("reads a store's orders once, not for every mail near the purchase", async ()
   expect(read).toBeGreaterThanOrEqual(ORDERS);
   expect(read).toBeLessThan(ORDERS * 10);
 
-  // Two stores on one domain, the second spelled so that only a comparison of
-  // every website finds it, which a sender on such a domain asks for.
+  // Two stores on one domain prove neither, though the second is spelled so
+  // that no search for the domain finds it.
   await insert(db, "vendor", {
     name: "Synthetic lookalike",
     website: "https://store\u3002example",
-  });
-  await receive("elsewhere-unicode", [], {
-    sender: "news@xn--bcher-kva.example",
   });
   expect(await offeredMails(db, { member, run }, target.id)).toEqual([]);
 });

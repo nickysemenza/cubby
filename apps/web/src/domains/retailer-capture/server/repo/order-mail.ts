@@ -106,9 +106,7 @@ const comparedMails = <T extends { shortcode: string }>(
 
 /**
  * Whether `senderProofVendors` could give a sender to one of `vendorIds`, read
- * by the same domain rules. A sender on an internationalized domain always
- * could: it makes that proof compare every Vendor's website, which can refuse
- * the store another sender's match.
+ * by the same domain rules.
  */
 async function storeSenderTest(tx: Database, vendorIds: VendorId[]) {
   const stores = await repositoryQueries(tx)
@@ -129,12 +127,7 @@ async function storeSenderTest(tx: Database, vendorIds: VendorId[]) {
     if (!address) return false;
     if (addresses.has(address)) return true;
     const domain = distinctSenderDomain(address);
-    return (
-      !!domain &&
-      (domains.has(domain) ||
-        !/^[a-z0-9.-]+$/u.test(domain) ||
-        domain.includes("xn--"))
-    );
+    return !!domain && domains.has(domain);
   };
 }
 
@@ -189,23 +182,24 @@ async function storeMails(
     const nearby = repositoryQueries(tx)
       .select({ id: email.id, sender: email.sender })
       .from(email);
-    const candidates = orderKey
-      ? await nearby.where(
-          and(
-            own,
-            near,
-            related,
-            sql`${email.mailKeysChecksum} = ${email.checksum}`,
-            sql`jsonb_typeof(${email.orderKeys}) = 'array'`,
-            sql`${email.orderKeys} ? ${orderKey}`,
-          ),
-        )
-      : await Promise.all([
-          nearby.where(and(own, near, related)),
-          storeSenderTest(tx, vendorIds),
-        ]).then(([mails, couldBeStores]) =>
-          mails.filter(({ sender }) => couldBeStores(sender)),
-        );
+    const candidates =
+      orderKey !== null
+        ? await nearby.where(
+            and(
+              own,
+              near,
+              related,
+              sql`${email.mailKeysChecksum} = ${email.checksum}`,
+              sql`jsonb_typeof(${email.orderKeys}) = 'array'`,
+              sql`${email.orderKeys} ? ${orderKey}`,
+            ),
+          )
+        : await Promise.all([
+            nearby.where(and(own, near, related)),
+            storeSenderTest(tx, vendorIds),
+          ]).then(([mails, couldBeStores]) =>
+            mails.filter(({ sender }) => couldBeStores(sender)),
+          );
     unboundCandidateIds = candidates
       .map(({ id }) => id)
       .filter((id) => !linkedIdSet.has(id));
@@ -233,7 +227,7 @@ async function storeMails(
           near ?? undefined,
           related,
           // Checked again: a refresh may have replaced the keys read above.
-          orderKey
+          orderKey !== null
             ? sql`coalesce(${currentOrderKeys} ? ${orderKey}, false)`
             : sql`NOT coalesce(${currentOrderKeys} ?| ${otherOrders}, false)`,
           freeReceipt,
