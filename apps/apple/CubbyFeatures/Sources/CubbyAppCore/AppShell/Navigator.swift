@@ -405,8 +405,6 @@ package final class Navigator {
 package struct BrowserCompanionRequest: Hashable, Identifiable {
     package let token = UUID()
     package var id: UUID { token }
-
-    package init() {}
 }
 
 /// One request to show Camera: the mode (nil keeps the current one), Count's write mode, and

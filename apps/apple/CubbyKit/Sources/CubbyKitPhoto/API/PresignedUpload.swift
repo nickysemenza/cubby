@@ -15,25 +15,12 @@ public enum PresignedUpload {
         public let imageID: ImageCode
         public let url: URL
         public let file: PhotoFile
-
-        public init(id: String, imageID: ImageCode, url: URL, file: PhotoFile) {
-            self.id = id
-            self.imageID = imageID
-            self.url = url
-            self.file = file
-        }
     }
 
     public struct FileTransferResult: Sendable {
         public let id: String
         public let imageID: ImageCode
         public let outcome: Result<Void, any Error>
-
-        public init(id: String, imageID: ImageCode, outcome: Result<Void, any Error>) {
-            self.id = id
-            self.imageID = imageID
-            self.outcome = outcome
-        }
     }
 
     public static func makeRequest(url: URL, contentType: String) -> URLRequest {

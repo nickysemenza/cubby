@@ -114,11 +114,6 @@ public enum PhotoSemanticModelStatus: Codable, Hashable, Sendable {
 public struct PhotoRerankingResult: Codable, Hashable, Sendable {
     public let decisions: [PhotoRoutingDecision]
     public let modelStatus: PhotoSemanticModelStatus
-
-    public init(decisions: [PhotoRoutingDecision], modelStatus: PhotoSemanticModelStatus) {
-        self.decisions = decisions
-        self.modelStatus = modelStatus
-    }
 }
 
 public protocol PhotoSemanticModel: Sendable {

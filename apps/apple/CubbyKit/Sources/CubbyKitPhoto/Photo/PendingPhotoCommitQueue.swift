@@ -34,11 +34,6 @@ public struct PhotoRecordAttachPayload: Codable, Sendable, Hashable {
     public struct SubjectLiftMetadata: Codable, Sendable, Hashable {
         public let liftedFileURL: URL
         public let removesBackground: Bool
-
-        public init(liftedFileURL: URL, removesBackground: Bool) {
-            self.liftedFileURL = liftedFileURL
-            self.removesBackground = removesBackground
-        }
     }
 
     public init(
@@ -64,19 +59,6 @@ public struct PhotoImportRestageSource: Codable, Sendable, Hashable {
     public let width: Int
     public let height: Int
     public let capturedAt: Date?
-
-    public init(
-        relativePath: String, filename: String, contentType: String, size: Int, width: Int, height: Int,
-        capturedAt: Date?
-    ) {
-        self.relativePath = relativePath
-        self.filename = filename
-        self.contentType = contentType
-        self.size = size
-        self.width = width
-        self.height = height
-        self.capturedAt = capturedAt
-    }
 }
 
 /// One queued commit's durable record: its frozen work, the commit journal (which chunks the

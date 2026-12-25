@@ -11,16 +11,6 @@ public struct ReceivingStock: Sendable, Hashable, Identifiable {
     public let locationName: String
     public let value: Double
     public let unit: String
-
-    public init(
-        id: InventoryEntryCode, locationID: LocationCode, locationName: String, value: Double, unit: String
-    ) {
-        self.id = id
-        self.locationID = locationID
-        self.locationName = locationName
-        self.value = value
-        self.unit = unit
-    }
 }
 
 /// What "receive" will do at a chosen location. The server picks it (`inventory.receivingContext`);
@@ -45,43 +35,17 @@ public struct ReceivingSnapshot: Sendable, Hashable {
     public let suggestedPlan: ReceivingPlan
     /// The plan at each location that does hold stock; overrides `suggestedPlan` there.
     public let locationPlans: [LocationCode: ReceivingPlan]
-
-    public init(
-        productID: ProductCode, productName: String, stock: [ReceivingStock],
-        alreadyCounted: Bool, defaultQuantity: Double?, defaultUnit: String, suggestedPlan: ReceivingPlan,
-        locationPlans: [LocationCode: ReceivingPlan]
-    ) {
-        self.productID = productID
-        self.productName = productName
-        self.stock = stock
-        self.alreadyCounted = alreadyCounted
-        self.defaultQuantity = defaultQuantity
-        self.defaultUnit = defaultUnit
-        self.suggestedPlan = suggestedPlan
-        self.locationPlans = locationPlans
-    }
 }
 
 public struct ReceivingLocation: Sendable, Hashable, Identifiable {
     public let id: LocationCode
     public let name: String
     public let path: String?
-
-    public init(id: LocationCode, name: String, path: String?) {
-        self.id = id
-        self.name = name
-        self.path = path
-    }
 }
 
 public struct ReceivingAmount: Sendable, Hashable {
     public let value: Double
     public let unit: String
-
-    public init(value: Double, unit: String) {
-        self.value = value
-        self.unit = unit
-    }
 }
 
 /// The three reviewed outcomes of `inventory.receiveExpense`.

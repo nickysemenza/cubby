@@ -149,32 +149,6 @@ package struct PhotoGridCellState: Equatable, Sendable {
     /// Human-readable owner summary for a possible match ("Meal", "Task +1"), or `nil`.
     package var suggestionHint: String?
 
-    package init(
-        matchState: PhotoGridMatchState,
-        ownerBadgeText: String? = nil,
-        accessibilityStatus: String,
-        indexIsComplete: Bool,
-        serverError: String? = nil,
-        analysis: PhotoAnalysisStatus = .pending,
-        classifyMs: Double? = nil,
-        topLabel: String? = nil,
-        strongOwnerShortcodes: [String] = [],
-        possibleOwnerShortcodes: [String] = [],
-        suggestionHint: String? = nil
-    ) {
-        self.strongOwnerShortcodes = strongOwnerShortcodes
-        self.possibleOwnerShortcodes = possibleOwnerShortcodes
-        self.suggestionHint = suggestionHint
-        self.matchState = matchState
-        self.ownerBadgeText = ownerBadgeText
-        self.accessibilityStatus = accessibilityStatus
-        self.indexIsComplete = indexIsComplete
-        self.serverError = serverError
-        self.analysis = analysis
-        self.classifyMs = classifyMs
-        self.topLabel = topLabel
-    }
-
     // Compatibility projections for the grid while its root view adopts `matchState`.
     package var badgeText: String? { ownerBadgeText }
     package var represented: Bool { matchState == .strong }

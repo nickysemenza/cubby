@@ -364,16 +364,6 @@ public struct PreparedPhoto: Sendable, Hashable {
     public let perceptualHash: PerceptualHash64
     public let sourceFingerprint: SourceFingerprint
 
-    public init(
-        file: PhotoFile,
-        perceptualHash: PerceptualHash64,
-        sourceFingerprint: SourceFingerprint
-    ) {
-        self.file = file
-        self.perceptualHash = perceptualHash
-        self.sourceFingerprint = sourceFingerprint
-    }
-
     public static func prepare(
         file: PhotoFile,
         sourceFingerprint: SourceFingerprint? = nil

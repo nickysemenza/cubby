@@ -46,13 +46,6 @@ nonisolated package struct PhotoAlbumSummary: Identifiable, Hashable, Sendable {
     package let count: Int
     package let kind: Kind
 
-    package init(id: String, title: String, count: Int, kind: Kind) {
-        self.id = id
-        self.title = title
-        self.count = count
-        self.kind = kind
-    }
-
     package var source: PhotoLibrarySource { .album(id: id, title: title) }
 }
 

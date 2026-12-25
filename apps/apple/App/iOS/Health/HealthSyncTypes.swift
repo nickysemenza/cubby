@@ -75,18 +75,6 @@ public nonisolated struct HealthSyncScope: Sendable, Hashable, Codable {
     public let installationID: String
     public let generation: String
 
-    public init(
-        origin: String,
-        loginID: String,
-        installationID: String,
-        generation: String
-    ) {
-        self.origin = origin
-        self.loginID = loginID
-        self.installationID = installationID
-        self.generation = generation
-    }
-
     /// Stable, filesystem-safe SHA-256 hex digest uniquely identifying `(origin, loginID, installationID)`
     /// across generations so superseded generations can be pruned cleanly.
     var installationNamespaceKey: String {
@@ -207,20 +195,6 @@ public nonisolated struct HealthSyncBatchSummary: Sendable, Hashable, Codable {
     public let deletedCount: Int
     public let complete: Bool
     public let uploadedAt: Date
-
-    public init(
-        type: String,
-        sampleCount: Int,
-        deletedCount: Int,
-        complete: Bool,
-        uploadedAt: Date
-    ) {
-        self.type = type
-        self.sampleCount = sampleCount
-        self.deletedCount = deletedCount
-        self.complete = complete
-        self.uploadedAt = uploadedAt
-    }
 }
 
 /// Strictly non-PHI error event for operator and UI reporting.
@@ -297,38 +271,6 @@ public nonisolated struct HealthTypeSyncStatus: Sendable, Hashable, Codable, Ide
     public let gapReason: String?
     public let lastErrorSummary: String?
     public let nextRetryAt: Date?
-
-    public init(
-        identifier: String,
-        state: HealthTypeSyncState,
-        backfillComplete: Bool,
-        recentPassComplete: Bool,
-        earliestAuthorizedDate: Date?,
-        lastAttemptAt: Date?,
-        lastSuccessAt: Date?,
-        lastUploadedSampleCount: Int,
-        lastDeletedCount: Int,
-        totalUploadedSampleCount: Int,
-        hasGap: Bool,
-        gapReason: String?,
-        lastErrorSummary: String?,
-        nextRetryAt: Date?
-    ) {
-        self.identifier = identifier
-        self.state = state
-        self.backfillComplete = backfillComplete
-        self.recentPassComplete = recentPassComplete
-        self.earliestAuthorizedDate = earliestAuthorizedDate
-        self.lastAttemptAt = lastAttemptAt
-        self.lastSuccessAt = lastSuccessAt
-        self.lastUploadedSampleCount = lastUploadedSampleCount
-        self.lastDeletedCount = lastDeletedCount
-        self.totalUploadedSampleCount = totalUploadedSampleCount
-        self.hasGap = hasGap
-        self.gapReason = gapReason
-        self.lastErrorSummary = lastErrorSummary
-        self.nextRetryAt = nextRetryAt
-    }
 }
 
 /// What the current sync run is doing. Separate from durable history coverage: a refresh
@@ -385,36 +327,6 @@ public nonisolated struct HealthSyncSnapshot: Sendable, Hashable, Codable {
     public let pausedReason: String?
     public let types: [HealthTypeSyncStatus]
     public let run: HealthSyncRunProgress
-
-    public init(
-        isRunning: Bool,
-        isRefreshing: Bool,
-        isHealthDataAvailable: Bool,
-        scope: HealthSyncScope?,
-        selectedIdentifiers: [String],
-        lastSuccessAt: Date?,
-        hasPossiblyStaleTypes: Bool,
-        waitingForUnlockCount: Int,
-        failedCount: Int,
-        gapCount: Int,
-        pausedReason: String?,
-        types: [HealthTypeSyncStatus],
-        run: HealthSyncRunProgress
-    ) {
-        self.isRunning = isRunning
-        self.isRefreshing = isRefreshing
-        self.isHealthDataAvailable = isHealthDataAvailable
-        self.scope = scope
-        self.selectedIdentifiers = selectedIdentifiers
-        self.lastSuccessAt = lastSuccessAt
-        self.hasPossiblyStaleTypes = hasPossiblyStaleTypes
-        self.waitingForUnlockCount = waitingForUnlockCount
-        self.failedCount = failedCount
-        self.gapCount = gapCount
-        self.pausedReason = pausedReason
-        self.types = types
-        self.run = run
-    }
 }
 
 // MARK: - Deterministic UUID & ISO-8601 Helpers

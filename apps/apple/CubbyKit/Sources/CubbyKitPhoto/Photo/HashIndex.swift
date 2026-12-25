@@ -150,11 +150,6 @@ public struct PhotoMatchVerdict: Codable, Sendable, Hashable, Equatable {
         }
     }
 
-    public init(confidence: Confidence, reason: Reason) {
-        self.confidence = confidence
-        self.reason = reason
-    }
-
     public static func evaluate(
         distance: Int, leftAspectRatio: Double?, rightAspectRatio: Double?
     ) -> Self {

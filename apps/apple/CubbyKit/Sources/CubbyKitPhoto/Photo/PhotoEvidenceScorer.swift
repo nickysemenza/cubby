@@ -231,16 +231,6 @@ public enum PhotoEvidenceScorer {
         public let classifierConfidence: Double?
         public let meetsMinimumScore: Bool
         public let minimumScore: Double
-
-        public init(
-            classifierIdentifier: String?, classifierConfidence: Double?, meetsMinimumScore: Bool,
-            minimumScore: Double
-        ) {
-            self.classifierIdentifier = classifierIdentifier
-            self.classifierConfidence = classifierConfidence
-            self.meetsMinimumScore = meetsMinimumScore
-            self.minimumScore = minimumScore
-        }
     }
 
     /// The best of `analysis`'s classifications whose identifier *is* one of `policy`'s labels

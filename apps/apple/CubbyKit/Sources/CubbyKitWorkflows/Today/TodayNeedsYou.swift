@@ -77,13 +77,6 @@ public struct NeedsYouAction: Identifiable, Hashable, Sendable {
     public let label: String
     /// True when answering also stands as a rule for future records.
     public let standing: Bool
-
-    public init(id: String, kind: Kind, label: String, standing: Bool) {
-        self.id = id
-        self.kind = kind
-        self.label = label
-        self.standing = standing
-    }
 }
 
 /// Uniform reads over the `NeedsYouQuestion` discriminated union (ADR 0036).

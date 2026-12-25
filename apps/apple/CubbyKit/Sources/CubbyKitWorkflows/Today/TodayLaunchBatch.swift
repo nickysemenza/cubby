@@ -13,24 +13,6 @@ public struct TodayBatchResult: Sendable {
     public let highlights: Result<AuditLogListOut, any Error>
     public let counts: Result<EntityCounts, any Error>?
     public let plotCatalog: Result<PlotCatalogOutput, any Error>?
-
-    public init(
-        tasks: Result<EntityReportOut, any Error>,
-        events: Result<[CalendarEntry], any Error>,
-        nutrition: Result<MealNutritionOut, any Error>,
-        needsYou: Result<NeedsYouListResponse, any Error>,
-        highlights: Result<AuditLogListOut, any Error>,
-        counts: Result<EntityCounts, any Error>?,
-        plotCatalog: Result<PlotCatalogOutput, any Error>?
-    ) {
-        self.tasks = tasks
-        self.events = events
-        self.nutrition = nutrition
-        self.needsYou = needsYou
-        self.highlights = highlights
-        self.counts = counts
-        self.plotCatalog = plotCatalog
-    }
 }
 
 extension CubbyClient {

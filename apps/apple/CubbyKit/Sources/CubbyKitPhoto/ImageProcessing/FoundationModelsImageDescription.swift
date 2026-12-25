@@ -11,25 +11,12 @@ public enum CompanionCutoutEligibility: String, Codable, Sendable, Hashable {
 
 public struct CompanionImageClaim: Codable, Sendable, Hashable {
     public let text: String
-
-    public init(text: String) {
-        self.text = text
-    }
 }
 
 public struct CompanionImageDescription: Codable, Sendable, Hashable {
     public let description: String
     public let cutoutEligibility: CompanionCutoutEligibility
     public let claims: [CompanionImageClaim]
-
-    public init(
-        description: String, cutoutEligibility: CompanionCutoutEligibility,
-        claims: [CompanionImageClaim]
-    ) {
-        self.description = description
-        self.cutoutEligibility = cutoutEligibility
-        self.claims = claims
-    }
 }
 
 public enum CompanionImageDescriptionAvailability: Sendable, Hashable {

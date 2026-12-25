@@ -465,13 +465,6 @@ public struct PhotoImportCommitDraft: Codable, Sendable, Hashable {
     public let routeID: String
     public let capturedAt: Date?
     public let body: [String: JSONValue]
-
-    public init(draftID: String, routeID: String, capturedAt: Date?, body: [String: JSONValue]) {
-        self.draftID = draftID
-        self.routeID = routeID
-        self.capturedAt = capturedAt
-        self.body = body
-    }
 }
 
 /// One confirmed group's whole commit: its frozen items and create drafts.

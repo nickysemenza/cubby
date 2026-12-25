@@ -13,23 +13,11 @@ public nonisolated struct MessageIntakeFilter: Sendable {
             public var label: String
             /// Case-insensitive, in the ICU/ECMAScript subset both sides compile.
             public var pattern: String
-
-            public init(domain: String, label: String, pattern: String) {
-                self.domain = domain
-                self.label = label
-                self.pattern = pattern
-            }
         }
 
         public var version: Int
         public var cues: [Cue]
         public var automatedSenderMaxLength: Int
-
-        public init(version: Int, cues: [Cue], automatedSenderMaxLength: Int) {
-            self.version = version
-            self.cues = cues
-            self.automatedSenderMaxLength = automatedSenderMaxLength
-        }
 
         /// Shipped with the app, so the first text after install works before any refresh.
         /// Version 0 so any server copy replaces it.

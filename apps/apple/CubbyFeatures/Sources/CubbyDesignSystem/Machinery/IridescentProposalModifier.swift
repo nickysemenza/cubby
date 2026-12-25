@@ -14,16 +14,6 @@ package struct IridescentProposalModifier: ViewModifier {
     package var cornerRadius: CGFloat = CubbyTokens.Radius.sheet
     package var lineWidth: CGFloat = CubbyTokens.hairlineWidth
 
-    package init(
-        isActive: Bool,
-        cornerRadius: CGFloat = CubbyTokens.Radius.sheet,
-        lineWidth: CGFloat = CubbyTokens.hairlineWidth
-    ) {
-        self.isActive = isActive
-        self.cornerRadius = cornerRadius
-        self.lineWidth = lineWidth
-    }
-
     private static let statusKey = AccessibilityCustomContentKey(Text("Status"), id: "cubby.proposal.status")
 
     package func body(content: Content) -> some View {
