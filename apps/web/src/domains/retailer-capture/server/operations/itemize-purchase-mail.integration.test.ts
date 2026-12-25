@@ -132,6 +132,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
               kind: sourceOrderObservation.sourceKind,
               emailId: sourceOrderObservation.emailId,
               checksum: sourceOrderObservation.checksum,
+              route: sourceOrderObservation.route,
             })
             .from(sourceOrderObservation),
         ).toEqual([
@@ -139,6 +140,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             kind: "mail_message",
             emailId: mail.emailId,
             checksum: mail.rawChecksum,
+            route: null,
           },
         ]);
         const after = await evidence();

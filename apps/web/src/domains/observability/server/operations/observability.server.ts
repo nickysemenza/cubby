@@ -23,6 +23,10 @@ import { readQualityComparison } from "~/domains/observability/server/repo/quali
 import { readRecipeWaterfall } from "~/domains/observability/server/repo/recipe";
 import { readRecordTrace } from "~/domains/observability/server/repo/record-trace";
 import {
+  computeSourceStatuses,
+  readMemberHealthFacts,
+} from "~/domains/observability/server/repo/source-freshness";
+import {
   readSourcesOverview,
   type ParcelAccountSnapshot,
 } from "~/domains/observability/server/repo/sources";
@@ -193,8 +197,8 @@ export const observabilityHandlers = implementOperationDomain(
       readFinanceAnomalies(ctx.db, new Date(), input),
     recordTrace: async (ctx, input) =>
       readRecordTrace(ctx.db, input.id, (await ctx.currentParty())?.id ?? null),
-    sourcesOverview: (ctx, input) =>
-      readWithNightSnapshot(
+    sourcesOverview: async (ctx, input) => {
+      const snapshot = await readWithNightSnapshot(
         "sources",
         sourcesOverviewData,
         () =>
@@ -212,7 +216,23 @@ export const observabilityHandlers = implementOperationDomain(
         input?.forceRefresh,
         true,
         ctx.db,
-      ),
+      );
+      if (!snapshot.data) {
+        return { ...snapshot, sourceStatuses: [] };
+      }
+      const party = await ctx.currentParty();
+      const memberHealth = party
+        ? await readMemberHealthFacts(ctx.db, party.id)
+        : null;
+      return {
+        ...snapshot,
+        sourceStatuses: computeSourceStatuses(
+          snapshot.data.sources,
+          memberHealth,
+          new Date(),
+        ),
+      };
+    },
     qualityComparison: (ctx, input) => readQualityComparison(ctx.db, input),
     recipeCoverage: async (ctx, input) => {
       if (quietHoursEnd(new Date())) {

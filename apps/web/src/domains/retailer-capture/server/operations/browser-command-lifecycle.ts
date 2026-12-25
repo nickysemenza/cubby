@@ -86,7 +86,10 @@ import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image
 import { quietHoursEndAt } from "~/server/machinery/cron-gate/policy";
 import { createLogger } from "~/server/observability/log";
 
-import { isForbiddenBrowserHost } from "../policy/browser-policy";
+import {
+  isForbiddenBrowserHost,
+  isMemberCommand,
+} from "../policy/browser-policy";
 import { foldTitle, orderItemEvidence } from "../policy/order-item-evidence";
 import { provenCard, provesTotal } from "../policy/printed-order";
 import {
@@ -853,7 +856,7 @@ export async function browserWaiters(db: Database, runId: RunId) {
   }
   return (id: string, owner: string) => {
     const tasks = new Set(waiters.get(id));
-    if (!owner.startsWith("member:")) tasks.add(owner);
+    if (!isMemberCommand(owner)) tasks.add(owner);
     return [...tasks];
   };
 }
@@ -985,7 +988,7 @@ export async function enqueueBrowserCommand(
   }
 
   input.kind = kind;
-  const memberRequest = input.piTaskId.startsWith("member:");
+  const memberRequest = isMemberCommand(input.piTaskId);
   const operationId = "browser-join:" + input.commandId;
   return withTransaction(db, async (tx) => {
     // Match the member path's lock order before a possible ledger insert.

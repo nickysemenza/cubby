@@ -176,7 +176,7 @@ import {
 } from "~/server/http/request-context";
 import { memoryCheckpoint } from "~/server/observability/isolate-activity";
 
-import { isForbiddenBrowserHost } from "../policy/browser-policy";
+import { isForbiddenBrowserHost, SEED_COMMAND } from "../policy/browser-policy";
 import { repairLabel } from "../policy/captured-label";
 import {
   observedParcelOrders,
@@ -376,7 +376,7 @@ export async function maybeInsertSeedObservationInTx(args: {
     ledgerPartyId: args.ledgerPartyId,
     userId: args.userId,
     generation: args.generation,
-    piTaskId: "seed",
+    piTaskId: SEED_COMMAND,
     kind: "read",
     url: seedUrl.toString(),
     expectedHost: seedUrl.hostname.toLowerCase(),

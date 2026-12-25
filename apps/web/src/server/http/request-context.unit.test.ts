@@ -63,6 +63,17 @@ describe("createRequestContext caller attribution", () => {
       { channel: "mcp", oauthClientId: "client-a", runId },
     ],
     [
+      "an MCP client that reports its app",
+      {
+        userId,
+        sessionId: null,
+        channel: "mcp",
+        oauthClientId: "client-a",
+        clientName: "synthetic-client/1.0",
+      },
+      { oauthClientId: "client-a", clientName: "synthetic-client/1.0" },
+    ],
+    [
       "an API key",
       { userId, sessionId: null, channel: "api" },
       { channel: "api", oauthClientId: null, runId: null, deviceId: null },

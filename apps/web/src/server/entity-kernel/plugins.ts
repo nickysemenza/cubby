@@ -1,5 +1,7 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import type { Entity } from "@cubby/schemas/entity";
+import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
+import type { LedgerPartyId } from "@cubby/schemas/identifiers";
 import type { AttachableImageEntity } from "@cubby/schemas/image";
 import type { ProductCategoryFeature } from "@cubby/schemas/product-category-fields";
 import { sql, type SQL } from "drizzle-orm";
@@ -75,6 +77,17 @@ export const ENTITY_REPORT_BINDINGS: Readonly<
 /* -------------------------------------------------------------------------- */
 /* Lazy domain hooks for server core (`entity-kernel/` and `generic/`)        */
 /* -------------------------------------------------------------------------- */
+
+/** Lazy loader for record origin hops read by the Operator Inspector baseline. */
+export async function readRecordOriginHops(
+  db: Database,
+  root: { entity: ShortcodeEntity; id: string; shortcode: string },
+  member: LedgerPartyId | null,
+) {
+  const { readRecordHops } =
+    await import("~/domains/observability/server/repo/record-trace-hops");
+  return readRecordHops(db, root, member);
+}
 
 /** Resolve the authenticated actor's linked member LedgerParty lazily. */
 export async function resolveCurrentMemberLedgerParty(

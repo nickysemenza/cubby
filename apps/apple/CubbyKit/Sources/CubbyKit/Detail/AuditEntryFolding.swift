@@ -25,8 +25,9 @@ public struct AuditEntryGroup: Identifiable, Sendable {
 }
 
 /// The audit feed's folding rule, shared with web (`audit-log-fold.ts`): consecutive updates to
-/// one record by the same writer (person, channel, OAuth client, device and run) within ten
-/// minutes of each other fold into one group. Every other entry stands alone.
+/// one record by the same writer (person, channel, write source, reported client name, OAuth
+/// client, device and run) within ten minutes of each other fold into one group. Every other entry
+/// stands alone.
 public enum AuditEntryFolding {
     /// Edits further apart than this read as separate events.
     public static let window: TimeInterval = 10 * 60
@@ -50,6 +51,7 @@ public enum AuditEntryFolding {
             && (previous.provenance.valueIfPresent ?? nil) == nil
             && entry.userId == previous.userId && entry.channel == previous.channel
             && (entry.writeSource.valueIfPresent ?? nil) == (previous.writeSource.valueIfPresent ?? nil)
+            && (entry.clientName.valueIfPresent ?? nil) == (previous.clientName.valueIfPresent ?? nil)
             && entry.oauthClient?.id == previous.oauthClient?.id
             && entry.device?.id == previous.device?.id && entry.runId == previous.runId
             && abs(previous.createdAt.timeIntervalSince(entry.createdAt)) <= window
@@ -106,6 +108,20 @@ extension AuditLogEntryOut {
     }
 
     public var changedFieldCount: Int { changes?.count ?? 0 }
+
+    /// The writer text beside the record kind: the OAuth client name when present, plus the
+    /// client-reported app name unless that same OAuth client name is already shown.
+    public var writerText: String? {
+        let oauthName = oauthClient?.name.flatMap { $0.isEmpty ? nil : $0 }
+        let reported = (clientName.valueIfPresent ?? nil).flatMap { $0.isEmpty ? nil : $0 }
+        if let oauthName {
+            if let reported, reported != oauthName {
+                return "\(oauthName) · \(reported)"
+            }
+            return oauthName
+        }
+        return reported
+    }
 
     private static func text(_ value: JSONValue?) -> String? {
         guard let value else { return nil }

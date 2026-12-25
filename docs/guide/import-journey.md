@@ -514,3 +514,34 @@ source and payment ownership before offering a financial action.
 Arrival, itemization and settlement do not receive or remove inventory.
 Source coverage, financial correctness and physical ownership are separate
 outcomes, each with its own evidence.
+
+## Evidence routes and sources
+
+Order evidence records how it reached Cubby in `evidenceRoute`
+(`packages/schemas/src/data-sources.ts`):
+
+| Route value       | Label                 | What records it                                                                                                              |
+| ----------------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `order_export`    | Order export          | Committing an imported store order history file (`order-export-import.ts`).                                                  |
+| `browser_capture` | Browser capture       | The browser extension capturing a page (`capture-routes.ts`), or a page the member's Capture press sent along with a repair. |
+| `pi_browser_read` | Page read by Pi       | A page Pi asked for in a repair.                                                                                             |
+| `agent_page`      | Page read by an agent | A page a member's own agent asked for.                                                                                       |
+| `message_receipt` | Text message receipt  | Capturing a forwarded text message receipt (`toast-receipt-handler.ts`).                                                     |
+
+`pageRouteOf` in `browser-policy.ts` tells the three repair pages apart, for
+both the writer and the trace.
+
+A `null` route renders as **Route not recorded** (`evidenceRouteLabel(null)`).
+Never infer a route from a key prefix.
+
+To add a new **data source**: add its key to `householdDataSourceKey` or
+`memberDataSourceKey` and its entry to `DATA_SOURCES` in
+`packages/schemas/src/data-sources.ts`, then add its freshness read in
+`apps/web/src/domains/observability/server/repo/source-freshness.ts`.
+
+To add a new **evidence route**: add the value to `evidenceRoute` and its label
+to `evidenceRouteLabels` in `packages/schemas/src/data-sources.ts`, and pass
+`{ route: "<value>" }` at the entry point that writes the observation. The
+database check constraint in `apps/web/src/server/db/tables/imports.ts` reads
+from `evidenceRoute`, so a new value also needs a migration: run
+`pnpm --dir apps/web db:generate`, then `pnpm generate`.

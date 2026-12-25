@@ -6,7 +6,9 @@ import {
 } from "@cubby/schemas/audit";
 import { type ActorContext, type AuditChannel } from "@cubby/schemas/context";
 import { backgroundResultAlertEntities } from "@cubby/schemas/entity-roster";
-import { sql } from "drizzle-orm";
+import type { RunId } from "@cubby/schemas/identifiers";
+import { runPurpose } from "@cubby/schemas/run-fields";
+import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -238,11 +240,36 @@ const storedChanges = (
   // SAFETY: jsonb stores either shape as-is; `readStoredChanges` reads both.
   changes as Record<string, AuditFieldChange> | undefined;
 
+/**
+ * Whether an `AuditLog` row (`alias`) is an automatic change by Cubby: kernel
+ * provenance or a non-`member_session` Run. A member's own edit may carry a
+ * `member_session` Run as a batch receipt without being automatic.
+ */
+export const automaticAuditRowSql = (alias = "a"): SQL => {
+  const row = sql.identifier(alias);
+  // includes-deleted: a soft-deleted Run still wrote this historical audit row automatically.
+  return sql`(${row}.provenance IS NOT NULL OR (${row}."runId" IS NOT NULL AND EXISTS (
+    SELECT 1 FROM "Run" _auto_run
+    WHERE _auto_run.id = ${row}."runId"
+      AND _auto_run.purpose <> ${runPurpose.enum.member_session}
+  )))`;
+};
+
+/**
+ * Name the Run a write belongs to on its history, without the authority
+ * `actorInRun` gives. A Run the actor already carries stays.
+ */
+export const auditedInRun = (
+  actor: ActorContext,
+  runId: RunId,
+): ActorContext => ({ ...actor, receiptRunId: actor.receiptRunId ?? runId });
+
 const auditActorColumns = (actor: ActorContext) => ({
   userId: actor.userId,
   channel: actor.channel,
   writeSource: actor.writeSource ?? null,
   oauthClientId: actor.oauthClientId,
+  clientName: actor.clientName ?? null,
   deviceId: actor.deviceId,
   runId: actor.runId ?? actor.receiptRunId ?? null,
 });
@@ -319,6 +346,7 @@ const auditRecordKeys = [
   "channel",
   "writeSource",
   "oauthClientId",
+  "clientName",
   "deviceId",
   "runId",
   "provenance",

@@ -40,6 +40,25 @@ import { isCaptureExtensionOrigin } from "./capture-origin";
  * credentials, origins, or client builds itself.
  */
 
+const FORWARDED_CLIENT_MAX_LEN = 96;
+
+/**
+ * Sanitize Cloudflare MCP Portal's `X-Forwarded-User-Agent` header for
+ * diagnostic attribution only (never auth/authz; untrusted client-controlled).
+ */
+export function readForwardedMcpClient(headers: Headers): string | undefined {
+  const raw = headers.get("x-forwarded-user-agent");
+  if (!raw) return undefined;
+  let cleaned = "";
+  for (const ch of raw) {
+    const code = ch.codePointAt(0) ?? 0;
+    cleaned += code < 0x20 || code === 0x7f ? " " : ch;
+  }
+  const normalized = cleaned.replaceAll(/\s+/gu, " ").trim();
+  if (!normalized) return undefined;
+  return normalized.slice(0, FORWARDED_CLIENT_MAX_LEN);
+}
+
 /** A credential as the request presents it; exactly one is read per request. */
 export type Credential = "cookie" | "bearer" | "api-key" | "mcp-token";
 
@@ -362,6 +381,9 @@ async function verifyCredential(
         sessionId: actor.sessionId,
         channel,
         oauthClientId: actor.clientId,
+        clientName: actor.purchaseAgentRunId
+          ? null
+          : readForwardedMcpClient(request.headers),
         generation: actor.purchaseAgentGeneration,
         agentId: actor.purchaseAgentRunId
           ? `pi:${actor.purchaseAgentModel}`

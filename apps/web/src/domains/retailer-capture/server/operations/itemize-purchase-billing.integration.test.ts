@@ -13,6 +13,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { updateExpense } from "~/domains/expense/server/repo/crud";
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { createPendingImageRecord } from "~/domains/image/server/repo/image";
+import { readRecordHops } from "~/domains/observability/server/repo/record-trace-hops";
 import { authorizePurchaseAgent } from "~/domains/purchase-import/server/repo/purchase-agent-workerd.fixtures";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { runWithExecutionCtx } from "~/server/cf-env";
@@ -22,6 +23,7 @@ import {
 } from "~/server/db/browser-companion-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
+  auditLog,
   expense,
   financialTransactionAllocation,
   image,
@@ -638,6 +640,27 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             lineBasis: "item_line",
           });
         expect((await states()).slice(2)).toEqual(before.slice(2));
+        // Cubby filled them in Runs of its own, which its changes name.
+        const filled = await q()
+          .select({ runId: auditLog.runId })
+          .from(auditLog)
+          .where(eq(auditLog.writeSource, "capture"));
+        expect(filled.length).toBeGreaterThan(0);
+        expect(filled.every(({ runId }) => runId !== null)).toBe(true);
+        // Nothing Pi did, so the line's trace never names it.
+        const [line] = await q()
+          .select({ id: expense.id, shortcode: expense.shortcode })
+          .from(expense)
+          .where(eq(expense.purchaseId, february.id));
+        const filledTrace = await readRecordHops(
+          ctx.db,
+          { entity: "expense", ...line! },
+          home.party.id,
+        );
+        expect(filledTrace.hops.map((hop) => hop.label)).toContain(
+          "Billing history fill",
+        );
+        expect(JSON.stringify(filledTrace.hops)).not.toMatch(/\bPi\b/);
         const runs = await q()
           .select({
             status: run.status,

@@ -4,19 +4,21 @@ import {
   type OrderExportInput,
   type OrderExportPreview,
 } from "@cubby/schemas/order-export";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { getDb } from "~/server/db/helpers/core";
 import {
+  auditLog,
   expense,
   financialTransaction,
   financialTransactionAllocation,
   purchase,
   run,
   runOperation,
+  sourceOrderObservation,
 } from "~/server/db/schema";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
@@ -205,6 +207,19 @@ describe("retailer file import preview and commit", () => {
     const transactions = await db.select().from(financialTransaction);
     expect(allocations).toHaveLength(2);
     expect(transactions).toHaveLength(1);
+    // A member committed this one by hand, so no Run claims it.
+    const [booked] = await db
+      .select({ id: purchase.id })
+      .from(purchase)
+      .where(eq(purchase.shortcode, initial!.purchaseId!));
+    expect(
+      await db
+        .select({ runId: auditLog.runId })
+        .from(auditLog)
+        .where(
+          and(eq(auditLog.entityId, booked!.id), eq(auditLog.action, "create")),
+        ),
+    ).toEqual([{ runId: null }]);
     const context = requireActor(
       createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
     );
@@ -243,6 +258,20 @@ describe("retailer file import preview and commit", () => {
       await browserOperation("imports.commitOrderExport", attempt),
     );
     expect(result.items).toMatchObject([{ purchaseId: initial?.purchaseId }]);
+    // Only the file Cubby read itself is an order export: the same kind of
+    // source that an agent hands over proves no route.
+    expect(
+      await db
+        .select({
+          kind: sourceOrderObservation.sourceKind,
+          route: sourceOrderObservation.route,
+        })
+        .from(sourceOrderObservation)
+        .orderBy(sourceOrderObservation.createdAt),
+    ).toEqual([
+      { kind: "vendor_export", route: null },
+      { kind: "vendor_export", route: "order_export" },
+    ]);
     const receipt = await browserOperation("work.captureConvergence", {
       runId: result.runId,
       includeItems: true,

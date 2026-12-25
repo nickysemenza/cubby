@@ -3,7 +3,7 @@ import {
   vendorShortcode,
 } from "@cubby/schemas/identifiers";
 import type { SourcesOverview } from "@cubby/schemas/observability";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
@@ -26,7 +26,9 @@ const populated = {
     quietHoursActive: false,
     quietHoursUntil: null,
   },
+  sourceStatuses: [],
   data: {
+    sources: [],
     globalEmailFunnel: {
       known: 900,
       related: 120,
@@ -297,6 +299,7 @@ const coldNight: SourcesOverview = {
     quietHoursActive: true,
     quietHoursUntil: at(300),
   },
+  sourceStatuses: [],
   data: null,
 };
 
@@ -373,7 +376,7 @@ describe("SourcesObservability", () => {
     renderConsole("overview");
 
     expect(
-      await screen.findByRole("heading", { name: "Ingestion sources" }),
+      await screen.findByRole("heading", { name: "Source processing" }),
     ).toBeInTheDocument();
     expect(screen.getByText(/^Snapshot .*ago$/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled();
@@ -481,5 +484,243 @@ describe("SourcesObservability", () => {
     expect(
       screen.queryByRole("heading", { name: "Email intake" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("keeps existing cold-night behavior on overview when sourceStatuses is empty", async () => {
+    serve(coldNight);
+    renderConsole("overview");
+
+    expect(
+      await screen.findByText(/No snapshot was retained before quiet hours/),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "Data sources" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders an inline empty state when sourceStatuses is empty on a populated snapshot", async () => {
+    serve(populated);
+    renderConsole("overview");
+
+    const section = (
+      await screen.findByRole("heading", { name: "Data sources" })
+    ).closest("section");
+    expect(section).toHaveTextContent(
+      "No source status recorded yet. Refresh to check sources.",
+    );
+    expect(
+      screen.getByRole("table", { name: "Source processing" }),
+    ).toBeInTheDocument();
+  });
+
+  it("orders overdue, due, by-hand, then automatic sources with status, report wording, and notes", async () => {
+    const daysAgo = (days: number) =>
+      new Date(NOW - days * 24 * 60 * 60_000).toISOString();
+
+    const withStatuses: SourcesOverview = {
+      ...populated,
+      sourceStatuses: [
+        {
+          key: "gmail",
+          lastReportedAt: daysAgo(0),
+          lastSuccessfulCheckAt: at(-15),
+          lastNewEvidenceAt: at(-45),
+          connected: true,
+          state: "ok",
+        },
+        {
+          key: "shop",
+          lastReportedAt: null,
+          lastSuccessfulCheckAt: null,
+          lastNewEvidenceAt: null,
+          connected: false,
+          state: "not_connected",
+        },
+        {
+          key: "messages",
+          lastReportedAt: at(-30),
+          lastSuccessfulCheckAt: null,
+          lastNewEvidenceAt: at(-60),
+          connected: null,
+          state: "ok",
+        },
+        {
+          key: "health",
+          lastReportedAt: at(-90),
+          lastSuccessfulCheckAt: null,
+          lastNewEvidenceAt: null,
+          connected: true,
+          state: "ok",
+        },
+        {
+          key: "order_export",
+          lastReportedAt: null,
+          lastSuccessfulCheckAt: null,
+          lastNewEvidenceAt: null,
+          connected: null,
+          state: "never",
+        },
+        {
+          key: "browser_capture",
+          lastReportedAt: at(-120),
+          lastSuccessfulCheckAt: null,
+          lastNewEvidenceAt: at(-120),
+          connected: true,
+          state: "ok",
+        },
+        {
+          key: "monarch",
+          lastReportedAt: daysAgo(10),
+          lastSuccessfulCheckAt: daysAgo(10),
+          lastNewEvidenceAt: daysAgo(10),
+          connected: null,
+          state: "overdue",
+        },
+      ],
+    };
+
+    serve(withStatuses);
+    renderConsole("overview");
+
+    const table = await screen.findByRole("table", { name: "Data sources" });
+    const rows = within(table.querySelector("tbody")!).getAllByRole("row");
+    const rowLabels = rows.map(
+      (row) => within(row).getAllByRole("cell")[0]!.textContent,
+    );
+    expect(rowLabels).toEqual([
+      "Monarch",
+      "Browser capture",
+      "Order export",
+      "Gmail",
+      "Shop",
+      "Messages",
+      "Apple Health",
+    ]);
+
+    // Overdue uses urgency badge with an icon glyph plus text (never color alone).
+    const monarchCells = within(rows[0]!).getAllByRole("cell");
+    expect(monarchCells[1]).toHaveTextContent("Overdue by 3 days");
+    const overdueBadge = monarchCells[1]!.querySelector('[data-slot="badge"]');
+    expect(overdueBadge).toHaveAttribute("data-variant", "urgency");
+    expect(overdueBadge?.querySelector("svg")).not.toBeNull();
+    expect(monarchCells[2]).not.toHaveTextContent("reported");
+    expect(monarchCells[2]!.querySelector("time")).not.toBeNull();
+    expect(monarchCells[3]).toHaveTextContent("By hand");
+
+    // Browser capture (by hand, no rhythm, report-only): no due status, uses "Last reported".
+    const captureCells = within(rows[1]!).getAllByRole("cell");
+    expect(captureCells[1]).toHaveTextContent("—");
+    expect(captureCells[2]).toHaveTextContent("reported");
+    expect(captureCells[2]!.querySelector("time")).not.toBeNull();
+    expect(captureCells[3]).toHaveTextContent("By hand");
+
+    // Order export (never): non-broken waiting state + pre-route history note.
+    const orderExportCells = within(rows[2]!).getAllByRole("cell");
+    expect(orderExportCells[1]).toHaveTextContent("None recorded yet");
+    expect(
+      orderExportCells[1]!.querySelector('[data-state-role="waiting"]'),
+    ).not.toBeNull();
+    expect(orderExportCells[5]).toHaveTextContent(
+      "A member imports an order history file from a store.",
+    );
+
+    // Gmail (automatic, no rhythm, synced): no due status, sync timestamp without "Last reported".
+    const gmailCells = within(rows[3]!).getAllByRole("cell");
+    expect(gmailCells[1]).toHaveTextContent("—");
+    expect(gmailCells[2]).not.toHaveTextContent("reported");
+    expect(gmailCells[2]!.querySelector("time")).not.toBeNull();
+    expect(gmailCells[3]).toHaveTextContent("Automatic");
+
+    // Shop (not connected): neutral ended state.
+    const shopCells = within(rows[4]!).getAllByRole("cell");
+    expect(shopCells[1]).toHaveTextContent("Not connected");
+    expect(
+      shopCells[1]!.querySelector('[data-state-role="ended"]'),
+    ).not.toBeNull();
+
+    // Messages (passive): uses "Last reported", never a sync label.
+    const messagesCells = within(rows[5]!).getAllByRole("cell");
+    expect(messagesCells[1]).toHaveTextContent("—");
+    expect(messagesCells[2]).toHaveTextContent("reported");
+
+    // Apple Health (private, passive): "Last reported" + "Only you see this" note.
+    const healthCells = within(rows[6]!).getAllByRole("cell");
+    expect(healthCells[1]).toHaveTextContent("—");
+    expect(healthCells[2]).toHaveTextContent("reported");
+    expect(healthCells[5]).toHaveTextContent("Only you see this");
+
+    // Clicking Apple Health opens the side panel with "Last reported" (never "Last synced") and privacy note.
+    fireEvent.click(rows[6]!);
+    const panel = await screen.findByRole("dialog");
+    expect(panel).toHaveTextContent("Apple Health");
+    expect(panel).toHaveTextContent("Only you see this");
+    expect(panel).toHaveTextContent("Last reported");
+    expect(panel).not.toHaveTextContent("Last synced");
+  });
+
+  it("renders Due today and ranks due ahead of by-hand sources", async () => {
+    const daysAgo = (days: number) =>
+      new Date(NOW - days * 24 * 60 * 60_000).toISOString();
+
+    serve({
+      ...populated,
+      sourceStatuses: [
+        {
+          key: "statement_import",
+          lastReportedAt: daysAgo(2),
+          lastSuccessfulCheckAt: daysAgo(2),
+          lastNewEvidenceAt: daysAgo(2),
+          connected: null,
+          state: "ok",
+        },
+        {
+          key: "monarch",
+          lastReportedAt: daysAgo(7),
+          lastSuccessfulCheckAt: daysAgo(7),
+          lastNewEvidenceAt: daysAgo(7),
+          connected: null,
+          state: "due",
+        },
+      ],
+    });
+    renderConsole("overview");
+
+    const table = await screen.findByRole("table", { name: "Data sources" });
+    const rows = within(table.querySelector("tbody")!).getAllByRole("row");
+    expect(
+      rows.map((row) => within(row).getAllByRole("cell")[0]!.textContent),
+    ).toEqual(["Monarch", "Statement files"]);
+    expect(within(rows[0]!).getAllByRole("cell")[1]).toHaveTextContent(
+      "Due today",
+    );
+    expect(within(rows[1]!).getAllByRole("cell")[1]).toHaveTextContent("—");
+  });
+
+  it("renders Up to date for a rhythm-backed source in ok state", async () => {
+    const daysAgo = (days: number) =>
+      new Date(NOW - days * 24 * 60 * 60_000).toISOString();
+
+    serve({
+      ...populated,
+      sourceStatuses: [
+        {
+          key: "monarch",
+          lastReportedAt: daysAgo(2),
+          lastSuccessfulCheckAt: daysAgo(2),
+          lastNewEvidenceAt: daysAgo(2),
+          connected: null,
+          state: "ok",
+        },
+      ],
+    });
+    renderConsole("overview");
+
+    const table = await screen.findByRole("table", { name: "Data sources" });
+    const monarchRow = within(table.querySelector("tbody")!).getAllByRole(
+      "row",
+    )[0]!;
+    expect(within(monarchRow).getAllByRole("cell")[1]).toHaveTextContent(
+      "Up to date",
+    );
   });
 });

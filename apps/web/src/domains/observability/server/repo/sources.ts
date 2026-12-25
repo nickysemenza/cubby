@@ -1,4 +1,5 @@
 import { auditChannelSchema } from "@cubby/schemas/context";
+import { dataSourceKey } from "@cubby/schemas/data-sources";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party-fields";
 import {
   sourcesOverviewData,
@@ -45,6 +46,7 @@ import {
 import { readEmailFunnels } from "./email";
 import { readMailImportQueueStats } from "./mail-import-queue";
 import { readConvergence, readRecovery } from "./purchases";
+import { readHouseholdSourceFacts } from "./source-freshness";
 
 async function shopTimeline(
   db: Database,
@@ -353,7 +355,7 @@ async function readSourceHistory(db: Database, now = new Date()) {
     FROM ${googleCalendarSyncReceipt}
     WHERE ${inWindow(calendarAt)} GROUP BY day
     UNION ALL
-    SELECT 'messages', ${day(messageAt)} AS day, count(*)::int, NULL::int, NULL::int
+    SELECT ${dataSourceKey.enum.messages}::text, ${day(messageAt)} AS day, count(*)::int, NULL::int, NULL::int
     FROM ${messageIntakeReceipt}
     WHERE ${inWindow(messageAt)} GROUP BY day
   `);
@@ -452,8 +454,20 @@ export async function readSourcesOverview(
   const bankBalanceSheet = await readBankBalanceSheet(db);
   const attachmentSearch = await readAttachmentSearch(db);
   const history = await readSourceHistory(db);
+  const sources = await readHouseholdSourceFacts(db, {
+    shopConnected: shop.connectedMembers > 0,
+    parcelConnected:
+      parcel.connectedMembers > 0
+        ? true
+        : parcel.unavailableAccounts > 0
+          ? null
+          : false,
+    googleCalendarConnected: googleCalendar.connectedAccounts > 0,
+    googleCalendarLastSuccessAt: googleCalendar.lastSuccessAt,
+  });
   const providerGates = await providerGatesPromise;
   return {
+    sources,
     ...email,
     mailImportQueue,
     coverageCalendar,

@@ -3,6 +3,7 @@ import {
   systemActor,
   type ActorContext,
 } from "@cubby/schemas/context";
+import type { EvidenceRoute } from "@cubby/schemas/data-sources";
 import type { ExpenseLineKind } from "@cubby/schemas/expense-line-kind";
 import {
   type LedgerPartyId,
@@ -189,7 +190,10 @@ import {
   vendor,
 } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
-import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
+import {
+  auditedInRun,
+  logAuditEntries,
+} from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
@@ -1458,7 +1462,7 @@ export async function bookConnectedOrder(
       resolutions,
     }),
     scope,
-    actor,
+    auditedInRun(actor, runId),
   );
   const item = result.items[0];
   return item && item.outcome !== "conflict" ? item.purchaseId : null;
@@ -2122,6 +2126,8 @@ export async function commitPurchaseImport(
   actor: ActorContext,
   _decisionPort?: DecisionPort,
   hooks?: {
+    /** How the orders reached Cubby, only when the caller read them itself. */
+    route?: EvidenceRoute;
     /** `runId` is the import Run that committed, which owns their follow-up. */
     onProductsCreated?: (ids: ProductId[], runId: RunId) => Promise<void>;
   },
@@ -2134,7 +2140,10 @@ export async function commitPurchaseImport(
   const scope = await importRunScope(db, actor, input._runExecution);
   if (scope.purpose === "shop_sync")
     throw new Error("Only the connected Shop sync commits this preparation.");
-  return commitInRun(db, input, scope, actor, _decisionPort, hooks);
+  // Pi's actor names its Run already. Anyone else without a route is a member or
+  // their own agent, whose commit is their change, not the Run's.
+  const booker = hooks?.route ? auditedInRun(actor, scope.runId) : actor;
+  return commitInRun(db, input, scope, booker, _decisionPort, hooks);
 }
 
 async function commitInRun(
@@ -2143,9 +2152,7 @@ async function commitInRun(
   scope: ImportScope,
   actor: ActorContext,
   _decisionPort?: DecisionPort,
-  hooks?: {
-    onProductsCreated?: (ids: ProductId[], runId: RunId) => Promise<void>;
-  },
+  hooks?: Parameters<typeof commitPurchaseImport>[4],
 ) {
   assertRunCapability(scope.purpose, "commit_purchase_import");
   const transactionResult = await executeAtomicOperation<CommittedImport>(
@@ -2655,6 +2662,7 @@ async function commitInRun(
               orderKey,
               orderVendorId: liveVendor.id,
               emailId: mail?.emailId,
+              route: hooks?.route,
               input: importWriterInput.parse({
                 runId: scope.runId,
                 ledgerPartyId: scope.ledgerPartyId,
@@ -3344,14 +3352,20 @@ async function commitInRun(
                 ],
               },
               () =>
-                logAuditEntries(database, systemActor(), [
-                  {
-                    entityKind: "purchase",
-                    entityId: saved.id,
-                    action: "update",
-                    changes: { vendorAccountId: { from: null, to: standing } },
-                  },
-                ]),
+                logAuditEntries(
+                  database,
+                  actorInRun(systemActor(), scope.runId),
+                  [
+                    {
+                      entityKind: "purchase",
+                      entityId: saved.id,
+                      action: "update",
+                      changes: {
+                        vendorAccountId: { from: null, to: standing },
+                      },
+                    },
+                  ],
+                ),
             );
           }
           const extraction = importExtractionOutcome.parse(order.extraction);

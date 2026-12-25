@@ -52,6 +52,7 @@ import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-res
 import {
   acceptedSourceExtraction,
   reconciliationFingerprint,
+  recordedEvidenceRoute,
   sourceObservationOwnsPurchase,
 } from "./reconciliation-observations";
 import {
@@ -231,6 +232,13 @@ async function loadReconciliationSource(
           contentFingerprint: await reconciliationFingerprint({
             preparation: historical.order.evidenceFingerprint,
             content: historical.originalContent,
+          }),
+          route: await recordedEvidenceRoute(tx, {
+            ledgerPartyId: ownerId,
+            orderKey: historical.association.orderKey,
+            sourceKind: historical.source.kind,
+            sourceExternalKey: historical.source.externalKey,
+            checksum: historical.source.checksum,
           }),
           factKeys: [],
           createdAt: historical.order.createdAt,

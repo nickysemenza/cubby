@@ -572,6 +572,7 @@ export function RecordMachineryColumn<E extends GenericDetailEntity>({
   record,
   activity = true,
   includeNeeds = false,
+  onOpenTrace,
 }: {
   entity: E;
   record: DetailRecordOf<E>;
@@ -579,6 +580,8 @@ export function RecordMachineryColumn<E extends GenericDetailEntity>({
   activity?: boolean;
   /** True on full dossier pages, where the rail leads with Needs you. */
   includeNeeds?: boolean;
+  /** Opens the record's Trace lens from the rail strip. */
+  onOpenTrace?: () => void;
 }) {
   const queryClient = useQueryClient();
   const activityHeading = useId();
@@ -614,7 +617,11 @@ export function RecordMachineryColumn<E extends GenericDetailEntity>({
           <div className="grid min-w-0 gap-4 pt-2">
             <QualityBreakdown />
             <RecordProvenance entity={entity} record={record} />
-            <RecordTraceStrip entity={entity} id={record.id} />
+            <RecordTraceStrip
+              entity={entity}
+              id={record.id}
+              onSeeValues={onOpenTrace}
+            />
             {timeline ? (
               <section
                 id="activity"

@@ -2,7 +2,7 @@ import { type BrowserCommandObservation } from "@cubby/schemas/browser-repair";
 import { parseShortcodeFor, type RunId } from "@cubby/schemas/identifiers";
 import type { NeedsYouQuestionWire } from "@cubby/schemas/needs-you";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -23,6 +23,7 @@ import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
+  auditLog,
   entityExternalId,
   expense,
   externalSource,
@@ -239,6 +240,19 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         expect(await trayListings()).toBe(0);
         expect(await linkOf(mug)).toBeNull();
         expect(await linkOf(tray)).toBeNull();
+        // The member answered and undid. A Run would say Cubby did.
+        const changes = await q()
+          .select({ action: auditLog.action, runId: auditLog.runId })
+          .from(auditLog)
+          .innerJoin(expense, eq(expense.id, auditLog.entityId))
+          .where(
+            and(
+              inArray(expense.shortcode, [mug, tray]),
+              eq(auditLog.action, "update"),
+            ),
+          );
+        expect(changes.length).toBeGreaterThanOrEqual(4);
+        expect(changes.every(({ runId }) => runId === null)).toBe(true);
       });
 
       it.each([

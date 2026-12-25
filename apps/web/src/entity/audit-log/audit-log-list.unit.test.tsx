@@ -102,6 +102,61 @@ describe("AuditLogList", () => {
     expect(screen.getByText("api")).toBeVisible();
   });
 
+  it("separates different reported client names, folds null with missing, and shows the name once", () => {
+    const at = new Date(Date.UTC(2026, 9, 11, 12, 0));
+    const base = {
+      entityKey: "synthetic",
+      entityKind: "product",
+      entityId: "PRD-2CRC",
+      canonicalEntityId: null,
+      entityName: "Synthetic saw",
+      displayImage: null,
+      action: "update",
+      changes: { name: { to: "Saw" } },
+      references: {},
+      userId: "user-1",
+      channel: "mcp",
+      oauthClient: null,
+      device: null,
+      runId: null,
+      createdAt: at,
+      user: null,
+    };
+    const { entries } = auditLogListOut.parse({
+      entries: [
+        { ...base, entryKey: "0", clientName: "Agent One" },
+        { ...base, entryKey: "1", clientName: "Agent Two" },
+        { ...base, entryKey: "2", clientName: null },
+        { ...base, entryKey: "3" },
+        {
+          ...base,
+          entryKey: "4",
+          oauthClient: { id: "oauth-1", name: "Same Client" },
+          clientName: "Same Client",
+        },
+        {
+          ...base,
+          entryKey: "5",
+          oauthClient: { id: "oauth-2", name: "OAuth Client" },
+          clientName: "Reported App",
+        },
+      ],
+    });
+    expect(foldAuditEntries(entries).map((group) => group.length)).toEqual([
+      1, 1, 2, 1, 1,
+    ]);
+    render(
+      <>
+        {entries.slice(4).map((entry) => (
+          <AuditOrigin key={entry.entryKey} entry={entry} />
+        ))}
+      </>,
+      { wrapper: harness.wrapper },
+    );
+    expect(screen.getByText("Same Client")).toBeVisible();
+    expect(screen.getByText("OAuth Client · Reported App")).toBeVisible();
+  });
+
   it("distinguishes a failed activity load and offers retry", async () => {
     renderActivityLog();
 

@@ -321,6 +321,8 @@ export const repairAdmission = z.strictObject({
   binding: identityDigest,
   /** The store's own mail that confirms an order nothing has paid yet. */
   confirmation: identityDigest.optional(),
+  /** That mail's Email, for the trace. `confirmation` is what is compared. */
+  confirmationEmailId: z.uuid().optional(),
 });
 export type RepairAdmission = z.infer<typeof repairAdmission>;
 

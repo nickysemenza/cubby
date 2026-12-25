@@ -39,7 +39,6 @@ import {
   observedMcpRuntime,
 } from "../testing/mcp-test-utils";
 import { readEntityCards } from "./entity-cards";
-import { readForwardedMcpClient } from "./http-handler";
 import type { McpEntityExecutor } from "./kernel-actions";
 import {
   handleMcpRequest,
@@ -332,21 +331,6 @@ describe("MCP protocol smoke", () => {
     } finally {
       await appsClient.client.close();
     }
-
-    expect(
-      readForwardedMcpClient(
-        new Headers({ "x-forwarded-user-agent": "  claude-code\t /2.1  " }),
-      ),
-    ).toBe("claude-code /2.1");
-    expect(
-      readForwardedMcpClient(
-        new Headers({ "x-forwarded-user-agent": "x".repeat(120) }),
-      ),
-    ).toHaveLength(96);
-    expect(
-      readForwardedMcpClient(new Headers({ "x-forwarded-user-agent": "   " })),
-    ).toBeUndefined();
-    expect(readForwardedMcpClient(new Headers())).toBeUndefined();
 
     const envelope = (value: unknown) => ({
       current: {

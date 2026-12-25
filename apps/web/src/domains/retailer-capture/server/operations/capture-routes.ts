@@ -894,9 +894,14 @@ function clipPorts(
           }),
           // The hold carries every durable replay alias of the receipt, so
           // a later clip from any of its URLs, numbered or not, finds it.
-          reviewHold
-            ? { reviewHold: { detail: reviewHold, aliases: replayAliases } }
-            : undefined,
+          {
+            // Every capture names its browser installation. Safari's arrives
+            // over the app's bearer token, and is still the extension's.
+            route: "browser_capture",
+            ...(reviewHold && {
+              reviewHold: { detail: reviewHold, aliases: replayAliases },
+            }),
+          },
         );
         const item = out.items[0]!;
         let purchaseId: string | null = null;

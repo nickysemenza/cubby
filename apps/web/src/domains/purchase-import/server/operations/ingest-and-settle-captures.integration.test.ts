@@ -130,6 +130,11 @@ describe("settling receipts ingested over MCP", () => {
     expect(new Set(lines.map((line) => line.cost))).toEqual(
       new Set([1200n, 800n]),
     );
+    // Nothing in the call proves that the agent read a page.
+    expect((await observations()).map(({ route }) => route)).toEqual([
+      null,
+      null,
+    ]);
   });
 
   it("keeps the other orders and all evidence when one order fails", async () => {

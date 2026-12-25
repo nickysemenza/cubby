@@ -13,7 +13,7 @@ import {
 } from "@cubby/schemas/purchase-import";
 import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
 import { moneyToMinor } from "@cubby/schemas/values/money";
-import { and, asc, eq, inArray, like, ne, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, like, ne, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -1410,6 +1410,24 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     );
   });
 
+  it.each([
+    ["Pi", "read", "pi_browser_read"],
+    ["the member's Capture press", "seed", "browser_capture"],
+    ["the member's own agent", "member:synthetic", "agent_page"],
+  ])("records that %s had the page read", async (_who, piTaskId, route) => {
+    const home = await household();
+    const target = await emptyPurchase(home);
+    const { run: active, itemize } = await repairRun(home, target);
+    await q()
+      .update(browserAgentCommand)
+      .set({ piTaskId })
+      .where(eq(browserAgentCommand.runId, active.id));
+    applied(await itemize());
+    expect(await q().select().from(sourceOrderObservation)).toMatchObject([
+      { route },
+    ]);
+  });
+
   it("fills an empty purchase with a recorded order number, and undoes it", async () => {
     const home = await household();
     const target = await emptyPurchase(home);
@@ -1419,6 +1437,17 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     expect(await lines(target.id)).toMatchObject(ITEMS);
     await undo(target.id, receipt.receiptRef);
     expect(await stateOf(target.id)).toEqual(before);
+    // A Run on a change says Cubby made it, and here a member did.
+    expect(
+      await q()
+        .selectDistinct({ source: auditLog.writeSource, runId: auditLog.runId })
+        .from(auditLog)
+        .where(isNotNull(auditLog.writeSource))
+        .orderBy(auditLog.writeSource),
+    ).toEqual([
+      { source: "pi_repair", runId: null },
+      { source: "repair_undo", runId: null },
+    ]);
   });
 
   it("keeps a member's edit to the priced line", async () => {

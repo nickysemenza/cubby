@@ -1,4 +1,5 @@
 import { normalizeBrowserDomain } from "@cubby/schemas/browser-companion";
+import type { EvidenceRoute } from "@cubby/schemas/data-sources";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 
 const CUBBY_FORBIDDEN_HOSTS = new Set([
@@ -13,6 +14,22 @@ export function isForbiddenBrowserHost(host: string): boolean {
   if (CUBBY_FORBIDDEN_HOSTS.has(normalized)) return true;
   if (normalized.endsWith(".localhost")) return true;
   return false;
+}
+
+/** Starts the task of a page a member's own agent asked for, not Pi. */
+export const MEMBER_COMMAND = "member:";
+
+export const isMemberCommand = (piTaskId: string) =>
+  piTaskId.startsWith(MEMBER_COMMAND);
+
+/** The task of a page the member's own Capture press sent along. */
+export const SEED_COMMAND = "seed";
+
+/** Who had a command's page read. Null when the command is not on record. */
+export function pageRouteOf(piTaskId: string | null): EvidenceRoute | null {
+  if (piTaskId === null) return null;
+  if (piTaskId === SEED_COMMAND) return "browser_capture";
+  return isMemberCommand(piTaskId) ? "agent_page" : "pi_browser_read";
 }
 
 /** Stable weak ETag over a JSON-serializable config body. */

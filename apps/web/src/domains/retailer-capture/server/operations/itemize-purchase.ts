@@ -1,5 +1,6 @@
 import { normalizeBrowserDomain } from "@cubby/schemas/browser-companion";
 import type { ActorContext } from "@cubby/schemas/context";
+import type { EvidenceRoute } from "@cubby/schemas/data-sources";
 import {
   parseShortcodeFor,
   type LedgerPartyId,
@@ -209,6 +210,8 @@ async function recordCapture(
     run: string;
     namesAccount: boolean;
     mail: CitedMail["mail"] | null;
+    /** How the Run's page was read, or null when a mail was cited. */
+    route: EvidenceRoute | null;
     purchaseId: PurchaseId;
   },
 ) {
@@ -249,7 +252,11 @@ async function recordCapture(
     actor,
     ledgerPartyId,
     { orders, runId: parseShortcodeFor("run", source.run) },
-    { parkNothing: true, mail: mail ?? undefined },
+    {
+      parkNothing: true,
+      mail: mail ?? undefined,
+      route: source.route ?? undefined,
+    },
   );
   const [item] = items;
   return item
@@ -713,6 +720,7 @@ async function checkRequest(
     },
     grantId: read?.grantId ?? null,
     commandId: read?.commandId ?? null,
+    route: read?.route ?? null,
     mail: cited?.mail ?? null,
     mailedOn: cited?.receivedOn,
     mailLinked: cited?.linked,
@@ -798,6 +806,7 @@ async function writeItemization(
     byMail,
     grantId,
     commandId,
+    route,
     mail,
     mailedOn,
     mailLinked,
@@ -996,6 +1005,7 @@ async function writeItemization(
       run: loaded.run.shortcode,
       namesAccount,
       mail,
+      route,
       purchaseId: target.id,
     });
   let observation = await capture();

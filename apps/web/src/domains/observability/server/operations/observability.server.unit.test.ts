@@ -53,7 +53,14 @@ describe("observabilityHandlers SWR defaults", () => {
       request: createRequest(),
     });
 
-    expect(sources.ok).toBe(true);
+    expect(sources).toEqual({
+      ok: true,
+      data: {
+        data: null,
+        meta: emptyCachedMeta,
+        sourceStatuses: [],
+      },
+    });
     expect(quality.ok).toBe(true);
     expect(spy).toHaveBeenCalledTimes(2);
     expect(spy.mock.calls[0]?.[0]).toBe("sources");

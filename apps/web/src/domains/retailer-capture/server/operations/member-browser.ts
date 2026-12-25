@@ -18,7 +18,7 @@ import { getDb } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { createAppError } from "~/server/errors/app-error";
 
-import { browserDisplayLabel } from "../policy/browser-policy";
+import { browserDisplayLabel, MEMBER_COMMAND } from "../policy/browser-policy";
 import {
   enqueueBrowserCommand,
   loadRepairRun,
@@ -182,7 +182,7 @@ async function enqueueMemberPage(
   const result = await enqueueBrowserCommand(db, runId, {
     commandId,
     generation,
-    piTaskId: "member:" + (await sha256Hex(JSON.stringify(input))),
+    piTaskId: MEMBER_COMMAND + (await sha256Hex(JSON.stringify(input))),
     kind: input.kind,
     url,
     ...(input.kind === "reread" && input.sectionHint

@@ -2078,7 +2078,14 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       { kind: "transaction", transactionId: unanchoredTx.id },
       { actor: ctx.actor },
     );
-    expect(createdRes.kind).toBe("created_from_transaction");
+    if (createdRes.kind !== "created_from_transaction")
+      throw new Error(JSON.stringify(createdRes));
+    expect(
+      await getDb(ctx.db)
+        .select({ source: auditLog.writeSource })
+        .from(auditLog)
+        .where(eq(auditLog.entityId, createdRes.purchaseId)),
+    ).toEqual([{ source: "bank_booking" }]);
     const [createdAlloc] = await getDb(ctx.db)
       .select({
         confirmsMerchant: financialTransactionAllocation.confirmsMerchant,

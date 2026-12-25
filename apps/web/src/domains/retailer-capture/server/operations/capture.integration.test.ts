@@ -77,7 +77,13 @@ describe("Member-bound capture", () => {
         },
       ),
     );
-    const clip = (orderId: string, total = "10.00") => {
+    const clip = (
+      orderId: string,
+      total = "10.00",
+      browser: Record<string, string> = {
+        origin: PINNED_CHROME_EXTENSION_ORIGIN,
+      },
+    ) => {
       const pageUrl = `https://${SHOP_HOST}/orders/${orderId}`;
       printed.set(pageUrl, {
         "@context": "https://schema.org",
@@ -100,8 +106,8 @@ describe("Member-bound capture", () => {
           headers: {
             cookie: `session=${actor.userId}`,
             [BROWSER_INSTANCE_HEADER]: installationId,
-            origin: PINNED_CHROME_EXTENSION_ORIGIN,
             "content-type": "application/json",
+            ...browser,
           },
           body: JSON.stringify({
             destination: "order",
@@ -115,7 +121,10 @@ describe("Member-bound capture", () => {
     };
     const observations = (orderId: string) =>
       repositoryQueries(db)
-        .select({ party: sourceOrderObservation.ledgerPartyId })
+        .select({
+          party: sourceOrderObservation.ledgerPartyId,
+          route: sourceOrderObservation.route,
+        })
         .from(sourceOrderObservation)
         .where(
           eq(
@@ -154,8 +163,12 @@ describe("Member-bound capture", () => {
     });
     const again = (await (await clip("SYN-0001")).json()) as BrowserClipOut;
     expect(again.entity?.shortcode).toBe(first.entity?.shortcode);
-    expect(await observations("SYN-0001")).toEqual([{ party: party.id }]);
+    const captured = { party: party.id, route: "browser_capture" };
+    expect(await observations("SYN-0001")).toEqual([captured]);
     expect((await listMemberGrants(db, actor.userId))[0]?.captureCount).toBe(1);
+    // Safari's extension sends its clips over the app's bearer token.
+    await clip("SYN-0002", "11.00", { authorization: "Bearer synthetic" });
+    expect(await observations("SYN-0002")).toEqual([captured]);
 
     // An order booked to another member's account at the store is refused,
     // not re-filed under this key's member.

@@ -26,6 +26,7 @@ import {
 } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { ledgerParty, run as runTable } from "~/server/db/schema";
+import { auditedInRun } from "~/server/generic/audit-log/repo/audit-log";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { createLogger } from "~/server/observability/log";
 
@@ -139,7 +140,8 @@ export async function fillCharges(
     };
     return fillFromBilling(
       db,
-      { ...actor, writeSource: "pi_repair" },
+      // Cubby fills the charge from the member's Capture press; Pi never runs.
+      { ...auditedInRun(actor, runId), writeSource: "capture" },
       (locked, work) =>
         withTransactionOn(boundTransaction(locked) ?? locked, async (tx) => {
           timing.mark("lockMs");

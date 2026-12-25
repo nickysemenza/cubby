@@ -5,6 +5,7 @@ import type {
   ProvenanceFactCandidate,
   ProvenanceFactRow,
 } from "@cubby/schemas/field-explanation";
+import type { RecordTrace } from "@cubby/schemas/observability";
 
 import {
   contributionOf,
@@ -230,4 +231,90 @@ export function sourcesOf(
         PRECEDENCE_LAYERS[a.layer].rank - PRECEDENCE_LAYERS[b.layer].rank ||
         b.supplies.size - a.supplies.size,
     );
+}
+
+export type ReplacedTraceValue = {
+  hopKey: string | null;
+  stepNumber: number | null;
+  text: string | null;
+};
+
+type TraceValueOrigin =
+  | {
+      kind: "step";
+      hopKey: string;
+      stepNumber: number;
+      link: "recorded" | "inferred";
+      replaced: readonly ReplacedTraceValue[];
+    }
+  | { kind: "rule" | "linked" | "unrecorded" };
+
+export type TraceValueRow = {
+  fact: ProvenanceFactRow;
+  origin: TraceValueOrigin;
+  /** Hop keys tied to this value: its supplying step plus any replaced steps present in `hops`. */
+  relatedHopKeys: readonly string[];
+};
+
+/**
+ * Join loaded provenance graph facts to `recordTrace.fieldHops` by field key.
+ * A matching fieldHop wins, since the graph's `policy` layer also covers plain
+ * stored values. Without one, a value no field of this record stores is
+ * `"linked"`, a default, inherited or computed value is `"rule"`, and the rest
+ * stay `"unrecorded"`. Never guesses a step.
+ */
+export function mapFactsToTraceValues(
+  facts: readonly ProvenanceFactRow[],
+  hops: readonly RecordTrace["hops"][number][],
+  fieldHops: readonly RecordTrace["fieldHops"][number][],
+): TraceValueRow[] {
+  const stepNumberByHop = new Map<string, number>();
+  for (let index = 0; index < hops.length; index += 1) {
+    stepNumberByHop.set(hops[index]!.key, index + 1);
+  }
+  const fieldHopByField = new Map<string, RecordTrace["fieldHops"][number]>();
+  for (const entry of fieldHops) {
+    fieldHopByField.set(entry.field, entry);
+  }
+
+  return facts.map((fact) => {
+    const matched = fact.whyField
+      ? fieldHopByField.get(fact.whyField)
+      : undefined;
+    const stepNumber = matched ? stepNumberByHop.get(matched.hop) : undefined;
+    if (matched && stepNumber !== undefined) {
+      const replaced: ReplacedTraceValue[] = matched.replaced.map((item) => ({
+        hopKey: item.hop,
+        stepNumber: item.hop ? (stepNumberByHop.get(item.hop) ?? null) : null,
+        text: item.text,
+      }));
+      const relatedSet = new Set<string>([matched.hop]);
+      for (const item of replaced) {
+        if (item.hopKey && item.stepNumber !== null)
+          relatedSet.add(item.hopKey);
+      }
+      return {
+        fact,
+        origin: {
+          kind: "step",
+          hopKey: matched.hop,
+          stepNumber,
+          link: matched.link,
+          replaced,
+        },
+        relatedHopKeys: [...relatedSet],
+      };
+    }
+
+    const hasValue = fact.state !== "unset" && fact.effectiveValue !== null;
+    // `winningLayer` is the winning candidate's own layer.
+    const kind = !hasValue
+      ? "unrecorded"
+      : fact.whyField === null
+        ? "linked"
+        : fact.winningLayer === "policy"
+          ? "rule"
+          : "unrecorded";
+    return { fact, origin: { kind }, relatedHopKeys: [] };
+  });
 }

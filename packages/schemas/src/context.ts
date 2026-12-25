@@ -28,6 +28,7 @@ export const writeSourceSchema = z.enum([
   "pi_repair",
   "approved_repair",
   "repair_undo",
+  "bank_booking",
 ]);
 export type WriteSource = z.infer<typeof writeSourceSchema>;
 export const writeSourceLabels: Record<WriteSource, string> = {
@@ -37,6 +38,7 @@ export const writeSourceLabels: Record<WriteSource, string> = {
   pi_repair: "Pi automatic repair",
   approved_repair: "Member-approved repair",
   repair_undo: "Repair undo",
+  bank_booking: "Booked from bank charge",
 };
 export interface ActorAttribution {
   writeSource?: WriteSource;
@@ -47,6 +49,8 @@ export interface ActorAttribution {
   /** Groups session receipts without granting Run execution authority. */
   receiptRunId?: RunId;
   oauthClientId: string | null;
+  /** The app name the client reported. An untrusted label, never authorization. */
+  clientName?: string | null;
   deviceId: DeviceId | null;
   deviceInstallId?: DeviceInstallId | null;
   runId: RunId | null;
@@ -70,6 +74,7 @@ export function buildActorContext(
     agentId: attribution.agentId ?? null,
     ...(attribution.generation && { generation: attribution.generation }),
     oauthClientId: attribution.oauthClientId ?? null,
+    ...(attribution.clientName && { clientName: attribution.clientName }),
     deviceId: attribution.deviceId ?? null,
     deviceInstallId: attribution.deviceInstallId ?? null,
     runId: attribution.runId ?? null,

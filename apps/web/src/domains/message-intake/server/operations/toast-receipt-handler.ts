@@ -236,6 +236,7 @@ export async function importToastReceipt(
         },
       ],
     }),
+    { route: "message_receipt" },
   );
   const observation = await readReceiptOrderObservation(db, {
     ledgerPartyId,

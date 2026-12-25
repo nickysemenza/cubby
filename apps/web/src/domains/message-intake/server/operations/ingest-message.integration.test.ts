@@ -16,6 +16,7 @@ import {
   purchase,
   shipment,
   shipmentSourceCapture,
+  sourceOrderObservation,
   vendor,
 } from "~/server/db/schema";
 
@@ -683,6 +684,9 @@ describe("imports.ingestMessage", () => {
       .from(purchase)
       .where(eq(purchase.vendorId, restaurant!.id));
     expect(purchases).toHaveLength(1);
+    expect(
+      await getDb(ctx.db).select().from(sourceOrderObservation),
+    ).toMatchObject([{ route: "message_receipt" }]);
     const meals = await getDb(ctx.db).select().from(meal);
     expect(meals).toHaveLength(1);
     expect(meals[0]).toMatchObject({

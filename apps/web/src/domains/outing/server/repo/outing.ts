@@ -77,6 +77,7 @@ import {
   decodeAuditCursor,
   diffUnorderedIdSet,
   encodeAuditCursor,
+  logAuditEntries,
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
@@ -1080,6 +1081,14 @@ export async function setOutingExpenses(
         : [];
     const now = new Date();
     let updatedCount = 0;
+    const touchedIds = uniq([...assignIds, ...unassignIds]);
+    const before = touchedIds.length
+      ? await tx
+          .select({ id: expense.id, outingId: expense.outingId })
+          .from(expense)
+          .where(and(inArray(expense.id, touchedIds), notDeleted(expense)))
+          .for("update")
+      : [];
 
     if (assignIds.length > 0) {
       const updated = await tx
@@ -1116,6 +1125,30 @@ export async function setOutingExpenses(
           },
         },
       });
+      const assigned = new Set(assignIds);
+      const unassigned = new Set(unassignIds);
+      await logAuditEntries(
+        tx,
+        actor,
+        before.flatMap(({ id, outingId: from }) => {
+          // Unassigning runs last, so it wins for an Expense named in both.
+          const afterAssign = assigned.has(id) ? resolvedOutingId : from;
+          const to =
+            unassigned.has(id) && afterAssign === resolvedOutingId
+              ? null
+              : afterAssign;
+          return from === to
+            ? []
+            : [
+                {
+                  entityKind: "expense" as const,
+                  entityId: id,
+                  action: "update" as const,
+                  changes: { outingId: { from, to } },
+                },
+              ];
+        }),
+      );
       await recordChange(tx, {
         kind: "source",
         categories: ["outing", "expense"],

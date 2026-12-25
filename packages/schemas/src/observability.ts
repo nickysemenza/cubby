@@ -6,6 +6,11 @@ import {
   googleCalendarReceiptStatusSchema,
   googleCalendarSyncTriggerSchema,
 } from "./calendar-kinds";
+import {
+  dataSourceKey,
+  evidenceRoute,
+  householdDataSourceKey,
+} from "./data-sources";
 import { entityQualityCheckState, qualityCounts } from "./data-quality-shape";
 import {
   ledgerPartyShortcode,
@@ -92,7 +97,28 @@ const sourceReceiptDay = z.object({
   upstream429Count: count.nullable(),
   localDeferralCount: count.nullable(),
 });
+const sourceFacts = z.object({
+  key: householdDataSourceKey,
+  /** When the source last reported anything to Cubby, successful or not. */
+  lastReportedAt: z.iso.datetime().nullable(),
+  /** When a check last finished without an error, even if it found nothing. */
+  lastSuccessfulCheckAt: z.iso.datetime().nullable(),
+  /** When the source last brought in something Cubby did not have. */
+  lastNewEvidenceAt: z.iso.datetime().nullable(),
+  /** Null when the source has no connection to make, such as a file import. */
+  connected: z.boolean().nullable(),
+});
+/**
+ * One source as its reader sees it. Built after the snapshot is read: `state`
+ * depends on today's date, and a private source appears only to its member.
+ */
+const sourceStatus = sourceFacts.extend({
+  key: dataSourceKey,
+  state: z.enum(["ok", "due", "overdue", "never", "not_connected"]),
+});
 export const sourcesOverviewData = z.object({
+  /** Household facts only, because every member reads the same snapshot. */
+  sources: z.array(sourceFacts).default([]),
   /** Seven UTC days, including the current partial day. Only receipt-backed source rows are present. */
   receiptHistory: z
     .object({
@@ -371,6 +397,7 @@ export const qualityOverviewData = z.object({
 export const sourcesOverview = z.object({
   meta,
   data: sourcesOverviewData.nullable(),
+  sourceStatuses: z.array(sourceStatus).default([]),
 });
 export const qualityOverview = z.object({
   meta: meta.extend({ stale: z.boolean().optional() }),
@@ -592,6 +619,40 @@ const traceRecord = z.object({
   shortcode: z.string(),
   label: z.string(),
 });
+/** A position in this response. Never a row id, and not stable across reads. */
+const hopKey = z.string().regex(/^h\d+$/);
+const recordTraceHop = z.object({
+  key: hopKey,
+  kind: z.enum(["creation", "evidence", "update", "settlement", "undo"]),
+  at: stamp,
+  label: z.string(),
+  /** Who did it, as a display name. */
+  actor: textOrNull,
+  /** The app name the client reported: a label, never proof of identity. */
+  clientName: textOrNull,
+  /** Null for a hop that carried no evidence, or whose route is not recorded. */
+  route: evidenceRoute.nullable(),
+  reason: textOrNull,
+  /** Keys of the root record's fields this hop supplied. */
+  fields: z.array(z.string()),
+  /**
+   * How this hop follows the previous one: `recorded` by a stored reference,
+   * `inferred` from time order alone, `none` when nothing connects them.
+   */
+  link: z.enum(["recorded", "inferred", "none"]),
+  /** Absent when there is none, or the viewer may not see it. */
+  record: traceRecord.optional(),
+  /** Absent when there is none, or the viewer may not see it. */
+  run: traceRecord.optional(),
+});
+/** Where one current value of the root record came from. */
+const recordTraceFieldHop = z.object({
+  field: z.string(),
+  hop: hopKey,
+  link: z.enum(["recorded", "inferred"]),
+  /** `hop` supplied the earlier value; null when that step isn't recorded. */
+  replaced: z.array(z.object({ hop: hopKey.nullable(), text: textOrNull })),
+});
 export const recordTrace = z.object({
   root: traceRecord,
   steps: z.array(
@@ -610,6 +671,9 @@ export const recordTrace = z.object({
       isRoot: z.boolean(),
     }),
   ),
+  /** What happened to the root record, oldest first. */
+  hops: z.array(recordTraceHop).default([]),
+  fieldHops: z.array(recordTraceFieldHop).default([]),
 });
 
 export type HouseholdPulse = z.infer<typeof householdPulse>;

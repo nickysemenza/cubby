@@ -1,3 +1,4 @@
+import { evidenceRoute, type EvidenceRoute } from "@cubby/schemas/data-sources";
 import type { EntityId } from "@cubby/schemas/identifiers";
 import type {
   ExpenseId,
@@ -155,6 +156,12 @@ export const sourceOrderObservation = pgTable(
     screenshotImageId: uuid("screenshotImageId").$type<EntityId<"image">>(),
     contentFingerprint: text("contentFingerprint").notNull(),
     /**
+     * How this evidence first reached Cubby, set by the entry point that took
+     * it. Null means not recorded. Never part of the identity, checksum or
+     * fingerprint.
+     */
+    route: text("route").$type<EvidenceRoute>(),
+    /**
      * The kernel keys this observation is read by. A Vendor merge re-keys its
      * order scopes, so they are state rather than a function of the row.
      */
@@ -296,6 +303,10 @@ export const sourceOrderObservation = pgTable(
     check(
       "SourceOrderObservation_checksum_check",
       sql`${table.checksum} ~ '^[a-f0-9]{64}$'`,
+    ),
+    check(
+      "SourceOrderObservation_route_check",
+      sql`${table.route} IN (${sqlEnumList(evidenceRoute)})`,
     ),
   ],
 );

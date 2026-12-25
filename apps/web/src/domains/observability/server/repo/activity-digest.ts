@@ -19,6 +19,7 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { ledgerParty } from "~/server/db/retained-tables";
 import { createAppError } from "~/server/errors/app-error";
+import { automaticAuditRowSql } from "~/server/generic/audit-log/repo/audit-log";
 import { getAuditLog } from "~/server/generic/audit-log/repo/audit-log-read";
 
 export const pulseKey = (user: UserId) => "household-pulse:" + user;
@@ -102,7 +103,7 @@ export function outcomeItems(db: Database, start: string, since: string) {
     UNION ALL SELECT ${verbs[2][0]},a."entityId",a."createdAt" FROM "AuditLog" a WHERE a."createdAt">${from} AND a."entityKind"=${entitySchema.enum.shipment}
       AND a.changes->'purchaseId'->>'to' IS NOT NULL
     UNION ALL SELECT ${verbs[3][0]},a."entityId",a."createdAt" FROM "AuditLog" a WHERE a."createdAt">${from}
-      AND a."entityKind"=${entitySchema.enum.product} AND a.action=${auditLogActionSchema.enum.update} AND (a.provenance IS NOT NULL OR a."runId" IS NOT NULL)
+      AND a."entityKind"=${entitySchema.enum.product} AND a.action=${auditLogActionSchema.enum.update} AND ${automaticAuditRowSql("a")}
   ), words AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(verbs.map(([key, label, domain, link]) => ({ key, label, domain, link })))}::jsonb) AS w(key text,label text,domain text,link text))
   SELECT w.key,w.label AS "verbLabel",w.domain,w.link,count(DISTINCT r.id)::int AS count,
     count(DISTINCT r.id) FILTER (WHERE r.at>${since}::timestamp)::int AS "sinceLastSeenCount"

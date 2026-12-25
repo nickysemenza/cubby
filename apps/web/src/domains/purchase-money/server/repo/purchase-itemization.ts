@@ -438,14 +438,27 @@ export const itemizationBooked = (line: typeof expense) =>
         AND undone.kind = ${decisionKind.enum.none} AND undone.value->>'receiptRef' = ${decision.value}->>'receiptRef')`;
 
 /** Every receipt this Purchase ever had, newest first, and its undo if any. */
-export async function readItemizations(tx: Database, purchaseId: PurchaseId) {
+export async function readItemizations(
+  tx: Database,
+  purchaseId: PurchaseId,
+  options?: { includeAbsorbed?: boolean },
+) {
+  const subjectFilter = options?.includeAbsorbed
+    ? sql`${decision.subject} = ANY (ARRAY(SELECT ${subjectOf("")} || own.id::text FROM ${entityIdentity} own
+        WHERE own.id = ${purchaseId} OR own."mergedIntoId" = ${purchaseId}))`
+    : eq(decision.subject, subjectOf(purchaseId));
   const rows = await repositoryQueries(tx)
-    .select({ kind: decision.kind, value: decision.value })
+    .select({
+      kind: decision.kind,
+      value: decision.value,
+      at: decision.at,
+      actorId: decision.actorId,
+    })
     .from(decision)
     .where(
       and(
         eq(decision.channel, "assignment"),
-        eq(decision.subject, subjectOf(purchaseId)),
+        subjectFilter,
         eq(decision.slot, FIELD),
       ),
     )
@@ -454,18 +467,27 @@ export async function readItemizations(tx: Database, purchaseId: PurchaseId) {
     rows.flatMap((entry) => {
       if (entry.kind !== "none") return [];
       const undo = undoneValue.parse(entry.value);
-      return [[undo.receiptRef, undo] as const];
+      return [
+        [
+          undo.receiptRef,
+          { undo, at: entry.at, actorId: entry.actorId },
+        ] as const,
+      ];
     }),
   );
   return rows.flatMap((entry) => {
     if (entry.kind !== "set") return [];
     const receipt = receiptSchema.parse(entry.value);
-    const undo = undos.get(receipt.receiptRef);
+    const undone = undos.get(receipt.receiptRef);
     return [
       {
         receipt,
-        undone: undo !== undefined,
-        holdDigest: undo?.holdDigest ?? null,
+        at: entry.at,
+        actorId: entry.actorId,
+        undone: undone !== undefined,
+        undoneAt: undone?.at ?? null,
+        undoneBy: undone?.actorId ?? null,
+        holdDigest: undone?.undo.holdDigest ?? null,
       },
     ];
   });

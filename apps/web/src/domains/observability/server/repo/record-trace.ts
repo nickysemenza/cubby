@@ -11,6 +11,7 @@ import {
   emailPurchaseAssociationsSql,
 } from "~/domains/email/server/repo/email-sql";
 import { reportRows } from "~/domains/observability/server/repo/query";
+import { readRecordHops } from "~/domains/observability/server/repo/record-trace-hops";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { isoTimestampSql } from "~/server/db/helpers/query";
@@ -181,12 +182,26 @@ export async function readRecordTrace(
       "CONSTRAINT_VIOLATION",
       "No unique visible record matches this reference.",
     );
+  const rootRow = rows.find((row) => row.isRoot)!;
+  const origin = referencesOnly
+    ? null
+    : await readRecordHops(
+        db,
+        {
+          entity: rootRow.entity,
+          id: rootRow.id,
+          shortcode: rootRow.shortcode,
+        },
+        member,
+        { resolveLabels: false },
+      );
   const labels = referencesOnly
     ? undefined
-    : await lookupEntityLabels(
-        db,
-        rows.map((row) => parseEntityRef(row.entity, row.id)),
-      );
+    : await lookupEntityLabels(db, [
+        ...rows.map((row) => parseEntityRef(row.entity, row.id)),
+        ...(origin?.labelRefs ?? []),
+      ]);
+  if (labels && origin) origin.applyLabels(labels);
   const steps = rows.map(({ id, ...step }) => ({
     ...step,
     label: labels?.get(entityRefKey(step.entity, id)) ?? step.shortcode,
@@ -195,5 +210,7 @@ export async function readRecordTrace(
   return {
     root: { entity: root.entity, shortcode: root.shortcode, label: root.label },
     steps,
+    hops: origin?.hops ?? [],
+    fieldHops: origin?.fieldHops ?? [],
   };
 }

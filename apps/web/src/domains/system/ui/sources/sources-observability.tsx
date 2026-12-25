@@ -27,6 +27,7 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import { FreshnessStrip, wakeTime } from "../freshness-strip";
 import { CoverageCalendar } from "./coverage-calendar";
+import { DataSourcesTable } from "./data-sources-table";
 import {
   EmailFunnelSummary,
   TemplateDriftAlerts,
@@ -420,9 +421,11 @@ function SourceInspector({
 
 function SourcesOverviewTab({
   data,
+  sourceStatuses,
   onOpenView,
 }: {
   data: Data;
+  sourceStatuses: SourcesOverview["sourceStatuses"];
   onOpenView?: (view: SourcesView) => void;
 }) {
   const [selected, setSelected] = useState<SourceRowId | null>(null);
@@ -514,16 +517,17 @@ function SourcesOverviewTab({
         {data.receiptHistory ? (
           <SourceTelemetry history={data.receiptHistory} />
         ) : null}
+        <DataSourcesTable sourceStatuses={sourceStatuses} />
         <Section
           headingAs="h2"
-          title="Ingestion sources"
+          title="Source processing"
           count={rows.length}
           caption="Click any source to inspect its timeline, ledgers, or live probe in the side panel."
         >
           <RTable
             table={table}
             embedded
-            ariaLabel="Ingestion sources"
+            ariaLabel="Source processing"
             withoutImages="Rows summarize each household data source."
             currentRowId={selected ?? undefined}
             onRowClick={(row) =>
@@ -616,8 +620,12 @@ export function SourcesObservability({
         </>
       )}
 
-      {view === "overview" && data ? (
-        <SourcesOverviewTab data={data} onOpenView={onViewChange} />
+      {view === "overview" && overview && data ? (
+        <SourcesOverviewTab
+          data={data}
+          sourceStatuses={overview.sourceStatuses}
+          onOpenView={onViewChange}
+        />
       ) : null}
 
       {view === "overview" && !data && overview ? (
