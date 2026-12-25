@@ -253,6 +253,12 @@ that Email, and commit refuses it. In a Luna replay before this offer, Pi left
 such an Email unresolved after several refused calls. No replay has run since;
 tests cover the offer, its refusals and the write check.
 
+**Numbers in links.** When only links to the sender's own site name one such
+order, the claim offers it as `linkedOrder`. Pi decides whether the Email is
+about it, since the link can be to buy again. The link carries no package,
+delivery or cancellation. No replay has run; tests cover the offer and the write
+check.
+
 **Orders without a total.** When Pi leaves a proven confirmation, shipping or
 delivery Email as an Evidence wait for its order, Cubby starts that order's empty
 Purchase and answers `completed`. Pi's instructions for the wait are the same. No

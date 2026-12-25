@@ -50,10 +50,10 @@ import {
 } from "~/domains/mail/server/repo/retained-mail";
 import {
   isOtherOrder,
-  linkedNumbers,
   linksNameAnotherOrder,
   mailLinkTargets,
   printedNumbers,
+  soleLinkedOrder,
 } from "~/domains/purchase-import/server/policy/mail-order-proof";
 import { readMailAttemptRecovery } from "~/domains/purchase-import/server/repo/mail-attempts";
 import {
@@ -80,7 +80,6 @@ import {
   senderWebsiteVendors,
 } from "~/domains/purchase-money/server/repo/sender-vendors";
 import { senderDoubt } from "~/domains/retailer-capture/server/policy/mail-authentication";
-import { printedAmounts } from "~/domains/retailer-capture/server/policy/printed-order";
 import { trackingIdentityNumber } from "~/domains/shipment/server/repo/carrier-recognition";
 import { datedDeliveryEstimate } from "~/domains/shipment/server/repo/estimate";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
@@ -151,6 +150,8 @@ type KnownForEmail = {
   orderIds: string[];
   /** Outside `orderIds`: it proves a link to its Purchase and no import. */
   printedOrderId?: string;
+  /** An offer to Pi, never proof: the order that only the Email's links name. */
+  linkedOrder?: { purchaseId: string; note: string };
   purchases: Array<
     | {
         basis: "order_id";
@@ -1031,18 +1032,21 @@ async function orderSenderProof(
 }
 
 /**
- * The number of the member's own order that an Email has where the index reads
- * none, in its text or in the address of a link. The provider must have proved
- * the sender, and no other Purchase of any store or member may have a number in
- * it. A second number of the same form can be another order's, unless the Email
- * prints this order's exact total.
+ * The member's own order whose number an Email prints where the index reads
+ * none, or has in `linked`. The provider must have proved the sender, the Email
+ * may name no other order, and no other Purchase of any store or member may have
+ * the number.
  */
-async function unindexedOrder(db: Database, mail: RetainedMail, text: string) {
+async function unindexedOrder(
+  db: Database,
+  mail: RetainedMail,
+  text: string,
+  linked: readonly string[] = [],
+) {
   if (senderDoubt(mail, text)) return null;
-  const hrefs = retainedLinks(mail).map(({ href }) => href);
   const numbers = [
     ...printedNumbers(`${mail.subject ?? ""}\n${text}`),
-    ...linkedNumbers([text, ...hrefs].join("\n")),
+    ...linked,
   ];
   const [found, ...others] = await readKeyedOrderTargets(db, {
     ledgerPartyId: mail.ledgerPartyId,
@@ -1050,12 +1054,9 @@ async function unindexedOrder(db: Database, mail: RetainedMail, text: string) {
   });
   if (!found || others.length) return null;
   const orderKey = normalizeOrderKey(found.orderId);
-  const printsTotal =
-    found.totalMinor > 0 && printedAmounts(text).has(found.totalMinor);
-  return (printsTotal ||
-    !numbers.some((number) => isOtherOrder(number, orderKey))) &&
-    (await readSoleOwnOrder(db, { mail, orderKeys: [orderKey] }))
-    ? orderKey
+  return !linksNameAnotherOrder(retainedLinks(mail), orderKey) &&
+    !numbers.some((number) => isOtherOrder(number, orderKey))
+    ? await readSoleOwnOrder(db, { mail, orderKeys: [orderKey] })
     : null;
 }
 
@@ -1082,11 +1083,13 @@ async function settleByRule(
   const keysPromise = cachedKeys
     ? Promise.resolve(cachedKeys)
     : readEmailMailKeys(db, mail);
-  const printedPromise = keysPromise.then(({ orderKeys }) =>
-    orderKeys.length || content.truncated
-      ? null
-      : unindexedOrder(db, mail, text),
-  );
+  const printedPromise = keysPromise
+    .then(({ orderKeys }) =>
+      orderKeys.length || content.truncated
+        ? null
+        : unindexedOrder(db, mail, text),
+    )
+    .then((order) => order && normalizeOrderKey(order.orderId));
   const orderKeysPromise = Promise.all([keysPromise, printedPromise]).then(
     ([{ orderKeys }, printed]) => (printed ? [printed] : orderKeys),
   );
@@ -1169,6 +1172,17 @@ async function settleByRule(
     questionPromise,
     attachmentsPromise,
   ]);
+  const linked =
+    keys.orderKeys.length || printedOrderId || content.truncated
+      ? null
+      : soleLinkedOrder(
+          [
+            ...retainedLinks(mail).map(({ href }) => href),
+            ...(text.match(/https?:\/\/[^\s<>"()]+/giu) ?? []),
+          ],
+          senderDomain(senderAddress(mail.sender) ?? "") ?? "",
+        );
+  const offered = linked && (await unindexedOrder(db, mail, text, [linked]));
   // Keep shared order references visible. Only expand the Email owner's
   // own targets into downstream product and shipment evidence.
   const ownTargets = candidates
@@ -1188,6 +1202,13 @@ async function settleByRule(
       : null,
     orderIds: keys.orderKeys,
     ...(printedOrderId && { printedOrderId }),
+    ...(offered &&
+      offered.vendorId === proof?.vendor.id && {
+        linkedOrder: {
+          purchaseId: offered.purchaseId,
+          note: "Only a link's address has this order's number. Link the Email to it only if the Email itself is about this order, such as its return or refund, and not for a buy again or suggestion link. Use event refunded or other and no shipments.",
+        },
+      }),
     purchases: [
       ...candidates.slice(0, KNOWN_PURCHASES_MAX).map((candidate) => ({
         basis: "order_id" as const,
@@ -1254,12 +1275,13 @@ async function settleByRule(
         : readEmailPurchaseAssociations(db, emailEntityId),
     ]);
     const evidence = { ...known, ...context, products };
-    const linked = associations
+    const linkable = associations
       .filter((row) => !row.purchaseDeleted)
-      .map((row) => row.shortcode);
+      .map((row): string => row.shortcode)
+      .concat(known.linkedOrder?.purchaseId ?? []);
     return {
       ...evidence,
-      linkablePurchaseIds: [...mailLinkTargets(linked, evidence)].sort(),
+      linkablePurchaseIds: [...mailLinkTargets(linkable, evidence)].sort(),
     };
   };
   const deferToCoordinator = (): UnsettledRuleResult => ({
@@ -1310,7 +1332,7 @@ async function settleByRule(
     }),
   });
   if (decision.kind === "coordinator") {
-    if (!memberSelected && retainedAttachments === 0) {
+    if (!memberSelected && retainedAttachments === 0 && !offered) {
       const existing = await settleExistingLink(db, {
         source,
         ref,

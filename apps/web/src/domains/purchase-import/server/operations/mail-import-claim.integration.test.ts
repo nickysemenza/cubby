@@ -96,6 +96,7 @@ import {
 
 const mailboxId = "synthetic-rule-mailbox";
 const sender = "Synthetic Rule Shop <ship@rule-shop.example.test>";
+const shop = "https://rule-shop.example.test";
 
 const recipient = vi.fn<DecisionPort>(async () => ({
   answers: {
@@ -1133,13 +1134,13 @@ describe("Mail import claim", () => {
       "has it only in a printed link",
       "Kettle https://rule-shop.example.test/orders/SYN-800100 delivered",
       {},
-      true,
+      "by link",
     ],
     [
       "has it only behind a link",
       "Your kettle refund",
       { linked: "SYN-800100" },
-      true,
+      "by link",
     ],
     [
       "has it behind a link, but fails the provider's check",
@@ -1148,27 +1149,31 @@ describe("Mail import claim", () => {
       false,
     ],
     [
-      "has a link to a second order of another form",
-      "Kettle SYN-800100 delivered",
-      { linked: "70-800300", second: "70-800300" },
+      "ships a package and links to buy again",
+      "Your order has shipped. Tracking: 1Z999AA10123456784",
+      { html: `<a href="${shop}/orders/SYN-800100">Buy again</a>` },
+      "by link",
+    ],
+    [
+      "ships a package and links to reorder",
+      "Your order has shipped. Tracking: 1Z999AA10123456784",
+      { html: `<a href="${shop}/reorder/SYN-800100">Buy again</a>` },
       false,
     ],
     [
-      "prints another number of its form",
-      "Kettle SYN-800100, member SYN-800200, total $41.00",
-      {},
+      "links to two orders, one that Cubby does not know",
+      "Orders delivered. Weight 42.00 lbs.",
+      {
+        html: `<a href="${shop}/orders/SYN-800100">1</a><a href="${shop}/orders/70-8003">2</a>`,
+      },
       false,
     ],
     [
-      "prints another number of its form, and the exact total",
-      "Kettle SYN-800100, member SYN-800200, total $42.00",
-      {},
-      true,
-    ],
-    [
-      "prints the total and a second order that Cubby has",
-      "Kettle SYN-800100 and SYN-800200, total $42.00",
-      { second: "SYN-800200" },
+      "quotes a reply with a link to another site",
+      "Thanks, we updated your preferences.",
+      {
+        html: `<blockquote class="gmail_quote"><a href="https://other.invalid/?orderId=SYN-800100">click</a></blockquote>`,
+      },
       false,
     ],
     [
@@ -1210,24 +1215,20 @@ describe("Mail import claim", () => {
   ])(
     "offers a link for a number outside the index only when the store's mail %s",
     async (_name, bodyText, options, offered) => {
-      const { from, auth, date, linked, elsewhere, second } = {
+      const { from, auth, date, linked, elsewhere, second, html } = {
         from: sender,
         auth: "pass",
         date: "2026-09-18",
         linked: "",
         elsewhere: false,
         second: "SYN-8001",
+        html: "",
         ...options,
       };
+      const link =
+        html || (linked && `<a href="${shop}/go?order=${linked}">Details</a>`);
       const { party, order } = await world();
       const target = await order("SYN-800100", date);
-      await createRepoIdentity(ctx, "expense", {
-        purchaseId: target.shortcode,
-        name: "Synthetic charge",
-        cost: 42,
-        trade: "other",
-        date,
-      });
       await order(second, date);
       if (elsewhere) {
         const other = await insertWithShortcode(ctx.db, "vendor", {
@@ -1249,9 +1250,7 @@ describe("Mail import claim", () => {
         content: {
           snippet: null,
           bodyText,
-          bodyHtml: linked
-            ? `<p>${bodyText}</p><a href="https://rule-shop.example.test/go?order=${linked}">Details</a>`
-            : null,
+          bodyHtml: link ? `<p>${bodyText}</p>${link}` : null,
           headers: {
             from,
             to: "member@mailbox.example",
@@ -1259,14 +1258,49 @@ describe("Mail import claim", () => {
           },
         },
       });
-      const { owner } = await admit(party, [notice]);
-      const work = await claimMailImportWork(ctx.db, owner.id);
-      expect(work).toMatchObject({
-        known: {
-          orderIds: [],
-          linkablePurchaseIds: offered ? [target.shortcode] : [],
+      const byLink = offered === "by link";
+      const claimed = async () => {
+        const { owner, pi } = await admit(party, [notice]);
+        const work = await claimMailImportWork(ctx.db, owner.id);
+        expect(work).toMatchObject({
+          known: {
+            orderIds: [],
+            linkablePurchaseIds: offered ? [target.shortcode] : [],
+            ...(byLink && { linkedOrder: { purchaseId: target.shortcode } }),
+          },
+        });
+        expect(JSON.stringify(work).includes('"linkedOrder"')).toBe(byLink);
+        return { owner, pi };
+      };
+      const { owner, pi } = await claimed();
+      if (!byLink) return;
+      await resolveMail(
+        ctx.db,
+        {
+          mailboxId,
+          messageId: notice.messageId,
+          checksum: notice.rawChecksum,
+          disposition: {
+            kind: "linked",
+            event: "other",
+            purchaseIds: [target.shortcode],
+          },
         },
-      });
+        pi,
+        undefined,
+        recipient,
+      );
+      // Read again, no rule records the delivery on the link that Pi made.
+      await getDb(ctx.db)
+        .update(run)
+        .set({ status: "completed", endedAt: new Date() })
+        .where(eq(run.id, owner.id));
+      await getDb(ctx.db)
+        .update(emailTable)
+        .set({ status: "unsettled", runId: null })
+        .where(eq(emailTable.orderMailId, notice.id));
+      await claimed();
+      expect(await getDb(ctx.db).select().from(shipment)).toEqual([]);
     },
   );
 

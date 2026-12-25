@@ -2,11 +2,11 @@ import { expect, it } from "vite-plus/test";
 
 import {
   corroboratesOrderId,
-  linkedNumbers,
   linksNameAnotherOrder,
   mailLinkTargets,
   printedNumbers,
   printsOrderNumber,
+  soleLinkedOrder,
 } from "./mail-order-proof";
 const id = "SYN-1001";
 type Citation = [
@@ -191,8 +191,6 @@ it.each([
     true,
   ],
   ["https://shop.example/track?orderId=123-7654321-0000001", false],
-  ["https://shop.example/order/detail/123-7654321-0000002", true],
-  ["https://shop.example/r?U=order%2Fview%2F123-7654321-0000002", true],
   ["https://shop.example/orders/2f9c1b7e4a", false],
   ["https://shop.example/order-history?ref_=123-7654321-0000002", false],
   ["https://shop.example/product?itemId=123-7654321-0000002", false],
@@ -202,12 +200,63 @@ it.each([
   );
 });
 
-it("reads the order numbers in links, but no short one or other number", () => {
-  const text = `Track https://shop.example/order/detail/70800100 or
-https://shop.example/r?U=t%3ForderId%3DSYN-800100%26item%3D70800300
-https://shop.example/orders/2026 https://shop.example/item/70800400`;
-  expect(linkedNumbers(text)).toEqual(["70800100", "SYN-800100"]);
-});
+const own = "https://www.shop.example/";
+const other = "https://parcels.example/";
+it.each([
+  ["a query", [`${own}returns?orderId=SYN-800100&ref=9`], true],
+  ["a path", [`${own}orders/SYN-800100/`], true],
+  ["a detail page", [`${own}order/detail/SYN-800100?ws=order_reminder`], true],
+  [
+    "its own redirect",
+    [
+      `${own}r?U=https%3A%2F%2Fshop.example%2Ft%3Fa%3D1%26orderID%3DSYN-800100%26p`,
+    ],
+    true,
+  ],
+  [
+    "a redirect encoded twice",
+    [`${own}r?U=shop.example%252Forders%252FSYN-800100%253Fp`],
+    true,
+  ],
+  [
+    "two links to one order",
+    [`${other}?orderId=SYN-800100`, `${own}orders/SYN-800100`],
+    true,
+  ],
+  ["another host", [`${other}?orderId=SYN-800100`], false],
+  [
+    "a host that only ends like it",
+    ["https://myshop.example/orders/SYN-800100"],
+    false,
+  ],
+  ["reorder", [`${own}reorder/SYN-800100`], false],
+  ["backorder", [`${own}backorder/SYN-800100`], false],
+  ["a sort", [`${own}items?sort_order=80010012`], false],
+  ["buy again", [`${own}orders/buy-again/SYN-800100`], false],
+  ["a short number", [`${own}orders/80010`], false],
+  ...[
+    "orders/SYN-800200",
+    "orders/70",
+    "order-status/A7",
+    "reorder/70-8003",
+  ].map((second): [string, string[], boolean] => [
+    `a second number in ${second}`,
+    [`${own}orders/SYN-800100`, own + second],
+    false,
+  ]),
+  [
+    "a second number in one link",
+    [`${own}orders/SYN-800100?back=/orders/view/orderId=70-8003`],
+    false,
+  ],
+] satisfies [string, string[], boolean][])(
+  "offers the one order that links name: %s",
+  (_case, links, expected) => {
+    expect(soleLinkedOrder(links, "shop.example")).toBe(
+      expected ? "SYN-800100" : null,
+    );
+  },
+);
 
 it.each([
   ["a plain number", "100-2000001-3000001", true],

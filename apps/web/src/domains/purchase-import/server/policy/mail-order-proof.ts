@@ -6,6 +6,7 @@ import { shipmentTrackingComparisonKey } from "@cubby/schemas/shipment-fields";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { printedAmounts } from "~/domains/retailer-capture/server/policy/printed-order";
 import { carrierFromNumber } from "~/domains/shipment/server/repo/carrier-recognition";
+import { vendorWebsiteDomain } from "~/lib/vendor/domains";
 
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9_/-]{2,39}$/u;
 /** A whole button phrase, as in `T12-ADD-TO-CALENDAR`; `T12-VIEW-WEST` has none. */
@@ -14,12 +15,9 @@ const BUTTON =
 export const isMailIdentifier = (value: string) =>
   IDENTIFIER.test(value) && /\d/u.test(value) && !BUTTON.test(value);
 
-/** An order number in a link's query or path, or in a link a redirect wraps.
- * The path can have a word before it, as in `order/detail/1001`. */
+/** An order number in a link's query or path, or in a link a redirect wraps. */
 const LINKED_ORDER =
-  /orders?(?:[-_]?(?:id|no|num|number))?(?:[=/]|%(?:25)*(?:3D|2F))(?:[A-Z_-]+(?:[=/]|%(?:25)*(?:3D|2F)))?([A-Z0-9][A-Z0-9_-]*)/giu;
-const linkedOrders = (text: string) =>
-  Array.from(text.matchAll(LINKED_ORDER), ([, id]) => normalizeOrderKey(id!));
+  /orders?(?:[-_]?(?:id|no|num|number))?(?:[=/]|%(?:25)*(?:3D|2F))([A-Z0-9][A-Z0-9_-]*)/giu;
 const orderShape = (key: string) =>
   key.replace(/\d/gu, "0").replace(/[A-Z]/gu, "A");
 export const isOtherOrder = (number: string, orderKey: string) =>
@@ -31,13 +29,29 @@ export const linksNameAnotherOrder = (
   orderKey: string,
 ) =>
   links.some(({ href }) =>
-    linkedOrders(href).some((id) => isOtherOrder(id, orderKey)),
+    [...href.matchAll(LINKED_ORDER)].some(([, id]) =>
+      isOtherOrder(normalizeOrderKey(id!), orderKey),
+    ),
   );
 
-const hasSixDigits = (word: string) => /^(?:\D*\d){6}/u.test(word);
-/** The order numbers in a text's links, with the same six digits or more. */
-export const linkedNumbers = (text: string) =>
-  linkedOrders(text).filter(hasSixDigits);
+/** Every number at the word order in a link, also in `reorder/` or a sort. */
+const NEAR_ORDER =
+  /([/?&])?orders?(?:[-_][A-Z_-]*|id|no|num|number)?[=/#](?=[#/]*((?:[A-Z_-]+[=/])*)([A-Z0-9][A-Z0-9._-]*))/giu;
+/** The one order number in all these links, if one of this domain names it. */
+export function soleLinkedOrder(urls: readonly string[], domain: string) {
+  const found = urls.flatMap((url) => {
+    const plain = url.replace(/%(?:25)*(2F|3F|26|3D|23)/giu, (_, hex: string) =>
+      String.fromCharCode(Number.parseInt(hex, 16)),
+    );
+    const isOwn = vendorWebsiteDomain(url) === domain;
+    return Array.from(plain.matchAll(NEAR_ORDER), ([, edge, words, id]) => ({
+      id: normalizeOrderKey(id!.replace(/[._-]+$/u, "")),
+      names: isOwn && edge && /^(?:(?:details?|view)\/)?$/iu.test(words!),
+    })).filter(({ id }) => /\d/u.test(id));
+  });
+  const order = found.find(({ id, names }) => names && /(?:\d.*){6}/u.test(id));
+  return order && found.every(({ id }) => id === order.id) ? order.id : null;
+}
 
 /** The whole words with six digits or more. Fewer can be a price or a year. */
 export const printedNumbers = (text: string) => [
@@ -46,7 +60,7 @@ export const printedNumbers = (text: string) => [
       .replace(/\p{Cf}/gu, "")
       .split(/[\s()[\]<>|]+/u)
       .map(bareWord)
-      .filter((word) => hasSixDigits(word) && word.length <= 40)
+      .filter((word) => /^(?:\D*\d){6}/u.test(word) && word.length <= 40)
       .map(normalizeOrderKey),
   ),
 ];

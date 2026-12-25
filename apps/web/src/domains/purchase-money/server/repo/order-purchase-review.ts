@@ -1720,8 +1720,6 @@ type MailOrderPurchase = MailRuleCandidate & {
   vendorShortcode: ShortcodeFor<"vendor">;
   orderId: string;
   date: string | null;
-  /** Its stated total, else what its lines cost. */
-  totalMinor: number;
 };
 
 /**
@@ -1747,16 +1745,6 @@ export async function readKeyedOrderTargets(
       vendorShortcode: vendor.shortcode,
       orderId: purchase.orderId,
       date: purchase.date,
-      totalMinor: sql<string>`coalesce(${purchase.statedTotal}, (${getDb(db)
-        .select({ spent: sql`sum(${line.cost})` })
-        .from(line)
-        .where(
-          and(
-            eq(line.purchaseId, purchase.id),
-            notDeleted(line),
-            eq(line.future, false),
-          ),
-        )}), 0)`,
       override: purchase.purchaserOverrideId,
       accountPartyId: vendorAccount.ledgerPartyId,
       accountVendorId: vendorAccount.vendorId,
@@ -1832,7 +1820,6 @@ export async function readKeyedOrderTargets(
       orderId: printedOrderId,
       aliasKey,
       date,
-      totalMinor,
       ...account
     }) => {
       const orderId =
@@ -1847,7 +1834,6 @@ export async function readKeyedOrderTargets(
               vendorShortcode: parseShortcodeFor("vendor", vendorShortcode),
               orderId,
               date,
-              totalMinor: Number(totalMinor),
               ownAccount:
                 (!account.override ||
                   account.override === input.ledgerPartyId) &&

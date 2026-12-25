@@ -32,6 +32,7 @@ import {
 } from "~/server/db/schema";
 import {
   aiAnalysis,
+  decision,
   importPreparedOrder,
   photoRunImage,
   run as runTable,
@@ -436,7 +437,13 @@ describe("MCP catalog", () => {
       bodyText: string;
       ownSite: boolean;
       /** The index found no order number, and the claim differs in these. */
-      unindexed?: { content?: object; read?: object; known?: object };
+      unindexed?: {
+        content?: object;
+        read?: object;
+        known?: object;
+        /** The claim offers the order because a link has its number. */
+        linkedOrder?: true;
+      };
     },
   ) {
     const party = await insertWithShortcode(ctx.db, "ledgerParty", {
@@ -571,6 +578,9 @@ describe("MCP catalog", () => {
                 },
               ],
               ...marketplaceMail.unindexed?.known,
+              ...(marketplaceMail.unindexed?.linkedOrder && {
+                linkedOrder: { purchaseId: target.shortcode, note: "" },
+              }),
             }
           : {
               // A stale claim hint must never authorize a thread-only target.
@@ -759,16 +769,22 @@ describe("MCP catalog", () => {
   });
 
   it.each([
-    ["with", { printedOrderId: "SYN-4091" }, true],
-    ["without", {}, false],
+    ["with", { known: { printedOrderId: "SYN-4091" } }, "delivered", true],
+    ["without", {}, "delivered", false],
+    [
+      "with a link instead of",
+      { linkedOrder: true as const },
+      "refunded",
+      true,
+    ],
   ])(
     "links, and never imports, to the order of a claim %s a printed number",
-    async (_, known, linked) => {
+    async (_, unindexed, event, linked) => {
       const { call, source, vendor, target } = await liveMailClaim(undefined, {
         orderId: "SYN-4091",
         ownSite: true,
         bodyText: "Paper lantern SYN-4091",
-        unindexed: { known },
+        unindexed,
       });
       const prepared = await call("purchase_import", "prepare", {
         orders: [
@@ -810,7 +826,7 @@ describe("MCP catalog", () => {
         disposition: {
           kind: "linked",
           purchaseIds: [target.shortcode],
-          event: "delivered",
+          event,
         },
       });
       // Past the check, the link asks a model that this harness does not have.
@@ -819,6 +835,91 @@ describe("MCP catalog", () => {
       );
     },
   );
+
+  it("writes no package, delivery or cancellation for an order that only a link names", async () => {
+    const { call, source, target } = await liveMailClaim(undefined, {
+      orderId: "SYN-4091",
+      ownSite: true,
+      bodyText: "Your order has shipped",
+      unindexed: { linkedOrder: true },
+    });
+    const packet = {
+      shipmentId: null,
+      sourceShipmentKey: "synthetic-package",
+      distinctPackageEvidence: "synthetic-package",
+      carrierId: null,
+      carrierName: null,
+      trackingNumber: null,
+      extraTrackingNumbers: [],
+      purpose: "incoming",
+      observations: [
+        {
+          sourceEventKey: null,
+          kind: "vendor_shipped",
+          timeBasis: "stated_event",
+          time: { kind: "date", value: "2026-09-03" },
+          rawStatus: "Synthetic shipped",
+          location: null,
+          carrierId: null,
+          carrierName: null,
+          trackingNumber: null,
+        },
+      ],
+    };
+    for (const disposition of [
+      { event: "delivered" },
+      { event: "cancelled" },
+      { event: "shipped" },
+      {
+        event: "other",
+        shipments: [{ purchaseId: target.shortcode, shipments: [packet] }],
+      },
+    ])
+      expect(
+        JSON.stringify(
+          await call("purchase_import", "mail_resolve", {
+            ...source,
+            disposition: {
+              kind: "linked",
+              purchaseIds: [target.shortcode],
+              ...disposition,
+            },
+          }),
+        ),
+      ).toContain("its number stands only in a link");
+    // Also when an earlier read linked the Email to the order.
+    const [mail] = await getDb(ctx.db)
+      .select()
+      .from(email)
+      .where(eq(email.messageId, source.messageId));
+    const link = `link:${target.id}:${crypto.randomUUID()}`;
+    await getDb(ctx.db)
+      .insert(decision)
+      .values({
+        channel: "assignment",
+        subject: `email:${mail!.id}`,
+        slot: link,
+        field: link,
+        kind: "set",
+        value: { originalId: mail!.orderMailId, decision: "linked" },
+        actorKind: "member",
+      });
+    expect(
+      JSON.stringify(
+        await call("shipments", "record", {
+          source: {
+            kind: "email",
+            emailId: mail!.shortcode,
+            checksum: source.checksum,
+          },
+          purchaseId: target.shortcode,
+          shipments: [packet],
+        }),
+      ),
+    ).toContain(
+      `is not linked to the claimed Email (linked: ${target.shortcode})`,
+    );
+  });
 
   it("says why it refuses an order whose cited number a Purchase already has", async () => {
     const orderId = "SYN-4091";

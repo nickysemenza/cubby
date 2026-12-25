@@ -385,6 +385,7 @@ async function checkMailScope(
             .optional(),
           orderIds: z.array(z.string()).optional(),
           printedOrderId: z.string().optional(),
+          linkedOrder: z.object({ purchaseId: z.string() }).optional(),
           shipments: z
             .array(
               z.object({
@@ -409,6 +410,11 @@ async function checkMailScope(
       printedOrderId: undefined,
     }),
   });
+  // A number in a link lets Pi link the Email, and proves no package or event.
+  const offered = known?.linkedOrder?.purchaseId ?? null;
+  const linkOnly = mailLinkTargets([], known).has(offered ?? "")
+    ? null
+    : offered;
   const permittedOrderTarget = (code: string) => targets.has(code);
   const printed =
     claim?.read?.checksum === claimed.checksum ? claim.read.content : null;
@@ -546,6 +552,7 @@ async function checkMailScope(
       claimed,
       permittedOrderTarget,
       checkPackages,
+      linkOnly,
     );
   if (action === "shipments.record") {
     const input = recordShipmentEvidenceInput.parse(args);
@@ -557,7 +564,7 @@ async function checkMailScope(
     );
     if (input.purchaseId)
       requireProof(
-        purchaseCodes.has(input.purchaseId),
+        purchaseCodes.has(input.purchaseId) && input.purchaseId !== linkOnly,
         `purchaseId ${input.purchaseId} is not linked to the claimed Email (linked: ${linkedPurchases()}). Pass null; a package without a proved Purchase stays retained unmatched.`,
       );
     await checkPackages(input.shipments, input.purchaseId);
@@ -1283,6 +1290,7 @@ async function checkMailDisposition(
     packets: readonly RetainedShipmentEvidence[],
     purchaseCode?: string | null,
   ) => Promise<void>,
+  linkOnly: string | null,
 ) {
   const input = mailResolveInput.parse(args);
   requireAssigned(
@@ -1293,10 +1301,16 @@ async function checkMailDisposition(
   );
   if (input.disposition.kind === "linked") {
     const { disposition } = input;
+    requireProof(
+      !disposition.purchaseIds.some((code) => code === linkOnly) ||
+        (!disposition.shipments &&
+          ["refunded", "other"].includes(disposition.event)),
+      `${linkOnly}: its number stands only in a link. Link it with event refunded or other and without shipments, or not at all.`,
+    );
     for (const packet of disposition.shipments ?? [])
       await checkPackages(packet.shipments, packet.purchaseId);
     const unproved = disposition.purchaseIds.filter(
-      (code) => !permittedOrderTarget(code),
+      (code) => !permittedOrderTarget(code) && code !== linkOnly,
     );
     requireProof(
       unproved.length === 0,
