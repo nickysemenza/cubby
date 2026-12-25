@@ -1,6 +1,7 @@
 import { decisionChannel, decisionKind } from "@cubby/schemas/field-provenance";
 import type { ShipmentEvidenceSource } from "@cubby/schemas/shipment-evidence";
 import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
+import { GENERIC_SENDER_ADDRESSES } from "@cubby/schemas/vendor-import-fields";
 import { sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
@@ -169,10 +170,12 @@ export async function shipmentSellerPeers(
         AND reimport.kind = ${sqlEnumConstant(decisionKind, "set")}
         AND reimport.value->>'purchaseId' = ANY(ARRAY(SELECT id::text FROM bound_purchases))
     ),
+    -- A generic address never proves a Vendor, and its mail is the largest.
     order_senders AS MATERIALIZED (
       SELECT DISTINCT ${senderAddressSql(sql`e.sender`)} AS address
       FROM "Email" e
-      WHERE e.id = ANY(ARRAY(
+      WHERE ${senderAddressSql(sql`e.sender`)} <> ALL(${textArrayParam([...GENERIC_SENDER_ADDRESSES])})
+        AND e.id = ANY(ARRAY(
         SELECT so."emailId" FROM "SourceOrderObservation" so
         WHERE so.id = ANY(ARRAY(SELECT id FROM order_observations))
       ))

@@ -5,6 +5,7 @@ import type {
   ShipmentId,
   VendorId,
 } from "@cubby/schemas/identifiers";
+import { GENERIC_SENDER_ADDRESSES } from "@cubby/schemas/vendor-import-fields";
 import { and, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -35,6 +36,7 @@ import {
 import {
   groupCapturedWrites,
   readCapturedWrites,
+  requestDerivedRefresh,
 } from "~/server/generic/derived/repo/write-capture";
 import { resolveReach } from "~/server/generic/derived/service/refresh";
 
@@ -994,6 +996,26 @@ describe("batch-scoped Shipment sellers", () => {
       .where(eq(shipment.id, second));
     expect((await drainSellers()).seller[target]).toBe(shop.id);
 
+    // Nor does one a requested refresh of the same row joins, on either side.
+    const other = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Meadow Parcel",
+    });
+    await insertShipment(null, { carrierId: other.id });
+    const refresh = () =>
+      requestDerivedRefresh(ctx.db, { table: "Shipment", ids: [second] });
+    const carry = (carrierId: VendorId) =>
+      q.update(shipment).set({ carrierId }).where(eq(shipment.id, second));
+    await carry(shop.id);
+    expect((await drainSellers()).seller[target]).toBeNull();
+    await carry(other.id);
+    await refresh();
+    expect((await drainSellers()).seller[target]).toBe(shop.id);
+    await carry(shop.id);
+    expect((await drainSellers()).seller[target]).toBeNull();
+    await refresh();
+    await carry(other.id);
+    expect((await drainSellers()).seller[target]).toBe(shop.id);
+
     // A first Shipment whose drain already sees the next one's row: the later
     // write is still pending, so it does not count as an older carrier.
     const early = await carried();
@@ -1089,6 +1111,21 @@ describe("batch-scoped Shipment sellers", () => {
       values: Partial<typeof purchase.$inferInsert>,
     ) => q.update(purchase).set(values).where(eq(purchase.id, id));
     const bought = await newPurchase(shop.id);
+
+    // An address many senders share proves no Vendor, so its orders reach none.
+    const [generic] = GENERIC_SENDER_ADDRESSES;
+    const shared = await mail(generic!, "700000000004", []);
+    await observe(shared.capture, stranger, "700000000004");
+    await drainSellers();
+    await after(() =>
+      insertAcceptedObservation({
+        emailId: shared.email.id,
+        ledgerPartyId: member.id,
+        purchaseId: bought.id,
+        vendorId: shop.id,
+        checksum: "d".repeat(64),
+      }),
+    );
 
     // Binding an observation proves its sender; releasing it takes that back.
     let observation = "";
