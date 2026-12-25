@@ -18,9 +18,8 @@ import type { CaptureMember } from "./grants";
 /**
  * Whether a Purchase is this member's: its pinned purchaser is the member,
  * or nothing is pinned and its VendorAccount is one of the member's live
- * accounts, or it has no account and every mail linked to it came to the
- * member's own mailboxes. An unpinned Purchase at another member's account is
- * never the member's. Every Browser Companion read or write that
+ * accounts. An unpinned Purchase with no account, or at another member's
+ * account, is never the member's. Every Browser Companion read or write that
  * names a Purchase (context lookup, product history, the order-list check and
  * clip attachments) authorizes through this one predicate.
  */
@@ -32,11 +31,21 @@ export function memberOwnsPurchase(
       SELECT 1 FROM "VendorAccount" owner
       WHERE owner.id = ${purchase.vendorAccountId}
         AND owner."ledgerPartyId" = ${member.ledgerPartyId}
-        AND ${notDeleted("owner")}))
+        AND ${notDeleted("owner")})))`;
+}
+
+/**
+ * Whether a repair from a receipt may take this Purchase as the member's: also
+ * when nothing says whose it is and every mail linked to it came to the
+ * member's own mailboxes. Only the start, the reads, the write and the undo
+ * of such a repair use this. The write checks whose card paid, others do not.
+ */
+export const ownedByReceipt = (
+  member: CaptureMember | { ledgerPartyId: SQL },
+): SQL => sql`(${memberOwnsPurchase(member)}
     OR (${purchase.purchaserOverrideId} IS NULL AND ${purchase.vendorAccountId} IS NULL
       AND ARRAY[${member.ledgerPartyId}]::uuid[] = (SELECT array_agg(mail."ledgerPartyId")
         FROM (${purchaseMailPartiesSql(sql`SELECT ${outer(purchase.id)} AS id, ${outer(purchase.deletedAt)} AS "deletedAt"`)}) mail)))`;
-}
 
 /** `normalizeOrderKey` of the Purchase; compare it only with keys from that. */
 export const purchaseOrderKey = normalizedOrderIdSql(purchase.orderId);
@@ -67,6 +76,6 @@ export function currentRepairTarget() {
    ELSE EXISTS (
      SELECT FROM ${purchase} WHERE ${purchase.shortcode}=${input}->>'purchaseShortcode'
        AND ${purchase.id}::text=${input}->>'purchaseId' AND ${notDeleted("Purchase")}
-       AND ${memberOwnsPurchase({ ledgerPartyId })})
+       AND ${ownedByReceipt({ ledgerPartyId })})
  END`;
 }

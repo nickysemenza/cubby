@@ -418,8 +418,7 @@ answer when they say the same. Cubby refuses when they differ, when there are
 fewer rows than Purchases with that date and amount, or when the table may go
 on past the 40 rows Capture reads. The reason is in the Run's result, and the
 Purchase stays without its items. A Purchase with neither a purchaser nor a
-store account is a member's when every mail linked to it came to that member's
-own mailboxes. Otherwise it is nobody's, so no Run can start on it until a member sets who
+store account is nobody's, so no Run can fill it from a billing page until a member sets who
 bought it. Amount, date and payment never change. The
 item gets the Product of the store's other charges with the same plan name and
 price, before or after it, if there is exactly one. Undo restores the line, and no Run links a Product to
@@ -700,7 +699,13 @@ items and has a receipt linked in that member's own mailbox. It opens no page, s
 neither an open browser nor an order number, and no store's sign-in or history stops it. It starts when a Mail import or a
 repair completes, and once each morning, with the newest Purchase first. A member has
 one such Run at a time. The same mails and payment are tried once, by Cubby or by the member.
+Another charge counts as new, also one of the same amount. A Purchase whose fill from a
+billing page a member undid is left alone.
 A Run that fails starts no next one, so the morning goes on from there.
+
+A Purchase with neither a purchaser nor a store account can be repaired from a receipt when every
+mail linked to it came to one member's own mailboxes. That member's Run may then read it, save its
+items from the mail and undo that. Nothing else treats the Purchase as theirs.
 
 The receipt has to pass every check that a receipt mail cited in any other repair passes. It must also be linked to
 that Purchase alone, and one final charge must have paid the whole order and

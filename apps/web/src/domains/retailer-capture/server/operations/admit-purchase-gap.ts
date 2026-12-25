@@ -15,6 +15,7 @@ import { outer } from "~/server/db/helpers/related";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { ledgerParty, run } from "~/server/db/schema";
 import { quietHoursEndAt } from "~/server/machinery/cron-gate/policy";
+import { createLogger } from "~/server/observability/log";
 
 import { fenceGrant, GrantFenceError } from "../repo/grants";
 import {
@@ -37,6 +38,7 @@ import { nextOrderSearch } from "./order-search";
 /** Raise it to let purchases that were already tried run once more, after a
  * fix to the reader. */
 const EVIDENCE_VERSION = 1;
+const log = createLogger("retailer-capture.admission");
 const TURN_MS = 15 * 60_000;
 const RECEIPT_PREFIX = "receipt-gap:";
 
@@ -85,7 +87,13 @@ export async function admitPurchaseGap(
  * order number and counts toward no sample limit. A member has one at a time,
  * and the same mails and payment are tried once.
  */
-export async function admitReceipts(db: Database, now = new Date()) {
+export const admitReceipts = (db: Database, now = new Date()) =>
+  startReceipts(db, now).catch((error: unknown) =>
+    // Its callers have finished work of their own. The next one tries again.
+    log.warn("receipt admission failed", { error }),
+  );
+
+async function startReceipts(db: Database, now: Date) {
   if (nearQuietHours(now)) return;
   const members = await repositoryQueries(db)
     .select({
@@ -179,7 +187,8 @@ async function nextReceipt(
       RECEIPT_PREFIX + (await sha256Hex(JSON.stringify(evidence)));
     if (past.some(({ key }) => key === clientKey)) continue;
     const charge = await soleCharge(db, row.id, member.ledgerPartyId);
-    if (String(charge) !== row.paid) continue;
+    if (`${charge?.transactionId}:${charge?.amountMinor}` !== row.paid)
+      continue;
     const purchaseShortcode = parseShortcodeFor("purchase", row.shortcode);
     return {
       target: { purchaseShortcode, mode: "repair", includedOnly: true },

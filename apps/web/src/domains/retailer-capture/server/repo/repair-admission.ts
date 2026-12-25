@@ -62,8 +62,9 @@ import { signedInSince } from "./browser-evidence";
 import { memberAccounts, type AccountRow, type CaptureMember } from "./grants";
 import { orderLeads, searchFacts, searchInput } from "./history-walk";
 import { unattendedEnabled, unattendedSwitchHint } from "./itemization-switch";
+import { billingFillNeverUndone } from "./open-charges";
 import { orderConfirmation } from "./order-mail";
-import { memberOwnsPurchase } from "./purchase-scope";
+import { memberOwnsPurchase, ownedByReceipt } from "./purchase-scope";
 import { repairReceiptSourcesSql } from "./repair-receipt";
 import { lostRepairs, paid, WINDOW_DAYS } from "./repair-retry";
 import { resolveStoreVendor } from "./store-resolver";
@@ -214,14 +215,17 @@ export function receiptsToRead(
     isNull(purchase.sourceCurrency),
     paid,
     itemizationNeverUndone(purchase.id),
+    billingFillNeverUndone,
   )}`;
   return repositoryQueries(db)
     .select({
       id: purchase.id,
       shortcode: purchase.shortcode,
       mails: sql<string[]>`receipt.checksums`,
-      /** In cents, or null when it was paid in parts. */
-      paid: sql<string | null>`(SELECT max(a."amountMinor")::text
+      /** Its charge and the cents, or null when it was paid in parts. */
+      paid: sql<
+        string | null
+      >`(SELECT max(a."transactionId"::text) || ':' || max(a."amountMinor")
         FROM ${financialTransactionAllocation} a
         WHERE a."purchaseId" = ${id} AND ${notDeleted("a")} HAVING count(*) = 1)`,
       taken: sql<boolean>`${exists(
@@ -254,7 +258,7 @@ export function receiptsToRead(
         FROM (${repairReceiptSourcesSql(lacking, member, "navigate")}) source JOIN "Email" mail ON mail.id = source."emailId" GROUP BY 1) receipt`,
       sql`receipt."purchaseId" = ${id}`,
     )
-    .where(memberOwnsPurchase(member))
+    .where(ownedByReceipt(member))
     .orderBy(sql`${purchase.date} DESC NULLS LAST`, asc(purchase.id));
 }
 

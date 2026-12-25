@@ -46,7 +46,7 @@ import {
   isOrderTakenBack,
   refuseUnderLaterReceipt,
 } from "../repo/order-number-guard";
-import { memberOwnsPurchase } from "../repo/purchase-scope";
+import { ownedByReceipt } from "../repo/purchase-scope";
 import {
   findRepairWrites,
   recordRepairUndo,
@@ -340,7 +340,7 @@ export async function undoRepairWrite(
         and(
           eq(purchase.shortcode, input.purchaseShortcode),
           notDeleted(purchase),
-          memberOwnsPurchase({ ledgerPartyId: sql`${ledgerPartyId}` }),
+          ownedByReceipt({ ledgerPartyId: sql`${ledgerPartyId}` }),
         ),
       )
       .for("no key update");

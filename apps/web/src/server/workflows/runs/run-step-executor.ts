@@ -1684,18 +1684,10 @@ export async function executeRunStepJob(
       memberRequested,
       input.reason,
     );
-    if (outcome.status === "terminal" && outcome.runStatus === "completed") {
-      // A completed Run owes its summary (ADR 0036): one `record_analysis` job.
-      await queueRunSummary(db, runId);
-      // It may have linked a receipt or left room to read the next one. A failed
-      // Run starts none, so a spent allowance does not use up every purchase.
-      if (purpose === "mail_import" || purpose === "purchase_repair") {
-        const { admitReceipts } =
-          // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- isolates that finish no such Run skip the browser repair graph (#5075).
-          await import("~/domains/retailer-capture/server/operations/admit-purchase-gap");
-        await admitReceipts(db);
-      }
-    }
+    const completed =
+      outcome.status === "terminal" && outcome.runStatus === "completed";
+    // A completed Run owes its summary (ADR 0036): one `record_analysis` job.
+    if (completed) await queueRunSummary(db, runId);
     // A freed Mail import slot takes the next ready Email now; the singleton
     // sweep ignores the wake while a chain already runs.
     if (
@@ -1704,6 +1696,17 @@ export async function executeRunStepJob(
       (await hasEmailReadyForMailImport(db))
     )
       await wakePurchaseDiscovery("mail_import_settled");
+    // A completed Run may have linked a receipt or left room to read the next. A
+    // failed one starts none, so a spent allowance does not use up every purchase.
+    if (
+      completed &&
+      (purpose === "mail_import" || purpose === "purchase_repair")
+    ) {
+      const { admitReceipts } =
+        // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- isolates that finish no such Run skip the browser repair graph (#5075).
+        await import("~/domains/retailer-capture/server/operations/admit-purchase-gap");
+      await admitReceipts(db);
+    }
     return outcome;
   });
 }

@@ -35,7 +35,7 @@ import { decision } from "~/server/db/tables/field-provenance";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
-import { memberOwnsPurchase } from "./purchase-scope";
+import { ownedByReceipt } from "./purchase-scope";
 import { readRunAsks } from "./repair-ask";
 
 /**
@@ -242,7 +242,7 @@ export async function readUndoableWrites(
       and(
         eq(purchase.shortcode, code),
         notDeleted(purchase),
-        memberOwnsPurchase({ ledgerPartyId: sql`${ledgerPartyId}` }),
+        ownedByReceipt({ ledgerPartyId: sql`${ledgerPartyId}` }),
       ),
     );
   if (!own) return [];

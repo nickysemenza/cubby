@@ -6,6 +6,7 @@ import { and, eq, inArray } from "drizzle-orm";
 
 import { soleCardAccess } from "~/domains/financial-account/server/policy/purchaser";
 import {
+  countsAsPosted,
   isOldObserved,
   POSTING_WINDOW_DAYS,
 } from "~/domains/financial-transaction/server/policy/settlement-window";
@@ -28,6 +29,7 @@ import { refuse } from "../policy/printed-order";
 export async function recordedPayments(db: Database, purchaseId: PurchaseId) {
   const rows = await repositoryQueries(db)
     .select({
+      transaction: financialTransaction,
       date: financialTransaction.transactionDate,
       postedDate: financialTransaction.postedDate,
       status: financialTransaction.status,
@@ -113,20 +115,23 @@ export async function onAnothersCard(
   });
 }
 
-/** What the one final charge of this purchase came to, unless it paid for others
- * too or another member alone uses its card. */
+/** The one final charge of this purchase, unless it paid for others too or
+ * another member alone uses its card. */
 export async function soleCharge(
   db: Database,
   purchaseId: PurchaseId,
   member: LedgerPartyId,
 ) {
   const payments = await recordedPayments(db, purchaseId);
-  const [{ amountMinor, chargeMinor, status, paidAt } = {}] = payments;
-  return payments.length === 1 &&
-    amountMinor === chargeMinor &&
-    (status === "posted" || isOldObserved(status!, paidAt!)) &&
+  const [paid, ...more] = payments;
+  if (!paid || more.length) return null;
+  const { transaction, account, amountMinor } = paid;
+  return amountMinor === transaction.amount &&
+    transaction.kind === "purchase" &&
+    !(transaction.deletedAt ?? account.deletedAt) &&
+    countsAsPosted(transaction) &&
     !(await onAnothersCard(db, payments, member))
-    ? amountMinor
+    ? { transactionId: transaction.id, amountMinor }
     : null;
 }
 

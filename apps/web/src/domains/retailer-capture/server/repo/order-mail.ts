@@ -459,7 +459,8 @@ async function checkUnasked(
   const unasked = isUnattended(loaded.run);
   if (
     unasked
-      ? (await soleCharge(tx, target.id, ledgerPartyId)) !== moneyToMinor(total)
+      ? (await soleCharge(tx, target.id, ledgerPartyId))?.amountMinor !==
+        moneyToMinor(total)
       : !(target.purchaserOverrideId ?? target.vendorAccountId) &&
         (await onAnothersCard(
           tx,

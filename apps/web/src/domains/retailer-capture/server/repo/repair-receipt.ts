@@ -58,7 +58,11 @@ import { receiptOrderDestination } from "../policy/receipt-order-page";
 import { receiptText } from "../policy/receipt-text";
 import type { CaptureMember } from "./grants";
 import type { offeredMails } from "./order-mail";
-import { memberOwnsPurchase, purchaseWindow } from "./purchase-scope";
+import {
+  memberOwnsPurchase,
+  ownedByReceipt,
+  purchaseWindow,
+} from "./purchase-scope";
 
 const noReceiptExclusion = sql`
  NOT coalesce(${arrayOverlaps(email.labelIds, [...EXCLUDED_GMAIL_LABELS])}, false)
@@ -357,7 +361,7 @@ export async function repairReceiptSource(
     target.targetKind === "vendor_account"
       ? sql`${purchase.vendorId}=${target.vendorId} AND ${purchase.vendorAccountId}=${target.vendorAccountId} AND ${purchaseWindow(target.reconciliation) ?? sql`true`}`
       : sql`${purchase.id}=${target.purchaseId}`;
-  const requested = sql`SELECT ${purchase.id} AS id FROM ${purchase} WHERE ${purchase.shortcode}=${purchaseShortcode} AND ${scope} AND ${memberOwnsPurchase(member)} AND ${notDeleted(purchase)}`;
+  const requested = sql`SELECT ${purchase.id} AS id FROM ${purchase} WHERE ${purchase.shortcode}=${purchaseShortcode} AND ${scope} AND ${ownedByReceipt(member)} AND ${notDeleted(purchase)}`;
   // A shortcode alone never selects a blob. Recheck the current link and
   // both sides of the retained Mail pointer on every continuation.
   const [linked] = (

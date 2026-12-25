@@ -202,6 +202,7 @@ import { repairProductSources } from "../repo/product-evidence";
 import {
   currentRepairTarget,
   memberOwnsPurchase,
+  ownedByReceipt,
   purchaseWindow,
 } from "../repo/purchase-scope";
 import { mayContinue } from "../repo/repair-admission";
@@ -800,7 +801,7 @@ export async function startPurchaseRepairRun(
       .where(
         and(
           eq(purchase.shortcode, input.purchaseShortcode),
-          memberOwnsPurchase(member),
+          ownedByReceipt(member),
           notDeleted(purchase),
         ),
       )
@@ -1979,7 +1980,7 @@ async function loadOrderContext(
         "id" in target
           ? eq(purchase.id, target.id)
           : eq(purchase.shortcode, target.shortcode),
-        memberOwnsPurchase(member),
+        "id" in target ? ownedByReceipt(member) : memberOwnsPurchase(member),
         notDeleted(purchase),
       ),
     )

@@ -589,11 +589,12 @@ const lockTarget = (
   tx: Database,
   actor: ActorContext,
   dispatch: RepairDispatch,
-  { purchaseShortcode }: ItemizePurchaseRequest,
+  { purchaseShortcode, emailShortcode }: ItemizePurchaseRequest,
 ) =>
   lockRepairTarget(tx, actor, dispatch, purchaseShortcode, {
     capability: "itemize_purchase",
     verb: "itemized",
+    byReceipt: !!emailShortcode,
   });
 
 /** Whether the order on the page is the one its store confirmed to the member by

@@ -13,14 +13,17 @@ import {
   vi,
 } from "vite-plus/test";
 
+import { householdLocalDate } from "~/lib/household-date";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
 import { user } from "~/server/db/auth.schema";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import {
+  decision,
   email,
   financialAccount,
   financialTransaction,
+  financialTransactionAllocation,
   orderMail,
   orderMailEvent,
   purchase,
@@ -30,11 +33,15 @@ import * as coordinatorHost from "~/server/workflows/runs/hosted-coordinator";
 import { executeRunStepJob } from "~/server/workflows/runs/run-step-executor";
 
 import * as writesSwitch from "../repo/itemization-switch";
+import { memberCharges } from "../repo/open-charges";
+import * as admission from "../repo/repair-admission";
+import { readUndoableWrites } from "../repo/repair-writes";
 import { admitReceipts } from "./admit-purchase-gap";
 import {
   enqueueBrowserCommand,
   loadActivePurchaseRepairRun,
 } from "./browser-command-lifecycle";
+import { loadPurchaseRepairContext } from "./browser-repair";
 import { itemizePurchase } from "./itemize-purchase";
 import {
   claim,
@@ -225,53 +232,76 @@ describe("a repair Run that Cubby starts for a linked receipt", () => {
     await end(second, "failed");
     expect(await admit()).toBeNull();
     await receive(home, old.target, { mark: "c" });
+    const third = await admitted();
+    expect(third.input.purchaseId).toBe(old.target.id);
+    await end(third);
+    // Another charge of the same amount is another payment.
+    const other = await bankPurchase(home, { date: "2026-01-04" });
+    const paidBy = (id: PurchaseId) =>
+      eq(financialTransactionAllocation.purchaseId, id);
+    const [charge] = await q()
+      .delete(financialTransactionAllocation)
+      .where(paidBy(other.id))
+      .returning();
+    await q()
+      .update(financialTransactionAllocation)
+      .set({ transactionId: charge!.transactionId })
+      .where(paidBy(old.target.id));
     expect((await admitted()).input.purchaseId).toBe(old.target.id);
   });
 
   it.each([
-    ["completed", 2],
-    ["failed", 1],
-  ] as const)("after a Run has %s, %i were started", async (status, count) => {
-    const home = await household();
-    await charged(home, {}, { mark: "a" });
-    await charged(home, { date: "2026-05-04" }, { mark: "b" });
-    const first = await admitted();
-    const slot = { acquired: true, activeCount: 1, earliestExpiryMs: null };
-    vi.spyOn(coordinatorHost, "loadCoordinatorRuntime").mockResolvedValue(
-      fromPartial({
-        deliverPurchaseDispatch: async () => undefined,
-        coordinatorEnvironment: () => ({
-          coordinator: () => ({
-            work: async () => {
-              await end(first, status);
-              return { state: "idle" };
-            },
+    ["completed", "as usual", 2],
+    ["completed", "while the next cannot be looked up", 1],
+    ["failed", "as usual", 1],
+  ] as const)(
+    "after a Run has %s %s, %i were started",
+    async (status, next, count) => {
+      const home = await household();
+      await charged(home, {}, { mark: "a" });
+      await charged(home, { date: "2026-05-04" }, { mark: "b" });
+      const first = await admitted();
+      if (next !== "as usual")
+        vi.spyOn(admission, "receiptsToRead").mockImplementation(() => {
+          throw new Error("synthetic failure");
+        });
+      const slot = { acquired: true, activeCount: 1, earliestExpiryMs: null };
+      vi.spyOn(coordinatorHost, "loadCoordinatorRuntime").mockResolvedValue(
+        fromPartial({
+          deliverPurchaseDispatch: async () => undefined,
+          coordinatorEnvironment: () => ({
+            coordinator: () => ({
+              work: async () => {
+                await end(first, status);
+                return { state: "idle" };
+              },
+            }),
           }),
         }),
-      }),
-    );
-    setCfEnv(
-      fromPartial<Env>({
-        CRON_GATE: {
-          idFromName: () => fromPartial({}),
-          get: () =>
-            fromPartial({
-              acquireSlot: async () => slot,
-              releaseSlot: async () => undefined,
-              checkProviderGate: async () => ({ admitted: true }),
-            }),
-        },
-        BACKGROUND_QUEUE: { sendBatch: async () => undefined },
-      }),
-    );
-    expect(
-      await executeRunStepJob(ctx.db, {
-        runId: first.id,
-        purpose: "purchase_repair",
-      }),
-    ).toMatchObject({ status: "terminal", runStatus: status });
-    expect(await started()).toHaveLength(count);
-  });
+      );
+      setCfEnv(
+        fromPartial<Env>({
+          CRON_GATE: {
+            idFromName: () => fromPartial({}),
+            get: () =>
+              fromPartial({
+                acquireSlot: async () => slot,
+                releaseSlot: async () => undefined,
+                checkProviderGate: async () => ({ admitted: true }),
+              }),
+          },
+          BACKGROUND_QUEUE: { sendBatch: async () => undefined },
+        }),
+      );
+      expect(
+        await executeRunStepJob(ctx.db, {
+          runId: first.id,
+          purpose: "purchase_repair",
+        }),
+      ).toMatchObject({ status: "terminal", runStatus: status });
+      expect(await started()).toHaveLength(count);
+    },
+  );
 
   it("counts a repair by hand on the same mail and payment as tried", async () => {
     const home = await household();
@@ -301,6 +331,25 @@ describe("a repair Run that Cubby starts for a linked receipt", () => {
       () => q().update(financialTransaction).set({ amount: 2500n }),
     ],
     [
+      "the charge only just posted",
+      () =>
+        q()
+          .update(financialTransaction)
+          .set({ status: "observed", postedDate: householdLocalDate() }),
+    ],
+    [
+      "the payment is no charge",
+      () => q().update(financialTransaction).set({ kind: "fee" }),
+    ],
+    [
+      "the charge is deleted",
+      () => q().update(financialTransaction).set({ deletedAt: new Date() }),
+    ],
+    [
+      "its account is deleted",
+      () => q().update(financialAccount).set({ deletedAt: new Date() }),
+    ],
+    [
       "its import still holds the mail",
       () => q().update(email).set({ status: "researching" }),
     ],
@@ -315,6 +364,26 @@ describe("a repair Run that Cubby starts for a linked receipt", () => {
     const home = await household();
     const { target } = await charged(home);
     await block(home, target);
+    expect(await admit()).toBeNull();
+  });
+
+  it("leaves a purchase alone once a member undid its fill from a billing page", async () => {
+    const home = await household();
+    const { target } = await charged(home);
+    const active = await admitted();
+    await q()
+      .insert(decision)
+      .values({
+        channel: "assignment",
+        kind: "none",
+        subject: `repairWrite:${crypto.randomUUID()}`,
+        slot: "synthetic",
+        field: "repairWrite",
+        value: { kind: "fill_from_billing", purchaseId: target.id },
+        actorKind: "member",
+      });
+    expect(await loadActivePurchaseRepairRun(ctx.db, active.id)).toBeNull();
+    await q().delete(run).where(eq(run.id, active.id));
     expect(await admit()).toBeNull();
   });
 
@@ -345,8 +414,23 @@ describe("a repair Run that Cubby starts for a linked receipt", () => {
       const home = await household();
       const { target, mail } = await unowned(home);
       const active = await admitted();
+      const { emailShortcode } = mail.cite;
+      const context = await loadPurchaseRepairContext(ctx.db, active.id);
+      expect(context).toMatchObject({
+        purchase: {
+          emails: [{ shortcode: emailShortcode }],
+          expenses: [{}],
+        },
+      });
       const receipt = applied(await itemize(active, target, mail.cite));
       expect(await lines(target.id)).toMatchObject(ITEMS);
+      expect(
+        await readUndoableWrites(
+          ctx.db,
+          home.party.id,
+          parseShortcodeFor("purchase", target.shortcode),
+        ),
+      ).toMatchObject([{ receiptRef: receipt.receiptRef }]);
       await end(active);
       await fixture.undoWrite(home, target.id, receipt.receiptRef);
       expect(await lines(target.id)).toHaveLength(1);
@@ -408,6 +492,18 @@ describe("a repair Run that Cubby starts for a linked receipt", () => {
       });
       await change(target, { purchaserOverrideId: home.party.id });
       applied(await byHand.itemize({ ...mail.cite, requestKey: "second" }));
+    });
+
+    it("gives its mail's owner no other way to change it", async () => {
+      const home = await household();
+      const { target } = await unowned(home);
+      const byHand = await repairRun(home, target);
+      await expect(byHand.itemize()).rejects.toThrow("no longer available");
+      const member = { ledgerPartyId: home.party.id, userId: ctx.actor.userId };
+      const charges = () => memberCharges(ctx.db, member, [home.vendor.id]);
+      expect(await charges()).toEqual([]);
+      await change(target, { purchaserOverrideId: home.party.id });
+      expect(await charges()).toHaveLength(1);
     });
   });
 
