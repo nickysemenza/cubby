@@ -4,6 +4,7 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
+import { householdLocalDate } from "~/lib/household-date";
 import {
   expense,
   financialAccount,
@@ -918,6 +919,8 @@ Manage your subscription in your account settings.`,
         paid?: number;
         /** What a second charge paid of it. */
         second?: number;
+        kind?: "fee";
+        postedDate?: string;
       };
       const idle = { tenderNotes: ["Bought with Shop", "You saved $3.00"] };
       const unlabelled = { tender: "not_printed" as const };
@@ -957,6 +960,11 @@ Manage your subscription in your account settings.`,
                 ["a pending charge", { status: "pending" }],
                 ["part of a larger charge", { charge: 30 }],
                 ["two charges", { paid: 12, second: 8 }],
+                ["a fee", { kind: "fee" }],
+                [
+                  "a charge that only just posted",
+                  { status: "observed", postedDate: householdLocalDate() },
+                ],
               ] as const
             ).map(([what, bank]) => [
               "needs_member",
@@ -1095,10 +1103,15 @@ Manage your subscription in your account settings.`,
             status: bank.status,
             amount: bank.paid,
           });
-          if (bank.charge)
+          const { charge, kind, postedDate } = bank;
+          if (charge ?? kind ?? postedDate)
             await q()
               .update(financialTransaction)
-              .set({ amount: moneyToMinor(bank.charge) });
+              .set({
+                amount: charge ? moneyToMinor(charge) : undefined,
+                kind,
+                postedDate,
+              });
           if (bank.second) {
             const more = await seedBankTransaction(ctx.db, {
               accountId: home.card.id,

@@ -7,7 +7,6 @@ import { and, eq, inArray } from "drizzle-orm";
 import { soleCardAccess } from "~/domains/financial-account/server/policy/purchaser";
 import {
   countsAsPosted,
-  isOldObserved,
   POSTING_WINDOW_DAYS,
 } from "~/domains/financial-transaction/server/policy/settlement-window";
 import { resolveAccountPurchaserId } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
@@ -60,17 +59,22 @@ export async function recordedPayments(db: Database, purchaseId: PurchaseId) {
 }
 
 type Payments = Awaited<ReturnType<typeof recordedPayments>>;
-const isFinal = ({ status, paidAt }: Payments[number]) =>
-  status === "posted" || isOldObserved(status, paidAt);
+const isFinal = ({ transaction }: Payments[number]) =>
+  countsAsPosted(transaction);
 
-/** What the one final charge among these payments came to, unless it also paid
- * for other purchases. */
+/** The one final charge among these payments, unless it also paid for other
+ * purchases. */
 const soleChargeOf = ([payment, ...more]: Payments) =>
   payment &&
   !more.length &&
   isFinal(payment) &&
-  payment.amountMinor === payment.chargeMinor
-    ? payment.amountMinor
+  payment.transaction.kind === "purchase" &&
+  !(payment.transaction.deletedAt ?? payment.account.deletedAt) &&
+  payment.amountMinor === payment.transaction.amount
+    ? {
+        transactionId: payment.transaction.id,
+        amountMinor: payment.amountMinor,
+      }
     : null;
 
 /** Whether another member alone uses the card of one of these payments. The
@@ -115,23 +119,16 @@ export async function onAnothersCard(
   });
 }
 
-/** The one final charge of this purchase, unless it paid for others too or
- * another member alone uses its card. */
+/** That charge of a purchase, unless another member alone uses its card. */
 export async function soleCharge(
   db: Database,
   purchaseId: PurchaseId,
   member: LedgerPartyId,
 ) {
   const payments = await recordedPayments(db, purchaseId);
-  const [paid, ...more] = payments;
-  if (!paid || more.length) return null;
-  const { transaction, account, amountMinor } = paid;
-  return amountMinor === transaction.amount &&
-    transaction.kind === "purchase" &&
-    !(transaction.deletedAt ?? account.deletedAt) &&
-    countsAsPosted(transaction) &&
-    !(await onAnothersCard(db, payments, member))
-    ? { transactionId: transaction.id, amountMinor }
+  const charge = soleChargeOf(payments);
+  return charge && !(await onAnothersCard(db, payments, member))
+    ? charge
     : null;
 }
 
@@ -198,7 +195,7 @@ export async function checkRecordedPayment(
       "payments",
     );
   const paid = payments.reduce((sum, entry) => sum + entry.amountMinor, 0n);
-  const isSoleCharge = soleChargeOf(payments) === totalMinor;
+  const isSoleCharge = soleChargeOf(payments)?.amountMinor === totalMinor;
   if (lacksPayment && !isSoleCharge)
     refuse(
       "needs_member",
