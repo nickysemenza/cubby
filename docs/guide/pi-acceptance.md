@@ -231,6 +231,23 @@ Run `pnpm build`, then `pnpm --dir apps/web exec node tooling/dev-services/test-
 
 ## Evidence history
 
+### Repairs that start from a linked receipt · J1, G2
+
+25 December 2026 · Baseline `d221091b1e`. A Purchase with its receipt linked and
+its payment settled waited for a member to press Repair, or for an open Chrome
+and an order number. The flag for unattended repairs now also starts a Run that
+reads only that receipt. Its write passes the checks of a Run the member
+started, and three more: one final charge paid the whole order, no other member
+alone uses its card, and the mail is linked to no other Purchase.
+[Postgres tests](../../apps/web/src/domains/retailer-capture/server/operations/admit-receipts.integration.test.ts)
+with synthetic mail cover mail before charge, charge before mail, older
+Purchases, one try per evidence, a hand-started try, undo, the stop switch, quiet hours,
+another member's mail, purchaser, account and card, and a mail unlinked while the Run works.
+
+**Proof gap.** No model ran. Live Runs must show how many linked receipts end
+with correct items, how much of the daily allowance older Purchases use, and
+how long the choice of the next Purchase takes on the household's own data.
+
 ### Order numbers cited from the body · J1
 
 23 December 2026. Pi may cite an order number from the visible body when the

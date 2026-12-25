@@ -3,21 +3,27 @@ import {
   type RunShortcode,
 } from "@cubby/schemas/identifiers";
 import { runStatus } from "@cubby/schemas/run-fields";
+import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { eq, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { householdDateTime, householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { outer } from "~/server/db/helpers/related";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { run } from "~/server/db/schema";
+import { ledgerParty, run } from "~/server/db/schema";
 import { quietHoursEndAt } from "~/server/machinery/cron-gate/policy";
 
 import { fenceGrant, GrantFenceError } from "../repo/grants";
-import { unattendedEnabled } from "../repo/itemization-switch";
+import {
+  unattendedEnabled,
+  unattendedSwitchHint,
+} from "../repo/itemization-switch";
 import { isSentByStore, type OrderConfirmation } from "../repo/order-mail";
-import { repairableOrders } from "../repo/repair-admission";
+import { soleCharge } from "../repo/recorded-payments";
+import { receiptsToRead, repairableOrders } from "../repo/repair-admission";
 import {
   DAILY_LIMIT,
   KEY_PREFIX,
@@ -32,6 +38,7 @@ import { nextOrderSearch } from "./order-search";
  * fix to the reader. */
 const EVIDENCE_VERSION = 1;
 const TURN_MS = 15 * 60_000;
+const RECEIPT_PREFIX = "receipt-gap:";
 
 type Start = NonNullable<Parameters<typeof startPurchaseRepairRun>[4]>;
 type Candidate = {
@@ -40,6 +47,10 @@ type Candidate = {
 };
 
 class RepairNotAdmitted extends Error {}
+
+/** Leave time to finish before the quiet hours, when its reads would stop. */
+const nearQuietHours = (now: Date) =>
+  [0, TURN_MS].some((ms) => quietHoursEndAt(now.getTime() + ms) !== null);
 
 /**
  * Start a private repair Run for the newest purchase that lacks its required
@@ -53,13 +64,7 @@ export async function admitPurchaseGap(
   grant: ActiveGrant,
   now = new Date(),
 ): Promise<RunShortcode | null> {
-  // Leave time to finish before the quiet hours, when its reads would stop.
-  if (
-    quietHoursEndAt(now.getTime()) !== null ||
-    quietHoursEndAt(now.getTime() + TURN_MS) !== null ||
-    (await closed(db, grant, now))
-  )
-    return null;
+  if (nearQuietHours(now) || (await closed(db, grant, now))) return null;
   // Its stored original is read here, outside the transaction.
   const sent = new Set<string>();
   const candidate = await nextCandidate(db, grant, now, async (mail) => {
@@ -67,28 +72,71 @@ export async function admitPurchaseGap(
     return sent.has(mail.digest);
   });
   if (!candidate) return null;
+  return start(db, grant, candidate, async (tx) =>
+    (await closed(tx, grant, now))
+      ? null
+      : nextCandidate(tx, grant, now, ({ digest }) => sent.has(digest)),
+  );
+}
+
+/**
+ * Start a private repair Run for each member's newest purchase that a receipt in
+ * their own mailbox may itemize. It opens no page, so it needs no browser and no
+ * order number and counts toward no sample limit. A member has one at a time,
+ * and the same mails and payment are tried once.
+ */
+export async function admitReceipts(db: Database, now = new Date()) {
+  if (nearQuietHours(now)) return;
+  const members = await repositoryQueries(db)
+    .select({
+      ledgerPartyId: ledgerParty.id,
+      userId: ledgerParty.userId,
+      memberName: ledgerParty.name,
+    })
+    .from(ledgerParty)
+    .where(
+      and(
+        notDeleted(ledgerParty),
+        unattendedSwitchHint(sql`${outer(ledgerParty.id)}`),
+      ),
+    );
+  for (const { ledgerPartyId, userId, memberName } of members) {
+    if (!userId) continue;
+    const member = { ledgerPartyId, userId };
+    const receipt = await nextReceipt(db, member);
+    if (receipt)
+      await start(db, { member, memberName }, receipt, async (tx) =>
+        (await unattendedEnabled(tx, ledgerPartyId))
+          ? nextReceipt(tx, member)
+          : null,
+      );
+  }
+}
+
+/** Everything read outside the transaction is read `again` under lock. */
+async function start(
+  db: Database,
+  by: ActiveGrant | Pick<ActiveGrant, "member" | "memberName">,
+  candidate: Candidate,
+  again: (tx: Database) => Promise<Candidate | null>,
+) {
   try {
     const { runShortcode } = await startPurchaseRepairRun(
       db,
-      { userId: grant.member.userId, name: grant.memberName, email: null },
-      await resolveGrantParty(db, grant),
+      { userId: by.member.userId, name: by.memberName, email: null },
+      await resolveGrantParty(db, by),
       candidate.target,
       {
-        targetGrantId: grant.grantId,
+        ...("grantId" in by && { targetGrantId: by.grantId }),
         scheduled: candidate.scheduled,
-        // Everything read outside the transaction is read again under lock.
         beforeWrite: async (tx) => {
-          await fenceGrant(tx, grant);
+          if ("grantId" in by) await fenceGrant(tx, by);
           await advisoryXactLock(
             repositoryQueries(tx),
             "purchase-gap",
             "household",
           );
-          const locked = (await closed(tx, grant, now))
-            ? null
-            : await nextCandidate(tx, grant, now, ({ digest }) =>
-                sent.has(digest),
-              );
+          const locked = await again(tx);
           if (locked?.scheduled.clientKey !== candidate.scheduled.clientKey)
             throw new RepairNotAdmitted();
           // Saved as it was verified here, not as it was first read.
@@ -102,6 +150,43 @@ export async function admitPurchaseGap(
       return null;
     throw error;
   }
+}
+
+/** The newest purchase a member's mail may itemize, unless such a Run of theirs
+ * is under way. */
+async function nextReceipt(
+  db: Database,
+  member: ActiveGrant["member"],
+): Promise<Candidate | null> {
+  const past = await repositoryQueries(db)
+    .select({
+      key: run.clientKey,
+      active: sql<boolean>`${inArray(run.status, [...ACTIVE_RUN_STATUSES])}
+        AND ${notDeleted(run)} AND ${isNull(run.retiredAt)}`,
+    })
+    .from(run)
+    .where(
+      and(
+        eq(run.ledgerPartyId, member.ledgerPartyId),
+        sql`starts_with(${run.clientKey}, ${RECEIPT_PREFIX})`,
+      ),
+    );
+  if (past.some(({ active }) => active)) return null;
+  for (const row of await receiptsToRead(db, member)) {
+    const paid =
+      !row.taken && (await soleCharge(db, row.id, member.ledgerPartyId));
+    if (!paid) continue;
+    const evidence = [EVIDENCE_VERSION, row.id, row.mails, String(paid)];
+    const clientKey =
+      RECEIPT_PREFIX + (await sha256Hex(JSON.stringify(evidence)));
+    if (past.some(({ key }) => key === clientKey)) continue;
+    const purchaseShortcode = parseShortcodeFor("purchase", row.shortcode);
+    return {
+      target: { purchaseShortcode, mode: "repair", includedOnly: true },
+      scheduled: { clientKey },
+    };
+  }
+  return null;
 }
 
 /** The switch and the sample limits. */

@@ -1,0 +1,441 @@
+import { parseShortcodeFor, type PurchaseId } from "@cubby/schemas/identifiers";
+import { testUserId } from "@cubby/schemas/testing";
+import { fromPartial } from "@total-typescript/shoehorn";
+import { and, desc, eq } from "drizzle-orm";
+import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
+import { withTestDb } from "tooling/test/test-setup";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
+
+import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
+import { setCfEnv } from "~/server/cf-env";
+import { user } from "~/server/db/auth.schema";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
+import {
+  email,
+  financialAccount,
+  financialTransaction,
+  orderMail,
+  orderMailEvent,
+  purchase,
+  run,
+} from "~/server/db/schema";
+import * as coordinatorHost from "~/server/workflows/runs/hosted-coordinator";
+import { executeRunStepJob } from "~/server/workflows/runs/run-step-executor";
+
+import * as writesSwitch from "../repo/itemization-switch";
+import { admitReceipts } from "./admit-purchase-gap";
+import {
+  enqueueBrowserCommand,
+  loadActivePurchaseRepairRun,
+} from "./browser-command-lifecycle";
+import { itemizePurchase } from "./itemize-purchase";
+import {
+  claim,
+  type Household,
+  itemizePurchaseFixture,
+  type MailShape,
+  readingOf,
+  receiptMailFixture,
+} from "./itemize-purchase.fixtures";
+
+// Every member, store, order and amount here is synthetic.
+describe("a repair Run that Cubby starts for a linked receipt", () => {
+  const ctx = withTestDb();
+  const fixture = itemizePurchaseFixture(ctx);
+  const { q, bankPurchase, repairRun, applied, lines, ITEMS } = fixture;
+  const { receive } = receiptMailFixture(ctx);
+
+  beforeEach(() =>
+    setCfEnv(
+      fromPartial<Env>({
+        BACKGROUND_QUEUE: {
+          send: async () => undefined,
+          sendBatch: async () => undefined,
+        },
+      }),
+    ),
+  );
+  afterEach(() => {
+    vi.restoreAllMocks();
+    setCfEnv(undefined);
+  });
+
+  const allow = ({ party }: Household, unattended: boolean, enabled = true) =>
+    writesSwitch.setRepairWritesSwitch(
+      ctx.db,
+      { enabled, unattended },
+      party.id,
+    );
+  async function household() {
+    const home = await fixture.household();
+    await allow(home, true);
+    return home;
+  }
+  const change = (
+    { id }: { id: PurchaseId },
+    values: Partial<typeof purchase.$inferInsert>,
+  ) => q().update(purchase).set(values).where(eq(purchase.id, id));
+  /** A charge from long ago without an order number, and its receipt. */
+  async function charged(
+    home: Household,
+    options: Parameters<typeof bankPurchase>[1] = {},
+    mail: MailShape = {},
+  ) {
+    const target = await bankPurchase(home, options);
+    await change(target, { itemizationExpectation: "required" });
+    return { target, mail: await receive(home, target, mail) };
+  }
+  async function partner({ vendor }: Household) {
+    const userId = testUserId("synthetic-partner");
+    await q().insert(user).values({
+      id: userId,
+      name: "Synthetic partner",
+      email: "partner@example.test",
+      updatedAt: new Date(),
+    });
+    const party = await insert(ctx.db, "ledgerParty", {
+      kind: "member",
+      userId,
+      name: "Synthetic partner",
+    });
+    const account = await insert(ctx.db, "vendorAccount", {
+      ledgerPartyId: party.id,
+      vendorId: vendor.id,
+    });
+    return { party, account };
+  }
+
+  /** Decide on a stored mail and a purchase, as its member does. */
+  async function decide(
+    mail: Awaited<ReturnType<typeof receive>>,
+    { id }: { id: PurchaseId },
+    decision: "linked" | "dismissed",
+  ) {
+    const [event] = await q()
+      .select({ id: orderMailEvent.id, checksum: orderMail.rawChecksum })
+      .from(orderMailEvent)
+      .innerJoin(orderMail, eq(orderMail.id, orderMailEvent.orderMailId))
+      .where(eq(orderMail.id, mail.id))
+      .orderBy(desc(orderMailEvent.createdAt));
+    await seedEmailLinkDecision(ctx.db, {
+      eventId: event!.id,
+      purchaseId: id,
+      decision,
+      evidenceChecksum: event!.checksum,
+      decidedByUserId: ctx.actor.userId,
+      proposedBy: "member",
+    });
+  }
+
+  const started = () =>
+    q()
+      .select()
+      .from(run)
+      .where(
+        and(eq(run.purpose, "purchase_repair"), eq(run.trigger, "scheduled")),
+      )
+      .orderBy(desc(run.createdAt));
+  /** The purchase of the Run this starts, or null when it starts none. */
+  async function admit() {
+    const before = (await started()).length;
+    await admitReceipts(ctx.db);
+    const [last, ...rest] = await started();
+    if (!last || rest.length + 1 === before) return null;
+    return { ...last, input: last.input as { purchaseId: string } };
+  }
+  type Started = NonNullable<Awaited<ReturnType<typeof admit>>>;
+  const admitted = async () => {
+    const active = await admit();
+    if (!active) throw new Error("No Run was started");
+    return active;
+  };
+  const end = (
+    { id }: Pick<Started, "id">,
+    status: "completed" | "failed" = "completed",
+  ) =>
+    q().update(run).set({ status, endedAt: new Date() }).where(eq(run.id, id));
+  const itemize = (
+    active: Started,
+    target: { shortcode: string },
+    cite: Awaited<ReturnType<typeof receive>>["cite"],
+  ) =>
+    itemizePurchase(
+      ctx.db,
+      { ...ctx.actor, writeSource: "pi_repair" },
+      (db, work) =>
+        withTransactionDatabase(db, (tx) =>
+          work(tx, { runId: active.id, generation: active.dispatchEventId }),
+        ),
+      {
+        ...cite,
+        requestKey: "first",
+        purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
+        order: claim,
+      },
+      { read: async () => readingOf() },
+    );
+
+  it("fills an old purchase without an order number, opens no page and leaves an undo alone", async () => {
+    const home = await household();
+    const { target, mail } = await charged(home);
+    const active = await admitted();
+    expect(active.input).toMatchObject({
+      purchaseId: target.id,
+      initialUrl: null,
+      includedOnly: true,
+    });
+    expect(active.input).not.toHaveProperty("targetGrantId");
+    expect(
+      await enqueueBrowserCommand(ctx.db, active.id, {
+        commandId: crypto.randomUUID(),
+        generation: active.dispatchEventId!,
+        piTaskId: crypto.randomUUID(),
+        kind: "read",
+        url: "https://store.example/orders/1001",
+      }),
+    ).toMatchObject({ status: "refused" });
+
+    const receipt = applied(await itemize(active, target, mail.cite));
+    expect(await lines(target.id)).toMatchObject(ITEMS);
+    // It goes on after its own items took the purchase off the list.
+    expect(await loadActivePurchaseRepairRun(ctx.db, active.id)).not.toBeNull();
+    await end(active);
+    await fixture.undoWrite(home, target.id, receipt.receiptRef);
+    expect(await lines(target.id)).toHaveLength(1);
+    expect(await admit()).toBeNull();
+  });
+
+  it("reads one receipt at a time, newest first, and the same evidence once", async () => {
+    const home = await household();
+    const old = await charged(home, {}, { mark: "a" });
+    const recent = await charged(home, { date: "2026-05-04" }, { mark: "b" });
+    const first = await admitted();
+    expect(first.input.purchaseId).toBe(recent.target.id);
+    expect(await admit()).toBeNull();
+    await end(first);
+    const second = await admitted();
+    expect(second.input.purchaseId).toBe(old.target.id);
+    await end(second, "failed");
+    expect(await admit()).toBeNull();
+    await receive(home, old.target, { mark: "c" });
+    expect((await admitted()).input.purchaseId).toBe(old.target.id);
+  });
+
+  it.each([
+    ["completed", 2],
+    ["failed", 1],
+  ] as const)("after a Run has %s, %i were started", async (status, count) => {
+    const home = await household();
+    await charged(home, {}, { mark: "a" });
+    await charged(home, { date: "2026-05-04" }, { mark: "b" });
+    const first = await admitted();
+    const slot = { acquired: true, activeCount: 1, earliestExpiryMs: null };
+    vi.spyOn(coordinatorHost, "loadCoordinatorRuntime").mockResolvedValue(
+      fromPartial({
+        deliverPurchaseDispatch: async () => undefined,
+        coordinatorEnvironment: () => ({
+          coordinator: () => ({
+            work: async () => {
+              await end(first, status);
+              return { state: "idle" };
+            },
+          }),
+        }),
+      }),
+    );
+    setCfEnv(
+      fromPartial<Env>({
+        CRON_GATE: {
+          idFromName: () => fromPartial({}),
+          get: () =>
+            fromPartial({
+              acquireSlot: async () => slot,
+              releaseSlot: async () => undefined,
+              checkProviderGate: async () => ({ admitted: true }),
+            }),
+        },
+        BACKGROUND_QUEUE: { sendBatch: async () => undefined },
+      }),
+    );
+    expect(
+      await executeRunStepJob(ctx.db, {
+        runId: first.id,
+        purpose: "purchase_repair",
+      }),
+    ).toMatchObject({ status: "terminal", runStatus: status });
+    expect(await started()).toHaveLength(count);
+  });
+
+  it("counts a repair by hand on the same mail and payment as tried", async () => {
+    const home = await household();
+    const { target } = await charged(home);
+    const { run: byHand } = await repairRun(home, target);
+    expect(await admit()).toBeNull();
+    await end(byHand, "failed");
+    const again = await admitted();
+    await q().delete(run).where(eq(run.id, again.id));
+    await end(byHand);
+    expect(await admit()).toBeNull();
+    await receive(home, target, { mark: "b" });
+    expect(await admit()).not.toBeNull();
+  });
+
+  it.each<
+    [string, (home: Household, target: { id: PurchaseId }) => Promise<unknown>]
+  >([
+    ["its member has not turned it on", (home) => allow(home, false)],
+    ["the household stopped it", (home) => allow(home, true, false)],
+    [
+      "the charge is pending",
+      () => q().update(financialTransaction).set({ status: "pending" }),
+    ],
+    [
+      "the charge also paid for something else",
+      () => q().update(financialTransaction).set({ amount: 2500n }),
+    ],
+    [
+      "its import still holds the mail",
+      () => q().update(email).set({ status: "researching" }),
+    ],
+    [
+      "another member alone uses the card",
+      async (home) => {
+        const { party } = await partner(home);
+        await q().update(financialAccount).set({ ledgerPartyId: party.id });
+      },
+    ],
+  ])("starts nothing while %s", async (_, block) => {
+    const home = await household();
+    const { target } = await charged(home);
+    await block(home, target);
+    expect(await admit()).toBeNull();
+  });
+
+  it("starts nothing in the quiet hours, without a mail or for a refused one", async () => {
+    const home = await household();
+    const { target } = await charged(home, {}, { decision: "dismissed" });
+    expect(await admit()).toBeNull();
+    await receive(home, target, { mark: "b", linked: false });
+    expect(await admit()).toBeNull();
+    await receive(home, target, { mark: "c" });
+    // 22:50 at home, too close to the quiet hours to finish. The harness puts
+    // the clock back.
+    Object.assign(globalThis, {
+      [Symbol.for("cubby.test.admission-clock-offset")]:
+        Date.parse("2026-06-02T05:50:00Z") - Date.now(),
+    });
+    expect(await admit()).toBeNull();
+  });
+
+  describe("for a purchase without a buyer or store account", () => {
+    async function unowned(home: Household) {
+      const { target, mail } = await charged(home);
+      await change(target, { purchaserOverrideId: null });
+      return { target, mail };
+    }
+
+    it("lets the member whose mailbox has the receipt fill it and undo that", async () => {
+      const home = await household();
+      const { target, mail } = await unowned(home);
+      const active = await admitted();
+      const receipt = applied(await itemize(active, target, mail.cite));
+      expect(await lines(target.id)).toMatchObject(ITEMS);
+      await end(active);
+      await fixture.undoWrite(home, target.id, receipt.receiptRef);
+      expect(await lines(target.id)).toHaveLength(1);
+    });
+
+    it.each<
+      [
+        string,
+        (
+          home: Household,
+          target: { id: PurchaseId },
+          other: Awaited<ReturnType<typeof partner>>,
+          mail: Awaited<ReturnType<typeof receive>>,
+        ) => Promise<unknown>,
+      ]
+    >([
+      [
+        "another member's mail is linked too",
+        (home, target, { party }) =>
+          receive(home, target, { mark: "b", ledgerPartyId: party.id }),
+      ],
+      [
+        "another member is recorded as its buyer",
+        (_, target, { party }) =>
+          change(target, { purchaserOverrideId: party.id }),
+      ],
+      [
+        "it is on another member's store account",
+        (_, target, { account }) =>
+          change(target, { vendorAccountId: account.id }),
+      ],
+      [
+        "the link is taken back",
+        (_, target, __, mail) => decide(mail, target, "dismissed"),
+      ],
+    ])("leaves it alone once %s, also midway", async (_, claimIt) => {
+      const home = await household();
+      const { target, mail } = await unowned(home);
+      const active = await admitted();
+      await claimIt(home, target, await partner(home), mail);
+      expect(await loadActivePurchaseRepairRun(ctx.db, active.id)).toBeNull();
+      await expect(itemize(active, target, mail.cite)).rejects.toThrow(
+        "no longer active",
+      );
+      await q().delete(run).where(eq(run.id, active.id));
+      expect(await admit()).toBeNull();
+    });
+
+    it("takes no mail for it in a Run by hand while another member alone uses the card", async () => {
+      const home = await household();
+      const { target, mail } = await unowned(home);
+      const { party } = await partner(home);
+      const byHand = await repairRun(home, target);
+      await q().update(financialAccount).set({ ledgerPartyId: party.id });
+      expect(await byHand.itemize(mail.cite)).toMatchObject({
+        status: "refused",
+        reason: "needs_member",
+        field: "payments",
+      });
+      await change(target, { purchaserOverrideId: home.party.id });
+      applied(await byHand.itemize({ ...mail.cite, requestKey: "second" }));
+    });
+  });
+
+  it("refuses a mail that is linked to another purchase too", async () => {
+    const home = await household();
+    const { target, mail } = await charged(home);
+    const active = await admitted();
+    const other = await bankPurchase(home, { amount: 35, date: "2026-03-20" });
+    // The mail tells of a second order.
+    await q().insert(orderMailEvent).values({
+      orderMailId: mail.id,
+      event: "placed",
+      orderId: null,
+      sourceKey: "synthetic-second",
+    });
+    await decide(mail, other, "linked");
+    expect(await itemize(active, target, mail.cite)).toMatchObject({
+      status: "refused",
+      reason: "several_matches",
+    });
+  });
+
+  it("refuses a receipt of another total than the charge", async () => {
+    const home = await household();
+    const { target, mail } = await charged(home, { amount: 21 });
+    expect(await itemize(await admitted(), target, mail.cite)).toMatchObject({
+      status: "refused",
+    });
+    expect(await lines(target.id)).toHaveLength(1);
+  });
+});

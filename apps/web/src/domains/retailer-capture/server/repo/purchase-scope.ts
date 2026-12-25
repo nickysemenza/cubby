@@ -1,6 +1,7 @@
 import type { AccountReconciliationRequest } from "@cubby/schemas/browser-repair";
 import { and, sql, type SQL } from "drizzle-orm";
 
+import { purchaseMailPartiesSql } from "~/domains/email/server/repo/email-sql";
 import { normalizedOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
@@ -17,8 +18,9 @@ import type { CaptureMember } from "./grants";
 /**
  * Whether a Purchase is this member's: its pinned purchaser is the member,
  * or nothing is pinned and its VendorAccount is one of the member's live
- * accounts. An unpinned Purchase with no account, or at another member's
- * account, is never the member's. Every Browser Companion read or write that
+ * accounts, or it has no account and every mail linked to it came to the
+ * member's own mailboxes. An unpinned Purchase at another member's account is
+ * never the member's. Every Browser Companion read or write that
  * names a Purchase (context lookup, product history, the order-list check and
  * clip attachments) authorizes through this one predicate.
  */
@@ -30,7 +32,10 @@ export function memberOwnsPurchase(
       SELECT 1 FROM "VendorAccount" owner
       WHERE owner.id = ${purchase.vendorAccountId}
         AND owner."ledgerPartyId" = ${member.ledgerPartyId}
-        AND ${notDeleted("owner")})))`;
+        AND ${notDeleted("owner")}))
+    OR (${purchase.purchaserOverrideId} IS NULL AND ${purchase.vendorAccountId} IS NULL
+      AND ARRAY[${member.ledgerPartyId}]::uuid[] = (SELECT array_agg(mail."ledgerPartyId")
+        FROM (${purchaseMailPartiesSql(sql`SELECT ${outer(purchase.id)} AS id, ${outer(purchase.deletedAt)} AS "deletedAt"`)}) mail)))`;
 }
 
 /** `normalizeOrderKey` of the Purchase; compare it only with keys from that. */

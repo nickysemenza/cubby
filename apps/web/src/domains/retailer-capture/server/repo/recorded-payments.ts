@@ -113,6 +113,23 @@ export async function onAnothersCard(
   });
 }
 
+/** What the one final charge of this purchase came to, unless it paid for others
+ * too or another member alone uses its card. */
+export async function soleCharge(
+  db: Database,
+  purchaseId: PurchaseId,
+  member: LedgerPartyId,
+) {
+  const payments = await recordedPayments(db, purchaseId);
+  const [{ amountMinor, chargeMinor, status, paidAt } = {}] = payments;
+  return payments.length === 1 &&
+    amountMinor === chargeMinor &&
+    (status === "posted" || isOldObserved(status!, paidAt!)) &&
+    !(await onAnothersCard(db, payments, member))
+    ? amountMinor
+    : null;
+}
+
 /**
  * Every card the page or either reading gives must be one of the paying
  * account's. Without a recorded order number the card is part of the match,
