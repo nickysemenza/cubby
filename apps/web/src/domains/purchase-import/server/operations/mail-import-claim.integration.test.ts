@@ -1130,9 +1130,45 @@ describe("Mail import claim", () => {
     ["prints a short number", "Kettle SYN-8001 delivered", {}, false],
     ["prints a longer number", "Kettle 9-SYN-800100 delivered", {}, false],
     [
-      "has it only in a link",
+      "has it only in a printed link",
       "Kettle https://rule-shop.example.test/orders/SYN-800100 delivered",
       {},
+      true,
+    ],
+    [
+      "has it only behind a link",
+      "Your kettle refund",
+      { linked: "SYN-800100" },
+      true,
+    ],
+    [
+      "has it behind a link, but fails the provider's check",
+      "Your kettle refund",
+      { linked: "SYN-800100", auth: "fail" },
+      false,
+    ],
+    [
+      "has a link to a second order of another form",
+      "Kettle SYN-800100 delivered",
+      { linked: "70-800300", second: "70-800300" },
+      false,
+    ],
+    [
+      "prints another number of its form",
+      "Kettle SYN-800100, member SYN-800200, total $41.00",
+      {},
+      false,
+    ],
+    [
+      "prints another number of its form, and the exact total",
+      "Kettle SYN-800100, member SYN-800200, total $42.00",
+      {},
+      true,
+    ],
+    [
+      "prints the total and a second order that Cubby has",
+      "Kettle SYN-800100 and SYN-800200, total $42.00",
+      { second: "SYN-800200" },
       false,
     ],
     [
@@ -1185,6 +1221,13 @@ describe("Mail import claim", () => {
       };
       const { party, order } = await world();
       const target = await order("SYN-800100", date);
+      await createRepoIdentity(ctx, "expense", {
+        purchaseId: target.shortcode,
+        name: "Synthetic charge",
+        cost: 42,
+        trade: "other",
+        date,
+      });
       await order(second, date);
       if (elsewhere) {
         const other = await insertWithShortcode(ctx.db, "vendor", {

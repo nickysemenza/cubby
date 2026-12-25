@@ -2,6 +2,7 @@ import { expect, it } from "vite-plus/test";
 
 import {
   corroboratesOrderId,
+  linkedNumbers,
   linksNameAnotherOrder,
   mailLinkTargets,
   printedNumbers,
@@ -190,6 +191,8 @@ it.each([
     true,
   ],
   ["https://shop.example/track?orderId=123-7654321-0000001", false],
+  ["https://shop.example/order/detail/123-7654321-0000002", true],
+  ["https://shop.example/r?U=order%2Fview%2F123-7654321-0000002", true],
   ["https://shop.example/orders/2f9c1b7e4a", false],
   ["https://shop.example/order-history?ref_=123-7654321-0000002", false],
   ["https://shop.example/product?itemId=123-7654321-0000002", false],
@@ -197,6 +200,13 @@ it.each([
   expect(linksNameAnotherOrder([{ href }], "123-7654321-0000001")).toBe(
     expected,
   );
+});
+
+it("reads the order numbers in links, but no short one or other number", () => {
+  const text = `Track https://shop.example/order/detail/70800100 or
+https://shop.example/r?U=t%3ForderId%3DSYN-800100%26item%3D70800300
+https://shop.example/orders/2026 https://shop.example/item/70800400`;
+  expect(linkedNumbers(text)).toEqual(["70800100", "SYN-800100"]);
 });
 
 it.each([

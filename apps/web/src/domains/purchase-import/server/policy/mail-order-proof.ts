@@ -14,9 +14,12 @@ const BUTTON =
 export const isMailIdentifier = (value: string) =>
   IDENTIFIER.test(value) && /\d/u.test(value) && !BUTTON.test(value);
 
-/** An order number in a link's query or path, or in a link a redirect wraps. */
+/** An order number in a link's query or path, or in a link a redirect wraps.
+ * The path can have a word before it, as in `order/detail/1001`. */
 const LINKED_ORDER =
-  /orders?(?:[-_]?(?:id|no|num|number))?(?:[=/]|%(?:25)*(?:3D|2F))([A-Z0-9][A-Z0-9_-]*)/giu;
+  /orders?(?:[-_]?(?:id|no|num|number))?(?:[=/]|%(?:25)*(?:3D|2F))(?:[A-Z_-]+(?:[=/]|%(?:25)*(?:3D|2F)))?([A-Z0-9][A-Z0-9_-]*)/giu;
+const linkedOrders = (text: string) =>
+  Array.from(text.matchAll(LINKED_ORDER), ([, id]) => normalizeOrderKey(id!));
 const orderShape = (key: string) =>
   key.replace(/\d/gu, "0").replace(/[A-Z]/gu, "A");
 export const isOtherOrder = (number: string, orderKey: string) =>
@@ -28,10 +31,13 @@ export const linksNameAnotherOrder = (
   orderKey: string,
 ) =>
   links.some(({ href }) =>
-    [...href.matchAll(LINKED_ORDER)].some(([, id]) =>
-      isOtherOrder(normalizeOrderKey(id!), orderKey),
-    ),
+    linkedOrders(href).some((id) => isOtherOrder(id, orderKey)),
   );
+
+const hasSixDigits = (word: string) => /^(?:\D*\d){6}/u.test(word);
+/** The order numbers in a text's links, with the same six digits or more. */
+export const linkedNumbers = (text: string) =>
+  linkedOrders(text).filter(hasSixDigits);
 
 /** The whole words with six digits or more. Fewer can be a price or a year. */
 export const printedNumbers = (text: string) => [
@@ -40,7 +46,7 @@ export const printedNumbers = (text: string) => [
       .replace(/\p{Cf}/gu, "")
       .split(/[\s()[\]<>|]+/u)
       .map(bareWord)
-      .filter((word) => /^(?:\D*\d){6}/u.test(word) && word.length <= 40)
+      .filter((word) => hasSixDigits(word) && word.length <= 40)
       .map(normalizeOrderKey),
   ),
 ];

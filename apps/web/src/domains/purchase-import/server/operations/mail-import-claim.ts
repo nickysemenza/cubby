@@ -50,6 +50,7 @@ import {
 } from "~/domains/mail/server/repo/retained-mail";
 import {
   isOtherOrder,
+  linkedNumbers,
   linksNameAnotherOrder,
   mailLinkTargets,
   printedNumbers,
@@ -79,6 +80,7 @@ import {
   senderWebsiteVendors,
 } from "~/domains/purchase-money/server/repo/sender-vendors";
 import { senderDoubt } from "~/domains/retailer-capture/server/policy/mail-authentication";
+import { printedAmounts } from "~/domains/retailer-capture/server/policy/printed-order";
 import { trackingIdentityNumber } from "~/domains/shipment/server/repo/carrier-recognition";
 import { datedDeliveryEstimate } from "~/domains/shipment/server/repo/estimate";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
@@ -1029,21 +1031,29 @@ async function orderSenderProof(
 }
 
 /**
- * The number of the member's own order that an Email prints where the index
- * reads none. The provider must have proved the sender, the Email may name no
- * other order, and no other Purchase of any store or member may have the number.
+ * The number of the member's own order that an Email has where the index reads
+ * none, in its text or in the address of a link. The provider must have proved
+ * the sender, and no other Purchase of any store or member may have a number in
+ * it. A second number of the same form can be another order's, unless the Email
+ * prints this order's exact total.
  */
 async function unindexedOrder(db: Database, mail: RetainedMail, text: string) {
   if (senderDoubt(mail, text)) return null;
-  const numbers = printedNumbers(`${mail.subject ?? ""}\n${text}`);
+  const hrefs = retainedLinks(mail).map(({ href }) => href);
+  const numbers = [
+    ...printedNumbers(`${mail.subject ?? ""}\n${text}`),
+    ...linkedNumbers([text, ...hrefs].join("\n")),
+  ];
   const [found, ...others] = await readKeyedOrderTargets(db, {
     ledgerPartyId: mail.ledgerPartyId,
     orderKeys: numbers,
   });
   if (!found || others.length) return null;
   const orderKey = normalizeOrderKey(found.orderId);
-  return !linksNameAnotherOrder(retainedLinks(mail), orderKey) &&
-    !numbers.some((number) => isOtherOrder(number, orderKey)) &&
+  const printsTotal =
+    found.totalMinor > 0 && printedAmounts(text).has(found.totalMinor);
+  return (printsTotal ||
+    !numbers.some((number) => isOtherOrder(number, orderKey))) &&
     (await readSoleOwnOrder(db, { mail, orderKeys: [orderKey] }))
     ? orderKey
     : null;
