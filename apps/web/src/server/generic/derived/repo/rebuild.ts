@@ -174,15 +174,34 @@ export async function enumerateOutdatedQuality(
     for (const kind of scoredEntities.slice(scoredEntities.indexOf(start))) {
       const { rulesVersion } = storedEntryFor(kind);
       const afterId = kind === start ? after : undefined;
+      // One branch per older version: each reads the (kind, rulesVersion,
+      // entityId) index in id order. A `rulesVersion <` range cannot, and
+      // Postgres scanned every kind's snapshots by primary key instead.
+      const older = sql.join(
+        Array.from(
+          { length: rulesVersion },
+          (_, version) => sql`(
+            SELECT q."entityId", q.kind
+            FROM "QualitySnapshot" q
+            WHERE q.kind = ${kind}
+              AND q."rulesVersion" = ${version}
+              ${afterId ? sql`AND q."entityId" > ${afterId}::uuid` : sql``}
+            ORDER BY q."entityId")`,
+        ),
+        sql` UNION ALL `,
+      );
+      // OFFSET 0 keeps the liveness check a per-row probe; merged into the
+      // join, it walks the kind's whole Entity range to reach a late id.
       const outdated = await getDb(tx).execute<{ id: string }>(sql`
         SELECT q."entityId" AS id
-        FROM "QualitySnapshot" q
-        JOIN "Entity" e ON e.id = q."entityId" AND e.kind = q.kind
-        WHERE q.kind = ${kind}
-          AND q."rulesVersion" < ${rulesVersion}
-          AND ${notDeleted("e")}
-          AND e."mergedIntoId" IS NULL
-          ${afterId ? sql`AND q."entityId" > ${afterId}::uuid AND e.id > ${afterId}::uuid` : sql``}
+        FROM (${older}) q
+        CROSS JOIN LATERAL (
+          SELECT 1 FROM "Entity" e
+          WHERE e.id = q."entityId" AND e.kind = q.kind
+            AND ${notDeleted("e")}
+            AND e."mergedIntoId" IS NULL
+          OFFSET 0
+        ) live
         ORDER BY q."entityId"
         LIMIT ${limit}`);
       let ids = outdated.rows.map((row) => row.id);
@@ -190,21 +209,24 @@ export async function enumerateOutdatedQuality(
         // Exact anti-join for missing live unmerged rows: never skip on equal
         // row counts, because soft-deleted entities can retain stale snapshots
         // that offset missing live rows. QualitySnapshot_entity_fk guarantees
-        // (entityId, kind) matches Entity, so probing entityId uses the PK index.
+        // (entityId, kind) matches Entity, so `q.kind` only narrows the read.
+        // Proving nothing is missing reads the whole kind, so MATERIALIZED
+        // compares the two sets once instead of probing once per record.
         const missing = await getDb(tx).execute<{ id: string }>(sql`
-          SELECT e.id
-          FROM "Entity" e
-          WHERE e.kind = ${kind}
-            AND ${notDeleted("e")}
-            AND e."mergedIntoId" IS NULL
-            ${afterId ? sql`AND e.id > ${afterId}::uuid` : sql``}
-            AND NOT EXISTS (
-              SELECT 1
-              FROM "QualitySnapshot" q
-              WHERE q."entityId" = e.id
-            )
-          ORDER BY e.id
-          LIMIT ${limit}`);
+          WITH missing AS MATERIALIZED (
+            SELECT e.id
+            FROM "Entity" e
+            WHERE e.kind = ${kind}
+              AND ${notDeleted("e")}
+              AND e."mergedIntoId" IS NULL
+              ${afterId ? sql`AND e.id > ${afterId}::uuid` : sql``}
+              AND NOT EXISTS (
+                SELECT 1
+                FROM "QualitySnapshot" q
+                WHERE q."entityId" = e.id AND q.kind = ${kind}
+              )
+          )
+          SELECT id FROM missing ORDER BY id LIMIT ${limit}`);
         if (missing.rows.length) {
           ids =
             ids.length === 0
