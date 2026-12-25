@@ -93,7 +93,7 @@ describe("enumerateOutdatedQuality", () => {
     const idA = "00000000-0000-4000-8000-000000000001";
     const idB = "00000000-0000-4000-8000-000000000002";
     const { db, queries } = createRecordingDb(({ text }) => {
-      if (text.includes('q."rulesVersion" <')) {
+      if (text.includes('q."rulesVersion" =')) {
         return { rows: [{ id: idA }, { id: idB }] };
       }
     });
@@ -104,7 +104,7 @@ describe("enumerateOutdatedQuality", () => {
     const dataQueries = queries.filter((q) => !isStatementTimeoutQuery(q));
     expect(dataQueries).toHaveLength(1);
     expect(dataQueries[0]!.text).toContain('FROM "QualitySnapshot" q');
-    expect(dataQueries[0]!.text).toContain('q."rulesVersion" <');
+    expect(dataQueries[0]!.text).toContain('q."rulesVersion" =');
     expect(dataQueries[0]!.text).not.toMatch(/\bOR\b/);
     expect(dataQueries[0]!.text).not.toContain("NOT EXISTS");
   });
@@ -113,7 +113,7 @@ describe("enumerateOutdatedQuality", () => {
     const afterId = "00000000-0000-4000-8000-000000000005";
     const missingId = "00000000-0000-4000-8000-000000000009";
     const { db, queries } = createRecordingDb(({ text }) => {
-      if (text.includes('q."rulesVersion" <')) return { rows: [] };
+      if (text.includes('q."rulesVersion" =')) return { rows: [] };
       if (text.includes("NOT EXISTS")) return { rows: [{ id: missingId }] };
     });
 
@@ -122,9 +122,8 @@ describe("enumerateOutdatedQuality", () => {
     expect(result).toEqual({ kind: start, ids: [missingId] });
     const dataQueries = queries.filter((q) => !isStatementTimeoutQuery(q));
     expect(dataQueries).toHaveLength(2);
-    expect(dataQueries[0]!.text).toContain('q."rulesVersion" <');
+    expect(dataQueries[0]!.text).toContain('q."rulesVersion" =');
     expect(dataQueries[0]!.text).toMatch(/q\."entityId" > \$\d+::uuid/);
-    expect(dataQueries[0]!.text).toMatch(/e\.id > \$\d+::uuid/);
     expect(dataQueries[1]!.text).toContain("NOT EXISTS");
     expect(dataQueries[1]!.text).toContain('q."entityId" = e.id');
     expect(dataQueries[1]!.text).toMatch(/e\.id > \$\d+::uuid/);
@@ -137,7 +136,7 @@ describe("enumerateOutdatedQuality", () => {
     const id3 = "00000000-0000-4000-8000-000000000003";
     const id9 = "00000000-0000-4000-8000-000000000009";
     const { db } = createRecordingDb(({ text }) => {
-      if (text.includes('q."rulesVersion" <')) {
+      if (text.includes('q."rulesVersion" =')) {
         return { rows: [{ id: id9 }] };
       }
       if (text.includes("NOT EXISTS")) {

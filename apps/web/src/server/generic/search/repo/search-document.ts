@@ -732,7 +732,9 @@ async function getSearchDocumentPage(
     FROM "SearchDocument"
     WHERE ${notDeleted("SearchDocument")} ${cursor}
       ${options.createdBefore ? sql`AND "createdAt" <= ${options.createdBefore}::timestamp` : sql``}
-    ORDER BY "entityKind", "entityId"
+    -- Qualified: a bare "entityId" here names the text output column, which no
+    -- index orders, so each page would sort the rest of its kind.
+    ORDER BY "SearchDocument"."entityKind", "SearchDocument"."entityId"
     LIMIT ${pageSize}
   `);
   const last = result.rows.at(-1);
@@ -782,24 +784,37 @@ export async function getOrphanedSearchDocumentRefs(
       ...(idsByType.get(ref.entityKind) ?? []),
       ref.entityId,
     ]);
+  // A kind with a `liveIds` probe answers without building its projections.
+  const kernelScaffold = await loadKernelScaffoldLookup();
+  const liveRefs = new Set<string>();
+  const projected = new Map<SearchableEntity, string[]>();
+  for (const [entityKind, ids] of idsByType) {
+    const port = kernelScaffold(entityKind)?.search;
+    if (!port?.liveIds) {
+      projected.set(entityKind, ids);
+      continue;
+    }
+    for (const id of await port.liveIds(db, ids))
+      liveRefs.add(entityRefKey(entityKind, id));
+  }
   const [sources, texts] = await Promise.all([
     getSearchDocumentSources(
       db,
-      [...idsByType.keys()],
-      refs.map((ref) => ref.entityId),
+      [...projected.keys()],
+      [...projected.values()].flat(),
     ),
-    getEmbeddingTextsForRefs(db, idsByType),
+    getEmbeddingTextsForRefs(db, projected),
   ]);
-  const sourceRefs = new Set(
-    sources.map((source) => entityRefKey(source.entityKind, source.entityId)),
-  );
   const textRefs = new Set(
     texts.map((text) => entityRefKey(text.entityKind, text.entityId)),
   );
-  return refs.filter((ref) => {
-    const key = entityRefKey(ref.entityKind, ref.entityId);
-    return !sourceRefs.has(key) || !textRefs.has(key);
-  });
+  for (const source of sources) {
+    const key = entityRefKey(source.entityKind, source.entityId);
+    if (textRefs.has(key)) liveRefs.add(key);
+  }
+  return refs.filter(
+    (ref) => !liveRefs.has(entityRefKey(ref.entityKind, ref.entityId)),
+  );
 }
 
 export async function refreshSearchDocument(
