@@ -360,6 +360,11 @@ Manage your subscription in your account settings.`,
     const YEARLY = `${APP} ${PLAN}`;
     const SHORT = `Birch Notes ${PLAN}`;
     const REPEATED = `${APP}\nBirch Notes\n${PLAN}\n$11.00`;
+    const CLOUD = "Birch+ with 2 TB storage (Monthly)";
+    const MONTHLY =
+      "Pine\nMonthly Plan\n$11.00\nSubtotal\n$11.00\nOrder total $11.00\nVisa ending in 4242\n$11.00";
+    const ALSO = "You may also like\nBirch\nMonthly Plan\n$11.00";
+    const CLOUDS = `Birch\n${CLOUD}\nRenews March 3\n$11.00`;
     it.each<[string, string, string[], string[], string, string?]>([
       ["applied", "a name's first line", [NAME], [JOINED], PRINTED],
       ["applied", "all lines to its first", [FULL], [NAME], PRINTED],
@@ -371,7 +376,7 @@ Manage your subscription in your account settings.`,
           (read): [string, string, string[], string[], string] => [
             own === PLAN
               ? "not_printed"
-              : read === PLAN
+              : read === PLAN && own !== SHORT
                 ? "readings_disagree"
                 : "applied",
             `"${own}" where the reader gives "${read}"`,
@@ -405,6 +410,93 @@ Manage your subscription in your account settings.`,
           `${APP}\n${PLAN}\n$11.00\nBirch Notes`,
         ],
       ),
+      // The reader left out the app's name on the line above.
+      ["applied", "the app's line too", [`Birch ${CLOUD}`], [CLOUD], CLOUDS],
+      // The reader's title in a second place can be another item.
+      ...(
+        [
+          ["a recommendation below the payment", `${MONTHLY}\n${ALSO}`],
+          ["a recommendation above the item", `${ALSO}\n${MONTHLY}`],
+          [
+            "a recommendation of the same app",
+            `${MONTHLY}\n${ALSO}`.replace("Pine", "Birch"),
+          ],
+          [
+            "an item with its price on its line",
+            `${MONTHLY.replace("Plan\n", "Plan ")}\n${ALSO}`,
+          ],
+          [
+            "an item over two lines",
+            `${MONTHLY.replace("Monthly Plan", "Monthly\nPlan")}\n${ALSO}`,
+          ],
+          ["the title again without a price", `${ALSO}\nMonthly Plan`],
+          ["the title first without a price", `Monthly Plan\n${ALSO}`],
+          [
+            "the title twice in a row",
+            ALSO.replace("Plan", "Plan\nMonthly Plan"),
+          ],
+        ] as const
+      ).map(([what, printed]): [string, string, string[], string[], string] => [
+        "readings_disagree",
+        `the app's line too, beside ${what}`,
+        ["Birch Monthly Plan"],
+        ["Monthly Plan"],
+        printed,
+      ]),
+      [
+        "readings_disagree",
+        "the item's own app, beside a recommendation",
+        ["Pine Monthly Plan"],
+        ["Monthly Plan"],
+        `${MONTHLY}\n${ALSO}`,
+      ],
+      [
+        "applied",
+        "the app's line, with nothing recommended",
+        ["Pine Monthly Plan"],
+        ["Monthly Plan"],
+        MONTHLY,
+      ],
+      [
+        "readings_disagree",
+        "the app's line above two that the reader gives",
+        [`Birch ${CLOUD} Family`],
+        [`${CLOUD} Family`],
+        CLOUDS.replace("\nRenews", "\nFamily\nRenews"),
+      ],
+      ...(
+        [
+          ["part of a line", "storage (Monthly)", CLOUDS],
+          ["a line below the price", "Birch mug", `${CLOUDS}\nBirch mug`],
+          ["a line that the claim leaves out", "Family", `Family\n${CLOUDS}`],
+          [
+            "a name with a line between",
+            CLOUD,
+            CLOUDS.replace("\n", "\nFamily\n"),
+          ],
+        ] as const
+      ).map(
+        ([what, read, printed]): [
+          string,
+          string,
+          string[],
+          string[],
+          string,
+        ] => [
+          "readings_disagree",
+          `the app's line too, where the reader gives ${what}`,
+          [`Birch ${CLOUD}`],
+          [read],
+          printed,
+        ],
+      ),
+      [
+        "readings_disagree",
+        "the app's line too, beside another item",
+        [`Birch ${CLOUD}`, "Oak tray"],
+        [CLOUD, "Oak tray"],
+        `${CLOUDS.replace("11", "6")}\nOak tray\n$5.00`,
+      ],
       [
         "not_printed",
         "a name and what follows its price",

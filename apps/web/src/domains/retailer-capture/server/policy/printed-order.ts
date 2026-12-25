@@ -1077,6 +1077,25 @@ const sameBlock = (
   })?.line;
 
 /**
+ * Whether the claim is whole lines right above a mail's one item's price, and
+ * the other reading gives only the last of them, such as a plan without its app.
+ * The mail must print that line's words once: a second place can be another item.
+ */
+const addsLinesAbove = (
+  lines: readonly string[],
+  { title, amount }: BrowserExtractedOrder["lines"][number],
+  read: string,
+) =>
+  // Two spaces, so that a title right after itself counts twice.
+  ` ${tokens(lines.join(" ")).replaceAll(" ", "  ")} `.split(
+    ` ${read.replaceAll(" ", "  ")} `,
+  ).length === 2 &&
+  blocksAbove(lines, amount).some(
+    ({ block }) =>
+      block.slice(0, block.indexOf(read) + 1).join(" ") === tokens(title),
+  );
+
+/**
  * Whether a mail's one item has its name above this title: a line, and under it
  * a shorter one that repeats its opening words. Any other line above can be a
  * heading or the store.
@@ -1231,6 +1250,7 @@ export function checkReadingsAgree(
             [left.title, right.title].map(tokens),
             left.amount,
           ) !== undefined) ||
+        (lone && addsLinesAbove(lines, left, tokens(right.title))) ||
         isNameOnLine(lines, left, tokens(right.title), mailed),
     ],
     ["count", (left, right) => count(left) === count(right)],
