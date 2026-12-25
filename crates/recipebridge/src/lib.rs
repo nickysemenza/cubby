@@ -85,7 +85,7 @@ pub fn init() {
 pub(crate) type UnitMappingPairs = Vec<(Measure, Measure)>;
 
 /// A measurement value + unit (mirrors `Measure`).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi, from_wasm_abi))]
 pub struct WAmount {
     pub unit: String,

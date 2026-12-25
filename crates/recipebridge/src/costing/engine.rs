@@ -36,14 +36,14 @@ use super::alternatives::{Alternative, ProductAlternatives};
 use super::consumption::{ComponentSource, PlanTrio, plan_for};
 use super::graphs::{ProductGraphs, ResolvedConversion, resolve_on_graph};
 use super::types::{
-    WBakerPct, WCostingInput, WCostingRecipe, WCostingRow, WDerivedFrom, WDerivedNutritionMode,
-    WMeasureOk, WMeasureResult, WMissingByType, WNutrientAmount, WNutrientCoverage,
-    WNutrientTarget, WNutrientsOk, WNutrientsResult, WRecipeCosting, WRowKind, WRowMissing,
-    WRowPaths, WRowResult, WRowWarning, WRowWarningCode,
+    WBakerPct, WCostingInput, WDerivedFrom, WDerivedNutritionMode, WMeasureOk, WMeasureResult,
+    WMissingByType, WNutrientAmount, WNutrientCoverage, WNutrientTarget, WNutrientsOk,
+    WNutrientsResult, WRecipe, WRecipeCosting, WRecipeRow, WRowKind, WRowMissing, WRowPaths,
+    WRowResult, WRowWarning, WRowWarningCode,
 };
 use crate::WConversionStep;
 use crate::decisions::{
-    PrimaryLine, ResolvedLine, WRecipeDecisions, has_scoped_decisions, join_path, resolve_line,
+    ResolvedLine, WRecipeDecisions, has_scoped_decisions, join_path, resolve_line,
 };
 use crate::estimates::{AlternativeEvidence, contributed_mean};
 use crate::food_calculation::WFoodDerivedFrom;
@@ -58,7 +58,7 @@ use crate::{
 /// consumption plan that usage implies. Built up front (before the two
 /// resolution passes) so each pass reads a stable per-row plan.
 struct Planned<'r, 'a> {
-    row: &'r WCostingRow,
+    row: &'r WRecipeRow,
     line_path: String,
     resolved: ResolvedLine,
     /// The ingredient restricted to this line's chosen product, when it has one.
@@ -228,7 +228,7 @@ fn has_positive_batch_measure(measures: &[Measure]) -> bool {
         .any(|m| m.unit().normalize() == Unit::Batch && m.value().is_finite() && m.value() > 0.0)
 }
 
-fn usable_yield_measures(recipe: &WCostingRecipe) -> Vec<Measure> {
+fn usable_yield_measures(recipe: &WRecipe) -> Vec<Measure> {
     recipe
         .recipe_yield
         .iter()
@@ -644,7 +644,7 @@ struct SubRecipePairs {
 }
 
 pub(crate) struct Engine<'a> {
-    recipes: HashMap<&'a str, &'a WCostingRecipe>,
+    recipes: HashMap<&'a str, &'a WRecipe>,
     ingredients: HashMap<&'a str, IngredientCtx<'a>>,
     targets: Vec<Target>,
     /// Fallback for rows referencing an ingredient that wasn't provided —
@@ -676,7 +676,7 @@ impl<'a> Engine<'a> {
         }
     }
 
-    pub fn recipe(&self, id: &str) -> Option<&'a WCostingRecipe> {
+    pub fn recipe(&self, id: &str) -> Option<&'a WRecipe> {
         self.recipes.get(id).copied()
     }
 
@@ -721,7 +721,7 @@ impl<'a> Engine<'a> {
     /// section-level marinade rules still apply).
     fn classify_planned_rows<'r>(
         &self,
-        recipe: &'r WCostingRecipe,
+        recipe: &'r WRecipe,
         path_prefix: &str,
         decisions: &WRecipeDecisions,
     ) -> Vec<Planned<'r, 'a>> {
@@ -733,24 +733,8 @@ impl<'a> Engine<'a> {
                 let default_sub = (row.kind == WRowKind::Recipe)
                     .then(|| self.recipe(&row.target_id))
                     .flatten()
-                    .and_then(|sub| {
-                        sub.default_substitute_ingredient_id
-                            .as_deref()
-                            .map(|id| (id, sub.default_substitute_ingredient_name.as_deref()))
-                    });
-                let primary = PrimaryLine {
-                    kind: row.kind,
-                    target_id: &row.target_id,
-                    name: &row.name,
-                    amounts: &row.amounts,
-                    quantity: row.quantity.as_ref(),
-                    modifier: row.modifier.as_deref(),
-                    density_qualifier: row.density_qualifier,
-                    retained_fraction: row.retained_fraction,
-                    optional: row.optional,
-                    options: &row.options,
-                };
-                let resolved = resolve_line(&primary, &line_path, decisions, default_sub);
+                    .and_then(WRecipe::default_substitute);
+                let resolved = resolve_line(&row.into(), &line_path, decisions, default_sub);
                 let resolved_qty = resolved.effective_quantity();
                 let measures = resolved_qty.primary;
                 let extra_measures = resolved_qty.extra;
@@ -2049,13 +2033,13 @@ impl<'a> Engine<'a> {
     /// written amount is the pot volume) never feeds the basis, so pass 2 is
     /// order-independent.
     #[cfg(test)]
-    pub fn cost_recipe(&self, recipe: &WCostingRecipe, explain: bool) -> WRecipeCosting {
+    pub fn cost_recipe(&self, recipe: &WRecipe, explain: bool) -> WRecipeCosting {
         self.cost_recipe_with_decisions(recipe, explain, &WRecipeDecisions::new())
     }
 
     pub fn cost_recipe_with_decisions(
         &self,
-        recipe: &WCostingRecipe,
+        recipe: &WRecipe,
         explain: bool,
         decisions: &WRecipeDecisions,
     ) -> WRecipeCosting {
@@ -2068,7 +2052,7 @@ impl<'a> Engine<'a> {
     /// any descendant lookup hit the cycle guard — see `sub_totals`).
     fn cost_recipe_inner(
         &self,
-        recipe: &WCostingRecipe,
+        recipe: &WRecipe,
         visited: &mut HashSet<String>,
         explain: bool,
         taint: &mut bool,
@@ -2506,24 +2490,16 @@ mod tests {
 
     fn product(id: &str, price: Option<f64>) -> WProductInput {
         WProductInput {
-            name: None,
-            package_form: None,
-            formulation_id: None,
             id: id.to_string(),
             price,
-            unit_mappings: vec![],
-            food: None,
+            ..Default::default()
         }
     }
 
     fn input_with(ingredients: Vec<WCostingIngredient>) -> WCostingInput {
         WCostingInput {
-            root_ids: vec![],
-            recipes: vec![],
             ingredients,
-            nutrient_targets: vec![],
-            explain: false,
-            root_decisions: vec![],
+            ..Default::default()
         }
     }
 

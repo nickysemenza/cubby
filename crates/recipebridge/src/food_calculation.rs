@@ -505,9 +505,6 @@ mod tests {
                 nutrient_opt_out_codes: vec![],
                 derived_from: None,
                 products: vec![WProductInput {
-                    name: None,
-                    package_form: None,
-                    formulation_id: None,
                     id: "product".to_string(),
                     price: Some(4.0),
                     unit_mappings: vec![
@@ -526,15 +523,13 @@ mod tests {
                     ],
                     food: Some(WFoodInput {
                         fdc_id: 1,
-                        portions: vec![],
-                        serving: None,
                         nutrients_per_100: vec![WNutrientPer100 {
                             unit: "kcal".to_string(),
                             amount: 300.0,
                         }],
-                        food_state: None,
-                        data_type: None,
+                        ..Default::default()
                     }),
+                    ..Default::default()
                 }],
             },
             nutrient_targets: vec![target("208", "kcal")],
@@ -557,11 +552,7 @@ mod tests {
                 nutrient_opt_out_codes: vec![],
                 derived_from: None,
                 products: vec![WProductInput {
-                    name: None,
-                    package_form: None,
-                    formulation_id: None,
                     id: "product".to_string(),
-                    price: None,
                     unit_mappings: vec![
                         WUnitMapping {
                             a: amount(1.0, "serving"),
@@ -578,7 +569,6 @@ mod tests {
                     ],
                     food: Some(WFoodInput {
                         fdc_id: 1,
-                        portions: vec![],
                         serving: Some(WFoodServing {
                             serving_size: Some(40.0),
                             serving_size_unit: Some("g".to_string()),
@@ -588,9 +578,9 @@ mod tests {
                             unit: "kcal".to_string(),
                             amount: 400.0,
                         }],
-                        food_state: None,
-                        data_type: None,
+                        ..Default::default()
                     }),
+                    ..Default::default()
                 }],
             },
             nutrient_targets: vec![target("208", "kcal")],

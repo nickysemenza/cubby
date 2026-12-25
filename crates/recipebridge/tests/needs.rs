@@ -5,7 +5,7 @@
 // Integration tests are a separate crate, so lib.rs's `cfg_attr(test, …)` allow
 // doesn't reach here — test assertions legitimately unwrap/expect.
 use recipebridge::{
-    WAmount, WExpandedNeed, WNeedsBlockReason, WNeedsInput, WNeedsLine, WNeedsRecipe, WNeedsRow,
+    WAmount, WExpandedNeed, WNeedsBlockReason, WNeedsInput, WNeedsLine, WRecipe, WRecipeRow,
     WRowKind, expand_recipe_needs_impl,
 };
 
@@ -17,8 +17,8 @@ fn amount(unit: &str, value: f64) -> WAmount {
     }
 }
 
-fn ingredient_row(id: &str, unit: &str, value: f64) -> WNeedsRow {
-    WNeedsRow {
+fn ingredient_row(id: &str, unit: &str, value: f64) -> WRecipeRow {
+    WRecipeRow {
         kind: WRowKind::Ingredient,
         target_id: id.to_string(),
         name: id.to_string(),
@@ -27,8 +27,8 @@ fn ingredient_row(id: &str, unit: &str, value: f64) -> WNeedsRow {
     }
 }
 
-fn sub_row(id: &str, unit: &str, value: f64) -> WNeedsRow {
-    WNeedsRow {
+fn sub_row(id: &str, unit: &str, value: f64) -> WRecipeRow {
+    WRecipeRow {
         kind: WRowKind::Recipe,
         target_id: id.to_string(),
         name: id.to_string(),
@@ -37,8 +37,8 @@ fn sub_row(id: &str, unit: &str, value: f64) -> WNeedsRow {
     }
 }
 
-fn recipe(id: &str, recipe_yield: Option<WAmount>, rows: Vec<WNeedsRow>) -> WNeedsRecipe {
-    WNeedsRecipe {
+fn recipe(id: &str, recipe_yield: Option<WAmount>, rows: Vec<WRecipeRow>) -> WRecipe {
+    WRecipe {
         id: id.to_string(),
         name: id.to_string(),
         recipe_yield,
@@ -261,7 +261,7 @@ fn flags_an_amount_less_sub_recipe_reference() {
             recipe(
                 "parent",
                 None,
-                vec![WNeedsRow {
+                vec![WRecipeRow {
                     kind: WRowKind::Recipe,
                     target_id: "sauce".into(),
                     name: "sauce".into(),
@@ -287,7 +287,7 @@ fn reports_an_amount_less_ingredient_rather_than_dropping_it() {
         recipes: vec![recipe(
             "parent",
             None,
-            vec![WNeedsRow {
+            vec![WRecipeRow {
                 kind: WRowKind::Ingredient,
                 target_id: "salt".into(),
                 name: "salt".into(),
@@ -517,14 +517,14 @@ fn prefers_mass_canonical_amount_for_multi_amount_ingredient() {
             "parent",
             None,
             vec![
-                WNeedsRow {
+                WRecipeRow {
                     kind: WRowKind::Ingredient,
                     target_id: "flour".into(),
                     name: "flour".into(),
                     amounts: vec![amount("cup", 1.0), amount("g", 120.0)],
                     ..Default::default()
                 },
-                WNeedsRow {
+                WRecipeRow {
                     kind: WRowKind::Ingredient,
                     target_id: "broth".into(),
                     name: "broth".into(),
@@ -555,7 +555,7 @@ fn unmeasured_garnish_pan_grease_and_seasoning_follow_costing_usage_model() {
             None,
             vec![
                 ingredient_row("ginger", "g", 10.0),
-                WNeedsRow {
+                WRecipeRow {
                     id: "r-garnish".into(),
                     kind: WRowKind::Ingredient,
                     target_id: "ginger".into(),
@@ -567,7 +567,7 @@ fn unmeasured_garnish_pan_grease_and_seasoning_follow_costing_usage_model() {
                     usage: Some(ingredient::IngredientUsage::Normal),
                     ..Default::default()
                 },
-                WNeedsRow {
+                WRecipeRow {
                     id: "r-pan".into(),
                     kind: WRowKind::Ingredient,
                     target_id: "butter".into(),
@@ -576,7 +576,7 @@ fn unmeasured_garnish_pan_grease_and_seasoning_follow_costing_usage_model() {
                     modifier: Some("for the pan".into()),
                     ..Default::default()
                 },
-                WNeedsRow {
+                WRecipeRow {
                     id: "r-salt".into(),
                     kind: WRowKind::Ingredient,
                     target_id: "salt".into(),

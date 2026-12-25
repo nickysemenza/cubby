@@ -40,7 +40,7 @@ const COVERAGE_EPSILON: f64 = 1e-6;
 
 /// One need: an authored amount plus the index of the line that needs it, echoed
 /// back in `sources` so the caller can attribute each contribution to its meal.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "wasm", derive(Tsify), tsify(from_wasm_abi))]
 pub struct WAvailabilityNeed {
     pub amount: WAmount,
@@ -69,7 +69,7 @@ pub struct WAvailabilityNeed {
 
 /// One product backing an ingredient: its synthesis input (mappings derived
 /// Rust-side) plus the on-hand inventory entries for that product.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "wasm", derive(Tsify), tsify(from_wasm_abi))]
 pub struct WAvailabilityProduct {
     pub product: WProductInput,
@@ -78,7 +78,7 @@ pub struct WAvailabilityProduct {
 
 /// One substitutable alternate ingredient (for `"buttermilk or plain yogurt"`,
 /// or quantified `"3 garlic bulbs or 180g fresh root ginger"`).
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "wasm", derive(Tsify), tsify(from_wasm_abi))]
 pub struct WAvailabilityAlternate {
     pub ingredient_id: String,
@@ -103,7 +103,7 @@ pub struct WAvailabilityAlternate {
 /// One ingredient's needs against its inventory. `key` is opaque — echoed back so
 /// the caller can zip results onto its own rows (a row index for recipe
 /// availability, an ingredient id for the aggregated shopping list).
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "wasm", derive(Tsify), tsify(from_wasm_abi))]
 pub struct WAvailabilityGroup {
     pub key: String,
@@ -2079,13 +2079,9 @@ mod tests {
     ) -> WAvailabilityProduct {
         WAvailabilityProduct {
             product: WProductInput {
-                name: None,
-                package_form: None,
-                formulation_id: None,
                 id: id.to_string(),
-                price: None,
                 unit_mappings: mappings,
-                food: None,
+                ..Default::default()
             },
             on_hand,
         }
@@ -2104,10 +2100,7 @@ mod tests {
         WAvailabilityNeed {
             amount: amt(value, unit),
             line_index,
-            optional: false,
-            usage: None,
-            density_qualifier: None,
-            co_product_part: None,
+            ..Default::default()
         }
     }
 
@@ -2130,9 +2123,7 @@ mod tests {
             usually_on_hand,
             needs,
             products,
-            alternates: vec![],
-            pinned: false,
-            stock_scope: None,
+            ..Default::default()
         }
     }
 
@@ -2150,12 +2141,10 @@ mod tests {
         WAvailabilityProduct {
             product: WProductInput {
                 name: Some(name.to_string()),
-                package_form: None,
-                formulation_id: None,
                 id: id.to_string(),
                 price,
                 unit_mappings: mappings,
-                food: None,
+                ..Default::default()
             },
             on_hand: vec![],
         }
@@ -3293,9 +3282,7 @@ mod tests {
                 amount: amt(0.5, "cup"),
                 line_index: 0,
                 optional: true,
-                usage: None,
-                density_qualifier: None,
-                co_product_part: None,
+                ..Default::default()
             }],
             vec![],
         ));
@@ -3313,9 +3300,7 @@ mod tests {
                     amount: amt(50.0, "g"),
                     line_index: 1,
                     optional: true,
-                    usage: None,
-                    density_qualifier: None,
-                    co_product_part: None,
+                    ..Default::default()
                 },
             ],
             vec![product("p", vec![], vec![amt(100.0, "g")])],
@@ -3333,10 +3318,8 @@ mod tests {
                 WAvailabilityNeed {
                     amount: amt(0.0, "whole"),
                     line_index: 1,
-                    optional: false,
                     usage: Some(IngredientUsage::Seasoning),
-                    density_qualifier: None,
-                    co_product_part: None,
+                    ..Default::default()
                 },
             ],
             vec![product("p", vec![], vec![amt(50.0, "g")])],
@@ -3347,19 +3330,15 @@ mod tests {
         // Alternates: buttermilk missing, plain yogurt in stock -> satisfied by yogurt!
         let alt_satisfied = eval(WAvailabilityGroup {
             key: "buttermilk".into(),
-            usually_on_hand: false,
             needs: vec![need(1.0, "cup", 0)],
             products: vec![product("bm", vec![], vec![])],
             alternates: vec![WAvailabilityAlternate {
                 ingredient_id: "plain-yogurt".into(),
                 option_index: 1,
-                usually_on_hand: false,
                 products: vec![product("yogurt", vec![], vec![amt(2.0, "cup")])],
-                needs: None,
-                need_indices: None,
+                ..Default::default()
             }],
-            pinned: false,
-            stock_scope: None,
+            ..Default::default()
         });
         assert_eq!(alt_satisfied.status, WAvailabilityStatus::Ok);
         assert!(alt_satisfied.covered);
@@ -3373,13 +3352,9 @@ mod tests {
     #[test]
     fn convert_derived_needs_uses_only_derived_product_graph() {
         let cooked_cup_product = WProductInput {
-            name: None,
-            package_form: None,
-            formulation_id: None,
             id: "p-cooked-rice".to_string(),
-            price: None,
             unit_mappings: vec![mapping(1.0, "cup", 158.0, "g")],
-            food: None,
+            ..Default::default()
         };
         let out = convert_derived_needs(WDerivedNeedsInput {
             items: vec![
@@ -3422,36 +3397,26 @@ mod tests {
     fn shortfall_cost_bridges_density_across_sibling_products() {
         let priced_bag = WAvailabilityProduct {
             product: WProductInput {
-                name: None,
-                package_form: None,
-                formulation_id: None,
                 id: "p-bag".into(),
                 price: Some(10.0),
                 unit_mappings: vec![mapping(1.0, "each", 500.0, "g")],
-                food: None,
+                ..Default::default()
             },
             on_hand: vec![],
         };
         let density_sibling = WAvailabilityProduct {
             product: WProductInput {
-                name: None,
-                package_form: None,
-                formulation_id: None,
                 id: "p-density".into(),
-                price: None,
                 unit_mappings: vec![mapping(1.0, "cup", 200.0, "g")],
-                food: None,
+                ..Default::default()
             },
             on_hand: vec![],
         };
         let result = eval(WAvailabilityGroup {
             key: "flour".into(),
-            usually_on_hand: false,
             products: vec![priced_bag, density_sibling],
             needs: vec![need(1.0, "cup", 0)],
-            alternates: vec![],
-            pinned: false,
-            stock_scope: None,
+            ..Default::default()
         });
         assert_eq!(result.status, WAvailabilityStatus::Missing);
         let cost = result

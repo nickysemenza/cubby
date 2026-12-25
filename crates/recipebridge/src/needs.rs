@@ -23,91 +23,18 @@ use tsify_next::Tsify;
 use wasm_bindgen::prelude::*;
 
 use crate::WAmount;
-use crate::costing::{ComponentSource, WRowKind, plan_for};
+use crate::costing::{ComponentSource, WRecipe, WRowKind, plan_for};
 use crate::decisions::{
-    PrimaryLine, WDecisionSource, WLineOption, WRecipeDecisions, WSubRecipeDecisionMode,
-    has_scoped_decisions, join_path, option_amounts_or_primary, resolve_line,
+    WDecisionSource, WRecipeDecisions, WSubRecipeDecisionMode, has_scoped_decisions, join_path,
+    option_amounts_or_primary, resolve_line,
 };
 use crate::quantity::{canonical_w_amount, effective_w_amounts_for_quantity, resolve_quantity};
 use ingredient::Quantity;
 
-/// One flattened section-ingredient row. Sections carry no meaning here, so the
-/// caller flattens them away.
-#[derive(Serialize, Deserialize, Default)]
-#[cfg_attr(feature = "wasm", derive(Tsify))]
-pub struct WNeedsRow {
-    #[serde(default)]
-    pub id: String,
-    pub kind: WRowKind,
-    /// Ingredient id or sub-recipe id, per `kind`.
-    pub target_id: String,
-    pub name: String,
-    /// Written amounts in source order. Empty for an amount-less line
-    /// ("salt, to taste").
-    #[serde(default)]
-    pub amounts: Vec<WAmount>,
-    /// Optional structured v2 quantity (`equivalents`, additive `terms`,
-    /// `per_unit` container sizes). When present and measured, overrides
-    /// `amounts` via `effective_measures()`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "wasm", tsify(optional, type = "Quantity | null"))]
-    pub quantity: Option<Quantity>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
-    pub modifier: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
-    pub raw_line: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
-    pub section_name: Option<String>,
-    /// Optional ingredient lines do not trigger required shortfalls.
-    #[serde(default)]
-    #[cfg_attr(feature = "wasm", tsify(optional))]
-    pub optional: bool,
-    /// Optional persisted v2 usage role (e.g. `seasoning`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "wasm", tsify(optional, type = "IngredientUsage | null"))]
-    pub usage: Option<IngredientUsage>,
-    /// Optional volume-to-weight density qualifier.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "wasm", tsify(optional, type = "DensityQualifier | null"))]
-    pub density_qualifier: Option<DensityQualifier>,
-    /// Ordered alternative options (`options[0]` is Option 1; Option 0 is the primary row).
-    #[serde(default)]
-    #[cfg_attr(feature = "wasm", tsify(optional))]
-    pub options: Vec<WLineOption>,
-}
-
-/// One recipe in the closure — a planned root, or a transitively reached sub.
-#[derive(Serialize, Deserialize, Default)]
-#[cfg_attr(feature = "wasm", derive(Tsify))]
-pub struct WNeedsRecipe {
-    pub id: String,
-    pub name: String,
-    /// Primary yield for this recipe as a sub-recipe (optional when referenced
-    /// in `"batch"` / `"recipe"` units).
-    #[serde(default)]
-    #[cfg_attr(feature = "wasm", tsify(optional, type = "WAmount | null"))]
-    pub recipe_yield: Option<WAmount>,
-    /// Additional yield equivalents from a v2 `RecipeYield` (e.g. `2 cup`, `480 g`).
-    #[serde(default)]
-    #[cfg_attr(feature = "wasm", tsify(optional))]
-    pub recipe_yield_equivalents: Vec<WAmount>,
-    /// Optional household default store-bought substitute when this recipe is used as a sub-recipe.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
-    pub default_substitute_ingredient_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
-    pub default_substitute_ingredient_name: Option<String>,
-    pub rows: Vec<WNeedsRow>,
-}
-
 /// One planned line: make `recipe_id` at `scale`. `line_index` is opaque and
 /// echoed onto every need the line produces, so the caller can attribute a
 /// need back to its meal without this module knowing what a meal is.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "wasm", derive(Tsify))]
 pub struct WNeedsLine {
     pub recipe_id: String,
@@ -118,12 +45,14 @@ pub struct WNeedsLine {
     pub decisions: WRecipeDecisions,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "wasm", derive(Tsify), tsify(from_wasm_abi))]
 pub struct WNeedsInput {
     pub lines: Vec<WNeedsLine>,
     /// Every root in `lines`, plus every transitively reachable sub-recipe.
-    pub recipes: Vec<WNeedsRecipe>,
+    /// Each carries its `name`, which the `via` chain displays.
+    #[cfg_attr(feature = "wasm", tsify(type = "(WRecipe & { name: string })[]"))]
+    pub recipes: Vec<WRecipe>,
 }
 
 /// One hop of the sub-recipe chain a need was reached through, outermost first.
@@ -498,7 +427,7 @@ fn prepend(hop: &WNeedsVia, rest: Vec<WNeedsVia>) -> Vec<WNeedsVia> {
 }
 
 struct Expander<'a> {
-    recipes: HashMap<&'a str, &'a WNeedsRecipe>,
+    recipes: HashMap<&'a str, &'a WRecipe>,
     /// One-batch expansions by recipe id. A cycle-tainted subtree is NEVER
     /// cached: its value depends on where in the recursion it was reached, not
     /// on the recipe id alone.
@@ -513,7 +442,7 @@ impl<'a> Expander<'a> {
         }
     }
 
-    fn recipe(&self, id: &str) -> Option<&'a WNeedsRecipe> {
+    fn recipe(&self, id: &str) -> Option<&'a WRecipe> {
         self.recipes.get(id).copied()
     }
 
@@ -525,7 +454,7 @@ impl<'a> Expander<'a> {
     /// poison each other or contaminate the clean default cache.
     fn batch_for(
         &self,
-        recipe: &WNeedsRecipe,
+        recipe: &WRecipe,
         visited: &mut HashSet<String>,
         taint: &mut bool,
         path_prefix: &str,
@@ -560,7 +489,7 @@ impl<'a> Expander<'a> {
 
     fn expand_batch(
         &self,
-        recipe: &WNeedsRecipe,
+        recipe: &WRecipe,
         visited: &mut HashSet<String>,
         taint: &mut bool,
         path_prefix: &str,
@@ -573,24 +502,8 @@ impl<'a> Expander<'a> {
             let default_sub = (row.kind == WRowKind::Recipe)
                 .then(|| self.recipe(&row.target_id))
                 .flatten()
-                .and_then(|sub| {
-                    sub.default_substitute_ingredient_id
-                        .as_deref()
-                        .map(|id| (id, sub.default_substitute_ingredient_name.as_deref()))
-                });
-            let primary = PrimaryLine {
-                kind: row.kind,
-                target_id: &row.target_id,
-                name: &row.name,
-                amounts: &row.amounts,
-                quantity: row.quantity.as_ref(),
-                modifier: row.modifier.as_deref(),
-                density_qualifier: row.density_qualifier,
-                retained_fraction: None,
-                optional: row.optional,
-                options: &row.options,
-            };
-            let resolved = resolve_line(&primary, &full_path, decisions, default_sub);
+                .and_then(WRecipe::default_substitute);
+            let resolved = resolve_line(&row.into(), &full_path, decisions, default_sub);
             let explicitly_included =
                 decisions.get(&full_path).and_then(|d| d.excluded) == Some(false);
             let effective_optional = row.optional && !explicitly_included;
@@ -1151,12 +1064,14 @@ mod tests {
                     "recipe_yield_equivalents": [{"value": 480, "unit": "g"}],
                     "rows": [
                         {
+                            "id": "r-tomato",
                             "kind": "ingredient",
                             "target_id": "tomato",
                             "name": "diced tomatoes",
                             "quantity": parsed_cans.quantity
                         },
                         {
+                            "id": "r-salt",
                             "kind": "ingredient",
                             "target_id": "salt",
                             "name": "salt",
@@ -1170,6 +1085,7 @@ mod tests {
                     "name": "Dinner",
                     "rows": [
                         {
+                            "id": "r-sub",
                             "kind": "recipe",
                             "target_id": "sub",
                             "name": "Sauce",

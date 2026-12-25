@@ -3,13 +3,13 @@ import type {
   IngredientUsage,
   WAmount,
   WCostingInput,
-  WCostingRecipe,
-  WCostingRow,
   WLineOption,
   WMeasureResult,
   WNutrientsResult,
   WProductInput,
+  WRecipe,
   WRecipeCosting,
+  WRecipeRow,
   WRowResult,
 } from "@cubby/recipebridge";
 import type { Amount } from "@cubby/schemas/codec";
@@ -297,7 +297,7 @@ export const toWLineOption = (opt: RecipeLineOptionOut): WLineOption => ({
 const toWRow = (
   row: CostingRow,
   getIngredientName: (i: SectionIngredientOut) => string,
-): WCostingRow => {
+): WRecipeRow => {
   const options = (row.options ?? []).map(toWLineOption);
   return {
     id: row.id,
@@ -323,14 +323,14 @@ const toWRow = (
 };
 
 /**
- * Build a `WCostingRecipe` carrying v2 structured `quantity`, `optional`,
+ * Build a `WRecipe` carrying v2 structured `quantity`, `optional`,
  * `usage`, `density_qualifier`, ordered `options`, `recipe_yield_equivalents`,
  * and `default_substitute_ingredient_id`.
  */
 export const recipeWasmInput = (
   recipe: RecipeCostingInput,
   getIngredientName: (ingredient: SectionIngredientOut) => string,
-): WCostingRecipe => ({
+): WRecipe => ({
   id: recipe.id,
   recipe_yield: recipe.yield ? toWAmount(recipe.yield) : null,
   ...(recipe.yield?.equivalents && recipe.yield.equivalents.length > 0

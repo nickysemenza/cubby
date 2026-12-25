@@ -90,7 +90,7 @@ pub struct WLabelNutritionInput {
 }
 
 /// The mapping-relevant subset of a USDA `FoodSummary`.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "wasm", derive(Tsify), tsify(from_wasm_abi))]
 pub struct WFoodInput {
     pub fdc_id: u32,
@@ -115,7 +115,7 @@ pub struct WFoodInput {
 /// the TS `getAllUnitMappingsFromProduct` contract): omitting one would silently
 /// drop a synthesized edge. `name` and `package_form` only name the package for
 /// display, so they are optional.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "wasm", derive(Tsify), tsify(from_wasm_abi))]
 pub struct WProductInput {
     pub id: String,
@@ -972,24 +972,18 @@ mod tests {
 
     fn promix_product(household_text: &str) -> WProductInput {
         WProductInput {
-            name: None,
-            package_form: None,
-            formulation_id: None,
             id: "prod-promix".to_string(),
             price: Some(39.99),
-            unit_mappings: vec![],
             food: Some(WFoodInput {
                 fdc_id: 576208,
-                portions: vec![],
                 serving: Some(WFoodServing {
                     serving_size: Some(44.3),
                     serving_size_unit: Some("g".to_string()),
                     household_serving_fulltext: Some(household_text.to_string()),
                 }),
-                nutrients_per_100: vec![],
-                food_state: None,
-                data_type: None,
+                ..Default::default()
             }),
+            ..Default::default()
         }
     }
 
@@ -1270,7 +1264,6 @@ mod tests {
     fn food_with_serving_unit(serving_size_unit: Option<&str>) -> WFoodInput {
         WFoodInput {
             fdc_id: 2670155,
-            portions: vec![],
             serving: serving_size_unit.map(|unit| WFoodServing {
                 serving_size: Some(240.0),
                 serving_size_unit: Some(unit.to_string()),
@@ -1280,8 +1273,7 @@ mod tests {
                 unit: "g protein".to_string(),
                 amount: 5.42,
             }],
-            food_state: None,
-            data_type: None,
+            ..Default::default()
         }
     }
 
@@ -1372,12 +1364,8 @@ mod tests {
     #[test]
     fn portion_and_nutrition_and_price_edges() {
         let product = WProductInput {
-            name: None,
-            package_form: None,
-            formulation_id: None,
             id: "prod-1".to_string(),
             price: Some(3.5),
-            unit_mappings: vec![],
             food: Some(WFoodInput {
                 fdc_id: 1234,
                 portions: vec![WFoodPortion {
@@ -1385,7 +1373,6 @@ mod tests {
                     modifier: Some("cup".to_string()),
                     gram_weight: 120.0,
                 }],
-                serving: None,
                 nutrients_per_100: vec![
                     WNutrientPer100 {
                         unit: "g protein".to_string(),
@@ -1398,9 +1385,9 @@ mod tests {
                         amount: 0.0,
                     },
                 ],
-                food_state: None,
-                data_type: None,
+                ..Default::default()
             }),
+            ..Default::default()
         };
         let mappings = product_mappings(&product);
 
@@ -1471,10 +1458,7 @@ mod tests {
         WFoodInput {
             fdc_id: 170393,
             portions,
-            serving: None,
-            nutrients_per_100: vec![],
-            food_state: None,
-            data_type: None,
+            ..Default::default()
         }
     }
 
@@ -1575,13 +1559,9 @@ mod tests {
             source_metadata: Some(WSourceMetadata::Manual),
         };
         let product = WProductInput {
-            name: None,
-            package_form: None,
-            formulation_id: None,
             id: "prod-1".to_string(),
-            price: None,
             unit_mappings: vec![stored],
-            food: None,
+            ..Default::default()
         };
         let mappings = product_mappings(&product);
         assert_eq!(mappings.len(), 1);
@@ -1678,10 +1658,8 @@ mod tests {
             id: "prod-1".to_string(),
             name: name.map(str::to_string),
             package_form: package_form.map(str::to_string),
-            formulation_id: None,
             price: Some(1.25),
-            unit_mappings: vec![],
-            food: None,
+            ..Default::default()
         };
         assert_eq!(
             single_item_whole_each_mapping(&product).is_some(),

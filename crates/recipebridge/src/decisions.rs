@@ -20,7 +20,7 @@ use wasm_bindgen::prelude::*;
 use ingredient::Quantity;
 
 use crate::WAmount;
-use crate::costing::WRowKind;
+use crate::costing::{WRecipeRow, WRowKind};
 use crate::quantity::{ResolvedQuantity, resolve_quantity};
 
 #[cfg(feature = "wasm")]
@@ -151,6 +151,29 @@ pub struct PrimaryLine<'a> {
     pub optional: bool,
     pub options: &'a [WLineOption],
 }
+
+/// A row type carrying every [`PrimaryLine`] field under the same name.
+macro_rules! primary_line_from {
+    ($($row:ty),+) => {$(
+        impl<'a> From<&'a $row> for PrimaryLine<'a> {
+            fn from(row: &'a $row) -> Self {
+                Self {
+                    kind: row.kind,
+                    target_id: &row.target_id,
+                    name: &row.name,
+                    amounts: &row.amounts,
+                    quantity: row.quantity.as_ref(),
+                    modifier: row.modifier.as_deref(),
+                    density_qualifier: row.density_qualifier,
+                    retained_fraction: row.retained_fraction,
+                    optional: row.optional,
+                    options: &row.options,
+                }
+            }
+        }
+    )+};
+}
+primary_line_from!(WRecipeRow, WDecisionLineInput);
 
 /// Resolved effective target, amounts, and decision provenance for one line.
 #[derive(Clone, Debug)]
@@ -549,18 +572,6 @@ pub struct WResolveRecipeDecisionsOutput {
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn resolve_line_choice(input: WResolveLineChoiceInput) -> WResolvedLineChoice {
     let line = &input.line;
-    let primary = PrimaryLine {
-        kind: line.kind,
-        target_id: &line.target_id,
-        name: &line.name,
-        amounts: &line.amounts,
-        quantity: line.quantity.as_ref(),
-        modifier: line.modifier.as_deref(),
-        density_qualifier: line.density_qualifier,
-        retained_fraction: line.retained_fraction,
-        optional: line.optional,
-        options: &line.options,
-    };
     let default_id = input
         .default_substitute_ingredient_id
         .as_deref()
@@ -571,7 +582,7 @@ pub fn resolve_line_choice(input: WResolveLineChoiceInput) -> WResolvedLineChoic
         .or(line.default_substitute_ingredient_name.as_deref());
     let default_sub = default_id.map(|id| (id, default_name));
     WResolvedLineChoice::from(resolve_line(
-        &primary,
+        &line.into(),
         &input.line_path,
         &input.decisions,
         default_sub,
@@ -631,20 +642,8 @@ pub fn resolve_recipe_decisions(
             let default_name = target_recipe
                 .and_then(|r| r.default_substitute_ingredient_name.as_deref())
                 .or(line.default_substitute_ingredient_name.as_deref());
-            let primary = PrimaryLine {
-                kind: line.kind,
-                target_id: &line.target_id,
-                name: &line.name,
-                amounts: &line.amounts,
-                quantity: line.quantity.as_ref(),
-                modifier: line.modifier.as_deref(),
-                density_qualifier: line.density_qualifier,
-                retained_fraction: line.retained_fraction,
-                optional: line.optional,
-                options: &line.options,
-            };
             let resolved = resolve_line(
-                &primary,
+                &line.into(),
                 &line_path,
                 decisions,
                 default_id.map(|id| (id, default_name)),

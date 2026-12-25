@@ -5,82 +5,22 @@
 
 // Integration tests are a separate crate, so lib.rs's `cfg_attr(test, …)` allow
 // doesn't reach here — test assertions legitimately unwrap/expect.
+mod common;
+
 use std::assert_matches;
 
+use common::{amount, ingredient, mapping, multi_product, product, recipe, sub_line};
 use recipebridge::{
-    ComponentSource, WAmount, WCostingIngredient, WCostingInput, WCostingRecipe, WCostingRow,
-    WMeasureEstimate, WMeasureResult, WNutrientTarget, WNutrientsResult, WProductInput,
-    WRecipeCosting, WRowKind, WSourceMetadata, WUnitMapping, cost_recipes_impl,
+    ComponentSource, WAmount, WCostingIngredient, WCostingInput, WMeasureEstimate, WMeasureResult,
+    WNutrientTarget, WNutrientsResult, WRecipe, WRecipeCosting, WRecipeRow, WRowKind, WUnitMapping,
+    cost_recipes_impl,
 };
 
 // ─── Fixture builders (mirror the TS test builders) ─────────────────────────
 
-fn amount(value: f64, unit: &str) -> WAmount {
-    WAmount {
-        unit: unit.to_string(),
-        value,
-        upper_value: None,
-    }
-}
-
-fn mapping(a: (f64, &str), b: (f64, &str)) -> WUnitMapping {
-    WUnitMapping {
-        a: amount(a.0, a.1),
-        b: amount(b.0, b.1),
-        source: Some("test".to_string()),
-        source_metadata: Some(WSourceMetadata::Manual),
-    }
-}
-
-/// An ingredient backed by one product carrying `mappings` (no food/price —
-/// the TS tests' nutrient edges are stored mappings too).
-fn ingredient(id: &str, mappings: Vec<WUnitMapping>) -> WCostingIngredient {
-    WCostingIngredient {
-        nutrient_opt_out_codes: vec![],
-        derived_from: None,
-        id: id.to_string(),
-        products: vec![WProductInput {
-            name: None,
-            package_form: None,
-            formulation_id: None,
-            id: format!("prod-{id}"),
-            price: None,
-            unit_mappings: mappings,
-            food: None,
-        }],
-    }
-}
-
-/// An ingredient backed by one product carrying a **scalar** price (the
-/// `Product.price` column) rather than a stored `… = $x` mapping. That is a
-/// wholly separate costing route — it resolves the amount to `each` and
-/// multiplies — and every other fixture here leaves `price: None`, which is
-/// exactly why the route below went unexercised.
-fn priced_ingredient(id: &str, price: f64, mappings: Vec<WUnitMapping>) -> WCostingIngredient {
-    WCostingIngredient {
-        nutrient_opt_out_codes: vec![],
-        derived_from: None,
-        id: id.to_string(),
-        products: vec![WProductInput {
-            name: None,
-            package_form: None,
-            formulation_id: None,
-            id: format!("prod-{id}"),
-            price: Some(price),
-            unit_mappings: mappings,
-            food: None,
-        }],
-    }
-}
-
 /// An ingredient with no product at all (forces missing price/weight/nutrients).
 fn empty_ingredient(id: &str) -> WCostingIngredient {
-    WCostingIngredient {
-        nutrient_opt_out_codes: vec![],
-        derived_from: None,
-        id: id.to_string(),
-        products: vec![],
-    }
+    multi_product(id, vec![])
 }
 
 fn row(
@@ -89,67 +29,48 @@ fn row(
     amt: Option<(f64, &str)>,
     modifier: Option<&str>,
     section: Option<&str>,
-) -> WCostingRow {
-    WCostingRow {
+) -> WRecipeRow {
+    WRecipeRow {
         id: id.to_string(),
         kind: WRowKind::Ingredient,
         target_id: id.to_string(),
         name: name.to_string(),
         amounts: amt.map(|(v, u)| amount(v, u)).into_iter().collect(),
         modifier: modifier.map(String::from),
-        raw_line: None,
         section_name: section.map(String::from),
         ..Default::default()
     }
 }
 
-fn sub_recipe_row(sub_id: &str, amt: (f64, &str)) -> WCostingRow {
-    WCostingRow {
-        id: format!("link-{sub_id}"),
-        kind: WRowKind::Recipe,
-        target_id: sub_id.to_string(),
+fn sub_recipe_row(sub_id: &str, amt: (f64, &str)) -> WRecipeRow {
+    WRecipeRow {
         name: "sub-recipe".to_string(),
-        amounts: vec![amount(amt.0, amt.1)],
-        modifier: None,
-        raw_line: None,
-        section_name: None,
-        ..Default::default()
+        ..sub_line(&format!("link-{sub_id}"), sub_id, amt.0, amt.1)
     }
 }
 
 fn targets() -> Vec<WNutrientTarget> {
     // The relevant TIER1 subset, kcal last like the TS yield-mapping order
     // doesn't require — order only drives output entry order.
-    [("203", "g protein"), ("307", "mg sodium"), ("208", "kcal")]
-        .map(|(code, unit)| WNutrientTarget {
-            code: code.to_string(),
-            unit: unit.to_string(),
-        })
-        .into_iter()
-        .collect()
+    common::nutrient_targets(&[("203", "g protein"), ("307", "mg sodium"), ("208", "kcal")])
 }
 
 fn cost(
-    rows: Vec<WCostingRow>,
+    rows: Vec<WRecipeRow>,
     ingredients: Vec<WCostingIngredient>,
-    sub_recipes: Vec<WCostingRecipe>,
+    sub_recipes: Vec<WRecipe>,
 ) -> WRecipeCosting {
     cost_with(rows, ingredients, sub_recipes, false)
 }
 
 #[cfg(test)]
 fn cost_with(
-    rows: Vec<WCostingRow>,
+    rows: Vec<WRecipeRow>,
     ingredients: Vec<WCostingIngredient>,
-    sub_recipes: Vec<WCostingRecipe>,
+    sub_recipes: Vec<WRecipe>,
     explain: bool,
 ) -> WRecipeCosting {
-    let mut recipes = vec![WCostingRecipe {
-        id: "root".to_string(),
-        recipe_yield: None,
-        rows,
-        ..Default::default()
-    }];
+    let mut recipes = vec![recipe("root", None, rows)];
     recipes.extend(sub_recipes);
     let input = WCostingInput {
         root_ids: vec!["root".to_string()],
@@ -166,10 +87,7 @@ fn cost_with(
 }
 
 fn nutrient(r: &WRecipeCosting, code: &str) -> f64 {
-    r.nutrients
-        .iter()
-        .find(|n| n.code == code)
-        .map_or_default(|n| n.value)
+    common::nutrient(&r.nutrients, code)
 }
 
 #[cfg(test)]
@@ -235,11 +153,11 @@ fn oil() -> WCostingIngredient {
     )
 }
 
-fn flour_cup() -> WCostingRow {
+fn flour_cup() -> WRecipeRow {
     row("flour", "flour", Some((1.0, "cup")), None, None)
 }
 
-fn frying_oil() -> WCostingRow {
+fn frying_oil() -> WRecipeRow {
     row("oil", "neutral oil", None, Some("for frying"), None)
 }
 
@@ -374,12 +292,11 @@ fn rolls_sub_recipe_totals_into_parent_scaled_by_yield() {
     );
     // Sub-recipe "tomato sauce" yields 4 cups; uses 4 cups of tomato.
     // Its totals: $4, 400 g, 40 g protein, 200 kcal.
-    let sauce = WCostingRecipe {
-        id: "sauce".to_string(),
-        recipe_yield: Some(amount(4.0, "cup")),
-        rows: vec![row("tomato", "tomato", Some((4.0, "cup")), None, None)],
-        ..Default::default()
-    };
+    let sauce = recipe(
+        "sauce",
+        Some(amount(4.0, "cup")),
+        vec![row("tomato", "tomato", Some((4.0, "cup")), None, None)],
+    );
 
     // Parent: 1 scoop pasta + 2 cups of the 4-cup sauce (= half).
     let r = cost(
@@ -410,12 +327,11 @@ fn partial_sub_recipe_totals_still_contribute_but_mark_parent_missing() {
             mapping((100.0, "g"), (50.0, "kcal")),
         ],
     );
-    let sauce = WCostingRecipe {
-        id: "sauce".to_string(),
-        recipe_yield: Some(amount(4.0, "cup")),
-        rows: vec![row("tomato", "tomato", Some((4.0, "cup")), None, None)],
-        ..Default::default()
-    };
+    let sauce = recipe(
+        "sauce",
+        Some(amount(4.0, "cup")),
+        vec![row("tomato", "tomato", Some((4.0, "cup")), None, None)],
+    );
 
     let r = cost(
         vec![sub_recipe_row("sauce", (2.0, "cup"))],
@@ -443,18 +359,16 @@ fn partial_sub_recipe_missing_flags_propagate_through_nested_recipes() {
             mapping((100.0, "g"), (50.0, "kcal")),
         ],
     );
-    let sauce = WCostingRecipe {
-        id: "sauce".to_string(),
-        recipe_yield: Some(amount(4.0, "cup")),
-        rows: vec![row("tomato", "tomato", Some((4.0, "cup")), None, None)],
-        ..Default::default()
-    };
-    let composed = WCostingRecipe {
-        id: "composed".to_string(),
-        recipe_yield: Some(amount(1.0, "batch")),
-        rows: vec![sub_recipe_row("sauce", (2.0, "cup"))],
-        ..Default::default()
-    };
+    let sauce = recipe(
+        "sauce",
+        Some(amount(4.0, "cup")),
+        vec![row("tomato", "tomato", Some((4.0, "cup")), None, None)],
+    );
+    let composed = recipe(
+        "composed",
+        Some(amount(1.0, "batch")),
+        vec![sub_recipe_row("sauce", (2.0, "cup"))],
+    );
 
     let r = cost(
         vec![sub_recipe_row("composed", (1.0, "batch"))],
@@ -484,12 +398,11 @@ fn diamond_sub_recipe_dependencies_resolve_consistently() {
             mapping((1.0, "cup"), (1.0, "dollar")),
         ],
     );
-    let sauce = WCostingRecipe {
-        id: "sauce".to_string(),
-        recipe_yield: Some(amount(4.0, "cup")),
-        rows: vec![row("tomato", "tomato", Some((4.0, "cup")), None, None)],
-        ..Default::default()
-    };
+    let sauce = recipe(
+        "sauce",
+        Some(amount(4.0, "cup")),
+        vec![row("tomato", "tomato", Some((4.0, "cup")), None, None)],
+    );
     let mut second = sub_recipe_row("sauce", (2.0, "cup"));
     second.id = "link-sauce-2".to_string();
 
@@ -508,21 +421,19 @@ fn diamond_sub_recipe_dependencies_resolve_consistently() {
 #[test]
 fn guards_against_cycles_without_hanging() {
     // A uses B, B uses A. A's known ingredient must be counted only once.
-    let recipe_a = WCostingRecipe {
-        id: "recA".to_string(),
-        recipe_yield: Some(amount(1.0, "batch")),
-        rows: vec![
+    let recipe_a = recipe(
+        "recA",
+        Some(amount(1.0, "batch")),
+        vec![
             row("known", "known ingredient", Some((100.0, "g")), None, None),
             sub_recipe_row("recB", (1.0, "batch")),
         ],
-        ..Default::default()
-    };
-    let recipe_b = WCostingRecipe {
-        id: "recB".to_string(),
-        recipe_yield: Some(amount(1.0, "batch")),
-        rows: vec![sub_recipe_row("recA", (1.0, "batch"))],
-        ..Default::default()
-    };
+    );
+    let recipe_b = recipe(
+        "recB",
+        Some(amount(1.0, "batch")),
+        vec![sub_recipe_row("recA", (1.0, "batch"))],
+    );
     let input = WCostingInput {
         root_ids: vec!["recA".to_string()],
         recipes: vec![recipe_a, recipe_b],
@@ -565,30 +476,27 @@ fn sub_recipe_referenced_both_inside_and_outside_a_cycle() {
         ],
     );
     // S "sauce": yields 4 cup; 4 cup tomato → $4 / 400 g. 2 cup of it = $2 / 200 g.
-    let sauce = WCostingRecipe {
-        id: "S".to_string(),
-        recipe_yield: Some(amount(4.0, "cup")),
-        rows: vec![row("tomato", "tomato", Some((4.0, "cup")), None, None)],
-        ..Default::default()
-    };
+    let sauce = recipe(
+        "S",
+        Some(amount(4.0, "cup")),
+        vec![row("tomato", "tomato", Some((4.0, "cup")), None, None)],
+    );
     // U "u": yields 1 batch; references T (closes the cycle → guarded → missing)
     // and S (2 cup → $2 / 200 g). So U = $2 / 200 g.
-    let u = WCostingRecipe {
-        id: "U".to_string(),
-        recipe_yield: Some(amount(1.0, "batch")),
-        rows: vec![
+    let u = recipe(
+        "U",
+        Some(amount(1.0, "batch")),
+        vec![
             sub_recipe_row("T", (1.0, "batch")),
             sub_recipe_row("S", (2.0, "cup")),
         ],
-        ..Default::default()
-    };
+    );
     // T "t": yields 1 batch; references U (1 batch → full U = $2 / 200 g).
-    let t = WCostingRecipe {
-        id: "T".to_string(),
-        recipe_yield: Some(amount(1.0, "batch")),
-        rows: vec![sub_recipe_row("U", (1.0, "batch"))],
-        ..Default::default()
-    };
+    let t = recipe(
+        "T",
+        Some(amount(1.0, "batch")),
+        vec![sub_recipe_row("U", (1.0, "batch"))],
+    );
 
     // root: direct S row FIRST (fills the clean cache), then the cyclic T branch
     // (reaches S again via U, as a cache hit).
@@ -628,12 +536,11 @@ fn empty_recipe_costs_to_zero() {
 
 #[test]
 fn flags_yield_less_sub_recipe_as_missing() {
-    let sauce = WCostingRecipe {
-        id: "sauce".to_string(),
-        recipe_yield: None,
-        rows: vec![row("tomato", "tomato", Some((1.0, "cup")), None, None)],
-        ..Default::default()
-    };
+    let sauce = recipe(
+        "sauce",
+        None,
+        vec![row("tomato", "tomato", Some((1.0, "cup")), None, None)],
+    );
     let r = cost(
         vec![sub_recipe_row("sauce", (2.0, "cup"))],
         vec![],
@@ -711,16 +618,9 @@ fn prefers_stated_weight_over_volume_sharing_one_basis() {
     // mapping (no oz mapping). The canonical amount is the ounce: weight resolves
     // via the mass identity to 241 g (not 2×100 = 200 g from the cup density),
     // and calories ride that same 241 g basis — not a mix.
-    let flour_row = WCostingRow {
-        id: "flour".to_string(),
-        kind: WRowKind::Ingredient,
-        target_id: "flour".to_string(),
-        name: "flour".to_string(),
+    let flour_row = WRecipeRow {
         amounts: vec![amount(2.0, "cup"), amount(8.5, "oz")],
-        modifier: None,
-        raw_line: None,
-        section_name: None,
-        ..Default::default()
+        ..flour_cup()
     };
     let flour = ingredient(
         "flour",
@@ -841,13 +741,16 @@ fn seasoning_salt_to_taste_one_percent_of_basis() {
 /// it — a focaccia costed 95¢.
 #[test]
 fn scalar_priced_product_costs_a_fraction_of_a_package() {
-    let bread_flour = priced_ingredient(
+    let bread_flour = multi_product(
         "bread-flour",
-        8.0,
-        vec![
-            mapping((1.0, "each"), (5.0, "lb")),
-            mapping((1.0, "cup"), (120.0, "g")),
-        ],
+        vec![product(
+            "prod-bread-flour",
+            Some(8.0),
+            vec![
+                mapping((1.0, "each"), (5.0, "lb")),
+                mapping((1.0, "cup"), (120.0, "g")),
+            ],
+        )],
     );
     let r = cost(
         vec![row(
@@ -870,7 +773,14 @@ fn scalar_priced_product_costs_a_fraction_of_a_package() {
 /// fractions without disturbing the integral case.
 #[test]
 fn scalar_priced_product_still_costs_whole_packages_exactly() {
-    let bags = priced_ingredient("bags", 8.0, vec![mapping((1.0, "each"), (5.0, "lb"))]);
+    let bags = multi_product(
+        "bags",
+        vec![product(
+            "prod-bags",
+            Some(8.0),
+            vec![mapping((1.0, "each"), (5.0, "lb"))],
+        )],
+    );
     let r = cost(
         vec![row("bags", "bags", Some((2.0, "each")), None, None)],
         vec![bags],
@@ -884,39 +794,29 @@ fn scalar_priced_product_still_costs_whole_packages_exactly() {
 /// a real per-ml edge. Selecting the scalar unconditionally ignored the latter.
 #[test]
 fn stored_money_edge_wins_when_cheaper_than_the_scalar_price() {
-    let olive_oil = WCostingIngredient {
-        nutrient_opt_out_codes: vec![],
-        derived_from: None,
-        id: "olive-oil".to_string(),
-        products: vec![
+    let olive_oil = multi_product(
+        "olive-oil",
+        vec![
             // 750 ml bottle @ $15.29 → $0.0204/ml
-            WProductInput {
-                name: None,
-                package_form: None,
-                formulation_id: None,
-                id: "prod-bottle".to_string(),
-                price: Some(15.29),
-                unit_mappings: vec![
+            product(
+                "prod-bottle",
+                Some(15.29),
+                vec![
                     mapping((1.0, "each"), (750.0, "ml")),
                     mapping((1.0, "ml"), (0.92, "g")),
                 ],
-                food: None,
-            },
+            ),
             // 499.79 ml @ $7.79 → $0.0156/ml, the cheaper per-ml price
-            WProductInput {
-                name: None,
-                package_form: None,
-                formulation_id: None,
-                id: "prod-per-ml".to_string(),
-                price: None,
-                unit_mappings: vec![
+            product(
+                "prod-per-ml",
+                None,
+                vec![
                     mapping((499.79, "ml"), (7.79, "dollar")),
                     mapping((1.0, "ml"), (0.92, "g")),
                 ],
-                food: None,
-            },
+            ),
         ],
-    };
+    );
     let r = cost_with(
         vec![row("olive-oil", "olive oil", Some((30.0, "g")), None, None)],
         vec![olive_oil],
@@ -936,23 +836,17 @@ fn stored_money_edge_wins_when_cheaper_than_the_scalar_price() {
 fn scalar_price_wins_when_cheaper_than_the_stored_money_edge() {
     // One product, both routes: $1/bag of 1000 g, and a stored edge at ten times
     // that. The bag works out to $0.10 for 100 g, the edge to $1.00.
-    let both = WCostingIngredient {
-        nutrient_opt_out_codes: vec![],
-        derived_from: None,
-        id: "both".to_string(),
-        products: vec![WProductInput {
-            name: None,
-            package_form: None,
-            formulation_id: None,
-            id: "prod-both".to_string(),
-            price: Some(1.0),
-            unit_mappings: vec![
+    let both = multi_product(
+        "both",
+        vec![product(
+            "prod-both",
+            Some(1.0),
+            vec![
                 mapping((1.0, "each"), (1000.0, "g")),
                 mapping((100.0, "g"), (1.0, "dollar")),
             ],
-            food: None,
-        }],
-    };
+        )],
+    );
     let r = cost_with(
         vec![row("both", "both", Some((100.0, "g")), None, None)],
         vec![both],
@@ -1006,29 +900,6 @@ fn explain_uses_the_reachable_fallback_amount() {
     assert_close(cents / 100.0, 6.0, 1e-9, "fallback explained price");
 }
 
-/// A product with a scalar price and its own package edges (`unit_mappings`),
-/// the shape every priced grocery product has.
-fn packaged(id: &str, price: Option<f64>, mappings: Vec<WUnitMapping>) -> WProductInput {
-    WProductInput {
-        name: None,
-        package_form: None,
-        formulation_id: None,
-        id: id.to_string(),
-        price,
-        unit_mappings: mappings,
-        food: None,
-    }
-}
-
-fn multi_product(id: &str, products: Vec<WProductInput>) -> WCostingIngredient {
-    WCostingIngredient {
-        nutrient_opt_out_codes: vec![],
-        derived_from: None,
-        id: id.to_string(),
-        products,
-    }
-}
-
 /// `each` is a different package on every product, and every `1 each = <size>`
 /// normalizes onto the one `whole ↔ g` edge, which the graph keeps last-wins.
 /// Resolving `each` on the merged graph and multiplying by a different
@@ -1039,9 +910,9 @@ fn multi_product(id: &str, products: Vec<WProductInput>) -> WCostingIngredient {
 /// product was listed last (36/226 × $1 = $0.16 one way, $2.57 the other).
 #[test]
 fn each_resolves_through_the_priced_products_own_package() {
-    let pack = || packaged("pack", Some(1.0), vec![mapping((1.0, "each"), (14.0, "g"))]);
+    let pack = || product("pack", Some(1.0), vec![mapping((1.0, "each"), (14.0, "g"))]);
     let bag = || {
-        packaged(
+        product(
             "bag",
             Some(3.59),
             vec![mapping((1.0, "each"), (226.0, "g"))],
@@ -1065,7 +936,7 @@ fn each_resolves_through_the_priced_products_own_package() {
 #[test]
 fn physical_routes_stay_inside_one_product_and_span_package_sizes() {
     let cup_pack = || {
-        packaged(
+        product(
             "cup-pack",
             Some(2.0),
             vec![
@@ -1075,14 +946,14 @@ fn physical_routes_stay_inside_one_product_and_span_package_sizes() {
         )
     };
     let large_pack = || {
-        packaged(
+        product(
             "large-pack",
             None,
             vec![mapping((1.0, "each"), (200.0, "g"))],
         )
     };
     let nutrition = || {
-        packaged(
+        product(
             "nutrition",
             None,
             vec![mapping((100.0, "g"), (10.0, "g protein"))],
@@ -1124,12 +995,12 @@ fn unmapped_priced_product_does_not_borrow_a_siblings_package() {
     let pineapple = multi_product(
         "pineapple",
         vec![
-            packaged(
+            product(
                 "dried-rings",
                 None,
                 vec![mapping((1.0, "each"), (156.0, "g"))],
             ),
-            packaged("fresh-unmapped", Some(2.99), vec![]),
+            product("fresh-unmapped", Some(2.99), vec![]),
         ],
     );
     let r = cost(
@@ -1155,9 +1026,9 @@ fn unmapped_priced_product_does_not_borrow_a_siblings_package() {
 fn a_siblings_density_does_not_complete_the_price_graph() {
     let bottle = |mut own: Vec<WUnitMapping>| {
         own.push(mapping((1.0, "each"), (750.0, "ml")));
-        packaged("bottle", Some(15.29), own)
+        product("bottle", Some(15.29), own)
     };
-    let generic = || packaged("generic", None, vec![mapping((1.0, "ml"), (0.92, "g"))]);
+    let generic = || product("generic", None, vec![mapping((1.0, "ml"), (0.92, "g"))]);
     let price = |products| {
         cost(
             vec![row("oil", "olive oil", Some((30.0, "g")), None, None)],
@@ -1183,8 +1054,8 @@ fn own_package_that_cannot_reach_each_contributes_nothing() {
     let herbs = multi_product(
         "herbs",
         vec![
-            packaged("bag", Some(2.0), vec![mapping((1.0, "each"), (100.0, "g"))]),
-            packaged(
+            product("bag", Some(2.0), vec![mapping((1.0, "each"), (100.0, "g"))]),
+            product(
                 "bunch",
                 Some(1.0),
                 vec![mapping((1.0, "each"), (1.0, "bunch"))],
@@ -1703,18 +1574,8 @@ fn unknown_root_id_is_an_error() {
 
 #[test]
 fn multiple_roots_return_in_order() {
-    let a = WCostingRecipe {
-        id: "a".to_string(),
-        recipe_yield: None,
-        rows: vec![flour_cup()],
-        ..Default::default()
-    };
-    let b = WCostingRecipe {
-        id: "b".to_string(),
-        recipe_yield: None,
-        rows: vec![],
-        ..Default::default()
-    };
+    let a = recipe("a", None, vec![flour_cup()]);
+    let b = recipe("b", None, vec![]);
     let input = WCostingInput {
         root_ids: vec!["b".to_string(), "a".to_string()],
         recipes: vec![a, b],
@@ -1740,17 +1601,10 @@ fn ranged_amount(lower: f64, upper: f64, unit: &str) -> WAmount {
     }
 }
 
-fn ranged_row(id: &str, name: &str, lower: f64, upper: f64, unit: &str) -> WCostingRow {
-    WCostingRow {
-        id: id.to_string(),
-        kind: WRowKind::Ingredient,
-        target_id: id.to_string(),
-        name: name.to_string(),
+fn ranged_row(id: &str, name: &str, lower: f64, upper: f64, unit: &str) -> WRecipeRow {
+    WRecipeRow {
         amounts: vec![ranged_amount(lower, upper, unit)],
-        modifier: None,
-        raw_line: None,
-        section_name: None,
-        ..Default::default()
+        ..row(id, name, None, None, None)
     }
 }
 
@@ -1821,15 +1675,14 @@ fn partial_sub_recipe_nutrient_coverage_propagates_to_parent() {
             mapping((100.0, "g"), (50.0, "kcal")),
         ],
     );
-    let sauce = WCostingRecipe {
-        id: "sauce".to_string(),
-        recipe_yield: Some(amount(2.0, "cup")),
-        rows: vec![
+    let sauce = recipe(
+        "sauce",
+        Some(amount(2.0, "cup")),
+        vec![
             row("complete", "complete", Some((1.0, "cup")), None, None),
             row("kcal-only", "kcal-only", Some((1.0, "cup")), None, None),
         ],
-        ..Default::default()
-    };
+    );
     let r = cost(
         vec![sub_recipe_row("sauce", (1.0, "cup"))],
         vec![complete, kcal_only],
@@ -1958,12 +1811,11 @@ fn ranged_sub_recipe_rolls_up_scaled() {
     // Sub-recipe "dough" yields 1 batch and contains flour "2–3 cup" → $2–3 per
     // batch. Parent uses 2 batches → $4–6. The range rides the yield-mapping edge
     // through the (now range-aware) unit graph.
-    let dough = WCostingRecipe {
-        id: "dough".to_string(),
-        recipe_yield: Some(amount(1.0, "batch")),
-        rows: vec![ranged_row("flour", "flour", 2.0, 3.0, "cup")],
-        ..Default::default()
-    };
+    let dough = recipe(
+        "dough",
+        Some(amount(1.0, "batch")),
+        vec![ranged_row("flour", "flour", 2.0, 3.0, "cup")],
+    );
     let r = cost(
         vec![sub_recipe_row("dough", (2.0, "batch"))],
         vec![ingredient("flour", flour_mappings())],
@@ -1992,12 +1844,11 @@ fn legitimately_zero_sub_recipe_totals_are_reported_not_missing() {
             mapping((1.0, "ml"), (1.0, "g")),
         ],
     );
-    let sub = WCostingRecipe {
-        id: "sub".to_string(),
-        recipe_yield: Some(amount(1.0, "batch")),
-        rows: vec![row("water", "water", Some((100.0, "g")), None, None)],
-        ..Default::default()
-    };
+    let sub = recipe(
+        "sub",
+        Some(amount(1.0, "batch")),
+        vec![row("water", "water", Some((100.0, "g")), None, None)],
+    );
     let r = cost(
         vec![sub_recipe_row("sub", (1.0, "batch"))],
         vec![water],
@@ -2035,12 +1886,11 @@ fn legitimately_zero_sub_recipe_totals_are_reported_not_missing() {
 fn zero_weight_sub_recipe_referenced_by_weight_is_missing_not_astronomical() {
     // Only a money edge, so the sub-recipe's weight total stays 0.
     let priced_only = ingredient("po", vec![mapping((1.0, "cup"), (2.0, "dollar"))]);
-    let sub = WCostingRecipe {
-        id: "sub".to_string(),
-        recipe_yield: Some(amount(1.0, "batch")),
-        rows: vec![row("po", "priced only", Some((1.0, "cup")), None, None)],
-        ..Default::default()
-    };
+    let sub = recipe(
+        "sub",
+        Some(amount(1.0, "batch")),
+        vec![row("po", "priced only", Some((1.0, "cup")), None, None)],
+    );
     let mut link = sub_recipe_row("sub", (200.0, "g"));
     link.name = "sub".to_string();
     let r = cost(vec![link], vec![priced_only], vec![sub]);
