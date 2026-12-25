@@ -77,6 +77,8 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
                             .truncationMode(.tail)
                             .accessibilityIdentifier(titleIdentifier)
                             .fixedSize(horizontal: false, vertical: true)
+                            // Initials and emoji are text too; the divider starts at the title.
+                            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
                         if Context.self != EmptyView.self {
                             context
                                 .font(RecordRowMetrics.contextFont)
