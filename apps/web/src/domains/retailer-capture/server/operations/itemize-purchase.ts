@@ -78,6 +78,7 @@ import {
   conservationRefusal,
   includedDiscount,
   isOnlyEstimated,
+  lacksOnlyPaidAmount,
   previewOnlyReasons,
   tenderClean,
   withWholePayment,
@@ -833,7 +834,7 @@ async function writeItemization(
     facts.lines,
     order.subtotal,
   );
-  checkReadingsAgree(order, read, facts, mail !== null);
+  const lacksPayment = checkReadingsAgree(order, read, facts, mail !== null);
 
   const orderSubjects = [
     ...new Set([...vendor.vendorIds, target.vendorId]),
@@ -863,6 +864,7 @@ async function writeItemization(
           [request.order, reading.order].some(({ payments }) =>
             payments.some((payment) => payment.amount === null),
           ),
+        lacksPayment,
         totalEstimated:
           (mail !== null && !printsTotal(facts, reading.order.total)) ||
           [request.order, stated].some(isOnlyEstimated),
@@ -898,7 +900,10 @@ async function writeItemization(
     ...autoSettleDecision({
       conservation: conservationRefusal(candidate),
       vendor: "resolved",
-      tenderClean: tenderClean(candidate, paidInFull),
+      // One final charge of the whole total stands for a payment not given.
+      tenderClean: candidate.payments.length
+        ? tenderClean(candidate, paidInFull)
+        : lacksOnlyPaidAmount(candidate),
       corroboratedByLedger: corroborated,
       confidence: candidate.confidence,
       warnings: candidate.warnings,

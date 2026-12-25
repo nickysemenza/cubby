@@ -57,6 +57,20 @@ export async function recordedPayments(db: Database, purchaseId: PurchaseId) {
   });
 }
 
+type Payments = Awaited<ReturnType<typeof recordedPayments>>;
+const isFinal = ({ status, paidAt }: Payments[number]) =>
+  status === "posted" || isOldObserved(status, paidAt);
+
+/** What the one final charge among these payments came to, unless it also paid
+ * for other purchases. */
+const soleChargeOf = ([payment, ...more]: Payments) =>
+  payment &&
+  !more.length &&
+  isFinal(payment) &&
+  payment.amountMinor === payment.chargeMinor
+    ? payment.amountMinor
+    : null;
+
 /** Whether another member alone uses the card of one of these payments. The
  * card may be shared, or its holder unknown. */
 export async function onAnothersCard(
@@ -106,7 +120,8 @@ export async function onAnothersCard(
  *
  * What the page leaves out, the recorded payment must supply on its own: the
  * whole total for a payment printed without its amount or a total labelled
- * estimated or left out, which only a final charge settles, and for a date
+ * estimated or left out, which only a final charge settles, one final charge of
+ * the whole total for a payment that a reading does not give, and for a date
  * printed without its year also a day near it on that very card. For a mail,
  * itself of about that day, the card may stay unprinted. Where the
  * page alone shows whose login it is, `proof` says if both readings give its
@@ -127,6 +142,7 @@ export async function checkRecordedPayment(
     mailedOn,
     mailLinked,
     tenderInferred,
+    lacksPayment = false,
     totalEstimated = false,
     proof,
   }: {
@@ -137,6 +153,8 @@ export async function checkRecordedPayment(
     /** Whether the member or the import tied that mail to this purchase. */
     mailLinked?: boolean | undefined;
     tenderInferred: boolean;
+    /** Whether a reading gives no payment at all. */
+    lacksPayment?: boolean;
     totalEstimated?: boolean;
     proof: { cardAgreed: boolean; ledgerPartyId: LedgerPartyId } | null;
   },
@@ -158,19 +176,17 @@ export async function checkRecordedPayment(
       "payments",
     );
   const paid = payments.reduce((sum, entry) => sum + entry.amountMinor, 0n);
-  const isFinal = payments.every(
-    ({ status, paidAt }) =>
-      status === "posted" || isOldObserved(status, paidAt),
-  );
+  const isSoleCharge = soleChargeOf(payments) === totalMinor;
+  if (lacksPayment && !isSoleCharge)
+    refuse(
+      "needs_member",
+      "A reading gives no payment, and no single final charge of the whole total stands for it.",
+      "payments",
+    );
   const paidInFull =
-    isFinal &&
+    isSoleCharge &&
     cardEndings.length === 1 &&
-    payments.length === 1 &&
-    payments.every(
-      ({ known, chargeMinor }) =>
-        paidByCard(known) && chargeMinor === totalMinor,
-    ) &&
-    paid === totalMinor;
+    payments.every(({ known }) => paidByCard(known));
   // The day a mail came says less about the order's day than a printed one.
   const window =
     orderedAt === mailedOn ? POSTING_WINDOW_DAYS : ORDER_BANK_MATCH_WINDOW_DAYS;
@@ -221,7 +237,9 @@ export async function checkRecordedPayment(
     );
   if (
     (yearInferred || tenderInferred || totalEstimated) &&
-    (!payments.length || paid !== totalMinor || (totalEstimated && !isFinal))
+    (!payments.length ||
+      paid !== totalMinor ||
+      (totalEstimated && !payments.every(isFinal)))
   )
     refuse(
       "needs_member",

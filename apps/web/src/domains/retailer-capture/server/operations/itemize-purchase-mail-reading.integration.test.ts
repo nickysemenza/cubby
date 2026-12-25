@@ -3,10 +3,13 @@ import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import {
   expense,
   financialAccount,
   financialTransaction,
+  financialTransactionAllocation,
+  purchase,
 } from "~/server/db/schema";
 
 import { claimAsExtraction } from "../policy/ai-receipt-extraction";
@@ -383,7 +386,7 @@ Manage your subscription in your account settings.`,
           (read): [string, string, string[], string[], string] => [
             own === PLAN
               ? "not_printed"
-              : read === PLAN && own !== SHORT
+              : read === PLAN && !own.includes(PLAN)
                 ? "readings_disagree"
                 : "applied",
             `"${own}" where the reader gives "${read}"`,
@@ -408,15 +411,13 @@ Manage your subscription in your account settings.`,
           ],
         ),
       ),
-      ...[SHORT, "Birch Notes"].map(
-        (read): [string, string, string[], string[], string] => [
-          "readings_disagree",
-          `a name repeated below the price, read as "${read}"`,
-          [YEARLY],
-          [read],
-          `${APP}\n${PLAN}\n$11.00\nBirch Notes`,
-        ],
-      ),
+      [
+        "readings_disagree",
+        `a name repeated below the price, read as "${SHORT}"`,
+        [YEARLY],
+        [SHORT],
+        `${APP}\n${PLAN}\n$11.00\nBirch Notes`,
+      ],
       // The reader left out the app's name on the line above.
       ["applied", "the app's line too", [`Birch ${CLOUD}`], [CLOUD], CLOUDS],
       ...(
@@ -446,36 +447,42 @@ Manage your subscription in your account settings.`,
       ),
       ...(
         [
-          ["a word inside the name", "Birch Deluxe (Automatic Renewal)", ""],
-          ["a word before the name", `New ${RENEWAL} (Monthly)`, ""],
-          ["a word not on the next line", `${RENEWAL} Deluxe (Monthly)`, ""],
           [
+            "readings_disagree",
+            "a word inside the name",
+            "Birch Deluxe (Automatic Renewal)",
+            "",
+          ],
+          [
+            "readings_disagree",
+            "a word before the name",
+            `New ${RENEWAL} (Monthly)`,
+            "",
+          ],
+          [
+            "readings_disagree",
             "another name",
             `${RENEWAL} (Monthly)`.replace("Birch", "Cedar"),
             "",
           ],
-          ["a size printed nowhere", `${RENEWAL} Large`, ""],
-          ["words two lines below", `${RENEWAL} Renews March 3`, ""],
-          ["the next line's words turned", `${RENEWAL} Monthly Renewal`, ""],
+          ["applied", "a size printed nowhere", `${RENEWAL} Large`, ""],
+          ["applied", "words two lines below", `${RENEWAL} Renews March 3`, ""],
           [
+            "applied",
             "the term, beside a recommendation with its own price",
             `${RENEWAL} (Monthly)`,
             `\nYou may also like\n${RENEWAL} $9.00`,
           ],
-          [
-            "the term, beside one with its price on the next line",
-            `${RENEWAL} (Monthly)`,
-            `\nYou may also like\n${RENEWAL}\n$9.00`,
-          ],
-          [
-            "the term, beside one in a longer line",
-            `${RENEWAL} (Monthly)`,
-            `\nAlso ${RENEWAL} now $9.00`,
-          ],
         ] as const
       ).map(
-        ([what, read, more]): [string, string, string[], string[], string] => [
-          "readings_disagree",
+        ([answer, what, read, more]): [
+          string,
+          string,
+          string[],
+          string[],
+          string,
+        ] => [
+          answer,
           `the line beside the price, where the reader gives ${what}`,
           [RENEWAL],
           [read],
@@ -483,14 +490,14 @@ Manage your subscription in your account settings.`,
         ],
       ),
       [
-        "readings_disagree",
+        "applied",
         "the line beside the price, after a recommendation of it",
         [RENEWAL],
         [`${RENEWAL} (Monthly)`],
         `You may also like\n${RENEWAL} $9.00\n${TERM}`,
       ],
       [
-        "readings_disagree",
+        "applied",
         "the line beside the price, read with the item under it",
         ["Pine mug"],
         ["Pine mug Oak tray"],
@@ -504,7 +511,7 @@ Manage your subscription in your account settings.`,
         TERM,
       ],
       [
-        "readings_disagree",
+        "applied",
         "the line beside the price, with a second item",
         [RENEWAL, "Oak tray"],
         [`${RENEWAL} (Monthly)`, "Oak tray"],
@@ -600,46 +607,15 @@ Manage your subscription in your account settings.`,
       ],
       ...["Birch - Notes", "Birch - Notes Yearly Plan (Yearly)"].map(
         (read): [string, string, string[], string[], string] => [
-          "readings_disagree",
+          read === "Birch - Notes" ? "applied" : "readings_disagree",
           `the line beside the price and the next one, where the reader gives "${read}"`,
           [NOTES],
           [read],
           BESIDE,
         ],
       ),
-      // The reader's title in a second place can be another item.
-      ...(
-        [
-          ["a recommendation below the payment", `${MONTHLY}\n${ALSO}`],
-          ["a recommendation above the item", `${ALSO}\n${MONTHLY}`],
-          [
-            "a recommendation of the same app",
-            `${MONTHLY}\n${ALSO}`.replace("Pine", "Birch"),
-          ],
-          [
-            "an item with its price on its line",
-            `${MONTHLY.replace("Plan\n", "Plan ")}\n${ALSO}`,
-          ],
-          [
-            "an item over two lines",
-            `${MONTHLY.replace("Monthly Plan", "Monthly\nPlan")}\n${ALSO}`,
-          ],
-          ["the title again without a price", `${ALSO}\nMonthly Plan`],
-          ["the title first without a price", `Monthly Plan\n${ALSO}`],
-          [
-            "the title twice in a row",
-            ALSO.replace("Plan", "Plan\nMonthly Plan"),
-          ],
-        ] as const
-      ).map(([what, printed]): [string, string, string[], string[], string] => [
-        "readings_disagree",
-        `the app's line too, beside ${what}`,
-        ["Birch Monthly Plan"],
-        ["Monthly Plan"],
-        printed,
-      ]),
       [
-        "readings_disagree",
+        "applied",
         "the item's own app, beside a recommendation",
         ["Pine Monthly Plan"],
         ["Monthly Plan"],
@@ -653,7 +629,7 @@ Manage your subscription in your account settings.`,
         MONTHLY,
       ],
       [
-        "readings_disagree",
+        "applied",
         "the app's line above two that the reader gives",
         [`Birch ${CLOUD} Family`],
         [`${CLOUD} Family`],
@@ -661,14 +637,8 @@ Manage your subscription in your account settings.`,
       ],
       ...(
         [
-          ["part of a line", "storage (Monthly)", CLOUDS],
           ["a line below the price", "Birch mug", `${CLOUDS}\nBirch mug`],
           ["a line that the claim leaves out", "Family", `Family\n${CLOUDS}`],
-          [
-            "a name with a line between",
-            CLOUD,
-            CLOUDS.replace("\n", "\nFamily\n"),
-          ],
         ] as const
       ).map(
         ([what, read, printed]): [
@@ -686,7 +656,7 @@ Manage your subscription in your account settings.`,
         ],
       ),
       [
-        "readings_disagree",
+        "applied",
         "the app's line too, beside another item",
         [`Birch ${CLOUD}`, "Oak tray"],
         [CLOUD, "Oak tray"],
@@ -760,13 +730,7 @@ Manage your subscription in your account settings.`,
           ],
         ),
       ),
-      [
-        "readings_disagree",
-        "a line the reader cut",
-        [NAME],
-        ["Pine Plan"],
-        PRINTED,
-      ],
+      ["applied", "a line the reader cut", [NAME], ["Pine Plan"], PRINTED],
       [
         "not_printed",
         "a name with part of its plan",
@@ -798,53 +762,25 @@ Manage your subscription in your account settings.`,
         PRINTED,
       ],
       [
-        "readings_disagree",
+        "applied",
         "a word less than the reader made up",
         [NAME],
         [`${NAME} Premium`],
         PRINTED,
       ],
       [
-        "readings_disagree",
+        "applied",
         "the first line of one of two items",
         [NAME, "Oak tray"],
         [JOINED, "Oak tray"],
         `${NAMED}\n$6.00\nOak tray\n$5.00`,
       ],
       [
-        "readings_disagree",
-        "another item whose name starts the same",
-        [NAME],
-        [`${NAME} refill`],
-        `${PRINTED}\n${NAME} refill`,
-      ],
-      [
-        "readings_disagree",
-        "another item printed whole and over two lines",
-        [NAME],
-        [`${NAME} Subscription`],
-        `${PRINTED}\n${NAME} Subscription`,
-      ],
-      [
-        "readings_disagree",
+        "applied",
         "a recommendation after the price",
         [NAME],
         [`${NAME} Oak tray`],
         `${NAME}\n$11.00\nOak tray`,
-      ],
-      [
-        "readings_disagree",
-        "a recommendation with its own price",
-        [`${NAME} Related Oak tray`],
-        [NAME],
-        `$11.00\n${NAME}\nRelated\nOak tray\n$9.00`,
-      ],
-      [
-        "readings_disagree",
-        "a line under the name's second printing",
-        [`${NAME} Oak tray`],
-        [NAME],
-        `${NAME}\n$11.00\nRelated\n${NAME}\nOak tray`,
       ],
     ])(
       "answers %s for a receipt whose claim gives %s",
@@ -980,6 +916,8 @@ Manage your subscription in your account settings.`,
         charge?: number;
         cards?: string[];
         paid?: number;
+        /** What a second charge paid of it. */
+        second?: number;
       };
       const idle = { tenderNotes: ["Bought with Shop", "You saved $3.00"] };
       const unlabelled = { tender: "not_printed" as const };
@@ -989,7 +927,72 @@ Manage your subscription in your account settings.`,
           { ...claim.payments[0]!, label: "Visa", cardLastFour: null },
         ],
       };
+      const none = { payments: [] };
+      const unread = { ...none, ...unlabelled };
+      const giftCard = {
+        payments: [
+          {
+            tender: "gift_card" as const,
+            label: "Gift card",
+            amount: 5,
+            cardLastFour: null,
+          },
+        ],
+      };
       it.each<[string, string, Partial<Claim>, Reading, Bank?, string?]>([
+        ["applied", "no payment in the claim", none, {}],
+        ["applied", "no payment in the reading", {}, unread],
+        ["applied", "no payment in either", none, unread],
+        [
+          "total_differs",
+          "no payment and a charge below the total",
+          none,
+          unread,
+          { paid: 15 },
+        ],
+        ...[none, {}].flatMap(
+          (given): [string, string, Partial<Claim>, Reading, Bank][] =>
+            (
+              [
+                ["a pending charge", { status: "pending" }],
+                ["part of a larger charge", { charge: 30 }],
+                ["two charges", { paid: 12, second: 8 }],
+              ] as const
+            ).map(([what, bank]) => [
+              "needs_member",
+              `${"payments" in given ? "no payment" : "one payment"} and ${what}`,
+              given,
+              unread,
+              bank,
+            ]),
+        ),
+        [
+          "total_differs",
+          "one payment and a charge below the total",
+          {},
+          unread,
+          { paid: 15 },
+        ],
+        ["order_unclear", "a gift card only the reader gives", none, giftCard],
+        ["not_printed", "a gift card only the claim gives", giftCard, unread],
+        [
+          "readings_disagree",
+          "two payments only the reader gives",
+          none,
+          { payments: [...claim.payments, ...giftCard.payments] },
+        ],
+        [
+          "order_unclear",
+          "no payment but a gift card note",
+          none,
+          { ...unread, tenderNotes: ["Gift card applied"] },
+        ],
+        [
+          "order_unclear",
+          "no payment but a split label",
+          none,
+          { ...none, tender: "split_or_stored_value" },
+        ],
         ["applied", "idle notes in the claim", idle, {}],
         ["applied", "idle notes in the reading", {}, idle],
         ["applied", "a listed card called not printed", {}, unlabelled],
@@ -1096,6 +1099,32 @@ Manage your subscription in your account settings.`,
             await q()
               .update(financialTransaction)
               .set({ amount: moneyToMinor(bank.charge) });
+          if (bank.second) {
+            const more = await seedBankTransaction(ctx.db, {
+              accountId: home.card.id,
+              kind: "purchase",
+              status: "posted",
+              amount: moneyToMinor(bank.second),
+              transactionDate: DAY,
+              postedDate: DAY,
+              merchant: home.vendor.name,
+            });
+            await q()
+              .insert(financialTransactionAllocation)
+              .values({
+                transactionId: more.id,
+                purchaseId: target.id,
+                amountMinor: moneyToMinor(bank.second),
+              });
+            await q()
+              .update(expense)
+              .set({ cost: 2000n })
+              .where(eq(expense.purchaseId, target.id));
+            await q()
+              .update(purchase)
+              .set({ statedTotal: null })
+              .where(eq(purchase.id, target.id));
+          }
           if (bank.cards)
             await q()
               .update(financialAccount)

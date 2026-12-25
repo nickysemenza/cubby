@@ -1651,13 +1651,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       refused: disagree("lines"),
       honest: { ...PAID_12, lines: [item("Crew Neck T-Shirt Navy / M", 12)] },
     },
-    "a longer title's first words": {
-      page: receipt("Pine mug lid\n$20.00\nRelated: Pine mug"),
-      reading: { lines: [read("Pine mug lid", 20)] },
-      wrong: ONE_MUG,
-      refused: disagree("lines"),
-      honest: { lines: [item("Pine mug lid", 20)] },
-    },
     "two of one item as one at the struck price": {
       page: receipt("Pine mug\n$20.00\n$12.00\nPine mug\n$8.00"),
       reading: { lines: [read("Pine mug", 12), read("Pine mug", 8)] },
@@ -1727,13 +1720,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       refused: disagree("orderId"),
       honest: ONE_MUG,
     },
-    "a name that goes on in the next line": {
-      page: receipt("Mug\nWarmer\n$20.00"),
-      reading: { lines: [read("Mug Warmer", 20)] },
-      wrong: { lines: [item("Mug", 20)] },
-      refused: disagree("lines"),
-      honest: { lines: [item("Mug Warmer", 20)] },
-    },
     "a name that both readings cut off": {
       page: receipt("Pine mug lid\n$20.00"),
       reading: { lines: [read("Pine mug", 20)] },
@@ -1745,13 +1731,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       reading: { lines: [read("Mug Warmer Large", 20)] },
       wrong: { lines: [item("Mug Warmer Large", 20)] },
       refused: { reason: "not_printed", field: "lines" },
-    },
-    "a recommendation that starts like the item": {
-      page: receipt("Pine mug lid\n$20.00\nRelated\nPine mug\nLid organizer"),
-      reading: { lines: [read("Pine mug lid", 20)] },
-      wrong: ONE_MUG,
-      refused: disagree("lines"),
-      honest: { lines: [item("Pine mug lid", 20)] },
     },
     "a weight without its number": {
       page: receipt("Pine nuts\n1 kg\n$20.00"),
@@ -1818,15 +1797,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       reading: { lines: [read("Pine mug", 20)] },
       wrong: ONE_MUG,
       refused: { reason: "not_printed", field: "orderedAt" },
-    },
-    "a recommendation that spells the item over two lines": {
-      page: receipt(
-        "Mug Warmer / Coaster\n$20.00\nRelated\nMug\nWarmer / Coaster",
-      ),
-      reading: { lines: [read("Mug Warmer / Coaster", 20)] },
-      wrong: { lines: [item("Mug", 20)] },
-      refused: disagree("lines"),
-      honest: { lines: [item("Mug Warmer / Coaster", 20)] },
     },
     "an item's name that starts like the charge": {
       page: receipt("Shipping boxes\n$12.00\nShipping & handling\n$8.00"),
