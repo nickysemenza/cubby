@@ -459,7 +459,9 @@ const pickSimulator = (name: string | undefined) => {
   const inventory = JSON.parse(
     capture("xcrun", ["simctl", "list", "devices", "available", "-j"]),
   ) as SimulatorInventory;
-  const simulator = selectIOSSimulator(inventory, name);
+  const simulator = selectIOSSimulator(inventory, name, {
+    allowAnyPreferredPhone: true,
+  });
   if (!simulator)
     throw new Error(
       `no iPhone 17 simulator${name ? ` named '${name}'` : ""}; create one with \`xcrun simctl create\``,
