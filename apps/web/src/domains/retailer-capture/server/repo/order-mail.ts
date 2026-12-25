@@ -28,6 +28,7 @@ import {
   sql,
 } from "drizzle-orm";
 
+import { emailPurchaseAssociationsSql } from "~/domains/email/server/repo/email-sql";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import { isOldObserved } from "~/domains/financial-transaction/server/policy/settlement-window";
 import {
@@ -72,6 +73,11 @@ import { printsAmount, printsName, refuse } from "../policy/printed-order";
 import { isUnattended } from "../policy/unattended-repair";
 import type { CaptureMember } from "./grants";
 import { memberOwnsPurchase } from "./purchase-scope";
+import {
+  onAnothersCard,
+  recordedPayments,
+  soleCharge,
+} from "./recorded-payments";
 import {
   freeReceipt,
   mailReceivedOn,
@@ -441,6 +447,44 @@ async function checkPlatformReceipt(
     );
 }
 
+/** What else a mail needs when no member asked for the Run, or when nothing but
+ * mail says whose purchase this is. */
+async function checkUnasked(
+  tx: Database,
+  { loaded, target }: Scope,
+  { emailId }: StoreMail,
+  total: number,
+) {
+  const { ledgerPartyId } = loaded.member;
+  const unasked = isUnattended(loaded.run);
+  if (
+    unasked
+      ? (await soleCharge(tx, target.id, ledgerPartyId))?.amountMinor !==
+        moneyToMinor(total)
+      : !(target.purchaserOverrideId ?? target.vendorAccountId) &&
+        (await onAnothersCard(
+          tx,
+          await recordedPayments(tx, target.id),
+          ledgerPartyId,
+        ))
+  )
+    refuse(
+      "needs_member",
+      "Another member alone uses the card that paid, or no single final charge paid this whole order.",
+      "payments",
+    );
+  const others = sql`SELECT held."purchaseId" FROM "Email", LATERAL (${emailPurchaseAssociationsSql(false, "ignore")}) held
+    WHERE "Email".id = ${emailId} AND held."purchaseId" <> ${target.id}`;
+  const { rows } = await repositoryQueries(tx).execute<{ purchaseId: string }>(
+    others,
+  );
+  if (unasked && rows.length)
+    refuse(
+      "several_matches",
+      "This mail is linked to another purchase too, so a member must choose.",
+    );
+}
+
 /** Read the mails a request needs. Runs outside every transaction and lock. */
 export async function loadOrderMails(
   enter: <T>(work: (tx: Database, scope: Scope) => Promise<T>) => Promise<T>,
@@ -698,6 +742,7 @@ export async function citedOrderMail(
     );
   if (isPlatform)
     await checkPlatformReceipt(tx, scope, mail, page, order.total, store);
+  await checkUnasked(tx, scope, mail, order.total);
   return {
     page,
     receivedOn,

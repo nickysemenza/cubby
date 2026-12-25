@@ -44,7 +44,7 @@ import {
   captureCatalogPolicySql,
   conflictingPackageSizes,
 } from "./product-link-policy";
-import { memberOwnsPurchase } from "./purchase-scope";
+import { memberOwnsPurchase, ownedByReceipt } from "./purchase-scope";
 import { repairReceiptSourcesSql } from "./repair-receipt";
 
 // Ownership of an order does not grant access to another member's bank
@@ -121,10 +121,10 @@ async function repairSources(
   const q = repositoryQueries(db);
   const scope = and(
     inArray(purchase.id, ids),
-    memberOwnsPurchase(member),
+    ownedByReceipt(member),
     notDeleted(purchase),
   );
-  const requested = sql`SELECT ${purchase.id} AS id FROM ${purchase} WHERE ${purchase.id}=ANY(${uuidArrayParam(ids)}) AND ${memberOwnsPurchase(member)} AND ${notDeleted(purchase)}`;
+  const requested = sql`SELECT ${purchase.id} AS id FROM ${purchase} WHERE ${purchase.id}=ANY(${uuidArrayParam(ids)}) AND ${ownedByReceipt(member)} AND ${notDeleted(purchase)}`;
   if (!ids.length)
     return () => ({
       linkedTransactions: [],
@@ -259,7 +259,7 @@ export async function repairPurchaseEvidence(
   const q = repositoryQueries(db);
   const scope = and(
     inArray(purchase.id, purchaseIds),
-    memberOwnsPurchase(member),
+    ownedByReceipt(member),
     notDeleted(purchase),
   );
   const [expenses, links, contents, sources, listings] = await Promise.all([

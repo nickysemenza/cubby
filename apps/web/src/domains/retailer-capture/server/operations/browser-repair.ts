@@ -202,6 +202,7 @@ import { repairProductSources } from "../repo/product-evidence";
 import {
   currentRepairTarget,
   memberOwnsPurchase,
+  ownedByReceipt,
   purchaseWindow,
 } from "../repo/purchase-scope";
 import { mayContinue } from "../repo/repair-admission";
@@ -800,7 +801,7 @@ export async function startPurchaseRepairRun(
       .where(
         and(
           eq(purchase.shortcode, input.purchaseShortcode),
-          memberOwnsPurchase(member),
+          ownedByReceipt(member),
           notDeleted(purchase),
         ),
       )
@@ -821,7 +822,9 @@ export async function startPurchaseRepairRun(
           .limit(1)
       : [];
 
-    const pages = await repairOrderPages(db, member, [target.id]);
+    // A Run nobody asked for opens only the page it was given, if any.
+    const known = options?.scheduled ? [] : [target.id];
+    const pages = await repairOrderPages(db, member, known);
     const saved = parseVerifiedBrowserUrl(pages.get(target.id));
     const initialParsed = parseVerifiedBrowserUrl(input.url) ?? saved;
 
@@ -832,7 +835,7 @@ export async function startPurchaseRepairRun(
     ]);
 
     const hint =
-      !initialParsed && target.orderId && allowedOrigins.length
+      !initialParsed && !options?.scheduled && target.orderId
         ? await receiptStart(db, member, target.id, async (link) => {
             if (!isOriginAllowedForRun(link.hostname, allowedOrigins))
               return null;
@@ -1977,7 +1980,7 @@ async function loadOrderContext(
         "id" in target
           ? eq(purchase.id, target.id)
           : eq(purchase.shortcode, target.shortcode),
-        memberOwnsPurchase(member),
+        "id" in target ? ownedByReceipt(member) : memberOwnsPurchase(member),
         notDeleted(purchase),
       ),
     )
@@ -4077,7 +4080,7 @@ export async function startBrowserInvestigateFromGrant(
 
 export async function resolveGrantParty(
   db: Database,
-  grant: ActiveGrant,
+  grant: Pick<ActiveGrant, "member">,
 ): Promise<CurrentParty> {
   const [partyRow] = await repositoryQueries(db)
     .select({

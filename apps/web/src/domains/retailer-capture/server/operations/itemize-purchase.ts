@@ -589,11 +589,12 @@ const lockTarget = (
   tx: Database,
   actor: ActorContext,
   dispatch: RepairDispatch,
-  { purchaseShortcode }: ItemizePurchaseRequest,
+  { purchaseShortcode, emailShortcode }: ItemizePurchaseRequest,
 ) =>
   lockRepairTarget(tx, actor, dispatch, purchaseShortcode, {
     capability: "itemize_purchase",
     verb: "itemized",
+    byReceipt: !!emailShortcode,
   });
 
 /** Whether the order on the page is the one its store confirmed to the member by
@@ -653,7 +654,12 @@ async function checkRequest(
     refuse("stopped", "A member has stopped itemizing purchases from pages.");
 
   // A search found this number in the browser, whose login no mail proves.
-  if (!pageRef && !target.orderId && isUnattended(scope.loaded.run))
+  if (
+    !pageRef &&
+    !target.orderId &&
+    isUnattended(scope.loaded.run) &&
+    scope.loaded.input.targetGrantId
+  )
     refuse(
       "needs_member",
       "Cubby found this order by itself, so only the order's own page can prove it.",

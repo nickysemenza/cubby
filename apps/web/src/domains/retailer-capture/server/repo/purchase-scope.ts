@@ -1,6 +1,7 @@
 import type { AccountReconciliationRequest } from "@cubby/schemas/browser-repair";
 import { and, sql, type SQL } from "drizzle-orm";
 
+import { purchaseMailPartiesSql } from "~/domains/email/server/repo/email-sql";
 import { normalizedOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
@@ -33,6 +34,19 @@ export function memberOwnsPurchase(
         AND ${notDeleted("owner")})))`;
 }
 
+/**
+ * Whether a repair from a receipt may take this Purchase as the member's: also
+ * when nothing says whose it is and every mail linked to it came to the
+ * member's own mailboxes. Only the start, the reads, the write and the undo
+ * of such a repair use this. The write checks whose card paid, others do not.
+ */
+export const ownedByReceipt = (
+  member: CaptureMember | { ledgerPartyId: SQL },
+): SQL => sql`(${memberOwnsPurchase(member)}
+    OR (${purchase.purchaserOverrideId} IS NULL AND ${purchase.vendorAccountId} IS NULL
+      AND ARRAY[${member.ledgerPartyId}]::uuid[] = (SELECT array_agg(mail."ledgerPartyId")
+        FROM (${purchaseMailPartiesSql(sql`SELECT ${outer(purchase.id)} AS id, ${outer(purchase.deletedAt)} AS "deletedAt"`)}) mail)))`;
+
 /** `normalizeOrderKey` of the Purchase; compare it only with keys from that. */
 export const purchaseOrderKey = normalizedOrderIdSql(purchase.orderId);
 
@@ -62,6 +76,6 @@ export function currentRepairTarget() {
    ELSE EXISTS (
      SELECT FROM ${purchase} WHERE ${purchase.shortcode}=${input}->>'purchaseShortcode'
        AND ${purchase.id}::text=${input}->>'purchaseId' AND ${notDeleted("Purchase")}
-       AND ${memberOwnsPurchase({ ledgerPartyId })})
+       AND ${ownedByReceipt({ ledgerPartyId })})
  END`;
 }

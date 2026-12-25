@@ -33,6 +33,8 @@ const fillsOf = (kind: "set" | "none") =>
       AND fill.value->>'kind' = 'fill_from_billing'
       AND fill.value->>'purchaseId' = ${outer(purchase.id)}::text`;
 
+export const billingFillNeverUndone = sql`NOT EXISTS (SELECT 1 ${fillsOf("none")})`;
+
 /** The lines of Purchases that are one charge in US dollars, paid at once and
  * without an order, of which Cubby does not yet know what it was for. */
 export async function openCharges(db: Database, where: SQL | undefined) {

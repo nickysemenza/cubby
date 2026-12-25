@@ -8,7 +8,7 @@ import {
   type PurchaseId,
   type RunId,
 } from "@cubby/schemas/identifiers";
-import { runPurpose, runTrigger } from "@cubby/schemas/run-fields";
+import { runPurpose, runStatus, runTrigger } from "@cubby/schemas/run-fields";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { purchaseOrderUrl } from "@cubby/schemas/vendor";
@@ -16,14 +16,17 @@ import {
   and,
   asc,
   eq,
+  exists,
   inArray,
   isNotNull,
   isNull,
+  ne,
   or,
   sql,
   type SQL,
 } from "drizzle-orm";
 
+import { emailLinkDecisionsForPurchasesSql } from "~/domains/email/server/repo/email-decision-sql";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/repo/order-identity";
 import {
   dateBeforeItemizing,
@@ -41,6 +44,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
+  financialTransactionAllocation,
   purchase,
   run,
   sourceOrderObservation,
@@ -58,8 +62,10 @@ import { signedInSince } from "./browser-evidence";
 import { memberAccounts, type AccountRow, type CaptureMember } from "./grants";
 import { orderLeads, searchFacts, searchInput } from "./history-walk";
 import { unattendedEnabled, unattendedSwitchHint } from "./itemization-switch";
+import { billingFillNeverUndone } from "./open-charges";
 import { orderConfirmation } from "./order-mail";
-import { memberOwnsPurchase } from "./purchase-scope";
+import { memberOwnsPurchase, ownedByReceipt } from "./purchase-scope";
+import { repairReceiptSourcesSql } from "./repair-receipt";
 import { lostRepairs, paid, WINDOW_DAYS } from "./repair-retry";
 import { resolveStoreVendor } from "./store-resolver";
 
@@ -189,6 +195,71 @@ export function purchasesToRepair(
       ),
     )
     .orderBy(sql`${purchase.date} DESC`, asc(purchase.id));
+}
+
+/**
+ * The purchases a receipt linked in the member's own mailbox may itemize without
+ * a browser, newest first. The write checks that mail and the money. One is
+ * `taken` while a repair of it is open, or once its member had it repaired after
+ * the same mails and payment were there.
+ */
+export function receiptsToRead(
+  db: Database,
+  member: CaptureMember,
+  own?: { runId: RunId; purchaseId: PurchaseId },
+) {
+  const id = outer(purchase.id);
+  const lacking = sql`SELECT ${id} AS id FROM ${purchase} WHERE ${and(
+    own && eq(purchase.id, own.purchaseId),
+    purchaseMissesItems(own && itemizedByRun(purchase.id, own.runId)),
+    isNull(purchase.sourceCurrency),
+    paid,
+    itemizationNeverUndone(purchase.id),
+    billingFillNeverUndone,
+  )}`;
+  return repositoryQueries(db)
+    .select({
+      id: purchase.id,
+      shortcode: purchase.shortcode,
+      mails: sql<string[]>`receipt.checksums`,
+      /** Its charge and the cents, or null when it was paid in parts. */
+      paid: sql<
+        string | null
+      >`(SELECT max(a."transactionId"::text) || ':' || max(a."amountMinor")
+        FROM ${financialTransactionAllocation} a
+        WHERE a."purchaseId" = ${id} AND ${notDeleted("a")} HAVING count(*) = 1)`,
+      taken: sql<boolean>`${exists(
+        repositoryQueries(db)
+          .select({ id: run.id })
+          .from(run)
+          .where(
+            and(
+              notDeleted(run),
+              eq(run.purpose, runPurpose.enum.purchase_repair),
+              sql`${run.input}->>'purchaseId' = ${id}::text`,
+              or(
+                and(openRun, isNull(run.retiredAt)),
+                and(
+                  ne(run.trigger, runTrigger.enum.scheduled),
+                  sql`${run.input}->>'mode' = ${"repair"}`,
+                  eq(run.status, runStatus.enum.completed),
+                  sql`${run.createdAt} > greatest(receipt."cameAt",
+                    (SELECT max(link."createdAt") FROM ${emailLinkDecisionsForPurchasesSql(sql`SELECT ${id} AS id`)} link WHERE link.active),
+                    (SELECT max(a."createdAt") FROM ${financialTransactionAllocation} a WHERE a."purchaseId" = ${id} AND ${notDeleted("a")}))`,
+                ),
+              ),
+            ),
+          ),
+      )}`,
+    })
+    .from(purchase)
+    .innerJoin(
+      sql`(SELECT source."purchaseId", array_agg(source.checksum ORDER BY source.checksum) AS checksums, max(mail."createdAt") AS "cameAt"
+        FROM (${repairReceiptSourcesSql(lacking, member, "navigate")}) source JOIN "Email" mail ON mail.id = source."emailId" GROUP BY 1) receipt`,
+      sql`receipt."purchaseId" = ${id}`,
+    )
+    .where(ownedByReceipt(member))
+    .orderBy(sql`${purchase.date} DESC NULLS LAST`, asc(purchase.id));
 }
 
 /**
@@ -341,6 +412,18 @@ export async function mayContinue(
       async (tx) =>
         (await unattendedEnabled(tx, member.ledgerPartyId)) &&
         (await mayOpen(tx, browser, search)) > 0,
+    );
+  }
+  if ("purchaseId" in input && !input.targetGrantId) {
+    const own = {
+      runId: id,
+      purchaseId: parseEntityId("purchase", input.purchaseId),
+    };
+    return withTransactionDatabase(
+      db,
+      async (tx) =>
+        (await unattendedEnabled(tx, member.ledgerPartyId)) &&
+        (await receiptsToRead(tx, member, own)).length > 0,
     );
   }
   if (!("admission" in input && input.admission && input.targetGrantId))

@@ -81,6 +81,11 @@ const reconcileEmailStates = lazyJob(
   () => import("~/domains/email/server/repo/email-purchase-decision"),
   "reconcileEmailStates",
 );
+const admitReceipts = lazyJob(
+  () =>
+    import("~/domains/retailer-capture/server/operations/admit-purchase-gap"),
+  "admitReceipts",
+);
 const snapUnsettledForeignPurchasesFx = lazyJob(
   () => import("~/domains/fx/server/repo/fx-snap"),
   "snapUnsettledForeignPurchasesFx",
@@ -858,6 +863,7 @@ async function runScheduledJob(
             if (currentCursor === null) {
               await snapUnsettledForeignPurchasesFx(db);
               await admitRetainedMailClassification(db, claim.fenced);
+              await admitReceipts(db);
             }
             return discoverPurchases(db, currentCursor, claim);
           },

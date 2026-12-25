@@ -418,7 +418,7 @@ answer when they say the same. Cubby refuses when they differ, when there are
 fewer rows than Purchases with that date and amount, or when the table may go
 on past the 40 rows Capture reads. The reason is in the Run's result, and the
 Purchase stays without its items. A Purchase with neither a purchaser nor a
-store account is nobody's, so no Run can start on it until a member sets who
+store account is nobody's, so no Run can fill it from a billing page until a member sets who
 bought it. Amount, date and payment never change. The
 item gets the Product of the store's other charges with the same plan name and
 price, before or after it, if there is exactly one. Undo restores the line, and no Run links a Product to
@@ -684,7 +684,7 @@ than a week before the Purchase's date, with no page left out or cut off, and pr
 newer search looks for that Purchase. When exactly one order fits a Purchase and no other, a separate
 repair starts on that order's page, which has to show number, date, total and the card that paid.
 That card may be shared with the member, but not one that another member alone uses. A receipt mail
-cannot stand in for that page.
+cannot stand in for a page the search found.
 A list that links to an order whose number another member's account holds ends the search and
 drops its leads. A number that is only printed does not. After that, or after a search that never got
 to read the list or did not finish, that browser searches no history of this account for 30 days, or
@@ -694,8 +694,26 @@ Repairs still start there, as each page has to prove itself.
 A member's own Run at the account cancels a search under way there, and a site
 the member blocked is never searched.
 
-Cubby starts at most three a day and forty in total, never close to or in quiet
-hours, and tries a Purchase again only when its evidence changes or no browser
+With the flag on, Cubby also starts a repair for a Purchase of any age that lacks its
+items and has a receipt linked in that member's own mailbox. It opens no page, so it needs
+neither an open browser nor an order number, and no store's sign-in or history stops it. It starts when a Mail import or a
+repair completes, and once each morning, with the newest Purchase first. A member has
+one such Run at a time. The same mails and payment are tried once, by Cubby or by the member.
+Another charge counts as new, also one of the same amount. A Purchase whose fill from a
+billing page a member undid is left alone.
+A Run that fails starts no next one, so the morning goes on from there.
+
+A Purchase with neither a purchaser nor a store account can be repaired from a receipt when every
+mail linked to it came to one member's own mailboxes. That member's Run may then read it, save its
+items from the mail and undo that. Nothing else treats the Purchase as theirs.
+
+The receipt has to pass every check that a receipt mail cited in any other repair passes. It must also be linked to
+that Purchase alone, and one final charge must have paid the whole order and
+nothing else, with a card that no other member alone uses. The Run saves items only. Their
+Products stay open.
+
+Cubby starts at most three Runs that open a page a day and forty in total. No Run starts close to or in quiet
+hours, and Cubby tries a Purchase again only when its evidence changes or no browser
 took its page. A Purchase whose items a member took back is never tried again.
 
 A repair whose page no browser took ends with "Chrome was away" as its reason,

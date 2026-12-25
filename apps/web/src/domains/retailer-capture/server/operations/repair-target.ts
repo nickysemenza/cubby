@@ -34,7 +34,11 @@ import { supportsOrderFinding } from "../policy/order-finding";
 import { provenCard, provesTotal } from "../policy/printed-order";
 import { isUnattended } from "../policy/unattended-repair";
 import { orderMemoryKey } from "../repo/order-memory";
-import { memberOwnsPurchase, purchaseWindow } from "../repo/purchase-scope";
+import {
+  memberOwnsPurchase,
+  ownedByReceipt,
+  purchaseWindow,
+} from "../repo/purchase-scope";
 import type { RepairAsk } from "../repo/repair-ask";
 import { askMember } from "../repo/repair-question";
 import { completedRunPages } from "../repo/repair-receipt";
@@ -199,7 +203,14 @@ export async function lockRepairTarget(
     capability,
     verb,
     ofAccount = false,
-  }: { capability: RunCapability; verb: string; ofAccount?: boolean },
+    byReceipt = false,
+  }: {
+    capability: RunCapability;
+    verb: string;
+    ofAccount?: boolean;
+    /** The change cites a mail, which can say whose purchase it is. */
+    byReceipt?: boolean;
+  },
 ) {
   const q = repositoryQueries(tx);
   await q
@@ -231,7 +242,13 @@ export async function lockRepairTarget(
   const [target] = await q
     .select()
     .from(purchase)
-    .where(and(scope, notDeleted(purchase), memberOwnsPurchase(loaded.member)))
+    .where(
+      and(
+        scope,
+        notDeleted(purchase),
+        (byReceipt ? ownedByReceipt : memberOwnsPurchase)(loaded.member),
+      ),
+    )
     .for("no key update");
   if (!target)
     throw repairUnauthorized(
