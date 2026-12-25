@@ -538,6 +538,7 @@ async function checkMailScope(
       printed ? (printed.bodyText ?? "") : null,
       verifyLine,
       permittedOrderTarget,
+      !!known?.orderIds?.length,
     );
   if (action === "purchase_import.mail_resolve")
     return checkMailDisposition(
@@ -1024,6 +1025,7 @@ async function checkCommit(
   printedBody: string | null,
   verifyLine: (line: ExtractedPurchaseLine) => void,
   permittedOrderTarget: (code: string) => boolean,
+  indexed: boolean,
 ) {
   const q = getDb(db);
   const input = commitPurchaseImportInput.parse(args);
@@ -1056,11 +1058,21 @@ async function checkCommit(
   requireAssigned(
     rows.length > 0 &&
       rows.every(
-        (row) =>
-          row.key === externalKey &&
-          row.checksum === claimed.checksum &&
-          (!row.target || permittedOrderTarget(row.target)),
+        (row) => row.key === externalKey && row.checksum === claimed.checksum,
       ),
+  );
+  // Prepare finds the Purchase that has the order's number. A number that only
+  // Pi cites does not prove that this Email is of the same order.
+  const held = rows.find(
+    ({ target }) => target && !permittedOrderTarget(target),
+  );
+  requireProof(
+    !held,
+    `${held?.target} already has this order number. ${
+      indexed
+        ? "Claim the next work item again to read it."
+        : "The number you cite does not prove this Email is of the same order, so do not prepare or commit it again. Link that Purchase with mail_resolve if known.linkablePurchaseIds lists it. Otherwise leave the Email unresolved as identity_ambiguity and name that Purchase in the reason."
+    }`,
   );
   const lineKey = (order: string, line: string) =>
     JSON.stringify([order, line]);

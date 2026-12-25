@@ -30,7 +30,12 @@ import {
   sourceOrderObservation,
   financialTransactionAllocation,
 } from "~/server/db/schema";
-import { aiAnalysis, photoRunImage, run as runTable } from "~/server/db/schema";
+import {
+  aiAnalysis,
+  importPreparedOrder,
+  photoRunImage,
+  run as runTable,
+} from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { requireActor } from "~/server/http/request-context";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
@@ -618,7 +623,16 @@ describe("MCP catalog", () => {
         principal,
         extra,
       );
-    return { call, source, posting, party, vendor, target, orderId };
+    return {
+      call,
+      source,
+      posting,
+      party,
+      vendor,
+      target,
+      orderId,
+      runId,
+    };
   }
 
   it("refuses an import from a claim that allows only a link", async () => {
@@ -805,6 +819,50 @@ describe("MCP catalog", () => {
       );
     },
   );
+
+  it("says why it refuses an order whose cited number a Purchase already has", async () => {
+    const orderId = "SYN-4091";
+    const { call, source, vendor, target, runId } = await liveMailClaim(
+      undefined,
+      {
+        orderId,
+        ownSite: true,
+        bodyText: `Your purchase ${orderId}\nTotal $4.00`,
+        unindexed: {},
+      },
+    );
+    await getDb(ctx.db)
+      .insert(importPreparedOrder)
+      .values({
+        runId,
+        vendorId: vendor.id,
+        targetPurchaseId: target.id,
+        prepareOperationId: "synthetic-prepare",
+        itemOperationId: "synthetic-item",
+        stableOrderId: "synthetic-order",
+        sourceKind: "mail_message",
+        sourceExternalKey: `gmail:${source.mailboxId}:${source.messageId}`,
+        sourceChecksum: source.checksum,
+        evidenceChecksum: source.checksum,
+        extractionRevision: "synthetic",
+        extraction: {},
+        targetFingerprint: "synthetic",
+        evidenceFingerprint: "synthetic",
+      });
+    const refused = await call("purchase_import", "commit", {
+      prepareOperationId: "synthetic-prepare",
+      resolutions: [],
+    });
+    expect(refused._meta?.["cubby/error"]).toMatchObject({
+      reason: "MACHINERY_DECISION_NOT_OFFERED",
+    });
+    expect(JSON.stringify(refused)).toContain(
+      `${target.shortcode} already has this order number`,
+    );
+    expect(JSON.stringify(refused)).toContain(
+      "do not prepare or commit it again",
+    );
+  });
 
   it.each([
     [true, "Set vendorId"],
