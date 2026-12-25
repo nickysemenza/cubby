@@ -4,9 +4,9 @@ import type {
   ProductCategoryShortcode,
   SpendingCategoryShortcode,
 } from "@cubby/schemas/identifiers";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
+import { type ComponentProps, type ReactNode, useMemo, useState } from "react";
 
 import {
   ExpenseItemDetailReview,
@@ -17,14 +17,12 @@ import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import { entityDetailFor } from "~/entity/entity-detail";
 import { EntityRecordFields } from "~/entity/entity-detail/entity-record-fields";
 import { entityListFor } from "~/entity/entity-list";
-import { CurrencyValue } from "~/ui/data-ink/currency-value";
-import { DateDisplay } from "~/ui/data-ink/date-display";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/ui/primitives/tabs";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -46,31 +44,12 @@ export interface CategorySliceTarget {
 
 const SLICE_PAGE_SIZE = 12;
 
-function QuerySliceState<T>({
-  isPending,
-  isError,
-  error,
-  onRetry,
-  loadingLabel,
-  items,
-  render,
-}: {
-  isPending: boolean;
-  isError: boolean;
-  error: unknown;
-  onRetry: () => void;
-  loadingLabel: string;
-  items: readonly T[] | undefined;
-  render: (rows: readonly T[]) => React.ReactNode;
-}) {
-  return (
-    <>
-      {isError && <ErrorDisplay error={error} onRetry={onRetry} />}
-      {isPending && <Description>{loadingLabel}</Description>}
-      {items && render(items)}
-    </>
-  );
-}
+type LinkedTab = {
+  value: LinkedRecordsTab;
+  label: string;
+  count?: number;
+  body: ReactNode;
+};
 
 interface SuggestedSpendingCategory {
   id: SpendingCategoryShortcode;
@@ -94,345 +73,116 @@ function canResetExpense(row: ListRowOf<"expense">) {
   );
 }
 
-function ExpensesSliceTab({
-  items,
+type SliceQuery<T> = Pick<
+  UseQueryResult<T>,
+  "data" | "error" | "isError" | "isPending" | "refetch"
+>;
+
+function QuerySlice<T>({
+  query,
+  loadingLabel,
+  children,
+}: {
+  query: SliceQuery<T>;
+  loadingLabel: string;
+  children: (data: NonNullable<T>) => ReactNode;
+}) {
+  return (
+    <>
+      {query.isError && <QueryError query={query} />}
+      {query.isPending && <Description>{loadingLabel}</Description>}
+      {query.data && children(query.data)}
+    </>
+  );
+}
+
+/** One tab's records: the latest page of a linked list, read-only. */
+function LinkedTable<T extends { id: string }>({
+  query,
+  noun,
+  emptyMessage,
+  columns,
+}: {
+  query: SliceQuery<{ items: T[] }>;
+  noun: string;
+  emptyMessage: string;
+  columns: ComponentProps<typeof StaticTable<T>>["columns"];
+}) {
+  return (
+    <QuerySlice query={query} loadingLabel={`Loading linked ${noun}…`}>
+      {({ items }) => (
+        <StaticTable
+          rows={items}
+          rowKey={(row) => row.id}
+          emptyMessage={emptyMessage}
+          columns={columns}
+        />
+      )}
+    </QuerySlice>
+  );
+}
+
+function ExpenseReclassify({
+  rows,
   totalCount,
-  isPending,
-  isError,
-  error,
-  onRetry,
-  workspace,
-  reclassifyOpen,
-  onReclassifyOpenChange,
-  suggestedExpenseCategory,
+  open,
+  onOpenChange,
+  suggestedCategory,
 }: {
-  items: readonly ListRowOf<"expense">[] | undefined;
+  rows: readonly ListRowOf<"expense">[];
   totalCount: number | undefined;
-  isPending: boolean;
-  isError: boolean;
-  error: unknown;
-  onRetry: () => void;
-  workspace: CategoryWorkspaceData;
-  reclassifyOpen: boolean;
-  onReclassifyOpenChange: (open: boolean) => void;
-  suggestedExpenseCategory?: SuggestedSpendingCategory | null;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  suggestedCategory?: SuggestedSpendingCategory | null;
 }) {
+  if (rows.length === 0) return null;
+  const eligibleRows = rows.filter(isReclassifiableExpense);
+  const skippedCount = rows.length - eligibleRows.length;
   return (
-    <QuerySliceState
-      isPending={isPending}
-      isError={isError}
-      error={error}
-      onRetry={onRetry}
-      loadingLabel="Loading linked expenses…"
-      items={items}
-      render={(rows) => {
-        const eligibleRows = rows.filter(isReclassifiableExpense);
-        const skippedCount = rows.length - eligibleRows.length;
-        const canReset = eligibleRows.some(canResetExpense);
-        return (
-          <Stack gap="sm">
-            {rows.length > 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-2">
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Description className="text-xs">
+          {totalCount != null && totalCount > rows.length
+            ? `Showing the latest ${rows.length} of ${totalCount} matching expenses. Open Ledger to review all ${totalCount}.`
+            : `${rows.length} matching ${rows.length === 1 ? "expense" : "expenses"}`}
+        </Description>
+        {(eligibleRows.length > 0 || open) && (
+          <Button
+            type="button"
+            size="xs"
+            variant={open ? "secondary" : "outline"}
+            onClick={() => onOpenChange(!open)}
+          >
+            {open
+              ? "Hide reclassify"
+              : `Reclassify ${eligibleRows.length} shown`}
+          </Button>
+        )}
+      </div>
+      {open && (
+        <div className="rounded-md border border-border bg-muted/20 p-3">
+          {eligibleRows.length > 0 ? (
+            <Stack gap="xs">
+              {skippedCount > 0 && (
                 <Description className="text-xs">
-                  {totalCount != null && totalCount > rows.length
-                    ? `Showing the latest ${rows.length} of ${totalCount} matching expenses. Open Ledger to review all ${totalCount}.`
-                    : `${rows.length} matching ${rows.length === 1 ? "expense" : "expenses"}`}
+                  {`Skipping ${skippedCount} non-principal or read-only ${skippedCount === 1 ? "line" : "lines"}.`}
                 </Description>
-                {(eligibleRows.length > 0 || reclassifyOpen) && (
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant={reclassifyOpen ? "secondary" : "outline"}
-                    onClick={() => onReclassifyOpenChange(!reclassifyOpen)}
-                  >
-                    {reclassifyOpen
-                      ? "Hide reclassify"
-                      : `Reclassify ${eligibleRows.length} shown`}
-                  </Button>
-                )}
-              </div>
-            )}
-            {reclassifyOpen && rows.length > 0 && (
-              <div className="rounded-md border border-border bg-muted/20 p-3">
-                {eligibleRows.length > 0 ? (
-                  <Stack gap="xs">
-                    {skippedCount > 0 && (
-                      <Description className="text-xs">
-                        {`Skipping ${skippedCount} non-principal or read-only ${skippedCount === 1 ? "line" : "lines"}.`}
-                      </Description>
-                    )}
-                    <ExpenseItemDetailReview
-                      canReset={canReset}
-                      expenseIds={eligibleRows.map((row) => row.id)}
-                      suggestedCategory={suggestedExpenseCategory}
-                    />
-                  </Stack>
-                ) : (
-                  <Description className="text-xs">
-                    None of the shown lines are principal expenses that can be
-                    reclassified here.
-                  </Description>
-                )}
-              </div>
-            )}
-            <StaticTable
-              rows={rows}
-              rowKey={(row) => row.id}
-              emptyMessage="No expenses match this category slice."
-              columns={(col) => [
-                col.text("Date", (row) =>
-                  row.date ? <DateDisplay start={row.date} /> : "—",
-                ),
-                col.text("Expense", (row) => (
-                  <EntityRefLink entity="expense" id={row.id} name={row.name} />
-                )),
-                {
-                  id: "spendingCategory",
-                  header: "Spending category",
-                  cell: (row) => {
-                    const spcId = fieldValueOf(row.fields.spendingCategoryId);
-                    if (!spcId) {
-                      return (
-                        <Badge variant="destructive" size="xs">
-                          Unclassified
-                        </Badge>
-                      );
-                    }
-                    const spc = workspace.spendingById.get(spcId);
-                    return (
-                      <EntityRefLink
-                        entity="spendingCategory"
-                        id={spcId}
-                        name={spc?.name}
-                      />
-                    );
-                  },
-                },
-                col.number("Amount", (row) =>
-                  row.cost != null ? <CurrencyValue value={row.cost} /> : "—",
-                ),
-              ]}
-            />
-          </Stack>
-        );
-      }}
-    />
-  );
-}
-
-function ProductsSliceTab({
-  hasMappedCategories,
-  items,
-  isPending,
-  isError,
-  error,
-  onRetry,
-  workspace,
-}: {
-  hasMappedCategories: boolean;
-  items: readonly ListRowOf<"product">[] | undefined;
-  isPending: boolean;
-  isError: boolean;
-  error: unknown;
-  onRetry: () => void;
-  workspace: CategoryWorkspaceData;
-}) {
-  if (!hasMappedCategories) {
-    return (
-      <Description>
-        No Item categories map into this Spending category yet.
-      </Description>
-    );
-  }
-  return (
-    <QuerySliceState
-      isPending={isPending}
-      isError={isError}
-      error={error}
-      onRetry={onRetry}
-      loadingLabel="Loading linked products…"
-      items={items}
-      render={(rows) => (
-        <StaticTable
-          rows={rows}
-          rowKey={(row) => row.id}
-          emptyMessage="No products in this branch."
-          columns={(col) => [
-            col.text("Product", (row) => (
-              <EntityRefLink entity="product" id={row.id} name={row.name} />
-            )),
-            col.text("Item category", (row) => {
-              const catId = fieldValueOf(row.fields.categoryId);
-              if (!catId) return "—";
-              const cat = workspace.productById.get(catId);
-              return (
-                <EntityRefLink
-                  entity="productCategory"
-                  id={catId}
-                  name={cat?.name}
-                />
-              );
-            }),
-            col.number("Price", (row) => {
-              const cost = fieldValueOf(row.fields.cost);
-              return cost?.amount != null ? (
-                <CurrencyValue value={cost.amount} />
-              ) : (
-                "—"
-              );
-            }),
-          ]}
-        />
-      )}
-    />
-  );
-}
-
-function PurchasesSliceTab({
-  items,
-  isPending,
-  isError,
-  error,
-  onRetry,
-}: {
-  items: readonly ListRowOf<"purchase">[] | undefined;
-  isPending: boolean;
-  isError: boolean;
-  error: unknown;
-  onRetry: () => void;
-}) {
-  return (
-    <QuerySliceState
-      isPending={isPending}
-      isError={isError}
-      error={error}
-      onRetry={onRetry}
-      loadingLabel="Loading linked purchases…"
-      items={items}
-      render={(rows) => (
-        <StaticTable
-          rows={rows}
-          rowKey={(row) => row.id}
-          emptyMessage="No purchases directly classified under this Spending category."
-          columns={(col) => [
-            col.text("Date", (row) =>
-              row.date ? <DateDisplay start={row.date} /> : "—",
-            ),
-            col.text("Purchase", (row) => (
-              <EntityRefLink
-                entity="purchase"
-                id={row.id}
-                name={row.displayLabel ?? row.orderId ?? undefined}
+              )}
+              <ExpenseItemDetailReview
+                canReset={eligibleRows.some(canResetExpense)}
+                expenseIds={eligibleRows.map((row) => row.id)}
+                suggestedCategory={suggestedCategory}
               />
-            )),
-            col.number("Stated total", (row) =>
-              row.statedTotal != null ? (
-                <CurrencyValue value={row.statedTotal} />
-              ) : (
-                "—"
-              ),
-            ),
-          ]}
-        />
+            </Stack>
+          ) : (
+            <Description className="text-xs">
+              None of the shown lines are principal expenses that can be
+              reclassified here.
+            </Description>
+          )}
+        </div>
       )}
-    />
-  );
-}
-
-function TransactionsSliceTab({
-  items,
-  isPending,
-  isError,
-  error,
-  onRetry,
-}: {
-  items: readonly ListRowOf<"financialTransaction">[] | undefined;
-  isPending: boolean;
-  isError: boolean;
-  error: unknown;
-  onRetry: () => void;
-}) {
-  return (
-    <QuerySliceState
-      isPending={isPending}
-      isError={isError}
-      error={error}
-      onRetry={onRetry}
-      loadingLabel="Loading linked transactions…"
-      items={items}
-      render={(rows) => (
-        <StaticTable
-          rows={rows}
-          rowKey={(row) => row.id}
-          emptyMessage="No financial transactions directly classified under this Spending category."
-          columns={(col) => [
-            col.text("Date", (row) => {
-              const day = row.postedDate ?? row.transactionDate;
-              return day ? <DateDisplay start={day} /> : "—";
-            }),
-            col.text("Transaction", (row) => (
-              <EntityRefLink
-                entity="financialTransaction"
-                id={row.id}
-                name={
-                  fieldValueOf(row.fields.merchant) ??
-                  row.rawDescription ??
-                  undefined
-                }
-              />
-            )),
-            col.number("Amount", (row) =>
-              row.amount != null ? <CurrencyValue value={row.amount} /> : "—",
-            ),
-          ]}
-        />
-      )}
-    />
-  );
-}
-
-function VendorsSliceTab({
-  items,
-  isPending,
-  isError,
-  error,
-  onRetry,
-}: {
-  items: readonly ListRowOf<"vendor">[] | undefined;
-  isPending: boolean;
-  isError: boolean;
-  error: unknown;
-  onRetry: () => void;
-}) {
-  return (
-    <QuerySliceState
-      isPending={isPending}
-      isError={isError}
-      error={error}
-      onRetry={onRetry}
-      loadingLabel="Loading linked vendors…"
-      items={items}
-      render={(rows) => (
-        <StaticTable
-          rows={rows}
-          rowKey={(row) => row.id}
-          emptyMessage="No vendors default to this Spending category."
-          columns={(col) => [
-            col.text("Vendor", (row) => (
-              <EntityRefLink entity="vendor" id={row.id} name={row.name} />
-            )),
-            col.text("Merchant context", (row) => {
-              const profile = fieldValueOf(row.fields.spendingProfile);
-              return (
-                <Badge variant="secondary" size="xs">
-                  {profile ?? "unspecified"}
-                </Badge>
-              );
-            }),
-          ]}
-        />
-      )}
-    />
+    </>
   );
 }
 
@@ -459,66 +209,50 @@ function CategoryEditSliceTab({
     enabled: Boolean(!productCategoryId && spendingCategoryId),
   });
 
-  if (productCategoryId) {
-    return (
-      <Stack gap="sm">
-        {productDetailQuery.isPending && (
-          <Description>Loading Item category mapping editor…</Description>
-        )}
-        {productDetailQuery.isError && (
-          <ErrorDisplay
-            error={productDetailQuery.error}
-            onRetry={() => void productDetailQuery.refetch()}
-          />
-        )}
-        {productDetailQuery.data && (
-          <>
+  return (
+    <Stack gap="sm">
+      {productCategoryId ? (
+        <QuerySlice
+          query={productDetailQuery}
+          loadingLabel="Loading Item category mapping editor…"
+        >
+          {(record) => (
+            <>
+              <EntityRecordFields
+                entity="productCategory"
+                record={record}
+                fields={["groupOnly"]}
+              />
+              <ProductCategoryClassification
+                record={record}
+                suggestedCategory={suggestedMappingCategory}
+              />
+            </>
+          )}
+        </QuerySlice>
+      ) : (
+        <QuerySlice
+          query={spendingDetailQuery}
+          loadingLabel="Loading Spending category policies…"
+        >
+          {(record) => (
             <EntityRecordFields
-              entity="productCategory"
-              record={productDetailQuery.data}
-              fields={["groupOnly"]}
+              entity="spendingCategory"
+              record={record}
+              fields={[
+                "name",
+                "parentId",
+                "itemizationExpectation",
+                "productExpectation",
+                "stockTracked",
+                "groupOnly",
+              ]}
             />
-            <ProductCategoryClassification
-              record={productDetailQuery.data}
-              suggestedCategory={suggestedMappingCategory}
-            />
-          </>
-        )}
-      </Stack>
-    );
-  }
-
-  if (spendingCategoryId) {
-    return (
-      <Stack gap="sm">
-        {spendingDetailQuery.isPending && (
-          <Description>Loading Spending category policies…</Description>
-        )}
-        {spendingDetailQuery.isError && (
-          <ErrorDisplay
-            error={spendingDetailQuery.error}
-            onRetry={() => void spendingDetailQuery.refetch()}
-          />
-        )}
-        {spendingDetailQuery.data && (
-          <EntityRecordFields
-            entity="spendingCategory"
-            record={spendingDetailQuery.data}
-            fields={[
-              "name",
-              "parentId",
-              "itemizationExpectation",
-              "productExpectation",
-              "stockTracked",
-              "groupOnly",
-            ]}
-          />
-        )}
-      </Stack>
-    );
-  }
-
-  return null;
+          )}
+        </QuerySlice>
+      )}
+    </Stack>
+  );
 }
 
 export function CategoryLinkedRecords({
@@ -651,9 +385,190 @@ export function CategoryLinkedRecords({
     enabled: Boolean(spendingCategoryId),
   });
 
-  const productTotal =
-    productCategoryIds?.length === 0 ? 0 : productsQuery.data?.meta.totalCount;
-  const canEdit = Boolean(productCategoryId || spendingCategoryId);
+  const tabs: LinkedTab[] = [
+    {
+      value: "expenses",
+      label: "Expenses",
+      count: expensesQuery.data?.meta.totalCount,
+      body: (
+        <QuerySlice
+          query={expensesQuery}
+          loadingLabel="Loading linked expenses…"
+        >
+          {({ items, meta }) => (
+            <Stack gap="sm">
+              <ExpenseReclassify
+                rows={items}
+                totalCount={meta.totalCount}
+                open={reclassifyOpen}
+                onOpenChange={setReclassifyOpen}
+                suggestedCategory={suggestedExpenseCategory}
+              />
+              <StaticTable
+                rows={items}
+                rowKey={(row) => row.id}
+                emptyMessage="No expenses match this category slice."
+                columns={(col) => [
+                  col.date("Date", (row) => row.date),
+                  col.text("Expense", (row) => (
+                    <EntityRefLink
+                      entity="expense"
+                      id={row.id}
+                      name={row.name}
+                    />
+                  )),
+                  col.text("Spending category", (row) => {
+                    const id = fieldValueOf(row.fields.spendingCategoryId);
+                    return id ? (
+                      <EntityRefLink
+                        entity="spendingCategory"
+                        id={id}
+                        name={workspace.spendingById.get(id)?.name}
+                      />
+                    ) : (
+                      <Badge variant="destructive" size="xs">
+                        Unclassified
+                      </Badge>
+                    );
+                  }),
+                  col.money("Amount", (row) => row.cost),
+                ]}
+              />
+            </Stack>
+          )}
+        </QuerySlice>
+      ),
+    },
+    {
+      value: "products",
+      label: "Products",
+      count:
+        productCategoryIds?.length === 0
+          ? 0
+          : productsQuery.data?.meta.totalCount,
+      body:
+        productCategoryIds?.length === 0 ? (
+          <Description>
+            No Item categories map into this Spending category yet.
+          </Description>
+        ) : (
+          <LinkedTable
+            query={productsQuery}
+            noun="products"
+            emptyMessage="No products in this branch."
+            columns={(col) => [
+              col.text("Product", (row) => (
+                <EntityRefLink entity="product" id={row.id} name={row.name} />
+              )),
+              col.text("Item category", (row) => {
+                const id = fieldValueOf(row.fields.categoryId);
+                return id ? (
+                  <EntityRefLink
+                    entity="productCategory"
+                    id={id}
+                    name={workspace.productById.get(id)?.name}
+                  />
+                ) : (
+                  "—"
+                );
+              }),
+              col.money(
+                "Price",
+                (row) => fieldValueOf(row.fields.cost)?.amount,
+              ),
+            ]}
+          />
+        ),
+    },
+  ];
+  if (hasSpendingScope)
+    tabs.push(
+      {
+        value: "purchases",
+        label: "Purchases",
+        count: purchasesQuery.data?.meta.totalCount,
+        body: (
+          <LinkedTable
+            query={purchasesQuery}
+            noun="purchases"
+            emptyMessage="No purchases directly classified under this Spending category."
+            columns={(col) => [
+              col.date("Date", (row) => row.date),
+              col.text("Purchase", (row) => (
+                <EntityRefLink
+                  entity="purchase"
+                  id={row.id}
+                  name={row.displayLabel ?? row.orderId ?? undefined}
+                />
+              )),
+              col.money("Stated total", (row) => row.statedTotal),
+            ]}
+          />
+        ),
+      },
+      {
+        value: "transactions",
+        label: "Transactions",
+        count: transactionsQuery.data?.meta.totalCount,
+        body: (
+          <LinkedTable
+            query={transactionsQuery}
+            noun="transactions"
+            emptyMessage="No financial transactions directly classified under this Spending category."
+            columns={(col) => [
+              col.date("Date", (row) => row.postedDate ?? row.transactionDate),
+              col.text("Transaction", (row) => (
+                <EntityRefLink
+                  entity="financialTransaction"
+                  id={row.id}
+                  name={
+                    fieldValueOf(row.fields.merchant) ??
+                    row.rawDescription ??
+                    undefined
+                  }
+                />
+              )),
+              col.money("Amount", (row) => row.amount),
+            ]}
+          />
+        ),
+      },
+    );
+  if (spendingCategoryId)
+    tabs.push({
+      value: "vendors",
+      label: "Vendors",
+      count: vendorsQuery.data?.meta.totalCount,
+      body: (
+        <LinkedTable
+          query={vendorsQuery}
+          noun="vendors"
+          emptyMessage="No vendors default to this Spending category."
+          columns={(col) => [
+            col.text("Vendor", (row) => (
+              <EntityRefLink entity="vendor" id={row.id} name={row.name} />
+            )),
+            col.text("Merchant context", (row) => (
+              <Badge variant="secondary" size="xs">
+                {fieldValueOf(row.fields.spendingProfile) ?? "unspecified"}
+              </Badge>
+            )),
+          ]}
+        />
+      ),
+    });
+  if (productCategoryId || spendingCategoryId)
+    tabs.push({
+      value: "edit",
+      label: productCategoryId ? "Mapping & parent" : "Policies",
+      body: (
+        <CategoryEditSliceTab
+          productCategoryId={productCategoryId}
+          spendingCategoryId={spendingCategoryId}
+          suggestedMappingCategory={suggestedMappingCategory}
+        />
+      ),
+    });
 
   return (
     <Tabs
@@ -663,44 +578,11 @@ export function CategoryLinkedRecords({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <TabsList>
-          <TabsTrigger
-            value="expenses"
-            count={expensesQuery.data?.meta.totalCount}
-          >
-            Expenses
-          </TabsTrigger>
-          <TabsTrigger value="products" count={productTotal}>
-            Products
-          </TabsTrigger>
-          {hasSpendingScope && (
-            <TabsTrigger
-              value="purchases"
-              count={purchasesQuery.data?.meta.totalCount}
-            >
-              Purchases
+          {tabs.map(({ value, label, count }) => (
+            <TabsTrigger key={value} value={value} count={count}>
+              {label}
             </TabsTrigger>
-          )}
-          {hasSpendingScope && (
-            <TabsTrigger
-              value="transactions"
-              count={transactionsQuery.data?.meta.totalCount}
-            >
-              Transactions
-            </TabsTrigger>
-          )}
-          {spendingCategoryId && (
-            <TabsTrigger
-              value="vendors"
-              count={vendorsQuery.data?.meta.totalCount}
-            >
-              Vendors
-            </TabsTrigger>
-          )}
-          {canEdit && (
-            <TabsTrigger value="edit">
-              {productCategoryId ? "Mapping & parent" : "Policies"}
-            </TabsTrigger>
-          )}
+          ))}
         </TabsList>
 
         <div className="flex flex-wrap items-center gap-3 text-xs">
@@ -744,78 +626,11 @@ export function CategoryLinkedRecords({
         </div>
       </div>
 
-      <TabsContent value="expenses" className="mt-2">
-        <ExpensesSliceTab
-          items={expensesQuery.data?.items}
-          totalCount={expensesQuery.data?.meta.totalCount}
-          isPending={expensesQuery.isPending}
-          isError={expensesQuery.isError}
-          error={expensesQuery.error}
-          onRetry={() => void expensesQuery.refetch()}
-          workspace={workspace}
-          reclassifyOpen={reclassifyOpen}
-          onReclassifyOpenChange={setReclassifyOpen}
-          suggestedExpenseCategory={suggestedExpenseCategory}
-        />
-      </TabsContent>
-
-      <TabsContent value="products" className="mt-2">
-        <ProductsSliceTab
-          hasMappedCategories={productCategoryIds?.length !== 0}
-          items={productsQuery.data?.items}
-          isPending={productsQuery.isPending}
-          isError={productsQuery.isError}
-          error={productsQuery.error}
-          onRetry={() => void productsQuery.refetch()}
-          workspace={workspace}
-        />
-      </TabsContent>
-
-      {hasSpendingScope && (
-        <TabsContent value="purchases" className="mt-2">
-          <PurchasesSliceTab
-            items={purchasesQuery.data?.items}
-            isPending={purchasesQuery.isPending}
-            isError={purchasesQuery.isError}
-            error={purchasesQuery.error}
-            onRetry={() => void purchasesQuery.refetch()}
-          />
+      {tabs.map(({ value, body }) => (
+        <TabsContent key={value} value={value} className="mt-2">
+          {body}
         </TabsContent>
-      )}
-
-      {hasSpendingScope && (
-        <TabsContent value="transactions" className="mt-2">
-          <TransactionsSliceTab
-            items={transactionsQuery.data?.items}
-            isPending={transactionsQuery.isPending}
-            isError={transactionsQuery.isError}
-            error={transactionsQuery.error}
-            onRetry={() => void transactionsQuery.refetch()}
-          />
-        </TabsContent>
-      )}
-
-      {spendingCategoryId && (
-        <TabsContent value="vendors" className="mt-2">
-          <VendorsSliceTab
-            items={vendorsQuery.data?.items}
-            isPending={vendorsQuery.isPending}
-            isError={vendorsQuery.isError}
-            error={vendorsQuery.error}
-            onRetry={() => void vendorsQuery.refetch()}
-          />
-        </TabsContent>
-      )}
-
-      {canEdit && (
-        <TabsContent value="edit" className="mt-2">
-          <CategoryEditSliceTab
-            productCategoryId={productCategoryId}
-            spendingCategoryId={spendingCategoryId}
-            suggestedMappingCategory={suggestedMappingCategory}
-          />
-        </TabsContent>
-      )}
+      ))}
     </Tabs>
   );
 }

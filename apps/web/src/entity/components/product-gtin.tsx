@@ -1,5 +1,3 @@
-import { cn } from "cn";
-
 import { wasm } from "~/lib/wasm";
 import { MiddleTruncate } from "~/ui/data-ink/middle-truncate";
 import { useDenseCell } from "~/ui/data-ink/stacked-value";
@@ -9,22 +7,12 @@ export function productGtinLabel(gtin: string | null): "ISBN-13" | "GTIN" {
   return gtin !== null && wasm.isbn_from_gtin(gtin) ? "ISBN-13" : "GTIN";
 }
 
-export function ProductGtin({
-  gtin,
-  className,
-}: {
-  gtin: string;
-  className?: string;
-}) {
+export function ProductGtin({ gtin }: { gtin: string }) {
   const dense = useDenseCell();
   const shown = wasm.isbn_from_gtin(gtin)?.isbn13 ?? gtin;
   return dense ? (
-    <MiddleTruncate
-      code
-      text={shown}
-      className={cn("font-mono tabular-nums", className)}
-    />
+    <MiddleTruncate code text={shown} className="font-mono tabular-nums" />
   ) : (
-    <span className={cn("font-mono tabular-nums", className)}>{shown}</span>
+    <span className="font-mono tabular-nums">{shown}</span>
   );
 }

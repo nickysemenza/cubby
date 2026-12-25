@@ -260,7 +260,6 @@ export function SelectableEntityChip({
   badge,
   displayImage,
   emoji,
-  className,
 }: {
   entity: HoverPreviewEntity;
   id: string;
@@ -276,7 +275,6 @@ export function SelectableEntityChip({
   badge?: string | null;
   displayImage?: ImageUrlSummary | null;
   emoji?: string | null;
-  className?: string;
 }) {
   const { triggerRef, triggerProps, hoverCard } =
     useEntityHoverPreview<HTMLButtonElement>(entity, id);
@@ -299,7 +297,6 @@ export function SelectableEntityChip({
         className={cn(
           "inline-flex max-w-full min-w-0 cursor-pointer rounded-chip align-middle outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
           !selected && "text-muted-foreground",
-          className,
         )}
       >
         <RecordPill

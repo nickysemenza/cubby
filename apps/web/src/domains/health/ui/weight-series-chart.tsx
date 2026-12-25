@@ -97,31 +97,25 @@ export function selectWeightDateTicks(
 export function WeightSeriesChart({
   dates,
   scaleValues,
-  trendValues,
   unit,
   ariaLabel,
   initialDate,
   connectSparseLine = false,
-  formatTooltip,
-  describe,
 }: {
   dates: readonly string[];
   scaleValues: readonly (number | null)[];
-  trendValues?: readonly (number | null)[];
   unit?: string | null;
   ariaLabel: string;
   initialDate?: string;
   /** Connect sparse scale readings with a subtle trend line when no smoothed trend exists. */
   connectSparseLine?: boolean;
-  formatTooltip?: (date: string, index: number) => string;
-  describe?: (index: number, date: string) => string;
 }) {
   const tokens = useChartTokens();
 
   const option = useMemo((): EChartsCoreOption => {
     const trendColor = tokens.resolveColor("var(--chart-1)");
     const scaleColor = tokens.resolveColor("var(--chart-4)");
-    const allNumeric = [...scaleValues, ...(trendValues ?? [])].filter(
+    const allNumeric = scaleValues.filter(
       (v): v is number => v != null && Number.isFinite(v),
     );
     const yBounds = buildWeightNiceBounds(allNumeric);
@@ -129,18 +123,7 @@ export function WeightSeriesChart({
 
     const series: unknown[] = [];
 
-    if (trendValues?.some((v) => v != null)) {
-      series.push({
-        id: "weight-trend",
-        name: "Trend weight",
-        type: "line",
-        smooth: 0,
-        connectNulls: false,
-        showSymbol: false,
-        lineStyle: { color: trendColor, width: 2.25 },
-        data: [...trendValues],
-      });
-    } else if (connectSparseLine) {
+    if (connectSparseLine) {
       series.push({
         id: "weight-trend-guide",
         name: "Weight trend",
@@ -174,24 +157,12 @@ export function WeightSeriesChart({
       tooltip: axisTooltip(tokens, (idx) => {
         const rawDate = dates[idx];
         if (!rawDate) return "";
-        if (formatTooltip) return formatTooltip(rawDate, idx);
         const scale = scaleValues[idx];
-        const trend = trendValues?.[idx];
-        if (scale == null && trend == null) return "";
-        const parts = [
+        if (scale == null) return "";
+        return [
           tooltipHeadingHtml(formatCalendarDay(rawDate, "dateShort")),
-        ];
-        if (trend != null) {
-          parts.push(
-            `<div>Trend <strong style="font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatWeightValue(trend, unit))}</strong></div>`,
-          );
-        }
-        if (scale != null) {
-          parts.push(
-            `<div>Measured <strong style="font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatWeightValue(scale, unit))}</strong></div>`,
-          );
-        }
-        return parts.join("");
+          `<div>Measured <strong style="font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatWeightValue(scale, unit))}</strong></div>`,
+        ].join("");
       }),
       xAxis: categoryAxis(
         tokens,
@@ -209,15 +180,7 @@ export function WeightSeriesChart({
       ),
       series,
     };
-  }, [
-    connectSparseLine,
-    dates,
-    formatTooltip,
-    scaleValues,
-    tokens,
-    trendValues,
-    unit,
-  ]);
+  }, [connectSparseLine, dates, scaleValues, tokens, unit]);
 
   return (
     <PeriodChart
@@ -226,20 +189,12 @@ export function WeightSeriesChart({
       periods={dates}
       formatPeriod={(date) => formatCalendarDay(date, "dateShort")}
       initial={initialDate}
-      describe={
-        describe ??
-        ((i) => {
-          const scale = scaleValues[i];
-          const trend = trendValues?.[i];
-          if (scale == null && trend == null) return "No reading";
-          return [
-            scale != null ? `Measured ${formatWeightValue(scale, unit)}` : null,
-            trend != null ? `Trend ${formatWeightValue(trend, unit)}` : null,
-          ]
-            .filter(Boolean)
-            .join(" · ");
-        })
-      }
+      describe={(i) => {
+        const scale = scaleValues[i];
+        return scale == null
+          ? "No reading"
+          : `Measured ${formatWeightValue(scale, unit)}`;
+      }}
     />
   );
 }

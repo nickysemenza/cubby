@@ -280,19 +280,11 @@ function UnassessedQualityExplanation({
 }
 
 function QualityCheckRow({
-  evidence,
   check,
   entityId,
-  controls = true,
-  controlCheck,
-  counts,
 }: {
-  evidence?: ReactNode;
   check: ExplainedCheck;
   entityId: string;
-  controls?: boolean;
-  controlCheck?: ExplainedCheck;
-  counts?: NonNullable<FieldExplanationOutput["qualityBreakdown"]>;
 }) {
   return (
     <LedgerRow
@@ -320,19 +312,13 @@ function QualityCheckRow({
           {check.stateLabel}
         </Badge>
       </LedgerCell>
-      {check.state === "gap" || evidence ? (
+      {check.state === "gap" ? (
         <LedgerCell as="div" slot="detail" className="text-xs leading-5">
-          {check.state === "gap" && check.description} {evidence}
+          {check.description}
         </LedgerCell>
       ) : null}
       <LedgerCell as="div" slot="actions">
-        {controls ? (
-          <ExceptionControls
-            entityId={entityId}
-            check={controlCheck ?? check}
-            counts={counts}
-          />
-        ) : null}
+        <ExceptionControls entityId={entityId} check={check} />
       </LedgerCell>
     </LedgerRow>
   );

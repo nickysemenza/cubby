@@ -162,11 +162,9 @@ export function SegmentedScoreBar({
 export function ContributionPoints({
   state,
   points,
-  className,
 }: {
   state: ContributionState;
   points: number;
-  className?: string;
 }) {
   const text =
     state === "pass"
@@ -204,7 +202,6 @@ export function ContributionPoints({
               : state === "defect"
                 ? "text-destructive"
                 : "text-muted-foreground",
-        className,
       )}
     >
       <span aria-hidden>{text}</span>
@@ -218,12 +215,10 @@ export function LayerTag({
   layer,
   peeled = false,
   full = false,
-  className,
 }: {
   layer: PrecedenceLayer;
   peeled?: boolean;
   full?: boolean;
-  className?: string;
 }) {
   const visual = PRECEDENCE_LAYERS[layer];
   return (
@@ -234,7 +229,6 @@ export function LayerTag({
       className={cn(
         "inline-flex shrink-0 items-baseline gap-1 rounded-sm px-1 text-2xs leading-4 font-medium whitespace-nowrap",
         peeled && "line-through opacity-50",
-        className,
       )}
     >
       <span className="font-mono tabular-nums">{visual.tag}</span>

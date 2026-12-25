@@ -787,14 +787,14 @@ function ActiveAgentSurface({ run }: { run: RunDetail }) {
  * record once the run moves on (a control action, or the agent finishing):
  * the hero and fields read the record, not this poll.
  */
-function useSyncedRun(record: RunOut, syncRecord: boolean) {
+function useSyncedRun(record: RunOut) {
   const runQuery = useRun(record.id);
   const queryClient = useQueryClient();
   const liveStatus = runQuery.data?.status;
   useEffect(() => {
-    if (syncRecord && liveStatus !== undefined && liveStatus !== record.status)
+    if (liveStatus !== undefined && liveStatus !== record.status)
       void invalidateOperationTags(queryClient, ripple.runOnly);
-  }, [syncRecord, liveStatus, record.status, queryClient]);
+  }, [liveStatus, record.status, queryClient]);
   return runQuery;
 }
 
@@ -805,7 +805,7 @@ function RunGate({
   record: RunOut;
   children: (run: RunDetail) => ReactNode;
 }) {
-  const runQuery = useSyncedRun(record, true);
+  const runQuery = useSyncedRun(record);
   if (runQuery.isLoading) return <LoadingLine label="Loading import run…" />;
   if (runQuery.isError)
     return (
@@ -839,30 +839,17 @@ function hasRunControls(run: RunDetail): boolean {
 function ImportRunSlot({
   record,
   visible = () => true,
-  primary = false,
   children,
 }: {
   record: RunOut;
   visible?: (run: RunDetail) => boolean;
-  primary?: boolean;
   children: (run: RunDetail) => ReactNode;
 }) {
-  const runQuery = useSyncedRun(record, primary);
+  const runQuery = useRun(record.id);
   const run = runQuery.data;
-  const shown = run ? visible(run) : primary;
+  const shown = run !== undefined && visible(run);
   useSectionEmpty(runQuery.isSuccess && !shown);
-  if (!run) {
-    if (!primary) return null;
-    if (runQuery.isError)
-      return (
-        <LoadFailureView
-          title="the import run"
-          error={runQuery.error}
-          onRetry={() => void runQuery.refetch()}
-        />
-      );
-    return <LoadingLine label="Loading import run…" />;
-  }
+  if (!run) return null;
   return shown ? children(run) : <StatusText>No items.</StatusText>;
 }
 
@@ -1032,7 +1019,7 @@ export function RunAgentActions({ record }: { record: RunOut }) {
   ) : null;
 }
 function RunAgentActionRead({ record }: { record: RunOut }) {
-  const query = useSyncedRun(record, true);
+  const query = useSyncedRun(record);
   return query.data ? (
     <>
       {query.data.purpose === "photo_inventory" ? (

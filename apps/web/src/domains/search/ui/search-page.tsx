@@ -1632,13 +1632,10 @@ function ProductFamilyLinks({
   id,
   group,
   queryTerms,
-  compact = false,
 }: {
   id: string;
   group: ProductSearchGroup;
   queryTerms: readonly string[];
-  /** The phone layout: tighter inset, no match text. */
-  compact?: boolean;
 }) {
   const family = useProductFamilyDetails(group, true);
   const { children } = productFamilyChildren(
@@ -1652,13 +1649,12 @@ function ProductFamilyLinks({
         <FoldedSiblingLinks
           siblings={group.foldedSiblings}
           queryTerms={queryTerms}
-          compact={compact}
         />
       ) : null}
       {family.isLoading ? (
         <div
           aria-label="Loading placements"
-          className={cn("space-y-1.5 py-1.5", compact ? "px-3" : "px-5")}
+          className="space-y-1.5 px-5 py-1.5"
         >
           <Skeleton className="h-8 w-full" />
           <Skeleton className="h-8 w-4/5" />
@@ -1668,12 +1664,9 @@ function ProductFamilyLinks({
         <Link
           key={child.key}
           {...getSearchResultRoute(child.destination)}
-          className={cn(
-            "flex min-h-11 items-center gap-3 py-1.5 hover:bg-muted/60",
-            compact ? "px-3" : "px-5",
-          )}
+          className="flex min-h-11 items-center gap-3 px-5 py-1.5 hover:bg-muted/60"
         >
-          <ProductFamilyChildContent child={child} showMatch={!compact} />
+          <ProductFamilyChildContent child={child} />
         </Link>
       ))}
     </ProductFamilyRegion>
@@ -1908,13 +1901,11 @@ function SearchResultsFeedback({
   state,
   error,
   onRetry,
-  mobile = false,
   emptyHint,
 }: {
   state: SearchResultsFeedbackState;
   error?: unknown;
   onRetry: () => void;
-  mobile?: boolean;
   emptyHint?: string;
 }) {
   if (state === "loading") {
@@ -1929,23 +1920,13 @@ function SearchResultsFeedback({
   }
   if (state === "error") {
     return (
-      <div
-        className={cn(
-          "flex justify-center py-8",
-          mobile && "min-h-32 items-center",
-        )}
-      >
+      <div className="flex justify-center py-8">
         <ErrorDisplay error={error} title="search results" onRetry={onRetry} />
       </div>
     );
   }
   return (
-    <div
-      className={cn(
-        "rounded-md border border-border py-8 text-center text-sm text-muted-foreground",
-        mobile && "flex min-h-32 items-center justify-center",
-      )}
-    >
+    <div className="rounded-md border border-border py-8 text-center text-sm text-muted-foreground">
       {emptyHint ?? "No direct matches."}
     </div>
   );

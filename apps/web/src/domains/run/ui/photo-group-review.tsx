@@ -71,7 +71,6 @@ import { createRequestBatcher } from "~/integrations/tanstack-query/request-batc
 import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { Facts } from "~/ui/domain/facts";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
-import { Picker as SuggestPicker } from "~/ui/forms/picker";
 import { CheckIcon } from "~/ui/icons/check.gen";
 import { DeleteIcon } from "~/ui/icons/delete.gen";
 import { MergeIcon } from "~/ui/icons/merge.gen";
@@ -739,8 +738,6 @@ function CommitInput({
   type = "text",
   required = false,
   className,
-  options,
-  optionsLoading,
   crossCheck,
   actions,
 }: {
@@ -751,13 +748,10 @@ function CommitInput({
   type?: "text" | "number";
   required?: boolean;
   className?: string;
-  options?: readonly { value: string; count: number }[];
-  optionsLoading?: boolean;
   crossCheck?: PhotoFieldCrossCheck;
   actions?: ReactNode;
 }) {
   const inputId = useId();
-  const hintId = useId();
   const { session, state } = usePhotoDraft();
   const groupKey = useContext(PhotoDraftGroup);
   const draft = state.drafts.get(inputId)?.value ?? value;
@@ -793,54 +787,26 @@ function CommitInput({
             : undefined
         }
       >
-        {options ? (
-          <SuggestPicker
-            mode="suggest"
-            inputId={inputId}
-            data-photo-unsaved={state.drafts.has(inputId) || undefined}
-            aria-describedby={hintId}
-            aria-invalid={required && !draft.trim()}
-            value={draft}
-            options={options.map((option) => ({
-              value: option.value,
-              label: option.value,
-            }))}
-            disabled={disabled}
-            onValueChange={(next) =>
-              session.edit(inputId, groupKey, next, value)
-            }
-            onBlur={commit}
-            onKeyDown={(event) => {
-              if (
-                event.key === "Enter" &&
-                event.currentTarget.getAttribute("aria-expanded") !== "true"
-              )
-                event.currentTarget.blur();
-            }}
-          />
-        ) : (
-          <Input
-            id={inputId}
-            data-photo-unsaved={state.drafts.has(inputId) || undefined}
-            aria-describedby={options ? hintId : undefined}
-            // Text with a numeric keyboard: the draft is validated as a
-            // positive whole number below, so partial entry stays visible.
-            inputMode={type === "number" ? "numeric" : undefined}
-            aria-invalid={
-              (type === "number" && !/^[1-9]\d*$/.test(draft)) ||
-              (required && !draft.trim())
-            }
-            value={draft}
-            disabled={disabled}
-            onChange={(event) =>
-              session.edit(inputId, groupKey, event.target.value, value)
-            }
-            onBlur={commit}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") event.currentTarget.blur();
-            }}
-          />
-        )}
+        <Input
+          id={inputId}
+          data-photo-unsaved={state.drafts.has(inputId) || undefined}
+          // Text with a numeric keyboard: the draft is validated as a
+          // positive whole number below, so partial entry stays visible.
+          inputMode={type === "number" ? "numeric" : undefined}
+          aria-invalid={
+            (type === "number" && !/^[1-9]\d*$/.test(draft)) ||
+            (required && !draft.trim())
+          }
+          value={draft}
+          disabled={disabled}
+          onChange={(event) =>
+            session.edit(inputId, groupKey, event.target.value, value)
+          }
+          onBlur={commit}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") event.currentTarget.blur();
+          }}
+        />
         {crossCheck &&
         (crossCheck.labelValue || crossCheck.mark !== "unknown") ? (
           <div className="min-w-0 space-y-1">
@@ -867,26 +833,6 @@ function CommitInput({
           Enter a whole number greater than 0.
         </StatusText>
       )}
-      {options ? (
-        <>
-          <span id={hintId} className="text-muted-foreground sm:col-start-2">
-            {optionsLoading
-              ? "Checking existing brands…"
-              : draft.trim()
-                ? (() => {
-                    const match = options.find(
-                      (option) =>
-                        option.value.toLocaleLowerCase() ===
-                        draft.trim().toLocaleLowerCase(),
-                    );
-                    return match
-                      ? `Existing name · used on ${countLabel(match.count, "product")}`
-                      : "New brand · saved on this Product";
-                  })()
-                : "Choose an existing brand or enter one."}
-          </span>
-        </>
-      ) : null}
     </div>
   );
 }

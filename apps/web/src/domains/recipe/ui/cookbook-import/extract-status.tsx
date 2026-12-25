@@ -45,13 +45,11 @@ function ProgressStepStrip({
   ariaLabel = "Progress steps",
   trailing,
   testId,
-  className,
 }: {
   steps: readonly ProgressStepItem[];
   ariaLabel?: string;
   trailing?: ReactNode;
   testId?: string;
-  className?: string;
 }) {
   if (steps.length === 0) return null;
   return (
@@ -60,10 +58,7 @@ function ProgressStepStrip({
       justify="between"
       gap="sm"
       wrap
-      className={cn(
-        "rounded-well border border-border bg-muted/20 px-2.5 py-1.5",
-        className,
-      )}
+      className="rounded-well border border-border bg-muted/20 px-2.5 py-1.5"
       data-testid={testId}
     >
       <ol

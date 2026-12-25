@@ -1,5 +1,3 @@
-import { cn } from "cn";
-
 import { Description } from "~/ui/primitives/description";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 
@@ -13,19 +11,14 @@ const DEFAULT_FLOOR_REASON =
  */
 export function FloorGlyph({
   reason = DEFAULT_FLOOR_REASON,
-  className,
 }: {
   reason?: string;
-  className?: string;
 }) {
   return (
     <LazyTooltip content={reason}>
       <span
         title={reason}
-        className={cn(
-          "ml-0.5 inline-block cursor-help align-baseline text-2xs leading-none text-warning-ink",
-          className,
-        )}
+        className="ml-0.5 inline-block cursor-help align-baseline text-2xs leading-none text-warning-ink"
       >
         <span aria-hidden>◐</span>
         <span className="sr-only">{reason}</span>
@@ -38,16 +31,14 @@ export function FloorGlyph({
 export function FloorLegend({
   showPantry = false,
   showEstimate = true,
-  className,
 }: {
   showPantry?: boolean;
   showEstimate?: boolean;
-  className?: string;
 }) {
   return (
     <Description
       size="xs"
-      className={cn("flex flex-wrap items-center gap-x-3 gap-y-1", className)}
+      className="flex flex-wrap items-center gap-x-3 gap-y-1"
     >
       <span>
         <span aria-hidden className="text-warning-ink">

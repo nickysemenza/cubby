@@ -295,11 +295,8 @@ export function productFamilyChildren(
 /** A child row's interior; the caller supplies the interactive element. */
 export function ProductFamilyChildContent({
   child,
-  showMatch = false,
 }: {
   child: ProductFamilyChild;
-  /** The wide search page explains why a matched record joined the family. */
-  showMatch?: boolean;
 }) {
   return (
     <>
@@ -322,7 +319,7 @@ export function ProductFamilyChildContent({
         <span className="font-mono text-2xs text-muted-foreground tabular-nums">
           {child.code}
         </span>
-      ) : showMatch && child.match ? (
+      ) : child.match ? (
         <span className="max-w-36 truncate text-2xs text-muted-foreground">
           {getSearchMatchText(child.match)}
         </span>
@@ -334,11 +331,9 @@ export function ProductFamilyChildContent({
 export function FoldedSiblingLinks({
   siblings,
   queryTerms,
-  compact = false,
 }: {
   siblings: readonly SearchFoldedSibling[];
   queryTerms: readonly string[];
-  compact?: boolean;
 }) {
   if (siblings.length === 0) return null;
   return (
@@ -349,10 +344,7 @@ export function FoldedSiblingLinks({
           <Link
             key={`sibling-${sibling.primary.id}`}
             {...getSearchResultRoute(sibling.primary)}
-            className={cn(
-              "flex min-h-11 items-center gap-3 py-1.5 hover:bg-muted/60",
-              compact ? "px-3" : "px-5",
-            )}
+            className="flex min-h-11 items-center gap-3 px-5 py-1.5 hover:bg-muted/60"
           >
             <SearchResultMedia item={sibling.primary} />
             <span className="min-w-0 flex-1">
