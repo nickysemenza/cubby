@@ -7,6 +7,12 @@ import {
   recordScopeKey,
 } from "@cubby/schemas/field-provenance";
 import { parseEntityId, type ExpenseId } from "@cubby/schemas/identifiers";
+import { productCategoryFeature } from "@cubby/schemas/product-category-fields";
+import { purchaseSpendingCategoryOrigin } from "@cubby/schemas/purchase-fields";
+import {
+  spendingCategoryMappingMode,
+  vendorSpendingProfile,
+} from "@cubby/schemas/spending-classification";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
@@ -38,11 +44,37 @@ import {
 } from "./expense-category-suggestion-sql";
 
 /** Bounded number of candidate expenses scanned per batch page. */
-const DEFAULT_HISTORY_SUGGESTION_BATCH_SIZE = 500;
+const DEFAULT_HISTORY_SUGGESTION_BATCH_SIZE = 2_500;
+/** Sentinel sort key so vendorless lines sort deterministically after all vendors. */
+const NULL_VENDOR_SORT_KEY = "ffffffff-ffff-ffff-ffff-ffffffffffff";
 
 const principalLine = sqlEnumConstant(
   expenseLineKindSchema,
   expenseLineKindSchema.enum.principal,
+);
+const foodFeature = sqlEnumConstant(
+  productCategoryFeature,
+  productCategoryFeature.enum.food,
+);
+const inheritMode = sqlEnumConstant(
+  spendingCategoryMappingMode,
+  spendingCategoryMappingMode.enum.inherit,
+);
+const mappedMode = sqlEnumConstant(
+  spendingCategoryMappingMode,
+  spendingCategoryMappingMode.enum.mapped,
+);
+const foodRetail = sqlEnumConstant(
+  vendorSpendingProfile,
+  vendorSpendingProfile.enum.food_retail,
+);
+const mixedRetail = sqlEnumConstant(
+  vendorSpendingProfile,
+  vendorSpendingProfile.enum.mixed_retail,
+);
+const sourceOrigin = sqlEnumConstant(
+  purchaseSpendingCategoryOrigin,
+  purchaseSpendingCategoryOrigin.enum.source,
 );
 const historyProducer = sqlEnumConstant(
   answerProducer,
@@ -95,8 +127,24 @@ export function selectHistorySuggestionTargetBatchSql(
   afterId: ExpenseId | null,
   batchSize: number,
 ): SQL {
+  const vendorSortKey = sql`COALESCE(p."vendorId", ${NULL_VENDOR_SORT_KEY}::uuid)`;
   return sql`
-    WITH page AS MATERIALIZED (
+    WITH ${
+      afterId
+        ? sql`cursor_pos AS MATERIALIZED (
+      SELECT
+        ${vendorSortKey} AS "vendorSortKey",
+        e.id AS "expenseId"
+      FROM "Expense" e
+      LEFT JOIN "Purchase" p ON p.id = e."purchaseId" AND ${notDeleted("p")}
+      WHERE e.id = ${afterId}::uuid
+    ),
+    `
+        : sql``
+    }live_sc AS MATERIALIZED (
+      SELECT id FROM "SpendingCategory" WHERE ${notDeleted("SpendingCategory")}
+    ),
+    page AS MATERIALIZED (
       SELECT
         e.id,
         e."lineKind",
@@ -106,41 +154,69 @@ export function selectHistorySuggestionTargetBatchSql(
         e."costMinor",
         e.date AS "expenseDate",
         p.date AS "purchaseDate",
-        cv.id AS "canonicalVendorId",
-        cv.name AS "canonicalVendorName"
+        p."vendorId" AS "rawVendorId",
+        ${vendorSortKey} AS "vendorSortKey"
       FROM "Expense" e
       LEFT JOIN "Purchase" p ON p.id = e."purchaseId" AND ${notDeleted("p")}
-      LEFT JOIN "Entity" ve ON ve.id = p."vendorId"
-      LEFT JOIN "Vendor" cv ON cv.id = COALESCE(ve."mergedIntoId", p."vendorId") AND ${notDeleted("cv")}
-      LEFT JOIN "SpendingCategory" override_sc
-        ON override_sc.id = e."spendingCategoryId" AND ${notDeleted("override_sc")}
+      LEFT JOIN live_sc override_sc ON override_sc.id = e."spendingCategoryId"
       WHERE ${notDeleted("e")}
         AND ${sql.raw(actualExpenseSql("e"))}
         AND e."lineKind" = ${principalLine}
         AND override_sc.id IS NULL
-        ${afterId ? sql`AND e.id > ${afterId}::uuid` : sql``}
-      ORDER BY e.id
+        ${
+          afterId
+            ? sql`AND (${vendorSortKey}, e.id) > (SELECT "vendorSortKey", "expenseId" FROM cursor_pos)`
+            : sql``
+        }
+      ORDER BY ${vendorSortKey}, e.id
       LIMIT ${batchSize}
     ),
     page_bounds AS (
-      SELECT count(*)::int AS "scannedCount", max(id::text) AS "lastScannedId"
+      SELECT
+        count(*)::int AS "scannedCount",
+        (SELECT id::text FROM page ORDER BY "vendorSortKey" DESC, id DESC LIMIT 1) AS "lastScannedId"
       FROM page
     ),
     -- Materialized: inlined, a plan may resolve the whole page once per row.
     decided AS MATERIALIZED (
       ${decidedExpenseSpendingCategoriesSql(sql`page`)}
     ),
-    undecided AS (
+    undecided_raw AS MATERIALIZED (
       SELECT
         p.id AS "expenseId",
         p."purchaseId",
-        p."canonicalVendorId",
-        p."canonicalVendorName",
+        p."rawVendorId",
         p."costMinor"::text AS "costMinor",
         COALESCE(p."purchaseDate", p."expenseDate")::text AS "targetDate"
       FROM page p
       JOIN decided d ON d."expenseId" = p.id
       WHERE d."spendingCategoryId" IS NULL AND NOT d.blocked
+    ),
+    undecided_vendors AS MATERIALIZED (
+      SELECT
+        rv."rawVendorId",
+        cv.id AS "canonicalVendorId",
+        cv.name AS "canonicalVendorName"
+      FROM (
+        SELECT DISTINCT "rawVendorId"
+        FROM undecided_raw
+        WHERE "rawVendorId" IS NOT NULL
+      ) rv
+      LEFT JOIN "Entity" ve ON ve.id = rv."rawVendorId"
+      LEFT JOIN "Vendor" cv
+        ON cv.id = COALESCE(ve."mergedIntoId", rv."rawVendorId")
+        AND ${notDeleted("cv")}
+    ),
+    undecided AS (
+      SELECT
+        u."expenseId",
+        u."purchaseId",
+        uv."canonicalVendorId",
+        uv."canonicalVendorName",
+        u."costMinor",
+        u."targetDate"
+      FROM undecided_raw u
+      LEFT JOIN undecided_vendors uv ON uv."rawVendorId" = u."rawVendorId"
     )
     SELECT
       pb."scannedCount",
@@ -169,7 +245,7 @@ export function selectSellerHistoryEvidenceSql(
   canonicalVendorIds: readonly string[],
 ): SQL {
   return sql`
-    WITH vendor_map AS MATERIALIZED (
+    WITH RECURSIVE vendor_map AS MATERIALIZED (
       SELECT vid AS "vendorId", vid AS "canonicalVendorId"
       FROM unnest(${uuidArrayParam(canonicalVendorIds)}) AS vid
       UNION
@@ -177,57 +253,193 @@ export function selectSellerHistoryEvidenceSql(
       FROM "Entity" ent
       WHERE ent."mergedIntoId" = ANY(${uuidArrayParam(canonicalVendorIds)})
     ),
-    vendor_purchases AS MATERIALIZED (
-      SELECT p.id AS "purchaseId", vm."canonicalVendorId", p.date AS "purchaseDate"
+    vendor_profiles AS MATERIALIZED (
+      SELECT
+        vm."vendorId",
+        vm."canonicalVendorId",
+        v."spendingProfile" AS profile
       FROM vendor_map vm
-      JOIN "Purchase" p ON p."vendorId" = vm."vendorId" AND ${notDeleted("p")}
+      LEFT JOIN "Vendor" v ON v.id = vm."vendorId" AND ${notDeleted("v")}
+    ),
+    vendor_purchases AS MATERIALIZED (
+      SELECT
+        p.id AS "purchaseId",
+        vp."canonicalVendorId",
+        p.date AS "purchaseDate",
+        vp.profile,
+        CASE
+          WHEN p."spendingCategoryOrigin" <> ${sourceOrigin}
+            THEN p."spendingCategoryId"
+        END AS "purchaseCategoryId"
+      FROM vendor_profiles vp
+      JOIN "Purchase" p ON p."vendorId" = vp."vendorId" AND ${notDeleted("p")}
+    ),
+    vendor_expenses AS MATERIALIZED (
+      SELECT
+        e.id AS "expenseId",
+        e."purchaseId",
+        e."productId",
+        e."spendingCategoryId",
+        e."costMinor",
+        e.date,
+        vp."canonicalVendorId",
+        vp."purchaseDate",
+        vp.profile,
+        vp."purchaseCategoryId"
+      FROM vendor_purchases vp
+      JOIN "Expense" e ON e."purchaseId" = vp."purchaseId"
+        AND ${notDeleted("e")}
+        AND ${sql.raw(actualExpenseSql("e"))}
+        AND e."lineKind" = ${principalLine}
+      WHERE e."productId" IS NOT NULL
+         OR (
+           e."productId" IS NULL
+           AND e."spendingCategoryId" IS NOT NULL
+           AND COALESCE(e."costMinor", 0) <> 0
+         )
+    ),
+    live_spending_categories AS MATERIALIZED (
+      SELECT id, "groupOnly"
+      FROM "SpendingCategory"
+      WHERE ${notDeleted("SpendingCategory")}
+    ),
+    needed_products AS (
+      SELECT DISTINCT e."productId" AS id
+      FROM vendor_expenses e
+      LEFT JOIN live_spending_categories ov ON ov.id = e."spendingCategoryId"
+      WHERE e."productId" IS NOT NULL AND ov.id IS NULL
+    ),
+    product_cats AS MATERIALIZED (
+      SELECT g.id AS "productId", g."categoryId"
+      FROM "Product" g
+      WHERE ${notDeleted("g")}
+        AND g."categoryId" IS NOT NULL
+        AND g.id IN (SELECT id FROM needed_products)
+    ),
+    ancestors AS (
+      SELECT
+        c.id AS "rootId",
+        c.id,
+        c."parentId",
+        c.feature,
+        c."spendingCategoryMode",
+        c."spendingCategoryId",
+        0 AS depth,
+        ARRAY[c.id] AS visited
+      FROM "ProductCategory" c
+      WHERE ${notDeleted("c")}
+        AND c.id IN (SELECT DISTINCT "categoryId" FROM product_cats)
+      UNION ALL
+      SELECT
+        a."rootId",
+        c.id,
+        c."parentId",
+        c.feature,
+        c."spendingCategoryMode",
+        c."spendingCategoryId",
+        a.depth + 1,
+        a.visited || c.id
+      FROM ancestors a
+      JOIN "ProductCategory" c ON c.id = a."parentId" AND ${notDeleted("c")}
+      WHERE NOT c.id = ANY(a.visited) AND a.depth < 3
+    ),
+    mapping AS (
+      SELECT DISTINCT ON (a."rootId")
+        a."rootId",
+        a."spendingCategoryMode",
+        a."spendingCategoryId"
+      FROM ancestors a
+      WHERE a."spendingCategoryMode" <> ${inheritMode}
+      ORDER BY a."rootId", a.depth
+    ),
+    category_feature AS (
+      SELECT DISTINCT ON (a."rootId")
+        a."rootId",
+        a.feature
+      FROM ancestors a
+      WHERE a.feature IS NOT NULL
+      ORDER BY a."rootId", a.depth
+    ),
+    product_mapping AS MATERIALIZED (
+      SELECT
+        pc."productId",
+        m."spendingCategoryMode" AS mapping_mode,
+        mc.id AS mapped_id,
+        COALESCE(cf.feature = ${foodFeature}, FALSE) AS food
+      FROM product_cats pc
+      LEFT JOIN mapping m ON m."rootId" = pc."categoryId"
+      LEFT JOIN category_feature cf ON cf."rootId" = pc."categoryId"
+      LEFT JOIN live_spending_categories mc ON mc.id = m."spendingCategoryId"
+    ),
+    -- Mirrors decidedExpenseSpendingCategoriesSql(..., { skipVendorDefaults: true })
+    -- without re-reading Purchase, Vendor, or repeated Product/Entity rows.
+    product_resolved AS MATERIALIZED (
+      SELECT
+        e."canonicalVendorId",
+        e."purchaseId",
+        e."costMinor",
+        e.date,
+        e."purchaseDate",
+        COALESCE(
+          ov.id,
+          CASE
+            WHEN pm.mapping_mode = ${mappedMode}
+              AND (NOT pm.food OR COALESCE(e.profile IN (${mixedRetail}, ${foodRetail}), FALSE))
+              THEN pm.mapped_id
+          END,
+          pcat.id
+        ) AS raw_category_id
+      FROM vendor_expenses e
+      LEFT JOIN live_spending_categories ov ON ov.id = e."spendingCategoryId"
+      LEFT JOIN product_mapping pm ON pm."productId" = e."productId" AND ov.id IS NULL
+      LEFT JOIN live_spending_categories pcat ON pcat.id = e."purchaseCategoryId"
+      WHERE e."productId" IS NOT NULL
+    ),
+    used_categories AS (
+      SELECT DISTINCT raw_category_id AS id
+      FROM product_resolved
+      WHERE raw_category_id IS NOT NULL
+      UNION
+      SELECT DISTINCT e."spendingCategoryId" AS id
+      FROM vendor_expenses e
+      WHERE e."productId" IS NULL AND e."spendingCategoryId" IS NOT NULL
+    ),
+    category_redirect AS MATERIALIZED (
+      SELECT
+        uc.id,
+        COALESCE(ce."mergedIntoId", uc.id) AS "canonicalCategoryId"
+      FROM used_categories uc
+      LEFT JOIN "Entity" ce ON ce.id = uc.id
     ),
     set_lines AS (
       SELECT
-        vp."canonicalVendorId",
-        vp."purchaseId",
-        COALESCE(ce."mergedIntoId", e."spendingCategoryId") AS "categoryId",
+        e."canonicalVendorId",
+        e."purchaseId",
+        cr."canonicalCategoryId" AS "categoryId",
         ABS(COALESCE(e."costMinor", 0))::bigint AS "amountMinor",
-        COALESCE(vp."purchaseDate", e.date) AS "pointDate",
+        COALESCE(e."purchaseDate", e.date) AS "pointDate",
         ${HISTORY_SET_LINE_WEIGHT}::int AS weight
-      FROM vendor_purchases vp
-      JOIN "Expense" e ON e."purchaseId" = vp."purchaseId"
-        AND ${notDeleted("e")}
-        AND ${sql.raw(actualExpenseSql("e"))}
-        AND e."lineKind" = ${principalLine}
-        AND e."productId" IS NULL
+      FROM vendor_expenses e
+      JOIN category_redirect cr ON cr.id = e."spendingCategoryId"
+      WHERE e."productId" IS NULL
         AND e."spendingCategoryId" IS NOT NULL
-      LEFT JOIN "Entity" ce ON ce.id = e."spendingCategoryId"
-      WHERE COALESCE(e."costMinor", 0) <> 0
-    ),
-    product_lines AS MATERIALIZED (
-      SELECT e.*, vp."canonicalVendorId", vp."purchaseDate"
-      FROM vendor_purchases vp
-      JOIN "Expense" e ON e."purchaseId" = vp."purchaseId"
-        AND ${notDeleted("e")}
-        AND ${sql.raw(actualExpenseSql("e"))}
-        AND e."lineKind" = ${principalLine}
-        AND e."productId" IS NOT NULL
-    ),
-    product_decided AS MATERIALIZED (
-      ${decidedExpenseSpendingCategoriesSql(sql`product_lines`, { skipVendorDefaults: true })}
+        AND COALESCE(e."costMinor", 0) <> 0
     ),
     itemized_by_category AS (
       SELECT
-        pl."canonicalVendorId",
-        pl."purchaseId",
-        COALESCE(ce."mergedIntoId", pd."spendingCategoryId") AS "categoryId",
-        SUM(COALESCE(pl."costMinor", 0))::bigint AS "catMinor",
-        COALESCE(pl."purchaseDate", MAX(pl.date)) AS "pointDate"
-      FROM product_lines pl
-      JOIN product_decided pd ON pd."expenseId" = pl.id
-      LEFT JOIN "Entity" ce ON ce.id = pd."spendingCategoryId"
-      WHERE pd."spendingCategoryId" IS NOT NULL
+        pr."canonicalVendorId",
+        pr."purchaseId",
+        cr."canonicalCategoryId" AS "categoryId",
+        SUM(COALESCE(pr."costMinor", 0))::bigint AS "catMinor",
+        COALESCE(pr."purchaseDate", MAX(pr.date)) AS "pointDate"
+      FROM product_resolved pr
+      JOIN category_redirect cr ON cr.id = pr.raw_category_id
+      WHERE pr.raw_category_id IS NOT NULL
       GROUP BY
-        pl."canonicalVendorId",
-        pl."purchaseId",
-        COALESCE(ce."mergedIntoId", pd."spendingCategoryId"),
-        pl."purchaseDate"
+        pr."canonicalVendorId",
+        pr."purchaseId",
+        cr."canonicalCategoryId",
+        pr."purchaseDate"
     ),
     itemized_totals AS (
       SELECT
@@ -269,9 +481,9 @@ export function selectSellerHistoryEvidenceSql(
       ap."amountMinor"::text AS "amountMinor",
       ap."pointDate"::text AS "pointDate",
       ap.weight,
-      (sc.id IS NOT NULL AND ${notDeleted("sc")} AND NOT sc."groupOnly") AS assignable
+      (sc.id IS NOT NULL AND NOT sc."groupOnly") AS assignable
     FROM all_points ap
-    LEFT JOIN "SpendingCategory" sc ON sc.id = ap."categoryId"`;
+    LEFT JOIN live_spending_categories sc ON sc.id = ap."categoryId"`;
 }
 
 export type HistorySuggestionPageResult = {

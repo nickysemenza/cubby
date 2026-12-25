@@ -42,6 +42,7 @@ import { expenseSharesStoredOrLiveSql } from "./expense-share-store";
 const derivedReads = {
   shares: { categories: true, projects: true, principals: true },
   projects: { categories: false, projects: true, principals: false },
+  projectShares: { categories: false, projects: true, principals: false },
   categories: { categories: true, projects: true, principals: false },
   costs: { categories: false, projects: true, principals: false },
   membership: { categories: false, projects: false, principals: false },
@@ -63,6 +64,60 @@ type DerivedReadOptions = {
   /** Say which category shares rest on a saved AI suggestion. */
   suggested?: boolean;
 };
+
+function projectDerivedReadSql(
+  read: DerivedRead,
+  allocations: SQL,
+  {
+    condition,
+    forceSource,
+  }: { condition: SQL | undefined; forceSource: boolean },
+): SQL {
+  switch (read) {
+    case "membership":
+      return sql`SELECT "expenseId" FROM (${allocations}) member_share`;
+    case "shares":
+      return allocations;
+    case "projects":
+      return sql`SELECT a."expenseId", a."purchaseId", a."projectId", a."projectShortcode", a."projectName",
+        max(a."sourceCents"::bigint)::text AS "sourceCents",
+        sum(a."attributedCents"::bigint)::text AS "attributedCents",
+        a.basis, bool_or(a.incomplete) AS incomplete
+        FROM (${allocations}) a
+        GROUP BY a."expenseId", a."purchaseId", a."projectId", a."projectShortcode", a."projectName", a.basis`;
+    case "projectShares":
+      return sql`SELECT a."expenseId", a."projectId", a."attributedCents"
+        FROM (${allocations}) a`;
+    case "categories":
+      return sql`SELECT a."expenseId", a."spendingCategoryId", a."spendingCategoryShortcode", a."spendingCategoryName",
+        (sum(a."attributedCents"::bigint) / 100.0)::float8 AS amount,
+        a.basis, bool_or(a."categoryIncomplete") AS incomplete,
+        bool_or(a.suggested) AS suggested,
+        array_remove(array_agg(DISTINCT a.trade), NULL) AS trades,
+        array_remove(array_agg(DISTINCT a."costType"), NULL) AS "costTypes"
+        FROM (${allocations}) a
+        GROUP BY a."expenseId", a."spendingCategoryId", a."spendingCategoryShortcode", a."spendingCategoryName", a.basis
+        ORDER BY a."expenseId", a."spendingCategoryId" NULLS LAST`;
+    case "costs":
+      if (!condition && !forceSource)
+        return sql`SELECT DISTINCT source."id" AS "expenseId", source."costMinor"::float8 / 100 AS cost,
+        source."costMinor" AS "costCents", source."projectId"
+        FROM (${allocations}) derived_share JOIN "Expense" source ON source.id = derived_share."expenseId"`;
+      return sql`SELECT "expenseId", (sum("attributedCents"::bigint) / 100.0)::float8 AS cost,
+        sum("attributedCents"::bigint) AS "costCents", min("projectId"::text)::uuid AS "projectId"
+        FROM (${allocations}) derived_share GROUP BY "expenseId"`;
+    case "names":
+    case "categoryNames":
+      return sql`SELECT "expenseId",
+        string_agg(DISTINCT "projectName", ', ' ORDER BY "projectName") AS "projectNames",
+        string_agg(DISTINCT "spendingCategoryName", ', ' ORDER BY "spendingCategoryName") AS "spendingCategoryNames"
+        FROM (${allocations}) derived_share GROUP BY "expenseId"`;
+    case "presence":
+      return sql`SELECT "expenseId", bool_or("projectId" IS NOT NULL) AS "anyProject",
+        bool_or("projectId" IS NULL) AS "noProject"
+        FROM (${allocations}) derived_share GROUP BY "expenseId"`;
+  }
+}
 
 export function expenseDerivedReadSql(
   read: DerivedRead,
@@ -131,47 +186,7 @@ export function expenseDerivedReadSql(
       },
     );
   const allocations = sql`SELECT allocation.* FROM (${source}) allocation WHERE ${condition ?? sql`true`}`;
-  switch (read) {
-    case "membership":
-      return sql`SELECT "expenseId" FROM (${allocations}) member_share`;
-    case "shares":
-      return allocations;
-    case "projects":
-      return sql`SELECT a."expenseId", a."purchaseId", a."projectId", a."projectShortcode", a."projectName",
-        max(a."sourceCents"::bigint)::text AS "sourceCents",
-        sum(a."attributedCents"::bigint)::text AS "attributedCents",
-        a.basis, bool_or(a.incomplete) AS incomplete
-        FROM (${allocations}) a
-        GROUP BY a."expenseId", a."purchaseId", a."projectId", a."projectShortcode", a."projectName", a.basis`;
-    case "categories":
-      return sql`SELECT a."expenseId", a."spendingCategoryId", a."spendingCategoryShortcode", a."spendingCategoryName",
-        (sum(a."attributedCents"::bigint) / 100.0)::float8 AS amount,
-        a.basis, bool_or(a."categoryIncomplete") AS incomplete,
-        bool_or(a.suggested) AS suggested,
-        array_remove(array_agg(DISTINCT a.trade), NULL) AS trades,
-        array_remove(array_agg(DISTINCT a."costType"), NULL) AS "costTypes"
-        FROM (${allocations}) a
-        GROUP BY a."expenseId", a."spendingCategoryId", a."spendingCategoryShortcode", a."spendingCategoryName", a.basis
-        ORDER BY a."expenseId", a."spendingCategoryId" NULLS LAST`;
-    case "costs":
-      if (!condition && !forceSource)
-        return sql`SELECT DISTINCT source."id" AS "expenseId", source."costMinor"::float8 / 100 AS cost,
-        source."costMinor" AS "costCents", source."projectId"
-        FROM (${allocations}) derived_share JOIN "Expense" source ON source.id = derived_share."expenseId"`;
-      return sql`SELECT "expenseId", (sum("attributedCents"::bigint) / 100.0)::float8 AS cost,
-        sum("attributedCents"::bigint) AS "costCents", min("projectId"::text)::uuid AS "projectId"
-        FROM (${allocations}) derived_share GROUP BY "expenseId"`;
-    case "names":
-    case "categoryNames":
-      return sql`SELECT "expenseId",
-        string_agg(DISTINCT "projectName", ', ' ORDER BY "projectName") AS "projectNames",
-        string_agg(DISTINCT "spendingCategoryName", ', ' ORDER BY "spendingCategoryName") AS "spendingCategoryNames"
-        FROM (${allocations}) derived_share GROUP BY "expenseId"`;
-    case "presence":
-      return sql`SELECT "expenseId", bool_or("projectId" IS NOT NULL) AS "anyProject",
-        bool_or("projectId" IS NULL) AS "noProject"
-        FROM (${allocations}) derived_share GROUP BY "expenseId"`;
-  }
+  return projectDerivedReadSql(read, allocations, { condition, forceSource });
 }
 
 const foodProductCategoryIdsSql = (): SQL => {
@@ -212,14 +227,15 @@ export function expenseProjectCandidateIdsSql(projectIds: SQL): SQL {
       WHERE ${notDeleted("Project")}
         AND (SELECT has_household FROM household_selected)
     ),
-    project_candidates AS MATERIALIZED (
+    direct_candidates AS MATERIALIZED (
       SELECT e.id, e."purchaseId" FROM "Expense" e
       WHERE ${notDeleted("e")} AND e."projectId" IN (SELECT id FROM selected_projects)
       UNION
       SELECT e.id, e."purchaseId" FROM "Purchase" p JOIN "Expense" e ON e."purchaseId" = p.id
       WHERE ${notDeleted("p")} AND ${notDeleted("e")}
         AND p."defaultProjectId" IN (SELECT id FROM selected_projects)
-      UNION
+    ),
+    food_candidates AS MATERIALIZED (
       SELECT e.id, e."purchaseId" FROM "Expense" e
       JOIN "Product" food_product
         ON food_product.id = e."productId" AND ${notDeleted("food_product")}
@@ -236,11 +252,23 @@ export function expenseProjectCandidateIdsSql(projectIds: SQL): SQL {
         AND e."lineKind" = ${kind.principal}
         AND explicit_project.id IS NULL
         AND purchase_project.id IS NULL
-    ) SELECT id FROM project_candidates
+    )
+    SELECT id FROM direct_candidates
     UNION
     SELECT sibling.id FROM "Expense" sibling
     WHERE ${notDeleted("sibling")}
-      AND sibling."purchaseId" IN (SELECT "purchaseId" FROM project_candidates)`;
+      AND sibling."purchaseId" IN (
+        SELECT DISTINCT "purchaseId" FROM direct_candidates WHERE "purchaseId" IS NOT NULL
+      )
+    UNION
+    SELECT id FROM food_candidates
+    UNION
+    SELECT sibling.id FROM "Expense" sibling
+    WHERE (SELECT has_household FROM household_selected)
+      AND ${notDeleted("sibling")}
+      AND sibling."purchaseId" IN (
+        SELECT DISTINCT "purchaseId" FROM food_candidates WHERE "purchaseId" IS NOT NULL
+      )`;
 }
 
 const expenseScopeProjectIds = (

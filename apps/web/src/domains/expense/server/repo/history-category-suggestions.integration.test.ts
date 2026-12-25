@@ -1082,4 +1082,79 @@ describe("seller-history expense category suggestions", () => {
     expect(targetPlan["Execution Time"]).toBeLessThan(2_000);
     expect(evidencePlan["Execution Time"]).toBeLessThan(2_000);
   });
+
+  it("paginates vendor-ordered batches with zero skips across multiple vendors, refunds, deleted records, future expenses and vendorless lines", async () => {
+    const catA = await makeCategory("paged a");
+    const catB = await makeCategory("paged b");
+    const vendorA = await makeVendor("paged vendor a");
+    const vendorB = await makeVendor("paged vendor b");
+
+    // Seed strong history for both vendors + a soft-deleted and future expense that must be ignored.
+    const histA = await makePurchase(vendorA.id, "2026-05-01");
+    await makeLine(histA.id, "hist a", 40, { spendingCategoryId: catA.id });
+    const histB = await makePurchase(vendorB.id, "2026-05-02");
+    await makeLine(histB.id, "hist b", 50, { spendingCategoryId: catB.id });
+    await makeLine(histB.id, "future b", 50, {
+      spendingCategoryId: catA.id,
+      future: true,
+    });
+
+    // Undecided targets spread across vendorA, vendorB, a refund, and a vendorless expense.
+    const pA1 = await makePurchase(vendorA.id, "2026-06-01");
+    const tA1 = await makeLine(pA1.id, "target a1", 40);
+    const pA2 = await makePurchase(vendorA.id, "2026-06-02");
+    const tA2 = await makeLine(pA2.id, "target a2 refund", -40);
+    const pB1 = await makePurchase(vendorB.id, "2026-06-03");
+    const tB1 = await makeLine(pB1.id, "target b1", 50);
+    const pB2 = await makePurchase(vendorB.id, "2026-06-04");
+    const tDeleted = await makeLine(pB2.id, "target deleted", 50);
+    await getDb(ctx.db)
+      .update(expenseTable)
+      .set({ deletedAt: new Date() })
+      .where(eq(expenseTable.id, tDeleted.id));
+    const tVendorless = await createPurchaseEventRecord(ctx.db, "expense", {
+      name: "Synthetic vendorless target",
+      date: "2026-06-05",
+      cost: nullableWholeCentToMinor(20),
+      costType: "materials",
+      trade: "other",
+      lineKind: "principal",
+      future: false,
+    });
+
+    // Walk every page at batchSize = 2 so cursor advancement crosses within-vendor,
+    // between-vendor, and vendor-to-null boundaries.
+    let afterId: ExpenseId | null = null;
+    let pages = 0;
+    let totalSaved = 0;
+    do {
+      const page = await refreshHistoryCategorySuggestionsPage(ctx.db, {
+        afterId,
+        batchSize: 2,
+      });
+      pages += 1;
+      totalSaved += page.saved;
+      afterId = page.nextAfterId;
+      expect(pages).toBeLessThan(20);
+    } while (afterId);
+
+    expect(pages).toBeGreaterThanOrEqual(2);
+    expect(totalSaved).toBe(3);
+    expect(await effective(tA1.id)).toEqual({
+      category: catA.id,
+      suggested: true,
+    });
+    expect(await effective(tA2.id)).toEqual({
+      category: catA.id,
+      suggested: true,
+    });
+    expect(await effective(tB1.id)).toEqual({
+      category: catB.id,
+      suggested: true,
+    });
+    expect(await effective(tVendorless.id)).toEqual({
+      category: null,
+      suggested: false,
+    });
+  });
 });

@@ -52,8 +52,24 @@ type ProjectExpenseStatsRow = {
 
 const projectExpenseStats = async (
   db: Database,
-): Promise<ProjectExpenseStatsRow[]> =>
-  getDb(db)
+  projectIds?: readonly ProjectId[],
+  options: { includesHousehold?: boolean } = {},
+): Promise<ProjectExpenseStatsRow[]> => {
+  if (projectIds?.length === 0) return [];
+  // Scope candidate expansion to `projectIds` unless the household food project
+  // (`PRJ-HSHD`) is included: expanding food candidates across most of the
+  // ledger forces nested-loop index scans in `expenseSharesStoredOrLiveSql`,
+  // whereas an unscoped hash pass filtered to `projectIds` stays linear.
+  const scopeByCandidates =
+    projectIds !== undefined && !options.includesHousehold;
+  const derivedRead = scopeByCandidates
+    ? expenseDerivedReadSql("projectShares", {
+        scope: { projectIds: [...projectIds] },
+      })
+    : expenseDerivedReadSql("projectShares", {
+        scope: { presence: "has" },
+      });
+  return getDb(db)
     .execute<ProjectExpenseStatsRow>(sql`
       SELECT allocation."projectId",
         (coalesce(sum(allocation."attributedCents"::bigint), 0) / 100.0)::double precision AS "spent",
@@ -63,11 +79,13 @@ const projectExpenseStats = async (
         count(distinct allocation."expenseId")::int AS "expenseCount",
         array_agg(distinct allocation."expenseId"::text) filter (where e."costMinor" is null) AS "unpricedExpenseIds",
         min(e."date") AS "contentStart", max(e."date") AS "contentEnd"
-      FROM (${expenseDerivedReadSql("projects")}) allocation
+      FROM (${derivedRead}) allocation
       JOIN "Expense" e ON e."id" = allocation."expenseId"
+      ${projectIds && !scopeByCandidates ? sql`WHERE allocation."projectId" = ANY(${uuidArrayParam(projectIds)})` : sql``}
       GROUP BY allocation."projectId"
     `)
     .then((result) => result.rows);
+};
 
 const projectTaskStatsRows = (db: Database, projectIds?: ProjectId[]) => {
   const projectId = effectiveFieldSql<ProjectId | null>(
@@ -152,16 +170,28 @@ const mergeProjectContentDates = (
 /**
  * Share one allocation pass when a subtree reader needs money and dates.
  * `spent` includes future expenses, matching the project's own rollup contract.
+ * Passing `projectIds` scopes both expense and task aggregates to that subtree.
  */
-export async function projectRollupsAndContentDates(db: Database): Promise<{
+export async function projectRollupsAndContentDates(
+  db: Database,
+  projectIds?: ProjectId[],
+  options: { includesHousehold?: boolean } = {},
+): Promise<{
   ownRollups: Map<ProjectId, ProjectOwnRollup>;
   contentDates: Map<ProjectId, ProjectContentDates>;
   /** Expenses with no recorded cost, counted in no money figure. */
   unpricedExpenseIds: Map<ProjectId, string[]>;
 }> {
+  if (projectIds?.length === 0) {
+    return {
+      ownRollups: new Map(),
+      contentDates: new Map(),
+      unpricedExpenseIds: new Map(),
+    };
+  }
   const [expenseRows, taskRows] = await Promise.all([
-    projectExpenseStats(db),
-    projectTaskStatsRows(db),
+    projectExpenseStats(db, projectIds, options),
+    projectTaskStatsRows(db, projectIds),
   ]);
   return {
     ownRollups: mergeProjectOwnRollups(
