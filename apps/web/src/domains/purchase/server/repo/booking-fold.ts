@@ -389,10 +389,8 @@ export function planFold(
     reasons.push("The Purchases have conflicting spending categories.");
   if (differs(survivor.purchaserOverrideId, absorbed.purchaserOverrideId))
     reasons.push("The Purchases have conflicting purchaser overrides.");
-  if (pointsConflict(survivor, absorbed))
-    reasons.push(
-      "The Purchases name different points used, or only one is cancelled.",
-    );
+  const pointsReason = pointsConflict(survivor, absorbed);
+  if (pointsReason) reasons.push(pointsReason);
   const dates = [...survivor.dates, ...absorbed.dates];
   if (
     survivor.dates.some((left) =>

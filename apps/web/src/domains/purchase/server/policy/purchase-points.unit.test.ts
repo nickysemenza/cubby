@@ -3,7 +3,6 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   carryPoints,
-  mergeWouldDropPoints,
   pointsConflict,
   purchaseDigestRow,
 } from "./purchase-points";
@@ -39,34 +38,40 @@ describe("purchase points", () => {
     expect(carryPoints(miles, { ...miles, pointsUsed: 1 })).toEqual({});
   });
 
-  it("refuses to fold two different points payments", () => {
+  it("refuses to fold whenever both Purchases have points, equal or not", () => {
     const spent = { ...miles, ...active };
-    expect(pointsConflict(spent, { ...none, ...active })).toBe(false);
-    expect(pointsConflict(spent, spent)).toBe(false);
-    expect(pointsConflict(spent, { ...spent, pointsUsed: 1 })).toBe(true);
-    expect(pointsConflict(spent, { ...spent, pointsAccountId: other })).toBe(
-      true,
+    expect(pointsConflict(spent, { ...none, ...active })).toBeNull();
+    expect(pointsConflict({ ...none, ...active }, spent)).toBeNull();
+    expect(pointsConflict(spent, spent)).toMatch(/clear the points on one/iu);
+    expect(pointsConflict(spent, { ...spent, pointsUsed: 1 })).toMatch(
+      /clear the points on one/iu,
     );
-  });
-
-  it("refuses to add two points payments into one row, but not copies of an order", () => {
-    const row = (orderId: string | null, pointsUsed: number | null) => ({
-      orderId,
-      pointsUsed,
-    });
-    expect(mergeWouldDropPoints([row(null, 5), row(null, 5)])).toBe(true);
-    expect(mergeWouldDropPoints([row("A-1", 5), row(null, 5)])).toBe(true);
-    expect(mergeWouldDropPoints([row("A-1", 5), row("A-1", 5)])).toBe(false);
-    expect(mergeWouldDropPoints([row(null, 5), row(null, null)])).toBe(false);
+    expect(pointsConflict(spent, { ...spent, pointsAccountId: other })).toMatch(
+      /clear the points on one/iu,
+    );
+    expect(
+      pointsConflict({ ...miles, ...cancelled }, { ...miles, ...cancelled }),
+    ).toMatch(/clear the points on one/iu);
   });
 
   it("refuses to fold points across a cancellation, either way round", () => {
+    const spent = { ...miles, ...active };
     const returned = { ...miles, ...cancelled };
-    expect(pointsConflict({ ...none, ...active }, returned)).toBe(true);
-    expect(pointsConflict(returned, { ...none, ...active })).toBe(true);
-    expect(pointsConflict(returned, { ...none, ...cancelled })).toBe(false);
+    expect(pointsConflict({ ...none, ...active }, returned)).toMatch(
+      /only one.*cancelled/iu,
+    );
+    expect(pointsConflict(returned, { ...none, ...active })).toMatch(
+      /only one.*cancelled/iu,
+    );
+    expect(pointsConflict(spent, { ...none, ...cancelled })).toMatch(
+      /only one.*cancelled/iu,
+    );
+    expect(pointsConflict({ ...none, ...cancelled }, spent)).toMatch(
+      /only one.*cancelled/iu,
+    );
+    expect(pointsConflict(returned, { ...none, ...cancelled })).toBeNull();
     expect(
       pointsConflict({ ...none, ...active }, { ...none, ...cancelled }),
-    ).toBe(false);
+    ).toBeNull();
   });
 });

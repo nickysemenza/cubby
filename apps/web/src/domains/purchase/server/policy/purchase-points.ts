@@ -24,39 +24,34 @@ type Spender = Points & {
   lifecycleDisposition: z.infer<typeof purchaseLifecycleDisposition>;
 };
 
+const hasPoints = (row: Points) =>
+  row.pointsUsed != null || row.pointsAccountId != null;
+
 /**
- * Two Purchases whose points cannot share one row: they spent different ones,
- * or one is cancelled, so folding would spend returned points again or hide
- * points that stayed spent.
+ * Why two Purchases cannot share one row's points: one is cancelled while
+ * either has points (folding would spend returned points again or hide spent
+ * ones), or both have points (even equal amounts, since one row holds only
+ * one points payment).
  */
-export const pointsConflict = (left: Spender, right: Spender): boolean => {
-  if (left.pointsUsed === null && right.pointsUsed === null) return false;
+export const pointsConflict = (
+  left: Spender,
+  right: Spender,
+): string | null => {
+  const leftHas = hasPoints(left);
+  const rightHas = hasPoints(right);
+  if (!leftHas && !rightHas) return null;
   if (
     (left.lifecycleDisposition === "cancelled") !==
     (right.lifecycleDisposition === "cancelled")
   )
-    return true;
-  return (
-    left.pointsUsed !== null &&
-    right.pointsUsed !== null &&
-    (left.pointsUsed !== right.pointsUsed ||
-      left.pointsAccountId !== right.pointsAccountId)
-  );
-};
-
-/**
- * An ordinary merge adds separate bookings into one, but a row holds a single
- * points payment. Only copies of one numbered order may repeat it.
- */
-export const mergeWouldDropPoints = (
-  rows: readonly { orderId: string | null; pointsUsed: number | null }[],
-): boolean => {
-  const spent = rows.filter((row) => row.pointsUsed !== null);
-  return spent.length > 1 && spent.some((row) => row.orderId === null);
+    return "Only one of these Purchases is cancelled, so its points cannot be folded with the other.";
+  if (leftHas && rightHas)
+    return "Both Purchases have points used. Clear the points on one before merging.";
+  return null;
 };
 
 /** Program and number move together, and only onto a Purchase that has neither. */
 export const carryPoints = (survivor: Points, dead: Points): Partial<Points> =>
-  survivor.pointsUsed === null && dead.pointsUsed !== null
+  survivor.pointsUsed == null && dead.pointsUsed != null
     ? { pointsAccountId: dead.pointsAccountId, pointsUsed: dead.pointsUsed }
     : {};

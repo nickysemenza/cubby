@@ -91,17 +91,18 @@ describe("points used on a Purchase", () => {
     ).rejects.toMatchObject({ cause: { constraint: "Purchase_points_check" } });
   });
 
-  it("keeps the points when a charge folds into its order, and refuses two different ones", async () => {
+  it("keeps points when one side folds in, and refuses a second payment or cancellation mismatch", async () => {
     const { buy, miles } = await world();
     const spent = { pointsAccountId: miles.id, pointsUsed: 35_000 };
-    const [order, charge, second] = [
+    const [order, charge, same, other] = [
       await buy(),
+      await buy(spent),
       await buy(spent),
       await buy({ ...spent, pointsUsed: 1 }),
     ];
-    const fold = (from: typeof order) =>
+    const fold = (from: typeof order, into: typeof order = order) =>
       withTransaction(ctx.db, (tx) =>
-        foldChargeInto(tx, from.id, order.id, ctx.actor),
+        foldChargeInto(tx, from.id, into.id, ctx.actor),
       );
     await fold(charge);
     const [kept] = await getDb(ctx.db)
@@ -109,17 +110,21 @@ describe("points used on a Purchase", () => {
       .from(purchase)
       .where(eq(purchase.id, order.id));
     expect(kept).toMatchObject(spent);
-    await expect(fold(second)).rejects.toThrow(/different points used/u);
+    await expect(fold(same)).rejects.toThrow(/clear the points on one/iu);
+    await expect(fold(other)).rejects.toThrow(/clear the points on one/iu);
+
     const returned = await buy({ ...spent, lifecycleDisposition: "cancelled" });
-    const empty = await buy();
-    await expect(
-      withTransaction(ctx.db, (tx) =>
-        foldChargeInto(tx, returned.id, empty.id, ctx.actor),
-      ),
-    ).rejects.toThrow(/only one is cancelled/u);
+    const activeEmpty = await buy();
+    const cancelledEmpty = await buy({ lifecycleDisposition: "cancelled" });
+    await expect(fold(returned, activeEmpty)).rejects.toThrow(
+      /only one.*cancelled/iu,
+    );
+    await expect(fold(order, cancelledEmpty)).rejects.toThrow(
+      /only one.*cancelled/iu,
+    );
   });
 
-  it("keeps two points payments apart in an ordinary merge", async () => {
+  it("refuses merging two bookings that both spent points until one is cleared", async () => {
     const { buy, miles } = await world();
     const spent = { pointsAccountId: miles.id, pointsUsed: 5_000 };
     const [kept, other] = [await buy(spent), await buy(spent)];
@@ -129,9 +134,18 @@ describe("points used on a Purchase", () => {
         { keepId: kept.shortcode, mergeIds: [other.shortcode], sameOrder },
         ctx.actor,
       );
-    await expect(merge()).rejects.toThrow(/one points payment/u);
-    await merge(true);
+    await expect(merge()).rejects.toThrow(/clear the points on one/iu);
+    await expect(merge(true)).rejects.toThrow(/clear the points on one/iu);
+
+    await updatePurchase(
+      ctx.db,
+      other.shortcode,
+      { pointsAccountId: null, pointsUsed: null },
+      ctx.actor,
+    );
+    await merge();
     expect(await readPurchase(ctx.db, kept.shortcode)).toMatchObject({
+      pointsAccountId: miles.shortcode,
       pointsUsed: 5_000,
     });
   });

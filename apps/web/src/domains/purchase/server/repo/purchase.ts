@@ -170,7 +170,6 @@ import {
   preparePurchasePairMerge,
   retireMatchingBankLumpBeforeFold,
 } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
-import { mergeWouldDropPoints } from "~/domains/purchase/server/policy/purchase-points";
 import {
   assertBookingFolds,
   planBookingFolds,
@@ -3631,7 +3630,6 @@ export const mergePurchases = async (
         vendorId: purchase.vendorId,
         orderId: purchase.orderId,
         notes: purchase.notes,
-        pointsUsed: purchase.pointsUsed,
       })
       .from(purchase)
       .where(
@@ -3659,11 +3657,6 @@ export const mergePurchases = async (
         `Cannot merge purchases that each carry an order id (${violation.orderIds.join(", ")}) — those are separate transactions.`,
       );
     }
-    if (!input.sameOrder && mergeWouldDropPoints(rows))
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "Each of these Purchases spent points, and one Purchase holds one points payment. Merge them as the same order if they are copies; otherwise keep them apart.",
-      );
 
     const database = databaseForTransaction(tx);
     const sources = await readFoldSources(

@@ -328,11 +328,8 @@ const carryChargeMetadata = async (
       "CONSTRAINT_VIOLATION",
       `These Purchases were stated in different currencies (${survivor.sourceCurrency} and ${dead.sourceCurrency}). Reconcile them before merging.`,
     );
-  if (pointsConflict(survivor, dead))
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "These Purchases name different points used, or only one is cancelled. Correct the points before merging.",
-    );
+  const pointsReason = pointsConflict(survivor, dead);
+  if (pointsReason) throw createAppError("CONSTRAINT_VIOLATION", pointsReason);
   const notes =
     options.notes === undefined
       ? mergeNotes(survivor.notes, dead.notes)
