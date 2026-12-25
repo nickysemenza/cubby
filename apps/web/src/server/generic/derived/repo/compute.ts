@@ -12,6 +12,7 @@ import { storedResultSchemas } from "@cubby/schemas/entity-stored-results";
  * derived value unless the declaration lists it in `dependsOn`.
  */
 import type { Database } from "~/server/db/database";
+import type { DerivedWrite } from "~/server/generic/derived/repo/write-targets";
 
 export interface DerivedComputed {
   /** The published value; JSON. */
@@ -86,6 +87,17 @@ export interface DerivedSink<Prepared = unknown> {
   readonly kind: "sink";
   readonly preparationBatchSize?: number;
   prepare(db: Database, ids: readonly string[]): Promise<Prepared>;
+  /**
+   * The records `writes` reach through inputs declared `peers`, or null when
+   * a write no longer names them. Given every such write of a drain at once,
+   * because one source save writes several of the tables. Lists at most one
+   * past `limit`.
+   */
+  peers?(
+    db: Database,
+    writes: readonly DerivedWrite[],
+    limit: number,
+  ): Promise<string[] | null>;
   /** `tx` is the publication transaction's repository handle. */
   publish(
     tx: Database,
@@ -106,6 +118,7 @@ export const derivedSink = <Prepared>(
     kind: "sink",
     preparationBatchSize: sink.preparationBatchSize,
     prepare: sink.prepare,
+    peers: sink.peers,
     // SAFETY: publish receives this sink's own preparation result for the same page.
     publish: (tx, ids, prepared, followUpLimit, options) =>
       sink.publish(tx, ids, prepared as Prepared, followUpLimit, options),

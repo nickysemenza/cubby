@@ -233,7 +233,11 @@ export class BroadDerivedWrite extends Error {
 export const inputLabel = (input: StoredInput) =>
   [
     input.table,
-    ...(input.targetWhere ? ["(every record)"] : []),
+    ...(input.peers
+      ? ["(peers)"]
+      : input.targetWhere
+        ? ["(every record)"]
+        : []),
     ...pathsOf(input)[0]!
       .slice(0, 1)
       .map((step) => `via ${step.table}`),
@@ -316,6 +320,60 @@ export async function resolveDependentTargets(
   return [...reached];
 }
 
+/** The live records of `declaration` meeting every condition, up to one past `limit`. */
+const liveTargets = (
+  db: Database,
+  declaration: EntityStoredDerivedDeclaration,
+  conditions: SQL[],
+  limit: number,
+) =>
+  distinctValues(
+    db,
+    sql`SELECT target.id::text AS value FROM ${sql.identifier(declaration.table)} target
+      JOIN "Entity" identity ON identity.id = target.id AND identity.kind = ${declaration.entity}
+      WHERE ${sql.join(conditions, sql` AND `)}
+        AND ${notDeleted("identity")} AND identity."mergedIntoId" IS NULL
+      LIMIT ${limit + 1}`,
+  );
+
+const targetWhereOf = (input: StoredInput) =>
+  Object.entries(input.targetWhere ?? {}).map(([name, value]) =>
+    value === null
+      ? sql`${column("target", name)} IS NULL`
+      : sql`${column("target", name)}::text = ${value}`,
+  );
+
+/**
+ * The live record IDs of `declaration` among the `peers` its adapter listed
+ * that also meet the input's `targetWhere`; null lists every such record.
+ * Throws {@link BroadDerivedWrite} past `limit`.
+ */
+export async function resolvePeerTargets(
+  db: Database,
+  declaration: EntityStoredDerivedDeclaration,
+  input: StoredInput,
+  peers: readonly string[] | null,
+  limit: number,
+): Promise<string[]> {
+  if (peers && !peers.length) return [];
+  const ids =
+    peers && peers.length > limit
+      ? peers
+      : await liveTargets(
+          db,
+          declaration,
+          [
+            ...(peers
+              ? [sql`target.id = ANY(${columnArrayParam(peers)})`]
+              : []),
+            ...targetWhereOf(input),
+          ],
+          limit,
+        );
+  if (ids.length > limit) throw new BroadDerivedWrite(declaration.target);
+  return [...ids];
+}
+
 /**
  * The live record IDs of `declaration` one input of `write` reaches: the
  * written rows' match column (or JSON key), through each path step, matched
@@ -333,16 +391,7 @@ export async function resolveInputTargets(
     if (values.length > limit) throw new BroadDerivedWrite(declaration.target);
     return values;
   };
-  const target = sql.identifier(declaration.table);
-  const live = sql`JOIN "Entity" identity ON identity.id = target.id AND identity.kind = ${declaration.entity}`;
-  const liveWhere = sql`${notDeleted("identity")} AND identity."mergedIntoId" IS NULL`;
-  const targetWhereConditions = input.targetWhere
-    ? Object.entries(input.targetWhere).map(([name, value]) =>
-        value === null
-          ? sql`${column("target", name)} IS NULL`
-          : sql`${column("target", name)}::text = ${value}`,
-      )
-    : [];
+  const targetWhereConditions = targetWhereOf(input);
   // Only treat `targetWhere` as a whole-table target filter when no explicit
   // join `path`/`paths` narrows the written rows to specific target IDs. When
   // both are declared (e.g. `EMAIL_RELATIONSHIP_INPUTS`), follow `match` +
@@ -352,12 +401,7 @@ export async function resolveInputTargets(
   const hasPath = Boolean(input.path?.length || input.paths?.length);
   if (targetWhereConditions.length && !hasPath) {
     return bounded(
-      await distinctValues(
-        db,
-        sql`SELECT target.id::text AS value FROM ${target} target ${live}
-          WHERE ${sql.join(targetWhereConditions, sql` AND `)} AND ${liveWhere}
-          LIMIT ${limit + 1}`,
-      ),
+      await liveTargets(db, declaration, targetWhereConditions, limit),
     );
   }
   const match = matchColumns(input);
@@ -407,13 +451,14 @@ export async function resolveInputTargets(
   if (!reached.size) return [];
   const candidates = bounded([...reached]);
   return bounded(
-    await distinctValues(
+    await liveTargets(
       db,
-      sql`SELECT target.id::text AS value FROM ${target} target ${live}
-        WHERE ${column("target", targetColumn)} = ANY(${columnArrayParam(candidates)})
-          ${and(targetWhereConditions)}
-          AND ${liveWhere}
-        LIMIT ${limit + 1}`,
+      declaration,
+      [
+        sql`${column("target", targetColumn)} = ANY(${columnArrayParam(candidates)})`,
+        ...targetWhereConditions,
+      ],
+      limit,
     ),
   );
 }

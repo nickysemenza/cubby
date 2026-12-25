@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
+import type { StoredInput } from "~/server/db/derived-declarations";
 import {
   isDerivedSink,
   preparationBatchSize,
@@ -42,6 +43,7 @@ import {
   inputLabel,
   resolveDependentTargets,
   resolveInputTargets,
+  resolvePeerTargets,
   writeReadBy,
   type DerivedWrite,
 } from "~/server/generic/derived/repo/write-targets";
@@ -229,6 +231,7 @@ export type DerivedRefreshOutcome = {
  */
 export async function resolveReach(
   db: Database,
+  computes: DerivedComputes,
   declaration: ReturnType<typeof rebuildDeclarations>[number],
   from: {
     writes?: readonly DerivedWrite[];
@@ -271,6 +274,9 @@ export async function resolveReach(
         ),
       );
     }
+    // Every `peers` input of a declaration shares one `targetWhere`.
+    let peerInput: StoredInput | undefined;
+    const peerWrites: DerivedWrite[] = [];
     for (const input of declaration.inputs) {
       const write = writeReadBy(input, from.writes ?? []);
       if (!write) continue;
@@ -279,7 +285,21 @@ export async function resolveReach(
         listed = false;
         throw new BroadDerivedWrite(declaration.target);
       }
+      if (input.peers) {
+        peerInput ??= input;
+        peerWrites.push(write);
+        continue;
+      }
       add(await resolveInputTargets(db, declaration, input, write, limit));
+    }
+    if (peerInput) {
+      resolving = inputLabel(peerInput);
+      const adapter = computes[declaration.compute];
+      const peers =
+        adapter && isDerivedSink(adapter) && adapter.peers
+          ? await adapter.peers(db, peerWrites, limit)
+          : null;
+      add(await resolvePeerTargets(db, declaration, peerInput, peers, limit));
     }
     // Fixed point across every self-dependency path so alternating edges
     // (e.g. option sub-recipe -> primary sub-recipe) reach transitive parents.
@@ -356,6 +376,7 @@ export async function refreshDerivedForWrite(
   for (const declaration of declarations) {
     const reach = await resolveReach(
       db,
+      computes,
       declaration,
       { writes, refreshed: refreshedIds },
       SWEEP_ID_LIMIT,
@@ -399,6 +420,7 @@ export async function refreshDerivedForWrite(
     if (!reconcile) continue;
     const reach = await resolveReach(
       db,
+      computes,
       declaration,
       { writes },
       RECONCILE_TARGET_LIMIT,
@@ -677,6 +699,7 @@ export async function sweepDerivedTargetPage(
     for (const dependent of dependents) {
       const { ids: reached } = await resolveReach(
         db,
+        computes,
         dependent,
         { refreshed },
         SWEEP_ID_LIMIT,

@@ -5,11 +5,13 @@ import type {
   ShipmentId,
   VendorId,
 } from "@cubby/schemas/identifiers";
-import { eq, sql } from "drizzle-orm";
+import { GENERIC_SENDER_ADDRESSES } from "@cubby/schemas/vendor-import-fields";
+import { and, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
+import { storedDerived } from "~/server/db/derived-declarations";
 import {
   DERIVED_BROAD_ENTITY_ID,
   derivedDirtyTarget,
@@ -20,6 +22,7 @@ import { getDb } from "~/server/db/helpers/core";
 import { entityIdentity } from "~/server/db/retained-tables";
 import {
   decision,
+  email,
   purchase,
   shipment,
   shipmentObservation,
@@ -28,12 +31,20 @@ import {
   shipmentSourcePackage,
   sourceOrderObservation,
   vendor,
+  vendorAccount,
 } from "~/server/db/schema";
+import {
+  groupCapturedWrites,
+  readCapturedWrites,
+  requestDerivedRefresh,
+} from "~/server/generic/derived/repo/write-capture";
+import { resolveReach } from "~/server/generic/derived/service/refresh";
 
 import {
   refreshShipmentSellers,
   shipmentSellerComputedSql,
   shipmentSellerIdSql,
+  shipmentSellerSink,
 } from "./shipment-vendor";
 
 const seenAt = new Date("2026-06-10T10:00:00Z");
@@ -755,5 +766,521 @@ describe("batch-scoped Shipment sellers", () => {
     ).rows;
     expect(emptyRows).toHaveLength(0);
     expect(await refreshShipmentSellers(ctx.db, [])).toBe(0);
+  });
+
+  /** Refresh just what the captured writes reach, as the drain does. */
+  async function drainSellers() {
+    const q = getDb(ctx.db);
+    const { ids } = await resolveReach(
+      ctx.db,
+      { "shipment.seller": shipmentSellerSink },
+      storedDerived("shipment", "seller")!,
+      { writes: groupCapturedWrites(await readCapturedWrites(ctx.db, 1000)) },
+      5000,
+    );
+    await refreshShipmentSellers(ctx.db, ids as ShipmentId[]);
+    await q.delete(derivedDirtyTarget);
+    const stored = await q
+      .select({ id: shipment.id, seller: shipment.resolvedSellerVendorId })
+      .from(shipment)
+      .where(sql`${shipment.deletedAt} IS NULL`);
+    const { rows: full } = await q.execute<{
+      id: ShipmentId;
+      seller_id: VendorId | null;
+    }>(shipmentSellerComputedSql());
+    const byId = (rows: [ShipmentId, VendorId | null][]) =>
+      Object.fromEntries(rows.toSorted(([a], [b]) => (a < b ? -1 : 1)));
+    expect(byId(stored.map((row) => [row.id, row.seller]))).toEqual(
+      byId(full.map((row) => [row.id, row.seller_id])),
+    );
+    return {
+      reached: new Set(ids),
+      seller: byId(stored.map((row) => [row.id, row.seller])),
+    };
+  }
+
+  it.each(["sms", "mail"] as const)(
+    "refreshes only the Shipments %s evidence can change, to what a full recompute gives",
+    async (channel) => {
+      const q = getDb(ctx.db);
+      const party = await insertFieldsFixture(ctx.db, "ledgerParty", {
+        name: "Synthetic Member Peers",
+        kind: "member",
+        userId: ctx.actor.userId,
+      });
+      const acme = await insertFieldsFixture(ctx.db, "vendor", {
+        name: "Acme Goods",
+      });
+      const notice = async (tracking: string, from = "1") =>
+        channel === "sms"
+          ? insertSms(tracking, { sender: `5000${from}` })
+          : (
+              await insertEmailWithCapture({
+                ledgerPartyId: party.id,
+                sender: `Relay <alerts@relay-${from}.example>`,
+                subject: "Your parcel",
+                bodyText: `ACME GOODS delivered ${tracking}`,
+              })
+            ).capture;
+      const proofPurchase = await insertFieldsFixture(ctx.db, "purchase", {
+        vendorId: acme.id,
+        date: "2026-06-01",
+      });
+      const firstProof = await insertShipment("500000000001", {
+        vendorId: acme.id,
+      });
+      await observe(await notice("500000000001"), firstProof, "500000000001");
+      const proof = await insertShipment("500000000002", {
+        purchaseId: proofPurchase.id,
+      });
+      const peer = await insertShipment("500000000003");
+      const peerCapture = await notice("500000000003");
+      await observe(peerCapture, peer, "500000000003");
+      const other = await insertShipment("500000000004");
+      const stranger = await insertShipment("500000000005");
+      await observe(
+        await notice("500000000005", "2"),
+        stranger,
+        "500000000005",
+      );
+      expect((await drainSellers()).seller[peer]).toBeNull();
+
+      /** The peer's seller after `write`, which must not reach the stranger. */
+      const after = async (write: () => Promise<unknown>) => {
+        await write();
+        const { reached, seller } = await drainSellers();
+        expect(reached).toContain(peer);
+        expect(reached).not.toContain(stranger);
+        return seller[peer];
+      };
+      const patch = (
+        id: string,
+        values: Partial<typeof shipmentObservation.$inferInsert>,
+      ) =>
+        q
+          .update(shipmentObservation)
+          .set(values)
+          .where(eq(shipmentObservation.id, id));
+
+      // Insert: a second purchase teaches the sender's seller to its peers.
+      const proofCapture = await notice("500000000002");
+      let proofObservation = "";
+      const observeProof = async () => {
+        proofObservation = await observe(proofCapture, proof, "500000000002");
+      };
+      expect(await after(observeProof)).toBe(acme.id);
+
+      // Supersede, then restore.
+      const [replacement] = await q
+        .select({ id: shipmentObservation.id })
+        .from(shipmentObservation)
+        .where(eq(shipmentObservation.shipmentId, firstProof));
+      const superseded = { supersededById: replacement!.id };
+      const live = { supersededById: null };
+      expect(await after(() => patch(proofObservation, superseded))).toBeNull();
+      expect(await after(() => patch(proofObservation, live))).toBe(acme.id);
+
+      // Move off the purchase-linked Shipment and back.
+      expect(
+        await after(() => patch(proofObservation, { shipmentId: other })),
+      ).toBeNull();
+      expect(
+        await after(() => patch(proofObservation, { shipmentId: proof })),
+      ).toBe(acme.id);
+
+      // Another Shipment on the peer's own capture disqualifies the capture.
+      let sharing = "";
+      expect(
+        await after(async () => {
+          sharing = await observe(peerCapture, other, "500000000004");
+        }),
+      ).toBeNull();
+      expect(await after(() => patch(sharing, superseded))).toBe(acme.id);
+
+      // The proof Shipment's and its Purchase's own edits reach peers too.
+      const link = (purchaseId: PurchaseId | null) =>
+        q.update(shipment).set({ purchaseId }).where(eq(shipment.id, proof));
+      expect(await after(() => link(null))).toBeNull();
+      expect(await after(() => link(proofPurchase.id))).toBe(acme.id);
+      const remove = (deletedAt: Date | null) =>
+        q
+          .update(purchase)
+          .set({ deletedAt })
+          .where(eq(purchase.id, proofPurchase.id));
+      expect(await after(() => remove(seenAt))).toBeNull();
+      expect(await after(() => remove(null))).toBe(acme.id);
+
+      // Capture keeps no old `observationId`, so a removed bridge reaches every
+      // unlinked Shipment, the one it left included.
+      await q
+        .delete(shipmentObservationCapture)
+        .where(
+          and(
+            eq(shipmentObservationCapture.observationId, proofObservation),
+            eq(shipmentObservationCapture.captureId, proofCapture.id),
+          ),
+        );
+      await q
+        .delete(shipmentObservation)
+        .where(eq(shipmentObservation.id, proofObservation));
+      const deleted = await drainSellers();
+      expect(deleted.reached).toContain(stranger);
+      expect(deleted.seller[peer]).toBeNull();
+    },
+  );
+
+  const party = (name: string) =>
+    insertFieldsFixture(ctx.db, "ledgerParty", {
+      name,
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+
+  it("refreshes every unlinked Shipment only when a Vendor's first or last live carrier Shipment changes", async () => {
+    const q = getDb(ctx.db);
+    const shop = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Harbor Supply",
+    });
+    await q
+      .update(vendor)
+      .set({ website: "https://harbor-supply.example" })
+      .where(eq(vendor.id, shop.id));
+    const target = await insertShipment("600000000001");
+    const text = "Tracking 600000000001 on the way";
+    const [page] = await q
+      .insert(shipmentSourceCapture)
+      .values({
+        sourceKey: "syn:page:600000000001",
+        source: {
+          kind: "tracking_page",
+          url: "https://harbor-supply.example/track",
+        } as never,
+        checksum: "page-checksum",
+        actorUserId: ctx.actor.userId,
+        searchText: text.replaceAll(/\s+/gu, "").toUpperCase(),
+      })
+      .returning({
+        id: shipmentSourceCapture.id,
+        sourceKey: shipmentSourceCapture.sourceKey,
+      });
+    await observe(page!, target, "600000000001");
+    expect((await drainSellers()).seller[target]).toBe(shop.id);
+
+    const carried = () => insertShipment(null, { carrierId: shop.id });
+    const setDeleted = (id: ShipmentId, deletedAt: Date | null) =>
+      q.update(shipment).set({ deletedAt }).where(eq(shipment.id, id));
+
+    // Two first Shipments in one drain: neither proves the other old.
+    const first = await carried();
+    const second = await carried();
+    expect((await drainSellers()).seller[target]).toBeNull();
+
+    // A Vendor that already carries changes nothing for the rest.
+    const third = await carried();
+    expect((await drainSellers()).reached).not.toContain(target);
+    await setDeleted(third, seenAt);
+    expect((await drainSellers()).reached).not.toContain(target);
+
+    // The last ones leave, one per drain, then one returns.
+    await setDeleted(first, seenAt);
+    expect((await drainSellers()).reached).not.toContain(target);
+    await setDeleted(second, seenAt);
+    expect((await drainSellers()).seller[target]).toBe(shop.id);
+    await setDeleted(second, null);
+    expect((await drainSellers()).seller[target]).toBeNull();
+
+    // An edit that drops the carrier keeps no old value to look up.
+    await q
+      .update(shipment)
+      .set({ carrierId: null })
+      .where(eq(shipment.id, second));
+    expect((await drainSellers()).seller[target]).toBe(shop.id);
+
+    // Nor does one a requested refresh of the same row joins, on either side.
+    const other = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Meadow Parcel",
+    });
+    await insertShipment(null, { carrierId: other.id });
+    const refresh = () =>
+      requestDerivedRefresh(ctx.db, { table: "Shipment", ids: [second] });
+    const carry = (carrierId: VendorId) =>
+      q.update(shipment).set({ carrierId }).where(eq(shipment.id, second));
+    await carry(shop.id);
+    expect((await drainSellers()).seller[target]).toBeNull();
+    await carry(other.id);
+    await refresh();
+    expect((await drainSellers()).seller[target]).toBe(shop.id);
+    await carry(shop.id);
+    expect((await drainSellers()).seller[target]).toBeNull();
+    await refresh();
+    await carry(other.id);
+    expect((await drainSellers()).seller[target]).toBe(shop.id);
+
+    // A first Shipment whose drain already sees the next one's row: the later
+    // write is still pending, so it does not count as an older carrier.
+    const early = await carried();
+    const writes = groupCapturedWrites(await readCapturedWrites(ctx.db, 1000));
+    await carried();
+    const { ids } = await resolveReach(
+      ctx.db,
+      { "shipment.seller": shipmentSellerSink },
+      storedDerived("shipment", "seller")!,
+      { writes },
+      5000,
+    );
+    expect(ids).toContain(target);
+    expect(ids).toContain(early);
+  });
+
+  it("refreshes the Shipments accepted order evidence and receipts prove, to what a full recompute gives", async () => {
+    const q = getDb(ctx.db);
+    const member = await party("Synthetic Member Orders");
+    const sender = "orders@quarry-tools.example";
+    const shop = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Quarry Tools",
+    });
+    const rival = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Cedar Works",
+    });
+    await q
+      .update(vendor)
+      .set({
+        orderEmailSenders: [sender],
+        orderEmailSenderPolicies: { [sender]: "learned" },
+      })
+      .where(eq(vendor.id, shop.id));
+    const mail = (
+      from: string,
+      bodyText: string,
+      orderKeys: string[],
+      checksum?: string,
+    ) =>
+      insertEmailWithCapture({
+        ledgerPartyId: member.id,
+        sender: from,
+        subject: "Your parcel",
+        bodyText,
+        orderKeys,
+        ...(checksum ? { checksum } : {}),
+      });
+
+    // Proof mail, on no Shipment. Its own order key matches nothing.
+    const checksum = "c".repeat(64);
+    const { email: proof } = await mail(sender, "Thanks", [], checksum);
+    // The sender's own notice.
+    const direct = await insertShipment("700000000001");
+    const own = await mail(sender, "Tracking 700000000001", []);
+    await observe(own.capture, direct, "700000000001");
+    // Notices from elsewhere, corroborated by the sender's receipts: one by
+    // the Shipment's order number, one by the notice's only order key.
+    const relay = "alerts@relay-hub.example";
+    const byOrder = await insertShipment("700000000002", {
+      orderId: "SYNORDER0002",
+    });
+    const ordered = await mail(relay, "700000000002 for SYNORDER0002", []);
+    await observe(ordered.capture, byOrder, "700000000002");
+    await mail(sender, "Receipt", ["SYNORDER0002"]);
+    const byNotice = await insertShipment("700000000003");
+    const noticed = await mail(relay, "700000000003", ["SYNORDER0003"]);
+    await observe(noticed.capture, byNotice, "700000000003");
+    await mail(sender, "Receipt", ["SYNORDER0003"]);
+    // Another sender's notice, which none of this can change.
+    const stranger = await insertShipment("700000000004");
+    const strange = await mail("a@other.example", "700000000004", [
+      "SYNORDER0004",
+    ]);
+    await observe(strange.capture, stranger, "700000000004");
+    const proven = [direct, byOrder, byNotice];
+    const sellersOf = (seller: Record<string, VendorId | null>) =>
+      proven.map((id) => seller[id]);
+    const none = [null, null, null];
+    const all = [shop.id, shop.id, shop.id];
+    expect(sellersOf((await drainSellers()).seller)).toEqual(none);
+
+    /** The three sellers after `write`, which must not reach the stranger. */
+    const after = async (write: () => Promise<unknown>) => {
+      await write();
+      const { reached, seller } = await drainSellers();
+      expect(reached).not.toContain(stranger);
+      return sellersOf(seller);
+    };
+    const newPurchase = (vendorId: VendorId) =>
+      insertFieldsFixture(ctx.db, "purchase", { vendorId, date: "2026-06-01" });
+    const patchPurchase = (
+      id: PurchaseId,
+      values: Partial<typeof purchase.$inferInsert>,
+    ) => q.update(purchase).set(values).where(eq(purchase.id, id));
+    const bought = await newPurchase(shop.id);
+
+    // An address many senders share proves no Vendor, so its orders reach none.
+    const [generic] = GENERIC_SENDER_ADDRESSES;
+    const shared = await mail(generic!, "700000000004", []);
+    await observe(shared.capture, stranger, "700000000004");
+    await drainSellers();
+    await after(() =>
+      insertAcceptedObservation({
+        emailId: shared.email.id,
+        ledgerPartyId: member.id,
+        purchaseId: bought.id,
+        vendorId: shop.id,
+        checksum: "d".repeat(64),
+      }),
+    );
+
+    // Binding an observation proves its sender; releasing it takes that back.
+    let observation = "";
+    const bind = (purchaseId: PurchaseId | null) =>
+      q
+        .update(sourceOrderObservation)
+        .set({ purchaseId })
+        .where(eq(sourceOrderObservation.id, observation));
+    expect(
+      await after(async () => {
+        observation = await insertAcceptedObservation({
+          emailId: proof.id,
+          ledgerPartyId: member.id,
+          purchaseId: bought.id,
+          vendorId: shop.id,
+          checksum,
+        });
+      }),
+    ).toEqual(all);
+    expect(await after(() => bind(null))).toEqual(none);
+    expect(await after(() => bind(bought.id))).toEqual(all);
+
+    // The bound Purchase's own edits.
+    expect(
+      await after(() => patchPurchase(bought.id, { vendorId: rival.id })),
+    ).toEqual(none);
+    expect(
+      await after(() => patchPurchase(bought.id, { vendorId: shop.id })),
+    ).toEqual(all);
+    const elsewhere = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic Guest",
+      kind: "guest",
+    });
+    const account = await insertFieldsFixture(ctx.db, "vendorAccount", {
+      vendorId: shop.id,
+      ledgerPartyId: elsewhere.id,
+    });
+    const heldElsewhere = { vendorAccountId: account.id };
+    expect(await after(() => patchPurchase(bought.id, heldElsewhere))).toEqual(
+      none,
+    );
+
+    // The account's own edits.
+    const patchAccount = (values: Partial<typeof vendorAccount.$inferInsert>) =>
+      q
+        .update(vendorAccount)
+        .set(values)
+        .where(eq(vendorAccount.id, account.id));
+    expect(
+      await after(() => patchAccount({ ledgerPartyId: member.id })),
+    ).toEqual(all);
+    expect(
+      await after(() => patchAccount({ ledgerPartyId: elsewhere.id })),
+    ).toEqual(none);
+    expect(await after(() => patchAccount({ deletedAt: seenAt }))).toEqual(all);
+
+    // A merge into another Vendor's Purchase, then the survivor's own edits.
+    const survivor = await newPurchase(rival.id);
+    await drainSellers();
+    const mergeInto = (id: PurchaseId, into: PurchaseId) =>
+      q
+        .update(entityIdentity)
+        .set({ mergedIntoId: into, deletedAt: seenAt })
+        .where(eq(entityIdentity.id, id));
+    expect(
+      await after(async () => {
+        await patchPurchase(bought.id, { deletedAt: seenAt });
+        await mergeInto(bought.id, survivor.id);
+      }),
+    ).toEqual(none);
+    expect(
+      await after(() => patchPurchase(survivor.id, { vendorId: shop.id })),
+    ).toEqual(all);
+    // A second merge repoints the first one's redirect.
+    const last = await newPurchase(rival.id);
+    await drainSellers();
+    expect(
+      await after(async () => {
+        await patchPurchase(survivor.id, { deletedAt: seenAt });
+        await mergeInto(survivor.id, last.id);
+        await mergeInto(bought.id, last.id);
+      }),
+    ).toEqual(none);
+
+    // A reimport's Decision names a Purchase created with it.
+    expect(
+      await after(() => patchPurchase(last.id, { deletedAt: seenAt })),
+    ).toEqual(none);
+    expect(
+      await after(async () => {
+        const replacement = await newPurchase(shop.id);
+        await q.insert(decision).values({
+          subject: `purchase:${replacement.id}`,
+          channel: "assignment",
+          slot: `reimport-purchase:${last.id}`,
+          field: "reimport-purchase",
+          kind: "set",
+          value: { observationId: observation, purchaseId: replacement.id },
+          actorKind: "system",
+          actorId: ctx.actor.userId,
+          at: seenAt,
+        });
+      }),
+    ).toEqual(all);
+  });
+
+  it("refreshes a Shipment without an order number when a receipt gains or loses its notice's order key", async () => {
+    const q = getDb(ctx.db);
+    const member = await party("Synthetic Member Receipts");
+    const sender = "orders@cedar-works.example";
+    const shop = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Cedar Works",
+    });
+    await q
+      .update(vendor)
+      .set({ orderEmailSenders: [sender] })
+      .where(eq(vendor.id, shop.id));
+    const notice = async (tracking: string, orderKey: string) => {
+      const id = await insertShipment(tracking);
+      const { capture } = await insertEmailWithCapture({
+        ledgerPartyId: member.id,
+        sender: "alerts@relay-hub.example",
+        subject: "Your parcel",
+        bodyText: tracking,
+        orderKeys: [orderKey],
+      });
+      await observe(capture, id, tracking);
+      return id;
+    };
+    const target = await notice("800000000001", "SYNORDER0001");
+    const stranger = await notice("800000000002", "SYNORDER0002");
+    await drainSellers();
+
+    const after = async (write: () => Promise<unknown>) => {
+      await write();
+      const { reached, seller } = await drainSellers();
+      expect(reached).not.toContain(stranger);
+      return seller[target];
+    };
+    let receipt: EmailId;
+    expect(
+      await after(async () => {
+        const { email: added } = await insertEmailWithCapture({
+          ledgerPartyId: member.id,
+          sender,
+          subject: "Receipt",
+          bodyText: "Thanks",
+          orderKeys: ["SYNORDER0001"],
+        });
+        receipt = added.id;
+      }),
+    ).toBe(shop.id);
+    const setKeys = (orderKeys: string[]) =>
+      q.update(email).set({ orderKeys }).where(eq(email.id, receipt));
+    expect(await after(() => setKeys(["SYNORDER0009"]))).toBeNull();
+    expect(await after(() => setKeys(["SYNORDER0001"]))).toBe(shop.id);
   });
 });

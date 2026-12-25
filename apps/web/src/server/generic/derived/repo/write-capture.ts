@@ -71,6 +71,8 @@ export async function wakeDerivedDrain(): Promise<boolean> {
 /**
  * Record a refresh owed without a write, for a repair that found values its
  * own earlier writes left behind: the drain treats it as the rows' creation.
+ * It names no column of its own, so a pending or later write of the same row
+ * keeps the columns it changed (an unknown list stays unknown).
  */
 export async function requestDerivedRefresh(
   db: Database,
@@ -79,12 +81,11 @@ export async function requestDerivedRefresh(
   if (!write.ids.length) return;
   const compute = tableDirtyCompute(write.table);
   await getDb(db).execute(sql`
-    INSERT INTO "DerivedDirtyTarget" (compute, "entityId", op, "dirtyAt")
-    SELECT ${compute}, id, 'insert', clock_timestamp()
+    INSERT INTO "DerivedDirtyTarget" (compute, "entityId", op, columns, "dirtyAt")
+    SELECT ${compute}, id, 'insert', '{}'::text[], clock_timestamp()
     FROM unnest(${uuidArrayParam(write.ids)}) AS id
     ON CONFLICT (compute, "entityId") DO UPDATE SET
       op = 'insert',
-      columns = NULL,
       version = DEFAULT,
       "dirtyAt" = LEAST("DerivedDirtyTarget"."dirtyAt", EXCLUDED."dirtyAt")`);
   await repositoryAfterCommit(

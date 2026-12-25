@@ -755,6 +755,61 @@ const { definition, readSchemas } = defineEntityModel({
             columns: ["shipmentId", "sourceCaptureId", "supersededById"],
           },
           {
+            // A Shipment's or its Purchase's own edit gives or takes the proof
+            // its notices lend to peers, like the observation edits below.
+            table: "Shipment",
+            match: { id: "id" },
+            columns: [
+              "purchaseId",
+              "purpose",
+              "carrierId",
+              "trackingNumber",
+              "deletedAt",
+            ],
+            targetWhere: {
+              deletedAt: null,
+              purchaseId: null,
+              purpose: "incoming",
+            },
+            peers: true,
+          },
+          {
+            // Accepted orders decide a mail sender's Vendor, so a Purchase, its
+            // account and the observations bound to it also reach that
+            // sender's Shipments.
+            table: "Purchase",
+            match: { id: "id" },
+            columns: ["vendorId", "vendorAccountId", "deletedAt"],
+            targetWhere: {
+              deletedAt: null,
+              purchaseId: null,
+              purpose: "incoming",
+            },
+            peers: true,
+          },
+          {
+            table: "VendorAccount",
+            match: { id: "id" },
+            columns: ["ledgerPartyId", "deletedAt"],
+            targetWhere: {
+              deletedAt: null,
+              purchaseId: null,
+              purpose: "incoming",
+            },
+            peers: true,
+          },
+          {
+            table: "SourceOrderObservation",
+            match: { id: "id" },
+            columns: ["emailId", "purchaseId", "checksum", "ledgerPartyId"],
+            targetWhere: {
+              deletedAt: null,
+              purchaseId: null,
+              purpose: "incoming",
+            },
+            peers: true,
+          },
+          {
             // Superseding or reassigning an SMS and relay-email notice proof
             // observation on a purchase-linked shipment can establish or revoke
             // seller proof for peer unlinked incoming shipments.
@@ -766,6 +821,7 @@ const { definition, readSchemas } = defineEntityModel({
               purchaseId: null,
               purpose: "incoming",
             },
+            peers: true,
           },
           {
             table: "Purchase",
@@ -822,6 +878,25 @@ const { definition, readSchemas } = defineEntityModel({
             json: { elements: true },
           },
           {
+            // A Shipment without an order number takes its notice's only one.
+            table: "Email",
+            match: { id: "id" },
+            columns: [
+              "orderKeys",
+              "mailKeysChecksum",
+              "checksum",
+              "ledgerPartyId",
+              "sender",
+              "deletedAt",
+            ],
+            targetWhere: {
+              deletedAt: null,
+              purchaseId: null,
+              purpose: "incoming",
+            },
+            peers: true,
+          },
+          {
             table: "ShipmentSourceCapture",
             match: { id: "id" },
             columns: ["checksum", "emailId", "shopOrderId"],
@@ -847,6 +922,7 @@ const { definition, readSchemas } = defineEntityModel({
               purchaseId: null,
               purpose: "incoming",
             },
+            peers: true,
           },
           {
             table: "ShipmentObservationCapture",
@@ -857,6 +933,7 @@ const { definition, readSchemas } = defineEntityModel({
               purchaseId: null,
               purpose: "incoming",
             },
+            peers: true,
           },
           {
             table: "Vendor",
