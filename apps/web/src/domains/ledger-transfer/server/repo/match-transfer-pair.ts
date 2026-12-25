@@ -21,6 +21,10 @@ import {
   TRANSFER_WINDOW_DAYS,
 } from "~/domains/ledger-transfer/server/policy/transfer-kind";
 import {
+  transferEvidenceLegFields,
+  transferEvidenceLegProblem,
+} from "~/domains/ledger-transfer/server/repo/transfer-evidence-leg";
+import {
   dismissNeedsYouByDedupeKey,
   dismissNeedsYouForRecord,
 } from "~/domains/needs-you/server/repo/needs-you";
@@ -42,6 +46,7 @@ import {
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
+import { createAppError } from "~/server/errors/app-error";
 import {
   computeChanges,
   logAuditEntry,
@@ -822,8 +827,23 @@ export async function linkConfirmedTransferPair(
     input.secondTransactionId,
   );
   const rows = await q
-    .select()
+    .select({
+      bank: financialTransaction,
+      partyId: ledgerParty.id,
+      ...transferEvidenceLegFields,
+    })
     .from(financialTransaction)
+    .innerJoin(
+      financialAccount,
+      eq(financialAccount.id, financialTransaction.accountId),
+    )
+    .leftJoin(
+      ledgerParty,
+      and(
+        eq(ledgerParty.id, financialAccount.ledgerPartyId),
+        notDeleted(ledgerParty),
+      ),
+    )
     .where(
       and(
         inArray(financialTransaction.id, [firstId, secondId]),
@@ -831,51 +851,73 @@ export async function linkConfirmedTransferPair(
       ),
     );
   if (rows.length !== 2) {
-    throw new Error("Both transfer transactions must be live.");
-  }
-  const outflow = rows.find((r) => r.amount > 0n);
-  const inflow = rows.find((r) => r.amount < 0n);
-  if (!outflow || !inflow || outflow.amount !== -inflow.amount) {
-    throw new Error("Transfer legs must have equal and opposite amounts.");
-  }
-  if (outflow.ledgerTransferId || inflow.ledgerTransferId) {
-    throw new Error("One of the transfer legs is already linked.");
-  }
-  const accounts = await q
-    .select()
-    .from(financialAccount)
-    .where(
-      and(
-        inArray(financialAccount.id, [outflow.accountId, inflow.accountId]),
-        notDeleted(financialAccount),
-      ),
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Transfer evidence must name live financial transactions.",
     );
-  const outAcc = accounts.find((a) => a.id === outflow.accountId);
-  const inAcc = accounts.find((a) => a.id === inflow.accountId);
-  if (!outAcc?.ledgerPartyId || !inAcc?.ledgerPartyId) {
-    throw new Error("Both accounts must have an owner party.");
+  }
+  const outflow = rows.find((r) => r.bank.amount > 0n);
+  const inflow = rows.find((r) => r.bank.amount < 0n);
+  if (!outflow || !inflow || outflow.bank.amount !== -inflow.bank.amount) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Transfer legs must have equal and opposite amounts.",
+    );
+  }
+  if (outflow.bank.accountId === inflow.bank.accountId) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      `Both legs are both on account ${outflow.accountShortcode}; a pair spans distinct accounts.`,
+    );
+  }
+  for (const leg of [outflow, inflow]) {
+    const problem = transferEvidenceLegProblem(leg);
+    if (problem) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `${leg.bank.shortcode} ${problem}.`,
+      );
+    }
+    if (!leg.partyId) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `Account ${leg.accountShortcode} has no owner; set its owner before accepting this pair.`,
+      );
+    }
+    if (leg.bank.ledgerTransferId) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `${leg.bank.shortcode} already evidences a ledger transfer.`,
+      );
+    }
   }
   // The movement happened when its first leg did, as an automatic pair dates it.
-  const transferDate = [txDate(outflow), txDate(inflow)]
+  const transferDate = [txDate(outflow.bank), txDate(inflow.bank)]
     .filter((date): date is string => date !== null)
     .sort()[0];
   if (!transferDate) {
-    throw new Error("Transfer legs must carry a date.");
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Transfer legs must carry a date.",
+    );
   }
 
   const created = await repositoryTransaction(tx, async (innerTx) =>
     insertPayloadWithIdentity(innerTx, ledgerTransfer, "ledgerTransfer", {
-      fromPartyId: outAcc.ledgerPartyId!,
-      toPartyId: inAcc.ledgerPartyId!,
-      amount: outflow.amount,
+      fromPartyId: outflow.partyId!,
+      toPartyId: inflow.partyId!,
+      amount: outflow.bank.amount,
       date: transferDate,
       notes: null,
     }),
   );
 
-  const legChanges = await linkTransferLegs(tx, created.id, [outflow, inflow]);
+  const legChanges = await linkTransferLegs(tx, created.id, [
+    outflow.bank,
+    inflow.bank,
+  ]);
 
-  const pairKey = [outflow.id, inflow.id].sort().join("|");
+  const pairKey = [outflow.bank.id, inflow.bank.id].sort().join("|");
   await Promise.all([
     logAuditEntry(tx, actor, {
       entityKind: "ledgerTransfer",
@@ -884,9 +926,9 @@ export async function linkConfirmedTransferPair(
       changes: computeChanges(
         {},
         {
-          fromPartyId: outAcc.ledgerPartyId,
-          toPartyId: inAcc.ledgerPartyId,
-          amount: outflow.amount.toString(),
+          fromPartyId: outflow.partyId,
+          toPartyId: inflow.partyId,
+          amount: outflow.bank.amount.toString(),
           date: transferDate,
         },
         ["fromPartyId", "toPartyId", "amount", "date"],
@@ -894,25 +936,25 @@ export async function linkConfirmedTransferPair(
     }),
     logAuditEntry(tx, actor, {
       entityKind: "financialTransaction",
-      entityId: outflow.id,
+      entityId: outflow.bank.id,
       action: "update",
-      changes: legChanges.get(outflow.id)!,
+      changes: legChanges.get(outflow.bank.id)!,
     }),
     logAuditEntry(tx, actor, {
       entityKind: "financialTransaction",
-      entityId: inflow.id,
+      entityId: inflow.bank.id,
       action: "update",
-      changes: legChanges.get(inflow.id)!,
+      changes: legChanges.get(inflow.bank.id)!,
     }),
     dismissNeedsYouByDedupeKey(tx, `duplicate:transfer:${pairKey}`),
-    dismissNeedsYouForRecord(tx, "financialTransaction", outflow.id),
-    dismissNeedsYouForRecord(tx, "financialTransaction", inflow.id),
+    dismissNeedsYouForRecord(tx, "financialTransaction", outflow.bank.id),
+    dismissNeedsYouForRecord(tx, "financialTransaction", inflow.bank.id),
   ]);
 
   return {
     transferId: created.id,
     transferShortcode: created.shortcode,
-    outflowId: outflow.id,
-    inflowId: inflow.id,
+    outflowId: outflow.bank.id,
+    inflowId: inflow.bank.id,
   };
 }

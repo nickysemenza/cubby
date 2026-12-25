@@ -1,4 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import { financialTransactionSettlementViolation } from "@cubby/schemas/financial-transaction";
 import { financialTransactionKind } from "@cubby/schemas/financial-transaction-fields";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { sourceTransactionRecordDispositionReason } from "@cubby/schemas/source-transaction-record-fields";
@@ -9,6 +10,7 @@ import {
   type FinanceRuleOutcome,
   type StandingRuleDraft,
 } from "@cubby/schemas/standing-rule";
+import { minorToMoney } from "@cubby/schemas/values/money";
 import { and, asc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
 
@@ -17,6 +19,7 @@ import {
   mergeTwinFinancialTransactions,
   reconcileBankTransaction,
 } from "~/domains/financial-transaction/server/repo/reconcile-bank-transaction";
+import { assertTransactionKindChangeAllowed } from "~/domains/financial-transaction/server/repo/transaction-kind-guard";
 import {
   linkConfirmedTransferPair,
   matchTransferPair,
@@ -942,7 +945,10 @@ async function applyFinanceOutcomeToRecord(
       "A classification sets exactly one of kind or disposition.",
     );
   const [record] = await repositoryQueries(tx)
-    .select({ eventId: sourceTransactionRecord.eventId })
+    .select({
+      eventId: sourceTransactionRecord.eventId,
+      amount: sourceTransactionRecord.amount,
+    })
     .from(sourceTransactionRecord)
     .where(
       and(
@@ -956,6 +962,29 @@ async function applyFinanceOutcomeToRecord(
       "REFERENCED_RECORD_MISSING",
       "The statement record is no longer live.",
     );
+  const signViolation = financialTransactionSettlementViolation({
+    linked: false,
+    kind: outcome.kind,
+    amount: minorToMoney(record.amount),
+  });
+  if (signViolation) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      `Cannot classify this statement record as ${outcome.kind.replaceAll("_", " ")}: ${signViolation.message}.`,
+    );
+  }
+  const [occurrence] = await repositoryQueries(tx)
+    .select({
+      acceptedTransactionId: sourceTransactionRecord.acceptedTransactionId,
+    })
+    .from(sourceTransactionRecord)
+    .where(eq(sourceTransactionRecord.id, record.eventId))
+    .limit(1);
+  if (occurrence?.acceptedTransactionId) {
+    await assertTransactionKindChangeAllowed(tx, [
+      { id: occurrence.acceptedTransactionId, nextKind: outcome.kind },
+    ]);
+  }
   await recordMemberDecision(tx, actor, {
     channel: "assignment",
     subject: `bank:${record.eventId}`,

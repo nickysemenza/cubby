@@ -701,9 +701,14 @@ export const lockUpdatePurchases = async (
   );
 };
 
-const assertLedgerTransferUpdateAllowed = (
-  before: FinancialTransactionDbRow,
-  data: FinancialTransactionUpdateData,
+export const assertLedgerTransferUpdateAllowed = (
+  before: Pick<FinancialTransactionDbRow, "ledgerTransferId">,
+  data: Partial<
+    Pick<
+      FinancialTransactionUpdateData,
+      "accountId" | "status" | "amount" | "allocations" | "purchaseId"
+    >
+  >,
 ) => {
   if (before.ledgerTransferId === null) return;
   const changesEvidence =

@@ -1,6 +1,7 @@
 import type { FinancialAccountIdentity } from "@cubby/schemas/financial-account-fields";
 import {
   financialTransactionKind,
+  financialTransactionSettlementViolation,
   type FinancialTransactionKind,
 } from "@cubby/schemas/financial-transaction";
 import {
@@ -351,12 +352,22 @@ export function filterWindowDedupCandidates<
   return { inWindow, missingSameTargetIds };
 }
 
+const hasKindSignViolation = (
+  kind: FinancialTransactionKind,
+  amountMinor: bigint,
+): boolean =>
+  financialTransactionSettlementViolation({
+    linked: false,
+    kind,
+    amount: amountMinor < 0n ? -1 : amountMinor > 0n ? 1 : 0,
+  }) !== null;
+
 /**
  * Plans the idempotent field refresh for an already-accepted bank transaction
  * on replay: promotes settlement status and posted date without downgrading,
  * updates `transactionDate` only for `transaction`-dated imports, applies any
- * member `assignment:kind` Decision as `member_pinned`, and fills only missing
- * descriptive metadata.
+ * sign-compatible member `assignment:kind` Decision as `member_pinned`, and
+ * fills only missing descriptive metadata.
  */
 export function planAcceptedTransactionRefresh(input: {
   acceptedTx: {
@@ -393,6 +404,7 @@ export function planAcceptedTransactionRefresh(input: {
   };
   promotedToPosted: boolean;
   amountMismatch: boolean;
+  kindSignConflict: boolean;
 } {
   const {
     acceptedTx,
@@ -426,10 +438,13 @@ export function planAcceptedTransactionRefresh(input: {
   const memberKind = parsedKindDecision?.success
     ? parsedKindDecision.data
     : null;
-  // A member's kind Decision always applies and pins the booking.
-  const next = memberKind
-    ? { kind: memberKind, proofTier: "member_pinned" as const }
-    : { kind: acceptedTx.kind, proofTier: acceptedTx.proofTier };
+  const kindSignConflict =
+    memberKind !== null && hasKindSignViolation(memberKind, acceptedTx.amount);
+  // A sign-compatible member kind Decision applies and pins the booking.
+  const next =
+    memberKind && !kindSignConflict
+      ? { kind: memberKind, proofTier: "member_pinned" as const }
+      : { kind: acceptedTx.kind, proofTier: acceptedTx.proofTier };
 
   return {
     patchValues: {
@@ -449,6 +464,7 @@ export function planAcceptedTransactionRefresh(input: {
       acceptedTx.status !== "posted" &&
       nextStatus === "posted",
     amountMismatch,
+    kindSignConflict,
   };
 }
 
@@ -1179,6 +1195,7 @@ export function resolvePriorityBankCreatePlan(input: {
   rule: StandingRuleRecord | null;
   record: { merchant: string | null };
   observationDescription: string;
+  effectiveAmount: bigint;
   resolvedAccount: BankAccountPolicyInfo;
   accounts: readonly BankAccountPolicyInfo[];
   movementClass: StatementEffectiveMovement["movementClass"];
@@ -1195,7 +1212,10 @@ export function resolvePriorityBankCreatePlan(input: {
     kindDecision?.kind === "set"
       ? financialTransactionKind.safeParse(kindDecision.value)
       : null;
-  if (explicitKind?.success) {
+  if (
+    explicitKind?.success &&
+    !hasKindSignViolation(explicitKind.data, input.effectiveAmount)
+  ) {
     return {
       createKind: { kind: "create", transactionKind: explicitKind.data },
       proofTier: "member_pinned",
@@ -1207,7 +1227,11 @@ export function resolvePriorityBankCreatePlan(input: {
   const ruleOutcome =
     input.rule?.outcome.domain === "finance" ? input.rule.outcome : null;
   const ruleKind = ruleOutcome?.kind ?? null;
-  if (input.rule && ruleKind) {
+  if (
+    input.rule &&
+    ruleKind &&
+    !hasKindSignViolation(ruleKind, input.effectiveAmount)
+  ) {
     return {
       createKind: { kind: "create", transactionKind: ruleKind },
       proofTier: "inferred",
@@ -1419,7 +1443,11 @@ export function resolveStatementKindTriageOutcome(input: {
 }): BankTriageOutcome {
   const { answer } = input;
   if (!answer) return { kind: "no_answer" };
-  const suggestedKind = answer.kind === "uncertain" ? null : answer.kind;
+  const rawKind = answer.kind === "uncertain" ? null : answer.kind;
+  const suggestedKind =
+    rawKind && !hasKindSignViolation(rawKind, input.effectiveAmount)
+      ? rawKind
+      : null;
   if (
     suggestedKind &&
     isAutoApplyEligible({

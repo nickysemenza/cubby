@@ -202,18 +202,23 @@ export async function createBankTransactions(
           sourceCategory: data.sourceCategory ?? null,
           notes: data.notes ?? null,
         };
+        let insertedKindDecisionId: string | null = null;
         for (const [field, value] of Object.entries(assignmentValues)) {
-          await q.insert(decision).values({
-            channel: "assignment",
-            subject: `bank:${occurrence.eventId}`,
-            slot: field,
-            field,
-            kind: value === null ? "none" : "set",
-            value: jsonSnapshot.parse(value),
-            actorKind:
-              actor.channel === "system" || actor.runId ? "system" : "member",
-            actorId: actor.userId,
-          });
+          const [inserted] = await q
+            .insert(decision)
+            .values({
+              channel: "assignment",
+              subject: `bank:${occurrence.eventId}`,
+              slot: field,
+              field,
+              kind: value === null ? "none" : "set",
+              value: jsonSnapshot.parse(value),
+              actorKind:
+                actor.channel === "system" || actor.runId ? "system" : "member",
+              actorId: actor.userId,
+            })
+            .returning({ id: decision.id });
+          if (field === "kind") insertedKindDecisionId = inserted?.id ?? null;
         }
 
         const outcome = await reconcileBankTransaction(
@@ -239,6 +244,20 @@ export async function createBankTransactions(
             )
             .limit(1);
           txRow = found;
+          // Attaching to an existing transaction did not create from `data`;
+          // retract the pre-reconcile kind row inside this transaction so
+          // future replays do not overwrite or trip the guard against the
+          // existing transaction's kind.
+          if (
+            outcome.kind === "attached" &&
+            txRow &&
+            txRow.kind !== data.kind &&
+            insertedKindDecisionId
+          ) {
+            await q
+              .delete(decision)
+              .where(eq(decision.id, insertedKindDecisionId));
+          }
         }
 
         if (!txRow) {

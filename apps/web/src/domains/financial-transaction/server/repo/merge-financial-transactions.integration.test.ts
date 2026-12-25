@@ -1441,4 +1441,114 @@ describe("financialTransaction merge (entity.merge + entity_read.preview)", () =
       ),
     ).rejects.toThrow("must open its own transaction");
   });
+
+  it("refuses merges when the survivor would have both a ledger transfer and Purchase allocations or booked Expenses in either direction", async () => {
+    const member = await createLedgerParty(
+      ctx.db,
+      { name: "Synthetic Merge Guard Member", kind: "member", notes: null },
+      ctx.actor,
+    );
+    const checking = await createRepoEntity(ctx, "financialAccount", {
+      name: "Synthetic Merge Guard Checking",
+      ledgerPartyId: member.output.id,
+      identity: { kind: "bank_account", accountType: "checking" },
+    });
+    const transfer = await insertWithShortcode(ctx.db, "ledgerTransfer", {
+      fromPartyId: member.entityId,
+      toPartyId: member.entityId,
+      amount: moneyToMinor(70),
+      date: "2026-08-10",
+    });
+
+    const mkTransferKindTx = (ledgerTransferId: typeof transfer.id | null) =>
+      seedBankTransaction(ctx.db, {
+        accountId: checking.entityId,
+        kind: "account_transfer",
+        status: "posted",
+        amount: moneyToMinor(70),
+        transactionDate: "2026-08-10",
+        postedDate: "2026-08-10",
+        ledgerTransferId,
+      });
+
+    // 1. Transfer-linked row + allocated row (both directions).
+    const xferA = await mkTransferKindTx(transfer.id);
+    const allocRow = await mkTransferKindTx(null);
+    const pur = await mkPurchase("Synthetic Merge Guard Vendor", "2026-08-10");
+    await unwrapDb(ctx.db)
+      .insert(financialTransactionAllocation)
+      .values({
+        transactionId: allocRow.id,
+        purchaseId: pur.entityId,
+        amountMinor: moneyToMinor(70),
+        confirmsMerchant: false,
+      });
+
+    const xferACode = parseShortcodeFor(
+      "financialTransaction",
+      xferA.shortcode,
+    );
+    const allocCode = parseShortcodeFor(
+      "financialTransaction",
+      allocRow.shortcode,
+    );
+
+    for (const [keepId, mergeId] of [
+      [xferACode, allocCode],
+      [allocCode, xferACode],
+    ] as const) {
+      const preview = await previewFinancialTransactionMerge(ctx.db, {
+        keepId,
+        mergeIds: [mergeId],
+      });
+      expect(preview.canProceed).toBe(false);
+      expect(preview.blockers.join()).toMatch(
+        /evidence ledger transfer .* Purchase allocations or live booked Expenses/i,
+      );
+      await expect(mergeViaKernel(keepId, [mergeId])).rejects.toMatchObject({
+        reason: "CONSTRAINT_VIOLATION",
+        message: expect.stringMatching(
+          /evidence ledger transfer .* Purchase allocations or live booked Expenses/i,
+        ),
+      });
+    }
+
+    // 2. Transfer-linked row + booked-Expense row (both directions).
+    const bookedRow = await mkTransferKindTx(null);
+    const bookedExp = await createRepoEntity(ctx, "expense", {
+      name: "Synthetic Booked Merge Guard",
+      cost: 70,
+      date: "2026-08-10",
+      trade: "other",
+    });
+    await unwrapDb(ctx.db)
+      .update(expense)
+      .set({ bookingTransactionCode: bookedRow.shortcode })
+      .where(eq(expense.id, bookedExp.entityId));
+
+    const bookedCode = parseShortcodeFor(
+      "financialTransaction",
+      bookedRow.shortcode,
+    );
+
+    for (const [keepId, mergeId] of [
+      [xferACode, bookedCode],
+      [bookedCode, xferACode],
+    ] as const) {
+      const preview = await previewFinancialTransactionMerge(ctx.db, {
+        keepId,
+        mergeIds: [mergeId],
+      });
+      expect(preview.canProceed).toBe(false);
+      expect(preview.blockers.join()).toMatch(
+        /evidence ledger transfer .* Purchase allocations or live booked Expenses/i,
+      );
+      await expect(mergeViaKernel(keepId, [mergeId])).rejects.toMatchObject({
+        reason: "CONSTRAINT_VIOLATION",
+        message: expect.stringMatching(
+          /evidence ledger transfer .* Purchase allocations or live booked Expenses/i,
+        ),
+      });
+    }
+  });
 });

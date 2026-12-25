@@ -30,16 +30,16 @@ const isSettlementKind = (kind: FinancialTransactionKind): boolean =>
   purchaseSettlementKinds.some((allowed) => allowed === kind);
 
 /**
- * Shared guard for reclassifying existing `FinancialTransaction` rows outside
- * `updateFinancialTransactions`: refuses moving an allocated or booked charge
- * to a non-settlement kind and enforces the settlement sign and allocation set
- * rules on settlement kinds. Never deletes allocations or Expenses.
+ * Returns the first violation for reclassifying existing `FinancialTransaction`
+ * rows outside `updateFinancialTransactions`, or `null` when all checks pass.
+ * Refuses moving an allocated or booked charge to a non-settlement kind and
+ * enforces settlement sign and allocation set rules on settlement kinds.
  */
-export async function assertTransactionKindChangeAllowed(
+export async function transactionKindChangeViolation(
   tx: Database,
   checks: readonly TransactionKindChangeCheck[],
-): Promise<void> {
-  if (checks.length === 0) return;
+): Promise<{ id: FinancialTransactionId; message: string } | null> {
+  if (checks.length === 0) return null;
   const q = repositoryQueries(tx);
   const ids = [...new Set(checks.map((check) => check.id))];
 
@@ -120,22 +120,25 @@ export async function assertTransactionKindChangeAllowed(
       const hasAllocation = slices.length > 0;
       const hasBooking = bookedCodes.has(row.shortcode);
       if (hasAllocation && hasBooking) {
-        throw createAppError(
-          "CONSTRAINT_VIOLATION",
-          "This transaction is allocated to a Purchase and has live booked Expenses. Remove its Purchase allocations and review its booked Expenses before changing it to a non-settlement kind.",
-        );
+        return {
+          id: row.id,
+          message:
+            "This transaction is allocated to a Purchase and has live booked Expenses. Remove its Purchase allocations and review its booked Expenses before changing it to a non-settlement kind.",
+        };
       }
       if (hasAllocation) {
-        throw createAppError(
-          "CONSTRAINT_VIOLATION",
-          "This transaction is allocated to a Purchase. Remove its Purchase allocations before changing it to a non-settlement kind.",
-        );
+        return {
+          id: row.id,
+          message:
+            "This transaction is allocated to a Purchase. Remove its Purchase allocations before changing it to a non-settlement kind.",
+        };
       }
       if (hasBooking) {
-        throw createAppError(
-          "CONSTRAINT_VIOLATION",
-          "This transaction has live booked Expenses. Review its booked Expenses before changing it to a non-settlement kind.",
-        );
+        return {
+          id: row.id,
+          message:
+            "This transaction has live booked Expenses. Review its booked Expenses before changing it to a non-settlement kind.",
+        };
       }
       continue;
     }
@@ -146,7 +149,7 @@ export async function assertTransactionKindChangeAllowed(
       amount: minorToMoney(nextAmountMinor),
     });
     if (settlementViolation) {
-      throw createAppError("CONSTRAINT_VIOLATION", settlementViolation.message);
+      return { id: row.id, message: settlementViolation.message };
     }
 
     if (
@@ -159,8 +162,24 @@ export async function assertTransactionKindChangeAllowed(
         next: slices,
       });
       if (setViolation) {
-        throw createAppError("CONSTRAINT_VIOLATION", setViolation);
+        return { id: row.id, message: setViolation };
       }
     }
+  }
+  return null;
+}
+
+/**
+ * Shared guard for reclassifying existing `FinancialTransaction` rows outside
+ * `updateFinancialTransactions`: throws `CONSTRAINT_VIOLATION` on any
+ * violation. Never deletes allocations or Expenses.
+ */
+export async function assertTransactionKindChangeAllowed(
+  tx: Database,
+  checks: readonly TransactionKindChangeCheck[],
+): Promise<void> {
+  const violation = await transactionKindChangeViolation(tx, checks);
+  if (violation) {
+    throw createAppError("CONSTRAINT_VIOLATION", violation.message);
   }
 }

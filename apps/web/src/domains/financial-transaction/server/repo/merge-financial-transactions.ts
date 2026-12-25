@@ -104,6 +104,8 @@ function validateMemberFinancialTransactionPair(input: {
   loser: TransactionRow;
   keeperAllocationCount: number;
   loserAllocationCount: number;
+  keeperHasBookedExpenses: boolean;
+  loserHasBookedExpenses: boolean;
   transferShortcodes?: ReadonlyMap<LedgerTransferId, string>;
 }): PairValidationResult {
   const { keeper, loser } = input;
@@ -157,6 +159,24 @@ function validateMemberFinancialTransactionPair(input: {
       ok: false,
       code: "CONSTRAINT_VIOLATION",
       message: `Cannot merge ${loser.shortcode} into ${keeper.shortcode}: they evidence different ledger transfers (${loserTransfer} vs ${keeperTransfer}).`,
+    };
+  }
+
+  const survivorTransferId = keeper.ledgerTransferId ?? loser.ledgerTransferId;
+  const survivorHasAllocation =
+    input.keeperAllocationCount > 0 || input.loserAllocationCount > 0;
+  const survivorHasBookedExpenses =
+    input.keeperHasBookedExpenses || input.loserHasBookedExpenses;
+  if (
+    survivorTransferId !== null &&
+    (survivorHasAllocation || survivorHasBookedExpenses)
+  ) {
+    const transferLabel =
+      input.transferShortcodes?.get(survivorTransferId) ?? survivorTransferId;
+    return {
+      ok: false,
+      code: "CONSTRAINT_VIOLATION",
+      message: `Cannot merge ${loser.shortcode} into ${keeper.shortcode}: the surviving transaction cannot both evidence ledger transfer ${transferLabel} and hold Purchase allocations or live booked Expenses. Unlink the transfer or resolve recorded spending first.`,
     };
   }
 
@@ -488,24 +508,37 @@ export async function mergeFinancialTransactionsCore(
         );
       }
 
-      const [allocations, transferShortcodes] = await Promise.all([
-        q
-          .select()
-          .from(financialTransactionAllocation)
-          .where(
-            and(
-              inArray(financialTransactionAllocation.transactionId, [
-                keepId,
-                loserId,
-              ]),
-              notDeleted(financialTransactionAllocation),
+      const [allocations, transferShortcodes, bookedExpenses] =
+        await Promise.all([
+          q
+            .select()
+            .from(financialTransactionAllocation)
+            .where(
+              and(
+                inArray(financialTransactionAllocation.transactionId, [
+                  keepId,
+                  loserId,
+                ]),
+                notDeleted(financialTransactionAllocation),
+              ),
             ),
-          ),
-        loadTransferShortcodes(tx, [
-          keeper.ledgerTransferId,
-          loser.ledgerTransferId,
-        ]),
-      ]);
+          loadTransferShortcodes(tx, [
+            keeper.ledgerTransferId,
+            loser.ledgerTransferId,
+          ]),
+          q
+            .selectDistinct({ code: expense.bookingTransactionCode })
+            .from(expense)
+            .where(
+              and(
+                inArray(expense.bookingTransactionCode, [
+                  keeper.shortcode,
+                  loser.shortcode,
+                ]),
+                notDeleted(expense),
+              ),
+            ),
+        ]);
 
       const keeperAllocs = allocations.filter(
         (a) => a.transactionId === keepId,
@@ -513,12 +546,17 @@ export async function mergeFinancialTransactionsCore(
       const loserAllocs = allocations.filter(
         (a) => a.transactionId === loserId,
       );
+      const bookedCodes = new Set(
+        bookedExpenses.flatMap((row) => (row.code ? [row.code] : [])),
+      );
 
       const validation = validateMemberFinancialTransactionPair({
         keeper,
         loser,
         keeperAllocationCount: keeperAllocs.length,
         loserAllocationCount: loserAllocs.length,
+        keeperHasBookedExpenses: bookedCodes.has(keeper.shortcode),
+        loserHasBookedExpenses: bookedCodes.has(loser.shortcode),
         transferShortcodes,
       });
       if (!validation.ok) {

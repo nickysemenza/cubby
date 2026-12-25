@@ -94,6 +94,7 @@ import {
 import { POSTING_WINDOW_DAYS } from "~/domains/financial-transaction/server/policy/settlement-window";
 import { matchStatementAccount } from "~/domains/financial-transaction/server/policy/statement-account";
 import { repointTransactionAllocations } from "~/domains/financial-transaction/server/repo/financial-transaction-allocations";
+import { transactionKindChangeViolation } from "~/domains/financial-transaction/server/repo/transaction-kind-guard";
 import { snapForeignPurchasesFxAfterCommit } from "~/domains/fx/server/repo/fx-snap";
 import { isTransferPairKind } from "~/domains/ledger-transfer/server/policy/transfer-kind";
 import { matchTransferPair } from "~/domains/ledger-transfer/server/repo/match-transfer-pair";
@@ -1473,6 +1474,32 @@ async function refreshAcceptedBankTransaction(
       reason: "amount_mismatch",
     };
   }
+  if (
+    acceptedTx.ledgerTransferId !== null &&
+    nextAccountId !== acceptedTx.accountId
+  ) {
+    return {
+      kind: "needs_review",
+      sourceRecordId: record.id,
+      reason: "transfer_account_mismatch",
+    };
+  }
+  if (!(refresh.amountMismatch && options?.allowAmountMismatchRefresh)) {
+    const kindViolation = refresh.kindSignConflict
+      ? { id: acceptedTx.id, message: "sign_conflict" }
+      : refresh.patchValues.kind !== acceptedTx.kind
+        ? await transactionKindChangeViolation(tx, [
+            { id: acceptedTx.id, nextKind: refresh.patchValues.kind },
+          ])
+        : null;
+    if (kindViolation) {
+      return {
+        kind: "needs_review",
+        sourceRecordId: record.id,
+        reason: "kind_change_blocked",
+      };
+    }
+  }
   const patchValues = {
     accountId: nextAccountId,
     ...refresh.patchValues,
@@ -2827,6 +2854,7 @@ async function baseCreatePlan(
     rule,
     record,
     observationDescription,
+    effectiveAmount: input.effectiveAmount,
     resolvedAccount,
     accounts,
     movementClass: input.movementClass,
