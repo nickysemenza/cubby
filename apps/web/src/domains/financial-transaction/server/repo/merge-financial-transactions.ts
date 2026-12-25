@@ -736,7 +736,10 @@ export async function previewFinancialTransactionMerge(
   input: MergeFinancialTransactionsInput,
   actor: ActorContext = systemActor(),
 ): Promise<FinancialTransactionMergePreviewOut> {
-  const inOuterTx = "rollback" in repositoryQueries(db);
+  // A savepoint would leave the commit-time checks and the derived-data wakeup
+  // to the caller's transaction, so the preview only runs in its own.
+  if ("rollback" in repositoryQueries(db))
+    throw new Error("A merge preview must open its own transaction.");
   try {
     await withAuditReceipts(() =>
       collectForeignPurchaseFxSnaps(() =>
@@ -746,20 +749,16 @@ export async function previewFinancialTransactionMerge(
             input,
             actor,
           );
-          // On a pooled handle, enroll the rollback at the end of the
-          // before-commit "validation" phase so deferred checks (such as
-          // Purchase vendor/order identity) run before ROLLBACK. Inside a
-          // caller's open transaction, roll back the inner savepoint directly.
+          // Roll back at the end of the "validation" phase, after deferred
+          // checks such as Purchase vendor/order identity have run.
           if (
-            inOuterTx ||
             !repositoryTryEnrollBeforeCommitValidation(txDb, {
               key: PREVIEW_ROLLBACK_KEY,
               items: [mergeSummary],
               flush: () => Promise.reject(new DryRunRollback(mergeSummary)),
             })
-          ) {
-            throw new DryRunRollback(mergeSummary);
-          }
+          )
+            throw new Error("Merge preview has no commit to stop.");
         }),
       ),
     );

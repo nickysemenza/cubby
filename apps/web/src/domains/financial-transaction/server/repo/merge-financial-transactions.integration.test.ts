@@ -8,19 +8,22 @@ import {
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
+import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
+import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { createLedgerParty } from "~/domains/ledger-party/server/repo/ledger-party";
 import {
   findOrCreateVendor,
   readVendorById,
 } from "~/domains/vendor/server/repo/vendor";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { unwrapDb } from "~/server/db/helpers/core";
+import { recordScopeKey } from "~/server/ai/fields/repo/provenance-keys";
+import { unwrapDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { MoneyLockUpgradeError, withMoneyScope } from "~/server/db/money-lock";
+import { withMoneyScope } from "~/server/db/money-lock";
 import {
   auditLog,
   entityIdentity,
@@ -1365,7 +1368,55 @@ describe("financialTransaction merge (entity.merge + entity_read.preview)", () =
     expect(await snapshot()).toEqual(before);
   });
 
-  it("rethrows unexpected infrastructure/lock errors instead of reporting them as blockers", async () => {
+  it("refuses a merge that only the commit-time order check rejects", async () => {
+    const account = await mkAccount("Synthetic Card Commit Check");
+    const kept = await mkPurchase("Synthetic Roasters");
+    const folded = await mkPurchase("Synthetic Roasters");
+    const other = await mkPurchase(
+      "Synthetic Roasters",
+      "2026-08-10",
+      "ORD-SYN-300",
+    );
+    // A member said these two are different orders under one number. The kept
+    // Purchase takes that number in the fold without such a decision.
+    await withTransactionDatabase(ctx.db, (tx) =>
+      appendDecisionFixtures(tx, ctx.actor, [
+        {
+          channel: "identity",
+          kind: "distinct",
+          subject: recordScopeKey("purchase", folded.entityId),
+          field: recordScopeKey("purchase", other.entityId),
+        },
+      ]),
+    );
+    await updatePurchaseEventWhere(
+      ctx.db,
+      "purchase",
+      { orderId: "ORD-SYN-300" },
+      eq(purchase.id, folded.entityId),
+      ctx.actor,
+    );
+    const charge = (purchaseId: PurchaseShortcode) =>
+      mkTx(account.output.id, {
+        amount: 30,
+        allocations: [{ purchaseId, amount: 30 }],
+      });
+    const keeper = await charge(kept.output.id);
+    const copy = await charge(folded.output.id);
+
+    const preview = await previewFinancialTransactionMerge(ctx.db, {
+      keepId: keeper.output.id,
+      mergeIds: [copy.output.id],
+    });
+    expect(preview.canProceed).toBe(false);
+    const reason = /printed order ID already have a Purchase/u;
+    expect(preview.blockers.join()).toMatch(reason);
+    await expect(
+      mergeViaKernel(keeper.output.id, [copy.output.id]),
+    ).rejects.toThrow(reason);
+  });
+
+  it("throws instead of answering when called inside an open transaction", async () => {
     const account = await mkAccount("Synthetic Card UnexpectedError");
     const keeper = await mkTx(account.output.id, { amount: 25 });
     const copy = await mkTx(account.output.id, { amount: 25 });
@@ -1378,6 +1429,6 @@ describe("financialTransaction merge (entity.merge + entity_read.preview)", () =
           ctx.actor,
         ),
       ),
-    ).rejects.toBeInstanceOf(MoneyLockUpgradeError);
+    ).rejects.toThrow("must open its own transaction");
   });
 });
