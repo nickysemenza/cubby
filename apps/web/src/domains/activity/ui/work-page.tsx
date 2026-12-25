@@ -48,7 +48,7 @@ import { StageGlyph } from "~/ui/domain/state-badge";
 import { Picker } from "~/ui/forms/picker";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
 import { Kbd } from "~/ui/primitives/kbd";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import {
@@ -222,11 +222,7 @@ function BackgroundStatus() {
           )}
         </div>
         {hydrated && work.isError ? (
-          <ErrorDisplay
-            error={work.error}
-            title="background work"
-            onRetry={() => void work.refetch()}
-          />
+          <QueryError query={work} title="background work" />
         ) : null}
         {work.isError && background ? (
           <p className="text-xs text-muted-foreground">
@@ -250,11 +246,7 @@ function BackgroundStatus() {
           </div>
         ) : null}
         {hydrated && status.isError ? (
-          <ErrorDisplay
-            error={status.error}
-            title="stuck count"
-            onRetry={() => void status.refetch()}
-          />
+          <QueryError query={status} title="stuck count" />
         ) : null}
         {status.isError && health ? (
           <p className="text-xs text-muted-foreground">
@@ -533,11 +525,7 @@ function NeedsYouInbox({ onStarted }: { onStarted: (run: string) => void }) {
           </p>
         ) : null}
         {needs.isError && !first ? (
-          <ErrorDisplay
-            error={needs.error}
-            title="Needs you"
-            onRetry={() => void needs.refetch()}
-          />
+          <QueryError query={needs} title="Needs you" />
         ) : !hydrated || switching ? (
           <Panel
             tone="default"
@@ -716,13 +704,7 @@ export function WorkQuestion({
   const now = useDisplayNow();
   const sheet = useRef<HTMLDivElement>(null);
   if (read.isError)
-    return (
-      <ErrorDisplay
-        title="Question unavailable"
-        error={read.error}
-        onRetry={() => void read.refetch()}
-      />
-    );
+    return <QueryError query={read} title="Question unavailable" />;
   if (!read.data) return <Skeleton className="h-32" />;
   const item = read.data.items.find((row) => row.id === question);
   if (!item || decision.answered.has(question))

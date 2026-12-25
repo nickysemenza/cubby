@@ -32,7 +32,7 @@ import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { Button, buttonVariants } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Textarea } from "~/ui/primitives/textarea";
 import { Disclosure } from "~/ui/surfaces/disclosure";
@@ -61,11 +61,7 @@ function ImageAnalysisHistory({
       {analyses.isPending ? (
         <LoadingLine align="center" label="Loading analysis history…" />
       ) : analyses.isError ? (
-        <ErrorDisplay
-          error={analyses.error}
-          title="analysis history"
-          onRetry={() => void analyses.refetch()}
-        />
+        <QueryError query={analyses} title="analysis history" />
       ) : null}
       {pages
         .flatMap((page) => page.items)
@@ -334,11 +330,7 @@ export function ImageProcessingPanel({ image }: { image: ImageWithEntity }) {
           </Disclosure>
         </>
       ) : status.error ? (
-        <ErrorDisplay
-          error={status.error}
-          title="processing status"
-          onRetry={() => void status.refetch()}
-        />
+        <QueryError query={status} title="processing status" />
       ) : (
         <LoadingLine align="center" label="Loading processing status…" />
       )}

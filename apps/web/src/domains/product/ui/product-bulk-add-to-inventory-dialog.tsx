@@ -57,7 +57,7 @@ import { RemoveButton } from "~/ui/forms/remove-button";
 import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { tryFormatAmount } from "~/ui/primitives/format-amount";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Overlay } from "~/ui/surfaces/overlay";
@@ -287,11 +287,7 @@ export const ProductBulkAddToInventoryDialog: FC<
           <LoadingLine align="center" label="Checking existing stock…" />
         )}
         {!sole && stock.error && (
-          <ErrorDisplay
-            error={stock.error}
-            title="Stock preview"
-            onRetry={() => void stock.refetch()}
-          />
+          <QueryError query={stock} title="Stock preview" />
         )}
 
         {overAccounted && (

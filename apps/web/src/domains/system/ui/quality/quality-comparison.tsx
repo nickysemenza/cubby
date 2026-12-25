@@ -22,7 +22,7 @@ import {
   SegmentedScoreBar,
 } from "~/ui/machinery/score-contribution";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 
 import { CodeLink } from "./shared";
 
@@ -108,11 +108,7 @@ export function QualityComparison({
         and exceptions. Diagnostics appear outside the score.
       </p>
       {result.isError ? (
-        <ErrorDisplay
-          title="quality comparison"
-          error={result.error}
-          onRetry={() => void result.refetch()}
-        />
+        <QueryError query={result} title="quality comparison" />
       ) : !result.data ? (
         <output>Loading checks…</output>
       ) : (
@@ -122,13 +118,10 @@ export function QualityComparison({
             rows={result.data.rows}
             rowKey={(row) => row.shortcode}
             emptyMessage="No matching records."
-            columns={[
-              {
-                id: "record",
-                header: "Record",
+            columns={(col) => [
+              col.text("Record", (row) => <CodeLink code={row.shortcode} />, {
                 rowHeader: true,
-                cell: (row) => <CodeLink code={row.shortcode} />,
-              },
+              }),
               {
                 id: "score",
                 header: "Completeness",
@@ -204,14 +197,11 @@ export function QualityComparison({
                   );
                 },
               })),
-              {
-                id: "time",
-                header: "Published",
-                cell: (row) =>
-                  row.computedAt
-                    ? formatInstant(row.computedAt, "timestampExact")
-                    : "Unavailable",
-              },
+              col.text("Published", (row) =>
+                row.computedAt
+                  ? formatInstant(row.computedAt, "timestampExact")
+                  : "Unavailable",
+              ),
             ]}
           />
           <div className="flex items-center gap-2">

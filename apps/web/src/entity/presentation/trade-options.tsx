@@ -16,13 +16,7 @@ function tradeRoster(queryClient: QueryClient) {
   );
 }
 
-export function TradeIcon({
-  trade,
-  className,
-}: {
-  trade: Trade;
-  className?: string;
-}) {
+export function TradeIcon({ trade }: { trade: Trade }) {
   const queryClient = useQueryClient();
   useEntityMetadata("task");
   const option = tradeRoster(queryClient).find(
@@ -32,7 +26,6 @@ export function TradeIcon({
     <OptionGlyph
       name={optionGlyphName(option?.glyph) ?? "shapes"}
       weight="regular"
-      className={className}
       label={TRADE_LABELS[trade]}
     />
   );

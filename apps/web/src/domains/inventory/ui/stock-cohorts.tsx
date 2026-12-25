@@ -18,7 +18,7 @@ import { KeyNumbers, type KeyNumber } from "~/ui/domain/key-numbers";
 import { InventoryIcon } from "~/ui/icons/inventory.gen";
 import { MoneyIcon } from "~/ui/icons/money.gen";
 import { UnknownIcon } from "~/ui/icons/unknown.gen";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -67,13 +67,7 @@ export function StockCohorts() {
     [filled],
   );
   if (query.isError)
-    return (
-      <ErrorDisplay
-        error={query.error}
-        title="the stock summary"
-        onRetry={() => void query.refetch()}
-      />
-    );
+    return <QueryError query={query} title="the stock summary" />;
   const { months } = filled;
   const spark = (
     values: readonly (number | null)[],

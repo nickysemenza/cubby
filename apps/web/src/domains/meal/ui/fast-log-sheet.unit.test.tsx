@@ -39,7 +39,11 @@ const SAM = { id: testShortcode("ledgerParty", "PTY-2BBB"), name: "Sam" };
 const PRODUCT = testShortcode("product", "PRD-2AAA");
 const MEAL = testShortcode("meal", "MEL-2AAA");
 
-function renderLog(mode: "barcode" | "recent", both = false, data: unknown) {
+function renderLog(
+  mode: "barcode" | "recent" | "quick" | "photo",
+  both = false,
+  data?: unknown,
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { staleTime: Infinity } },
   });
@@ -51,7 +55,7 @@ function renderLog(mode: "barcode" | "recent", both = false, data: unknown) {
         ledgerPartyId: ALEX.id,
         date: "2026-06-15",
       }),
-      data,
+      data ?? { recent: [], frequent: [] },
     );
   for (const eater of [ALEX, SAM])
     client.setQueryData(
@@ -227,5 +231,81 @@ describe("Quick Log food entry", () => {
         }),
       ),
     );
+  });
+
+  /** Types into a number field and commits it the way leaving the field does. */
+  const typeNumber = (label: string, text: string) => {
+    const input = screen.getByLabelText(label);
+    fireEvent.change(input, { target: { value: text } });
+    fireEvent.blur(input);
+  };
+
+  it("sends only the quick macros that were typed, scaled for each member", async () => {
+    renderLog("quick", true);
+    const save = await screen.findByRole("button", {
+      name: "Log quick macros",
+    });
+    expect(save).toBeDisabled();
+    typeNumber("Protein (g)", "12.5");
+    typeNumber("Fat (g)", "0");
+    typeNumber("Fiber (g)", "3");
+    fireEvent.click(screen.getByRole("button", { name: "Use 50 kcal" }));
+    fireEvent.click(save);
+    const entry = {
+      sourceKind: "manual",
+      name: "Quick macros · New lunch",
+      amount: null,
+      isEstimate: true,
+    };
+    await waitFor(() => expect(api.log).toHaveBeenCalledOnce());
+    expect(api.log.mock.calls[0]?.[0].entries).toEqual([
+      {
+        ...entry,
+        ledgerPartyId: ALEX.id,
+        nutrients: { kcal: 50, protein: 12.5, fat: 0, fiber: 3 },
+      },
+      {
+        ...entry,
+        ledgerPartyId: SAM.id,
+        nutrients: { kcal: 50, protein: 12.5, fat: 0, fiber: 3 },
+      },
+    ]);
+  });
+
+  it("saves a typed photo item with its scaled macros, name and estimate flag", async () => {
+    renderLog("photo");
+    fireEvent.change(await screen.findByLabelText("Item 1 name"), {
+      target: { value: "Synthetic bowl" },
+    });
+    typeNumber("kcal", "400");
+    typeNumber("Carbs (g)", "30");
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Rough estimate (~)" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Add another item" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove item 2" }));
+    fireEvent.click(screen.getByRole("button", { name: "0.5×" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Save photo estimate" }),
+    );
+    await waitFor(() => expect(api.log).toHaveBeenCalledOnce());
+    expect(api.log.mock.calls[0]?.[0].entries).toMatchInlineSnapshot(`
+      [
+        {
+          "amount": {
+            "unit": "serving",
+            "value": 1,
+          },
+          "isEstimate": false,
+          "ledgerPartyId": "LPY-3NYG",
+          "name": "Synthetic bowl",
+          "nutrients": {
+            "carbs": 15,
+            "kcal": 200,
+          },
+          "sourceKind": "manual",
+        },
+      ]
+    `);
   });
 });

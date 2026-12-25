@@ -33,7 +33,7 @@ import { useSectionEmpty } from "~/ui/data-ink/table/detail-section-state";
 import type { RecordDotEmphasis } from "~/ui/domain/record-list";
 import { Badge, type BadgeVariant } from "~/ui/primitives/badge";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Stack } from "~/ui/surfaces/stack";
 
 type DeliveryStatus =
@@ -418,13 +418,7 @@ export function ShipmentTrackingSlot({
     );
   }
   if (query.isError) {
-    return (
-      <ErrorDisplay
-        error={query.error}
-        title="tracking evidence"
-        onRetry={() => void query.refetch()}
-      />
-    );
+    return <QueryError query={query} title="tracking evidence" />;
   }
 
   return (

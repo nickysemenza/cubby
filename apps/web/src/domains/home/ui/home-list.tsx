@@ -19,7 +19,6 @@ export function TodaySection({
   domain,
   count,
   action,
-  className,
   children,
 }: {
   id: string;
@@ -30,14 +29,10 @@ export function TodaySection({
   count?: ReactNode;
   /** A quiet link to the full page, named for where it goes. */
   action?: ReactNode;
-  className?: string;
   children: ReactNode;
 }) {
   return (
-    <section
-      aria-labelledby={id}
-      className={cn("flex min-w-0 flex-col gap-1.5", className)}
-    >
+    <section aria-labelledby={id} className="flex min-w-0 flex-col gap-1.5">
       <div className="flex min-h-7 min-w-0 items-baseline justify-between gap-2 px-0.5">
         <div className="flex min-w-0 items-baseline gap-2">
           {domain ? (
@@ -67,21 +62,12 @@ export function TodaySection({
  * What changed, Cubby handled, nutrition, Your views) read at 14px over a
  * soft hairline, so every sheet title sits one step under its section.
  */
-export function HomeCard({
-  className,
-  children,
-}: {
-  className?: string;
-  children: ReactNode;
-}) {
+export function HomeCard({ children }: { children: ReactNode }) {
   return (
     <Panel
       tone="default"
       flush
-      className={cn(
-        "px-3.5 py-2.5 [&_[data-slot=section-heading]]:border-hairline-soft [&_[data-slot=section-heading]_h2]:text-sm/4.5 [&_[data-slot=section-heading]_h2]:tracking-[-0.01em] [&_[data-slot=section-heading]_h2]:text-foreground-strong",
-        className,
-      )}
+      className="px-3.5 py-2.5 [&_[data-slot=section-heading]]:border-hairline-soft [&_[data-slot=section-heading]_h2]:text-sm/4.5 [&_[data-slot=section-heading]_h2]:tracking-[-0.01em] [&_[data-slot=section-heading]_h2]:text-foreground-strong"
     >
       {children}
     </Panel>

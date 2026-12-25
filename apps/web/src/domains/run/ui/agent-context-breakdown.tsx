@@ -162,7 +162,7 @@ export function AgentContextPerCall({
               className="table-auto tabular-nums"
               rows={rows}
               rowKey={(row) => String(row.call)}
-              columns={[
+              columns={(col) => [
                 {
                   id: "call",
                   header: "Call",
@@ -176,20 +176,14 @@ export function AgentContextPerCall({
                     </>
                   ),
                 },
-                {
-                  id: "input",
-                  header: "Input",
+                col.text("Input", (row) => formatCount(row.inputTokens), {
                   headClassName: "h-auto px-2 py-1 text-right",
                   cellClassName: "px-2 py-1 text-right",
-                  cell: (row) => formatCount(row.inputTokens),
-                },
-                {
-                  id: "cached",
-                  header: "Cached",
+                }),
+                col.text("Cached", (row) => formatCount(row.cachedTokens), {
                   headClassName: "h-auto px-2 py-1 text-right",
                   cellClassName: "px-2 py-1 text-right",
-                  cell: (row) => formatCount(row.cachedTokens),
-                },
+                }),
                 ...segments.map<StaticTableColumn<(typeof rows)[number]>>(
                   (segment) => ({
                     id: segment.key,
@@ -290,39 +284,27 @@ export function AgentTokenAccounting({
           className="table-auto text-xs tabular-nums"
           rows={rows}
           rowKey={(row) => `${row.model}:${row.label}`}
-          columns={[
-            {
-              id: "column-0",
-              header: "Model",
+          columns={(col) => [
+            col.text("Model", (row) => row.model, {
               rowHeader: true,
               headClassName: "h-auto py-1 pr-2 pl-0",
               cellProps: () => ({
                 scope: "row",
                 className: "h-auto py-1 pr-2 pl-0 font-mono text-foreground",
               }),
-              cell: (row) => row.model,
-            },
-            {
-              id: "column-1",
-              header: "Tokens",
+            }),
+            col.text("Tokens", (row) => row.label, {
               headClassName: "h-auto px-2 py-1",
               cellClassName: "px-2 py-1",
-              cell: (row) => row.label,
-            },
-            {
-              id: "column-2",
-              header: "Recorded",
+            }),
+            col.text("Recorded", (row) => formatCount(row.recorded), {
               headClassName: "h-auto px-2 py-1 text-right",
               cellClassName: "px-2 py-1 text-right",
-              cell: (row) => formatCount(row.recorded),
-            },
-            {
-              id: "column-3",
-              header: "pi",
+            }),
+            col.text("pi", (row) => formatCount(row.pi), {
               headClassName: "h-auto px-2 py-1 text-right",
               cellClassName: "px-2 py-1 text-right",
-              cell: (row) => formatCount(row.pi),
-            },
+            }),
             {
               id: "column-4",
               header: "Difference",

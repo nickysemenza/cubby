@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { work } from "~/integrations/tanstack-query/generated/domains/work.gen";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 
 export function OrderReadback(
   props:
@@ -21,14 +21,7 @@ export function OrderReadback(
     refetchOnWindowFocus: "always",
     refetchOnMount: "always",
   });
-  if (read.isError)
-    return (
-      <ErrorDisplay
-        title="order outcomes"
-        error={read.error}
-        onRetry={() => void read.refetch()}
-      />
-    );
+  if (read.isError) return <QueryError query={read} title="order outcomes" />;
   const rows = read.data?.items;
   if (order && read.data && !rows?.length) return null;
   return (

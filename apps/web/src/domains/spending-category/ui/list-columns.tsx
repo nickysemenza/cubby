@@ -9,7 +9,7 @@ import { entityDetailFor } from "~/entity/entity-detail";
 import { EntityRecordFields } from "~/entity/entity-detail/entity-record-fields";
 import type { EntityPreviewRendererProps } from "~/entity/hooks/use-entity-preview";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Section } from "~/ui/surfaces/section";
 import { SidePanel } from "~/ui/surfaces/side-panel";
 import { Stack } from "~/ui/surfaces/stack";
@@ -47,12 +47,7 @@ function SpendingCategoryInspector({
           caption="Defaults configured for this category itself. Explicit Expense choices and merchant context can send money elsewhere."
         >
           {record.isPending && <Description>Loading category…</Description>}
-          {record.error && (
-            <ErrorDisplay
-              error={record.error}
-              onRetry={() => void record.refetch()}
-            />
-          )}
+          {record.error && <QueryError query={record} />}
           {record.data &&
             (mappings.length ? (
               <ul className="space-y-2 text-sm">

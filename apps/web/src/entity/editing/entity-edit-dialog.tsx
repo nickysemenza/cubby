@@ -4,7 +4,7 @@ import { z } from "zod";
 
 import { entityDetailFor } from "~/entity/entity-detail";
 import { entityMetadataQueryOptions } from "~/entity/metadata";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
 import { Overlay } from "~/ui/surfaces/overlay";
 
 import { preloadEditDialogModules } from "./dialog-lazy-loaders";
@@ -125,12 +125,7 @@ function OpenEntityEditDialog<E extends EditableEntity>(
         title="Loading editor…"
       >
         {metadata.error ? (
-          <ErrorDisplay
-            error={metadata.error}
-            onRetry={() => {
-              void metadata.refetch();
-            }}
-          />
+          <QueryError query={metadata} />
         ) : (
           <output>Loading editor…</output>
         )}
@@ -189,12 +184,7 @@ function EntityEditDialogBaseline<E extends EditableEntity>(
       title="Loading current values…"
     >
       {query.error ? (
-        <ErrorDisplay
-          error={query.error}
-          onRetry={() => {
-            void query.refetch();
-          }}
-        />
+        <QueryError query={query} />
       ) : query.isSuccess && !query.data ? (
         <ErrorDisplay error={new Error("This record no longer exists.")} />
       ) : (

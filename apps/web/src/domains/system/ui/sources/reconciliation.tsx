@@ -96,7 +96,7 @@ export function PurchaseConvergence({
           aria-label="Recent Purchase evidence"
           className="min-w-3xl"
           emptyMessage="No recent Purchases."
-          columns={[
+          columns={(col) => [
             {
               id: "purchase",
               header: "Purchase",
@@ -105,47 +105,31 @@ export function PurchaseConvergence({
                 <EntityRefLink entity="purchase" id={row.shortcode} />
               ),
             },
-            {
-              id: "vendor",
-              header: "Vendor",
-              cell: (row) =>
+            col.text(
+              "Vendor",
+              (row) =>
                 row.vendorName ?? (
                   <span className="text-muted-foreground">—</span>
                 ),
-            },
-            {
-              id: "email",
-              header: "Email",
-              cell: (row) => <Evidence present={row.hasEmail} />,
-            },
-            {
-              id: "shop",
-              header: "Shop",
-              cell: (row) => (
-                <Evidence
-                  present={row.hasShop}
-                  independent={row.shopOriginIndependent}
-                  label={
-                    row.shopOriginIndependent ? "Independent" : "Email mirror"
-                  }
-                />
+            ),
+            col.text("Email", (row) => <Evidence present={row.hasEmail} />),
+            col.text("Shop", (row) => (
+              <Evidence
+                present={row.hasShop}
+                independent={row.shopOriginIndependent}
+                label={
+                  row.shopOriginIndependent ? "Independent" : "Email mirror"
+                }
+              />
+            )),
+            col.text("Bank", (row) => <Evidence present={row.hasBank} />),
+            col.text("Shipment", (row: PurchaseRow) =>
+              row.shippingExpected ? (
+                <Evidence present={row.hasShipment} />
+              ) : (
+                <span className="text-muted-foreground">Not expected</span>
               ),
-            },
-            {
-              id: "bank",
-              header: "Bank",
-              cell: (row) => <Evidence present={row.hasBank} />,
-            },
-            {
-              id: "shipment",
-              header: "Shipment",
-              cell: (row: PurchaseRow) =>
-                row.shippingExpected ? (
-                  <Evidence present={row.hasShipment} />
-                ) : (
-                  <span className="text-muted-foreground">Not expected</span>
-                ),
-            },
+            ),
           ]}
         />
       </Stack>

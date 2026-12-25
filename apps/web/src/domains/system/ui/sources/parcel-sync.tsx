@@ -151,7 +151,7 @@ export function ParcelSyncPanel({ timeline }: { timeline: Timeline }) {
           aria-label="Recent Parcel syncs"
           className="min-w-3xl"
           emptyMessage="No Parcel sync has finished yet."
-          columns={[
+          columns={(col) => [
             {
               id: "completed",
               header: "Completed",
@@ -163,29 +163,19 @@ export function ParcelSyncPanel({ timeline }: { timeline: Timeline }) {
                 </span>
               ),
             },
-            {
-              id: "member",
-              header: "Member",
-              cell: (row) => (
-                <EntityRefLink entity="ledgerParty" id={row.ledgerPartyId} />
+            col.text("Member", (row) => (
+              <EntityRefLink entity="ledgerParty" id={row.ledgerPartyId} />
+            )),
+            col.text("Run", (row) =>
+              row.runId ? (
+                <EntityRefLink entity="run" id={row.runId} />
+              ) : (
+                <span className="text-muted-foreground">—</span>
               ),
-            },
-            {
-              id: "run",
-              header: "Run",
-              cell: (row) =>
-                row.runId ? (
-                  <EntityRefLink entity="run" id={row.runId} />
-                ) : (
-                  <span className="text-muted-foreground">—</span>
-                ),
-            },
-            {
-              id: "mode",
-              header: "Mode",
+            ),
+            col.text("Mode", (row) => MODE_LABEL[row.mode], {
               cellClassName: "text-muted-foreground",
-              cell: (row) => MODE_LABEL[row.mode],
-            },
+            }),
             ...COUNTS.map(([key, header]) => ({
               id: key,
               header,
@@ -193,11 +183,7 @@ export function ParcelSyncPanel({ timeline }: { timeline: Timeline }) {
               cellClassName: NUM,
               cell: (row: Receipt) => formatCount(row[key]),
             })),
-            {
-              id: "status",
-              header: "Status",
-              cell: (row) => <ReceiptStatus row={row} />,
-            },
+            col.text("Status", (row) => <ReceiptStatus row={row} />),
           ]}
         />
       </Stack>

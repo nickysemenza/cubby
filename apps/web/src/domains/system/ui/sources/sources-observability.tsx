@@ -19,7 +19,7 @@ import { Badge, type BadgeVariant } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { showErrorToast } from "~/ui/primitives/error-details";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Section } from "~/ui/surfaces/section";
 import { SidePanel } from "~/ui/surfaces/side-panel";
@@ -596,11 +596,7 @@ export function SourcesObservability({
   return (
     <Stack gap="lg">
       {read.isError ? (
-        <ErrorDisplay
-          title="source overview"
-          error={read.error}
-          onRetry={() => void read.refetch()}
-        />
+        <QueryError query={read} title="source overview" />
       ) : !overview ? (
         <Stack gap="xs" aria-busy="true" aria-label="Loading source overview">
           <Skeleton className="h-5.5 w-2/3" />

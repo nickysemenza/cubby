@@ -14,7 +14,7 @@ import { StateBadge } from "~/ui/domain/state-badge";
 import { Picker } from "~/ui/forms/picker";
 import { NightModeIcon } from "~/ui/icons/night-mode.gen";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -275,11 +275,7 @@ export function QualityPage({
       {view === "integrity" ? (
         <EntityIntegrityTab />
       ) : read.isError ? (
-        <ErrorDisplay
-          title="data quality"
-          error={read.error}
-          onRetry={() => void read.refetch()}
-        />
+        <QueryError query={read} title="data quality" />
       ) : !overview ? (
         <Stack gap="xs" aria-busy="true" aria-label="Loading data quality">
           <Skeleton className="h-5.5 w-full" />

@@ -119,42 +119,32 @@ export function PhotoTable({
           rows={images}
           rowKey={(photo) => photo.id}
           headClassName="sticky top-0 z-10 bg-card"
-          columns={[
-            {
-              id: "column-0",
-              header: "#",
+          columns={(col) => [
+            col.text("#", (photo) => photo.position ?? "—", {
               headClassName: "w-10",
               cellClassName:
                 "font-mono text-2xs text-muted-foreground tabular-nums",
-              cell: (photo) => photo.position ?? "—",
-            },
-            {
-              id: "column-1",
-              header: "Original",
-              cell: (photo) => (
-                <a
-                  href={`/images/${encodeURIComponent(photo.id)}`}
-                  aria-label={`Open photo ${photo.id}`}
-                >
-                  <PhotoThumb image={photo} size={48} />
-                </a>
+            }),
+            col.text("Original", (photo) => (
+              <a
+                href={`/images/${encodeURIComponent(photo.id)}`}
+                aria-label={`Open photo ${photo.id}`}
+              >
+                <PhotoThumb image={photo} size={48} />
+              </a>
+            )),
+            col.text("Cutout", (photo) =>
+              photo.cutoutUrl ? (
+                <Image
+                  src={photo.cutoutUrl}
+                  alt={`Cutout of ${photo.id}`}
+                  displayWidth={48}
+                  className="size-12 rounded-md border border-border bg-muted object-contain"
+                />
+              ) : (
+                <span className="text-2xs text-muted-foreground">None</span>
               ),
-            },
-            {
-              id: "column-2",
-              header: "Cutout",
-              cell: (photo) =>
-                photo.cutoutUrl ? (
-                  <Image
-                    src={photo.cutoutUrl}
-                    alt={`Cutout of ${photo.id}`}
-                    displayWidth={48}
-                    className="size-12 rounded-md border border-border bg-muted object-contain"
-                  />
-                ) : (
-                  <span className="text-2xs text-muted-foreground">None</span>
-                ),
-            },
+            ),
             {
               id: "column-3",
               header: "Import",

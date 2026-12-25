@@ -98,6 +98,22 @@ export function ErrorDisplay({
   );
 }
 
+/** A failed read, with a Retry that refetches the same query. */
+export function QueryError({
+  query,
+  ...props
+}: Omit<ErrorDisplayProps, "error" | "onRetry"> & {
+  query: { error?: unknown; refetch: () => unknown };
+}) {
+  return (
+    <ErrorDisplay
+      {...props}
+      error={query.error}
+      onRetry={() => void query.refetch()}
+    />
+  );
+}
+
 type FailureProps = {
   error: unknown;
   className?: string;

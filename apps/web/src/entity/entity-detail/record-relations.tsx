@@ -30,7 +30,7 @@ import { RecordPillHost } from "~/ui/domain/record-pill";
 import { MoveDownIcon } from "~/ui/icons/move-down.gen";
 import { OpenIcon } from "~/ui/icons/open.gen";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Panel } from "~/ui/surfaces/panel";
 
 import type { GenericDetailEntity } from "./detail-record";
@@ -238,14 +238,7 @@ function ConnectionMap({
       : undefined,
   );
   useSectionEmpty(query.isSuccess && linked.length === 0);
-  if (query.isError)
-    return (
-      <ErrorDisplay
-        title="connections"
-        error={query.error}
-        onRetry={() => void query.refetch()}
-      />
-    );
+  if (query.isError) return <QueryError query={query} title="connections" />;
   if (query.isPending)
     return <output className="text-xs text-muted-foreground">Loading…</output>;
   const unlinked = views.filter((view) => view.totalCount === 0);

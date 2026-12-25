@@ -18,7 +18,7 @@ import { UndoIcon } from "~/ui/icons/undo.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
 import { SortableHead, type SortState } from "~/ui/primitives/sortable-head";
 import {
@@ -329,13 +329,7 @@ export function RankingLeaderboard({
   if (query.isPending)
     return <ListLoadingSkeleton count={6} label="Loading leaderboard…" />;
   if (query.isError)
-    return (
-      <InlineLoadFailure
-        title="the leaderboard"
-        error={query.error}
-        onRetry={() => void query.refetch()}
-      />
-    );
+    return <QueryError query={query} title="the leaderboard" />;
   const { data } = query;
   return (
     <Stack gap="md">

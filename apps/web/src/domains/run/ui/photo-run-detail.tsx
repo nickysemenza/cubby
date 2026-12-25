@@ -16,10 +16,7 @@ import { photoImport } from "~/integrations/tanstack-query/generated/domains/pho
 import { copyText } from "~/lib/clipboard";
 import { settleConcurrently } from "~/lib/concurrency-limiter";
 import { Button } from "~/ui/primitives/button";
-import {
-  ActionFailureNotice,
-  InlineLoadFailure,
-} from "~/ui/primitives/error-display";
+import { ActionFailureNotice, QueryError } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { ProgressMeter, countedProgress } from "~/ui/primitives/progress-meter";
 import { StatusText } from "~/ui/primitives/status-text";
@@ -218,11 +215,7 @@ function PhotoRunContinuation({ runId }: { runId: RunDetail["publicId"] }) {
         status={successor.data?.status}
       />
       {successor.isError ? (
-        <InlineLoadFailure
-          title="the continued Run"
-          error={successor.error}
-          onRetry={() => void successor.refetch()}
-        />
+        <QueryError query={successor} title="the continued Run" />
       ) : successor.data ? (
         successor.data.successorRunPublicId ? (
           <RunLink
@@ -241,14 +234,7 @@ function PhotoRunContinuation({ runId }: { runId: RunDetail["publicId"] }) {
 
 function ContinuedPhotoGroups({ run }: { run: RunDetail }) {
   const review = usePhotoRunReview(run.publicId, run.status, runHasAgent(run));
-  if (review.isError)
-    return (
-      <InlineLoadFailure
-        title="photo groups"
-        error={review.error}
-        onRetry={() => void review.refetch()}
-      />
-    );
+  if (review.isError) return <QueryError query={review} title="photo groups" />;
   if (!review.data) return <LoadingLine label="Loading photo groups…" />;
   const pending = review.data.review.proposals.filter(
     (proposal) => proposal.state === "proposed",

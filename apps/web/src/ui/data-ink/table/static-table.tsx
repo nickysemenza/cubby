@@ -12,6 +12,7 @@ import {
 } from "~/ui/primitives/table";
 
 import { MiddleTruncate } from "../middle-truncate";
+import { columnsFor } from "./columns";
 
 export interface StaticTableColumn<T> {
   id: string;
@@ -59,7 +60,12 @@ export function StaticTable<T>({
   ...tableProps
 }: Omit<ComponentProps<"table">, "children"> & {
   rows: readonly T[];
-  columns: readonly StaticTableColumn<T>[];
+  /** A function receives the column helpers typed to these rows. */
+  columns:
+    | readonly StaticTableColumn<T>[]
+    | ((
+        col: ReturnType<typeof columnsFor<T>>,
+      ) => readonly StaticTableColumn<T>[]);
   rowKey: (row: T, index: number) => string;
   containerClassName?: string;
   /** Applied to every header cell, before the column's own. */
@@ -82,7 +88,9 @@ export function StaticTable<T>({
    */
   rowDetail?: (row: T, index: number) => ReactNode;
 }) {
-  const visibleColumns = columns.filter((column) => !column.hidden);
+  const visibleColumns = (
+    typeof columns === "function" ? columns(columnsFor<T>()) : columns
+  ).filter((column) => !column.hidden);
   const hasWidths = visibleColumns.some((column) => column.width !== undefined);
   const hasFooter = visibleColumns.some(
     (column) => column.footer !== undefined,

@@ -13,21 +13,12 @@ export function RecordMark({
   entity,
   emoji,
   size = 14,
-  className,
 }: {
   entity: ShortcodeEntity;
   emoji: string | null | undefined;
   size?: RecordMarkSize;
-  className?: string;
 }) {
-  return (
-    <RecordEmoji
-      entity={entity}
-      emoji={emoji}
-      size={size}
-      className={className}
-    />
-  );
+  return <RecordEmoji entity={entity} emoji={emoji} size={size} />;
 }
 
 /**

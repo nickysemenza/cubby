@@ -122,7 +122,6 @@ import {
   amountRange,
   MEAL_MEASURE_ICONS,
   mealEstimateText,
-  type MealMeasure,
 } from "./meal-measurement";
 import {
   RecipeLogEditor,
@@ -1775,25 +1774,111 @@ function ManualRepeatAmounts({
 
 // ── 2. Quick Calories & Macros ───────────────────────────────────────────────
 
-/** A macro field label led by its glyph, so a quick entry scans by shape. */
-function MacroLabel({
-  htmlFor,
-  measure,
-  children,
-}: {
-  htmlFor: string;
-  measure: MealMeasure;
-  children: React.ReactNode;
+const DRAFT_MACROS = [
+  { key: "kcal", label: "kcal" },
+  { key: "protein", label: "Protein (g)" },
+  { key: "carbs", label: "Carbs (g)" },
+  { key: "fat", label: "Fat (g)" },
+] as const;
+const QUICK_MACROS = [
+  { ...DRAFT_MACROS[0], label: "Calories (kcal)", placeholder: "e.g. 520" },
+  ...DRAFT_MACROS.slice(1),
+  { key: "fiber", label: "Fiber (g)", placeholder: "Optional" },
+] as const;
+
+const blankDraft = (
+  id: string,
+  amount: ParsedFoodDraft["amount"] = null,
+): ParsedFoodDraft => ({
+  id,
+  name: "",
+  amount,
+  kcal: "",
+  protein: "",
+  carbs: "",
+  fat: "",
+  fiber: "",
+  isEstimate: true,
+  hasParsedMacros: false,
+});
+
+type DraftEditorProps = {
+  draft: ParsedFoodDraft;
+  onChange: (patch: Partial<ParsedFoodDraft>) => void;
+};
+
+/** One number field per macro; `led` puts its glyph first, so a quick entry scans by shape. */
+function MacroFields({
+  draft,
+  onChange,
+  fields,
+  led = false,
+}: DraftEditorProps & {
+  fields: readonly {
+    key: (typeof QUICK_MACROS)[number]["key"];
+    label: string;
+    placeholder?: string;
+  }[];
+  led?: boolean;
 }) {
-  const MacroIcon = MEAL_MEASURE_ICONS[measure];
+  return fields.map(({ key, label, placeholder = led ? "0" : "—" }) => {
+    const MacroIcon = MEAL_MEASURE_ICONS[key];
+    const wide = led && key === "kcal";
+    return (
+      <div
+        key={key}
+        className={cn(
+          wide && "col-span-2",
+          "grid",
+          led ? "gap-1.5" : "gap-1",
+          wide && "sm:col-span-3",
+        )}
+      >
+        <Label
+          htmlFor={`${draft.id}-${key}`}
+          className={led ? "gap-1.5" : "text-2xs text-muted-foreground"}
+        >
+          {led ? (
+            <MacroIcon
+              className="size-3.5 shrink-0 text-muted-foreground"
+              aria-hidden
+            />
+          ) : null}
+          {label}
+        </Label>
+        <NumberInput
+          id={`${draft.id}-${key}`}
+          size={led ? undefined : "sm"}
+          min={0}
+          step="any"
+          placeholder={placeholder}
+          inputClassName={wide ? "text-base" : undefined}
+          value={draftNumber(draft[key])}
+          onValueChange={(next) => onChange({ [key]: numberDraft(next) })}
+        />
+      </div>
+    );
+  });
+}
+
+function EstimateCheck({
+  draft,
+  onChange,
+  className,
+  children,
+}: DraftEditorProps & { className: string; children: React.ReactNode }) {
   return (
-    <Label htmlFor={htmlFor} className="gap-1.5">
-      <MacroIcon
-        className="size-3.5 shrink-0 text-muted-foreground"
-        aria-hidden
+    <label
+      htmlFor={`${draft.id}-est`}
+      className={cn("flex cursor-pointer items-center gap-2", className)}
+    >
+      <Checkbox
+        id={`${draft.id}-est`}
+        checked={draft.isEstimate}
+        onCheckedChange={(isEstimate) => onChange({ isEstimate })}
       />
-      {children}
-    </Label>
+      <span>{children}</span>
+    </label>
   );
 }
 
@@ -1814,46 +1899,22 @@ function QuickMacrosPanel({
     isEstimate: boolean;
   }) => void;
 }) {
-  const idPrefix = useId();
-  const [name, setName] = useState("");
-  const [kcal, setKcal] = useState("");
-  const [protein, setProtein] = useState("");
-  const [carbs, setCarbs] = useState("");
-  const [fat, setFat] = useState("");
-  const [fiber, setFiber] = useState("");
-  const [isEstimate, setIsEstimate] = useState(true);
-
-  const num = (v: string) => {
-    const n = Number(v.trim());
-    return v.trim() !== "" && Number.isFinite(n) && n >= 0 ? n : null;
-  };
-  const kcalNum = num(kcal);
-  const pNum = num(protein);
-  const cNum = num(carbs);
-  const fNum = num(fat);
-  const fibNum = num(fiber);
-
-  const implied = impliedMacroKcal({ protein: pNum, carbs: cNum, fat: fNum });
-  const hasAnyValue =
-    kcalNum != null ||
-    pNum != null ||
-    cNum != null ||
-    fNum != null ||
-    fibNum != null;
+  const id = useId();
+  const [draft, setDraft] = useState(() => blankDraft(id));
+  const update = (patch: Partial<ParsedFoodDraft>) =>
+    setDraft((current) => ({ ...current, ...patch }));
+  const nutrients = buildNutrientsFromDraft(draft);
+  const { kcal = null, protein = null } = nutrients;
+  const implied = impliedMacroKcal(nutrients);
+  const hasAnyValue = Object.keys(nutrients).length > 0;
 
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
     if (!hasAnyValue) return;
-    const nutrients: MealFoodNutrients = {};
-    if (kcalNum != null) nutrients.kcal = kcalNum;
-    if (pNum != null) nutrients.protein = pNum;
-    if (cNum != null) nutrients.carbs = cNum;
-    if (fNum != null) nutrients.fat = fNum;
-    if (fibNum != null) nutrients.fiber = fibNum;
     onSave({
-      name: name.trim() || defaultLabel,
+      name: draft.name.trim() || defaultLabel,
       nutrients,
-      isEstimate,
+      isEstimate: draft.isEstimate,
     });
   };
 
@@ -1861,79 +1922,19 @@ function QuickMacrosPanel({
     <form onSubmit={handleSubmit}>
       <Stack gap="md">
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-          <div className="col-span-2 grid gap-1.5 sm:col-span-3">
-            <MacroLabel htmlFor={`${idPrefix}-kcal`} measure="kcal">
-              Calories (kcal)
-            </MacroLabel>
-            <NumberInput
-              id={`${idPrefix}-kcal`}
-              min={0}
-              step="any"
-              placeholder="e.g. 520"
-              inputClassName="text-base"
-              value={draftNumber(kcal)}
-              onValueChange={(next) => setKcal(numberDraft(next))}
-            />
-          </div>
-          <div className="grid gap-1.5">
-            <MacroLabel htmlFor={`${idPrefix}-protein`} measure="protein">
-              Protein (g)
-            </MacroLabel>
-            <NumberInput
-              id={`${idPrefix}-protein`}
-              min={0}
-              step="any"
-              placeholder="0"
-              value={draftNumber(protein)}
-              onValueChange={(next) => setProtein(numberDraft(next))}
-            />
-          </div>
-          <div className="grid gap-1.5">
-            <MacroLabel htmlFor={`${idPrefix}-carbs`} measure="carbs">
-              Carbs (g)
-            </MacroLabel>
-            <NumberInput
-              id={`${idPrefix}-carbs`}
-              min={0}
-              step="any"
-              placeholder="0"
-              value={draftNumber(carbs)}
-              onValueChange={(next) => setCarbs(numberDraft(next))}
-            />
-          </div>
-          <div className="grid gap-1.5">
-            <MacroLabel htmlFor={`${idPrefix}-fat`} measure="fat">
-              Fat (g)
-            </MacroLabel>
-            <NumberInput
-              id={`${idPrefix}-fat`}
-              min={0}
-              step="any"
-              placeholder="0"
-              value={draftNumber(fat)}
-              onValueChange={(next) => setFat(numberDraft(next))}
-            />
-          </div>
-          <div className="grid gap-1.5">
-            <MacroLabel htmlFor={`${idPrefix}-fiber`} measure="fiber">
-              Fiber (g)
-            </MacroLabel>
-            <NumberInput
-              id={`${idPrefix}-fiber`}
-              min={0}
-              step="any"
-              placeholder="Optional"
-              value={draftNumber(fiber)}
-              onValueChange={(next) => setFiber(numberDraft(next))}
-            />
-          </div>
+          <MacroFields
+            led
+            draft={draft}
+            onChange={update}
+            fields={QUICK_MACROS}
+          />
           <div className="col-span-2 grid gap-1.5">
-            <Label htmlFor={`${idPrefix}-label`}>Note / food name</Label>
+            <Label htmlFor={`${id}-label`}>Note / food name</Label>
             <Input
-              id={`${idPrefix}-label`}
+              id={`${id}-label`}
               placeholder={defaultLabel}
-              value={name}
-              onChange={(event) => setName(event.target.value)}
+              value={draft.name}
+              onChange={(event) => update({ name: event.target.value })}
             />
           </div>
         </div>
@@ -1943,12 +1944,12 @@ function QuickMacrosPanel({
             <Description size="xs">
               Macros imply ~{formatCount(implied, 0)} kcal (4P + 4C + 9F).
             </Description>
-            {kcalNum == null ? (
+            {kcal == null ? (
               <Button
                 type="button"
                 variant="outline"
                 size="xs"
-                onClick={() => setKcal(String(implied))}
+                onClick={() => update({ kcal: String(implied) })}
               >
                 Use {formatCount(implied, 0)} kcal
               </Button>
@@ -1956,22 +1957,14 @@ function QuickMacrosPanel({
           </Row>
         ) : null}
 
-        <label
-          htmlFor={`${idPrefix}-est`}
-          className="flex cursor-pointer items-center gap-2 text-xs"
-        >
-          <Checkbox
-            id={`${idPrefix}-est`}
-            checked={isEstimate}
-            onCheckedChange={setIsEstimate}
-          />
-          <span>Mark as rough estimate (~)</span>
-        </label>
+        <EstimateCheck draft={draft} onChange={update} className="text-xs">
+          Mark as rough estimate (~)
+        </EstimateCheck>
 
         <LiveBudgetImpactStrip
           targetBudgets={targetBudgets}
           partnerScale={partnerScale}
-          baseDelta={pointDelta(kcalNum, pNum, isEstimate)}
+          baseDelta={pointDelta(kcal, protein, draft.isEstimate)}
         />
 
         <Row justify="end">
@@ -2387,18 +2380,7 @@ function PhotoEstimatePanel({
 
   const [portionScale, setPortionScale] = useState<number>(1);
   const [drafts, setDrafts] = useState<ParsedFoodDraft[]>([
-    {
-      id: "photo-0",
-      name: "",
-      amount: { value: 1, unit: "serving" },
-      kcal: "",
-      protein: "",
-      carbs: "",
-      fat: "",
-      fiber: "",
-      isEstimate: true,
-      hasParsedMacros: false,
-    },
+    blankDraft("photo-0", { value: 1, unit: "serving" }),
   ]);
 
   useEffect(() => {
@@ -2746,19 +2728,12 @@ function scaleNumericText(text: string, scale: number): string {
 }
 
 function sumDraftDelta(drafts: readonly ParsedFoodDraft[]): BudgetDelta | null {
-  const numberFrom = (text: string) => {
-    const n = Number(text.trim());
-    return text.trim() !== "" && Number.isFinite(n) && n >= 0 ? n : null;
-  };
   const deltas = drafts
     .filter((draft) => draft.name.trim() !== "")
-    .map((draft) =>
-      pointDelta(
-        numberFrom(draft.kcal),
-        numberFrom(draft.protein),
-        draft.isEstimate,
-      ),
-    );
+    .map((draft) => {
+      const { kcal = null, protein = null } = buildNutrientsFromDraft(draft);
+      return pointDelta(kcal, protein, draft.isEstimate);
+    });
   if (deltas.length === 0) return null;
   return {
     kcal: aggregateEstimates(deltas.map((delta) => delta.kcal)),
@@ -2816,49 +2791,20 @@ function DraftEstimateEditorList({
             </Row>
 
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              {(
-                [
-                  { key: "kcal", label: "kcal" },
-                  { key: "protein", label: "Protein (g)" },
-                  { key: "carbs", label: "Carbs (g)" },
-                  { key: "fat", label: "Fat (g)" },
-                ] as const
-              ).map(({ key, label }) => (
-                <div key={key} className="grid gap-1">
-                  <Label
-                    htmlFor={`${draft.id}-${key}`}
-                    className="text-2xs text-muted-foreground"
-                  >
-                    {label}
-                  </Label>
-                  <NumberInput
-                    id={`${draft.id}-${key}`}
-                    size="sm"
-                    min={0}
-                    step="any"
-                    placeholder="—"
-                    value={draftNumber(draft[key])}
-                    onValueChange={(next) =>
-                      updateRow(index, { [key]: numberDraft(next) })
-                    }
-                  />
-                </div>
-              ))}
+              <MacroFields
+                draft={draft}
+                onChange={(patch) => updateRow(index, patch)}
+                fields={DRAFT_MACROS}
+              />
             </div>
 
-            <label
-              htmlFor={`${draft.id}-est`}
-              className="flex cursor-pointer items-center gap-2 text-2xs text-muted-foreground"
+            <EstimateCheck
+              draft={draft}
+              onChange={(patch) => updateRow(index, patch)}
+              className="text-2xs text-muted-foreground"
             >
-              <Checkbox
-                id={`${draft.id}-est`}
-                checked={draft.isEstimate}
-                onCheckedChange={(checked) =>
-                  updateRow(index, { isEstimate: checked })
-                }
-              />
-              <span>Rough estimate (~)</span>
-            </label>
+              Rough estimate (~)
+            </EstimateCheck>
           </Stack>
         </Panel>
       ))}
@@ -2869,21 +2815,7 @@ function DraftEstimateEditorList({
         size="xs"
         className="self-start"
         onClick={() =>
-          onChange([
-            ...drafts,
-            {
-              id: `draft-extra-${drafts.length}`,
-              name: "",
-              amount: null,
-              kcal: "",
-              protein: "",
-              carbs: "",
-              fat: "",
-              fiber: "",
-              isEstimate: true,
-              hasParsedMacros: false,
-            },
-          ])
+          onChange([...drafts, blankDraft(`draft-extra-${drafts.length}`)])
         }
       >
         <AddIcon className="size-3" />

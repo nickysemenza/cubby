@@ -140,7 +140,7 @@ export function ProviderGatesPanel({
           rowKey={(gate) => gate.gateKey}
           aria-label="Provider gates"
           className="min-w-3xl"
-          columns={[
+          columns={(col) => [
             {
               id: "gate",
               header: "Gate",
@@ -153,11 +153,7 @@ export function ProviderGatesPanel({
                 </span>
               ),
             },
-            {
-              id: "status",
-              header: "Status",
-              cell: (gate) => <GateStatusBadge gate={gate} />,
-            },
+            col.text("Status", (gate) => <GateStatusBadge gate={gate} />),
             {
               id: "until",
               header: "Unblocks",
@@ -175,34 +171,24 @@ export function ProviderGatesPanel({
                 );
               },
             },
-            {
-              id: "upstream429Count",
-              header: "429s",
+            col.text("429s", (gate) => warnWhenSet(gate.upstream429Count), {
               headClassName: "text-right",
               cellClassName: NUM,
-              cell: (gate) => warnWhenSet(gate.upstream429Count),
-            },
-            {
-              id: "localDeferralCount",
-              header: "Deferred",
+            }),
+            col.text(
+              "Deferred",
+              (gate) => formatCount(gate.localDeferralCount),
+              { headClassName: "text-right", cellClassName: NUM },
+            ),
+            col.text(
+              "Waiting runs",
+              (gate) => formatCount(gate.waitingRunCount),
+              { headClassName: "text-right", cellClassName: NUM },
+            ),
+            col.text("Streak", (gate) => formatCount(gate.streak), {
               headClassName: "text-right",
               cellClassName: NUM,
-              cell: (gate) => formatCount(gate.localDeferralCount),
-            },
-            {
-              id: "waitingRunCount",
-              header: "Waiting runs",
-              headClassName: "text-right",
-              cellClassName: NUM,
-              cell: (gate) => formatCount(gate.waitingRunCount),
-            },
-            {
-              id: "streak",
-              header: "Streak",
-              headClassName: "text-right",
-              cellClassName: NUM,
-              cell: (gate) => formatCount(gate.streak),
-            },
+            }),
             {
               id: "lastErrorDetail",
               header: "Last error",

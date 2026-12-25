@@ -5,8 +5,7 @@ import { selectControlOptions } from "@cubby/schemas/select-control-options";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { cn } from "cn";
-import { lazy, type MouseEvent, Suspense, useCallback, useMemo } from "react";
+import { lazy, Suspense, useCallback, useMemo } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { ProjectSiteList } from "~/entity/components/project-sites";
@@ -27,7 +26,6 @@ import {
   encodeFilters,
   filterGetterFromColumnFilters,
 } from "~/entity/filters";
-import type { PreviewPresentation } from "~/entity/hooks/use-entity-preview";
 import { type ProjectImageSummaries } from "~/entity/image-queries";
 import { useEntityMetadata } from "~/entity/metadata";
 import { SavedViewsMenu } from "~/entity/table/data-table-views";
@@ -40,7 +38,6 @@ import { formatCurrency, formatPercent } from "~/lib/number-format";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { EChartBulletBar } from "~/ui/data-ink/spark-echarts";
-import type { CubbyRow } from "~/ui/data-ink/table/table-features";
 import { Image } from "~/ui/domain/image";
 import { type KeyNumber, KeyNumbers } from "~/ui/domain/key-numbers";
 import { KindTag } from "~/ui/domain/option-glyph";
@@ -51,9 +48,8 @@ import { ProjectIcon } from "~/ui/icons/project.gen";
 import { WalletIcon } from "~/ui/icons/wallet.gen";
 import { FieldValueMark } from "~/ui/machinery/value-mark";
 import { Badge } from "~/ui/primitives/badge";
-import { Checkbox } from "~/ui/primitives/checkbox";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { DashboardSectionLoading } from "~/ui/primitives/loading-skeletons";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Grid } from "~/ui/surfaces/grid";
@@ -169,10 +165,9 @@ function MainDashboard({
   return (
     <Stack>
       {dashboardQuery.isError && (
-        <ErrorDisplay
-          error={dashboardQuery.error}
+        <QueryError
+          query={dashboardQuery}
           title="the latest project dashboard"
-          onRetry={() => void dashboardQuery.refetch()}
         />
       )}
       <DashboardFilterBar
@@ -525,26 +520,12 @@ function ProjectCards({
   );
 }
 
-type ProjectCardInspection = {
-  row: Pick<
-    CubbyRow<ProjectOut>,
-    "id" | "getIsSelected" | "getToggleSelectedHandler"
-  >;
-  currentRowId: string | undefined;
-  presentation: PreviewPresentation;
-  onRowClick: () => void;
-  onRowHover: () => void;
-  onRowHoverEnd: () => void;
-};
-
 function ProjectCard({
   project,
   coverUrl,
-  inspection,
 }: {
   project: ProjectOut;
   coverUrl: string | undefined;
-  inspection?: ProjectCardInspection;
 }) {
   const effectiveProjectEmoji = fieldValueOf(project.fields.emoji);
   const effectiveProjectKind = fieldValueOf(project.fields.kind);
@@ -576,15 +557,6 @@ function ProjectCard({
   // Same subtree scope as the spend badge: a parent card counts its
   // sub-projects' tasks too, and says so in the meter's title.
   const tasks = rollup?.subtree;
-  const current =
-    inspection != null && inspection.currentRowId === inspection.row.id;
-  const selected = inspection?.row.getIsSelected() ?? false;
-  const handleProjectClick = (event: MouseEvent<HTMLDivElement>) => {
-    if (!inspection) return;
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0)
-      return;
-    inspection.onRowClick();
-  };
 
   return (
     <Panel
@@ -606,7 +578,6 @@ function ProjectCard({
         <Link
           to={entities.project.routes.detail}
           params={entityDetailParams(project.id)}
-          aria-current={current ? "true" : undefined}
           className="inline-flex max-w-full min-w-0 items-center gap-2"
           onClick={(event) => event.stopPropagation()}
         >
@@ -623,42 +594,8 @@ function ProjectCard({
           <StateBadge option={statusOption} phase={optionPhase(statusOption)} />
         )
       }
-      data-current={current || undefined}
-      className={cn(
-        "relative transition-colors hover:bg-well/50",
-        current && "border-primary/50 bg-primary/[0.035]",
-        selected && "ring-1 ring-primary/30",
-      )}
-      onClick={handleProjectClick}
-      onPointerEnter={(event) => {
-        if (event.pointerType !== "touch") inspection?.onRowHover();
-      }}
-      onPointerLeave={(event) => {
-        if (event.pointerType !== "touch") inspection?.onRowHoverEnd();
-      }}
-      onFocus={() => inspection?.onRowHover()}
-      onBlur={() => inspection?.onRowHoverEnd()}
+      className="relative transition-colors hover:bg-well/50"
     >
-      {inspection ? (
-        <div
-          role="presentation"
-          className="absolute top-0 right-0 z-10 flex min-h-11 min-w-11 items-center justify-center"
-          onClick={(event) => event.stopPropagation()}
-        >
-          <Checkbox
-            checked={selected}
-            aria-label={`Select ${project.name}`}
-            onCheckedChange={(checked, details) =>
-              inspection.row.getToggleSelectedHandler({
-                selectChildren: false,
-              })({
-                target: { checked },
-                nativeEvent: details.event,
-              })
-            }
-          />
-        </div>
-      ) : null}
       <Row wrap gap="sm">
         {kindOption && <KindTag option={kindOption} />}
         {effectiveProjectLocations?.length ? (

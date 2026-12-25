@@ -556,13 +556,10 @@ export function EntityBasicInfo<TRecord extends object>({
   entity,
   record,
   overrides = {},
-  afterFields = {},
   fields: fieldKeys,
   cohortLinks = true,
   sectionTitle,
   actions,
-  header,
-  footer,
 }: {
   entity: Entity;
   record: TRecord;
@@ -571,13 +568,8 @@ export function EntityBasicInfo<TRecord extends object>({
   overrides?: Readonly<Record<string, DetailFieldRenderer<TRecord>>>;
   /** Derive a "show all" list link for fields a filter descriptor can select on. */
   cohortLinks?: boolean;
-  /** Computed facts retain their domain renderer beside the declared field
-   * they enrich. They do not become persisted entity fields. */
-  afterFields?: Readonly<Record<string, readonly Fact[]>>;
   sectionTitle?: string;
   actions?: ReactNode;
-  header?: ReactNode;
-  footer?: ReactNode;
 }) {
   const queryClient = useQueryClient();
   const fields = entityDetailFields(queryClient, entity, fieldKeys);
@@ -586,7 +578,7 @@ export function EntityBasicInfo<TRecord extends object>({
     entity,
     explainedRecord.success ? explainedRecord.data.id : undefined,
   );
-  for (const key of [...Object.keys(overrides), ...Object.keys(afterFields)]) {
+  for (const key of Object.keys(overrides)) {
     if (!fields.some((field) => field.key === key)) {
       throw new Error(`Undeclared detail renderer for ${entity}.${key}`);
     }
@@ -681,22 +673,18 @@ export function EntityBasicInfo<TRecord extends object>({
             explanation,
             filterAction,
           },
-          ...(afterFields[field.key] ?? []),
         ];
       })}
     />
   );
-  const info =
-    header || footer || actions ? (
-      <div className="space-y-2">
-        {header}
-        {facts}
-        {footer}
-        {actions && <div className="pt-2">{actions}</div>}
-      </div>
-    ) : (
-      facts
-    );
+  const info = actions ? (
+    <div className="space-y-2">
+      {facts}
+      <div className="pt-2">{actions}</div>
+    </div>
+  ) : (
+    facts
+  );
   // Only a card that names references needs covers (and a QueryClient).
   return mediaRefs.length > 0 ? (
     <EntityDisplayImagesProvider refs={mediaRefs}>

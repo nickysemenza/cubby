@@ -87,7 +87,7 @@ interface PreviewIntent {
 const PREVIEW_INTENT_DELAY_MS = 200;
 
 /** The floating inspector's card (tablet and up) or a phone. */
-export type PreviewPresentation = "float" | "mobile";
+type PreviewPresentation = "float" | "mobile";
 
 export interface EntityPreviewBrowserOperations {
   navigateToDetail: (

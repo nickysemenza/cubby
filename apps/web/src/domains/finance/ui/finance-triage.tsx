@@ -39,7 +39,7 @@ import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { showErrorToast } from "~/ui/primitives/error-details";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Switch } from "~/ui/primitives/switch";
 import { Panel } from "~/ui/surfaces/panel";
@@ -132,13 +132,7 @@ function DrainProgress({ runId }: { runId: string }) {
     refetchIntervalInBackground: false,
   });
   if (progress.isError)
-    return (
-      <ErrorDisplay
-        error={progress.error}
-        title="drain progress"
-        onRetry={() => void progress.refetch()}
-      />
-    );
+    return <QueryError query={progress} title="drain progress" />;
   const data = progress.data;
   const stop = drainStopReason(data?.notes ?? null);
   return (
@@ -288,11 +282,7 @@ function DrainCard() {
         </Button>
       </div>
       {preview.isError ? (
-        <ErrorDisplay
-          error={preview.error}
-          title="the cost preview"
-          onRetry={() => void preview.refetch()}
-        />
+        <QueryError query={preview} title="the cost preview" />
       ) : estimate ? (
         <div
           data-testid="drain-preview"
@@ -492,11 +482,7 @@ function NeedsYouClusters() {
         onValueChange={setBand}
       />
       {needs.isError ? (
-        <ErrorDisplay
-          error={needs.error}
-          title="Needs you"
-          onRetry={() => void needs.refetch()}
-        />
+        <QueryError query={needs} title="Needs you" />
       ) : needs.isPending ? (
         <div aria-busy="true" className="grid gap-2">
           {Array.from({ length: 3 }, (_, row) => (

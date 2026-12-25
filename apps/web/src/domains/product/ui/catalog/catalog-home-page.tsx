@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import { Page } from "~/entity/page/page";
 import { product as productOperations } from "~/integrations/tanstack-query/generated/domains/product.gen";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
 
 import { CatalogHomeSections } from "./catalog-category-tiles";
@@ -16,11 +16,7 @@ export function CatalogHomePage() {
         {homeQuery.isPending ? (
           <ListLoadingSkeleton label="Loading catalog…" />
         ) : homeQuery.isError ? (
-          <ErrorDisplay
-            title="catalog"
-            error={homeQuery.error}
-            onRetry={() => void homeQuery.refetch()}
-          />
+          <QueryError query={homeQuery} title="catalog" />
         ) : (
           <CatalogHomeSections
             categories={homeQuery.data.categories}

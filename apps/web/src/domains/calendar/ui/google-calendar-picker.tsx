@@ -29,7 +29,7 @@ import { PeopleIcon } from "~/ui/icons/people.gen";
 import { SyncIcon } from "~/ui/icons/sync.gen";
 import { Button } from "~/ui/primitives/button";
 import { showErrorToast } from "~/ui/primitives/error-details";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Switch } from "~/ui/primitives/switch";
@@ -313,13 +313,7 @@ export function GoogleCalendarPicker({
         </output>
       )}
 
-      {query.isError && (
-        <ErrorDisplay
-          error={query.error}
-          title="Google calendars"
-          onRetry={() => void query.refetch()}
-        />
-      )}
+      {query.isError && <QueryError query={query} title="Google calendars" />}
 
       {query.isSuccess && connected && allRows.length === 0 && (
         <p className="text-xs text-muted-foreground">
@@ -360,7 +354,7 @@ export function GoogleCalendarPicker({
             )}
             rowClassName={({ blocked }) => (blocked ? "opacity-60" : undefined)}
             emptyMessage="No calendars match that filter."
-            columns={[
+            columns={(col) => [
               {
                 id: "calendar",
                 header: "Calendar",
@@ -408,15 +402,12 @@ export function GoogleCalendarPicker({
                   </div>
                 ),
               },
-              {
-                id: "account",
-                header: "Account",
+              col.text("Account", ({ accountEmail }) => accountEmail ?? "—", {
                 hidden: !multipleAccounts,
                 width: "180px",
                 truncate: true,
                 cellClassName: "text-muted-foreground",
-                cell: ({ accountEmail }) => accountEmail ?? "—",
-              },
+              }),
               {
                 id: "member",
                 header: "Member",
@@ -486,13 +477,10 @@ export function GoogleCalendarPicker({
                   );
                 },
               },
-              {
-                id: "sync",
-                header: "Sync",
+              col.text("Sync", ({ source }) => <SyncCell source={source} />, {
                 hidden: compact,
                 width: "152px",
-                cell: ({ source }) => <SyncCell source={source} />,
-              },
+              }),
               {
                 id: "import",
                 header: "Import",

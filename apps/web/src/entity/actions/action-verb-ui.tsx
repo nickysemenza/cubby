@@ -156,10 +156,8 @@ export function verbBulkAction<TData extends RowData>(
 export function VerbButton({
   verb,
   object,
-  render,
   onClick,
   variant = "outline",
-  size = "sm",
   disabled,
   disabledReason,
   pending,
@@ -172,10 +170,8 @@ export function VerbButton({
    * bare verb: `suggest` + "category" reads "Suggest category".
    */
   object?: string;
-  render?: ReactElement;
   onClick?: () => void;
   variant?: ComponentProps<typeof Button>["variant"];
-  size?: ComponentProps<typeof Button>["size"];
   disabled?: boolean;
   disabledReason?: string;
   /** In flight: a spinner replaces the icon and the button stops accepting clicks. */
@@ -196,15 +192,13 @@ export function VerbButton({
   return (
     <Button
       variant={tone === "destructive" ? "destructive" : variant}
-      size={size}
+      size="sm"
       disabled={isDisabled}
       title={disabledReason}
       aria-label={accessibleName}
       aria-busy={pending ? true : undefined}
       className={className}
       onClick={onClick}
-      render={render && !isDisabled ? render : undefined}
-      nativeButton={render && !isDisabled ? false : undefined}
     >
       {pending ? <Spinner aria-hidden="true" /> : <Icon />}
       <span className={phoneIconOnly ? "hidden sm:inline" : undefined}>

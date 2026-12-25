@@ -154,19 +154,14 @@ function TileBody({ category }: { readonly category: CatalogHomeNode }) {
 export function CatalogCategoryTiles({
   categories,
   onSelectCategory,
-  className,
 }: {
   readonly categories: readonly CatalogHomeNode[];
   readonly onSelectCategory?: (category: CatalogHomeNode) => void;
-  readonly className?: string;
 }) {
   return (
     <ul
       data-slot="catalog-category-tiles"
-      className={cn(
-        "grid max-w-full min-w-0 grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5",
-        className,
-      )}
+      className="grid max-w-full min-w-0 grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5"
     >
       {categories.map((category) => (
         <li
@@ -205,12 +200,10 @@ export function CatalogHomeSections({
   categories,
   headingAs = "h2",
   onSelectCategory,
-  className,
 }: {
   readonly categories: readonly CatalogHomeNode[];
   readonly headingAs?: "h2" | "h3";
   readonly onSelectCategory?: (category: CatalogHomeNode) => void;
-  readonly className?: string;
 }) {
   const { sections, standalone } = buildCatalogHomeSections(categories);
 
@@ -224,7 +217,7 @@ export function CatalogHomeSections({
     <Stack
       gap="lg"
       data-slot="catalog-home-sections"
-      className={cn("max-w-full min-w-0", className)}
+      className="max-w-full min-w-0"
     >
       {standalone.length > 0 ? (
         <CatalogCategoryTiles

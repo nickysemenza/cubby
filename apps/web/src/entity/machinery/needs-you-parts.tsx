@@ -137,18 +137,12 @@ export function orderedActions(
  * The card's band: a loud `Alert` (with its anomaly's kind) on an alert, a
  * quiet `Missing fact` on a card that names one; nothing otherwise.
  */
-export function UrgencyBadge({
-  item,
-  className,
-}: {
-  item: NeedsYouQuestionWire;
-  className?: string;
-}) {
+export function UrgencyBadge({ item }: { item: NeedsYouQuestionWire }) {
   if (isNeedsYouAlert(item))
     return (
       <span
         data-testid="needs-you-urgency"
-        className={cn("inline-flex items-center gap-1", className)}
+        className="inline-flex items-center gap-1"
       >
         <Badge variant="signal" size="sm" radius="full">
           Alert
@@ -167,7 +161,6 @@ export function UrgencyBadge({
       variant="secondary"
       size="sm"
       radius="full"
-      className={className}
     >
       Missing fact
     </Badge>
@@ -280,19 +273,13 @@ export function NeedsYouDetail({
 }
 
 /** `AI · 92%`: the recommendation's source and confidence. */
-export function AiConfidenceBadge({
-  confidence,
-  className,
-}: {
-  confidence: number;
-  className?: string;
-}) {
+export function AiConfidenceBadge({ confidence }: { confidence: number }) {
   return (
     <Badge
       variant="plum"
       size="sm"
       radius="full"
-      className={cn("font-mono tabular-nums", className)}
+      className="font-mono tabular-nums"
     >
       AI · {formatPercent(confidence, { maximumFractionDigits: 0 })}
     </Badge>
@@ -349,18 +336,12 @@ export function AiSuggestionNote({
 }
 
 /** A standing rule's `RUL-…` code. Rules are not routed records, so no pill. */
-export function RuleCode({
-  code,
-  className,
-}: {
-  code: string;
-  className?: string;
-}) {
+export function RuleCode({ code }: { code: string }) {
   return (
     <Badge
       variant="slate"
       size="sm"
-      className={cn("font-mono tracking-normal tabular-nums", className)}
+      className="font-mono tracking-normal tabular-nums"
     >
       {code}
     </Badge>
@@ -387,14 +368,12 @@ export function NeedsYouBandFilter({
   value,
   onValueChange,
   counts,
-  className,
 }: {
   value: NeedsYouBand;
   onValueChange: (band: NeedsYouBand) => void;
   counts:
     | { totalCount: number; alertCount: number; missingFactCount: number }
     | undefined;
-  className?: string;
 }) {
   const count: Record<NeedsYouBand, number | undefined> = {
     all: counts ? counts.alertCount + counts.missingFactCount : undefined,
@@ -405,7 +384,6 @@ export function NeedsYouBandFilter({
     <Picker
       mode="segmented"
       label="Needs you band"
-      className={className}
       value={value}
       options={BANDS.map((band) => {
         const n = count[band];

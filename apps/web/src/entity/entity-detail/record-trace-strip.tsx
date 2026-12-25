@@ -10,7 +10,7 @@ import { formatInstant } from "~/lib/date-format";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { formatCount } from "~/lib/number-format";
 import { SourceStack, type SourceStackRow } from "~/ui/machinery/source-stack";
-import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 
 type Hop = RecordTrace["hops"][number];
@@ -183,11 +183,7 @@ export function RecordTraceStrip({
       {read.isLoading ? (
         <LoadingLine label="Tracing…" className="text-xs" />
       ) : read.isError ? (
-        <InlineLoadFailure
-          title="this record's trace"
-          error={read.error}
-          onRetry={() => void read.refetch()}
-        />
+        <QueryError query={read} title="this record's trace" />
       ) : (
         <>
           <SourceStack label="Trace" rows={rows} />

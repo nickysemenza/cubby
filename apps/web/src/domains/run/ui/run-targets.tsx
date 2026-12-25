@@ -21,7 +21,7 @@ import { Picker } from "~/ui/forms/picker";
 import { Button } from "~/ui/primitives/button";
 import { PayloadBlock } from "~/ui/primitives/code-block";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { StatusText } from "~/ui/primitives/status-text";
 import { SidePanel, useTableRowStep } from "~/ui/surfaces/side-panel";
@@ -310,13 +310,7 @@ export function RunTargets({ record }: { record: RunOut }) {
   if (loading) return <LoadingLine label="Loading targets…" />;
   return (
     <>
-      {query.isError ? (
-        <InlineLoadFailure
-          title="targets"
-          error={query.error}
-          onRetry={() => void query.refetch()}
-        />
-      ) : null}
+      {query.isError ? <QueryError query={query} title="targets" /> : null}
       {query.data ? (
         query.data.targets.length ? (
           <RunTargetsTable key={record.id} rows={query.data.targets} />

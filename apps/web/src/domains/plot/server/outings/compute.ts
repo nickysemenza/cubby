@@ -503,15 +503,12 @@ function outingOverlapsRange(
   return o.startDate <= dateTo && end >= dateFrom;
 }
 
-/**
- * Pure, zero-I/O computation of the selected Section 3A Outings report or
- * cross-domain analysis. Only computes the requested report.
- */
-export function computePlotOutings(
+/** Lookups and member scope every report reads. Costly fits stay lazy. */
+function buildOutingsContext(
   dataset: OutingsAnalyticsDataset,
   input: PlotOutingsInput,
-  options: ComputePlotOutingsOptions = {},
-): PlotOutingsOutput {
+  options: ComputePlotOutingsOptions,
+) {
   const report: OutingReportId = input.report ?? "year_in_music";
   const warnings: string[] = [];
   const memberById = new Map<LedgerPartyId, RawMember>(
@@ -899,6 +896,54 @@ export function computePlotOutings(
     };
   };
 
+  return {
+    dataset,
+    input,
+    report,
+    warnings,
+    currentMember,
+    selectedMember,
+    selectedPartyId,
+    memberScopeLabel,
+    allMemberRefs,
+    memberById,
+    memberByShortcode,
+    memberRef,
+    resolvedPlaces,
+    artistById,
+    artistByShortcode,
+    artistRef,
+    creditGraph,
+    outingById,
+    outingRef,
+    setsByOuting,
+    setById,
+    setKey,
+    billedArtistIdsBySet,
+    setLabel,
+    attendancesByOuting,
+    setAttendancesBySet,
+    setAttendanceByKey,
+    outingSetAttendeeSet,
+    memberAttendedOuting,
+    memberConfirmedSetAttendance,
+    computeFirstSightings,
+    computeRankingFits,
+  };
+}
+type OutingsContext = ReturnType<typeof buildOutingsContext>;
+
+/**
+ * Pure, zero-I/O computation of the selected Section 3A Outings report or
+ * cross-domain analysis. Only computes the requested report.
+ */
+export function computePlotOutings(
+  dataset: OutingsAnalyticsDataset,
+  input: PlotOutingsInput,
+  options: ComputePlotOutingsOptions = {},
+): PlotOutingsOutput {
+  const context = buildOutingsContext(dataset, input, options);
+  const { report, selectedMember } = context;
   const baseOutput: PlotOutingsOutput = {
     report,
     dateFrom: input.dateFrom,
@@ -906,223 +951,43 @@ export function computePlotOutings(
     member: selectedMember
       ? { id: selectedMember.shortcode, name: selectedMember.name }
       : null,
-    members: allMemberRefs,
-    warnings,
+    members: context.allMemberRefs,
+    warnings: context.warnings,
   };
 
   switch (report) {
-    case "year_in_music": {
-      const { firstSeenDateByArtist, totalSetsEverByArtist } =
-        computeFirstSightings();
+    case "year_in_music":
+      return { ...baseOutput, yearInMusic: computeYearInMusic(context) };
+    case "festival_recap":
+      return { ...baseOutput, festivalRecap: computeFestivalRecap(context) };
+    case "artist_history":
+      return { ...baseOutput, artistHistory: computeArtistHistory(context) };
+    case "our_taste":
+      return { ...baseOutput, ourTaste: computeOurTaste(context) };
+    case "worth_it":
+      return { ...baseOutput, worthIt: computeWorthIt(context) };
+    case "places":
+      return { ...baseOutput, places: computePlaces(context) };
+    case "taste_over_time":
+      return { ...baseOutput, tasteOverTime: computeTasteOverTime(context) };
+    case "entertainment_spending":
       return {
         ...baseOutput,
-        yearInMusic: computeYearInMusic({
-          dataset,
-          input,
-          selectedPartyId,
-          memberScopeLabel,
-          outingById,
-          outingRef,
-          artistRef,
-          billedArtistIdsBySet,
-          creditGraph,
-          firstSeenDateByArtist,
-          totalSetsEverByArtist,
-          memberAttendedOuting,
-          memberConfirmedSetAttendance,
-        }),
+        entertainmentSpending: computeEntertainmentSpending(context),
       };
-    }
-    case "festival_recap": {
-      const { firstSeenDateByArtist } = computeFirstSightings();
+    case "collection_overlap":
       return {
         ...baseOutput,
-        festivalRecap: computeFestivalRecap({
-          setKey,
-          dataset,
-          input,
-          memberScopeLabel,
-          outingRef,
-          setsByOuting,
-          billedArtistIdsBySet,
-          setLabel,
-          attendancesByOuting,
-          setAttendancesBySet,
-          outingSetAttendeeSet,
-          memberRef,
-          artistRef,
-          creditGraph,
-          firstSeenDateByArtist,
-        }),
+        collectionOverlap: computeCollectionOverlap(context),
       };
-    }
-    case "artist_history": {
-      const { fittedStarsByMemberSet } = computeRankingFits();
-      return {
-        ...baseOutput,
-        artistHistory: computeArtistHistory({
-          setKey,
-          dataset,
-          input,
-          selectedPartyId,
-          memberScopeLabel,
-          artistById,
-          artistByShortcode,
-          artistRef,
-          outingById,
-          outingRef,
-          resolvedPlaces,
-          billedArtistIdsBySet,
-          setAttendancesBySet,
-          fittedStarsByMemberSet,
-          memberRef,
-          creditGraph,
-          memberConfirmedSetAttendance,
-        }),
-      };
-    }
-    case "our_taste": {
-      const {
-        fittedStarsByMemberSet,
-        comparisonCountByMemberSet,
-        eligibleActiveCountByMember,
-        fitIdBySetId,
-        consensusByFitId,
-        consensusPoolCount,
-        consensusSufficientCount,
-      } = computeRankingFits();
-      return {
-        ...baseOutput,
-        ourTaste: computeOurTaste({
-          setKey,
-          dataset,
-          input,
-          currentMember,
-          memberByShortcode,
-          outingById,
-          outingRef,
-          billedArtistIdsBySet,
-          artistRef,
-          setLabel,
-          setAttendanceByKey,
-          fittedStarsByMemberSet,
-          comparisonCountByMemberSet,
-          eligibleActiveCountByMember,
-          fitIdBySetId,
-          consensusByFitId,
-          consensusPoolCount,
-          consensusSufficientCount,
-        }),
-      };
-    }
-    case "worth_it": {
-      return {
-        ...baseOutput,
-        worthIt: computeWorthIt({
-          dataset,
-          input,
-          selectedPartyId,
-          memberScopeLabel,
-          outingRef,
-          memberRef,
-          setsByOuting,
-          attendancesByOuting,
-          outingSetAttendeeSet,
-          setAttendanceByKey,
-        }),
-      };
-    }
-    case "places": {
-      return {
-        ...baseOutput,
-        places: computePlaces({
-          dataset,
-          input,
-          selectedPartyId,
-          memberScopeLabel,
-          outingById,
-          resolvedPlaces,
-          memberAttendedOuting,
-          memberConfirmedSetAttendance,
-        }),
-      };
-    }
-    case "taste_over_time": {
-      const activeComparisons = dataset.comparisons.filter(
-        (c) => c.voidedAt === null,
-      );
-      return {
-        ...baseOutput,
-        tasteOverTime: computeTasteOverTime({
-          dataset,
-          input,
-          selectedPartyId,
-          memberById,
-          memberScopeLabel,
-          outingById,
-          setById,
-          setAttendanceByKey,
-          activeComparisons,
-        }),
-      };
-    }
-    case "entertainment_spending": {
-      return {
-        ...baseOutput,
-        entertainmentSpending: computeEntertainmentSpending({
-          dataset,
-          input,
-          selectedPartyId,
-          memberScopeLabel,
-          outingById,
-          outingRef,
-          warnings,
-        }),
-      };
-    }
-    case "collection_overlap": {
-      return {
-        ...baseOutput,
-        collectionOverlap: computeCollectionOverlap({
-          dataset,
-          input,
-          selectedPartyId,
-          memberScopeLabel,
-          outingById,
-          artistById,
-          artistRef,
-          billedArtistIdsBySet,
-          creditGraph,
-          memberConfirmedSetAttendance,
-        }),
-      };
-    }
   }
 }
 
 // ─── Report 1: My year in music ──────────────────────────────────────────────
 
-function computeYearInMusic(args: {
-  dataset: OutingsAnalyticsDataset;
-  input: PlotOutingsInput;
-  selectedPartyId: LedgerPartyId | null;
-  memberScopeLabel: string;
-  outingById: Map<OutingId, RawOuting>;
-  outingRef: (o: RawOuting) => OutingSummaryRef;
-  artistRef: (id: ArtistId) => OutingArtistRef | null;
-  billedArtistIdsBySet: Map<OutingSetId, ArtistId[]>;
-  creditGraph: ReturnType<typeof buildArtistCreditGraph>;
-  firstSeenDateByArtist: Map<ArtistId, string>;
-  totalSetsEverByArtist: Map<ArtistId, number>;
-  memberAttendedOuting: (
-    outingId: OutingId,
-    partyId: LedgerPartyId | null,
-  ) => boolean;
-  memberConfirmedSetAttendance: (
-    s: RawOutingSet,
-    partyId: LedgerPartyId | null,
-  ) => boolean;
-}): YearInMusicReport {
+function computeYearInMusic(args: OutingsContext): YearInMusicReport {
+  const { firstSeenDateByArtist, totalSetsEverByArtist } =
+    args.computeFirstSightings();
   const { input, selectedPartyId } = args;
   const windowOutings = args.dataset.outings.filter(
     (o) =>
@@ -1217,7 +1082,7 @@ function computeYearInMusic(args: {
       actSet.add(artistId);
       b.uniqueActs.add(artistId);
 
-      const firstDate = args.firstSeenDateByArtist.get(artistId);
+      const firstDate = firstSeenDateByArtist.get(artistId);
       const isFirstInWindow =
         firstDate !== undefined &&
         inDateRange(firstDate, input.dateFrom, input.dateTo);
@@ -1270,7 +1135,7 @@ function computeYearInMusic(args: {
       const ref = args.artistRef(artistId);
       if (!ref) return null;
       const firstSeenDate =
-        args.firstSeenDateByArtist.get(artistId) ?? input.dateFrom;
+        firstSeenDateByArtist.get(artistId) ?? input.dateFrom;
       const isFirstSightingInWindow = inDateRange(
         firstSeenDate,
         input.dateFrom,
@@ -1284,8 +1149,7 @@ function computeYearInMusic(args: {
       return {
         artist: ref,
         setsInWindow: agg.setsInWindow,
-        totalSetsEver:
-          args.totalSetsEverByArtist.get(artistId) ?? agg.setsInWindow,
+        totalSetsEver: totalSetsEverByArtist.get(artistId) ?? agg.setsInWindow,
         firstSeenDate,
         isFirstSightingInWindow,
         directSetsInWindow: agg.directSetsInWindow,
@@ -1346,23 +1210,8 @@ function computeYearInMusic(args: {
 
 // ─── Report 2: Festival recap ────────────────────────────────────────────────
 
-function computeFestivalRecap(args: {
-  setKey: (id: OutingSetId) => string;
-  dataset: OutingsAnalyticsDataset;
-  input: PlotOutingsInput;
-  memberScopeLabel: string;
-  outingRef: (o: RawOuting) => OutingSummaryRef;
-  setsByOuting: Map<OutingId, RawOutingSet[]>;
-  billedArtistIdsBySet: Map<OutingSetId, ArtistId[]>;
-  setLabel: (s: RawOutingSet) => string;
-  attendancesByOuting: Map<OutingId, RawOutingAttendance[]>;
-  setAttendancesBySet: Map<OutingSetId, RawOutingSetAttendance[]>;
-  outingSetAttendeeSet: Map<OutingId, Set<LedgerPartyId>>;
-  memberRef: (id: LedgerPartyId) => OutingMemberRef | null;
-  artistRef: (id: ArtistId) => OutingArtistRef | null;
-  creditGraph: ReturnType<typeof buildArtistCreditGraph>;
-  firstSeenDateByArtist: Map<ArtistId, string>;
-}): FestivalRecapReport {
+function computeFestivalRecap(args: OutingsContext): FestivalRecapReport {
+  const { firstSeenDateByArtist } = args.computeFirstSightings();
   const allFestivals = args.dataset.outings
     .filter((o) => o.kind === "festival")
     .sort(
@@ -1442,7 +1291,7 @@ function computeFestivalRecap(args: {
     );
     const discoveryArtistIds: ArtistShortcode[] = [];
     for (const artistId of credits.keys()) {
-      const firstDate = args.firstSeenDateByArtist.get(artistId);
+      const firstDate = firstSeenDateByArtist.get(artistId);
       if (firstDate && firstDate === s.date) {
         const ref = args.artistRef(artistId);
         if (ref) {
@@ -1621,28 +1470,8 @@ function computeFestivalRecap(args: {
 
 // ─── Report 3: Artist history ────────────────────────────────────────────────
 
-function computeArtistHistory(args: {
-  setKey: (id: OutingSetId) => string;
-  dataset: OutingsAnalyticsDataset;
-  input: PlotOutingsInput;
-  selectedPartyId: LedgerPartyId | null;
-  memberScopeLabel: string;
-  artistById: Map<ArtistId, RawArtist>;
-  artistByShortcode: Map<ArtistShortcode, RawArtist>;
-  artistRef: (id: ArtistId) => OutingArtistRef | null;
-  outingById: Map<OutingId, RawOuting>;
-  outingRef: (o: RawOuting) => OutingSummaryRef;
-  resolvedPlaces: Map<PlaceId, ResolvedPlace>;
-  billedArtistIdsBySet: Map<OutingSetId, ArtistId[]>;
-  setAttendancesBySet: Map<OutingSetId, RawOutingSetAttendance[]>;
-  fittedStarsByMemberSet: Map<string, number>;
-  memberRef: (id: LedgerPartyId) => OutingMemberRef | null;
-  creditGraph: ReturnType<typeof buildArtistCreditGraph>;
-  memberConfirmedSetAttendance: (
-    s: RawOutingSet,
-    partyId: LedgerPartyId | null,
-  ) => boolean;
-}): ArtistHistoryReport {
+function computeArtistHistory(args: OutingsContext): ArtistHistoryReport {
+  const { fittedStarsByMemberSet } = args.computeRankingFits();
   const eligibleSets = args.dataset.sets.filter(
     (s) =>
       args.outingById.has(s.outingId) &&
@@ -1765,8 +1594,7 @@ function computeArtistHistory(args: {
           member,
           directRating: sa.rating,
           fittedStars:
-            args.fittedStarsByMemberSet.get(`${sa.ledgerPartyId}:${s.id}`) ??
-            null,
+            fittedStarsByMemberSet.get(`${sa.ledgerPartyId}:${s.id}`) ?? null,
         };
       })
       .filter((r): r is NonNullable<typeof r> => r !== null)
@@ -1851,29 +1679,16 @@ function computeArtistHistory(args: {
 
 // ─── Report 4: Our taste (paired set ratings) ────────────────────────────────
 
-function computeOurTaste(args: {
-  setKey: (id: OutingSetId) => string;
-  dataset: OutingsAnalyticsDataset;
-  input: PlotOutingsInput;
-  currentMember: RawMember | null;
-  memberByShortcode: Map<LedgerPartyShortcode, RawMember>;
-  outingById: Map<OutingId, RawOuting>;
-  outingRef: (o: RawOuting) => OutingSummaryRef;
-  billedArtistIdsBySet: Map<OutingSetId, ArtistId[]>;
-  artistRef: (id: ArtistId) => OutingArtistRef | null;
-  setLabel: (s: RawOutingSet) => string;
-  setAttendanceByKey: Map<string, RawOutingSetAttendance>;
-  fittedStarsByMemberSet: Map<string, number>;
-  comparisonCountByMemberSet: Map<string, number>;
-  eligibleActiveCountByMember: Map<LedgerPartyId, number>;
-  fitIdBySetId: Map<OutingSetId, string>;
-  consensusByFitId: Map<
-    string,
-    { rank: number; theta: number; sufficient: boolean }
-  >;
-  consensusPoolCount: number;
-  consensusSufficientCount: number;
-}): OurTasteReport {
+function computeOurTaste(args: OutingsContext): OurTasteReport {
+  const {
+    fittedStarsByMemberSet,
+    comparisonCountByMemberSet,
+    eligibleActiveCountByMember,
+    fitIdBySetId,
+    consensusByFitId,
+    consensusPoolCount,
+    consensusSufficientCount,
+  } = args.computeRankingFits();
   const sortedMembers = [...args.dataset.members].sort((a, b) =>
     a.name.localeCompare(b.name),
   );
@@ -1902,8 +1717,8 @@ function computeOurTaste(args: {
         sharedSetsCount: 0,
         sharedDirectRatingsCount: 0,
         sharedRankedSetsCount: 0,
-        consensusPoolCount: args.consensusPoolCount,
-        consensusSufficientCount: args.consensusSufficientCount,
+        consensusPoolCount,
+        consensusSufficientCount,
         meanDirectGap: null,
         meanFittedGap: null,
         memberAEvidence: { directRatingsCount: 0, activeComparisonsCount: 0 },
@@ -1945,10 +1760,8 @@ function computeOurTaste(args: {
 
     // An outing-level visit alone cannot prove two people saw the same set.
     if (!attA || !attB) continue;
-    const fittedA =
-      args.fittedStarsByMemberSet.get(`${memberA.id}:${s.id}`) ?? null;
-    const fittedB =
-      args.fittedStarsByMemberSet.get(`${memberB.id}:${s.id}`) ?? null;
+    const fittedA = fittedStarsByMemberSet.get(`${memberA.id}:${s.id}`) ?? null;
+    const fittedB = fittedStarsByMemberSet.get(`${memberB.id}:${s.id}`) ?? null;
 
     const outing = args.outingById.get(s.outingId);
     if (!outing) continue;
@@ -1967,9 +1780,9 @@ function computeOurTaste(args: {
     if (directGap !== null) directGaps.push(directGap);
     if (fittedGap !== null) fittedGaps.push(fittedGap);
 
-    const fitId = args.fitIdBySetId.get(s.id);
+    const fitId = fitIdBySetId.get(s.id);
     const consensus =
-      fitId !== undefined ? args.consensusByFitId.get(fitId) : undefined;
+      fitId !== undefined ? consensusByFitId.get(fitId) : undefined;
     const billedIds = args.billedArtistIdsBySet.get(s.id) ?? [];
 
     rows.push({
@@ -1988,9 +1801,9 @@ function computeOurTaste(args: {
       fittedStarsB: fittedB,
       fittedGap,
       comparisonsA:
-        args.comparisonCountByMemberSet.get(`${memberA.id}:${s.id}`) ?? 0,
+        comparisonCountByMemberSet.get(`${memberA.id}:${s.id}`) ?? 0,
       comparisonsB:
-        args.comparisonCountByMemberSet.get(`${memberB.id}:${s.id}`) ?? 0,
+        comparisonCountByMemberSet.get(`${memberB.id}:${s.id}`) ?? 0,
       consensusRank: consensus?.rank ?? null,
       consensusStars: consensus
         ? roundStars(starsFromTheta(consensus.theta))
@@ -2027,19 +1840,19 @@ function computeOurTaste(args: {
       sharedSetsCount: rows.length,
       sharedDirectRatingsCount: directGaps.length,
       sharedRankedSetsCount: fittedGaps.length,
-      consensusPoolCount: args.consensusPoolCount,
-      consensusSufficientCount: args.consensusSufficientCount,
+      consensusPoolCount,
+      consensusSufficientCount,
       meanDirectGap: meanOf(directGaps),
       meanFittedGap: meanOf(fittedGaps),
       memberAEvidence: {
         directRatingsCount: memberADirectCount,
         activeComparisonsCount:
-          args.eligibleActiveCountByMember.get(memberA.id) ?? 0,
+          eligibleActiveCountByMember.get(memberA.id) ?? 0,
       },
       memberBEvidence: {
         directRatingsCount: memberBDirectCount,
         activeComparisonsCount:
-          args.eligibleActiveCountByMember.get(memberB.id) ?? 0,
+          eligibleActiveCountByMember.get(memberB.id) ?? 0,
       },
     },
     rows,
@@ -2059,18 +1872,7 @@ function computeOurTaste(args: {
 
 // ─── Report 5: Was it worth it? ──────────────────────────────────────────────
 
-function computeWorthIt(args: {
-  dataset: OutingsAnalyticsDataset;
-  input: PlotOutingsInput;
-  selectedPartyId: LedgerPartyId | null;
-  memberScopeLabel: string;
-  outingRef: (o: RawOuting) => OutingSummaryRef;
-  memberRef: (id: LedgerPartyId) => OutingMemberRef | null;
-  setsByOuting: Map<OutingId, RawOutingSet[]>;
-  attendancesByOuting: Map<OutingId, RawOutingAttendance[]>;
-  outingSetAttendeeSet: Map<OutingId, Set<LedgerPartyId>>;
-  setAttendanceByKey: Map<string, RawOutingSetAttendance>;
-}): WorthItReport {
+function computeWorthIt(args: OutingsContext): WorthItReport {
   const { input, selectedPartyId } = args;
   const rows: WorthItReport["rows"] = [];
 
@@ -2180,22 +1982,7 @@ function computeWorthIt(args: {
 
 // ─── Report 6: Places we've been ─────────────────────────────────────────────
 
-function computePlaces(args: {
-  dataset: OutingsAnalyticsDataset;
-  input: PlotOutingsInput;
-  selectedPartyId: LedgerPartyId | null;
-  memberScopeLabel: string;
-  outingById: Map<OutingId, RawOuting>;
-  resolvedPlaces: Map<PlaceId, ResolvedPlace>;
-  memberAttendedOuting: (
-    outingId: OutingId,
-    partyId: LedgerPartyId | null,
-  ) => boolean;
-  memberConfirmedSetAttendance: (
-    s: RawOutingSet,
-    partyId: LedgerPartyId | null,
-  ) => boolean;
-}): PlacesReport {
+function computePlaces(args: OutingsContext): PlacesReport {
   const { input, selectedPartyId } = args;
   const windowOutings = args.dataset.outings.filter(
     (o) =>
@@ -2465,20 +2252,10 @@ function computePlaces(args: {
 
 // ─── Report 7: Taste over time ───────────────────────────────────────────────
 
-function computeTasteOverTime(args: {
-  dataset: OutingsAnalyticsDataset;
-  input: PlotOutingsInput;
-  selectedPartyId: LedgerPartyId | null;
-  memberById: ReadonlyMap<
-    LedgerPartyId,
-    OutingsAnalyticsDataset["members"][number]
-  >;
-  memberScopeLabel: string;
-  outingById: Map<OutingId, RawOuting>;
-  setById: Map<OutingSetId, RawOutingSet>;
-  setAttendanceByKey: Map<string, RawOutingSetAttendance>;
-  activeComparisons: readonly RawRankingComparison[];
-}): TasteOverTimeReport {
+function computeTasteOverTime(args: OutingsContext): TasteOverTimeReport {
+  const activeComparisons = args.dataset.comparisons.filter(
+    (c) => c.voidedAt === null,
+  );
   const { input, selectedPartyId } = args;
 
   const byYear = new Map<string, number[]>();
@@ -2574,7 +2351,7 @@ function computeTasteOverTime(args: {
     return s;
   };
 
-  for (const c of args.activeComparisons) {
+  for (const c of activeComparisons) {
     if (selectedPartyId && c.ledgerPartyId !== selectedPartyId) continue;
     if (c.outingSetAId === c.outingSetBId) continue;
     const setA = isEligibleShowSetForMember(c.outingSetAId, c.ledgerPartyId);
@@ -2637,15 +2414,9 @@ function computeTasteOverTime(args: {
 
 // ─── Report 8: Entertainment spending ────────────────────────────────────────
 
-function computeEntertainmentSpending(args: {
-  dataset: OutingsAnalyticsDataset;
-  input: PlotOutingsInput;
-  selectedPartyId: LedgerPartyId | null;
-  memberScopeLabel: string;
-  outingById: Map<OutingId, RawOuting>;
-  outingRef: (o: RawOuting) => OutingSummaryRef;
-  warnings: string[];
-}): EntertainmentSpendingReport {
+function computeEntertainmentSpending(
+  args: OutingsContext,
+): EntertainmentSpendingReport {
   const { input, selectedPartyId } = args;
 
   // Earliest outing date per project for project-only expenses in outing-date mode
@@ -2860,21 +2631,9 @@ function computeEntertainmentSpending(args: {
 
 // ─── Report 9: Collection overlap ────────────────────────────────────────────
 
-function computeCollectionOverlap(args: {
-  dataset: OutingsAnalyticsDataset;
-  input: PlotOutingsInput;
-  selectedPartyId: LedgerPartyId | null;
-  memberScopeLabel: string;
-  outingById: Map<OutingId, RawOuting>;
-  artistById: Map<ArtistId, RawArtist>;
-  artistRef: (id: ArtistId) => OutingArtistRef | null;
-  billedArtistIdsBySet: Map<OutingSetId, ArtistId[]>;
-  creditGraph: ReturnType<typeof buildArtistCreditGraph>;
-  memberConfirmedSetAttendance: (
-    s: RawOutingSet,
-    partyId: LedgerPartyId | null,
-  ) => boolean;
-}): CollectionOverlapReport {
+function computeCollectionOverlap(
+  args: OutingsContext,
+): CollectionOverlapReport {
   const { input, selectedPartyId } = args;
 
   const seenDirectByArtist = new Map<ArtistId, number>();

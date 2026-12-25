@@ -16,7 +16,7 @@ import { formatCount } from "~/lib/number-format";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Row } from "~/ui/surfaces/row";
@@ -86,14 +86,7 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
   );
   if (read.isPending)
     return <Skeleton aria-label="Loading records" className="h-7 w-full" />;
-  if (read.isError)
-    return (
-      <ErrorDisplay
-        error={read.error}
-        title="these records"
-        onRetry={() => void read.refetch()}
-      />
-    );
+  if (read.isError) return <QueryError query={read} title="these records" />;
   const items = read.data.items.filter(
     (item) => !decision.answered.has(item.id),
   );

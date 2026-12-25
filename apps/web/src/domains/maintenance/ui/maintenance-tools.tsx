@@ -357,17 +357,13 @@ function ReparseAction() {
           <StaticTable
             rows={dryRun.data.sample}
             rowKey={(line) => line.recipeSectionIngredientId}
-            columns={[
-              {
-                id: "recipe",
-                header: "Recipe / original line",
-                cell: (line) => (
-                  <Stack gap="tight">
-                    <EntityRefLink entity="recipe" id={line.recipeId} />
-                    <span>{line.rawLine}</span>
-                  </Stack>
-                ),
-              },
+            columns={(col) => [
+              col.text("Recipe / original line", (line) => (
+                <Stack gap="tight">
+                  <EntityRefLink entity="recipe" id={line.recipeId} />
+                  <span>{line.rawLine}</span>
+                </Stack>
+              )),
               {
                 id: "current",
                 header: "Current",
@@ -476,24 +472,12 @@ function PruneAliasesAction() {
           <StaticTable
             rows={dryRun.data.sample}
             rowKey={(item) => item.id}
-            columns={[
-              {
-                id: "ingredient",
-                header: "Ingredient",
-                cell: (item) => (
-                  <EntityRefLink entity="ingredient" id={item.id} />
-                ),
-              },
-              {
-                id: "current",
-                header: "Current aliases",
-                cell: (item) => item.aliases.join(", "),
-              },
-              {
-                id: "remove",
-                header: "Remove",
-                cell: (item) => item.unusedAliases.join(", "),
-              },
+            columns={(col) => [
+              col.text("Ingredient", (item) => (
+                <EntityRefLink entity="ingredient" id={item.id} />
+              )),
+              col.text("Current aliases", (item) => item.aliases.join(", ")),
+              col.text("Remove", (item) => item.unusedAliases.join(", ")),
             ]}
           />
         </Stack>

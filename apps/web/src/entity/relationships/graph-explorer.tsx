@@ -26,7 +26,7 @@ import { PathIcon } from "~/ui/icons/path.gen";
 import { SidebarIcon } from "~/ui/icons/sidebar.gen";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
 import {
   Sheet,
   SheetContent,
@@ -489,13 +489,7 @@ export function GraphExplorer({
 
   if (model.loading) return <output>Loading relationships…</output>;
   if (model.initial.isError && !model.data.nodes.length)
-    return (
-      <ErrorDisplay
-        error={model.initial.error}
-        title="relationships"
-        onRetry={() => void model.initial.refetch()}
-      />
-    );
+    return <QueryError query={model.initial} title="relationships" />;
   if (!model.data.nodes.length)
     return (
       <p role="alert">

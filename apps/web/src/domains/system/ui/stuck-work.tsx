@@ -5,7 +5,7 @@ import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQ
 import { formatInstant, formatRelative } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Section } from "~/ui/surfaces/section";
@@ -97,11 +97,7 @@ function HealthSentence({ now }: { now: number }) {
         {healthSentence(data, now)}
       </p>
       {read.isError ? (
-        <ErrorDisplay
-          error={read.error}
-          title="background status refresh"
-          onRetry={() => void read.refetch()}
-        />
+        <QueryError query={read} title="background status refresh" />
       ) : partial ? (
         <Button
           size="xs"

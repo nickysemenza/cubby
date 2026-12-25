@@ -15,6 +15,7 @@ import { Description } from "~/ui/primitives/description";
 import {
   ActionFailureNotice,
   InlineLoadFailure,
+  QueryError,
 } from "~/ui/primitives/error-display";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Row } from "~/ui/surfaces/row";
@@ -122,11 +123,7 @@ export function ChatGptPlanSettings() {
         {!hydrated || status.isPending ? (
           <StatusText>Checking ChatGPT connection…</StatusText>
         ) : status.isError ? (
-          <InlineLoadFailure
-            title="the ChatGPT connection"
-            error={status.error}
-            onRetry={() => void status.refetch()}
-          />
+          <QueryError query={status} title="the ChatGPT connection" />
         ) : connected ? (
           <>
             <Row align="center" justify="between" gap="sm" wrap>
@@ -277,19 +274,13 @@ function AvailableModels({
         <StaticTable
           rows={models}
           rowKey={(model) => model.slug}
-          columns={[
-            {
-              id: "name",
-              header: "Model",
+          columns={(col) => [
+            col.text("Model", (model) => model.display_name, {
               cellClassName: "break-words whitespace-normal",
-              cell: (model) => model.display_name,
-            },
-            {
-              id: "id",
-              header: "Model ID",
+            }),
+            col.text("Model ID", (model) => model.slug, {
               cellClassName: "font-mono break-all whitespace-normal",
-              cell: (model) => model.slug,
-            },
+            }),
           ]}
         />
       ) : (

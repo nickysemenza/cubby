@@ -282,7 +282,12 @@ const SPECIMEN_SPECS = {
     [
       "static-table",
       undefined,
-      { files: ["ui/data-ink/table/static-table.tsx"] },
+      {
+        files: [
+          "ui/data-ink/table/static-table.tsx",
+          "ui/data-ink/table/columns.tsx",
+        ],
+      },
     ],
     [
       "cell-visual",

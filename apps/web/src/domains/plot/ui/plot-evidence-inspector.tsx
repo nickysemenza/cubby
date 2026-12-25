@@ -7,6 +7,7 @@ import {
   type PlotDrillTarget,
   type PlotExpenseRowsInput,
   type PlotExpenseRowsMode,
+  type PlotExpenseRowsOutput,
   type PlotExpenseRowsSortBy,
   type PlotGranularity,
   type PlotSeriesOut,
@@ -56,7 +57,7 @@ import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button, buttonVariants } from "~/ui/primitives/button";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { SortableHead } from "~/ui/primitives/sortable-head";
+import { SortableHead, type SortState } from "~/ui/primitives/sortable-head";
 import {
   // oxlint-disable-next-line cubby/no-raw-table-primitive -- keyboard arrow-navigable rows with rowRefs and sortable headers
   Table,
@@ -82,9 +83,11 @@ import {
   selectEvidenceColumns,
   shipmentBasisDisplay,
   SLEEP_EVIDENCE_MAX_PAGES,
+  type ClippedSleepEvidenceRow,
   type EvidencePageSummary,
   type EvidenceScopeChip,
   type PlotEvidencePlan,
+  type RawHealthReadingSample,
   type ResolvedSeriesRequestFilters,
   type SleepEvidenceWindow,
 } from "./plot-evidence-inspector-model";
@@ -234,30 +237,22 @@ export function PlotEvidenceInspector({
   );
 }
 
-function PlotEvidencePanel({
-  selection,
-  onClose,
-  actions,
-  requests,
-  scopeLabel,
-}: {
+interface EvidenceHostProps {
   selection: PlotEvidenceSelection;
   onClose: () => void;
   actions?: ReactNode;
   requests?: readonly PlotSeriesRequest[];
   scopeLabel?: string;
-}) {
-  const tokens = useChartTokens();
-  const { series, bucket, bucketIndex, value, range } = selection;
-  const style = resolvePlotSeriesStyle(series, tokens);
-  const metric = PLOT_METRIC_BY_ID.get(series.metric);
+}
 
-  const resolvedRequestFilters = useMemo(
-    () =>
-      selection.requestFilters ??
-      findRequestFiltersForSeries(requests, series.requestId),
-    [requests, selection.requestFilters, series.requestId],
-  );
+/** The plan, heading and period one selection shows, wherever it is hosted. */
+function useSelectionEvidence(
+  { selection, requests }: Pick<EvidenceHostProps, "selection" | "requests">,
+  cumulativeLabel: string,
+) {
+  const tokens = useChartTokens();
+  const { series, bucket, range } = selection;
+  const style = resolvePlotSeriesStyle(series, tokens);
 
   const plan = useMemo(
     () =>
@@ -268,107 +263,121 @@ function PlotEvidencePanel({
         windowRange: selection.windowRange,
         granularity: selection.granularity,
         siblingSeries: selection.siblingSeries,
-        requestFilters: resolvedRequestFilters,
+        requestFilters:
+          selection.requestFilters ??
+          findRequestFiltersForSeries(requests, series.requestId),
       }),
     [
       bucket,
       range,
-      resolvedRequestFilters,
+      requests,
       selection.granularity,
+      selection.requestFilters,
       selection.siblingSeries,
       selection.windowRange,
       series,
     ],
   );
 
-  const scopeChips = useMemo(
-    () => describeActiveScopeChips(series, plan),
-    [plan, series],
-  );
-
-  const bucketSampleCount =
-    bucketIndex !== null && bucketIndex !== undefined
-      ? series.meta?.sampleCounts?.[bucketIndex]
-      : undefined;
-  const bucketEligibleCount =
-    bucketIndex !== null && bucketIndex !== undefined
-      ? series.meta?.eligibleCounts?.[bucketIndex]
-      : undefined;
-  const bucketQuality =
-    bucketIndex !== null && bucketIndex !== undefined
-      ? series.meta?.quality?.[bucketIndex]
-      : undefined;
-
   const periodText =
     plan.kind === "expense_rows" && plan.isCumulative && plan.cumulativeThrough
-      ? `${formatHumanDateRange(plan.effectiveRange.start, plan.effectiveRange.end)} (cumulative through ${formatCalendarDay(plan.cumulativeThrough, "dateShort")})`
+      ? `${formatHumanDateRange(plan.effectiveRange.start, plan.effectiveRange.end)} (${cumulativeLabel} ${formatCalendarDay(plan.cumulativeThrough, "dateShort")})`
       : bucket
         ? `${bucket.label}${bucket.isPartial ? " (so far)" : ""}`
         : formatHumanDateRange(range.start, range.end);
+
+  const title = (
+    <span className="inline-flex min-w-0 items-center gap-1.5">
+      <ChartSwatch color={style.color} pattern={style.pattern ?? undefined} />
+      <span className="truncate">{seriesDisplayLabel(series)}</span>
+    </span>
+  );
+
+  return { plan, periodText, title };
+}
+
+function Fact({
+  label,
+  className,
+  children,
+}: {
+  label: string;
+  className: string;
+  children: ReactNode;
+}) {
+  return (
+    <>
+      <dt className="text-muted-foreground">{label}</dt>
+      <dd className={className}>{children}</dd>
+    </>
+  );
+}
+
+function PlotEvidencePanel({
+  selection,
+  onClose,
+  actions,
+  requests,
+  scopeLabel,
+}: EvidenceHostProps) {
+  const { series, bucket, value } = selection;
+  const { plan, periodText, title } = useSelectionEvidence(
+    { selection, requests },
+    "cumulative through",
+  );
+  const metric = PLOT_METRIC_BY_ID.get(series.metric);
+
+  const bucketIndex = selection.bucketIndex ?? -1;
+  const bucketSampleCount = series.meta?.sampleCounts?.[bucketIndex];
+  const bucketEligibleCount = series.meta?.eligibleCounts?.[bucketIndex];
+  const bucketQuality = series.meta?.quality?.[bucketIndex];
+  const sampleCount = bucketSampleCount ?? (bucket ? null : series.count);
 
   return (
     <SidePanel
       label="Chart evidence"
       eyebrow={metric?.shortLabel ?? "Evidence"}
-      title={
-        <span className="inline-flex min-w-0 items-center gap-1.5">
-          <ChartSwatch
-            color={style.color}
-            pattern={style.pattern ?? undefined}
-          />
-          <span className="truncate">{seriesDisplayLabel(series)}</span>
-        </span>
-      }
+      title={title}
       onClose={onClose}
     >
       <div className="space-y-2 px-4 py-3 text-sm">
         <PlotSeriesRoleBadge series={series} />
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5">
-          <dt className="text-muted-foreground">Period</dt>
-          <dd className="font-mono text-xs tabular-nums">{periodText}</dd>
-          <dt className="text-muted-foreground">Time basis</dt>
-          <dd className="text-xs text-foreground">
+          <Fact label="Period" className="font-mono text-xs tabular-nums">
+            {periodText}
+          </Fact>
+          <Fact label="Time basis" className="text-xs text-foreground">
             <span>{plan.timeBasis.label}</span>
             {plan.timeBasis.detail ? (
               <span className="block text-2xs text-muted-foreground">
                 {plan.timeBasis.detail}
               </span>
             ) : null}
-          </dd>
-          <dt className="text-muted-foreground">
-            {series.aggregation === "sum" || series.aggregation === "count"
-              ? "Value"
-              : humanize(series.aggregation)}
-          </dt>
-          <dd className="font-mono text-xs text-foreground-strong tabular-nums">
+          </Fact>
+          <Fact
+            label={
+              series.aggregation === "sum" || series.aggregation === "count"
+                ? "Value"
+                : humanize(series.aggregation)
+            }
+            className="font-mono text-xs text-foreground-strong tabular-nums"
+          >
             {formatPlotValue(value, series.unit)}
-          </dd>
-          {bucketSampleCount !== undefined ? (
-            <>
-              <dt className="text-muted-foreground">Samples</dt>
-              <dd className="font-mono text-xs tabular-nums">
-                {formatSeriesSampleCount(series, bucketSampleCount)}
-                {bucketEligibleCount !== undefined &&
-                bucketEligibleCount !== bucketSampleCount
-                  ? ` (${formatCount(bucketEligibleCount)} eligible)`
-                  : ""}
-              </dd>
-            </>
-          ) : !bucket && series.count !== null ? (
-            <>
-              <dt className="text-muted-foreground">Samples</dt>
-              <dd className="font-mono text-xs tabular-nums">
-                {formatSeriesSampleCount(series, series.count)}
-              </dd>
-            </>
+          </Fact>
+          {sampleCount !== null ? (
+            <Fact label="Samples" className="font-mono text-xs tabular-nums">
+              {formatSeriesSampleCount(series, sampleCount)}
+              {bucketSampleCount !== undefined &&
+              bucketEligibleCount !== undefined &&
+              bucketEligibleCount !== bucketSampleCount
+                ? ` (${formatCount(bucketEligibleCount)} eligible)`
+                : ""}
+            </Fact>
           ) : null}
           {bucketQuality && bucketQuality !== "observed" ? (
-            <>
-              <dt className="text-muted-foreground">Coverage</dt>
-              <dd className="text-xs text-muted-foreground">
-                {humanize(bucketQuality)}
-              </dd>
-            </>
+            <Fact label="Coverage" className="text-xs text-muted-foreground">
+              {humanize(bucketQuality)}
+            </Fact>
           ) : null}
         </dl>
         {series.role === "unresolved" ? (
@@ -379,44 +388,7 @@ function PlotEvidencePanel({
         ) : null}
       </div>
 
-      {plan.kind === "expense_rows" ? (
-        <ExpenseRowsEvidence
-          plan={plan}
-          scopeChips={scopeChips}
-          scopeLabel={scopeLabel}
-          actions={actions}
-        />
-      ) : plan.kind === "shipment_rows" ? (
-        <ShipmentRowsEvidence
-          plan={plan}
-          scopeChips={scopeChips}
-          scopeLabel={scopeLabel}
-          actions={actions}
-        />
-      ) : plan.kind === "health_readings" ? (
-        <HealthReadingsEvidence
-          plan={plan}
-          series={series}
-          scopeChips={scopeChips}
-          scopeLabel={scopeLabel}
-          actions={actions}
-        />
-      ) : plan.kind === "coaching_days" ? (
-        <CoachingDaysEvidence
-          plan={plan}
-          series={series}
-          scopeChips={scopeChips}
-          scopeLabel={scopeLabel}
-          actions={actions}
-        />
-      ) : plan.kind === "entity_drill" ? (
-        <PlotDrillEvidence
-          drill={plan.drill}
-          range={plan.effectiveRange}
-          countNoun={series.countNoun}
-          actions={actions}
-        />
-      ) : (
+      {plan.kind === "unavailable" ? (
         <SidePanelSection title="Records">
           <p className="px-4 pb-3 text-xs text-muted-foreground">
             {plan.reason}
@@ -425,6 +397,13 @@ function PlotEvidencePanel({
             <div className="flex flex-wrap gap-2 px-4 pb-3">{actions}</div>
           ) : null}
         </SidePanelSection>
+      ) : (
+        <PlanEvidence
+          plan={plan}
+          series={series}
+          scopeLabel={scopeLabel}
+          actions={actions}
+        />
       )}
     </SidePanel>
   );
@@ -442,71 +421,17 @@ export function PlotEvidenceSlice({
   requests,
   scopeLabel,
   className,
-}: {
-  selection: PlotEvidenceSelection;
-  onClose: () => void;
-  actions?: ReactNode;
-  requests?: readonly PlotSeriesRequest[];
-  scopeLabel?: string;
-  className?: string;
-}) {
-  const tokens = useChartTokens();
-  const { series, bucket, value, range } = selection;
-  const style = resolvePlotSeriesStyle(series, tokens);
-
-  const resolvedRequestFilters = useMemo(
-    () =>
-      selection.requestFilters ??
-      findRequestFiltersForSeries(requests, series.requestId),
-    [requests, selection.requestFilters, series.requestId],
+}: EvidenceHostProps & { className?: string }) {
+  const { series, value } = selection;
+  const { plan, periodText, title } = useSelectionEvidence(
+    { selection, requests },
+    "through",
   );
-
-  const plan = useMemo(
-    () =>
-      resolvePlotEvidencePlan({
-        series,
-        bucket,
-        range,
-        windowRange: selection.windowRange,
-        granularity: selection.granularity,
-        siblingSeries: selection.siblingSeries,
-        requestFilters: resolvedRequestFilters,
-      }),
-    [
-      bucket,
-      range,
-      resolvedRequestFilters,
-      selection.granularity,
-      selection.siblingSeries,
-      selection.windowRange,
-      series,
-    ],
-  );
-
-  const scopeChips = useMemo(
-    () => describeActiveScopeChips(series, plan),
-    [plan, series],
-  );
-
-  const periodText =
-    plan.kind === "expense_rows" && plan.isCumulative && plan.cumulativeThrough
-      ? `${formatHumanDateRange(plan.effectiveRange.start, plan.effectiveRange.end)} (through ${formatCalendarDay(plan.cumulativeThrough, "dateShort")})`
-      : bucket
-        ? `${bucket.label}${bucket.isPartial ? " (so far)" : ""}`
-        : formatHumanDateRange(range.start, range.end);
 
   return (
     <MatrixSlicePanel
       className={className}
-      title={
-        <span className="inline-flex min-w-0 items-center gap-1.5">
-          <ChartSwatch
-            color={style.color}
-            pattern={style.pattern ?? undefined}
-          />
-          <span className="truncate">{seriesDisplayLabel(series)}</span>
-        </span>
-      }
+      title={title}
       badges={
         <>
           <Badge
@@ -525,51 +450,75 @@ export function PlotEvidenceSlice({
       onClose={onClose}
     >
       <div className="-mx-4 -mb-4">
-        {plan.kind === "expense_rows" ? (
-          <ExpenseRowsEvidence
-            plan={plan}
-            scopeChips={scopeChips}
-            scopeLabel={scopeLabel}
-            actions={actions}
-          />
-        ) : plan.kind === "shipment_rows" ? (
-          <ShipmentRowsEvidence
-            plan={plan}
-            scopeChips={scopeChips}
-            scopeLabel={scopeLabel}
-            actions={actions}
-          />
-        ) : plan.kind === "health_readings" ? (
-          <HealthReadingsEvidence
-            plan={plan}
-            series={series}
-            scopeChips={scopeChips}
-            scopeLabel={scopeLabel}
-            actions={actions}
-          />
-        ) : plan.kind === "coaching_days" ? (
-          <CoachingDaysEvidence
-            plan={plan}
-            series={series}
-            scopeChips={scopeChips}
-            scopeLabel={scopeLabel}
-            actions={actions}
-          />
-        ) : plan.kind === "entity_drill" ? (
-          <PlotDrillEvidence
-            drill={plan.drill}
-            range={plan.effectiveRange}
-            countNoun={series.countNoun}
-            actions={actions}
-          />
-        ) : (
+        {plan.kind === "unavailable" ? (
           <p className="px-4 pb-4 text-xs text-muted-foreground">
             {plan.reason}
           </p>
+        ) : (
+          <PlanEvidence
+            plan={plan}
+            series={series}
+            scopeLabel={scopeLabel}
+            actions={actions}
+          />
         )}
       </div>
     </MatrixSlicePanel>
   );
+}
+
+type PlanOf<Kind extends PlotEvidencePlan["kind"]> = Extract<
+  PlotEvidencePlan,
+  { kind: Kind }
+>;
+
+interface EvidenceScope {
+  scopeChips: readonly EvidenceScopeChip[];
+  scopeLabel?: string;
+}
+
+interface EvidenceProps<Plan> extends EvidenceScope {
+  plan: Plan;
+  series: PlotSeriesOut;
+  actions?: ReactNode;
+}
+
+function PlanEvidence({
+  plan,
+  ...host
+}: Omit<
+  EvidenceProps<Exclude<PlotEvidencePlan, { kind: "unavailable" }>>,
+  "scopeChips"
+>) {
+  const { series, actions } = host;
+  const scopeChips = useMemo(
+    () => describeActiveScopeChips(series, plan),
+    [plan, series],
+  );
+  const shared = { ...host, scopeChips };
+  switch (plan.kind) {
+    case "expense_rows":
+      return <ExpenseRowsEvidence plan={plan} {...shared} />;
+    case "shipment_rows":
+      return <ShipmentRowsEvidence plan={plan} {...shared} />;
+    case "health_readings":
+      return isSleepReadingsPlan(plan) ? (
+        <SleepReadingsEvidence plan={plan} {...shared} />
+      ) : (
+        <StandardHealthReadingsEvidence plan={plan} {...shared} />
+      );
+    case "coaching_days":
+      return <CoachingDaysEvidence plan={plan} {...shared} />;
+    case "entity_drill":
+      return (
+        <PlotDrillEvidence
+          drill={plan.drill}
+          range={plan.effectiveRange}
+          countNoun={series.countNoun}
+          actions={actions}
+        />
+      );
+  }
 }
 
 function EvidencePaginationBar({
@@ -637,14 +586,23 @@ function EvidencePaginationBar({
   );
 }
 
-function ActiveScopeChipList({
-  chips,
-  scopeLabel,
+function ScopeChip({
+  label,
+  children,
 }: {
-  chips: readonly EvidenceScopeChip[];
-  scopeLabel?: string;
+  label: string;
+  children: ReactNode;
 }) {
-  if (chips.length === 0 && !scopeLabel) {
+  return (
+    <li className="inline-flex min-h-6 items-center gap-1 rounded-chip border border-hairline bg-well px-1.5 text-xs">
+      <span className="text-muted-foreground">{label}</span>
+      {children}
+    </li>
+  );
+}
+
+function ActiveScopeChipList({ scopeChips, scopeLabel }: EvidenceScope) {
+  if (scopeChips.length === 0 && !scopeLabel) {
     return (
       <p className="px-4 pb-3 text-xs text-muted-foreground">
         Full household window
@@ -654,17 +612,12 @@ function ActiveScopeChipList({
   return (
     <ul className="flex flex-wrap gap-1.5 px-4 pb-3">
       {scopeLabel ? (
-        <li className="inline-flex min-h-6 items-center gap-1 rounded-chip border border-hairline bg-well px-1.5 text-xs">
-          <span className="text-muted-foreground">Scope</span>
+        <ScopeChip label="Scope">
           <span className="text-foreground-strong">{scopeLabel}</span>
-        </li>
+        </ScopeChip>
       ) : null}
-      {chips.map((chip) => (
-        <li
-          key={chip.key}
-          className="inline-flex min-h-6 items-center gap-1 rounded-chip border border-hairline bg-well px-1.5 text-xs"
-        >
-          <span className="text-muted-foreground">{chip.label}</span>
+      {scopeChips.map((chip) => (
+        <ScopeChip key={chip.key} label={chip.label}>
           <span className="text-foreground-strong">
             {chip.entityRef ? (
               <EntityRefLink
@@ -676,17 +629,268 @@ function ActiveScopeChipList({
               chip.value
             )}
           </span>
-        </li>
+        </ScopeChip>
       ))}
     </ul>
   );
 }
 
-type HealthReadingsPlan = Extract<
-  PlotEvidencePlan,
-  { kind: "health_readings" }
->;
-type CoachingDaysPlan = Extract<PlotEvidencePlan, { kind: "coaching_days" }>;
+/** The active scope, then the titled section its records sit in. */
+function ScopedSection({
+  title,
+  scopeChips,
+  scopeLabel,
+  children,
+}: EvidenceScope & { title: string; children: ReactNode }) {
+  return (
+    <>
+      <SidePanelSection title="Active scope">
+        <ActiveScopeChipList scopeChips={scopeChips} scopeLabel={scopeLabel} />
+      </SidePanelSection>
+
+      <SidePanelSection title={title}>
+        <div className="space-y-2.5 px-4 pb-3">{children}</div>
+      </SidePanelSection>
+    </>
+  );
+}
+
+function ActionRow({ children }: { children: ReactNode }) {
+  return children ? (
+    <div className="flex flex-wrap gap-2">{children}</div>
+  ) : null;
+}
+
+function SummaryFigure({
+  label,
+  note,
+  children,
+}: {
+  label: ReactNode;
+  note: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <div>
+      <div className="text-2xs text-muted-foreground">{label}</div>
+      <div className="font-mono font-medium text-foreground-strong tabular-nums">
+        {children}
+      </div>
+      {note ? (
+        <div className="text-2xs text-muted-foreground tabular-nums">
+          {note}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+const Dash = () => <span className="text-muted-foreground/60">—</span>;
+
+/** A linked record, else the name the row printed, else a dash. */
+function NamedRef({
+  entity,
+  id,
+  name,
+}: {
+  entity: Entity;
+  id: string | null;
+  name: string | null;
+}) {
+  return id ? (
+    <EntityRefLink entity={entity} id={id} name={name} />
+  ) : (
+    name || <Dash />
+  );
+}
+
+const errorText = (error: unknown) =>
+  error instanceof Error ? error.message : "Unknown error";
+
+interface EvidenceColumn<Row, Field extends string = string> {
+  /** Set when labels can repeat. */
+  key?: string;
+  label: string;
+  /** The server sort this heading toggles. */
+  sortBy?: Field;
+  right?: boolean;
+  headClassName?: string;
+  className?: string | ((row: Row) => string);
+  tooltip?: (row: Row) => string;
+  cell: (row: Row) => ReactNode;
+}
+
+interface EvidenceTableProps<Row, Field extends string> {
+  view: ReturnType<ReturnType<typeof useEvidencePaging>["view"]>;
+  rows: readonly Row[];
+  rowKey: (row: Row, index: number) => string;
+  columns: readonly EvidenceColumn<Row, Field>[];
+  noun: readonly [string, string];
+  /**
+   * Rows that open a record: selectable, under fixed headings and beside a
+   * fixed first column. Readings, which have no record, leave this out.
+   */
+  records?: {
+    label: string;
+    stale: boolean;
+    sort: SortState<Field> | null;
+    onSort: (field: Field) => void;
+  };
+  failure?: ReactNode;
+  loading?: boolean;
+  /** Replaces the table when its rows cannot be shown exactly. */
+  notice?: ReactNode;
+  empty?: ReactNode;
+}
+
+function EvidenceTable<Row, Field extends string>({
+  view,
+  rows,
+  rowKey,
+  columns,
+  noun,
+  records,
+  failure,
+  loading,
+  notice,
+  empty,
+}: EvidenceTableProps<Row, Field>) {
+  if (failure) {
+    return (
+      <p
+        className="text-xs text-destructive"
+        role={records ? undefined : "alert"}
+      >
+        {failure}
+      </p>
+    );
+  }
+  if (loading) {
+    return records ? (
+      <Skeleton className="h-[180px]" />
+    ) : (
+      <div className="space-y-1.5">
+        <Skeleton className="h-7 w-full" />
+        <Skeleton className="h-7 w-full" />
+        <Skeleton className="h-7 w-full" />
+      </div>
+    );
+  }
+  if (notice) {
+    return (
+      <output className="block text-xs text-muted-foreground">{notice}</output>
+    );
+  }
+  if (rows.length === 0 && empty) {
+    return <p className="text-xs text-muted-foreground">{empty}</p>;
+  }
+
+  return (
+    <>
+      <div
+        className={cn(
+          "overflow-auto rounded-well border border-hairline",
+          records ? "max-h-[340px] bg-card" : "max-h-72",
+          records?.stale && "opacity-70 transition-opacity",
+        )}
+      >
+        <Table aria-label={records?.label} onKeyDown={view.onKeyDown}>
+          <TableHeader
+            className={records ? "sticky top-0 z-10 bg-card" : undefined}
+          >
+            <TableRow className={records ? "hover:bg-transparent" : undefined}>
+              {columns.map((column, index) => {
+                const key = column.key ?? column.label;
+                const className = cn(
+                  "bg-card",
+                  records &&
+                    index === 0 &&
+                    "sticky top-0 left-0 z-20 border-r border-hairline",
+                  column.right && "text-right",
+                  column.headClassName,
+                );
+                return records && column.sortBy ? (
+                  <SortableHead
+                    key={key}
+                    column={column.sortBy}
+                    label={column.label}
+                    sort={records.sort}
+                    onSort={records.onSort}
+                    className={className}
+                  />
+                ) : (
+                  <TableHead key={key} className={className}>
+                    {column.label}
+                  </TableHead>
+                );
+              })}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((row, rowIndex) => (
+              <TableRow
+                key={rowKey(row, rowIndex)}
+                {...(records
+                  ? view.recordRow(rowIndex)
+                  : view.readingRow(rowIndex))}
+              >
+                {columns.map((column, index) => (
+                  <TableCell
+                    key={column.key ?? column.label}
+                    title={column.tooltip?.(row)}
+                    className={cn(
+                      records &&
+                        index === 0 &&
+                        "sticky left-0 z-10 max-w-[180px] border-r border-hairline bg-card group-hover/row:bg-muted/60",
+                      records &&
+                        index === 0 &&
+                        view.isActive(rowIndex) &&
+                        "bg-[var(--row-selected)]",
+                      column.right && "text-right",
+                      typeof column.className === "function"
+                        ? column.className(row)
+                        : column.className,
+                    )}
+                  >
+                    {column.cell(row)}
+                  </TableCell>
+                ))}
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
+      <EvidencePaginationBar {...view.pagination} noun={noun} />
+    </>
+  );
+}
+
+/** One member's readings: they link nowhere, so host actions follow the table. */
+function ReadingsEvidence<Row>({
+  title,
+  evidence: { series, actions, scopeChips, scopeLabel },
+  ...table
+}: {
+  title: string;
+  evidence: Omit<EvidenceProps<unknown>, "plan">;
+} & Omit<EvidenceTableProps<Row, string>, "noun" | "records">) {
+  return (
+    <ScopedSection
+      title={title}
+      scopeChips={scopeChips}
+      scopeLabel={scopeLabel}
+    >
+      <EvidenceTable {...table} noun={series.countNoun} />
+      <ActionRow>{actions}</ActionRow>
+    </ScopedSection>
+  );
+}
+
+const HEALTH_READINGS_FAILURE =
+  "Could not load synced health readings. Verify health access for this member.";
+
+const noHealthReadings = (plan: PlanOf<"health_readings">) =>
+  `No synced ${plan.typeLabel.toLowerCase()} readings match this period.`;
 
 function formatSleepIntervalDuration(startIso: string, endIso: string): string {
   const startMs = Date.parse(startIso);
@@ -708,24 +912,86 @@ function formatSleepIntervalDuration(startIso: string, endIso: string): string {
     : `${formatCount(hours)}h ${formatCount(mins)}m`;
 }
 
-type SleepReadingsPlan = HealthReadingsPlan & {
+type SleepReadingsPlan = PlanOf<"health_readings"> & {
   metric: "health.sleep_duration" | "health.sleep_stages";
   sleepWindow: SleepEvidenceWindow;
 };
 
+const isSleepReadingsPlan = (
+  plan: PlanOf<"health_readings">,
+): plan is SleepReadingsPlan =>
+  plan.sleepWindow !== null &&
+  (plan.metric === "health.sleep_duration" ||
+    plan.metric === "health.sleep_stages");
+
+type SleepEvidenceRow = ClippedSleepEvidenceRow<RawHealthReadingSample>;
+
+/** How a sleep interval differs from the sample it came from, if it does. */
+function sleepIntervalNote(row: SleepEvidenceRow): string | null {
+  if (row.isMergedOverlap) {
+    return `Unioned ${formatCount(row.samples.length)} overlapping intervals`;
+  }
+  if (!row.isClipped && !row.isOverlapTrimmed) return null;
+  const change = !row.isClipped
+    ? "Resolved"
+    : row.isOverlapTrimmed
+      ? "Clipped & resolved"
+      : "Clipped";
+  return `${change} from ${formatInstant(row.sample.start, "clock")}–${formatInstant(row.sample.end, "clock")}`;
+}
+
+const sleepSources = (row: SleepEvidenceRow) =>
+  row.sources.length > 0 ? row.sources.join(", ") : "HealthKit";
+
+const SLEEP_COLUMNS: readonly EvidenceColumn<SleepEvidenceRow>[] = [
+  {
+    label: "Interval",
+    className: "font-mono text-2xs tabular-nums",
+    cell: (row) => {
+      const note = sleepIntervalNote(row);
+      return (
+        <>
+          <span>{formatInstant(row.clippedStart, "monthDayTime")}</span>
+          <span className="block text-muted-foreground">
+            → {formatInstant(row.clippedEnd, "clock")}
+          </span>
+          {note ? (
+            <span className="block text-2xs text-muted-foreground">{note}</span>
+          ) : null}
+        </>
+      );
+    },
+  },
+  {
+    label: "Stage & duration",
+    right: true,
+    className: "font-mono tabular-nums",
+    cell: (row) => (
+      <>
+        <span className="text-foreground-strong">
+          {formatSleepIntervalDuration(row.clippedStart, row.clippedEnd)}
+        </span>
+        <span className="block text-2xs text-muted-foreground">
+          {humanize(row.stage)}
+          {!row.isMergedOverlap && (row.isClipped || row.isOverlapTrimmed)
+            ? ` · of ${formatSleepIntervalDuration(row.sample.start, row.sample.end)}`
+            : ""}
+        </span>
+      </>
+    ),
+  },
+  {
+    label: "Source",
+    className: "max-w-[140px] truncate text-2xs text-muted-foreground",
+    tooltip: sleepSources,
+    cell: sleepSources,
+  },
+];
+
 function SleepReadingsEvidence({
   plan,
-  series,
-  scopeChips,
-  scopeLabel,
-  actions,
-}: {
-  plan: SleepReadingsPlan;
-  series: PlotSeriesOut;
-  scopeChips: readonly EvidenceScopeChip[];
-  scopeLabel?: string;
-  actions?: ReactNode;
-}) {
+  ...evidence
+}: EvidenceProps<SleepReadingsPlan>) {
   const planKey = JSON.stringify({
     input: plan.input,
     sleepWindow: plan.sleepWindow,
@@ -799,151 +1065,33 @@ function SleepReadingsEvidence({
     pageStart,
     pageStart + EVIDENCE_PAGE_SIZE,
   );
-  const table = view({
-    itemCount: visibleSleepRows.length,
-    totalCount: resolvedSleepRows.length,
-  });
 
   return (
-    <>
-      <SidePanelSection title="Active scope">
-        <ActiveScopeChipList chips={scopeChips} scopeLabel={scopeLabel} />
-      </SidePanelSection>
-
-      <SidePanelSection title="Health readings">
-        <div className="space-y-2.5 px-4 pb-3">
-          {isLoading ? (
-            <div className="space-y-1.5">
-              <Skeleton className="h-7 w-full" />
-              <Skeleton className="h-7 w-full" />
-              <Skeleton className="h-7 w-full" />
-            </div>
-          ) : firstError ? (
-            <p className="text-xs text-destructive" role="alert">
-              Could not load synced health readings. Verify health access for
-              this member.
-            </p>
-          ) : isTruncated ? (
-            <output className="block text-xs text-muted-foreground">
-              This period exceeds the{" "}
-              {formatCount(SLEEP_EVIDENCE_MAX_PAGES * plan.input.limit)}
-              -interval evidence limit, so overlapping sleep stages cannot be
-              reconciled exactly. Narrow the date range or select a single
-              bucket to inspect exact sleep intervals.
-            </output>
-          ) : visibleSleepRows.length === 0 ? (
-            <p className="text-xs text-muted-foreground">
-              No synced {plan.typeLabel.toLowerCase()} readings match this
-              period.
-            </p>
-          ) : (
-            <>
-              <div className="max-h-72 overflow-auto rounded-well border border-hairline">
-                <Table onKeyDown={table.onKeyDown}>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead className="bg-card">Interval</TableHead>
-                      <TableHead className="bg-card text-right">
-                        Stage & duration
-                      </TableHead>
-                      <TableHead className="bg-card">Source</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {visibleSleepRows.map((row, rowIdx) => {
-                      const sourceLabel =
-                        row.sources.length > 0
-                          ? row.sources.join(", ")
-                          : "HealthKit";
-                      return (
-                        <TableRow key={row.key} {...table.readingRow(rowIdx)}>
-                          <TableCell className="font-mono text-2xs tabular-nums">
-                            <span>
-                              {formatInstant(row.clippedStart, "monthDayTime")}
-                            </span>
-                            <span className="block text-muted-foreground">
-                              → {formatInstant(row.clippedEnd, "clock")}
-                            </span>
-                            {row.isMergedOverlap ? (
-                              <span className="block text-2xs text-muted-foreground">
-                                Unioned {formatCount(row.samples.length)}{" "}
-                                overlapping intervals
-                              </span>
-                            ) : row.isClipped && row.isOverlapTrimmed ? (
-                              <span className="block text-2xs text-muted-foreground">
-                                Clipped & resolved from{" "}
-                                {formatInstant(row.sample.start, "clock")}–
-                                {formatInstant(row.sample.end, "clock")}
-                              </span>
-                            ) : row.isClipped ? (
-                              <span className="block text-2xs text-muted-foreground">
-                                Clipped from{" "}
-                                {formatInstant(row.sample.start, "clock")}–
-                                {formatInstant(row.sample.end, "clock")}
-                              </span>
-                            ) : row.isOverlapTrimmed ? (
-                              <span className="block text-2xs text-muted-foreground">
-                                Resolved from{" "}
-                                {formatInstant(row.sample.start, "clock")}–
-                                {formatInstant(row.sample.end, "clock")}
-                              </span>
-                            ) : null}
-                          </TableCell>
-                          <TableCell className="text-right font-mono tabular-nums">
-                            <span className="text-foreground-strong">
-                              {formatSleepIntervalDuration(
-                                row.clippedStart,
-                                row.clippedEnd,
-                              )}
-                            </span>
-                            <span className="block text-2xs text-muted-foreground">
-                              {humanize(row.stage)}
-                              {!row.isMergedOverlap &&
-                              (row.isClipped || row.isOverlapTrimmed)
-                                ? ` · of ${formatSleepIntervalDuration(row.sample.start, row.sample.end)}`
-                                : ""}
-                            </span>
-                          </TableCell>
-                          <TableCell
-                            className="max-w-[140px] truncate text-2xs text-muted-foreground"
-                            title={sourceLabel}
-                          >
-                            {sourceLabel}
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-              </div>
-              <EvidencePaginationBar
-                {...table.pagination}
-                noun={series.countNoun}
-              />
-            </>
-          )}
-          {actions ? (
-            <div className="flex flex-wrap gap-2">{actions}</div>
-          ) : null}
-        </div>
-      </SidePanelSection>
-    </>
+    <ReadingsEvidence
+      title="Health readings"
+      evidence={evidence}
+      failure={firstError && HEALTH_READINGS_FAILURE}
+      loading={isLoading}
+      notice={
+        isTruncated &&
+        `This period exceeds the ${formatCount(SLEEP_EVIDENCE_MAX_PAGES * plan.input.limit)}-interval evidence limit, so overlapping sleep stages cannot be reconciled exactly. Narrow the date range or select a single bucket to inspect exact sleep intervals.`
+      }
+      empty={noHealthReadings(plan)}
+      view={view({
+        itemCount: visibleSleepRows.length,
+        totalCount: resolvedSleepRows.length,
+      })}
+      rows={visibleSleepRows}
+      rowKey={(row) => row.key}
+      columns={SLEEP_COLUMNS}
+    />
   );
 }
 
 function StandardHealthReadingsEvidence({
   plan,
-  series,
-  scopeChips,
-  scopeLabel,
-  actions,
-}: {
-  plan: HealthReadingsPlan;
-  series: PlotSeriesOut;
-  scopeChips: readonly EvidenceScopeChip[];
-  scopeLabel?: string;
-  actions?: ReactNode;
-}) {
+  ...evidence
+}: EvidenceProps<PlanOf<"health_readings">>) {
   const planKey = JSON.stringify({
     input: plan.input,
   });
@@ -968,148 +1116,57 @@ function StandardHealthReadingsEvidence({
     ? null
     : pageIndex * plan.input.limit + rawSamples.length;
 
-  const table = view({
-    itemCount: rawSamples.length,
-    totalCount,
-    pageSize: plan.input.limit,
-    nextCursor,
-    onNextCursor: (cursor, fromPage) =>
-      setCursorStack((prev) => [...prev.slice(0, fromPage + 1), cursor]),
-  });
-
   return (
-    <>
-      <SidePanelSection title="Active scope">
-        <ActiveScopeChipList chips={scopeChips} scopeLabel={scopeLabel} />
-      </SidePanelSection>
-
-      <SidePanelSection title="Health readings">
-        <div className="space-y-2.5 px-4 pb-3">
-          {query.isPending && !query.data ? (
-            <div className="space-y-1.5">
-              <Skeleton className="h-7 w-full" />
-              <Skeleton className="h-7 w-full" />
-              <Skeleton className="h-7 w-full" />
-            </div>
-          ) : query.error ? (
-            <p className="text-xs text-destructive" role="alert">
-              Could not load synced health readings. Verify health access for
-              this member.
-            </p>
-          ) : rawSamples.length === 0 ? (
-            <p className="text-xs text-muted-foreground">
-              No synced {plan.typeLabel.toLowerCase()} readings match this
-              period.
-            </p>
-          ) : (
-            <>
-              <div className="max-h-72 overflow-auto rounded-well border border-hairline">
-                <Table onKeyDown={table.onKeyDown}>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead className="bg-card">Recorded</TableHead>
-                      <TableHead className="bg-card text-right">
-                        Reading
-                      </TableHead>
-                      <TableHead className="bg-card">Source</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {rawSamples.map((sample, rowIdx) => {
-                      return (
-                        <TableRow
-                          key={sample.uuid}
-                          {...table.readingRow(rowIdx)}
-                        >
-                          <TableCell className="font-mono text-2xs tabular-nums">
-                            {formatInstant(sample.start, "dateShortTime")}
-                          </TableCell>
-                          <TableCell className="text-right font-mono tabular-nums">
-                            {sample.value !== null ? (
-                              <span className="text-foreground-strong">
-                                {formatCount(sample.value, 2)}
-                                {sample.unit ? ` ${sample.unit}` : ""}
-                              </span>
-                            ) : (
-                              "—"
-                            )}
-                          </TableCell>
-                          <TableCell className="max-w-[140px] truncate text-2xs text-muted-foreground">
-                            {sample.source || "HealthKit"}
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-              </div>
-              <EvidencePaginationBar
-                {...table.pagination}
-                noun={series.countNoun}
-              />
-            </>
-          )}
-          {actions ? (
-            <div className="flex flex-wrap gap-2">{actions}</div>
-          ) : null}
-        </div>
-      </SidePanelSection>
-    </>
-  );
-}
-
-function HealthReadingsEvidence({
-  plan,
-  series,
-  scopeChips,
-  scopeLabel,
-  actions,
-}: {
-  plan: HealthReadingsPlan;
-  series: PlotSeriesOut;
-  scopeChips: readonly EvidenceScopeChip[];
-  scopeLabel?: string;
-  actions?: ReactNode;
-}) {
-  if (
-    plan.sleepWindow !== null &&
-    (plan.metric === "health.sleep_duration" ||
-      plan.metric === "health.sleep_stages")
-  ) {
-    return (
-      <SleepReadingsEvidence
-        plan={plan as SleepReadingsPlan}
-        series={series}
-        scopeChips={scopeChips}
-        scopeLabel={scopeLabel}
-        actions={actions}
-      />
-    );
-  }
-  return (
-    <StandardHealthReadingsEvidence
-      plan={plan}
-      series={series}
-      scopeChips={scopeChips}
-      scopeLabel={scopeLabel}
-      actions={actions}
+    <ReadingsEvidence
+      title="Health readings"
+      evidence={evidence}
+      failure={query.error && HEALTH_READINGS_FAILURE}
+      loading={!query.data}
+      empty={noHealthReadings(plan)}
+      view={view({
+        itemCount: rawSamples.length,
+        totalCount,
+        pageSize: plan.input.limit,
+        nextCursor,
+        onNextCursor: (cursor, fromPage) =>
+          setCursorStack((prev) => [...prev.slice(0, fromPage + 1), cursor]),
+      })}
+      rows={rawSamples}
+      rowKey={(sample) => sample.uuid}
+      columns={[
+        {
+          label: "Recorded",
+          className: "font-mono text-2xs tabular-nums",
+          cell: (sample) => formatInstant(sample.start, "dateShortTime"),
+        },
+        {
+          label: "Reading",
+          right: true,
+          className: "font-mono tabular-nums",
+          cell: (sample) =>
+            sample.value !== null ? (
+              <span className="text-foreground-strong">
+                {formatCount(sample.value, 2)}
+                {sample.unit ? ` ${sample.unit}` : ""}
+              </span>
+            ) : (
+              "—"
+            ),
+        },
+        {
+          label: "Source",
+          className: "max-w-[140px] truncate text-2xs text-muted-foreground",
+          cell: (sample) => sample.source || "HealthKit",
+        },
+      ]}
     />
   );
 }
 
 function CoachingDaysEvidence({
   plan,
-  series,
-  scopeChips,
-  scopeLabel,
-  actions,
-}: {
-  plan: CoachingDaysPlan;
-  series: PlotSeriesOut;
-  scopeChips: readonly EvidenceScopeChip[];
-  scopeLabel?: string;
-  actions?: ReactNode;
-}) {
+  ...evidence
+}: EvidenceProps<PlanOf<"coaching_days">>) {
   const planKey = `${JSON.stringify(plan.input)}:${plan.effectiveRange.start}:${plan.effectiveRange.end}`;
   const { pageIndex, view } = useEvidencePaging(planKey);
 
@@ -1126,112 +1183,194 @@ function CoachingDaysEvidence({
           day.date >= plan.effectiveRange.start &&
           day.date <= plan.effectiveRange.end,
       )
-      .sort((a, b) => b.date.localeCompare(a.date));
-  }, [plan.effectiveRange.end, plan.effectiveRange.start, query.data?.series]);
+      .sort((a, b) => b.date.localeCompare(a.date))
+      .map((day) => ({
+        date: day.date,
+        ...extractCoachingEvidenceObservation(plan.metric, day),
+      }));
+  }, [
+    plan.effectiveRange.end,
+    plan.effectiveRange.start,
+    plan.metric,
+    query.data?.series,
+  ]);
 
   const pageStart = pageIndex * EVIDENCE_PAGE_SIZE;
   const pageRows = rows.slice(pageStart, pageStart + EVIDENCE_PAGE_SIZE);
-  const table = view({
-    itemCount: pageRows.length,
-    totalCount: rows.length,
-  });
 
   return (
-    <>
-      <SidePanelSection title="Active scope">
-        <ActiveScopeChipList chips={scopeChips} scopeLabel={scopeLabel} />
-      </SidePanelSection>
-
-      <SidePanelSection title="Coaching observations">
-        <div className="space-y-2.5 px-4 pb-3">
-          {query.isPending && !query.data ? (
-            <div className="space-y-1.5">
-              <Skeleton className="h-7 w-full" />
-              <Skeleton className="h-7 w-full" />
-              <Skeleton className="h-7 w-full" />
-            </div>
-          ) : query.error ? (
-            <p className="text-xs text-destructive" role="alert">
-              Could not load coaching daily observations. Verify health access
-              for this member.
-            </p>
-          ) : rows.length === 0 ? (
-            <p className="text-xs text-muted-foreground">
-              No coaching observations recorded in this period.
-            </p>
-          ) : (
+    <ReadingsEvidence
+      title="Coaching observations"
+      evidence={evidence}
+      failure={
+        query.error &&
+        "Could not load coaching daily observations. Verify health access for this member."
+      }
+      loading={!query.data}
+      empty={
+        rows.length === 0 && "No coaching observations recorded in this period."
+      }
+      view={view({ itemCount: pageRows.length, totalCount: rows.length })}
+      rows={pageRows}
+      rowKey={(day) => day.date}
+      columns={[
+        {
+          label: "Day",
+          className: "font-mono text-2xs tabular-nums",
+          cell: (day) => formatCalendarDay(day.date, "dateShort"),
+        },
+        {
+          label: "Observed",
+          right: true,
+          className: "font-mono tabular-nums",
+          cell: (day) => (
+            <span className="text-foreground-strong">
+              {day.value !== null
+                ? formatPlotValue(day.value, evidence.series.unit)
+                : "—"}
+            </span>
+          ),
+        },
+        {
+          label: "Source",
+          className: "text-2xs text-muted-foreground",
+          cell: (day) => (
             <>
-              <div className="max-h-72 overflow-auto rounded-well border border-hairline">
-                <Table onKeyDown={table.onKeyDown}>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead className="bg-card">Day</TableHead>
-                      <TableHead className="bg-card text-right">
-                        Observed
-                      </TableHead>
-                      <TableHead className="bg-card">Source</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {pageRows.map((day, rowIdx) => {
-                      const obs = extractCoachingEvidenceObservation(
-                        plan.metric,
-                        day,
-                      );
-                      return (
-                        <TableRow key={day.date} {...table.readingRow(rowIdx)}>
-                          <TableCell className="font-mono text-2xs tabular-nums">
-                            {formatCalendarDay(day.date, "dateShort")}
-                          </TableCell>
-                          <TableCell className="text-right font-mono tabular-nums">
-                            <span className="text-foreground-strong">
-                              {obs.value !== null
-                                ? formatPlotValue(obs.value, series.unit)
-                                : "—"}
-                            </span>
-                          </TableCell>
-                          <TableCell className="text-2xs text-muted-foreground">
-                            <span>{obs.provenance}</span>
-                            {obs.excludedReason ? (
-                              <span className="block text-warning-ink">
-                                {obs.excludedReason}
-                              </span>
-                            ) : null}
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-              </div>
-              <EvidencePaginationBar
-                {...table.pagination}
-                noun={series.countNoun}
-              />
+              <span>{day.provenance}</span>
+              {day.excludedReason ? (
+                <span className="block text-warning-ink">
+                  {day.excludedReason}
+                </span>
+              ) : null}
             </>
-          )}
-          {actions ? (
-            <div className="flex flex-wrap gap-2">{actions}</div>
-          ) : null}
-        </div>
-      </SidePanelSection>
-    </>
+          ),
+        },
+      ]}
+    />
   );
 }
 
-type ExpenseRowsPlan = Extract<PlotEvidencePlan, { kind: "expense_rows" }>;
+type ExpenseRow = PlotExpenseRowsOutput["rows"][number];
+
+const formatCents = (cents: number) => formatPlotValue(cents, "currency_cents");
+
+const expenseColumns = (
+  mode: PlotExpenseRowsMode,
+  showProject: boolean,
+): readonly EvidenceColumn<ExpenseRow, PlotExpenseRowsSortBy>[] => [
+  {
+    label: "Expense",
+    sortBy: "name",
+    cell: (row) => {
+      const shares = mode === "expenses" ? row.contributionCount : 1;
+      return (
+        <div className="flex flex-col gap-0.5">
+          <EntityRefLink
+            entity="expense"
+            id={row.expenseShortcode}
+            name={row.expenseName}
+          />
+          {row.future || row.incomplete || shares > 1 ? (
+            <div className="flex flex-wrap gap-1">
+              {row.future ? (
+                <Badge variant="secondary" size="xs">
+                  Planned
+                </Badge>
+              ) : null}
+              {row.incomplete ? (
+                <Badge variant="warning" size="xs">
+                  Incomplete
+                </Badge>
+              ) : null}
+              {shares > 1 ? (
+                <Badge variant="secondary" size="xs">
+                  {formatCount(shares)} shares
+                </Badge>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      );
+    },
+  },
+  {
+    label: "Date",
+    sortBy: "date",
+    className: "font-mono text-xs whitespace-nowrap tabular-nums",
+    cell: (row) => (row.date ? formatCalendarDay(row.date, "dateShort") : "—"),
+  },
+  {
+    label: "Allocated",
+    sortBy: "allocatedCents",
+    right: true,
+    className: (row) =>
+      cn(
+        "font-mono text-xs whitespace-nowrap tabular-nums",
+        row.allocatedCents < 0 ? "text-positive" : "text-foreground-strong",
+      ),
+    cell: (row) => formatCents(row.allocatedCents),
+  },
+  {
+    label: "Receipt",
+    sortBy: "receiptCents",
+    right: true,
+    className:
+      "font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums",
+    cell: (row) =>
+      row.receiptCents !== null ? formatCents(row.receiptCents) : "Unpriced",
+  },
+  {
+    label: "Category",
+    className: "max-w-[150px] truncate text-xs",
+    cell: (row) => (
+      <>
+        <NamedRef
+          entity="spendingCategory"
+          id={row.spendingCategoryShortcode}
+          name={row.spendingCategoryName}
+        />
+        {row.suggested ? (
+          <Badge variant="outline" size="xs" className="ml-1">
+            {SUGGESTED_CATEGORY_LABEL}
+          </Badge>
+        ) : null}
+      </>
+    ),
+  },
+  {
+    label: "Vendor",
+    className: "max-w-[150px] truncate text-xs",
+    cell: (row) => (
+      <NamedRef
+        entity="vendor"
+        id={row.vendorShortcode}
+        name={row.vendorName}
+      />
+    ),
+  },
+  ...(showProject
+    ? [
+        {
+          label: "Project",
+          className: "max-w-[150px] truncate text-xs",
+          cell: (row: ExpenseRow) => (
+            <NamedRef
+              entity="project"
+              id={row.projectShortcode}
+              name={row.projectName}
+            />
+          ),
+        },
+      ]
+    : []),
+];
 
 function ExpenseRowsEvidence({
   plan,
   scopeChips,
   scopeLabel,
   actions,
-}: {
-  plan: ExpenseRowsPlan;
-  scopeChips: readonly EvidenceScopeChip[];
-  scopeLabel?: string;
-  actions?: ReactNode;
-}) {
+}: EvidenceProps<PlanOf<"expense_rows">>) {
   const [mode, setMode] = useState<PlotExpenseRowsMode>("contributions");
   const sliceKey = useMemo(() => JSON.stringify(plan.input), [plan.input]);
   const { pageIndex, reset, view } = useEvidencePaging(sliceKey);
@@ -1261,11 +1400,6 @@ function ExpenseRowsEvidence({
   const data = query.data;
   const rows = data?.rows;
   const rowList = rows ?? [];
-  const table = view({
-    itemCount: rowList.length,
-    totalCount: data?.totalRows ?? null,
-  });
-
   const showProjectColumn = useMemo(
     () =>
       Boolean(plan.scopeFilters?.project) ||
@@ -1282,300 +1416,103 @@ function ExpenseRowsEvidence({
 
   return (
     <>
-      <SidePanelSection title="Active scope">
-        <ActiveScopeChipList chips={scopeChips} scopeLabel={scopeLabel} />
-      </SidePanelSection>
-
-      <SidePanelSection title="Exact contributing rows">
-        <div className="space-y-2.5 px-4 pb-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <Picker
-              mode="segmented"
-              compact
-              label="Row granularity"
-              value={mode}
-              onValueChange={(next) => {
-                if (next === "contributions" || next === "expenses") {
-                  setMode(next);
-                  reset();
-                }
-              }}
-              options={[
-                {
-                  value: "contributions",
-                  label: data
-                    ? `Contributions (${formatCount(data.contributingRowCount)})`
-                    : "Contributions",
-                },
-                {
-                  value: "expenses",
-                  label: data
-                    ? `Distinct expenses (${formatCount(data.distinctExpenseCount)})`
-                    : "Distinct expenses",
-                },
-              ]}
-            />
-          </div>
-
-          {data ? (
-            <div className="grid grid-cols-2 gap-2 rounded-well border border-hairline bg-well/60 px-3 py-2 text-xs">
-              <div>
-                <div className="text-2xs text-muted-foreground">
-                  Allocated (
-                  {plan.input.metric === "expense.spending_gross"
-                    ? "gross"
-                    : plan.input.metric === "expense.spending_credits"
-                      ? "credits"
-                      : "net"}
-                  )
-                </div>
-                <div className="font-mono font-medium text-foreground-strong tabular-nums">
-                  {formatPlotValue(
-                    data.summary.metricTotalCents ??
-                      data.summary.allocatedNetCents,
-                    "currency_cents",
-                  )}
-                </div>
-                {data.summary.allocatedGrossCents > 0 &&
-                data.summary.allocatedCreditsCents > 0 ? (
-                  <div className="text-2xs text-muted-foreground tabular-nums">
-                    Gross{" "}
-                    {formatPlotValue(
-                      data.summary.allocatedGrossCents,
-                      "currency_cents",
-                    )}{" "}
-                    · Credits −
-                    {formatPlotValue(
-                      data.summary.allocatedCreditsCents,
-                      "currency_cents",
-                    )}
-                  </div>
-                ) : null}
-              </div>
-              <div>
-                <div className="text-2xs text-muted-foreground">
-                  Full receipts ({formatCount(data.distinctExpenseCount)}{" "}
-                  {data.distinctExpenseCount === 1 ? "parent" : "parents"})
-                </div>
-                <div className="font-mono font-medium text-foreground-strong tabular-nums">
-                  {formatPlotValue(
-                    data.summary.receiptTotalCents,
-                    "currency_cents",
-                  )}
-                </div>
-                {data.summary.unpricedExpenseCount > 0 ? (
-                  <div className="text-2xs text-muted-foreground tabular-nums">
-                    {formatCount(data.summary.unpricedExpenseCount)} unpriced
-                  </div>
-                ) : null}
-              </div>
-            </div>
-          ) : null}
-
-          {data?.explanation ? (
-            <p className="text-xs text-muted-foreground">{data.explanation}</p>
-          ) : null}
-
-          {query.error ? (
-            <p className="text-xs text-destructive">
-              Could not load contributing expenses:{" "}
-              {query.error instanceof Error
-                ? query.error.message
-                : "Unknown error"}
-            </p>
-          ) : !data ? (
-            <Skeleton className="h-[180px]" />
-          ) : rowList.length === 0 ? (
-            <p className="text-xs text-muted-foreground">
-              No expense contributions match this slice.
-            </p>
-          ) : (
-            <>
-              <div
-                className={cn(
-                  "max-h-[340px] overflow-auto rounded-well border border-hairline bg-card",
-                  query.isPlaceholderData && "opacity-70 transition-opacity",
-                )}
-              >
-                <Table
-                  aria-label="Contributing expense rows"
-                  onKeyDown={table.onKeyDown}
-                >
-                  <TableHeader className="sticky top-0 z-10 bg-card">
-                    <TableRow className="hover:bg-transparent">
-                      <SortableHead
-                        column="name"
-                        label="Expense"
-                        sort={sort}
-                        onSort={onSort}
-                        className="sticky top-0 left-0 z-20 border-r border-hairline bg-card"
-                      />
-                      <SortableHead
-                        column="date"
-                        label="Date"
-                        sort={sort}
-                        onSort={onSort}
-                        className="bg-card"
-                      />
-                      <SortableHead
-                        column="allocatedCents"
-                        label="Allocated"
-                        sort={sort}
-                        onSort={onSort}
-                        className="bg-card text-right"
-                      />
-                      <SortableHead
-                        column="receiptCents"
-                        label="Receipt"
-                        sort={sort}
-                        onSort={onSort}
-                        className="bg-card text-right"
-                      />
-                      <TableHead className="bg-card">Category</TableHead>
-                      <TableHead className="bg-card">Vendor</TableHead>
-                      {showProjectColumn ? (
-                        <TableHead className="bg-card">Project</TableHead>
-                      ) : null}
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {rowList.map((row, idx) => {
-                      const isSelected = table.isActive(idx);
-                      const rowKey = `${row.expenseId}:${row.spendingCategoryShortcode ?? ""}:${row.projectShortcode ?? ""}:${row.basis ?? ""}:${idx}`;
-                      return (
-                        <TableRow key={rowKey} {...table.recordRow(idx)}>
-                          <TableCell
-                            className={cn(
-                              "sticky left-0 z-10 max-w-[180px] border-r border-hairline bg-card group-hover/row:bg-muted/60",
-                              isSelected && "bg-[var(--row-selected)]",
-                            )}
-                          >
-                            <div className="flex flex-col gap-0.5">
-                              <EntityRefLink
-                                entity="expense"
-                                id={row.expenseShortcode}
-                                name={row.expenseName}
-                              />
-                              {row.future ||
-                              row.incomplete ||
-                              (mode === "expenses" &&
-                                row.contributionCount > 1) ? (
-                                <div className="flex flex-wrap gap-1">
-                                  {row.future ? (
-                                    <Badge variant="secondary" size="xs">
-                                      Planned
-                                    </Badge>
-                                  ) : null}
-                                  {row.incomplete ? (
-                                    <Badge variant="warning" size="xs">
-                                      Incomplete
-                                    </Badge>
-                                  ) : null}
-                                  {mode === "expenses" &&
-                                  row.contributionCount > 1 ? (
-                                    <Badge variant="secondary" size="xs">
-                                      {formatCount(row.contributionCount)}{" "}
-                                      shares
-                                    </Badge>
-                                  ) : null}
-                                </div>
-                              ) : null}
-                            </div>
-                          </TableCell>
-                          <TableCell className="font-mono text-xs whitespace-nowrap tabular-nums">
-                            {row.date
-                              ? formatCalendarDay(row.date, "dateShort")
-                              : "—"}
-                          </TableCell>
-                          <TableCell
-                            className={cn(
-                              "text-right font-mono text-xs whitespace-nowrap tabular-nums",
-                              row.allocatedCents < 0
-                                ? "text-positive"
-                                : "text-foreground-strong",
-                            )}
-                          >
-                            {formatPlotValue(
-                              row.allocatedCents,
-                              "currency_cents",
-                            )}
-                          </TableCell>
-                          <TableCell className="text-right font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums">
-                            {row.receiptCents !== null
-                              ? formatPlotValue(
-                                  row.receiptCents,
-                                  "currency_cents",
-                                )
-                              : "Unpriced"}
-                          </TableCell>
-                          <TableCell className="max-w-[150px] truncate text-xs">
-                            {row.spendingCategoryShortcode ? (
-                              <EntityRefLink
-                                entity="spendingCategory"
-                                id={row.spendingCategoryShortcode}
-                                name={row.spendingCategoryName}
-                              />
-                            ) : row.spendingCategoryName ? (
-                              row.spendingCategoryName
-                            ) : (
-                              <span className="text-muted-foreground/60">
-                                —
-                              </span>
-                            )}
-                            {row.suggested ? (
-                              <Badge
-                                variant="outline"
-                                size="xs"
-                                className="ml-1"
-                              >
-                                {SUGGESTED_CATEGORY_LABEL}
-                              </Badge>
-                            ) : null}
-                          </TableCell>
-                          <TableCell className="max-w-[150px] truncate text-xs">
-                            {row.vendorShortcode ? (
-                              <EntityRefLink
-                                entity="vendor"
-                                id={row.vendorShortcode}
-                                name={row.vendorName}
-                              />
-                            ) : row.vendorName ? (
-                              row.vendorName
-                            ) : (
-                              <span className="text-muted-foreground/60">
-                                —
-                              </span>
-                            )}
-                          </TableCell>
-                          {showProjectColumn ? (
-                            <TableCell className="max-w-[150px] truncate text-xs">
-                              {row.projectShortcode ? (
-                                <EntityRefLink
-                                  entity="project"
-                                  id={row.projectShortcode}
-                                  name={row.projectName}
-                                />
-                              ) : row.projectName ? (
-                                row.projectName
-                              ) : (
-                                <span className="text-muted-foreground/60">
-                                  —
-                                </span>
-                              )}
-                            </TableCell>
-                          ) : null}
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-              </div>
-
-              <EvidencePaginationBar {...table.pagination} noun={countNoun} />
-            </>
-          )}
+      <ScopedSection
+        title={"Exact contributing rows"}
+        scopeChips={scopeChips}
+        scopeLabel={scopeLabel}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Picker
+            mode="segmented"
+            compact
+            label="Row granularity"
+            value={mode}
+            onValueChange={(next) => {
+              if (next === "contributions" || next === "expenses") {
+                setMode(next);
+                reset();
+              }
+            }}
+            options={[
+              {
+                value: "contributions",
+                label: data
+                  ? `Contributions (${formatCount(data.contributingRowCount)})`
+                  : "Contributions",
+              },
+              {
+                value: "expenses",
+                label: data
+                  ? `Distinct expenses (${formatCount(data.distinctExpenseCount)})`
+                  : "Distinct expenses",
+              },
+            ]}
+          />
         </div>
-      </SidePanelSection>
+
+        {data ? (
+          <div className="grid grid-cols-2 gap-2 rounded-well border border-hairline bg-well/60 px-3 py-2 text-xs">
+            <SummaryFigure
+              label={`Allocated (${
+                plan.input.metric === "expense.spending_gross"
+                  ? "gross"
+                  : plan.input.metric === "expense.spending_credits"
+                    ? "credits"
+                    : "net"
+              })`}
+              note={
+                data.summary.allocatedGrossCents > 0 &&
+                data.summary.allocatedCreditsCents > 0
+                  ? `Gross ${formatCents(data.summary.allocatedGrossCents)} · Credits −${formatCents(data.summary.allocatedCreditsCents)}`
+                  : null
+              }
+            >
+              {formatCents(
+                data.summary.metricTotalCents ?? data.summary.allocatedNetCents,
+              )}
+            </SummaryFigure>
+            <SummaryFigure
+              label={`Full receipts (${formatCount(data.distinctExpenseCount)} ${data.distinctExpenseCount === 1 ? "parent" : "parents"})`}
+              note={
+                data.summary.unpricedExpenseCount > 0
+                  ? `${formatCount(data.summary.unpricedExpenseCount)} unpriced`
+                  : null
+              }
+            >
+              {formatCents(data.summary.receiptTotalCents)}
+            </SummaryFigure>
+          </div>
+        ) : null}
+
+        {data?.explanation ? (
+          <p className="text-xs text-muted-foreground">{data.explanation}</p>
+        ) : null}
+
+        <EvidenceTable
+          failure={
+            query.error &&
+            `Could not load contributing expenses: ${errorText(query.error)}`
+          }
+          loading={!data}
+          empty="No expense contributions match this slice."
+          view={view({
+            itemCount: rowList.length,
+            totalCount: data?.totalRows ?? null,
+          })}
+          noun={countNoun}
+          records={{
+            label: "Contributing expense rows",
+            stale: query.isPlaceholderData,
+            sort,
+            onSort,
+          }}
+          rows={rowList}
+          rowKey={(row, index) =>
+            `${row.expenseId}:${row.spendingCategoryShortcode ?? ""}:${row.projectShortcode ?? ""}:${row.basis ?? ""}:${index}`
+          }
+          columns={expenseColumns(mode, showProjectColumn)}
+        />
+      </ScopedSection>
 
       <div className="space-y-2 border-t border-border px-4 py-3">
         {plan.drill ? (
@@ -1591,9 +1528,7 @@ function ExpenseRowsEvidence({
                 {plan.listUnavailableReason}
               </p>
             ) : null}
-            {actions ? (
-              <div className="flex flex-wrap gap-2">{actions}</div>
-            ) : null}
+            <ActionRow>{actions}</ActionRow>
           </>
         )}
       </div>
@@ -1601,7 +1536,6 @@ function ExpenseRowsEvidence({
   );
 }
 
-type ShipmentRowsPlan = Extract<PlotEvidencePlan, { kind: "shipment_rows" }>;
 type ShipmentSortBy = PlotShipmentRowsInput["sortBy"];
 type ShipmentInclusion = PlotShipmentRowsInput["inclusion"];
 type ShipmentExclusionReason = NonNullable<
@@ -1610,7 +1544,7 @@ type ShipmentExclusionReason = NonNullable<
 
 function renderShipmentStartCell(
   row: PlotShipmentRow,
-  basis: ShipmentRowsPlan["basis"],
+  basis: PlanOf<"shipment_rows">["basis"],
 ): string {
   if (basis === "order") {
     return row.orderDate ? formatCalendarDay(row.orderDate, "dateShort") : "—";
@@ -1630,17 +1564,97 @@ function renderShipmentStartCell(
     : "—";
 }
 
+const shipmentColumns = (
+  plan: PlanOf<"shipment_rows">,
+  startColumnLabel: string,
+): readonly EvidenceColumn<PlotShipmentRow, ShipmentSortBy>[] => [
+  {
+    label: "Shipment",
+    headClassName: "min-w-[140px]",
+    cell: (row) => (
+      <EntityRefLink
+        entity="shipment"
+        id={row.shipmentId}
+        name={row.shipmentName}
+      />
+    ),
+  },
+  {
+    label: "Delivered",
+    sortBy: "date",
+    className: "font-mono text-xs whitespace-nowrap tabular-nums",
+    cell: (row) => formatCalendarDay(row.cohortDate, "dateShort"),
+  },
+  {
+    label: "Carrier",
+    sortBy: "carrier",
+    className: "max-w-[140px] truncate text-xs",
+    cell: (row) =>
+      row.carrierId ? (
+        <EntityRefLink
+          entity="vendor"
+          id={row.carrierId}
+          name={row.carrierName}
+        />
+      ) : (
+        <span className="text-muted-foreground">{row.carrierName}</span>
+      ),
+  },
+  {
+    label: "Merchant",
+    sortBy: "merchant",
+    className: "max-w-[150px] truncate text-xs",
+    cell: (row) =>
+      row.merchantCount > 1 ? (
+        <Badge variant="secondary" size="xs">
+          Multiple merchants
+        </Badge>
+      ) : (
+        <NamedRef entity="vendor" id={row.merchantId} name={row.merchantName} />
+      ),
+  },
+  {
+    label: "Status",
+    sortBy: "status",
+    className: "text-xs whitespace-nowrap",
+    cell: (row) => humanize(row.status.replaceAll("_", " ")),
+  },
+  {
+    key: "start",
+    label: startColumnLabel,
+    className:
+      "font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums",
+    cell: (row) => renderShipmentStartCell(row, plan.basis),
+  },
+  {
+    label: "Elapsed",
+    sortBy: "elapsed",
+    right: true,
+    className: "text-xs whitespace-nowrap",
+    cell: (row) =>
+      row.eligible && row.elapsed !== null ? (
+        <span className="inline-flex items-center justify-end gap-1 font-mono text-foreground-strong tabular-nums">
+          <span>{formatPlotValue(row.elapsed, plan.unit)}</span>
+          {row.legacyTimeBasis ? (
+            <Badge variant="secondary" size="xs">
+              Legacy
+            </Badge>
+          ) : null}
+        </span>
+      ) : (
+        <Badge variant="warning" size="xs">
+          {formatShipmentExclusionReason(row.exclusionReason ?? "excluded")}
+        </Badge>
+      ),
+  },
+];
+
 function ShipmentRowsEvidence({
   plan,
   scopeChips,
   scopeLabel,
   actions,
-}: {
-  plan: ShipmentRowsPlan;
-  scopeChips: readonly EvidenceScopeChip[];
-  scopeLabel?: string;
-  actions?: ReactNode;
-}) {
+}: EvidenceProps<PlanOf<"shipment_rows">>) {
   const [inclusion, setInclusion] = useState<ShipmentInclusion>("all");
   const [exclusionReason, setExclusionReason] = useState<
     ShipmentExclusionReason | undefined
@@ -1679,325 +1693,159 @@ function ShipmentRowsEvidence({
   const rows = data?.rows ?? [];
   const basisMeta = shipmentBasisDisplay(plan.basis);
 
-  const table = view({
-    itemCount: rows.length,
-    totalCount: data?.filteredTotal ?? null,
-  });
-
   const coverageRatio =
     data && data.totalCohort > 0 ? data.eligibleCount / data.totalCohort : null;
 
   return (
     <>
-      <SidePanelSection title="Active scope">
-        <ActiveScopeChipList chips={scopeChips} scopeLabel={scopeLabel} />
-      </SidePanelSection>
-
-      <SidePanelSection
+      <ScopedSection
         title={`Contributing shipments · ${basisMeta.shortLabel}`}
+        scopeChips={scopeChips}
+        scopeLabel={scopeLabel}
       >
-        <div className="space-y-2.5 px-4 pb-3">
-          {data ? (
-            <div className="grid grid-cols-2 gap-2 rounded-well border border-hairline bg-well/60 px-3 py-2 text-xs">
-              <div>
-                <div className="text-2xs text-muted-foreground">
-                  Delivery cohort coverage
-                </div>
-                <div className="font-mono font-medium text-foreground-strong tabular-nums">
-                  {formatCount(data.eligibleCount)} /{" "}
-                  {formatCount(data.totalCohort)} measured
-                </div>
-                <div className="text-2xs text-muted-foreground tabular-nums">
-                  {coverageRatio !== null
-                    ? `${formatPercent(coverageRatio, { maximumFractionDigits: 1 })} eligible`
-                    : "No delivered packages"}
-                  {data.excludedCount > 0
-                    ? ` · ${formatCount(data.excludedCount)} excluded`
-                    : ""}
-                </div>
-              </div>
-              <div>
-                <div className="text-2xs text-muted-foreground">
-                  {basisMeta.title}
-                </div>
-                <div className="font-mono font-medium text-foreground-strong tabular-nums">
-                  p50 {formatPlotValue(data.p50, plan.unit)} · p90{" "}
-                  {formatPlotValue(data.p90, plan.unit)}
-                </div>
-                {data.legacyTimeBasisCount > 0 ? (
-                  <div className="text-2xs text-muted-foreground tabular-nums">
-                    {formatCount(data.legacyTimeBasisCount)} legacy time basis
-                  </div>
-                ) : null}
-              </div>
-            </div>
-          ) : null}
-
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <Picker
-              mode="segmented"
-              compact
-              label="Shipment inclusion"
-              value={inclusion}
-              onValueChange={(next) => {
-                if (
-                  next === "all" ||
-                  next === "eligible" ||
-                  next === "excluded"
-                ) {
-                  setInclusion(next);
-                  setExclusionReason(undefined);
-                  reset();
-                }
-              }}
-              options={[
-                {
-                  value: "all",
-                  label: data
-                    ? `All (${formatCount(data.totalCohort)})`
-                    : "All",
-                },
-                {
-                  value: "eligible",
-                  label: data
-                    ? `Measured (${formatCount(data.eligibleCount)})`
-                    : "Measured",
-                },
-                {
-                  value: "excluded",
-                  label: data
-                    ? `Excluded (${formatCount(data.excludedCount)})`
-                    : "Excluded",
-                },
-              ]}
-            />
+        {data ? (
+          <div className="grid grid-cols-2 gap-2 rounded-well border border-hairline bg-well/60 px-3 py-2 text-xs">
+            <SummaryFigure
+              label="Delivery cohort coverage"
+              note={`${
+                coverageRatio !== null
+                  ? `${formatPercent(coverageRatio, { maximumFractionDigits: 1 })} eligible`
+                  : "No delivered packages"
+              }${
+                data.excludedCount > 0
+                  ? ` · ${formatCount(data.excludedCount)} excluded`
+                  : ""
+              }`}
+            >
+              {formatCount(data.eligibleCount)} /{" "}
+              {formatCount(data.totalCohort)} measured
+            </SummaryFigure>
+            <SummaryFigure
+              label={basisMeta.title}
+              note={
+                data.legacyTimeBasisCount > 0
+                  ? `${formatCount(data.legacyTimeBasisCount)} legacy time basis`
+                  : null
+              }
+            >
+              p50 {formatPlotValue(data.p50, plan.unit)} · p90{" "}
+              {formatPlotValue(data.p90, plan.unit)}
+            </SummaryFigure>
           </div>
+        ) : null}
 
-          {data && data.exclusions.length > 0 ? (
-            <div className="space-y-1">
-              <div className="text-2xs font-medium text-muted-foreground">
-                Exclusions (click to filter)
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {data.exclusions.map((item) => {
-                  const active = exclusionReason === item.reason;
-                  return (
-                    <button
-                      key={item.reason}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => {
-                        reset();
-                        setExclusionReason((prev) =>
-                          prev === item.reason ? undefined : item.reason,
-                        );
-                        if (!active) setInclusion("excluded");
-                      }}
-                      className={cn(
-                        "inline-flex min-h-6 items-center gap-1 rounded-chip border px-2 text-2xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
-                        active
-                          ? "border-foreground/40 bg-accent font-medium text-foreground-strong"
-                          : "border-hairline bg-well text-muted-foreground hover:text-foreground",
-                      )}
-                    >
-                      <span>{formatShipmentExclusionReason(item.reason)}</span>
-                      <span className="font-mono tabular-nums">
-                        {formatCount(item.count)}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ) : null}
-
-          {query.error ? (
-            <p className="text-xs text-destructive">
-              Could not load contributing shipments:{" "}
-              {query.error instanceof Error
-                ? query.error.message
-                : "Unknown error"}
-            </p>
-          ) : !data ? (
-            <Skeleton className="h-[180px]" />
-          ) : rows.length === 0 ? (
-            <p className="text-xs text-muted-foreground">
-              No shipments match the active timing filter in this window.
-            </p>
-          ) : (
-            <>
-              <div
-                className={cn(
-                  "max-h-[340px] overflow-auto rounded-well border border-hairline bg-card",
-                  query.isPlaceholderData && "opacity-70 transition-opacity",
-                )}
-              >
-                <Table
-                  aria-label="Contributing shipment rows"
-                  onKeyDown={table.onKeyDown}
-                >
-                  <TableHeader className="sticky top-0 z-10 bg-card">
-                    <TableRow className="hover:bg-transparent">
-                      <TableHead className="sticky top-0 left-0 z-20 min-w-[140px] border-r border-hairline bg-card">
-                        Shipment
-                      </TableHead>
-                      <SortableHead
-                        column="date"
-                        label="Delivered"
-                        sort={sort}
-                        onSort={onSort}
-                        className="bg-card"
-                      />
-                      <SortableHead
-                        column="carrier"
-                        label="Carrier"
-                        sort={sort}
-                        onSort={onSort}
-                        className="bg-card"
-                      />
-                      <SortableHead
-                        column="merchant"
-                        label="Merchant"
-                        sort={sort}
-                        onSort={onSort}
-                        className="bg-card"
-                      />
-                      <SortableHead
-                        column="status"
-                        label="Status"
-                        sort={sort}
-                        onSort={onSort}
-                        className="bg-card"
-                      />
-                      <TableHead className="bg-card">
-                        {basisMeta.startColumnLabel}
-                      </TableHead>
-                      <SortableHead
-                        column="elapsed"
-                        label="Elapsed"
-                        sort={sort}
-                        onSort={onSort}
-                        className="bg-card text-right"
-                      />
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {rows.map((row, idx) => {
-                      const isSelected = table.isActive(idx);
-                      return (
-                        <TableRow
-                          key={row.shipmentId}
-                          {...table.recordRow(idx)}
-                        >
-                          <TableCell
-                            className={cn(
-                              "sticky left-0 z-10 max-w-[180px] border-r border-hairline bg-card group-hover/row:bg-muted/60",
-                              isSelected && "bg-[var(--row-selected)]",
-                            )}
-                          >
-                            <EntityRefLink
-                              entity="shipment"
-                              id={row.shipmentId}
-                              name={row.shipmentName}
-                            />
-                          </TableCell>
-                          <TableCell className="font-mono text-xs whitespace-nowrap tabular-nums">
-                            {formatCalendarDay(row.cohortDate, "dateShort")}
-                          </TableCell>
-                          <TableCell className="max-w-[140px] truncate text-xs">
-                            {row.carrierId ? (
-                              <EntityRefLink
-                                entity="vendor"
-                                id={row.carrierId}
-                                name={row.carrierName}
-                              />
-                            ) : (
-                              <span className="text-muted-foreground">
-                                {row.carrierName}
-                              </span>
-                            )}
-                          </TableCell>
-                          <TableCell className="max-w-[150px] truncate text-xs">
-                            {row.merchantCount > 1 ? (
-                              <Badge variant="secondary" size="xs">
-                                Multiple merchants
-                              </Badge>
-                            ) : row.merchantId ? (
-                              <EntityRefLink
-                                entity="vendor"
-                                id={row.merchantId}
-                                name={row.merchantName}
-                              />
-                            ) : row.merchantName ? (
-                              row.merchantName
-                            ) : (
-                              <span className="text-muted-foreground/60">
-                                —
-                              </span>
-                            )}
-                          </TableCell>
-                          <TableCell className="text-xs whitespace-nowrap">
-                            {humanize(row.status.replaceAll("_", " "))}
-                          </TableCell>
-                          <TableCell className="font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums">
-                            {renderShipmentStartCell(row, plan.basis)}
-                          </TableCell>
-                          <TableCell className="text-right text-xs whitespace-nowrap">
-                            {row.eligible && row.elapsed !== null ? (
-                              <span className="inline-flex items-center justify-end gap-1 font-mono text-foreground-strong tabular-nums">
-                                <span>
-                                  {formatPlotValue(row.elapsed, plan.unit)}
-                                </span>
-                                {row.legacyTimeBasis ? (
-                                  <Badge variant="secondary" size="xs">
-                                    Legacy
-                                  </Badge>
-                                ) : null}
-                              </span>
-                            ) : (
-                              <Badge variant="warning" size="xs">
-                                {formatShipmentExclusionReason(
-                                  row.exclusionReason ?? "excluded",
-                                )}
-                              </Badge>
-                            )}
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-              </div>
-
-              <EvidencePaginationBar
-                {...table.pagination}
-                noun={["shipment", "shipments"]}
-              />
-            </>
-          )}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Picker
+            mode="segmented"
+            compact
+            label="Shipment inclusion"
+            value={inclusion}
+            onValueChange={(next) => {
+              if (
+                next === "all" ||
+                next === "eligible" ||
+                next === "excluded"
+              ) {
+                setInclusion(next);
+                setExclusionReason(undefined);
+                reset();
+              }
+            }}
+            options={[
+              {
+                value: "all",
+                label: data ? `All (${formatCount(data.totalCohort)})` : "All",
+              },
+              {
+                value: "eligible",
+                label: data
+                  ? `Measured (${formatCount(data.eligibleCount)})`
+                  : "Measured",
+              },
+              {
+                value: "excluded",
+                label: data
+                  ? `Excluded (${formatCount(data.excludedCount)})`
+                  : "Excluded",
+              },
+            ]}
+          />
         </div>
-      </SidePanelSection>
+
+        {data && data.exclusions.length > 0 ? (
+          <div className="space-y-1">
+            <div className="text-2xs font-medium text-muted-foreground">
+              Exclusions (click to filter)
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {data.exclusions.map((item) => {
+                const active = exclusionReason === item.reason;
+                return (
+                  <button
+                    key={item.reason}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => {
+                      reset();
+                      setExclusionReason((prev) =>
+                        prev === item.reason ? undefined : item.reason,
+                      );
+                      if (!active) setInclusion("excluded");
+                    }}
+                    className={cn(
+                      "inline-flex min-h-6 items-center gap-1 rounded-chip border px-2 text-2xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                      active
+                        ? "border-foreground/40 bg-accent font-medium text-foreground-strong"
+                        : "border-hairline bg-well text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    <span>{formatShipmentExclusionReason(item.reason)}</span>
+                    <span className="font-mono tabular-nums">
+                      {formatCount(item.count)}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
+
+        <EvidenceTable
+          failure={
+            query.error &&
+            `Could not load contributing shipments: ${errorText(query.error)}`
+          }
+          loading={!data}
+          empty="No shipments match the active timing filter in this window."
+          view={view({
+            itemCount: rows.length,
+            totalCount: data?.filteredTotal ?? null,
+          })}
+          noun={["shipment", "shipments"]}
+          records={{
+            label: "Contributing shipment rows",
+            stale: query.isPlaceholderData,
+            sort,
+            onSort,
+          }}
+          rows={rows}
+          rowKey={(row) => row.shipmentId}
+          columns={shipmentColumns(plan, basisMeta.startColumnLabel)}
+        />
+      </ScopedSection>
 
       <div className="space-y-2 border-t border-border px-4 py-3">
         <p className="text-xs text-muted-foreground">
           {plan.listUnavailableReason}
         </p>
-        {actions ? <div className="flex flex-wrap gap-2">{actions}</div> : null}
+        <ActionRow>{actions}</ActionRow>
       </div>
     </>
   );
 }
 
-/** Lazily loads entity metadata only when a safe generic list/pivot link can be offered. */
-function DrillActionLinks({
-  drill,
-  range,
-  actions,
-}: {
-  drill: PlotDrillTarget;
-  range: PlotDrillRange;
-  actions?: ReactNode;
-}) {
+/** Offers the generic list and pivot links once the entity's metadata has loaded. */
+function useDrillLinks(drill: PlotDrillTarget, range: PlotDrillRange) {
   const queryClient = useQueryClient();
   const metadata = useQuery(entityMetadataQueryOptions(drill.entity));
 
@@ -2018,32 +1866,59 @@ function DrillActionLinks({
     }
   }, [drill, metadata.data, queryClient, range]);
 
+  return { queryClient, metadata, links };
+}
+
+function DrillLink({
+  to,
+  variant,
+  children,
+}: {
+  to: string | null | undefined;
+  variant: "outline" | "ghost";
+  children: ReactNode;
+}) {
+  return to ? (
+    <Link
+      to={to}
+      className={cn(buttonVariants({ size: "sm", variant }), "gap-1.5")}
+    >
+      {children}
+      <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
+    </Link>
+  ) : null;
+}
+
+function DrillLinks({
+  links,
+}: {
+  links: ReturnType<typeof useDrillLinks>["links"];
+}) {
+  return (
+    <>
+      <DrillLink to={links?.list} variant="outline">
+        Open matching list
+      </DrillLink>
+      <DrillLink to={links?.pivot} variant="ghost">
+        Open as Pivot
+      </DrillLink>
+    </>
+  );
+}
+
+function DrillActionLinks({
+  drill,
+  range,
+  actions,
+}: {
+  drill: PlotDrillTarget;
+  range: PlotDrillRange;
+  actions?: ReactNode;
+}) {
+  const { links } = useDrillLinks(drill, range);
   return (
     <div className="flex flex-wrap gap-2">
-      {links?.list ? (
-        <Link
-          to={links.list}
-          className={cn(
-            buttonVariants({ size: "sm", variant: "outline" }),
-            "gap-1.5",
-          )}
-        >
-          Open matching list
-          <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
-        </Link>
-      ) : null}
-      {links?.pivot ? (
-        <Link
-          to={links.pivot}
-          className={cn(
-            buttonVariants({ size: "sm", variant: "ghost" }),
-            "gap-1.5",
-          )}
-        >
-          Open as Pivot
-          <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
-        </Link>
-      ) : null}
+      <DrillLinks links={links} />
       {links?.error ? (
         <p className="w-full text-xs text-muted-foreground">
           Generic list unavailable for this slice: {links.error}
@@ -2066,25 +1941,7 @@ function PlotDrillEvidence({
   countNoun: readonly [string, string];
   actions?: ReactNode;
 }) {
-  const queryClient = useQueryClient();
-  const metadata = useQuery(entityMetadataQueryOptions(drill.entity));
-
-  const links = useMemo(() => {
-    if (!metadata.data) return null;
-    try {
-      return {
-        list: buildDrillListLink(queryClient, drill, range),
-        pivot: buildDrillPivotLink(queryClient, drill, range),
-        error: null,
-      };
-    } catch (error) {
-      return {
-        list: null,
-        pivot: null,
-        error: error instanceof Error ? error.message : String(error),
-      };
-    }
-  }, [drill, metadata.data, queryClient, range]);
+  const { queryClient, metadata, links } = useDrillLinks(drill, range);
 
   return (
     <>
@@ -2103,10 +1960,7 @@ function PlotDrillEvidence({
       <SidePanelSection title="Matching records">
         {metadata.error ? (
           <p className="px-4 pb-3 text-xs text-destructive">
-            Could not load list details:{" "}
-            {metadata.error instanceof Error
-              ? metadata.error.message
-              : "Unknown error"}
+            Could not load list details: {errorText(metadata.error)}
           </p>
         ) : !metadata.data ? (
           <Skeleton className="mx-4 mb-3 h-[160px]" />
@@ -2126,39 +1980,11 @@ function PlotDrillEvidence({
       </SidePanelSection>
 
       <div className="flex flex-wrap gap-2 border-t border-border px-4 py-3">
-        {links?.list ? (
-          <Link
-            to={links.list}
-            className={cn(
-              buttonVariants({ size: "sm", variant: "outline" }),
-              "gap-1.5",
-            )}
-          >
-            Open matching list
-            <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
-          </Link>
-        ) : null}
-        {links?.pivot ? (
-          <Link
-            to={links.pivot}
-            className={cn(
-              buttonVariants({ size: "sm", variant: "ghost" }),
-              "gap-1.5",
-            )}
-          >
-            Open as Pivot
-            <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
-          </Link>
-        ) : null}
+        <DrillLinks links={links} />
         {actions}
       </div>
     </>
   );
-}
-
-interface EvidenceSort {
-  orderBy: string;
-  direction: "asc" | "desc";
 }
 
 function DrillRecordTable({
@@ -2173,7 +1999,7 @@ function DrillRecordTable({
   countNoun: readonly [string, string];
 }) {
   const queryClient = useQueryClient();
-  const [sort, setSort] = useState<EvidenceSort | null>(null);
+  const [sort, setSort] = useState<SortState<string> | null>(null);
 
   // Reset pagination and sort when the inspected slice changes.
   const sliceKey = useMemo(
@@ -2219,7 +2045,9 @@ function DrillRecordTable({
         pageIndex,
         pageSize: EVIDENCE_PAGE_SIZE,
       },
-      ...(sort ? { sort: [sort] } : {}),
+      ...(sort
+        ? { sort: [{ orderBy: sort.key, direction: sort.direction }] }
+        : {}),
     };
   }, [drill, entity, pageIndex, queryClient, range, sort]);
 
@@ -2231,18 +2059,13 @@ function DrillRecordTable({
   const items = (query.data?.items ?? []) as ReadonlyArray<
     Record<string, unknown> & { id: string; name?: string | null }
   >;
-  const table = view({
-    itemCount: items.length,
-    totalCount: query.data?.meta.totalCount ?? null,
-  });
-
-  const toggleColumnSort = (orderBy: string) => {
+  const toggleColumnSort = (key: string) => {
     reset();
     setSort((prev) =>
-      prev?.orderBy !== orderBy
-        ? { orderBy, direction: "desc" }
+      prev?.key !== key
+        ? { key, direction: "desc" }
         : prev.direction === "desc"
-          ? { orderBy, direction: "asc" }
+          ? { key, direction: "asc" }
           : null,
     );
   };
@@ -2250,8 +2073,7 @@ function DrillRecordTable({
   if (query.error) {
     return (
       <p className="px-4 pb-3 text-xs text-destructive">
-        Could not load matching records:{" "}
-        {query.error instanceof Error ? query.error.message : "Unknown error"}
+        Could not load matching records: {errorText(query.error)}
       </p>
     );
   }
@@ -2268,93 +2090,48 @@ function DrillRecordTable({
 
   return (
     <div className="space-y-2 px-4 pb-3">
-      <div
-        className={cn(
-          "max-h-[340px] overflow-auto rounded-well border border-hairline bg-card",
-          query.isPlaceholderData && "opacity-70 transition-opacity",
-        )}
-      >
-        <Table aria-label="Matching records" onKeyDown={table.onKeyDown}>
-          <TableHeader className="sticky top-0 z-10 bg-card">
-            <TableRow className="hover:bg-transparent">
-              <TableHead className="sticky top-0 left-0 z-20 min-w-[140px] border-r border-hairline bg-card">
-                Record
-              </TableHead>
-              {columns.map((field) => {
-                const sortKey = field.display.columnId ?? field.key;
-                const canSort = sortableFields.has(sortKey);
-                const right = isRightAlignedEvidenceField(field);
-                return canSort ? (
-                  <SortableHead
-                    key={field.key}
-                    column={sortKey}
-                    label={field.label}
-                    sort={
-                      sort && { key: sort.orderBy, direction: sort.direction }
-                    }
-                    onSort={toggleColumnSort}
-                    className={cn("bg-card", right && "text-right")}
-                  />
-                ) : (
-                  <TableHead
-                    key={field.key}
-                    className={cn("bg-card", right && "text-right")}
-                  >
-                    {field.label}
-                  </TableHead>
-                );
-              })}
-            </TableRow>
-          </TableHeader>
-
-          <TableBody>
-            {items.map((row, idx) => {
-              const isSelected = table.isActive(idx);
-              return (
-                <TableRow key={row.id} {...table.recordRow(idx)}>
-                  <TableCell
-                    className={cn(
-                      "sticky left-0 z-10 max-w-[180px] border-r border-hairline bg-card group-hover/row:bg-muted/60",
-                      isSelected && "bg-[var(--row-selected)]",
-                    )}
-                  >
-                    <EntityRefLink
-                      entity={entity}
-                      id={row.id}
-                      name={row.name}
-                    />
-                  </TableCell>
-                  {columns.map((field) => {
-                    const right = isRightAlignedEvidenceField(field);
-                    const rendered = renderCompactFieldValue(
-                      queryClient,
-                      entity,
-                      row,
-                      field,
-                      { singleLine: true },
-                    );
-                    return (
-                      <TableCell
-                        key={field.key}
-                        className={cn(
-                          "max-w-[160px] truncate text-xs",
-                          right && "text-right font-mono tabular-nums",
-                        )}
-                      >
-                        {rendered ?? (
-                          <span className="text-muted-foreground/60">—</span>
-                        )}
-                      </TableCell>
-                    );
-                  })}
-                </TableRow>
-              );
-            })}
-          </TableBody>
-        </Table>
-      </div>
-
-      <EvidencePaginationBar {...table.pagination} noun={countNoun} />
+      <EvidenceTable
+        view={view({
+          itemCount: items.length,
+          totalCount: query.data.meta.totalCount ?? null,
+        })}
+        noun={countNoun}
+        records={{
+          label: "Matching records",
+          stale: query.isPlaceholderData,
+          sort,
+          onSort: toggleColumnSort,
+        }}
+        rows={items}
+        rowKey={(row) => row.id}
+        columns={[
+          {
+            label: "Record",
+            headClassName: "min-w-[140px]",
+            cell: (row) => (
+              <EntityRefLink entity={entity} id={row.id} name={row.name} />
+            ),
+          },
+          ...columns.map((field): EvidenceColumn<(typeof items)[number]> => {
+            const sortKey = field.display.columnId ?? field.key;
+            const right = isRightAlignedEvidenceField(field);
+            return {
+              key: field.key,
+              label: field.label,
+              sortBy: sortableFields.has(sortKey) ? sortKey : undefined,
+              right,
+              className: cn(
+                "max-w-[160px] truncate text-xs",
+                right && "font-mono tabular-nums",
+              ),
+              cell: (row) =>
+                renderCompactFieldValue(queryClient, entity, row, field, {
+                  singleLine: true,
+                }) ?? <Dash />,
+            };
+          }),
+        ]}
+      />
     </div>
   );
 }
@@ -2405,19 +2182,16 @@ function DrillFilterChips({
           ? filter.value
           : [filter.value];
         return (
-          <li
+          <ScopeChip
             key={filter.id}
-            className="inline-flex min-h-6 items-center gap-1 rounded-chip border border-hairline bg-well px-1.5 text-xs"
+            label={(spec?.label ?? humanize(filter.id)).replace(/\s+Id$/i, "")}
           >
-            <span className="text-muted-foreground">
-              {(spec?.label ?? humanize(filter.id)).replace(/\s+Id$/i, "")}
-            </span>
             {values.map((value) => (
               <span key={value} className="text-foreground-strong">
                 {describeFilterValue(spec, value)}
               </span>
             ))}
-          </li>
+          </ScopeChip>
         );
       })}
     </ul>

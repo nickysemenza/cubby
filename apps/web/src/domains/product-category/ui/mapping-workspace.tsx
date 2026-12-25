@@ -16,7 +16,7 @@ import { formatCurrency } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -101,12 +101,7 @@ export function ProductCategoryConnections({ id }: { id: CategoryRow["id"] }) {
         title="Where this branch's money lands"
         caption="All history, including planned. Actual allocations can differ from the configured mapping."
       >
-        {analysis.error && (
-          <ErrorDisplay
-            error={analysis.error}
-            onRetry={() => void analysis.refetch()}
-          />
-        )}
+        {analysis.error && <QueryError query={analysis} />}
         {analysis.isPending && (
           <Description>Loading spending allocations…</Description>
         )}
@@ -119,16 +114,12 @@ export function ProductCategoryConnections({ id }: { id: CategoryRow["id"] }) {
           <StaticTable
             rows={data.rows}
             rowKey={(row) => row.key}
-            columns={[
-              {
-                id: "category",
-                header: "Spending category",
-                cell: (row) => (
-                  <Button variant="ghost" onClick={() => setDestination(row)}>
-                    {row.label}
-                  </Button>
-                ),
-              },
+            columns={(col) => [
+              col.text("Spending category", (row) => (
+                <Button variant="ghost" onClick={() => setDestination(row)}>
+                  {row.label}
+                </Button>
+              )),
               {
                 id: "net",
                 header: "Net",
@@ -167,12 +158,7 @@ export function ProductCategoryConnections({ id }: { id: CategoryRow["id"] }) {
         filters do not narrow the changes being reviewed.
       </Description>
       <Section title="Review mapping or parent change" headingAs="h3">
-        {record.error && (
-          <ErrorDisplay
-            error={record.error}
-            onRetry={() => void record.refetch()}
-          />
-        )}
+        {record.error && <QueryError query={record} />}
         {record.data && <ProductCategoryClassification record={record.data} />}
       </Section>
     </Stack>
@@ -200,12 +186,7 @@ export function ContributingCategories({
       title={`Contributing branches · ${bucket.label}`}
       caption="All product branches for this spending category, including entries without product detail."
     >
-      {query.error && (
-        <ErrorDisplay
-          error={query.error}
-          onRetry={() => void query.refetch()}
-        />
-      )}
+      {query.error && <QueryError query={query} />}
       {query.isPending && (
         <Description>Loading contributing branches…</Description>
       )}
@@ -229,20 +210,16 @@ export function ContributingCategories({
         <StaticTable
           rows={data.rows}
           rowKey={(row) => row.key}
-          columns={[
-            {
-              id: "productCategory",
-              header: "Product category",
-              cell: (row) => (
-                <RecordBucketLabel
-                  entity="productCategory"
-                  id={row.key}
-                  emoji={row.emoji}
-                >
-                  {row.label}
-                </RecordBucketLabel>
-              ),
-            },
+          columns={(col) => [
+            col.text("Product category", (row) => (
+              <RecordBucketLabel
+                entity="productCategory"
+                id={row.key}
+                emoji={row.emoji}
+              >
+                {row.label}
+              </RecordBucketLabel>
+            )),
             {
               id: "net",
               header: "Net",

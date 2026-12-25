@@ -58,7 +58,7 @@ import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
@@ -823,11 +823,7 @@ export function NutritionTrend({
       </AnalyticsToolbar>
 
       {overviewQuery.isError ? (
-        <ErrorDisplay
-          title="nutrition trend"
-          error={overviewQuery.error}
-          onRetry={() => void overviewQuery.refetch()}
-        />
+        <QueryError query={overviewQuery} title="nutrition trend" />
       ) : !overviewQuery.data ? (
         <output className="block py-6 text-sm text-muted-foreground">
           {overviewQuery.isPaused

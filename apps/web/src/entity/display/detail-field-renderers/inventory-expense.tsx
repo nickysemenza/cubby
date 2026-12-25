@@ -20,7 +20,7 @@ import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
 import { ExpenseIcon } from "~/ui/icons/expense.gen";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -104,11 +104,7 @@ export function InventoryExpenseActions({
         </div>
       ) : null}
       {context.error ? (
-        <ErrorDisplay
-          error={context.error}
-          title="ownership evidence"
-          onRetry={() => void context.refetch()}
-        />
+        <QueryError query={context} title="ownership evidence" />
       ) : null}
     </div>
   );
@@ -153,11 +149,7 @@ export function InventoryRecordExpenseAction({
         >
           {context.isError ? (
             <Stack gap="sm">
-              <ErrorDisplay
-                error={context.error}
-                title="ownership evidence"
-                onRetry={() => void context.refetch()}
-              />
+              <QueryError query={context} title="ownership evidence" />
               <Button
                 type="button"
                 size="sm"

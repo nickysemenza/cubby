@@ -162,7 +162,7 @@ function UsageTable({ rows }: { rows: IngredientUsageRow[] }) {
       rowKey={(row) => row.ingredientId}
       containerClassName="border border-[var(--border)]"
       className="min-w-[26rem] table-auto"
-      columns={[
+      columns={(col) => [
         {
           id: "ingredient",
           header: "Ingredient",
@@ -175,20 +175,14 @@ function UsageTable({ rows }: { rows: IngredientUsageRow[] }) {
             />
           ),
         },
-        {
-          id: "recipes",
-          header: "Recipes",
+        col.text("Recipes", (row) => row.recipeCount, {
           headClassName: "text-right",
           cellClassName: "text-right tabular-nums",
-          cell: (row) => row.recipeCount,
-        },
-        {
-          id: "share",
-          header: "% of recipes",
+        }),
+        col.text("% of recipes", (row) => `${row.sharePercent}%`, {
           headClassName: "text-right",
           cellClassName: "text-right text-muted-foreground tabular-nums",
-          cell: (row) => `${row.sharePercent}%`,
-        },
+        }),
       ]}
     />
   );

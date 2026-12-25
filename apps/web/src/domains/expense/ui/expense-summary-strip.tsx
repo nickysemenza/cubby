@@ -13,12 +13,10 @@ export function ExpenseSummaryStrip({
   summary,
   basis = "ledger",
   loading = false,
-  className,
 }: {
   summary?: ExpenseSummary;
   basis?: "ledger" | "allocation" | "project";
   loading?: boolean;
-  className?: string;
 }) {
   const label = (value: string) =>
     basis === "allocation" ? `Allocated ${value.toLowerCase()}` : value;
@@ -52,7 +50,6 @@ export function ExpenseSummaryStrip({
               money: isMoney && summary !== undefined,
             }))
       }
-      className={className}
     />
   );
 }

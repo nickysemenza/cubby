@@ -36,7 +36,7 @@ import { RecordsIcon } from "~/ui/icons/records.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { PayloadBlock } from "~/ui/primitives/code-block";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { FloatingInspectorLayout } from "~/ui/surfaces/floating-inspector";
@@ -716,11 +716,7 @@ function DecisionsTable({
   return (
     <>
       {coverage.isError ? (
-        <ErrorDisplay
-          title="field coverage"
-          error={coverage.error}
-          onRetry={() => void coverage.refetch()}
-        />
+        <QueryError query={coverage} title="field coverage" />
       ) : coverage.isPending ? (
         <output>Loading field coverage…</output>
       ) : null}

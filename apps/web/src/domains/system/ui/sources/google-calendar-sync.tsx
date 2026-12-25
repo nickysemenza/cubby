@@ -113,7 +113,7 @@ export function GoogleCalendarSyncPanel({ timeline }: { timeline: Timeline }) {
           aria-label="Recent Google Calendar syncs"
           className="min-w-3xl"
           emptyMessage="No Google Calendar sync has finished yet."
-          columns={[
+          columns={(col) => [
             {
               id: "created",
               header: "Completed",
@@ -125,55 +125,34 @@ export function GoogleCalendarSyncPanel({ timeline }: { timeline: Timeline }) {
                 </span>
               ),
             },
-            {
-              id: "calendar",
-              header: "Calendar",
-              cell: (row) =>
+            col.text(
+              "Calendar",
+              (row) =>
                 row.sourceName ?? (
                   <span className="text-muted-foreground">Removed</span>
                 ),
-            },
-            {
-              id: "member",
-              header: "Member",
-              cell: (row) =>
-                row.ledgerPartyId ? (
-                  <EntityRefLink entity="ledgerParty" id={row.ledgerPartyId} />
-                ) : (
-                  <span className="text-muted-foreground">Shared</span>
-                ),
-            },
-            {
-              id: "trigger",
-              header: "Trigger",
-              cell: (row) => TRIGGER_LABEL[row.trigger],
-            },
-            {
-              id: "upserted",
-              header: "Upserted",
+            ),
+            col.text("Member", (row) =>
+              row.ledgerPartyId ? (
+                <EntityRefLink entity="ledgerParty" id={row.ledgerPartyId} />
+              ) : (
+                <span className="text-muted-foreground">Shared</span>
+              ),
+            ),
+            col.text("Trigger", (row) => TRIGGER_LABEL[row.trigger]),
+            col.text("Upserted", (row) => formatCount(row.eventsUpserted), {
               headClassName: "text-right",
               cellClassName: NUM,
-              cell: (row) => formatCount(row.eventsUpserted),
-            },
-            {
-              id: "deleted",
-              header: "Deleted",
+            }),
+            col.text("Deleted", (row) => formatCount(row.eventsDeleted), {
               headClassName: "text-right",
               cellClassName: NUM,
-              cell: (row) => formatCount(row.eventsDeleted),
-            },
-            {
-              id: "duration",
-              header: "Duration",
+            }),
+            col.text("Duration", (row) => formatDuration(row.durationMs), {
               headClassName: "text-right",
               cellClassName: NUM,
-              cell: (row) => formatDuration(row.durationMs),
-            },
-            {
-              id: "status",
-              header: "Status",
-              cell: (row) => <ReceiptStatus row={row} />,
-            },
+            }),
+            col.text("Status", (row) => <ReceiptStatus row={row} />),
           ]}
         />
       </Stack>

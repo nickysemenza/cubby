@@ -10,7 +10,7 @@ import { Picker } from "~/ui/forms/picker";
 import { ImageIcon } from "~/ui/icons/image.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Panel } from "~/ui/surfaces/panel";
 
 interface ImageDetailProps {
@@ -141,11 +141,7 @@ function DocumentPreview({ image }: ImageDetailProps) {
       </Button>
       {expanded &&
         (text.isError ? (
-          <ErrorDisplay
-            title="document text"
-            error={text.error}
-            onRetry={() => void text.refetch()}
-          />
+          <QueryError query={text} title="document text" />
         ) : text.data ? (
           <pre className="max-h-96 overflow-auto text-sm whitespace-pre-wrap">
             {text.data.markdown}

@@ -15,7 +15,7 @@ import { entityReport } from "~/integrations/tanstack-query/generated/domains/en
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { DenseCellContext } from "~/ui/data-ink/stacked-value";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { Section } from "~/ui/surfaces/section";
 
@@ -126,12 +126,7 @@ function TodayAttentionContent() {
       }
     >
       {briefing.isError ? (
-        <ErrorDisplay
-          error={briefing.error}
-          title="the next tasks"
-          onRetry={() => void briefing.refetch()}
-          className="mt-2"
-        />
+        <QueryError query={briefing} title="the next tasks" className="mt-2" />
       ) : rows === undefined ? (
         <HomeRowsLoading label="Loading next tasks" />
       ) : rows.length === 0 ? (

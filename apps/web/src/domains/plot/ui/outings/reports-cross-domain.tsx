@@ -7,7 +7,6 @@ import type {
 import type { EChartsCoreOption } from "echarts/core";
 import { useCallback, useMemo, useState } from "react";
 
-import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { useChartTokens } from "~/lib/chart-theme";
 import { formatCalendarDay } from "~/lib/date-format";
 import {
@@ -16,78 +15,46 @@ import {
   formatDecimal,
   formatPercent,
 } from "~/lib/number-format";
-import {
-  ChartCard,
-  ChartInlineLegend,
-  type ChartRowsDatum,
-} from "~/ui/data-ink/chart-card";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
-import { EChart } from "~/ui/data-ink/echarts";
 import { Picker } from "~/ui/forms/picker";
-import { Badge } from "~/ui/primitives/badge";
 import { Panel } from "~/ui/surfaces/panel";
 
+import { OutingStatStrip } from "./how-calculated-disclosure";
 import {
-  HowCalculatedDisclosure,
-  OutingStatStrip,
-} from "./how-calculated-disclosure";
+  countStat,
+  decimalOrDash,
+  formatMonth,
+  paletteColor,
+  RecordRef,
+  ReportChart,
+  reportChartStyle,
+  ReportList,
+  stackedBar,
+  Tag,
+} from "./report-kit";
 
 // ─── 7. Taste over time ─────────────────────────────────────────────────────
 
 export function TasteOverTimeView({ report }: { report: TasteOverTimeReport }) {
   const tokens = useChartTokens();
+  const { byAttendanceYear, votingActivity } = report;
 
   const boxplotOption = useMemo<EChartsCoreOption>(() => {
-    const years = report.byAttendanceYear.map((b) => b.label);
-    const boxData = report.byAttendanceYear.map((b) =>
-      b.min !== null &&
-      b.p25 !== null &&
-      b.median !== null &&
-      b.p75 !== null &&
-      b.max !== null
-        ? [b.min, b.p25, b.median, b.p75, b.max]
-        : null,
-    );
+    const style = reportChartStyle(tokens);
     return {
       animation: false,
       grid: { top: 16, right: 16, bottom: 28, left: 42 },
-      tooltip: {
-        trigger: "item",
-        backgroundColor: tokens.card,
-        borderColor: tokens.border,
-        textStyle: {
-          color: tokens.foreground,
-          fontFamily: tokens.fontSans,
-          fontSize: 12,
-        },
-      },
-      xAxis: {
-        type: "category",
-        data: years,
-        axisLine: { lineStyle: { color: tokens.border } },
-        axisLabel: {
-          color: tokens.mutedForeground,
-          fontFamily: tokens.fontMono,
-          fontSize: 11,
-        },
-      },
-      yAxis: {
-        type: "value",
-        min: 1,
-        max: 10,
-        interval: 3,
-        splitLine: { lineStyle: { color: tokens.border, type: "dashed" } },
-        axisLabel: {
-          color: tokens.mutedForeground,
-          fontFamily: tokens.fontMono,
-          fontSize: 11,
-        },
-      },
+      tooltip: style.tooltip("item"),
+      xAxis: style.categoryAxis(byAttendanceYear.map((b) => b.label)),
+      yAxis: style.valueAxis({ min: 1, max: 10, interval: 3 }),
       series: [
         {
           name: "Retrospective rating distribution",
           type: "boxplot",
-          data: boxData,
+          data: byAttendanceYear.map((b) => {
+            const box = [b.min, b.p25, b.median, b.p75, b.max];
+            return box.includes(null) ? null : box;
+          }),
           itemStyle: {
             color: tokens.card,
             borderColor: tokens.palette[0],
@@ -96,237 +63,153 @@ export function TasteOverTimeView({ report }: { report: TasteOverTimeReport }) {
         },
       ],
     };
-  }, [report.byAttendanceYear, tokens]);
+  }, [byAttendanceYear, tokens]);
 
   const votingOption = useMemo<EChartsCoreOption>(() => {
-    const periods = report.votingActivity.map((v) => v.period);
+    const style = reportChartStyle(tokens);
     return {
       animation: false,
       grid: { top: 16, right: 16, bottom: 28, left: 42 },
-      tooltip: {
-        trigger: "axis",
-        axisPointer: { type: "shadow" },
-        backgroundColor: tokens.card,
-        borderColor: tokens.border,
-        textStyle: {
-          color: tokens.foreground,
-          fontFamily: tokens.fontSans,
-          fontSize: 12,
-        },
-      },
-      xAxis: {
-        type: "category",
-        data: periods,
-        axisLine: { lineStyle: { color: tokens.border } },
-        axisLabel: {
-          color: tokens.mutedForeground,
-          fontFamily: tokens.fontMono,
-          fontSize: 11,
-          formatter: (value: string) =>
-            /^\d{4}-\d{2}$/.test(value)
-              ? formatCalendarDay(`${value}-01`, "monthYearCompact")
-              : value,
-        },
-      },
-      yAxis: {
-        type: "value",
-        minInterval: 1,
-        splitLine: { lineStyle: { color: tokens.border, type: "dashed" } },
-        axisLabel: {
-          color: tokens.mutedForeground,
-          fontFamily: tokens.fontMono,
-          fontSize: 11,
-        },
-      },
+      tooltip: style.tooltip("axis"),
+      xAxis: style.categoryAxis(
+        votingActivity.map((v) => v.period),
+        { label: { formatter: formatMonth } },
+      ),
+      yAxis: style.valueAxis({ minInterval: 1 }),
       series: [
-        {
-          name: "Decisive",
-          type: "bar",
-          stack: "votes",
-          data: report.votingActivity.map((v) => v.decisiveCount),
-          itemStyle: { color: tokens.palette[0] },
-        },
-        {
-          name: "Draws",
-          type: "bar",
-          stack: "votes",
-          data: report.votingActivity.map((v) => v.drawCount),
-          itemStyle: { color: tokens.palette[1] },
-        },
-        {
-          name: "Skips",
-          type: "bar",
-          stack: "votes",
-          data: report.votingActivity.map((v) => v.skipCount),
-          itemStyle: { color: tokens.neutral },
-        },
+        stackedBar(
+          "votes",
+          "Decisive",
+          votingActivity.map((v) => v.decisiveCount),
+          tokens.palette[0],
+        ),
+        stackedBar(
+          "votes",
+          "Draws",
+          votingActivity.map((v) => v.drawCount),
+          tokens.palette[1],
+        ),
+        stackedBar(
+          "votes",
+          "Skips",
+          votingActivity.map((v) => v.skipCount),
+          tokens.neutral,
+        ),
       ],
     };
-  }, [report.votingActivity, tokens]);
-
-  const yearRows: ChartRowsDatum[] = useMemo(
-    () =>
-      report.byAttendanceYear.map((b) => ({
-        key: b.key,
-        label: b.label,
-        value: b.median,
-        formatValue: (v) =>
-          v !== null ? `Median ${formatDecimal(v, 1)}/10` : "No ratings",
-        detail: `n=${formatCount(b.count)} · IQR ${b.p25 !== null ? formatDecimal(b.p25, 1) : "—"}–${b.p75 !== null ? formatDecimal(b.p75, 1) : "—"} · Retrospective`,
-        color: tokens.palette[0],
-      })),
-    [report.byAttendanceYear, tokens.palette],
-  );
-
-  const voteRows: ChartRowsDatum[] = useMemo(
-    () =>
-      report.votingActivity.map((v) => ({
-        key: v.period,
-        label: v.period,
-        value: v.comparisonsCount,
-        detail: `${formatCount(v.decisiveCount)} decisive · ${formatCount(v.drawCount)} draws · ${formatCount(v.skipCount)} skips`,
-        color: tokens.palette[0],
-      })),
-    [report.votingActivity, tokens.palette],
-  );
+  }, [votingActivity, tokens]);
 
   return (
     <div className="space-y-4">
       <Panel tone="muted" flush className="p-3 text-xs text-muted-foreground">
-        <Badge variant="warning" size="xs" className="mr-2">
+        <Tag variant="warning" className="mr-2">
           Retrospective
-        </Badge>
+        </Tag>
         {report.retrospectiveNotice}
       </Panel>
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <ChartCard
+        <ReportChart
           title="Ratings by attendance year (retrospective)"
           meta="Min, quartiles (p25/median/p75), and max of 1–10 set ratings by the year the show occurred."
-          rows={yearRows}
+          rows={byAttendanceYear.map((b) => ({
+            key: b.key,
+            label: b.label,
+            value: b.median,
+            formatValue: (v) =>
+              v !== null ? `Median ${formatDecimal(v, 1)}/10` : "No ratings",
+            detail: `n=${formatCount(b.count)} · IQR ${decimalOrDash(b.p25)}–${decimalOrDash(b.p75)} · Retrospective`,
+            color: tokens.palette[0],
+          }))}
           rowsLabel="Rating distribution by attendance year"
           total={null}
-          legend={
-            <ChartInlineLegend
-              items={[
-                {
-                  key: "iqr",
-                  label: "IQR (p25–p75) & median",
-                  color: tokens.palette[0] ?? "var(--chart-1)",
-                },
-                {
-                  key: "whisker",
-                  label: "Whiskers (min–max)",
-                  color: "var(--muted-foreground)",
-                },
-              ]}
-            />
+          legend={[
+            {
+              key: "iqr",
+              label: "IQR (p25–p75) & median",
+              color: paletteColor(tokens, 0),
+            },
+            {
+              key: "whisker",
+              label: "Whiskers (min–max)",
+              color: "var(--muted-foreground)",
+            },
+          ]}
+          howCalculated={report.howCalculated}
+          empty={
+            byAttendanceYear.length === 0 &&
+            "No rated sets recorded in this window."
           }
-          footer={<HowCalculatedDisclosure info={report.howCalculated} />}
-        >
-          {report.byAttendanceYear.length === 0 ? (
-            <p className="py-8 text-center text-sm text-muted-foreground">
-              No rated sets recorded in this window.
-            </p>
-          ) : (
-            <div className="h-[240px] w-full">
-              <EChart
-                option={boxplotOption}
-                ariaLabel="Boxplot of set ratings grouped by attendance year"
-              />
-            </div>
-          )}
-        </ChartCard>
+          height="h-[240px]"
+          option={boxplotOption}
+          ariaLabel="Boxplot of set ratings grouped by attendance year"
+        />
 
-        <ChartCard
+        <ReportChart
           title="Pairwise voting activity over time"
           meta="When ranking comparisons were actually recorded (separate from show attendance dates)."
-          rows={voteRows}
+          rows={votingActivity.map((v) => ({
+            key: v.period,
+            label: v.period,
+            value: v.comparisonsCount,
+            detail: `${formatCount(v.decisiveCount)} decisive · ${formatCount(v.drawCount)} draws · ${formatCount(v.skipCount)} skips`,
+            color: tokens.palette[0],
+          }))}
           rowsLabel="Pairwise comparisons by month recorded"
           formatValue={(v) => `${formatCount(v)} votes`}
-          legend={
-            <ChartInlineLegend
-              items={[
-                {
-                  key: "decisive",
-                  label: "Decisive",
-                  color: tokens.palette[0] ?? "var(--chart-1)",
-                },
-                {
-                  key: "draws",
-                  label: "Draws",
-                  color: tokens.palette[1] ?? "var(--chart-2)",
-                },
-                {
-                  key: "skips",
-                  label: "Skips",
-                  color: tokens.neutral,
-                },
-              ]}
-            />
+          legend={[
+            {
+              key: "decisive",
+              label: "Decisive",
+              color: paletteColor(tokens, 0),
+            },
+            { key: "draws", label: "Draws", color: paletteColor(tokens, 1) },
+            { key: "skips", label: "Skips", color: tokens.neutral },
+          ]}
+          empty={
+            votingActivity.length === 0 &&
+            "No active pairwise comparisons recorded in this window."
           }
-        >
-          {report.votingActivity.length === 0 ? (
-            <p className="py-8 text-center text-sm text-muted-foreground">
-              No active pairwise comparisons recorded in this window.
-            </p>
-          ) : (
-            <div className="h-[240px] w-full">
-              <EChart
-                option={votingOption}
-                ariaLabel="Monthly pairwise comparison voting activity"
-              />
-            </div>
-          )}
-        </ChartCard>
+          height="h-[240px]"
+          option={votingOption}
+          ariaLabel="Monthly pairwise comparison voting activity"
+        />
       </div>
 
-      <Panel tone="default" flush className="p-3.5">
-        <h3 className="text-sm font-semibold text-foreground-strong">
-          Distribution by set type (retrospective)
-        </h3>
-        {report.bySetType.length === 0 ? (
-          <p className="mt-2 text-xs text-muted-foreground">
-            No rated sets in this period.
-          </p>
-        ) : (
-          <ul className="mt-2.5 divide-y divide-border">
-            {report.bySetType.map((bucket) => (
-              <li
-                key={bucket.key}
-                className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs"
-              >
-                <span className="font-medium text-foreground-strong">
-                  {bucket.label}
-                </span>
-                <span className="font-mono text-muted-foreground tabular-nums">
-                  n={formatCount(bucket.count)} · median{" "}
-                  {bucket.median !== null
-                    ? formatDecimal(bucket.median, 1)
-                    : "—"}{" "}
-                  · mean{" "}
-                  {bucket.mean !== null ? formatDecimal(bucket.mean, 1) : "—"} ·
-                  range{" "}
-                  {bucket.min !== null ? formatDecimal(bucket.min, 1) : "—"}–
-                  {bucket.max !== null ? formatDecimal(bucket.max, 1) : "—"}
-                </span>
-              </li>
-            ))}
-          </ul>
+      <ReportList
+        title="Distribution by set type (retrospective)"
+        empty="No rated sets in this period."
+        rows={report.bySetType}
+        rowKey={(bucket) => bucket.key}
+      >
+        {(bucket) => (
+          <>
+            <span className="font-medium text-foreground-strong">
+              {bucket.label}
+            </span>
+            <span className="font-mono text-muted-foreground tabular-nums">
+              n={formatCount(bucket.count)} · median{" "}
+              {decimalOrDash(bucket.median)} · mean {decimalOrDash(bucket.mean)}{" "}
+              · range {decimalOrDash(bucket.min)}–{decimalOrDash(bucket.max)}
+            </span>
+          </>
         )}
-      </Panel>
+      </ReportList>
     </div>
   );
 }
 
 // ─── 8. Entertainment spending ──────────────────────────────────────────────
 
-const BUCKET_LABELS = {
-  tickets: "Tickets",
-  travel: "Travel",
-  lodging: "Lodging",
-  other_trip: "Other trip",
-} as const;
+/** Spend buckets in palette order. */
+const BUCKETS = [
+  { key: "tickets", label: "Tickets", field: "ticketsCents" },
+  { key: "travel", label: "Travel", field: "travelCents" },
+  { key: "lodging", label: "Lodging", field: "lodgingCents" },
+  { key: "other_trip", label: "Other trip", field: "otherTripCents" },
+] as const;
+
+const formatCents = (cents: number) => formatCurrency(cents / 100);
 
 export function EntertainmentSpendingView({
   report,
@@ -339,265 +222,144 @@ export function EntertainmentSpendingView({
   const { summary, monthly, rows } = report;
 
   const option = useMemo<EChartsCoreOption>(() => {
-    const months = monthly.map((m) => m.month);
+    const style = reportChartStyle(tokens);
     return {
       animation: false,
       grid: { top: 16, right: 16, bottom: 28, left: 56 },
-      tooltip: {
-        trigger: "axis",
-        axisPointer: { type: "shadow" },
-        backgroundColor: tokens.card,
-        borderColor: tokens.border,
-        textStyle: {
-          color: tokens.foreground,
-          fontFamily: tokens.fontSans,
-          fontSize: 12,
-        },
-      },
-      xAxis: {
-        type: "category",
-        data: months,
-        axisLine: { lineStyle: { color: tokens.border } },
-        axisLabel: {
-          color: tokens.mutedForeground,
-          fontFamily: tokens.fontMono,
-          fontSize: 11,
-        },
-      },
-      yAxis: {
-        type: "value",
-        splitLine: { lineStyle: { color: tokens.border, type: "dashed" } },
-        axisLabel: {
-          color: tokens.mutedForeground,
-          fontFamily: tokens.fontMono,
-          fontSize: 11,
-          formatter: (val: number) => formatCurrency(val),
-        },
-      },
-      series: [
-        {
-          name: "Tickets",
-          type: "bar",
-          stack: "spend",
-          data: monthly.map((m) => m.ticketsCents / 100),
-          itemStyle: { color: tokens.palette[0] },
-        },
-        {
-          name: "Travel",
-          type: "bar",
-          stack: "spend",
-          data: monthly.map((m) => m.travelCents / 100),
-          itemStyle: { color: tokens.palette[1] },
-        },
-        {
-          name: "Lodging",
-          type: "bar",
-          stack: "spend",
-          data: monthly.map((m) => m.lodgingCents / 100),
-          itemStyle: { color: tokens.palette[2] },
-        },
-        {
-          name: "Other trip",
-          type: "bar",
-          stack: "spend",
-          data: monthly.map((m) => m.otherTripCents / 100),
-          itemStyle: { color: tokens.palette[3] },
-        },
-      ],
+      tooltip: style.tooltip("axis"),
+      xAxis: style.categoryAxis(monthly.map((m) => m.month)),
+      yAxis: style.valueAxis({
+        label: { formatter: (val: number) => formatCurrency(val) },
+      }),
+      series: BUCKETS.map(({ label, field }, slot) =>
+        stackedBar(
+          "spend",
+          label,
+          monthly.map((m) => m[field] / 100),
+          tokens.palette[slot],
+        ),
+      ),
     };
   }, [monthly, tokens]);
-
-  const chartRows: ChartRowsDatum[] = useMemo(
-    () =>
-      monthly.map((m) => ({
-        key: m.month,
-        label: m.month,
-        value: m.totalCents / 100,
-        detail: `Tickets ${formatCurrency(m.ticketsCents / 100)} · Travel ${formatCurrency(m.travelCents / 100)} · Lodging ${formatCurrency(m.lodgingCents / 100)}`,
-        color: tokens.palette[0],
-      })),
-    [monthly, tokens.palette],
-  );
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-        <Badge variant="info" size="xs">
+        <Tag variant="info">
           {report.dateBasis === "outing"
             ? "Outing-date view"
             : "Purchase-date view"}
-        </Badge>
+        </Tag>
         <span>{report.dateBasisLabel}</span>
-        {summary.deduplicatedOverlapCount > 0 ? (
-          <Badge variant="positive" size="xs">
+        {summary.deduplicatedOverlapCount > 0 && (
+          <Tag variant="positive">
             {formatCount(summary.deduplicatedOverlapCount)} dual-linked expenses
             deduplicated
-          </Badge>
-        ) : null}
-        {summary.undatedExcludedCount > 0 ? (
-          <Badge variant="warning" size="xs">
+          </Tag>
+        )}
+        {summary.undatedExcludedCount > 0 && (
+          <Tag variant="warning">
             {formatCount(summary.undatedExcludedCount)} undated excluded
-          </Badge>
-        ) : null}
+          </Tag>
+        )}
       </div>
 
       <OutingStatStrip
         items={[
-          { label: "Total", value: formatCurrency(summary.totalCents / 100) },
-          {
-            label: "Tickets",
-            value: formatCurrency(summary.ticketsCents / 100),
-          },
-          {
-            label: "Travel",
-            value: formatCurrency(summary.travelCents / 100),
-          },
-          {
-            label: "Lodging",
-            value: formatCurrency(summary.lodgingCents / 100),
-          },
-          {
-            label: "Other trip",
-            value: formatCurrency(summary.otherTripCents / 100),
-          },
-          { label: "Expenses", value: formatCount(summary.expenseCount) },
+          { label: "Total", value: formatCents(summary.totalCents) },
+          ...BUCKETS.map(({ label, field }) => ({
+            label,
+            value: formatCents(summary[field]),
+          })),
+          countStat("Expenses", summary.expenseCount),
         ]}
       />
 
-      <ChartCard
+      <ReportChart
         title="Monthly entertainment & trip spending"
         meta="Expenses linked to both an outing and its trip project are counted once."
-        rows={chartRows}
+        rows={monthly.map((m) => ({
+          key: m.month,
+          label: m.month,
+          value: m.totalCents / 100,
+          detail: `Tickets ${formatCents(m.ticketsCents)} · Travel ${formatCents(m.travelCents)} · Lodging ${formatCents(m.lodgingCents)}`,
+          color: tokens.palette[0],
+        }))}
         rowsLabel="Monthly entertainment spending"
-        legend={
-          <ChartInlineLegend
-            items={[
-              {
-                key: "tickets",
-                label: "Tickets",
-                value: formatCurrency(summary.ticketsCents / 100),
-                color: tokens.palette[0] ?? "var(--chart-1)",
-              },
-              {
-                key: "travel",
-                label: "Travel",
-                value: formatCurrency(summary.travelCents / 100),
-                color: tokens.palette[1] ?? "var(--chart-2)",
-              },
-              {
-                key: "lodging",
-                label: "Lodging",
-                value: formatCurrency(summary.lodgingCents / 100),
-                color: tokens.palette[2] ?? "var(--chart-3)",
-              },
-              {
-                key: "other",
-                label: "Other trip",
-                value: formatCurrency(summary.otherTripCents / 100),
-                color: tokens.palette[3] ?? "var(--chart-4)",
-              },
-            ]}
-          />
+        legend={BUCKETS.map(({ key, label, field }, slot) => ({
+          key,
+          label,
+          value: formatCents(summary[field]),
+          color: paletteColor(tokens, slot),
+        }))}
+        howCalculated={report.howCalculated}
+        empty={
+          monthly.length === 0 &&
+          "No entertainment or outing-project expenses in this period."
         }
-        footer={<HowCalculatedDisclosure info={report.howCalculated} />}
-      >
-        {monthly.length === 0 ? (
-          <p className="py-8 text-center text-sm text-muted-foreground">
-            No entertainment or outing-project expenses in this period.
-          </p>
-        ) : (
-          <div className="h-[260px] w-full">
-            <EChart
-              option={option}
-              ariaLabel="Stacked bar chart of monthly tickets, travel, lodging, and other trip spending"
-            />
-          </div>
-        )}
-      </ChartCard>
+        height="h-[260px]"
+        option={option}
+        ariaLabel="Stacked bar chart of monthly tickets, travel, lodging, and other trip spending"
+      />
 
-      <Panel tone="default" flush className="p-3.5">
-        <h3 className="text-sm font-semibold text-foreground-strong">
-          Deduplicated expenses ({formatCount(rows.length)})
-        </h3>
-        {rows.length === 0 ? (
-          <p className="mt-2 text-xs text-muted-foreground">
-            No matching expenses in this date range.
-          </p>
-        ) : (
-          <ul className="mt-2.5 divide-y divide-border">
-            {rows.map((row) => {
-              const highlighted =
-                highlightedRowKeys?.has(row.expenseId) ?? false;
-              return (
-                <li
-                  key={row.expenseId}
-                  data-highlighted={highlighted ? "true" : undefined}
-                  className={`flex flex-wrap items-center justify-between gap-2 py-2 text-xs ${
-                    highlighted
-                      ? "-mx-2 rounded-md bg-accent/40 px-2 ring-1 ring-accent ring-inset"
-                      : ""
-                  }`}
-                >
-                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                    <EntityRefLink
-                      entity="expense"
-                      id={row.expenseId}
-                      name={row.name}
-                    />
-                    {highlighted ? (
-                      <Badge variant="info" size="xs">
-                        Highlighted
-                      </Badge>
-                    ) : null}
-                    <Badge variant="secondary" size="xs">
-                      {BUCKET_LABELS[row.bucket]}
-                    </Badge>
-                    {row.linkSource === "both_outing_and_project" ? (
-                      <Badge variant="outline" size="xs">
-                        Outing + Project (deduped)
-                      </Badge>
-                    ) : null}
-                    {row.outing ? (
-                      <EntityRefLink
-                        entity="outing"
-                        id={row.outing.id}
-                        name={row.outing.name}
-                      />
-                    ) : null}
-                    {row.project ? (
-                      <EntityRefLink
-                        entity="project"
-                        id={row.project.id}
-                        name={row.project.name}
-                      />
-                    ) : null}
-                    {row.spendingCategory ? (
-                      <EntityRefLink
-                        entity="spendingCategory"
-                        id={row.spendingCategory.id}
-                        name={row.spendingCategory.name}
-                      />
-                    ) : null}
-                  </div>
-                  <div className="flex items-center gap-3 font-mono tabular-nums">
-                    <span className="text-2xs text-muted-foreground">
-                      {row.effectiveDate
-                        ? formatCalendarDay(row.effectiveDate, "dateShort")
-                        : "Undated"}
-                    </span>
-                    <CurrencyValue value={row.costCents / 100} />
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
+      <ReportList
+        title="Deduplicated expenses"
+        count={rows.length}
+        empty="No matching expenses in this date range."
+        rows={rows}
+        rowKey={(row) => row.expenseId}
+        highlightedRowKeys={highlightedRowKeys}
+      >
+        {(row, highlightBadge) => (
+          <>
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              <RecordRef
+                entity="expense"
+                record={{ id: row.expenseId, name: row.name }}
+              />
+              {highlightBadge}
+              <Tag variant="secondary">
+                {BUCKETS.find((bucket) => bucket.key === row.bucket)?.label}
+              </Tag>
+              {row.linkSource === "both_outing_and_project" && (
+                <Tag variant="outline">Outing + Project (deduped)</Tag>
+              )}
+              <RecordRef entity="outing" record={row.outing} />
+              <RecordRef entity="project" record={row.project} />
+              <RecordRef
+                entity="spendingCategory"
+                record={row.spendingCategory}
+              />
+            </div>
+            <div className="flex items-center gap-3 font-mono tabular-nums">
+              <span className="text-2xs text-muted-foreground">
+                {row.effectiveDate
+                  ? formatCalendarDay(row.effectiveDate, "dateShort")
+                  : "Undated"}
+              </span>
+              <CurrencyValue value={row.costCents / 100} />
+            </div>
+          </>
         )}
-      </Panel>
+      </ReportList>
     </div>
   );
 }
 
 // ─── 9. Collection overlap ──────────────────────────────────────────────────
+
+/** Overlap buckets in the order their bars stack, bottom to top. */
+const OVERLAP_BARS = [
+  { status: "owned_only", label: "Owned only", field: "ownedOnlyCount" },
+  { status: "seen_only", label: "Seen only", field: "seenOnlyCount" },
+  { status: "both", label: "Both", field: "bothCount" },
+] as const;
+
+const OVERLAP_BADGE = {
+  both: { label: "Both", variant: "positive" },
+  seen_only: { label: "Seen only", variant: "info" },
+  owned_only: { label: "Owned only", variant: "secondary" },
+} as const;
 
 export function CollectionOverlapView({
   report,
@@ -611,6 +373,7 @@ export function CollectionOverlapView({
   highlightedRowKeys?: ReadonlySet<string>;
 }) {
   const tokens = useChartTokens();
+  const { summary } = report;
   const [localBucketFilter, setLocalBucketFilter] = useState<
     "all" | CollectionOverlapStatus
   >("all");
@@ -634,165 +397,112 @@ export function CollectionOverlapView({
     [report.rows, bucketFilter],
   );
 
-  const chartRows: ChartRowsDatum[] = useMemo(
-    () => [
-      {
-        key: "both",
-        label: "Seen live & owned media",
-        value: report.summary.bothCount,
-        color: tokens.palette[0],
-        onSelect: () => setBucketFilter("both"),
-      },
-      {
-        key: "seen_only",
-        label: "Seen live only",
-        value: report.summary.seenOnlyCount,
-        color: tokens.palette[1],
-        onSelect: () => setBucketFilter("seen_only"),
-      },
-      {
-        key: "owned_only",
-        label: "Owned media only",
-        value: report.summary.ownedOnlyCount,
-        color: tokens.palette[2],
-        onSelect: () => setBucketFilter("owned_only"),
-      },
-    ],
-    [report.summary, setBucketFilter, tokens.palette],
-  );
-
-  const option = useMemo<EChartsCoreOption>(
-    () => ({
+  const option = useMemo<EChartsCoreOption>(() => {
+    const style = reportChartStyle(tokens);
+    return {
       animation: false,
       grid: { top: 12, right: 20, bottom: 24, left: 140 },
-      tooltip: {
-        trigger: "axis",
-        axisPointer: { type: "shadow" },
-        backgroundColor: tokens.card,
-        borderColor: tokens.border,
-        textStyle: {
-          color: tokens.foreground,
-          fontFamily: tokens.fontSans,
-          fontSize: 12,
+      tooltip: style.tooltip("axis"),
+      xAxis: style.valueAxis({ minInterval: 1 }),
+      yAxis: style.categoryAxis(
+        OVERLAP_BARS.map((bar) => bar.label),
+        {
+          axisLine: { show: false },
+          axisTick: { show: false },
+          label: {
+            color: tokens.foreground,
+            fontFamily: tokens.fontSans,
+            fontSize: 12,
+          },
         },
-      },
-      xAxis: {
-        type: "value",
-        minInterval: 1,
-        splitLine: { lineStyle: { color: tokens.border, type: "dashed" } },
-        axisLabel: {
-          color: tokens.mutedForeground,
-          fontFamily: tokens.fontMono,
-          fontSize: 11,
-        },
-      },
-      yAxis: {
-        type: "category",
-        data: ["Owned only", "Seen only", "Both"],
-        axisLine: { show: false },
-        axisTick: { show: false },
-        axisLabel: {
-          color: tokens.foreground,
-          fontFamily: tokens.fontSans,
-          fontSize: 12,
-        },
-      },
+      ),
       series: [
         {
           name: "Artists",
           type: "bar",
-          data: [
-            {
-              value: report.summary.ownedOnlyCount,
-              itemStyle: { color: tokens.palette[2] },
-            },
-            {
-              value: report.summary.seenOnlyCount,
-              itemStyle: { color: tokens.palette[1] },
-            },
-            {
-              value: report.summary.bothCount,
-              itemStyle: { color: tokens.palette[0] },
-            },
-          ],
+          data: OVERLAP_BARS.map(({ field }, index) => ({
+            value: summary[field],
+            itemStyle: { color: tokens.palette[2 - index] },
+          })),
           barMaxWidth: 28,
         },
       ],
-    }),
-    [report.summary, tokens],
-  );
+    };
+  }, [summary, tokens]);
 
   return (
     <div className="space-y-4">
       <OutingStatStrip
         items={[
-          {
-            label: "Seen & owned",
-            value: formatCount(report.summary.bothCount),
-          },
-          {
-            label: "Seen only",
-            value: formatCount(report.summary.seenOnlyCount),
-          },
-          {
-            label: "Owned only",
-            value: formatCount(report.summary.ownedOnlyCount),
-          },
+          countStat("Seen & owned", summary.bothCount),
+          countStat("Seen only", summary.seenOnlyCount),
+          countStat("Owned only", summary.ownedOnlyCount),
           {
             label: "Overlap rate",
             value:
-              report.summary.overlapRate !== null
-                ? formatPercent(report.summary.overlapRate)
+              summary.overlapRate !== null
+                ? formatPercent(summary.overlapRate)
                 : "—",
           },
-          {
-            label: "Owned media items",
-            value: formatCount(report.summary.totalOwnedMediaProducts),
-            detail: `${formatCount(report.summary.compilationProductCount)} compilations deduped`,
-          },
+          countStat(
+            "Owned media items",
+            summary.totalOwnedMediaProducts,
+            `${formatCount(summary.compilationProductCount)} compilations deduped`,
+          ),
         ]}
       />
 
-      <ChartCard
+      <ReportChart
         title="Live attendance vs owned physical media"
         meta={
           report.creditConvention === "include_group_members"
             ? "Includes group-member live credits (deduplicated per set)."
             : "Billed acts only; compilations are deduplicated in owned product totals."
         }
-        rows={chartRows}
+        rows={[
+          {
+            key: "both",
+            label: "Seen live & owned media",
+            value: summary.bothCount,
+            color: tokens.palette[0],
+            onSelect: () => setBucketFilter("both"),
+          },
+          {
+            key: "seen_only",
+            label: "Seen live only",
+            value: summary.seenOnlyCount,
+            color: tokens.palette[1],
+            onSelect: () => setBucketFilter("seen_only"),
+          },
+          {
+            key: "owned_only",
+            label: "Owned media only",
+            value: summary.ownedOnlyCount,
+            color: tokens.palette[2],
+            onSelect: () => setBucketFilter("owned_only"),
+          },
+        ]}
         rowsLabel="Artists by live vs owned overlap"
         formatValue={(v) => `${formatCount(v)} artists`}
-        footer={<HowCalculatedDisclosure info={report.howCalculated} />}
-      >
-        <div className="h-[180px] w-full">
-          <EChart
-            option={option}
-            ariaLabel="Horizontal bar chart of artists seen live, owned on physical media, or both"
-            interactive
-            onClick={(event) => {
-              const map: Record<number, CollectionOverlapStatus> = {
-                0: "owned_only",
-                1: "seen_only",
-                2: "both",
-              };
-              const picked =
-                typeof event.dataIndex === "number"
-                  ? map[event.dataIndex]
-                  : undefined;
-              if (picked) {
-                setBucketFilter(bucketFilter === picked ? "all" : picked);
-              }
-            }}
-          />
-        </div>
-      </ChartCard>
+        howCalculated={report.howCalculated}
+        height="h-[180px]"
+        option={option}
+        ariaLabel="Horizontal bar chart of artists seen live, owned on physical media, or both"
+        onClick={(event) => {
+          const picked =
+            typeof event.dataIndex === "number"
+              ? OVERLAP_BARS[event.dataIndex]?.status
+              : undefined;
+          if (picked) {
+            setBucketFilter(bucketFilter === picked ? "all" : picked);
+          }
+        }}
+      />
 
-      <Panel tone="default" flush className="p-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-foreground-strong">
-            Artist collection drill ({formatCount(filteredRows.length)})
-          </h3>
+      <ReportList
+        title="Artist collection drill"
+        count={filteredRows.length}
+        actions={
           <Picker
             mode="segmented"
             compact
@@ -815,94 +525,53 @@ export function CollectionOverlapView({
               { value: "owned_only", label: "Owned only" },
             ]}
           />
-        </div>
-        {filteredRows.length === 0 ? (
-          <p className="mt-2 text-xs text-muted-foreground">
-            No artists in this overlap bucket.
-          </p>
-        ) : (
-          <ul className="mt-2.5 divide-y divide-border">
-            {filteredRows.map((row) => {
-              const highlighted =
-                highlightedRowKeys?.has(row.artist.id) ?? false;
-              return (
-                <li
-                  key={row.artist.id}
-                  data-highlighted={highlighted ? "true" : undefined}
-                  className={`space-y-1.5 py-2 text-xs ${
-                    highlighted
-                      ? "-mx-2 rounded-md bg-accent/40 px-2 ring-1 ring-accent ring-inset"
-                      : ""
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <EntityRefLink
-                        entity="artist"
-                        id={row.artist.id}
-                        name={row.artist.name}
-                      />
-                      {highlighted ? (
-                        <Badge variant="info" size="xs">
-                          Highlighted
-                        </Badge>
-                      ) : null}
-                      <Badge
-                        variant={
-                          row.status === "both"
-                            ? "positive"
-                            : row.status === "seen_only"
-                              ? "info"
-                              : "secondary"
-                        }
-                        size="xs"
-                      >
-                        {row.status === "both"
-                          ? "Both"
-                          : row.status === "seen_only"
-                            ? "Seen only"
-                            : "Owned only"}
-                      </Badge>
-                      {row.groupCreditSeenSetCount > 0 ? (
-                        <Badge variant="outline" size="xs">
-                          +{formatCount(row.groupCreditSeenSetCount)} group
-                          credit
-                        </Badge>
-                      ) : null}
-                    </div>
-                    <span className="font-mono text-muted-foreground tabular-nums">
-                      {formatCount(row.seenSetCount)} sets ·{" "}
-                      {formatCount(row.ownedProductCount)} owned items
-                    </span>
-                  </div>
-                  {row.products.length > 0 ? (
-                    <div className="flex flex-wrap items-center gap-1.5 pl-2">
-                      {row.products.map((prod) => (
-                        <span
-                          key={prod.id}
-                          className="inline-flex items-center gap-1"
-                        >
-                          <EntityRefLink
-                            entity="product"
-                            id={prod.id}
-                            name={prod.name}
-                          />
-                          {prod.isCompilation ? (
-                            <Badge variant="plum" size="xs">
-                              Compilation ({formatCount(prod.linkedArtistCount)}
-                              )
-                            </Badge>
-                          ) : null}
-                        </span>
-                      ))}
-                    </div>
-                  ) : null}
-                </li>
-              );
-            })}
-          </ul>
+        }
+        empty="No artists in this overlap bucket."
+        rowClassName="space-y-1.5 py-2"
+        rows={filteredRows}
+        rowKey={(row) => row.artist.id}
+        highlightedRowKeys={highlightedRowKeys}
+      >
+        {(row, highlightBadge) => (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <RecordRef entity="artist" record={row.artist} />
+                {highlightBadge}
+                <Tag variant={OVERLAP_BADGE[row.status].variant}>
+                  {OVERLAP_BADGE[row.status].label}
+                </Tag>
+                {row.groupCreditSeenSetCount > 0 && (
+                  <Tag variant="outline">
+                    +{formatCount(row.groupCreditSeenSetCount)} group credit
+                  </Tag>
+                )}
+              </div>
+              <span className="font-mono text-muted-foreground tabular-nums">
+                {formatCount(row.seenSetCount)} sets ·{" "}
+                {formatCount(row.ownedProductCount)} owned items
+              </span>
+            </div>
+            {row.products.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pl-2">
+                {row.products.map((prod) => (
+                  <span
+                    key={prod.id}
+                    className="inline-flex items-center gap-1"
+                  >
+                    <RecordRef entity="product" record={prod} />
+                    {prod.isCompilation && (
+                      <Tag variant="plum">
+                        Compilation ({formatCount(prod.linkedArtistCount)})
+                      </Tag>
+                    )}
+                  </span>
+                ))}
+              </div>
+            )}
+          </>
         )}
-      </Panel>
+      </ReportList>
     </div>
   );
 }

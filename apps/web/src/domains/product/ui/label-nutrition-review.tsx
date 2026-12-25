@@ -109,27 +109,18 @@ export function LabelNutritionReview({
                     ]),
                   ].filter(isNutrientKey)}
                   rowKey={(key) => key}
-                  columns={[
-                    {
-                      id: "column-0",
-                      header: "Nutrient",
-                      cell: (key) => TIER1_NUTRIENTS[key].displayName,
-                    },
-                    {
-                      id: "column-1",
-                      header: "Current",
-                      cell: (key) => labelValue(current, key),
-                    },
-                    {
-                      id: "column-2",
-                      header: "Detected",
-                      cell: (key) => (
-                        <>
-                          {labelValue(proposal, key)}{" "}
-                          {TIER1_NUTRIENTS[key].unit.toLowerCase()}
-                        </>
-                      ),
-                    },
+                  columns={(col) => [
+                    col.text(
+                      "Nutrient",
+                      (key) => TIER1_NUTRIENTS[key].displayName,
+                    ),
+                    col.text("Current", (key) => labelValue(current, key)),
+                    col.text("Detected", (key) => (
+                      <>
+                        {labelValue(proposal, key)}{" "}
+                        {TIER1_NUTRIENTS[key].unit.toLowerCase()}
+                      </>
+                    )),
                   ]}
                 />
               </Disclosure>

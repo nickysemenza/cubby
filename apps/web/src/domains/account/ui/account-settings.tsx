@@ -35,7 +35,7 @@ import { KeyIcon } from "~/ui/icons/key.gen";
 import { PersonIcon } from "~/ui/icons/person.gen";
 import { SecurityIcon } from "~/ui/icons/security.gen";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
 import { ConfirmDialog } from "~/ui/surfaces/confirm-dialog";
 import { Overlay } from "~/ui/surfaces/overlay";
@@ -182,10 +182,9 @@ function SignInSettings() {
   const queryClient = useQueryClient();
   if (accounts.isError)
     return (
-      <ErrorDisplay
-        error={accounts.error}
+      <QueryError
+        query={accounts}
         title="Sign-in methods could not be loaded"
-        onRetry={() => void accounts.refetch()}
       />
     );
   const credential = accounts.data?.find(

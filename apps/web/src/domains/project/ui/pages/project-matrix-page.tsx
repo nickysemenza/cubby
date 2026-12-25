@@ -49,7 +49,7 @@ import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -208,52 +208,31 @@ function ProjectMatrixSliceExpenses({
         </Link>
       </div>
 
-      {query.isError && (
-        <ErrorDisplay
-          error={query.error}
-          onRetry={() => void query.refetch()}
-        />
-      )}
+      {query.isError && <QueryError query={query} />}
       {query.isPending && <Description>Loading expenses…</Description>}
       {rows && (
         <StaticTable
           rows={rows}
           rowKey={(row) => row.id}
           emptyMessage="No expenses match this project slice."
-          columns={[
-            {
-              id: "date",
-              header: "Date",
-              cell: (row) =>
-                row.date ? <DateDisplay start={row.date} /> : "—",
-            },
-            {
-              id: "expense",
-              header: "Expense",
-              cell: (row) => (
-                <EntityRefLink entity="expense" id={row.id} name={row.name} />
-              ),
-            },
-            {
-              id: "project",
-              header: "Project",
-              cell: (row) => {
-                const pid = fieldValueOf(row.fields.projectId);
-                if (!pid) return "—";
-                const proj = projectById.get(pid);
-                return (
-                  <EntityRefLink entity="project" id={pid} name={proj?.name} />
-                );
-              },
-            },
-            {
-              id: "cost",
-              header: "Amount",
-              headClassName: "text-right",
-              cellClassName: "text-right font-mono tabular-nums",
-              cell: (row) =>
-                row.cost != null ? <CurrencyValue value={row.cost} /> : "—",
-            },
+          columns={(col) => [
+            col.text("Date", (row) =>
+              row.date ? <DateDisplay start={row.date} /> : "—",
+            ),
+            col.text("Expense", (row) => (
+              <EntityRefLink entity="expense" id={row.id} name={row.name} />
+            )),
+            col.text("Project", (row) => {
+              const pid = fieldValueOf(row.fields.projectId);
+              if (!pid) return "—";
+              const proj = projectById.get(pid);
+              return (
+                <EntityRefLink entity="project" id={pid} name={proj?.name} />
+              );
+            }),
+            col.number("Amount", (row) =>
+              row.cost != null ? <CurrencyValue value={row.cost} /> : "—",
+            ),
           ]}
         />
       )}

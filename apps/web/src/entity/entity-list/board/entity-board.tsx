@@ -58,7 +58,7 @@ import {
   DropdownMenuSeparator,
 } from "~/ui/primitives/dropdown-menu";
 import { showErrorToast } from "~/ui/primitives/error-details";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
 import { LazyMoreMenu } from "~/ui/surfaces/more-menu-trigger";
 import { Panel } from "~/ui/surfaces/panel";
@@ -322,10 +322,9 @@ export function EntityBoard({
       {/* The same band every list keeps its query tools in. */}
       {utilitiesTarget ? createPortal(tools, utilitiesTarget) : tools}
       {query.error && (
-        <ErrorDisplay
-          error={query.error}
+        <QueryError
+          query={query}
           title={metadata.summary.plural ?? undefined}
-          onRetry={() => void query.refetch()}
         />
       )}
       {loading ? (
@@ -485,13 +484,7 @@ function BoardGroup({
           {formatCount(group.count)}
         </span>
       </h2>
-      {query.error && (
-        <ErrorDisplay
-          error={query.error}
-          title={group.label}
-          onRetry={() => void query.refetch()}
-        />
-      )}
+      {query.error && <QueryError query={query} title={group.label} />}
       {loading ? (
         <ListLoadingSkeleton label={`Loading ${group.label}…`} count={3} />
       ) : (

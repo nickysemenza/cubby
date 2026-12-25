@@ -141,28 +141,20 @@ function ScenarioEditor({
         <StaticTable
           rows={scenarios}
           rowKey={(scenario) => JSON.stringify(scenario)}
-          columns={[
-            {
-              id: "column-0",
-              header: "Scenario",
-              cell: (scenario) => scenario.label,
-            },
-            {
-              id: "column-1",
-              header: "Starts",
-              cellClassName: "tabular-nums",
-              cell: (scenario) => formatCalendarDay(scenario.date, "dateShort"),
-            },
-            {
-              id: "column-2",
-              header: "Repeats",
-              cell: (scenario) =>
-                scenario.recurrence === "once"
-                  ? "Once"
-                  : scenario.until
-                    ? `Monthly until ${formatCalendarDay(scenario.until, "dateShort")}`
-                    : "Monthly",
-            },
+          columns={(col) => [
+            col.text("Scenario", (scenario) => scenario.label),
+            col.text(
+              "Starts",
+              (scenario) => formatCalendarDay(scenario.date, "dateShort"),
+              { cellClassName: "tabular-nums" },
+            ),
+            col.text("Repeats", (scenario) =>
+              scenario.recurrence === "once"
+                ? "Once"
+                : scenario.until
+                  ? `Monthly until ${formatCalendarDay(scenario.until, "dateShort")}`
+                  : "Monthly",
+            ),
             {
               id: "column-3",
               header: "Amount",
@@ -795,26 +787,16 @@ function ScenarioComparison({
       <StaticTable
         rows={months}
         rowKey={(row) => row.month}
-        columns={[
-          {
-            id: "month",
-            header: "Month",
-            cell: (row) => monthLabel(row.month),
-          },
-          {
-            id: "current",
-            header: "Current plan",
+        columns={(col) => [
+          col.text("Month", (row) => monthLabel(row.month)),
+          col.number(
+            "Current plan",
+            (row) => tableMoney(row.currentPlanOutflow),
+            { unit: "$" },
+          ),
+          col.number("With scenarios", (row) => tableMoney(row.outflow), {
             unit: "$",
-            numeric: true,
-            cell: (row) => tableMoney(row.currentPlanOutflow),
-          },
-          {
-            id: "scenario",
-            header: "With scenarios",
-            unit: "$",
-            numeric: true,
-            cell: (row) => tableMoney(row.outflow),
-          },
+          }),
           {
             id: "change",
             header: "Outflow change",
@@ -837,19 +819,13 @@ function ScenarioComparison({
               return `${delta > 0 ? "+" : "−"}${tableMoney(Math.abs(delta))}`;
             },
           },
-          {
-            id: "inflow",
-            header: "Scenario inflow",
+          col.number(
+            "Scenario inflow",
+            (row) => tableMoney(row.scenarioInflow),
+            { unit: "$", cellClassName: "text-positive" },
+          ),
+          col.number("Modeled net", (row) => tableMoney(row.net), {
             unit: "$",
-            numeric: true,
-            cellClassName: "text-positive",
-            cell: (row) => tableMoney(row.scenarioInflow),
-          },
-          {
-            id: "net",
-            header: "Modeled net",
-            unit: "$",
-            numeric: true,
             cellProps: (row) => ({
               className:
                 row.net > 0
@@ -858,8 +834,7 @@ function ScenarioComparison({
                     ? "font-medium text-destructive"
                     : undefined,
             }),
-            cell: (row) => tableMoney(row.net),
-          },
+          }),
         ]}
       />
     </Disclosure>
@@ -917,36 +892,25 @@ function HistoricalSpending({ data }: { data: CashFlowProjectionOut }) {
       <StaticTable
         rows={history.months}
         rowKey={(row) => row.month}
-        columns={[
-          {
-            id: "month",
-            header: "Month",
-            cell: (row) => (
-              <Link
-                to="/finance/expenses"
-                search={{ ...row.ledgerFilter, view: "table" }}
-              >
-                {monthLabel(row.month)}
-              </Link>
-            ),
-          },
-          {
-            id: "recorded",
-            header: "Recorded net",
+        columns={(col) => [
+          col.text("Month", (row) => (
+            <Link
+              to="/finance/expenses"
+              search={{ ...row.ledgerFilter, view: "table" }}
+            >
+              {monthLabel(row.month)}
+            </Link>
+          )),
+          col.number("Recorded net", (row) => tableMoney(row.recorded), {
             unit: "$",
-            numeric: true,
-            cell: (row) => tableMoney(row.recorded),
-          },
-          {
-            id: "coverage",
-            header: "Ledger coverage",
-            cell: (row) =>
-              row.hasUnpricedExpenses
-                ? "Contains unpriced expenses"
-                : row.hasRecordedAmounts
-                  ? "Priced entries recorded"
-                  : "No priced entries",
-          },
+          }),
+          col.text("Ledger coverage", (row) =>
+            row.hasUnpricedExpenses
+              ? "Contains unpriced expenses"
+              : row.hasRecordedAmounts
+                ? "Priced entries recorded"
+                : "No priced entries",
+          ),
         ]}
       />
     </Stack>
@@ -987,20 +951,15 @@ function CommitmentTable({
       <StaticTable
         rows={data.commitments}
         rowKey={(row) => row.id}
-        columns={[
-          {
-            id: "commitment",
-            header: "Expense",
-            cell: (row) => (
-              <EntityRefLink entity="expense" id={row.id} name={row.name} />
-            ),
-          },
-          {
-            id: "date",
-            header: "Recorded date",
-            cellClassName: "tabular-nums",
-            cell: (row) => formatCalendarDay(row.date, "dateShort"),
-          },
+        columns={(col) => [
+          col.text("Expense", (row) => (
+            <EntityRefLink entity="expense" id={row.id} name={row.name} />
+          )),
+          col.text(
+            "Recorded date",
+            (row) => formatCalendarDay(row.date, "dateShort"),
+            { cellClassName: "tabular-nums" },
+          ),
           {
             id: "amount",
             header: "Amount",
@@ -1041,7 +1000,7 @@ function BaselineTable({ rows }: { rows: CashFlowProjectionOut["baseline"] }) {
     <StaticTable
       rows={rows}
       rowKey={(row) => row.key}
-      columns={[
+      columns={(col) => [
         {
           id: "column-0",
           header: "Category",
@@ -1077,12 +1036,7 @@ function BaselineTable({ rows }: { rows: CashFlowProjectionOut["baseline"] }) {
             </>
           ),
         },
-        {
-          id: "column-1",
-          header: "Months with spend",
-          numeric: true,
-          cell: (row) => <>{row.activeMonths} of 12</>,
-        },
+        col.number("Months with spend", (row) => <>{row.activeMonths} of 12</>),
         {
           id: "column-2",
           header: "Trailing 12 months",
@@ -1095,13 +1049,9 @@ function BaselineTable({ rows }: { rows: CashFlowProjectionOut["baseline"] }) {
             </>
           ),
         },
-        {
-          id: "column-3",
-          header: "Per month",
+        col.number("Per month", (row) => tableMoney(row.monthly), {
           unit: "$",
-          numeric: true,
-          cell: (row) => tableMoney(row.monthly),
-        },
+        }),
       ]}
     />
   );
@@ -1134,7 +1084,7 @@ function ProjectTable({
     <StaticTable
       rows={rows}
       rowKey={(row) => row.id}
-      columns={[
+      columns={(col) => [
         {
           id: "column-0",
           header: "Project",
@@ -1165,35 +1115,22 @@ function ProjectTable({
               ? formatCalendarDay(row.endDate, "dateShort")
               : "No end date",
         },
-        {
-          id: "column-2",
-          header: "Inclusive estimate",
+        col.number(
+          "Inclusive estimate",
+          (row) => projectRange(row.estimate, row.estimateUpper),
+          { unit: "$" },
+        ),
+        col.number("Recorded net", (row) => tableMoney(row.actual), {
           unit: "$",
-          numeric: true,
-          cell: (row) => projectRange(row.estimate, row.estimateUpper),
-        },
-        {
-          id: "column-3",
-          header: "Recorded net",
+        }),
+        col.number("Committed", (row) => tableMoney(row.committed), {
           unit: "$",
-          numeric: true,
-          cell: (row) => tableMoney(row.actual),
-        },
-        {
-          id: "column-4",
-          header: "Committed",
-          unit: "$",
-          numeric: true,
-          cell: (row) => tableMoney(row.committed),
-        },
-        {
-          id: "column-5",
-          header: "Still schedulable",
-          unit: "$",
-          numeric: true,
-          cellClassName: "font-medium",
-          cell: (row) => projectRange(row.remaining, row.remainingUpper),
-        },
+        }),
+        col.number(
+          "Still schedulable",
+          (row) => projectRange(row.remaining, row.remainingUpper),
+          { unit: "$", cellClassName: "font-medium" },
+        ),
         {
           id: "budget-balance",
           header: "Budget balance",

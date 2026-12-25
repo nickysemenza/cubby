@@ -16,15 +16,12 @@ interface InventoryValuationSummaryProps {
   /** The canonical rollup retains missing results and refresh diagnostics. */
   valuation: EntityFieldEnvelopeRead<"location", "list">["fields"]["valuation"];
   variant?: Variant;
-  /** Hide the pricing status note (e.g., "no pricing for 2"). */
-  hidePricingStatus?: boolean;
   className?: string;
 }
 
 export function InventoryValuationSummary({
   valuation,
   variant = "compact",
-  hidePricingStatus = false,
   className,
 }: InventoryValuationSummaryProps) {
   const effectiveValuation = fieldValueOf(valuation);
@@ -49,9 +46,7 @@ export function InventoryValuationSummary({
       <div className={className}>
         <Description as="div" size="xs">
           {value}
-          {!hidePricingStatus && pricingSummary && (
-            <span className="ml-1">({pricingSummary})</span>
-          )}
+          {pricingSummary && <span className="ml-1">({pricingSummary})</span>}
         </Description>
       </div>
     );
@@ -60,7 +55,7 @@ export function InventoryValuationSummary({
   return (
     <div className={className}>
       <div className="text-lg font-semibold">{value}</div>
-      {!hidePricingStatus && pricingSummary && (
+      {pricingSummary && (
         <Description as="div" size="xs">
           {pricingSummary}
         </Description>

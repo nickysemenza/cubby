@@ -1,5 +1,5 @@
 import { Description } from "~/ui/primitives/description";
-import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
@@ -16,13 +16,7 @@ import { BrowserInstallHint, ConnectedBrowserList } from "./connected-browsers";
  */
 export function BrowserCompanionSettings() {
   const overview = useBrowserCompanionOverview();
-  if (overview.isError)
-    return (
-      <InlineLoadFailure
-        error={overview.error}
-        onRetry={() => void overview.refetch()}
-      />
-    );
+  if (overview.isError) return <QueryError query={overview} />;
   if (!overview.data)
     return <StatusText>Loading Browser Companion…</StatusText>;
   const { grants } = overview.data;

@@ -48,7 +48,7 @@ import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import { StateBadge } from "~/ui/domain/state-badge";
 import { Picker } from "~/ui/forms/picker";
 import { ProjectIcon } from "~/ui/icons/project.gen";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import {
@@ -1370,10 +1370,7 @@ export const ProjectSummary: EntitySummaryComponent<"project"> = ({
             onOpenPhotos={() => onOpenFullRecord(photoLink?.id)}
           />
         ) : (
-          <ErrorDisplay
-            error={report.error}
-            onRetry={() => void report.refetch()}
-          />
+          <QueryError query={report} />
         )
       ) : (
         <>

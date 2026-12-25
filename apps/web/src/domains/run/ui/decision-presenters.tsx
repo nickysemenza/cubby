@@ -407,7 +407,7 @@ function TransferEvidence({ row }: { row: RunDecision }) {
         <StaticTable
           rows={legRows}
           rowKey={([label]) => label}
-          columns={[
+          columns={(col) => [
             {
               id: "field",
               header: <span className="sr-only">Field</span>,
@@ -415,18 +415,12 @@ function TransferEvidence({ row }: { row: RunDecision }) {
               cellClassName: "text-muted-foreground",
               cell: ([label]) => label,
             },
-            {
-              id: "outflow",
-              header: "Outflow",
+            col.text("Outflow", ([, value]) => value(outflow), {
               cellClassName: "whitespace-normal break-words",
-              cell: ([, value]) => value(outflow),
-            },
-            {
-              id: "inflow",
-              header: "Inflow",
+            }),
+            col.text("Inflow", ([, value]) => value(inflow), {
               cellClassName: "whitespace-normal break-words",
-              cell: ([, value]) => value(inflow),
-            },
+            }),
             {
               id: "match",
               header: <span className="sr-only">Match</span>,

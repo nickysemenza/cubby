@@ -561,7 +561,7 @@ function PhotoCategoriesTable({
       className="w-full table-auto border-separate border-spacing-0 text-xs"
       rows={photos}
       rowKey={(category) => category.key}
-      columns={[
+      columns={(col) => [
         {
           id: "column-0",
           header: "Category",
@@ -576,13 +576,10 @@ function PhotoCategoriesTable({
             </>
           ),
         },
-        {
-          id: "column-1",
-          header: "Entities",
+        col.text("Entities", (category) => category.entities.join(" · "), {
           headClassName: cn(gridHead, "h-7 text-left"),
           cellClassName: cn(gridCell, "bg-card font-mono"),
-          cell: (category) => category.entities.join(" · "),
-        },
+        }),
         {
           id: "column-2",
           header: "Classifier labels (effective)",

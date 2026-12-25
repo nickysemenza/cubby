@@ -31,7 +31,7 @@ import { RefreshIcon } from "~/ui/icons/refresh.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
 import { Panel } from "~/ui/surfaces/panel";
 import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
@@ -484,11 +484,7 @@ function EntityRelationsContent(
   if (initial.isError)
     return (
       <Stack gap="md">
-        <ErrorDisplay
-          error={initial.error}
-          title="relationships"
-          onRetry={() => void initial.refetch()}
-        />
+        <QueryError query={initial} title="relationships" />
       </Stack>
     );
   return (
@@ -934,13 +930,7 @@ function GraphPathPanel({
           above only affect explored records.
         </Description>
         {paths.isFetching && <output>Searching for paths…</output>}
-        {paths.isError && (
-          <ErrorDisplay
-            error={paths.error}
-            title="paths"
-            onRetry={() => void paths.refetch()}
-          />
-        )}
+        {paths.isError && <QueryError query={paths} title="paths" />}
         {destination && paths.data?.paths.length === 0 && (
           <p>
             {paths.data.completion === "exhausted"

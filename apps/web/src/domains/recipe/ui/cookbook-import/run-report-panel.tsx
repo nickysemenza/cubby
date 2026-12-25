@@ -275,13 +275,10 @@ export function RunReportPanel({ report }: { report: CookbookRunReport }) {
               className="table-auto"
               rows={calls}
               rowKey={(call, index) => `${call.chunk_id}:${call.seq ?? index}`}
-              columns={[
-                {
-                  id: "column-0",
-                  header: "Model",
+              columns={(col) => [
+                col.text("Model", (call) => call.model, {
                   cellClassName: "font-mono text-2xs",
-                  cell: (call) => call.model,
-                },
+                }),
                 {
                   id: "column-1",
                   header: "Purpose",
@@ -295,12 +292,9 @@ export function RunReportPanel({ report }: { report: CookbookRunReport }) {
                     </>
                   ),
                 },
-                {
-                  id: "column-2",
-                  header: "Chunk",
+                col.text("Chunk", (call) => call.chunk_id, {
                   cellClassName: "font-mono text-2xs",
-                  cell: (call) => call.chunk_id,
-                },
+                }),
                 {
                   id: "column-3",
                   header: "Latency",
@@ -313,20 +307,18 @@ export function RunReportPanel({ report }: { report: CookbookRunReport }) {
                         ? `${Math.round(call.latency_ms)}ms`
                         : "",
                 },
-                {
-                  id: "column-4",
-                  header: "Status",
+                col.text("Status", (call) => call.status ?? "", {
                   headClassName: "text-right",
                   cellClassName: "text-right text-2xs tabular-nums",
-                  cell: (call) => call.status ?? "",
-                },
-                {
-                  id: "column-5",
-                  header: "Charged / standard",
-                  headClassName: "text-right",
-                  cellClassName: "text-right text-2xs tabular-nums",
-                  cell: (call) => <AiCost cost={call} />,
-                },
+                }),
+                col.text(
+                  "Charged / standard",
+                  (call) => <AiCost cost={call} />,
+                  {
+                    headClassName: "text-right",
+                    cellClassName: "text-right text-2xs tabular-nums",
+                  },
+                ),
                 {
                   id: "column-6",
                   header: "Outcome",

@@ -11,7 +11,7 @@ import { product as productOperations } from "~/integrations/tanstack-query/gene
 import { BackIcon } from "~/ui/icons/back.gen";
 import { Alert, AlertDescription } from "~/ui/primitives/alert";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -142,11 +142,7 @@ const ProductCatalogListSlot: ListSlotComponent = ({ search, navigate }) => {
       ) : homeQuery.isPending ? (
         <ListLoadingSkeleton label="Loading catalog…" />
       ) : homeQuery.isError ? (
-        <ErrorDisplay
-          title="catalog"
-          error={homeQuery.error}
-          onRetry={() => void homeQuery.refetch()}
-        />
+        <QueryError query={homeQuery} title="catalog" />
       ) : (
         <CatalogHomeSections
           categories={homeQuery.data.categories}

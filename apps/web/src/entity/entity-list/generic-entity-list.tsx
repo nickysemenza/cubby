@@ -82,8 +82,6 @@ import {
   createCubbyColumnHelper,
 } from "~/ui/data-ink/table/table-features";
 import { BackIcon } from "~/ui/icons/back.gen";
-import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
-import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { Button } from "~/ui/primitives/button";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { FloatingInspectorLayout } from "~/ui/surfaces/floating-inspector";
@@ -113,8 +111,6 @@ export {
   useEntityListCardDensity,
   useListSearch,
 };
-import { toggleInSet } from "~/lib/toggle-in-set";
-
 import type { ListSearch } from "./list-slot-types";
 import { listSlotFor } from "./list-slots";
 import { resolveListView } from "./resolve-list-view";
@@ -319,10 +315,7 @@ export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
   initialColumnVisibility,
   sort,
   allLink = false,
-  detail,
-  actions,
   operations,
-  refreshIntervalMs,
   readProjection,
 }: {
   entity: E;
@@ -334,13 +327,7 @@ export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
   /** Checked against the entity's declared sort roster; the server rejects others. */
   sort?: { id: GeneratedEntitySortField<E>; desc: boolean }[];
   allLink?: boolean;
-  detail?: {
-    label: string;
-    render: (row: BaseListRow) => ReactNode;
-  };
-  actions?: (list: UseEntityListReturn<BaseListRow>) => ReactNode;
   operations?: GenericEntityListProps["operations"];
-  refreshIntervalMs?: number;
   readProjection?: ListReadProjection;
 }) {
   const queryClient = useQueryClient();
@@ -356,40 +343,9 @@ export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
     throw new Error(`Unknown saved view: ${entity}.${savedViewId}`);
   const parts = NO_OVERRIDE.use(EMBEDDED_CONTEXT);
   const { columns: declared } = useListColumns(entity, parts, false);
-  const [openIds, setOpenIds] = useState<ReadonlySet<string>>(new Set());
-  const helper = useMemo(() => createCubbyColumnHelper<BaseListRow>(), []);
   const columns = useMemo(
     () =>
       createCubbyColumnCollection<BaseListRow>((add) => {
-        if (detail)
-          add(
-            helper.display({
-              id: "disclosure",
-              header: "",
-              size: 32,
-              minSize: 32,
-              maxSize: 32,
-              meta: { provenance: null },
-              cell: ({ row }) => (
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={`${detail.label} ${row.original.id}`}
-                  aria-expanded={openIds.has(row.id)}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    setOpenIds((previous) => toggleInSet(previous, row.id));
-                  }}
-                >
-                  {openIds.has(row.id) ? (
-                    <ChevronDownIcon aria-hidden />
-                  ) : (
-                    <ChevronRightIcon aria-hidden />
-                  )}
-                </Button>
-              ),
-            }),
-          );
         declared
           .filter(
             (column) =>
@@ -399,7 +355,7 @@ export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
           )
           .visit(add);
       }),
-    [declared, detail, helper, openIds, visibleColumns],
+    [declared, visibleColumns],
   );
   const qualityByDefault =
     isScoredEntity(entity) &&
@@ -467,7 +423,7 @@ export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
     initialColumnVisibility: namedColumnVisibility,
     tableStateOptions,
     preview: {},
-    selectable: Boolean(actions),
+    selectable: false,
   });
   const { closePreview, onRowClick } = list.inspection;
   const fieldInspector = useListFieldInspector({
@@ -476,14 +432,6 @@ export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
     steps: true,
   });
   const codec = compileFilterCodec(getEntityFilters(queryClient, entity));
-  const refresh = list.workbench.refreshControls.onRefresh;
-  useEffect(() => {
-    if (!refreshIntervalMs) return;
-    const timer = setInterval(() => {
-      if (!document.hidden) void refresh();
-    }, refreshIntervalMs);
-    return () => clearInterval(timer);
-  }, [refresh, refreshIntervalMs]);
   const currentFilters = z
     .record(z.string(), z.json().optional())
     .parse(list.currentFilters);
@@ -505,16 +453,10 @@ export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
   return (
     <FieldInspectorProvider value={fieldInspector.host}>
       <Stack gap="sm">
-        {actions?.(list)}
         <ListWorkbench
           model={{ ...list.workbench, infiniteScroll: undefined }}
           mode="embedded"
           ariaLabel={`${entities[entity].pluralLabel} table`}
-          rowDetail={
-            detail
-              ? { openIds, render: (row) => detail.render(row.original) }
-              : undefined
-          }
           onRowClick={(row) => {
             if (!fieldInspector.retarget(row)) onRowClick(row);
           }}

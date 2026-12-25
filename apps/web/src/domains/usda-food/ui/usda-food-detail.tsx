@@ -189,22 +189,10 @@ export const USDAFoodDetail: React.FC<{
         rowKey={(portion) =>
           `${portion.amount}-${portion.modifier ?? "default"}-${portion.gram_weight}`
         }
-        columns={[
-          {
-            id: "column-0",
-            header: "Amount",
-            cell: (portion) => portion.amount,
-          },
-          {
-            id: "column-1",
-            header: "Portion",
-            cell: (portion) => portion.modifier || "portion",
-          },
-          {
-            id: "column-2",
-            header: "Grams",
-            cell: (portion) => <> {portion.gram_weight}g </>,
-          },
+        columns={(col) => [
+          col.text("Amount", (portion) => portion.amount),
+          col.text("Portion", (portion) => portion.modifier || "portion"),
+          col.text("Grams", (portion) => <> {portion.gram_weight}g </>),
         ]}
       />
     ) : null;

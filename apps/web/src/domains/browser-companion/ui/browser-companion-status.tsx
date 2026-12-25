@@ -6,7 +6,7 @@ import { formatInstant, formatRelative } from "~/lib/date-format";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
-import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
@@ -69,10 +69,7 @@ export function BrowserCompanionStatus({
   return (
     <Section headingAs="h2" title="Browser Companion" actions={settingsLink}>
       {overview.isError ? (
-        <InlineLoadFailure
-          error={overview.error}
-          onRetry={() => void overview.refetch()}
-        />
+        <QueryError query={overview} />
       ) : !data ? (
         <StatusText>Loading Browser Companion…</StatusText>
       ) : (
