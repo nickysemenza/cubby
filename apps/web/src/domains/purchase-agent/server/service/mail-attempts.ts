@@ -24,43 +24,48 @@ const isClaimedMailCall = (call: Pick<ToolCall, "name" | "arguments">) =>
     call.arguments.action === "mail_resolve");
 
 const record = z.record(z.string(), z.unknown());
+export const OTHER_MAIL =
+  "This call names a different Email than the claimed one. Omit the source. Nothing was written and no attempt was charged.";
 /**
- * The call with the claimed Email as its source. A model that copies a checksum
- * drops or swaps digits. A call that names another Email stays as it is, for the
- * claim check to refuse.
+ * The call with the claimed Email as its source, or undefined when it names
+ * another mailbox or message. A model that copies a checksum drops or swaps
+ * digits, so a wrong checksum alone is replaced.
  */
 export function withClaimedMail<C extends Pick<ToolCall, "name" | "arguments">>(
   call: C,
   { provider = "gmail", mailboxId, messageId, checksum }: MailAttemptEvidence,
-): C {
+): C | undefined {
   const mail = { mailboxId, messageId, checksum };
-  const isClaimed = (named: unknown, field: string, value: string) =>
-    [undefined, value].includes(
-      record.safeParse(named).data?.[field] as string,
+  const externalKey = `${provider}:${mailboxId}:${messageId}`;
+  const isClaimed = (named: unknown = {}) => {
+    const fields = record.safeParse(named).data;
+    return (
+      fields !== undefined &&
+      Object.entries({ mailboxId, messageId, externalKey }).every(
+        ([field, value]) =>
+          [undefined, value].includes(fields[field] as string),
+      )
     );
+  };
   const args = call.arguments;
   if (call.name === EXTRACT_ORDER_TOOL)
-    return isClaimed(args.source, "messageId", messageId)
+    return isClaimed(args.source)
       ? { ...call, arguments: { ...args, source: { kind: "mail", ...mail } } }
-      : call;
+      : undefined;
   const input = record.safeParse(args.input).data;
   if (!input || !isClaimedMailCall(call)) return call;
   if (args.action === "mail_resolve")
-    return isClaimed(input, "messageId", messageId)
+    return isClaimed(input)
       ? { ...call, arguments: { ...args, input: { ...input, ...mail } } }
-      : call;
+      : undefined;
   const orders = z.array(record).safeParse(input.orders).data;
   if (!orders) return call;
-  const externalKey = `${provider}:${mailboxId}:${messageId}`;
-  const stamped = orders.map((order) =>
-    isClaimed(order.source, "externalKey", externalKey)
-      ? {
-          ...order,
-          source: { kind: "mail_message", externalKey, checksum },
-          evidenceChecksum: checksum,
-        }
-      : order,
-  );
+  if (!orders.every((order) => isClaimed(order.source))) return undefined;
+  const stamped = orders.map((order) => ({
+    ...order,
+    source: { kind: "mail_message", externalKey, checksum },
+    evidenceChecksum: checksum,
+  }));
   return {
     ...call,
     arguments: { ...args, input: { ...input, orders: stamped } },
@@ -172,13 +177,13 @@ export function mailAttempts(store: EscalationStore) {
           block:
             "The claimed Email changed after this call was written. Nothing was written and no attempt was charged. Continue with the current claim.",
         };
-      return source
+      if (!source) return undefined;
+      const claimed = withClaimedMail(call, source);
+      return claimed
         ? {
-            arguments: z
-              .record(z.string(), z.json())
-              .parse(withClaimedMail(call, source).arguments),
+            arguments: z.record(z.string(), z.json()).parse(claimed.arguments),
           }
-        : undefined;
+        : { block: OTHER_MAIL };
     },
     extractionBlock: (toolName: string) => {
       const value = current();

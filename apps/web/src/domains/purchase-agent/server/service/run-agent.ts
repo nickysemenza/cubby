@@ -18,7 +18,6 @@ import {
   importRunAgentIdentity,
   importRunAgentManifest,
 } from "@cubby/schemas/import-run-agent";
-import { mailMessageRef } from "@cubby/schemas/mailbox-research";
 import { preparePurchaseImportInput } from "@cubby/schemas/purchase-import";
 import {
   runProgressStamp,
@@ -114,6 +113,7 @@ import {
   type MailAttemptEvidence,
   mailAttempts,
   mailClaimTools,
+  OTHER_MAIL,
   withClaimedMail,
 } from "./mail-attempts";
 import { readPiModelUsage } from "./model-usage";
@@ -927,55 +927,7 @@ export class PurchaseImportRunAgent
       const extractionBlock = attempts.extractionBlock(made.name);
       if (extractionBlock) return { block: extractionBlock };
       const call = withClaimedMail(made, source);
-      const named = z
-        .object({
-          source: mailMessageRef.extend({
-            kind: z.literal("mail"),
-            checksum: z.string().optional(),
-          }),
-        })
-        .safeParse(call.arguments);
-      const namedOrders = z
-        .object({
-          orders: z.array(
-            z.object({
-              source: z.unknown(),
-              evidenceChecksum: z.string().optional(),
-            }),
-          ),
-        })
-        .safeParse(call.arguments.input);
-      const foreignMail =
-        named.success &&
-        (named.data.source.mailboxId !== source.mailboxId ||
-          named.data.source.messageId !== source.messageId ||
-          (named.data.source.checksum !== undefined &&
-            named.data.source.checksum !== source.checksum));
-      const foreignOrder =
-        namedOrders.success &&
-        namedOrders.data.orders.some((order) => {
-          const mail = z
-            .object({
-              kind: z.literal("mail_message"),
-              externalKey: z.string(),
-              checksum: z.string().optional(),
-            })
-            .safeParse(order.source);
-          return (
-            mail.success &&
-            (mail.data.externalKey !==
-              `${source.provider ?? "gmail"}:${source.mailboxId}:${source.messageId}` ||
-              (mail.data.checksum !== undefined &&
-                mail.data.checksum !== source.checksum) ||
-              (order.evidenceChecksum !== undefined &&
-                order.evidenceChecksum !== source.checksum))
-          );
-        });
-      if (foreignMail || foreignOrder)
-        return {
-          block:
-            "This extraction names a different Email or checksum. Claim its current evidence before extracting; no attempt was charged.",
-        };
+      if (!call) return { block: OTHER_MAIL };
       this.writeState(`mail-attempt-source:${call.id}`, JSON.stringify(source));
       const stage = escalation.escalated() ? "escalation" : "primary";
       const identity = await extractionIdentity(call);
@@ -1115,6 +1067,7 @@ export class PurchaseImportRunAgent
                       const source = savedSource
                         ? z
                             .object({
+                              provider: z.string().optional(),
                               mailboxId: z.string(),
                               messageId: z.string(),
                               checksum: z.string(),
@@ -1128,7 +1081,8 @@ export class PurchaseImportRunAgent
                       );
                       if (source?.evidenceVersion && generation) {
                         const action = mailAttemptOutcome(call.name, result);
-                        const claimedCall = withClaimedMail(call, source);
+                        const claimedCall =
+                          withClaimedMail(call, source) ?? call;
                         await this.services().mailAttempt({
                           source: {
                             ...source,

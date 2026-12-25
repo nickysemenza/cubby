@@ -226,17 +226,34 @@ describe("Mail extraction attempts", () => {
         });
     });
 
-    it("leaves a call that names another Email for the claim check to refuse", () => {
-      const other = { ...mail, messageId: "another" };
-      const orders = [
-        { source: { externalKey: "gmail:synthetic:another", checksum } },
+    it("refuses a call that names another mailbox or message", () => {
+      const { mailboxId, messageId } = mail;
+      const foreign = [
+        { ...mail, mailboxId: "another" },
+        { ...mail, messageId: "another" },
+        { mailboxId: "another" },
+        { messageId: "another" },
+        { mailboxId: "another", messageId, checksum: "c".repeat(60) },
+        { mailboxId, messageId: null },
       ];
-      for (const call of [
-        extract({ source: { kind: "mail", ...other } }),
-        writer("mail_resolve", other),
-        writer("prepare", { orders }),
-      ])
-        expect(run(call)).toEqual({ arguments: call.arguments });
+      const order = { source: { kind: "mail_message" }, lineIds: [] };
+      const orders = (source: unknown) => ({ orders: [order, { source }] });
+      const calls = [
+        ...foreign.flatMap((other) => [
+          extract({ source: { kind: "mail", ...other } }),
+          writer("mail_resolve", other),
+          writer("prepare", orders(other)),
+        ]),
+        ...["gmail:another:original", "gmail:synthetic:another"].flatMap(
+          (externalKey) => [
+            extract({ source: externalKey }),
+            writer("prepare", orders({ externalKey, checksum })),
+            writer("prepare", orders(externalKey)),
+          ],
+        ),
+      ];
+      const block = expect.stringContaining("names a different Email");
+      expect(calls.map(run)).toEqual(calls.map(() => ({ block })));
     });
 
     it("refuses a call written for a claim that has moved or was lost", () => {
