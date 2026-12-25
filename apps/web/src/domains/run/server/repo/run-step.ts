@@ -106,6 +106,9 @@ function stableJson(value: unknown): string {
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableJson(v)}`).join(",")}}`;
 }
 
+export const sameRunInput = (a: unknown, b: unknown) =>
+  stableJson(a ?? null) === stableJson(b ?? null);
+
 const hostedRunInputSnapshot = new AsyncLocalStorage<{
   runId: RunId;
   inputJson: string;
@@ -583,6 +586,12 @@ export async function widenQueuedScheduledSweep(
         FOR UPDATE OF r SKIP LOCKED`)
     ).rows;
     if (!queued) return null;
+    // The step can start between that statement's snapshot and its lock. A new
+    // statement sees it, and none can start while this holds the Run.
+    const started = await getDb(tx).execute<{ id: string }>(sql`
+      SELECT s.id FROM "RunStep" s WHERE s."runId" = ${queued.id}::uuid
+        AND (s.state <> ${runStepState.enum.queued} OR s.pages > 0) LIMIT 1`);
+    if (started.rows.length) return null;
     const stored = sweepRunInput.safeParse(queued.input);
     if (!stored.success) return null;
     const input = merge(stored.data);

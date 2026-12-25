@@ -44,6 +44,7 @@ import { pendingFundingResumeAt } from "~/domains/run/server/repo/execution-cont
 import { markRunFailed } from "~/domains/run/server/repo/run-control";
 import { withRunPage } from "~/domains/run/server/repo/run-page";
 import {
+  sameRunInput,
   scheduledSweepAhead,
   wakeNextScheduledSweep,
   withHostedRunInputSnapshot,
@@ -796,6 +797,16 @@ async function executeStepLedgerStep(
         await wakeNextScheduledSweep(db, row.id);
       }
       return { status: "terminal", runStatus: "completed" };
+    }
+    // A refresh widened the Run after this job read it, and nothing else will
+    // wake it.
+    const latest = purpose === "sweep" ? await readRun(db, row.id) : null;
+    if (
+      latest?.status === "running" &&
+      !sameRunInput(latest.input, row.input)
+    ) {
+      await requeueRunStep(row.id, purpose, { reason: "next_step" });
+      return { status: "continued", detail: "input_changed" };
     }
     return { status: "skipped", detail: "claim_lost" };
   } catch (error) {

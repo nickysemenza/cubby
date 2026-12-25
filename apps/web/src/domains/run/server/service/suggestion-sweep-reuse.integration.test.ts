@@ -18,11 +18,12 @@ import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import { createTestRequestContext } from "~/server/testing/request-context";
+import { executeRunStepJob } from "~/server/workflows/runs/run-step-executor";
 
 import { ensureRun } from "../repo/ensure-run";
 import { rosterSuggestionTargetsPage } from "./suggestion-sweep";
 import { kernelCtx } from "./suggestion-sweep.fixtures";
-import { refreshTaxonomyPredictions } from "./sweep";
+import { normalizeFieldTargets, refreshTaxonomyPredictions } from "./sweep";
 
 // Failure mode: every edit in a burst swept thousands of records whose answers
 // were already current, and each one reread the whole category policy.
@@ -243,6 +244,71 @@ describe("Field sweeps over answered records", () => {
     } finally {
       queue.restore();
     }
+  });
+
+  // The page that read the old input refuses to start, and it was the only
+  // job the Run had.
+  it("wakes a Sweep whose input grew under its first page", async () => {
+    const sweep = (ids: string[]) => ({
+      kind: "sweep" as const,
+      families: [
+        {
+          family: "field" as const,
+          scope: {
+            targets: [
+              {
+                entity: "expense",
+                fields: ["spendingCategoryId"],
+                filters: { ids },
+              },
+            ],
+          },
+        },
+      ],
+    });
+    const runId = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "sweep",
+      trigger: "manual",
+      status: "running",
+      input: sweep(["EXP-2222"]),
+    });
+    const stepRun = await import("~/server/workflows/runs/hosted-step-run");
+    const advance = vi
+      .spyOn(stepRun, "advanceHostedStepRun")
+      .mockResolvedValue({ kind: "lost" });
+    const queue = captureBackgroundQueue();
+    try {
+      const job = { runId, purpose: "sweep" as const };
+      expect(await executeRunStepJob(ctx.db, job)).toMatchObject({
+        status: "skipped",
+      });
+      expect(queue.messages).toEqual([]);
+      advance.mockImplementation(async () => {
+        await getDb(ctx.db)
+          .update(run)
+          .set({ input: sweep(["EXP-2222", "EXP-3333"]) })
+          .where(eq(run.id, runId));
+        return { kind: "lost" };
+      });
+      expect(await executeRunStepJob(ctx.db, job)).toMatchObject({
+        status: "continued",
+      });
+      expect(queue.runStep(runId)).toMatchObject(job);
+    } finally {
+      advance.mockRestore();
+      queue.restore();
+    }
+  });
+
+  it("gives one form to targets listed in any order", () => {
+    const targets = ["purchase", "expense"].map((entity) => ({
+      entity,
+      fields: ["spendingCategoryId"],
+      filters: {},
+    }));
+    expect(normalizeFieldTargets(targets)).toEqual(
+      normalizeFieldTargets(targets.toReversed()),
+    );
   });
 
   it("returns the active Run for the same request until it finishes", async () => {

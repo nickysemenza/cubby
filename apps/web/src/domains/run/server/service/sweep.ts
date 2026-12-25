@@ -123,16 +123,21 @@ type FieldTarget = NonNullable<FamilyScope<"field">["targets"]>[number];
 export const normalizeFieldTargets = (
   targets: readonly FieldTarget[],
 ): FieldTarget[] =>
-  targets.map((target) => {
-    const ids = z.array(z.string()).safeParse(target.filters.ids).data;
-    return {
-      ...target,
-      fields: [...new Set(target.fields)].sort(),
-      filters: ids
-        ? { ...target.filters, ids: [...new Set(ids)].sort() }
-        : target.filters,
-    };
-  });
+  targets
+    .map((target) => {
+      const ids = z.array(z.string()).safeParse(target.filters.ids).data;
+      return {
+        ...target,
+        fields: [...new Set(target.fields)].sort(),
+        filters: ids
+          ? { ...target.filters, ids: [...new Set(ids)].sort() }
+          : target.filters,
+      };
+    })
+    .toSorted((a, b) => {
+      const [left, right] = [JSON.stringify(a), JSON.stringify(b)];
+      return left < right ? -1 : left > right ? 1 : 0;
+    });
 
 /** The entity × decision-field targets a field Sweep covers. */
 function fieldTargets(
