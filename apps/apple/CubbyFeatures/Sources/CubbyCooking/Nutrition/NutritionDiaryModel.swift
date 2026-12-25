@@ -158,11 +158,6 @@ final class NutritionDiaryModel {
         return people.first(where: { $0.id == id }) ?? people.first
     }
 
-    var secondaryPerson: NutritionPersonOption? {
-        guard let primary = primaryPerson else { return nil }
-        return people.first(where: { $0.id != primary.id })
-    }
-
     func progress(for person: NutritionPersonOption) -> NutritionDayProgress {
         let nutritionPerson = summary?.people.first(where: { $0.id == person.id })
         return NutritionDayProgress.compute(

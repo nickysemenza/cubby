@@ -436,10 +436,6 @@ public final class RecordTraceModel {
         Self.isTraced(subject.entity) && (!hasLoaded || errorMessage != nil || !steps.isEmpty)
     }
 
-    public var hasInferredStep: Bool {
-        steps.contains(where: \.isInferred)
-    }
-
     public init(subject: EntityRef, client: CubbyClient) {
         self.subject = subject
         self.fetcher = { input in

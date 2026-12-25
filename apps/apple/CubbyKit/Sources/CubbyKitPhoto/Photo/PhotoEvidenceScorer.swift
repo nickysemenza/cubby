@@ -309,11 +309,6 @@ public enum PhotoEvidenceScorer {
         policy?.candidateFields.compactMap { row.raw.recordValue($0)?.stringValue } ?? []
     }
 
-    /// Title plus the policy's declared candidate fields, space-joined.
-    public static func searchableText(_ row: EntityRow, policy: PhotoRoutingPolicy?) -> String {
-        ([row.title] + candidateFieldValues(row, policy: policy)).joined(separator: " ")
-    }
-
     /// Title, aliases and non-secondary candidate fields: the text a label would print.
     static func primaryText(_ row: EntityRow, policy: PhotoRoutingPolicy?) -> [String] {
         let aliases = row.raw.recordValue("aliases")?.arrayValue?.compactMap(\.stringValue) ?? []

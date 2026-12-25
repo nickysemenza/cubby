@@ -87,14 +87,6 @@ extension PhotoLibraryStatus {
                 activities: appModel.backgroundActivity.slice(BackgroundActivity.Kind.photoLibrary)))
     }
 
-    /// Whether the toolbar ring shows: only while work runs or something failed.
-    var showsRing: Bool {
-        switch indicator {
-        case .none: false
-        case .indeterminate, .determinate, .warning: true
-        }
-    }
-
     /// Coarse toolbar-visibility check that avoids observing fast-ticking counters (`library.count`,
     /// `library.scannedCount`, `library.checked`, `matches.coverage`) so `CubbyPhotoPicker`'s
     /// toolbar is not re-evaluated on every photo-library progress tick (CUBBY-APPLE-3E).

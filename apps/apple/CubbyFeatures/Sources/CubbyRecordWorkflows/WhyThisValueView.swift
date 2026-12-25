@@ -985,11 +985,6 @@ package struct WhyThisValueView: View {
         return nil
     }
 
-    private func hasEvidence(_ explanation: FieldExplanationOutput) -> Bool {
-        if case .value(.some) = explanation.resolutionEvidence { return true }
-        return false
-    }
-
     // MARK: Quality, details, freshness
 
     private func technicalDetails(_ explanation: FieldExplanationOutput, envelope: FieldEnvelope?)

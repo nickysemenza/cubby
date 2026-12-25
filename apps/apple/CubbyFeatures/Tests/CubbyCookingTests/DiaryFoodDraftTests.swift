@@ -99,7 +99,6 @@ struct DiaryFoodDraftTests {
         #expect(entry["portionDescription"] == .string("Thin slice"))
 
         let product = try #require(foods.last)
-        #expect(product.source.usesConfirmedHistory)
         #expect(product.fdcID == nil)
     }
 

@@ -32,16 +32,6 @@ extension CubbyClient {
         return try ImageUpload(output)
     }
 
-    /// Presigns a PDF evidence upload. The returned image id remains pending until
-    /// `markUploaded(_:)` succeeds after the exact bytes have been PUT.
-    public func uploadDocument(filename: String, size: Int, folder: String? = nil) async throws
-        -> ImageUpload
-    {
-        let input = InitiateDocumentUpload(filename: filename, size: size, folder: folder)
-        let output = try await native_image_uploadDocument(body: input)
-        return try ImageUpload(output)
-    }
-
     /// The server's hash index, or `HashIndex.Failure.unsupportedRevision` when it was computed
     /// with a different algorithm than this build carries.
     public func imageHashIndex() async throws -> ImageHashIndex {

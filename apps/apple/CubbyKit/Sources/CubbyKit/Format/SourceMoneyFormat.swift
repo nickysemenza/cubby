@@ -4,10 +4,6 @@ import Foundation
 /// Delegates to `ValueFormat` (Rust `crates/recipebridge/src/display_format.rs`) so web and
 /// Apple stay byte-identical without duplicating currency tables or Foundation locale rules.
 public enum SourceMoneyFormat {
-    public static func minorDigits(for currency: String) -> Int {
-        ValueFormat.currencyMinorDigits(currency)
-    }
-
     public static func formatMinor(_ minor: Int64, currency: String) -> String {
         ValueFormat.sourceMoney(minor: minor, currency: currency)
     }

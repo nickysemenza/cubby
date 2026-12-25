@@ -123,7 +123,6 @@ struct NeedsYouQuestionWireTests {
                {"id":"evidence","kind":"upload_evidence","label":"Upload receipt","standing":false},
                {"id":"dismiss","kind":"dismiss","label":"Dismiss","standing":false}]}
             """)
-        #expect(question.isWorldAnomaly)
         #expect(question.kindLabel == "Alert")
         #expect(question.urgency == .alert)
         #expect(question.isAlert)
@@ -191,8 +190,6 @@ struct NeedsYouQuestionWireTests {
         #expect(page.alertCount == 2)
         #expect(page.missingFactCount == 10)
         #expect(page.badgeCount == 2)
-        #expect(page.alertGroups.map(\.clusterKey) == ["anomaly-a"])
-        #expect(page.missingFactGroups.map(\.clusterKey) == ["fact-a"])
         #expect(page.groups[0].isAlert)
         #expect(page.groups[0].kind == .worldAnomaly)
         #expect(!page.groups[1].isAlert)

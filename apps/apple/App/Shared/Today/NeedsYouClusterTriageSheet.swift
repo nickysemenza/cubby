@@ -161,8 +161,6 @@ final class NeedsYouClusterTriageModel {
         }
     }
 
-    func clearActionError() { actionError = nil }
-
     static func summary(_ result: MachineryDecideClusterOutput) -> String {
         var parts = ["Applied to \(ValueFormat.count(result.applied))"]
         if result.skipped > 0 { parts.append("\(ValueFormat.count(result.skipped)) skipped") }

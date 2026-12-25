@@ -382,16 +382,4 @@ enum CoachingFormat {
         default: return nil
         }
     }
-
-    static func todayPlainDate() -> PlainDate {
-        PlainDate(rawValue: HouseholdDay.string(for: .now))
-    }
-
-    static func shiftPlainDate(_ plainDate: PlainDate, days: Int) -> PlainDate {
-        guard let date = HouseholdDay.date(from: plainDate.rawValue) else { return plainDate }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = HouseholdDay.timeZone
-        guard let shifted = calendar.date(byAdding: .day, value: days, to: date) else { return plainDate }
-        return PlainDate(rawValue: HouseholdDay.string(for: shifted))
-    }
 }

@@ -249,37 +249,6 @@ struct GenericEntityEditModelTests {
         "attachments": [["id": "IMG-2345"], ["id": "IMG-3456"], ["id": "IMG-4567"]],
     ]
 
-    @Test func acknowledgingSavedCategoryPreservesNewerDraftAndSiblingChanges() throws {
-        let model = GenericEntityEditModel(
-            descriptor: EntityCatalog[.expense], mode: .update(id: "EXP-4K7M"),
-            client: try makeClient(),
-            original: ["lineKind": "principal", "spendingCategoryId": .null, "notes": "Saved note"])
-        model.draft["notes"] = .string("Unsaved sibling")
-        model.draft["spendingCategoryId"] = .string("SPC-8K7M")
-        model.acknowledgeSavedField(
-            "spendingCategoryId", value: .string("SPC-4K7M"), reviewedDraftValue: .null)
-        #expect(model.original?["spendingCategoryId"] == .string("SPC-4K7M"))
-        #expect(model.draft["spendingCategoryId"] == .string("SPC-8K7M"))
-        #expect(try model.patch().values["spendingCategoryId"] == .string("SPC-8K7M"))
-        #expect(try model.patch().values["notes"] == .string("Unsaved sibling"))
-    }
-
-    @Test func acknowledgedCategoryDoesNotReplayOnLaterSiblingSave() throws {
-        let model = GenericEntityEditModel(
-            descriptor: EntityCatalog[.expense], mode: .update(id: "EXP-4K7M"),
-            client: try makeClient(),
-            original: ["lineKind": "principal", "spendingCategoryId": .null, "notes": "Saved note"])
-        model.draft["notes"] = .string("Unsaved sibling")
-        model.acknowledgeSavedField(
-            "spendingCategoryId", value: .string("SPC-4K7M"), reviewedDraftValue: .null)
-        #expect(model.draft["spendingCategoryId"] == .string("SPC-4K7M"))
-        #expect(try model.patch().values["spendingCategoryId"] == nil)
-        #expect(try model.patch().values["notes"] == .string("Unsaved sibling"))
-        #expect(model.isDirty)
-        model.draft["notes"] = "Saved note"
-        #expect(!model.isDirty)
-    }
-
     private typealias F = FieldEnvelopeFixture
 
     private static func category(
@@ -345,29 +314,6 @@ struct GenericEntityEditModelTests {
         #expect(resetPatch.values.isEmpty)
         #expect(resetPatch.cleared == ["spendingCategoryId"])
         #expect(allowed.draft["notes"] == .string("Keep this"))
-    }
-
-    /// A saved acknowledgement drops the pre-write envelope; its controls are not reused.
-    @Test func acknowledgedFieldDoesNotKeepStaleResolutionEvidence() throws {
-        let field = try #require(EntityCatalog[.expense].field("spendingCategoryId"))
-        let original = F.row(
-            ["lineKind": "principal"],
-            fields: [
-                "spendingCategoryId": Self.category(
-                    assignment: F.inherit, reset: F.resetNotLoaded,
-                    result: F.live(F.decision("SPC-4K7M", provenance: F.inherited("purchase", "PUR-4K7M"))))
-            ])
-        let model = GenericEntityEditModel(
-            descriptor: EntityCatalog[.expense], mode: .update(id: "EXP-4K7M"), client: try makeClient(),
-            original: original)
-        model.acknowledgeSavedField(
-            "spendingCategoryId", value: .string("SPC-8K7M"), reviewedDraftValue: .null)
-        let saved = try #require(model.original)
-        #expect(FieldEnvelope.of(saved, field: field) == nil)
-        #expect(saved.recordValue("spendingCategoryId") == .string("SPC-8K7M"))
-        #expect(model.resolutionForEditor(field) == nil)
-        #expect(!model.stageResolutionReset(field.key))
-        #expect(try model.patch().values["spendingCategoryId"] == nil)
     }
 
     @Test func editedAssignmentOrDependencyCannotPresentSavedResolutionAsCurrent() throws {

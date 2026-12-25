@@ -19,7 +19,6 @@ package nonisolated struct PhotoSelectionItem: Identifiable, Sendable {
     private let queryOverride: HashQuery?
     package var cachedFile: PhotoFile?
     package var existingImageID: ImageCode?
-    package var approvedCandidates: Set<ImageCode> = []
 
     /// For the capture-date provenance caption's reverse-geocoded city (A2). Computed from the
     /// retained `PHAsset` rather than stored, so it needs no separate population step; nil for a

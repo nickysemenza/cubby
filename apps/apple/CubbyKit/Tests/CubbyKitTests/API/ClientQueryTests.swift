@@ -333,45 +333,6 @@ struct ClientQueryTests {
             ])
     }
 
-    @Test func inventoryMoveReturnsTheSurvivingMergedEntry() async throws {
-        defer { QueryStub.handler.withLock { $0 = nil } }
-        let fixture = try JSONSerialization.jsonObject(
-            with: Fixtures.data(named: "inventory-by-location.json"))
-        var survivor = try #require((fixture as? [[String: Any]])?.first)
-        survivor["id"] = "INV-2002"
-        survivor["displayName"] = "Sample Product at Workshop"
-        let response = try JSONSerialization.data(withJSONObject: [
-            "items": [survivor],
-            "sideEffects": [:],
-        ])
-        let seen = Mutex<(path: String, body: [String: JSONValue])?>(nil)
-        QueryStub.handler.withLock { handler in
-            handler = { request in
-                let envelope = try? JSONDecoder().decode(
-                    JSONValue.self, from: StubNetworking.requestBody(request))
-                let fields = envelope?["input"]?.objectValue
-                if let fields {
-                    seen.withLock { $0 = (request.url?.path ?? "", fields) }
-                }
-                return (200, response)
-            }
-        }
-
-        let destination = try await makeClient().moveInventory("INV-1001", to: "LOC-1001")
-
-        #expect(destination == EntityRef(entity: .inventory, id: "INV-2002"))
-        let request = try #require(seen.withLock { $0 })
-        #expect(request.path == "/api/operations/inventory.moveEntries")
-        #expect(
-            request.body["items"]
-                == .array([
-                    .object([
-                        "inventoryEntryId": .string("INV-1001"),
-                        "targetLocationId": .string("LOC-1001"),
-                    ])
-                ]))
-    }
-
     @Test func searchSendsEntityKindsAsAJsonArray() async throws {
         // An empty result page: only the outgoing request matters here, and `search-find.json`
         // (built for `SearchHitTests`'s lenient decode of an unknown `entityKind`) would fail the

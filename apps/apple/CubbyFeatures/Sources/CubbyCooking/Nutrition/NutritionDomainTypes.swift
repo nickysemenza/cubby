@@ -18,10 +18,6 @@ package enum NutritionEntryState: String, Hashable, Sendable, CaseIterable {
         }
     }
 
-    package var countsAsConsumed: Bool {
-        self == .logged || self == .assumed
-    }
-
     package var countsAsProjected: Bool {
         self != .skipped
     }

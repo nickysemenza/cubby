@@ -167,12 +167,6 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
             analysisIndexAttached: analysisStore != nil)
     }
 
-    /// Photos this device has enumerated but not yet checked against Cubby — the status
-    /// popover's unchecked count (`PhotoLibraryStatusPanel`). Never negative: `checked` only ever grows to
-    /// intersect the index's current keys (see `refresh`), but a defensive `max` keeps this safe
-    /// even if that invariant is ever violated mid-refresh.
-    package var uncheckedCount: Int { max(0, count - checked.count) }
-
     /// Only locally accessible, unchecked photos justify another iOS processing request.
     package var hasPendingMatching: Bool {
         isParticipating && hasFullAccess && count > checked.count + deferredCloudIDs.count

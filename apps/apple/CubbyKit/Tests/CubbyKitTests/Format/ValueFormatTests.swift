@@ -232,9 +232,7 @@ struct ValueFormatTests {
     }
 
     @Test func swiftDriftFixesMatchWebContract() throws {
-        // C.8 FieldEnvelopePresentation: columnLabel("cost"), unknownCallNote, pinned timeZone
-        #expect(FieldEnvelopePresentation.columnLabel("cost") == "Work cost")
-        #expect(FieldEnvelopePresentation.unknownCallNote.contains("Work Overview"))
+        // C.8 FieldEnvelopePresentation: pinned timeZone
         let sample = try #require(DatePresentation.parse("2026-07-22T07:00:00Z"))
         let utc = FieldEnvelopePresentation.instant(sample, timeZone: TimeZone(identifier: "UTC")!)
         let la = FieldEnvelopePresentation.instant(

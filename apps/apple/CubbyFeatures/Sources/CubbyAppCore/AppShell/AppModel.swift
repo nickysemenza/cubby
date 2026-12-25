@@ -298,11 +298,6 @@ package final class AppModel {
         pendingLocalPhotos.append(photo)
     }
 
-    package func updatePendingLocalPhoto(id: String, statusLabel: String) {
-        guard let index = pendingLocalPhotos.firstIndex(where: { $0.id == id }) else { return }
-        pendingLocalPhotos[index].statusLabel = statusLabel
-    }
-
     package func removePendingLocalPhoto(id: String) {
         pendingLocalPhotos.removeAll { $0.id == id }
     }

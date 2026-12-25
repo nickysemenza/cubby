@@ -119,20 +119,6 @@ enum CalendarStyle {
     }
 }
 
-/// The kind mark: a tinted SF Symbol, never a coloured edge.
-struct CalendarKindMark: View {
-    let symbol: CubbyIcon
-    let color: Color
-
-    var body: some View {
-        Image(symbol)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(color)
-            .frame(minWidth: 16)
-            .accessibilityHidden(true)
-    }
-}
-
 /// One item as web's calendar card, up to three lines: the record's image (or its tinted kind or
 /// status mark) and title; context beside the money; then any gap and the detail, with the
 /// record's people trailing. A late Task or planned Expense says how late in terracotta. Grid chips

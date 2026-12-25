@@ -133,33 +133,9 @@ package struct PhotoSourceTypeOption: Identifiable, Sendable {
     }
 }
 
-package enum PhotoImportNavigationDestination: Hashable {
-    case sourceTypes
-    case record(EntityKey, id: String)
-    case sourceType(EntityKey)
-    case routePicker(source: EntityKey, row: EntityRow)
-
-    package static func sourceSelection(
-        type: PhotoSourceTypeOption, row: EntityRow
-    ) -> PhotoImportNavigationDestination? {
-        type.options.count > 1 ? .routePicker(source: type.source, row: row) : nil
-    }
-}
-
 package struct PhotoSuggestedSource: Sendable {
     package let type: PhotoSourceTypeOption
     package let row: EntityRow
-}
-
-package struct PhotoCreateContext: Identifiable {
-    package let option: PhotoDestinationOption
-    package let source: EntityRow
-
-    package init(option: PhotoDestinationOption, source: EntityRow) {
-        self.option = option
-        self.source = source
-    }
-    package var id: String { "\(option.id):\(source.id)" }
 }
 
 /// What tapping `PhotoEntityChooser`'s leading "New <entity>" row should open: the type's own
@@ -169,28 +145,6 @@ package struct PhotoCreateContext: Identifiable {
 package enum PhotoNewRecordAffordance {
     case createSelf(PhotoDestinationOption)
     case createTarget(candidates: [PhotoDestinationOption], fallback: PhotoDestinationOption?)
-}
-
-package struct PhotoCreateSelfContext: Identifiable {
-    package let option: PhotoDestinationOption
-
-    package init(option: PhotoDestinationOption) {
-        self.option = option
-    }
-    package var id: String { option.id }
-}
-
-package struct PhotoCreateTargetContext: Identifiable {
-    package let type: EntityKey
-    package let candidates: [PhotoDestinationOption]
-    package let fallback: PhotoDestinationOption?
-
-    package init(type: EntityKey, candidates: [PhotoDestinationOption], fallback: PhotoDestinationOption?) {
-        self.type = type
-        self.candidates = candidates
-        self.fallback = fallback
-    }
-    package var id: String { type.rawValue }
 }
 
 package struct PhotoRelatedContext: Identifiable {

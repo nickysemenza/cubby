@@ -63,11 +63,6 @@ struct DiaryLogDraft: Identifiable, Hashable, Sendable {
         case ingredient(id: String)
         case manual(nutrients: [String: Double])
 
-        var usesConfirmedHistory: Bool {
-            if case .product = self { return true }
-            return false
-        }
-
         var historySubject: DiaryHistorySubjectInput? {
             switch self {
             case .product(let id): .product(.init(productId: ProductCode(rawValue: id)))

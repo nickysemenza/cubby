@@ -38,10 +38,6 @@ package final class PhotoImportManifest {
     package private(set) var analysisLog: [PhotoAnalysisLogEntry] = []
     package private(set) var commitRequiresReview = false
     package private(set) var duplicateCandidates: [String: [DedupCandidate]] = [:]
-    package private(set) var duplicateOwnerShortcodes: [String: [String]] = [:]
-    /// Photos whose existing-image check finished. Absent means not checked (still running, cancelled
-    /// or failed), never "no match".
-    package private(set) var duplicateCheckedIDs: Set<String> = []
     /// Developer overlays: each photo's best-scoring candidate from the deterministic
     /// evidence pass, kept alongside its `PhotoEvidenceScorer.Score` breakdown rather than only the
     /// combined value the routing decision already used.
@@ -70,8 +66,6 @@ package final class PhotoImportManifest {
     package weak var undoManager: UndoManager?
     private var prepared: [String: (PhotoFile, PhotoLocalAnalysis)] = [:]
     private var transaction: PhotoImportTransaction?
-    private var createdDestinationIDs: [String: String] = [:]
-    package private(set) var committedImageIDs: [String: ImageCode] = [:]
     private var analysisTask: Task<Void, Never>?
     private var nextAnalysisLogID = 0
     /// One `cloudIdentifierMappings` result per local identifier, resolved at most once per
@@ -103,12 +97,6 @@ package final class PhotoImportManifest {
         // An in-memory `ModelContainer` has no realistic failure mode on this codebase's target
         // platforms; if this ever throws, the SwiftData runtime itself is broken.
         try! PhotoAnalysisStore.make(inMemory: true)
-    }
-
-    /// Selection controls assignment changes; the final Add action always includes the batch.
-    package func toggleSelectAll() {
-        guard !isCommitting, !items.isEmpty else { return }
-        selectedIDs = selectedIDs.count == items.count ? [] : Set(items.map(\.id))
     }
 
     package func selectPhotos(_ ids: [String]) {
@@ -263,44 +251,6 @@ package final class PhotoImportManifest {
         }.sorted { $0.title < $1.title }
     }
 
-    /// Created ids are available only from a confirmed commit response; reconciliation must not
-    /// turn the source of a related draft into a fabricated destination link.
-    package var committedDestinations: [(entity: EntityKey, id: String?, title: String, photoCount: Int)] {
-        guard !committedPhotoIDs.isEmpty else { return [] }
-        var keys: [String] = []
-        var destinations: [(entity: EntityKey, id: String?, title: String, photoCount: Int)] = []
-        for item in items where committedPhotoIDs.contains(item.id) {
-            guard let assignment = assignments[item.id] else { continue }
-            if assignment.isUnattached {
-                let imageID = committedImageIDs[item.id]?.rawValue
-                let key = "image:\(imageID ?? item.id)"
-                keys.append(key)
-                destinations.append((.image, imageID, imageID ?? "Uploaded image", 1))
-                continue
-            }
-            guard let route = assignment.route else { continue }
-            let id = assignment.createDraft.map { createdDestinationIDs[$0.id] } ?? assignment.recordID
-            let key = "\(route.target.rawValue):\(id ?? assignment.id)"
-            if let index = keys.firstIndex(of: key) {
-                destinations[index].photoCount += 1
-            } else {
-                keys.append(key)
-                destinations.append((route.target, id, assignment.title, 1))
-            }
-        }
-        return destinations
-    }
-
-    /// Entity kinds affected by the current assignments so detail views refresh after commit.
-    package var affectedEntityKeys: Set<EntityKey> {
-        var keys: Set<EntityKey> = [.image]
-        for assignment in assignments.values {
-            if let target = assignment.route?.target { keys.insert(target) }
-            if let source = assignment.source?.entity { keys.insert(source) }
-        }
-        return keys
-    }
-
     /// Duplicate matches never block: an undecided duplicate commits as `.automatic` (the
     /// server reuses an exact-SHA image and adds anything else as new).
     package var canCommit: Bool {
@@ -319,54 +269,6 @@ package final class PhotoImportManifest {
 
     private func editable(_ ids: Set<String>) -> Set<String> {
         ids.filter { !isLocked($0) }
-    }
-
-    package var commitActionTitle: String {
-        if hasCommitted { return "Added" }
-        return isCommitting ? progress : commitButtonTitle
-    }
-
-    package var commitButtonTitle: String {
-        let photoCount = items.count
-        let photos = "\(photoCount) photo\(photoCount == 1 ? "" : "s")"
-        let drafts = Dictionary(
-            grouping: assignments.values.compactMap(\.createDraft), by: \.id
-        ).values.compactMap(\.first)
-        guard !drafts.isEmpty else {
-            if needsDestination.isEmpty, groups.count == 1, let group = groups.first {
-                if group.id == "unattached" {
-                    return "Upload \(photos)"
-                }
-                return "Add to \(group.title)"
-            }
-            return "Add \(photos)"
-        }
-        if drafts.count == 1, let draft = drafts.first {
-            return "Add \(photos) + \(EntityCatalog[draft.route.target].singular)"
-        }
-        let targets = Set(drafts.map(\.route.target))
-        if targets.count == 1, let target = targets.first {
-            return "Add \(photos) + \(drafts.count) \(EntityCatalog[target].plural)"
-        }
-        return "Add \(photos) + \(drafts.count) records"
-    }
-
-    package var commitDisabledReason: String? {
-        if items.isEmpty { return "Select at least one photo." }
-        if !needsDestination.isEmpty {
-            return
-                "Assign a destination to \(needsDestination.count) photo\(needsDestination.count == 1 ? "" : "s")."
-        }
-        if commitRequiresReview {
-            return
-                "This commit's outcome could not be confirmed. Check status once you're back online before trying again."
-        }
-        if isCommitting { return progress }
-        return nil
-    }
-
-    package var unresolvedDuplicateIDs: [String] {
-        duplicateCandidates.keys.filter { duplicateDecisions[$0] == nil }.sorted()
     }
 
     package var canUndo: Bool { !undoSnapshot.isEmpty }
@@ -704,14 +606,9 @@ package final class PhotoImportManifest {
                 }
                 guard analysisGeneration == generation, !Task.isCancelled else { throw CancellationError() }
                 for item in items {
-                    duplicateCheckedIDs.insert(item.id)
                     let candidates = Self.uniqueCandidates(matches.storedCandidates(for: item.id))
                     if !candidates.isEmpty {
                         duplicateCandidates[item.id] = candidates
-                        for candidate in candidates {
-                            duplicateOwnerShortcodes[candidate.id.rawValue] =
-                                matches.directOwnerShortcodes(for: candidate.id)
-                        }
                         let duplicateDescription =
                             "\(candidates.count) existing image match"
                             + (candidates.count == 1 ? "" : "es")
@@ -953,27 +850,6 @@ package final class PhotoImportManifest {
 
     package func duplicateSelection(_ itemID: String) -> PhotoDuplicateDecision? {
         duplicateDecisions[itemID]
-    }
-
-    /// The review row's direct match wording, so a member need not decode the grid badge key.
-    package func matchStatus(_ itemID: String) -> String {
-        if let candidates = duplicateCandidates[itemID] {
-            switch duplicateDecisions[itemID] {
-            case .reuse: return "Using the existing Cubby image"
-            case .keepBoth: return "Adding as a separate image"
-            case nil:
-                let strong = candidates.contains { $0.confidence == .strong }
-                return strong ? "Already in Cubby" : "Possible match"
-            }
-        }
-        if duplicateCheckedIDs.contains(itemID) { return "No existing match" }
-        return analysisState.isRunning ? "Checking for existing matches…" : "Not checked"
-    }
-
-    package func duplicateLabel(_ candidate: DedupCandidate) -> String {
-        let owners = duplicateOwnerShortcodes[candidate.id.rawValue] ?? []
-        return owners.isEmpty
-            ? "existing image" : (PhotoGridBadge.ownerSummary(for: owners) ?? "existing image")
     }
 
     /// Marks the selected photos to commit directly as unattached `Image` records.
@@ -1344,7 +1220,7 @@ package final class PhotoImportManifest {
             let committedClientIDs = try await transaction.commit(batch) { [weak self] state in
                 Task { @MainActor in self?.updateProgress(state) }
             }
-            await finishCommit(transaction, committed: committedClientIDs)
+            finishCommit(committed: committedClientIDs)
             return committedClientIDs
         } catch let failure as PhotoImportTransaction.Failure {
             switch failure {
@@ -1390,7 +1266,7 @@ package final class PhotoImportManifest {
         defer { activityCenter?.end(id: uploadActivityID) }
         do {
             let committedIDs = try await activeTransaction.reconcile(try makeBatch(for: lastCommitScope))
-            await finishCommit(activeTransaction, committed: committedIDs)
+            finishCommit(committed: committedIDs)
             return committedIDs
         } catch let failure as PhotoImportTransaction.Failure {
             switch failure {
@@ -1425,9 +1301,7 @@ package final class PhotoImportManifest {
         }
     }
 
-    private func finishCommit(_ transaction: PhotoImportTransaction, committed: [String]) async {
-        createdDestinationIDs = await transaction.createdDestinations
-        committedImageIDs = await transaction.committedImageIDs
+    private func finishCommit(committed: [String]) {
         committedPhotoIDs.formUnion(committed)
         selectedIDs.subtract(committed)
         hasCommitted = pendingPhotoIDs.isEmpty && handedOffPhotoIDs.isEmpty
@@ -1439,8 +1313,6 @@ package final class PhotoImportManifest {
     /// Chunks that did commit before a failure stay committed and locked.
     private func recordPartialCommit(_ transaction: PhotoImportTransaction) async {
         let images = await transaction.committedImageIDs
-        createdDestinationIDs = await transaction.createdDestinations
-        committedImageIDs = images
         committedPhotoIDs.formUnion(images.keys)
         selectedIDs.subtract(images.keys)
     }
@@ -1497,8 +1369,6 @@ package final class PhotoImportManifest {
         handedOffPhotoIDs.subtract(result.committedClientIDs)
         committedPhotoIDs.formUnion(result.committedClientIDs)
         selectedIDs.subtract(result.committedClientIDs)
-        createdDestinationIDs.merge(result.createdDestinations) { _, new in new }
-        committedImageIDs.merge(result.committedImageIDs) { _, new in new }
         refreshRankedSuggestions()
         analysisRevision += 1
     }
