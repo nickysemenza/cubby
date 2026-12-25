@@ -154,7 +154,8 @@ describe("AuditLogList", () => {
       { wrapper: harness.wrapper },
     );
     expect(screen.getByText("Same Client")).toBeVisible();
-    expect(screen.getByText("OAuth Client · Reported App")).toBeVisible();
+    expect(screen.getByText("Reported App")).toBeVisible();
+    expect(screen.queryByText("OAuth Client", { exact: false })).toBeNull();
   });
 
   it("distinguishes a failed activity load and offers retry", async () => {

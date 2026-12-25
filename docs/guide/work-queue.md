@@ -3,7 +3,7 @@
 **Work** opens on **Decide** (`/work`). **Laptop** (`/work?tab=laptop`)
 groups unresolved orders by verified retailer account. **Engineering**
 (`/work?tab=engineering`) shows extraction failures and stuck work.
-**Handled** (`/work/handled`) and **Rules** (`/work/standing-rules`) remain available.
+**Changes** (`/work/handled`) and **Rules** (`/work/standing-rules`) remain available.
 `workQueue.status` gives Work its Priority badge (`alertCount`, as on Apple)
 and System its stuck badge (`stuckCount`) and full question count (`needsYouCount`).
 Today on web and Apple shows the first five groups from the same
@@ -27,7 +27,7 @@ request grants no permissions.
 | Surface                                  | Purpose                                                                                           |
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------- |
 | Needs you (`/work`)                      | Strict 3-item member questions (`NeedsYouQuestion`) answered in place with `AuditLog` undo.       |
-| Handled (`/work/handled`)                | Receipts by day with domain and record filters; Cubby's changes via `AuditLog`.                   |
+| Changes (`/work/handled`)                | Receipts by day with domain and record filters; Cubby's changes via `AuditLog`.                   |
 | Rules (`/work/standing-rules`)           | Standing account identities, Vendor aliases and mail purchasers.                                  |
 | System → Pipelines (`/system/pipelines`) | Schedules, stuck work and activity by component. Use `view=overview`, `view=queue` or `view=map`. |
 | System → Runs (`/system/runs`)           | Retained Runs; a Run's record stays at `/runs/$shortcode`.                                        |

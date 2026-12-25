@@ -1,0 +1,133 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "4f28358a-d1bf-4296-824b-63072316ca7e",
+  "prevIds": [
+    "6d763abc-8b55-47bf-9d22-94379e884f02"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "FinancialTransaction",
+        "merchantVendorId"
+      ],
+      "writes": [
+        "s|col|public.FinancialTransaction.merchantVendorId",
+        "n|col|public.FinancialTransaction.merchantVendorId",
+        "e|col|public.FinancialTransaction.merchantVendorId"
+      ],
+      "reads": [
+        "n|tbl|public.FinancialTransaction",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "FinancialTransaction",
+        "FinancialTransaction_merchantVendorId_idx"
+      ],
+      "writes": [
+        "s|idx|public.FinancialTransaction_merchantVendorId_idx",
+        "n|idx|public.FinancialTransaction_merchantVendorId_idx",
+        "e|idx|public.FinancialTransaction_merchantVendorId_idx",
+        "n|rel|public.FinancialTransaction_merchantVendorId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.FinancialTransaction",
+        "n|sch|public",
+        "n|col|public.FinancialTransaction.merchantVendorId"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "FinancialTransaction"
+      ],
+      "writes": [
+        "s|fk|public.FinancialTransaction.FinancialTransaction_merchantVendorId_Vendor_id_fk",
+        "n|fk|public.FinancialTransaction.FinancialTransaction_merchantVendorId_Vendor_id_fk",
+        "e|fk|public.FinancialTransaction.FinancialTransaction_merchantVendorId_Vendor_id_fk",
+        "n|con|public.FinancialTransaction.FinancialTransaction_merchantVendorId_Vendor_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.FinancialTransaction",
+        "n|sch|public",
+        "n|tbl|public.Vendor",
+        "n|sch|public",
+        "n|col|public.FinancialTransaction.merchantVendorId",
+        "n|col|public.Vendor.id",
+        "e|uniqueness|public.Vendor.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "FinancialTransaction",
+        "name": "merchantVendorId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "FinancialTransaction",
+        "name": "FinancialTransaction_merchantVendorId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "merchantVendorId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"merchantVendorId\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "FinancialTransaction",
+        "name": "FinancialTransaction_merchantVendorId_Vendor_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "merchantVendorId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Vendor",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    }
+  ]
+}

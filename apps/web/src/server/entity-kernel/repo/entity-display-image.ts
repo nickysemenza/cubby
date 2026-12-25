@@ -56,6 +56,7 @@ import { z } from "zod";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { mapImages } from "~/server/db/helpers/transform";
@@ -2005,6 +2006,80 @@ export async function resolveEntityDisplayImages(
           ]
         : [],
     ),
+  );
+}
+
+/** The Vendor paths a record borrows its logo from, in declared order. */
+const LOGO_SOURCES = DISPLAY_SOURCES.filter(
+  (source) =>
+    source.sourceClass === "brand-mark" &&
+    source.target === "vendor" &&
+    entityManifest[source.entity].softDelete,
+);
+
+/**
+ * Logos for deleted records in a history: each keeps the Vendor it was booked
+ * under, through deleted steps too (a deleted Expense on its deleted
+ * Purchase). A path naming several Vendors picks none. Live records and those
+ * without a live Vendor are absent.
+ */
+export async function resolveDeletedRecordLogos(
+  db: Database | DrizzleTransaction,
+  refs: readonly EntityDisplayImageRef[],
+): Promise<Map<string, ImageUrlSummary>> {
+  const idsByEntity = new Map<Entity, Set<string>>();
+  for (const { entityKind, entityId } of refs)
+    idsByEntity.set(
+      entityKind,
+      (idsByEntity.get(entityKind) ?? new Set()).add(entityId),
+    );
+  const branches = LOGO_SOURCES.flatMap((source, index) => {
+    const ids = idsByEntity.get(source.entity);
+    if (!ids) return [];
+    const traversal = compileTraversal(
+      source.entity,
+      source.path,
+      `deleted_logo_${index}_`,
+      { root: "s", scopedRoots: true },
+    );
+    const vendorHop = source.groups.at(-1)!.hopIndex;
+    const hops = traversal.hops
+      .slice(0, vendorHop + 1)
+      .map((hop) => ({ ...hop, softDelete: false }));
+    return [
+      sql`SELECT ${source.entity}::text AS "entityKind", s.id AS "entityId",
+          ${aliasColumn(hops.at(-1)!.alias, "id")} AS "vendorId", ${source.priority}::integer AS priority
+        FROM ${sql.raw(`"${traversal.rootTable}"`)} s
+        ${renderJoins({ hops })}
+        WHERE s.id = ANY(${textArrayParam([...ids])}::uuid[])
+          AND s."deletedAt" IS NOT NULL`,
+    ];
+  });
+  if (!branches.length) return new Map();
+  const { rows } = await unwrapDb(db).execute<{
+    entityKind: Entity;
+    entityId: string;
+    vendorId: string;
+  }>(sql`
+    SELECT DISTINCT ON ("entityId") "entityKind", "entityId", "vendorId"
+    FROM (
+      SELECT "entityKind", "entityId", priority, min("vendorId"::text) AS "vendorId"
+      FROM (${sql.join(branches, sql` UNION ALL `)}) paths
+      GROUP BY "entityKind", "entityId", priority
+      HAVING count(DISTINCT "vendorId") = 1
+    ) logos
+    ORDER BY "entityId", priority`);
+  const logos = await resolveEntityDisplayImages(
+    db,
+    rows.map((row) => ({ entityKind: "vendor", entityId: row.vendorId })),
+  );
+  return new Map(
+    rows.flatMap((row) => {
+      const logo = logos.get(entityRefKey("vendor", row.vendorId));
+      return logo
+        ? [[entityRefKey(row.entityKind, row.entityId), logo] as const]
+        : [];
+    }),
   );
 }
 

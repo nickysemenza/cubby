@@ -12,5 +12,5 @@ export const Route = createFileRoute("/_authenticated/work/handled")({
   component: HandledRoutePage,
   pendingComponent: RoutePending,
   errorComponent: RouteErrorComponent,
-  head: () => ({ meta: [{ title: pageTitle("Handled") }] }),
+  head: () => ({ meta: [{ title: pageTitle("Changes") }] }),
 });

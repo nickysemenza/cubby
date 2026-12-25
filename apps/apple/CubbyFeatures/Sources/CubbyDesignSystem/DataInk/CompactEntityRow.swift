@@ -14,6 +14,8 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
     package var imageURL: URL? = nil
     package var symbol: CubbyIcon = .emptySlot
     package var emoji: String? = nil
+    /// Drawn as initials when the record has no image or emoji of its own.
+    package var people: [String] = []
     package var thumbnailSize: CGFloat = RecordRowMetrics.thumbnail
     package var titleIdentifier: String = ""
     package var titleLineLimit: Int? = RecordRowMetrics.titleLineLimit
@@ -30,6 +32,7 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
         imageURL: URL? = nil,
         symbol: CubbyIcon = .emptySlot,
         emoji: String? = nil,
+        people: [String] = [],
         thumbnailSize: CGFloat = RecordRowMetrics.thumbnail,
         titleIdentifier: String = "",
         titleLineLimit: Int? = RecordRowMetrics.titleLineLimit,
@@ -42,6 +45,7 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
         self.imageURL = imageURL
         self.symbol = symbol
         self.emoji = emoji
+        self.people = people
         self.thumbnailSize = thumbnailSize
         self.titleIdentifier = titleIdentifier
         self.titleLineLimit = titleLineLimit
@@ -56,7 +60,9 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
             alignment: .center,
             spacing: RecordRowMetrics.columnSpacing
         ) {
-            if imageURL != nil || emoji != nil || showsFallbackImage {
+            if imageURL == nil, emoji == nil, showsFallbackImage, !people.isEmpty {
+                PeopleMark(people: people, size: thumbnailSize)
+            } else if imageURL != nil || emoji != nil || showsFallbackImage {
                 Thumb(url: imageURL, size: thumbnailSize, symbol: symbol, emoji: emoji)
             }
             VStack(alignment: .leading, spacing: 2) {

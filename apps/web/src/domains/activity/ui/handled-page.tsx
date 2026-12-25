@@ -64,7 +64,7 @@ export function HandledPage({
   return (
     <Page
       variant="list"
-      title="Handled"
+      title="Changes"
       layout="full"
       bodyGutter="standard"
       actions={

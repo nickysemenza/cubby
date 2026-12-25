@@ -208,6 +208,7 @@ package struct EntityRowView: View {
             title: layout.title, imageURL: showsLeadingImage ? presentation.imageURL : nil,
             symbol: EntityCatalog[key].recordSymbol(in: row),
             emoji: showsLeadingImage ? EntityCatalog[key].recordEmoji(in: row) : nil,
+            people: PeopleMark.people(key: key, title: row.title),
             titleIdentifier: "entity.row.title.\(key.rawValue).\(row.id)",
             showsFallbackImage: showsLeadingImage && showsFallbackImage
         ) {

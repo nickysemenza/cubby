@@ -2,6 +2,7 @@ import type { AuditLogListOut } from "@cubby/schemas/audit";
 import type { OrderScope } from "@cubby/schemas/values/filter";
 import { useSuspenseInfiniteQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { cn } from "cn";
 import { differenceInCalendarDays, parseISO } from "date-fns";
 import { uniqBy } from "es-toolkit";
 import { Fragment, useMemo, useState } from "react";
@@ -16,10 +17,6 @@ import { foldAuditEntries } from "~/entity/audit-log/audit-log-fold";
 import type { AuditLogListOperations } from "~/entity/audit-log/audit-log-list";
 import { EntityAuditLink } from "~/entity/components/entity-ref-link";
 import { OrderScopePicker } from "~/entity/components/order-scope-picker";
-import {
-  EntityDisplayImagesProvider,
-  useEntityDisplayImage,
-} from "~/entity/entity-media/entity-display-images";
 import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { auditLog } from "~/integrations/tanstack-query/generated/domains/auditLog.gen";
 import { formatCalendarDay } from "~/lib/date-format";
@@ -148,66 +145,56 @@ function ChangesByDay({
 
   const today = householdLocalDate(new Date(now));
   return (
-    <EntityDisplayImagesProvider
-      refs={(
-        activity.data?.pages.flatMap((page) => page.entries) ?? []
-      ).flatMap((entry) =>
-        entry.entityId
-          ? [{ entityKind: entry.entityKind, entityId: entry.entityId }]
-          : [],
+    <div className="@container pt-0.5">
+      {activity.isError && (
+        <ErrorDisplay
+          error={activity.error}
+          title={
+            activity.isFetchNextPageError
+              ? "older activity"
+              : "refreshing activity · showing previous results"
+          }
+          onRetry={() =>
+            void (activity.isFetchNextPageError
+              ? activity.fetchNextPage({ cancelRefetch: false })
+              : activity.refetch())
+          }
+        />
       )}
-    >
-      <div className="@container pt-0.5">
-        {activity.isError && (
-          <ErrorDisplay
-            error={activity.error}
-            title={
-              activity.isFetchNextPageError
-                ? "older activity"
-                : "refreshing activity · showing previous results"
+      <dl className={`${GUTTER} gap-y-2`}>
+        {days.map(({ day, groups }) => (
+          <Fragment key={day}>
+            <dt className="text-xs/4.5">
+              <span className="font-semibold text-foreground">
+                {dayLabel(day, today)}
+              </span>
+              <DayAge day={day} today={today} />
+            </dt>
+            <dd className="min-w-0">
+              <ul aria-label={dayLabel(day, today)}>
+                {groups.map((group) => (
+                  <ChangeLine key={group[0]?.entryKey} group={group} />
+                ))}
+              </ul>
+            </dd>
+          </Fragment>
+        ))}
+      </dl>
+      {activity.hasNextPage && !activity.isFetchNextPageError ? (
+        <div className={`${GUTTER} pt-2`}>
+          <button
+            type="button"
+            onClick={() =>
+              void activity.fetchNextPage({ cancelRefetch: false })
             }
-            onRetry={() =>
-              void (activity.isFetchNextPageError
-                ? activity.fetchNextPage({ cancelRefetch: false })
-                : activity.refetch())
-            }
-          />
-        )}
-        <dl className={`${GUTTER} gap-y-2`}>
-          {days.map(({ day, groups }) => (
-            <Fragment key={day}>
-              <dt className="text-xs/4.5">
-                <span className="font-semibold text-foreground">
-                  {dayLabel(day, today)}
-                </span>
-                <DayAge day={day} today={today} />
-              </dt>
-              <dd className="min-w-0">
-                <ul aria-label={dayLabel(day, today)}>
-                  {groups.map((group) => (
-                    <ChangeLine key={group[0]?.entryKey} group={group} />
-                  ))}
-                </ul>
-              </dd>
-            </Fragment>
-          ))}
-        </dl>
-        {activity.hasNextPage && !activity.isFetchNextPageError ? (
-          <div className={`${GUTTER} pt-2`}>
-            <button
-              type="button"
-              onClick={() =>
-                void activity.fetchNextPage({ cancelRefetch: false })
-              }
-              disabled={!hydrated || activity.isFetchingNextPage}
-              className="col-start-1 justify-self-start rounded-sm text-xs text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring disabled:text-muted-foreground max-md:min-h-11 @md:col-start-2"
-            >
-              {activity.isFetchingNextPage ? "Loading…" : "Show older"}
-            </button>
-          </div>
-        ) : null}
-      </div>
-    </EntityDisplayImagesProvider>
+            disabled={!hydrated || activity.isFetchingNextPage}
+            className="col-start-1 justify-self-start rounded-sm text-xs text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring disabled:text-muted-foreground max-md:min-h-11 @md:col-start-2"
+          >
+            {activity.isFetchingNextPage ? "Loading…" : "Show older"}
+          </button>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -251,10 +238,16 @@ function ChangeLine({ group }: { group: AuditEntry[] }) {
     <li className="flex min-w-0 items-center justify-between gap-2 border-b border-hairline-soft py-1 text-sm/4.5 last:border-b-0">
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 @lg:flex-nowrap">
         {entry.entityId ? (
-          <ActivityRecordLink
+          <EntityAuditLink
             entityKind={entry.entityKind}
             entityId={entry.entityId}
             name={entry.entityName}
+            displayImage={entry.displayImage}
+            layout="inline"
+            className={cn(
+              "min-w-0 shrink",
+              entry.action === "delete" && "opacity-60",
+            )}
           />
         ) : null}
         <span className="flex min-w-0 shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
@@ -272,27 +265,5 @@ function ChangeLine({ group }: { group: AuditEntry[] }) {
         <DateDisplay timestamp={entry.createdAt} clock="time" stacked={false} />
       </span>
     </li>
-  );
-}
-
-function ActivityRecordLink({
-  entityKind,
-  entityId,
-  name,
-}: {
-  entityKind: AuditEntry["entityKind"];
-  entityId: string;
-  name: AuditEntry["entityName"];
-}) {
-  const displayImage = useEntityDisplayImage({ entityKind, entityId });
-  return (
-    <EntityAuditLink
-      entityKind={entityKind}
-      entityId={entityId}
-      name={name}
-      displayImage={displayImage}
-      layout="inline"
-      className="min-w-0 shrink"
-    />
   );
 }

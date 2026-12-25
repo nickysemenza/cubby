@@ -164,15 +164,14 @@ struct AuditEntryRow: View {
     }
 
     private var content: some View {
-        CompactEntityRow(
+        let key = EntityKey(rawValue: entry.entityKind.rawValue)
+        return CompactEntityRow(
             title: entry.entityName ?? entry.entityKind.rawValue.capitalized,
             imageURL: entry.displayImage.flatMap { URL(string: $0.representations?.preferred ?? $0.url) },
-            symbol: EntityKey(rawValue: entry.entityKind.rawValue).map { EntityCatalog[$0].icon }
-                ?? .history
+            symbol: key.map { EntityCatalog[$0].icon } ?? .history,
+            people: PeopleMark.people(key: key, title: entry.entityName ?? "")
         ) {
-            let kind =
-                EntityKey(rawValue: entry.entityKind.rawValue).map { EntityCatalog[$0].singular }
-                ?? entry.entityKind.rawValue
+            let kind = key.map { EntityCatalog[$0].singular } ?? entry.entityKind.rawValue
             if let writer = entry.writerText {
                 Text("\(kind) · \(writer)")
             } else {
@@ -192,6 +191,8 @@ struct AuditEntryRow: View {
                 EmptyView()
             #endif
         }
+        // A deleted record keeps its logo, faded: there is nothing left to open.
+        .opacity(entry.action == .delete ? 0.6 : 1)
     }
 }
 

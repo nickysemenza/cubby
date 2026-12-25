@@ -8,7 +8,7 @@ export const financialTransactionPresentation = defineEntityPresentation({
       {
         id: "identity",
         title: "Identity",
-        fields: ["merchant"],
+        fields: ["merchant", "merchantVendorId"],
       },
       { id: "main" },
       {
@@ -144,7 +144,7 @@ export const financialTransactionPresentation = defineEntityPresentation({
         kind: "fields",
         id: "identity",
         title: "Identity",
-        fields: ["merchant"],
+        fields: ["merchant", "merchantVendorId"],
       },
       {
         kind: "fields",

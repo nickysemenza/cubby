@@ -40,6 +40,22 @@ export const writeSourceLabels: Record<WriteSource, string> = {
   repair_undo: "Repair undo",
   bank_booking: "Booked from bank charge",
 };
+const CLIENT_APP_NAMES: Readonly<Record<string, string>> = {
+  "claude-code": "Claude Code",
+  "claude-ai": "Claude",
+  codex: "Codex",
+  "codex-mcp-client": "Codex",
+};
+
+/**
+ * The app behind a reported client name: `claude-code/2.1` reads "Claude Code".
+ * An unknown name keeps its own words, without the version.
+ */
+export function clientAppName(reported: string): string {
+  const name = reported.replace(/\/v?\d\S*$/u, "").trim() || reported;
+  return CLIENT_APP_NAMES[name.toLowerCase()] ?? name;
+}
+
 export interface ActorAttribution {
   writeSource?: WriteSource;
   /** Verified producer when a session or the Pi acts for a member. */

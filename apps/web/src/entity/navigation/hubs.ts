@@ -86,8 +86,8 @@ export const HUBS: readonly Hub[] = [
       { to: "/work", label: "Needs you", name: "Needs you", icon: WorkIcon },
       {
         to: "/work/handled",
-        label: "Handled",
-        name: "Handled",
+        label: "Changes",
+        name: "Changes",
         icon: HandledIcon,
       },
       {
