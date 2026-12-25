@@ -941,6 +941,37 @@ describe("recordTrace hops and fieldHops", () => {
     expect(JSON.stringify({ hops, fieldHops })).not.toContain("Private Client");
   });
 
+  it("traces a private record for its owner alone", async () => {
+    const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
+    const account = await insertFieldsFixture(ctx.db, "vendorAccount", {
+      vendorId: vendor.id,
+      ledgerPartyId: party.id,
+    });
+    const other = await insertOtherMember();
+    await repositoryQueries(ctx.db).insert(auditLog).values({
+      entityKind: "vendorAccount",
+      entityId: account.id,
+      action: "create",
+      userId: ctx.actor.userId,
+      channel: "web",
+    });
+    const hopsFor = async (member: typeof party.id | null) =>
+      (
+        await readRecordHops(
+          ctx.db,
+          {
+            entity: "vendorAccount",
+            id: account.id,
+            shortcode: account.shortcode,
+          },
+          member,
+        )
+      ).hops.length;
+    expect(await hopsFor(party.id)).toBe(1);
+    expect(await hopsFor(other.party.id)).toBe(0);
+    expect(await hopsFor(null)).toBe(0);
+  });
+
   it("excludes member_session Runs from automaticChanges, activity digest, and Pi/Cubby attribution, and emits no hop from a bare Run", async () => {
     const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
     const sessionRun = await insertRun({

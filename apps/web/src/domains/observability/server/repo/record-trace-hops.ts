@@ -12,6 +12,7 @@ import {
 import { z } from "zod";
 
 import {
+  OWNER_ONLY,
   readRecordTraceInputs,
   type TraceChange,
   type TraceEvent,
@@ -40,13 +41,6 @@ const KIND_RANK: Record<TraceHop["kind"], number> = {
   undo: 4,
 };
 const UUID_SCHEMA = z.uuid();
-/** Records only their owner sees; a replaced link to one keeps no name. */
-const OWNER_ONLY = new Set<ShortcodeEntity>([
-  "email",
-  "run",
-  "shopOrder",
-  "vendorAccount",
-]);
 const SHORTCODE_SET = new Set<string>(shortcodeEntities);
 
 const isShortcodeEntity = (value: string): value is ShortcodeEntity =>
@@ -258,7 +252,7 @@ function buildFieldHops(input: {
       prior: FieldWrite | undefined,
     ): TraceFieldHop["replaced"][number] => {
       const entry: TraceFieldHop["replaced"][number] = {
-        hop: prior && valuesEqual(prior.to, write.from) ? prior.hopKey : null,
+        hop: prior?.hopKey ?? null,
         text: null,
       };
       if (UUID_SCHEMA.safeParse(write.from).success) {
@@ -282,14 +276,18 @@ function buildFieldHops(input: {
       if (write.hidden || write.from == null) return [];
       if (valuesEqual(write.from, write.to)) return [];
       const prior = writes[index - 1];
-      // The old value may be one a hidden write set: say nothing about it.
-      const priorKnown = prior
-        ? !prior.hidden
+      // Shown only when a visible write set the old value, or it is the
+      // original one: anything else may be a value a hidden write set.
+      const known = prior
+        ? !prior.hidden &&
+          (complete || !prior.isCreation) &&
+          valuesEqual(prior.to, write.from)
         : complete && creation?.visible !== false;
-      const hiddenAtOnce = writes.some(
-        (other) => other.hidden && other.at === write.at,
+      const nearHidden = writes.some(
+        (other) =>
+          other.hidden && (other.at === write.at || other.at === prior?.at),
       );
-      return priorKnown && !hiddenAtOnce ? [replacedEntry(write, prior)] : [];
+      return known && !nearHidden ? [replacedEntry(write, prior)] : [];
     });
     fieldHops.push({
       field: fieldKey,

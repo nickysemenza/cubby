@@ -78,6 +78,17 @@ export type TraceEvent = {
 
 const AUDIT_HISTORY_LIMIT = 60;
 
+/**
+ * Records only their owner sees: no trace for anyone else, and a replaced link
+ * to one keeps no name.
+ */
+export const OWNER_ONLY = new Set<ShortcodeEntity>([
+  "email",
+  "run",
+  "shopOrder",
+  "vendorAccount",
+]);
+
 const REPAIR_VERB = {
   fill_from_billing: "Billing history fill",
   save_order_page: "Saved order page",
@@ -271,7 +282,8 @@ function auditEventLabel(
 async function readRootRecord(
   db: Database,
   root: TraceRoot,
-): Promise<{ row: Record<string, unknown>; purchaseId: string | null }> {
+  member: LedgerPartyId | null,
+): Promise<z.infer<typeof rootRowSchema> | null> {
   const table = SHORTCODE_TABLE[root.entity];
   const columns = getTableColumns(table);
   const model = entityFieldModels[root.entity];
@@ -296,15 +308,24 @@ async function readRootRecord(
       ? sql`${columns.purchaseId}::text`
       : sql`NULL::text`;
 
+  const ownerColumn =
+    OWNER_ONLY.has(root.entity) && "ledgerPartyId" in columns
+      ? sql`${columns.ledgerPartyId}`
+      : null;
+  // A Run without an owner is the household's.
+  const ownerFilter = ownerColumn
+    ? sql`AND (${partyMatchesSql(ownerColumn, member)}
+        OR (${root.entity === "run"}::boolean AND ${ownerColumn} IS NULL))`
+    : sql``;
   const [found] = await reportRows(
     db,
     rootRowSchema,
     sql`SELECT ${rowExpr} AS row, ${purchaseIdExpr} AS "purchaseId"
       FROM ${table}
-      WHERE ${columns.id} = ${root.id}::uuid
+      WHERE ${columns.id} = ${root.id}::uuid ${ownerFilter}
       LIMIT 1`,
   );
-  return found ?? { row: {}, purchaseId: null };
+  return found ?? null;
 }
 
 async function readAuditEvents(
@@ -568,7 +589,8 @@ function repairReceiptChanges(
   if (
     entity === "purchase" &&
     receipt.kind === "save_order_page" &&
-    receipt.undo.after?.orderId !== undefined
+    receipt.undo.after?.orderId !== undefined &&
+    receipt.undo.before?.orderId !== receipt.undo.after.orderId
   ) {
     changes.orderId = {
       from: receipt.undo.before?.orderId,
@@ -581,7 +603,8 @@ function repairReceiptChanges(
   ) {
     const before = receipt.undo.before as Record<string, unknown> | undefined;
     for (const [key, to] of Object.entries(receipt.undo.after ?? {})) {
-      if (to !== undefined) {
+      // A receipt snapshots its fields; one it left alone is not a change.
+      if (to !== undefined && (before?.[key] ?? null) !== to) {
         changes[columnToField.get(key) ?? key] = { from: before?.[key], to };
       }
     }
@@ -752,8 +775,9 @@ export async function readRecordTraceInputs(
 ) {
   const [auditResult, rootResult] = await Promise.all([
     readAuditEvents(db, root, member),
-    readRootRecord(db, root),
+    readRootRecord(db, root, member),
   ]);
+  if (!rootResult) return { events: [], rootRow: {}, auditsTruncated: false };
   const purchaseId: PurchaseId | null =
     root.entity === "purchase"
       ? parseEntityId("purchase", root.id)

@@ -109,8 +109,22 @@ describe("assembleRecordHops", () => {
         notes(2, "private", "now"),
       ]),
     ).toEqual([{ field: "notes", hop: "h2", link: "recorded", replaced: [] }]);
-    // The same when the hidden write is the creation, or fell outside the read.
+    // The same when the hidden write is the creation, fell outside the read, or
+    // shares its time with a visible one, and when a receipt repeats the change.
+    const born = { ...createdAt(0), changes: { notes: { to: "first" } } };
+    const tied = [
+      notes(1, "first", "private", false),
+      notes(1, "first", "seen"),
+    ];
     for (const origin of [
+      notesOrigin([born, notes(2, "private", "now")], true),
+      notesOrigin([born, ...tied, notes(2, "private", "now")]),
+      notesOrigin([born, ...tied.toReversed(), notes(2, "private", "now")]),
+      notesOrigin([
+        createdAt(0, false),
+        notes(2, "private", "now"),
+        notes(3, "private", "now"),
+      ]),
       notesOrigin([createdAt(0, false), notes(2, "private", "now")]),
       notesOrigin([createdAt(0), notes(2, "private", "now")], true),
     ])
