@@ -33,6 +33,7 @@ export const plotUnitSchema = z.enum([
   "kilowatt_hours",
   "therms",
   "gallons",
+  "points",
 ]);
 export type PlotUnit = z.infer<typeof plotUnitSchema>;
 
@@ -175,7 +176,7 @@ export interface CompiledEntityAnalyticsMeasure {
   readonly dateField: string;
   readonly dateKind: "date" | "timestamp";
   readonly dateFilterId: string;
-  readonly value: "count";
+  readonly value: "count" | Readonly<{ sum: string; unit: PlotUnit }>;
   readonly defaultChart: PlotDefaultChart;
   readonly countNoun: readonly [string, string];
   readonly dimensions: readonly Readonly<{
@@ -186,6 +187,10 @@ export interface CompiledEntityAnalyticsMeasure {
   readonly filters: readonly Readonly<{
     key: PlotFilterKey;
     filterId: string;
+  }>[];
+  readonly population: readonly Readonly<{
+    filterId: string;
+    values: readonly string[];
   }>[];
   readonly supportsCompare: boolean;
 }

@@ -260,6 +260,7 @@ import {
 } from "~/domains/purchase-money/server/repo/sibling-vendors";
 import { safeSqlUtcDate } from "~/domains/purchase-money/server/repo/sql-date-guard";
 import { unpricedForeignExpenseSql } from "~/domains/purchase-money/server/repo/writer-policy";
+import { purchaseDigestRow } from "~/domains/purchase/server/policy/purchase-points";
 import { readBookingLineFacts } from "~/domains/purchase/server/repo/booking-fold-lines";
 import { foldChargeInto } from "~/domains/purchase/server/repo/purchase-fold";
 import {
@@ -4706,6 +4707,10 @@ export function buildGroupedDuplicateReviewActions(
   return { candidateRecords, actions };
 }
 
+/** The program a fold receipt recorded for its survivor; undefined on an older receipt. */
+const restoredPointsAccountId = (id: string | null | undefined) =>
+  id ? parseEntityId("financialAccount", id) : id === null ? null : undefined;
+
 const groupedReconcileUndoReceiptSchema = z.object({
   reconcileId: z.uuid(),
   orderPurchaseId: z.uuid(),
@@ -4730,6 +4735,9 @@ const groupedReconcileUndoReceiptSchema = z.object({
     fxStatus: z.enum(["estimated", "settled", "manual"]).nullable(),
     fxRate: z.number().nullable(),
     fxRateDate: z.string().nullable(),
+    // Absent on receipts from before Purchases recorded points.
+    pointsAccountId: z.string().nullable().optional(),
+    pointsUsed: z.number().int().nullable().optional(),
   }),
   orderExpensesBefore: z
     .array(
@@ -5044,7 +5052,7 @@ async function computeGroupedReconcileUndoDigest(
 
   return sha256CanonicalJson(
     jsonSnapshot.parse({
-      purchaseRows,
+      purchaseRows: purchaseRows.map(purchaseDigestRow),
       orderExpenses,
       donorExpenses,
       donorExpenseAttributions,
@@ -5693,6 +5701,8 @@ export async function applyGroupedDuplicateSettlementReconcile(
       fxStatus: orderRow.fxStatus,
       fxRate: orderRow.fxRate,
       fxRateDate: orderRow.fxRateDate,
+      pointsAccountId: orderRow.pointsAccountId,
+      pointsUsed: orderRow.pointsUsed,
     };
 
     const orderExpenseIds = orderExpenses.map((row) => row.id);
@@ -6231,6 +6241,8 @@ export async function undoGroupedDuplicateSettlementReconcile(
           fxStatus: orderBefore.fxStatus,
           fxRate: orderBefore.fxRate,
           fxRateDate: orderBefore.fxRateDate,
+          pointsAccountId: restoredPointsAccountId(orderBefore.pointsAccountId),
+          pointsUsed: orderBefore.pointsUsed,
           updatedAt: now,
         })
         .where(eq(purchase.id, orderId));
@@ -12197,6 +12209,8 @@ const settlementFoldReceiptSchema = z.object({
         .optional(),
       fxRate: z.number().nullable().optional(),
       fxRateDate: z.string().nullable().optional(),
+      pointsAccountId: z.string().nullable().optional(),
+      pointsUsed: z.number().int().nullable().optional(),
       notes: z.string().nullable(),
       defaultTrade: z.string().nullable(),
       defaultProjectId: z.string().nullable(),
@@ -12575,6 +12589,12 @@ async function computeSettlementFoldDependencyDigest(
           defaultProjectId: surv.defaultProjectId,
           spendingCategoryId: surv.spendingCategoryId,
           lifecycleDisposition: surv.lifecycleDisposition,
+          ...(surv.pointsUsed === null
+            ? {}
+            : {
+                pointsAccountId: surv.pointsAccountId,
+                pointsUsed: surv.pointsUsed,
+              }),
         }
       : null,
     survivorExpenses: survivorExpenses.map((e) => ({
@@ -12980,6 +13000,8 @@ export async function undoOrderSettlementSetFold(
         ...(includeFx && b.fxRateDate !== undefined
           ? { fxRateDate: b.fxRateDate }
           : {}),
+        pointsAccountId: restoredPointsAccountId(b.pointsAccountId),
+        pointsUsed: b.pointsUsed,
         notes: b.notes,
         defaultTrade: b.defaultTrade ? tradeSchema.parse(b.defaultTrade) : null,
         defaultProjectId: b.defaultProjectId
@@ -13189,6 +13211,8 @@ async function applyBankOrderSetFold(
         fxStatus: input.existingSurvivor.row.fxStatus,
         fxRate: input.existingSurvivor.row.fxRate,
         fxRateDate: input.existingSurvivor.row.fxRateDate,
+        pointsAccountId: input.existingSurvivor.row.pointsAccountId,
+        pointsUsed: input.existingSurvivor.row.pointsUsed,
         notes: input.existingSurvivor.row.notes,
         defaultTrade: input.existingSurvivor.row.defaultTrade,
         defaultProjectId: input.existingSurvivor.row.defaultProjectId,

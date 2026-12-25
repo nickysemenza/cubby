@@ -315,6 +315,7 @@ nonisolated package enum PlotAdapter {
         case .kilowattHours: return "\(ValueFormat.count(value, maxFractionDigits: 1)) kWh"
         case .therms: return "\(ValueFormat.count(value, maxFractionDigits: 1)) therms"
         case .gallons: return "\(ValueFormat.count(value.rounded())) gal"
+        case .points: return "\(ValueFormat.count(value.rounded())) \(value == 1 ? "point" : "points")"
         case .unrecognized: return ValueFormat.count(value, maxFractionDigits: 2)
         }
     }

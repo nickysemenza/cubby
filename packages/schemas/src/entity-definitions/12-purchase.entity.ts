@@ -30,9 +30,11 @@ import { purchaseFilters } from "./12-purchase/filters.js";
 import { purchasePresentation } from "./12-purchase/presentation.js";
 import { selectControlOptions } from "./select-control-options.js";
 import { plainDate } from "@cubby/schemas/base-entity";
+import { FILTER_ANY } from "@cubby/schemas/filter-sentinel-fields";
 import { financialReconciliationSummary } from "@cubby/schemas/financial-reconciliation";
 import {
   emailShortcode,
+  financialAccountShortcode,
   ledgerPartyShortcode,
   imageShortcode,
   outingShortcode,
@@ -53,6 +55,7 @@ import {
   wholeCentAmount,
 } from "@cubby/schemas/money";
 import {
+  pointsAmount,
   purchaseImages,
   purchaseLifecycleDisposition,
   purchaseReconciliation,
@@ -1134,6 +1137,30 @@ const { definition, readSchemas } = defineEntityModel({
         validation: defaultVal(plainDate.nullable(), null),
       },
       {
+        key: "pointsAccountId",
+        column: true,
+        kind: "identifier",
+        nullable: true,
+        reference: { entity: "financialAccount" },
+        label: "Points program",
+        description:
+          "The points or miles account that `pointsUsed` came from. Set both or neither.",
+        control: entitySelect({ width: "half" }),
+        display: { columnGroup: "Booking", listHidden: true },
+        validation: defaultVal(financialAccountShortcode.nullable(), null),
+      },
+      {
+        key: "pointsUsed",
+        column: { specialized: "bigint" },
+        kind: "number",
+        nullable: true,
+        description:
+          "Points or miles spent on this Purchase, as a number of points. Never money: an Expense holds what was spent, and a printed dollar value is a payment.",
+        control: { kind: "number", width: "half" },
+        display: { columnGroup: "Booking", listHidden: true, width: "sm" },
+        validation: defaultVal(pointsAmount.nullable(), null),
+      },
+      {
         key: "notes",
         column: true,
         kind: "text",
@@ -1791,6 +1818,8 @@ const { definition, readSchemas } = defineEntityModel({
           "fxStatus",
           "fxRate",
           "fxRateDate",
+          "pointsAccountId",
+          "pointsUsed",
           "notes",
         ],
         vendor: ["vendorId"],
@@ -1856,6 +1885,10 @@ const { definition, readSchemas } = defineEntityModel({
       {
         name: "Purchase_fxRateDate_check",
         sql: "{fxRateDate} IS NULL OR {sourceCurrency} IS NOT NULL",
+      },
+      {
+        name: "Purchase_points_check",
+        sql: "({pointsAccountId} IS NULL) = ({pointsUsed} IS NULL) AND ({pointsUsed} IS NULL OR {pointsUsed} > 0)",
       },
     ],
     relations: {
@@ -2443,6 +2476,35 @@ const { definition, readSchemas } = defineEntityModel({
           { groupBy: "vendor", field: "vendorId", filterId: "vendorId" },
         ],
         filters: [{ key: "vendor", filterId: "vendorId" }],
+        supportsCompare: true,
+      },
+      {
+        id: "points",
+        label: "Points & miles used",
+        shortLabel: "Points used",
+        domain: "finance",
+        description:
+          "Points and miles spent on purchases over time, optionally grouped by program or vendor. Cancelled orders are left out because their points come back.",
+        dateField: "date",
+        value: { sum: "pointsUsed", unit: "points" },
+        defaultChart: "stacked_bar",
+        countNoun: ["purchase", "purchases"],
+        dimensions: [
+          {
+            groupBy: "accountId",
+            field: "pointsAccountId",
+            filterId: "pointsAccountId",
+          },
+          { groupBy: "vendor", field: "vendorId", filterId: "vendorId" },
+        ],
+        filters: [
+          { key: "accountId", filterId: "pointsAccountId" },
+          { key: "vendor", filterId: "vendorId" },
+        ],
+        population: [
+          { filterId: "pointsAccountId", values: [FILTER_ANY] },
+          { filterId: "lifecycleDisposition", values: ["active", "refunded"] },
+        ],
         supportsCompare: true,
       },
     ],

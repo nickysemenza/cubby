@@ -73,6 +73,28 @@ net receipt total already include the reward before adding a negative line;
 never count it twice. Retain literal stated totals. Correct a total only when
 the receipt establishes the correction; leave ambiguous evidence unresolved.
 
+## Points and miles
+
+The seller's printed price decides how a points Purchase is booked:
+
+- **The seller prints a dollar price** (points at checkout, a card's travel
+  portal): the Expenses keep the full price, because that is what the item cost.
+  The points are a payment for their printed dollar value from that program's
+  `stored_value` account, like a gift card.
+- **The points are the price** (an award ticket with a $0.00 fare): spending is
+  the printed cash, usually taxes and fees. Never invent a dollar value for the
+  miles, and never write a payment for them.
+
+Either way, record how many points were spent in `pointsUsed`, with the program
+in `pointsAccountId`; the "Points & miles used" graph adds these up. Use the
+number the seller prints. An airline or hotel program that only holds miles is
+an account of kind `other`: a `stored_value` account at that vendor would be
+taken for its dollar credit when a gift card pays.
+
+A cancelled Purchase leaves the graph by itself. When an award is refunded but
+its Purchase stays active because a charge settled it, clear both fields.
+Earning, transfers between programs and balances are not recorded.
+
 ## One card line, several Purchases
 
 A single charge or credit that settles more than one Purchase is ordinary, not

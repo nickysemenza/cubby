@@ -15,6 +15,7 @@ import {
   type ExpenseId,
   type LedgerPartyId,
   type LedgerPartyShortcode,
+  type FinancialAccountId,
   type OutingId,
   type ProductId,
   type ProjectId,
@@ -261,6 +262,7 @@ import {
   dataExceptionRecord,
   expense,
   expenseAttribution,
+  financialAccount,
   financialTransaction,
   financialTransactionAllocation,
   importSourceOrder,
@@ -415,6 +417,10 @@ const purchaseDefaultProjectShortcode = related(project, (p) =>
 const purchaseDefaultOutingShortcode = related(outing, (o) =>
   eq(o.id, outer(purchase.defaultOutingId)),
 ).value<string>((o) => o.shortcode);
+
+const purchasePointsAccountShortcode = related(financialAccount, (a) =>
+  eq(a.id, outer(purchase.pointsAccountId)),
+).value<string>((a) => a.shortcode);
 
 const purchaseVendorAccountShortcode = related(vendorAccount, (va) =>
   eq(va.id, outer(purchase.vendorAccountId)),
@@ -1387,6 +1393,7 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
       >`(SELECT shortcode FROM "SpendingCategory" WHERE id = "Purchase"."spendingCategoryId" AND ${notDeleted("SpendingCategory")})`,
       defaultProjectShortcode: purchaseDefaultProjectShortcode,
       defaultOutingShortcode: purchaseDefaultOutingShortcode,
+      pointsAccountShortcode: purchasePointsAccountShortcode,
       vendorShortcode: purchaseVendorShortcode,
       vendorAccountShortcode: purchaseVendorAccountShortcode,
       vendorOrderUrlTemplate: purchaseVendorOrderUrlTemplate,
@@ -1438,6 +1445,7 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
             vendorAccountId: true,
             defaultProjectId: true,
             defaultOutingId: true,
+            pointsAccountId: true,
             orderUrl: true,
           }),
           (row) => {
@@ -1453,6 +1461,12 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
                 : null,
               defaultOutingId: row.defaultOutingShortcode
                 ? parseShortcodeFor("outing", row.defaultOutingShortcode)
+                : null,
+              pointsAccountId: row.pointsAccountShortcode
+                ? parseShortcodeFor(
+                    "financialAccount",
+                    row.pointsAccountShortcode,
+                  )
                 : null,
               orderUrl: purchaseOrderUrl({
                 orderUrlTemplate: helperText.parse(
@@ -1741,7 +1755,12 @@ export const createPurchase = defineMutationWriter({
 
 /** Optional shortcodes resolved in one statement, in input order. */
 const resolveOptional = async <
-  E extends "project" | "outing" | "spendingCategory" | "vendorAccount",
+  E extends
+    | "project"
+    | "outing"
+    | "spendingCategory"
+    | "vendorAccount"
+    | "financialAccount",
 >(
   tx: DrizzleTransaction,
   entity: E,
@@ -1763,6 +1782,7 @@ type PurchaseReferences = {
   vendorAccountId: VendorAccountId | null;
   defaultProjectId: ProjectId | null;
   defaultOutingId: OutingId | null;
+  pointsAccountId: FinancialAccountId | null;
   spendingCategoryId: SpendingCategoryId | null;
   purchaserOverrideId: LedgerPartyId | null | undefined;
 };
@@ -1774,6 +1794,8 @@ const purchaseInsertValues = (
 ) => ({
   defaultProjectId: references.defaultProjectId,
   defaultOutingId: references.defaultOutingId,
+  pointsAccountId: references.pointsAccountId,
+  pointsUsed: data.pointsUsed,
   spendingCategoryId: references.spendingCategoryId,
   spendingCategoryOrigin: data.spendingCategoryId
     ? ("manual" as const)
@@ -1879,6 +1901,18 @@ async function createPurchases(
     "outing",
     inputs.map((data) => data.defaultOutingId),
   );
+  const pointsAccountIds = await resolveOptional(
+    tx,
+    "financialAccount",
+    inputs.map((data) => data.pointsAccountId),
+  );
+  await assertPoints(
+    tx,
+    inputs.map((data, index) => ({
+      pointsAccountId: pointsAccountIds[index] ?? null,
+      pointsUsed: data.pointsUsed ?? null,
+    })),
+  );
   const categoryIds = await resolveOptional(
     tx,
     "spendingCategory",
@@ -1920,6 +1954,7 @@ async function createPurchases(
         vendorAccountId: vendorAccountIds[index]!,
         defaultProjectId: projectIds[index]!,
         defaultOutingId: outingIds[index]!,
+        pointsAccountId: pointsAccountIds[index]!,
         spendingCategoryId: categoryIds[index]!,
         purchaserOverrideId: purchaserIds[index],
       }),
@@ -1964,6 +1999,63 @@ const resolvePurchaseDefaultOutingUpdate = async (
   tx: DrizzleTransaction,
   shortcode: string | null | undefined,
 ) => (shortcode == null ? shortcode : resolveOrThrow(tx, "outing", shortcode));
+
+const POINTS_ACCOUNT_KINDS = new Set(["stored_value", "other"]);
+
+/** Points name a program and a number together, and the program is no card or bank account. */
+const assertPoints = async (
+  tx: DrizzleTransaction,
+  rows: readonly Pick<PurchaseRow, "pointsAccountId" | "pointsUsed">[],
+) => {
+  if (
+    rows.some(
+      ({ pointsAccountId, pointsUsed }) =>
+        (pointsAccountId === null) !== (pointsUsed === null),
+    )
+  )
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Points used need both a program and a number. Set both, or clear both.",
+    );
+  const ids = uniq(
+    rows.flatMap(({ pointsAccountId }) => pointsAccountId ?? []),
+  );
+  if (!ids.length) return;
+  const accounts = await tx
+    .select({ identity: financialAccount.identity })
+    .from(financialAccount)
+    .where(inArray(financialAccount.id, ids));
+  if (accounts.some(({ identity }) => !POINTS_ACCOUNT_KINDS.has(identity.kind)))
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Points come from a points or miles account, not a card, bank account, cash or loan.",
+    );
+};
+
+const touchesPoints = (data: PurchaseUpdateData): boolean =>
+  data.pointsAccountId !== undefined || data.pointsUsed !== undefined;
+
+/** The program an update names, once it and the number make a valid pair with what is stored. */
+const resolvePurchasePointsUpdate = async (
+  tx: DrizzleTransaction,
+  before: Pick<PurchaseRow, "pointsAccountId" | "pointsUsed">,
+  data: PurchaseUpdateData,
+) => {
+  if (!touchesPoints(data)) return undefined;
+  const { pointsAccountId: code, pointsUsed } = data;
+  const pointsAccountId =
+    code == null ? code : await resolveOrThrow(tx, "financialAccount", code);
+  await assertPoints(tx, [
+    {
+      pointsAccountId:
+        pointsAccountId === undefined
+          ? before.pointsAccountId
+          : pointsAccountId,
+      pointsUsed: pointsUsed === undefined ? before.pointsUsed : pointsUsed,
+    },
+  ]);
+  return pointsAccountId;
+};
 
 const resolvePurchaseCategoryUpdate = async (
   tx: DrizzleTransaction,
@@ -2188,6 +2280,7 @@ function purchaseUpdateValues(
       fxStatus: fxOverridden ? ("manual" as const) : data.fxStatus,
       fxRate: data.fxRate,
       fxRateDate: data.fxRateDate,
+      pointsUsed: data.pointsUsed,
       notes: data.notes,
     }),
   };
@@ -2402,6 +2495,7 @@ export const updatePurchase = defineMutationWriter({
                   tx,
                   data.defaultOutingId,
                 ),
+          pointsAccountId: await resolvePurchasePointsUpdate(tx, before, data),
           spendingCategoryId:
             data.spendingCategoryId === undefined
               ? undefined
@@ -2518,7 +2612,12 @@ async function writeIndependentPurchaseUpdates(
     edits.map(({ id }) => id),
   );
   const resolveReferences = async <
-    E extends "vendorAccount" | "project" | "outing" | "spendingCategory",
+    E extends
+      | "vendorAccount"
+      | "project"
+      | "outing"
+      | "spendingCategory"
+      | "financialAccount",
   >(
     entity: E,
     codes: readonly (string | null | undefined)[],
@@ -2559,6 +2658,10 @@ async function writeIndependentPurchaseUpdates(
     "outing",
     edits.map(({ data }) => data.defaultOutingId),
   );
+  const pointsAccounts = await resolveReferences(
+    "financialAccount",
+    edits.map(({ data }) => data.pointsAccountId),
+  );
   const categories = await resolveReferences(
     "spendingCategory",
     edits.map(({ data }) => data.spendingCategoryId),
@@ -2575,6 +2678,7 @@ async function writeIndependentPurchaseUpdates(
         purchaserOverrideId: purchasers[index],
         defaultProjectId: projects[index],
         defaultOutingId: outings[index],
+        pointsAccountId: pointsAccounts[index],
         spendingCategoryId: categories[index],
       },
       data.statedTotal == null
@@ -2583,6 +2687,14 @@ async function writeIndependentPurchaseUpdates(
     );
     return { id: before.id, values };
   });
+  await assertPoints(
+    tx,
+    edits.flatMap(({ id, data }, index) =>
+      touchesPoints(data)
+        ? [{ ...beforeByCode.get(id)!, ...writes[index]!.values }]
+        : [],
+    ),
+  );
   const afterRows = await updatePurchaseEventRecordsReturning(
     databaseForTransaction(tx),
     "purchase",

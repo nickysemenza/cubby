@@ -44,6 +44,8 @@ import { createProduct } from "~/domains/product/server/repo/crud";
 import {
   getPurchaseExpenses,
   purchaseScaffold,
+  readPurchase,
+  updatePurchase,
 } from "~/domains/purchase/server/repo/purchase";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
@@ -1885,5 +1887,51 @@ describe("expense repository — charge resolution on update", () => {
     } finally {
       queue.restore();
     }
+  });
+
+  it("refuses folding two points-paid Purchases on an order number edit until one is cleared", async () => {
+    const miles = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Synthetic miles",
+      identity: { kind: "other" },
+    });
+    const { output: numbered } = await createExpense(
+      ctx.db,
+      line("Synthetic flight A", "Synthetic Airline", "A-1"),
+      ctx.actor,
+    );
+    const { output: unnumbered } = await createExpense(
+      ctx.db,
+      makeExpenseInput({
+        name: "Synthetic flight B",
+        cost: 15,
+        vendor: "Synthetic Airline",
+        orderId: null,
+      }),
+      ctx.actor,
+    );
+    const numberedPurchase = purchaseIdOf(numbered);
+    const unnumberedPurchase = purchaseIdOf(unnumbered);
+    const spent = { pointsAccountId: miles.shortcode, pointsUsed: 5_000 };
+    await updatePurchase(ctx.db, numberedPurchase, spent, ctx.actor);
+    await updatePurchase(ctx.db, unnumberedPurchase, spent, ctx.actor);
+
+    await expect(
+      updateExpense(ctx.db, unnumbered.id, { orderId: "A-1" }, ctx.actor),
+    ).rejects.toThrow(/clear the points on one/iu);
+
+    expect(await readPurchase(ctx.db, numberedPurchase)).toMatchObject(spent);
+    expect(await readPurchase(ctx.db, unnumberedPurchase)).toMatchObject(spent);
+
+    await updatePurchase(
+      ctx.db,
+      unnumberedPurchase,
+      { pointsAccountId: null, pointsUsed: null },
+      ctx.actor,
+    );
+    await updateExpense(ctx.db, unnumbered.id, { orderId: "A-1" }, ctx.actor);
+    expect(await readPurchase(ctx.db, numberedPurchase)).toMatchObject(spent);
+    expect((await readExpense(ctx.db, unnumbered.id))?.purchaseId).toBe(
+      numberedPurchase,
+    );
   });
 });

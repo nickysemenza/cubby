@@ -361,6 +361,7 @@ export function plotUnitDisplayFactor(unit: PlotUnit): number {
     case "kilowatt_hours":
     case "therms":
     case "gallons":
+    case "points":
       return 1;
   }
 }

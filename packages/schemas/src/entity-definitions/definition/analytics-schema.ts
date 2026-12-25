@@ -4,6 +4,7 @@ import {
   plotDomainSchema,
   plotFilterKeySchema,
   plotGroupBySchema,
+  plotUnitSchema,
 } from "../../plot-primitives";
 import type { SchemaPrimitives } from "./primitives";
 
@@ -36,12 +37,30 @@ export const buildAnalyticsSchemas = (p: SchemaPrimitives) => {
     description: nonEmptyString(),
     /** Declared date or timestamp field on the entity (`listFields.grouping`). */
     dateField: nonEmptyString(),
-    /** Row counts now; extensible to `{ sum: "<totals key>" }` when an additive SQL measure needs it. */
-    value: z.literal("count").default("count"),
+    /** Count the records, or add up one stored number field in its unit. */
+    value: z
+      .union([
+        z.literal("count"),
+        z.strictObject({ sum: nonEmptyString(), unit: plotUnitSchema }),
+      ])
+      .default("count"),
     defaultChart: plotDefaultChartSchema.default("bar"),
     countNoun: z.tuple([nonEmptyString(), nonEmptyString()]),
     dimensions: z.array(entityAnalyticsDimensionSchema).optional().default([]),
     filters: z.array(entityAnalyticsFilterBindingSchema).optional().default([]),
+    /**
+     * Which records the measure reads, as declared list filters, so a drill
+     * opens the same records. A request or drill on the same filter replaces it.
+     */
+    population: z
+      .array(
+        z.strictObject({
+          filterId: nonEmptyString(),
+          values: z.array(nonEmptyString()).min(1),
+        }),
+      )
+      .optional()
+      .default([]),
     supportsCompare: bool().optional().default(true),
   });
 

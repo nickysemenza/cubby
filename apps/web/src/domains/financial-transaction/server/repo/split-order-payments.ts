@@ -184,7 +184,8 @@ export async function splitOrderPayments(db: Database, recheck?: PurchaseId) {
         b.allocations.length !== 1 ||
         b.defaultProjectId ||
         (b.defaultTrade && b.defaultTrade !== "other") ||
-        b.spendingCategoryId
+        b.spendingCategoryId ||
+        b.pointsUsed !== null
       )
         return [];
       const line = b.lines[0]!;
