@@ -142,12 +142,6 @@ export const purchasePresentation = defineEntityPresentation({
         explanationField: "financialReconciliation",
       },
       {
-        kind: "fields",
-        id: "points",
-        title: "Points and miles",
-        fields: ["pointsUsed", "pointsAccountId"],
-      },
-      {
         kind: "slot",
         id: "receiving",
         group: "standalone",
@@ -212,6 +206,12 @@ export const purchasePresentation = defineEntityPresentation({
           "purchaserId",
           "purchaserOverrideId",
         ],
+      },
+      {
+        kind: "fields",
+        id: "points",
+        title: "Points and miles",
+        fields: ["pointsUsed", "pointsAccountId"],
       },
       {
         kind: "fields",
