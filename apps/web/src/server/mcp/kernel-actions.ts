@@ -673,7 +673,7 @@ export const createKernelMcpActions = (
         }
         const ftxMerge = previewFinancialTransactionMergeInput.safeParse(raw);
         if (ftxMerge.success) {
-          const [{ db }, { previewFinancialTransactionMerge }] =
+          const [{ db, actorContext }, { previewFinancialTransactionMerge }] =
             await Promise.all([
               selectOperationContext(context, "strong"),
               loadMcpKernelActionHooks(),
@@ -681,6 +681,7 @@ export const createKernelMcpActions = (
           return previewFinancialTransactionMerge(
             db,
             ftxMerge.data.operation.data,
+            actorContext,
           );
         }
         const operation = previewOperationInput.safeParse(raw);

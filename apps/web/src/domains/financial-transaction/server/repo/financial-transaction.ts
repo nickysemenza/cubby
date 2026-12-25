@@ -1409,7 +1409,11 @@ export const financialTransactionRepository = defineRepository(
         };
       },
       blockers: async (ctx, input) =>
-        previewFinancialTransactionMergeBlockers(ctx.db, input),
+        previewFinancialTransactionMergeBlockers(
+          ctx.db,
+          input,
+          ctx.actorContext,
+        ),
     },
   },
 );

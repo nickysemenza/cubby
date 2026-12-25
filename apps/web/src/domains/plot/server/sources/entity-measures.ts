@@ -1,4 +1,5 @@
-import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
+import { entityFieldModels } from "@cubby/schemas/entity-fields";
+import { FILTER_ANY, FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import {
   ENTITY_ANALYTICS_MEASURE_BY_ID,
   type CompiledEntityAnalyticsMeasure,
@@ -10,7 +11,7 @@ import {
   CURRENT_MEMBER_FILTER,
   UNRESOLVABLE_ENTITY_FILTER,
 } from "@cubby/schemas/values/filter";
-import { and, sql } from "drizzle-orm";
+import { and, getTableName, sql } from "drizzle-orm";
 
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { type EntityKernelEntity } from "~/server/entity-kernel/contracts";
@@ -21,7 +22,10 @@ import {
 } from "~/server/entity-kernel/plugins";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 import { entitySubtreeToggle } from "~/server/generic/list/repo/declared-filters";
-import type { ListGroupSql } from "~/server/generic/list/repo/field-compiler";
+import {
+  storedFieldValueSql,
+  type ListGroupSql,
+} from "~/server/generic/list/repo/field-compiler";
 import { readGroupedQuery } from "~/server/generic/list/repo/grouped-query";
 import { withListGroupBy } from "~/server/generic/list/repo/list";
 import { descriptorsFor } from "~/server/generic/list/repo/predicate-compiler";
@@ -89,7 +93,19 @@ function resolveRequestedDimensions(
   });
 }
 
-async function prepareEntityCount(
+/** The stored number a summed measure adds up. */
+function storedNumberSql(entity: EntityKernelEntity, key: string) {
+  const { storage } = entityFieldModels[entity];
+  const stored = storage.find((column) => column.key === key);
+  if (!stored) throw new Error(`${entity}.${key} is not a stored number`);
+  return storedFieldValueSql(
+    entity,
+    `"${getTableName(SHORTCODE_TABLE[entity])}"`,
+    stored.column,
+  );
+}
+
+async function prepareEntityMeasure(
   ctx: PlotSourceContext,
   measure: CompiledEntityAnalyticsMeasure,
   dimensionOverride?: Dimension,
@@ -124,7 +140,10 @@ async function prepareEntityCount(
     if (descriptor?.wire.kind !== "param") {
       throw new Error(`Missing filter ${filterId} for ${measure.id}`);
     }
-    filters[descriptor.wire.name] = value;
+    // A list reads "Any value" from the filter's presence field, not its values.
+    if (Array.isArray(value) && value[0] === FILTER_ANY && descriptor.nullable)
+      filters[descriptor.nullable.field] = "has";
+    else filters[descriptor.wire.name] = value;
     drillFilters.push({ id: filterId, value: drillValue });
 
     const subtree = entitySubtreeToggle(entity)(filterId);
@@ -148,6 +167,9 @@ async function prepareEntityCount(
       addFilter(filterId, value);
     }
   }
+  for (const { filterId, values } of measure.population)
+    if (!drillFilters.some(({ id }) => id === filterId))
+      addFilter(filterId, [...values]);
   // An explicit purpose selects operational history in the Run repository.
   // Carry the same population through rollup and drill readers.
   if (entity === "run" && ctx.request.filters?.purpose === undefined)
@@ -302,7 +324,15 @@ async function prepareEntityCount(
         ),
         groups,
         margins,
-        metrics: [],
+        metrics:
+          measure.value === "count"
+            ? []
+            : [
+                {
+                  key: measure.value.sum,
+                  value: storedNumberSql(entity, measure.value.sum),
+                },
+              ],
         order: [sql`${table.id}`],
         limit: 0,
         offset: 0,
@@ -321,7 +351,7 @@ export async function runEntityPlotSource(
   if (!measure)
     throw new Error(`No list scaffold for plot measure ${ctx.request.metric}`);
   const { dimensions, queryDimensionKeys, createBuildDrill, readPeriod } =
-    await prepareEntityCount(ctx, measure, undefined, options);
+    await prepareEntityMeasure(ctx, measure, undefined, options);
 
   const loadSnapshot = async (spine: TimeSpine) =>
     indexGroupedQueryPeriod({
@@ -331,6 +361,7 @@ export async function runEntityPlotSource(
       dimensions,
       dateField: measure.dateField,
       queryDimensionKeys,
+      sumKey: measure.value === "count" ? null : measure.value.sum,
     });
 
   const current = await loadSnapshot(ctx.spine);
@@ -362,7 +393,11 @@ export async function readEntitySparklineBuckets(
           filterId: "coverageVendorId",
         }
       : undefined;
-  const { readPeriod } = await prepareEntityCount(ctx, measure, coverageVendor);
+  const { readPeriod } = await prepareEntityMeasure(
+    ctx,
+    measure,
+    coverageVendor,
+  );
   const { groups } = await readPeriod(ctx.spine, keys);
   return groups.flatMap(({ path: [key, day], count }) =>
     key !== undefined && day !== undefined ? [{ key, day, value: count }] : [],

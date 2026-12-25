@@ -3,6 +3,10 @@ import { and, eq, inArray } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 
 import {
+  carryPoints,
+  pointsConflict,
+} from "~/domains/purchase/server/policy/purchase-points";
+import {
   readBookingLineFacts,
   readFoldLines,
   planBookingLineRetirement,
@@ -38,6 +42,9 @@ type PurchaseHeader = Pick<
   | "fxStatus"
   | "fxRate"
   | "fxRateDate"
+  | "pointsAccountId"
+  | "pointsUsed"
+  | "lifecycleDisposition"
 >;
 type Allocation = { transactionId: string; amountMinor: bigint };
 type Booking = PurchaseHeader & {
@@ -72,6 +79,9 @@ export async function readPurchaseBookings(
       fxStatus: purchase.fxStatus,
       fxRate: purchase.fxRate,
       fxRateDate: purchase.fxRateDate,
+      pointsAccountId: purchase.pointsAccountId,
+      pointsUsed: purchase.pointsUsed,
+      lifecycleDisposition: purchase.lifecycleDisposition,
     })
     .from(purchase)
     .where(and(inArray(purchase.id, ids), notDeleted(purchase)));
@@ -379,6 +389,8 @@ export function planFold(
     reasons.push("The Purchases have conflicting spending categories.");
   if (differs(survivor.purchaserOverrideId, absorbed.purchaserOverrideId))
     reasons.push("The Purchases have conflicting purchaser overrides.");
+  const pointsReason = pointsConflict(survivor, absorbed);
+  if (pointsReason) reasons.push(pointsReason);
   const dates = [...survivor.dates, ...absorbed.dates];
   if (
     survivor.dates.some((left) =>
@@ -577,6 +589,7 @@ export function planFold(
       ...survivor,
       statedTotal,
       ...fx.after,
+      ...carryPoints(survivor, absorbed),
       defaultProjectId: nextDefaultProjectId,
       defaultOutingId: nextDefaultOutingId,
       defaultTrade: nextDefaultTrade,

@@ -15,6 +15,7 @@ import { z } from "zod";
 import { emailLinkDecisionsForPurchasesSql } from "~/domains/email/server/repo/email-decision-sql";
 import { deleteExpensesWithPurchaseEffects } from "~/domains/expense/server/repo/crud";
 import { acceptedOrders } from "~/domains/purchase-money/server/repo/accepted-order-read";
+import { purchaseDigestRow } from "~/domains/purchase/server/policy/purchase-points";
 import { deletePurchases } from "~/domains/purchase/server/repo/purchase";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -68,7 +69,7 @@ async function bookingRows(
   )
     return null;
   const digest = await sha256Hex(
-    JSON.stringify([record, lines], (_, v: unknown) =>
+    JSON.stringify([purchaseDigestRow(record), lines], (_, v: unknown) =>
       typeof v === "bigint" ? String(v) : v,
     ),
   );

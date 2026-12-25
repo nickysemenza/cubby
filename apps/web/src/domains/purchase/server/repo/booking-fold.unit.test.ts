@@ -51,6 +51,9 @@ const booking = (
     fxStatus: null,
     fxRate: null,
     fxRateDate: null,
+    pointsAccountId: null,
+    pointsUsed: null,
+    lifecycleDisposition: "active",
     lines: [],
     allocations: [],
     hasDrift: false,
@@ -243,5 +246,34 @@ describe("planFold lump and default carry", () => {
     expect(fold.carries.map((carry) => carry.from.shortcode)).toEqual([
       "EXP-alloc1",
     ]);
+  });
+
+  it("refuses equal points on both sides and carries points when only one side has them", () => {
+    const points = {
+      pointsAccountId: "program-1" as Booking["pointsAccountId"],
+      pointsUsed: 5_000,
+    };
+    const left = booking({
+      id: "purchase-left",
+      shortcode: "PUR-LEFT",
+      ...points,
+    });
+    const right = booking({
+      id: "purchase-right",
+      shortcode: "PUR-RGHT",
+      ...points,
+    });
+    const refused = planFold(left, right);
+    expect(refused).toMatchObject({
+      rule: "c",
+      reasons: [expect.stringMatching(/clear the points on one/iu)],
+    });
+
+    const carried = planFold(
+      booking({ id: "purchase-empty", shortcode: "PUR-EMPT" }),
+      right,
+    );
+    if (carried.rule === "c") throw new Error(carried.reasons.join("\n"));
+    expect(carried.after).toMatchObject(points);
   });
 });

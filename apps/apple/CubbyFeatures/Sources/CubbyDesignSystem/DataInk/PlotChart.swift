@@ -464,7 +464,7 @@ package enum PlotAxis {
         case .hours: return "\(ValueFormat.count(value, maxFractionDigits: 1))h"
         case .minutes: return "\(ValueFormat.count(value))m"
         case .percent: return "\(ValueFormat.count(value))%"
-        case .steps:
+        case .steps, .points:
             return abs(value) >= 1000
                 ? "\(ValueFormat.count(value / 1000, maxFractionDigits: 1))k" : ValueFormat.count(value)
         default: return ValueFormat.count(value, maxFractionDigits: 1)

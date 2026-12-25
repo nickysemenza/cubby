@@ -52,6 +52,13 @@ export const purchaseFilters = defineEntityFilters({
       placeholder: "Filter by default outing...",
     },
     {
+      columnId: "pointsAccountId",
+      kind: "idMulti",
+      deriveSchema: true,
+      brandRef: { entity: "financialAccount" },
+      placeholder: "Filter by points program...",
+    },
+    {
       columnId: "defaultTrade",
       kind: "multiselect",
       deriveSchema: true,

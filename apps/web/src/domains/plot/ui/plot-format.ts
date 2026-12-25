@@ -79,6 +79,8 @@ export function plotUnitLabel(unit: PlotUnit): string {
       return "therms";
     case "gallons":
       return "gal";
+    case "points":
+      return "points";
   }
 }
 
@@ -111,6 +113,8 @@ export function formatPlotValue(
       return compact
         ? `${fmtNum(value, 0)} steps`
         : `${formatCount(Math.round(value))} steps`;
+    case "points":
+      return `${formatCount(Math.round(value))} ${value === 1 ? "point" : "points"}`;
     case "days":
       return `${fmtNum(value, 1)} ${value === 1 ? "day" : "days"}`;
     case "hours":
@@ -170,6 +174,7 @@ export function formatPlotAxisTick(value: number, unit: PlotUnit): string {
     case "ms":
       return fmtNum(value, 0);
     case "steps":
+    case "points":
       return Math.abs(value) >= 1000
         ? `${fmtNum(value / 1000, 1)}k`
         : fmtNum(value, 0);

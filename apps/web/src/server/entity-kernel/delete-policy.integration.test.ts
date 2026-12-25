@@ -552,6 +552,14 @@ const pointEdgeAt = async (
         async (tx) => ((await tx.execute<never>(statement)).rowCount ?? 0) > 0,
       )
       .catch(() => false);
+  // A points program and its count are set together (`Purchase_points_check`).
+  if (tableName === "Purchase" && columnName === "pointsAccountId")
+    return attempt(sql`
+      UPDATE ${table} SET ${column} = ${targetId}, "pointsUsed" = 1000
+      WHERE ctid = (
+        SELECT s.ctid FROM ${table} s WHERE s."deletedAt" IS NULL LIMIT 1
+      )
+    `);
   const repointed = await attempt(sql`
     UPDATE ${table} SET ${column} = ${targetId}
     WHERE ctid = (

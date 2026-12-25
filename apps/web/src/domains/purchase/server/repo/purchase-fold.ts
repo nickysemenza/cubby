@@ -21,6 +21,10 @@ import {
   enqueueSpendingPredictions,
 } from "~/domains/financial-transaction/server/repo/spending-predictions";
 import {
+  carryPoints,
+  pointsConflict,
+} from "~/domains/purchase/server/policy/purchase-points";
+import {
   fxFoldSettledSide,
   type BookingFoldCarriedDefaults,
 } from "~/domains/purchase/server/repo/booking-fold";
@@ -226,6 +230,9 @@ const carryChargeMetadata = async (
     fxStatus: purchase.fxStatus,
     fxRate: purchase.fxRate,
     fxRateDate: purchase.fxRateDate,
+    pointsAccountId: purchase.pointsAccountId,
+    pointsUsed: purchase.pointsUsed,
+    lifecycleDisposition: purchase.lifecycleDisposition,
   };
   const [dead] = await tx
     .select(selection)
@@ -321,6 +328,8 @@ const carryChargeMetadata = async (
       "CONSTRAINT_VIOLATION",
       `These Purchases were stated in different currencies (${survivor.sourceCurrency} and ${dead.sourceCurrency}). Reconcile them before merging.`,
     );
+  const pointsReason = pointsConflict(survivor, dead);
+  if (pointsReason) throw createAppError("CONSTRAINT_VIOLATION", pointsReason);
   const notes =
     options.notes === undefined
       ? mergeNotes(survivor.notes, dead.notes)
@@ -337,6 +346,7 @@ const carryChargeMetadata = async (
     dead.statedTotal !== survivor.statedTotal;
   const carried = buildPartialUpdateValues({
     ...carrySourceCurrency(survivor, dead),
+    ...carryPoints(survivor, dead),
     vendorAccountId: carryMissing(
       survivor.vendorAccountId,
       dead.vendorAccountId,

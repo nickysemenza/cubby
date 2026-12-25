@@ -376,6 +376,9 @@ FinancialAccount ──< FinancialTransaction >──< Allocation >──< Purch
   `orderId IS NOT NULL`** — one order is one Purchase, which is why there is no
   `splitPurchase`. An order id is optional, for example for a contractor progress payment or
   farmers-market receipt.
+  - `purchase.pointsUsed` counts the points or miles spent, from the program in
+    `purchase.pointsAccountId`. It is a number of points, never money: no spending
+    total reads it.
   - `purchase.date` is the **vendor order/receipt** date; `expense.date` stays the **ledger**
     date that drives monthly buckets and project windows. An invoice dated the
     3rd can clear on the 8th, and they may differ.

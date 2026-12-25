@@ -5,6 +5,7 @@ import type {
   PlotGroupBy,
   PlotSeriesOut,
 } from "@cubby/schemas/plot";
+import { sumBy } from "es-toolkit";
 
 import { constraintViolation } from "~/server/errors/app-error";
 import type {
@@ -43,12 +44,15 @@ interface EntityPivotRawNode {
   readonly prefixKeys: readonly string[];
   readonly key: string;
   readonly label: string;
+  /** Records behind `total`; the same number when the measure counts them. */
+  readonly count: number;
   readonly total: number;
   readonly values: number[];
   readonly overlapping: boolean;
 }
 
 export interface EntityPivotPeriodSnapshot {
+  readonly count: number;
   readonly total: number;
   readonly bucketTotals: number[];
   readonly nodes: ReadonlyMap<string, EntityPivotRawNode>;
@@ -107,6 +111,8 @@ export function indexGroupedQueryPeriod(input: {
   dateField: string;
   /** Dimension keys in the exact order passed to `readGroupedQuery`. */
   queryDimensionKeys: readonly string[];
+  /** The summed metric's key; null counts the records. */
+  sumKey?: string | null;
 }): EntityPivotPeriodSnapshot {
   const {
     result,
@@ -115,7 +121,12 @@ export function indexGroupedQueryPeriod(input: {
     dimensions,
     dateField,
     queryDimensionKeys,
+    sumKey = null,
   } = input;
+  const measured = (
+    row: Pick<GroupedQueryResult, "count"> &
+      Partial<Pick<GroupedQueryResult, "metrics">>,
+  ) => (sumKey === null ? row.count : (row.metrics?.[sumKey]?.sum ?? 0));
   const bucketCount = spine.buckets.length;
   const bucketTotals = zeros(bucketCount);
   const indexForDay = (day: string) =>
@@ -129,10 +140,11 @@ export function indexGroupedQueryPeriod(input: {
       const [day] = row.path;
       if (!day) continue;
       const index = indexForDay(day);
-      if (index !== undefined) bucketTotals[index] = row.count;
+      if (index !== undefined) bucketTotals[index] = measured(row);
     }
     return {
-      total: result.count,
+      count: result.count,
+      total: measured(result),
       bucketTotals,
       nodes: new Map(),
       childrenByParent: new Map(),
@@ -155,7 +167,8 @@ export function indexGroupedQueryPeriod(input: {
           prefixKeys: summary.path,
           key,
           label: summary.label,
-          total: summary.count,
+          count: summary.count,
+          total: measured(summary),
           values: zeros(bucketCount),
           overlapping: summary.overlapping,
         });
@@ -179,7 +192,7 @@ export function indexGroupedQueryPeriod(input: {
     if (bucketIndex === undefined) continue;
     const catPath = summary.path.filter((_, index) => index !== timePosition);
     const node = nodes.get(prefixId(catPath));
-    if (node) node.values[bucketIndex] = summary.count;
+    if (node) node.values[bucketIndex] = measured(summary);
   }
 
   // 3. Populate root bucketTotals and non-leaf prefix bucket values from keyed margins.
@@ -195,7 +208,7 @@ export function indexGroupedQueryPeriod(input: {
     if (bucketIndex === undefined) continue;
 
     if (keys.length === 1) {
-      bucketTotals[bucketIndex] = margin.count;
+      bucketTotals[bucketIndex] = measured(margin);
       continue;
     }
 
@@ -205,11 +218,12 @@ export function indexGroupedQueryPeriod(input: {
       continue;
     }
     const node = nodes.get(prefixId(catPath));
-    if (node) node.values[bucketIndex] = margin.count;
+    if (node) node.values[bucketIndex] = measured(margin);
   }
 
   return {
-    total: result.count,
+    count: result.count,
+    total: measured(result),
     bucketTotals,
     nodes,
     childrenByParent,
@@ -221,6 +235,7 @@ interface ParentFrame {
   readonly pathSegments: readonly NonNullable<PlotSeriesOut["path"]>[number][];
   readonly drillSegments: readonly EntityPivotPathDrillSegment[];
   readonly currentValues: readonly number[];
+  readonly currentCount: number;
   readonly currentTotal: number;
   readonly previousValues: readonly number[] | null;
   readonly previousTotal: number | null;
@@ -277,13 +292,19 @@ function buildOtherCandidate(input: {
   let priorOtherTotal: number | null = hasPrevious ? 0 : null;
 
   if (!siblingsOverlapping) {
-    let keptTotal = currentUnresolved?.total ?? 0;
-    for (const node of keptNamed) keptTotal += node.total;
-    otherTotal = Math.max(0, parent.currentTotal - keptTotal);
-    otherCount = otherTotal;
+    const kept = currentUnresolved
+      ? [...keptNamed, currentUnresolved]
+      : keptNamed;
+    otherTotal = Math.max(
+      0,
+      parent.currentTotal - sumBy(kept, (node) => node.total),
+    );
+    otherCount = Math.max(
+      0,
+      parent.currentCount - sumBy(kept, (node) => node.count),
+    );
     for (let i = 0; i < bucketCount; i++) {
-      let keptBucket = currentUnresolved?.values[i] ?? 0;
-      for (const node of keptNamed) keptBucket += node.values[i] ?? 0;
+      const keptBucket = sumBy(kept, (node) => node.values[i] ?? 0);
       otherValues[i] = Math.max(0, (parent.currentValues[i] ?? 0) - keptBucket);
     }
     if (hasPrevious && parent.previousValues !== null) {
@@ -437,7 +458,7 @@ function collectParentCandidates(input: {
       role: "named",
       values: [...node.values],
       total: node.total,
-      count: node.total,
+      count: node.count,
       previousValues: previous
         ? prior
           ? [...prior.values]
@@ -474,7 +495,7 @@ function collectParentCandidates(input: {
         ? [...currentUnresolved.values]
         : zeros(bucketCount),
       total: currentUnresolved?.total ?? 0,
-      count: currentUnresolved?.total ?? 0,
+      count: currentUnresolved?.count ?? 0,
       previousValues: previous
         ? previousUnresolved
           ? [...previousUnresolved.values]
@@ -513,7 +534,7 @@ export function foldEntityPivot(input: {
       : null,
     total: current.total,
     compareTotal: previous ? previous.total : null,
-    count: current.total,
+    count: current.count,
     drill: buildDrill([], dimensions[0]),
   });
 
@@ -543,6 +564,7 @@ export function foldEntityPivot(input: {
       pathSegments: [],
       drillSegments: [],
       currentValues: current.bucketTotals,
+      currentCount: current.count,
       currentTotal: current.total,
       previousValues: previous ? previous.bucketTotals : null,
       previousTotal: previous ? previous.total : null,
@@ -628,6 +650,7 @@ export function foldEntityPivot(input: {
             pathSegments,
             drillSegments,
             currentValues: row.values,
+            currentCount: row.count ?? 0,
             currentTotal: row.total,
             previousValues: row.previousValues,
             previousTotal: row.previousTotal,
