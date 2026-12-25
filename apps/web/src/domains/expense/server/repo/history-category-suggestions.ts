@@ -45,8 +45,6 @@ import {
 
 /** Bounded number of candidate expenses scanned per batch page. */
 const DEFAULT_HISTORY_SUGGESTION_BATCH_SIZE = 2_500;
-/** Sentinel sort key so vendorless lines sort deterministically after all vendors. */
-const NULL_VENDOR_SORT_KEY = "ffffffff-ffff-ffff-ffff-ffffffffffff";
 
 const principalLine = sqlEnumConstant(
   expenseLineKindSchema,
@@ -127,21 +125,8 @@ export function selectHistorySuggestionTargetBatchSql(
   afterId: ExpenseId | null,
   batchSize: number,
 ): SQL {
-  const vendorSortKey = sql`COALESCE(p."vendorId", ${NULL_VENDOR_SORT_KEY}::uuid)`;
   return sql`
-    WITH ${
-      afterId
-        ? sql`cursor_pos AS MATERIALIZED (
-      SELECT
-        ${vendorSortKey} AS "vendorSortKey",
-        e.id AS "expenseId"
-      FROM "Expense" e
-      LEFT JOIN "Purchase" p ON p.id = e."purchaseId" AND ${notDeleted("p")}
-      WHERE e.id = ${afterId}::uuid
-    ),
-    `
-        : sql``
-    }live_sc AS MATERIALIZED (
+    WITH live_sc AS MATERIALIZED (
       SELECT id FROM "SpendingCategory" WHERE ${notDeleted("SpendingCategory")}
     ),
     page AS MATERIALIZED (
@@ -154,8 +139,7 @@ export function selectHistorySuggestionTargetBatchSql(
         e."costMinor",
         e.date AS "expenseDate",
         p.date AS "purchaseDate",
-        p."vendorId" AS "rawVendorId",
-        ${vendorSortKey} AS "vendorSortKey"
+        p."vendorId" AS "rawVendorId"
       FROM "Expense" e
       LEFT JOIN "Purchase" p ON p.id = e."purchaseId" AND ${notDeleted("p")}
       LEFT JOIN live_sc override_sc ON override_sc.id = e."spendingCategoryId"
@@ -163,18 +147,12 @@ export function selectHistorySuggestionTargetBatchSql(
         AND ${sql.raw(actualExpenseSql("e"))}
         AND e."lineKind" = ${principalLine}
         AND override_sc.id IS NULL
-        ${
-          afterId
-            ? sql`AND (${vendorSortKey}, e.id) > (SELECT "vendorSortKey", "expenseId" FROM cursor_pos)`
-            : sql``
-        }
-      ORDER BY ${vendorSortKey}, e.id
+        ${afterId ? sql`AND e.id > ${afterId}::uuid` : sql``}
+      ORDER BY e.id
       LIMIT ${batchSize}
     ),
     page_bounds AS (
-      SELECT
-        count(*)::int AS "scannedCount",
-        (SELECT id::text FROM page ORDER BY "vendorSortKey" DESC, id DESC LIMIT 1) AS "lastScannedId"
+      SELECT count(*)::int AS "scannedCount", max(id::text) AS "lastScannedId"
       FROM page
     ),
     -- Materialized: inlined, a plan may resolve the whole page once per row.

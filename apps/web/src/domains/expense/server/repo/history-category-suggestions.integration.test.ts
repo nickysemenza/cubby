@@ -1064,26 +1064,24 @@ describe("seller-history expense category suggestions", () => {
       .parse(evidenceExplain[0]?.["QUERY PLAN"])[0]!;
 
     const pageStart = performance.now();
-    const firstPage = await refreshHistoryCategorySuggestionsPage(ctx.db, {
-      batchSize: 500,
-    });
+    const firstPage = await refreshHistoryCategorySuggestionsPage(ctx.db);
     const pageMs = performance.now() - pageStart;
 
     // Report timings in test output for inspection and assert sane bounds.
     console.info(
       `[EXPLAIN 10k expenses] targetBatch=${targetPlan["Execution Time"].toFixed(2)}ms ` +
         `evidenceBatch(${vendorIds.length} vendors)=${evidencePlan["Execution Time"].toFixed(2)}ms ` +
-        `fullPage500=${pageMs.toFixed(2)}ms saved=${firstPage.saved}`,
+        `fullPage=${pageMs.toFixed(2)}ms saved=${firstPage.saved}`,
     );
 
-    expect(firstPage.scanned).toBe(500);
+    expect(firstPage.scanned).toBe(2_500);
     expect(firstPage.saved).toBeGreaterThan(0);
     expect(firstPage.nextAfterId).not.toBeNull();
     expect(targetPlan["Execution Time"]).toBeLessThan(2_000);
     expect(evidencePlan["Execution Time"]).toBeLessThan(2_000);
   });
 
-  it("paginates vendor-ordered batches with zero skips across multiple vendors, refunds, deleted records, future expenses and vendorless lines", async () => {
+  it("visits each expense once across pages, with multiple vendors, refunds, deleted records, future expenses and vendorless lines", async () => {
     const catA = await makeCategory("paged a");
     const catB = await makeCategory("paged b");
     const vendorA = await makeVendor("paged vendor a");
@@ -1122,23 +1120,26 @@ describe("seller-history expense category suggestions", () => {
       future: false,
     });
 
-    // Walk every page at batchSize = 2 so cursor advancement crosses within-vendor,
-    // between-vendor, and vendor-to-null boundaries.
+    // Live, current principal lines without a set category: a1, a2, b1
+    // and the vendorless one. A skipped or repeated line changes the count.
     let afterId: ExpenseId | null = null;
     let pages = 0;
     let totalSaved = 0;
+    let totalScanned = 0;
     do {
       const page = await refreshHistoryCategorySuggestionsPage(ctx.db, {
         afterId,
         batchSize: 2,
       });
       pages += 1;
+      totalScanned += page.scanned;
       totalSaved += page.saved;
       afterId = page.nextAfterId;
       expect(pages).toBeLessThan(20);
     } while (afterId);
 
     expect(pages).toBeGreaterThanOrEqual(2);
+    expect(totalScanned).toBe(4);
     expect(totalSaved).toBe(3);
     expect(await effective(tA1.id)).toEqual({
       category: catA.id,

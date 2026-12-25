@@ -502,7 +502,7 @@ export async function loadProjectSubtreeRollups(
       ...ids.flatMap((id) => collectDescendantIds(loaded.childrenByParent, id)),
     ]);
     const includesHousehold = rollupIds.some(
-      (id) => loaded.shortcodeById.get(id) === "PRJ-HSHD",
+      (id) => loaded.shortcodeById.get(id) === HOUSEHOLD_PROJECT_SHORTCODE,
     );
     inputs = await projectRollupsAndContentDates(db, rollupIds, {
       includesHousehold,
