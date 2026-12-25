@@ -91,6 +91,14 @@ export async function listRunStepsForRuns(
     .orderBy(asc(runStep.position));
 }
 
+/** Whether any step of the Run has left the queue. */
+export async function runStepStarted(db: Database, runId: RunId) {
+  const steps = await listRunSteps(db, runId);
+  return steps.some(
+    (step) => step.state !== runStepState.enum.queued || step.pages > 0,
+  );
+}
+
 const TERMINAL: readonly RunStepState[] = ["done", "failed"];
 export const isTerminalStep = (state: RunStepState) => TERMINAL.includes(state);
 
@@ -588,10 +596,7 @@ export async function widenQueuedScheduledSweep(
     if (!queued) return null;
     // The step can start between that statement's snapshot and its lock. A new
     // statement sees it, and none can start while this holds the Run.
-    const started = await getDb(tx).execute<{ id: string }>(sql`
-      SELECT s.id FROM "RunStep" s WHERE s."runId" = ${queued.id}::uuid
-        AND (s.state <> ${runStepState.enum.queued} OR s.pages > 0) LIMIT 1`);
-    if (started.rows.length) return null;
+    if (await runStepStarted(tx, queued.id)) return null;
     const stored = sweepRunInput.safeParse(queued.input);
     if (!stored.success) return null;
     const input = merge(stored.data);

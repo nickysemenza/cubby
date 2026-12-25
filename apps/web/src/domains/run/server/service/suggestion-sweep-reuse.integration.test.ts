@@ -294,6 +294,26 @@ describe("Field sweeps over answered records", () => {
         status: "continued",
       });
       expect(queue.runStep(runId)).toMatchObject(job);
+      // Another job started the grown input, and its own pages continue it.
+      const queued = queue.messages.length;
+      advance.mockImplementation(async () => {
+        await getDb(ctx.db)
+          .update(run)
+          .set({ input: sweep(["EXP-2222", "EXP-3333", "EXP-4444"]) })
+          .where(eq(run.id, runId));
+        await getDb(ctx.db).insert(runStep).values({
+          runId,
+          key: "field_roster",
+          label: "Fields",
+          position: 0,
+          state: "running",
+        });
+        return { kind: "lost" };
+      });
+      expect(await executeRunStepJob(ctx.db, job)).toMatchObject({
+        status: "skipped",
+      });
+      expect(queue.messages).toHaveLength(queued);
     } finally {
       advance.mockRestore();
       queue.restore();
