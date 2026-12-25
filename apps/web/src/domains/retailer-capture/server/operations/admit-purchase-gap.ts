@@ -173,13 +173,13 @@ async function nextReceipt(
     );
   if (past.some(({ active }) => active)) return null;
   for (const row of await receiptsToRead(db, member)) {
-    const paid =
-      !row.taken && (await soleCharge(db, row.id, member.ledgerPartyId));
-    if (!paid) continue;
-    const evidence = [EVIDENCE_VERSION, row.id, row.mails, String(paid)];
+    if (row.taken || !row.paid) continue;
+    const evidence = [EVIDENCE_VERSION, row.id, row.mails, row.paid];
     const clientKey =
       RECEIPT_PREFIX + (await sha256Hex(JSON.stringify(evidence)));
     if (past.some(({ key }) => key === clientKey)) continue;
+    const charge = await soleCharge(db, row.id, member.ledgerPartyId);
+    if (String(charge) !== row.paid) continue;
     const purchaseShortcode = parseShortcodeFor("purchase", row.shortcode);
     return {
       target: { purchaseShortcode, mode: "repair", includedOnly: true },

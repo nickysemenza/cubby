@@ -220,6 +220,10 @@ export function receiptsToRead(
       id: purchase.id,
       shortcode: purchase.shortcode,
       mails: sql<string[]>`receipt.checksums`,
+      /** In cents, or null when it was paid in parts. */
+      paid: sql<string | null>`(SELECT max(a."amountMinor")::text
+        FROM ${financialTransactionAllocation} a
+        WHERE a."purchaseId" = ${id} AND ${notDeleted("a")} HAVING count(*) = 1)`,
       taken: sql<boolean>`${exists(
         repositoryQueries(db)
           .select({ id: run.id })
