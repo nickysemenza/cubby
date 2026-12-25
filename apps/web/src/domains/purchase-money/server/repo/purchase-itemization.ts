@@ -75,8 +75,10 @@ import {
   sourceOrderObservation,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
+import { financialEvidenceAlias } from "~/server/db/tables/finance";
 import { constraintViolation } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
+import { removeEntity } from "~/server/generic/removal/repo/entity";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
 import { normalizeOrderKey } from "../policy/order-identity";
@@ -255,7 +257,8 @@ export async function digestOtherPurchases(
   return result.rows[0]!.digest;
 }
 
-/** Per-party cents by role, whatever lines carry them. */
+/** Per-party cents by role, whatever lines carry them. A party that has all of
+ * them has "all", also once stored value adds its part to a bank charge. */
 export async function partyCents(
   tx: Database,
   graph: ItemizationGraph,
@@ -269,10 +272,14 @@ export async function partyCents(
     const key = `${row.role}:${row.ledgerPartyId ?? ""}`;
     totals.set(key, (totals.get(key) ?? 0n) + row.cents);
   }
+  const all = graph.expenses.reduce(
+    (sum, line) => sum + BigInt(z.number().parse(line.costMinor)),
+    0n,
+  );
   return digestValue(
     [...totals]
       .filter(([, cents]) => cents !== 0n)
-      .map(([key, cents]) => `${key}=${cents}`)
+      .map(([key, cents]) => `${key}=${cents === all ? "all" : cents}`)
       .toSorted(),
   );
 }
@@ -377,6 +384,10 @@ const receiptSchema = z.object({
     })
     .nullable()
     .default(null),
+  /** The payment by points, gift card or balance this write made, if any. */
+  createdPaymentId: z.string().nullable().default(null),
+  /** What such a payment paid, new or not. The card's part may come later. */
+  storedMinor: z.number().nullable().default(null),
 });
 type ItemizationReceipt = z.output<typeof receiptSchema>;
 
@@ -780,7 +791,12 @@ export async function recordItemization(
     | "closedReviews"
     | "joined"
   > &
-    Partial<Pick<ItemizationReceipt, "closedQuestions">> & {
+    Partial<
+      Pick<
+        ItemizationReceipt,
+        "closedQuestions" | "createdPaymentId" | "storedMinor"
+      >
+    > & {
       purchaseId: PurchaseId;
       heldCopies: readonly {
         copy: Observation;
@@ -792,6 +808,8 @@ export async function recordItemization(
     },
 ): Promise<ItemizationReceipt | null> {
   const { purchaseId, before: prior, after, ...identity } = input;
+  const { createdPaymentId = null, storedMinor = null } = input;
+  const settled = withoutPayment(after, createdPaymentId);
   const heldCopies = [
     ...input.heldCopies,
     ...(await settleUndoneReadings(tx, purchaseId, input.observationId)),
@@ -818,8 +836,8 @@ export async function recordItemization(
       without(before.expenses, retired),
       without(after.expenses, created),
     ) ||
-    !same(before.allocations, after.allocations) ||
-    !same(before.transactions, after.transactions) ||
+    !same(before.allocations, settled.allocations) ||
+    !same(before.transactions, settled.transactions) ||
     !same(before.shipments, after.shipments) ||
     !same(before.attachments, after.attachments) ||
     !same(before.aliases, without(after.aliases, new Set(createdAliasIds))) ||
@@ -845,6 +863,8 @@ export async function recordItemization(
   const decided = new Map(before.decisions.map((state) => [key(state), state]));
   const receipt: ItemizationReceipt = {
     ...identity,
+    createdPaymentId,
+    storedMinor,
     closedQuestions: input.closedQuestions ?? [],
     receiptRef: `itemization_${crypto.randomUUID().replaceAll("-", "")}`,
     expenseShortcodes: after.expenses.flatMap((line) =>
@@ -1041,22 +1061,36 @@ export async function ownUndoneHolds(
   });
 }
 
-/** Whether one charge of the exact total is all that was ever paid. */
-function isPaidByOneCharge(graph: ItemizationGraph) {
-  const { purchase: bought, allocations, transactions } = graph;
-  return (
-    allocations.length === 1 &&
-    transactions.length === 1 &&
-    [...allocations, ...transactions].every(
-      ({ amountMinor }) => amountMinor === bought.statedTotalMinor,
+/** The graph without what this transaction paid. */
+const withoutPayment = (
+  graph: ItemizationGraph,
+  transactionId: string | null,
+): ItemizationGraph => ({
+  ...graph,
+  allocations: graph.allocations.filter(
+    (entry) => entry.transactionId !== transactionId,
+  ),
+  transactions: graph.transactions.filter(({ id }) => id !== transactionId),
+});
+/** The charges that each paid exactly what was left, beside what stored value
+ * paid. */
+function chargesOfTheRest(
+  { purchase: bought, allocations, transactions }: ItemizationGraph,
+  storedMinor: number | null,
+) {
+  if (allocations.length !== (storedMinor ? 2 : 1)) return [];
+  const rest =
+    z.number().nullable().parse(bought.statedTotalMinor) ?? Number.NaN;
+  return transactions.flatMap(({ id, amountMinor }) =>
+    amountMinor === rest - (storedMinor ?? 0) &&
+    allocations.some(
+      (entry) =>
+        entry.transactionId === id && entry.amountMinor === amountMinor,
     )
+      ? [id]
+      : [],
   );
 }
-const unpaid = (graph: ItemizationGraph): ItemizationGraph => ({
-  ...graph,
-  allocations: [],
-  transactions: [],
-});
 
 /**
  * Put the placeholder back exactly as it stood. Refuses when anything that
@@ -1092,12 +1126,13 @@ export async function undoPurchaseItemization(
     );
     const isAsLeft = (graph: ItemizationGraph) =>
       digestValue(graph) === receipt.afterDigest;
-    const paidSince =
-      !isAsLeft(current) &&
-      isPaidByOneCharge(current) &&
-      isAsLeft(unpaid(current));
+    const paidSince = isAsLeft(current)
+      ? null
+      : chargesOfTheRest(current, receipt.storedMinor).find((id) =>
+          isAsLeft(withoutPayment(current, id)),
+        );
     if (
-      !(isAsLeft(current) || paidSince) ||
+      paidSince === undefined ||
       receipt.heldCopies.some((copy, at) => copy.afterDigest !== copies[at])
     )
       return constraintViolation(
@@ -1146,6 +1181,28 @@ export async function undoPurchaseItemization(
         .update(entityExternalId)
         .set({ deletedAt: now, updatedAt: now })
         .where(inArray(entityExternalId.id, receipt.createdAliasIds));
+
+    const { createdPaymentId } = receipt;
+    const made = current.allocations.find(
+      ({ transactionId }) => transactionId === createdPaymentId,
+    );
+    if (made && createdPaymentId) {
+      const removeAllocationIds = [made.id];
+      await restoreSettlementAllocations(tx, { removeAllocationIds }, actor);
+      // Its key goes too, so the same receipt can book it again.
+      await removeEntity(tx, {
+        entity: "financialTransaction",
+        ids: [parseEntityId("financialTransaction", createdPaymentId)],
+        removal: "soft",
+        actor,
+        children: [
+          {
+            table: financialEvidenceAlias,
+            parentColumns: [financialEvidenceAlias.historicalTransactionId],
+          },
+        ],
+      });
+    }
 
     const was = receipt.purchaseBefore;
     await updatePurchaseRowWithOrderIdentity(tx, purchaseId, {
@@ -1253,7 +1310,7 @@ export async function undoPurchaseItemization(
     const restored = await load();
     if (
       restorableDigest(
-        paidSince ? unpaid(restored) : restored,
+        withoutPayment(restored, paidSince),
         new Set(receipt.retiredExpenseIds),
       ) !== receipt.beforeDigest
     )

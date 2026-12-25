@@ -936,6 +936,32 @@ earned, a row of zero and a discount for members still pass.
 **Proof gap.** No stored production page prints points that paid, so only synthetic
 pages show this.
 
+### An order that points or a gift card paid · J1, G1
+
+24 December 2026 · Baseline `a9ce6bab75`. Cubby refused every such page. Now a
+member's Run books it at its full printed price, with the stored value as a payment
+of its own beside any card's.
+
+| Page and readings                                               | Before  | Now     |
+| --------------------------------------------------------------- | ------- | ------- |
+| Points, a gift card or a balance, alone or with one card        | refused | booked  |
+| Total printed is only what was left, and the sums prove it      | refused | booked  |
+| Payments or sums miss by a cent                                 | refused | refused |
+| Reward, promotion, discount, earned points, refund, two tenders | refused | refused |
+| No earlier order proves the account, or several accounts fit    | refused | refused |
+| A Run that Cubby started, or a receipt mail                     | refused | refused |
+
+The account must have paid an earlier order at the store with the same kind of stored
+value, or the member chooses it under "Payment accounts" for this order alone. The
+undo takes back the payment it made and leaves one that stood before. A later card
+charge of exactly the rest joins the order and stays after an undo.
+
+**Proof gap.** The second reader's prompt is unchanged, and no model run measured how
+it labels these payments. Both readings must name the same kind, so a wrong label
+refuses. A number of points and award tickets are not booked yet. A loose card charge
+that settlement would link in the same write refuses, because the undo could not take
+that link back.
+
 ### An order's page read before its charge · J1, G1
 
 23 December 2026 · Baseline `471c500b2a`. An order booked from its confirmation

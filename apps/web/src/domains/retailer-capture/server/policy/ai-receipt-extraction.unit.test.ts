@@ -8,7 +8,10 @@ import {
   orderFromJsonLd,
   outingFromJsonLd,
   previewOnlyReasons,
+  storedTender,
   tenderClean,
+  tenderKind,
+  withWholePayment,
 } from "./ai-receipt-extraction";
 
 // Every order number, item and amount here is synthetic.
@@ -406,5 +409,130 @@ describe("JSON-LD outing extraction", () => {
       country: null,
       performers: [],
     });
+  });
+});
+
+describe("stored value that paid", () => {
+  it.each([
+    ["Points", "points"],
+    ["Rewards Points", "points"],
+    ["REWARDS PTS", "points"],
+    ["Reward points redeemed", "points"],
+    ["25,000 miles", "points"],
+    ["Gift Card", "credit"],
+    ["Gift certificate", "credit"],
+    ["GiftCard ending in 1234", "credit"],
+    ["Store credit", "credit"],
+    ["Account balance", "credit"],
+    ["Points earned", null],
+    ["You will earn 20 points", null],
+    ["Rewards", null],
+    ["Reward certificate", null],
+    ["Points discount", null],
+    ["Promotional gift card", null],
+    ["Refunded to gift card", null],
+    ["Points returned", null],
+    ["Gift card and points", null],
+    ["Cash balance", null],
+    ["Visa", null],
+  ])("reads %s as %s", (label, kind) => {
+    expect(tenderKind(label)).toBe(kind);
+  });
+
+  const paid = (
+    total: number,
+    ...legs: [
+      tender: "card" | "points" | "gift_card",
+      label: string,
+      amount: number | null,
+    ][]
+  ) =>
+    withWholePayment({
+      ...orderFromJsonLd([order("Visa")])!,
+      total,
+      subtotal: null,
+      tender: "split_or_stored_value",
+      payments: legs.map(([tender, label, amount]) => ({
+        tender,
+        label,
+        amount,
+        cardLastFour: null,
+      })),
+    });
+  const parts = (...given: Parameters<typeof paid>) => {
+    const order = paid(...given);
+    const tender = storedTender(order);
+    return tender && [order.total, tender.storedMinor, tender.cardMinor];
+  };
+
+  // The one item costs $10.00.
+  it.each<[string, Parameters<typeof paid>, unknown]>([
+    [
+      "the full price",
+      [10, ["points", "Points", 4], ["card", "Visa", 6]],
+      [10, 400n, 600n],
+    ],
+    [
+      "only what was left",
+      [6, ["points", "Points", 4], ["card", "Visa", null]],
+      [10, 400n, 600n],
+    ],
+    [
+      "nothing left to pay",
+      [0, ["gift_card", "Gift card", 10], ["card", "Visa", null]],
+      [10, 1000n, 0n],
+    ],
+    [
+      "a total a cent beside both",
+      [6.01, ["points", "Points", 4], ["card", "Visa", null]],
+      null,
+    ],
+    [
+      "a card's part that does not fit",
+      [6, ["points", "Points", 4], ["card", "Visa", 5]],
+      null,
+    ],
+    [
+      "two cards",
+      [10, ["points", "Points", 4], ["card", "Visa", 3], ["card", "Amex", 3]],
+      null,
+    ],
+    [
+      "a points payment that its label calls a gift card",
+      [10, ["points", "Gift card", 4], ["card", "Visa", 6]],
+      null,
+    ],
+    [
+      "points without a value",
+      [10, ["points", "500 points", null], ["card", "Visa", 10]],
+      null,
+    ],
+  ])("splits an order whose page prints %s", (_what, given, expected) => {
+    expect(parts(...given)).toEqual(expected);
+  });
+
+  it("holds beside another tender, a refund or a discount of its kind", () => {
+    const good = paid(10, ["points", "Points", 4], ["card", "Visa", 6]);
+    expect(
+      storedTender({ ...good, tenderNotes: ["Paid with points and Visa"] }),
+    ).not.toBeNull();
+    for (const change of [
+      { tenderNotes: ["Voucher"] },
+      { tenderNotes: ["Refund pending"] },
+      { tender: "not_printed" as const },
+      {
+        refunds: [
+          {
+            label: "Refund",
+            amount: 1,
+            toStoredValue: true,
+            reference: null,
+            creditedAt: null,
+          },
+        ],
+      },
+      { charges: [{ kind: "fee" as const, label: "Points", amount: 0 }] },
+    ])
+      expect(storedTender({ ...good, ...change })).toBeNull();
   });
 });

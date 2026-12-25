@@ -165,7 +165,7 @@ const purchaseMemberSql = (purchase: SQL) =>
  * none or several. Card digits resolve through `cardNumbers` on the UTC charge
  * day (an undated line admits only undated cards, as `cardLastFoursOn`); a
  * stored-value line resolves to the vendor's stored-value account owned by the
- * order's member. Multiple balances at one provider remain distinct: only a
+ * order's member, but for points, which another company can hold. Multiple balances at one provider remain distinct: only a
  * single matching account resolves, otherwise explicit payment-account evidence is needed.
  */
 const evidenceAccountSql = (evidence: SQL, purchase: SQL, member: SQL) => sql`(
@@ -173,6 +173,7 @@ const evidenceAccountSql = (evidence: SQL, purchase: SQL, member: SQL) => sql`(
   FROM "FinancialAccount" fa
   WHERE ${notDeleted("fa")} AND (
     (${evidence}.tender = ${paymentTender.enum.stored_value}
+      AND coalesce(${evidence}.description, '') !~* '\\m(points?|pts|miles)\\M'
       AND fa.identity->>'kind' = ${financialAccountIdentityKind.enum.stored_value}
       AND fa."providerVendorId" = ${purchase}."vendorId"
       AND fa."ledgerPartyId" = ${member})

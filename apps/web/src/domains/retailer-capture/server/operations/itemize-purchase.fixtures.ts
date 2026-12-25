@@ -665,6 +665,7 @@ export function itemizePurchaseFixture(ctx: TestContext) {
     household,
     bankPurchase,
     chargedPart,
+    verifiedByBank,
     repairRun,
     stateOf,
     evidence,

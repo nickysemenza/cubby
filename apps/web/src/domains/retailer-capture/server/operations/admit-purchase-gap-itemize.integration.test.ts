@@ -306,6 +306,28 @@ describe("a repair Run that Cubby starts by itself", () => {
             )
         ).map(({ amount }) => amount);
 
+      it("saves nothing that points paid in part", async () => {
+        const { claim, itemize, target } = await read({
+          printed: "Rewards points -$5.00\nVisa ending in 4242 $15.00",
+        });
+        const [card] = claim.payments;
+        claim.tender = "split_or_stored_value";
+        claim.payments = [
+          {
+            tender: "points",
+            label: "Rewards points",
+            amount: 5,
+            cardLastFour: null,
+          },
+          { ...card!, amount: 15 },
+        ];
+        expect(await itemize()).toMatchObject({
+          reason: "needs_member",
+          detail: expect.stringContaining("Points, a gift card"),
+        });
+        expect(await linesOf(target.id)).toEqual(TOTAL);
+      });
+
       it.each([
         ["prints its card", {}],
         ["prints no card", { printed: "Visa $20.00", ending: "" }],

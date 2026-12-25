@@ -882,6 +882,98 @@ export function tenderClean(
   );
 }
 
+const TENDER_KINDS = {
+  points: /\b(?:points?|pts|miles)\b/iu,
+  credit:
+    /\bgift ?(?:cards?|certificates?)\b|\bstore ?credits?\b|\b(?:account|gift|store) balance\b/iu,
+};
+export type TenderKind = keyof typeof TENDER_KINDS;
+/** Value gained, taken off a price or given back: it paid for nothing here. A
+ * bare "reward" can be a discount. "Rewards points" are points. */
+const NO_TENDER =
+  /\b(?:earn\w*|promo\w*|discounts?|coupons?|sav(?:ed?|ings?)|rewards?(?! (?:points?|pts)\b)|refund\w*|return\w*|cancel\w*|void\w*|declined|pending|expire[ds]?)\b/iu;
+/** The stored value a printed label names as what paid, or null. */
+export function tenderKind(label: string): TenderKind | null {
+  if (NO_TENDER.test(label) || NON_CARD_LABEL.test(label)) return null;
+  const { points, credit } = TENDER_KINDS;
+  if (points.test(label)) return credit.test(label) ? null : "points";
+  return credit.test(label) ? "credit" : null;
+}
+
+const isStored = ({ tender }: BrowserExtractedOrder["payments"][number]) =>
+  STORED_VALUE_TENDERS.has(tender);
+
+/**
+ * The one points, gift card or store balance payment of an order, and what its
+ * one card, bank or wallet paid besides. Null unless each label says what it
+ * is and what it paid, nothing else is named, and the payments make the total
+ * to the cent.
+ */
+export function storedTender(order: BrowserExtractedOrder) {
+  const [stored, ...more] = order.payments.filter(isStored);
+  const [card, ...others] = order.payments.filter((leg) => !isStored(leg));
+  const kind = stored ? tenderKind(stored.label) : null;
+  if (
+    !stored?.amount ||
+    !kind ||
+    more.length ||
+    others.length ||
+    (stored.tender === "points") !== (kind === "points") ||
+    (card &&
+      (!CLEAN_TENDERS.has(card.tender) ||
+        TENDER_PATTERN.test(card.label) ||
+        (card.tender !== "bank" && NON_CARD_LABEL.test(card.label)))) ||
+    order.payments.some(({ amount }) => amount === null || amount <= 0) ||
+    order.tender === "not_printed" ||
+    order.refunds.length ||
+    conservationRefusal(order) ||
+    order.tenderNotes.some(
+      (note) =>
+        tenderKind(note) !== kind &&
+        [TENDER_PATTERN, NON_CARD_LABEL].some((other) => other.test(note)),
+    ) ||
+    order.charges.some(({ label }) => TENDER_PATTERN.test(label)) ||
+    order.lines.some(isTenderLine)
+  )
+    return null;
+  return {
+    kind,
+    label: stored.label,
+    storedMinor: BigInt(cents(stored.amount)),
+    cardMinor: BigInt(cents(card?.amount ?? 0)),
+  };
+}
+
+/**
+ * The full price of an order that stored value paid in part. Some pages print
+ * as their total only what was left to pay: the items and charges then make
+ * that total and the deduction, to the cent, and their sum is the price. The
+ * one card paid the rest, also when its amount is not printed, and nothing
+ * when none was left.
+ */
+function withFullPrice(order: BrowserExtractedOrder): BrowserExtractedOrder {
+  const [stored, ...more] = order.payments.filter(isStored);
+  if (order.total === null || !stored?.amount || more.length) return order;
+  const full = (cents(order.total) + cents(stored.amount)) / 100;
+  const total =
+    conservationRefusal({ ...order, payments: [] }) === "sum_mismatch" &&
+    conservationRefusal({ ...order, total: full, payments: [] }) === null
+      ? full
+      : order.total;
+  const rest = (cents(total) - cents(stored.amount)) / 100;
+  return {
+    ...order,
+    total,
+    payments: order.payments.flatMap((leg) =>
+      leg.amount !== null || order.payments.length > 2 || rest < 0
+        ? leg
+        : rest
+          ? { ...leg, amount: rest }
+          : [],
+    ),
+  };
+}
+
 export type AutoSettleFacts = {
   conservation: ConservationRefusal | null;
   vendor: "resolved" | "unknown" | "ambiguous";
@@ -1083,24 +1175,26 @@ export const isOnlyEstimated = (order: { warnings: readonly string[] }) =>
 export const withWholePayment = (
   order: BrowserExtractedOrder,
 ): BrowserExtractedOrder =>
-  normalizeCountedLineAmounts({
-    ...withoutUnavailable(order),
-    ...(isOnlyEstimated(order) && { warnings: [], confidence: "high" }),
-    tender:
-      order.tender === "not_printed" &&
-      order.payments.length === 1 &&
-      order.payments[0]!.amount === null &&
-      CLEAN_TENDERS.has(order.payments[0]!.tender)
-        ? "single_payment"
-        : order.tender,
-    payments:
-      order.payments.length === 1
-        ? order.payments.map((payment) => ({
-            ...payment,
-            amount: payment.amount ?? order.total,
-          }))
-        : order.payments,
-  });
+  withFullPrice(
+    normalizeCountedLineAmounts({
+      ...withoutUnavailable(order),
+      ...(isOnlyEstimated(order) && { warnings: [], confidence: "high" }),
+      tender:
+        order.tender === "not_printed" &&
+        order.payments.length === 1 &&
+        order.payments[0]!.amount === null &&
+        CLEAN_TENDERS.has(order.payments[0]!.tender)
+          ? "single_payment"
+          : order.tender,
+      payments:
+        order.payments.length === 1
+          ? order.payments.map((payment) => ({
+              ...payment,
+              amount: payment.amount ?? order.total,
+            }))
+          : order.payments,
+    }),
+  );
 
 /** Whether at most what its one card paid is unclear about the tender: the page
  * prints no payment, one without an amount, or one of the whole total. */

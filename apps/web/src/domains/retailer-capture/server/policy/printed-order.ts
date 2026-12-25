@@ -22,6 +22,9 @@ import {
   jsonLdOrderIds,
   orderFromJsonLd,
   pageConflictCues,
+  storedTender,
+  tenderKind,
+  type TenderKind,
 } from "./ai-receipt-extraction";
 import { documentOrder } from "./order-finding";
 
@@ -505,8 +508,11 @@ const REFUND_BUTTON = /^request (?:an? )?(?:item )?refund$/u;
 const REFUND_STATE =
   /\d|\b(?:requested|submitted|received|pending|processing|progress|review|approved|accepted|denied|declined|sent|completed?|done)\b/u;
 /** Refuse a page that says more than a plain paid order, menu entries aside:
- * a link, or a line with nothing under it. Capture drops some links. */
-function refuseCues(page: BrowserCommandObservation) {
+ * a link, or a line with nothing under it. Capture drops some links. A line
+ * that names the claim's own points or gift card payment says nothing more. */
+function refuseCues(page: BrowserCommandObservation, paidWith?: TenderKind) {
+  const isOwn = (line: string) =>
+    paidWith !== undefined && tenderKind(line) === paidWith;
   const isMenu = (line: string, next?: string, afterNext = "") => {
     const own = page.links.filter(({ label }) => words(label) === words(line));
     const isLast = next === undefined ? !page.truncated : next.trim() === "---";
@@ -530,10 +536,15 @@ function refuseCues(page: BrowserCommandObservation) {
   const printed = [
     ...printedLines({ ...page, text }),
     ...(page.collapsedItems ?? []),
-  ].join("\n");
+  ]
+    .filter((line) => !isOwn(line))
+    .join("\n");
   const cues = pageConflictCues({
     compactText: withoutRefundPolicy(printed),
-    tables: page.tables,
+    tables: page.tables.map((table) => ({
+      ...table,
+      rows: table.rows.filter((row) => !isOwn(row.join(" "))),
+    })),
     jsonLd: documents(page.jsonLdSummary),
   });
   // The shared cues need a word's end. A page can glue the card's code to it.
@@ -798,10 +809,14 @@ export function checkStoredPage(
     );
   const jsonLd = documents(page.jsonLdSummary);
   const key = normalizeOrderKey(order.orderId);
-  refuseCues(page);
+  const paidWith =
+    receivedOn === null
+      ? storedTender(claimAsExtraction(order))?.kind
+      : undefined;
+  refuseCues(page, paidWith);
   for (const other of pages) {
     const part = partAbout(other, key);
-    if (part) refuseCues(part);
+    if (part) refuseCues(part, paidWith);
   }
   const lines = printedLines(page);
   const text = lines.join(" ");
@@ -893,11 +908,17 @@ export function checkStoredPage(
   // Cash paid at a store never reached the bank, whatever the claim calls it.
   if (order.payments.some(({ label }) => /\bcash\b(?! ?back)/iu.test(label)))
     refuse("order_unclear", "The order was paid in cash.", "payments");
+  if (paidWith && !lines.some((line) => tenderKind(line) === paidWith))
+    missing("payments", "the points or gift card as what paid");
   const unnamed = [...lines.join("\n").matchAll(UNNAMED_CARD)];
+  const cards = lines.filter((line) => !paidWith || !tenderKind(line));
   return {
     lines,
     cardEndings: [
-      ...new Set([...cardEndingsIn(text), ...unnamed.map((own) => own[1]!)]),
+      ...new Set([
+        ...cardEndingsIn(cards.join(" ")),
+        ...unnamed.map((own) => own[1]!),
+      ]),
     ],
     yearInferred: claimedDayIsInferred(page, order, receivedOn),
   };
@@ -1270,7 +1291,8 @@ export function checkReadingsAgree(
         cents(left.amount, right.amount),
     ),
   );
-  const tender = (value: string) => (value === "wallet" ? "card" : value);
+  const tender = (value: string) =>
+    ({ wallet: "card", store_credit: "gift_card" })[value] ?? value;
   agree(
     "payments",
     claimed.payments.length > 0 &&
@@ -1285,6 +1307,9 @@ export function checkReadingsAgree(
       ),
   );
   for (const payment of [...claimed.payments, ...read.payments])
-    if (endingsOf(payment).some((ending) => !cardEndings.includes(ending)))
+    if (
+      !tenderKind(payment.label) &&
+      endingsOf(payment).some((ending) => !cardEndings.includes(ending))
+    )
       missing("payments", "the stated card's last digits");
 }

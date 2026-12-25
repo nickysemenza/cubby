@@ -14,6 +14,7 @@ import {
   type RunShortcode,
   type UserId,
 } from "@cubby/schemas/identifiers";
+import type { ItemizePurchaseRequest } from "@cubby/schemas/purchase-itemization";
 import { testUserId } from "@cubby/schemas/testing";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
@@ -609,7 +610,7 @@ ${tip ? `Tip $${tip}.00\n` : ""}Grand total $${20 + tip}.00
 Payment method
 ${printed}`;
     await report(home.primary, command, { text });
-    const claim = {
+    const claim: ItemizePurchaseRequest["order"] = {
       orderId,
       orderedAt: day,
       currency: "USD",
@@ -671,7 +672,7 @@ ${printed}`;
           ),
         },
       );
-    return { code, itemize, enter, pageRef, text };
+    return { code, itemize, enter, pageRef, text, claim };
   }
 
   return {

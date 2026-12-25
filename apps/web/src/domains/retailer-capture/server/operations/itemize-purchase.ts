@@ -79,6 +79,7 @@ import {
   includedDiscount,
   isOnlyEstimated,
   previewOnlyReasons,
+  storedTender,
   tenderClean,
   withWholePayment,
 } from "../policy/ai-receipt-extraction";
@@ -126,6 +127,7 @@ import {
 } from "../repo/recorded-payments";
 import { mayContinue } from "../repo/repair-admission";
 import { readCapturedObservation } from "../repo/settle-receipt";
+import { bookTender } from "../repo/tender-account";
 import { bundleOf, captureKeys, replayAliases } from "./clip-handler";
 import {
   admittedByMail,
@@ -157,28 +159,41 @@ export type OrderReader = (
 
 /**
  * The amounts Cubby already recorded for the Purchase. Each must equal the
- * printed total, so a page can only explain money, never change it.
+ * printed total, so a page can only explain money, never change it. Where
+ * stored value paid a part, the bank may have booked its own part alone. Once
+ * `isBooked`, only the card's part may still be unpaid.
  */
-function checkRecordedMoney(graph: ItemizationGraph, totalMinor: bigint) {
+function checkRecordedMoney(
+  graph: ItemizationGraph,
+  totalMinor: bigint,
+  tender: ReturnType<typeof storedTender>,
+  isBooked = false,
+) {
   const minor = (value: unknown) =>
     typeof value === "number" ? BigInt(value) : null;
   const sum = (values: readonly unknown[]) =>
     values.reduce<bigint>((total, value) => total + (minor(value) ?? 0n), 0n);
-  const recorded = [
+  const spent = [
     minor(graph.purchase.statedTotalMinor),
     graph.expenses.length
       ? sum(graph.expenses.map((line) => line.costMinor))
       : null,
-    graph.allocations.length
-      ? sum(graph.allocations.map((entry) => entry.amountMinor))
-      : null,
   ].filter((value) => value !== null);
-  if (recorded.some((value) => value !== totalMinor))
+  const paid = graph.allocations.length
+    ? [sum(graph.allocations.map((entry) => entry.amountMinor))]
+    : [];
+  const part = isBooked ? tender?.storedMinor : tender?.cardMinor;
+  const isKnown = (value: bigint, other?: bigint) =>
+    value === totalMinor || value === other;
+  if (
+    !spent.every((value) => isKnown(value, isBooked ? undefined : part)) ||
+    !paid.every((value) => isKnown(value, part))
+  )
     refuse(
       "total_differs",
       "The printed total is not what Cubby recorded for this purchase.",
     );
-  return recorded.length > 0;
+  return spent.length + paid.length > 0;
 }
 
 /** An order's one tip and the rest of its total, or nothing. */
@@ -188,6 +203,31 @@ function tipAndRest({ charges, total }: ItemizePurchaseRequest["order"]) {
   const tipMinor = moneyToMinor(tip.amount);
   const restMinor = moneyToMinor(total) - tipMinor;
   return tipMinor > 0n && restMinor > 0n ? [restMinor, tipMinor] : [];
+}
+
+type Paid = Pick<BrowserExtractedOrder, "payments" | "total">;
+
+/** The printed total, and the parts that stored value and the card paid. No
+ * Run that Cubby starts itself books stored value. */
+function printedMoney(
+  order: Paid & Parameters<typeof storedTender>[0],
+  mail: unknown,
+  run: Parameters<typeof isUnattended>[0],
+) {
+  const tender = mail ? null : storedTender(order);
+  if (tender && isUnattended(run))
+    refuse(
+      "needs_member",
+      "Points, a gift card or a balance paid this order, and Cubby started this Run by itself, so a member must ask for it.",
+      "payments",
+    );
+  const totalMinor = moneyToMinor(order.total!);
+  return {
+    tender,
+    totalMinor,
+    cardMinor: tender?.cardMinor ?? totalMinor,
+    storedMinor: tender && Number(tender.storedMinor),
+  };
 }
 
 type CitedMail = Awaited<ReturnType<typeof citedOrderMail>>;
@@ -834,6 +874,11 @@ async function writeItemization(
     order.subtotal,
   );
   checkReadingsAgree(order, read, facts, mail !== null);
+  const { tender, totalMinor, cardMinor, storedMinor } = printedMoney(
+    order,
+    mail,
+    loaded.run,
+  );
 
   const orderSubjects = [
     ...new Set([...vendor.vendorIds, target.vendorId]),
@@ -845,11 +890,17 @@ async function writeItemization(
   const before = await loadItemizationGraph(tx, target.id, orderSubjects);
   if (before.expenses.some((line) => line.lineBasis === "item_line"))
     refuse("already_itemized", "This purchase already has its items.");
-  const totalMinor = moneyToMinor(request.order.total);
+  // A page that prints only what was left to pay prints the card's part so.
+  const isInferred = ({ payments, total }: Paid) =>
+    payments.some(
+      ({ amount }) =>
+        amount === null &&
+        !(tender && [0n, moneyToMinor(total ?? 0)].includes(cardMinor)),
+    );
   let namesAccount = true;
   let paidInFull = false;
   const checkMoney = async (graph: ItemizationGraph) => {
-    const recorded = checkRecordedMoney(graph, totalMinor);
+    const recorded = checkRecordedMoney(graph, totalMinor, tender);
     ({ namesAccount, paidInFull } = await checkRecordedPayment(
       tx,
       target,
@@ -859,10 +910,7 @@ async function writeItemization(
         mailedOn,
         mailLinked,
         tenderInferred:
-          !byMail &&
-          [request.order, reading.order].some(({ payments }) =>
-            payments.some((payment) => payment.amount === null),
-          ),
+          !byMail && [request.order, reading.order].some(isInferred),
         totalEstimated:
           (mail !== null && !printsTotal(facts, reading.order.total)) ||
           [request.order, stated].some(isOnlyEstimated),
@@ -873,7 +921,7 @@ async function writeItemization(
             }
           : null,
       },
-      { orderedAt: request.order.orderedAt, totalMinor },
+      { orderedAt: request.order.orderedAt, totalMinor: cardMinor },
     ));
     // No card shows yet that the login is the member's alone.
     if (byMail) namesAccount = false;
@@ -898,7 +946,9 @@ async function writeItemization(
     ...autoSettleDecision({
       conservation: conservationRefusal(candidate),
       vendor: "resolved",
-      tenderClean: tenderClean(candidate, paidInFull),
+      tenderClean: tender
+        ? storedTender(candidate)?.kind === tender.kind
+        : tenderClean(candidate, paidInFull),
       corroboratedByLedger: corroborated,
       confidence: candidate.confidence,
       warnings: candidate.warnings,
@@ -1062,13 +1112,25 @@ async function writeItemization(
           refuse("held", `${heldSince(copy)} cannot be linked to this order.`),
       );
   if (mail) await reconcileEmail(tx, mail.emailId);
+  const createdPaymentId = await bookTender(tx, actor, {
+    target,
+    tender,
+    vendorIds: [...new Set([...vendor.vendorIds, target.vendorId])],
+    ledgerPartyId: member.ledgerPartyId,
+    orderKey: observation.orderKey,
+    order: {
+      orderId: request.order.orderId,
+      orderedAt: request.order.orderedAt,
+      merchant: binding.vendorName,
+    },
+  });
   const after = await loadItemizationGraph(
     tx,
     target.id,
     orderSubjects,
     partIds,
   );
-  checkRecordedMoney(after, totalMinor);
+  checkRecordedMoney(after, totalMinor, tender, true);
   if (others !== (await digestOtherPurchases(tx, target.id, ...partIds)))
     refuse("different_purchase", "Booking this would change another purchase.");
   if (before.expenses.length && parties !== (await partyCents(tx, after)))
@@ -1102,6 +1164,8 @@ async function writeItemization(
     before: parts?.before ?? before,
     after,
     joined: parts?.joined ?? null,
+    createdPaymentId,
+    storedMinor,
   });
   if (!receipt)
     return refuse(
