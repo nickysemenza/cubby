@@ -1579,4 +1579,467 @@ describe("finance.apply (decideStatement) explicit booking.purchaseId & booking 
       persistedRebindDecisions.some((row) => row.value === purB.entityId),
     ).toBe(false);
   });
+
+  it("refuses attaching with a non-settlement kindOverride when the target is allocated to a Purchase or has booked Expenses, atomically", async () => {
+    const { memberA, cardA, vendorRow } = await seedBasics();
+    const q = getDb(ctx.db);
+
+    // 1. Allocated-only transaction (no booked Expense on bookingTransactionCode).
+    const existingPurchase = await createRepoEntity(ctx, "purchase", {
+      vendorId: vendorRow.output.id,
+      date: "2026-09-01",
+      purchaserOverrideId: memberA.output.id,
+      defaultTrade: "other",
+    });
+    await createRepoEntity(ctx, "expense", {
+      purchaseId: existingPurchase.output.id,
+      name: "Synthetic Allocated Item",
+      cost: 45,
+      date: "2026-09-01",
+    });
+    const allocatedTx = await createRepoEntity(ctx, "financialTransaction", {
+      accountId: cardA.output.id,
+      kind: "purchase",
+      status: "posted",
+      amount: 45,
+      transactionDate: "2026-09-01",
+      postedDate: "2026-09-02",
+      merchant: "Synthetic Provisions",
+      rawDescription: "SYN PROVISIONS 45",
+      purchaseId: existingPurchase.output.id,
+    });
+
+    for (const kindOverride of [
+      "account_transfer",
+      "credit_card_payment",
+      "other",
+    ] as const) {
+      const obs = await recordMonarchRow({
+        fingerprint: `syn-non-settle-alloc-${kindOverride}`,
+        providerTransactionId: `mon-non-settle-alloc-${kindOverride}`,
+        statementDate: "2026-09-02",
+        providerAmount: -45,
+        merchant: "Synthetic Provisions",
+        rawDescription: `SYN PROVISIONS ${kindOverride}`,
+      });
+      await expect(
+        decideStatement(
+          ctx.db,
+          ctx.actor,
+          statementDecisionInput.parse({
+            observationId: obs!.shortcode,
+            accountId: cardA.output.id,
+            application: {
+              action: kindOverride === "other" ? "supersede" : "attach",
+              transactionId: allocatedTx.output.id,
+              kindOverride,
+              fields: [],
+            },
+          }),
+        ),
+      ).rejects.toMatchObject({
+        reason: "CONSTRAINT_VIOLATION",
+        message: expect.stringMatching(/allocation/i),
+      });
+
+      const [txAfter] = await q
+        .select()
+        .from(financialTransaction)
+        .where(eq(financialTransaction.id, allocatedTx.entityId));
+      expect(txAfter?.kind).toBe("purchase");
+
+      const [occAfter] = await q
+        .select()
+        .from(sourceTransactionRecord)
+        .where(eq(sourceTransactionRecord.id, obs!.eventId));
+      expect(occAfter?.acceptedTransactionId).toBeNull();
+
+      const decisionsAfter = await q
+        .select()
+        .from(decision)
+        .where(eq(decision.subject, `bank:${obs!.eventId}`));
+      expect(decisionsAfter).toHaveLength(0);
+    }
+
+    const allocsAfter = await q
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(
+            financialTransactionAllocation.transactionId,
+            allocatedTx.entityId,
+          ),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(allocsAfter).toHaveLength(1);
+
+    // 2. Booked-Expense-only transaction (no live Purchase allocation).
+    const bookedOnlyTx = await createRepoEntity(ctx, "financialTransaction", {
+      accountId: cardA.output.id,
+      kind: "purchase",
+      status: "posted",
+      amount: 33,
+      transactionDate: "2026-09-03",
+      postedDate: "2026-09-04",
+      merchant: "Synthetic Provisions",
+      rawDescription: "SYN PROVISIONS 33",
+    });
+    const bookedExpense = await createRepoEntity(ctx, "expense", {
+      name: "Synthetic Booked Charge",
+      cost: 33,
+      date: "2026-09-03",
+      trade: "other",
+    });
+    await q
+      .update(expense)
+      .set({ bookingTransactionCode: bookedOnlyTx.output.id })
+      .where(eq(expense.id, bookedExpense.entityId));
+    const bookedObs = await recordMonarchRow({
+      fingerprint: "syn-non-settle-booked",
+      providerTransactionId: "mon-non-settle-booked",
+      statementDate: "2026-09-04",
+      providerAmount: -33,
+      merchant: "Synthetic Provisions",
+      rawDescription: "SYN PROVISIONS BOOKED",
+    });
+    await expect(
+      decideStatement(
+        ctx.db,
+        ctx.actor,
+        statementDecisionInput.parse({
+          observationId: bookedObs!.shortcode,
+          accountId: cardA.output.id,
+          application: {
+            action: "attach",
+            transactionId: bookedOnlyTx.output.id,
+            kindOverride: "account_transfer",
+            fields: [],
+          },
+        }),
+      ),
+    ).rejects.toMatchObject({
+      reason: "CONSTRAINT_VIOLATION",
+      message: expect.stringMatching(/booked Expense/i),
+    });
+
+    const [bookedTxAfter] = await q
+      .select()
+      .from(financialTransaction)
+      .where(eq(financialTransaction.id, bookedOnlyTx.entityId));
+    expect(bookedTxAfter?.kind).toBe("purchase");
+    const [bookedExpenseAfter] = await q
+      .select()
+      .from(expense)
+      .where(and(eq(expense.id, bookedExpense.entityId), notDeleted(expense)));
+    expect(bookedExpenseAfter).toBeDefined();
+    const [bookedOccAfter] = await q
+      .select()
+      .from(sourceTransactionRecord)
+      .where(eq(sourceTransactionRecord.id, bookedObs!.eventId));
+    expect(bookedOccAfter?.acceptedTransactionId).toBeNull();
+    expect(
+      await q
+        .select()
+        .from(decision)
+        .where(eq(decision.subject, `bank:${bookedObs!.eventId}`)),
+    ).toHaveLength(0);
+
+    // 3. Transaction with BOTH an allocation and a booked Expense (booked through decideStatement).
+    const fullObs = await recordMonarchRow({
+      fingerprint: "syn-non-settle-both-1",
+      providerTransactionId: "mon-non-settle-both-1",
+      statementDate: "2026-09-05",
+      providerAmount: -28,
+      merchant: "Synthetic Provisions",
+      rawDescription: "SYN PROVISIONS 28",
+    });
+    const bookedRes = await decideStatement(
+      ctx.db,
+      ctx.actor,
+      statementDecisionInput.parse({
+        observationId: fullObs!.shortcode,
+        accountId: cardA.output.id,
+        application: {
+          action: "book",
+          kindOverride: "purchase",
+        },
+      }),
+    );
+    expect(bookedRes).toMatchObject({ status: "applied", gaps: [] });
+
+    // 3a. Re-deciding the already-accepted occurrence with action: "book" and non-settlement kindOverride refuses atomically.
+    const decisionsBeforeRebook = await q
+      .select()
+      .from(decision)
+      .where(eq(decision.subject, `bank:${fullObs!.eventId}`));
+    await expect(
+      decideStatement(
+        ctx.db,
+        ctx.actor,
+        statementDecisionInput.parse({
+          observationId: fullObs!.shortcode,
+          accountId: cardA.output.id,
+          application: {
+            action: "book",
+            kindOverride: "other",
+          },
+        }),
+      ),
+    ).rejects.toMatchObject({
+      reason: "CONSTRAINT_VIOLATION",
+      message: expect.stringMatching(/allocation.*booked Expense/i),
+    });
+    expect(
+      await q
+        .select()
+        .from(decision)
+        .where(eq(decision.subject, `bank:${fullObs!.eventId}`)),
+    ).toHaveLength(decisionsBeforeRebook.length);
+
+    // 3b. Attaching the already-accepted allocated/booked occurrence onto a DIFFERENT unallocated transaction
+    // with kindOverride: "account_transfer" refuses before merging or reclassifying either row.
+    const twinTarget = await createRepoEntity(ctx, "financialTransaction", {
+      accountId: cardA.output.id,
+      kind: "purchase",
+      status: "posted",
+      amount: 28,
+      transactionDate: "2026-09-05",
+      postedDate: "2026-09-05",
+      merchant: "Synthetic Provisions",
+      rawDescription: "SYN PROVISIONS 28 TWIN",
+    });
+    await expect(
+      decideStatement(
+        ctx.db,
+        ctx.actor,
+        statementDecisionInput.parse({
+          observationId: fullObs!.shortcode,
+          accountId: cardA.output.id,
+          application: {
+            action: "attach",
+            transactionId: twinTarget.output.id,
+            kindOverride: "account_transfer",
+            fields: [],
+          },
+        }),
+      ),
+    ).rejects.toMatchObject({
+      reason: "CONSTRAINT_VIOLATION",
+      message: expect.stringMatching(/allocation.*booked Expense/i),
+    });
+    const [twinTargetAfter] = await q
+      .select()
+      .from(financialTransaction)
+      .where(eq(financialTransaction.id, twinTarget.entityId));
+    expect(twinTargetAfter?.kind).toBe("purchase");
+    const [bookedRowAfter] = await q
+      .select()
+      .from(financialTransaction)
+      .where(eq(financialTransaction.shortcode, bookedRes.transactionId!));
+    expect(bookedRowAfter?.kind).toBe("purchase");
+    expect(bookedRowAfter?.deletedAt).toBeNull();
+  });
+
+  it("allows settlement kindOverrides that match sign and refuses sign-conflicting settlement kindOverrides atomically", async () => {
+    const { memberA, cardA, vendorRow } = await seedBasics();
+    const q = getDb(ctx.db);
+
+    const posPurchase = await createRepoEntity(ctx, "purchase", {
+      vendorId: vendorRow.output.id,
+      date: "2026-09-10",
+      purchaserOverrideId: memberA.output.id,
+      defaultTrade: "other",
+    });
+    await createRepoEntity(ctx, "expense", {
+      purchaseId: posPurchase.output.id,
+      name: "Synthetic Fee Item",
+      cost: 15,
+      date: "2026-09-10",
+    });
+    const posTx = await createRepoEntity(ctx, "financialTransaction", {
+      accountId: cardA.output.id,
+      kind: "purchase",
+      status: "posted",
+      amount: 15,
+      transactionDate: "2026-09-10",
+      postedDate: "2026-09-11",
+      merchant: "Synthetic Provisions",
+      rawDescription: "SYN PROVISIONS FEE",
+      purchaseId: posPurchase.output.id,
+    });
+
+    // Sign-conflicting settlement kindOverride on a positive allocated charge refuses atomically.
+    const badRefundObs = await recordMonarchRow({
+      fingerprint: "syn-sign-conflict-refund",
+      providerTransactionId: "mon-sign-conflict-refund",
+      statementDate: "2026-09-11",
+      providerAmount: -15,
+      merchant: "Synthetic Provisions",
+      rawDescription: "SYN PROVISIONS BAD REFUND",
+    });
+    await expect(
+      decideStatement(
+        ctx.db,
+        ctx.actor,
+        statementDecisionInput.parse({
+          observationId: badRefundObs!.shortcode,
+          accountId: cardA.output.id,
+          application: {
+            action: "attach",
+            transactionId: posTx.output.id,
+            kindOverride: "refund",
+            fields: [],
+          },
+        }),
+      ),
+    ).rejects.toMatchObject({
+      reason: "CONSTRAINT_VIOLATION",
+      message: expect.stringMatching(/negative/i),
+    });
+    expect(
+      await q
+        .select()
+        .from(decision)
+        .where(eq(decision.subject, `bank:${badRefundObs!.eventId}`)),
+    ).toHaveLength(0);
+
+    // Compatible settlement kindOverrides (fee, interest, adjustment) succeed on a positive allocated charge.
+    for (const kindOverride of ["fee", "interest", "adjustment"] as const) {
+      const obs = await recordMonarchRow({
+        fingerprint: `syn-settle-pos-${kindOverride}`,
+        providerTransactionId: `mon-settle-pos-${kindOverride}`,
+        statementDate: "2026-09-11",
+        providerAmount: -15,
+        merchant: "Synthetic Provisions",
+        rawDescription: `SYN PROVISIONS ${kindOverride}`,
+      });
+      const res = await decideStatement(
+        ctx.db,
+        ctx.actor,
+        statementDecisionInput.parse({
+          observationId: obs!.shortcode,
+          accountId: cardA.output.id,
+          application: {
+            action: "attach",
+            transactionId: posTx.output.id,
+            kindOverride,
+            fields: [],
+          },
+        }),
+      );
+      expect(res).toMatchObject({
+        status: "applied",
+        transactionId: posTx.output.id,
+        gaps: [],
+      });
+      const [txAfter] = await q
+        .select()
+        .from(financialTransaction)
+        .where(eq(financialTransaction.id, posTx.entityId));
+      expect(txAfter?.kind).toBe(kindOverride);
+    }
+
+    // Compatible settlement kindOverride (income) succeeds on a negative allocated credit.
+    const negPurchase = await createRepoEntity(ctx, "purchase", {
+      vendorId: vendorRow.output.id,
+      date: "2026-09-12",
+      purchaserOverrideId: memberA.output.id,
+      defaultTrade: "other",
+    });
+    await createRepoEntity(ctx, "expense", {
+      purchaseId: negPurchase.output.id,
+      name: "Synthetic Disposal Proceeds",
+      cost: -50,
+      date: "2026-09-12",
+    });
+    const negTx = await createRepoEntity(ctx, "financialTransaction", {
+      accountId: cardA.output.id,
+      kind: "refund",
+      status: "posted",
+      amount: -50,
+      transactionDate: "2026-09-12",
+      postedDate: "2026-09-13",
+      merchant: "Synthetic Marketplace",
+      rawDescription: "SYN MARKETPLACE PAYOUT",
+      purchaseId: negPurchase.output.id,
+    });
+    const incomeObs = await recordMonarchRow({
+      fingerprint: "syn-settle-neg-income",
+      providerTransactionId: "mon-settle-neg-income",
+      statementDate: "2026-09-13",
+      providerAmount: 50,
+      merchant: "Synthetic Marketplace",
+      rawDescription: "SYN MARKETPLACE PAYOUT",
+    });
+    const incomeRes = await decideStatement(
+      ctx.db,
+      ctx.actor,
+      statementDecisionInput.parse({
+        observationId: incomeObs!.shortcode,
+        accountId: cardA.output.id,
+        application: {
+          action: "attach",
+          transactionId: negTx.output.id,
+          kindOverride: "income",
+          fields: [],
+        },
+      }),
+    );
+    expect(incomeRes).toMatchObject({
+      status: "applied",
+      transactionId: negTx.output.id,
+      gaps: [],
+    });
+    const [negTxAfter] = await q
+      .select()
+      .from(financialTransaction)
+      .where(eq(financialTransaction.id, negTx.entityId));
+    expect(negTxAfter?.kind).toBe("income");
+
+    // Unallocated, unbooked transaction CAN be attached with a non-settlement kindOverride.
+    const unallocatedTx = await createRepoEntity(ctx, "financialTransaction", {
+      accountId: cardA.output.id,
+      kind: "purchase",
+      status: "posted",
+      amount: 60,
+      transactionDate: "2026-09-14",
+      postedDate: "2026-09-15",
+      merchant: "Synthetic Bank Transfer",
+      rawDescription: "SYN BANK TRANSFER",
+    });
+    const transferObs = await recordMonarchRow({
+      fingerprint: "syn-non-settle-clean",
+      providerTransactionId: "mon-non-settle-clean",
+      statementDate: "2026-09-15",
+      providerAmount: -60,
+      merchant: "Synthetic Bank Transfer",
+      rawDescription: "SYN BANK TRANSFER",
+    });
+    const transferRes = await decideStatement(
+      ctx.db,
+      ctx.actor,
+      statementDecisionInput.parse({
+        observationId: transferObs!.shortcode,
+        accountId: cardA.output.id,
+        application: {
+          action: "attach",
+          transactionId: unallocatedTx.output.id,
+          kindOverride: "account_transfer",
+          fields: [],
+        },
+      }),
+    );
+    expect(transferRes).toMatchObject({
+      status: "applied",
+      transactionId: unallocatedTx.output.id,
+      gaps: [],
+    });
+    const [unallocatedAfter] = await q
+      .select()
+      .from(financialTransaction)
+      .where(eq(financialTransaction.id, unallocatedTx.entityId));
+    expect(unallocatedAfter?.kind).toBe("account_transfer");
+  });
 });

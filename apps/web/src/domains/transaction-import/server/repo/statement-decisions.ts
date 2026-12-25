@@ -18,6 +18,10 @@ import {
   snapAllocatedForeignPurchasesAfterCommit,
   type ReconcileBankTransactionResult,
 } from "~/domains/financial-transaction/server/repo/reconcile-bank-transaction";
+import {
+  assertTransactionKindChangeAllowed,
+  type TransactionKindChangeCheck,
+} from "~/domains/financial-transaction/server/repo/transaction-kind-guard";
 import { isTransferPairKind } from "~/domains/ledger-transfer/server/policy/transfer-kind";
 import { matchTransferPair } from "~/domains/ledger-transfer/server/repo/match-transfer-pair";
 import { dismissNeedsYouForRecord } from "~/domains/needs-you/server/repo/needs-you";
@@ -501,6 +505,67 @@ export async function decideStatement(
       }
     }
 
+    const action = input.application.action;
+    const attaching = action === "attach" || action === "supersede";
+    let attachedExisting = false;
+    let targetTxId: ReturnType<
+      typeof parseEntityId<"financialTransaction">
+    > | null = null;
+
+    if (attaching) {
+      const target = input.application.transactionId
+        ? await resolveLiveRecord(tx, input.application.transactionId)
+        : null;
+      if (!target || target.entity !== "financialTransaction")
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "The reviewed financial transaction is not live.",
+        );
+      targetTxId = parseEntityId("financialTransaction", target.id);
+    }
+
+    if (input.application.kindOverride) {
+      const checks: TransactionKindChangeCheck[] = [];
+      if (targetTxId) {
+        let nextAmountMinor: bigint | undefined;
+        if (input.application.fields.includes("amount")) {
+          if (
+            !occurrence.acceptedTransactionId ||
+            occurrence.acceptedTransactionId === targetTxId
+          ) {
+            nextAmountMinor = observation.amount;
+          } else {
+            const [acceptedRow] = await q
+              .select({ amount: financialTransaction.amount })
+              .from(financialTransaction)
+              .where(
+                and(
+                  eq(financialTransaction.id, occurrence.acceptedTransactionId),
+                  notDeleted(financialTransaction),
+                ),
+              )
+              .limit(1);
+            nextAmountMinor = acceptedRow?.amount;
+          }
+        }
+        checks.push({
+          id: targetTxId,
+          nextKind: input.application.kindOverride,
+          nextAmountMinor,
+        });
+      }
+      if (
+        occurrence.acceptedTransactionId &&
+        occurrence.acceptedTransactionId !== targetTxId
+      ) {
+        checks.push({
+          id: occurrence.acceptedTransactionId,
+          nextKind: input.application.kindOverride,
+        });
+      }
+      await assertTransactionKindChangeAllowed(tx, checks);
+    }
+
     const assignments: DirectDecision[] = [];
     if (input.accountId)
       assignments.push({
@@ -518,40 +583,25 @@ export async function decideStatement(
         field: "kind",
         value: input.application.kindOverride,
       });
-    if (["create", "book", "void"].includes(input.application.action))
+    if (["create", "book", "void"].includes(action))
       assignments.push(statementAcceptance(occurrence.id));
     await insertDecisions(tx, actor, assignments);
 
-    const action = input.application.action;
-    const attaching = action === "attach" || action === "supersede";
-    let attachedExisting = false;
-
-    if (attaching) {
-      const target = input.application.transactionId
-        ? await resolveLiveRecord(tx, input.application.transactionId)
-        : null;
-      if (!target || target.entity !== "financialTransaction")
-        throw createAppError(
-          "CONSTRAINT_VIOLATION",
-          "The reviewed financial transaction is not live.",
-        );
-      const targetTxId = parseEntityId("financialTransaction", target.id);
-      if (!occurrence.acceptedTransactionId) {
-        attachedExisting = true;
-        await insertDecisions(tx, actor, [
-          {
-            channel: "assignment",
-            kind: "set",
-            subject,
-            field: "transactionAttachment",
-            value: { observationId: observation.id, transactionId: target.id },
-          },
-        ]);
-        await q
-          .update(sourceTransactionRecord)
-          .set({ acceptedTransactionId: targetTxId })
-          .where(eq(sourceTransactionRecord.id, occurrence.id));
-      }
+    if (attaching && targetTxId && !occurrence.acceptedTransactionId) {
+      attachedExisting = true;
+      await insertDecisions(tx, actor, [
+        {
+          channel: "assignment",
+          kind: "set",
+          subject,
+          field: "transactionAttachment",
+          value: { observationId: observation.id, transactionId: targetTxId },
+        },
+      ]);
+      await q
+        .update(sourceTransactionRecord)
+        .set({ acceptedTransactionId: targetTxId })
+        .where(eq(sourceTransactionRecord.id, occurrence.id));
     }
 
     const bankOutcome = await reconcileBankTransaction(tx, observation.id, {
