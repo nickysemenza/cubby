@@ -152,6 +152,12 @@ describe("settlement allocations — write path", () => {
     await pay({ purchaseId: undefined });
     await pay({ purchaseId: undefined });
     expect(await stored()).toBe(5);
+    // A payment that was taken off the purchase does not count.
+    const other = { purchaseId: (await mkPurchase()).id };
+    const { id } = await pay(other);
+    await update(id, { allocations: [] });
+    await pay(other);
+    expect(await stored()).toBe(7);
   });
 
   it("derives global labels from confirmations without reinforcing inferred MCP allocations", async () => {

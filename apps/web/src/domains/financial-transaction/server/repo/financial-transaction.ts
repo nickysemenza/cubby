@@ -464,8 +464,9 @@ async function refuseRepeatedPayment(
   const { rows } = await tx.execute<{ shortcode: string }>(sql`
     SELECT other.shortcode FROM "FinancialTransaction" saved
     JOIN "FinancialTransactionAllocation" own ON own."transactionId" = saved.id
+      AND ${notDeleted("own")}
     JOIN "FinancialTransactionAllocation" same ON same."purchaseId" = own."purchaseId"
-      AND same."amountMinor" = own."amountMinor"
+      AND same."amountMinor" = own."amountMinor" AND ${notDeleted("same")}
     JOIN "FinancialTransaction" other ON other.id = same."transactionId"
       AND other.id <> saved.id AND ${notDeleted("other")}
     WHERE saved.id = ${id}
