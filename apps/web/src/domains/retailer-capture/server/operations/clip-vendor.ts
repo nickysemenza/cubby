@@ -1,5 +1,7 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
+import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { sumBy } from "es-toolkit";
 
 import {
   normalizeOrderKey,
@@ -34,15 +36,23 @@ const MAX_MAIL_CANDIDATES = 10;
 /** More same-amount charges than this in the window is never one match. */
 const MAX_CHARGE_CANDIDATES = 20;
 
+type MailCandidate = Partial<ExtractedOrderCandidate> | null;
+
+/** The price an order Email prints. When no card paid, its total can be the $0
+ * that was left, so then its lines count. */
+function mailTotal(candidate: MailCandidate, cardPart?: number) {
+  const { printedGrandTotal: total, lines } = candidate ?? {};
+  return cardPart === 0 && !total && lines?.length
+    ? sumBy(lines, ({ amount }) => amount ?? Number.NaN)
+    : (total ?? null);
+}
+
 /** Whether an order Email's printed date and total agree with the clip. */
 function mailAgrees(
-  candidate: { orderedAt?: unknown; printedGrandTotal?: unknown } | null,
-  input: { orderedAt: string | null; total: number },
+  candidate: MailCandidate,
+  input: { orderedAt: string | null; total: number; cardPart?: number },
 ): boolean {
-  const total =
-    typeof candidate?.printedGrandTotal === "number"
-      ? candidate.printedGrandTotal
-      : null;
+  const total = mailTotal(candidate, input.cardPart);
   if (
     total !== null &&
     Math.round(total * 100) !== Math.round(input.total * 100)
@@ -68,21 +78,22 @@ function mailAgrees(
  * at most `MAX_MAIL_CANDIDATES + 1` of them: null when there are none; false
  * when there are more than can all be checked (never proof that none
  * contradicts it) or any prints another total or a date days away; true when
- * every one agrees.
+ * every one agrees. With `cardPart`, also null when none prints a price.
  */
 export function mailVerdict(
   rows: readonly { extraction: unknown }[],
-  input: { orderedAt: string | null; total: number },
+  input: { orderedAt: string | null; total: number; cardPart?: number },
 ): boolean | null {
   if (!rows.length) return null;
   if (rows.length > MAX_MAIL_CANDIDATES) return false;
-  return rows.every((row) =>
-    mailAgrees(
-      (row.extraction as { candidate?: Record<string, unknown> } | null)
-        ?.candidate ?? null,
-      input,
-    ),
+  const candidates = rows.map(
+    ({ extraction }) =>
+      (extraction as { candidate?: MailCandidate } | null)?.candidate ?? null,
   );
+  if (!candidates.every((mail) => mailAgrees(mail, input))) return false;
+  const { cardPart } = input;
+  const isPriced = candidates.some((mail) => mailTotal(mail, cardPart) != null);
+  return cardPart === undefined || isPriced || null;
 }
 
 /**
@@ -102,6 +113,9 @@ export function mailVerdict(
  * a charge already allocated to a different Purchase, an unrelated merchant,
  * a contradicting Email, or two charges that could each be the one is not
  * corroboration: the order waits for review.
+ *
+ * With `cardPart`, stored value paid the rest of the total: a mail must then
+ * print the total itself, or the charge be for exactly the card's part.
  */
 export async function ledgerCorroborates(
   db: Database,
@@ -111,9 +125,11 @@ export async function ledgerCorroborates(
     orderId: string | null;
     orderedAt: string | null;
     total: number;
+    cardPart?: number;
   },
 ): Promise<boolean> {
   const q = repositoryQueries(db);
+  const charged = input.cardPart ?? input.total;
   const vendorIds = [
     parseEntityId("vendor", input.vendorId),
     ...(await loadSiblingVendorIds(db, input.vendorId)),
@@ -145,7 +161,7 @@ export async function ledgerCorroborates(
     const verdict = mailVerdict(mail, input);
     if (verdict !== null) return verdict;
   }
-  if (!input.orderedAt || !Number.isFinite(input.total) || input.total <= 0)
+  if (!input.orderedAt || !Number.isFinite(charged) || charged <= 0)
     return false;
   const day = new Date(`${input.orderedAt}T00:00:00Z`);
   if (Number.isNaN(day.getTime())) return false;
@@ -183,7 +199,7 @@ export async function ledgerCorroborates(
         // A spending outflow is a positive `purchase` amount; a refund,
         // transfer or credit of the same magnitude never vouches for it.
         eq(financialTransaction.kind, "purchase"),
-        eq(financialTransaction.amount, BigInt(Math.round(input.total * 100))),
+        eq(financialTransaction.amount, BigInt(Math.round(charged * 100))),
         inArray(financialTransaction.status, ["posted", "pending"]),
         sql`coalesce(${financialTransaction.transactionDate}, ${financialTransaction.postedDate}) BETWEEN ${shift(-DATE_WINDOW_DAYS)}::date AND ${shift(DATE_WINDOW_DAYS)}::date`,
       ),

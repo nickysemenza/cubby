@@ -422,8 +422,8 @@ type CuePage = {
   jsonLd?: readonly unknown[] | undefined;
 };
 
-/** Everything a page bundle prints. */
-export function cueText(bundle: CuePage) {
+/** Everything a page bundle prints. Each part can repeat the others. */
+export function cueTexts(bundle: CuePage) {
   const tableText = (bundle.tables ?? [])
     .map((table) =>
       [table.caption ?? "", ...table.rows.map((row) => row.join(" "))].join(
@@ -439,11 +439,11 @@ export function cueText(bundle: CuePage) {
     bundle.compactText ?? "",
     tableText,
     evidenceText,
-  ].join("\n");
+  ];
 }
 
 function settlementCues(bundle: CuePage, without?: RegExp) {
-  const text = cueText(bundle);
+  const text = cueTexts(bundle).join("\n");
   return captureWasm.detect_settlement_cues(
     without ? text.replace(without, " ") : text,
     [...(bundle.jsonLd ?? [])],
@@ -949,32 +949,15 @@ const STORED_PART_REASONS = new Set([
   "uncorroborated",
   "page_conflict_cue",
 ]);
-export type StoredPart = NonNullable<ReturnType<typeof storedPartIn>>;
-
-/** As `storedPartIn`. Null too when a lone unit price beside a count gives an
- * order of another price once it is read as the line's total. */
-export function storedPartOf(
-  read: BrowserExtractedOrder,
-  reasons: readonly string[],
-  page: CuePage,
-) {
-  const { lines } = normalizeCountedLineAmounts({ ...read, total: null });
-  const part = storedPartIn({ ...read, lines }, reasons, page);
-  const asPrinted = read.lines.map((line) =>
-    line.amount === null
-      ? { ...line, unitPrice: null, amount: line.unitPrice }
-      : line,
-  );
-  const other = storedPartIn({ ...read, lines: asPrinted }, reasons, page);
-  return other && other.order.total !== part?.order.total ? null : part;
-}
+export type StoredPart = NonNullable<ReturnType<typeof storedPartOf>>;
 
 /**
  * An order that points, a gift card or a balance helped to pay, at its full
- * price: exactly one such payment is printed, and the price without it is, to
- * the cent, the printed total or what the one card paid. Else null.
+ * price: its items and charges are, to the cent, the printed total, or what
+ * the one stored payment paid of a $0 total. A card must have paid the rest.
+ * Else null.
  */
-function storedPartIn(
+export function storedPartOf(
   printed: BrowserExtractedOrder,
   reasons: readonly string[],
   page: CuePage,
@@ -997,29 +980,20 @@ function storedPartIn(
     return null;
   const priced = [...printed.lines, ...printed.charges];
   const full = priced.reduce((sum, { amount }) => sum + cents(amount ?? 0), 0);
-  const storedMinor = cents(stored.amount);
-  const restMinor = full - storedMinor;
-  const total = cents(printed.total);
-  const isRest = card?.amount != null && cents(card.amount) === restMinor;
-  if (
-    storedMinor < 0 ||
-    restMinor < 0 ||
-    (card?.amount != null && !isRest) ||
-    (total !== restMinor && (total !== full || (restMinor > 0 && !isRest)))
-  )
-    return null;
-  const rest = {
-    ...(card ?? { tender: "other" as const, label: "", cardLastFour: null }),
-    amount: restMinor / 100,
-  };
-  const order = {
-    ...printed,
-    total: full / 100,
-    payments: restMinor ? [stored, rest] : [stored],
-  };
+  const restMinor = cents(card?.amount ?? 0);
+  const totalMinor = cents(printed.total);
+  if (totalMinor !== full && (totalMinor || restMinor)) return null;
+  const payments = printed.payments.filter(({ amount }) => amount);
+  const order = { ...printed, total: full / 100, payments };
   if (conservationRefusal(order)) return null;
-  const label = stored.label.trim() || stored.tender.replace("_", " ");
-  return { order, label, storedMinor, restMinor };
+  return {
+    order,
+    totalMinor,
+    storedMinor: cents(stored.amount),
+    label: stored.label.trim() || stored.tender.replace("_", " "),
+    restMinor,
+    cardLabel: card?.label ?? "",
+  };
 }
 
 /**

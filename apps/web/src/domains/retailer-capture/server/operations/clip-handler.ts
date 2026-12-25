@@ -31,7 +31,7 @@ import {
   autoSettleDecision,
   bookedLineTitle,
   conservationRefusal,
-  cueText,
+  cueTexts,
   hasOnlyRefundReturnCancelConflictCues,
   jsonLdConflicts,
   jsonLdOrderIds,
@@ -137,6 +137,7 @@ export type ClipPorts = {
     orderId: string | null;
     orderedAt: string | null;
     total: number;
+    cardPart?: number;
   }): Promise<boolean>;
   /** The member's existing order, by order number or a recorded locator URL. */
   orderMemory(input: {
@@ -1359,27 +1360,24 @@ const addsNothingTo = (
       lacksOnlyPaidAmount(order)));
 
 /** Only a member's own press on "save" books such an order, and only when the
- * page prints it and a mail or a charge vouches for one of its two prices. */
+ * page prints it and a mail or the card's charge confirms its full price. */
 async function bookablePart(
   ports: ClipPorts,
   { trigger, intent, ...page }: BrowserClipInput,
   vendorId: string,
-  read: BrowserExtractedOrder,
-  stored: StoredPart | null,
+  part: StoredPart | null,
 ) {
   if (
-    !stored ||
+    !part ||
     trigger === "passive" ||
     intent === "enrich" ||
-    !printsStoredPart(cueText(page), read, stored.label)
+    !printsStoredPart(cueTexts(page), part)
   )
     return null;
-  const { orderId, orderedAt, total } = stored.order;
-  const isVouched = (total: number) =>
-    ports.ledgerCorroborates({ vendorId, orderId, orderedAt, total });
-  return (await isVouched(total)) || (await isVouched(stored.restMinor / 100))
-    ? stored
-    : null;
+  const { orderId, orderedAt, total } = part.order;
+  const cardPart = part.restMinor / 100;
+  const input = { vendorId, orderId, orderedAt, total, cardPart };
+  return (await ports.ledgerCorroborates(input)) ? part : null;
 }
 
 async function clipOrder(
@@ -1594,8 +1592,9 @@ async function clipOrder(
       // through the now-recorded locator will compute it.
       fingerprint: effectiveFingerprint,
     });
-  const asRead = { ...extracted, lines: read.lines };
-  const stored = storedPartOf(asRead, gateReasons, input);
+  // Here the total can be the rest, so it can't say what a count's price means.
+  const { lines } = normalizeCountedLineAmounts({ ...read, total: null });
+  const stored = storedPartOf({ ...extracted, lines }, gateReasons, input);
   const spent = stored?.order ?? extracted;
   const isPart = stored !== null;
   const { holdAnswered } = memory;
@@ -1622,13 +1621,7 @@ async function clipOrder(
       ]),
     ].toSorted(),
     gateReasons,
-    stored: await bookablePart(
-      ports,
-      input,
-      account.account.vendorId,
-      asRead,
-      stored,
-    ),
+    stored: await bookablePart(ports, input, account.account.vendorId, stored),
     lineLinks,
   });
   if (outcome.kind === "refused")

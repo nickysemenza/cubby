@@ -1069,13 +1069,17 @@ function isPaidByOneCharge(graph: ItemizationGraph, storedMinor = 0) {
 /** What live transactions paid for a Purchase, and from which kind of account. */
 export const paymentsByAccountKind = async (db: Database, id: PurchaseId) =>
   (
-    await repositoryQueries(db).execute<{ minor: string; kind: string }>(sql`
-      SELECT paid."amountMinor" AS minor, a.identity->>'kind' AS kind
+    await repositoryQueries(db).execute<{
+      minor: string;
+      kind: string;
+      status: string;
+    }>(sql`
+      SELECT paid."amountMinor" AS minor, t.status, a.identity->>'kind' AS kind
       FROM ${financialTransactionAllocation} paid
         JOIN ${financialTransaction} t ON t.id = paid."transactionId"
         JOIN ${financialAccount} a ON a.id = t."accountId"
       WHERE paid."purchaseId" = ${id} AND ${notDeleted("paid")}
-        AND ${notDeleted("t")} AND t.status <> ${financialTransactionStatus.enum.void}`)
+        AND ${notDeleted("t")}`)
   ).rows;
 /** Without the Purchase's own photos: a press attaches its photo once it has
  * booked, and an undo leaves every photo where it is. */
@@ -1135,13 +1139,14 @@ export async function undoPurchaseItemization(
       digestValue(graph) === receipt.afterDigest;
     const added = receipt.stored?.minor;
     // The card can have paid the same amount: either one goes first. Only a
-    // card's or a bank's own charge may stay.
+    // card's or a bank's own posted charge may stay.
     const first =
       added &&
       !isAsLeft(current) &&
       (await paymentsByAccountKind(tx, purchaseId)).find(
-        ({ minor, kind }) =>
+        ({ minor, kind, status }) =>
           Number(minor) === added ||
+          status !== financialTransactionStatus.enum.posted ||
           !["credit_card", "bank_account"].includes(kind),
       );
     if (first)

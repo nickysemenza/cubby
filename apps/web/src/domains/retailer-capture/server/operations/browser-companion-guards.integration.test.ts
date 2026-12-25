@@ -3669,10 +3669,20 @@ describe("Browser Companion guards", () => {
       imageId: null,
     });
 
+    type Mail = {
+      printedGrandTotal?: number;
+      lines?: { amount: number | null }[];
+    } | null;
     async function start({
       accounts = 1,
       numbered = true,
       mailed = true,
+      mail: candidate = { printedGrandTotal: 20 },
+    }: {
+      accounts?: number;
+      numbered?: boolean;
+      mailed?: boolean;
+      mail?: Mail;
     } = {}) {
       const t = await setup();
       const { db, first, shop } = t;
@@ -3717,7 +3727,7 @@ describe("Browser Companion guards", () => {
           extraction: {
             status: "needs_review",
             reason: "no items",
-            candidate: null,
+            candidate,
           } as never,
         });
       }
@@ -3908,11 +3918,13 @@ describe("Browser Companion guards", () => {
       });
     });
 
+    const ALL = { payments: [paid("points", 20, "Points")], total: 0 };
+    const ALL_PAGE = {
+      compactText: `Order ${ORDER}\n${PRICES}\nPoints -$20.00\nOrder total $0.00`,
+    };
     it("books an order that the card did not pay, and undoes it", async () => {
       const t = await start({ accounts: 2 });
-      const all = { payments: [paid("points", 20, "Points")], total: 0 };
-      const text = `Order ${ORDER}\n${PRICES}\nPoints -$20.00\nOrder total $0.00`;
-      expect(await t.press(all, { compactText: text })).toMatchObject({
+      expect(await t.press(ALL, ALL_PAGE)).toMatchObject({
         reviewReasons: [],
       });
       const { note, starts } = await t.report();
@@ -4063,6 +4075,95 @@ describe("Browser Companion guards", () => {
       await deleteThroughKernel(t.db, t.actor, "financialTransaction", [added]);
       await t.undo();
       expect(await t.money()).toEqual({ lines: [], paid: [] });
+    });
+
+    it.each([
+      ["a void one from a balance", "void", false],
+      ["a void one from a card", "void", true],
+      ["a pending one from a card", "pending", true],
+    ])("does not undo beside %s", async (_, status, isCard) => {
+      const t = await start();
+      await t.press();
+      const accountId = isCard ? t.first.card.shortcode : undefined;
+      const added = await t.add({
+        amount: 15,
+        ...(accountId && { accountId }),
+      });
+      await repositoryQueries(t.db)
+        .update(financialTransaction)
+        .set({ status: status as "void" })
+        .where(eq(financialTransaction.shortcode, added as never));
+      await expect(t.undo()).rejects.toThrow(
+        "Remove the payment of $15.00 first, then undo.",
+      );
+      expect((await t.money()).lines).toEqual(ITEMS);
+    });
+
+    it.each<[string, Mail, boolean, isAll?: boolean]>([
+      ["the full price", { printedGrandTotal: 20 }, true],
+      ["what the card paid", { printedGrandTotal: 15 }, false],
+      ["no price", null, false],
+      ["items, but no total", { lines: [{ amount: 20 }] }, false],
+      [
+        "$0 and the full price of the items",
+        { printedGrandTotal: 0, lines: [{ amount: 12 }, { amount: 8 }] },
+        true,
+        true,
+      ],
+      [
+        "$0 and another price of the items",
+        { printedGrandTotal: 0, lines: [{ amount: 12 }, { amount: 9 }] },
+        false,
+        true,
+      ],
+      [
+        "$0 and an item without a price",
+        { printedGrandTotal: 0, lines: [{ amount: 20 }, { amount: null }] },
+        false,
+        true,
+      ],
+      ["$0 alone", { printedGrandTotal: 0 }, false, true],
+      ["no price of an order without a card", null, false, true],
+    ])("asks the mail for the price: %s", async (_, mail, books, isAll) => {
+      const t = await start({ mail });
+      const { reviewReasons } = await (isAll
+        ? t.press(ALL, ALL_PAGE)
+        : t.press());
+      expect(reviewReasons.length === 0).toBe(books);
+      expect((await t.money()).lines).toEqual(books ? ITEMS : []);
+    });
+
+    it("books with a mail without a price once the card's charge is there", async () => {
+      const t = await start({ mail: null });
+      await t.pay(15);
+      expect((await t.press()).reviewReasons).toEqual([]);
+      expect(await t.money()).toEqual({ lines: ITEMS, paid: [1500] });
+    });
+
+    it.each([
+      [
+        "the amount alone on the next line",
+        {
+          compactText: `Order ${ORDER}\n${PRICES}\nOrder total\n$20.00\nGift card\n-$5.00\nSynthetic card\n$15.00`,
+        },
+      ],
+      [
+        "a table that repeats the text",
+        {
+          tables: [
+            {
+              rows: [
+                ["Order total", "$20.00"],
+                ["Gift card", "-$5.00"],
+              ],
+            },
+          ],
+        },
+      ],
+    ])("books a page with %s", async (_, page) => {
+      const t = await start();
+      expect((await t.press({}, page)).reviewReasons).toEqual([]);
+      expect((await t.money()).lines).toEqual(ITEMS);
     });
 
     it("undoes a press that brought its photo, but not once a line has one", async () => {
@@ -4264,7 +4365,58 @@ describe("Browser Companion guards", () => {
       string,
       Partial<BrowserExtractedOrder>,
       Record<string, unknown>?,
+      Mail?,
     ][] = [
+      ...[{ printedGrandTotal: 20 }, null].map(
+        (mail): (typeof HELD)[number] => [
+          `shipping that the reader also put in the item, mail ${JSON.stringify(mail)}`,
+          {
+            lines: [line("Synthetic mug", 20)],
+            charges: [{ kind: "shipping", label: "Shipping", amount: 5 }],
+            payments: [GIFT, paid("card", null)],
+          },
+          {
+            compactText: `Order ${ORDER}\nSynthetic mug $15.00\nShipping $5.00\nOrder total $20.00\nGift card -$5.00\nSynthetic card $15.00`,
+          },
+          mail,
+        ],
+      ),
+      [
+        "a total that is only the rest",
+        { total: 15 },
+        {
+          compactText: `Order ${ORDER}\n${PRICES}\nGift card -$5.00\nOrder total $15.00\nSynthetic card $15.00`,
+        },
+      ],
+      ...[
+        "Gift card -$3.00\nSynthetic card $17.00",
+        "Gift card -$2.00\nGift card -$3.00\nSynthetic card $15.00",
+        "Gift card -$5.00\nGift card balance $15.00\nSynthetic card $15.00",
+        "Gift card -$5.00\nSynthetic card $17.00",
+        "Gift card\nSynthetic item 5 -$5.00\nSynthetic card $15.00",
+      ].map((printed): (typeof HELD)[number] => [
+        `items priced like the payments beside ${printed.replaceAll("\n", ", ")}`,
+        { lines: [line("Synthetic item 15", 15), line("Synthetic item 5", 5)] },
+        {
+          compactText: `Order ${ORDER}\nSynthetic item 15 $15.00\nSynthetic item 5 $5.00\nOrder total $20.00\n${printed}`,
+        },
+      ]),
+      [
+        "a $0 total that the page does not print",
+        ALL,
+        {
+          compactText: `Order ${ORDER}\n${PRICES}\nOrder total $20.00\nPoints -$20.00`,
+        },
+      ],
+      [
+        "payments with parts of a cent",
+        {
+          payments: [
+            paid("gift_card", 4.999, "Gift card"),
+            paid("card", 15.001),
+          ],
+        },
+      ],
       [
         "two stored payments",
         { payments: [GIFT, paid("points", 3, "Points"), paid("card", 12)] },
@@ -4327,6 +4479,7 @@ describe("Browser Companion guards", () => {
         {
           compactText: `Order ${ORDER}\nSynthetic item Qty 2 @ $5.00 each\nGift card -$5.00\nOrder total $5.00`,
         },
+        { printedGrandTotal: 5 },
       ],
       ...[
         "Refunded",
@@ -4342,8 +4495,8 @@ describe("Browser Companion guards", () => {
         { compactText: `Order ${ORDER}\n${PRINTED}\n${mark}` },
       ]),
     ];
-    it.each(HELD)("still holds %s", async (_, read, page) => {
-      const t = await start();
+    it.each(HELD)("still holds %s", async (_, read, page, mail) => {
+      const t = await start({ mail });
       const { reviewReasons, entity } = await t.press(read, page);
       expect(reviewReasons).not.toEqual([]);
       expect(entity).toBeNull();
@@ -4376,11 +4529,10 @@ describe("Browser Companion guards", () => {
       },
     );
 
-    it("books a count that adds up in one way only", async () => {
+    it("books a count whose price is for one", async () => {
       const t = await start();
       const { reviewReasons } = await t.press(
         {
-          total: 15,
           subtotal: null,
           lines: [
             {
@@ -4391,10 +4543,9 @@ describe("Browser Companion guards", () => {
             },
             line("Synthetic item 10", 10),
           ],
-          payments: [GIFT],
         },
         {
-          compactText: `Order ${ORDER}\nSynthetic item 5 Qty 2 @ $5.00 each\nSynthetic item 10 $10.00\nGift card -$5.00\nOrder total $15.00`,
+          compactText: `Order ${ORDER}\nSynthetic item 5 Qty 2 @ $5.00 each\nSynthetic item 10 $10.00\nOrder total $20.00\nGift card -$5.00\nSynthetic card $15.00`,
         },
       );
       expect(reviewReasons).toEqual([]);

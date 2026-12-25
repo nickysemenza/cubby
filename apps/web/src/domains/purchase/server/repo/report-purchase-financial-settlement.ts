@@ -152,7 +152,7 @@ async function missingStoredPayment(
   const { minor, label, date: transactionDate } = receipt.stored;
   const amount = minor / 100;
   const same = (await paymentsByAccountKind(db, id)).filter(
-    (paid) => Number(paid.minor) === minor,
+    (paid) => Number(paid.minor) === minor && paid.status !== "void",
   );
   if (same.some(({ kind }) => kind === "stored_value")) return null;
   const vendorId = parseEntityId("vendor", receipt.effectiveVendorId);

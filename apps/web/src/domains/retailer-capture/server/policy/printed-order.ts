@@ -22,6 +22,7 @@ import {
   jsonLdOrderIds,
   orderFromJsonLd,
   pageConflictCues,
+  type StoredPart,
 } from "./ai-receipt-extraction";
 import { documentOrder } from "./order-finding";
 
@@ -631,21 +632,32 @@ export function isLabelled({ lines }: PageFacts, id: string) {
 export const printsAmount = (page: BrowserCommandObservation, amount: number) =>
   printedAmounts(printedLines(page).join(" ")).has(toCents(amount));
 
-/** Whether a text prints what stored value paid, by its name, and every sum
- * of the reading. */
-export function printsStoredPart(
-  text: string,
-  { total, lines, charges, payments }: BrowserExtractedOrder,
-  label: string,
-) {
-  const printed = printedAmounts(text);
+/** Whether a page prints the total, and exactly one row with a sum for what
+ * stored value paid: its name with that sum alone, or alone on the next line.
+ * The card can have one such row, with its own sum. Parts can repeat it all. */
+export function printsStoredPart(parts: readonly string[], part: StoredPart) {
+  const { totalMinor, storedMinor, label, restMinor, cardLabel } = part;
+  const printed = printedAmounts(parts.join("\n"));
+  const sumsBeside = (name: string) =>
+    parts.flatMap((text) => {
+      const lines = text.split("\n").filter((line) => line.trim());
+      const rows = lines.flatMap((line, at) => {
+        if (!prints(words(line), words(name))) return [];
+        const own = amountsIn(line);
+        const next = lines[at + 1] ?? "";
+        const isAlone = !own.length && !tokens(next.replace(MONEY, ""));
+        const sums = isAlone ? amountsIn(next) : own;
+        return sums.length ? [sums.join(" ")] : [];
+      });
+      return rows.length ? [rows.join("\n")] : [];
+    });
+  const stored = sumsBeside(label);
   return (
-    prints(words(text), words(label)) &&
-    [
-      total,
-      ...[...charges, ...payments].map(({ amount }) => amount),
-      ...lines.map(({ amount, unitPrice }) => amount ?? unitPrice),
-    ].every((sum) => !sum || printed.has(Math.abs(toCents(sum))))
+    printed.has(totalMinor) &&
+    (!restMinor || printed.has(restMinor)) &&
+    stored.length > 0 &&
+    stored.every((sums) => sums === `${storedMinor}`) &&
+    sumsBeside(cardLabel).every((sums) => sums === `${restMinor}`)
   );
 }
 
