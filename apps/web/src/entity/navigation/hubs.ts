@@ -21,6 +21,7 @@ import { IntegrationIcon } from "~/ui/icons/integration.gen";
 import { MaintenanceIcon } from "~/ui/icons/maintenance.gen";
 import { PersonIcon } from "~/ui/icons/person.gen";
 import { PipelinesIcon } from "~/ui/icons/pipelines.gen";
+import { PointsIcon } from "~/ui/icons/points.gen";
 import { QualityIcon } from "~/ui/icons/quality.gen";
 import { RulesIcon } from "~/ui/icons/rules.gen";
 import { SchemaIcon } from "~/ui/icons/schema.gen";
@@ -264,6 +265,13 @@ export const HUBS: readonly Hub[] = [
         name: "Spending",
         icon: InsightsIcon,
         aliases: ["Insights", "Spending by category", "Spending analytics"],
+      },
+      {
+        to: "/finance/points",
+        label: "Points",
+        name: "Points",
+        icon: PointsIcon,
+        aliases: ["Points and miles", "Miles used", "Points by program"],
       },
       entityList(
         "transactionImport",
