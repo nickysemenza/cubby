@@ -1,4 +1,4 @@
-import type { ActorContext } from "@cubby/schemas/context";
+import { systemActor, type ActorContext } from "@cubby/schemas/context";
 import type {
   FinancialTransactionMergePreviewOut,
   MergeFinancialTransactionsInput,
@@ -22,12 +22,10 @@ import {
   runDownstreamConvergence,
   snapAllocatedForeignPurchasesAfterCommit,
 } from "~/domains/financial-transaction/server/repo/reconcile-bank-transaction";
+import { collectForeignPurchaseFxSnaps } from "~/domains/fx/server/repo/fx-snap";
 import { checkPurchaseMergeSet } from "~/domains/purchase-money/server/policy/order-identity";
 import { retireMatchingBankLumpBeforeFold } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
-import {
-  carryPoints,
-  pointsConflict,
-} from "~/domains/purchase/server/policy/purchase-points";
+import { pointsConflict } from "~/domains/purchase/server/policy/purchase-points";
 import { mergePurchases } from "~/domains/purchase/server/repo/purchase";
 import { plainDateDaysBetween } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
@@ -35,20 +33,29 @@ import type { Database } from "~/server/db";
 import { touchUpdatedAt } from "~/server/db/helpers/crud";
 import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  repositoryQueries,
+  repositoryTransactionDatabase,
+  repositoryTryEnrollBeforeCommitValidation,
+} from "~/server/db/repository-access.boundary";
 import {
   expense,
   financialTransaction,
   financialTransactionAllocation,
   ledgerTransfer,
   purchase,
-  sourceTransactionRecord,
 } from "~/server/db/schema";
-import { createAppError } from "~/server/errors/app-error";
+import {
+  appErrorFromUnknown,
+  createAppError,
+  isExpectedAppError,
+} from "~/server/errors/app-error";
+import { translateDatabaseError } from "~/server/errors/db-errors";
 import {
   type AuditEntryInput,
   logAuditEntries,
 } from "~/server/generic/audit-log/repo/audit-log";
+import { withAuditReceipts } from "~/server/generic/audit-log/repo/audit-receipts";
 import { resolveMergeTargets } from "~/server/generic/merge/repo/core";
 
 /**
@@ -710,224 +717,90 @@ export async function mergeFinancialTransactionsCore(
   });
 }
 
+/** Ends a merge preview: runs the real merge path, then rolls back. */
+class DryRunRollback extends Error {
+  constructor(readonly summary: MergeFinancialTransactionsOut["mergeSummary"]) {
+    super("Dry-run merge preview rollback");
+  }
+}
+
+const PREVIEW_ROLLBACK_KEY = "financial-transaction:merge-preview-rollback";
+
 /**
  * Read-only merge preview for `entity_read.preview` and `entity.mergePreview`.
- * Shares the exact pair validation and Purchase-fold rules with
- * `mergeFinancialTransactionsCore`.
+ * Executes `mergeFinancialTransactionsCore` inside a rolled-back transaction so
+ * the preview cannot drift from the writer.
  */
 export async function previewFinancialTransactionMerge(
   db: Database,
   input: MergeFinancialTransactionsInput,
+  actor: ActorContext = systemActor(),
 ): Promise<FinancialTransactionMergePreviewOut> {
-  const blockers: string[] = [];
-  const plannedPurchaseFolds: Array<{
-    keepId: PurchaseShortcode;
-    mergeId: PurchaseShortcode;
-  }> = [];
-  let repointedAllocations = 0;
-  let repointedSourceRecords = 0;
-  let repointedExpenses = 0;
-  let repointedTransfers = 0;
-
-  let keepId: FinancialTransactionId;
-  let loserIds: FinancialTransactionId[];
+  const inOuterTx = "rollback" in repositoryQueries(db);
   try {
-    const resolved = await resolveMergeTargets(db, {
-      entity: "financialTransaction",
-      keepId: input.keepId,
-      mergeIds: input.mergeIds,
-    });
-    keepId = resolved.keepId;
-    loserIds = resolved.loserIds;
-  } catch (error) {
-    const message =
-      error instanceof Error ? error.message : "Invalid merge targets.";
-    return {
-      keepId: input.keepId,
-      mergeIds: [...input.mergeIds],
-      canProceed: false,
-      blockers: [message],
-      plannedPurchaseFolds: [],
-      repointedAllocations: 0,
-      repointedSourceRecords: 0,
-      repointedExpenses: 0,
-      repointedTransfers: 0,
-    };
-  }
-
-  const allIds = [keepId, ...loserIds];
-  const q = repositoryQueries(db);
-  // includes-deleted: explicit live check matches execute.
-  const rows = await q
-    .select()
-    .from(financialTransaction)
-    .where(inArray(financialTransaction.id, allIds));
-
-  const byId = new Map(rows.map((r) => [r.id, r]));
-  const keeperRow = byId.get(keepId);
-  if (!keeperRow) {
-    return {
-      keepId: input.keepId,
-      mergeIds: [...input.mergeIds],
-      canProceed: false,
-      blockers: [`Financial transaction not found: ${input.keepId}`],
-      plannedPurchaseFolds: [],
-      repointedAllocations: 0,
-      repointedSourceRecords: 0,
-      repointedExpenses: 0,
-      repointedTransfers: 0,
-    };
-  }
-
-  const [allocations, transferShortcodes, sourceCounts, expenseCounts] =
-    await Promise.all([
-      q
-        .select()
-        .from(financialTransactionAllocation)
-        .where(
-          and(
-            inArray(financialTransactionAllocation.transactionId, allIds),
-            notDeleted(financialTransactionAllocation),
-          ),
-        ),
-      loadTransferShortcodes(
-        db,
-        rows.map((r) => r.ledgerTransferId),
+    await withAuditReceipts(() =>
+      collectForeignPurchaseFxSnaps(() =>
+        repositoryTransactionDatabase(db, async (txDb) => {
+          const { mergeSummary } = await mergeFinancialTransactionsCore(
+            txDb,
+            input,
+            actor,
+          );
+          // On a pooled handle, enroll the rollback at the end of the
+          // before-commit "validation" phase so deferred checks (such as
+          // Purchase vendor/order identity) run before ROLLBACK. Inside a
+          // caller's open transaction, roll back the inner savepoint directly.
+          if (
+            inOuterTx ||
+            !repositoryTryEnrollBeforeCommitValidation(txDb, {
+              key: PREVIEW_ROLLBACK_KEY,
+              items: [mergeSummary],
+              flush: () => Promise.reject(new DryRunRollback(mergeSummary)),
+            })
+          ) {
+            throw new DryRunRollback(mergeSummary);
+          }
+        }),
       ),
-      q
-        .select({
-          transactionId: sourceTransactionRecord.acceptedTransactionId,
-          count: sql<number>`count(*)::int`,
-        })
-        .from(sourceTransactionRecord)
-        .where(inArray(sourceTransactionRecord.acceptedTransactionId, loserIds))
-        .groupBy(sourceTransactionRecord.acceptedTransactionId),
-      q
-        .select({
-          code: expense.bookingTransactionCode,
-          count: sql<number>`count(*)::int`,
-        })
-        .from(expense)
-        .where(
-          and(
-            inArray(
-              expense.bookingTransactionCode,
-              rows.filter((r) => r.id !== keepId).map((r) => r.shortcode),
-            ),
-            notDeleted(expense),
-          ),
-        )
-        .groupBy(expense.bookingTransactionCode),
-    ]);
-
-  const purchasesById = await loadPurchasesForFold(
-    db,
-    allocations.map((a) => a.purchaseId),
-  );
-  const sourceCountByTx = new Map(
-    sourceCounts.map((r) => [r.transactionId, Number(r.count)]),
-  );
-  const expenseCountByCode = new Map(
-    expenseCounts.map((r) => [r.code, Number(r.count)]),
-  );
-
-  // Track virtual keeper state across multiple losers in mergeIds.
-  let virtualKeeperTransferId = keeperRow.ledgerTransferId;
-  let virtualAllocs = allocations.map(({ transactionId, purchaseId }) => ({
-    transactionId,
-    purchaseId,
-  }));
-  let virtualKeeperAllocs: Array<{ purchaseId: PurchaseId }> =
-    virtualAllocs.filter((a) => a.transactionId === keepId);
-
-  for (const loserId of loserIds) {
-    const loser = byId.get(loserId);
-    if (!loser) {
-      blockers.push(`Financial transaction not found: ${loserId}`);
-      continue;
-    }
-    const loserAllocs = virtualAllocs.filter(
-      (a) => a.transactionId === loserId,
     );
-    const validation = validateMemberFinancialTransactionPair({
-      keeper: { ...keeperRow, ledgerTransferId: virtualKeeperTransferId },
-      loser,
-      keeperAllocationCount: virtualKeeperAllocs.length,
-      loserAllocationCount: loserAllocs.length,
-      transferShortcodes,
-    });
-    if (!validation.ok) {
-      blockers.push(validation.message);
-      continue;
+    throw new Error("Financial transaction merge preview failed to roll back.");
+  } catch (error) {
+    if (error instanceof DryRunRollback) {
+      return {
+        keepId: input.keepId,
+        mergeIds: [...input.mergeIds],
+        canProceed: true,
+        blockers: [],
+        plannedPurchaseFolds: error.summary.foldedPurchases.map(
+          ({ keepId, deletedId }) => ({
+            keepId,
+            mergeId: deletedId,
+          }),
+        ),
+        repointedAllocations: error.summary.repointedAllocations,
+        repointedSourceRecords: error.summary.repointedSourceRecords,
+        repointedExpenses: error.summary.repointedExpenses,
+        repointedTransfers: error.summary.repointedTransfers,
+      };
     }
 
-    const plan = planAllocationReconciliation({
-      keeperShortcode: keeperRow.shortcode,
-      loserShortcode: loser.shortcode,
-      keeperAllocs: virtualKeeperAllocs,
-      loserAllocs,
-      purchasesById,
-    });
-    if (plan.kind === "refuse") {
-      blockers.push(plan.message);
-      continue;
-    }
-    if (plan.kind === "same_purchase_dedupe") {
-      const needed = await copyAllocationStillNeeded(
-        db,
-        loserId,
-        loser.shortcode,
-        keeperRow.shortcode,
-      );
-      if (needed) {
-        blockers.push(needed);
-        continue;
-      }
+    const refusal = appErrorFromUnknown(error) ?? translateDatabaseError(error);
+    if (refusal && isExpectedAppError(refusal)) {
+      return {
+        keepId: input.keepId,
+        mergeIds: [...input.mergeIds],
+        canProceed: false,
+        blockers: [refusal.message],
+        plannedPurchaseFolds: [],
+        repointedAllocations: 0,
+        repointedSourceRecords: 0,
+        repointedExpenses: 0,
+        repointedTransfers: 0,
+      };
     }
 
-    if (plan.kind === "move_to_keeper") {
-      repointedAllocations += loserAllocs.length;
-      virtualKeeperAllocs = loserAllocs.map((a) => ({
-        purchaseId: a.purchaseId,
-      }));
-    } else if (plan.kind === "fold_purchases") {
-      plannedPurchaseFolds.push({
-        keepId: plan.survivingPurchase.shortcode,
-        mergeId: plan.foldedPurchase.shortcode,
-      });
-      const { survivingPurchase: survivor, foldedPurchase: folded } = plan;
-      virtualKeeperAllocs = [{ purchaseId: survivor.id }];
-      purchasesById.set(survivor.id, {
-        ...survivor,
-        ...carryPoints(survivor, folded),
-      });
-      // The fold moves every allocation, so a later copy on the folded
-      // Purchase is already on the survivor.
-      virtualAllocs = virtualAllocs.map((a) =>
-        a.purchaseId === folded.id ? { ...a, purchaseId: survivor.id } : a,
-      );
-    }
-
-    if (loser.ledgerTransferId !== null && virtualKeeperTransferId === null) {
-      virtualKeeperTransferId = loser.ledgerTransferId;
-      repointedTransfers += 1;
-    }
-
-    repointedSourceRecords += sourceCountByTx.get(loserId) ?? 0;
-    repointedExpenses += expenseCountByCode.get(loser.shortcode) ?? 0;
+    throw error;
   }
-
-  return {
-    keepId: input.keepId,
-    mergeIds: [...input.mergeIds],
-    canProceed: blockers.length === 0,
-    blockers,
-    plannedPurchaseFolds,
-    repointedAllocations,
-    repointedSourceRecords,
-    repointedExpenses,
-    repointedTransfers,
-  };
 }
 
 /**
@@ -936,7 +809,8 @@ export async function previewFinancialTransactionMerge(
 export async function previewFinancialTransactionMergeBlockers(
   db: Database,
   input: MergeFinancialTransactionsInput,
+  actor: ActorContext = systemActor(),
 ): Promise<string[]> {
-  const preview = await previewFinancialTransactionMerge(db, input);
+  const preview = await previewFinancialTransactionMerge(db, input, actor);
   return preview.blockers;
 }
