@@ -218,7 +218,9 @@ save what they prove and report the rest with citations.
       claim of one that prints the whole order before you open any page, also
       before \`initialUrl\`. When no order page is known or can be read, a
       receipt's claim has its \`emailShortcode\` instead of \`pageRef\`. One
-      marked unlinked may be another order's.
+      marked unlinked may be another order's. When it prints the order number
+      this purchase already has, it is this order's: send its claim, and Cubby
+      checks it.
       The \`inspect_target_purchase\` behind it gives the new Expense shortcodes.
       When it is refused and step 6 allows no correction, that is the result:
       skip b, and still do c and d.

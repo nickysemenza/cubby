@@ -2114,8 +2114,10 @@ fact sent no claim. `repair_receipt` now gives it as `receivedOn`, from the same
 helper as the server's check. Pi's instructions say to use it only when no order
 date is printed, and that it does not lower `confidence`. Integration tests read a
 linked and an unlinked mail from just after midnight UTC, and one without a day.
-What the server accepts is unchanged. Live proof is a repair Run that claims such a
-receipt.
+The instructions also say to claim from an unlinked receipt that prints the order
+number the purchase already has, which one Run had left out for being unlinked.
+What the server accepts is unchanged. Live proof is a repair Run that claims each
+kind of receipt.
 
 ### Mail settlement under an active claim
 
