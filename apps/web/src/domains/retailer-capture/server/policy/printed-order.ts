@@ -1185,7 +1185,7 @@ export const readingsGiveCard = (
 
 /**
  * Refuse unless both readings are one order, paid with a card on the page.
- * Returns whether one of them gives no payment, which only a recorded one of
+ * Returns whether one of them gives no payment, which only one final charge of
  * the whole total can stand for.
  */
 export function checkReadingsAgree(
@@ -1235,6 +1235,8 @@ export function checkReadingsAgree(
   // One title may be longer than the other. With a second one like it on either
   // side, two items could swap prices.
   const isOnlyMatch = (own: Line, line: Line) =>
+    ownTitles.includes(own) &&
+    readTitles.includes(line) &&
     isAlike(own, line) &&
     ownTitles.filter((other) => isAlike(other, line)).length === 1 &&
     readTitles.filter((other) => isAlike(own, other)).length === 1;

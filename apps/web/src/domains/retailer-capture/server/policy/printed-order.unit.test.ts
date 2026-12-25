@@ -685,6 +685,23 @@ describe("a title that one reading gives longer", () => {
     expect(() => agree(read, claimed)).toThrow(refused);
   });
 
+  it("refuses prices swapped beside a title that both readings give", () => {
+    const priced = (...items: [string, number][]) => ({
+      ...reading(BOWL),
+      lines: items.map(([title, amount], at) => ({
+        ...reading(BOWL).lines[at]!,
+        title,
+        amount,
+      })),
+    });
+    const claimed = priced(["Garden Bowl", 8], ["Garden Bowl Large Hot", 12]);
+    const read = priced(["Garden Bowl", 12], ["Garden Bowl Large", 8]);
+    for (const mailed of [true, false]) {
+      expect(() => agree(claimed, read, mailed)).toThrow(refused);
+      expect(() => agree(read, claimed, mailed)).toThrow(refused);
+    }
+  });
+
   it.each([
     ["only the variant", "LARGE No onion", BOWL],
     ["half a word", BOWL, "Garden Bo"],

@@ -3,10 +3,13 @@ import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import {
   expense,
   financialAccount,
   financialTransaction,
+  financialTransactionAllocation,
+  purchase,
 } from "~/server/db/schema";
 
 import { claimAsExtraction } from "../policy/ai-receipt-extraction";
@@ -913,6 +916,8 @@ Manage your subscription in your account settings.`,
         charge?: number;
         cards?: string[];
         paid?: number;
+        /** What a second charge paid of it. */
+        second?: number;
       };
       const idle = { tenderNotes: ["Bought with Shop", "You saved $3.00"] };
       const unlabelled = { tender: "not_printed" as const };
@@ -945,6 +950,22 @@ Manage your subscription in your account settings.`,
           unread,
           { paid: 15 },
         ],
+        ...[none, {}].flatMap(
+          (given): [string, string, Partial<Claim>, Reading, Bank][] =>
+            (
+              [
+                ["a pending charge", { status: "pending" }],
+                ["part of a larger charge", { charge: 30 }],
+                ["two charges", { paid: 12, second: 8 }],
+              ] as const
+            ).map(([what, bank]) => [
+              "needs_member",
+              `${"payments" in given ? "no payment" : "one payment"} and ${what}`,
+              given,
+              unread,
+              bank,
+            ]),
+        ),
         [
           "total_differs",
           "one payment and a charge below the total",
@@ -1078,6 +1099,32 @@ Manage your subscription in your account settings.`,
             await q()
               .update(financialTransaction)
               .set({ amount: moneyToMinor(bank.charge) });
+          if (bank.second) {
+            const more = await seedBankTransaction(ctx.db, {
+              accountId: home.card.id,
+              kind: "purchase",
+              status: "posted",
+              amount: moneyToMinor(bank.second),
+              transactionDate: DAY,
+              postedDate: DAY,
+              merchant: home.vendor.name,
+            });
+            await q()
+              .insert(financialTransactionAllocation)
+              .values({
+                transactionId: more.id,
+                purchaseId: target.id,
+                amountMinor: moneyToMinor(bank.second),
+              });
+            await q()
+              .update(expense)
+              .set({ cost: 2000n })
+              .where(eq(expense.purchaseId, target.id));
+            await q()
+              .update(purchase)
+              .set({ statedTotal: null })
+              .where(eq(purchase.id, target.id));
+          }
           if (bank.cards)
             await q()
               .update(financialAccount)

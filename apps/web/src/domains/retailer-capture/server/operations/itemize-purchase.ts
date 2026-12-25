@@ -860,11 +860,11 @@ async function writeItemization(
         mailedOn,
         mailLinked,
         tenderInferred:
-          lacksPayment ||
-          (!byMail &&
-            [request.order, reading.order].some(({ payments }) =>
-              payments.some((payment) => payment.amount === null),
-            )),
+          !byMail &&
+          [request.order, reading.order].some(({ payments }) =>
+            payments.some((payment) => payment.amount === null),
+          ),
+        lacksPayment,
         totalEstimated:
           (mail !== null && !printsTotal(facts, reading.order.total)) ||
           [request.order, stated].some(isOnlyEstimated),
@@ -900,7 +900,7 @@ async function writeItemization(
     ...autoSettleDecision({
       conservation: conservationRefusal(candidate),
       vendor: "resolved",
-      // The recorded payment of the whole total stands for one not given.
+      // One final charge of the whole total stands for a payment not given.
       tenderClean: candidate.payments.length
         ? tenderClean(candidate, paidInFull)
         : lacksOnlyPaidAmount(candidate),

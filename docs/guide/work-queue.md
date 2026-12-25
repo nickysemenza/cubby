@@ -357,9 +357,9 @@ as does either of these on a charge whose tip was charged apart.
 The order then goes through ordinary settlement. It must match the Run's
 Purchase, and its total and each person's share must stay the same. Every
 card a reading names must stand on the page, and every card on the page must
-belong to the paying account. If the page prints no year or no paid amount, or
-a reading gives no payment, a recorded bank payment of the whole total must
-supply it. A refusal saves nothing and returns the reason, with the field
+belong to the paying account. If the page prints no year or no paid amount, the recorded bank payment must
+supply it. If a reading gives no payment, one final charge of the whole total must
+stand for it. A refusal saves nothing and returns the reason, with the field
 when the readings disagree.
 
 Some stores charge a tip apart from its order, so the bank feed books two
