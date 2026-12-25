@@ -352,10 +352,6 @@ async function checkMailScope(
       "the claimed Email is no longer in research at its claimed checksum (already resolved, changed or released); claim the next work item.",
     );
   await unchanged([source.id]);
-  const purchases = (await readEmailPurchaseAssociations(db, source.id)).filter(
-    (row) => !row.purchaseDeleted,
-  );
-  const purchaseCodes = new Set(purchases.map((row) => row.shortcode));
   const known = z
     .object({
       known: z
@@ -400,6 +396,13 @@ async function checkMailScope(
         .optional(),
     })
     .parse(result).known;
+  // A number in a link lets Pi link the Email, and that link proves nothing:
+  // no write below reaches the Purchase through it.
+  const linkOnly = known?.linkedOrder?.purchaseId ?? null;
+  const purchases = (await readEmailPurchaseAssociations(db, source.id)).filter(
+    (row) => !row.purchaseDeleted && row.shortcode !== linkOnly,
+  );
+  const purchaseCodes = new Set(purchases.map((row) => row.shortcode));
   const candidateProducts = new Set(
     known?.products?.candidates.map((row) => row.productId),
   );
@@ -410,12 +413,8 @@ async function checkMailScope(
       printedOrderId: undefined,
     }),
   });
-  // A number in a link lets Pi link the Email, and proves no package or event.
-  const offered = known?.linkedOrder?.purchaseId ?? null;
-  const linkOnly = mailLinkTargets([], known).has(offered ?? "")
-    ? null
-    : offered;
-  const permittedOrderTarget = (code: string) => targets.has(code);
+  const permittedOrderTarget = (code: string) =>
+    targets.has(code) && code !== linkOnly;
   const printed =
     claim?.read?.checksum === claimed.checksum ? claim.read.content : null;
   const verifyLine = (line: ExtractedPurchaseLine) => {
@@ -564,7 +563,7 @@ async function checkMailScope(
     );
     if (input.purchaseId)
       requireProof(
-        purchaseCodes.has(input.purchaseId) && input.purchaseId !== linkOnly,
+        purchaseCodes.has(input.purchaseId),
         `purchaseId ${input.purchaseId} is not linked to the claimed Email (linked: ${linkedPurchases()}). Pass null; a package without a proved Purchase stays retained unmatched.`,
       );
     await checkPackages(input.shipments, input.purchaseId);

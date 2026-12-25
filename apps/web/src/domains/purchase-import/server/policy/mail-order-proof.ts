@@ -36,15 +36,18 @@ export const linksNameAnotherOrder = (
 
 /** Every number at the word order in a link, also in `reorder/` or a sort. */
 const NEAR_ORDER =
-  /([/?&])?orders?(?:[-_][A-Z_-]*|id|no|num|number)?[=/#](?=[#/]*((?:[A-Z_-]+[=/])*)([A-Z0-9][A-Z0-9._-]*))/giu;
+  /([/?&](?!orders?[-_]buy))?orders?(?:[-_][A-Z_-]*|id|no|num|number)?[=/#](?=[#/]*((?:[A-Z_-]+[=/])*)([A-Z0-9][A-Z0-9._-]*))/giu;
 /** The one order number in all these links, if one of this domain names it. */
 export function soleLinkedOrder(urls: readonly string[], domain: string) {
-  const found = urls.flatMap((url) => {
-    const plain = url.replace(/%(?:25)*(2F|3F|26|3D|23)/giu, (_, hex: string) =>
+  const plain = urls
+    .join(" ")
+    .replace(/%(?:25)*(2F|3A|3F|26|3D|23)/giu, (_, hex: string) =>
       String.fromCharCode(Number.parseInt(hex, 16)),
     );
+  // A link inside a link counts for its own host.
+  const found = plain.split(/(?=https?:\/\/)/iu).flatMap((url) => {
     const isOwn = vendorWebsiteDomain(url) === domain;
-    return Array.from(plain.matchAll(NEAR_ORDER), ([, edge, words, id]) => ({
+    return Array.from(url.matchAll(NEAR_ORDER), ([, edge, words, id]) => ({
       id: normalizeOrderKey(id!.replace(/[._-]+$/u, "")),
       names: isOwn && edge && /^(?:(?:details?|view)\/)?$/iu.test(words!),
     })).filter(({ id }) => /\d/u.test(id));

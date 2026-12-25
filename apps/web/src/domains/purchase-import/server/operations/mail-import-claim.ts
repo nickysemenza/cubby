@@ -23,6 +23,7 @@ import {
   parseShortcodeFor,
   runEntityId,
   type ShortcodeFor,
+  type EmailId,
   type LedgerPartyId,
   type RunId,
   type VendorId,
@@ -44,6 +45,7 @@ import {
   answeredPurchaseLink,
   pendingPurchaseLinkQuestion,
 } from "~/domains/email/server/repo/email-purchase-decision";
+import { readEmailPurchaseEvidence } from "~/domains/email/server/repo/email-purchase-links";
 import {
   readRetainedMail,
   type RetainedMail,
@@ -1033,21 +1035,12 @@ async function orderSenderProof(
 
 /**
  * The member's own order whose number an Email prints where the index reads
- * none, or has in `linked`. The provider must have proved the sender, the Email
- * may name no other order, and no other Purchase of any store or member may have
- * the number.
+ * none. The provider must have proved the sender, the Email may name no other
+ * order, and no other Purchase of any store or member may have the number.
  */
-async function unindexedOrder(
-  db: Database,
-  mail: RetainedMail,
-  text: string,
-  linked: readonly string[] = [],
-) {
+async function unindexedOrder(db: Database, mail: RetainedMail, text: string) {
   if (senderDoubt(mail, text)) return null;
-  const numbers = [
-    ...printedNumbers(`${mail.subject ?? ""}\n${text}`),
-    ...linked,
-  ];
+  const numbers = printedNumbers(`${mail.subject ?? ""}\n${text}`);
   const [found, ...others] = await readKeyedOrderTargets(db, {
     ledgerPartyId: mail.ledgerPartyId,
     orderKeys: numbers,
@@ -1057,6 +1050,43 @@ async function unindexedOrder(
   return !linksNameAnotherOrder(retainedLinks(mail), orderKey) &&
     !numbers.some((number) => isOtherOrder(number, orderKey))
     ? await readSoleOwnOrder(db, { mail, orderKeys: [orderKey] })
+    : null;
+}
+
+/**
+ * The order that only the Email's links name. The link that Pi made to it keeps
+ * this limit (`held`) when the number later fits another order. A link that a
+ * member or an import made has none, and neither has a printed number's order.
+ */
+async function linkOnlyOrder(
+  db: Database,
+  mail: RetainedMail,
+  text: string,
+  emailId: EmailId,
+  known: { vendorId: VendorId | undefined; printed: string[] },
+) {
+  const number = soleLinkedOrder(
+    [
+      ...retainedLinks(mail).map(({ href }) => href),
+      ...(text.match(/https?:\/\/[^\s<>"()]+/giu) ?? []),
+    ],
+    senderDomain(senderAddress(mail.sender) ?? "") ?? "",
+  );
+  if (!number) return null;
+  const links = (await readEmailPurchaseEvidence(db, [emailId], null)).filter(
+    ({ kind, eventId }) =>
+      kind === "accepted" || (kind === "linked" && eventId),
+  );
+  const proven = new Set<string>(known.printed);
+  for (const link of links)
+    if (link.proposedBy !== "agent") proven.add(link.purchaseShortcode);
+  const held = links.find((link) => !proven.has(link.purchaseShortcode));
+  if (held) return { purchaseId: held.purchaseShortcode, held };
+  const offer = await unindexedOrder(db, mail, `${text}\n${number}`);
+  return offer &&
+    offer.vendorId === known.vendorId &&
+    !proven.has(offer.purchaseId)
+    ? { purchaseId: offer.purchaseId, held }
     : null;
 }
 
@@ -1172,17 +1202,13 @@ async function settleByRule(
     questionPromise,
     attachmentsPromise,
   ]);
-  const linked =
-    keys.orderKeys.length || printedOrderId || content.truncated
+  const linkOnly =
+    keys.orderKeys.length || content.truncated
       ? null
-      : soleLinkedOrder(
-          [
-            ...retainedLinks(mail).map(({ href }) => href),
-            ...(text.match(/https?:\/\/[^\s<>"()]+/giu) ?? []),
-          ],
-          senderDomain(senderAddress(mail.sender) ?? "") ?? "",
-        );
-  const offered = linked && (await unindexedOrder(db, mail, text, [linked]));
+      : await linkOnlyOrder(db, mail, text, emailEntityId, {
+          vendorId: proof?.vendor.id,
+          printed: candidates.map((candidate) => candidate.purchaseId),
+        });
   // Keep shared order references visible. Only expand the Email owner's
   // own targets into downstream product and shipment evidence.
   const ownTargets = candidates
@@ -1202,13 +1228,6 @@ async function settleByRule(
       : null,
     orderIds: keys.orderKeys,
     ...(printedOrderId && { printedOrderId }),
-    ...(offered &&
-      offered.vendorId === proof?.vendor.id && {
-        linkedOrder: {
-          purchaseId: offered.purchaseId,
-          note: "Only a link's address has this order's number. Link the Email to it only if the Email itself is about this order, such as its return or refund, and not for a buy again or suggestion link. Use event refunded or other and no shipments.",
-        },
-      }),
     purchases: [
       ...candidates.slice(0, KNOWN_PURCHASES_MAX).map((candidate) => ({
         basis: "order_id" as const,
@@ -1275,10 +1294,17 @@ async function settleByRule(
         : readEmailPurchaseAssociations(db, emailEntityId),
     ]);
     const evidence = { ...known, ...context, products };
+    // A Shipment proves an offer, but may be here only by the link Pi made.
+    const { held, purchaseId } = linkOnly ?? { purchaseId: "" };
+    if (held || (purchaseId && !mailLinkTargets([], evidence).has(purchaseId)))
+      evidence.linkedOrder = {
+        purchaseId,
+        note: "Only a link's address has this order's number. Link the Email to it only if the Email itself is about this order, such as its return or refund, and not for a buy again or suggestion link. Use event refunded or other and no shipments.",
+      };
     const linkable = associations
       .filter((row) => !row.purchaseDeleted)
       .map((row): string => row.shortcode)
-      .concat(known.linkedOrder?.purchaseId ?? []);
+      .concat(purchaseId || []);
     return {
       ...evidence,
       linkablePurchaseIds: [...mailLinkTargets(linkable, evidence)].sort(),
@@ -1332,7 +1358,7 @@ async function settleByRule(
     }),
   });
   if (decision.kind === "coordinator") {
-    if (!memberSelected && retainedAttachments === 0 && !offered) {
+    if (!memberSelected && retainedAttachments === 0 && !linkOnly) {
       const existing = await settleExistingLink(db, {
         source,
         ref,

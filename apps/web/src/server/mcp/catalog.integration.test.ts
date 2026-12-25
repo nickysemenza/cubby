@@ -33,7 +33,9 @@ import {
 import {
   aiAnalysis,
   decision,
+  expense,
   importPreparedOrder,
+  orderMailEvent,
   photoRunImage,
   run as runTable,
 } from "~/server/db/schema";
@@ -580,6 +582,8 @@ describe("MCP catalog", () => {
               ...marketplaceMail.unindexed?.known,
               ...(marketplaceMail.unindexed?.linkedOrder && {
                 linkedOrder: { purchaseId: target.shortcode, note: "" },
+                // Pi's link can bring this here, so it proves nothing.
+                shipments: [{ id: "SHIP-ABCD", purchaseId: target.shortcode }],
               }),
             }
           : {
@@ -837,7 +841,7 @@ describe("MCP catalog", () => {
   );
 
   it("writes no package, delivery or cancellation for an order that only a link names", async () => {
-    const { call, source, target } = await liveMailClaim(undefined, {
+    const { call, source, vendor, target } = await liveMailClaim(undefined, {
       orderId: "SYN-4091",
       ownSite: true,
       bodyText: "Your order has shipped",
@@ -892,7 +896,16 @@ describe("MCP catalog", () => {
       .select()
       .from(email)
       .where(eq(email.messageId, source.messageId));
-    const link = `link:${target.id}:${crypto.randomUUID()}`;
+    const [event] = await getDb(ctx.db)
+      .insert(orderMailEvent)
+      .values({
+        orderMailId: mail!.orderMailId!,
+        event: "other",
+        orderId: "SYN-4091",
+        sourceKey: "synthetic-link-only",
+      })
+      .returning();
+    const link = `link:${target.id}:${event!.id}`;
     await getDb(ctx.db)
       .insert(decision)
       .values({
@@ -901,9 +914,67 @@ describe("MCP catalog", () => {
         slot: link,
         field: link,
         kind: "set",
-        value: { originalId: mail!.orderMailId, decision: "linked" },
-        actorKind: "member",
+        value: {
+          originalId: mail!.orderMailId,
+          eventId: event!.id,
+          decision: "linked",
+          proposedBy: "agent",
+        },
+        actorKind: "system",
       });
+    const [line] = await getDb(ctx.db)
+      .select({ id: expense.shortcode })
+      .from(expense)
+      .where(eq(expense.purchaseId, target.id));
+    const prepared = await call("purchase_import", "prepare", {
+      orders: [
+        {
+          itemOperationId: "synthetic-link-only",
+          stableOrderId: "synthetic-link-only",
+          evidenceChecksum: source.checksum,
+          extractionRevision: "synthetic",
+          lineIds: ["synthetic-line"],
+          vendorId: vendor.shortcode,
+          targetPurchaseId: target.shortcode,
+          source: {
+            kind: "mail_message",
+            externalKey: `gmail:${source.mailboxId}:${source.messageId}`,
+            checksum: source.checksum,
+          },
+          extraction: {
+            status: "ready",
+            candidate: {
+              orderId: null,
+              orderedAt: null,
+              merchant: "Synthetic claims shop",
+              currency: "USD",
+              printedGrandTotal: null,
+              lines: [
+                { title: "Paper lantern", amount: 8, lineKind: "principal" },
+              ],
+              payments: [],
+              shipments: [packet],
+            },
+          },
+        },
+      ],
+    });
+    expect(JSON.stringify(prepared)).toContain(
+      `targetPurchaseId ${target.shortcode} is not proven`,
+    );
+    for (const [entity, id] of [
+      ["purchase", target.shortcode],
+      ["expense", line!.id],
+    ])
+      expect(
+        JSON.stringify(
+          await call("entity", "update", {
+            entity,
+            id,
+            data: { notes: "Synthetic note" },
+          }),
+        ),
+      ).toContain("not assigned to the Pi's current claim");
     expect(
       JSON.stringify(
         await call("shipments", "record", {
@@ -916,9 +987,7 @@ describe("MCP catalog", () => {
           shipments: [packet],
         }),
       ),
-    ).toContain(
-      `is not linked to the claimed Email (linked: ${target.shortcode})`,
-    );
+    ).toContain("is not linked to the claimed Email (linked: none)");
   });
 
   it("says why it refuses an order whose cited number a Purchase already has", async () => {

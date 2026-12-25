@@ -233,6 +233,12 @@ it.each([
   ["backorder", [`${own}backorder/SYN-800100`], false],
   ["a sort", [`${own}items?sort_order=80010012`], false],
   ["buy again", [`${own}orders/buy-again/SYN-800100`], false],
+  ["buy again in one word", [`${own}order-buy-again/SYN-800100`], false],
+  [
+    "a redirect to another host",
+    [`${own}r?U=https%3A%2F%2Fother.invalid%2Forders%2FSYN-800100`],
+    false,
+  ],
   ["a short number", [`${own}orders/80010`], false],
   ...[
     "orders/SYN-800200",

@@ -35,6 +35,8 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
+import { decideEmailPurchase } from "~/domains/email/server/repo/email-purchase-decision";
+import { readEmailPurchaseLinks } from "~/domains/email/server/repo/email-purchase-links";
 import { updateEmailStateWhere } from "~/domains/email/server/repo/email-state-mutations";
 import { loadEmailImportOutcomes } from "~/domains/email/server/repo/import-outcome";
 import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
@@ -1143,6 +1145,12 @@ describe("Mail import claim", () => {
       "by link",
     ],
     [
+      "has it behind a link and prints a number that a later order gets",
+      "Your kettle refund for kettle 70-800300",
+      { linked: "SYN-800100", subject: "Your refund", later: "70-800300" },
+      "by link",
+    ],
+    [
       "has it behind a link, but fails the provider's check",
       "Your kettle refund",
       { linked: "SYN-800100", auth: "fail" },
@@ -1153,6 +1161,12 @@ describe("Mail import claim", () => {
       "Your order has shipped. Tracking: 1Z999AA10123456784",
       { html: `<a href="${shop}/orders/SYN-800100">Buy again</a>` },
       "by link",
+    ],
+    [
+      "ships a package that the order already has",
+      "Your order has shipped. Tracking: 1Z999AA10123456784",
+      { html: `<a href="${shop}/orders/SYN-800100">Order</a>`, parcel: true },
+      "by parcel",
     ],
     [
       "ships a package and links to reorder",
@@ -1215,7 +1229,18 @@ describe("Mail import claim", () => {
   ])(
     "offers a link for a number outside the index only when the store's mail %s",
     async (_name, bodyText, options, offered) => {
-      const { from, auth, date, linked, elsewhere, second, html } = {
+      const {
+        from,
+        auth,
+        date,
+        linked,
+        elsewhere,
+        second,
+        html,
+        parcel,
+        subject,
+        later,
+      } = {
         from: sender,
         auth: "pass",
         date: "2026-09-18",
@@ -1223,6 +1248,9 @@ describe("Mail import claim", () => {
         elsewhere: false,
         second: "SYN-8001",
         html: "",
+        parcel: false,
+        subject: "Delivered: synthetic kettle",
+        later: "",
         ...options,
       };
       const link =
@@ -1230,6 +1258,17 @@ describe("Mail import claim", () => {
       const { party, order } = await world();
       const target = await order("SYN-800100", date);
       await order(second, date);
+      const addParcel = async () => {
+        const { id } = await insertWithShortcode(ctx.db, "shipment", {
+          name: "Synthetic parcel",
+          purchaseId: target.id,
+        });
+        await getDb(ctx.db)
+          .update(shipment)
+          .set({ trackingNumber: "1Z999AA10123456784" })
+          .where(eq(shipment.id, id));
+      };
+      if (parcel) await addParcel();
       if (elsewhere) {
         const other = await insertWithShortcode(ctx.db, "vendor", {
           name: "Synthetic Other Shop",
@@ -1245,7 +1284,7 @@ describe("Mail import claim", () => {
         mailboxId,
         messageId: "unindexed-number",
         sender: from,
-        subject: "Delivered: synthetic kettle",
+        subject,
         checksum: "8".repeat(64),
         content: {
           snippet: null,
@@ -1259,13 +1298,25 @@ describe("Mail import claim", () => {
         },
       });
       const byLink = offered === "by link";
-      const claimed = async () => {
+      const reopen = async (runId: typeof run.$inferSelect.id) => {
+        await getDb(ctx.db)
+          .update(run)
+          .set({ status: "completed", endedAt: new Date() })
+          .where(eq(run.id, runId));
+        await getDb(ctx.db)
+          .update(emailTable)
+          .set({ status: "unsettled", runId: null })
+          .where(eq(emailTable.orderMailId, notice.id));
+      };
+      const claimed = async (alsoLinkable: string[] = []) => {
         const { owner, pi } = await admit(party, [notice]);
         const work = await claimMailImportWork(ctx.db, owner.id);
         expect(work).toMatchObject({
           known: {
             orderIds: [],
-            linkablePurchaseIds: offered ? [target.shortcode] : [],
+            linkablePurchaseIds: offered
+              ? [target.shortcode, ...alsoLinkable].sort()
+              : [],
             ...(byLink && { linkedOrder: { purchaseId: target.shortcode } }),
           },
         });
@@ -1291,16 +1342,65 @@ describe("Mail import claim", () => {
         recipient,
       );
       // Read again, no rule records the delivery on the link that Pi made.
+      const events = async () =>
+        (
+          await getDb(ctx.db)
+            .select({ event: orderMailEvent.event })
+            .from(orderMailEvent)
+            .where(eq(orderMailEvent.orderMailId, notice.id))
+        ).map(({ event }) => event);
+      await reopen(owner.id);
+      // The parcel can be on the order only because Pi linked its mail.
+      const tracked = bodyText.includes("Tracking");
+      if (tracked) await addParcel();
+      const again = await claimed();
+      // Nor when the number then names another order too, or was corrected.
+      const other = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic Later Shop",
+      });
+      await createRepoIdentity(ctx, "purchase", {
+        vendorId: other.shortcode,
+        orderId: "SYN-800100",
+        date,
+      });
+      const next = later ? [(await order(later, date)).shortcode] : [];
+      await reopen(again.owner.id);
+      const third = await claimed(next);
       await getDb(ctx.db)
-        .update(run)
-        .set({ status: "completed", endedAt: new Date() })
-        .where(eq(run.id, owner.id));
-      await getDb(ctx.db)
-        .update(emailTable)
-        .set({ status: "unsettled", runId: null })
-        .where(eq(emailTable.orderMailId, notice.id));
-      await claimed();
-      expect(await getDb(ctx.db).select().from(shipment)).toEqual([]);
+        .update(purchase)
+        .set({ orderId: "SYN-800109" })
+        .where(eq(purchase.id, target.id));
+      await reopen(third.owner.id);
+      const fourth = await claimed(next);
+      expect(await events()).toEqual(["other"]);
+      expect(await getDb(ctx.db).select().from(shipmentObservation)).toEqual(
+        [],
+      );
+      // A link that the member made keeps its rights: a rule may settle it.
+      const [held] = await readEmailPurchaseLinks(
+        ctx.db,
+        [(await emailOf(notice)).id],
+        null,
+      ).then((all) => [...all.values()].flat());
+      await decideEmailPurchase(
+        ctx.db,
+        {
+          id: parseShortcodeFor("email", (await emailOf(notice)).shortcode),
+          purchaseId: parseShortcodeFor("purchase", target.shortcode),
+          choiceBasis: held!.choiceBasis!,
+          expectedChecksum: notice.rawChecksum,
+          decision: "linked",
+        },
+        ctx.actor,
+      );
+      await reopen(fourth.owner.id);
+      const { owner: last } = await admit(party, [notice]);
+      // A mail with a parcel number or without an event always goes to Pi.
+      const work = await claimMailImportWork(ctx.db, last.id);
+      const toPi = tracked || Boolean(later);
+      expect(work.kind).toBe(toPi ? "email" : "none");
+      expect(JSON.stringify(work)).not.toContain('"linkedOrder"');
+      expect((await events()).includes("delivered")).toBe(!toPi);
     },
   );
 
