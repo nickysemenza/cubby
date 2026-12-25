@@ -3,6 +3,8 @@ import { z } from "zod";
 import {
   PLOT_FORMULA_MAX_FORMULAS,
   plotFormulaRequestSchema,
+  type PlotFormulaExpression,
+  type PlotFormulaNode,
   type PlotFormulaRequest,
 } from "./plot-formula";
 import {
@@ -70,6 +72,120 @@ export const plotFormulaStarterSchema = z.object({
 });
 export type PlotFormulaStarter = z.infer<typeof plotFormulaStarterSchema>;
 
+/** Appends its nodes to the flat expression and returns its own index. */
+type Build = (nodes: PlotFormulaNode[]) => number;
+const push = (nodes: PlotFormulaNode[], node: PlotFormulaNode) =>
+  nodes.push(node) - 1;
+
+const ref =
+  (requestId: string, label: string, breakdownKey?: string): Build =>
+  (nodes) => {
+    const seen = nodes.findIndex(
+      (n) =>
+        n.op === "ref" &&
+        n.requestId === requestId &&
+        n.breakdownKey === breakdownKey,
+    );
+    return seen >= 0
+      ? seen
+      : push(nodes, {
+          op: "ref",
+          requestId,
+          ...(breakdownKey && { breakdownKey }),
+          label,
+        });
+  };
+const sub =
+  (left: Build, right: Build): Build =>
+  (nodes) =>
+    push(nodes, { op: "sub", left: left(nodes), right: right(nodes) });
+const abs =
+  (input: Build): Build =>
+  (nodes) =>
+    push(nodes, { op: "abs", input: input(nodes) });
+const change =
+  (input: Build, offset: number): Build =>
+  (nodes) =>
+    push(nodes, {
+      op: "change",
+      input: input(nodes),
+      offset,
+      mode: "absolute",
+    });
+const rollingMean =
+  (input: Build, window: number): Build =>
+  (nodes) =>
+    push(nodes, {
+      op: "rolling_mean",
+      input: input(nodes),
+      window,
+      requireCurrent: true,
+      minCoverage: 0.5,
+    });
+const ratio =
+  (numerator: Build, denominator: Build, scale: "unit" | "percent"): Build =>
+  (nodes) =>
+    push(nodes, {
+      op: "ratio",
+      numerator: numerator(nodes),
+      denominator: denominator(nodes),
+      mode: "ratio_of_sums",
+      scale,
+    });
+/** Explore compares formulas as JSON, so `nodes` must stay ahead of `root`. */
+const formula = (build: Build): PlotFormulaExpression => {
+  const nodes: PlotFormulaNode[] = [];
+  const root = build(nodes);
+  return { nodes, root };
+};
+
+const STARTER_DEFAULTS = {
+  featured: false,
+  availability: "available",
+  defaultDays: 365,
+  granularity: "month",
+  layout: "overlay",
+  compare: "none",
+  requiresHealthAccess: false,
+} as const;
+const PERSONAL_DEFAULTS = {
+  defaultDays: 60,
+  granularity: "day",
+  requiresHealthAccess: true,
+} as const;
+const DOMAIN_DEFAULTS: Partial<
+  Record<PlotDomain, Partial<PlotFormulaStarter>>
+> = {
+  health: PERSONAL_DEFAULTS,
+  coaching: PERSONAL_DEFAULTS,
+  system: { defaultDays: 30, granularity: "day" },
+};
+
+type StarterInput = Pick<
+  PlotFormulaStarter,
+  "id" | "title" | "description" | "domain"
+> &
+  Partial<Omit<PlotFormulaStarter, "series">> & {
+    series: readonly (readonly [
+      seriesKey: string,
+      metric: string,
+      groupBy?: PlotGroupBy,
+      topN?: number,
+    ])[];
+  };
+const starter = ({ series, ...rest }: StarterInput): PlotFormulaStarter => ({
+  ...STARTER_DEFAULTS,
+  ...DOMAIN_DEFAULTS[rest.domain],
+  formulas: [],
+  ...rest,
+  series: series.map(([seriesKey, metric, groupBy, topN]) => ({
+    seriesKey,
+    metric,
+    ...(groupBy && { groupBy }),
+    ...(topN && { topN }),
+  })),
+});
+
 /**
  * Canonical starter recipe catalog across all six families in master spec section 4.
  * Non-available recipes are classified with explicit reasons and next actions;
@@ -77,22 +193,16 @@ export type PlotFormulaStarter = z.infer<typeof plotFormulaStarterSchema>;
  */
 export const PLOT_FORMULA_STARTERS: readonly PlotFormulaStarter[] = [
   // ── Shipping ──────────────────────────────────────────────────────────────
-  {
+  starter({
     id: "shipping-transit-spread",
     title: "Transit p90 − p50 spread",
     description:
       "Tail latency spread in hours between p90 and median verified carrier transit.",
     domain: "shipments",
     featured: true,
-    availability: "available",
-    defaultDays: 365,
-    granularity: "month",
-    layout: "overlay",
-    compare: "none",
-    requiresHealthAccess: false,
     series: [
-      { seriesKey: "p90", metric: "shipment.transit_p90_hours" },
-      { seriesKey: "p50", metric: "shipment.transit_p50_hours" },
+      ["p90", "shipment.transit_p90_hours"],
+      ["p50", "shipment.transit_p50_hours"],
     ],
     formulas: [
       {
@@ -100,143 +210,74 @@ export const PLOT_FORMULA_STARTERS: readonly PlotFormulaStarter[] = [
         label: "Transit p90 − p50 spread",
         shortLabel: "p90 − p50",
         description: "Tail spread above median verified carrier transit.",
-        expression: {
-          nodes: [
-            { op: "ref", requestId: "p90", label: "Transit p90" },
-            { op: "ref", requestId: "p50", label: "Transit p50" },
-            { op: "sub", left: 0, right: 1 },
-          ],
-          root: 2,
-        },
+        expression: formula(
+          sub(ref("p90", "Transit p90"), ref("p50", "Transit p50")),
+        ),
       },
     ],
-  },
-  {
+  }),
+  starter({
     id: "shipping-carrier-volume",
     title: "Carrier volume & share",
     description: "Monthly incoming shipments grouped by carrier.",
     domain: "shipments",
     featured: true,
-    availability: "available",
-    defaultDays: 365,
-    granularity: "month",
     layout: "breakdown",
-    compare: "none",
-    requiresHealthAccess: false,
-    series: [
-      {
-        seriesKey: "shipments",
-        metric: "shipment.count",
-        groupBy: "carrier",
-        topN: 7,
-      },
-    ],
-    formulas: [],
-  },
-  {
+    series: [["shipments", "shipment.count", "carrier", 7]],
+  }),
+  starter({
     id: "shipping-status-mix",
     title: "Shipment status mix",
     description: "Monthly shipment volume broken down by delivery status.",
     domain: "shipments",
-    featured: false,
-    availability: "available",
     defaultDays: 180,
-    granularity: "month",
     layout: "breakdown",
-    compare: "none",
-    requiresHealthAccess: false,
-    series: [
-      {
-        seriesKey: "shipments",
-        metric: "shipment.count",
-        groupBy: "shipmentStatus",
-        topN: 7,
-      },
-    ],
-    formulas: [],
-  },
-  {
+    series: [["shipments", "shipment.count", "shipmentStatus", 7]],
+  }),
+  starter({
     id: "shipping-verified-transit",
     title: "Verified carrier transit (p50 & p90)",
     description: "Evidence-backed hours from carrier possession to delivery.",
     domain: "shipments",
-    featured: false,
-    availability: "available",
-    defaultDays: 365,
-    granularity: "month",
     layout: "lanes",
-    compare: "none",
-    requiresHealthAccess: false,
     series: [
-      {
-        seriesKey: "p50",
-        metric: "shipment.transit_p50_hours",
-        groupBy: "carrier",
-        topN: 6,
-      },
-      {
-        seriesKey: "p90",
-        metric: "shipment.transit_p90_hours",
-        groupBy: "carrier",
-        topN: 6,
-      },
+      ["p50", "shipment.transit_p50_hours", "carrier", 6],
+      ["p90", "shipment.transit_p90_hours", "carrier", 6],
     ],
-    formulas: [],
-  },
-  {
+  }),
+  starter({
     id: "shipping-order-to-delivery",
     title: "Order to package delivery",
     description:
       "Median and p90 calendar days from linked purchase date to confirmed delivery.",
     domain: "shipments",
     featured: true,
-    availability: "available",
-    defaultDays: 365,
-    granularity: "month",
     layout: "lanes",
-    compare: "none",
-    requiresHealthAccess: false,
     series: [
-      { seriesKey: "p50", metric: "shipment.order_to_delivery_p50_days" },
-      { seriesKey: "p90", metric: "shipment.order_to_delivery_p90_days" },
+      ["p50", "shipment.order_to_delivery_p50_days"],
+      ["p90", "shipment.order_to_delivery_p90_days"],
     ],
-    formulas: [],
-  },
-  {
+  }),
+  starter({
     id: "shipping-notice-to-delivery",
     title: "Shipping notice to delivery",
     description:
       "Median and p90 calendar days from first qualifying dispatch notice to confirmed delivery.",
     domain: "shipments",
-    featured: false,
-    availability: "available",
-    defaultDays: 365,
-    granularity: "month",
-    layout: "overlay",
-    compare: "none",
-    requiresHealthAccess: false,
     series: [
-      { seriesKey: "p50", metric: "shipment.notice_to_delivery_p50_days" },
-      { seriesKey: "p90", metric: "shipment.notice_to_delivery_p90_days" },
+      ["p50", "shipment.notice_to_delivery_p50_days"],
+      ["p90", "shipment.notice_to_delivery_p90_days"],
     ],
-    formulas: [],
-  },
-  {
+  }),
+  starter({
     id: "shipping-order-to-delivery-spread",
     title: "Order-to-delivery p90 − p50 spread",
     description:
       "Tail wait spread in calendar days between p90 and median order-to-delivery.",
     domain: "shipments",
-    featured: false,
-    availability: "available",
-    defaultDays: 365,
-    granularity: "month",
-    layout: "overlay",
-    compare: "none",
-    requiresHealthAccess: false,
     series: [
-      { seriesKey: "p90", metric: "shipment.order_to_delivery_p90_days" },
-      { seriesKey: "p50", metric: "shipment.order_to_delivery_p50_days" },
+      ["p90", "shipment.order_to_delivery_p90_days"],
+      ["p50", "shipment.order_to_delivery_p50_days"],
     ],
     formulas: [
       {
@@ -244,77 +285,50 @@ export const PLOT_FORMULA_STARTERS: readonly PlotFormulaStarter[] = [
         label: "Order-to-delivery p90 − p50 spread",
         shortLabel: "p90 − p50 (d)",
         description: "Tail spread above median order-to-delivery wait in days.",
-        expression: {
-          nodes: [
-            { op: "ref", requestId: "p90", label: "Order wait p90" },
-            { op: "ref", requestId: "p50", label: "Order wait p50" },
-            { op: "sub", left: 0, right: 1 },
-          ],
-          root: 2,
-        },
+        expression: formula(
+          sub(ref("p90", "Order wait p90"), ref("p50", "Order wait p50")),
+        ),
       },
     ],
-  },
-  {
+  }),
+  starter({
     id: "shipping-unknown-carrier-rate",
     title: "Unknown carrier rate",
     description:
       "Share of incoming shipments with no identified carrier over time.",
     domain: "shipments",
-    featured: false,
     availability: "needs_base_measure",
     unavailableReason:
       "Grouped carrier slices omit the unresolved bucket when zero shipments lack a carrier, causing missing_dependency instead of 0%.",
     nextAction:
       "Expose a zero-filled shipment.unknown_carrier_count measure or starter series filters before enabling.",
-    defaultDays: 365,
-    granularity: "month",
-    layout: "overlay",
-    compare: "none",
-    requiresHealthAccess: false,
-    series: [
-      { seriesKey: "shipments", metric: "shipment.count", groupBy: "carrier" },
-    ],
-    formulas: [],
-  },
-  {
+    series: [["shipments", "shipment.count", "carrier"]],
+  }),
+  starter({
     id: "shipping-verified-coverage",
     title: "Verified carrier coverage",
     description:
       "Share of delivered packages with exact carrier possession and delivery timestamps.",
     domain: "shipments",
-    featured: false,
     availability: "needs_base_measure",
     unavailableReason:
       "Per-bucket sampleCounts and eligibleCounts live in series metadata and are not formula-addressable base series.",
     nextAction:
       "Expose shipment.verified_transit_eligible_count and shipment.delivered_count base measures.",
-    defaultDays: 365,
-    granularity: "month",
-    layout: "overlay",
-    compare: "none",
-    requiresHealthAccess: false,
-    series: [{ seriesKey: "p50", metric: "shipment.transit_p50_hours" }],
-    formulas: [],
-  },
+    series: [["p50", "shipment.transit_p50_hours"]],
+  }),
 
   // ── Money ─────────────────────────────────────────────────────────────────
-  {
+  starter({
     id: "money-refund-rate",
     title: "Refund rate (|credits| ÷ gross)",
     description:
       "Share of gross spending offset by credits and refunds (ratio of sums).",
     domain: "finance",
     featured: true,
-    availability: "available",
-    defaultDays: 365,
-    granularity: "month",
-    layout: "overlay",
-    compare: "none",
-    requiresHealthAccess: false,
     series: [
-      { seriesKey: "credits", metric: "expense.spending_credits" },
-      { seriesKey: "gross", metric: "expense.spending_gross" },
+      ["credits", "expense.spending_credits"],
+      ["gross", "expense.spending_gross"],
     ],
     formulas: [
       {
@@ -323,307 +337,168 @@ export const PLOT_FORMULA_STARTERS: readonly PlotFormulaStarter[] = [
         shortLabel: "Refund %",
         description: "Absolute credits divided by gross spend.",
         semanticTone: "positive",
-        expression: {
-          nodes: [
-            { op: "ref", requestId: "credits", label: "Credits" },
-            { op: "abs", input: 0 },
-            { op: "ref", requestId: "gross", label: "Gross spend" },
-            {
-              op: "ratio",
-              numerator: 1,
-              denominator: 2,
-              mode: "ratio_of_sums",
-              scale: "percent",
-            },
-          ],
-          root: 3,
-        },
+        expression: formula(
+          ratio(
+            abs(ref("credits", "Credits")),
+            ref("gross", "Gross spend"),
+            "percent",
+          ),
+        ),
       },
     ],
-  },
-  {
+  }),
+  starter({
     id: "money-daily-pace-28d",
     title: "28-day daily spending pace",
     description:
       "Trailing 28-day rolling mean of daily net spending with current-day requirement.",
     domain: "finance",
     featured: true,
-    availability: "available",
     defaultDays: 180,
     granularity: "day",
-    layout: "overlay",
-    compare: "none",
-    requiresHealthAccess: false,
-    series: [{ seriesKey: "net", metric: "expense.spending_net" }],
+    series: [["net", "expense.spending_net"]],
     formulas: [
       {
         id: "daily-pace-28d",
         label: "28-day daily pace",
         shortLabel: "28d pace",
         description: "Trailing 28-day average daily net spend.",
-        expression: {
-          nodes: [
-            { op: "ref", requestId: "net", label: "Net spend" },
-            {
-              op: "rolling_mean",
-              input: 0,
-              window: 28,
-              requireCurrent: true,
-              minCoverage: 0.5,
-            },
-          ],
-          root: 1,
-        },
+        expression: formula(rollingMean(ref("net", "Net spend"), 28)),
       },
     ],
-  },
-  {
+  }),
+  starter({
     id: "money-avg-expense-size",
     title: "Average spend per expense",
     description:
       "Net spending divided by distinct expense count (ratio of sums).",
     domain: "finance",
-    featured: false,
-    availability: "available",
-    defaultDays: 365,
-    granularity: "month",
-    layout: "overlay",
-    compare: "none",
-    requiresHealthAccess: false,
     series: [
-      { seriesKey: "net", metric: "expense.spending_net" },
-      { seriesKey: "count", metric: "expense.spending_count" },
+      ["net", "expense.spending_net"],
+      ["count", "expense.spending_count"],
     ],
     formulas: [
       {
         id: "avg-expense-size",
         label: "Average spend per expense",
         shortLabel: "Spend / expense",
-        expression: {
-          nodes: [
-            { op: "ref", requestId: "net", label: "Net spend" },
-            { op: "ref", requestId: "count", label: "Expenses" },
-            {
-              op: "ratio",
-              numerator: 0,
-              denominator: 1,
-              mode: "ratio_of_sums",
-              scale: "unit",
-            },
-          ],
-          root: 2,
-        },
+        expression: formula(
+          ratio(ref("net", "Net spend"), ref("count", "Expenses"), "unit"),
+        ),
       },
     ],
-  },
-  {
+  }),
+  starter({
     id: "money-net-by-category",
     title: "Net spending by category",
     description: "Monthly top categories with Other and unresolved gaps.",
     domain: "finance",
     featured: true,
-    availability: "available",
-    defaultDays: 365,
-    granularity: "month",
     layout: "breakdown",
-    compare: "none",
-    requiresHealthAccess: false,
-    series: [
-      {
-        seriesKey: "net",
-        metric: "expense.spending_net",
-        groupBy: "spendingCategory",
-        topN: 7,
-      },
-    ],
-    formulas: [],
-  },
-  {
+    series: [["net", "expense.spending_net", "spendingCategory", 7]],
+  }),
+  starter({
     id: "money-top-vendors",
     title: "Top vendors",
     description: "Net spending grouped by top vendors over time.",
     domain: "finance",
-    featured: false,
-    availability: "available",
     defaultDays: 180,
-    granularity: "month",
     layout: "breakdown",
-    compare: "none",
-    requiresHealthAccess: false,
-    series: [
-      {
-        seriesKey: "net",
-        metric: "expense.spending_net",
-        groupBy: "vendor",
-        topN: 8,
-      },
-    ],
-    formulas: [],
-  },
-  {
+    series: [["net", "expense.spending_net", "vendor", 8]],
+  }),
+  starter({
     id: "money-ytd-vs-prior",
     title: "Cumulative spend vs prior year",
     description:
       "Running net spending compared against the prior elapsed year.",
     domain: "finance",
-    featured: false,
-    availability: "available",
-    defaultDays: 365,
-    granularity: "month",
-    layout: "overlay",
     compare: "prior_year",
-    requiresHealthAccess: false,
-    series: [{ seriesKey: "cum", metric: "expense.spending_cumulative" }],
-    formulas: [],
-  },
-  {
+    series: [["cum", "expense.spending_cumulative"]],
+  }),
+  starter({
     id: "money-project-share",
     title: "Project share of spend",
     description: "Net spending broken down by household project.",
     domain: "finance",
-    featured: false,
-    availability: "available",
-    defaultDays: 365,
-    granularity: "month",
     layout: "breakdown",
-    compare: "none",
-    requiresHealthAccess: false,
-    series: [
-      {
-        seriesKey: "net",
-        metric: "expense.spending_net",
-        groupBy: "project",
-        topN: 7,
-      },
-    ],
-    formulas: [],
-  },
-  {
+    series: [["net", "expense.spending_net", "project", 7]],
+  }),
+  starter({
     id: "money-category-change",
     title: "Category contribution to change",
     description:
       "Monthly net spending by root category compared against the prior period.",
     domain: "finance",
-    featured: false,
-    availability: "available",
     defaultDays: 180,
-    granularity: "month",
     layout: "breakdown",
     compare: "previous_period",
-    requiresHealthAccess: false,
-    series: [
-      {
-        seriesKey: "net",
-        metric: "expense.spending_net",
-        groupBy: "spendingCategory",
-        topN: 7,
-      },
-    ],
-    formulas: [],
-  },
-  {
+    series: [["net", "expense.spending_net", "spendingCategory", 7]],
+  }),
+  starter({
     id: "money-regular-vs-irregular",
     title: "Regular vs irregular spending",
     description:
       "Split net spending between recurring baseline obligations and irregular outlays.",
     domain: "finance",
-    featured: false,
     availability: "needs_base_measure",
     unavailableReason:
       "Regular vs irregular classification is computed in the Cash Flow forecast model and is not a PlotGroupBy dimension on expense.spending_net.",
     nextAction:
       "Expose a recurring/irregular grouping dimension or paired base measures in the expense plot source.",
-    defaultDays: 365,
-    granularity: "month",
     layout: "breakdown",
-    compare: "none",
-    requiresHealthAccess: false,
-    series: [{ seriesKey: "net", metric: "expense.spending_net" }],
-    formulas: [],
-  },
+    series: [["net", "expense.spending_net"]],
+  }),
 
   // ── Health ────────────────────────────────────────────────────────────────
-  {
+  starter({
     id: "health-weight-7d-change",
     title: "7-day weight change",
     description: "Seven-day absolute delta in modeled trend weight (lb).",
     domain: "health",
     featured: true,
-    availability: "available",
     defaultDays: 90,
-    granularity: "day",
-    layout: "overlay",
-    compare: "none",
-    requiresHealthAccess: true,
-    series: [{ seriesKey: "trend", metric: "coaching.trend_weight" }],
+    series: [["trend", "coaching.trend_weight"]],
     formulas: [
       {
         id: "weight-7d-change",
         label: "7-day weight change",
         shortLabel: "7d Δ wt",
-        expression: {
-          nodes: [
-            { op: "ref", requestId: "trend", label: "Trend weight" },
-            { op: "change", input: 0, offset: 7, mode: "absolute" },
-          ],
-          root: 1,
-        },
+        expression: formula(change(ref("trend", "Trend weight"), 7)),
       },
     ],
-  },
-  {
+  }),
+  starter({
     id: "health-scale-vs-modeled",
     title: "Scale vs modeled weight delta",
     description:
       "Daily difference between measured scale weight and trend weight.",
     domain: "health",
     featured: true,
-    availability: "available",
-    defaultDays: 60,
-    granularity: "day",
-    layout: "overlay",
-    compare: "none",
-    requiresHealthAccess: true,
     series: [
-      { seriesKey: "scale", metric: "coaching.scale_weight" },
-      { seriesKey: "trend", metric: "coaching.trend_weight" },
+      ["scale", "coaching.scale_weight"],
+      ["trend", "coaching.trend_weight"],
     ],
     formulas: [
       {
         id: "scale-minus-trend",
         label: "Scale − modeled weight",
         shortLabel: "Scale − trend",
-        expression: {
-          nodes: [
-            { op: "ref", requestId: "scale", label: "Scale weight" },
-            { op: "ref", requestId: "trend", label: "Trend weight" },
-            { op: "sub", left: 0, right: 1 },
-          ],
-          root: 2,
-        },
+        expression: formula(
+          sub(ref("scale", "Scale weight"), ref("trend", "Trend weight")),
+        ),
       },
     ],
-  },
-  {
+  }),
+  starter({
     id: "health-rem-share",
     title: "REM ÷ total asleep",
     description:
       "Share of total asleep hours spent in REM sleep (ratio of sums).",
     domain: "health",
     featured: true,
-    availability: "available",
-    defaultDays: 60,
-    granularity: "day",
-    layout: "overlay",
-    compare: "none",
-    requiresHealthAccess: true,
     series: [
-      {
-        seriesKey: "stages",
-        metric: "health.sleep_stages",
-        groupBy: "sleepStage",
-      },
-      { seriesKey: "asleep", metric: "health.sleep_duration" },
+      ["stages", "health.sleep_stages", "sleepStage"],
+      ["asleep", "health.sleep_duration"],
     ],
     formulas: [
       {
@@ -631,203 +506,125 @@ export const PLOT_FORMULA_STARTERS: readonly PlotFormulaStarter[] = [
         label: "REM share of asleep",
         shortLabel: "REM %",
         semanticTone: "sleep_rem",
-        expression: {
-          nodes: [
-            {
-              op: "ref",
-              requestId: "stages",
-              breakdownKey: "asleepREM",
-              label: "REM sleep",
-            },
-            { op: "ref", requestId: "asleep", label: "Total asleep" },
-            {
-              op: "ratio",
-              numerator: 0,
-              denominator: 1,
-              mode: "ratio_of_sums",
-              scale: "percent",
-            },
-          ],
-          root: 2,
-        },
+        expression: formula(
+          ratio(
+            ref("stages", "REM sleep", "asleepREM"),
+            ref("asleep", "Total asleep"),
+            "percent",
+          ),
+        ),
       },
     ],
-  },
-  {
+  }),
+  starter({
     id: "health-steps-vs-energy",
     title: "Steps vs active energy",
     description: "Daily movement across synchronized dual lanes.",
     domain: "health",
-    featured: false,
-    availability: "available",
-    defaultDays: 60,
-    granularity: "day",
     layout: "lanes",
-    compare: "none",
-    requiresHealthAccess: true,
     series: [
-      { seriesKey: "steps", metric: "health.steps" },
-      { seriesKey: "energy", metric: "health.active_energy" },
+      ["steps", "health.steps"],
+      ["energy", "health.active_energy"],
     ],
-    formulas: [],
-  },
-  {
+  }),
+  starter({
     id: "health-rhr-vs-hrv",
     title: "Resting heart rate vs HRV",
     description: "Daily recovery signals on synchronized lanes.",
     domain: "health",
-    featured: false,
-    availability: "available",
     defaultDays: 90,
-    granularity: "day",
     layout: "lanes",
-    compare: "none",
-    requiresHealthAccess: true,
     series: [
-      { seriesKey: "rhr", metric: "health.resting_hr" },
-      { seriesKey: "hrv", metric: "health.hrv" },
+      ["rhr", "health.resting_hr"],
+      ["hrv", "health.hrv"],
     ],
-    formulas: [],
-  },
-  {
+  }),
+  starter({
     id: "health-sleep-vs-weight",
     title: "Sleep vs morning weight",
     description:
       "Total asleep hours aligned by wake date alongside measured morning scale weight.",
     domain: "health",
-    featured: false,
-    availability: "available",
-    defaultDays: 60,
-    granularity: "day",
     layout: "lanes",
-    compare: "none",
-    requiresHealthAccess: true,
     series: [
-      { seriesKey: "sleep", metric: "health.sleep_duration" },
-      { seriesKey: "scale", metric: "coaching.scale_weight" },
+      ["sleep", "health.sleep_duration"],
+      ["scale", "coaching.scale_weight"],
     ],
-    formulas: [],
-  },
-  {
+  }),
+  starter({
     id: "health-sleep-consistency",
     title: "Sleep consistency",
     description:
       "Night-to-night variability in sleep timing and duration over rolling windows.",
     domain: "health",
-    featured: false,
     availability: "needs_base_measure",
     unavailableReason:
       "Sleep start/end clock times and rolling standard deviation are not yet exposed as base measures or formula operators.",
     nextAction:
       "Add bedtime/wake-time or sleep-consistency measures from HealthKit sleep intervals.",
-    defaultDays: 60,
-    granularity: "day",
-    layout: "overlay",
-    compare: "none",
-    requiresHealthAccess: true,
-    series: [{ seriesKey: "sleep", metric: "health.sleep_duration" }],
-    formulas: [],
-  },
+    series: [["sleep", "health.sleep_duration"]],
+  }),
 
   // ── Coaching ──────────────────────────────────────────────────────────────
-  {
+  starter({
     id: "coaching-energy-balance-7d",
     title: "7-day energy balance",
     description:
       "Trailing 7-day average of daily calorie intake minus adaptive expenditure.",
     domain: "coaching",
     featured: true,
-    availability: "available",
-    defaultDays: 60,
-    granularity: "day",
-    layout: "overlay",
-    compare: "none",
-    requiresHealthAccess: true,
     series: [
-      { seriesKey: "intake", metric: "coaching.intake" },
-      { seriesKey: "expenditure", metric: "coaching.expenditure" },
+      ["intake", "coaching.intake"],
+      ["expenditure", "coaching.expenditure"],
     ],
     formulas: [
       {
         id: "energy-balance-7d",
         label: "7-day energy balance",
         shortLabel: "7d kcal bal",
-        expression: {
-          nodes: [
-            { op: "ref", requestId: "intake", label: "Calories in" },
-            { op: "ref", requestId: "expenditure", label: "Expenditure" },
-            { op: "sub", left: 0, right: 1 },
-            {
-              op: "rolling_mean",
-              input: 2,
-              window: 7,
-              requireCurrent: true,
-              minCoverage: 0.5,
-            },
-          ],
-          root: 3,
-        },
+        expression: formula(
+          rollingMean(
+            sub(
+              ref("intake", "Calories in"),
+              ref("expenditure", "Expenditure"),
+            ),
+            7,
+          ),
+        ),
       },
     ],
-  },
-  {
+  }),
+  starter({
     id: "coaching-intake-vs-expenditure",
     title: "Intake vs expenditure",
     description: "Daily logged calories overlaid against adaptive expenditure.",
     domain: "coaching",
     featured: true,
-    availability: "available",
-    defaultDays: 60,
-    granularity: "day",
-    layout: "overlay",
-    compare: "none",
-    requiresHealthAccess: true,
     series: [
-      { seriesKey: "expenditure", metric: "coaching.expenditure" },
-      { seriesKey: "intake", metric: "coaching.intake" },
+      ["expenditure", "coaching.expenditure"],
+      ["intake", "coaching.intake"],
     ],
-    formulas: [],
-  },
-  {
+  }),
+  starter({
     id: "coaching-protein-rolling-7d",
     title: "7-day protein average",
     description: "Trailing 7-day average daily logged protein (grams).",
     domain: "coaching",
-    featured: false,
-    availability: "available",
-    defaultDays: 60,
-    granularity: "day",
-    layout: "overlay",
-    compare: "none",
-    requiresHealthAccess: true,
-    series: [{ seriesKey: "protein", metric: "coaching.protein" }],
+    series: [["protein", "coaching.protein"]],
     formulas: [
       {
         id: "protein-7d",
         label: "7-day protein average",
         shortLabel: "7d protein",
-        expression: {
-          nodes: [
-            { op: "ref", requestId: "protein", label: "Protein" },
-            {
-              op: "rolling_mean",
-              input: 0,
-              window: 7,
-              requireCurrent: true,
-              minCoverage: 0.5,
-            },
-          ],
-          root: 1,
-        },
+        expression: formula(rollingMean(ref("protein", "Protein"), 7)),
       },
     ],
-  },
-  {
+  }),
+  starter({
     id: "coaching-logged-day-coverage",
     title: "Logged-day coverage",
     description: "Share of days with complete or fasting food logs.",
     domain: "coaching",
-    featured: false,
     availability: "needs_base_measure",
     unavailableReason:
       "Requires a dedicated logged-day count measure from the coaching provider.",
@@ -835,19 +632,14 @@ export const PLOT_FORMULA_STARTERS: readonly PlotFormulaStarter[] = [
       "Add coaching.logged_days base measure before enabling this starter.",
     defaultDays: 90,
     granularity: "week",
-    layout: "overlay",
-    compare: "none",
-    requiresHealthAccess: true,
-    series: [{ seriesKey: "intake", metric: "coaching.intake" }],
-    formulas: [],
-  },
-  {
+    series: [["intake", "coaching.intake"]],
+  }),
+  starter({
     id: "coaching-weekday-vs-weekend",
     title: "Weekday vs weekend intake",
     description:
       "Compare logged daily calorie intake on weekdays against weekends.",
     domain: "coaching",
-    featured: false,
     availability: "needs_base_measure",
     unavailableReason:
       "coaching.intake does not support a day-of-week or weekday/weekend grouping dimension.",
@@ -855,88 +647,56 @@ export const PLOT_FORMULA_STARTERS: readonly PlotFormulaStarter[] = [
       "Add weekday/weekend grouping or separate weekday and weekend intake measures to the coaching plot source.",
     defaultDays: 90,
     granularity: "week",
-    layout: "overlay",
-    compare: "none",
-    requiresHealthAccess: true,
-    series: [{ seriesKey: "intake", metric: "coaching.intake" }],
-    formulas: [],
-  },
+    series: [["intake", "coaching.intake"]],
+  }),
 
   // ── Home (Kitchen / Household / Garden) ───────────────────────────────────
-  {
+  starter({
     id: "home-tasks-vs-prior",
     title: "Task completions vs prior period",
     description:
       "Weekly completed household tasks compared to the prior period.",
     domain: "household",
     featured: true,
-    availability: "available",
     defaultDays: 180,
     granularity: "week",
-    layout: "overlay",
     compare: "previous_period",
-    requiresHealthAccess: false,
-    series: [{ seriesKey: "tasks", metric: "task.completed" }],
-    formulas: [],
-  },
-  {
+    series: [["tasks", "task.completed"]],
+  }),
+  starter({
     id: "home-shipments-vs-spending",
     title: "Shipment count vs spending",
     description: "Monthly incoming deliveries alongside net spending.",
     domain: "household",
-    featured: false,
-    availability: "available",
-    defaultDays: 365,
-    granularity: "month",
     layout: "lanes",
-    compare: "none",
-    requiresHealthAccess: false,
     series: [
-      { seriesKey: "shipments", metric: "shipment.count" },
-      { seriesKey: "spend", metric: "expense.spending_net" },
+      ["shipments", "shipment.count"],
+      ["spend", "expense.spending_net"],
     ],
-    formulas: [],
-  },
-  {
+  }),
+  starter({
     id: "home-meals-rolling-4w",
     title: "4-week meal cadence",
     description: "Trailing 4-week rolling average of recorded meals.",
     domain: "kitchen",
     featured: true,
-    availability: "available",
     defaultDays: 180,
     granularity: "week",
-    layout: "overlay",
-    compare: "none",
-    requiresHealthAccess: false,
-    series: [{ seriesKey: "meals", metric: "meal.count" }],
+    series: [["meals", "meal.count"]],
     formulas: [
       {
         id: "meals-4w-avg",
         label: "4-week meal average",
         shortLabel: "4w meals",
-        expression: {
-          nodes: [
-            { op: "ref", requestId: "meals", label: "Meals" },
-            {
-              op: "rolling_mean",
-              input: 0,
-              window: 4,
-              requireCurrent: true,
-              minCoverage: 0.5,
-            },
-          ],
-          root: 1,
-        },
+        expression: formula(rollingMean(ref("meals", "Meals"), 4)),
       },
     ],
-  },
-  {
+  }),
+  starter({
     id: "home-planned-vs-logged-meals",
     title: "Planned vs logged meals",
     description: "Compare planned meal slots against actually logged meals.",
     domain: "kitchen",
-    featured: false,
     availability: "blocked_evidence",
     unavailableReason:
       "Current meal.count measure does not separate planned slots from logged eating events.",
@@ -944,125 +704,74 @@ export const PLOT_FORMULA_STARTERS: readonly PlotFormulaStarter[] = [
       "Expose meal status breakdown or separate planned/logged measures first.",
     defaultDays: 90,
     granularity: "week",
-    layout: "overlay",
-    compare: "none",
-    requiresHealthAccess: false,
-    series: [{ seriesKey: "meals", metric: "meal.count" }],
-    formulas: [],
-  },
-  {
+    series: [["meals", "meal.count"]],
+  }),
+  starter({
     id: "home-garden-cadence",
     title: "Garden log cadence",
     description: "Monthly garden entries and harvest logs.",
     domain: "garden",
     featured: true,
-    availability: "available",
-    defaultDays: 365,
-    granularity: "month",
-    layout: "overlay",
-    compare: "none",
-    requiresHealthAccess: false,
-    series: [{ seriesKey: "entries", metric: "gardenEntry.count" }],
-    formulas: [],
-  },
-  {
+    series: [["entries", "gardenEntry.count"]],
+  }),
+  starter({
     id: "home-harvest-activity",
     title: "Harvest activity",
     description: "Garden harvest entries tracked over the growing season.",
     domain: "garden",
-    featured: false,
     availability: "needs_base_measure",
     unavailableReason:
       "gardenEntry.count aggregates all observations without exposing a harvest-only filter or entry-kind dimension.",
     nextAction:
       "Declare an entry-kind dimension/filter on gardenEntry.count or add a gardenEntry.harvests measure.",
-    defaultDays: 365,
-    granularity: "month",
-    layout: "overlay",
-    compare: "none",
-    requiresHealthAccess: false,
-    series: [{ seriesKey: "entries", metric: "gardenEntry.count" }],
-    formulas: [],
-  },
+    series: [["entries", "gardenEntry.count"]],
+  }),
 
   // ── System ────────────────────────────────────────────────────────────────
-  {
+  starter({
     id: "system-ai-cost-by-feature",
     title: "AI cost by feature",
     description: "Daily charged AI spend stacked by feature.",
     domain: "system",
     featured: true,
-    availability: "available",
-    defaultDays: 30,
-    granularity: "day",
     layout: "breakdown",
-    compare: "none",
-    requiresHealthAccess: false,
-    series: [
-      {
-        seriesKey: "cost",
-        metric: "ai.charged_cost",
-        groupBy: "aiFeature",
-        topN: 7,
-      },
-    ],
-    formulas: [],
-  },
-  {
+    series: [["cost", "ai.charged_cost", "aiFeature", 7]],
+  }),
+  starter({
     id: "system-ai-cost-per-call",
     title: "AI cost per call",
     description:
       "Charged AI USD divided by AI call count over matching populations (ratio of sums).",
     domain: "system",
     featured: true,
-    availability: "available",
-    defaultDays: 30,
-    granularity: "day",
-    layout: "overlay",
-    compare: "none",
-    requiresHealthAccess: false,
     series: [
-      { seriesKey: "cost", metric: "ai.charged_cost" },
-      { seriesKey: "calls", metric: "ai.calls_count" },
+      ["cost", "ai.charged_cost"],
+      ["calls", "ai.calls_count"],
     ],
     formulas: [
       {
         id: "ai-cost-per-call",
         label: "AI cost per call",
         shortLabel: "$ / call",
-        expression: {
-          nodes: [
-            { op: "ref", requestId: "cost", label: "AI charged cost" },
-            { op: "ref", requestId: "calls", label: "AI calls" },
-            {
-              op: "ratio",
-              numerator: 0,
-              denominator: 1,
-              mode: "ratio_of_sums",
-              scale: "unit",
-            },
-          ],
-          root: 2,
-        },
+        expression: formula(
+          ratio(
+            ref("cost", "AI charged cost"),
+            ref("calls", "AI calls"),
+            "unit",
+          ),
+        ),
       },
     ],
-  },
-  {
+  }),
+  starter({
     id: "system-ai-discount-rate",
     title: "AI effective discount vs list",
     description:
       "Percentage savings of charged AI cost relative to standard list price.",
     domain: "system",
-    featured: false,
-    availability: "available",
-    defaultDays: 30,
-    granularity: "day",
-    layout: "overlay",
-    compare: "none",
-    requiresHealthAccess: false,
     series: [
-      { seriesKey: "standard", metric: "ai.standard_cost" },
-      { seriesKey: "charged", metric: "ai.charged_cost" },
+      ["standard", "ai.standard_cost"],
+      ["charged", "ai.charged_cost"],
     ],
     formulas: [
       {
@@ -1070,89 +779,57 @@ export const PLOT_FORMULA_STARTERS: readonly PlotFormulaStarter[] = [
         label: "AI discount vs list",
         shortLabel: "Discount %",
         semanticTone: "positive",
-        expression: {
-          nodes: [
-            { op: "ref", requestId: "standard", label: "AI list cost" },
-            { op: "ref", requestId: "charged", label: "AI charged cost" },
-            { op: "sub", left: 0, right: 1 },
-            {
-              op: "ratio",
-              numerator: 2,
-              denominator: 0,
-              mode: "ratio_of_sums",
-              scale: "percent",
-            },
-          ],
-          root: 3,
-        },
+        expression: formula(
+          ratio(
+            sub(
+              ref("standard", "AI list cost"),
+              ref("charged", "AI charged cost"),
+            ),
+            ref("standard", "AI list cost"),
+            "percent",
+          ),
+        ),
       },
     ],
-  },
-  {
+  }),
+  starter({
     id: "system-run-activity",
     title: "Run activity by status",
     description:
       "Daily background runs broken down by status compared against the prior period.",
     domain: "system",
-    featured: false,
-    availability: "available",
-    defaultDays: 30,
-    granularity: "day",
     layout: "breakdown",
     compare: "previous_period",
-    requiresHealthAccess: false,
-    series: [
-      {
-        seriesKey: "runs",
-        metric: "run.count",
-        groupBy: "status",
-        topN: 6,
-      },
-    ],
-    formulas: [],
-  },
-  {
+    series: [["runs", "run.count", "status", 6]],
+  }),
+  starter({
     id: "system-run-error-share",
     title: "Run error share",
     description: "Share of background runs ending in error.",
     domain: "system",
-    featured: false,
     availability: "needs_base_measure",
     unavailableReason:
       "Requires explicit failed-run vs total-run slice alignment on run.count.",
     nextAction:
       "Wire run outcome breakdown slice refs once run.count emits explicit outcome keys.",
-    defaultDays: 30,
-    granularity: "day",
-    layout: "overlay",
-    compare: "none",
-    requiresHealthAccess: false,
-    series: [{ seriesKey: "runs", metric: "run.count", groupBy: "status" }],
-    formulas: [],
-  },
-  {
+    series: [["runs", "run.count", "status"]],
+  }),
+  starter({
     id: "system-ai-cost-per-completed-run",
     title: "AI cost per completed run",
     description:
       "Charged AI spend per completed background run where populations match.",
     domain: "system",
-    featured: false,
     availability: "blocked_evidence",
     unavailableReason:
       "ai.charged_cost includes interactive non-run calls while run.count includes runs without AI calls; populations do not match.",
     nextAction:
       "Add run-attributed AI cost and AI-enabled completed run base measures; use AI cost per call in the meantime.",
-    defaultDays: 30,
-    granularity: "day",
-    layout: "overlay",
-    compare: "none",
-    requiresHealthAccess: false,
     series: [
-      { seriesKey: "cost", metric: "ai.charged_cost" },
-      { seriesKey: "runs", metric: "run.count" },
+      ["cost", "ai.charged_cost"],
+      ["runs", "run.count"],
     ],
-    formulas: [],
-  },
+  }),
 ];
 
 /** Runnable starters only (master spec: ship only valid recipes). */
