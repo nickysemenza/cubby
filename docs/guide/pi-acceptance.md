@@ -2089,11 +2089,12 @@ with one attempt per call.
 25 December 2026 · Baseline `a20cf079af`. Some receipts print an app's name on the
 line above the plan that was bought. Pi gave both lines as the title, the second
 reader gave the plan, and every such fill was refused. For a mail with one item,
-Pi's title now stands when it is whole lines right above the price and the other
-reading only left out the first of them. Every other fact must still agree.
-Integration tests check the lines, a reading of anything else, and two items. Pi
-can also join a heading that stands right above the item. Live proof is a repair
-Run that fills such a receipt.
+Pi's title now stands when it is whole lines right above the price, the other
+reading is the last of them, and the mail prints that line's words only once. Every
+other fact must still agree. Integration tests check the lines, a recommendation
+before or after the item, a repeated title, and two items. Pi can also join a
+heading that stands right above the item. Live proof is a repair Run that fills
+such a receipt.
 
 ### A refused prepare format spends no attempt · J1
 

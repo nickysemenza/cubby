@@ -1078,21 +1078,21 @@ const sameBlock = (
 
 /**
  * Whether the claim is whole lines right above a mail's one item's price, and
- * the other reading left out the first of them, such as an app above its plan.
+ * the other reading gives only the last of them, such as a plan without its app.
+ * The mail must print that line's words once: a second place can be another item.
  */
 const addsLinesAbove = (
   lines: readonly string[],
   { title, amount }: BrowserExtractedOrder["lines"][number],
   read: string,
 ) =>
-  blocksAbove(lines, amount).some(({ block }) =>
-    block.some((_, end) => {
-      const own = block.slice(0, end + 1);
-      return (
-        own.join(" ") === tokens(title) &&
-        own.some((_line, at) => own.slice(at).join(" ") === read)
-      );
-    }),
+  // Two spaces, so that a title right after itself counts twice.
+  ` ${tokens(lines.join(" ")).replaceAll(" ", "  ")} `.split(
+    ` ${read.replaceAll(" ", "  ")} `,
+  ).length === 2 &&
+  blocksAbove(lines, amount).some(
+    ({ block }) =>
+      block.slice(0, block.indexOf(read) + 1).join(" ") === tokens(title),
   );
 
 /**
