@@ -18,7 +18,7 @@ import { formatCount } from "~/lib/number-format";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { ProgressMeter, countedProgress } from "~/ui/primitives/progress-meter";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Panel } from "~/ui/surfaces/panel";
@@ -110,13 +110,7 @@ export function MaintenanceRunCard({
 
   let body: ReactNode;
   if (status.isError) {
-    body = (
-      <ErrorDisplay
-        error={status.error}
-        title="maintenance status"
-        onRetry={() => void status.refetch()}
-      />
-    );
+    body = <QueryError query={status} title="maintenance status" />;
   } else if (!data) {
     body = <Description size="xs">Checking…</Description>;
   } else {

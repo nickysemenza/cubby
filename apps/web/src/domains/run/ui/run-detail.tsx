@@ -21,7 +21,7 @@ import { RecordList } from "~/ui/domain/record-list";
 import { Picker } from "~/ui/forms/picker";
 import { StackIcon } from "~/ui/icons/stack.gen";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
@@ -385,13 +385,7 @@ export function RunDiagnostics({ record }: { record: RunOut }) {
   );
   if (runQuery.isPending) return <Skeleton className="h-24 w-full" />;
   if (runQuery.isError)
-    return (
-      <ErrorDisplay
-        error={runQuery.error}
-        title="this Run's health"
-        onRetry={() => void runQuery.refetch()}
-      />
-    );
+    return <QueryError query={runQuery} title="this Run's health" />;
   const run = runQuery.data;
   const overview =
     stepRun && steps.data

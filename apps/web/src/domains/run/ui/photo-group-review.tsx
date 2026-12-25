@@ -90,7 +90,7 @@ import {
 } from "~/ui/primitives/dropdown-menu";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { showErrorToast } from "~/ui/primitives/error-details";
-import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { InlineTextDiff } from "~/ui/primitives/inline-text-diff";
 import { Input } from "~/ui/primitives/input";
 import { Kbd } from "~/ui/primitives/kbd";
@@ -1095,11 +1095,7 @@ function ExistingProductChanges({
         green; removed text is red and struck through.
       </Description>
       {current.isError ? (
-        <InlineLoadFailure
-          title="the current Product"
-          error={current.error}
-          onRetry={() => void current.refetch()}
-        />
+        <QueryError query={current} title="the current Product" />
       ) : null}
       {product ? (
         <Stack gap="sm">
@@ -1861,11 +1857,7 @@ function ProductPanel({
             identifiers={productIdentifiers}
           />
           {currentProduct.isError ? (
-            <InlineLoadFailure
-              title="the current Product"
-              error={currentProduct.error}
-              onRetry={() => void currentProduct.refetch()}
-            />
+            <QueryError query={currentProduct} title="the current Product" />
           ) : null}
           {product.existing ? (
             currentProduct.data ? (
@@ -3303,13 +3295,7 @@ export function PhotoGroupReview({
   if (query.isLoading && !query.data)
     return <LoadingLine label="Loading proposed groups…" />;
   if (query.isError && !query.data)
-    return (
-      <InlineLoadFailure
-        title="proposed groups"
-        error={query.error}
-        onRetry={() => void query.refetch()}
-      />
-    );
+    return <QueryError query={query} title="proposed groups" />;
   if (!query.data) return null;
 
   const { review, images } = query.data;

@@ -49,7 +49,7 @@ import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -208,12 +208,7 @@ function ProjectMatrixSliceExpenses({
         </Link>
       </div>
 
-      {query.isError && (
-        <ErrorDisplay
-          error={query.error}
-          onRetry={() => void query.refetch()}
-        />
-      )}
+      {query.isError && <QueryError query={query} />}
       {query.isPending && <Description>Loading expenses…</Description>}
       {rows && (
         <StaticTable

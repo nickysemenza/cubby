@@ -27,7 +27,7 @@ import { RefreshIcon } from "~/ui/icons/refresh.gen";
 import { SuccessIcon } from "~/ui/icons/success.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
@@ -838,11 +838,7 @@ export function IntegrityScorecard({
       }
     >
       {reportQuery.isError ? (
-        <ErrorDisplay
-          title="integrity scorecard"
-          error={reportQuery.error}
-          onRetry={() => void reportQuery.refetch()}
-        />
+        <QueryError query={reportQuery} title="integrity scorecard" />
       ) : reportQuery.isLoading || !report ? (
         <Stack gap="xs" aria-busy="true" aria-label="Loading integrity counts">
           <Skeleton className="h-14 w-full" />

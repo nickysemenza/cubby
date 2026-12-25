@@ -11,7 +11,7 @@ import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { useEntityPreview } from "~/entity/hooks/use-entity-preview";
 import { product as productOperations } from "~/integrations/tanstack-query/generated/domains/product.gen";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
 import { FloatingInspectorLayout } from "~/ui/surfaces/floating-inspector";
@@ -104,13 +104,7 @@ export function CategoryCatalogView({
   }
 
   if (catalogQuery.isError) {
-    return (
-      <ErrorDisplay
-        title="catalog"
-        error={catalogQuery.error}
-        onRetry={() => void catalogQuery.refetch()}
-      />
-    );
+    return <QueryError query={catalogQuery} title="catalog" />;
   }
 
   if (catalogQuery.data.productCount > 0) {
@@ -152,13 +146,7 @@ export function CategoryCatalogView({
   }
 
   if (canHaveSubcategories && homeQuery.isError) {
-    return (
-      <ErrorDisplay
-        title="subcategories"
-        error={homeQuery.error}
-        onRetry={() => void homeQuery.refetch()}
-      />
-    );
+    return <QueryError query={homeQuery} title="subcategories" />;
   }
 
   if (subcategories.length > 0) {

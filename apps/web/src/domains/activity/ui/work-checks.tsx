@@ -17,7 +17,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { formatCount } from "~/lib/number-format";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
 type CheckGroup = WorkCauseQueueOutput["causes"][number];
@@ -80,13 +80,7 @@ function CheckGroups() {
   const { hasNextPage, isError } = summary;
   const [selected, setSelected] = useState<string>();
   if (summary.isError && !summary.data)
-    return (
-      <ErrorDisplay
-        error={summary.error}
-        title="Record checks unavailable"
-        onRetry={() => void summary.refetch()}
-      />
-    );
+    return <QueryError query={summary} title="Record checks unavailable" />;
   if (!summary.data) return <output>Checking records…</output>;
   const groups = summary.data.pages
     .flatMap((page) => page.causes)
@@ -146,13 +140,7 @@ export function RecentShipmentChecks() {
     "shipment-product-photo",
   ]);
   if (summary.isError)
-    return (
-      <ErrorDisplay
-        error={summary.error}
-        title="Shipment checks unavailable"
-        onRetry={() => void summary.refetch()}
-      />
-    );
+    return <QueryError query={summary} title="Shipment checks unavailable" />;
   const groups = summary.data?.pages
     .flatMap((page) => page.causes)
     .filter((group) => group.count !== 0);

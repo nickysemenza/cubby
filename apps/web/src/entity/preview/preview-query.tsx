@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect } from "react";
 
 import { QueryRefreshStatus } from "~/ui/primitives/background-refresh-status";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 
 import { PreviewDeleted, PreviewLoading } from "./manifest-card";
 
@@ -31,13 +31,7 @@ export function PreviewQuery<T>({
 
   if (query.isLoading) return <PreviewLoading />;
   if (query.isError && !query.data) {
-    return (
-      <ErrorDisplay
-        error={query.error}
-        title={label}
-        onRetry={() => void query.refetch()}
-      />
-    );
+    return <QueryError query={query} title={label} />;
   }
   if (!query.data) return <PreviewDeleted label={label} />;
   return (

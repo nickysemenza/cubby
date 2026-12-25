@@ -5,7 +5,7 @@ import { Link } from "@tanstack/react-router";
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
 import { formatCurrency } from "~/lib/number-format";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Section } from "~/ui/surfaces/section";
 
 /** Remainders are disjoint allocation buckets, never synthetic category nodes. */
@@ -37,12 +37,7 @@ export function CategorySpendingRemainders({
       caption="All history, including planned. This household-wide coverage is unchanged by the category display filters."
     >
       {query.isPending && <Description>Loading spending coverage…</Description>}
-      {query.error && (
-        <ErrorDisplay
-          error={query.error}
-          onRetry={() => void query.refetch()}
-        />
-      )}
+      {query.error && <QueryError query={query} />}
       {query.data?.status === "too_large" && (
         <Description>
           Coverage exceeds the report limit. Open the Ledger to narrow the

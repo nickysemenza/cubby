@@ -22,7 +22,7 @@ import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
 import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
 import { Facts } from "~/ui/domain/facts";
 import { Badge } from "~/ui/primitives/badge";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Panel } from "~/ui/surfaces/panel";
 import { Section } from "~/ui/surfaces/section";
@@ -633,11 +633,7 @@ export function DbMetrics({
             <Skeleton className="h-5.5 w-2/3" />
           </Stack>
         ) : metrics.isError && !currentSnapshot ? (
-          <ErrorDisplay
-            title="database metrics"
-            error={metrics.error}
-            onRetry={() => void metrics.refetch()}
-          />
+          <QueryError query={metrics} title="database metrics" />
         ) : !currentSnapshot ? (
           <Stack gap="xs">
             <p className="text-sm text-muted-foreground">
@@ -649,11 +645,7 @@ export function DbMetrics({
           <Stack gap="xs">
             {refreshDegraded ? (
               metrics.isError ? (
-                <ErrorDisplay
-                  title="database metrics refresh"
-                  error={metrics.error}
-                  onRetry={() => void metrics.refetch()}
-                />
+                <QueryError query={metrics} title="database metrics refresh" />
               ) : (
                 <p className="text-xs text-warning-ink">
                   Analytics Engine is currently unavailable — showing last good

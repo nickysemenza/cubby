@@ -60,8 +60,8 @@ import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import {
   ActionFailureNotice,
-  InlineLoadFailure,
   LoadFailureView,
+  QueryError,
 } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { StatusText } from "~/ui/primitives/status-text";
@@ -605,11 +605,7 @@ function TerminalAgentSurface({ run }: { run: RunDetail }) {
         <LoadingLine label="Loading agent history…" />
       ) : null}
       {history.isError ? (
-        <InlineLoadFailure
-          title="the agent history"
-          error={history.error}
-          onRetry={() => void history.refetch()}
-        />
+        <QueryError query={history} title="the agent history" />
       ) : null}
       {history.data ? (
         <>

@@ -22,7 +22,7 @@ import {
   SegmentedScoreBar,
 } from "~/ui/machinery/score-contribution";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 
 import { CodeLink } from "./shared";
 
@@ -108,11 +108,7 @@ export function QualityComparison({
         and exceptions. Diagnostics appear outside the score.
       </p>
       {result.isError ? (
-        <ErrorDisplay
-          title="quality comparison"
-          error={result.error}
-          onRetry={() => void result.refetch()}
-        />
+        <QueryError query={result} title="quality comparison" />
       ) : !result.data ? (
         <output>Loading checks…</output>
       ) : (

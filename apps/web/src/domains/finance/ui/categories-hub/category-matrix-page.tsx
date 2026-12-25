@@ -26,7 +26,7 @@ import { Picker } from "~/ui/forms/picker";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -476,12 +476,7 @@ function CategoryMatrixWorkspace() {
         </Description>
       </div>
 
-      {workspace.error && (
-        <ErrorDisplay
-          error={workspace.error}
-          onRetry={() => void workspace.refetch()}
-        />
-      )}
+      {workspace.error && <QueryError query={workspace} />}
 
       {workspace.matrixTooLarge && (
         <Description>

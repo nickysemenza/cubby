@@ -9,7 +9,7 @@ import { RecordList } from "~/ui/domain/record-list";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -46,13 +46,7 @@ export function RelatednessRail({ entity, id }: RelatednessInput) {
     <Stack gap="sm">
       {query.isPending ? <Skeleton className="h-12 w-full" /> : null}
       {query.error ? (
-        <ErrorDisplay
-          error={query.error}
-          title="related records"
-          onRetry={() => {
-            void query.refetch();
-          }}
-        />
+        <QueryError query={query} title="related records" />
       ) : null}
       {refresh.error ? (
         <ErrorDisplay live="alert" error={refresh.error} />

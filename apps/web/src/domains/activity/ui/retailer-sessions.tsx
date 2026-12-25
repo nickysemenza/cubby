@@ -8,7 +8,7 @@ import { work } from "~/integrations/tanstack-query/generated/domains/work.gen";
 import { formatInstant, formatPlainDate } from "~/lib/date-format";
 import { formatCurrency } from "~/lib/number-format";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Panel } from "~/ui/surfaces/panel";
 
 type Session = RetailerShortlistOut["retailers"][number];
@@ -56,11 +56,7 @@ function RetailerSessionPage({ lane }: { lane: keyof typeof labels }) {
   });
   if (!read.data)
     return read.isError ? (
-      <ErrorDisplay
-        title={title}
-        error={read.error}
-        onRetry={() => void read.refetch()}
-      />
+      <QueryError query={read} title={title} />
     ) : (
       <output>Loading {title.toLowerCase()}…</output>
     );
@@ -92,11 +88,7 @@ function RetailerSessionPage({ lane }: { lane: keyof typeof labels }) {
         )}
       </p>
       {read.isError ? (
-        <ErrorDisplay
-          title={`${title} refresh`}
-          error={read.error}
-          onRetry={() => void read.refetch()}
-        />
+        <QueryError query={read} title={`${title} refresh`} />
       ) : null}
       {active ? (
         <div className="grid min-w-0 items-start gap-3 lg:grid-cols-[minmax(16rem,1fr)_2fr]">

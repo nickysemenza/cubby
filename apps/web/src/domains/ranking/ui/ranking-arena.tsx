@@ -19,7 +19,7 @@ import { UndoIcon } from "~/ui/icons/undo.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Kbd } from "~/ui/primitives/kbd";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Row } from "~/ui/surfaces/row";
@@ -225,11 +225,7 @@ export function RankingArena({
       {query.isPending ? (
         <ArenaSkeleton />
       ) : query.isError ? (
-        <InlineLoadFailure
-          title="the next matchup"
-          error={query.error}
-          onRetry={() => void query.refetch()}
-        />
+        <QueryError query={query} title="the next matchup" />
       ) : match === null ? (
         <Stack gap="sm" className="items-center">
           <EmptyState

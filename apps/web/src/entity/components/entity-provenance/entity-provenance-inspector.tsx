@@ -26,7 +26,7 @@ import {
 } from "~/ui/machinery/score-contribution";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay, InlineLoadFailure } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 
 import {
   ByLayerLens,
@@ -363,11 +363,7 @@ function InspectorBody({
   return (
     <>
       {!traceOpen && scored && explanation.isError ? (
-        <ErrorDisplay
-          title="quality checks"
-          error={explanation.error}
-          onRetry={() => void explanation.refetch()}
-        />
+        <QueryError query={explanation} title="quality checks" />
       ) : null}
       {supported && graph.isError && !merged ? (
         <div
@@ -385,10 +381,9 @@ function InspectorBody({
         </div>
       ) : null}
       {traceOpen && trace.isError ? (
-        <InlineLoadFailure
+        <QueryError
+          query={trace}
           title="this record's trace"
-          error={trace.error}
-          onRetry={() => void trace.refetch()}
           className="rounded-md border border-border bg-card px-3 py-2.5"
         />
       ) : null}

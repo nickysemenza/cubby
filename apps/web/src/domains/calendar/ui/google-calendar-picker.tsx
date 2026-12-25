@@ -29,7 +29,7 @@ import { PeopleIcon } from "~/ui/icons/people.gen";
 import { SyncIcon } from "~/ui/icons/sync.gen";
 import { Button } from "~/ui/primitives/button";
 import { showErrorToast } from "~/ui/primitives/error-details";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Switch } from "~/ui/primitives/switch";
@@ -313,13 +313,7 @@ export function GoogleCalendarPicker({
         </output>
       )}
 
-      {query.isError && (
-        <ErrorDisplay
-          error={query.error}
-          title="Google calendars"
-          onRetry={() => void query.refetch()}
-        />
-      )}
+      {query.isError && <QueryError query={query} title="Google calendars" />}
 
       {query.isSuccess && connected && allRows.length === 0 && (
         <p className="text-xs text-muted-foreground">

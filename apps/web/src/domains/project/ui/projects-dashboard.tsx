@@ -53,7 +53,7 @@ import { FieldValueMark } from "~/ui/machinery/value-mark";
 import { Badge } from "~/ui/primitives/badge";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { DashboardSectionLoading } from "~/ui/primitives/loading-skeletons";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Grid } from "~/ui/surfaces/grid";
@@ -169,10 +169,9 @@ function MainDashboard({
   return (
     <Stack>
       {dashboardQuery.isError && (
-        <ErrorDisplay
-          error={dashboardQuery.error}
+        <QueryError
+          query={dashboardQuery}
           title="the latest project dashboard"
-          onRetry={() => void dashboardQuery.refetch()}
         />
       )}
       <DashboardFilterBar

@@ -38,7 +38,7 @@ import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
@@ -188,12 +188,7 @@ function LocationCategorySliceTable({
         </Link>
       </div>
 
-      {query.isError && (
-        <ErrorDisplay
-          error={query.error}
-          onRetry={() => void query.refetch()}
-        />
-      )}
+      {query.isError && <QueryError query={query} />}
       {query.isPending && <Description>Loading stock entries…</Description>}
       {rows && (
         <StaticTable

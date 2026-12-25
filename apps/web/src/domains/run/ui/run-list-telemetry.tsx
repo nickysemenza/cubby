@@ -11,7 +11,7 @@ import { formatCount } from "~/lib/number-format";
 import { ActivityCalendarCard } from "~/ui/data-ink/activity-calendar-card";
 import { EChartSparkBars } from "~/ui/data-ink/spark-echarts";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 
 function RunsTelemetry() {
@@ -121,11 +121,7 @@ function RunsTelemetry() {
             ]}
           />
           {health.isError ? (
-            <ErrorDisplay
-              title="Run health"
-              error={health.error}
-              onRetry={() => void health.refetch()}
-            />
+            <QueryError query={health} title="Run health" />
           ) : null}
         </div>
         <div className="grid min-w-0 content-start gap-2">
@@ -137,11 +133,7 @@ function RunsTelemetry() {
             <Skeleton className="h-36 w-full" aria-label="Loading run volume" />
           ) : null}
           {volume.isError ? (
-            <ErrorDisplay
-              title="Run volume"
-              error={volume.error}
-              onRetry={() => void volume.refetch()}
-            />
+            <QueryError query={volume} title="Run volume" />
           ) : null}
           {all && buckets.length > 0 ? (
             <ActivityCalendarCard

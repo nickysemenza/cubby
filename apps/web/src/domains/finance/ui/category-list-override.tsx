@@ -26,7 +26,7 @@ import {
 } from "~/ui/data-ink/table/table-features";
 import { Badge } from "~/ui/primitives/badge";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 
 type CategoryEntity = "productCategory" | "spendingCategory";
 type CategoryFilters = {
@@ -166,12 +166,7 @@ export function defineCategoryListOverride<E extends CategoryEntity>({
               }
             />
             <Description>{description}</Description>
-            {spending.error && (
-              <ErrorDisplay
-                error={spending.error}
-                onRetry={() => void spending.refetch()}
-              />
-            )}
+            {spending.error && <QueryError query={spending} />}
             {spending.status === "too_large" && (
               <Description>
                 Spending is unavailable because the report exceeds its limit.

@@ -34,7 +34,7 @@ import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
@@ -787,11 +787,7 @@ export function ExecutionMetricsSection() {
   return (
     <Section headingAs="h2" title="Execution">
       {read.isError ? (
-        <ErrorDisplay
-          title="execution metrics"
-          error={read.error}
-          onRetry={() => void read.refetch()}
-        />
+        <QueryError query={read} title="execution metrics" />
       ) : !data || !summary ? (
         <Stack gap="xs" aria-busy="true" aria-label="Loading execution metrics">
           <Skeleton className="h-5.5 w-full" />

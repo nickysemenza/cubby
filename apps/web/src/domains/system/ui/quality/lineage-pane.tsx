@@ -9,7 +9,7 @@ import { quietHoursEnd } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -282,14 +282,7 @@ function RecipeCoverage({
       </p>
     );
   }
-  if (read.isError)
-    return (
-      <ErrorDisplay
-        title="recipe coverage"
-        error={read.error}
-        onRetry={() => void read.refetch()}
-      />
-    );
+  if (read.isError) return <QueryError query={read} title="recipe coverage" />;
   return read.data?.counts ? (
     <RecipeResolutionCoverage waterfall={read.data.counts} />
   ) : (

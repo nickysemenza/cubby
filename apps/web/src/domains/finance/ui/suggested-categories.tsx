@@ -60,7 +60,7 @@ import { Picker } from "~/ui/forms/picker";
 import { ChevronLeftIcon } from "~/ui/icons/chevron-left.gen";
 import { Button, buttonVariants } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
 import { NoneValue } from "~/ui/primitives/none-value";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Overlay } from "~/ui/surfaces/overlay";
@@ -337,11 +337,7 @@ export function SellerList({
   const [first] = query.data?.pages ?? [];
   if (!first)
     return query.isError ? (
-      <ErrorDisplay
-        error={query.error}
-        title="suggested categories"
-        onRetry={() => void query.refetch()}
-      />
+      <QueryError query={query} title="suggested categories" />
     ) : (
       <LoadingRows />
     );
@@ -1310,11 +1306,7 @@ export function SellerReview({
       <Stack gap="md">
         <SellerHeader />
         {query.isError ? (
-          <ErrorDisplay
-            error={query.error}
-            title="this seller's expenses"
-            onRetry={() => void query.refetch()}
-          />
+          <QueryError query={query} title="this seller's expenses" />
         ) : (
           <LoadingRows />
         )}

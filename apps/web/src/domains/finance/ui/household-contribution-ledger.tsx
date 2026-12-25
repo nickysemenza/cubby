@@ -38,7 +38,7 @@ import { TransferIcon } from "~/ui/icons/transfer.gen";
 import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import {
@@ -594,13 +594,7 @@ function ContributionTermEvidencePanel({
   }
 
   if (query.isError) {
-    return (
-      <ErrorDisplay
-        error={query.error}
-        title="contribution evidence"
-        onRetry={() => void query.refetch()}
-      />
-    );
+    return <QueryError query={query} title="contribution evidence" />;
   }
 
   const canLoadMore = query.data.hasMore && limit < MAX_EVIDENCE_LIMIT;

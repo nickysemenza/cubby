@@ -42,7 +42,7 @@ import { ProvenanceGlyph, provenanceKindOf } from "~/ui/machinery/value-mark";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
 import {
   Popover,
   PopoverContent,
@@ -356,14 +356,7 @@ function PropertyQualityChecks({
       surface: "detail",
     }),
   );
-  if (query.isError)
-    return (
-      <ErrorDisplay
-        title="quality checks"
-        error={query.error}
-        onRetry={() => void query.refetch()}
-      />
-    );
+  if (query.isError) return <QueryError query={query} title="quality checks" />;
   const keys = new Set(checks.map((check) => check.check));
   return (
     <Ledger>

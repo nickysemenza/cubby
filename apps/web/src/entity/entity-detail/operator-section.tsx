@@ -16,7 +16,7 @@ import { CopyIcon } from "~/ui/icons/copy.gen";
 import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { Button, buttonVariants } from "~/ui/primitives/button";
 import { EnumPill } from "~/ui/primitives/enum-pill";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import type { RecordStage } from "~/ui/primitives/record-stage";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
@@ -182,11 +182,7 @@ export function OperatorSection({
             Loading…
           </output>
         ) : query.isError ? (
-          <ErrorDisplay
-            error={query.error}
-            title="the operator inspector"
-            onRetry={() => void query.refetch()}
-          />
+          <QueryError query={query} title="the operator inspector" />
         ) : (
           <ReportBlocks
             slot={operatorSlotOf(entity)}

@@ -9,7 +9,7 @@ import type { ReactNode } from "react";
 
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Stack } from "~/ui/surfaces/stack";
 
 /**
@@ -64,13 +64,7 @@ function ImpactRow({
   if (query.isPending)
     return <Description size="xs">Checking connections…</Description>;
   if (query.isError)
-    return (
-      <ErrorDisplay
-        error={query.error}
-        title="connection impact"
-        onRetry={() => void query.refetch()}
-      />
-    );
+    return <QueryError query={query} title="connection impact" />;
   const incoming = query.data.groups.filter(
     (group) => group.direction === "incoming" && group.count > 0,
   );

@@ -25,7 +25,7 @@ import { DateDisplay } from "~/ui/data-ink/date-display";
 import { RecordDetail, RecordList, RecordRow } from "~/ui/domain/record-list";
 import { SummarySection } from "~/ui/domain/summary-blocks";
 import { Badge } from "~/ui/primitives/badge";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
 
@@ -455,15 +455,7 @@ function SummaryReport({
   if (!report.blocks.length && !query.error) return null;
   const body = (
     <>
-      {query.error ? (
-        <ErrorDisplay
-          error={query.error}
-          title={slot.title}
-          onRetry={() => {
-            void query.refetch();
-          }}
-        />
-      ) : null}
+      {query.error ? <QueryError query={query} title={slot.title} /> : null}
       {report.blocks.length ? (
         <CompactSummaryReport
           blocks={report.blocks}
@@ -504,16 +496,7 @@ function SummaryRecords({
       limit: 2,
     }),
   );
-  if (query.error)
-    return (
-      <ErrorDisplay
-        error={query.error}
-        title={slot.title}
-        onRetry={() => {
-          void query.refetch();
-        }}
-      />
-    );
+  if (query.error) return <QueryError query={query} title={slot.title} />;
   if (!query.data.totalCount) return null;
   return (
     <SummarySection title={slot.title}>

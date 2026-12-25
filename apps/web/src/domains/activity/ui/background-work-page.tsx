@@ -18,7 +18,7 @@ import {
 import { Facts } from "~/ui/domain/facts";
 import { StateBadge } from "~/ui/domain/state-badge";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
 import { Section } from "~/ui/surfaces/section";
 
 import {
@@ -156,14 +156,7 @@ function GroupItems({
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
-  if (query.isError)
-    return (
-      <ErrorDisplay
-        title="work items"
-        error={query.error}
-        onRetry={() => void query.refetch()}
-      />
-    );
+  if (query.isError) return <QueryError query={query} title="work items" />;
   if (!query.data) return <output>Reading work items…</output>;
   if (query.data.partialReason)
     return (
@@ -511,11 +504,7 @@ export function BackgroundWorkPage() {
         </Button>
       </div>
       {query.isError ? (
-        <ErrorDisplay
-          title="background work"
-          error={query.error}
-          onRetry={() => void query.refetch()}
-        />
+        <QueryError query={query} title="background work" />
       ) : null}
       {!data && query.isPending ? (
         <output>Reading background work…</output>

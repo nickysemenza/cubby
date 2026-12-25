@@ -21,7 +21,7 @@ import {
 } from "~/lib/number-format";
 import { Badge } from "~/ui/primitives/badge";
 import { PayloadBlock } from "~/ui/primitives/code-block";
-import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { ExternalLinkText } from "~/ui/primitives/external-link";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
 import { StatusText } from "~/ui/primitives/status-text";
@@ -167,13 +167,7 @@ export function ShopOrderPayload({
 
   if (query.isPending) return <StatusText>Loading Shop snapshot…</StatusText>;
   if (query.isError)
-    return (
-      <InlineLoadFailure
-        title="the order payload"
-        error={query.error}
-        onRetry={() => void query.refetch()}
-      />
-    );
+    return <QueryError query={query} title="the order payload" />;
 
   const { rawPayload, shipments, expenses, variantProducts } = query.data;
   const parsed = payloadViewSchema.safeParse(rawPayload).data;

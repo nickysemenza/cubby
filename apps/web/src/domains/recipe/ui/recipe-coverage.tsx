@@ -18,7 +18,7 @@ import { KeyNumbers, type KeyNumber } from "~/ui/domain/key-numbers";
 import { CaloriesIcon } from "~/ui/icons/calories.gen";
 import { MoneyIcon } from "~/ui/icons/money.gen";
 import { RecipeIcon } from "~/ui/icons/recipe.gen";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -77,13 +77,7 @@ export function RecipeCoverage() {
     [filled],
   );
   if (query.isError)
-    return (
-      <ErrorDisplay
-        error={query.error}
-        title="recipe coverage"
-        onRetry={() => void query.refetch()}
-      />
-    );
+    return <QueryError query={query} title="recipe coverage" />;
   const { months } = filled;
   const spark = (
     values: readonly (number | null)[],

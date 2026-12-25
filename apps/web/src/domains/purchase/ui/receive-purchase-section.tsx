@@ -10,7 +10,7 @@ import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { entityListFor } from "~/entity/entity-list";
 import { useSectionEmpty } from "~/ui/data-ink/table/detail-section-state";
 import { Description } from "~/ui/primitives/description";
-import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -38,14 +38,7 @@ export const PurchaseReceiving: DetailSlotComponent<"purchase"> = ({
   );
   useSectionEmpty(lines.isSuccess && receivable?.length === 0);
   if (lines.isPending) return <StatusText>Loading lines…</StatusText>;
-  if (lines.isError)
-    return (
-      <InlineLoadFailure
-        title="purchase lines"
-        error={lines.error}
-        onRetry={() => void lines.refetch()}
-      />
-    );
+  if (lines.isError) return <QueryError query={lines} title="purchase lines" />;
   if (!receivable?.length)
     return (
       <Description size="xs">

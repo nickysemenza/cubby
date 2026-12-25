@@ -16,7 +16,7 @@ import { DenseCellContext } from "~/ui/data-ink/stacked-value";
 import { FieldValueMark } from "~/ui/machinery/value-mark";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { Panel } from "~/ui/surfaces/panel";
 
@@ -110,12 +110,7 @@ function TodayMealsContent({
   return (
     <MealsSection summary={summary}>
       {mealsQuery.isError ? (
-        <ErrorDisplay
-          error={mealsQuery.error}
-          title="meals"
-          onRetry={() => void mealsQuery.refetch()}
-          className="mt-2"
-        />
+        <QueryError query={mealsQuery} title="meals" className="mt-2" />
       ) : mealsQuery.data === undefined ? (
         <HomeRowsLoading label="Loading meals" rows={2} />
       ) : meals.length === 0 ? (

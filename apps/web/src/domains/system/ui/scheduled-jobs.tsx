@@ -39,7 +39,7 @@ import { NightModeIcon } from "~/ui/icons/night-mode.gen";
 import { ScheduledIcon } from "~/ui/icons/scheduled.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
@@ -584,13 +584,7 @@ export function ScheduledJobsSection() {
       title="Scheduled & recurring jobs"
       count={data ? data.jobs.length : undefined}
     >
-      {read.isError ? (
-        <ErrorDisplay
-          title="scheduled jobs"
-          error={read.error}
-          onRetry={() => void read.refetch()}
-        />
-      ) : null}
+      {read.isError ? <QueryError query={read} title="scheduled jobs" /> : null}
       {data && (read.isError || !data.schedulerAvailable) ? (
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           {read.isError

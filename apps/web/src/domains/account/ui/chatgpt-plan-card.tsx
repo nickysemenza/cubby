@@ -15,6 +15,7 @@ import { Description } from "~/ui/primitives/description";
 import {
   ActionFailureNotice,
   InlineLoadFailure,
+  QueryError,
 } from "~/ui/primitives/error-display";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Row } from "~/ui/surfaces/row";
@@ -122,11 +123,7 @@ export function ChatGptPlanSettings() {
         {!hydrated || status.isPending ? (
           <StatusText>Checking ChatGPT connection…</StatusText>
         ) : status.isError ? (
-          <InlineLoadFailure
-            title="the ChatGPT connection"
-            error={status.error}
-            onRetry={() => void status.refetch()}
-          />
+          <QueryError query={status} title="the ChatGPT connection" />
         ) : connected ? (
           <>
             <Row align="center" justify="between" gap="sm" wrap>

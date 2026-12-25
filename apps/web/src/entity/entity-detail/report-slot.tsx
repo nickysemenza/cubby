@@ -35,7 +35,7 @@ import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { EnumPill } from "~/ui/primitives/enum-pill";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
 import { countedProgress, ProgressMeter } from "~/ui/primitives/progress-meter";
 import { Row } from "~/ui/surfaces/row";
@@ -60,14 +60,7 @@ function ReportPending() {
 export function CollectionReportSlot(input: EntityReportInput) {
   const query = useInfiniteQuery(cursorQueryOptions(entityReport.get, input));
   if (query.isPending) return <ReportPending />;
-  if (query.isError)
-    return (
-      <ErrorDisplay
-        error={query.error}
-        title="this report"
-        onRetry={() => void query.refetch()}
-      />
-    );
+  if (query.isError) return <QueryError query={query} title="this report" />;
   return (
     <Stack gap="sm">
       <ReportBlocks

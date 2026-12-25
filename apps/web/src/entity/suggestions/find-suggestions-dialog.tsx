@@ -23,7 +23,7 @@ import { invalidateOperationTags } from "~/integrations/tanstack-query/operation
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Description } from "~/ui/primitives/description";
 import { DropdownMenuItem } from "~/ui/primitives/dropdown-menu";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
 import { Overlay } from "~/ui/surfaces/overlay";
 
 type SweepFieldTarget = z.infer<typeof sweepFieldTargets>[number];
@@ -315,11 +315,7 @@ export function FindSuggestionsDialog({
               </span>
             ) : null}
             {metadata?.error ? (
-              <ErrorDisplay
-                error={metadata.error}
-                title="decision fields"
-                onRetry={() => void metadata.refetch()}
-              />
+              <QueryError query={metadata} title="decision fields" />
             ) : null}
           </FamilyRow>
         </div>

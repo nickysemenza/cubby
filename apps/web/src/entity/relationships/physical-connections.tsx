@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { RecordGroup, RecordList, RecordRow } from "~/ui/domain/record-list";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Stack } from "~/ui/surfaces/stack";
 
 /**
@@ -30,13 +30,7 @@ export function PhysicalConnectionsPanel({
       </output>
     );
   if (query.isError)
-    return (
-      <ErrorDisplay
-        error={query.error}
-        title="physical connections"
-        onRetry={() => void query.refetch()}
-      />
-    );
+    return <QueryError query={query} title="physical connections" />;
   const groups = query.data.groups;
   if (groups.length === 0) return null;
   const incoming = groups.filter((group) => group.direction === "incoming");

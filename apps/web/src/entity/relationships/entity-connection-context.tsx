@@ -5,7 +5,7 @@ import { Link } from "@tanstack/react-router";
 import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-display-images";
 import { useEntityMetadata } from "~/entity/metadata";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Section } from "~/ui/surfaces/section";
 
 import { ambiguousConnectionLabels, connectionRefs } from "./connection-paths";
@@ -50,13 +50,7 @@ function ResolvedContext({
       </output>
     );
   if (query.isError)
-    return (
-      <ErrorDisplay
-        error={query.error}
-        title="connection context"
-        onRetry={() => void query.refetch()}
-      />
-    );
+    return <QueryError query={query} title="connection context" />;
   const views = query.data.views
     .filter((view) => view.totalCount > 0)
     .slice(0, 4);

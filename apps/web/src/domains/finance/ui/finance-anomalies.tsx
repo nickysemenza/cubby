@@ -19,7 +19,7 @@ import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -334,11 +334,7 @@ export function FinanceAnomalies({
       {read.isPending ? (
         <RecordList aria-label="Anomalies" state={{ status: "pending" }} />
       ) : read.isError ? (
-        <ErrorDisplay
-          error={read.error}
-          title="finance anomalies"
-          onRetry={() => void read.refetch()}
-        />
+        <QueryError query={read} title="finance anomalies" />
       ) : (
         <AnomalyGroups data={read.data} sparkFilters={sparkFilters} />
       )}

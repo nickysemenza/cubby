@@ -26,7 +26,7 @@ import { householdLocalDate } from "~/lib/household-date";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { getStatusBadgeProps } from "~/ui/data-ink/status-tone";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Section } from "~/ui/surfaces/section";
@@ -122,13 +122,7 @@ function ChangesByDay({
   }, [activity.data]);
 
   if (activity.isError && days.length === 0)
-    return (
-      <ErrorDisplay
-        error={activity.error}
-        title="recent activity"
-        onRetry={() => void activity.refetch()}
-      />
-    );
+    return <QueryError query={activity} title="recent activity" />;
   if (activity.data === undefined)
     return (
       <div className="space-y-1.5 pt-1" aria-busy="true">

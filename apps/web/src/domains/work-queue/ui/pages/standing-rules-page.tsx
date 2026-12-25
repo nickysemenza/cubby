@@ -15,7 +15,7 @@ import { DateDisplay } from "~/ui/data-ink/date-display";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { SearchField } from "~/ui/forms/search-field";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { ConfirmDialog } from "~/ui/surfaces/confirm-dialog";
 import { Disclosure } from "~/ui/surfaces/disclosure";
@@ -95,12 +95,7 @@ function StandingRules() {
   return (
     <>
       {rules.isError ? (
-        <ErrorDisplay
-          live="alert"
-          error={rules.error}
-          title="standing rules"
-          onRetry={() => void rules.refetch()}
-        />
+        <QueryError query={rules} live="alert" title="standing rules" />
       ) : null}
       {remove.isSuccess ? (
         <output className="text-sm text-muted-foreground">

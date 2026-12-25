@@ -11,7 +11,7 @@ import { DateDisplay } from "~/ui/data-ink/date-display";
 import { RecordDot, RecordRow } from "~/ui/domain/record-list";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Stack } from "~/ui/surfaces/stack";
 
 const SOURCE_LABEL = {
@@ -107,13 +107,7 @@ export function RunActivity({ runId }: { runId: string }) {
           Show {hidden} older log {hidden === 1 ? "row" : "rows"}
         </Button>
       ) : null}
-      {log.isError ? (
-        <ErrorDisplay
-          error={log.error}
-          title="system log"
-          onRetry={() => void log.refetch()}
-        />
-      ) : null}
+      {log.isError ? <QueryError query={log} title="system log" /> : null}
       {log.data?.truncated ? (
         <Description size="xs">
           The system log is limited to the first 2,000 events.

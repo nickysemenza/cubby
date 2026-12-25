@@ -30,7 +30,7 @@ import { Badge, type BadgeVariant } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { showErrorToast } from "~/ui/primitives/error-details";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { ConfirmDialog } from "~/ui/surfaces/confirm-dialog";
@@ -436,12 +436,7 @@ export function TriageRulesSection() {
         />
       </div>
       {rules.isError ? (
-        <ErrorDisplay
-          live="alert"
-          error={rules.error}
-          title="triage rules"
-          onRetry={() => void rules.refetch()}
-        />
+        <QueryError query={rules} live="alert" title="triage rules" />
       ) : rules.isPending ? (
         <RuleListSkeleton />
       ) : rules.data.items.length === 0 ? (
@@ -465,14 +460,7 @@ export function FinanceRulesList() {
   const rules = useQuery(
     standingRules.list.queryOptions({ domain: "finance" }),
   );
-  if (rules.isError)
-    return (
-      <ErrorDisplay
-        error={rules.error}
-        title="finance rules"
-        onRetry={() => void rules.refetch()}
-      />
-    );
+  if (rules.isError) return <QueryError query={rules} title="finance rules" />;
   if (rules.isPending) return <RuleListSkeleton />;
   const live = rules.data.items
     .filter((rule) => rule.status !== "disabled")
@@ -608,13 +596,7 @@ export function OpenClustersPreview({ limit = 20 }: { limit?: number }) {
   );
   const [creating, setCreating] = useState<string | null>(null);
   if (clusters.isError)
-    return (
-      <ErrorDisplay
-        error={clusters.error}
-        title="open clusters"
-        onRetry={() => void clusters.refetch()}
-      />
-    );
+    return <QueryError query={clusters} title="open clusters" />;
   if (clusters.isPending) return <RuleListSkeleton />;
   if (clusters.data.clusters.length === 0)
     return (

@@ -13,7 +13,7 @@ import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { PersonAvatar } from "~/ui/domain/person-avatar";
 import { Badge } from "~/ui/primitives/badge";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
 import { SortableHead, type SortState } from "~/ui/primitives/sortable-head";
 import {
@@ -89,13 +89,7 @@ export function RankingConsensus({
   if (query.isPending)
     return <ListLoadingSkeleton count={6} label="Loading consensus…" />;
   if (query.isError)
-    return (
-      <InlineLoadFailure
-        title="the household consensus"
-        error={query.error}
-        onRetry={() => void query.refetch()}
-      />
-    );
+    return <QueryError query={query} title="the household consensus" />;
   const { data } = query;
   const onSort = (key: ConsensusSortKey) =>
     setSort((current) => nextSort(current, key));

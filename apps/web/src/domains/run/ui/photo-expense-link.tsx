@@ -14,7 +14,7 @@ import { RecordPillHost } from "~/ui/domain/record-pill";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { showErrorToast } from "~/ui/primitives/error-details";
-import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Row } from "~/ui/surfaces/row";
@@ -71,11 +71,7 @@ export function ExpenseLinkReview({
       {lines.isPending ? (
         <StatusText tone="muted">Searching eligible lines…</StatusText>
       ) : lines.isError ? (
-        <InlineLoadFailure
-          title="linkable expenses"
-          error={lines.error}
-          onRetry={() => void lines.refetch()}
-        />
+        <QueryError query={lines} title="linkable expenses" />
       ) : lines.data.lines.length ? (
         <div className="mt-2 divide-y divide-border border-y border-border">
           {lines.data.lines.map((line) => (
