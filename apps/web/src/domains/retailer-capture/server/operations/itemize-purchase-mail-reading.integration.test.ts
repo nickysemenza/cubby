@@ -1065,6 +1065,18 @@ Manage your subscription in your account settings.`,
       ["applied", "prints a number like a date", DAY, "Item 20260201"],
       ["applied", "prints a fraction", DAY, "You ordered 1/2 cup"],
       ["applied", "prints a short day to expect", DAY, "Expected by 2/9"],
+      ["applied", "prints a later event", DAY, "Sun • Oct 11 2026 • 7:30 PM"],
+      ["applied", "prints a later event as 2026-10-11", DAY, "Show 2026-10-11"],
+      ["not_printed", "prints an earlier event", DAY, "Sun • Jan 11 2026"],
+      ["not_printed", "prints an event without a year", DAY, "Sun • Oct 11"],
+      ["not_printed", "prints an event day first", DAY, "Show 5/1/2026"],
+      ["not_printed", "is of a later order", DAY, "Order date: Oct 11, 2026"],
+      [
+        "not_printed",
+        "prints a later event and its own day",
+        DAY,
+        "Sun • Oct 11 2026\nFebruary 2, 2026",
+      ],
     ])(
       "answers %s for an undated mail that %s",
       async (answer, _what, day, line) => {
@@ -1113,6 +1125,51 @@ Manage your subscription in your account settings.`,
         expect("reason" in result ? result.reason : result.status).toBe(answer);
       },
     );
+
+    it.each([
+      ["Receipt\nFebruary 2, 2026\nNext Billing Date: March 3, 2026", true],
+      ["Receipt\nFebruary 2, 2026\nOrder date: February 1, 2026", false],
+      ["Receipt\nFebruary 2, 2026\nOrdered on 2/1/26", false],
+    ])(
+      "names the day a mail prints, unless it labels the order's: %j",
+      async (printed, isNamed) => {
+        const home = await household();
+        const target = await bankPurchase(home);
+        const mail = await receive(home, target, {
+          text: pageText().replace("Order placed February 3, 2026", printed),
+        });
+        const { itemize } = await repairRun(home, target, {
+          reading: { orderedAt: "2026-02-02" },
+        });
+        const refused = await itemize({ ...mail.cite, order: claim });
+        expect(refused).toMatchObject({
+          reason: "not_printed",
+          field: "orderedAt",
+        });
+        const detail = "detail" in refused ? refused.detail : "";
+        expect(detail.match(/\d{4}-\d\d-\d\d/gu)).toEqual(
+          isNamed ? ["2026-02-02"] : null,
+        );
+        if (!isNamed) return;
+        const order = { ...claim, orderedAt: "2026-02-02" };
+        applied(await itemize({ ...mail.cite, order, requestKey: "second" }));
+      },
+    );
+
+    it("does not name a day from long before the mail came", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const mail = await receive(home, target, {
+        text: pageText().replace("Order placed February 3", "Since January 2"),
+      });
+      const { itemize } = await repairRun(home, target, {
+        reading: { orderedAt: null },
+      });
+      expect(await itemize({ ...mail.cite, order: claim })).toMatchObject({
+        reason: "not_printed",
+        detail: "The stored page does not print this order date.",
+      });
+    });
 
     it("books a name with its option on one line, and undoes it exactly", async () => {
       const home = await household();

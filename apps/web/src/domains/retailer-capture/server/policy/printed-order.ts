@@ -6,7 +6,7 @@ import type {
   ItemizationRefusal,
   ItemizedOrderClaim,
 } from "@cubby/schemas/purchase-itemization";
-import { escapeRegExp, groupBy } from "es-toolkit";
+import { escapeRegExp, groupBy, uniq } from "es-toolkit";
 
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { shiftPlainDate } from "~/lib/household-date";
@@ -942,12 +942,15 @@ export function claimedDayIsInferred(
           .split("\n")
           .findLast((line) => ORDER_DAY.test(line) || OTHER_DAY.test(line)) ??
         "";
-      const isOtherDay = OTHER_DAY.test(label);
-      return {
-        day: normalizeExtractedDate(`${match[0]}${year}`),
-        isOrderDay: ORDER_DAY.test(label) && !isOtherDay,
-        isOtherDay,
-      };
+      const day = normalizeExtractedDate(`${match[0]}${year}`) ?? "";
+      const isOther = OTHER_DAY.test(label);
+      const isOrderDay = ORDER_DAY.test(label) && !isOther;
+      // No order is placed after its mail came. 5/1/2026 can be in January.
+      const isLater =
+        !isOrderDay &&
+        /^\d{4}|[a-z]/u.test(match[0]) &&
+        day > (receivedOn ?? "9");
+      return { day, isOrderDay, isOtherDay: isOther || isLater };
     });
   const dated = days(FULL_DATE);
   if (dated.some(({ day }) => day === orderedAt)) return false;
@@ -966,6 +969,13 @@ export function claimedDayIsInferred(
       "orderedAt",
     );
   }
+  const first =
+    receivedOn && shiftPlainDate(receivedOn, -ORDER_BANK_MATCH_WINDOW_DAYS);
+  const near = dated.flatMap(({ day, isOtherDay }) =>
+    first && !isOtherDay && first <= day && day <= receivedOn ? [day] : [],
+  );
+  if (near.length && !others.some((day) => day.isOrderDay))
+    missing("orderedAt", `this order date, but ${uniq(near).join(", ")}`);
   const [year = "", ...monthDay] = orderedAt.split("-");
   const readOn = page.observedAt.slice(0, 10);
   // 2000 is a leap year, so every printed month and day is a real one.

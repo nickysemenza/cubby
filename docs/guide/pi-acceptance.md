@@ -2127,6 +2127,16 @@ number the purchase already has, which one Run had left out for being unlinked.
 What the server accepts is unchanged. Live proof is a repair Run that claims each
 kind of receipt.
 
+### A mail that prints other days · J1
+
+25 December 2026 · Baseline `79977956c8`. A ticket mail prints its event's day, which
+had the day it came refused as the order's. A full date after the mail came now
+counts as another day, unless the mail labels it as the order's or prints it as
+5/1/2026, which can be a day in January. Another receipt printed its own day without
+a label. The refusal now names such days from the two weeks before the mail came, so
+that Pi can correct its claim. Integration tests also refuse an earlier event, one
+without a year and a labelled later day. Live proof is a repair Run on each kind.
+
 ### Mail settlement under an active claim
 
 J9 · Local PostgreSQL. An accepted receipt and a unique posted charge used to fail the order check because it compared a Purchase event with a transaction ID. The MCP catalog test now calls both `finance.allocate_settlement` and `finance.converge` through a delegated Mail claim and reads the saved allocation independently. The Run cannot request merchant confirmation.
