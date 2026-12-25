@@ -1077,23 +1077,41 @@ const sameBlock = (
   })?.line;
 
 /**
- * Whether the claim is whole lines right above a mail's one item's price, and
- * the other reading gives only the last of them, such as a plan without its app.
- * The mail must print that line's words once: a second place can be another item.
+ * Whether the claim is whole lines at a mail's one item's price, and the other
+ * reading only differs by a line. It gives just the last of the lines above, as
+ * a plan without its app, or adds words of the line under the price's own, as a
+ * plan's term. A second place that prints the shorter title can be another item.
  */
-const addsLinesAbove = (
+const differsByLine = (
   lines: readonly string[],
   { title, amount }: BrowserExtractedOrder["lines"][number],
   read: string,
-) =>
+) => {
+  const own = tokens(title);
   // Two spaces, so that a title right after itself counts twice.
-  ` ${tokens(lines.join(" ")).replaceAll(" ", "  ")} `.split(
-    ` ${read.replaceAll(" ", "  ")} `,
-  ).length === 2 &&
-  blocksAbove(lines, amount).some(
-    ({ block }) =>
-      block.slice(0, block.indexOf(read) + 1).join(" ") === tokens(title),
+  const isOnce = (words: string, text: readonly string[]) =>
+    ` ${tokens(text.join(" ")).replaceAll(" ", "  ")} `.split(
+      ` ${words.replaceAll(" ", "  ")} `,
+    ).length === 2;
+  const priced = `${title} ${formatDecimal(amount ?? Number.NaN, 2)}`;
+  const under = lines.map(tokens).indexOf(tokens(priced)) + 1;
+  const below = lines[under] ?? "";
+  const added = read.slice(own.length + 1).split(" ");
+  for (const word of tokens(below).split(" "))
+    if (word === added[0]) added.shift();
+  return (
+    (isOnce(read, lines) &&
+      blocksAbove(lines, amount).some(
+        ({ block }) =>
+          block.slice(0, block.indexOf(read) + 1).join(" ") === own,
+      )) ||
+    (under > 0 &&
+      opens(own, read) &&
+      !added.length &&
+      !printedAmounts(below).size &&
+      isOnce(own, lines.toSpliced(under, 1)))
   );
+};
 
 /**
  * Whether a mail's one item has its name above this title: a line, and under it
@@ -1250,7 +1268,7 @@ export function checkReadingsAgree(
             [left.title, right.title].map(tokens),
             left.amount,
           ) !== undefined) ||
-        (lone && addsLinesAbove(lines, left, tokens(right.title))) ||
+        (lone && differsByLine(lines, left, tokens(right.title))) ||
         isNameOnLine(lines, left, tokens(right.title), mailed),
     ],
     ["count", (left, right) => count(left) === count(right)],

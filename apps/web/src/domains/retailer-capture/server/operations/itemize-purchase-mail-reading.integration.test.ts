@@ -364,6 +364,10 @@ Manage your subscription in your account settings.`,
     const MONTHLY =
       "Pine\nMonthly Plan\n$11.00\nSubtotal\n$11.00\nOrder total $11.00\nVisa ending in 4242\n$11.00";
     const ALSO = "You may also like\nBirch\nMonthly Plan\n$11.00";
+    // A name beside its price, and its plan or term on the line under it.
+    const RENEWAL = "Birch (Automatic Renewal)";
+    const TERM = `${RENEWAL} $11.00\n${RENEWAL} (Monthly)\nRenews March 3`;
+    const LISTS = "Birch: Notes & Lists";
     const CLOUDS = `Birch\n${CLOUD}\nRenews March 3\n$11.00`;
     it.each<[string, string, string[], string[], string, string?]>([
       ["applied", "a name's first line", [NAME], [JOINED], PRINTED],
@@ -412,6 +416,97 @@ Manage your subscription in your account settings.`,
       ),
       // The reader left out the app's name on the line above.
       ["applied", "the app's line too", [`Birch ${CLOUD}`], [CLOUD], CLOUDS],
+      ...(
+        [
+          ["the term's line", `${RENEWAL} (Monthly)`, TERM],
+          ["words of both lines", `${RENEWAL} Birch (Monthly)`, TERM],
+          [
+            "the plan's line too",
+            `${LISTS} Yearly subscription (Yearly)`,
+            `${LISTS} $11.00\nYearly subscription (Yearly)\nRenews March 3`,
+          ],
+        ] as const
+      ).map(
+        ([what, read, printed]): [
+          string,
+          string,
+          string[],
+          string[],
+          string,
+        ] => [
+          "applied",
+          `the line beside the price, where the reader gives ${what}`,
+          [read.startsWith(LISTS) ? LISTS : RENEWAL],
+          [read],
+          printed,
+        ],
+      ),
+      ...(
+        [
+          ["a word inside the name", "Birch Deluxe (Automatic Renewal)", ""],
+          ["a word before the name", `New ${RENEWAL} (Monthly)`, ""],
+          ["a word not on the next line", `${RENEWAL} Deluxe (Monthly)`, ""],
+          [
+            "another name",
+            `${RENEWAL} (Monthly)`.replace("Birch", "Cedar"),
+            "",
+          ],
+          ["a size printed nowhere", `${RENEWAL} Large`, ""],
+          ["words two lines below", `${RENEWAL} Renews March 3`, ""],
+          ["the next line's words turned", `${RENEWAL} Monthly Renewal`, ""],
+          [
+            "the term, beside a recommendation with its own price",
+            `${RENEWAL} (Monthly)`,
+            `\nYou may also like\n${RENEWAL} $9.00`,
+          ],
+          [
+            "the term, beside one with its price on the next line",
+            `${RENEWAL} (Monthly)`,
+            `\nYou may also like\n${RENEWAL}\n$9.00`,
+          ],
+          [
+            "the term, beside one in a longer line",
+            `${RENEWAL} (Monthly)`,
+            `\nAlso ${RENEWAL} now $9.00`,
+          ],
+        ] as const
+      ).map(
+        ([what, read, more]): [string, string, string[], string[], string] => [
+          "readings_disagree",
+          `the line beside the price, where the reader gives ${what}`,
+          [RENEWAL],
+          [read],
+          `${TERM}${more}`,
+        ],
+      ),
+      [
+        "readings_disagree",
+        "the line beside the price, after a recommendation of it",
+        [RENEWAL],
+        [`${RENEWAL} (Monthly)`],
+        `You may also like\n${RENEWAL} $9.00\n${TERM}`,
+      ],
+      [
+        "readings_disagree",
+        "the line beside the price, read with the item under it",
+        ["Pine mug"],
+        ["Pine mug Oak tray"],
+        "Pine mug $11.00\nOak tray $5.00",
+      ],
+      [
+        "not_printed",
+        "part of the line beside the price",
+        ["Birch"],
+        [`${RENEWAL} (Monthly)`],
+        TERM,
+      ],
+      [
+        "readings_disagree",
+        "the line beside the price, with a second item",
+        [RENEWAL, "Oak tray"],
+        [`${RENEWAL} (Monthly)`, "Oak tray"],
+        `${TERM.replace("11", "6")}\nOak tray\n$5.00`,
+      ],
       // The reader's title in a second place can be another item.
       ...(
         [
