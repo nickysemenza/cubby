@@ -187,7 +187,7 @@ export async function showWait(tabId: number) {
   if (url) await leaveNote(tabId, url, { says: NEEDED[wait.ask.kind], ttlMs });
 }
 
-/** Follows the stored waits, so a notice ends however its wait did. */
+/** Notices follow the stored waits, and never wait for a page: it may hang. */
 export const onWaitsChanged = (before?: MemberWait[], after?: MemberWait[]) =>
   navigator.locks.request("member-wait-notices", async () => {
     const [old, now] = [asking(before), asking(after)];
@@ -196,12 +196,12 @@ export const onWaitsChanged = (before?: MemberWait[], after?: MemberWait[]) =>
     for (const wait of old) {
       if (inTab(now, wait)) continue;
       await chrome.notifications?.clear(NOTICE + wait.tabId);
-      if (await waitPage(wait)) await erase(wait.tabId);
+      if (await waitPage(wait)) void erase(wait.tabId);
     }
     for (const [index, wait] of now.entries()) {
       // Runs that wait in one tab share its notice.
       if (inTab([...old, ...now.slice(0, index)], wait)) continue;
-      await showWait(wait.tabId);
+      void showWait(wait.tabId).catch(() => {});
       const about = `${wait.run} ${siteOf(wait.url)}`;
       const noticed = await readList<string>(NOTICED);
       if (!chrome.notifications || noticed.includes(about)) continue;
