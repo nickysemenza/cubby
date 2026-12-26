@@ -1,4 +1,7 @@
-import { PURCHASE_REPAIR_WRITES } from "@cubby/schemas/import-run-agent";
+import {
+  PURCHASE_REPAIR_READ_ACTIONS,
+  PURCHASE_REPAIR_WRITES,
+} from "@cubby/schemas/import-run-agent";
 import {
   CUBBY_MCP_MUTATION_ACTIONS,
   CUBBY_MCP_SCRIPT_READS,
@@ -81,36 +84,24 @@ describe("agent tool catalog", () => {
     }
   });
 
-  it("separates refresh coverage from Product link eligibility", () => {
+  it("names every write and read a repair Run is offered", () => {
     const { instructions } = workflowForRun("purchase_repair", "RUN-TEST");
-    expect(instructions).toMatch(
-      /refresh_all, read every linked receipt with receiptAvailable=true/,
-    );
-    expect(instructions).toContain("Link only when `productExpected` is true");
-    expect(instructions).toContain("compact settlementStatus coverage");
-    expect(instructions).toContain(
-      "grouped by verdict for distinct in-scope Purchases reviewed",
-    );
-    expect(instructions).toContain("Count each Purchase once across pages");
-    expect(instructions).toContain("include every verdict present");
-    expect(instructions).toContain(
-      '(including match, not only exceptions or "reconciled")',
-    );
-    expect(instructions).toContain(
-      "Treat unknown or omitted settlementStatus as unknown, not unpaid",
-    );
-    expect(instructions).toContain("Never infer who paid");
-    expect(instructions).toContain("Report unmatched orders separately");
-    expect(instructions).toContain(
-      "Only call something saved when its result said `applied`",
-    );
-    expect(instructions).not.toContain("apply automatically");
+    for (const name of [
+      ...PURCHASE_REPAIR_WRITES,
+      ...PURCHASE_REPAIR_READ_ACTIONS,
+      "mcp__cubby__run",
+      "mcp__cubby__run_read",
+      "inspect_target_purchase",
+      "browser_reread",
+      "ask_member",
+      "propose_purchase_repair",
+    ])
+      expect(instructions).toContain(`\`${name}\``);
   });
 
   it("requires verified covers only in private repair", () => {
     const { instructions } = workflowForRun("purchase_repair", "RUN-TEST");
     expect(instructions).not.toContain("verify_staged_image");
-    expect(instructions).toContain("Do not open a listing to link an item");
     // What Pi saves itself is not offered as a proposal beside it.
     expect(instructions).not.toMatch(
       /link_expense_product|createProduct|update_purchase_metadata/,
