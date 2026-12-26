@@ -461,7 +461,7 @@ describe("member prepare and commit identity fences", () => {
       },
     );
 
-    it("learns exact addresses but none on a shared domain, quarantines conflicts and preserves exclusions and booked money", async () => {
+    it("learns distinct exact addresses on a shared domain, quarantines conflicts and preserves exclusions and booked money", async () => {
       const { party, vendor: alpha } = await memberImportWorld(
         ctx.db,
         ctx.actor,
@@ -474,8 +474,8 @@ describe("member prepare and commit identity fences", () => {
           website: "https://second-seller.example.test",
         },
       );
-      const first = "orders@synthetic-first.example";
-      const second = "orders@synthetic-second.example";
+      const first = "store+100001@t.shopifyemail.com";
+      const second = "store+200002@t.shopifyemail.com";
       const importReceipt = async (
         key: string,
         sender: string | null,
@@ -569,8 +569,8 @@ describe("member prepare and commit identity fences", () => {
         "noreply@toasttab.com",
         "orders@order.online",
         "receipts@messaging.squareup.com",
-        "store+100001@t.shopifyemail.com",
         "synthetic.forwarder@gmail.com",
+        "synthetic.forwarder+orders@gmail.com",
       ];
       for (const [index, sender] of shared.entries())
         await importReceipt(`shared-${index}`, sender, beta.id);

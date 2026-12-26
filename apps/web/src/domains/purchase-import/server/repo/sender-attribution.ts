@@ -11,6 +11,8 @@ import {
   broadcastSender,
   distinctSenderDomain,
   senderAddress,
+  senderDomain,
+  SHARED_PLATFORM_DOMAINS,
 } from "~/lib/vendor/domains";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -46,9 +48,15 @@ export async function lockSenderAttributionAddress(
   return true;
 }
 
-/** Accepted receipt evidence can add an address, unless its domain serves many
- * senders: only a member adds those. A member's exclusion is never automatically
- * reversed. */
+/** On a domain that serves many senders, only a platform's tagged address
+ * (`store+<id>@`) names one seller; a member adds any other. */
+const namesOneSeller = (address: string): boolean =>
+  distinctSenderDomain(address) !== null ||
+  (/\+[^@]+@/u.test(address) &&
+    SHARED_PLATFORM_DOMAINS.has(senderDomain(address) ?? ""));
+
+/** Accepted receipt evidence can add an address that names one seller. A member's
+ * exclusion is never automatically reversed. */
 export async function learnAcceptedSender(
   db: Db,
   sender: string | null,
@@ -56,7 +64,7 @@ export async function learnAcceptedSender(
   actor: ActorContext,
 ): Promise<boolean> {
   const address = senderAddress(sender);
-  if (!address || !distinctSenderDomain(address)) return false;
+  if (!address || !namesOneSeller(address)) return false;
   const [proof] = await readSenderAttributions(db, [address]);
   return proof ? learnFromProof(db, proof, vendorId, actor) : false;
 }
@@ -208,9 +216,7 @@ export async function learnAcceptedSenders(
   const proofs = knownAttributions ?? (await readSenderAttributions(db));
   const candidates = proofs.flatMap((proof) => {
     const code = proof.evidence[0]?.vendorId;
-    return proof.state === "unmapped" &&
-      code &&
-      distinctSenderDomain(proof.sender)
+    return proof.state === "unmapped" && code && namesOneSeller(proof.sender)
       ? [{ proof, code }]
       : [];
   });
