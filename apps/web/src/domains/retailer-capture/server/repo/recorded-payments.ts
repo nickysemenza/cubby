@@ -120,6 +120,19 @@ export async function onAnothersCard(
   });
 }
 
+/** Those of these card endings that an account has or had. A phone's wallet
+ * prints its own number instead, and a replaced card one that may be lost. */
+async function knownCards(db: Database, endings: readonly string[]) {
+  const accounts = await repositoryQueries(db)
+    .select({ cards: financialAccount.cardNumbers })
+    .from(financialAccount)
+    .where(notDeleted(financialAccount));
+  const known = new Set(
+    accounts.flatMap(({ cards }) => cards.map(({ last4 }) => last4)),
+  );
+  return endings.filter((ending) => known.has(ending));
+}
+
 /** That charge of a purchase, unless another member alone uses its card and
  * nothing else says that the purchase is this member's. */
 export async function soleCharge(
@@ -161,6 +174,7 @@ export async function checkRecordedPayment(
     yearInferred,
     mailedOn,
     isTied = false,
+    byWallet = false,
     givenDays = [],
     tenderInferred,
     lacksPayment = false,
@@ -174,8 +188,10 @@ export async function checkRecordedPayment(
      * up before. */
     mailedOn?: string | undefined;
     /** Whether that mail is the purchase's own. A recorded order number then says
-     * the rest, whatever card it prints. */
+     * the rest, and without one only another account's card speaks against it. */
     isTied?: boolean | undefined;
+    /** Whether both readings of it say that a wallet paid. */
+    byWallet?: boolean;
     /** The days its readers gave the order. None may be long before a payment. */
     givenDays?: string[];
     tenderInferred: boolean;
@@ -187,11 +203,12 @@ export async function checkRecordedPayment(
   { orderedAt, totalMinor }: { orderedAt: string; totalMinor: bigint },
 ) {
   const payments = await recordedPayments(tx, target.id);
-  const paidByCard = (known: readonly string[]) =>
-    cardEndings.length > 0 &&
-    cardEndings.every((lastFour) => known.includes(lastFour));
+  const paidByCard = (known: readonly string[], printed = cardEndings) =>
+    printed.length > 0 && printed.every((lastFour) => known.includes(lastFour));
+  const named =
+    isTied || byWallet ? await knownCards(tx, cardEndings) : cardEndings;
   if (
-    cardEndings.length &&
+    named.length &&
     !(isTied && target.orderId !== null) &&
     payments.some(({ known, account, paidAt }) => {
       const cards = mailedOn
@@ -200,7 +217,7 @@ export async function checkRecordedPayment(
             paidAt,
           )
         : known;
-      return cards.length ? !paidByCard(cards) : target.orderId === null;
+      return cards.length ? !paidByCard(cards, named) : target.orderId === null;
     })
   )
     refuse(

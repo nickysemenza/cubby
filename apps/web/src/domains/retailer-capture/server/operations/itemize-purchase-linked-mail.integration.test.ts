@@ -8,6 +8,7 @@ import {
   memberImport,
   retainedMailFixture,
 } from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import {
   decisionCurrentState,
   financialAccount,
@@ -1045,7 +1046,8 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
       { validFrom: "2026-02-04" },
       "4242",
     ],
-    ["account_conflict", "a card the account never had", null, "9898"],
+    ["applied", "a card nobody knows, such as a phone's", null, "9898"],
+    ["account_conflict", "a card of another account", null, "7777"],
   ])(
     "answers %s for a purchase without a number whose mail prints %s",
     async (answer, _what, valid, ending) => {
@@ -1055,20 +1057,38 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
         {},
         {
           orderId: null,
-          prepare: ({ card }) =>
-            valid &&
-            q()
-              .update(financialAccount)
-              .set({
-                cardNumbers: [
-                  { ...cardNumber, last4: "4242", ...valid },
-                  { ...cardNumber, last4: "5353" },
-                ],
-              })
-              .where(eq(financialAccount.id, card.id)),
+          prepare: async ({ card, party }) => {
+            await insert(ctx.db, "financialAccount", {
+              name: "Other synthetic card",
+              identity: { kind: "cash" },
+              ledgerPartyId: party.id,
+              cardNumbers: [{ ...cardNumber, last4: "7777" }],
+            });
+            if (valid)
+              await q()
+                .update(financialAccount)
+                .set({
+                  cardNumbers: [
+                    { ...cardNumber, last4: "4242", ...valid },
+                    { ...cardNumber, last4: "5353" },
+                  ],
+                })
+                .where(eq(financialAccount.id, card.id));
+          },
         },
       );
       expect(outcome(result)[0]).toBe(answer);
+    },
+  );
+
+  it.each([
+    ["applied", "one decimal", ["12.0", "8.0", "20.0"]],
+    ["not_printed", "another amount", ["12.0", "8.0", "21.0"]],
+  ])(
+    "answers %s for a mail that prints money with %s",
+    async (answer, _what, [first, second, total]) => {
+      const text = `Order ${ORDER}\nPine mug Quantity: 2 Total: ${first}\nOak tray Total: ${second}\nOrder total: ${total}`;
+      expect(outcome((await send({ text })).result)[0]).toBe(answer);
     },
   );
 
@@ -1123,13 +1143,22 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
       expect(outcome(result)).toEqual(["applied"]);
     });
 
-    it("leaves it out where the mail itself prints the order", async () => {
-      const { result, reads } = await invoice({}, async () => ({
-        markdown: "Cedar lamp $99.00",
-      }));
-      expect(outcome(result)).toEqual(["applied"]);
-      expect(reads[0]!.compactText).not.toContain("Cedar lamp");
-    });
+    it.each([
+      ["gives", "a PDF", "Invoice for February", true],
+      [
+        "leaves out",
+        "a PDF too long to read whole",
+        "terms ".repeat(2e5),
+        false,
+      ],
+    ])(
+      "%s the second reader %s beside a mail that prints the order itself",
+      async (_answer, _what, markdown, isGiven) => {
+        const { result, reads } = await invoice({}, async () => ({ markdown }));
+        expect(outcome(result)).toEqual(["applied"]);
+        expect(reads[0]!.compactText.includes("Attached PDF")).toBe(isGiven);
+      },
+    );
 
     it.each<[string, () => Promise<null>, string?]>([
       ["has no text", async () => null],

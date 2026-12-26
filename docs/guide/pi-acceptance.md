@@ -1074,6 +1074,29 @@ Invented cases in the database tests cover each row. The bookings are undone exa
 the ones measured above, on linked mails. Live Runs must show whether Pi leaves out the mails
 of other orders.
 
+### Wallets, one decimal and invoices in a receipt mail · J1, G1
+
+26 December 2026 · Baseline `e3656d1308`. Live Runs refused receipts whose total was the
+one final charge.
+
+| A receipt mail                                                       | Before  | Now     |
+| -------------------------------------------------------------------- | ------- | ------- |
+| Linked, prints a card number that no account has                     | refused | booked  |
+| Linked, prints another account's card, no number on the Purchase     | refused | refused |
+| Not linked, both readings say a wallet paid, number no account has   | refused | booked  |
+| Not linked, a card number no account has, and no wallet in a reading | refused | refused |
+| Prints its amounts with one decimal, "40.0"                          | refused | booked  |
+
+The second reader got an attached PDF only when the mail alone did not print the claim. In
+one Run it saw a short payment notice, gave no item and answered no, while Pi had read the
+invoice. Both now always read the PDF. The first question also names a paid invoice, also for
+one billing period.
+
+Invented cases in the database tests cover each row and the PDF.
+
+**Proof gap.** No model has run on the changed question, or on a mail together with its
+invoice and its receipt as two PDFs. Live Runs must show both.
+
 ### No second wait for an absent browser · J1, G4
 
 23 December 2026 · Baseline `6c50a7ef2c`. A page request waits three minutes for

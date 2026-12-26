@@ -595,9 +595,14 @@ function partAbout(page: BrowserCommandObservation, key: string) {
 const WEIGHED =
   /(?<![\d.,])(\d*\.?\d+)\s?(?:lbs?|pounds?|k?g|grams?|oz|ounces?)\b[^\d$]*\$\s?[\d.,]+\s?(?:\/|per)\s?(?:lb|pound|k?g|gram|oz|ounce)\b/gu;
 
-/** Whether the page prints this amount anywhere, also in its title. */
-export const printsAmount = (page: BrowserCommandObservation, amount: number) =>
-  printedAmounts(printedLines(page).join(" ")).has(toCents(amount));
+/** Every amount a mail prints, also one with one decimal, such as "40.0". */
+const mailAmounts = (text: string) =>
+  printedAmounts(
+    text.replace(/(?<![\d.,])\d[\d,]*\.\d(?![\d%]|[.,]\d)/gu, "$&0"),
+  );
+/** Whether a mail prints this amount anywhere, also in its title. */
+export const printsAmount = (mail: BrowserCommandObservation, amount: number) =>
+  mailAmounts(printedLines(mail).join(" ")).has(toCents(amount));
 
 const SUBTOTAL = /\bsub ?total\b/u;
 const SAVED = /\b(?:sav(?:ed?|ings?)|discounts?|promo\w*|coupons?)\b/u;
@@ -918,7 +923,7 @@ export function checkReceiptMail(
   )
     missing("orderId", "this order number");
   checkOwnSums(order, lines, null);
-  const amounts = printedAmounts(text);
+  const amounts = mailAmounts(text);
   needsAmounts(amounts, "total", order.total);
   // A PDF's text can run two cells together: "PriceOak tray", "$8.00Pine mug".
   const cells = page.text.replace(/(?<=[\p{Ll}\d])(?=\p{Lu}\p{Ll})/gu, " ");

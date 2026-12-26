@@ -1948,6 +1948,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         });
         return "reason" in result ? result.reason : result.status;
       };
+      type Tender = Claim["payments"][number]["tender"];
       const NUMBERLESS = {
         text: pageText().replace(`Order # ${ORDER}\n`, ""),
         stored: { ...UNLINKED.stored, orderKeys: [] },
@@ -2070,29 +2071,68 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         },
       );
 
-      it.each([
-        ["account_conflict", "that nothing links", UNLINKED],
-        ["applied", "that is linked", {}],
+      it.each<[string, string, string, MailShape, Tender, Tender]>([
+        [
+          "account_conflict",
+          "an unknown card",
+          "9999",
+          UNLINKED,
+          "card",
+          "card",
+        ],
+        [
+          "account_conflict",
+          "an unknown card, one says a wallet's,",
+          "9999",
+          UNLINKED,
+          "wallet",
+          "card",
+        ],
+        ["applied", "a wallet's device", "9999", UNLINKED, "wallet", "wallet"],
+        [
+          "account_conflict",
+          "a wallet and another account's card",
+          "7777",
+          UNLINKED,
+          "wallet",
+          "wallet",
+        ],
+        [
+          "applied",
+          "an unknown card, though linked,",
+          "9999",
+          {},
+          "card",
+          "card",
+        ],
       ])(
-        "answers %s for a numbered purchase's mail %s that names another card",
-        async (answer, _what, shape) => {
+        "answers %s for a numbered purchase's mail that names %s",
+        async (answer, _what, cardLastFour, shape, own, other) => {
           const home = await household();
-          const target = await bankPurchase(home, { orderId: ORDER });
-          const text = pageText().replace("4242", "9999");
-          const mail = await receive(home, target, { ...shape, text });
-          const payments = [
-            {
-              ...claim.payments[0]!,
-              label: "Visa ending in 9999",
-              cardLastFour: "9999",
-            },
-          ];
-          const reading = claimAsExtraction({ ...claim, payments });
-          const { itemize } = await repairRun(home, target, { reading });
-          const result = await itemize({
-            ...mail.cite,
-            order: { ...claim, payments },
+          const { card, party } = home;
+          await insert(ctx.db, "financialAccount", {
+            name: "Other synthetic card",
+            identity: card.identity,
+            ledgerPartyId: party.id,
+            cardNumbers: [{ ...card.cardNumbers[0]!, last4: "7777" }],
           });
+          const target = await bankPurchase(home, { orderId: ORDER });
+          const text = pageText().replace("4242", cardLastFour);
+          const mail = await receive(home, target, { ...shape, text });
+          const paidBy = (tender: Tender) => ({
+            ...claim,
+            payments: [
+              {
+                tender,
+                label: `Visa ending in ${cardLastFour}`,
+                amount: 20,
+                cardLastFour,
+              },
+            ],
+          });
+          const reading = claimAsExtraction(paidBy(other));
+          const { itemize } = await repairRun(home, target, { reading });
+          const result = await itemize({ ...mail.cite, order: paidBy(own) });
           expect("reason" in result ? result.reason : result.status).toBe(
             answer,
           );

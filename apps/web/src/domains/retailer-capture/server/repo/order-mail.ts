@@ -779,10 +779,15 @@ export async function citedOrderMail(
       "account_conflict",
       "The purchase is on another member's store account.",
     );
+  // Pi read the attached PDFs too.
+  const { pdfText } = loaded[at]!;
+  const text = `${page.text}\n\nAttached PDF:\n${pdfText}`;
   return {
-    page,
+    page:
+      pdfText && text.length <= MAIL_READ_TEXT_MAX_BYTES
+        ? { ...page, text, truncated: false }
+        : page,
     isTied,
-    pdfText: loaded[at]!.pdfText,
     receivedOn,
     mail: {
       emailId: mail.emailId,

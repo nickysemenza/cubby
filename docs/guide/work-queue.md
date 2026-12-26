@@ -404,7 +404,10 @@ Purchase. It must come from the store's own address. Many shops send through one
 such as Square or Toast, and a mail from there counts when its sender or subject
 names the store or one of its aliases. One recorded as another store's is refused, and a
 sibling store's mail counts only by the order number. A card it prints must be the paying
-account's.
+account's. If both readings say that a wallet paid, a card number that no account has is
+the device's own and speaks against nothing. A mail linked to the Purchase may print
+such a number too, as cards get replaced. Without an order number on the Purchase, another
+account's card still refuses it.
 
 Without an order number on the Purchase, the mail is also refused beside any other that
 could be meant. That is another mail of the store that prints the same total or cannot be
@@ -420,8 +423,9 @@ purchase, does that purchase stand, and does it list every item with a price of 
 own? A "no" or "unsure" from either books nothing, and the reason says which. No
 later reading replaces it. A mail for one service, such as a ride or a plan, may print
 only a total, which is then its price. A promotion or credit of the seller's own is a
-discount. Where the mail alone does not print the claim, both readings also get the text
-of its attached PDFs, also of one its sender gave no type but a `.pdf` name.
+discount. A paid invoice for one billing period is one whole purchase. Both readings also
+get the text of the attached PDFs, unless it is too long, also of one its sender gave no
+type but a `.pdf` name.
 
 The order must also add up to the charge, and the mail must print its number and every
 amount and word booked. A mail without a number is booked without one, if neither

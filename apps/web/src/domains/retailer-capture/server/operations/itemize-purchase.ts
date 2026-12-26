@@ -9,7 +9,6 @@ import {
   type RunId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
-import { MAIL_READ_TEXT_MAX_BYTES } from "@cubby/schemas/mailbox-research";
 import { isBrowserReviewHeld } from "@cubby/schemas/purchase-import";
 import type {
   ItemizationField,
@@ -755,7 +754,7 @@ async function checkRequest(
     ? null
     : await citedOrderMail(tx, scope, request, mails, writing);
   const read = pageRef ? await readRunPage(tx, scope, pageRef) : null;
-  let page = cited?.page ?? read!.page;
+  const page = cited?.page ?? read!.page;
   const { ledgerPartyId } = scope.loaded.member;
   const charge = await soleCharge(
     tx,
@@ -766,23 +765,8 @@ async function checkRequest(
       (target.purchaserOverrideId ?? target.vendorAccountId) !== null,
   );
   const paidWhole = charge?.amountMinor === moneyToMinor(order.total);
-  const checkMail = ({ pdfText }: NonNullable<typeof cited>) => {
-    try {
-      return checkReceiptMail(page, order);
-    } catch (error) {
-      if (!pdfText || !(error instanceof ItemizationRefused)) throw error;
-      // The mail alone does not print this order. Its invoice may.
-      const text = `${page.text}\n\nAttached PDF:\n${pdfText}`;
-      page = {
-        ...page,
-        text,
-        truncated: text.length > MAIL_READ_TEXT_MAX_BYTES,
-      };
-      return checkReceiptMail(page, order);
-    }
-  };
   const facts = cited
-    ? checkMail(cited)
+    ? checkReceiptMail(page, order)
     : checkStoredPage(page, order, read?.pages, paidWhole);
   if (cited && !paidWhole)
     refuse(
@@ -936,7 +920,12 @@ function asCharged(
     charged(reading),
   ];
   checkSameMoney(order, read, facts, isNumberKnown);
-  return { order, read, givenDays, tenderInferred: false };
+  const byWallet = [claim, reading].every(
+    ({ payments }) =>
+      payments.length > 0 &&
+      payments.every(({ tender }) => tender === "wallet"),
+  );
+  return { order, read, givenDays, byWallet, tenderInferred: false };
 }
 
 /** Both readings of a page. */
