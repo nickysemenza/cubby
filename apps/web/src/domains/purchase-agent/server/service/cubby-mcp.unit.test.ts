@@ -1449,6 +1449,40 @@ it("avoids a missing URL wait when either account date bounds new starts", async
   await expect(ask({})).rejects.toThrow("Reached handoff");
 });
 
+it("waits for a sign-in only when the Run does not search for its order", async () => {
+  const memo = vi.fn().mockRejectedValue(new Error("Reached handoff"));
+  const ask = (run: object) =>
+    browserRepairExtension({
+      services: () => {
+        throw Error("No browser needed");
+      },
+      generationFor: async () => "synthetic-generation",
+      loadContext: async () =>
+        fromPartial({
+          mode: "repair",
+          initialUrl: null,
+          purchase: { orderUrl: null },
+          ...run,
+        }),
+    })
+      .tools!.find((t) => t.name === "ask_member")!
+      .execute(
+        { kind: "sign_in", prompt: "Sign in" },
+        fromPartial<ToolExecutionApi>({ memo }),
+        BACKGROUND_CONTEXT,
+      );
+  expect(await ask({})).toMatchObject({ isError: true });
+  expect(memo).not.toHaveBeenCalled();
+  const page = "https://shop.example/orders/1";
+  for (const run of [
+    { mode: "investigate" },
+    { initialUrl: page },
+    { purchase: { orderUrl: page } },
+    { purchase: null, vendorAccount: {} },
+  ])
+    await expect(ask(run)).rejects.toThrow("Reached handoff");
+});
+
 it("rechecks a later saved listing before offering a member handoff", async () => {
   const sourcePage = {
     evidenceCursor: { revision: "a".repeat(64), offset: 13 },

@@ -1,4 +1,7 @@
-import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
+import {
+  purchaseRepairRunInput,
+  type BrowserCommandObservation,
+} from "@cubby/schemas/browser-repair";
 import {
   parseShortcodeFor,
   userId,
@@ -12,7 +15,10 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
 import { updatePurchase } from "~/domains/purchase/server/repo/purchase";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
-import { browserOrderLocator } from "~/server/db/browser-companion-schema";
+import {
+  browserAgentCommand,
+  browserOrderLocator,
+} from "~/server/db/browser-companion-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -24,6 +30,7 @@ import {
   vendorAccount,
 } from "~/server/db/schema";
 
+import { enqueueBrowserCommand } from "./browser-command-lifecycle";
 import { undoBrowserRepairProposal } from "./browser-repair";
 import {
   DAY,
@@ -519,6 +526,91 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       await aim(DAY);
       await expect(itemize()).rejects.toThrow("own target");
       saved(await savePage());
+    });
+
+    describe("the search for an order from the store's home page", () => {
+      const SITE = `https://${HOST}/`;
+
+      /** What a Run gets that asks for a page `after` seconds of searching. */
+      async function next(
+        after: number,
+        options: {
+          input?: object;
+          /** The page it opened first and asks for again. */
+          url?: string;
+          /** How the home page answered. */
+          home?: Partial<typeof browserAgentCommand.$inferInsert>;
+          /** Whether it has read an order page since. */
+          isFound?: boolean;
+        } = {},
+      ) {
+        const member = await household();
+        const target = await bankPurchase(member);
+        // The Run comes with an order page it has read.
+        const { run: active } = await repairRun(member, target);
+        const input = { ...active.input, initialUrl: null, ...options.input };
+        await q()
+          .update(run)
+          .set({ input: purchaseRepairRunInput.parse(input) })
+          .where(eq(run.id, active.id));
+        const start = Date.now() - after * 1000;
+        const [read] = await q().select().from(browserAgentCommand);
+        const { url = SITE } = options;
+        const home = {
+          url,
+          createdAt: new Date(start),
+          observation: null,
+          status: "failed" as const,
+          errorCode: "tab_closed",
+          ...options.home,
+        };
+        if (options.isFound)
+          await q()
+            .insert(browserAgentCommand)
+            .values({ ...read!, id: crypto.randomUUID(), ...home });
+        else await q().update(browserAgentCommand).set(home);
+        const answer = await enqueueBrowserCommand(ctx.db, active.id, {
+          commandId: crypto.randomUUID(),
+          generation: active.dispatchEventId!,
+          piTaskId: "next",
+          kind: "reread",
+          url,
+        });
+        return answer.status === "queued"
+          ? Math.round((Date.parse(answer.expiresAt) - start) / 1000)
+          : answer;
+      }
+      const over = {
+        status: "refused",
+        reason: expect.stringContaining("search for the order page is over"),
+      };
+
+      it("ends 90 seconds after it opened that page", async () => {
+        // The page may take what is left of them, not its usual 3 minutes.
+        expect(await next(80)).toBe(90);
+      });
+
+      it("opens no page after them", async () => {
+        expect(await next(91)).toEqual(over);
+      });
+
+      it.each(["login_required", "captcha"])(
+        "ends at %s",
+        async (errorCode) => {
+          expect(await next(5, { home: { errorCode } })).toEqual(over);
+        },
+      );
+
+      const receiptStart = { url: PAGE, proof: "a".repeat(64) };
+      it.each([
+        { who: "that has read an order page since", isFound: true },
+        { who: "with a start page", input: { initialUrl: PAGE }, url: PAGE },
+        { who: "with a receipt's link", input: { receiptStart } },
+        { who: "that only investigates", input: { mode: "investigate" } },
+      ])("sets no limit for a Run $who", async (options) => {
+        const home = { errorCode: "captcha" };
+        expect(await next(200, { ...options, home })).toBe(200 + 180);
+      });
     });
 
     it("leaves nothing behind when it fails after the write", async () => {

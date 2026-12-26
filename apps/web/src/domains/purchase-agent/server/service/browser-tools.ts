@@ -1431,6 +1431,22 @@ export function browserRepairExtension(input: {
             });
           }
 
+          // A search from the store's home page is not worth a member's time.
+          const target = await loadContext(api, context);
+          if (
+            target.mode === "repair" &&
+            target.purchase?.orderUrl === null &&
+            !target.initialUrl
+          )
+            return jsonResult(
+              {
+                ok: false,
+                error:
+                  "No order page is known, so this Run does not wait. Report the sign-in or bot check and what is still missing.",
+              },
+              { isError: true },
+            );
+
           // A new start cannot establish its own date. Do not park a task
           // for a URL the member cannot authorize through this selection.
           const selection =

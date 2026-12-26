@@ -666,6 +666,47 @@ async function collectAuthorizedStartUrls(
   return urls;
 }
 
+const STORE_SEARCH_MS = 90_000;
+
+/**
+ * When a repair without a start page has to stop looking for its order from the
+ * store's home page. Reading an order page ends the search and its limit.
+ */
+async function storeSearchEnds(
+  db: Database,
+  loaded: BrowserTarget,
+  opened: {
+    url: string;
+    createdAt: Date;
+    errorCode: string | null;
+    kind: string | null;
+  }[],
+  request: { url: string; now: Date },
+) {
+  const { input } = loaded;
+  if (
+    !("purchaseId" in input) ||
+    input.mode !== "repair" ||
+    input.initialUrl ||
+    input.receiptStart
+  )
+    return Infinity;
+  const [home] = await collectAuthorizedStartUrls(db, loaded, request.url);
+  const start =
+    opened.find(({ url }) => url === home)?.createdAt ??
+    (request.url === home && request.now);
+  if (
+    !start ||
+    opened.some((page) => page.url !== home && page.kind === "order")
+  )
+    return Infinity;
+  const isBlocked = opened.some(
+    ({ errorCode }) =>
+      errorCode === "login_required" || errorCode === "captcha",
+  );
+  return isBlocked ? 0 : start.getTime() + STORE_SEARCH_MS;
+}
+
 /**
  * Buffer a typed Pi signal on `PurchaseImportRunAgentHost` and wake the Run
  * actor so the signal is delivered inside `workPage(claim)` under a live
@@ -1150,9 +1191,15 @@ export async function enqueueBrowserCommand(
     }
 
     const opened = await tx
-      .select({ url: browserAgentCommand.url })
+      .select({
+        url: browserAgentCommand.url,
+        createdAt: browserAgentCommand.createdAt,
+        kind: sql<string | null>`${browserAgentCommand.observation}->>'kind'`,
+        errorCode: browserAgentCommand.errorCode,
+      })
       .from(browserAgentCommand)
-      .where(eq(browserAgentCommand.runId, runId));
+      .where(eq(browserAgentCommand.runId, runId))
+      .orderBy(asc(browserAgentCommand.createdAt));
     const listings = opened.filter(({ url }) =>
       isUnattendedListing(loaded.run, loaded.input, url),
     );
@@ -1188,7 +1235,21 @@ export async function enqueueBrowserCommand(
           BROWSER_AWAY +
           ": this Run saved its changes and still has no browser. Request no more pages. Finish now, with a finding that the browser was away and this page is still open.",
       };
-    const expiresAt = new Date(now.getTime() + BROWSER_COMMAND_TTL_MS);
+    const searchEnds = memberRequest
+      ? Infinity
+      : await storeSearchEnds(own, loaded, opened, {
+          url: parsedUrl.href,
+          now,
+        });
+    if (now.getTime() >= searchEnds)
+      return {
+        status: "refused" as const,
+        reason:
+          "The search for the order page is over: the store asked for a sign-in or a bot check, or it took too long. Request no more pages. Report which it was and what is still missing.",
+      };
+    const expiresAt = new Date(
+      Math.min(now.getTime() + BROWSER_COMMAND_TTL_MS, searchEnds),
+    );
     await tx.insert(browserAgentCommand).values({
       id: input.commandId,
       runId,

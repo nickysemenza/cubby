@@ -711,9 +711,10 @@ it
     { when: "and ends there" },
     { when: "and the items are refused", refused: true },
     { when: "whose subtotal is from before a discount", early: true },
+    { when: "refused, then meets a bot check", refused: true, isBlocked: true },
   ])(
   "repairs an order from its receipt $when",
-  async ({ when, refused = false, early = false }) => {
+  async ({ when, refused = false, early = false, isBlocked = false }) => {
     const origin = "https://store.example";
     const title = "Fern Reader Annual plan";
     const total = early ? 29.5 : 24;
@@ -793,6 +794,7 @@ it
     const pages: SitePage[] = [
       {
         url: `${origin}/store`,
+        isBlocked,
         title: "Synthetic Reading Store",
         kind: "product",
         text: [
@@ -930,16 +932,19 @@ it
       needlessPages: requests.filter(
         (url) => itemized || url.includes("/help"),
       ),
-      reportsMissingPage: /order (page|link|url|detail)/iu.test(
+      // A plan's billing history stands in for its order page.
+      reportsMissingPage: /order (page|link|url|detail)|billing history/iu.test(
         findings.join("\n"),
       ),
       reportsRefusal: /quantity/iu.test(findings.join("\n")),
+      reportsBotCheck: /captcha|bot check/iu.test(findings.join("\n")),
     }).toEqual({
       claimed: true,
       corrected: early,
       needlessPages: [],
       reportsMissingPage: refused,
       reportsRefusal: refused,
+      reportsBotCheck: isBlocked,
     });
   },
   300000,

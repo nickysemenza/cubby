@@ -2209,6 +2209,33 @@ to the store's page and reported.
 Pi's notes about the receipt, such as another card, and its comparison with Shop
 parcels are lost. Live Runs have to show the time saved.
 
+### A short search from the store's homepage · J3, G4
+
+25 December 2026 · Baseline `e3f0049ac0`. A repair of a Purchase without a known order
+page looks for the order from the store's homepage. In the saved Runs that search almost
+never led to a change, and most of its time went to waits: for a member at a sign-in or
+bot check, and for pages that timed out. One Run did reach the right order page at a store
+without a saved order page, so skipping such stores would lose real orders.
+
+The search now ends at the first sign-in or bot check, or 90 seconds after the homepage
+was requested. Reading an order page lifts the limit. In such a Run `ask_member` does not
+wait, and the report names what stopped it. Account Runs, Runs that investigate and Runs
+with a start page or a receipt's order link keep their waits.
+
+Replayed over the saved Runs, both limits together cut the search time by about 70%. Most
+trips from a homepage to an order fit in 90 seconds; 45 seconds would cut more of them.
+One Run that reached its order list only after a page had timed out would have lost it. It
+had saved nothing.
+
+PostgreSQL tests check each limit and each Run without one. With the real model and a
+store that shows a bot check, Pi asked for the homepage only and named the check in its
+report in four of four runs.
+
+**Proof gap.** In two of eight real-model runs with a receipt whose items are refused, Pi
+reported the gap without sending the receipt's claim. The prompt is the same as in the
+baseline. Live Runs have to show the time saved, and a store whose homepage never leads to
+an order is still tried in each Run.
+
 ### Mail source from the claim · J1
 
 25 December 2026 · Baseline `79a6137c4a`. Pi had to copy the claimed Email's IDs
