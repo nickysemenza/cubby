@@ -18,6 +18,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import type { InventoryOwnershipMode } from "@cubby/schemas/inventory-ownership";
 import {
+  photoGroupReview,
   photoRunImageCommitReceipt,
   commitPhotoGroupInput,
   commitPhotoGroupOutput,
@@ -28,6 +29,7 @@ import { and, count, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { attachExistingImageToEntity } from "~/domains/image/server/repo/image";
+import { loadImageTextEvidence } from "~/domains/image/server/repo/image-analysis-summary";
 import { convergePhysicalCopyAcquisitionLinks } from "~/domains/inventory/server/repo/acquisition-convergence";
 import {
   createInventoryEntry,
@@ -51,6 +53,7 @@ import { assertRunCapability } from "~/domains/run/server/repo/purpose-policy";
 import { loadRunScopeByShortcode } from "~/domains/run/server/repo/run-control";
 import { resolveProductBrandName } from "~/domains/vendor/server/repo/product-brand";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { advisoryXactLock } from "~/server/db/advisory-lock";
 import {
   databaseForTransaction,
   getDb,
@@ -63,7 +66,9 @@ import {
   image as imageTable,
   photoRunImage,
   inventoryEntry,
+  location,
   photoGroupProposal,
+  product,
 } from "~/server/db/schema";
 import type { KernelServicesFor } from "~/server/entity-kernel/adapter";
 import { createAppError } from "~/server/errors/app-error";
@@ -88,7 +93,15 @@ type LockedTarget = Pick<
   "id" | "imageId" | "state" | "outcome" | "commitReceipt"
 >;
 
-import { effectivePhotoGroupConcern } from "~/domains/photo-import/server/repo/photo-correctness";
+import {
+  effectivePhotoGroupConcern,
+  LABEL_ONLY,
+  photoSizeConflict,
+  photoStockBlock,
+  printedPhotoText,
+  sizeConflictSettled,
+  type CountedStock,
+} from "~/domains/photo-import/server/repo/photo-correctness";
 import { reconsiderRetainedImportProductsForProductsAfterCommit } from "~/domains/purchase-import/server/repo/retained-product-reconsideration";
 import { queueRunSummary } from "~/domains/run/server/repo/run-summary-job";
 import { appendDecisions } from "~/server/ai/fields/repo/append-decisions";
@@ -124,6 +137,15 @@ export function assertPhotoGroupReviewIntent(
     throw new Error("A receive decision requires Inventory");
   if (input.review.stockIntent !== "receive" && input.inventory)
     throw new Error("Only a receive decision can change Inventory");
+  const { mode, existingEntryId, anotherCopy } = input.inventory ?? {};
+  if ((mode === "add" || mode === "move") && !existingEntryId)
+    throw new Error(
+      "Adding to or moving Inventory requires an explicit existing entry",
+    );
+  if (existingEntryId && mode !== "add" && mode !== "move")
+    throw new Error("An existing Inventory entry requires add or move mode");
+  if (mode === "move" && (input.product.kind !== "existing" || anotherCopy))
+    throw new Error("A move relocates an existing Product's counted stock");
   if (
     input.product.kind !== "existing" &&
     input.review.productChanges &&
@@ -349,6 +371,7 @@ function normalizeOptionalApparelFields<
     color?: string | null;
     fit?: string | null;
     materialComposition?: string | null;
+    careInstructions?: string | null;
   },
 >(fields: T): T {
   const next = { ...fields };
@@ -358,6 +381,7 @@ function normalizeOptionalApparelFields<
     "color",
     "fit",
     "materialComposition",
+    "careInstructions",
   ] as const) {
     if (key in next && next[key] !== undefined) {
       const trimmed = next[key]?.trim();
@@ -490,12 +514,94 @@ async function resolveProduct(
   return { id: created.shortcode };
 }
 
+/** The Products' live stock, named for the reviewer; `lock` holds it for a commit. */
+export async function loadCountedStock(
+  db: Database,
+  productIds: readonly ProductId[],
+  lock = false,
+): Promise<Map<ProductId, CountedStock[]>> {
+  const byProduct = new Map<ProductId, CountedStock[]>();
+  if (!productIds.length) return byProduct;
+  const query = getDb(db)
+    .select({
+      productId: inventoryEntry.productId,
+      id: inventoryEntry.shortcode,
+      locationId: inventoryEntry.locationId,
+      locationName: location.name,
+      ownershipMode: inventoryEntry.ownershipMode,
+      ownerLedgerPartyId: inventoryEntry.ownerLedgerPartyId,
+      amount: inventoryAmountSql,
+      expectedQuantity: product.expectedQuantity,
+    })
+    .from(inventoryEntry)
+    .innerJoin(location, eq(location.id, inventoryEntry.locationId))
+    .innerJoin(product, eq(product.id, inventoryEntry.productId))
+    .where(
+      and(
+        inArray(inventoryEntry.productId, [...productIds]),
+        eq(inventoryEntry.placement, "stock"),
+        notDeleted(inventoryEntry),
+      ),
+    )
+    .orderBy(inventoryEntry.id);
+  for (const row of lock
+    ? await query.for("update", { of: inventoryEntry })
+    : await query) {
+    const { productId, amount, expectedQuantity, ...entry } = row;
+    byProduct.set(productId, [
+      ...(byProduct.get(productId) ?? []),
+      {
+        ...entry,
+        quantity:
+          amount?.unit === "each" && Number.isFinite(amount.value)
+            ? amount.value
+            : null,
+        oneOfAKind: expectedQuantity === 1,
+      },
+    ]);
+  }
+  return byProduct;
+}
+
 /**
- * Create the group's optional shared Inventory entry. A fully omitted
- * ownership selection defaults to `explicit` ownership under the run's own
- * member, but `explicit` without the `ownerPartyId` key is refused rather than
- * silently guessing who owns it; a null owner is household stock (see
- * `commitPhotoGroupInventory`).
+ * A new entry with no ownership selection defaults to `explicit` ownership under
+ * the run's own member, but `explicit` without the `ownerPartyId` key is
+ * refused rather than silently guessing who owns it; a null owner is household
+ * stock (see `commitPhotoGroupInventory`).
+ */
+async function resolveReceiptOwnership(
+  txDb: Database,
+  scope: RunScope,
+  inventory: NonNullable<CommitPhotoGroupInput["inventory"]>,
+): Promise<{
+  ownershipMode: InventoryOwnershipMode;
+  ownerLedgerPartyId: LedgerPartyId | null;
+}> {
+  const { ownershipMode, ownerPartyId } = inventory;
+  if (ownershipMode === undefined && ownerPartyId === undefined)
+    return {
+      ownershipMode: "explicit",
+      ownerLedgerPartyId: scope.ledgerPartyId,
+    };
+  if (ownershipMode !== undefined && ownershipMode !== "explicit")
+    return { ownershipMode, ownerLedgerPartyId: null };
+  if (ownerPartyId === undefined)
+    throw new Error(
+      "Explicit ownership requires ownerPartyId (null for household stock); omit ownershipMode and ownerPartyId together to default to the run's own member",
+    );
+  return {
+    ownershipMode: "explicit",
+    ownerLedgerPartyId:
+      ownerPartyId === null
+        ? null
+        : await resolveOrThrow(txDb, "ledgerParty", ownerPartyId),
+  };
+}
+
+/**
+ * Apply the group's staged stock decision: create an entry, add a copy to one,
+ * or move a whole entry. Stock is locked and rechecked here, because it may
+ * have changed since the reviewer decided.
  */
 async function receiveInventory(
   tx: DrizzleTransaction,
@@ -506,104 +612,106 @@ async function receiveInventory(
   actor: ActorContext,
 ): Promise<string | undefined> {
   if (!input.inventory) return undefined;
+  const { quantity, mode, existingEntryId } = input.inventory;
   const locationId = await resolveOrThrow(
     txDb,
     "location",
     input.inventory.locationId,
   );
-  const requestedMode = input.inventory.ownershipMode;
-  const requestedOwner = input.inventory.ownerPartyId;
-  let ownershipMode: InventoryOwnershipMode;
-  let ownerLedgerPartyId: LedgerPartyId | null;
-  if (requestedMode === undefined && requestedOwner === undefined) {
-    ownershipMode = "explicit";
-    ownerLedgerPartyId = scope.ledgerPartyId;
-  } else if (requestedMode === undefined || requestedMode === "explicit") {
-    if (requestedOwner === undefined) {
-      throw new Error(
-        "Explicit ownership requires ownerPartyId (null for household stock); omit ownershipMode and ownerPartyId together to default to the run's own member",
-      );
-    }
-    ownershipMode = "explicit";
-    ownerLedgerPartyId =
-      requestedOwner === null
-        ? null
-        : await resolveOrThrow(txDb, "ledgerParty", requestedOwner);
-  } else {
-    ownershipMode = requestedMode;
-    ownerLedgerPartyId = null;
-  }
-  const targetEntryId = input.inventory.existingEntryId;
-  if (input.inventory.mode === "add" && !targetEntryId)
-    throw new Error("Adding Inventory requires an explicit existing entry");
-  if (input.inventory.mode !== "add" && targetEntryId)
-    throw new Error("An existing Inventory entry requires add mode");
-  await assertReceivable(tx, {
+  const moving = mode === "move";
+  const ownerNamed =
+    input.inventory.ownershipMode !== undefined ||
+    input.inventory.ownerPartyId !== undefined;
+  // A chosen entry keeps its owner; only a new entry defaults to the run member.
+  const ownership =
+    existingEntryId && !ownerNamed
+      ? null
+      : await resolveReceiptOwnership(txDb, scope, input.inventory);
+  await advisoryXactLock(tx, "inventory-receive", productId);
+  const stock = (await loadCountedStock(txDb, [productId], true)).get(
+    productId,
+  );
+  const blocked = photoStockBlock(
+    { ...input.inventory, locationId, owner: ownership },
+    stock ?? [],
+  );
+  if (blocked) throw new Error(blocked);
+  const existing = await assertReceivable(tx, {
     productId,
     locationId,
-    action: targetEntryId
-      ? { kind: "add", entryId: targetEntryId, amount: { unit: "each" } }
-      : { kind: "create" },
+    action: !existingEntryId
+      ? { kind: "create" }
+      : moving
+        ? { kind: "move", entryId: existingEntryId }
+        : { kind: "add", entryId: existingEntryId, amount: { unit: "each" } },
   });
-  const targetId = targetEntryId
-    ? await resolveOrThrow(txDb, "inventory", targetEntryId)
-    : null;
-  const [before] = targetId
-    ? await getDb(txDb)
-        .select({
-          productId: inventoryEntry.productId,
-          locationId: inventoryEntry.locationId,
-          placement: inventoryEntry.placement,
-          ownershipMode: inventoryEntry.ownershipMode,
-          ownerLedgerPartyId: inventoryEntry.ownerLedgerPartyId,
-          amount: inventoryAmountSql,
-        })
-        .from(inventoryEntry)
-        .where(and(eq(inventoryEntry.id, targetId), notDeleted(inventoryEntry)))
-        .for("update")
-    : [];
-  if (
-    targetId &&
-    (!before ||
-      before.productId !== productId ||
-      before.locationId !== locationId ||
-      before.placement !== "stock" ||
-      before.ownershipMode !== ownershipMode ||
-      before.ownerLedgerPartyId !== ownerLedgerPartyId)
-  )
-    throw new Error(
-      "Existing Inventory entry no longer matches the Product, location, placement, or owner",
+  if (existing) {
+    const entry = await updateInventoryEntry(
+      txDb,
+      existing.id,
+      moving
+        ? { locationId }
+        : {
+            amount: { value: existing.amountValue + quantity, unit: "each" },
+          },
+      actor,
     );
-  if (
-    before &&
-    (before.amount?.unit !== "each" || !Number.isFinite(before.amount.value))
-  )
-    throw new Error("Existing Inventory entry must have a numeric each count");
-  const entry =
-    targetId && before
-      ? await updateInventoryEntry(
-          txDb,
-          targetId,
-          {
-            amount: {
-              value: before.amount.value + input.inventory.quantity,
-              unit: "each",
-            },
-          },
-          actor,
-        )
-      : await createInventoryEntry(
-          txDb,
-          {
-            productId,
-            locationId,
-            amount: { value: input.inventory.quantity, unit: "each" },
-            ownershipMode,
-            ownerLedgerPartyId,
-          },
-          actor,
-        );
+    return entry.id;
+  }
+  const entry = await createInventoryEntry(
+    txDb,
+    {
+      productId,
+      locationId,
+      amount: { value: quantity, unit: "each" },
+      ...ownership!,
+    },
+    actor,
+  );
   return entry.id;
+}
+
+/**
+ * Refuse a Product whose saved size contradicts its photographed labels. Runs
+ * after the Product write, so it compares exactly what this commit saves. A
+ * member settles a conflict on the stored proposal, never in commit input.
+ */
+async function assertPhotoSizeAgrees(
+  txDb: Database,
+  productId: ProductId,
+  attaches: readonly ResolvedAttach[],
+  groupKey: string,
+  storedReview: unknown,
+) {
+  const [saved] = await getDb(txDb)
+    .select({
+      name: product.name,
+      size: product.size,
+      sizeSystem: product.sizeSystem,
+    })
+    .from(product)
+    .where(eq(product.id, productId));
+  if (!saved) return;
+  const { recognizedTextByImage, descriptionEvidence } =
+    await loadImageTextEvidence(
+      txDb,
+      attaches.map((entry) => entry.code),
+    );
+  const conflict = photoSizeConflict(
+    saved,
+    attaches.map((entry) => ({
+      purpose: entry.purpose,
+      text: printedPhotoText({
+        recognizedText: recognizedTextByImage.get(entry.code) ?? null,
+        descriptionEvidence: descriptionEvidence.get(entry.code),
+      }),
+    })),
+  );
+  const settled = photoGroupReview
+    .pick({ resolvedConcerns: true })
+    .safeParse(storedReview).data?.resolvedConcerns;
+  if (conflict && !sizeConflictSettled(conflict, groupKey, settled))
+    throw new Error(conflict);
 }
 
 /** Attach every non-skipped image to the resolved Product's gallery. */
@@ -807,7 +915,7 @@ async function doCommit(
     const parsed = reviewScopeSchema.safeParse(review);
     return parsed.success ? (parsed.data.candidateScopeImageIds ?? []) : [];
   };
-  let storedProposalScopeCodes: string[];
+  let storedReview: unknown;
   if (proposalRevision) {
     const [current] = await getDb(txDb)
       .select({
@@ -831,7 +939,7 @@ async function doCommit(
       throw new Error(
         "Photo group review changed; reload before approving this group",
       );
-    storedProposalScopeCodes = extractScopeCodes(current.review);
+    storedReview = current.review;
   } else {
     const [existingProposal] = await getDb(txDb)
       .select({ review: photoGroupProposal.review })
@@ -843,8 +951,9 @@ async function doCommit(
         ),
       )
       .limit(1);
-    storedProposalScopeCodes = extractScopeCodes(existingProposal?.review);
+    storedReview = existingProposal?.review;
   }
+  const storedProposalScopeCodes = extractScopeCodes(storedReview);
 
   // A skip-only group (e.g. a discarded proposal) touches no Product: it must
   // not mint a `create` Product nobody will ever see.
@@ -852,6 +961,12 @@ async function doCommit(
   let inventoryShortcodeStr: string | undefined;
   let fieldSuggestions: CommitPhotoGroupOutput["fieldSuggestions"];
   if (groupTouchesProduct(input)) {
+    if (
+      input.product.kind === "create" &&
+      attaches.length > 0 &&
+      attaches.every((entry) => entry.purpose === "label")
+    )
+      throw new Error(LABEL_ONLY);
     const resolved = await resolveProduct(tx, txDb, servicesFor, input, actor);
     productShortcodeStr = resolved.id;
     fieldSuggestions = resolved.fieldSuggestions;
@@ -859,6 +974,13 @@ async function doCommit(
       txDb,
       "product",
       productShortcodeStr,
+    );
+    await assertPhotoSizeAgrees(
+      txDb,
+      productId,
+      attaches,
+      input.groupKey,
+      storedReview,
     );
     inventoryShortcodeStr = await receiveInventory(
       tx,
@@ -940,7 +1062,7 @@ async function doCommit(
 }
 
 const groupTouchesProduct = (input: CommitPhotoGroupInput): boolean =>
-  input.images.length > 0 || input.inventory !== undefined;
+  input.images.length > 0;
 
 export async function commitPhotoGroup(
   db: Database,
@@ -954,6 +1076,8 @@ export async function commitPhotoGroup(
   settle?: (txDb: Database, result: CommitPhotoGroupOutput) => Promise<void>,
 ): Promise<CommitPhotoGroupOutput> {
   const input = commitPhotoGroupInput.parse(rawInput);
+  if (!groupTouchesProduct(input) && input.inventory)
+    throw new Error("A group with no attached photo cannot receive Inventory");
   if (groupTouchesProduct(input)) assertPhotoGroupReviewIntent(input);
   const concern = effectivePhotoGroupConcern(input.review?.unresolvedReason);
   if (groupTouchesProduct(input) && concern) throw new Error(concern);

@@ -74,6 +74,15 @@ const KIT_COMPONENT_LINK = {
 import { productKindSchema, productPackageFormSchema } from "../product-fields";
 import { labelField, displayItemsField } from "./label-field";
 import { selectControlOptions } from "./select-control-options";
+
+// A blank optional fact is stored as unknown. Normalized here so column-patched
+// bulk edits agree with single edits on what counts as a member's clear.
+const clearableText = optionalVal(
+  z
+    .string()
+    .nullable()
+    .overwrite((value) => (value?.trim() ? value : null)),
+);
 const captureFields = [
   "name",
   "aliases",
@@ -1016,7 +1025,7 @@ Rules:
           nullable: true,
           control: { kind: "text", width: "half" },
           display: { columnGroup: "Catalog", width: "md", listHidden: true },
-          validation: optionalVal(z.string().nullable()),
+          validation: clearableText,
         },
         {
           key: "sizeSystem",
@@ -1033,7 +1042,7 @@ Rules:
           nullable: true,
           control: { kind: "text", width: "half" },
           display: { columnGroup: "Apparel", width: "sm", listHidden: true },
-          validation: optionalVal(z.string().nullable()),
+          validation: clearableText,
         },
         {
           key: "size",
@@ -1048,7 +1057,7 @@ Rules:
           nullable: true,
           control: { kind: "text", width: "half" },
           display: { columnGroup: "Apparel", width: "sm", listHidden: true },
-          validation: optionalVal(z.string().nullable()),
+          validation: clearableText,
         },
         {
           key: "color",
@@ -1063,7 +1072,7 @@ Rules:
           nullable: true,
           control: { kind: "text", width: "half" },
           display: { columnGroup: "Apparel", width: "sm", listHidden: true },
-          validation: optionalVal(z.string().nullable()),
+          validation: clearableText,
         },
         {
           key: "fit",
@@ -1078,7 +1087,7 @@ Rules:
           nullable: true,
           control: { kind: "text", width: "half" },
           display: { columnGroup: "Apparel", width: "sm", listHidden: true },
-          validation: optionalVal(z.string().nullable()),
+          validation: clearableText,
         },
         {
           key: "materialComposition",
@@ -1098,7 +1107,7 @@ Rules:
           nullable: true,
           control: { kind: "text" },
           display: { columnGroup: "Apparel", width: "lg", listHidden: true },
-          validation: optionalVal(z.string().nullable()),
+          validation: clearableText,
         },
         {
           key: "careInstructions",
@@ -1118,7 +1127,7 @@ Rules:
           nullable: true,
           control: { kind: "text" },
           display: { columnGroup: "Apparel", width: "lg", listHidden: true },
-          validation: optionalVal(z.string().nullable()),
+          validation: clearableText,
         },
         {
           key: "season",

@@ -1,21 +1,59 @@
 import { parseShortcodeFor, shortcode } from "@cubby/schemas/identifiers";
-import type { PhotoGroupProposal } from "@cubby/schemas/photo-import-run";
+import type {
+  PhotoGroupProposal,
+  PhotoRunImage,
+} from "@cubby/schemas/photo-import-run";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   PhotoReviewDraftSession,
+  buildExpectedRevisions,
+  buildRegroupPreview,
+  bulkApprovalNotice,
+  classifyProposalAttention,
+  followOwnSaves,
+  isStaleRevisionError,
   mergeGroups,
   moveImage,
   reviewOutcomeToasts,
+  setAsideImage,
   toGroupInput,
 } from "./photo-review-model";
 
 const img = (code: string) => parseShortcodeFor("image", code);
+const loc = (code: string) => parseShortcodeFor("location", code);
+const inv = (code: string) => parseShortcodeFor("inventory", code);
+
+const photo = (id: string, recognizedText?: string): PhotoRunImage => ({
+  id: img(id),
+  position: 1,
+  capturedAt: null,
+  capturedAtOffsetMinutes: null,
+  targetState: "pending",
+  skipReason: null,
+  originalUrl: `https://example.test/${id}.jpg`,
+  cutoutUrl: null,
+  cutout: null,
+  describe: "ready",
+  describeStartedAt: null,
+  describeCompletedAt: null,
+  describeAttemptMs: null,
+  describeWaitingMs: null,
+  localAnalysisReady: Boolean(recognizedText),
+  cutoutReason: null,
+  describeReason: null,
+  description: null,
+  recognizedText: recognizedText ?? null,
+  deviceWorkState: null,
+  deviceWorkError: null,
+  deviceWorkAttempts: 0,
+});
 
 const proposal = (
   groupKey: string,
   images: string[],
   state: PhotoGroupProposal["state"] = "proposed",
+  overrides: Partial<PhotoGroupProposal> = {},
 ): PhotoGroupProposal => ({
   groupKey,
   origin: null,
@@ -36,6 +74,7 @@ const proposal = (
   blockedReason: null,
   committedAt: null,
   updatedAt: "2026-01-01T00:00:00.000Z",
+  ...overrides,
 });
 
 // Regrouping must preserve item/label purpose: a second angle is not a label,
@@ -67,6 +106,19 @@ describe("photo review edits", () => {
       removed: [],
     },
     {
+      name: "an unassigned loose label attaches with label purpose when requested",
+      edit: () =>
+        moveImage(proposals, img("IMG-NEW2"), "b", { purpose: "label" }),
+      groups: { b: ["IMG-BBB2:item", "IMG-NEW2:label"] },
+      removed: [],
+    },
+    {
+      name: "setting aside a label detaches it to unassigned without deleting its group",
+      edit: () => setAsideImage(proposals, img("IMG-AAA3")),
+      groups: { a: ["IMG-AAA2:item"] },
+      removed: [],
+    },
+    {
       name: "combining preserves item purposes and drops the source",
       edit: () => mergeGroups(proposals, "b", "a"),
       groups: { a: ["IMG-AAA2:item", "IMG-AAA3:label", "IMG-BBB2:item"] },
@@ -83,6 +135,421 @@ describe("photo review edits", () => {
       ),
     ).toEqual(groups);
     expect(result.removeGroupKeys).toEqual(removed);
+  });
+
+  it("distinguishes extra views from additional copies when merging groups with stock", () => {
+    const closet = loc("LOC-4K7M");
+    const stocked = [
+      proposal("a", ["IMG-AAA2"], "proposed", {
+        inventory: {
+          locationId: closet,
+          locationName: "Closet",
+          quantity: 1,
+          mode: "create",
+        },
+        review: {
+          observedName: "Item a",
+          unresolvedReason: null,
+          stockIntent: "receive",
+        },
+      }),
+      proposal("b", ["IMG-BBB2"], "proposed", {
+        inventory: {
+          locationId: closet,
+          locationName: "Closet",
+          quantity: 2,
+          mode: "create",
+        },
+        review: {
+          observedName: "Item b",
+          unresolvedReason: null,
+          stockIntent: "receive",
+        },
+      }),
+    ];
+    expect(
+      mergeGroups(stocked, "b", "a", { stockMode: "extra_views" }).groups[0]
+        ?.inventory?.quantity,
+    ).toBe(1);
+    expect(
+      mergeGroups(stocked, "b", "a", { stockMode: "additional_copies" })
+        .groups[0]?.inventory?.quantity,
+    ).toBe(3);
+  });
+
+  describe("merging staged stock", () => {
+    type Stock = NonNullable<PhotoGroupProposal["inventory"]>;
+    const stock = (overrides: Partial<Stock> = {}): Stock => ({
+      locationId: loc("LOC-4K7M"),
+      locationName: "Closet",
+      quantity: 1,
+      mode: "create",
+      ...overrides,
+    });
+    const matched = (code: string): PhotoGroupProposal["product"] => ({
+      kind: "existing",
+      existing: {
+        id: parseShortcodeFor("product", code),
+        name: "Shirt",
+        coverUrl: null,
+      },
+    });
+    const pair = (
+      into: Stock | null,
+      from: Stock | null,
+      products = [matched("PRD-4K7M"), matched("PRD-4K7M")],
+    ) => [
+      proposal("into", ["IMG-AAA2"], "proposed", {
+        inventory: into,
+        product: products[0]!,
+        updatedAt: "2026-01-01T00:00:01.000Z",
+      }),
+      proposal("from", ["IMG-BBB2"], "proposed", {
+        inventory: from,
+        product: products[1]!,
+        updatedAt: "2026-01-01T00:00:02.000Z",
+      }),
+    ];
+    const merge = (
+      rows: PhotoGroupProposal[],
+      stockMode?: "extra_views" | "additional_copies",
+    ) => mergeGroups(rows, "from", "into", { stockMode });
+    const preview = (
+      rows: PhotoGroupProposal[],
+      stockMode: "extra_views" | "additional_copies",
+    ) =>
+      buildRegroupPreview(
+        rows,
+        new Map(),
+        { kind: "merge", fromGroupKey: "from", intoGroupKey: "into" },
+        stockMode,
+      );
+    const moving = stock({
+      mode: "move",
+      quantity: 3,
+      existingEntryId: inv("INV-4K7M"),
+    });
+
+    it("sends an extra-views answer only when one was chosen, at the reviewed revisions", () => {
+      const rows = pair(stock(), stock());
+      expect(merge(rows, "extra_views").extraViewMerges).toEqual([
+        {
+          from: { groupKey: "from", updatedAt: "2026-01-01T00:00:02.000Z" },
+          into: { groupKey: "into", updatedAt: "2026-01-01T00:00:01.000Z" },
+        },
+      ]);
+      expect(merge(rows, "additional_copies").extraViewMerges).toBeUndefined();
+      expect(merge(pair(null, null)).extraViewMerges).toBeUndefined();
+      expect(() => merge(rows)).toThrow("extra views or additional copies");
+      expect(() => merge(pair(null, stock()))).toThrow(
+        "extra views or additional copies",
+      );
+    });
+
+    it.each([
+      ["target", pair(moving, stock({ anotherCopy: true }))],
+      ["source", pair(stock({ anotherCopy: true }), moving)],
+    ])(
+      "never adds copies to a move staged on the %s",
+      (_side, rows: PhotoGroupProposal[]) => {
+        expect(() => merge(rows, "additional_copies")).toThrow("staged move");
+        const { mergeBlocks } = preview(rows, "extra_views");
+        expect(mergeBlocks.additional_copies).toContain("staged move");
+        expect(mergeBlocks.extra_views).toBeNull();
+        expect(merge(rows, "extra_views").groups[0]?.inventory?.quantity).toBe(
+          rows[0]!.inventory!.quantity,
+        );
+      },
+    );
+
+    it("keeps only the target's Another copy choice", () => {
+      const chosen = stock({ quantity: 2, anotherCopy: true });
+      expect(
+        merge(pair(chosen, stock()), "additional_copies").groups[0]?.inventory,
+      ).toMatchObject({ quantity: 3, anotherCopy: true });
+      for (const into of [stock(), null])
+        for (const mode of ["extra_views", "additional_copies"] as const)
+          expect(
+            merge(pair(into, chosen), mode).groups[0]?.inventory?.anotherCopy,
+          ).toBeUndefined();
+    });
+
+    it("adds one for the uncounted group in either direction when counting additional copies", () => {
+      const two = stock({ quantity: 2 });
+      for (const rows of [pair(null, two), pair(two, null)]) {
+        expect(
+          merge(rows, "additional_copies").groups[0]?.inventory?.quantity,
+        ).toBe(3);
+        expect(preview(rows, "additional_copies").sides[1]?.stockAfter).toBe(
+          "Add 3 (combined copies) at Closet",
+        );
+      }
+    });
+
+    it("keeps the only staged count when extra views join a group without one", () => {
+      const rows = pair(
+        null,
+        stock({
+          quantity: 2,
+          mode: "add",
+          existingEntryId: inv("INV-4K7M"),
+        }),
+        [matched("PRD-7M4K"), matched("PRD-4K7M")],
+      );
+      expect(merge(rows, "extra_views").groups[0]).toMatchObject({
+        // The source Product's entry cannot receive another Product.
+        inventory: { quantity: 2, mode: "create", existingEntryId: undefined },
+        review: { stockIntent: "receive" },
+      });
+      expect(preview(rows, "extra_views").sides[1]?.stockAfter).toBe(
+        "Add 2 at Closet (kept from the merged group)",
+      );
+
+      expect(
+        merge(pair(null, moving), "extra_views").groups[0]?.inventory,
+      ).toMatchObject({ mode: "move", quantity: 3 });
+      const elsewhere = pair(null, moving, [
+        matched("PRD-7M4K"),
+        matched("PRD-4K7M"),
+      ]);
+      expect(() => merge(elsewhere, "extra_views")).toThrow(
+        "different Product",
+      );
+      expect(preview(elsewhere, "extra_views").mergeBlocks.extra_views).toMatch(
+        /different Product/,
+      );
+    });
+
+    const intending = (
+      row: PhotoGroupProposal,
+      stockIntent: NonNullable<PhotoGroupProposal["review"]>["stockIntent"],
+    ): PhotoGroupProposal => ({
+      ...row,
+      review: { observedName: "Shirt", unresolvedReason: null, stockIntent },
+    });
+
+    it.each([
+      ["counted", "Already counted (no stock change)"],
+      ["historical", "Historical (no stock change)"],
+      ["evidence", "No stock change"],
+    ] as const)(
+      "adds nothing for a group explicitly marked %s",
+      (intent, unchanged) => {
+        const [into, from] = pair(null, stock());
+        const target = [intending(into!, intent), intending(from!, "receive")];
+        const kept = merge(target, "extra_views").groups[0];
+        expect(kept?.inventory).toBeUndefined();
+        expect(kept?.review?.stockIntent).toBe(intent);
+        const views = preview(target, "extra_views").sides;
+        expect(views[0]?.stockAfter).toContain("count not added");
+        expect(views[1]?.stockAfter).toBe(unchanged);
+
+        const added = merge(target, "additional_copies").groups[0];
+        expect(added).toMatchObject({
+          inventory: { quantity: 1 },
+          review: { stockIntent: "receive" },
+        });
+        expect(preview(target, "additional_copies").sides[1]?.stockAfter).toBe(
+          "Add 1 at Closet (kept from the merged group)",
+        );
+
+        const [counting, zero] = pair(stock(), null);
+        const source = [
+          intending(counting!, "receive"),
+          intending(zero!, intent),
+        ];
+        for (const mode of ["extra_views", "additional_copies"] as const) {
+          expect(merge(source, mode).groups[0]?.inventory?.quantity).toBe(1);
+          expect(preview(source, mode).sides[1]?.stockAfter).toBe(
+            "Add 1 at Closet",
+          );
+        }
+      },
+    );
+
+    it("counts a receive still waiting for its location as one copy", () => {
+      const [into, from] = pair(null, stock());
+      const rows = [intending(into!, "receive"), intending(from!, "receive")];
+      expect(
+        merge(rows, "additional_copies").groups[0]?.inventory?.quantity,
+      ).toBe(2);
+      expect(merge(rows, "extra_views").groups[0]?.inventory?.quantity).toBe(1);
+    });
+
+    it("refuses additional copies until a receiving group has a location to count at", () => {
+      const [into, from] = pair(null, null);
+      for (const rows of [
+        [intending(into!, "receive"), intending(from!, "receive")],
+        [intending(into!, "receive"), intending(from!, "counted")],
+        [intending(into!, "counted"), intending(from!, "receive")],
+      ]) {
+        const { mergeBlocks, needsMergeStockChoice } = preview(
+          rows,
+          "extra_views",
+        );
+        expect(needsMergeStockChoice).toBe(true);
+        expect(mergeBlocks.additional_copies).toContain("Choose a location");
+        expect(mergeBlocks.extra_views).toBeNull();
+        expect(() => merge(rows, "additional_copies")).toThrow(
+          "Choose a location",
+        );
+        expect(() => merge(rows)).toThrow("extra views or additional copies");
+      }
+    });
+
+    it("counts no copy for a group with only skipped photos", () => {
+      const [into, from] = pair(stock(), null);
+      const rows = [
+        intending(into!, "receive"),
+        {
+          ...intending(from!, "receive"),
+          images: [],
+          skip: [{ id: img("IMG-BBB2"), reason: "Blurry" }],
+        },
+      ];
+      expect(
+        merge(rows, "additional_copies").groups[0]?.inventory?.quantity,
+      ).toBe(1);
+    });
+  });
+
+  it("stages no stock for skipped photos left when the last attached photo leaves", () => {
+    const rows = [
+      proposal("a", ["IMG-AAA2"], "proposed", {
+        skip: [{ id: img("IMG-AAA3"), reason: "Blurry" }],
+        inventory: {
+          locationId: loc("LOC-4K7M"),
+          locationName: "Closet",
+          quantity: 2,
+          mode: "create",
+        },
+        review: {
+          observedName: "Item a",
+          unresolvedReason: null,
+          stockIntent: "receive",
+        },
+      }),
+      proposal("b", ["IMG-BBB2"]),
+    ];
+    const imageId = img("IMG-AAA2");
+    const from = { imageId, fromGroupKey: "a" };
+    for (const [edit, action] of [
+      [moveImage(rows, imageId, null), { kind: "split", ...from }],
+      [
+        moveImage(rows, imageId, "b"),
+        { kind: "move", toGroupKey: "b", ...from },
+      ],
+      [setAsideImage(rows, imageId), { kind: "set_aside", ...from }],
+    ] as const) {
+      const left = edit.groups.find((group) => group.groupKey === "a");
+      expect(left).toMatchObject({ images: [], skip: [{ reason: "Blurry" }] });
+      expect(left?.inventory).toBeUndefined();
+      expect(
+        buildRegroupPreview(rows, new Map(), action).sides[0],
+      ).toMatchObject({
+        stockBefore: "Add 2 at Closet",
+        stockAfter: "No stock change",
+      });
+    }
+    // A skipped photo leaving does not touch the attached photo's stock.
+    expect(
+      setAsideImage(rows, img("IMG-AAA3")).groups[0]?.inventory?.quantity,
+    ).toBe(2);
+  });
+
+  it("promises the run default's stock for a split item, never for a split label", () => {
+    const rows = [proposal("a", ["IMG-AAA2", "IMG-AAA3"])];
+    const split = (
+      code: string,
+      locationId: ReturnType<typeof loc> | null = loc("LOC-4K7M"),
+    ) =>
+      buildRegroupPreview(
+        rows,
+        new Map(),
+        { kind: "split", imageId: img(code), fromGroupKey: "a" },
+        undefined,
+        { stockIntent: "receive", locationId },
+      ).sides[1]?.stockAfter;
+    expect(split("IMG-AAA2")).toBe("Add 1 at this run's default location");
+    expect(split("IMG-AAA2", null)).toContain("once you choose a location");
+    expect(split("IMG-AAA3")).toBe("No stock change");
+
+    // Without a review the server applies the run default, so a label opts out.
+    const created = (code: string) =>
+      moveImage(rows, img(code), null).groups.find(
+        (group) => group.groupKey !== "a",
+      )?.review;
+    expect(created("IMG-AAA2")).toBeUndefined();
+    expect(created("IMG-AAA3")).toMatchObject({ stockIntent: "evidence" });
+  });
+
+  it("preserves anotherCopy, move mode, existingEntryId, and careInstructions in toGroupInput", () => {
+    const moved = proposal("move-group", ["IMG-AAA2"], "proposed", {
+      product: {
+        kind: "existing",
+        existing: { id: shortcode("PRD-4K7M"), name: "Shirt", coverUrl: null },
+      },
+      inventory: {
+        locationId: loc("LOC-4K7M"),
+        locationName: "Closet",
+        quantity: 2,
+        mode: "move",
+        existingEntryId: inv("INV-4K7M"),
+      },
+    });
+    expect(toGroupInput(moved).inventory).toEqual({
+      locationId: loc("LOC-4K7M"),
+      quantity: 2,
+      ownershipMode: undefined,
+      ownerPartyId: undefined,
+      mode: "move",
+      existingEntryId: inv("INV-4K7M"),
+    });
+
+    const extraCopy = proposal("copy-group", ["IMG-BBB2"], "proposed", {
+      product: {
+        kind: "create",
+        create: {
+          name: "Linen shirt",
+          size: "M",
+          careInstructions: "Wash cold",
+        },
+      },
+      inventory: {
+        locationId: loc("LOC-4K7M"),
+        locationName: "Closet",
+        quantity: 1,
+        mode: "create",
+        anotherCopy: true,
+      },
+    });
+    const input = toGroupInput(extraCopy);
+    expect(input.inventory?.anotherCopy).toBe(true);
+    expect(
+      input.product.kind === "create"
+        ? input.product.create.careInstructions
+        : null,
+    ).toBe("Wash cold");
+  });
+
+  it("builds expectedRevisions for every touched and removed existing group, omitting newly split ones", () => {
+    const rows = [
+      proposal("a", ["IMG-AAA2", "IMG-AAA3"], "proposed", {
+        updatedAt: "2026-01-01T00:00:01.000Z",
+      }),
+      proposal("b", ["IMG-BBB2"], "proposed", {
+        updatedAt: "2026-01-01T00:00:02.000Z",
+      }),
+    ];
+    expect(
+      buildExpectedRevisions(rows, moveImage(rows, img("IMG-BBB2"), "a")),
+    ).toEqual([
+      { groupKey: "a", updatedAt: "2026-01-01T00:00:01.000Z" },
+      { groupKey: "b", updatedAt: "2026-01-01T00:00:02.000Z" },
+    ]);
+    expect(
+      buildExpectedRevisions(rows, moveImage(rows, img("IMG-AAA3"), null)),
+    ).toEqual([{ groupKey: "a", updatedAt: "2026-01-01T00:00:01.000Z" }]);
   });
 
   // Regression: a Product or Location deleted after proposing used to be
@@ -129,6 +596,150 @@ describe("photo review edits", () => {
         toGroupInput(deletedLocation, { inventory: undefined }).inventory,
       ).toBeUndefined();
     });
+  });
+});
+
+describe("attention classification and bulk approval guards", () => {
+  const images = new Map([
+    ["IMG-AAA2", photo("IMG-AAA2")],
+    ["IMG-AAA3", photo("IMG-AAA3", "55% linen\nSize M")],
+    ["IMG-BBB2", photo("IMG-BBB2")],
+  ]);
+
+  it("separates true blocked exceptions, failed retryable items, ready groups, and settled items", () => {
+    expect(
+      classifyProposalAttention(
+        proposal("ready", ["IMG-AAA2"]),
+        images,
+        "running",
+      ),
+    ).toEqual({ kind: "ready", badge: null, issue: null, selectable: true });
+
+    expect(
+      classifyProposalAttention(
+        proposal("size-bad", ["IMG-AAA2"], "proposed", {
+          sizeConflict: "Label shows M, draft saves L",
+          blockedReason: "Label shows M, draft saves L",
+        }),
+        images,
+        "running",
+      ),
+    ).toMatchObject({
+      kind: "blocked",
+      badge: "Size mismatch",
+      selectable: false,
+    });
+
+    expect(
+      classifyProposalAttention(
+        proposal("failed", ["IMG-AAA2"], "proposed", {
+          lastError: "Transient timeout",
+        }),
+        images,
+        "running",
+      ),
+    ).toMatchObject({
+      kind: "failed",
+      badge: "Approval failed",
+      selectable: true,
+    });
+
+    expect(
+      classifyProposalAttention(
+        proposal("done", ["IMG-AAA2"], "committed"),
+        images,
+        "running",
+      ),
+    ).toMatchObject({ kind: "settled", badge: "Applied", selectable: false });
+  });
+
+  // Regression: the client re-derived blocks the server had already waived, so
+  // a group that only skips photos asked for a location it will never use.
+  it("lets a skip-only group through without a location or concern", () => {
+    expect(
+      classifyProposalAttention(
+        proposal("skip-only", [], "proposed", {
+          skip: [{ id: img("IMG-AAA2"), reason: "Blurry" }],
+          review: {
+            observedName: "Skipped",
+            unresolvedReason: "Is this the same shirt?",
+            stockIntent: "receive",
+          },
+        }),
+        images,
+        "running",
+      ),
+    ).toMatchObject({ kind: "ready", selectable: true });
+  });
+
+  it("blocks bulk approval while grouping, then only warns about photos left out", () => {
+    expect(
+      bulkApprovalNotice({ lifecyclePhase: "grouping", unassignedCount: 2 }),
+    ).toMatchObject({
+      blocked: true,
+      message: expect.stringMatching(/grouping finishes/i),
+    });
+    expect(
+      bulkApprovalNotice({
+        lifecyclePhase: "ready_for_review",
+        unassignedCount: 2,
+        groupingActive: true,
+      }),
+    ).toMatchObject({ blocked: true });
+    expect(
+      bulkApprovalNotice({
+        lifecyclePhase: "ready_for_review",
+        unassignedCount: 2,
+      }),
+    ).toMatchObject({
+      blocked: false,
+      message: expect.stringMatching(/2 photos are not in a group/i),
+    });
+    expect(
+      bulkApprovalNotice({
+        lifecyclePhase: "ready_for_review",
+        unassignedCount: 0,
+      }),
+    ).toBeNull();
+  });
+
+  it("builds a paired before/after regroup preview with risky fields and match status", () => {
+    const rows = [
+      proposal("shirt-a", ["IMG-AAA2", "IMG-AAA3"], "proposed", {
+        product: {
+          kind: "create",
+          create: {
+            name: "Black shirt A",
+            size: "M",
+            materialComposition: "55% linen",
+            careInstructions: "Wash cold",
+          },
+        },
+      }),
+      proposal("shirt-b", ["IMG-BBB2"], "proposed", {
+        product: { kind: "create", create: { name: "Black shirt B" } },
+      }),
+    ];
+    const preview = buildRegroupPreview(rows, images, {
+      kind: "move",
+      imageId: img("IMG-AAA3"),
+      fromGroupKey: "shirt-a",
+      toGroupKey: "shirt-b",
+    });
+    expect(preview.movedLabelText).toContain("55% linen");
+    expect(preview.sides).toHaveLength(2);
+    expect(preview.sides[0]?.riskyFacts).toContain("Size: M");
+    expect(preview.sides[0]?.riskyFacts).toContain("Care: Wash cold");
+    expect(preview.sides[1]?.photosAfter).toContain("1 label");
+  });
+
+  it("detects stale revision save errors", () => {
+    expect(
+      isStaleRevisionError(
+        new Error("Photo group review changed; reload before saving"),
+      ),
+    ).toBe(true);
+    expect(isStaleRevisionError(new Error("Name cannot be empty"))).toBe(false);
   });
 });
 
@@ -218,5 +829,55 @@ describe("photo review draft session", () => {
     session.select(["a", "b", "later"]);
     session.settleSelection(["a", "b"], ["b"]);
     expect([...session.getSnapshot().selected]).toEqual(["later", "b"]);
+  });
+
+  it("keeps the revision an edit started from and moves it only along own saves", () => {
+    const first = "2026-01-01T00:00:01.000Z";
+    const own = "2026-01-01T00:00:02.000Z";
+    const foreign = "2026-01-01T00:00:03.000Z";
+    const session = new PhotoReviewDraftSession();
+    session.edit("name-a", "a", "Edit", "Saved", first);
+    session.edit("name-a", "a", "Edit more", "Saved", foreign);
+    expect(session.getSnapshot().drafts.get("name-a")?.revision).toBe(first);
+
+    // The response also carries another group someone else changed.
+    session.recordOwnSave(
+      [{ groupKey: "a", updatedAt: first }],
+      [
+        proposal("a", ["IMG-AAA2"], "proposed", { updatedAt: own }),
+        proposal("b", ["IMG-BBB2"], "proposed", { updatedAt: foreign }),
+      ],
+    );
+    const { ownSaves } = session.getSnapshot();
+    expect(followOwnSaves(ownSaves, { groupKey: "a", updatedAt: first })).toBe(
+      own,
+    );
+    expect(followOwnSaves(ownSaves, { groupKey: "b", updatedAt: first })).toBe(
+      first,
+    );
+  });
+
+  it("drops groups that stop being approvable without widening to every ready item", () => {
+    const session = new PhotoReviewDraftSession();
+    session.select(["a", "b"]);
+    session.retainSelection(["b", "c"]);
+    expect(session.getSnapshot()).toMatchObject({ selectionEmptied: false });
+    expect([...session.getSnapshot().selected]).toEqual(["b"]);
+    session.retainSelection(["a", "c"]);
+    expect(session.getSnapshot().selected.size).toBe(0);
+    expect(session.getSnapshot().selectionEmptied).toBe(true);
+    session.select([]);
+    expect(session.getSnapshot().selectionEmptied).toBe(false);
+  });
+
+  it("clears only one group's drafts on forgetGroup", () => {
+    const session = new PhotoReviewDraftSession();
+    session.edit("name-a", "a", "Edited A", "Saved A");
+    session.edit("care-a", "a", "Hand wash", "");
+    session.edit("name-b", "b", "Edited B", "Saved B");
+    expect(session.hasDraftsForGroup("a")).toBe(true);
+    session.forgetGroup("a");
+    expect(session.hasDraftsForGroup("a")).toBe(false);
+    expect(session.hasDraftsForGroup("b")).toBe(true);
   });
 });

@@ -30,6 +30,8 @@ import {
   photoAcceptedSourceLine,
   photoRunReviewResponse,
   photoRunDefaults,
+  photoGroupApparelFields,
+  photoGroupRevisions,
   reviewPhotoGroupsAction,
   reviewPhotoGroupsOutput,
   photoImportCreateRunInput,
@@ -442,12 +444,13 @@ export const photoImportContract = defineContract(
         runId: runShortcode,
         groupKey: z.string().min(1).max(200),
         productId: productShortcode,
+        expectedRevision: z.iso.datetime().optional(),
       }),
       output: reviewPhotoGroupsOutput,
     }),
     resolveConcern: mutation({
       description:
-        "Explicitly resolve the agent's original identity concern, preserving it with member/time and an optional reply. Product edits never resolve a concern.",
+        "Explicitly resolve the group's open concern and any size conflict with its labels, preserving it with member/time and an optional reply. Product edits never resolve a concern.",
       input: z.object({
         runId: runShortcode,
         groupKey: z.string().min(1).max(200),
@@ -464,7 +467,7 @@ export const photoImportContract = defineContract(
     }),
     updateDraft: mutation({
       description:
-        "Correct one proposed group's new-Product identity before approval.",
+        "Correct one proposed group's new-Product identity before approval; omitted fields stay as drafted and null clears one.",
       nativeModels: { input: "json" },
       input: z.object({
         runId: runShortcode,
@@ -474,6 +477,8 @@ export const photoImportContract = defineContract(
         brandId: vendorShortcode.nullable().optional(),
         model: z.string().trim().max(500).nullable().optional(),
         notes: z.string().trim().max(5000).nullable().optional(),
+        ...photoGroupApparelFields.shape,
+        expectedRevision: z.iso.datetime().optional(),
       }),
       output: reviewPhotoGroupsOutput,
     }),
@@ -489,15 +494,7 @@ export const photoImportContract = defineContract(
           .min(1)
           .max(200)
           .optional(),
-        expectedRevisions: z
-          .array(
-            z.object({
-              groupKey: z.string().min(1),
-              updatedAt: z.iso.datetime(),
-            }),
-          )
-          .max(200)
-          .optional(),
+        expectedRevisions: photoGroupRevisions.optional(),
       }),
       output: reviewPhotoGroupsOutput,
       invalidates: ["runOnly", "product", "inventory"],
@@ -508,6 +505,7 @@ export const photoImportContract = defineContract(
       input: z.object({
         runId: runShortcode,
         groupKey: z.string().min(1).max(200),
+        expectedRevision: z.iso.datetime().optional(),
       }),
       output: reviewPhotoGroupsOutput,
       invalidates: ["runOnly"],

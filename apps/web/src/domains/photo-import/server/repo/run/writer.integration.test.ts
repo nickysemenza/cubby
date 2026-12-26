@@ -585,7 +585,7 @@ describe("commitPhotoGroup", () => {
         unresolvedReason: null,
         stockIntent: "evidence" as const,
       },
-      images: [{ id: images[0]!.shortcode, purpose: "label" as const }],
+      images: [{ id: images[0]!.shortcode, purpose: "item" as const }],
     };
     const identifier = {
       source: "gtin" as const,
@@ -815,6 +815,7 @@ describe("commitPhotoGroup", () => {
         quantity: 1,
         mode: "add" as const,
         existingEntryId: entry!.shortcode,
+        anotherCopy: true,
       },
     };
     await expect(

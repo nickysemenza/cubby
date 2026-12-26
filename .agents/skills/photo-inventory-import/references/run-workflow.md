@@ -27,7 +27,8 @@ grouping, ownership, and location rules.
    to returned Products. Prefer a match with no own photo or prior photo
    import, regardless of vendor import. Read labels in context: fit text and
    size markers can differ. Populate legible structured fields (`brandId`,
-   `model`, `color`, `size`, `sizeSystem`, `fit`, `materialComposition`) and
+   `model`, `color`, `size`, `sizeSystem`, `fit`, `materialComposition`,
+   `careInstructions`) and
    verified `gtin_14` `externalIds` on `create` drafts so server pre-binding
    and later order convergence can prove exact variants deterministically.
    Select an existing Product when the exact variant is proved; record
@@ -35,6 +36,7 @@ grouping, ownership, and location rules.
    for owned items while keeping explicit reference, historical, and counted
    exceptions. Without a destination, propose receive without inventory so the
    member picks once on web instead of downgrading to reference.
+   Hold label-only or ambiguous photos in their own unresolved groups.
 3. Cover every pending image once with `run.propose_groups` (`resultDetail: "compact"`).
    In external sessions include `_runExecution: { run: "{{runId}}", operationId }`
    and structured `review` decisions. Read `run_read.proposals` (`resultDetail: "compact"`)

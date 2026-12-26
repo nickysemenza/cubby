@@ -66,6 +66,7 @@ export const productRepository = defineRepository("product", {
       edits.map(({ id, patch, changedFields }) => ({
         id,
         patch,
+        changedFields,
         changed: productAuditFields.some((key) => changedFields.includes(key)),
       })),
     );

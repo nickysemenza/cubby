@@ -1,6 +1,13 @@
+import { imageShortcode } from "@cubby/schemas/values/shortcode-named";
 import { expect, it } from "vite-plus/test";
 
-import { correctnessTokens, photoFieldCrossCheck } from "./photo-correctness";
+import {
+  correctnessTokens,
+  photoFieldCrossCheck,
+  photoSizeConflict,
+  photoStockBlock,
+} from "./photo-correctness";
+import { recheckPhotoFacts } from "./run/photo-evidence-recheck";
 
 // Retrieval intentionally drops these tokens; correctness must distinguish sizes and widths.
 it("keeps short, numeric, decimal and fractional identity tokens", () => {
@@ -318,4 +325,189 @@ it("does not treat an unclassified printed code as a model contradiction", () =>
   expect(
     marks.find((field) => field.field === "identifiers")?.suggestion,
   ).toBeNull();
+});
+
+const label = (text: string) => ({ purpose: "label" as const, text });
+
+it.each([
+  // [saved size, system, label text, conflict]
+  ["Medium", null, "M", null],
+  [
+    "L",
+    null,
+    "Machine wash 30°C, size M",
+    "Size L conflicts with the label (M)",
+  ],
+  ["32", null, "Machine wash 30\n98% cotton 2% elastane\nStyle 40", null],
+  ["8", "US", "M", null],
+  ["42", "EU", "US 9 / EU 42 / UK 8.5", null],
+  [
+    "43",
+    "EU",
+    "US 9 / EU 42",
+    "Size EU 43 conflicts with the label (EU 42, US 9)",
+  ],
+  ["32", null, "W32 L30", null],
+  ["34x30", null, "32x30", "Size 34x30 conflicts with the label (32x30)"],
+  ["L", null, "MEN'S\nMADE IN PERU", null],
+])(
+  "compares saved size %s (%s) with a label",
+  (size, sizeSystem, text, want) => {
+    expect(
+      photoSizeConflict({ name: "Synthetic shirt M", size, sizeSystem }, [
+        label(text),
+      ]),
+    ).toBe(want);
+  },
+);
+
+it("compares photos separately and allows an unknown size", () => {
+  const unknown = { name: "Synthetic shirt" };
+  expect(photoSizeConflict(unknown, [label("Size M")])).toBeNull();
+  expect(photoSizeConflict(unknown, [label("Size M"), label("L")])).toBe(
+    "Labels show different sizes (L, M)",
+  );
+  expect(
+    photoSizeConflict({ ...unknown, size: "M" }, [label("M"), label("L")]),
+  ).toBe("Size M conflicts with the label (L)");
+  // A lone letter on the garment itself is a graphic, not its size.
+  expect(
+    photoSizeConflict({ ...unknown, size: "M" }, [
+      { purpose: "item", text: "L" },
+    ]),
+  ).toBeNull();
+});
+
+it("cross-checks the structured size and color, not the name", () => {
+  const marks = photoFieldCrossCheck(
+    {
+      name: "Synthetic shirt M White",
+      size: "L",
+      color: "Navy",
+      identifiers: [],
+    },
+    ["Size M\nNavy"],
+  );
+  expect(marks.find((field) => field.field === "size")).toMatchObject({
+    mark: "disagree-or-missing",
+    labelValue: "M",
+    productValue: "L",
+  });
+  expect(marks.find((field) => field.field === "color")).toMatchObject({
+    mark: "agree",
+    productValue: "Navy",
+  });
+});
+
+it.each([
+  ["32x30", "US", "W32 L30", null],
+  ["34x30", "US", "W32 L30", "Size 34x30 conflicts with the label (32x30)"],
+  ["9", null, "US 9", null],
+  ["9", "numeric", "US 9", null],
+  ["9", "numeric", "US 10", "Size 9 conflicts with the label (US 10)"],
+  ["9", null, "US 10", "Size 9 conflicts with the label (US 10)"],
+  ["US 10.5", null, "Size 10 1/2", null],
+  ["10.5", "US", "US 10 1/2", null],
+  ["9", "US", "Size 10 1/2", "Size US 9 conflicts with the label (10.5)"],
+  ["M", null, "Size US M", null],
+  ["L", null, "Size US M", "Size L conflicts with the label (M)"],
+  ["M", null, "US M / EU M / UK M", null],
+  ["XL", null, "US M / EU M / UK M", "Size XL conflicts with the label (M)"],
+  ["M", null, "US XL", "Size M conflicts with the label (XL)"],
+  ["M", null, "L/S Crewneck Tee\nSize M", null],
+  ["M", null, "S/S Polo", null],
+  ["M", null, "S/N 12345\nM/N 12345", null],
+  ["L", null, "S/N 12345", null],
+  ["M", null, "S/M", null],
+  ["XL", null, "S/M", "Size XL conflicts with the label (M, S)"],
+  ["X-Small", null, "Size M", "Size XS conflicts with the label (M)"],
+  ["X-Large", null, "Size M", "Size XL conflicts with the label (M)"],
+  ["XX-Large", null, "Size M", "Size XXL conflicts with the label (M)"],
+  ["XXX-Large", null, "Size M", "Size XXXL conflicts with the label (M)"],
+  ["M", null, "Size X-Small", "Size M conflicts with the label (XS)"],
+  ["M", null, "X-Large", "Size M conflicts with the label (XL)"],
+  ["M", null, "XX-Large", "Size M conflicts with the label (XXL)"],
+  ["M", null, "XXXLarge", "Size M conflicts with the label (XXXL)"],
+  ["M", null, "Size 3XS", "Size M conflicts with the label (XXXS)"],
+  ["XL", null, "X-Large", null],
+  ["Extra-Large", null, "XL", null],
+  ["One-Size", null, "OS", null],
+  ["32", "Waist", "US 32", null],
+  ["32", "US", "W32 L30", null],
+  ["32", "Waist", "W32 L30", null],
+  ["32", "Waist", "EU 48", null],
+  ["32", "Waist", "EU 32", "Size 32 conflicts with the label (EU 32)"],
+  ["32", "US", "EU 32", "Size US 32 conflicts with the label (EU 32)"],
+  ["32", "Waist", "W34 L30", "Size 32 conflicts with the label (34x30)"],
+])(
+  "relates saved size %s (%s) to printed %s",
+  (size, sizeSystem, text, want) => {
+    expect(
+      photoSizeConflict({ name: "Synthetic shirt", size, sizeSystem }, [
+        label(text),
+      ]),
+    ).toBe(want);
+  },
+);
+
+// A dual size stays backed by the label that prints one of its letters.
+it("keeps a dual size that a remaining label supports", () => {
+  const facts = { size: "M/L" };
+  const kept = imageShortcode.parse("IMG-2222");
+  const gone = imageShortcode.parse("IMG-3333");
+  const uncertain = recheckPhotoFacts({
+    groupKey: "shirt",
+    facts,
+    images: [{ id: kept, purpose: "label" }],
+    memberFields: new Set(),
+    sources: [
+      {
+        groupKey: "shirt",
+        existing: false,
+        facts: { size: "M/L" },
+        memberFields: new Set(),
+        images: new Map([
+          [kept, "label"],
+          [gone, "label"],
+        ]),
+      },
+    ],
+    photos: new Map([
+      [kept, { printed: "Size M", description: "" }],
+      [gone, { printed: "Size M/L", description: "" }],
+    ]),
+    brands: [],
+  });
+  expect(facts.size).toBe("M/L");
+  expect(uncertain).toEqual([]);
+});
+
+it("blocks a chosen entry that moved or belongs to someone else", () => {
+  const household = { ownershipMode: "explicit", ownerLedgerPartyId: null };
+  const member = { ownershipMode: "explicit", ownerLedgerPartyId: "member" };
+  const entry = {
+    id: "entry",
+    locationId: "closet",
+    locationName: "Synthetic closet",
+    quantity: 2,
+    oneOfAKind: false,
+    ...household,
+  };
+  const add = {
+    locationId: "closet",
+    quantity: 1,
+    mode: "add" as const,
+    existingEntryId: "entry",
+    anotherCopy: true,
+  };
+  expect(photoStockBlock(add, [entry])).toBeNull();
+  expect(photoStockBlock({ ...add, owner: household }, [entry])).toBeNull();
+  expect(photoStockBlock({ ...add, owner: member }, [entry])).toContain(
+    "different owner",
+  );
+  expect(
+    photoStockBlock(add, [
+      { ...entry, locationId: "dresser", locationName: "Synthetic dresser" },
+    ]),
+  ).toContain("now in Synthetic dresser");
 });

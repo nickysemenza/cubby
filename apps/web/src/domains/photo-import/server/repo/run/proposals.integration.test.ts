@@ -59,6 +59,7 @@ import {
   discardPhotoGroupProposal,
   listPhotoGroupProposals,
   proposePhotoGroups,
+  setPhotoRunDefaults,
 } from "./proposals";
 import { commitPhotoGroup } from "./writer";
 
@@ -130,6 +131,40 @@ describe("photo group proposals", () => {
     product: { kind: "create", create: { name } },
     review: { observedName: name, unresolvedReason: null, stockIntent },
   });
+
+  /**
+   * Holds the Run lock until the started writer is waiting on it, so `edit`
+   * lands after that writer's first read with no timing assumption.
+   */
+  const editWhileWaiting = (
+    runId: string,
+    start: () => void,
+    edit: (holder: typeof ctx.db) => Promise<unknown>,
+  ) =>
+    withTransactionDatabase(ctx.db, async (holder) => {
+      const connection = await getDb(holder).execute<{ pid: number }>(
+        sql`SELECT pg_backend_pid() AS pid`,
+      );
+      const pid = connection.rows[0]!.pid;
+      await getDb(holder)
+        .select({ id: runTable.id })
+        .from(runTable)
+        .where(eq(runTable.id, parseEntityId("run", runId)))
+        .for("update");
+      start();
+      await expect
+        .poll(
+          async () => {
+            const waiting = await getDb(ctx.db).execute<{ count: number }>(sql`
+            SELECT count(*)::int AS count FROM pg_stat_activity
+            WHERE datname = current_database() AND ${pid} = ANY(pg_blocking_pids(pid))`);
+            return waiting.rows[0]!.count;
+          },
+          { timeout: 5_000, interval: 20 },
+        )
+        .toBe(1);
+      await edit(holder);
+    });
 
   const readRow = async (runId: string, groupKey: string) => {
     const [row] = await getDb(ctx.db)
@@ -635,6 +670,185 @@ describe("photo group proposals", () => {
     );
     expect(skipped.runStatus).toBe("completed");
     expect(skipped.productId).toBeUndefined();
+  });
+
+  /** A receive group of one item and one skipped photo, with a run Location. */
+  const seedReceiveWithSkip = async () => {
+    const { run, codes } = await seedRun(2);
+    const closet = await createLocationFixture(
+      ctx.db,
+      makeLocationInput({ name: "Closet", parentId: TEST_HOME_SHORTCODE }),
+      ctx.actor,
+    );
+    const locationId = parseShortcodeFor("location", closet.id);
+    await setPhotoRunDefaults(ctx.db, run.shortcode, {
+      stockIntent: "receive",
+      locationId,
+    });
+    const name = `Synthetic Leftover ${crypto.randomUUID()}`;
+    const skip = {
+      id: parseShortcodeFor("image", codes[1]!),
+      reason: "Synthetic unrelated photo",
+    };
+    const group = {
+      ...createGroup("leftover", [codes[0]!], name, "receive"),
+      skip: [skip],
+      inventory: { locationId, quantity: 1 },
+    };
+    await proposePhotoGroups(ctx.db, buildCrudServices, {
+      runId: run.shortcode,
+      groups: [group],
+    });
+    return { run, codes, name, skip, group };
+  };
+
+  const expectApprovalSkipsOnly = async ({
+    run,
+    codes,
+    name,
+    skip,
+  }: Awaited<ReturnType<typeof seedReceiveWithSkip>>) => {
+    const approved = await approvePhotoGroupProposals(
+      ctx.db,
+      buildCrudServices,
+      { runId: run.shortcode, groupKeys: ["leftover"] },
+      ctx.actor,
+    );
+    expect(approved.results).toEqual([
+      { groupKey: "leftover", outcome: "committed" },
+    ]);
+    expect(
+      await getDb(ctx.db)
+        .select({ id: product.id })
+        .from(product)
+        .where(eq(product.name, name)),
+    ).toHaveLength(0);
+    expect(await getDb(ctx.db).select().from(inventoryEntry)).toHaveLength(0);
+    expect(await readRow(run.id, "leftover")).toMatchObject({
+      state: "committed",
+      productId: null,
+      inventory: null,
+      inventoryLocationId: null,
+      review: { stockIntent: "evidence" },
+    });
+    const [skipped] = await getDb(ctx.db)
+      .select({ state: photoRunImage.state, reason: photoRunImage.skipReason })
+      .from(photoRunImage)
+      .innerJoin(image, eq(image.id, photoRunImage.imageId))
+      .where(eq(image.shortcode, codes[1]!));
+    expect(skipped).toEqual({ state: "skipped", reason: skip.reason });
+  };
+
+  // A leftover or older skip-only group kept its receive decision, so approval
+  // created a Product and stock that no photo supports.
+  it("drops stock when a save leaves a group only skipped photos", async () => {
+    const seeded = await seedReceiveWithSkip();
+    const { run, codes, group } = seeded;
+    // The last item splits off; the client keeps the leftover's stock.
+    await proposePhotoGroups(ctx.db, buildCrudServices, {
+      runId: run.shortcode,
+      groups: [{ ...group, images: [] }, createGroup("split", [codes[0]!])],
+    });
+    expect(await readRow(run.id, "leftover")).toMatchObject({
+      inventory: null,
+      inventoryLocationId: null,
+      review: { stockIntent: "evidence" },
+    });
+    await expectApprovalSkipsOnly(seeded);
+  });
+
+  // The forced no-stock choice made a restored item Ready with nothing received.
+  it.each([
+    ["receive", false],
+    ["receive", true],
+    ["evidence", false],
+    ["evidence", true],
+  ] as const)(
+    "asks about stock when a skip-only group gets an item photo in a %s run (label first: %s)",
+    async (stockIntent, labelFirst) => {
+      const { run, codes, group } = await seedReceiveWithSkip();
+      await setPhotoRunDefaults(ctx.db, run.shortcode, {
+        stockIntent,
+        locationId: group.inventory.locationId,
+      });
+      const leftover = {
+        ...group,
+        images: [],
+        inventory: undefined,
+        review: { ...group.review!, stockIntent: "evidence" as const },
+      };
+      await proposePhotoGroups(ctx.db, buildCrudServices, {
+        runId: run.shortcode,
+        groups: [leftover, createGroup("split", [codes[0]!])],
+      });
+      let labelReason = "";
+      if (labelFirst) {
+        const labelled = await proposePhotoGroups(ctx.db, buildCrudServices, {
+          runId: run.shortcode,
+          groups: [
+            {
+              ...leftover,
+              images: [{ ...group.images[0]!, purpose: "label" }],
+            },
+          ],
+          removeGroupKeys: ["split"],
+        });
+        labelReason =
+          labelled.proposals.find((item) => item.groupKey === "leftover")!
+            .blockedReason ?? "";
+      }
+      expect(labelReason).not.toContain("confirm no stock change");
+      const saved = await proposePhotoGroups(ctx.db, buildCrudServices, {
+        runId: run.shortcode,
+        groups: [{ ...leftover, images: group.images }],
+        removeGroupKeys: labelFirst ? [] : ["split"],
+      });
+      const restored = saved.proposals.find(
+        (item) => item.groupKey === "leftover",
+      )!;
+      expect(restored.blockedReason?.includes("confirm no stock change")).toBe(
+        stockIntent === "receive" ? true : undefined,
+      );
+      // Resolving is a no-op where nothing was asked.
+      const resolved = await resolvePhotoGroupConcern(
+        ctx.db,
+        { runId: run.shortcode, groupKey: "leftover" },
+        ctx.actor,
+      );
+      expect(resolved.proposals[0]).toMatchObject({
+        blockedReason: null,
+        inventory: null,
+        review: { stockIntent: "evidence" },
+      });
+    },
+  );
+
+  it("writes no stock for a skip-only group already stored with it", async () => {
+    const seeded = await seedReceiveWithSkip();
+    const { run, group } = seeded;
+    await getDb(ctx.db)
+      .update(photoGroupProposal)
+      .set({ images: [] })
+      .where(
+        and(
+          eq(photoGroupProposal.runId, run.id),
+          eq(photoGroupProposal.groupKey, "leftover"),
+        ),
+      );
+    await expect(
+      commitPhotoGroup(
+        ctx.db,
+        buildCrudServices,
+        { ...group, images: [], runId: run.shortcode },
+        ctx.actor,
+      ),
+    ).rejects.toThrow("no attached photo");
+    const review = await listPhotoGroupProposals(ctx.db, run.shortcode);
+    expect(review.proposals[0]).toMatchObject({
+      inventory: null,
+      review: { stockIntent: "evidence" },
+    });
+    await expectApprovalSkipsOnly(seeded);
   });
 
   // Legacy prose-only ambiguity and failed field edits must not commit stock
@@ -1847,46 +2061,26 @@ describe("photo group proposals", () => {
       | Awaited<ReturnType<typeof approvePhotoGroupProposals>>
       | undefined;
     try {
-      await withTransactionDatabase(ctx.db, async (holder) => {
-        const connection = await getDb(holder).execute<{ pid: number }>(
-          sql`SELECT pg_backend_pid() AS pid`,
-        );
-        const pid = connection.rows[0]!.pid;
-        await getDb(holder)
-          .select({ id: runTable.id })
-          .from(runTable)
-          .where(eq(runTable.id, run.id))
-          .for("update");
-        approval = approvePhotoGroupProposals(
-          ctx.db,
-          buildCrudServices,
-          {
-            runId: run.shortcode,
-            groupKeys: ["hat"],
-            expectedRevisions: [{ groupKey: "hat", updatedAt: revision }],
-          },
-          ctx.actor,
-        );
-        // Observe the writer actually waiting for this transaction, so the
-        // edit lands after its initial precheck with no timing assumption.
-        await expect
-          .poll(
-            async () => {
-              const waiting = await getDb(ctx.db).execute<{
-                count: number;
-              }>(sql`
-            SELECT count(*)::int AS count FROM pg_stat_activity
-            WHERE datname = current_database() AND ${pid} = ANY(pg_blocking_pids(pid))`);
-              return waiting.rows[0]!.count;
+      await editWhileWaiting(
+        run.id,
+        () => {
+          approval = approvePhotoGroupProposals(
+            ctx.db,
+            buildCrudServices,
+            {
+              runId: run.shortcode,
+              groupKeys: ["hat"],
+              expectedRevisions: [{ groupKey: "hat", updatedAt: revision }],
             },
-            { timeout: 5_000, interval: 20 },
-          )
-          .toBe(1);
-        await proposePhotoGroups(holder, buildCrudServices, {
-          runId: run.shortcode,
-          groups: [createGroup("hat", codes, "Synthetic edited hat")],
-        });
-      });
+            ctx.actor,
+          );
+        },
+        (holder) =>
+          proposePhotoGroups(holder, buildCrudServices, {
+            runId: run.shortcode,
+            groups: [createGroup("hat", codes, "Synthetic edited hat")],
+          }),
+      );
     } finally {
       if (approval) approved = await approval;
     }
@@ -1932,5 +2126,35 @@ describe("photo group proposals", () => {
     expect(retry.proposals[0]?.committedProduct?.name).toBe(
       "Synthetic edited hat",
     );
+  });
+
+  it("does not discard over an edit that lands while it waits for the Run", async () => {
+    const { run, codes } = await seedRun(2);
+    await proposePhotoGroups(ctx.db, buildCrudServices, {
+      runId: run.shortcode,
+      groups: [createGroup("hat", [codes[0]!])],
+    });
+    let discard: Promise<unknown> | undefined;
+    await editWhileWaiting(
+      run.id,
+      () => {
+        discard = discardPhotoGroupProposal(
+          ctx.db,
+          buildCrudServices,
+          { runId: run.shortcode, groupKey: "hat" },
+          ctx.actor,
+        ).catch((error: unknown) => error);
+      },
+      (holder) =>
+        proposePhotoGroups(holder, buildCrudServices, {
+          runId: run.shortcode,
+          groups: [createGroup("hat", codes, "Synthetic edited hat")],
+        }),
+    );
+    expect(String(await discard)).toContain("Photo group review changed");
+    expect(await readRow(run.id, "hat")).toMatchObject({
+      state: "proposed",
+      productCreate: { name: "Synthetic edited hat" },
+    });
   });
 });

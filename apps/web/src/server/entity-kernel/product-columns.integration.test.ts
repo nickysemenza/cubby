@@ -11,6 +11,7 @@ import {
 
 import * as photos from "~/domains/photo-import/server/repo/run/converge-open-proposals";
 import * as retained from "~/domains/purchase-import/server/repo/retained-product-reconsideration-runner";
+import { assignmentsInForceByRecord } from "~/server/ai/fields/repo/field-decisions";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { productCatalogLookup } from "~/server/db/schema";
@@ -157,10 +158,100 @@ describe("Product column follow-ups", () => {
             data: { model: "Shared" },
           }),
         // One post-commit lookup finds affected spending records for the
-        // entire batch, regardless of how many products changed.
-        { statements: 16, parameters: 256 },
+        // entire batch, and one read finds the earlier clears these values
+        // supersede, regardless of how many products changed.
+        { statements: 17, parameters: 256 },
       );
       expect(wakes()).toHaveLength(1);
     },
   );
+  it.each([1, 6])(
+    "settles clears and re-entries together for %i products each",
+    async (count) => {
+      const { rows } = await setup(count * 3);
+      const reentered = rows.slice(0, count);
+      const cleared = rows.slice(count, count * 2);
+      const entered = rows.slice(count * 2);
+      const bulk = (ids: string[], model: string | null) =>
+        executeEntity(context(), {
+          action: "bulkUpdate",
+          entity: "product",
+          ids,
+          data: { model },
+        });
+      const codes = (group: typeof rows) => group.map((row) => row.id);
+      await bulk(codes([...reentered, ...cleared]), "First");
+      await bulk(codes(reentered), null);
+
+      const patches: [typeof rows, string | null][] = [
+        [reentered, "Second"],
+        [cleared, null],
+        [entered, "Second"],
+      ];
+      const outcomes = await expectStatementBudget(
+        () =>
+          executeEntityUpdates(
+            context(),
+            patches.flatMap(([group, model]) =>
+              group.map(({ id }) => ({
+                action: "update" as const,
+                entity: "product" as const,
+                id,
+                data: { model },
+              })),
+            ),
+            "reference",
+          ),
+        { statements: 26, parameters: 256 },
+      );
+      expect(outcomes?.every((outcome) => outcome.ok)).toBe(true);
+
+      const held = await assignmentsInForceByRecord(
+        ctx.db,
+        "product",
+        rows.map((row) => row.entityId),
+        ["model"],
+      );
+      const modelHeld = (group: typeof rows) =>
+        group.map((row) => held.get(row.entityId)?.get("model"));
+      expect(modelHeld(reentered)).toEqual(
+        reentered.map(() => ({ kind: "set", value: "Second" })),
+      );
+      expect(modelHeld(cleared)).toEqual(
+        cleared.map(() => ({ kind: "none", value: null })),
+      );
+      expect(modelHeld(entered)).toEqual(entered.map(() => undefined));
+    },
+  );
+  it("keeps a value entered after a clear in the same batch", async () => {
+    const { rows } = await setup(1);
+    const { id, entityId } = rows[0]!;
+    await executeEntity(context(), {
+      action: "update",
+      entity: "product",
+      id,
+      data: { model: "First" },
+    });
+    const outcomes = await executeEntityUpdates(
+      context(),
+      [null, "Second"].map((model) => ({
+        action: "update" as const,
+        entity: "product" as const,
+        id,
+        data: { model },
+      })),
+      "reference",
+    );
+    expect(outcomes?.every((outcome) => outcome.ok)).toBe(true);
+    const held = await assignmentsInForceByRecord(
+      ctx.db,
+      "product",
+      [entityId],
+      ["model"],
+    );
+    expect(held.get(entityId)?.get("model")).toEqual({
+      kind: "set",
+      value: "Second",
+    });
+  });
 });

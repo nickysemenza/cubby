@@ -125,9 +125,15 @@ import { resolveProductBrand } from "~/domains/vendor/server/repo/product-brand"
 import { productRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.product.gen";
 import { referenceName } from "~/lib/produce-reference";
 import {
+  appendDecisions,
+  type DirectDecision,
+} from "~/server/ai/fields/repo/append-decisions";
+import {
+  assignmentsInForceByRecord,
   enqueueFieldFillAfterCommit,
   holdFieldsValues,
 } from "~/server/ai/fields/repo/field-decisions";
+import { recordScopeKey } from "~/server/ai/fields/repo/provenance-keys";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import {
@@ -1938,7 +1944,69 @@ export const productAuditFields = [
   "externalIds",
 ] as const;
 
-/** What an identity or photo-relevant edit schedules, for one save or a whole batch. */
+/**
+ * Facts photo review edits and a merge carries into blanks. Cubby never
+ * suggests them, so `holdFieldsValues` records no assignment for them.
+ */
+const CLEARABLE_FACTS = [
+  "model",
+  "size",
+  "sizeSystem",
+  "color",
+  "fit",
+  "materialComposition",
+  "careInstructions",
+] as const;
+type ClearableFact = (typeof CLEARABLE_FACTS)[number];
+
+const isBlankFact = (value: unknown) =>
+  value == null || (typeof value === "string" && !value.trim());
+
+/**
+ * Record an emptied fact as `none`, so a merge or photo import does not
+ * refill it. A value entered later supersedes that `none`.
+ */
+async function recordFactClears(
+  tx: DrizzleTransaction,
+  actor: ActorContext,
+  edits: readonly {
+    id: ProductId;
+    patch: Readonly<Record<string, unknown>>;
+    facts: readonly ClearableFact[];
+  }[],
+) {
+  const db = databaseForTransaction(tx);
+  const entered = edits.flatMap(({ id, patch, facts }) =>
+    facts.flatMap((field) =>
+      isBlankFact(patch[field]) ? [] : [{ id, field }],
+    ),
+  );
+  const held = await assignmentsInForceByRecord(
+    db,
+    "product",
+    entered.map(({ id }) => id),
+    [...new Set(entered.map(({ field }) => field))],
+  );
+  const decisions: DirectDecision[] = [];
+  for (const { id, patch, facts } of edits) {
+    const subject = recordScopeKey("product", id);
+    // One batch can clear a fact and enter it again, so track its own clears.
+    const inForce = held.get(id) ?? new Map();
+    held.set(id, inForce);
+    for (const field of facts) {
+      const blank = isBlankFact(patch[field]);
+      if (!blank && inForce.get(field)?.kind !== "none") continue;
+      const entry = blank
+        ? { kind: "none" as const, value: null }
+        : { kind: "set" as const, value: z.string().parse(patch[field]) };
+      inForce.set(field, entry);
+      decisions.push({ channel: "assignment", subject, field, ...entry });
+    }
+  }
+  await appendDecisions(db, actor, decisions);
+}
+
+/** What an identity or photo-relevant edit records and schedules, for one save or a whole batch. */
 export async function followUpProductUpdates(
   tx: DrizzleTransaction,
   actor: ActorContext,
@@ -1946,10 +2014,21 @@ export async function followUpProductUpdates(
     id: ProductId;
     patch: Readonly<Record<string, unknown>>;
     changed: boolean;
+    /** Columns whose stored value this write changed. */
+    changedFields: readonly string[];
     identifiersRequested?: boolean;
     addedExternalId?: boolean;
   }[],
 ) {
+  await recordFactClears(
+    tx,
+    actor,
+    edits.map(({ id, patch, changedFields }) => ({
+      id,
+      patch,
+      facts: CLEARABLE_FACTS.filter((key) => changedFields.includes(key)),
+    })),
+  );
   const lookup = new Set<ProductId>();
   const reconsider = new Set<ProductId>();
   const converge = new Set<ProductId>();
@@ -1983,6 +2062,7 @@ export async function followUpProductUpdates(
       identity ||
       identifiersRequested ||
       patch.materialComposition !== undefined ||
+      patch.careInstructions !== undefined ||
       patch.categoryId !== undefined
     )
       converge.add(id);
@@ -2022,7 +2102,10 @@ export function updateProduct<TOutput>(
     row: typeof product.$inferSelect,
   ) => Promise<TOutput>,
   options?: {
-    /** Skip per-row post-commit convergence sweeps during bulk maintenance batches. */
+    /**
+     * Skip per-row follow-ups during bulk maintenance batches. Only for writers
+     * that fill blanks: an emptied fact would go unrecorded.
+     */
     deferConvergence?: boolean;
   },
 ): Promise<{ product: TOutput; detachedImageKeys: string[] }>;
@@ -2337,6 +2420,11 @@ export async function updateProduct<TOutput>(
             id: updated.id,
             patch: data,
             changed: !!changes,
+            changedFields: CLEARABLE_FACTS.filter(
+              (key) =>
+                updated[key] !== beforeProduct[key] &&
+                !(isBlankFact(updated[key]) && isBlankFact(beforeProduct[key])),
+            ),
             identifiersRequested,
             addedExternalId,
           },
