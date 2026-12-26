@@ -115,6 +115,10 @@ import {
 } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 import {
+  hasDueCloudImageJobs,
+  wakeCloudImageJobsAfterCommit,
+} from "./cloud-image-wake";
+import {
   imageJobClaimable,
   imageJobDisplayStateSql,
   imageJobDueAt,
@@ -708,17 +712,21 @@ export async function createTransparentDerivativeAndJob(
  * Settle open work whose source image was removed or replaced, whose device
  * work has a type no device command carries, or whose processor revision was
  * superseded: the only moot endings image work has. `jobId` scopes it to one
- * row about to be claimed; otherwise it takes a bounded batch.
+ * row about to be claimed, and `lane` to that lane's due work; otherwise it
+ * takes a bounded batch.
  */
 export async function retireObsoleteImageProcessingJobs(
   db: Database,
-  input: { jobId: ImageJobId } | { limit: number },
+  input: { jobId: ImageJobId } | { limit: number; lane?: "cloud" },
 ): Promise<number> {
   const dbc = getDb(db);
   const scoped = "jobId" in input;
   const obsolete = and(
     inArray(imageProcessingJob.state, ["pending", "failed"]),
     scoped ? imageJobReference(input.jobId) : undefined,
+    !scoped && input.lane
+      ? and(eq(imageProcessingJob.lane, input.lane), imageJobClaimable())
+      : undefined,
     // includes-deleted: retire work whose source image was removed.
     sql`EXISTS (SELECT 1 FROM ${image} WHERE ${image.id}=${imageProcessingJob.imageId} AND (${obsoleteImageProcessingSource()} OR NOT ${currentImageProcessingProcessor()}))`,
   );
@@ -826,27 +834,6 @@ const imageRunOwned = () =>
       )})
       AND ${notDeleted("r")}))`;
 
-/** Due cloud work, oldest first, for a driver that dispatches each job by id. */
-export async function listDueCloudImageJobs(
-  db: Database,
-  limit: number,
-): Promise<ImageJobId[]> {
-  const rows = await getDb(db)
-    .select({ id: imageProcessingJob.id })
-    .from(imageProcessingJob)
-    .where(
-      and(
-        eq(imageProcessingJob.lane, "cloud"),
-        imageJobClaimable(),
-        currentImageProcessingProcessor(),
-        notDeleted(imageProcessingJob),
-      ),
-    )
-    .orderBy(asc(imageJobDueAt()), asc(imageProcessingJob.id))
-    .limit(limit);
-  return rows.map((row) => row.id);
-}
-
 /** Throws `WorkSupersededError` once this attempt no longer holds a live lease on its row. */
 export async function assertImageLeaseHeld(
   db: Database,
@@ -869,13 +856,56 @@ export async function assertImageLeaseHeld(
 /** Concurrent subject-lift leases across every device. */
 const SUBJECT_LIFT_SLOTS = 4;
 /** Concurrent cloud image leases. */
-const CLOUD_IMAGE_SLOTS = 8;
+export const CLOUD_IMAGE_SLOTS = 8;
 
 /** Live leases among pending jobs matching `where`, read at wall time. */
 const liveImageLeases = (where: ReturnType<typeof sql>) =>
   sql<number>`(SELECT count(*)::int FROM "ImageProcessingJob" l
     WHERE l.state = ${imageProcessingJobState.enum.pending}
       AND l."leaseUntil" > clock_timestamp() AND ${where})`;
+
+/**
+ * What a cloud drain may still do: `due` counts exactly what a cloud claim
+ * would take, so an unclaimable row never keeps a drain awake.
+ */
+export async function readCloudImageBacklog(db: Database): Promise<{
+  due: number;
+  live: number;
+  nextDueAt: Date | null;
+}> {
+  const dueAt = imageJobDueAt();
+  const [row] = await getDb(db)
+    .select({
+      due: sql<number>`count(*) FILTER (WHERE ${dueAt} <= clock_timestamp())::int`,
+      live: liveImageLeases(sql`l.lane = ${"cloud"}`),
+      nextDueAt:
+        sql`min(${dueAt}) FILTER (WHERE ${dueAt} > clock_timestamp())`.mapWith(
+          imageProcessingJob.runAt,
+        ),
+    })
+    .from(imageProcessingJob)
+    .innerJoin(image, claimableImageSource())
+    .where(
+      and(
+        eq(imageProcessingJob.state, imageProcessingJobState.enum.pending),
+        cloudDrainable(),
+        currentImageProcessingProcessor(),
+      ),
+    );
+  return row ?? { due: 0, live: 0, nextDueAt: null };
+}
+
+const cloudDrainable = () =>
+  and(eq(imageProcessingJob.lane, "cloud"), notDeleted(imageProcessingJob));
+
+/** The uploaded original a job was queued for, unchanged since. */
+const claimableImageSource = () =>
+  and(
+    eq(image.id, imageProcessingJob.imageId),
+    notDeleted(image),
+    eq(image.status, "UPLOADED"),
+    eq(image.sha256, imageProcessingJob.sourceContentHash),
+  );
 
 /**
  * Claim one job with a bounded lease. No HTTP path waits for device work.
@@ -888,8 +918,13 @@ export async function claimImageProcessingJob(
   input: {
     kinds: readonly ImageProcessingJobKind[];
     leaseMs: number;
-    /** The cloud drain claims the one row it selected. */
+    /** Claim only this row. */
     jobId?: ImageJobId;
+    /**
+     * Claim the next due cloud job: `run_first` leads with the descriptions an
+     * active Run waits on, `oldest` takes whatever has been due longest.
+     */
+    cloudOrder?: "run_first" | "oldest";
     /**
      * A lease recovery reclaims only this lapsed attempt: once any executor
      * reclaimed or settled the row, its attempt changed and nothing is claimed.
@@ -959,15 +994,7 @@ export async function claimImageProcessingJob(
               : sql<boolean>`true`,
           })
           .from(imageProcessingJob)
-          .innerJoin(
-            image,
-            and(
-              eq(image.id, imageProcessingJob.imageId),
-              notDeleted(image),
-              eq(image.status, "UPLOADED"),
-              eq(image.sha256, imageProcessingJob.sourceContentHash),
-            ),
-          )
+          .innerJoin(image, claimableImageSource())
           .leftJoin(
             imageDerivative,
             and(eq(imageDerivative.id, imageProcessingJob.derivativeId)),
@@ -988,6 +1015,7 @@ export async function claimImageProcessingJob(
               imageJobClaimable(),
               currentImageProcessingProcessor(),
               devicePull ? eq(imageProcessingJob.lane, "device") : undefined,
+              input.cloudOrder ? cloudDrainable() : undefined,
               batch?.subjectLiftFull
                 ? ne(imageProcessingJob.kind, "subject_lift")
                 : undefined,
@@ -1008,11 +1036,15 @@ export async function claimImageProcessingJob(
               : []),
             ...(devicePull ? [desc(imageRunOwned())] : []),
             ...(ranOnThisDevice ? [asc(ranOnThisDevice)] : []),
-            asc(
-              devicePull
-                ? imageProcessingJob.createdAt
-                : imageProcessingJob.runAt,
-            ),
+            ...(input.cloudOrder === "run_first"
+              ? [
+                  desc(
+                    sql`(${imageProcessingJob.kind} = ${"describe_image"} AND ${imageRunOwned()})`,
+                  ),
+                  desc(imageRunOwned()),
+                ]
+              : []),
+            asc(devicePull ? imageProcessingJob.createdAt : imageJobDueAt()),
             asc(imageProcessingJob.id),
           )
           .limit(limit)
@@ -2099,8 +2131,9 @@ async function schedulePhotoRunDescriptionsForAdvance(
   imageCodes: readonly string[],
 ) {
   const submission = await createImageProcessingSubmission(db);
+  const jobIds: ImageJobId[] = [];
   for (const shortcode of imageCodes) {
-    await withTransactionDatabase(db, async (tx) => {
+    const scheduled = await withTransactionDatabase(db, async (tx) => {
       const targetImageId = await resolveOrThrow(tx, "image", shortcode);
       const source = await getUploadedImageProcessingSource(
         tx,
@@ -2109,7 +2142,7 @@ async function schedulePhotoRunDescriptionsForAdvance(
       );
       if (!source) throw imageNotProcessable(shortcode);
       const existingIds = await readImageSubmissionJobIds(tx, targetImageId);
-      const jobIds: ImageJobId[] = [];
+      const ids: ImageJobId[] = [];
       for (const [kind, processorRevision] of [
         ["describe_image", IMAGE_DESCRIPTION_PROCESSOR_REVISION],
         ["subject_lift", IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION],
@@ -2122,11 +2155,15 @@ async function schedulePhotoRunDescriptionsForAdvance(
           processorRevision,
           runId,
         });
-        if (id) jobIds.push(id);
+        if (id) ids.push(id);
       }
-      await attachSubmissionJobs(tx, submission.id, jobIds, existingIds);
+      await attachSubmissionJobs(tx, submission.id, ids, existingIds);
+      return ids;
     });
+    jobIds.push(...scheduled);
   }
+  if (await hasDueCloudImageJobs(db, jobIds))
+    await wakeCloudImageJobsAfterCommit(db);
   return submission;
 }
 

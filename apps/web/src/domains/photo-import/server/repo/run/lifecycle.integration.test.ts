@@ -10,6 +10,11 @@ import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
+import { wakeCloudImageJobsAfterCommit } from "~/domains/image-processing/server/repo/cloud-image-wake";
+import {
+  claimImageProcessingJob,
+  completeImageProcessingJob,
+} from "~/domains/image-processing/server/repo/image-processing";
 import {
   IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION,
   IMAGE_DESCRIPTION_PROCESSOR_REVISION,
@@ -28,7 +33,11 @@ import {
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { controlRun } from "~/domains/run/server/repo/run-control";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers/core";
+import {
+  getDb,
+  withAfterCommitScope,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import {
   image,
   imageProcessingJob,
@@ -59,6 +68,7 @@ import {
   sealPhotoRunBatch,
   setPhotoRunProcessor,
 } from "./lifecycle";
+import { schedulePhotoRunImageProcessing } from "./photo-run-schedule";
 import { listPhotoGroupProposals, proposePhotoGroups } from "./proposals";
 import {
   pushPhotoRunRegistrations,
@@ -1269,5 +1279,375 @@ describe("photo run lifecycle", () => {
       credentials,
     );
     expect(sends).toBe(1);
+  });
+
+  const cloudImageJobWakes = () =>
+    backgroundQueue.messages.filter(
+      (message) => "kind" in message && message.kind === "cloud_image_jobs",
+    );
+
+  it("wakes cloud_image_jobs once per finalized batch and stays idempotent on replay", async () => {
+    await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Finalize Wake Member",
+      kind: "member" as const,
+      userId: ctx.actor.userId,
+    });
+    const clientBatchId = crypto.randomUUID();
+    const run = await startPhotoInventoryRun(ctx.db, {
+      actorUserId: ctx.actor.userId,
+      grouping: { processor: "external", clientBatchId, imageCount: 3 },
+    });
+    const staged = await Promise.all(
+      ["a", "b", "c"].map(async (seed, position) => {
+        const sha256 = seed.repeat(64);
+        const row = await createImageFixture(
+          ctx.db,
+          `lifecycle-wake-finalize-${seed}`,
+          {
+            status: "PENDING",
+            size: 16,
+            sha256,
+            width: 16,
+            height: 16,
+            renderStatus: null,
+            storageStatus: "unverified",
+            verifiedAt: new Date(),
+          },
+        );
+        return { row, sha256, position };
+      }),
+    );
+    const indexByKey = new Map(
+      staged.map((item, index) => [item.row.key, index]),
+    );
+    const ports = {
+      ...productionPhotoImportCommitPorts,
+      getObject: async (key: string) => {
+        const bytes = new Uint8Array(16);
+        bytes[0] = indexByKey.get(key) ?? 0;
+        return new Response(bytes);
+      },
+      upload: async () => {},
+      deleteObject: async () => {},
+      inspect: async (bytes: Uint8Array) => {
+        const entry = staged[bytes[0] ?? 0];
+        if (!entry) throw new Error("unexpected inspect call");
+        return {
+          contentType: "image/png",
+          width: 16,
+          height: 16,
+          detectedContentType: "image/png",
+          sha256: entry.sha256,
+          renderStatus: "verified" as const,
+          storageStatus: "available" as const,
+          verifiedAt: new Date(),
+        };
+      },
+    };
+    const imagesInput = staged.map((item) => ({
+      imageId: item.row.shortcode,
+      position: item.position,
+      sha256: item.sha256,
+      width: 16,
+      height: 16,
+    }));
+
+    backgroundQueue.messages.length = 0;
+    const finalized = await finalizePhotoRun(
+      ctx.db,
+      { runId: run.publicId, clientBatchId, images: imagesInput },
+      ctx.actor,
+      ports,
+    );
+    expect(finalized.finalized).toHaveLength(3);
+    expect(cloudImageJobWakes()).toEqual([
+      { version: 4, kind: "cloud_image_jobs" },
+    ]);
+
+    const jobsAfterFirst = await getDb(ctx.db)
+      .select({ id: imageProcessingJob.id, lane: imageProcessingJob.lane })
+      .from(imageProcessingJob)
+      .where(eq(imageProcessingJob.runId, run.id));
+    expect(jobsAfterFirst).toHaveLength(9);
+
+    // Replaying while cloud jobs are still due wakes once without duplicating jobs.
+    backgroundQueue.messages.length = 0;
+    const replayDue = await finalizePhotoRun(
+      ctx.db,
+      { runId: run.publicId, clientBatchId, images: imagesInput },
+      ctx.actor,
+      ports,
+    );
+    expect(replayDue.finalized).toEqual([]);
+    expect(replayDue.alreadyFinalized).toHaveLength(3);
+    expect(cloudImageJobWakes()).toHaveLength(1);
+    const jobsAfterReplay = await getDb(ctx.db)
+      .select({ id: imageProcessingJob.id })
+      .from(imageProcessingJob)
+      .where(eq(imageProcessingJob.runId, run.id));
+    expect(jobsAfterReplay).toHaveLength(9);
+
+    // Replaying once cloud jobs are settled emits no redundant wake.
+    await getDb(ctx.db)
+      .update(imageProcessingJob)
+      .set({ state: "ready" })
+      .where(
+        and(
+          eq(imageProcessingJob.runId, run.id),
+          eq(imageProcessingJob.lane, "cloud"),
+        ),
+      );
+    backgroundQueue.messages.length = 0;
+    await finalizePhotoRun(
+      ctx.db,
+      { runId: run.publicId, clientBatchId, images: imagesInput },
+      ctx.actor,
+      ports,
+    );
+    expect(cloudImageJobWakes()).toEqual([]);
+  });
+
+  it("drops cloud_image_jobs wakes on rollback and coalesces repeated wakes per commit or scope", async () => {
+    const { run, codes } = await seedRun({
+      processor: "external",
+      images: 2,
+      describe: "none",
+    });
+    for (const [index, code] of codes.entries()) {
+      await getDb(ctx.db)
+        .update(image)
+        .set({
+          status: "UPLOADED",
+          sha256: `${index + 1}`.repeat(64),
+        })
+        .where(eq(image.shortcode, code));
+    }
+
+    backgroundQueue.messages.length = 0;
+    await expect(
+      withTransactionDatabase(ctx.db, async (txDb) => {
+        await schedulePhotoRunImageProcessing(txDb, run.id, codes);
+        expect(cloudImageJobWakes()).toEqual([]);
+        throw new Error("synthetic rollback");
+      }),
+    ).rejects.toThrow("synthetic rollback");
+    expect(cloudImageJobWakes()).toEqual([]);
+
+    await withTransactionDatabase(ctx.db, async (txDb) => {
+      await schedulePhotoRunImageProcessing(txDb, run.id, codes);
+      await wakeCloudImageJobsAfterCommit(txDb);
+      await wakeCloudImageJobsAfterCommit(txDb);
+      expect(cloudImageJobWakes()).toEqual([]);
+    });
+    expect(cloudImageJobWakes()).toEqual([
+      { version: 4, kind: "cloud_image_jobs" },
+    ]);
+
+    backgroundQueue.messages.length = 0;
+    await withAfterCommitScope(async () => {
+      await wakeCloudImageJobsAfterCommit(ctx.db);
+      await wakeCloudImageJobsAfterCommit(ctx.db);
+      expect(cloudImageJobWakes()).toEqual([]);
+    });
+    expect(cloudImageJobWakes()).toEqual([
+      { version: 4, kind: "cloud_image_jobs" },
+    ]);
+  });
+
+  it("wakes cloud_image_jobs once when advancePhotoRun or job completion repairs unscheduled photos", async () => {
+    const repairRun = await seedRun({
+      processor: "external",
+      images: 2,
+      describe: "none",
+    });
+    for (const [index, code] of repairRun.codes.entries()) {
+      await getDb(ctx.db)
+        .update(image)
+        .set({
+          status: "UPLOADED",
+          sha256: `${index + 4}`.repeat(64),
+        })
+        .where(eq(image.shortcode, code));
+    }
+    backgroundQueue.messages.length = 0;
+    await advancePhotoRun(ctx.db, repairRun.run.shortcode);
+    expect(cloudImageJobWakes()).toEqual([
+      { version: 4, kind: "cloud_image_jobs" },
+    ]);
+
+    // Sibling repair path: completing one photo's description triggers
+    // `schedulePhotoRunDescriptionsForAdvance` for an unscheduled sibling.
+    const siblingRun = await seedRun({
+      processor: "external",
+      images: 2,
+      describe: "none",
+    });
+    const shaA = "7".repeat(64);
+    const shaB = "8".repeat(64);
+    const [photoA, photoB] = await Promise.all(
+      [
+        [siblingRun.codes[0]!, shaA],
+        [siblingRun.codes[1]!, shaB],
+      ].map(async ([code, sha256]) => {
+        const [updated] = await getDb(ctx.db)
+          .update(image)
+          .set({ status: "UPLOADED", sha256 })
+          .where(eq(image.shortcode, code!))
+          .returning({ id: image.id, shortcode: image.shortcode });
+        return updated!;
+      }),
+    );
+    if (!photoA || !photoB)
+      throw new Error("fixture: expected two sibling photos");
+    const [jobA] = await insertEntityFixtures(
+      ctx.db,
+      imageProcessingJob,
+      "imageJob",
+      [
+        {
+          lane: "cloud",
+          shortcode: generateShortcode("imageJob"),
+          imageId: parseEntityId("image", photoA.id),
+          kind: "describe_image",
+          state: "pending",
+          sourceContentHash: shaA,
+          processorRevision: IMAGE_DESCRIPTION_PROCESSOR_REVISION,
+          runId: siblingRun.run.id,
+        },
+      ],
+    );
+    const claimed = await claimImageProcessingJob(ctx.db, {
+      jobId: parseEntityId("imageJob", jobA!.id),
+      kinds: ["describe_image"],
+      leaseMs: 60_000,
+    });
+    if (!claimed) throw new Error("fixture: expected claim on photo A");
+
+    backgroundQueue.messages.length = 0;
+    const completed = await completeImageProcessingJob(ctx.db, {
+      result: {
+        jobId: claimed.id,
+        attemptId: claimed.attemptId,
+        completedAt: new Date().toISOString(),
+        outcome: {
+          kind: "describe_image",
+          status: "completed",
+          description: {
+            description: "Synthetic sibling item",
+            claims: [],
+            cutoutEligibility: "eligible",
+          },
+          runtime: { platform: "cloud", model: "synthetic" },
+        },
+      },
+    });
+    expect(completed.adopted).toBe(true);
+    const siblingJobs = await getDb(ctx.db)
+      .select({ kind: imageProcessingJob.kind })
+      .from(imageProcessingJob)
+      .where(eq(imageProcessingJob.imageId, parseEntityId("image", photoB.id)));
+    expect(siblingJobs.map((row) => row.kind).sort()).toEqual([
+      "describe_image",
+      "identify_image",
+      "subject_lift",
+    ]);
+    expect(cloudImageJobWakes()).toEqual([
+      { version: 4, kind: "cloud_image_jobs" },
+    ]);
+  });
+
+  it("wakes existing due cloud work as a seal safety net without waking settled or rolled-back seals", async () => {
+    // Existing due work (simulating a missed finalize wake) gets one wake on seal.
+    const dueRun = await seedRun({
+      processor: "external",
+      open: true,
+      images: 2,
+      describe: "pending",
+    });
+    backgroundQueue.messages.length = 0;
+    await sealPhotoRunBatch(ctx.db, {
+      runId: dueRun.run.shortcode,
+      clientBatchId: dueRun.batch.clientBatchId,
+    });
+    expect(cloudImageJobWakes()).toEqual([
+      { version: 4, kind: "cloud_image_jobs" },
+    ]);
+
+    // Repair + seal emits only one wake, never two.
+    const unscheduledRun = await seedRun({
+      processor: "external",
+      open: true,
+      images: 2,
+      describe: "none",
+    });
+    for (const [index, code] of unscheduledRun.codes.entries()) {
+      await getDb(ctx.db)
+        .update(image)
+        .set({
+          status: "UPLOADED",
+          sha256: `${index + 5}`.repeat(64),
+        })
+        .where(eq(image.shortcode, code));
+    }
+    backgroundQueue.messages.length = 0;
+    await sealPhotoRunBatch(ctx.db, {
+      runId: unscheduledRun.run.shortcode,
+      clientBatchId: unscheduledRun.batch.clientBatchId,
+    });
+    expect(cloudImageJobWakes()).toEqual([
+      { version: 4, kind: "cloud_image_jobs" },
+    ]);
+
+    // Already-ready cloud work emits no wake on seal.
+    const readyRun = await seedRun({
+      processor: "external",
+      open: true,
+      images: 2,
+      describe: "ready",
+    });
+    backgroundQueue.messages.length = 0;
+    await sealPhotoRunBatch(ctx.db, {
+      runId: readyRun.run.shortcode,
+      clientBatchId: readyRun.batch.clientBatchId,
+    });
+    expect(cloudImageJobWakes()).toEqual([]);
+
+    // Actively leased cloud work emits no wake on seal.
+    const leasedRun = await seedRun({
+      processor: "external",
+      open: true,
+      images: 1,
+      describe: "pending",
+    });
+    await getDb(ctx.db)
+      .update(imageProcessingJob)
+      .set({ leaseUntil: new Date(Date.now() + 60_000) })
+      .where(eq(imageProcessingJob.runId, leasedRun.run.id));
+    backgroundQueue.messages.length = 0;
+    await sealPhotoRunBatch(ctx.db, {
+      runId: leasedRun.run.shortcode,
+      clientBatchId: leasedRun.batch.clientBatchId,
+    });
+    expect(cloudImageJobWakes()).toEqual([]);
+
+    // A rolled-back seal emits no wake.
+    const rollbackRun = await seedRun({
+      processor: "external",
+      open: true,
+      images: 1,
+      describe: "pending",
+    });
+    backgroundQueue.messages.length = 0;
+    await expect(
+      withTransactionDatabase(ctx.db, async (txDb) => {
+        await sealPhotoRunBatch(txDb, {
+          runId: rollbackRun.run.shortcode,
+          clientBatchId: rollbackRun.batch.clientBatchId,
+        });
+        expect(cloudImageJobWakes()).toEqual([]);
+        throw new Error("synthetic seal rollback");
+      }),
+    ).rejects.toThrow("synthetic seal rollback");
+    expect(cloudImageJobWakes()).toEqual([]);
   });
 });

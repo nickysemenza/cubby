@@ -674,6 +674,12 @@ export async function handleZeroDbBackgroundJob(
   return true;
 }
 
+const wakeCloudImageJobs = (delaySeconds = 0) =>
+  enqueueBackgroundJob(
+    { version: 4, kind: "cloud_image_jobs" },
+    { delaySeconds },
+  );
+
 async function runScheduledJob(
   db: Database,
   jobKey: CronGateJobKey,
@@ -704,7 +710,7 @@ async function runScheduledJob(
             skipZeroWorkNewMail: true,
           });
         }
-        await dispatchDueCloudImageJobs(db, 8);
+        await wakeCloudImageJobs();
         break;
       }
       case "tracking-link-poll":
@@ -1241,15 +1247,10 @@ async function runBackgroundJobV4(
         db,
         parseEntityId("image", message.imageId),
       );
-      await dispatchDueCloudImageJobs(db, 4);
+      await wakeCloudImageJobs();
       return;
     case "cloud_image_jobs":
-      // A full page may leave more due jobs behind; an idle one ends the chain.
-      if ((await dispatchDueCloudImageJobs(db, 4)) === 4)
-        await enqueueBackgroundJob({
-          version: 4,
-          kind: "cloud_image_jobs",
-        });
+      await dispatchDueCloudImageJobs(db, { wake: wakeCloudImageJobs });
       return;
     case "product_cover_lookup": {
       const page = await runDirectProductCoverLookup(db);

@@ -4,10 +4,11 @@ import {
   type RunWaitingOn,
 } from "@cubby/schemas/execution";
 import type { RunId } from "@cubby/schemas/identifiers";
+import { imageProcessingJobState } from "@cubby/schemas/image-processing";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { runStepState } from "@cubby/schemas/run-step";
 import { QUIET_HOURS_END } from "@cubby/schemas/values/client-constants";
-import { inArray, sql, type SQL } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 
 import {
   preparedImportWaitingSql,
@@ -32,9 +33,35 @@ import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { outer, related } from "~/server/db/helpers/related";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { run } from "~/server/db/retained-tables";
+import { imageProcessingJob, run } from "~/server/db/retained-tables";
 
 const STALE_RUN_GRACE_MS = 15 * 60_000;
+
+/**
+ * Cloud descriptions run as image jobs, not Run turns, so they never beat the
+ * Run's heartbeat. A lease or finish within the grace is that Run's activity;
+ * queued and failed jobs are not. Uses `ImageProcessingJob_runId_idx`.
+ */
+const recentDescriptionWork = (cutoff: Date) => {
+  const since = sql`${cutoff.toISOString()}::timestamp`;
+  return related(imageProcessingJob, (job) => eq(job.runId, outer(run.id)))
+    .where((job) =>
+      and(
+        eq(job.kind, "describe_image"),
+        eq(job.lane, "cloud"),
+        isNull(job.supersededAt),
+        isNull(job.deletedAt),
+        or(
+          gt(job.leaseUntil, since),
+          and(
+            eq(job.state, imageProcessingJobState.enum.ready),
+            gt(job.completedAt, since),
+          ),
+        ),
+      ),
+    )
+    .exists();
+};
 
 /**
  * A Run whose heartbeat went quiet while running. Ask-era predicates are gone
@@ -60,7 +87,8 @@ export function runStalledSql({
   const staleRunning = sql`(${outer(run.status)} = ${runStatus.enum.running}
     AND (${automaticHadTime} OR NOT ${outer(run.routine)})
     AND coalesce(${outer(run.heartbeatAt)}, ${outer(run.updatedAt)}) <= ${cutoff.toISOString()}::timestamp
-    AND NOT ${hasActiveNonStuckAsk})`;
+    AND NOT ${hasActiveNonStuckAsk}
+    AND NOT (${outer(run.purpose)} = ${runPurpose.enum.photo_inventory} AND ${recentDescriptionWork(cutoff)}))`;
 
   return sql<boolean>`(${run.purpose} <> ${runPurpose.enum.agent_work} AND NOT ${parkedMailDiscoveryPredicate({ purpose: outer(run.purpose), status: outer(run.status), failureCode: outer(run.failureCode) })} AND (${hasStuckAsk} OR ${staleRunning}))`;
 }
