@@ -210,7 +210,9 @@ save what they prove and report the rest with citations.
       ${SUBSCRIPTION_TITLE_RULE}
       A receipt that prints no total or no quantity is still a claim to send:
       \`total\` is then its one card payment and \`quantity\` null. One without any
-      number of its own has \`orderId\` null.
+      number of its own has \`orderId\` null. When the page or mail prints this
+      purchase's recorded \`orderId\`, give that one, whatever it is called there,
+      such as a transaction number.
       When a receipt prints no day for the order, \`orderedAt\` is null, never the
       \`receivedOn\` that comes with its text. That does not lower \`confidence\`.
       A total or quantity the receipt does not print does not lower

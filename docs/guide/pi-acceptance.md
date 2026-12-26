@@ -2420,6 +2420,28 @@ means that the charge came later, so it is no other payment and no warning.
 **Proof gap.** No model has run on that sentence. Live Runs have to show that Pi and the
 second reader follow it, and that a mail about a gift card or points still gets a "no".
 
+### Starting at the order's own page · J1, G1
+
+26 December 2026 · Baseline `2cef1384a8`. A repair of a numbered purchase without a saved
+order page began at the store's orders page, which can offer nothing but a button to open
+an order. It now begins at the address that the store's `orderUrlTemplate` gives the number,
+when that is on the store's own domains and passes the checks of any page Cubby opens.
+The orders page and the website stay the next places to look. A Run nobody asked for that
+came without a page still opens none.
+
+A page can also call the order's number a transaction's. The check accepts the recorded
+number wherever the page prints it, also when the second reading finds no order number.
+Pi's prompt now says to give the recorded number, whatever the page calls it.
+
+- `itemize-purchase-order-page.integration.test.ts` covers the start for seven templates.
+- `itemize-purchase.integration.test.ts` covers the page with a transaction number, and that
+  another printed number, another number from a reader, and any other doubt still refuse.
+- On one invented page of that kind the second reader's model gave the number 3 times out of
+  3 with its prompt unchanged, in the local Codex CLI.
+
+Proof gap: no model has run on the new sentence for Pi, and no live Run has started from a
+template's address since.
+
 ### Masked numbers and cut-off names in a receipt · J1, G1
 
 26 December 2026 · Baseline `b626c33dd3`. Two more side facts refused a receipt whose
