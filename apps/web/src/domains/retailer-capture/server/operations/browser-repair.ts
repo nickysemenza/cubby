@@ -227,6 +227,7 @@ import {
   scopeObservationLinks,
   accountStartPage,
   accountSiteColumns,
+  startPages,
   parseVerifiedBrowserUrl,
   commandStillAllowed,
   deliverableObservation,
@@ -817,7 +818,7 @@ export async function startPurchaseRepairRun(
 
     const [vendorRow] = target.vendorId
       ? await q
-          .select({ website: vendor.website, name: vendor.name })
+          .select({ ...accountSiteColumns, name: vendor.name })
           .from(vendor)
           .where(and(eq(vendor.id, target.vendorId), notDeleted(vendor)))
           .limit(1)
@@ -832,7 +833,7 @@ export async function startPurchaseRepairRun(
     const allowedOrigins = collectOrigins([
       initialParsed?.hostname,
       saved?.hostname,
-      parseVerifiedBrowserUrl(vendorRow?.website)?.hostname,
+      ...startPages(vendorRow),
     ]);
 
     const hint =
@@ -1984,7 +1985,7 @@ async function loadOrderContext(
         .select({
           shortcode: vendor.shortcode,
           name: vendor.name,
-          website: vendor.website,
+          ...accountSiteColumns,
           orderEvidence: vendor.orderEvidence,
         })
         .from(vendor)
@@ -2024,8 +2025,7 @@ async function loadOrderContext(
       vendorName: vendorRow?.name ?? null,
       vendorShortcode: vendorRow?.shortcode ?? null,
       vendorAccountShortcode: purchaseRow.vendorAccountShortcode,
-      vendorWebsite:
-        parseVerifiedBrowserUrl(vendorRow?.website)?.toString() ?? null,
+      vendorWebsite: startPages(vendorRow, target.kind)[0] ?? null,
       orderId: purchaseRow.orderId ?? null,
       orderUrl,
       purchaseDate: purchaseRow.date ? String(purchaseRow.date) : null,
