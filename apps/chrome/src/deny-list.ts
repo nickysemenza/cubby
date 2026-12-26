@@ -155,10 +155,12 @@ export function storeSite(host: string): string | null {
   return labels.length > take ? labels.slice(-take - 1).join(".") : null;
 }
 
-/** The store `url` belongs to, or its own domain on a shared platform. */
-export function siteOf(url: string): string {
-  const domain = displayDomain(url);
-  return storeSite(domain) ?? domain;
+/** The store `page` belongs to. On a shared platform its first path part
+ * tells it from the others there. */
+export function siteOf(page: string): string {
+  const domain = displayDomain(page);
+  const store = isSharedCommercePage(page) ? page.split(/[/?#]/u)[3] : "";
+  return `${storeSite(domain) ?? domain}/${store}`;
 }
 
 export function isSharedCommercePage(page: string): boolean {

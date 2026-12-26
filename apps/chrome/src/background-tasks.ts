@@ -87,7 +87,6 @@ import {
 import { stageEachImage } from "./media-upload.ts";
 import {
   checkWaits,
-  endWait,
   mayWait,
   moveWaits,
   readRun,
@@ -490,10 +489,7 @@ async function keepAgentTab(
   scheduleRunCheck(runPage);
 }
 
-function signInKey(site: string) {
-  const store = isSharedCommercePage(site) ? site.split(/[/?#]/u)[3] : "";
-  return `${SIGN_IN_TAB}${siteOf(site)}/${store}`;
-}
+const signInKey = (site: string) => SIGN_IN_TAB + siteOf(site);
 
 /** The tab left at a site's sign-in page. `landed` hands over the agent tab. */
 async function signInTab(site: string, landed?: string) {
@@ -781,11 +777,7 @@ const TRACKING_QUERY_KEY =
  * as a homepage redirect).
  */
 function isPlainHomepageUrl(parsed: URL): boolean {
-  if (pagePath(parsed) !== "/") return false;
-  for (const key of parsed.searchParams.keys()) {
-    if (!TRACKING_QUERY_KEY.test(key)) return false;
-  }
-  return true;
+  return pagePath(parsed) === "/" && meaningfulQueryKey(parsed) === "[]";
 }
 
 /** Normalized non-tracking query signature for comparing two live tab URLs. */
@@ -1119,14 +1111,8 @@ async function verifyPostReadDocument(options: {
   );
   for (const candidate of postUrls) {
     const postHuman = humanUrl(candidate);
-    if (postHuman) {
-      return {
-        ok: false,
-        kind: "human",
-        reason: postHuman,
-        url: candidate,
-      };
-    }
+    if (postHuman)
+      return { ok: false, kind: "human", reason: postHuman, url: candidate };
   }
   const postState = await readState();
   if (postUrls.some((candidate) => isDenied(candidate, postState))) {
@@ -1221,35 +1207,27 @@ export async function captureUrlInBackground(options: {
         });
         if (read.stopped) return { ok: false, message: READ_STOPPED };
         if (!guarded.ok) {
-          if (guarded.kind === "human") {
-            return {
-              ok: false,
-              needsHuman: true,
-              message:
-                guarded.reason === "captcha"
-                  ? `The site showed a challenge. Open the page in ${BROWSER_NAME} first.`
-                  : `Sign in to the site in ${BROWSER_NAME} first.`,
-            };
-          }
-          if (guarded.kind === "root_redirect") {
-            return {
-              ok: false,
-              needsHuman: true,
-              message: `The site redirected to its homepage. Open it in ${BROWSER_NAME} to sign in first.`,
-            };
-          }
+          const { kind, reason } = guarded;
+          const needsHuman = kind === "human" || kind === "root_redirect";
           return {
             ok: false,
+            ...(needsHuman && { needsHuman }),
             message:
-              guarded.kind === "timeout"
-                ? "The page took too long to load."
-                : guarded.kind === "denied"
-                  ? "Redirected to a denied domain."
-                  : guarded.kind === "host_mismatch"
-                    ? "Redirected away from the expected page; capture aborted."
-                    : guarded.kind === "tab_closed"
-                      ? "The page navigated away before capture."
-                      : "Couldn’t open background tab.",
+              kind === "human"
+                ? reason === "captcha"
+                  ? `The site showed a challenge. Open the page in ${BROWSER_NAME} first.`
+                  : `Sign in to the site in ${BROWSER_NAME} first.`
+                : kind === "root_redirect"
+                  ? `The site redirected to its homepage. Open it in ${BROWSER_NAME} to sign in first.`
+                  : kind === "timeout"
+                    ? "The page took too long to load."
+                    : kind === "denied"
+                      ? "Redirected to a denied domain."
+                      : kind === "host_mismatch"
+                        ? "Redirected away from the expected page; capture aborted."
+                        : kind === "tab_closed"
+                          ? "The page navigated away before capture."
+                          : "Couldn’t open background tab.",
           };
         }
         const targetTabId = guarded.tabId;
@@ -1730,7 +1708,8 @@ async function observeAgentPage(
     if (errorCode === "captcha" || errorCode === "login_required") {
       const tabId = await signInTab(command.url, url);
       const { runShortcode: run, url: page } = command;
-      if (tabId)
+      // A homepage asks for nothing, so nothing there tells when it is over.
+      if (tabId && kind !== "root_redirect")
         await mayWait({ run, grantId: initiatingGrantId, url: page, tabId });
     }
     return reportAgentFailure(
@@ -2569,7 +2548,6 @@ export async function runAgentCommands(
           if (res.body.command) {
             if (selectedEvidence) return;
             const { runShortcode, target } = res.body.command;
-            await endWait(runShortcode);
             if (target)
               await upsertActiveRun(
                 {

@@ -42,8 +42,15 @@ async function pill(page: Page) {
     await cdp.detach();
   }
 }
-const says = (page: Page, text: string) =>
-  expect.poll(() => pill(page).catch(() => null)).toEqual({ text, buttons: 0 });
+/** A tab the browser opened is a page here only a little later. */
+type Shown = Page | (() => Page | undefined);
+const says = (page: Shown, text: string) =>
+  expect
+    .poll(async () => {
+      const shown = typeof page === "function" ? page() : page;
+      return shown ? pill(shown).catch(() => null) : null;
+    })
+    .toEqual({ text, buttons: 0 });
 const saysNothing = (page: Page) =>
   expect.poll(() => pill(page).catch(() => "moving")).toBeNull();
 
@@ -87,14 +94,14 @@ async function waiting(body: string) {
     return mock.runStatuses.get(run)!;
   };
   /** Hands the Run's page to the browser, which finds it needs the member. */
-  const read = async (code: string) => {
+  const read = async (code: string, url = ORDER) => {
     const done = mock.results.length;
     mock.commands.push({
       id: crypto.randomUUID(),
       runShortcode: code as Run,
       kind: "read",
-      url: ORDER,
-      expectedHost: "shop.example",
+      url,
+      expectedHost: new URL(url).hostname,
       sectionHint: null,
       claimToken: crypto.randomUUID(),
       claimExpiresAt: new Date(Date.now() + 120_000).toISOString(),
@@ -105,12 +112,12 @@ async function waiting(body: string) {
       .toBe(done + 1);
     return mock.results[done]!;
   };
-  const asks = (kind: Kind, id: string) => ({
+  const asks = (kind: Kind, id: string, openUrl = ORDER) => ({
     interventionId: id,
     taskId: `task-${id}`,
     kind,
     prompt: "Synthetic question",
-    openUrl: ORDER,
+    openUrl,
   });
   const check = () => fireAlarm(harness, "cubby-tasks");
   const created = () =>
@@ -126,6 +133,29 @@ async function waiting(body: string) {
     [...mock.runStatuses.keys()].flatMap((code) =>
       mock.callsTo(`runs/${code}/intervention`),
     );
+  /** The address and state of every tab at the shop. */
+  const tabs = () =>
+    worker.evaluate(async () =>
+      (await chrome.tabs.query({}))
+        .filter((tab) => tab.url?.startsWith("https://shop.example/"))
+        .map(({ url, active }) => ({ url, active })),
+    );
+  const waits = () =>
+    worker.evaluate(
+      async () =>
+        ((await chrome.storage.session.get("memberWaits"))["memberWaits"] ??
+          []) as { run: string }[],
+    );
+  /** Keeps Cubby's answer about `code` back until the result is called. */
+  const holdStatus = (code: string) => {
+    let release!: () => void;
+    const until = new Promise<void>((resolve) => (release = resolve));
+    mock.held.set(`runs/${code}`, { until });
+    return () => {
+      mock.held.delete(`runs/${code}`);
+      release();
+    };
+  };
   const shopTab = () =>
     context.pages().find((page) => page.url().startsWith(SHOP))!;
   return {
@@ -139,6 +169,9 @@ async function waiting(body: string) {
     created,
     open,
     answers,
+    tabs,
+    waits,
+    holdStatus,
     shopTab,
   };
 }
@@ -160,7 +193,7 @@ test("a Run that waits gives one notice, and none once the wait is over", async 
     first.pendingIntervention = shop.asks("sign_in", "ask-1");
     await shop.check();
     await expect.poll(shop.open).toHaveLength(1);
-    await says(shop.shopTab(), "Sign in and Cubby will continue");
+    await says(shop.shopTab, "Sign in and Cubby will continue");
     expect(await shop.created()).toEqual([
       expect.objectContaining({
         title: "shop.example needs you first",
@@ -170,7 +203,7 @@ test("a Run that waits gives one notice, and none once the wait is over", async 
 
     // Later checks, a reload and a second Run at the same page stay quiet.
     await shop.shopTab().reload();
-    await says(shop.shopTab(), "Sign in and Cubby will continue");
+    await says(shop.shopTab, "Sign in and Cubby will continue");
     await shop.read("RUN-BBBB");
     second.pendingIntervention = shop.asks("sign_in", "ask-2");
     await shop.check();
@@ -226,12 +259,7 @@ test("a pressed notice shows the tab that waits, or opens its page again", async
         const { onClicked } = chrome.notifications!;
         (onClicked as unknown as Listener).dispatch(id);
       }, notice);
-    const tabs = () =>
-      shop.worker.evaluate(async () =>
-        (await chrome.tabs.query({}))
-          .filter((tab) => tab.url?.startsWith("https://shop.example/"))
-          .map(({ url, active }) => ({ url, active })),
-      );
+    const { tabs } = shop;
     expect(await tabs()).toEqual([{ url: ORDER, active: false }]);
     // Also when the member is a step further than where Cubby stopped.
     await shop.shopTab().evaluate(() => history.pushState(null, "", "/login"));
@@ -244,8 +272,7 @@ test("a pressed notice shows the tab that waits, or opens its page again", async
     await shop.shopTab().close();
     await press(id!);
     await expect.poll(tabs).toEqual([{ url: ORDER, active: true }]);
-    await expect.poll(() => Boolean(shop.shopTab())).toBe(true);
-    await says(shop.shopTab(), "Sign in and Cubby will continue");
+    await says(shop.shopTab, "Sign in and Cubby will continue");
     expect(await shop.created()).toHaveLength(1);
     shop.pages.set("/orders/1", ACCOUNT);
     await shop.shopTab().reload();
@@ -276,7 +303,7 @@ for (const { kind, body, code, text } of [
       expect(await shop.read("RUN-AAAA")).toMatchObject({ errorCode: code });
       run.pendingIntervention = shop.asks(kind, "ask-1");
       await shop.check();
-      await says(shop.shopTab(), text);
+      await says(shop.shopTab, text);
       const tab = shop.shopTab();
 
       // Steps in between, on the shop's sign-in and on another site's.
@@ -327,6 +354,205 @@ test("a member who is faster than the question is not asked", async () => {
     await shop.check();
     await expect.poll(() => shop.answers().length).toBe(1);
     expect(await shop.created()).toEqual([]);
+  } finally {
+    await shop.cleanup();
+  }
+});
+
+test("a store that answers with its homepage starts no wait, and keeps its tab", async () => {
+  const shop = await waiting(SIGN_IN);
+  try {
+    shop.pages.set("/orders/1", `<script>location.replace("/")</script>`);
+    const run = shop.start("RUN-AAAA");
+    expect(await shop.read("RUN-AAAA")).toMatchObject({
+      errorCode: "login_required",
+    });
+    await expect.poll(shop.tabs).toEqual([{ url: `${SHOP}/`, active: false }]);
+    await quiet();
+    run.pendingIntervention = shop.asks("sign_in", "ask-1");
+    await shop.check();
+    await shop.shopTab().reload();
+    await quiet();
+    expect(shop.answers()).toEqual([]);
+    expect(await shop.created()).toEqual([]);
+    expect(await pill(shop.shopTab())).toBeNull();
+  } finally {
+    await shop.cleanup();
+  }
+});
+
+test("a Run that asks again at the same site gives no second notice", async () => {
+  const shop = await waiting(SIGN_IN);
+  try {
+    const run = shop.start("RUN-AAAA");
+    for (const [index, id] of ["ask-1", "ask-2"].entries()) {
+      shop.pages.set("/orders/1", SIGN_IN);
+      await shop.read("RUN-AAAA");
+      run.pendingIntervention = shop.asks("sign_in", id);
+      await shop.check();
+      await says(shop.shopTab, "Sign in and Cubby will continue");
+      expect(await shop.created()).toHaveLength(1);
+      shop.pages.set("/orders/1", ACCOUNT);
+      await shop.shopTab().reload();
+      await expect.poll(() => shop.answers().length).toBe(index + 1);
+      run.pendingIntervention = null;
+      await expect.poll(shop.open).toEqual([]);
+    }
+  } finally {
+    await shop.cleanup();
+  }
+});
+
+test("a slow answer about a wait holds up no read, and brings nothing back after a sign-out", async () => {
+  const shop = await waiting(SIGN_IN);
+  try {
+    const run = shop.start("RUN-AAAA");
+    shop.start("RUN-BBBB");
+    await shop.read("RUN-AAAA");
+    run.pendingIntervention = shop.asks("sign_in", "ask-1");
+    const asked = shop.mock.callsTo("runs/RUN-AAAA").length;
+    const release = shop.holdStatus("RUN-AAAA");
+    await shop.check();
+    await expect
+      .poll(() => shop.mock.callsTo("runs/RUN-AAAA").length)
+      .toBeGreaterThan(asked);
+    await shop.read("RUN-BBBB");
+    expect((await shop.waits()).map(({ run }) => run)).toEqual([
+      "RUN-AAAA",
+      "RUN-BBBB",
+    ]);
+
+    // What a sign-out, a disabled browser or another account does.
+    await shop.worker.evaluate(() =>
+      chrome.storage.session.remove("memberWaits"),
+    );
+    release();
+    await quiet();
+    expect(await shop.waits()).toEqual([]);
+    expect(await shop.created()).toEqual([]);
+    expect(await pill(shop.shopTab())).toBeNull();
+  } finally {
+    await shop.cleanup();
+  }
+});
+
+test("an answer in Capture ends a wait before its question is known here", async () => {
+  const shop = await waiting(SIGN_IN);
+  try {
+    const run = shop.start("RUN-AAAA");
+    await shop.read("RUN-AAAA");
+    run.pendingIntervention = shop.asks("sign_in", "ask-1");
+    const answered = await shop.options.evaluate(
+      (intervention) =>
+        chrome.runtime.sendMessage({
+          type: "run-intervention",
+          runShortcode: "RUN-AAAA",
+          intervention,
+        }) as Promise<{ ok: boolean }>,
+      { interventionId: "ask-1", taskId: "task-ask-1", action: "cancel" },
+    );
+    expect(answered.ok).toBe(true);
+    // Cubby takes the question away a little later.
+    await shop.check();
+    shop.pages.set("/orders/1", ACCOUNT);
+    await shop.shopTab().reload();
+    await quiet();
+    expect(await shop.created()).toEqual([]);
+    expect(await pill(shop.shopTab())).toBeNull();
+    expect(shop.answers().map(({ body }) => body)).toEqual([
+      expect.objectContaining({ action: "cancel" }),
+    ]);
+  } finally {
+    await shop.cleanup();
+  }
+});
+
+test("another shop on a shared platform is another site", async () => {
+  const shop = await waiting(SIGN_IN);
+  try {
+    const platform = "https://exploretock.com";
+    const orders = `${platform}/shop-a/orders`;
+    await shop.serve(orders, SIGN_IN);
+    await shop.serve(`${platform}/shop-b/orders`, ACCOUNT);
+    const run = shop.start("RUN-AAAA");
+    await shop.read("RUN-AAAA", orders);
+    run.pendingIntervention = shop.asks("sign_in", "ask-1", orders);
+    await shop.check();
+    const tab = shop.context
+      .pages()
+      .find((page) => page.url().startsWith(platform))!;
+    await says(tab, "Sign in and Cubby will continue");
+    expect(await shop.created()).toEqual([
+      expect.objectContaining({
+        title: "exploretock.com/shop-a needs you first",
+      }),
+    ]);
+    await tab.goto(`${platform}/shop-b/orders`);
+    await quiet();
+    expect(await pill(tab)).toBeNull();
+    expect(shop.answers()).toEqual([]);
+  } finally {
+    await shop.cleanup();
+  }
+});
+
+test("a tab the member took elsewhere is not shown for the site", async () => {
+  const shop = await waiting(SIGN_IN);
+  try {
+    const run = shop.start("RUN-AAAA");
+    await shop.read("RUN-AAAA");
+    run.pendingIntervention = shop.asks("sign_in", "ask-1");
+    await shop.check();
+    await says(shop.shopTab, "Sign in and Cubby will continue");
+    await shop.serve("https://news.example/", ACCOUNT);
+    await shop.shopTab().goto("https://news.example/");
+    await shop.options.evaluate(
+      (url) => chrome.runtime.sendMessage({ type: "open-url-tab", url }),
+      ORDER,
+    );
+    await expect.poll(shop.tabs).toEqual([{ url: ORDER, active: true }]);
+    await says(shop.shopTab, "Sign in and Cubby will continue");
+    expect(await shop.created()).toHaveLength(1);
+  } finally {
+    await shop.cleanup();
+  }
+});
+
+test("nothing is drawn while Capture is paused, nor once the tab is past the page", async () => {
+  const shop = await waiting(SIGN_IN);
+  try {
+    const run = shop.start("RUN-AAAA");
+    await shop.read("RUN-AAAA");
+    run.pendingIntervention = shop.asks("sign_in", "ask-1");
+    await shop.check();
+    await says(shop.shopTab, "Sign in and Cubby will continue");
+    const pause = (paused: boolean) =>
+      shop.worker.evaluate(
+        (paused) => chrome.storage.local.set({ paused }),
+        paused,
+      );
+    await pause(true);
+    await shop.shopTab().reload();
+    await quiet();
+    expect(await pill(shop.shopTab())).toBeNull();
+    await pause(false);
+    await shop.shopTab().reload();
+    await says(shop.shopTab, "Sign in and Cubby will continue");
+
+    // Cubby cannot take the answer yet. The page is past all the same.
+    const path = "runs/RUN-AAAA/intervention";
+    shop.mock.held.set(path, { until: Promise.resolve(), fails: 503 });
+    shop.pages.set("/orders/1", ACCOUNT);
+    await shop.shopTab().reload();
+    await expect.poll(() => shop.answers().length).toBeGreaterThan(0);
+    await quiet();
+    await saysNothing(shop.shopTab());
+    expect(await shop.open()).toEqual([]);
+    shop.mock.held.delete(path);
+    const tried = shop.answers().length;
+    await shop.check();
+    await expect.poll(() => shop.answers().length).toBe(tried + 1);
+    await expect.poll(shop.waits).toEqual([]);
   } finally {
     await shop.cleanup();
   }

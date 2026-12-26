@@ -202,10 +202,11 @@ When a store asks a Run for a sign-in or a check, Capture leaves that page open
 in the background, one per site, and stops using the tab. **Open the site**
 shows it, with a note that says what Cubby needs. Once the tab is past the
 sign-in or check, the Run goes on by itself. **Continue** still works if it
-doesn't.
+doesn't. A store that answers with its homepage shows no sign-in to wait for, so
+sign in there and choose **Continue**.
 
 In Chrome, turn on **Notify me when a site needs me** in Settings to get one
-desktop notification per wait. Chrome asks for the permission then. Safari has
+desktop notification per Run and store. Chrome asks for the permission then. Safari has
 no notifications for extensions.
 
 ## Diagnostics and recovery

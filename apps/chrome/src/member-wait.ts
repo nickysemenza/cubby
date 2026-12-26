@@ -11,13 +11,16 @@ import { erase, leaveNote } from "./page-overlay.ts";
 import {
   isActiveGrant,
   MEMBER_WAITS,
+  NOTICED,
   readState,
+  writeInOrder,
   type Connection,
 } from "./state.ts";
 
 /** As long as Cubby keeps a question open. */
 const WAIT_MS = 30 * 60_000;
 const NOTICE = "member-wait:";
+const CHECK = "member-wait-check";
 const NEEDED = {
   sign_in: "Sign in and Cubby will continue",
   captcha: "Complete the check and Cubby will continue",
@@ -38,20 +41,18 @@ export type MemberWait = {
 type AskingWait = MemberWait & Required<Pick<MemberWait, "ask">>;
 
 const asking = (waits: MemberWait[] = []) =>
-  waits.filter((wait): wait is AskingWait => !!wait.ask);
+  waits.filter((wait): wait is AskingWait => !!wait.ask && !wait.passed);
 const sameSite = (left: string, right: string) =>
   siteOf(left) === siteOf(right);
 
-async function readWaits() {
-  const stored = await chrome.storage.session.get(MEMBER_WAITS);
-  return (stored[MEMBER_WAITS] ?? []) as MemberWait[];
-}
+const readList = async <T>(key: string) =>
+  ((await chrome.storage.session.get(key))[key] ?? []) as T[];
+const readWaits = () => readList<MemberWait>(MEMBER_WAITS);
 
-const changeWaits = (
-  change: (waits: MemberWait[]) => MemberWait[] | Promise<MemberWait[]>,
-) =>
-  navigator.locks.request(MEMBER_WAITS, async () => {
-    const waits = await change(await readWaits());
+/** In order with a sign-out, so it cannot bring back what that removed. */
+const changeWaits = (change: (waits: MemberWait[]) => MemberWait[]) =>
+  writeInOrder(async () => {
+    const waits = change(await readWaits());
     await chrome.storage.session.set({ [MEMBER_WAITS]: waits });
   });
 
@@ -73,13 +74,16 @@ export const mayWait = (wait: Omit<MemberWait, "until">) =>
     { ...wait, until: Date.now() + WAIT_MS },
   ]);
 
-/** `run` has its answer, or goes on without one. */
+/** The member answered `run` in Capture. */
 export const endWait = (run: string) =>
-  changeWaits((waits) => waits.filter((wait) => wait.run !== run || !wait.ask));
+  changeWaits((waits) => waits.filter((wait) => wait.run !== run));
 
 /** The tab where a question about the site of `url` waits. */
-export const waitingTab = async (url: string) =>
-  asking(await readWaits()).find((wait) => sameSite(wait.url, url))?.tabId;
+export async function waitingTab(url: string) {
+  const waits = asking(await readWaits());
+  const wait = waits.find((each) => sameSite(each.url, url));
+  return wait && (await waitPage(wait)) ? wait.tabId : undefined;
+}
 
 /** The member goes on with the site of `url` in `tabId`, a new tab. */
 export const moveWaits = (url: string, tabId: number) =>
@@ -87,8 +91,8 @@ export const moveWaits = (url: string, tabId: number) =>
     waits.map((wait) => (sameSite(wait.url, url) ? { ...wait, tabId } : wait)),
   );
 
-/** The wait as Cubby has it now, or null once it is over. */
-async function advance(wait: MemberWait): Promise<MemberWait | null> {
+/** What Cubby says is new about the wait, or null once it is over. */
+async function advance(wait: MemberWait): Promise<Partial<MemberWait> | null> {
   const state = await readState();
   const { connection } = state;
   const { run, grantId } = wait;
@@ -99,9 +103,9 @@ async function advance(wait: MemberWait): Promise<MemberWait | null> {
   )
     return null;
   const read = state.paused ? null : await readRun(connection, run, grantId);
-  if (!read?.ok) return wait;
-  const asked = read.body.pendingIntervention;
+  if (!read?.ok) return {};
   let { ask, until } = wait;
+  const asked = read.body.pendingIntervention;
   if (
     read.body.status !== "running" ||
     (ask && ask.interventionId !== asked?.interventionId)
@@ -116,7 +120,7 @@ async function advance(wait: MemberWait): Promise<MemberWait | null> {
     if (interventionId && taskId) ask = { interventionId, taskId, kind };
     until = Date.now() + WAIT_MS;
   }
-  if (!ask) return wait;
+  if (!ask) return {};
   const { kind: _kind, ...question } = ask;
   const sent =
     wait.passed &&
@@ -125,19 +129,28 @@ async function advance(wait: MemberWait): Promise<MemberWait | null> {
       body: { ...question, action: "continue" },
       expectedGrantId: grantId,
     }).catch(() => null));
-  return sent && sent.ok ? null : { ...wait, ask, until };
+  return sent && sent.ok ? null : { ask, until };
 }
 
-/** Asks Cubby about each waiting Run. True when it told one to go on. */
-export async function checkWaits() {
-  let answered = false;
-  await changeWaits(async (waits) => {
-    const next = await Promise.all(waits.map(advance));
-    answered = waits.some((wait, index) => wait.passed && !next[index]);
-    return next.filter((wait) => wait !== null);
+/**
+ * Asks Cubby about each waiting Run. True when it told one to go on. One check
+ * at a time, so no question gets two answers. Only `inTurn` waits for another.
+ */
+export const checkWaits = (inTurn = false) =>
+  navigator.locks.request(CHECK, { ifAvailable: !inTurn }, async (lock) => {
+    const check = async (wait: MemberWait) => {
+      const news = await advance(wait);
+      await changeWaits((waits) =>
+        waits.flatMap((now) => {
+          if (now.run !== wait.run || now.until !== wait.until) return now;
+          return news ? { ...now, ...news } : [];
+        }),
+      );
+      return !news && wait.passed;
+    };
+    const waits = lock ? await readWaits() : [];
+    return (await Promise.all(waits.map(check))).some(Boolean);
   });
-  return answered;
-}
 
 /** The page at `url` in `tabId` asks for no sign-in and no check. */
 export async function passWaits(tabId: number, url: string) {
@@ -147,7 +160,7 @@ export async function passWaits(tabId: number, url: string) {
   await changeWaits((waits) =>
     waits.map((wait) => ({ ...wait, passed: wait.passed || here(wait) })),
   );
-  return checkWaits();
+  return checkWaits(true);
 }
 
 /**
@@ -167,6 +180,7 @@ async function waitPage(wait: MemberWait) {
 
 /** Says in `tabId` what its Run waits for. It reads nothing there. */
 export async function showWait(tabId: number) {
+  if ((await readState()).paused) return;
   const wait = asking(await readWaits()).find((each) => each.tabId === tabId);
   const url = wait && (await waitPage(wait));
   const ttlMs = (wait?.until ?? 0) - Date.now();
@@ -188,11 +202,14 @@ export const onWaitsChanged = (before?: MemberWait[], after?: MemberWait[]) =>
       // Runs that wait in one tab share its notice.
       if (inTab([...old, ...now.slice(0, index)], wait)) continue;
       await showWait(wait.tabId);
-      if (old.some(({ run }) => run === wait.run)) continue;
-      await chrome.notifications?.create(NOTICE + wait.tabId, {
+      const about = `${wait.run} ${siteOf(wait.url)}`;
+      const noticed = await readList<string>(NOTICED);
+      if (!chrome.notifications || noticed.includes(about)) continue;
+      await chrome.storage.session.set({ [NOTICED]: [...noticed, about] });
+      await chrome.notifications.create(NOTICE + wait.tabId, {
         type: "basic",
         iconUrl: "icon.png",
-        title: `${siteOf(wait.url)} needs you first`,
+        title: `${siteOf(wait.url).replace(/\/$/u, "")} needs you first`,
         message: NEEDED[wait.ask.kind],
       });
     }

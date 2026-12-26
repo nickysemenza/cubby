@@ -221,7 +221,9 @@ export async function prepareStorage() {
 export const SIGN_IN_TAB = "signInTab:";
 /** The Runs that wait for the member, see member-wait.ts. */
 export const MEMBER_WAITS = "memberWaits";
-const SESSION_RUN_KEYS = ["activeRuns", MEMBER_WAITS] as const;
+/** The Runs and sites the member had a notice about. */
+export const NOTICED = "noticedWaits";
+const SESSION_RUN_KEYS = ["activeRuns", MEMBER_WAITS, NOTICED] as const;
 
 const SESSION_MEMBER_KEYS = [
   "evidenceHandoff",
@@ -404,7 +406,7 @@ export function setPaused(paused: boolean) {
   return chrome.storage.local.set({ paused });
 }
 
-function writeInOrder<T>(write: () => Promise<T>) {
+export function writeInOrder<T>(write: () => Promise<T>) {
   return navigator.locks.request("capture-state", write);
 }
 
