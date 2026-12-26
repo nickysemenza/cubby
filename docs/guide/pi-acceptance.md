@@ -2140,9 +2140,9 @@ Three local Terra runs on invented receipts, one each: both that filled the
 purchase ended there and opened no page. The one whose fill was refused went on
 to the store's page and reported.
 
-**Proof gap.** One store dominates the sample. Notes that Pi used to add about the receipt, such as another card, and its
-comparison with Shop parcels no longer appear. Live Runs have to show the time
-saved.
+**Proof gap.** One store dominates the sample. Without a report,
+Pi's notes about the receipt, such as another card, and its comparison with Shop
+parcels are lost. Live Runs have to show the time saved.
 
 ### Mail source from the claim · J1
 
