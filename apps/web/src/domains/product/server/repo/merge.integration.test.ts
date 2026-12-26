@@ -589,6 +589,39 @@ describe("mergeProducts", () => {
     });
   });
 
+  it("records no clear for a fact a bulk edit left blank beside a changed one", async () => {
+    const keeper = await seedProduct("Synthetic bulk-edited garment", {
+      model: "SYN-1",
+      careInstructions: "Hand wash",
+    });
+    const donor = await seedProduct("Synthetic garment donor", {
+      ...apparelFacts,
+      model: "SYN-2",
+    });
+    await executeEntity(kernelCtx(ctx), {
+      action: "bulkUpdate",
+      entity: "product",
+      ids: [keeper.shortcode],
+      data: { model: null, careInstructions: null, materialComposition: null },
+    });
+
+    await mergeProducts(
+      ctx.db,
+      { keepId: keeper.shortcode, mergeIds: [donor.shortcode] },
+      TEST_ACTOR,
+    );
+
+    const [survivor] = await getDb(ctx.db)
+      .select({ model: product.model })
+      .from(product)
+      .where(eq(product.id, keeper.id));
+    expect(survivor?.model).toBeNull();
+    expect(await apparelOf(keeper.id)).toEqual({
+      ...apparelFacts,
+      careInstructions: null,
+    });
+  });
+
   it("fills a purchase-created survivor's empty brandName from the photo-created loser", async () => {
     // An unknown Brand on the keeper must carry the donor's canonical reference.
     const keeper = await seedProduct("Everyday Crew Tee Heather Gray", {

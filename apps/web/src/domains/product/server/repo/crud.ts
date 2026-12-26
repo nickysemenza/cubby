@@ -1945,10 +1945,11 @@ export const productAuditFields = [
 ] as const;
 
 /**
- * Apparel facts photo import stages and a merge carries into blanks. Cubby
- * never suggests them, so `holdFieldsValues` records no assignment for them.
+ * Facts photo review edits and a merge carries into blanks. Cubby never
+ * suggests them, so `holdFieldsValues` records no assignment for them.
  */
-const APPAREL_FACTS = [
+const CLEARABLE_FACTS = [
+  "model",
   "size",
   "sizeSystem",
   "color",
@@ -1956,29 +1957,29 @@ const APPAREL_FACTS = [
   "materialComposition",
   "careInstructions",
 ] as const;
-type ApparelFact = (typeof APPAREL_FACTS)[number];
+type ClearableFact = (typeof CLEARABLE_FACTS)[number];
 
 const isBlankFact = (value: unknown) =>
   value == null || (typeof value === "string" && !value.trim());
 
 /**
- * Record an emptied apparel fact as `none`, so a merge or photo import does not
+ * Record an emptied fact as `none`, so a merge or photo import does not
  * refill it. A value entered later supersedes that `none`.
  */
-async function recordApparelClears(
+async function recordFactClears(
   tx: DrizzleTransaction,
   actor: ActorContext,
   edits: readonly {
     id: ProductId;
     patch: Readonly<Record<string, unknown>>;
-    facts: readonly ApparelFact[];
+    facts: readonly ClearableFact[];
   }[],
 ) {
   const db = databaseForTransaction(tx);
   const decisions: DirectDecision[] = [];
   for (const { id, patch, facts } of edits) {
     const subject = recordScopeKey("product", id);
-    const entered: ApparelFact[] = [];
+    const entered: ClearableFact[] = [];
     for (const field of facts) {
       if (isBlankFact(patch[field]))
         decisions.push({ channel: "assignment", kind: "none", subject, field });
@@ -2006,21 +2007,19 @@ export async function followUpProductUpdates(
     id: ProductId;
     patch: Readonly<Record<string, unknown>>;
     changed: boolean;
-    /** Defaults to every apparel fact the patch of a changed row names. */
-    changedApparel?: readonly ApparelFact[];
+    /** Columns whose stored value this write changed. */
+    changedFields: readonly string[];
     identifiersRequested?: boolean;
     addedExternalId?: boolean;
   }[],
 ) {
-  await recordApparelClears(
+  await recordFactClears(
     tx,
     actor,
-    edits.map(({ id, patch, changed, changedApparel }) => ({
+    edits.map(({ id, patch, changedFields }) => ({
       id,
       patch,
-      facts:
-        changedApparel ??
-        APPAREL_FACTS.filter((key) => changed && patch[key] !== undefined),
+      facts: CLEARABLE_FACTS.filter((key) => changedFields.includes(key)),
     })),
   );
   const lookup = new Set<ProductId>();
@@ -2098,7 +2097,7 @@ export function updateProduct<TOutput>(
   options?: {
     /**
      * Skip per-row follow-ups during bulk maintenance batches. Only for writers
-     * that fill blanks: an emptied apparel fact would go unrecorded.
+     * that fill blanks: an emptied fact would go unrecorded.
      */
     deferConvergence?: boolean;
   },
@@ -2414,7 +2413,7 @@ export async function updateProduct<TOutput>(
             id: updated.id,
             patch: data,
             changed: !!changes,
-            changedApparel: APPAREL_FACTS.filter(
+            changedFields: CLEARABLE_FACTS.filter(
               (key) =>
                 updated[key] !== beforeProduct[key] &&
                 !(isBlankFact(updated[key]) && isBlankFact(beforeProduct[key])),
