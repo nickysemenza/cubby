@@ -566,13 +566,88 @@ const connectionDiscoveryRunInput = z.strictObject({
 });
 type ConnectionDiscoveryRunInput = z.infer<typeof connectionDiscoveryRunInput>;
 
-export const shopSyncInput = z.object({
-  kind: z.literal("shop_sync"),
-  /** `tracking` polls in-progress orders only; the others page date windows. */
-  mode: z.enum(["incremental", "backfill", "tracking"]),
-  from: z.iso.date(),
-  to: z.iso.date(),
+const shopBackfillUnresolvedSampleSchema = z.object({
+  shopOrder: z.string().min(1),
+  sellerName: z.string().nullable(),
+  reason: z.string().min(1),
 });
+export type ShopBackfillUnresolvedSample = z.infer<
+  typeof shopBackfillUnresolvedSampleSchema
+>;
+
+export const shopBackfillSummarySchema = z.object({
+  pagesFetched: z.int().nonnegative().default(0),
+  nativeOrders: z.int().nonnegative().default(0),
+  emailOrders: z.int().nonnegative().default(0),
+  standaloneShipments: z.int().nonnegative().default(0),
+  upstream429Count: z.int().nonnegative().default(0),
+  localDeferralCount: z.int().nonnegative().default(0),
+  unresolvedOrders: z.int().nonnegative().default(0),
+  unresolvedSamples: z
+    .array(shopBackfillUnresolvedSampleSchema)
+    .max(10)
+    .optional(),
+  oldestPlacedAt: z.iso.datetime({ offset: true }).nullable().default(null),
+  lastPageAt: z.iso.datetime({ offset: true }).nullable().default(null),
+});
+export type ShopBackfillSummary = z.infer<typeof shopBackfillSummarySchema>;
+
+export const shopSyncScope = z.enum(["all"]);
+
+export const shopSyncInput = z
+  .object({
+    kind: z.literal("shop_sync"),
+    /** `tracking` polls in-progress orders only; `backfill` with `scope: "all"` pages all available history without date bounds; otherwise pages date windows. */
+    mode: z.enum(["incremental", "backfill", "tracking"]),
+    scope: shopSyncScope.optional(),
+    from: z.iso.date().optional(),
+    to: z.iso.date().optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.scope === "all") {
+      if (value.mode !== "backfill") {
+        ctx.addIssue({
+          code: "custom",
+          path: ["scope"],
+          message: 'Shop sync scope "all" is only valid for backfill runs',
+        });
+      }
+      if (value.from !== undefined || value.to !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["from"],
+          message: 'Shop sync scope "all" cannot carry date bounds',
+        });
+      }
+      return;
+    }
+    if (!value.from) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["from"],
+        message: "Shop sync requires a start date unless scope is all",
+      });
+    }
+    if (!value.to) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["to"],
+        message: "Shop sync requires an end date unless scope is all",
+      });
+    }
+    if (value.from && value.to && value.from > value.to) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["from"],
+        message: "Shop sync start date must be on or before end date",
+      });
+    }
+  });
+export type ShopSyncInput = z.infer<typeof shopSyncInput>;
+
+export const isFullHistoryShopBackfill = (
+  input: Pick<ShopSyncInput, "mode" | "scope">,
+): boolean => input.mode === "backfill" && input.scope === "all";
 export type RunInput =
   | z.infer<typeof shopSyncInput>
   | SweepRunInput
@@ -592,10 +667,23 @@ export type RunInput =
   | PhotoInventoryRunInput
   | PurchaseRepairRunInput
   | BrowserEvidenceRunInput;
+type ShopSyncRunProgress = {
+  attempt: number;
+  shopStepSeq?: number;
+  waitingUntil?: string;
+  shopBackstopAt?: string;
+  shopCursor?: Record<string, unknown>;
+  shopSummary?: ShopBackfillSummary;
+  partialCoverage?: boolean;
+  provenCoveredThrough?: string | null;
+  skippedDays?: Array<{ day: string; detail: string | null }>;
+};
+
 export type RunProgress =
   | MailDiscoveryRunProgress
   | MailReclassificationCheckpoint
-  | z.infer<typeof aiRefreshProgress>;
+  | z.infer<typeof aiRefreshProgress>
+  | ShopSyncRunProgress;
 
 /**
  * What one run actually does, for every surface that names it (lists,

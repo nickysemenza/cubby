@@ -9,7 +9,7 @@ import { z } from "zod";
 import { shopLineVariant } from "../../variant";
 import { shopAmount } from "./amount";
 import type { ShopRecord } from "./read";
-import { scrubRecord } from "./scrub";
+import { scrubRecord, scrubText } from "./scrub";
 
 const identifier = z.union([
   z.string().min(1),
@@ -92,14 +92,37 @@ export function shopPrintedOrderNumber(raw: ShopRecord): string | null {
   return null;
 }
 
-export async function mapShopOrder(
-  input: ShopRecord,
-  standaloneShipment = false,
+const lenientInfo = z.object({
+  id: identifier,
+  source: shopOrderSource,
+  label: z.string().nullish().catch(null),
+  status: z.string().nullish().catch(null),
+  delivery_status: z.string().nullish().catch(null),
+  payment_status: z.string().nullish().catch(null),
+  seller: z
+    .object({
+      name: z.string().nullish().catch(null),
+      domain: z.string().nullish().catch(null),
+      myshopify_domain: z.string().nullish().catch(null),
+      shopify_shop_id: identifier.nullish().catch(null),
+    })
+    .nullish()
+    .catch(null),
+  shopify_shop_id: identifier.nullish().catch(null),
+  shopify_order_id: identifier.nullish().catch(null),
+  placed_at: z.iso.datetime({ offset: true }).nullish().catch(null),
+  permalink_url: z.string().nullish().catch(null),
+  currency: z.string().nullish().catch(null),
+  totals: z
+    .array(z.object({ type: z.string(), amount: z.int() }))
+    .nullish()
+    .catch(null),
+});
+
+function buildShopOrderRow(
+  rawPayload: ShopRecord,
+  order: z.infer<typeof info>,
 ) {
-  const rawPayload = scrubRecord(input);
-  const order = info.parse(
-    standaloneShipment ? { ...rawPayload, source: "shipment" } : rawPayload,
-  );
   const total = order.totals?.find((row) => row.type === "total")?.amount;
   const placedAt = order.placed_at ? new Date(order.placed_at) : null;
   const orderStatusToken = tokenFromPath(order.permalink_url);
@@ -109,27 +132,100 @@ export async function mapShopOrder(
   const shopifyShopId =
     order.shopify_shop_id ?? order.seller?.shopify_shop_id ?? null;
   const status = normalizeStatus(order.status);
-  const row = {
-    source: order.source,
-    shopOrderId: order.id,
-    displayName: order.label || sellerName || order.id,
+  return {
+    total,
+    placedAt,
+    orderStatusToken,
     sellerName,
     sellerDomain,
-    myshopifyDomain,
     shopifyShopId,
-    shopifyOrderId: order.shopify_order_id ?? null,
-    orderStatusToken,
-    placedAt,
-    status,
-    // A standalone shipment's own status is its delivery status.
-    deliveryStatus:
-      normalizeStatus(order.delivery_status) ??
-      (order.source === "shipment" ? status : null),
-    paymentStatus: normalizeStatus(order.payment_status),
-    currency: order.currency ?? null,
-    total: total === undefined ? null : BigInt(total),
-    rawPayload,
+    row: {
+      source: order.source,
+      shopOrderId: order.id,
+      displayName: order.label || sellerName || order.id,
+      sellerName,
+      sellerDomain,
+      myshopifyDomain,
+      shopifyShopId,
+      shopifyOrderId: order.shopify_order_id ?? null,
+      orderStatusToken,
+      placedAt,
+      status,
+      // A standalone shipment's own status is its delivery status.
+      deliveryStatus:
+        normalizeStatus(order.delivery_status) ??
+        (order.source === "shipment" ? status : null),
+      paymentStatus: normalizeStatus(order.payment_status),
+      currency: order.currency ?? null,
+      total: total === undefined ? null : BigInt(total),
+      rawPayload,
+    },
   };
+}
+
+/**
+ * Best-effort source-only fallback when full `mapShopOrder` fails (for example,
+ * a whitespace-only item title failing candidate validation or a malformed
+ * optional field). Returns a DB-retainable `ShopOrder` row when `id` and
+ * `source` are valid, or `null` when the record cannot form a valid row.
+ */
+export function tryMapSourceOnlyShopOrder(
+  input: ShopRecord,
+  standaloneShipment = false,
+): MappedShopOrder | null {
+  const rawPayload = scrubRecord(input);
+  const parsed = lenientInfo.safeParse(
+    standaloneShipment ? { ...rawPayload, source: "shipment" } : rawPayload,
+  );
+  if (!parsed.success) return null;
+  const { row } = buildShopOrderRow(rawPayload, parsed.data);
+  return {
+    row: {
+      ...row,
+      lineSum: null,
+      unitemizedDelta: null,
+      financialChecksum: null,
+    },
+    candidate: null,
+  };
+}
+
+/** Best-effort identifier and seller label from an unmappable raw Shop record. */
+export function rawShopRecordIdentity(input: ShopRecord): {
+  recordId: string;
+  sellerName: string | null;
+} {
+  const parsedId = identifier.safeParse(input.id);
+  const cleanedId = parsedId.success ? scrubText(parsedId.data).trim() : "";
+  const sellerObj =
+    typeof input.seller === "object" && input.seller !== null
+      ? (input.seller as Record<string, unknown>)
+      : null;
+  const cleanedSeller =
+    typeof sellerObj?.name === "string" ? scrubText(sellerObj.name).trim() : "";
+  return {
+    recordId: cleanedId || "(missing id)",
+    sellerName: cleanedSeller || null,
+  };
+}
+
+export async function mapShopOrder(
+  input: ShopRecord,
+  standaloneShipment = false,
+) {
+  const rawPayload = scrubRecord(input);
+  const order = info.parse(
+    standaloneShipment ? { ...rawPayload, source: "shipment" } : rawPayload,
+  );
+  const {
+    total,
+    placedAt,
+    orderStatusToken,
+    sellerName,
+    sellerDomain,
+    shopifyShopId,
+    row,
+  } = buildShopOrderRow(rawPayload, order);
   const priced = items.safeParse(rawPayload.line_items).data;
   if (
     row.source !== "shopify" ||

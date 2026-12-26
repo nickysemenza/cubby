@@ -17,6 +17,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import type { ExtractedPurchaseLine } from "@cubby/schemas/purchase-import";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
+import type { AppErrorReason } from "@cubby/schemas/values/error-utils";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import {
@@ -60,9 +61,10 @@ import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence"
 import { vendorPair } from "~/domains/vendor/server/policy/vendor-identity";
 import { vendorIdentityMatches } from "~/domains/vendor/server/repo/vendor";
 import { readDistinctVendorPairs } from "~/domains/vendor/server/repo/vendor-name-match";
+import { findErrorCause } from "~/lib/error-diagnostics";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
 import { withMoneyLock } from "~/server/db/money-lock";
@@ -76,6 +78,13 @@ import {
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
+import { AppError } from "~/server/errors/app-error";
+import {
+  isLockContention,
+  isPgDeadlock,
+  isTransactionTimeout,
+  isTransientConnectionError,
+} from "~/server/errors/db-errors";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
@@ -828,6 +837,33 @@ async function liveShopTarget(
   return target ? parseShortcodeFor("purchase", target.code) : null;
 }
 
+async function assertActiveShopRun(
+  tx: Database,
+  actor: ActorContext,
+  ledgerPartyId: LedgerPartyId,
+  runId: RunId,
+) {
+  const [active] = await getDb(tx)
+    .select({ id: run.id })
+    .from(run)
+    .where(
+      and(
+        eq(run.id, runId),
+        eq(run.actorUserId, actor.userId),
+        eq(run.ledgerPartyId, ledgerPartyId),
+        eq(run.purpose, "shop_sync"),
+        eq(run.status, "running"),
+        notDeleted(run),
+        isNull(run.retiredAt),
+      ),
+    )
+    .for("share");
+  if (!active)
+    throw new Error(
+      "This Shop sync Run does not own the order or is no longer running.",
+    );
+}
+
 async function prepareShopReplay(
   tx: Database,
   actor: ActorContext,
@@ -843,6 +879,7 @@ async function prepareShopReplay(
         shortcode: shopOrder.shortcode,
         status: shopOrder.status,
         deliveryStatus: shopOrder.deliveryStatus,
+        vendorId: shopOrder.vendorId,
         linkedPurchaseId: shopOrder.linkedPurchaseId,
         financialChecksum: shopOrder.financialChecksum,
       },
@@ -864,26 +901,9 @@ async function prepareShopReplay(
   if (previous?.linkedPurchaseId && !prior?.livePurchaseId) {
     // Keep the broken link visible in Work. A source refresh cannot undo
     // deletion, reassign aliases or book the order a second time.
-    const [active] = await q
-      .select({ id: run.id })
-      .from(run)
-      .where(
-        and(
-          eq(run.id, runId),
-          eq(run.actorUserId, actor.userId),
-          eq(run.ledgerPartyId, ledgerPartyId),
-          eq(run.purpose, "shop_sync"),
-          eq(run.status, "running"),
-          notDeleted(run),
-          isNull(run.retiredAt),
-        ),
-      )
-      .for("share");
-    if (!active)
-      throw new Error(
-        "This Shop sync Run does not own the order or is no longer running.",
-      );
+    await assertActiveShopRun(tx, actor, ledgerPartyId, runId);
     const lastSyncedAt = new Date();
+    const shortcode = parseShortcodeFor("shopOrder", previous.shortcode);
     await q
       .update(shopOrder)
       .set({
@@ -901,13 +921,17 @@ async function prepareShopReplay(
     for (const capture of shopShipmentCaptures(
       row.rawPayload,
       lastSyncedAt,
-      parseShortcodeFor("shopOrder", previous.shortcode),
+      shortcode,
     )) {
-      await recordShipmentEvidence(
-        tx,
-        { ...capture, purchaseId: null },
-        actorInRun(actor, runId),
-      );
+      await withTransactionDatabase(tx, (sp) =>
+        recordShipmentEvidence(
+          sp,
+          { ...capture, purchaseId: null },
+          actorInRun(actor, runId),
+        ),
+      ).catch((error) => {
+        if (!isRecoverableShopOrderRefusal(error)) throw error;
+      });
     }
     await auditShopOrderIntake(
       tx,
@@ -916,7 +940,7 @@ async function prepareShopReplay(
       previous.id,
     );
     await recordChange(tx, { kind: "source", categories: ["shopOrder"] });
-    return { sourceOnly: true } as const;
+    return { sourceOnly: true, id: previous.id, shortcode } as const;
   }
   return { sourceOnly: false, previous } as const;
 }
@@ -1198,6 +1222,149 @@ export function intakeShopOrder(
   });
 }
 
+const RECOVERABLE_SHOP_ORDER_REASONS = new Set<AppErrorReason>([
+  "CONSTRAINT_VIOLATION",
+  "EXTERNAL_ID_CONFLICT",
+  "VENDOR_IDENTITY_CHANGED",
+  "ORDER_IDENTITY_CANDIDATE",
+  "RUN_OPERATION_REPLAY_CONFLICT",
+]);
+
+function isTransientShopDbError(error: unknown): boolean {
+  return (
+    isTransactionTimeout(error) ||
+    isTransientConnectionError(error, { allowBareSocketErrors: false }) ||
+    isLockContention(error) ||
+    isPgDeadlock(error)
+  );
+}
+
+const NON_RECOVERABLE_SHOP_OWNERSHIP_RE =
+  /does not own|no longer running|differs from the calling Run|requires its active Shop sync Run/iu;
+
+/**
+ * Per-order domain refusals (such as ambiguous seller resolution, booking
+ * conflicts, or payload/evidence Zod validation errors) that should roll back
+ * only the single order's savepoint, retain its raw `ShopOrder` evidence
+ * unlinked, and let the rest of the page advance.
+ */
+export function isRecoverableShopOrderRefusal(error: unknown): boolean {
+  if (isTransientShopDbError(error)) return false;
+  const message = error instanceof Error ? error.message : String(error);
+  if (NON_RECOVERABLE_SHOP_OWNERSHIP_RE.test(message)) {
+    return false;
+  }
+  const appError = findErrorCause(
+    error,
+    (cause): cause is AppError => cause instanceof AppError,
+  );
+  if (appError) {
+    if (NON_RECOVERABLE_SHOP_OWNERSHIP_RE.test(appError.message)) {
+      return false;
+    }
+    if (RECOVERABLE_SHOP_ORDER_REASONS.has(appError.reason)) {
+      return true;
+    }
+    if (appError.code !== "BAD_REQUEST") {
+      return false;
+    }
+  }
+  const zodError = findErrorCause(
+    error,
+    (cause): cause is z.ZodError => cause instanceof z.ZodError,
+  );
+  if (zodError) {
+    return true;
+  }
+  return (
+    /Shop seller identifiers belong to different vendors/iu.test(message) ||
+    /different members/iu.test(message)
+  );
+}
+
+/**
+ * Retain raw `ShopOrder` source evidence without creating/linking a Vendor or
+ * booking a Purchase. Used after a per-order savepoint rolls back an ambiguous
+ * seller or booking refusal so the unresolved order stays visible in Cubby
+ * while sync pagination advances without overriding safeguards.
+ */
+export function retainUnresolvedShopOrder(
+  db: Database,
+  actor: ActorContext,
+  ledgerPartyId: LedgerPartyId,
+  runId: RunId,
+  mapped: MappedShopOrder,
+) {
+  if (actor.runId && actor.runId !== runId)
+    throw new Error("The Shop sync Run differs from the calling Run.");
+  return withMoneyLock(db, async (tx) => {
+    const q = getDb(tx);
+    const { row } = mapped;
+    const replay = await prepareShopReplay(
+      tx,
+      actor,
+      ledgerPartyId,
+      runId,
+      row,
+    );
+    if (replay.sourceOnly) {
+      return { id: replay.id, shortcode: replay.shortcode };
+    }
+    await assertActiveShopRun(tx, actor, ledgerPartyId, runId);
+    const { previous } = replay;
+    const lastSyncedAt = new Date();
+    const values = {
+      ...row,
+      ledgerPartyId,
+      vendorId: previous?.vendorId ?? null,
+      linkedPurchaseId: previous?.linkedPurchaseId ?? null,
+      // On a still-linked Purchase, never stamp a changed checksum as
+      // reconciled when booking rolled back, or the next identical payload
+      // would skip booking.
+      financialChecksum: previous?.linkedPurchaseId
+        ? previous.financialChecksum === row.financialChecksum
+          ? row.financialChecksum
+          : null
+        : row.financialChecksum,
+      lastSyncedAt,
+    };
+    const saved = previous
+      ? (
+          await q
+            .update(shopOrder)
+            .set(values)
+            .where(eq(shopOrder.id, previous.id))
+            .returning()
+        )[0]!
+      : await insertWithShortcode(tx, "shopOrder", values);
+    const shortcode = parseShortcodeFor("shopOrder", saved.shortcode);
+    const captures = shopShipmentCaptures(
+      row.rawPayload,
+      lastSyncedAt,
+      shortcode,
+    );
+    for (const capture of captures) {
+      await withTransactionDatabase(tx, (sp) =>
+        recordShipmentEvidence(
+          sp,
+          { ...capture, purchaseId: null },
+          actorInRun(actor, runId),
+        ),
+      ).catch((error) => {
+        if (!isRecoverableShopOrderRefusal(error)) throw error;
+      });
+    }
+    await auditShopOrderIntake(
+      tx,
+      actorInRun(actor, runId),
+      previous,
+      saved.id,
+    );
+    await recordChange(tx, { kind: "source", categories: ["shopOrder"] });
+    return { id: saved.id, shortcode };
+  });
+}
+
 const storedShopOrderPayload = z.record(z.string(), z.json());
 
 export async function reintakeUnlinkedShopifyOrders(
@@ -1258,16 +1425,20 @@ export async function reintakeUnlinkedShopifyOrders(
         matchedVendorId: order.vendorId ?? undefined,
       });
       if (!vendorId) continue;
-      const { purchaseId } = await intakeShopOrder(
-        tx,
-        actor,
-        ledgerPartyId,
-        runId,
-        mapped,
-        vendorId,
-      );
-      if (purchaseId && mapped.candidate.lines.some((line) => line.imageUrl))
-        thumbnails.push({ purchaseId, lines: mapped.candidate.lines });
+      const outcome = await withTransactionDatabase(tx, (sp) =>
+        intakeShopOrder(sp, actor, ledgerPartyId, runId, mapped, vendorId),
+      ).catch((error) => {
+        if (!isRecoverableShopOrderRefusal(error)) throw error;
+        return null;
+      });
+      if (
+        outcome?.purchaseId &&
+        mapped.candidate.lines.some((line) => line.imageUrl)
+      )
+        thumbnails.push({
+          purchaseId: outcome.purchaseId,
+          lines: mapped.candidate.lines,
+        });
     }
     return thumbnails;
   });

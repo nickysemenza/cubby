@@ -12,6 +12,7 @@ import { entityExternalId } from "~/server/db/external-identifier-tables";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { requestedRows } from "~/server/db/helpers/requested";
+import { createAppError } from "~/server/errors/app-error";
 import {
   ensureExternalSources,
   lockExternalIdentifierParents,
@@ -48,7 +49,10 @@ export async function purchaseForOrderAliases(
       ),
     );
   if (owners.length > 1)
-    throw new Error("Order identifiers name multiple existing Purchases.");
+    throw createAppError(
+      "EXTERNAL_ID_CONFLICT",
+      "Order identifiers name multiple existing Purchases.",
+    );
   return owners[0]?.id ?? null;
 }
 
@@ -71,7 +75,10 @@ export async function retainOrderAliases(
       .from(entityExternalId)
       .where(and(notDeleted(entityExternalId), matchingAliases(aliases)));
     if (held.some((row) => row.entityId !== purchaseId))
-      throw new Error("Order identifier already belongs to another record.");
+      throw createAppError(
+        "EXTERNAL_ID_CONFLICT",
+        "Order identifier already belongs to another record.",
+      );
     const key = (source: string, kind: string, value: string) =>
       JSON.stringify([source, kind, value]);
     const seen = new Set(

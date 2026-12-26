@@ -2,8 +2,9 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { expect, it } from "vite-plus/test";
 
 import { shopLineExpenses, shopFulfillmentLinks } from "../../variant";
-import { mapShopOrder } from "./order";
+import { mapShopOrder, rawShopRecordIdentity } from "./order";
 import { shopOrderFixture } from "./order.fixtures";
+import { scrubRecord, scrubText } from "./scrub";
 import { shopShipmentCaptures } from "./shipments";
 
 it.each([1000, 1200, 1500])(
@@ -234,4 +235,107 @@ it("shows split parcels once each without guessing reused tracking numbers or du
     new Map([["1", new Set(["0", "1"])]]),
   );
   expect(links.shipmentByTracking.get("C")).toBeNull();
+});
+
+it("normalizes blank and overlong optional shipment fields while never truncating identities", () => {
+  const longLoc = "L".repeat(499) + "📍";
+  const longDesc = "D".repeat(4500);
+  const longTracking = "T".repeat(350);
+  const longCarrier = "C".repeat(350);
+  const longEventId = "E".repeat(550);
+  const captures = shopShipmentCaptures(
+    {
+      id: "ord-norm-1",
+      source: "shopify",
+      tracking_number: "PARENT-TRACK-1",
+      carrier: "   ",
+      fulfillment: {
+        expectations: [
+          {
+            estimated_delivery_date: "2026-09-20",
+            description: longDesc,
+          },
+        ],
+        events: [
+          {
+            id: "ev-blank-loc",
+            tracking_number: "PARENT-TRACK-1",
+            carrier: "",
+            type: "in_transit",
+            occurred_at: "2026-09-10T10:00:00Z",
+            location: "",
+            description: "   ",
+          },
+          {
+            id: longEventId,
+            tracking_number: "TRACK-OVERLONG-DISPLAY",
+            carrier: longCarrier,
+            type: "in_transit",
+            occurred_at: "2026-09-11T10:00:00Z",
+            location: longLoc,
+            description: longDesc,
+          },
+          {
+            id: "ev-overlong-track",
+            tracking_number: longTracking,
+            type: "in_transit",
+            occurred_at: "2026-09-12T10:00:00Z",
+          },
+        ],
+      },
+    },
+    new Date("2026-09-12T12:00:00Z"),
+    parseShortcodeFor("shopOrder", "SHO-2ABC"),
+  );
+
+  // Overlong tracking number is omitted rather than truncated into a match.
+  expect(captures).toHaveLength(2);
+
+  const first = captures[0]!;
+  expect(first.source.carrierName).toBeNull();
+  expect(first.shipments[0]?.observations[0]).toMatchObject({
+    sourceEventKey: "ev-blank-loc",
+    location: null,
+    carrierName: null,
+    rawStatus: "in_transit",
+  });
+  expect(first.shipments[0]?.observations[1]).toMatchObject({
+    sourceEventKey: "shop_eta",
+    rawStatus: "D".repeat(4000),
+  });
+
+  const second = captures[1]!;
+  expect(second.source.carrierName).toBeNull();
+  expect(second.shipments[0]?.observations[0]).toMatchObject({
+    sourceEventKey: null,
+    location: "L".repeat(499) + "\uFFFD",
+    rawStatus: "D".repeat(4000),
+    carrierName: null,
+  });
+});
+
+it("strips NUL bytes from scrubbed Shop text, records, and raw record identity", () => {
+  expect(scrubText("abc\0def?key=secret\0&keep=1")).toBe("abcdef?keep=1");
+  expect(
+    scrubRecord({
+      "bad\0key": "val\0ue",
+      nested: [{ text: "x\0y" }],
+    }),
+  ).toEqual({
+    badkey: "value",
+    nested: [{ text: "xy" }],
+  });
+  expect(
+    rawShopRecordIdentity({
+      id: "ord\0-123",
+      seller: { name: "Shop\0Name" },
+    }),
+  ).toEqual({
+    recordId: "ord-123",
+    sellerName: "ShopName",
+  });
+  expect(rawShopRecordIdentity({ id: "\0\0" })).toEqual({
+    recordId: "(missing id)",
+    sellerName: null,
+  });
 });
