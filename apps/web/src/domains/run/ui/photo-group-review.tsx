@@ -157,8 +157,6 @@ import { PhotoTable, PhotoThumb, photoTile } from "./photo-run-photos";
 
 type ReviewSubmission = ReviewPhotoGroupsAction & {
   onSaved?: () => void;
-  /** On a discard: the group's `updatedAt` as the reviewer saw it. */
-  expectedRevision?: string;
 };
 
 function reviewRequest(runId: RunShortcode, action: ReviewSubmission) {

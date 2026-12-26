@@ -451,6 +451,10 @@ function mergeStockBlock(
     : null;
 }
 
+// With an explicit additional-copies choice, an uncounted group adds one.
+const combinedQuantity = (from: PhotoGroupProposal, into: PhotoGroupProposal) =>
+  (from.inventory?.quantity ?? 1) + (into.inventory?.quantity ?? 1);
+
 /**
  * Fold every photo of `fromGroupKey` into `intoGroupKey`, dropping the emptied
  * group. Explicit `stockMode` distinguishes extra views of the same physical
@@ -482,12 +486,15 @@ export function mergeGroups(
   if (target.inventory && stockMode === "additional_copies") {
     inventory = {
       ...target.inventory,
-      quantity: target.inventory.quantity + (source.inventory?.quantity ?? 1),
+      quantity: combinedQuantity(from, into),
     };
   } else if (!target.inventory && source.inventory) {
-    // Either answer keeps the only staged count rather than dropping it.
     inventory = {
       ...source.inventory,
+      quantity:
+        stockMode === "additional_copies"
+          ? combinedQuantity(from, into)
+          : source.inventory.quantity,
       anotherCopy: undefined,
       ...(sameExistingProduct(from, into)
         ? {}
@@ -662,9 +669,7 @@ function mergedStockSummary(
     from.inventory?.locationId;
   if (!place) return stockSummary(into);
   if (stockMode === "additional_copies") {
-    const quantity =
-      (into.inventory?.quantity ?? 0) +
-      (from.inventory?.quantity ?? (into.inventory ? 1 : 0));
+    const quantity = combinedQuantity(from, into);
     return `Add ${quantity} (combined copies) at ${place}`;
   }
   if (into.inventory) return stockSummary(into);

@@ -2426,11 +2426,7 @@ it("drops a selected item once it is blocked instead of approving every ready it
   ).toBeEnabled();
 });
 
-// The client drops fields the contract does not declare, so this starts running
-// when `discardGroup` accepts `expectedRevision`.
-it.skipIf(
-  !("expectedRevision" in photoImportContract.ops.discardGroup.input.shape),
-)("discards only the revision on screen", async () => {
+it("discards only the revision on screen", async () => {
   presentReview([shirt("shirt", "Original", FIRST)]);
   const writes = answerWrites(() =>
     reviewResult([shirt("shirt", "Original", SECOND, { state: "discarded" })]),

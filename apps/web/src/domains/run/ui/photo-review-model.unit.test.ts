@@ -274,6 +274,18 @@ describe("photo review edits", () => {
           ).toBeUndefined();
     });
 
+    it("adds one for the uncounted group in either direction when counting additional copies", () => {
+      const two = stock({ quantity: 2 });
+      for (const rows of [pair(null, two), pair(two, null)]) {
+        expect(
+          merge(rows, "additional_copies").groups[0]?.inventory?.quantity,
+        ).toBe(3);
+        expect(preview(rows, "additional_copies").sides[1]?.stockAfter).toBe(
+          "Add 3 (combined copies) at Closet",
+        );
+      }
+    });
+
     it("keeps the only staged count when extra views join a group without one", () => {
       const rows = pair(
         null,
