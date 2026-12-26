@@ -11,10 +11,7 @@ import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { and, inArray } from "drizzle-orm";
 
 import { createMealWithEntityId } from "~/domains/meal/server/repo/crud";
-import {
-  readPurchaseTotal,
-  readRecordedOrder,
-} from "~/domains/message-intake/server/repo/receipt-booking";
+import { readReceiptOrderObservation } from "~/domains/message-intake/server/repo/receipt-booking";
 import { receiptsReferencing } from "~/domains/message-intake/server/repo/receipt-queries";
 import {
   extractToastReceiptUrl,
@@ -34,7 +31,6 @@ import type {
   MessageSource,
 } from "~/domains/message-intake/server/service/shipment-handler";
 import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
-import { bookedLines } from "~/domains/purchase-money/server/repo/booked-lines";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import {
   findOrCreateVendor,
@@ -204,7 +200,7 @@ export async function importToastReceipt(
   // SAFETY: the id is the member's LedgerParty row, resolved by imports.ingestMessage; parseEntityId checked its shape.
   const ledgerPartyId = parseEntityId("ledgerParty", source.ledgerPartyId);
   const orderLocator = link.token.slice(0, 128);
-  const intake = await ingestRetailerCapture(
+  await ingestRetailerCapture(
     db,
     actor,
     ledgerPartyId,
@@ -242,11 +238,11 @@ export async function importToastReceipt(
     }),
     { route: "message_receipt" },
   );
-  // The copy just recorded: a receipt sent again with a tip has an older one.
-  const observation = await readRecordedOrder(
-    db,
-    intake.items[0]!.observationId,
-  );
+  const observation = await readReceiptOrderObservation(db, {
+    ledgerPartyId,
+    vendorId,
+    orderLocator,
+  });
   if (!observation)
     return {
       status: "failed",
@@ -293,16 +289,6 @@ export async function importToastReceipt(
     );
     mealRef = { entity: "meal", id: meal.output.id };
   }
-  const total = formatCurrency(conserved.totalCents / 100, 2, {
-    fixedCents: true,
-  });
-  const booked =
-    settled.status === "settled" &&
-    (await readPurchaseTotal(
-      db,
-      parseEntityId("purchase", settled.purchaseId),
-    )) === BigInt(conserved.totalCents) &&
-    !(await bookedLines(db, observation.id)).gone;
   return {
     status: "recorded",
     parserStage,
@@ -311,9 +297,7 @@ export async function importToastReceipt(
       { entity: "purchase", id: purchaseCode },
       mealRef,
     ],
-    summary: booked
-      ? `${receipt.restaurantName} · ${total} booked as a Purchase and a ${mealKindFor(receipt.diningOption).replace("_", " ")} Meal.`
-      : `${receipt.restaurantName} · this receipt says ${total}, but the Purchase it belongs to differs. Only a matching bank charge changes a booked total.`,
+    summary: `${receipt.restaurantName} · ${formatCurrency(conserved.totalCents / 100, 2, { fixedCents: true })} booked as a Purchase and a ${mealKindFor(receipt.diningOption).replace("_", " ")} Meal.`,
   };
 }
 

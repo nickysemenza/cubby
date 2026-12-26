@@ -220,7 +220,6 @@ import {
   acceptedOrderLinesBoundToSql,
   acceptedOrdersBoundToSql,
 } from "~/domains/purchase-money/server/repo/accepted-order-read";
-import { bookedLines } from "~/domains/purchase-money/server/repo/booked-lines";
 import { resolveCanonicalEntityId } from "~/domains/purchase-money/server/repo/canonical-entity";
 import { reclaimableLineRecords } from "~/domains/purchase-money/server/repo/deleted-purchase-reimport";
 import { loadCreditClaimDates } from "~/domains/purchase-money/server/repo/expense-claim-dates";
@@ -2327,47 +2326,17 @@ async function allocateBankTransactionToPurchase(
   };
 }
 
-const BANK_PROVEN_REVISION = "bank_proven_revision_applied";
-
-/** The Purchase a reconcile just gave this charge to, if any. */
-async function chargeAllocation(
-  tx: Database,
-  transactionId: FinancialTransactionId,
-) {
-  const [allocated] = await repositoryQueries(tx)
-    .select({
-      allocationId: financialTransactionAllocation.id,
-      purchaseId: purchase.id,
-      purchaseShortcode: purchase.shortcode,
-    })
-    .from(financialTransactionAllocation)
-    .innerJoin(
-      purchase,
-      eq(purchase.id, financialTransactionAllocation.purchaseId),
-    )
-    .where(
-      and(
-        eq(financialTransactionAllocation.transactionId, transactionId),
-        notDeleted(financialTransactionAllocation),
-      ),
-    )
-    .limit(1);
-  return allocated
-    ? { kind: "allocated_existing" as const, ...allocated, transactionId }
-    : null;
-}
-
-async function tryReconcileReceiptForBankTx(
+async function tryReconcileUnlinkedObservationForBankTx(
   tx: Database,
   input: {
     unlinkedObservationIds: readonly string[];
-    evidencePurchaseIds: readonly PurchaseId[];
     ft: typeof financialTransaction.$inferSelect;
     actor: ActorContext;
     windowDays: number;
   },
 ): Promise<ReconcilePurchaseOrderResult | null> {
   const { unlinkedObservationIds, ft, actor, windowDays } = input;
+  const q = repositoryQueries(tx);
   // Callers pass only observations whose own date and Vendor match `ft`
   // (`findPaymentEvidenceMatches`); the bank scope keeps the observation's
   // reconcile from touching any Purchase but its own.
@@ -2380,8 +2349,20 @@ async function tryReconcileReceiptForBankTx(
       { bankTransactionId: ft.id },
     );
 
-    const allocated = await chargeAllocation(tx, ft.id);
-    if (!allocated) {
+    const [nowAllocated] = await q
+      .select({
+        id: financialTransactionAllocation.id,
+        purchaseId: financialTransactionAllocation.purchaseId,
+      })
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.transactionId, ft.id),
+          notDeleted(financialTransactionAllocation),
+        ),
+      )
+      .limit(1);
+    if (!nowAllocated) {
       const isPendingSettlementSetHold =
         obsOutcome.kind === "conflict" &&
         (obsOutcome.gaps?.some(
@@ -2397,73 +2378,22 @@ async function tryReconcileReceiptForBankTx(
       }
       continue;
     }
-    return obsOutcome.kind === "merged_duplicate" ? obsOutcome : allocated;
-  }
-  return tryApplyWaitingRevisionForBankTx(tx, input);
-}
-
-class RevisionNotProven extends Error {}
-
-/**
- * A later copy of an order's receipt that changed its total (a tip added after
- * the first one) links to the order's unpaid Purchase and waits for bank proof.
- * The charge for the new total may be that proof, so the copy reconciles
- * again. Anything but this charge proving the new total is rolled back.
- */
-async function tryApplyWaitingRevisionForBankTx(
-  tx: Database,
-  input: {
-    evidencePurchaseIds: readonly PurchaseId[];
-    ft: typeof financialTransaction.$inferSelect;
-    actor: ActorContext;
-    windowDays: number;
-  },
-): Promise<ReconcilePurchaseOrderResult | null> {
-  const { evidencePurchaseIds, ft, actor, windowDays } = input;
-  const [purchaseId, another] = evidencePurchaseIds;
-  if (!purchaseId || another || ft.kind !== "purchase") return null;
-  const copies = await repositoryQueries(tx)
-    .select({
-      id: sourceOrderObservation.id,
-      extraction: sourceOrderObservation.extraction,
-    })
-    .from(sourceOrderObservation)
-    .innerJoin(purchase, eq(purchase.id, sourceOrderObservation.purchaseId))
-    .where(
-      and(
-        eq(purchase.id, purchaseId),
-        notDeleted(purchase),
-        ne(purchase.statedTotal, ft.amount),
-      ),
-    )
-    .orderBy(
-      desc(sourceOrderObservation.createdAt),
-      desc(sourceOrderObservation.id),
-    );
-  for (const { id, extraction } of copies) {
-    const total = extraction.candidate?.printedGrandTotal;
-    if (total == null || moneyToMinor(total) !== ft.amount) continue;
-    try {
-      return await withTransactionDatabase(tx, async (savepoint) => {
-        const outcome = await reconcileOrderObservationTarget(
-          savepoint,
-          id,
-          actor,
-          windowDays,
-          { bankTransactionId: ft.id },
-        );
-        const allocated = await chargeAllocation(savepoint, ft.id);
-        if (
-          outcome.kind !== "noop" ||
-          outcome.reason !== BANK_PROVEN_REVISION ||
-          allocated?.purchaseId !== purchaseId
-        )
-          throw new RevisionNotProven();
-        return allocated;
-      });
-    } catch (error) {
-      if (!(error instanceof RevisionNotProven)) throw error;
+    if (obsOutcome.kind === "merged_duplicate") {
+      return obsOutcome;
     }
+
+    const [allocPurchase] = await q
+      .select({ shortcode: purchase.shortcode })
+      .from(purchase)
+      .where(eq(purchase.id, nowAllocated.purchaseId))
+      .limit(1);
+    return {
+      kind: "allocated_existing",
+      purchaseId: nowAllocated.purchaseId,
+      purchaseShortcode: allocPurchase?.shortcode ?? "",
+      transactionId: ft.id,
+      allocationId: nowAllocated.id,
+    };
   }
   return null;
 }
@@ -6980,22 +6910,14 @@ async function reconcileBankTransactionTarget(
       actor,
     });
 
-  // If an unlinked or waiting revision observation's payment matches this bank
-  // charge, try reconciling that observation first (it will apply the bank-proven
+  // If an unlinked revision observation's payment matches this bank charge,
+  // try reconciling that observation first (it will apply the bank-proven
   // revision and allocate this transaction atomically if merchant & amount prove it).
   const revAllocated =
     !directOnly &&
     !settlementReview &&
-    (await tryReconcileReceiptForBankTx(tx, {
+    (await tryReconcileUnlinkedObservationForBankTx(tx, {
       unlinkedObservationIds,
-      // A Purchase a member told apart from this charge, or took it off,
-      // stays; so does the choice of another Purchase for it.
-      evidencePurchaseIds: evidencePurchaseIds.filter(
-        (id) =>
-          [...samePurchaseIds].every((chosen) => chosen === id) &&
-          !distinctPurchaseIds.has(id) &&
-          !allocationHistory.some((row) => row.purchaseId === id),
-      ),
       ft,
       actor,
       windowDays,
@@ -8267,35 +8189,6 @@ async function sellerCompatibleCharge(
   };
 }
 
-/** A member told the charge apart from the Purchase, or chose another for it. */
-async function memberRulesOutCharge(
-  tx: Database,
-  transactionId: FinancialTransactionId,
-  purchaseId: PurchaseId,
-): Promise<boolean> {
-  const { distinctIds, sameIds } = await loadPurchaseIdentityDecisions(tx, [
-    `financialTransaction:${transactionId}`,
-    `purchaseEvent:${transactionId}`,
-  ]);
-  return (
-    distinctIds.has(purchaseId) ||
-    (sameIds.size > 0 && !sameIds.has(purchaseId))
-  );
-}
-
-/**
- * Whether items these copies booked were removed or moved since. Rewriting
- * the order from a revision would put them back.
- */
-async function bookedItemsGone(
-  tx: Database,
-  copies: readonly (typeof sourceOrderObservation.$inferSelect)[],
-): Promise<boolean> {
-  for (const { id } of copies)
-    if ((await bookedLines(tx, id)).gone) return true;
-  return false;
-}
-
 async function checkOrderBankProof(
   tx: Database,
   input: {
@@ -8473,11 +8366,6 @@ async function checkOrderBankProof(
     if (
       ownPurchaseId !== null &&
       rowAllocs.some((a) => a.purchaseId !== ownPurchaseId)
-    )
-      continue;
-    if (
-      ownPurchaseId !== null &&
-      (await memberRulesOutCharge(tx, row.id, ownPurchaseId))
     )
       continue;
     // Bank proof always requires the row's merchant text to name the seller.
@@ -10913,7 +10801,6 @@ async function applyBankOrderFold(
           if (rowAllocs.some((a) => a.purchaseId !== bankDuplicateRow.id)) {
             continue;
           }
-          if (await memberRulesOutCharge(tx, row.id, survivorRow.id)) continue;
           const charge = await sellerCompatibleCharge(tx, {
             row,
             account: accountById.get(row.accountId),
@@ -10962,7 +10849,7 @@ async function applyBankOrderFold(
       }
     }
 
-    if (!verifiedBankTxs || (await bookedItemsGone(tx, priorOtherObs))) {
+    if (!verifiedBankTxs) {
       return {
         kind: "conservation_mismatch",
         reason: "bank_duplicate_amount_mismatch",
@@ -15268,25 +15155,6 @@ async function handleAggregateLumpExistingOrderPurchase(
   });
 }
 
-/**
- * The copies whose figures the Purchase may hold. Once one names its total, a
- * copy naming another is itself waiting for proof, so repeating it settles
- * nothing.
- */
-function appliedCopies(
-  { statedTotal }: typeof purchase.$inferSelect,
-  copies: readonly (typeof sourceOrderObservation.$inferSelect)[],
-) {
-  const totalOf = (copy: (typeof copies)[number]) => {
-    const total = copy.extraction.candidate?.printedGrandTotal;
-    return total == null ? null : moneyToMinor(total);
-  };
-  return statedTotal !== null &&
-    copies.some((copy) => totalOf(copy) === statedTotal)
-    ? copies.filter((copy) => [statedTotal, null].includes(totalOf(copy)))
-    : copies;
-}
-
 async function tryHandleReplayOrCosmeticOrderSource(
   tx: Database,
   input: ExistingOrderPurchaseInput,
@@ -15308,11 +15176,10 @@ async function tryHandleReplayOrCosmeticOrderSource(
     enrichment,
     actor,
   } = input;
-  const { provenance, hasPendingNewProductChoice } = ctx;
-  const priorOtherObs = appliedCopies(existingRow, ctx.priorOtherObs);
+  const { provenance, priorOtherObs, hasPendingNewProductChoice } = ctx;
 
   const isSelfAlreadyAccepted =
-    ctx.priorOtherObs.length === 0 &&
+    priorOtherObs.length === 0 &&
     priorAcceptedObs.some((p) => p.id === observation.id);
   const isExactReplay =
     !hasPendingNewProductChoice &&
@@ -15618,15 +15485,6 @@ async function tryHandleBankProvenOrderRevision(
     eventKey,
   });
   if (!bankProof || bankProof.length === 0) return null;
-  if (
-    await bookedItemsGone(
-      tx,
-      priorOtherObs.filter(
-        ({ id }) => !scopeDecisions.supersededByObservationId.has(id),
-      ),
-    )
-  )
-    return null;
 
   const rewritten = await rewriteOrderExpensesFromRevision(tx, {
     observation,
@@ -15653,7 +15511,7 @@ async function tryHandleBankProvenOrderRevision(
   );
   return {
     kind: "noop",
-    reason: BANK_PROVEN_REVISION,
+    reason: "bank_proven_revision_applied",
     purchaseId: existingRow.id,
     purchaseShortcode: existingRow.shortcode,
   };
