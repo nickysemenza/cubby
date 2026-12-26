@@ -681,14 +681,17 @@ function structuredColorCheck(
   );
 }
 
+type StockOwner = { ownershipMode: string; ownerLedgerPartyId: string | null };
 type StagedStock = {
   locationId: string;
   quantity: number;
   mode?: "create" | "add" | "move" | undefined;
   existingEntryId?: string | undefined;
   anotherCopy?: boolean | undefined;
+  /** The owner the reviewer named; absent keeps a chosen entry's owner. */
+  owner?: StockOwner | null | undefined;
 };
-export type CountedStock = {
+export type CountedStock = StockOwner & {
   id: string;
   locationId: string;
   locationName: string;
@@ -714,6 +717,13 @@ export function photoStockBlock(
     return "The chosen inventory entry is no longer in stock for this Product; choose again";
   if (entry && entry.quantity === null)
     return "The chosen inventory entry must be counted in whole items";
+  if (
+    entry &&
+    inventory.owner &&
+    (entry.ownershipMode !== inventory.owner.ownershipMode ||
+      entry.ownerLedgerPartyId !== inventory.owner.ownerLedgerPartyId)
+  )
+    return `The chosen inventory entry in ${entry.locationName} has a different owner; choose that entry again to keep its owner`;
   const here = stock.find((row) => row.locationId === inventory.locationId);
   if (inventory.mode === "move") {
     if (entry!.locationId === inventory.locationId)
@@ -724,6 +734,8 @@ export function photoStockBlock(
       ? null
       : `The entry being moved counts ${entry!.quantity}, not ${inventory.quantity}; review the move`;
   }
+  if (entry && entry.locationId !== inventory.locationId)
+    return `The chosen inventory entry is now in ${entry.locationName}; choose where to add this copy again`;
   if (!stock.length) return null;
   if (stock.some((row) => row.oneOfAKind))
     return `This one-of-a-kind Product is already stocked in ${stock[0]!.locationName}. Choose already counted or moved`;

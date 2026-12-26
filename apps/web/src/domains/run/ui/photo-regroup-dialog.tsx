@@ -1,4 +1,7 @@
-import type { PhotoGroupProposal } from "@cubby/schemas/photo-import-run";
+import type {
+  PhotoGroupProposal,
+  PhotoRunDefaults,
+} from "@cubby/schemas/photo-import-run";
 import { useEffect, useState } from "react";
 
 import { ConfirmDialog } from "~/ui/surfaces/confirm-dialog";
@@ -20,6 +23,7 @@ export function PhotoRegroupDialog({
   action,
   proposals,
   imagesById,
+  defaults,
   pending,
   onClose,
   onConfirm,
@@ -27,6 +31,7 @@ export function PhotoRegroupDialog({
   action: RegroupAction | null;
   proposals: readonly PhotoGroupProposal[];
   imagesById: ImagesById;
+  defaults: PhotoRunDefaults | null | undefined;
   pending: boolean;
   onClose: () => void;
   onConfirm: (mergeStockMode?: MergeStockMode) => void;
@@ -45,6 +50,7 @@ export function PhotoRegroupDialog({
       imagesById,
       action,
       mergeMode ?? "extra_views",
+      defaults,
     );
   } catch {
     return null;
@@ -52,8 +58,11 @@ export function PhotoRegroupDialog({
 
   const requiresMergeChoice =
     action.kind === "merge" && preview.needsMergeStockChoice;
+  const { mergeBlocks } = preview;
   const confirmDisabled =
-    pending || (requiresMergeChoice && mergeMode === null);
+    pending ||
+    (requiresMergeChoice && mergeMode === null) ||
+    Boolean(mergeMode && mergeBlocks[mergeMode]);
 
   const actionLabel =
     action.kind === "set_aside"
@@ -76,10 +85,8 @@ export function PhotoRegroupDialog({
       cancel="Cancel"
       onCancel={onClose}
       onConfirm={() => {
-        if (requiresMergeChoice && mergeMode === null) return;
-        onConfirm(
-          action.kind === "merge" ? (mergeMode ?? "extra_views") : undefined,
-        );
+        if (confirmDisabled) return;
+        onConfirm(mergeMode ?? undefined);
       }}
       description={
         // `AlertDialogPrimitive.Description` renders a `<p>`; keep inner nodes phrasing-safe.
@@ -110,6 +117,7 @@ export function PhotoRegroupDialog({
                   name="photo-merge-stock-mode"
                   value="extra_views"
                   checked={mergeMode === "extra_views"}
+                  disabled={Boolean(mergeBlocks.extra_views)}
                   onChange={() => setMergeMode("extra_views")}
                   className="mt-0.5"
                 />
@@ -118,7 +126,8 @@ export function PhotoRegroupDialog({
                     Extra views of the same item
                   </strong>
                   <span className="block text-muted-foreground">
-                    Keep one count; do not add quantities together.
+                    {mergeBlocks.extra_views ??
+                      "Keep one count; do not add quantities together."}
                   </span>
                 </span>
               </label>
@@ -133,6 +142,7 @@ export function PhotoRegroupDialog({
                   name="photo-merge-stock-mode"
                   value="additional_copies"
                   checked={mergeMode === "additional_copies"}
+                  disabled={Boolean(mergeBlocks.additional_copies)}
                   onChange={() => setMergeMode("additional_copies")}
                   className="mt-0.5"
                 />
@@ -141,7 +151,8 @@ export function PhotoRegroupDialog({
                     Additional copies
                   </strong>
                   <span className="block text-muted-foreground">
-                    Combine both groups’ counts into one inventory entry.
+                    {mergeBlocks.additional_copies ??
+                      "Combine both groups’ counts into one inventory entry."}
                   </span>
                 </span>
               </label>

@@ -2,6 +2,7 @@ import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import type {
+  PhotoExtraViewMerge,
   PhotoGroupProposal,
   PhotoGroupProposalGroup,
   PhotoGroupProposalOrigin,
@@ -34,6 +35,7 @@ import {
 
 import {
   approvePhotoGroupProposals,
+  chooseExistingProductForPhotoGroup,
   listPhotoGroupProposals,
   proposePhotoGroups,
   resolvePhotoGroupConcern,
@@ -150,6 +152,7 @@ describe("wardrobe photo review", () => {
     origin: PhotoGroupProposalOrigin,
     expected?: { groupKey: string; updatedAt: string }[],
     removeGroupKeys?: string[],
+    extraViewMerges?: PhotoExtraViewMerge[],
   ) =>
     proposePhotoGroups(
       ctx.db,
@@ -163,6 +166,7 @@ describe("wardrobe photo review", () => {
       undefined,
       ctx.actor,
       expected,
+      extraViewMerges,
     );
   const reload = async (runId: string, groupKey: string) =>
     (await listPhotoGroupProposals(ctx.db, runId)).proposals.find(
@@ -514,6 +518,72 @@ describe("wardrobe photo review", () => {
     );
   });
 
+  it("accepts an extra-views answer only for that merge, at the reviewed revisions", async () => {
+    const { runId, photos } = await seedRun([null, null, null]);
+    const closet = await createLocationFixture(
+      ctx.db,
+      makeLocationInput({
+        name: "Synthetic closet",
+        parentId: TEST_HOME_SHORTCODE,
+      }),
+      ctx.actor,
+    );
+    const stocked = (groupKey: string, index: number, quantity = 1) => {
+      const draft = group(groupKey, [photos[index]!], []);
+      draft.review!.stockIntent = "receive";
+      draft.inventory = {
+        locationId: parseShortcodeFor("location", closet.id),
+        quantity,
+      };
+      return draft;
+    };
+    const flagged = stocked("b", 1);
+    flagged.review!.unresolvedReason = "Synthetic concern about the color";
+    await save(runId, [stocked("a", 0), flagged, stocked("c", 2)], "member");
+    const [a, b, c] = [
+      await reload(runId, "a"),
+      await reload(runId, "b"),
+      await reload(runId, "c"),
+    ];
+    const revision = (row: PhotoGroupProposal) => revisions(row)[0]!;
+    const stale = "2000-01-01T00:00:00.000Z";
+    const merged = { ...stocked("a", 0), images: [...a.images, ...b.images] };
+    const mergeB = (answers: PhotoExtraViewMerge[]) =>
+      save(runId, [merged], "member", revisions(a, b), ["b"], answers);
+
+    for (const answer of [
+      { from: { ...revision(b), updatedAt: stale }, into: revision(a) },
+      { from: revision(b), into: { ...revision(a), updatedAt: stale } },
+    ])
+      await expect(mergeB([answer])).rejects.toThrow(
+        "Photo group review changed",
+      );
+    await expect(
+      mergeB([{ from: revision(c), into: revision(a) }]),
+    ).rejects.toThrow("in the same save");
+
+    await mergeB([{ from: revision(b), into: revision(a) }]);
+    const afterB = await reload(runId, "a");
+    expect(afterB.inventory?.quantity).toBe(1);
+    // The unrelated concern stays open and nothing was resolved for the member.
+    expect(afterB.review?.unresolvedReason).toBe(
+      "Synthetic concern about the color",
+    );
+    expect(afterB.review?.resolvedConcerns ?? []).toEqual([]);
+
+    // The earlier answer does not cover a later merge.
+    await save(
+      runId,
+      [{ ...merged, images: [...afterB.images, ...c.images] }],
+      "member",
+      revisions(afterB, c),
+      ["c"],
+    );
+    expect((await reload(runId, "a")).review?.unresolvedReason).toContain(
+      "Groups merged with a count of 1",
+    );
+  });
+
   it("checks an existing match's saved size and carries care onto it", async () => {
     const { runId, photos } = await seedRun([null, TAG]);
     const known = await createProductIdentityFixture(
@@ -706,5 +776,154 @@ describe("wardrobe photo review", () => {
       ...moved,
       { locationId: closet!.entityId, count: 1 },
     ]);
+  });
+
+  it("keeps a chosen entry's owner and blocks a stale entry before approval", async () => {
+    const { runId, party, photos } = await seedRun([null, null]);
+    const known = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic household blanket" }),
+      ctx.actor,
+    );
+    const [closet, dresser] = await Promise.all(
+      ["Synthetic closet", "Synthetic dresser"].map((name) =>
+        createLocationFixture(
+          ctx.db,
+          makeLocationInput({ name, parentId: TEST_HOME_SHORTCODE }),
+          ctx.actor,
+        ),
+      ),
+    );
+    const [entry] = await insertEntityFixtures(
+      ctx.db,
+      inventoryEntry,
+      "inventory",
+      [
+        {
+          productId: known.entityId,
+          locationId: closet!.entityId,
+          shortcode: generateShortcode("inventory"),
+          amountValue: 2,
+          amountUnit: "each",
+          ownershipMode: "explicit",
+          ownerLedgerPartyId: null,
+        },
+      ],
+    );
+    const add = (
+      owner: Partial<NonNullable<PhotoGroupProposalGroup["inventory"]>> = {},
+    ): PhotoGroupProposalGroup => ({
+      ...group("blanket", [photos[0]!], []),
+      product: { kind: "existing", existingId: known.id },
+      review: {
+        observedName: "Synthetic household blanket",
+        unresolvedReason: null,
+        stockIntent: "receive",
+      },
+      inventory: {
+        locationId: parseShortcodeFor("location", closet!.id),
+        quantity: 1,
+        mode: "add",
+        existingEntryId: parseShortcodeFor("inventory", entry!.shortcode),
+        anotherCopy: true,
+        ...owner,
+      },
+    });
+    await save(
+      runId,
+      [
+        add({
+          ownershipMode: "explicit",
+          ownerPartyId: parseShortcodeFor("ledgerParty", party.shortcode),
+        }),
+      ],
+      "member",
+    );
+    expect((await reload(runId, "blanket")).blockedReason).toContain(
+      "different owner",
+    );
+
+    await save(runId, [add()], "member");
+    const relocate = (locationId: NonNullable<typeof closet>["entityId"]) =>
+      getDb(ctx.db)
+        .update(inventoryEntry)
+        .set({ locationId })
+        .where(eq(inventoryEntry.id, entry!.id));
+    await relocate(dresser!.entityId);
+    expect((await reload(runId, "blanket")).blockedReason).toContain(
+      "now in Synthetic dresser",
+    );
+    await relocate(closet!.entityId);
+    expect((await reload(runId, "blanket")).blockedReason).toBeNull();
+    expect((await approve(runId, ["blanket"])).results[0]?.outcome).toBe(
+      "committed",
+    );
+    expect(
+      await getDb(ctx.db)
+        .select({
+          count: inventoryEntry.amountValue,
+          owner: inventoryEntry.ownerLedgerPartyId,
+        })
+        .from(inventoryEntry)
+        .where(eq(inventoryEntry.productId, known.entityId)),
+    ).toEqual([{ count: 3, owner: null }]);
+  });
+
+  it("drops a staged move and its whole count when the Product changes", async () => {
+    const { runId, photos } = await seedRun([null]);
+    const [first, second] = await Promise.all(
+      ["Synthetic first coat", "Synthetic second coat"].map((name) =>
+        createProductIdentityFixture(
+          ctx.db,
+          makeProductInput({ name }),
+          ctx.actor,
+        ),
+      ),
+    );
+    const closet = await createLocationFixture(
+      ctx.db,
+      makeLocationInput({
+        name: "Synthetic closet",
+        parentId: TEST_HOME_SHORTCODE,
+      }),
+      ctx.actor,
+    );
+    const staged = (existingId: string): PhotoGroupProposalGroup => ({
+      ...group("coat", [photos[0]!], []),
+      product: {
+        kind: "existing",
+        existingId: parseShortcodeFor("product", existingId),
+      },
+      review: {
+        observedName: "Synthetic coat",
+        unresolvedReason: null,
+        stockIntent: "receive",
+      },
+      inventory: {
+        locationId: parseShortcodeFor("location", closet.id),
+        quantity: 3,
+        mode: "move",
+        existingEntryId: generateShortcode("inventory"),
+      },
+    });
+    const reset = { mode: "create", quantity: 1, existingEntryId: undefined };
+    const draft = staged(first!.id);
+    await save(runId, [draft], "member");
+    await chooseExistingProductForPhotoGroup(
+      ctx.db,
+      buildCrudServices,
+      { runId, groupKey: "coat", productId: second!.id },
+      ctx.actor,
+    );
+    expect((await reload(runId, "coat")).inventory).toMatchObject(reset);
+
+    // A save that carries the old entry to another Product is reset too.
+    await save(runId, [draft], "member");
+    await save(
+      runId,
+      [{ ...draft, product: staged(second!.id).product }],
+      "member",
+    );
+    expect((await reload(runId, "coat")).inventory).toMatchObject(reset);
   });
 });

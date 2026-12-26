@@ -177,6 +177,164 @@ describe("photo review edits", () => {
     ).toBe(3);
   });
 
+  describe("merging staged stock", () => {
+    type Stock = NonNullable<PhotoGroupProposal["inventory"]>;
+    const stock = (overrides: Partial<Stock> = {}): Stock => ({
+      locationId: loc("LOC-4K7M"),
+      locationName: "Closet",
+      quantity: 1,
+      mode: "create",
+      ...overrides,
+    });
+    const matched = (code: string): PhotoGroupProposal["product"] => ({
+      kind: "existing",
+      existing: {
+        id: parseShortcodeFor("product", code),
+        name: "Shirt",
+        coverUrl: null,
+      },
+    });
+    const pair = (
+      into: Stock | null,
+      from: Stock | null,
+      products = [matched("PRD-4K7M"), matched("PRD-4K7M")],
+    ) => [
+      proposal("into", ["IMG-AAA2"], "proposed", {
+        inventory: into,
+        product: products[0]!,
+        updatedAt: "2026-01-01T00:00:01.000Z",
+      }),
+      proposal("from", ["IMG-BBB2"], "proposed", {
+        inventory: from,
+        product: products[1]!,
+        updatedAt: "2026-01-01T00:00:02.000Z",
+      }),
+    ];
+    const merge = (
+      rows: PhotoGroupProposal[],
+      stockMode?: "extra_views" | "additional_copies",
+    ) => mergeGroups(rows, "from", "into", { stockMode });
+    const preview = (
+      rows: PhotoGroupProposal[],
+      stockMode: "extra_views" | "additional_copies",
+    ) =>
+      buildRegroupPreview(
+        rows,
+        new Map(),
+        { kind: "merge", fromGroupKey: "from", intoGroupKey: "into" },
+        stockMode,
+      );
+    const moving = stock({
+      mode: "move",
+      quantity: 3,
+      existingEntryId: inv("INV-4K7M"),
+    });
+
+    it("sends an extra-views answer only when one was chosen, at the reviewed revisions", () => {
+      const rows = pair(stock(), stock());
+      expect(merge(rows, "extra_views").extraViewMerges).toEqual([
+        {
+          from: { groupKey: "from", updatedAt: "2026-01-01T00:00:02.000Z" },
+          into: { groupKey: "into", updatedAt: "2026-01-01T00:00:01.000Z" },
+        },
+      ]);
+      expect(merge(rows, "additional_copies").extraViewMerges).toBeUndefined();
+      expect(merge(pair(null, null)).extraViewMerges).toBeUndefined();
+      expect(() => merge(rows)).toThrow("extra views or additional copies");
+      expect(() => merge(pair(null, stock()))).toThrow(
+        "extra views or additional copies",
+      );
+    });
+
+    it.each([
+      ["target", pair(moving, stock({ anotherCopy: true }))],
+      ["source", pair(stock({ anotherCopy: true }), moving)],
+    ])(
+      "never adds copies to a move staged on the %s",
+      (_side, rows: PhotoGroupProposal[]) => {
+        expect(() => merge(rows, "additional_copies")).toThrow("staged move");
+        const { mergeBlocks } = preview(rows, "extra_views");
+        expect(mergeBlocks.additional_copies).toContain("staged move");
+        expect(mergeBlocks.extra_views).toBeNull();
+        expect(merge(rows, "extra_views").groups[0]?.inventory?.quantity).toBe(
+          rows[0]!.inventory!.quantity,
+        );
+      },
+    );
+
+    it("keeps only the target's Another copy choice", () => {
+      const chosen = stock({ quantity: 2, anotherCopy: true });
+      expect(
+        merge(pair(chosen, stock()), "additional_copies").groups[0]?.inventory,
+      ).toMatchObject({ quantity: 3, anotherCopy: true });
+      for (const into of [stock(), null])
+        for (const mode of ["extra_views", "additional_copies"] as const)
+          expect(
+            merge(pair(into, chosen), mode).groups[0]?.inventory?.anotherCopy,
+          ).toBeUndefined();
+    });
+
+    it("keeps the only staged count when extra views join a group without one", () => {
+      const rows = pair(
+        null,
+        stock({
+          quantity: 2,
+          mode: "add",
+          existingEntryId: inv("INV-4K7M"),
+        }),
+        [matched("PRD-7M4K"), matched("PRD-4K7M")],
+      );
+      expect(merge(rows, "extra_views").groups[0]).toMatchObject({
+        // The source Product's entry cannot receive another Product.
+        inventory: { quantity: 2, mode: "create", existingEntryId: undefined },
+        review: { stockIntent: "receive" },
+      });
+      expect(preview(rows, "extra_views").sides[1]?.stockAfter).toBe(
+        "Add 2 at Closet (kept from the merged group)",
+      );
+
+      expect(
+        merge(pair(null, moving), "extra_views").groups[0]?.inventory,
+      ).toMatchObject({ mode: "move", quantity: 3 });
+      const elsewhere = pair(null, moving, [
+        matched("PRD-7M4K"),
+        matched("PRD-4K7M"),
+      ]);
+      expect(() => merge(elsewhere, "extra_views")).toThrow(
+        "different Product",
+      );
+      expect(preview(elsewhere, "extra_views").mergeBlocks.extra_views).toMatch(
+        /different Product/,
+      );
+    });
+  });
+
+  it("promises the run default's stock for a split item, never for a split label", () => {
+    const rows = [proposal("a", ["IMG-AAA2", "IMG-AAA3"])];
+    const split = (
+      code: string,
+      locationId: ReturnType<typeof loc> | null = loc("LOC-4K7M"),
+    ) =>
+      buildRegroupPreview(
+        rows,
+        new Map(),
+        { kind: "split", imageId: img(code), fromGroupKey: "a" },
+        undefined,
+        { stockIntent: "receive", locationId },
+      ).sides[1]?.stockAfter;
+    expect(split("IMG-AAA2")).toBe("Add 1 at this run's default location");
+    expect(split("IMG-AAA2", null)).toContain("once you choose a location");
+    expect(split("IMG-AAA3")).toBe("No stock change");
+
+    // Without a review the server applies the run default, so a label opts out.
+    const created = (code: string) =>
+      moveImage(rows, img(code), null).groups.find(
+        (group) => group.groupKey !== "a",
+      )?.review;
+    expect(created("IMG-AAA2")).toBeUndefined();
+    expect(created("IMG-AAA3")).toMatchObject({ stockIntent: "evidence" });
+  });
+
   it("preserves anotherCopy, move mode, existingEntryId, and careInstructions in toGroupInput", () => {
     const moved = proposal("move-group", ["IMG-AAA2"], "proposed", {
       product: {

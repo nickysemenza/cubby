@@ -5,6 +5,7 @@ import {
   correctnessTokens,
   photoFieldCrossCheck,
   photoSizeConflict,
+  photoStockBlock,
 } from "./photo-correctness";
 import { recheckPhotoFacts } from "./run/photo-evidence-recheck";
 
@@ -459,4 +460,34 @@ it("keeps a dual size that a remaining label supports", () => {
   });
   expect(facts.size).toBe("M/L");
   expect(uncertain).toEqual([]);
+});
+
+it("blocks a chosen entry that moved or belongs to someone else", () => {
+  const household = { ownershipMode: "explicit", ownerLedgerPartyId: null };
+  const member = { ownershipMode: "explicit", ownerLedgerPartyId: "member" };
+  const entry = {
+    id: "entry",
+    locationId: "closet",
+    locationName: "Synthetic closet",
+    quantity: 2,
+    oneOfAKind: false,
+    ...household,
+  };
+  const add = {
+    locationId: "closet",
+    quantity: 1,
+    mode: "add" as const,
+    existingEntryId: "entry",
+    anotherCopy: true,
+  };
+  expect(photoStockBlock(add, [entry])).toBeNull();
+  expect(photoStockBlock({ ...add, owner: household }, [entry])).toBeNull();
+  expect(photoStockBlock({ ...add, owner: member }, [entry])).toContain(
+    "different owner",
+  );
+  expect(
+    photoStockBlock(add, [
+      { ...entry, locationId: "dresser", locationName: "Synthetic dresser" },
+    ]),
+  ).toContain("now in Synthetic dresser");
 });

@@ -528,6 +528,8 @@ export async function loadCountedStock(
       id: inventoryEntry.shortcode,
       locationId: inventoryEntry.locationId,
       locationName: location.name,
+      ownershipMode: inventoryEntry.ownershipMode,
+      ownerLedgerPartyId: inventoryEntry.ownerLedgerPartyId,
       amount: inventoryAmountSql,
       expectedQuantity: product.expectedQuantity,
     })
@@ -562,7 +564,7 @@ export async function loadCountedStock(
 }
 
 /**
- * A fully omitted ownership selection defaults to `explicit` ownership under
+ * A new entry with no ownership selection defaults to `explicit` ownership under
  * the run's own member, but `explicit` without the `ownerPartyId` key is
  * refused rather than silently guessing who owns it; a null owner is household
  * stock (see `commitPhotoGroupInventory`).
@@ -620,9 +622,9 @@ async function receiveInventory(
   const ownerNamed =
     input.inventory.ownershipMode !== undefined ||
     input.inventory.ownerPartyId !== undefined;
-  // A move keeps the entry's owner unless the reviewer saw a different one.
+  // A chosen entry keeps its owner; only a new entry defaults to the run member.
   const ownership =
-    moving && !ownerNamed
+    existingEntryId && !ownerNamed
       ? null
       : await resolveReceiptOwnership(txDb, scope, input.inventory);
   await advisoryXactLock(tx, "inventory-receive", productId);
@@ -630,7 +632,7 @@ async function receiveInventory(
     productId,
   );
   const blocked = photoStockBlock(
-    { ...input.inventory, locationId },
+    { ...input.inventory, locationId, owner: ownership },
     stock ?? [],
   );
   if (blocked) throw new Error(blocked);
@@ -643,13 +645,6 @@ async function receiveInventory(
         ? { kind: "move", entryId: existingEntryId }
         : { kind: "add", entryId: existingEntryId, amount: { unit: "each" } },
   });
-  if (
-    existing &&
-    ownership &&
-    (existing.ownershipMode !== ownership.ownershipMode ||
-      existing.ownerLedgerPartyId !== ownership.ownerLedgerPartyId)
-  )
-    throw new Error("The chosen Inventory entry now has a different owner");
   if (existing) {
     const entry = await updateInventoryEntry(
       txDb,

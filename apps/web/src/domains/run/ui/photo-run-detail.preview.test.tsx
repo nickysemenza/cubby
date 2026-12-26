@@ -7,6 +7,7 @@ import {
   shortcode,
   vendorShortcode,
 } from "@cubby/schemas/identifiers";
+import { locationPickerItemOut } from "@cubby/schemas/location";
 import {
   photoProductCandidate,
   photoProductEvidence,
@@ -15,6 +16,7 @@ import {
 } from "@cubby/schemas/photo-import-run";
 import type {
   PhotoGroupProposal,
+  PhotoGroupProposalGroup,
   PhotoRunImage,
   PhotoRunReview,
 } from "@cubby/schemas/photo-import-run";
@@ -2070,7 +2072,9 @@ it("confirms regrouping with paired before/after summary, asks extra views vs ad
   ]);
 
   // A label set aside after grouping warns without holding back ready items.
-  await userEvent.click(screen.getByRole("button", { name: "All items" }));
+  await userEvent.click(
+    await screen.findByRole("button", { name: "All items" }),
+  );
   expect(await screen.findByText(/1 photo is not in a group/)).toBeVisible();
   expect(
     screen.getByRole("button", { name: "Approve 2 ready items" }),
@@ -2441,12 +2445,21 @@ it.skipIf(
   });
 });
 
-it("offers explicit Already counted, Move whole stock, and Another copy decisions when stock already exists", async () => {
+const bedroomCloset = locationShortcode.parse("LOC-7M4K");
+const stagedInBedroom: NonNullable<PhotoGroupProposal["inventory"]> = {
+  locationId: bedroomCloset,
+  locationName: "Bedroom closet",
+  quantity: 1,
+  mode: "create",
+};
+
+/** An open receive for a Product that already has two in the hall closet. */
+function presentStockedShirt(inventory: PhotoGroupProposal["inventory"]) {
   const productId = productShortcode.parse("PRD-4K7M");
   const entryId = inventoryShortcode.parse("INV-4K7M");
   const hallCloset = locationShortcode.parse("LOC-4K7M");
-  const bedroomCloset = locationShortcode.parse("LOC-7M4K");
-  let savedInventory: PhotoGroupProposal["inventory"] | undefined;
+  const saves: PhotoGroupProposalGroup[] = [];
+  const approvals: (string[] | undefined)[] = [];
   let proposal: PhotoGroupProposal = {
     ...proposedSweater,
     groupKey: "stocked-shirt",
@@ -2464,12 +2477,7 @@ it("offers explicit Already counted, Move whole stock, and Another copy decision
         careInstructions: "Wash warm",
       },
     },
-    inventory: {
-      locationId: bedroomCloset,
-      locationName: "Bedroom closet",
-      quantity: 1,
-      mode: "create",
-    },
+    inventory,
   };
   presentProposal(proposal);
   const existingStockEntry = mock(productListInventoryEntryOut, {
@@ -2523,11 +2531,43 @@ it("offers explicit Already counted, Move whole stock, and Another copy decision
       return { ok: true, data: { groups: [] } };
     if (operation === "photoImport.productEvidence")
       return { ok: true, data: current };
+    if (operation.startsWith("location."))
+      return {
+        ok: true,
+        data: {
+          data: [
+            mock(locationPickerItemOut, {
+              overrides: {
+                id: hallCloset,
+                name: "Hall closet",
+                ancestors: [],
+                coverImage: null,
+              },
+            }),
+          ],
+          count: 1,
+        },
+      };
+    if (operation === "photoImport.approveGroups") {
+      const { groupKeys } =
+        photoImportContract.ops.approveGroups.input.parse(input);
+      approvals.push(groupKeys);
+      return {
+        ok: true,
+        data: reviewPhotoGroupsOutput.parse({
+          ...review.review,
+          proposals: [proposal],
+          results: [],
+          frozenGroupKeys: [],
+        }),
+      };
+    }
     if (operation !== "photoImport.saveGroups")
       throw new Error(`Unexpected operation ${operation}`);
     const body = photoImportContract.ops.saveGroups.input.parse(input);
-    const group = body.groups[0];
-    savedInventory = group?.inventory
+    const group = body.groups[0]!;
+    saves.push(group);
+    const savedInventory = group.inventory
       ? {
           locationId: group.inventory.locationId,
           locationName: "Bedroom closet",
@@ -2539,7 +2579,7 @@ it("offers explicit Already counted, Move whole stock, and Another copy decision
       : null;
     proposal = {
       ...proposal,
-      review: group?.review,
+      review: group.review,
       inventory: savedInventory,
     };
     return {
@@ -2552,7 +2592,11 @@ it("offers explicit Already counted, Move whole stock, and Another copy decision
       }),
     };
   });
+  return { saves, approvals };
+}
 
+it("offers explicit Already counted, Move whole stock, and Another copy decisions when stock already exists", async () => {
+  const { saves } = presentStockedShirt(stagedInBedroom);
   render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
   await openCard("Blue oxford");
 
@@ -2563,7 +2607,7 @@ it("offers explicit Already counted, Move whole stock, and Another copy decision
   expect(screen.getByText("Wash warm")).toBeVisible();
 
   await userEvent.click(screen.getByRole("button", { name: "Another copy" }));
-  await waitFor(() => expect(savedInventory?.anotherCopy).toBe(true));
+  await waitFor(() => expect(saves.at(-1)?.inventory?.anotherCopy).toBe(true));
 
   await userEvent.click(
     screen.getByRole("button", { name: "Move whole stock" }),
@@ -2577,5 +2621,196 @@ it("offers explicit Already counted, Move whole stock, and Another copy decision
   await userEvent.click(
     screen.getByRole("button", { name: "Cancel staged move" }),
   );
-  await waitFor(() => expect(savedInventory).toBeNull());
+  await waitFor(() => expect(saves.at(-1)?.inventory).toBeUndefined());
+});
+
+it("requires choosing Another copy before any stock edit can claim one", async () => {
+  const { saves } = presentStockedShirt(stagedInBedroom);
+  render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+  await openCard("Blue oxford");
+
+  // An agent's undecided receipt is not shown or treated as a chosen copy.
+  const decision = await screen.findByRole("combobox", {
+    name: "stock decision",
+  });
+  await screen.findByText("Stock already exists for this Product");
+  expect(decision).toHaveTextContent("Choose a stock decision");
+  expect(screen.queryByText("Receive into")).toBeNull();
+  expect(screen.queryByRole("textbox", { name: "Qty" })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Use household ownership" }),
+  ).toBeNull();
+  expect(saves).toEqual([]);
+
+  await userEvent.click(screen.getByRole("button", { name: "Another copy" }));
+  await waitFor(() => expect(saves).toHaveLength(1));
+  const quantity = await screen.findByRole("textbox", { name: "Qty" });
+  expect(decision).toHaveTextContent("Yes, add to inventory (another copy)");
+  await waitFor(() => expect(quantity).toBeEnabled());
+  await userEvent.clear(quantity);
+  await userEvent.type(quantity, "3");
+  await userEvent.tab();
+  await waitFor(() => expect(saves).toHaveLength(2));
+  expect(saves[1]?.inventory).toMatchObject({
+    quantity: 3,
+    anotherCopy: true,
+  });
+});
+
+it("keeps an explicit Another copy choice until a location is picked", async () => {
+  const { saves } = presentStockedShirt(null);
+  render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+  await openCard("Blue oxford");
+  await screen.findByText("Stock already exists for this Product");
+  expect(screen.queryByText("Receive into")).toBeNull();
+
+  await userEvent.click(screen.getByRole("button", { name: "Another copy" }));
+  await waitFor(() => expect(saves).toHaveLength(1));
+  expect(saves[0]).toMatchObject({ review: { stockIntent: "receive" } });
+  expect(saves[0]?.inventory).toBeUndefined();
+
+  const picker = await screen.findByRole("combobox", { name: "location" });
+  await waitFor(() => expect(picker).toBeEnabled());
+  await userEvent.click(picker);
+  await userEvent.click(
+    await screen.findByRole("option", { name: /Hall closet/ }),
+  );
+  await waitFor(() => expect(saves).toHaveLength(2));
+  expect(saves[1]?.inventory).toMatchObject({
+    mode: "add",
+    quantity: 1,
+    anotherCopy: true,
+  });
+});
+
+it("holds approval in detail and on the Shelf until a started move has a destination", async () => {
+  const { approvals } = presentStockedShirt({
+    ...stagedInBedroom,
+    anotherCopy: true,
+  });
+  render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+  await openCard("Blue oxford");
+  await screen.findByText("Stock already exists for this Product");
+  const approve = screen.getByRole("button", { name: /and add 1/ });
+  await userEvent.click(
+    screen.getByRole("button", { name: "Move whole stock" }),
+  );
+  const unfinished = await screen.findByText(
+    /Choose a destination location to stage moving/,
+  );
+  await userEvent.click(approve);
+  // Refusing approval sends the member back to the unfinished move.
+  await waitFor(() =>
+    expect(unfinished.closest('[tabindex="-1"]')).toHaveFocus(),
+  );
+  expect(approvals).toEqual([]);
+
+  await userEvent.click(screen.getByRole("button", { name: "All items" }));
+  const approveAll = await screen.findByRole("button", {
+    name: "Approve 1 ready item",
+  });
+  await userEvent.click(approveAll);
+  await waitFor(() => expect(approveAll).toBeEnabled());
+  expect(approvals).toEqual([]);
+
+  await openCard("Blue oxford");
+  await userEvent.click(
+    screen.getByRole("button", { name: "Cancel staged move" }),
+  );
+  await userEvent.click(
+    await screen.findByRole("button", { name: /Apply and attach/ }),
+  );
+  await waitFor(() => expect(approvals).toEqual([["stocked-shirt"]]));
+});
+
+it("sends the merge dialog's extra-views answer and refuses copies of a staged move", async () => {
+  const revision = (groupKey: string, updatedAt: string) => ({
+    groupKey,
+    updatedAt,
+  });
+  const from = revision("from-shirt", "2026-09-20T16:01:00.000Z");
+  const into = revision("into-shirt", "2026-09-20T16:02:00.000Z");
+  const row = (
+    { groupKey, updatedAt }: typeof from,
+    name: string,
+    image: string,
+    inventory: PhotoGroupProposal["inventory"],
+  ): PhotoGroupProposal => ({
+    ...proposedSweater,
+    groupKey,
+    updatedAt,
+    images: [{ id: imageShortcode.parse(image), purpose: "item" }],
+    product: { kind: "create", create: { name } },
+    inventory,
+    review: {
+      observedName: name,
+      unresolvedReason: null,
+      stockIntent: "receive",
+    },
+  });
+  const present = (source: PhotoGroupProposal["inventory"]) => {
+    presentProposal();
+    harness.queryClient.setQueryData(
+      photoImport.review.queryKey({ runId: RUN_ID }),
+      (old: PhotoRunReview | undefined) =>
+        old && {
+          ...old,
+          review: {
+            ...old.review,
+            proposals: [
+              row(from, "Source shirt", "IMG-4K7M", source),
+              row(into, "Kept shirt", "IMG-4K7P", stagedInBedroom),
+            ],
+          },
+        },
+    );
+  };
+  const saves: unknown[] = [];
+  restoreDispatch = overrideOperationDispatch(async (operation, input) => {
+    if (operation === "photoImport.saveGroups") {
+      const body = photoImportContract.ops.saveGroups.input.parse(input);
+      saves.push(body.extraViewMerges);
+      return {
+        ok: true,
+        data: reviewPhotoGroupsOutput.parse({
+          ...review.review,
+          proposals: [row(into, "Kept shirt", "IMG-4K7P", stagedInBedroom)],
+          results: [],
+          frozenGroupKeys: [],
+        }),
+      };
+    }
+    return { ok: true, data: { groups: [] } };
+  });
+  present({
+    ...stagedInBedroom,
+    mode: "move",
+    quantity: 3,
+    existingEntryId: inventoryShortcode.parse("INV-4K7M"),
+  });
+  render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+  await openCard("Source shirt");
+  await userEvent.click(
+    screen.getByRole("button", { name: "Combine photo groups…" }),
+  );
+  await userEvent.click(screen.getByRole("menuitem", { name: "Kept shirt" }));
+  const dialog = await screen.findByRole("alertdialog");
+  expect(
+    within(dialog).getByRole("radio", { name: "Additional copies" }),
+  ).toBeDisabled();
+  expect(within(dialog).getByText(/has a staged move/)).toBeVisible();
+
+  present(stagedInBedroom);
+  await waitFor(() =>
+    expect(
+      within(dialog).getByRole("radio", { name: "Additional copies" }),
+    ).toBeEnabled(),
+  );
+  await userEvent.click(
+    within(dialog).getByRole("radio", { name: /Extra views/ }),
+  );
+  await userEvent.click(
+    within(dialog).getByRole("button", { name: "Confirm merge" }),
+  );
+  await waitFor(() => expect(saves).toEqual([[{ from, into }]]));
 });

@@ -599,11 +599,20 @@ export const listPhotoGroupProposalsInput = z.object({
   runId: runShortcode,
 });
 
+const photoGroupRevision = z.object({
+  groupKey: z.string().min(1),
+  updatedAt: z.iso.datetime(),
+});
 /** The `updatedAt` a reviewer last saw for each group. */
-export const photoGroupRevisions = z
-  .array(z.object({ groupKey: z.string().min(1), updatedAt: z.iso.datetime() }))
-  .max(400);
+export const photoGroupRevisions = z.array(photoGroupRevision).max(400);
 export type PhotoGroupRevisions = z.infer<typeof photoGroupRevisions>;
+
+const photoExtraViewMerge = z.object({
+  /** The removed group whose photos joined `into`. */
+  from: photoGroupRevision,
+  into: photoGroupRevision,
+});
+export type PhotoExtraViewMerge = z.infer<typeof photoExtraViewMerge>;
 
 export const reviewPhotoGroupsAction = z.discriminatedUnion("action", [
   z.object({
@@ -618,6 +627,13 @@ export const reviewPhotoGroupsAction = z.discriminatedUnion("action", [
      * this save creates. Any mismatch refuses the whole save.
      */
     expectedRevisions: photoGroupRevisions.optional(),
+    extraViewMerges: z
+      .array(photoExtraViewMerge)
+      .max(200)
+      .optional()
+      .describe(
+        "Merges in this save the member explicitly said show the same physical item, at the revisions they reviewed, so the kept count needs no second confirmation. Settles no other concern.",
+      ),
   }),
   z.object({
     action: z.literal("approve"),

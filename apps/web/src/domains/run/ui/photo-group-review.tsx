@@ -169,6 +169,7 @@ function reviewRequest(runId: RunShortcode, action: ReviewSubmission) {
       removeGroupKeys: action.removeGroupKeys,
       // An empty list still counts: the server refuses a new group whose key is taken.
       expectedRevisions: action.expectedRevisions ?? [],
+      extraViewMerges: action.extraViewMerges,
     });
   if (action.action === "approve")
     return operationCommandRequest(photoImportContract, "approveGroups", {
@@ -1367,6 +1368,8 @@ function selectPhotoProduct(
   if (input.inventory && switchedProduct) {
     input.inventory = {
       ...input.inventory,
+      // A move's quantity is the old entry's whole count, not copies seen here.
+      quantity: input.inventory.mode === "move" ? 1 : input.inventory.quantity,
       mode: "create",
       existingEntryId: undefined,
       anotherCopy: undefined,
@@ -2366,15 +2369,14 @@ type StockChoiceValue =
 function ExistingStockBanner({
   entries,
   pickerValue,
-  anotherCopy,
   busy,
   moveBlockedReason,
   receiveBlockedReason,
   onChoose,
 }: {
   entries: readonly ExistingStockEntry[];
-  pickerValue: StockChoiceValue;
-  anotherCopy: boolean;
+  /** Null until someone decides what this Product's existing stock means. */
+  pickerValue: StockChoiceValue | null;
   busy: boolean;
   moveBlockedReason: string | undefined;
   receiveBlockedReason: string | undefined;
@@ -2418,11 +2420,7 @@ function ExistingStockBanner({
         </Button>
         <Button
           size="sm"
-          variant={
-            pickerValue === "another_copy" && anotherCopy
-              ? "default"
-              : "outline"
-          }
+          variant={pickerValue === "another_copy" ? "default" : "outline"}
           disabled={busy || Boolean(receiveBlockedReason)}
           onClick={() => onChoose("another_copy")}
         >
@@ -2434,6 +2432,7 @@ function ExistingStockBanner({
 }
 
 function StagedMoveControls({
+  draftId,
   entries,
   moveSourceEntry,
   inventory,
@@ -2445,6 +2444,7 @@ function StagedMoveControls({
   onStageMove,
   onCancel,
 }: {
+  draftId: string;
   entries: readonly ExistingStockEntry[];
   moveSourceEntry: ExistingStockEntry | null;
   inventory: PhotoGroupProposal["inventory"];
@@ -2457,7 +2457,7 @@ function StagedMoveControls({
   onCancel: () => void;
 }) {
   return (
-    <Stack gap="sm" className="text-xs">
+    <Stack id={draftId} tabIndex={-1} gap="sm" className="text-xs">
       {entries.length > 1 ? (
         <div className="space-y-1">
           <span className="text-muted-foreground">Stock entry to move</span>
@@ -2528,7 +2528,8 @@ function ReceiveStockControls({
   selectedLocation,
   existingAmount,
   existingEntryData,
-  hasExistingStock,
+  anotherCopy,
+  onLocationCleared,
   entryErrorId,
   entryError,
   busy,
@@ -2543,7 +2544,9 @@ function ReceiveStockControls({
   selectedLocation: RunLocation | null;
   existingAmount: { value: number } | null;
   existingEntryData: ReturnType<typeof useQuery>["data"];
-  hasExistingStock: boolean;
+  /** The member's explicit choice; no control here may make it for them. */
+  anotherCopy: boolean;
+  onLocationCleared: () => void;
   entryErrorId: string;
   entryError: string | undefined;
   busy: boolean;
@@ -2561,22 +2564,27 @@ function ReceiveStockControls({
   const ownerField = metadata.fields.fields.find(
     (field) => field.key === "ownerLedgerPartyId",
   );
-  const copySuffix = inventory?.anotherCopy ? " (another copy)" : "";
+  const copyChoice = anotherCopy ? { anotherCopy: true } : {};
+  const copySuffix = anotherCopy ? " (another copy)" : "";
+  const entryOwner =
+    existingEntryData && ownerField
+      ? compactFieldText(
+          queryClient,
+          "inventory",
+          existingEntryData as never,
+          ownerField,
+        )
+      : null;
   const ownerLabel =
     inventory?.ownershipMode === "explicit" && inventory.ownerPartyId === null
       ? "Household"
       : inventory?.ownershipMode === "inherit"
-        ? existingEntryData && ownerField
-          ? (compactFieldText(
-              queryClient,
-              "inventory",
-              existingEntryData as never,
-              ownerField,
-            ) ?? "Inherited from acquisition evidence")
-          : "Inherited from acquisition evidence"
+        ? (entryOwner ?? "Inherited from acquisition evidence")
         : inventory?.ownerPartyId
           ? "Selected owner"
-          : "Run member";
+          : inventory?.existingEntryId
+            ? `Same as the chosen entry${entryOwner ? ` (${entryOwner})` : ""}`
+            : "Run member";
 
   return (
     <Stack gap="sm">
@@ -2587,8 +2595,9 @@ function ReceiveStockControls({
             entity="location"
             label="location"
             value={selectedLocation}
-            setValue={(item) =>
-              saveStock(() => {
+            setValue={(item) => {
+              if (!item) onLocationCleared();
+              void saveStock(() => {
                 if (!item) {
                   return withReview(
                     proposal,
@@ -2601,20 +2610,18 @@ function ReceiveStockControls({
                     entry.location.id === item.id &&
                     fieldValueOf(entry.fields.amount)?.unit === "each",
                 );
-                const anotherCopy = hasExistingStock || inventory?.anotherCopy;
                 return withReview(
                   proposal,
                   { stockIntent: "receive" },
                   {
+                    // Adding to an entry keeps that entry's owner.
                     inventory: entryHere
                       ? {
-                          ownershipMode: inventory?.ownershipMode,
-                          ownerPartyId: inventory?.ownerPartyId,
                           locationId: item.id,
                           quantity,
                           mode: "add",
                           existingEntryId: entryHere.id,
-                          ...(anotherCopy ? { anotherCopy: true } : {}),
+                          ...copyChoice,
                         }
                       : {
                           ownershipMode: inventory?.ownershipMode,
@@ -2623,12 +2630,12 @@ function ReceiveStockControls({
                           quantity,
                           mode: "create",
                           existingEntryId: undefined,
-                          ...(anotherCopy ? { anotherCopy: true } : {}),
+                          ...copyChoice,
                         },
                   },
                 );
-              })
-            }
+              });
+            }}
             disabled={busy}
             placeholder="No inventory entry"
             clearable
@@ -2706,9 +2713,7 @@ function ReceiveStockControls({
                     quantity,
                     mode: "add",
                     existingEntryId: entry.id,
-                    ...(hasExistingStock || inventory?.anotherCopy
-                      ? { anotherCopy: true }
-                      : {}),
+                    ...copyChoice,
                     ownershipMode:
                       owner?.kind === "inherit" ? "inherit" : "explicit",
                     ownerPartyId: owner?.kind === "value" ? owner.value : null,
@@ -2752,9 +2757,6 @@ function ReceiveStockControls({
                       ...input.inventory,
                       mode: "create",
                       existingEntryId: undefined,
-                      ...(hasExistingStock || input.inventory.anotherCopy
-                        ? { anotherCopy: true }
-                        : {}),
                     }
                   : undefined,
               };
@@ -2798,6 +2800,49 @@ function ReceiveStockControls({
   );
 }
 
+/**
+ * Whether the member explicitly chose Another copy for `destination`.
+ * Inventory cannot be saved without a location, so the choice waits here until
+ * one is picked. Once saved, only the draft counts.
+ */
+function useAnotherCopyChoice(
+  inventory: PhotoGroupProposal["inventory"],
+  hasExistingStock: boolean,
+  destination: string | null | undefined,
+) {
+  const [copyChosen, setCopyChosen] = useState(false);
+  useEffect(() => setCopyChosen(false), [destination]);
+  const anotherCopy = inventory
+    ? inventory.anotherCopy === true
+    : hasExistingStock && copyChosen;
+  return { anotherCopy, setCopyChosen };
+}
+
+/**
+ * The saved draft still holds the previous decision until a move has its
+ * destination, so an unfinished one holds approval like any unsaved field.
+ */
+function useUnfinishedMoveDraft(
+  proposal: PhotoGroupProposal,
+  stagingMove: boolean,
+  sourceEntry: ExistingStockEntry | null,
+) {
+  const { session } = usePhotoDraft();
+  const draftId = useId();
+  const { groupKey, inventory } = proposal;
+  const staged =
+    inventory?.mode === "move" &&
+    inventory.locationId !== null &&
+    (!sourceEntry || sourceEntry.id === inventory.existingEntryId);
+  const unfinished = stagingMove && !staged;
+  useEffect(() => {
+    if (unfinished) session.edit(draftId, groupKey, "unfinished move", "");
+    else session.forget(draftId);
+  }, [session, draftId, unfinished, groupKey]);
+  useEffect(() => () => session.forget(draftId), [session, draftId]);
+  return draftId;
+}
+
 function InventoryFields({
   proposal,
   currentProduct,
@@ -2811,7 +2856,7 @@ function InventoryFields({
   currentProduct: ReturnType<typeof useSelectedPhotoProduct>;
   save: SaveGroup;
   busy: boolean;
-  runLocation: RunLocation | null;
+  runLocation: Pick<RunLocation, "id"> | null;
   receiveBlockedReason: string | undefined;
   stockAlreadyCounted: boolean;
 }) {
@@ -2841,6 +2886,12 @@ function InventoryFields({
   const hasExistingStock =
     proposal.product.kind === "existing" &&
     (stockAlreadyCounted || existingStockEntries.length > 0);
+  const { anotherCopy, setCopyChosen } = useAnotherCopyChoice(
+    inventory,
+    hasExistingStock,
+    destination,
+  );
+  const stockUndecided = hasExistingStock && !anotherCopy;
   const [stagingMove, setStagingMove] = useState(inventory?.mode === "move");
   const [selectedMoveEntryId, setSelectedMoveEntryId] = useState<
     NonNullable<PhotoGroupProposalGroup["inventory"]>["existingEntryId"] | null
@@ -2861,8 +2912,8 @@ function InventoryFields({
     [session, entryErrorId, destination],
   );
   useEffect(() => () => session.forget(entryErrorId), [session, entryErrorId]);
-  const saveStock: SaveGroup = (build) =>
-    save(build).then((success) => {
+  const saveStock: SaveGroup = (build, onSaved) =>
+    save(build, onSaved).then((success) => {
       if (success) session.forget(entryErrorId);
       return success;
     });
@@ -2875,6 +2926,11 @@ function InventoryFields({
     ) ??
     existingStockEntries[0] ??
     null;
+  const moveDraftId = useUnfinishedMoveDraft(
+    proposal,
+    stagingMove,
+    moveSourceEntry,
+  );
   const moveSourceAmount = moveSourceEntry
     ? fieldValueOf(moveSourceEntry.fields.amount)
     : existingAmount;
@@ -2893,10 +2949,12 @@ function InventoryFields({
       ? "No existing stock entry available to move."
       : undefined;
 
-  const pickerValue: StockChoiceValue = stagingMove
+  const pickerValue: StockChoiceValue | null = stagingMove
     ? "move"
     : review.stockIntent === "receive" && hasExistingStock
-      ? "another_copy"
+      ? anotherCopy
+        ? "another_copy"
+        : null
       : review.stockIntent;
 
   const chooseStockDecision = (choice: StockChoiceValue) => {
@@ -2907,6 +2965,7 @@ function InventoryFields({
       return;
     }
     setStagingMove(false);
+    setCopyChosen(false);
     if (
       choice === "evidence" ||
       choice === "counted" ||
@@ -2918,7 +2977,7 @@ function InventoryFields({
       return;
     }
     if (receiveBlockedReason) return;
-    const isAnotherCopy = choice === "another_copy" || hasExistingStock;
+    const isAnotherCopy = choice === "another_copy";
     void saveStock(() => {
       const current = toGroupInput(proposal).inventory;
       const entryAtCurrentLocation =
@@ -2941,6 +3000,9 @@ function InventoryFields({
           ? current.mode !== "add" && entryAtCurrentLocation
             ? {
                 ...current,
+                // Adding to an entry keeps that entry's owner.
+                ownershipMode: undefined,
+                ownerPartyId: undefined,
                 mode: "add" as const,
                 existingEntryId: entryAtCurrentLocation.id,
                 ...(isAnotherCopy ? { anotherCopy: true } : {}),
@@ -2967,6 +3029,8 @@ function InventoryFields({
         { stockIntent: "receive" },
         { inventory: baseInventory },
       );
+    }).then((success) => {
+      if (success) setCopyChosen(isAnotherCopy);
     });
   };
 
@@ -2983,19 +3047,21 @@ function InventoryFields({
           moveWholeQuantity,
       ),
     );
-    void saveStock(() =>
-      withReview(
-        proposal,
-        { stockIntent: "receive" },
-        {
-          inventory: {
-            locationId: targetLocationId,
-            quantity: qty,
-            mode: "move",
-            existingEntryId: entryId,
+    void saveStock(
+      () =>
+        withReview(
+          proposal,
+          { stockIntent: "receive" },
+          {
+            inventory: {
+              locationId: targetLocationId,
+              quantity: qty,
+              mode: "move",
+              existingEntryId: entryId,
+            },
           },
-        },
-      ),
+        ),
+      () => session.forget(moveDraftId),
     );
   };
 
@@ -3062,7 +3128,6 @@ function InventoryFields({
         <ExistingStockBanner
           entries={existingStockEntries}
           pickerValue={pickerValue}
-          anotherCopy={Boolean(inventory?.anotherCopy)}
           busy={busy}
           moveBlockedReason={moveBlockedReason}
           receiveBlockedReason={receiveBlockedReason}
@@ -3074,6 +3139,7 @@ function InventoryFields({
         <Picker
           mode="choose"
           label="stock decision"
+          placeholder="Choose a stock decision"
           value={pickerValue}
           disabled={busy}
           options={pickerOptions}
@@ -3092,6 +3158,7 @@ function InventoryFields({
       </div>
       {stagingMove ? (
         <StagedMoveControls
+          draftId={moveDraftId}
           entries={existingStockEntries}
           moveSourceEntry={moveSourceEntry}
           inventory={inventory}
@@ -3112,6 +3179,12 @@ function InventoryFields({
           onStageMove={(locationId) => stageMoveToLocation(locationId)}
           onCancel={() => chooseStockDecision("counted")}
         />
+      ) : review.stockIntent === "receive" &&
+        !receiveBlockedReason &&
+        stockUndecided ? (
+        <StatusText tone="warning">
+          Choose already counted, move, or another copy before receiving stock.
+        </StatusText>
       ) : review.stockIntent === "receive" && !receiveBlockedReason ? (
         <ReceiveStockControls
           proposal={proposal}
@@ -3121,7 +3194,8 @@ function InventoryFields({
           selectedLocation={selectedLocation}
           existingAmount={existingAmount}
           existingEntryData={existingEntry.data}
-          hasExistingStock={hasExistingStock}
+          anotherCopy={anotherCopy}
+          onLocationCleared={() => setCopyChosen(anotherCopy)}
           entryErrorId={entryErrorId}
           entryError={entryError}
           busy={busy}
@@ -3144,6 +3218,7 @@ function ProposalCard({
   runStatus,
   proposal,
   proposals,
+  defaults,
   imagesById,
   busy,
   save,
@@ -3156,6 +3231,7 @@ function ProposalCard({
   runStatus: string;
   proposal: PhotoGroupProposal;
   proposals: readonly PhotoGroupProposal[];
+  defaults: PhotoRunDefaults | null | undefined;
   imagesById: ImagesById;
   busy: boolean;
   save: Save;
@@ -3358,7 +3434,12 @@ function ProposalCard({
                 currentProduct={currentProduct}
                 save={saveGroup}
                 busy={busy}
-                runLocation={usualRunLocation(proposals)}
+                // The server fills the run default too, but cannot know the
+                // member chose another copy, so send both together.
+                runLocation={
+                  usualRunLocation(proposals) ??
+                  (defaults?.locationId ? { id: defaults.locationId } : null)
+                }
                 receiveBlockedReason={receiveBlockedReason}
                 stockAlreadyCounted={stockAlreadyCounted}
               />
@@ -3924,9 +4005,7 @@ export function PhotoGroupReview({
           regroup.proposals,
           current.fromGroupKey,
           current.intoGroupKey,
-          {
-            stockMode: mergeStockMode ?? "extra_views",
-          },
+          { stockMode: mergeStockMode },
         );
       }
       if (current.kind === "set_aside") {
@@ -4261,6 +4340,7 @@ export function PhotoGroupReview({
                               runStatus={review.runStatus}
                               proposal={selected}
                               proposals={review.proposals}
+                              defaults={query.data.defaults}
                               imagesById={imagesById}
                               busy={busy}
                               save={save}
@@ -4390,6 +4470,7 @@ export function PhotoGroupReview({
             action={regroup.action}
             proposals={regroup.proposals}
             imagesById={imagesById}
+            defaults={query.data.defaults}
             pending={busy}
             onClose={regroup.close}
             onConfirm={(mergeStockMode) => {

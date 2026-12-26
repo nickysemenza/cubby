@@ -26,6 +26,7 @@ import {
   type PhotoGroupApprovalResult,
   type PhotoGroupReview,
   type PhotoGroupRevisions,
+  type PhotoExtraViewMerge,
   type PhotoGroupProposal,
   type PhotoGroupProposalGroup,
   type PhotoGroupProposalList,
@@ -87,6 +88,7 @@ import {
   storedPhotoGroupReview,
   vetoedProductIdsFor,
   type PhotoProductChanges,
+  withoutStockChoice,
 } from "~/domains/photo-import/server/repo/run/converge-open-proposals";
 import {
   memberHeldFields,
@@ -607,7 +609,18 @@ async function toViews(
         stockBlock:
           inventory && place && row.productId
             ? photoStockBlock(
-                { ...inventory, locationId: place.id },
+                {
+                  ...inventory,
+                  locationId: place.id,
+                  owner:
+                    inventory.ownershipMode !== undefined ||
+                    linked.ownerPartyId(row) !== undefined
+                      ? {
+                          ownershipMode: inventory.ownershipMode ?? "explicit",
+                          ownerLedgerPartyId: row.inventoryOwnerPartyId,
+                        }
+                      : null,
+                },
                 stock.get(row.productId) ?? [],
               )
             : null,
@@ -1690,6 +1703,8 @@ async function recheckRegroupedPhotos(
     own: ProposalRow | undefined;
     predecessors: readonly ProposalRow[];
     removedKeys: ReadonlySet<string>;
+    /** Removed groups the member said show this same item. */
+    extraViewKeys: ReadonlySet<string>;
     linked: LinkedCodes;
     runImages: Awaited<ReturnType<typeof loadRunImages>>;
     photos: ReadonlyMap<string, PhotoEvidenceText>;
@@ -1786,8 +1801,15 @@ async function recheckRegroupedPhotos(
 
   if (group.inventory) {
     // A stock choice was about the previous Product's entries.
-    if (own?.inventory?.anotherCopy && !sameDestination(group, productId, own))
-      group.inventory = { ...group.inventory, anotherCopy: undefined };
+    if (own?.inventory && !sameDestination(group, productId, own)) {
+      if (
+        own.inventory.existingEntryId &&
+        own.inventory.existingEntryId === group.inventory.existingEntryId
+      )
+        group.inventory = withoutStockChoice(group.inventory);
+      else if (own.inventory.anotherCopy)
+        group.inventory = { ...group.inventory, anotherCopy: undefined };
+    }
     // Counting copies is the member's decision, not the unattended grouper's.
     if (origin === "coordinator" && group.inventory.anotherCopy)
       group.inventory = { ...group.inventory, anotherCopy: undefined };
@@ -1798,6 +1820,7 @@ async function recheckRegroupedPhotos(
       input.predecessors.some(
         (row, index) =>
           input.removedKeys.has(row.groupKey) &&
+          !input.extraViewKeys.has(row.groupKey) &&
           row.review?.stockIntent === "receive" &&
           row.inventory &&
           [...sources[index]!.images.keys()].every((id) => current.has(id)),
@@ -1847,6 +1870,26 @@ function assertSaveRevisions(
 }
 
 /**
+ * An extra-views answer covers only a merge this save performs, between the
+ * two groups exactly as the member reviewed them.
+ */
+function assertExtraViewMerges(
+  existingByKey: ReadonlyMap<string, ProposalRow>,
+  input: { groups: { groupKey: string }[]; removeGroupKeys?: string[] },
+  merges: readonly PhotoExtraViewMerge[],
+) {
+  const saved = new Set(input.groups.map((group) => group.groupKey));
+  const removed = new Set(input.removeGroupKeys);
+  for (const { from, into } of merges) {
+    if (!removed.has(from.groupKey) || !saved.has(into.groupKey))
+      throw new Error(
+        `Extra views of ${into.groupKey} must be merged from ${from.groupKey} in the same save`,
+      );
+    assertSaveRevisions(existingByKey, [], [from, into]);
+  }
+}
+
+/**
  * Create or replace `proposed` groups by groupKey and drop `removeGroupKeys`,
  * atomically, then re-check that every image sits in at most one live
  * proposed group. Serialized per run by locking the run row.
@@ -1862,6 +1905,8 @@ export async function proposePhotoGroups(
   actor?: ActorContext,
   /** The reviewer's last-seen revisions; omitted by agents, which are fenced separately. */
   expectedRevisions?: PhotoGroupRevisions,
+  /** Merges the reviewer explicitly answered as extra views of one item. */
+  extraViewMerges: readonly PhotoExtraViewMerge[] = [],
 ): Promise<ProposePhotoGroupsOutput> {
   const input = proposePhotoGroupsInput.parse(rawInput);
   const run = await loadRun(db, input.runId);
@@ -1940,6 +1985,7 @@ export async function proposePhotoGroups(
         ],
         expectedRevisions,
       );
+    assertExtraViewMerges(existingByKey, input, extraViewMerges);
     if (origin === "coordinator")
       checkMutableGroups(
         existingByKey,
@@ -2083,6 +2129,11 @@ export async function proposePhotoGroups(
         ),
         predecessors: predecessors.filter((row) => row.state === "proposed"),
         removedKeys: new Set(input.removeGroupKeys),
+        extraViewKeys: new Set(
+          extraViewMerges
+            .filter((merge) => merge.into.groupKey === group.groupKey)
+            .map((merge) => merge.from.groupKey),
+        ),
         linked,
         runImages,
         photos,
@@ -2262,19 +2313,11 @@ export async function chooseExistingProductForPhotoGroup(
   const sameProduct =
     group.product.kind === "existing" &&
     group.product.existing?.id === input.productId;
-  const inventory = group.inventory?.locationId
-    ? {
-        locationId: group.inventory.locationId,
-        ownershipMode: group.inventory.ownershipMode,
-        ownerPartyId: group.inventory.ownerPartyId,
-        quantity: group.inventory.quantity,
-        mode: sameProduct ? group.inventory.mode : ("create" as const),
-        existingEntryId: sameProduct
-          ? group.inventory.existingEntryId
-          : undefined,
-        anotherCopy: sameProduct ? group.inventory.anotherCopy : undefined,
-      }
+  const staged = group.inventory?.locationId
+    ? { ...group.inventory, locationId: group.inventory.locationId }
     : undefined;
+  const inventory =
+    staged && !sameProduct ? withoutStockChoice(staged) : staged;
   return proposePhotoGroups(
     db,
     servicesFor,

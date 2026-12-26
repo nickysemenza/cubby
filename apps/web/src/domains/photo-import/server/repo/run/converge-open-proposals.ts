@@ -670,6 +670,8 @@ export function withoutStockChoice<T extends PhotoGroupStoredInventory>(
   return inventory.existingEntryId || inventory.anotherCopy
     ? {
         ...inventory,
+        // A move's quantity is the old entry's whole count, not copies seen here.
+        quantity: inventory.mode === "move" ? 1 : inventory.quantity,
         mode: "create" as const,
         existingEntryId: undefined,
         anotherCopy: undefined,

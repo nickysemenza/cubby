@@ -1,8 +1,10 @@
 import type { ImageProcessingJobState } from "@cubby/schemas/image-processing";
 import type {
+  PhotoExtraViewMerge,
   PhotoGroupProposal,
   PhotoGroupProposalGroup,
   PhotoGroupRevisions,
+  PhotoRunDefaults,
   PhotoRunImage,
   PhotoRunLifecyclePhase,
   ReviewPhotoGroupsOutput,
@@ -30,6 +32,8 @@ export type ImagesById = ReadonlyMap<string, PhotoRunImage>;
 export type ProposalEdit = {
   groups: PhotoGroupProposalGroup[];
   removeGroupKeys: string[];
+  /** Set only when the member said the merged photos show the same item. */
+  extraViewMerges?: PhotoExtraViewMerge[];
 };
 
 export type MergeStockMode = "extra_views" | "additional_copies";
@@ -372,6 +376,17 @@ export function moveImage(
               create: { name: `${sourceProduct.create.name} (split)` },
             }
           : { kind: "create", create: { name: groupKey } },
+      // A label alone is not another item, so the run's default receipt must
+      // not count one.
+      ...(purpose === "label"
+        ? {
+            review: {
+              observedName: groupKey,
+              unresolvedReason: null,
+              stockIntent: "evidence" as const,
+            },
+          }
+        : {}),
     });
     return { groups, removeGroupKeys };
   }
@@ -409,49 +424,81 @@ export function setAsideImage(
   return { groups: [trimmed], removeGroupKeys: [] };
 }
 
+/** Both groups were matched to the same live Product, so its entries apply to both. */
+const sameExistingProduct = (a: PhotoGroupProposal, b: PhotoGroupProposal) =>
+  a.product.kind === "existing" &&
+  b.product.kind === "existing" &&
+  a.product.existing !== null &&
+  a.product.existing.id === b.product.existing?.id;
+
+/**
+ * Why two groups cannot merge under one stock answer, or null. A staged move
+ * relocates a whole counted entry, so its quantity is never copies to add.
+ */
+function mergeStockBlock(
+  from: PhotoGroupProposal,
+  into: PhotoGroupProposal,
+  stockMode: MergeStockMode,
+): string | null {
+  if (stockMode === "additional_copies")
+    return from.inventory?.mode === "move" || into.inventory?.mode === "move"
+      ? "One group has a staged move, which adds no copies. Apply or cancel the move first."
+      : null;
+  return from.inventory?.mode === "move" &&
+    !into.inventory &&
+    !sameExistingProduct(from, into)
+    ? "The staged move belongs to a different Product. Apply or cancel the move first."
+    : null;
+}
+
 /**
  * Fold every photo of `fromGroupKey` into `intoGroupKey`, dropping the emptied
  * group. Explicit `stockMode` distinguishes extra views of the same physical
- * item from additional copies so counts are never silently summed or dropped.
+ * item from additional copies so counts are never silently summed or dropped;
+ * it is required once either group stages stock.
  */
 export function mergeGroups(
   proposals: readonly PhotoGroupProposal[],
   fromGroupKey: string,
   intoGroupKey: string,
-  options: { stockMode?: MergeStockMode } = {},
+  options: { stockMode?: MergeStockMode | undefined } = {},
 ): ProposalEdit {
   const from = proposals.find((proposal) => proposal.groupKey === fromGroupKey);
   const into = proposals.find((proposal) => proposal.groupKey === intoGroupKey);
   if (!from || !into) throw new Error("Both groups must be on this page");
   const target = toGroupInput(into);
   const source = toGroupInput(from);
-  const stockMode = options.stockMode ?? "extra_views";
+  const { stockMode } = options;
+  if (!stockMode && (target.inventory || source.inventory))
+    throw new Error(
+      "Choose whether these photos are extra views or additional copies",
+    );
+  const block = stockMode && mergeStockBlock(from, into, stockMode);
+  if (block) throw new Error(block);
+  // Another copy is a decision about the kept group's Product and count, so
+  // only the target's own choice survives a merge.
   let inventory = target.inventory;
   let review = target.review;
-
-  if (stockMode === "additional_copies") {
-    if (target.inventory && source.inventory) {
-      inventory = {
-        ...target.inventory,
-        quantity: target.inventory.quantity + source.inventory.quantity,
-        ...(target.inventory.anotherCopy || source.inventory.anotherCopy
-          ? { anotherCopy: true }
-          : {}),
-      };
-    } else if (target.inventory) {
-      inventory = {
-        ...target.inventory,
-        quantity: target.inventory.quantity + 1,
-      };
-    } else if (source.inventory) {
-      inventory = { ...source.inventory };
-      review = {
-        observedName: review?.observedName ?? proposalDisplayName(into),
-        unresolvedReason: review?.unresolvedReason ?? null,
-        ...review,
-        stockIntent: "receive",
-      };
-    }
+  if (target.inventory && stockMode === "additional_copies") {
+    inventory = {
+      ...target.inventory,
+      quantity: target.inventory.quantity + (source.inventory?.quantity ?? 1),
+    };
+  } else if (!target.inventory && source.inventory) {
+    // Either answer keeps the only staged count rather than dropping it.
+    inventory = {
+      ...source.inventory,
+      anotherCopy: undefined,
+      ...(sameExistingProduct(from, into)
+        ? {}
+        : { mode: "create", existingEntryId: undefined }),
+    };
+    review = {
+      observedName: proposalDisplayName(into),
+      unresolvedReason: null,
+      ...review,
+      stockIntent: "receive",
+    };
   }
 
   return {
@@ -465,6 +512,16 @@ export function mergeGroups(
       },
     ],
     removeGroupKeys: [fromGroupKey],
+    ...(stockMode === "extra_views"
+      ? {
+          extraViewMerges: [
+            {
+              from: { groupKey: from.groupKey, updatedAt: from.updatedAt },
+              into: { groupKey: into.groupKey, updatedAt: into.updatedAt },
+            },
+          ],
+        }
+      : {}),
   };
 }
 
@@ -512,6 +569,8 @@ export type RegroupPreview = {
   summary: string;
   movedLabelText: string | null;
   needsMergeStockChoice: boolean;
+  /** Why an answer is unavailable for this merge. */
+  mergeBlocks: Record<MergeStockMode, string | null>;
   sides: RegroupSidePreview[];
 };
 
@@ -590,6 +649,44 @@ function stockSummary(proposal: PhotoGroupProposal): string {
   return `Add ${inv.quantity} at ${place}`;
 }
 
+/** The kept group's stock once `mergeGroups` applies this answer. */
+function mergedStockSummary(
+  from: PhotoGroupProposal,
+  into: PhotoGroupProposal,
+  stockMode: MergeStockMode,
+): string {
+  const place =
+    into.inventory?.locationName ??
+    into.inventory?.locationId ??
+    from.inventory?.locationName ??
+    from.inventory?.locationId;
+  if (!place) return stockSummary(into);
+  if (stockMode === "additional_copies") {
+    const quantity =
+      (into.inventory?.quantity ?? 0) +
+      (from.inventory?.quantity ?? (into.inventory ? 1 : 0));
+    return `Add ${quantity} (combined copies) at ${place}`;
+  }
+  if (into.inventory) return stockSummary(into);
+  return from.inventory?.mode === "move"
+    ? stockSummary(from)
+    : `Add ${from.inventory?.quantity} at ${place} (kept from the merged group)`;
+}
+
+/** What the server stages for a new group once it applies the run's defaults. */
+function newGroupStockSummary(
+  purpose: "item" | "label",
+  defaults: PhotoRunDefaults | null,
+): string {
+  if (purpose === "label" || defaults?.stockIntent !== "receive")
+    return "No stock change";
+  return defaults.locationId
+    ? "Add 1 at this run's default location"
+    : "Add to inventory once you choose a location";
+}
+
+const NO_MERGE_BLOCKS = { extra_views: null, additional_copies: null };
+
 function firstPhotoId(
   images: readonly { id: ImageId; purpose: "item" | "label" }[],
 ): ImageId | null {
@@ -610,6 +707,7 @@ export function buildRegroupPreview(
   imagesById: ImagesById,
   action: RegroupAction,
   mergeStockMode: MergeStockMode = "extra_views",
+  defaults: PhotoRunDefaults | null = null,
 ): RegroupPreview {
   if (action.kind === "merge") {
     const from = proposals.find((p) => p.groupKey === action.fromGroupKey);
@@ -620,28 +718,16 @@ export function buildRegroupPreview(
     const fromInv = from.inventory;
     const intoInv = into.inventory;
     const needsMergeStockChoice = Boolean(fromInv || intoInv);
-    const afterQty =
-      mergeStockMode === "additional_copies"
-        ? (intoInv?.quantity ?? 0) + (fromInv?.quantity ?? (intoInv ? 1 : 0))
-        : (intoInv?.quantity ?? 0);
-    const afterPlace =
-      intoInv?.locationName ??
-      intoInv?.locationId ??
-      fromInv?.locationName ??
-      fromInv?.locationId;
-    const destStockAfter = !afterPlace
-      ? stockSummary(into)
-      : mergeStockMode === "additional_copies"
-        ? `Add ${afterQty} (combined copies) at ${afterPlace}`
-        : intoInv
-          ? stockSummary(into)
-          : "No stock change";
     return {
       title: `Combine into ${proposalDisplayName(into)}?`,
       summary:
         "Review both drafts before combining. Confirming saves the updated draft for recheck and leaves approval separate.",
       movedLabelText: null,
       needsMergeStockChoice,
+      mergeBlocks: {
+        extra_views: mergeStockBlock(from, into, "extra_views"),
+        additional_copies: mergeStockBlock(from, into, "additional_copies"),
+      },
       sides: [
         {
           role: "source",
@@ -657,7 +743,9 @@ export function buildRegroupPreview(
           stockAfter:
             mergeStockMode === "additional_copies"
               ? "Count combined into destination"
-              : "Treated as extra views (count not added)",
+              : fromInv && !intoInv
+                ? "Count kept on the combined group"
+                : "Treated as extra views (count not added)",
           removedAfter: true,
         },
         {
@@ -671,7 +759,7 @@ export function buildRegroupPreview(
           matchBefore: matchSummary(into),
           matchAfter: `${matchSummary(into)} · rechecked after merge`,
           stockBefore: stockSummary(into),
-          stockAfter: destStockAfter,
+          stockAfter: mergedStockSummary(from, into, mergeStockMode),
         },
       ],
     };
@@ -740,6 +828,7 @@ export function buildRegroupPreview(
         "Facts and matches supported only by this photo will be rechecked before approval. The photo stays in Not in a group for manual attachment even after other items are approved.",
       movedLabelText,
       needsMergeStockChoice: false,
+      mergeBlocks: NO_MERGE_BLOCKS,
       sides: [
         sourceSide(),
         {
@@ -771,6 +860,7 @@ export function buildRegroupPreview(
         "Check both drafts before splitting. Unsupported facts and matches on the original group will be rechecked. Final approval stays separate.",
       movedLabelText,
       needsMergeStockChoice: false,
+      mergeBlocks: NO_MERGE_BLOCKS,
       sides: [
         sourceSide(),
         {
@@ -784,7 +874,7 @@ export function buildRegroupPreview(
           matchBefore: "None",
           matchAfter: "New Product draft · matches checked after save",
           stockBefore: "None",
-          stockAfter: "No stock change",
+          stockAfter: newGroupStockSummary(currentPurpose, defaults),
         },
       ],
     };
@@ -804,6 +894,7 @@ export function buildRegroupPreview(
       "Check both drafts before confirming. Facts, barcodes, and matches on both sides will be rechecked. Final approval stays separate.",
     movedLabelText,
     needsMergeStockChoice: false,
+    mergeBlocks: NO_MERGE_BLOCKS,
     sides: [
       sourceSide(),
       {
