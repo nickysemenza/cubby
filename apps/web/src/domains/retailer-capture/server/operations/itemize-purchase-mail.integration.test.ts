@@ -773,6 +773,46 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       });
     });
 
+    const SALE = pageText()
+      .replace("Qty: 2\n$12.00", "2 7.50 12.00\n20% off Purchase (3.00)")
+      .replace("Grand total", "Subtotal $20.00\nGrand total");
+    const [mug, tray] = claim.lines;
+    const discount = {
+      kind: "discount" as const,
+      label: "20% off Purchase",
+      amount: -3,
+    };
+    it.each([
+      ["beside the discounted amount", {}],
+      [
+        "when the second reader names the discount too",
+        { charges: [discount] },
+      ],
+    ])("books a receipt with a list price %s", async (_what, other) => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const mail = await receive(home, target, { text: SALE });
+      const order = {
+        ...claim,
+        subtotal: 20,
+        lines: [{ ...mug!, unitPrice: 7.5 }, tray!],
+      };
+      const reading = claimAsExtraction(order);
+      const { itemize } = await repairRun(home, target, {
+        // As a reader gives it, with the list price.
+        reading: {
+          ...reading,
+          lines: reading.lines.map((line, at) => ({
+            ...line,
+            unitPrice: order.lines[at]!.unitPrice,
+          })),
+          ...other,
+        },
+      });
+      applied(await itemize({ ...mail.cite, order }));
+      expect(await lines(target.id)).toMatchObject(ITEMS);
+    });
+
     it("takes a recorded invoice number the reader leaves out, and only that", async () => {
       const home = await household();
       const text = pageText().replace("Order #", "Invoice #");
