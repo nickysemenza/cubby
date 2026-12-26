@@ -59,8 +59,8 @@ export function TodaySection({
 
 /**
  * One hairline Today sheet. Section headings inside it (Coming up, Arriving,
- * What changed, Cubby handled, nutrition, Your views) read at 14px over a
- * soft hairline, so every sheet title sits one step under its section.
+ * Cubby handled, nutrition, Your views) read at 14px over a soft hairline, so
+ * every sheet title sits one step under its section.
  */
 export function HomeCard({ children }: { children: ReactNode }) {
   return (

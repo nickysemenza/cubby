@@ -11,7 +11,7 @@ import { CalendarConnectDialog } from "~/domains/calendar/ui/calendar-connect-di
 import { CalendarFilterBar } from "~/domains/calendar/ui/calendar-filter-bar";
 import { useCalendarMetadata } from "~/domains/calendar/ui/calendar-filter-specs";
 import { buildCalendarFilters } from "~/domains/calendar/ui/calendar-filters";
-import { DEFAULT_CALENDAR_PERIOD } from "~/domains/calendar/ui/calendar-period";
+import { defaultCalendarPeriod } from "~/domains/calendar/ui/calendar-period";
 import {
   formatCalendarRecord,
   parseCalendarRecord,
@@ -22,6 +22,7 @@ import {
 } from "~/domains/calendar/ui/unified-calendar";
 import { useCachedHouseholdMembers } from "~/entity/components/member-full-name";
 import { listChromePage } from "~/entity/routing/list-page";
+import { useIsMobile } from "~/lib/hooks/use-mobile";
 
 const route = getRouteApi("/_authenticated/calendar");
 
@@ -39,6 +40,8 @@ function CalendarBody() {
 
 function ReadyCalendarBody() {
   const queryClient = useQueryClient();
+  const isMobile = useIsMobile();
+  const defaultPeriod = defaultCalendarPeriod(isMobile);
   const search = route.useSearch();
   const navigate = route.useNavigate();
   const filterSearch = route.useSearch({
@@ -173,7 +176,7 @@ function ReadyCalendarBody() {
                 })
             : undefined
         }
-        period={search.period ?? DEFAULT_CALENDAR_PERIOD}
+        period={search.period}
         date={search.date}
         selection={selection}
         onSelectionChange={onSelectionChange}
@@ -237,7 +240,7 @@ function ReadyCalendarBody() {
           void navigate({
             search: (previous) => ({
               ...previous,
-              period: period === DEFAULT_CALENDAR_PERIOD ? undefined : period,
+              period: period === defaultPeriod ? undefined : period,
               date,
             }),
             replace: true,
@@ -268,7 +271,7 @@ function ReadyCalendarBody() {
           void navigate({
             search: (previous) => ({
               ...previous,
-              period: period === DEFAULT_CALENDAR_PERIOD ? undefined : period,
+              period: period === defaultPeriod ? undefined : period,
               day: period === "schedule" ? undefined : previous.day,
             }),
             replace: true,

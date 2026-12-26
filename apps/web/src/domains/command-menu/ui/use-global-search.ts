@@ -3,9 +3,13 @@ import type {
   SearchDiagnostics,
   SearchResultGroup,
 } from "@cubby/schemas/search";
-import { useDebouncedValue } from "@tanstack/react-pacer";
 import { useMemo } from "react";
 
+import {
+  searchRequest,
+  useSettledQuery,
+  withoutShownResults,
+} from "~/domains/search/ui/search-results";
 import { useMediaSearch } from "~/domains/search/ui/use-media-search";
 import {
   useSearchLaneTiming,
@@ -109,32 +113,34 @@ export function useGlobalSearch(
 ): UseGlobalSearchResult {
   const timeline = useSearchLaneTiming(searchQuery, entityKind, true);
 
-  const [query] = useDebouncedValue(searchQuery, {
-    wait: LEXICAL_DEBOUNCE_MS,
-  });
-  const [relatedQuery] = useDebouncedValue(searchQuery, {
-    wait: RELATED_FALLBACK_DEBOUNCE_MS,
-  });
-  const [mediaQuery] = useDebouncedValue(searchQuery, { wait: 450 });
+  const { settled: current, ready: shouldSearch } = useSettledQuery(
+    searchQuery,
+    LEXICAL_DEBOUNCE_MS,
+  );
+  const { settled: relatedSettled } = useSettledQuery(
+    searchQuery,
+    RELATED_FALLBACK_DEBOUNCE_MS,
+  );
+  const { debounced: mediaQuery, settled: mediaSettled } = useSettledQuery(
+    searchQuery,
+    450,
+  );
   const mediaScope = !entityKind || entityKind === "image";
   const trimmedSearch = searchQuery.trim();
-  const shouldSearch = query.trim().length > 0;
-  // Query options are constructed even while disabled, so their schema-derived
-  // input must remain valid before the user has typed anything.
-  const current = searchQuery === query;
-  const queryInput =
-    shouldSearch && current ? query : "inactive-command-search";
   const { query: lexical, metrics: lexicalMetrics } = useSearchLaneQuery(
     timeline,
     "lexical",
-    shouldSearch && current ? "active" : "idle",
+    shouldSearch ? "active" : "idle",
     {
-      ...search.grouped.queryOptions({
-        query: queryInput,
-        entityKinds: entityKind ? [entityKind] : undefined,
-        limit: COMMAND_SEARCH_RESULT_LIMIT,
-      }),
-      enabled: shouldSearch && current,
+      ...search.grouped.queryOptions(
+        searchRequest(
+          searchQuery,
+          shouldSearch,
+          entityKind,
+          COMMAND_SEARCH_RESULT_LIMIT,
+        ),
+      ),
+      enabled: shouldSearch,
       staleTime: 60_000,
     },
   );
@@ -147,7 +153,7 @@ export function useGlobalSearch(
     !entityKind && (currentLexical?.groups.length ?? 0) >= 4;
   const skipFallback = trimmedSearch.length < 3 || enoughMatches;
   const mediaExpected = mediaScope && !skipFallback;
-  const mediaDebouncing = mediaQuery !== searchQuery;
+  const mediaDebouncing = !mediaSettled;
   const media = useMediaSearch(
     mediaQuery,
     fallbackGate(
@@ -158,17 +164,15 @@ export function useGlobalSearch(
     5,
     timeline,
   );
-  const shouldSearchRelated = relatedQuery === searchQuery && !skipFallback;
+  const shouldSearchRelated = relatedSettled && !skipFallback;
   const { query: related, metrics: semanticMetrics } = useSearchLaneQuery(
     timeline,
     "semantic",
     fallbackGate(trimmedSearch, shouldSearchRelated, skipFallback),
     {
-      ...search.relatedGrouped.queryOptions({
-        query: shouldSearchRelated ? relatedQuery : "inactive-command-related",
-        entityKinds: entityKind ? [entityKind] : undefined,
-        limit: 6,
-      }),
+      ...search.relatedGrouped.queryOptions(
+        searchRequest(searchQuery, shouldSearchRelated, entityKind, 6),
+      ),
       enabled: shouldSearchRelated,
       staleTime: 60_000,
     },
@@ -191,12 +195,10 @@ export function useGlobalSearch(
 
   const relatedResults = useMemo(() => {
     if (!shouldSearchRelated || related.data?.status !== "ready") return [];
-    const primaryKeys = new Set((results ?? []).map((group) => group.key));
-    return related.data.groups.filter((group) => !primaryKeys.has(group.key));
+    return withoutShownResults(related.data.groups, results ?? []);
   }, [related.data, results, shouldSearchRelated]);
 
-  const isRelatedPendingDebounce =
-    !skipFallback && relatedQuery !== searchQuery;
+  const isRelatedPendingDebounce = !skipFallback && !relatedSettled;
   const isRelatedLoading =
     isRelatedPendingDebounce || (shouldSearchRelated && related.isFetching);
 

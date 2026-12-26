@@ -883,26 +883,6 @@
     background: var(--table-row-surface);
   }
 
-  /* Active nav underline */
-  .nav-link-animated {
-    @apply relative;
-  }
-  .nav-link-animated::after {
-    content: "";
-    @apply absolute right-1 -bottom-0.5 left-1 h-px;
-    background: var(--primary);
-    transform: scaleX(0);
-    transition: transform var(--brand-motion-fast) var(--brand-ease-cozy);
-  }
-  .nav-link-animated[data-status="active"]::after {
-    transform: scaleX(1);
-  }
-  @media (hover: hover) and (pointer: fine) {
-    .nav-link-animated:hover::after {
-      transform: scaleX(1);
-    }
-  }
-
   .thumbnail-ring::after {
     content: "";
     box-shadow: inset 0 0 0 1px var(--thumbnail-ring-color);

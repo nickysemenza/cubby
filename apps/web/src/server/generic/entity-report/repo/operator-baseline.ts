@@ -36,7 +36,10 @@ import { roundTo } from "~/lib/round-to";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { needsYouQuestionStatus } from "~/server/db/tables/needs-you";
+import {
+  needsYouQuestion,
+  openQuestionForMember,
+} from "~/server/db/tables/needs-you";
 import { readRecordOriginHops } from "~/server/entity-kernel/plugins";
 import { automaticAuditRowSql } from "~/server/generic/audit-log/repo/audit-log";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
@@ -562,13 +565,13 @@ export async function buildOperatorBaseline(
     operatorRows(
       db,
       needRow,
-      sql`SELECT q.id::text AS id, q.kind, q.prompt,
-          CASE WHEN q."primaryEntityId" = ${id}::uuid THEN q."secondaryEntity" ELSE q."primaryEntity" END AS "otherEntity",
-          CASE WHEN q."primaryEntityId" = ${id}::uuid THEN q."secondaryShortcode" ELSE q."primaryShortcode" END AS "otherCode",
-          ${isoText(sql`q."createdAt"`)} AS at
-        FROM "NeedsYouQuestion" q
-        WHERE q.status = ${needsYouQuestionStatus.enum.open} AND NOT coalesce(q.metadata ? 'repairAsks', false) AND (q."primaryEntityId" = ${id}::uuid OR q."secondaryEntityId" = ${id}::uuid)
-        ORDER BY q."createdAt" DESC LIMIT 10`,
+      sql`SELECT id::text AS id, kind, prompt,
+          CASE WHEN "primaryEntityId" = ${id}::uuid THEN "secondaryEntity" ELSE "primaryEntity" END AS "otherEntity",
+          CASE WHEN "primaryEntityId" = ${id}::uuid THEN "secondaryShortcode" ELSE "primaryShortcode" END AS "otherCode",
+          ${isoText(sql`"createdAt"`)} AS at
+        FROM ${needsYouQuestion}
+        WHERE ${openQuestionForMember(viewer)} AND ("primaryEntityId" = ${id}::uuid OR "secondaryEntityId" = ${id}::uuid)
+        ORDER BY "createdAt" DESC LIMIT 10`,
     ),
     operatorRows(
       db,

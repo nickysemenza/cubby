@@ -502,7 +502,7 @@ package struct DailyNutritionView: View {
                     selection = selection == nil ? [] : nil
                 }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
-                Button("Repeat day or meal…", systemImage: CubbyIcon.copy.systemName) {
+                Button("Repeat meal, day or week…", systemImage: CubbyIcon.copy.systemName) {
                     activeSheet = .repeatSheet(focusedMeal: nil)
                 }
                 Button("Today", systemImage: CubbyIcon.calendar.systemName) {

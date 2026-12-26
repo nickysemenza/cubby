@@ -262,7 +262,7 @@ export function ParcelConnection() {
         : undefined,
     },
   ];
-  const gated = delay > 0 || data.capReachedAt !== null;
+  const canClearCapPause = data.capReachedAt !== null && delay === 0;
 
   return (
     <Stack gap="sm">
@@ -302,18 +302,27 @@ export function ParcelConnection() {
       <SourceSyncStrip
         status={stripStatus}
         facts={facts}
-        sourcesLinkLabel="Parcel sync log"
-        sourcesView="history"
+        sourcesLinkLabel="Parcel source & sync detail"
+        sourcesSource="parcel"
         actions={
           <>
             <Button
               size="sm"
-              disabled={sync.isPending}
+              disabled={sync.isPending || delay > 0}
               onClick={() => sync.mutate({})}
             >
               Sync now
             </Button>
-            {gated ? (
+            {delay > 0 ? (
+              <StatusText>
+                Rate limit enforced — next eligible retry at{" "}
+                <span className="font-mono tabular-nums">
+                  {formatInstant(new Date(retryAtMs).toISOString(), "clock")} (
+                  {formatCountdown(retryAtMs, now)})
+                </span>
+                .
+              </StatusText>
+            ) : canClearCapPause ? (
               <Button
                 size="sm"
                 variant="outline"

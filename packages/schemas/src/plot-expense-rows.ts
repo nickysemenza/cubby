@@ -7,7 +7,7 @@ import {
 } from "./identifiers";
 import { contributionRole } from "./ledger-party-fields";
 import { MAX_PAGE_SIZE, sortDirection } from "./pagination";
-import { plotGranularitySchema } from "./plot-primitives";
+import { plotDateSchema, plotGranularitySchema } from "./plot-primitives";
 
 const expensePlotMetricIdSchema = z.enum([
   "expense.spending_net",
@@ -28,23 +28,6 @@ const expensePlotDimensionSchema = z.enum([
   "funder",
 ]);
 export type ExpensePlotDimension = z.infer<typeof expensePlotDimensionSchema>;
-
-function isValidCalendarDate(value: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const [y, m, d] = value.split("-").map(Number);
-  if (!y || !m || !d || m < 1 || m > 12 || d < 1 || d > 31) return false;
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  return (
-    dt.getUTCFullYear() === y &&
-    dt.getUTCMonth() === m - 1 &&
-    dt.getUTCDate() === d
-  );
-}
-
-const plainDateSchema = z
-  .string()
-  .regex(/^\d{4}-\d{2}-\d{2}$/, "Expected YYYY-MM-DD date")
-  .refine(isValidCalendarDate, "Expected a valid calendar date");
 
 export const plotExpenseRowsFiltersSchema = z
   .object({
@@ -92,8 +75,8 @@ export type PlotExpenseRowsSortBy = z.infer<typeof plotExpenseRowsSortBySchema>;
 export const plotExpenseRowsInputSchema = z
   .object({
     metric: expensePlotMetricIdSchema,
-    dateFrom: plainDateSchema,
-    dateTo: plainDateSchema,
+    dateFrom: plotDateSchema,
+    dateTo: plotDateSchema,
     /** Optional bucket key (`YYYY-MM` for month, `YYYY-MM-DD` for day/week) to narrow the drill to one clicked bucket. */
     bucketKey: z.string().min(1).optional(),
     granularity: plotGranularitySchema.optional(),
@@ -150,7 +133,7 @@ const plotExpenseContributionRowSchema = z.object({
   expenseId: z.string(),
   expenseShortcode: z.string(),
   expenseName: z.string(),
-  date: plainDateSchema.nullable(),
+  date: plotDateSchema.nullable(),
   future: z.boolean(),
   lineKind: z.string(),
   basis: z.string().nullable(),
@@ -193,8 +176,8 @@ const plotExpenseRowsSummarySchema = z.object({
 export const plotExpenseRowsOutputSchema = z.object({
   mode: plotExpenseRowsModeSchema,
   metric: expensePlotMetricIdSchema,
-  dateFrom: plainDateSchema,
-  dateTo: plainDateSchema,
+  dateFrom: plotDateSchema,
+  dateTo: plotDateSchema,
   page: z.number().int().min(1),
   pageSize: z.number().int().min(1),
   totalRows: z.number().int().nonnegative(),

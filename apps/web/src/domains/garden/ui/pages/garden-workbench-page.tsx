@@ -19,32 +19,28 @@ export function GardenWorkbenchPage() {
       bodyGutter="standard"
     >
       <GardenWorkbench
-        mode={search.mode ?? "timing"}
+        mode={search.mode ?? "plan"}
         year={year}
         crop={search.crop}
         location={search.location}
         onModeChange={(mode) =>
           void navigate({
             search: (previous) => ({ ...previous, mode }),
-            replace: true,
           })
         }
         onYearChange={(nextYear) =>
           void navigate({
             search: (previous) => ({ ...previous, year: nextYear }),
-            replace: true,
           })
         }
         onCropChange={(crop) =>
           void navigate({
             search: (previous) => ({ ...previous, crop }),
-            replace: true,
           })
         }
         onLocationChange={(location) =>
           void navigate({
             search: (previous) => ({ ...previous, location }),
-            replace: true,
           })
         }
       />

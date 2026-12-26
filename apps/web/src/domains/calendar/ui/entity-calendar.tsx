@@ -6,7 +6,7 @@ import { calendarSourceEntity } from "@cubby/schemas/calendar";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 
-import { useCopyLastWeek } from "~/domains/meal/ui/copy-meals";
+import { useRepeatMeals } from "~/domains/meal/ui/copy-meals";
 import type { ListSlotProps } from "~/entity/entity-list/list-slot-types";
 import {
   buildFiltersFromManifest,
@@ -17,10 +17,11 @@ import {
 import { useDeferredReferenceFilterOptions } from "~/entity/hooks/use-deferred-reference-filter-options";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import { ManifestFilterBar } from "~/entity/table/manifest-filter-bar";
+import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { CopyIcon } from "~/ui/icons/copy.gen";
 
 import { calendarEntityFilterSpecs } from "./calendar-filter-specs";
-import { DEFAULT_CALENDAR_PERIOD } from "./calendar-period";
+import { defaultCalendarPeriod } from "./calendar-period";
 import { calendarPeriodParam, calendarDateParam } from "./calendar-search";
 import { UnifiedCalendar } from "./unified-calendar";
 
@@ -42,8 +43,9 @@ export function entityCalendar(kind: EntityCalendarItemKind) {
       queryClient,
       calendarSourceEntity(source),
     ).summary.list;
-    const period =
-      calendarPeriodParam.parse(search.period) ?? DEFAULT_CALENDAR_PERIOD;
+    const isMobile = useIsMobile();
+    const defaultPeriod = defaultCalendarPeriod(isMobile);
+    const period = calendarPeriodParam.parse(search.period) ?? defaultPeriod;
     const filterOptions = useDeferredReferenceFilterOptions(
       calendarSourceEntity(source),
     );
@@ -68,7 +70,7 @@ export function entityCalendar(kind: EntityCalendarItemKind) {
       (patch: Record<string, string | undefined>) => navigate(patch, REPLACE),
       [navigate],
     );
-    const copyLastWeek = useCopyLastWeek();
+    const { pending: repeating, repeatLastWeek } = useRepeatMeals();
     return (
       <UnifiedCalendar
         period={period}
@@ -88,18 +90,18 @@ export function entityCalendar(kind: EntityCalendarItemKind) {
           kind === "meal" && period === "week"
             ? (range) => [
                 {
-                  key: "copy-last-week",
-                  label: "Copy last week's meals",
+                  key: "repeat-last-week",
+                  label: "Repeat last week's meals",
                   icon: CopyIcon,
-                  disabled: copyLastWeek.pending,
-                  onSelect: () => copyLastWeek.copy(range.startDate),
+                  disabled: repeating,
+                  onSelect: () => repeatLastWeek(range.startDate),
                 },
               ]
             : undefined
         }
         onPeriodChange={(next) =>
           navigate(
-            { period: next === DEFAULT_CALENDAR_PERIOD ? undefined : next },
+            { period: next === defaultPeriod ? undefined : next },
             REPLACE,
           )
         }

@@ -1,5 +1,6 @@
 import type {
   NeedsYouActionWire,
+  NeedsYouDomain,
   NeedsYouQuestionWire,
 } from "@cubby/schemas/needs-you";
 import { countLabel } from "@cubby/schemas/values/pluralize";
@@ -46,12 +47,14 @@ import { Panel } from "~/ui/surfaces/panel";
  */
 export function NeedsYouCard({
   item,
+  domain: scopeDomain,
   primary = false,
   pending = false,
   showClusterReview = true,
   onAnswer,
 }: {
   item: NeedsYouQuestionWire;
+  domain?: NeedsYouDomain;
   primary?: boolean;
   pending?: boolean;
   showClusterReview?: boolean;
@@ -154,7 +157,15 @@ export function NeedsYouCard({
               variant={shown.length ? "ghost" : "outline"}
               className="rounded-full px-3"
               nativeButton={false}
-              render={<Link to="/work" search={{ cluster: item.clusterKey }} />}
+              render={
+                <Link
+                  to="/work"
+                  search={{
+                    cluster: item.clusterKey,
+                    ...(scopeDomain ? { domain: scopeDomain } : {}),
+                  }}
+                />
+              }
             >
               {item.clusterCount > 1
                 ? `Review ${formatCount(item.clusterCount)}`

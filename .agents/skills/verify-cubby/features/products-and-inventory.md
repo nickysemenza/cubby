@@ -10,7 +10,7 @@ Products act as Cubby's shared catalog for groceries, clothing, tools, and seed 
 
 ## How to get to it (user POV)
 
-- Choose `Products`, `Inventory`, or `Locations` in the `Inventory` sidebar section (`/products`, `/inventory`, `/locations`).
+- Choose `Inventory` in the sidebar shortcuts (`/inventory`), or `Records`, then `Products` or `Locations` under `Inventory` (`/products`, `/locations`).
 - Open a product or location shortcode directly (`/products/PRD-...`, `/locations/LOC-...`, or `/$shortcode`).
 - Open the same product or location in the Cubby iOS or macOS app through Search or the Inventory tab.
 

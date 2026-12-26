@@ -68,6 +68,8 @@ package enum CalendarDayMark: Hashable {
     case spend(planned: Bool)
     /// Open tasks fall due.
     case tasks
+    /// A garden planting milestone or planned transplant.
+    case garden
     /// A package is due or arrived.
     case delivery
     case event(String?)
@@ -80,6 +82,7 @@ package enum CalendarDayMark: Hashable {
         case .dinnerOpen: "Dinner open"
         case .spend(let planned): planned ? "Planned spending" : "Spending"
         case .tasks: "Tasks due"
+        case .garden: "Garden"
         case .delivery: "Delivery"
         case .event: "Events"
         case .late: "Overdue items"
@@ -110,6 +113,7 @@ struct CalendarMarks: View {
                         Capsule().fill(CalendarStyle.color(.purchase)).frame(width: 10, height: 4)
                     }
                 case .tasks: dot(CalendarStyle.color(.task))
+                case .garden: dot(CalendarStyle.color(.planting))
                 case .delivery: dot(CalendarStyle.color(.shipment))
                 case .event(let hex):
                     dot(hex.flatMap { Color(calendarHex: $0) } ?? CalendarStyle.color(.event))
@@ -151,6 +155,7 @@ extension CalendarWindow {
         if entries.contains(where: { $0.kind == .task && !$0.isDone && $0.lateDays(today: today) == nil }) {
             marks.append(.tasks)
         }
+        if entries.contains(where: { $0.kind == .planting }) { marks.append(.garden) }
         if entries.contains(where: { $0.kind == .shipment }) { marks.append(.delivery) }
         if let event = self.entries(on: day, where: model.isVisible).first(where: { $0.kind == .event }) {
             marks.append(.event(event.eventCalendars.first?.hexColor))
@@ -723,14 +728,10 @@ struct CalendarMonthDots: View {
         }
 
         private func open(_ day: EpochDay?) {
-            // A phone opens on the week it saw; an iPad keeps its wider default.
+            // A phone opens Plan on the week it saw; an iPad keeps its wider default.
             let request = CalendarRequest(
                 period: sizeClass == .compact ? .week : nil, date: day.map(CalendarDays.plainDate))
-            if sizeClass == .compact {
-                appModel.navigator.push(.calendar(request))
-            } else {
-                appModel.navigator.openCalendar(request)
-            }
+            appModel.navigator.openCalendar(request)
         }
     }
 #endif

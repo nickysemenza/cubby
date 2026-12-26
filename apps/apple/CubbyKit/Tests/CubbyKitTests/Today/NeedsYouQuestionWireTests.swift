@@ -60,6 +60,7 @@ struct NeedsYouQuestionWireTests {
                {"entity":"sourceTransactionRecord","id":"STR-0003"}],
              "actions":[
                {"id":"merge","kind":"merge_same","label":"Same record","standing":false},
+               {"id":"upload","kind":"upload_evidence","label":"Upload receipt","standing":false},
                {"id":"keep","kind":"keep_distinct","label":"Keep apart","standing":false},
                {"id":"dismiss","kind":"dismiss","label":"Dismiss","standing":false}]}
             """)
@@ -67,8 +68,28 @@ struct NeedsYouQuestionWireTests {
         #expect(question.secondaryRef?.id == "STR-0002")
         #expect(question.candidateRefs.map(\.id) == ["STR-0002", "STR-0003"])
         #expect(question.aiSuggestion == nil)
-        #expect(question.actions.count == 3)
+        #expect(question.actions.count == 4)
         #expect(question.clusterActions.map(\.id) == ["keep", "dismiss"])
+    }
+
+    @Test func repairQuestionTakesNoGroupAnswer() throws {
+        func question(parts: String) throws -> NeedsYouQuestionWire {
+            try Self.decode(
+                """
+                {"kind":"triage_decision","id":"NYQ-0011","prompt":"Which order?",\(Self.common(urgency: "missing_fact")),
+                 "secondaryRef":null,\(parts)
+                 "actions":[
+                   {"id":"one","kind":"repair_choice","label":"This one","standing":false},
+                   {"id":"dismiss","kind":"dismiss","label":"Dismiss","standing":false}]}
+                """)
+        }
+        let repair = try question(
+            parts:
+                #""parts":[{"title":"Order","reason":"Two match","choices":[{"id":"one","label":"This one"}]}],"#
+        )
+        #expect(repair.actions.map(\.kind) == [.repairChoice, .dismiss])
+        #expect(repair.clusterActions.isEmpty)
+        #expect(try question(parts: "").clusterActions.map(\.id) == ["dismiss"])
     }
 
     @Test func duplicateWithoutCandidateListFallsBackToSecondary() throws {
@@ -102,6 +123,25 @@ struct NeedsYouQuestionWireTests {
         #expect(
             question.label(for: keep) { _ in "Corner Cafe" } == "Different from Corner Cafe · PUR-0003")
         #expect(question.clusterLabel(for: keep) == "Different from the compared purchase")
+    }
+
+    @Test func aSelectionStandsUntilTheQuestionOrItsAnswersChange() throws {
+        func question(prompt: String = "What kind is this?", count: Int = 3, action: String = "transfer")
+            throws -> NeedsYouQuestionWire
+        {
+            try Self.decode(
+                """
+                {"kind":"triage_decision","id":"NYQ-0010","prompt":"\(prompt)",
+                 "clusterKey":"cluster-a","clusterCount":\(count),"urgency":"missing_fact",
+                 "createdAt":"2027-01-15T08:00:00.000Z","secondaryRef":null,
+                 "primaryRef":{"entity":"sourceTransactionRecord","id":"STR-0001"},
+                 "actions":[{"id":"\(action)","kind":"classify_kind","label":"Transfer","standing":false}]}
+                """)
+        }
+        let original = try question()
+        #expect(try question(count: 2).asksTheSame(as: original))
+        #expect(try !question(prompt: "Is this a refund?").asksTheSame(as: original))
+        #expect(try !question(action: "refund").asksTheSame(as: original))
     }
 
     @Test func unknownKindReadsAsEmpty() throws {

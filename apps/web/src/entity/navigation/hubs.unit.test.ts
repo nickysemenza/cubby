@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { HUBS, hubForPath, hubTabForPath, owningHubTab } from "./hubs";
-import { findActiveTo, settingsNavItem } from "./nav-items";
+import { HUBS, hubTabForPath } from "./hubs";
 
-describe("Settings, Finance, and Categories hubs", () => {
+const tabsOf = (id: string) =>
+  HUBS.find((hub) => hub.id === id)?.tabs.map((tab) => tab.name);
+
+describe("hub tab rows", () => {
   it("exposes the seven distinct settings destinations", () => {
     const hub = HUBS.find((entry) => entry.id === "settings");
     expect(hub?.tabs.map((tab) => tab.to)).toEqual([
@@ -15,47 +17,60 @@ describe("Settings, Finance, and Categories hubs", () => {
       "/settings/household",
       "/settings/maintenance",
     ]);
-    for (const tab of hub?.tabs ?? []) {
+    for (const tab of hub?.tabs ?? [])
       expect(hubTabForPath(String(tab.to))?.tab).toBe(tab);
-      expect(findActiveTo(String(tab.to))).toBe(settingsNavItem.to);
-    }
   });
-  it("owns canonical transaction import pages under Finance", () => {
-    expect(hubTabForPath("/transaction-imports")?.hub.id).toBe("finance");
-    expect(hubForPath("/transaction-imports/TIM-1234")?.id).toBe("finance");
-    expect(owningHubTab("/transaction-imports/TIM-1234")?.to).toBe(
-      "/transaction-imports",
-    );
-    expect(findActiveTo("/transaction-imports/TIM-1234")).toBe(
-      "/finance/expenses",
-    );
-    expect(hubForPath("/transaction-imports-other")).toBeUndefined();
-  });
-  it("unifies item and spending categories under the Categories hub", () => {
-    const hub = HUBS.find((entry) => entry.id === "categories");
-    expect(hub?.tabs.map((tab) => tab.to)).toEqual([
-      "/categories",
-      "/categories/catalog",
-      "/categories/matrix",
-      "/categories/suggested",
-      "/product-categories",
-      "/spending-categories",
+
+  it("gives Work, Plan and Explore every page they own", () => {
+    expect(tabsOf("work")).toEqual([
+      "Needs you",
+      "Changes",
+      "Standing rules",
+      "Suggested categories",
+      "Transaction imports",
+      "Finance triage",
+      "Sources",
     ]);
-    expect(hubTabForPath("/categories")?.hub.id).toBe("categories");
-    expect(hubTabForPath("/categories/catalog")?.hub.id).toBe("categories");
-    expect(hubTabForPath("/categories/matrix")?.hub.id).toBe("categories");
-    expect(hubTabForPath("/product-categories")?.hub.id).toBe("categories");
-    expect(hubTabForPath("/spending-categories")?.hub.id).toBe("categories");
-    expect(findActiveTo("/product-categories/CAT-4K7M")).toBe("/categories");
-    expect(findActiveTo("/spending-categories/SPC-4K7M")).toBe("/categories");
-  });
-  it("exposes the Matrix tab under the Projects hub", () => {
-    const hub = HUBS.find((entry) => entry.id === "projects");
-    expect(hub?.tabs.map((tab) => tab.to)).toEqual([
-      "/projects",
-      "/projects/matrix",
-      "/projects/graph",
+    expect(tabsOf("plan")).toEqual([
+      "Calendar",
+      "Meals",
+      "What can I make?",
+      "Shopping list",
+      "Outings",
+      "Garden year",
+      "Projects",
+      "Tasks",
+      "Maintenance",
     ]);
-    expect(hubTabForPath("/projects/matrix")?.hub.id).toBe("projects");
+    expect(tabsOf("explore")).toEqual([
+      "Explore",
+      "Rankings",
+      "Shipment insights",
+      "Spending",
+      "Cash flow",
+      "Contributions",
+      "Points",
+    ]);
+  });
+
+  it("shows a list's own tabs over the root that links to it", () => {
+    expect(hubTabForPath("/projects")?.hub.id).toBe("projects");
+    expect(hubTabForPath("/meals/shopping-list")?.hub.id).toBe("meals");
+    expect(hubTabForPath("/shipments/insights")?.hub.id).toBe("shipments");
+    expect(hubTabForPath("/tasks")?.hub.id).toBe("plan");
+    expect(hubTabForPath("/categories/suggested")?.hub.id).toBe("work");
+    expect(hubTabForPath("/system/sources/")?.hub.id).toBe("work");
+  });
+
+  it("tells Tasks from Maintenance by search and ignores record pages", () => {
+    expect(hubTabForPath("/tasks", { status: "todo" })?.tab.name).toBe("Tasks");
+    expect(
+      hubTabForPath("/tasks", {
+        maintenanceProjectSearch: "maintenance",
+        view: "maintenance",
+        maintenanceYear: "2026",
+      })?.tab.name,
+    ).toBe("Maintenance");
+    expect(hubTabForPath("/projects/PRJ-4K7M")).toBeUndefined();
   });
 });

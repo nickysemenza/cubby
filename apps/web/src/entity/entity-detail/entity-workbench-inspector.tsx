@@ -10,6 +10,11 @@ import {
 } from "~/entity/actions/entity-actions";
 import { AuditLogList } from "~/entity/audit-log/audit-log-list";
 import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
+import {
+  DockedEditorHostProvider,
+  useCreateDockedEditorHost,
+  useDockedEditorHost,
+} from "~/entity/editing/docked-editor-guard";
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
 import {
   detailEntities,
@@ -55,7 +60,14 @@ export function EntityWorkbenchInspector({
   seedName,
 }: EntityWorkbenchInspectorProps) {
   useEffect(() => setInspectedRecord(entity, id), [entity, id]);
-  return (
+  const outerHost = useDockedEditorHost();
+  const { host: localHost, guardAction } = useCreateDockedEditorHost();
+  const guardedClose = useCallback(() => {
+    if (!onClose) return;
+    if (outerHost) onClose();
+    else guardAction(onClose);
+  }, [guardAction, onClose, outerHost]);
+  const content = (
     <QuerySection
       title="record inspector"
       resetKey={`${entity}:${id}`}
@@ -65,11 +77,17 @@ export function EntityWorkbenchInspector({
         key={`${entity}:${id}`}
         entity={entity}
         id={id}
-        onClose={onClose}
+        onClose={onClose ? guardedClose : undefined}
         overviewSupplement={overviewSupplement}
         seedName={seedName}
       />
     </QuerySection>
+  );
+  if (outerHost) return content;
+  return (
+    <DockedEditorHostProvider value={localHost}>
+      {content}
+    </DockedEditorHostProvider>
   );
 }
 

@@ -24,7 +24,6 @@ import { addDays } from "date-fns";
 import type { ComponentProps } from "react";
 import {
   type ReactNode,
-  Suspense,
   useCallback,
   useLayoutEffect,
   useMemo,
@@ -47,10 +46,8 @@ import {
   mealCaptureRequest,
   projectCaptureRequest,
 } from "~/entity/editing/editor-requests";
-import type {
-  EntityEditDialog as EntityEditDialogComponent,
-  EntityEditDialogRequest,
-} from "~/entity/editing/entity-edit-dialog";
+import type { EntityEditDialogRequest } from "~/entity/editing/entity-edit-dialog";
+import { RequestedEntityDialog } from "~/entity/editing/requested-entity-dialog";
 import { useEntityCommands } from "~/entity/editing/use-entity-commands";
 import {
   EntityDisplayImagesProvider,
@@ -76,7 +73,6 @@ import type { Icon } from "~/ui/icon";
 import { ChevronLeftIcon } from "~/ui/icons/chevron-left.gen";
 import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { HideIcon } from "~/ui/icons/hide.gen";
-import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import {
@@ -150,6 +146,7 @@ import {
   getCalendarPeriodRange,
   householdCalendarDate,
   isLongCalendarPeriod,
+  resolveCalendarPeriod,
   shiftCalendarPeriod,
   type CalendarViewPeriod,
   scheduleMonths,
@@ -218,19 +215,6 @@ const PERIOD_NOUNS = {
   schedule: "month",
 } satisfies Record<CalendarViewPeriod, string>;
 
-const LazyEntityEditDialog = browserOnlyLazy<
-  ComponentProps<typeof EntityEditDialogComponent>
->(
-  import.meta.env.SSR
-    ? null
-    : () =>
-        import("~/entity/editing/entity-edit-dialog").then(
-          ({ EntityEditDialog }) => ({
-            default: EntityEditDialog,
-          }),
-        ),
-);
-
 /** The day and record open in the inspector. */
 export interface CalendarSelection {
   day?: string;
@@ -253,7 +237,7 @@ type ScheduleControls = Pick<
 interface UnifiedCalendarProps {
   schedule?: ScheduleControls;
   onShowEveryone?: () => void;
-  period: CalendarViewPeriod;
+  period?: CalendarViewPeriod;
   date?: string;
   /**
    * The inspector's day and record, when the host keeps them (the page keeps
@@ -609,10 +593,7 @@ export function UnifiedCalendar({
   menuItems,
 }: UnifiedCalendarProps) {
   const isMobile = useIsMobile();
-  const period =
-    isMobile && isLongCalendarPeriod(requestedPeriod)
-      ? "4-weeks"
-      : requestedPeriod;
+  const period = resolveCalendarPeriod(requestedPeriod, isMobile);
   const surface = calendarSurface(period, isMobile);
   const today = householdLocalDate();
   useHouseholdToday(today);
@@ -702,9 +683,6 @@ export function UnifiedCalendar({
 
   const [createRequest, setCreateRequest] =
     useState<EntityEditDialogRequest | null>(null);
-  const onCreateOpenChange = useCallback((open: boolean) => {
-    if (!open) setCreateRequest(null);
-  }, []);
   const createOnDay = useCallback(
     (kind: CalendarCreatableKind) =>
       setCreateRequest(calendarItemCreateRequest(kind, selection.day)),
@@ -952,15 +930,10 @@ export function UnifiedCalendar({
         </FloatingInspectorLayout>
       </Stack>
 
-      {createRequest ? (
-        <Suspense fallback={null}>
-          <LazyEntityEditDialog
-            open
-            onOpenChange={onCreateOpenChange}
-            request={createRequest}
-          />
-        </Suspense>
-      ) : null}
+      <RequestedEntityDialog
+        request={createRequest}
+        setRequest={setCreateRequest}
+      />
     </div>
   );
 }

@@ -285,6 +285,29 @@ describe("A · Impact Ledger operator UI", () => {
         await screen.findByRole("link", { name: "Authorize agent" })
       ).getAttribute("href"),
     ).toBe("/api/import/agent/oauth/start");
+
+    // Active provider rate limit shows next eligible retry, enforces the limit, and links to Sources.
+    rerender(
+      <StuckWork
+        now={NOW_MS}
+        focus="pass:provider:openai:provider_blocked"
+        onFocusChange={() => {}}
+      />,
+    );
+    expect(
+      await screen.findByRole("link", { name: "Open AI providers in Sources" }),
+    ).toHaveAttribute(
+      "href",
+      "/system/sources?source=ai&focus=pass%3Aprovider%3Aopenai%3Aprovider_blocked",
+    );
+    expect(
+      screen.getAllByText(/Next eligible retry/i).length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(
+      screen.queryByRole("button", {
+        name: /Clear block|Clear expired block/i,
+      }),
+    ).toBeNull();
   });
 
   it("moves keyboard focus into the inspector on open, restores it to the triggering row after navigating inside, and handles invalid focus safely", async () => {

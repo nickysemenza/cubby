@@ -44,7 +44,9 @@ struct ActivityView: View {
                     .accessibilityIdentifier("activity.householdWork")
                     .accessibilityHint("Opens the household work queue")
                 }
-                if let needsYou, needsYou.showsAlertsOrStatus || needsYou.hasMissingFacts {
+                if let needsYou,
+                    needsYou.showsAlertsOrStatus || needsYou.hasMissingFacts || needsYou.domain != nil
+                {
                     needsYouSection(needsYou)
                 }
                 if isQuietRunList(attention), isQuietRunList(inProgress) {
@@ -78,6 +80,9 @@ struct ActivityView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("activity.standingRules")
+                    ForEach(Self.manifestDestinations) { destination in
+                        manifestDestinationRow(destination)
+                    }
                 }
             }
             // Rows are sheets on the Sunroom canvas, as on Today and record detail.
@@ -91,7 +96,8 @@ struct ActivityView: View {
         }
         .sheet(isPresented: $showingHouseholdWork, onDismiss: { Task { await load() } }) {
             NavigationStack {
-                HostedWorkspaceView(surface: .work(cluster: nil), title: "Household work")
+                HostedWorkspaceView(
+                    surface: .work(cluster: nil, domain: needsYou?.domain), title: "Household work")
             }
         }
         .refreshControl { await load() }
@@ -104,7 +110,7 @@ struct ActivityView: View {
             inProgress = nil
             attention = nil
         }
-        .onChange(of: needsYou?.badgeCount) { _, count in
+        .onChange(of: needsYou?.householdBadgeCount) { _, count in
             if let count { appModel.needsYouCount = count }
         }
         .task(id: activePollInterval) {
@@ -149,7 +155,20 @@ struct ActivityView: View {
     /// Priority groups lead with the warning badge. Optional groups follow in the same queue.
     private func needsYouSection(_ needsYou: TodayNeedsYouModel) -> some View {
         Section {
+            ChoiceStrip(
+                "Questions",
+                selection: Binding(
+                    get: { needsYou.domain },
+                    set: { domain in Task { await needsYou.show(domain) } }),
+                options: [(nil, "All"), (.finance, "Finance")]
+            )
+            .accessibilityIdentifier("activity.needsYou.domain")
             TodayNeedsYouRows(model: needsYou, expanded: true)
+            if needsYou.domain == .finance, needsYou.digest != nil, needsYou.groups.isEmpty {
+                Text("No finance questions.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
         } header: {
             if needsYou.showsAlertsOrStatus {
                 HStack {
@@ -235,6 +254,31 @@ struct ActivityView: View {
                 LoadingIndicator(label: "Loading runs")
             }
         }
+    }
+
+    /// Every Work destination declared in `SidebarManifest` except Work itself (Sources,
+    /// Transaction imports, Suggested categories, Finance triage, etc.), rendered unconditionally
+    /// even when the review queue is empty.
+    static var manifestDestinations: [SidebarManifest.Destination] {
+        SidebarManifest.destinations(in: .work).filter { $0.id != .work }
+    }
+
+    private func manifestDestinationRow(_ destination: SidebarManifest.Destination) -> some View {
+        let icon = destination.entity.map { EntityCatalog[$0].icon } ?? destination.icon ?? .openInBrowser
+        return OpenOnWebButton(target: destination.webTarget) {
+            HStack(spacing: CubbyTokens.Space.sm) {
+                Label("Open \(destination.label) on web", icon: icon)
+                    .foregroundStyle(CubbyTokens.foreground)
+                Spacer(minLength: CubbyTokens.Space.sm)
+                Image(.open)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("activity.destination.\(destination.id.rawValue)")
     }
 
     @ViewBuilder private func activityDestination<Label: View>(

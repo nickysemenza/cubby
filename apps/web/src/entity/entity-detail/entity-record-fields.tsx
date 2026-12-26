@@ -7,12 +7,8 @@ import {
   fieldDefaultLabel,
 } from "@cubby/schemas/field-envelope-presentation";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import {
-  useQuery,
-  useQueryClient,
-  type QueryClient,
-} from "@tanstack/react-query";
-import { type ReactNode, useMemo, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import { detailFieldRenderersFor } from "~/entity/display/detail-field-renderers";
 import {
@@ -26,6 +22,10 @@ import {
   EntityEditDialog,
   type EntityEditDialogRequest,
 } from "~/entity/editing/entity-edit-dialog";
+import {
+  explicitEditorDetailKeys,
+  inlineEditableDetailKeys,
+} from "~/entity/editing/field-edit-policy";
 import type { EditableEntity } from "~/entity/editing/types";
 import { isGeneratedBrowserCrudEntity } from "~/entity/entity-contracts";
 import {
@@ -36,7 +36,6 @@ import { useEntityFieldSave } from "~/entity/hooks/use-update-mutation";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
-import { isReferencePickerEntity } from "~/ui/forms/reference-picker-entities";
 import { EditIcon } from "~/ui/icons/edit.gen";
 import { Button } from "~/ui/primitives/button";
 import { Disclosure } from "~/ui/surfaces/disclosure";
@@ -52,51 +51,6 @@ import {
 
 type Field = EntityFieldModel["fields"][number];
 
-/** Scalar controls the generic inline editor renders as an `EditableCell`. */
-const INLINE_EDITABLE_CONTROLS = new Set([
-  "text",
-  "textarea",
-  "number",
-  "date",
-  "dateRange",
-  "select",
-  "checkbox",
-]);
-
-/**
- * The field keys of one `fields` section that the record's update contract
- * edits through a scalar control or a supported single-reference picker.
- * Structured and multiple-reference values open their own control beside the
- * row (`RowEditor`).
- */
-function inlineEditableKeys(
-  queryClient: QueryClient,
-  entity: GenericDetailEntity,
-  fields: readonly string[],
-): string[] {
-  if (!isGeneratedBrowserCrudEntity(entity)) return [];
-  const model: EntityFieldModel = entityMetadata(queryClient, entity).fields;
-  const updateRoster: readonly string[] = model.update;
-  const editable = new Set<string>(
-    model.fields
-      .filter(
-        (field) =>
-          // A summary cell may name a field hidden from detail; it stays
-          // read-only there.
-          field.display.detail &&
-          updateRoster.includes(field.key) &&
-          field.control !== null &&
-          (field.reference === null
-            ? INLINE_EDITABLE_CONTROLS.has(field.control.kind)
-            : !field.reference.multiple &&
-              isReferencePickerEntity(field.reference.entity)) &&
-          field.readKey !== null,
-      )
-      .map((field) => field.key),
-  );
-  return fields.filter((key) => editable.has(key));
-}
-
 function useInlineFieldOverrides(
   entity: GenericDetailEntity,
   record: { id: string },
@@ -108,7 +62,7 @@ function useInlineFieldOverrides(
   // The one field-save owner list cells use; undefined for non-CRUD entities.
   const save = useEntityFieldSave(entity);
   const keys = useMemo(
-    () => inlineEditableKeys(queryClient, entity, fields),
+    () => inlineEditableDetailKeys(queryClient, entity, fields),
     [queryClient, entity, fields],
   );
   if (crud === null || save === undefined || keys.length === 0) return {};
@@ -126,39 +80,9 @@ function useInlineFieldOverrides(
 }
 
 /**
- * The fields the update contract edits through a control the inline cell does
- * not draw: structured values and multiple references. An entity with its own
- * record editor keeps that editor as the only way in.
- */
-function rowEditorKeys(
-  queryClient: QueryClient,
-  entity: GenericDetailEntity,
-  fields: readonly string[],
-  inline: readonly string[],
-): string[] {
-  if (
-    !isGeneratedBrowserCrudEntity(entity) ||
-    detailEditOverrideFor(entity) !== undefined
-  )
-    return [];
-  const model: EntityFieldModel = entityMetadata(queryClient, entity).fields;
-  const updateRoster: readonly string[] = model.update;
-  return fields.filter((key) => {
-    const field = model.fields.find((candidate) => candidate.key === key);
-    return (
-      field !== undefined &&
-      !inline.includes(key) &&
-      field.display.detail &&
-      field.control !== null &&
-      updateRoster.includes(key)
-    );
-  });
-}
-
-/**
- * A property whose value needs more than a cell: the value as it reads, and a
- * pencil that opens the field's own editor beside the row. The record's other
- * fields are untouched; the field saves on its own.
+ * A property whose value needs more than an immediate cell: structured values,
+ * multiple references, or consequential fields that require explicit save and
+ * review. The record's other fields are untouched; the field saves on its own.
  */
 function RowEditor<E extends GenericDetailEntity>({
   entity,
@@ -173,7 +97,20 @@ function RowEditor<E extends GenericDetailEntity>({
 }) {
   const queryClient = useQueryClient();
   const host = useRef<HTMLSpanElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const wasOpen = useRef(false);
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (wasOpen.current && !open) {
+      const active = document.activeElement;
+      if (active === null || active === document.body) {
+        requestAnimationFrame(() => {
+          triggerRef.current?.focus({ preventScroll: true });
+        });
+      }
+    }
+    wasOpen.current = open;
+  }, [open]);
   return (
     <span
       ref={host}
@@ -186,6 +123,7 @@ function RowEditor<E extends GenericDetailEntity>({
         {children}
       </span>
       <Button
+        ref={triggerRef}
         variant="ghost"
         size="icon-xs"
         aria-label={`Edit ${field.label}`}
@@ -202,8 +140,8 @@ function RowEditor<E extends GenericDetailEntity>({
           onOpenChange={setOpen}
           anchor={host.current?.closest(".ledger-row") ?? host.current}
           request={
-            // SAFETY: `rowEditorKeys` proved the entity owns the generated
-            // `update:full` contract this one-field request narrows.
+            // SAFETY: `explicitEditorDetailKeys` proved the entity owns the
+            // generated `update:full` contract this one-field request narrows.
             detailEditRequest(
               queryClient,
               entity as EditableEntity,
@@ -274,12 +212,9 @@ function useDetailFieldOverrides<E extends GenericDetailEntity>(
   }
   const model: readonly Field[] = entityMetadata(queryClient, entity).fields
     .fields;
-  for (const key of rowEditorKeys(
-    queryClient,
-    entity,
-    fields,
-    Object.keys(inline),
-  )) {
+  for (const key of explicitEditorDetailKeys(queryClient, entity, fields, {
+    hasDetailOverride: detailEditOverrideFor(entity) !== undefined,
+  })) {
     const field = model.find((candidate) => candidate.key === key);
     if (!field) continue;
     const drawn = overrides[key];

@@ -20,25 +20,10 @@ const DOMAIN_ICON_CLASSES = {
   finance: "text-(--brand-domain-finance)",
 } satisfies Record<WayfindingDomain, string>;
 
-/** Section-header chips in the sidebar and More sheet. */
-const DOMAIN_CHIP_CLASSES = {
-  cook: "bg-(--brand-domain-cook)",
-  pantry: "bg-(--brand-domain-pantry)",
-  plan: "bg-(--brand-domain-plan)",
-  garden: "bg-(--brand-domain-garden)",
-  house: "bg-(--brand-domain-house)",
-  purchases: "bg-(--brand-domain-purchases)",
-  finance: "bg-(--brand-domain-finance)",
-} satisfies Record<WayfindingDomain, string>;
-
 export function domainIconClass(
   domain: WayfindingDomain | null | undefined,
 ): string {
   return domain ? DOMAIN_ICON_CLASSES[domain] : "";
-}
-
-export function domainChipClass(domain: WayfindingDomain): string {
-  return DOMAIN_CHIP_CLASSES[domain];
 }
 
 /** The stable wayfinding families used by the Field Guide shell. */

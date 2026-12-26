@@ -39,6 +39,26 @@ const baseConnected = (
 });
 
 describe("ShopConnection", () => {
+  it("waits for the provider limit and links to Shop recovery", async () => {
+    harness = createBrowserTestHarness();
+    restore = overrideOperationDispatch(async (op) => {
+      if (op !== "shop.status") throw new Error(`Unexpected ${op}`);
+      return { ok: true, data: baseConnected({ retryAfterMs: 60000 }) };
+    });
+    render(<ShopConnection />, { wrapper: harness.wrapper });
+    expect(await screen.findByText(/Retry at/u)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Sync now" })).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Backfill history" }),
+    ).toBeDisabled();
+    expect(
+      screen.queryByRole("button", { name: "Clear rate limit" }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("link", { name: "Shop source & sync detail" }),
+    ).toHaveAttribute("href", "/system/sources?source=shop");
+  });
+
   it("shows Connected before the first sync without reading household history", async () => {
     harness = createBrowserTestHarness();
     const ops: string[] = [];
@@ -228,7 +248,7 @@ describe("ShopConnection", () => {
     expect(await screen.findByText("Not connected.")).toBeVisible();
     expect(screen.getByRole("button", { name: "Connect Shop" })).toBeVisible();
     expect(screen.queryByText("Oldest order seen")).toBeNull();
-    expect(screen.queryByText("Shop sync log")).toBeNull();
+    expect(screen.queryByText("Shop source & sync detail")).toBeNull();
   });
 
   it("shows paused backfill reason, oldest order seen, and Resume backfill action", async () => {

@@ -1,10 +1,11 @@
+import { entityRoster, shortcodeEntities } from "@cubby/schemas/entity-roster";
+import type { NeedsYouDomain } from "@cubby/schemas/needs-you";
 import {
   and,
   eq,
   getTableColumns,
   gte,
   inArray,
-  isNull,
   like,
   ne,
   or,
@@ -19,6 +20,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   isRepairQuestion,
+  openQuestionForMember,
   needsYouQuestion,
   needsYouQuestionStatus,
   needsYouQuestionUrgency,
@@ -279,12 +281,32 @@ export const needsYouQuestionNow = () => ({
     || jsonb_build_object('open', ${openRepairAsks()}) ELSE ${needsYouQuestion.metadata} END`,
 });
 
-/** Open, and for a repair question also this member's and not yet settled. */
-export const isOpenNeedsYouQuestion = (memberPartyId?: string | null) =>
+/** Which open questions a member's read or answer covers. */
+export type NeedsYouScope = {
+  /** The household member; without one, only shared questions are covered. */
+  memberPartyId?: string | null;
+  /** Only questions whose primary record belongs to this domain. */
+  domain?: NeedsYouDomain | null;
+};
+
+/**
+ * Open questions inside a scope: shared ones and the member's own, narrowed
+ * to one domain. A repair question is always its member's, and only while
+ * something it asks is unsettled. Lists, counts and answers all share this,
+ * so none covers a question another hides. Reconcilers close questions by
+ * record or `dedupeKey` instead, whoever they belong to.
+ */
+export const openNeedsYouInScope = ({ memberPartyId, domain }: NeedsYouScope) =>
   and(
-    eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-    sql`(NOT ${isRepairQuestion} OR (${needsYouQuestion.memberPartyId} = ${memberPartyId ?? null}::uuid
-      AND ${openRepairAsks()} IS NOT NULL))`,
+    openQuestionForMember(memberPartyId, sql`${openRepairAsks()} IS NOT NULL`),
+    domain
+      ? inArray(
+          needsYouQuestion.primaryEntity,
+          shortcodeEntities.filter(
+            (entity) => entityRoster[entity].domain === domain,
+          ),
+        )
+      : undefined,
   );
 
 export type OpenNeedsYouCounts = {
@@ -297,23 +319,16 @@ export type OpenNeedsYouCounts = {
 };
 
 /**
- * Counts open `NeedsYouQuestion` rows visible to the member by urgency band.
+ * Counts open `NeedsYouQuestion` rows visible to the member (shared rows only
+ * without one) by urgency band, within one domain when given.
  * `count` is the badge number and counts `alert` rows only; quiet
  * `missing_fact` rows are reported separately.
  */
 export async function countOpenNeedsYouQuestions(
   db: Database,
   memberPartyId?: string | null,
+  domain?: NeedsYouDomain | null,
 ): Promise<OpenNeedsYouCounts> {
-  const conditions = [isOpenNeedsYouQuestion(memberPartyId)];
-  if (memberPartyId) {
-    conditions.push(
-      or(
-        isNull(needsYouQuestion.memberPartyId),
-        eq(needsYouQuestion.memberPartyId, memberPartyId),
-      ),
-    );
-  }
   const [row] = await repositoryQueries(db)
     .select({
       totalCount: sql<number>`count(*)::int`,
@@ -321,7 +336,7 @@ export async function countOpenNeedsYouQuestions(
       clusterCount: sql<number>`count(DISTINCT ${needsYouQuestion.clusterKey})::int`,
     })
     .from(needsYouQuestion)
-    .where(and(...conditions));
+    .where(openNeedsYouInScope({ memberPartyId, domain }));
   const totalCount = row?.totalCount ?? 0;
   const alertCount = row?.alertCount ?? 0;
   return {

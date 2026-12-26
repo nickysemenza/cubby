@@ -3,7 +3,7 @@ import CubbyDesignSystem
 import CubbyKit
 import SwiftUI
 
-/// Repeat Day or Repeat Meal onto the selected diary day (`meal.copyRange` and `meal.duplicate`).
+/// Repeats a meal, a day or last week as plans. `MealRepeat` holds the dates each one sends.
 struct RepeatMealDaySheet: View {
     let model: NutritionDiaryModel
     let focusedMeal: NutritionMeal?
@@ -30,6 +30,12 @@ struct RepeatMealDaySheet: View {
         _sourceDay = State(initialValue: focusedMeal?.date.rawValue ?? defaultSource)  // state-init-ok
         _targetDay = State(initialValue: model.day)  // state-init-ok
     }
+
+    private var lastWeek: MealRepeat? {
+        DiaryWeekMath.weekStart(for: model.day).flatMap { MealRepeat.lastWeek(onto: $0) }
+    }
+
+    private func dayLabel(_ day: String) -> String { DatePresentation.format(day: day, as: .monthDay) ?? day }
 
     private var sourceDateBinding: Binding<Date> {
         Binding(
@@ -71,7 +77,7 @@ struct RepeatMealDaySheet: View {
                             }
                         }
                         CubbyButton("Copy meal", icon: .copy, role: .primary, fullWidth: true) {
-                            Task { await copySingleMeal(meal) }
+                            Task { await copy(.meal(id: meal.id, onto: targetDay)) }
                         }
                         .disabled(isCopying)
                         if !drafts(forMealID: meal.id).isEmpty {
@@ -96,7 +102,9 @@ struct RepeatMealDaySheet: View {
                                 }
                             }
                             if let lastWeek = NutritionFormat.shiftDay(model.day, by: -7) {
-                                CubbyButton("Last week", role: sourceDay == lastWeek ? .primary : .quiet) {
+                                CubbyButton(
+                                    "Same day last week", role: sourceDay == lastWeek ? .primary : .quiet
+                                ) {
                                     sourceDay = lastWeek
                                 }
                             }
@@ -131,7 +139,7 @@ struct RepeatMealDaySheet: View {
                                     Spacer()
                                     Menu {
                                         Button("Copy whole meal", systemImage: CubbyIcon.copy.systemName) {
-                                            Task { await copyMealID(row.id) }
+                                            Task { await copy(.meal(id: row.id, onto: targetDay)) }
                                         }
                                         Button("Choose foods…", systemImage: CubbyIcon.checkbox.systemName) {
                                             chooseFoods(mealID: row.id, slot: slot)
@@ -160,13 +168,26 @@ struct RepeatMealDaySheet: View {
                             "Repeat entire day onto \(DatePresentation.format(day: targetDay, as: .monthDay) ?? targetDay)",
                             icon: .copy, role: .primary, fullWidth: true
                         ) {
-                            Task { await copyWholeDay() }
+                            Task { await copy(.day(sourceDay, onto: targetDay)) }
                         }
-                        .disabled(sourceMeals.isEmpty || isCopying)
+                        .disabled(sourceMeals.isEmpty || sourceDay == targetDay || isCopying)
+                    }
+
+                    if let command = lastWeek, case .lastWeek(let from, let to, let target) = command {
+                        Section {
+                            CubbyButton("Repeat last week", icon: .copy, role: .secondary, fullWidth: true) {
+                                Task { await copy(command) }
+                            }
+                            .disabled(isCopying)
+                        } footer: {
+                            Text(
+                                "Copies \(dayLabel(from)) to \(dayLabel(to)) onto the week of \(dayLabel(target))."
+                            )
+                        }
                     }
                 }
             }
-            .navigationTitle(focusedMeal == nil ? "Repeat day or meal" : "Repeat meal")
+            .navigationTitle(focusedMeal == nil ? "Repeat meal, day or week" : "Repeat meal")
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -223,29 +244,18 @@ struct RepeatMealDaySheet: View {
         }
     }
 
-    private func copyWholeDay() async {
+    /// Closes once something was copied. Otherwise the chosen dates stay for another try.
+    private func copy(_ command: MealRepeat) async {
         errorMessage = nil
         isCopying = true
         defer { isCopying = false }
         do {
-            _ = try await model.repeatDay(from: sourceDay, to: targetDay)
-            dismiss()
-        } catch {
-            errorMessage = error.userMessage
-        }
-    }
-
-    private func copySingleMeal(_ meal: NutritionMeal) async {
-        await copyMealID(meal.id)
-    }
-
-    private func copyMealID(_ mealID: String) async {
-        errorMessage = nil
-        isCopying = true
-        defer { isCopying = false }
-        do {
-            try await model.repeatMeal(mealID: mealID, to: targetDay)
-            dismiss()
+            let copied = try await model.repeatMeals(command)
+            if copied == 0 {
+                errorMessage = command.feedback(copied: copied)
+            } else {
+                dismiss()
+            }
         } catch {
             errorMessage = error.userMessage
         }

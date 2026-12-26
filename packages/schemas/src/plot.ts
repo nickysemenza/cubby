@@ -23,10 +23,13 @@ import {
   type PlotShipmentRowsInput,
 } from "./plot-shipment-rows";
 export {
+  OTHER_CARRIER_KEY,
+  UNKNOWN_CARRIER_KEY,
   plotShipmentRowsOutputSchema,
   type PlotShipmentRowsInput,
   type PlotShipmentRowsOutput,
   type PlotShipmentRow,
+  type ShipmentTimingExclusionReason,
 } from "./plot-shipment-rows";
 export * from "./plot-formula";
 export * from "./plot-formula-eval";
@@ -39,6 +42,7 @@ import {
 import {
   plotAggregationSchema,
   plotCompareModeSchema,
+  plotDateSchema,
   plotDefaultChartSchema,
   plotDomainSchema,
   plotFilterKeySchema,
@@ -246,18 +250,6 @@ export const plotSeriesRequestSchema = z.object({
 });
 export type PlotSeriesRequest = z.infer<typeof plotSeriesRequestSchema>;
 
-function isValidCalendarDate(value: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const [y, m, d] = value.split("-").map(Number);
-  if (!y || !m || !d || m < 1 || m > 12 || d < 1 || d > 31) return false;
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  return (
-    dt.getUTCFullYear() === y &&
-    dt.getUTCMonth() === m - 1 &&
-    dt.getUTCDate() === d
-  );
-}
-
 function calendarDaysBetween(from: string, to: string): number {
   const [fy, fm, fd] = from.split("-").map(Number);
   const [ty, tm, td] = to.split("-").map(Number);
@@ -267,11 +259,6 @@ function calendarDaysBetween(from: string, to: string): number {
 }
 
 const MAX_PLOT_SPAN_DAYS = 7305;
-
-const plainDateSchema = z
-  .string()
-  .regex(/^\d{4}-\d{2}-\d{2}$/, "Expected YYYY-MM-DD date")
-  .refine(isValidCalendarDate, "Expected a valid calendar date");
 
 function validatePlotDateRange(
   input: { dateFrom: string; dateTo: string },
@@ -301,8 +288,8 @@ export const plotShipmentRowsInputSchema = shipmentRows.superRefine(
 /** Outings stay on their own calendar and never become metric samples. */
 export const plotEventsInputSchema = z
   .strictObject({
-    dateFrom: plainDateSchema,
-    dateTo: plainDateSchema,
+    dateFrom: plotDateSchema,
+    dateTo: plotDateSchema,
     member: ledgerPartyShortcode.optional(),
   })
   .superRefine(validatePlotDateRange);
@@ -314,9 +301,9 @@ export const plotEventsOutputSchema = z.object({
       outingId: outingShortcode,
       name: z.string(),
       kind: outingKindSchema,
-      start: plainDateSchema,
-      end: plainDateSchema,
-      attendedSetDates: z.array(plainDateSchema),
+      start: plotDateSchema,
+      end: plotDateSchema,
+      attendedSetDates: z.array(plotDateSchema),
     }),
   ),
 });
@@ -324,8 +311,8 @@ export type PlotEventsOutput = z.infer<typeof plotEventsOutputSchema>;
 
 export const plotQueryInputSchema = z
   .object({
-    dateFrom: plainDateSchema,
-    dateTo: plainDateSchema,
+    dateFrom: plotDateSchema,
+    dateTo: plotDateSchema,
     granularity: plotGranularitySchema.default("month"),
     compare: plotCompareModeSchema.default("none"),
     /** When true, trims leading empty buckets and advances `dateFrom` to the first populated bucket. */
@@ -395,8 +382,8 @@ export type PlotQueryInput = z.infer<typeof plotQueryInputSchema>;
 export const plotBucketSchema = z.object({
   key: z.string(),
   label: z.string(),
-  start: plainDateSchema,
-  end: plainDateSchema,
+  start: plotDateSchema,
+  end: plotDateSchema,
   isPartial: z.boolean(),
 });
 export type PlotBucket = z.infer<typeof plotBucketSchema>;
@@ -444,8 +431,8 @@ export const plotSparklinesInputSchema = z
     /** Match the directly recorded category and net spend used by Finance anomalies. */
     categoryMode: z.literal("exact").optional(),
     ids: z.array(z.string().min(1)).min(1).max(100),
-    dateFrom: plainDateSchema,
-    dateTo: plainDateSchema,
+    dateFrom: plotDateSchema,
+    dateTo: plotDateSchema,
     granularity: plotGranularitySchema.default("month"),
     filters: plotSeriesFiltersSchema,
   })
@@ -484,7 +471,7 @@ export const plotSparklinesInputSchema = z
   });
 
 export const plotSparklinesOutputSchema = z.object({
-  asOfDate: plainDateSchema,
+  asOfDate: plotDateSchema,
   buckets: z.array(plotBucketSchema),
   unit: plotUnitSchema,
   seriesById: z.record(
@@ -600,14 +587,14 @@ export const plotQueryOutputSchema = z.object({
       netCents: z.number().int(),
     })
     .optional(),
-  dateFrom: plainDateSchema,
-  dateTo: plainDateSchema,
+  dateFrom: plotDateSchema,
+  dateTo: plotDateSchema,
   granularity: plotGranularitySchema,
   compare: plotCompareModeSchema,
   compareRange: z
     .object({
-      dateFrom: plainDateSchema,
-      dateTo: plainDateSchema,
+      dateFrom: plotDateSchema,
+      dateTo: plotDateSchema,
     })
     .nullable(),
   buckets: z.array(plotBucketSchema),
@@ -1333,7 +1320,7 @@ export const PLOT_PRESETS: readonly PlotPreset[] = [
   preset({
     id: "shipments-carrier-volume",
     title: "Shipments over time by carrier",
-    subtitle: "Monthly delivery volume stacked by carrier",
+    subtitle: "Monthly shipments by activity date, stacked by carrier",
     domain: "shipments",
     featured: true,
     layout: "breakdown",

@@ -4,10 +4,7 @@ import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
 
 import { CalendarPage } from "#web/route-page/calendar/ui/pages/calendar-page";
 import { buildCalendarFilters } from "~/domains/calendar/ui/calendar-filters";
-import {
-  DEFAULT_CALENDAR_PERIOD,
-  isLongCalendarPeriod,
-} from "~/domains/calendar/ui/calendar-period";
+import { resolveCalendarPeriod } from "~/domains/calendar/ui/calendar-period";
 import {
   calendarRead,
   prefetchCalendarRead,
@@ -53,11 +50,10 @@ export const Route = createFileRoute("/_authenticated/calendar")({
     }
     if (Object.keys(deps).some((key) => key.includes("."))) await metadata;
     const today = householdLocalDate();
-    const requested = deps.period ?? DEFAULT_CALENDAR_PERIOD;
-    const period =
-      isLongCalendarPeriod(requested) && matchesMediaQuery("(max-width: 767px)")
-        ? "4-weeks"
-        : requested;
+    const period = resolveCalendarPeriod(
+      deps.period,
+      matchesMediaQuery("(max-width: 767px)"),
+    );
     const read = calendarRead({
       period,
       scheduleZoom: deps.scheduleZoom,

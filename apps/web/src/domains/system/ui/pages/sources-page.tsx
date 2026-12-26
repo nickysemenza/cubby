@@ -29,14 +29,17 @@ export function SourcesPage() {
       search: (previous) => ({
         ...previous,
         view: next === "overview" ? undefined : next,
-        ...(next === "overview"
+        ...(next !== "overview"
           ? {
+              source: undefined,
+              focus: undefined,
+            }
+          : {
               vendor: undefined,
               mailbox: undefined,
               account: undefined,
               mailView: undefined,
-            }
-          : {}),
+            }),
       }),
     });
   };
@@ -67,6 +70,27 @@ export function SourcesPage() {
         </div>
         <SourcesObservability
           view={activeView}
+          selectedSource={search.source}
+          focus={search.focus}
+          onSelectSource={(next) =>
+            void navigate({
+              replace: true,
+              search: (previous) => ({
+                ...previous,
+                source: next ?? undefined,
+                ...(next === null ? { focus: undefined } : {}),
+              }),
+            })
+          }
+          onFocusChange={(next) =>
+            void navigate({
+              replace: true,
+              search: (previous) => ({
+                ...previous,
+                focus: next ?? undefined,
+              }),
+            })
+          }
           onViewChange={setView}
           mailCoverage={
             <MailCoveragePage

@@ -42,6 +42,19 @@ Per [ADR 0036](../adr/0036-direct-domain-reconciliation-and-machinery-retirement
 from the `"NeedsYouQuestion"` table rather than a `WorkItem` or `ScopeState`
 projection. The [question kinds](../../apps/web/src/server/db/tables/needs-you.ts) describe what needs a decision. Urgency determines whether the question raises an alert or stays quiet. Account mapping, duplicate conflicts and purchaser choices share this list with triage decisions and anomalies.
 
+A member reads and answers shared questions and their own. A viewer without a
+linked member sees only shared questions and cannot answer. `domain` narrows a
+list or group to questions whose primary record belongs to that domain. Member
+and domain filters apply before counts, grouping and paging.
+
+An answer applies only to the question it names. Matching that follows it can
+still settle a related review. Mapping an account can save the alias for later
+statement rows, but other open questions about that account stay open until
+they are answered or their records are reconciled again. A bulk answer names
+its questions: the server rechecks that each is still open,
+visible, in the group and offering that exact action, and leaves every other
+question unchanged.
+
 Domain reconciliation runs directly and transactionally inside each domain
 module under `pg_advisory_xact_lock(hashtext('cubby:money'))`, writing
 directly to domain tables and `AuditLog` without `Drift` proposals.

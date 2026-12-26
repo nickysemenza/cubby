@@ -15,6 +15,6 @@ package struct NativeCountBadge: View {
         Text(ValueFormat.count(count))
             .font(.footnote.monospacedDigit())
             .foregroundStyle(.secondary)
-            .accessibilityLabel("\(ValueFormat.count(count)) records")
+            .accessibilityLabel(count == 1 ? "1 record" : "\(ValueFormat.count(count)) records")
     }
 }

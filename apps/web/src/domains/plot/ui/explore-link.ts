@@ -24,6 +24,7 @@ import {
   type PlotSeriesRequest,
   type PlotStarterSeriesSpec,
 } from "@cubby/schemas/plot";
+import { isValidCalendarDate } from "@cubby/schemas/plot-primitives";
 import { z } from "zod";
 
 import {
@@ -157,7 +158,6 @@ const DEFAULT_SERIES: PlotSeriesRequest[] = [
 ];
 
 const PANEL_IDS = ["p1", "p2", "p3"] as const;
-const PLAIN_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** Default trendline for a given panel layout (`lanes` defaults to `rolling`, others `none`). */
 function defaultTrendlineForLayout(layout: PlotLayoutMode): PlotTrendlineMode {
@@ -357,18 +357,6 @@ export function resizeDeskPanels(
     }
   }
   return next;
-}
-
-function isValidPlainDate(value: string): boolean {
-  if (!PLAIN_DATE_RE.test(value)) return false;
-  const [y, m, d] = value.split("-").map(Number);
-  if (!y || !m || !d || m < 1 || m > 12 || d < 1 || d > 31) return false;
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  return (
-    dt.getUTCFullYear() === y &&
-    dt.getUTCMonth() === m - 1 &&
-    dt.getUTCDate() === d
-  );
 }
 
 function isHealthRestrictedMetric(metric: PlotMetricId): boolean {
@@ -1027,14 +1015,14 @@ function parseDateRangeParams(
 ): { from?: string; to?: string } {
   let from = rawFrom;
   let to = rawTo;
-  if (from && from !== ALL_TIME_SEARCH_VALUE && !isValidPlainDate(from)) {
+  if (from && from !== ALL_TIME_SEARCH_VALUE && !isValidCalendarDate(from)) {
     repairs.push({
       code: "invalid_from_date",
       message: `Ignored invalid start date "${from}".`,
     });
     from = undefined;
   }
-  if (to && !isValidPlainDate(to)) {
+  if (to && !isValidCalendarDate(to)) {
     repairs.push({
       code: "invalid_to_date",
       message: `Ignored invalid end date "${to}".`,
@@ -1330,8 +1318,8 @@ function parseFiltersParam(
     for (const item of parsed.data) {
       if (
         item.d &&
-        (!isValidPlainDate(item.d.from) ||
-          !isValidPlainDate(item.d.to) ||
+        (!isValidCalendarDate(item.d.from) ||
+          !isValidCalendarDate(item.d.to) ||
           item.d.from > item.d.to)
       ) {
         hadInvalid = true;

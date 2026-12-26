@@ -61,6 +61,19 @@ struct CubbyLinkTests {
         #expect(CubbyLink(url: calendar.url) == calendar)
     }
 
+    @Test func explorePreservesSavedReportQueryAndRejectsReservedParams() {
+        #expect(link("cubby://explore") == .explore(query: [:]))
+        #expect(
+            link("cubby://explore?report=shipping&v=2")
+                == .explore(query: ["report": "shipping", "v": "2"]))
+        #expect(link("cubby://explore/extra") == nil)
+        #expect(link("cubby://explore?nativeWorkspace=explore") == nil)
+        #expect(link("cubby://explore?report=a&report=b") == nil)
+        let saved = CubbyLink.explore(query: ["report": "shipping", "v": "2"])
+        #expect(CubbyLink(url: saved.url) == saved)
+        #expect(saved.url.absoluteString == "cubby://explore?report=shipping&v=2")
+    }
+
     @Test func activityOpensTheListOrOneRun() {
         #expect(link("cubby://activity") == .activity(run: nil))
         #expect(link("cubby://activity/RUN-EXAMPLE") == .activity(run: "RUN-EXAMPLE"))
@@ -143,6 +156,8 @@ struct CubbyLinkTests {
             .photos,
             .identify,
             .today,
+            .explore(query: [:]),
+            .explore(query: ["report": "monthly", "v": "2"]),
             .search,
             .dev,
             .designSystem(layer: nil),

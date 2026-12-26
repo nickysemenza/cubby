@@ -12,7 +12,7 @@ import type {
 } from "~/domains/schedule/ui/schedule-grid";
 import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import { plantingGuides } from "~/lib/garden-guides";
-import { shiftPlainDate } from "~/lib/household-date";
+import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 
 export const yearWindow = (year: number): ScheduleWindow => ({
   startDate: `${year}-01-01`,
@@ -139,13 +139,17 @@ export function guideScheduleRows(
   });
 }
 
-const plantingSegments = (planting: PlantingOut): ScheduleSegment[] => {
+const plantingSegments = (
+  planting: PlantingOut,
+  today: string,
+): ScheduleSegment[] => {
   const effectivePlantingExpectedHarvestStart = fieldValueOf(
     planting.fields.expectedHarvestStart,
   );
   const effectivePlantingExpectedHarvest = fieldValueOf(
     planting.fields.expectedHarvest,
   );
+  const effectiveStatus = fieldValueOf(planting.fields.status);
 
   const segments: ScheduleSegment[] = [];
   if (planting.season?.start) {
@@ -186,6 +190,30 @@ const plantingSegments = (planting: PlantingOut): ScheduleSegment[] => {
       variant: "milestone",
     });
   }
+  // Planned transplant is a dated commitment, kept distinct from recorded milestones.
+  if (planting.plannedTransplantOn && !planting.transplantedOn) {
+    segments.push({
+      id: `${planting.id}:plannedTransplant`,
+      label: `Planned transplant · ${planting.plannedTransplantOn}`,
+      startDate: planting.plannedTransplantOn,
+      variant: "reference",
+    });
+  }
+  // Keep multi-year plantings visible in years they straddle without inventing dates.
+  const seasonStart = planting.season?.start ?? planting.transplantedOn;
+  const seasonEnd =
+    planting.season?.end ?? (effectiveStatus === "finished" ? null : today);
+  if (seasonStart && seasonEnd && seasonStart < seasonEnd) {
+    segments.push({
+      id: `${planting.id}:season`,
+      label: planting.season?.end
+        ? `In the ground · ${seasonStart} to ${planting.season.end}`
+        : `In the ground · since ${seasonStart}`,
+      startDate: seasonStart,
+      endDate: seasonEnd,
+      variant: "range",
+    });
+  }
   return segments;
 };
 
@@ -194,10 +222,14 @@ export function plantingScheduleRows(
   plantings: readonly PlantingOut[],
   year: number,
   guideKeyByPlant?: ReadonlyMap<string, GardenCropKey | null>,
+  today = householdLocalDate(),
 ): ScheduleRow[] {
   const window = yearWindow(year);
   const visible = plantings
-    .map((planting) => ({ planting, segments: plantingSegments(planting) }))
+    .map((planting) => ({
+      planting,
+      segments: plantingSegments(planting, today),
+    }))
     .filter(
       ({ segments }) =>
         segments.length === 0 ||

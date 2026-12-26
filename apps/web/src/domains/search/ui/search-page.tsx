@@ -6,7 +6,6 @@ import type {
   SearchResultGroup,
   SearchType,
 } from "@cubby/schemas/search";
-import { useDebouncedValue } from "@tanstack/react-pacer";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { cn } from "cn";
@@ -71,23 +70,36 @@ import {
   type ProductSearchGroup,
   productFamilySummary,
   ProductFamilyToggle,
+  SEARCH_RESULT_SCROLL_MARGIN,
   searchGroupHasFoldedSiblings,
   useExpandedFamilies,
   useProductFamilyDetails,
 } from "./product-family";
 import { SearchDiagnosticsBar } from "./search-diagnostics";
 import { SearchInspectorPane } from "./search-inspector-pane";
-import { searchScopeCounts, SearchScopeStrip } from "./search-scope-strip";
+import {
+  findSearchSelection,
+  searchRequest,
+  type SearchSelection,
+  useSettledQuery,
+  useUnscopedCounts,
+  withoutShownItems,
+  withoutShownResults,
+} from "./search-results";
+import { SearchScopeStrip } from "./search-scope-strip";
 import { SearchServiceNotice } from "./search-service-notice";
 import { useMediaSearch } from "./use-media-search";
 import {
   useSearchLaneTiming,
   useSearchLaneQuery,
 } from "./use-search-lane-timing";
+import { useSearchLocation } from "./use-search-location";
 
 interface SearchPageProps {
   query?: string;
   type: SearchType;
+  /** Shortcode of the result to land on, folded siblings included. */
+  selected?: string;
 }
 
 interface SearchPreviewRow {
@@ -179,12 +191,6 @@ function orderSearch(
   };
 }
 
-function currentLexicalInput(draft: string, debounced: string) {
-  return draft === debounced && debounced.trim()
-    ? debounced
-    : "inactive-search";
-}
-
 function searchInspectorVisible(hasQuery: boolean, mode: SearchMode) {
   return hasQuery && (mode === "all" || mode === "related");
 }
@@ -264,11 +270,9 @@ function useDirectPhotoResults({
   const photoLexicalEnabled =
     hasQuery && !waiting && type !== "image" && mode === "photos";
   const photoLexical = useQuery({
-    ...search.grouped.queryOptions({
-      query: currentLexicalInput(draft, debouncedDraft),
-      entityKinds: ["image"],
-      limit: 50,
-    }),
+    ...search.grouped.queryOptions(
+      searchRequest(draft, photoLexicalEnabled, "image", 50),
+    ),
     enabled: photoLexicalEnabled,
     staleTime: 60_000,
   });
@@ -287,15 +291,7 @@ function useDirectPhotoResults({
   const scopedPhotos = photosFromGroups(photoGroups);
   const directPhotos =
     mode === "photos" ? scopedPhotos : photosFromGroups(primaryResults);
-  const uniqueSuggestions = (direct: SearchDestination[]) => {
-    const seen = new Set(direct.map((photo) => photo.id));
-    return media.photos.filter((photo) => {
-      if (seen.has(photo.id)) return false;
-      seen.add(photo.id);
-      return true;
-    });
-  };
-  const suggestions = uniqueSuggestions(scopedPhotos);
+  const suggestions = withoutShownItems(media.photos, scopedPhotos);
   const totalDirect = photoQuery.data?.countsByKind.image ?? 0;
   const photoCountNote =
     active && totalDirect > scopedPhotos.length
@@ -303,7 +299,7 @@ function useDirectPhotoResults({
       : undefined;
   return {
     directPhotos,
-    similarPhotos: uniqueSuggestions(directPhotos),
+    similarPhotos: withoutShownItems(media.photos, directPhotos),
     photoCount: Math.max(scopedPhotos.length, totalDirect) + suggestions.length,
     photoCountNote,
     photoLoading:
@@ -314,16 +310,22 @@ function useDirectPhotoResults({
   };
 }
 
-export function SearchPage({ query = "", type }: SearchPageProps) {
+export function SearchPage({ query = "", type, selected }: SearchPageProps) {
   const navigate = useNavigate();
   const { onRowClick, onRowHover, onRowHoverEnd, PreviewSheet } =
     useEntityPreview();
-  const [draft, setDraft] = useState(query);
+  const {
+    draft,
+    setDraft,
+    lexical,
+    selectedId,
+    setSelectedId,
+    rememberSelection,
+  } = useSearchLocation({ query, type, selected });
   const [timingsOn, setTimingsOn] = useState(false);
   const [inventoryOnly, setInventoryOnly] = useState(false);
   const timeline = useSearchLaneTiming(draft, type);
   const [mode, setMode] = useState<SearchMode>("all");
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const relatedHeadingId = useId();
   const documentsHeadingId = useId();
   const initialQuery = useRef(query);
@@ -339,10 +341,9 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
     if (initialQuery.current.trim().length === 0) node.focus();
   }, []);
 
-  const [debouncedDraft] = useDebouncedValue(draft, { wait: 120 });
-  const [relatedDraft] = useDebouncedValue(draft, { wait: 400 });
-  const entityKinds = type === "all" ? undefined : [type];
-  const primaryShouldSearch = debouncedDraft.trim().length > 0;
+  const { debounced: debouncedDraft, ready: primaryShouldSearch } = lexical;
+  const { debounced: relatedDraft } = useSettledQuery(draft, 400);
+  const entityKind = type === "all" ? undefined : type;
   const { relatedShouldSearch, receipt } = orderSearch(
     draft,
     debouncedDraft,
@@ -350,19 +351,6 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
     type,
     mode,
   );
-
-  useEffect(() => setDraft(query), [query]);
-  useEffect(() => {
-    if (debouncedDraft === query) return;
-    void navigate({
-      to: "/search",
-      search: {
-        q: debouncedDraft || undefined,
-        type: type === "all" ? undefined : type,
-      },
-      replace: true,
-    });
-  }, [debouncedDraft, navigate, query, type]);
 
   // Reset to "all" tab if the user clears the query.
   useEffect(() => {
@@ -372,15 +360,12 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
   const { query: primary, metrics: lexicalMetrics } = useSearchLaneQuery(
     timeline,
     "lexical",
-    primaryShouldSearch && debouncedDraft === draft ? "active" : "idle",
+    primaryShouldSearch ? "active" : "idle",
     {
-      ...search.grouped.queryOptions({
-        // Disabled queries still construct and validate their options.
-        query: currentLexicalInput(draft, debouncedDraft),
-        entityKinds,
-        limit: 50,
-      }),
-      enabled: primaryShouldSearch && debouncedDraft === draft,
+      ...search.grouped.queryOptions(
+        searchRequest(draft, primaryShouldSearch, entityKind, 50),
+      ),
+      enabled: primaryShouldSearch,
       staleTime: 60_000,
     },
   );
@@ -391,11 +376,9 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
     "semantic",
     relatedShouldSearch ? "active" : fallbackGate,
     {
-      ...search.relatedGrouped.queryOptions({
-        query: relatedShouldSearch ? relatedDraft : "inactive-search",
-        entityKinds,
-        limit: 24,
-      }),
+      ...search.relatedGrouped.queryOptions(
+        searchRequest(draft, relatedShouldSearch, entityKind, 24),
+      ),
       enabled: relatedShouldSearch,
       staleTime: 60_000,
     },
@@ -418,7 +401,7 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
     media.documentsMetrics,
   ];
 
-  const waitingForDraft = draft !== debouncedDraft;
+  const waitingForDraft = !lexical.settled;
   const hasQuery = draft.trim().length > 0;
   const primaryResults = useMemo(
     () => (hasQuery && !waitingForDraft ? (primary.data?.groups ?? []) : []),
@@ -436,45 +419,13 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
 
   const relatedResults = useMemo(() => {
     if (relatedDraft !== draft || related.data?.status !== "ready") return [];
-    const primaryRefs = new Set(
-      (primary.data?.groups ?? []).map((group) => group.key),
-    );
-    return related.data.groups.filter((group) => !primaryRefs.has(group.key));
-  }, [draft, primary.data, related.data, relatedDraft]);
+    return withoutShownResults(related.data.groups, primaryResults);
+  }, [draft, primaryResults, related.data, relatedDraft]);
 
   const isRelatedLoading =
     hasQuery &&
     draft.trim().length >= 3 &&
     (relatedDraft !== draft || related.isFetching);
-
-  // Preserve unscoped type counts for the current query while a filter chip is active.
-  const unscopedCountsRef = useRef<{
-    query: string;
-    counts: Map<SearchableEntity, number>;
-  } | null>(null);
-  const scopeCounts = useMemo(() => {
-    if (waitingForDraft) return null;
-    const trimmed = debouncedDraft.trim();
-    if (!trimmed) {
-      unscopedCountsRef.current = null;
-      return null;
-    }
-    if (type === "all" && !primary.isPlaceholderData && primary.data) {
-      const counts = searchScopeCounts(primary.data.countsByKind);
-      unscopedCountsRef.current = { query: trimmed, counts };
-      return counts;
-    }
-    if (unscopedCountsRef.current?.query === trimmed) {
-      return unscopedCountsRef.current.counts;
-    }
-    return null;
-  }, [
-    debouncedDraft,
-    waitingForDraft,
-    primary.data,
-    primary.isPlaceholderData,
-    type,
-  ]);
 
   const showInspector = searchInspectorVisible(hasQuery, mode);
   const { inventoryCount, hasInventoryKinds } = inventoryFilterOptions(
@@ -501,6 +452,11 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
     !waitingForDraft && !primary.isPlaceholderData
       ? primary.data?.countsByKind
       : undefined;
+  const scopeCounts = useUnscopedCounts(
+    waitingForDraft ? "" : draft.trim(),
+    countsByKind,
+    type !== "all",
+  );
   const {
     directPhotos,
     similarPhotos,
@@ -546,21 +502,32 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
         photoCountNote,
       );
 
-  const activeGroup = useMemo(() => {
-    if (visibleGroups.length === 0) return null;
-    return (
-      visibleGroups.find((group) => group.key === selectedKey) ??
-      visibleGroups[0] ??
-      null
-    );
-  }, [selectedKey, visibleGroups]);
+  const selection = useMemo(
+    () =>
+      findSearchSelection(visibleGroups, selectedId) ??
+      findSearchSelection(visibleGroups, visibleGroups[0]?.primary.id),
+    [selectedId, visibleGroups],
+  );
+  const activeGroup = selection?.result ?? null;
+  const activeId = selection?.id;
 
   const openDestination = useCallback(
     (item: SearchDestination) => {
+      if (activeId) rememberSelection(activeId);
       void navigate(getSearchResultRoute(item));
     },
-    [navigate],
+    [activeId, navigate, rememberSelection],
   );
+
+  // Bring the record See all or Back landed on into view.
+  const resultsRef = useRef<HTMLDivElement>(null);
+  const landed = selected !== undefined && activeId === selected;
+  useEffect(() => {
+    if (!landed) return;
+    resultsRef.current
+      ?.querySelector(`[data-search-result="${CSS.escape(selected)}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [landed, selected]);
 
   const [recents, setRecents] = useLocalStorage(
     "cubby-search-recents",
@@ -580,9 +547,9 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
   useSearchPageKeyboard({
     enabled: hasQuery,
     visibleGroups,
-    activeGroup,
+    selection,
     inputRef: inputElementRef,
-    onSelectKey: setSelectedKey,
+    onSelect: setSelectedId,
     onOpen: openDestination,
   });
 
@@ -593,10 +560,11 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
         search: {
           q: draft || undefined,
           type: next ?? undefined,
+          selected: selectedId,
         },
       });
     },
-    [draft, navigate],
+    [draft, navigate, selectedId],
   );
 
   return (
@@ -714,6 +682,7 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
       )}
       {hasQuery ? (
         <div
+          ref={resultsRef}
           className={cn(
             "grid grid-cols-1 items-start gap-4",
             showInspector &&
@@ -732,8 +701,9 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
             directPhotos={directPhotos}
             similarPhotos={similarPhotos}
             mediaDebouncing={relatedDraft !== draft}
-            activeGroupKey={activeGroup?.key ?? null}
-            onSelectGroup={setSelectedKey}
+            selection={selection}
+            onSelect={setSelectedId}
+            onOpen={rememberSelection}
             isInitialLoading={isInitialLoading}
             isRefreshing={isRefreshing}
             isRelatedLoading={isRelatedLoading}
@@ -780,16 +750,16 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
 function useSearchPageKeyboard({
   enabled,
   visibleGroups,
-  activeGroup,
+  selection,
   inputRef,
-  onSelectKey,
+  onSelect,
   onOpen,
 }: {
   enabled: boolean;
   visibleGroups: readonly SearchResultGroup[];
-  activeGroup: SearchResultGroup | null;
+  selection: SearchSelection | null;
   inputRef: React.RefObject<HTMLInputElement | null>;
-  onSelectKey: (key: string) => void;
+  onSelect: (id: string) => void;
   onOpen: (destination: SearchDestination) => void;
 }) {
   useEffect(() => {
@@ -816,8 +786,8 @@ function useSearchPageKeyboard({
       if (visibleGroups.length === 0) return;
 
       const moveBy = (delta: number) => {
-        const currentIndex = activeGroup
-          ? visibleGroups.findIndex((group) => group.key === activeGroup.key)
+        const currentIndex = selection
+          ? visibleGroups.indexOf(selection.row)
           : -1;
         const nextIndex =
           currentIndex < 0
@@ -825,7 +795,7 @@ function useSearchPageKeyboard({
             : (currentIndex + delta + visibleGroups.length) %
               visibleGroups.length;
         const nextGroup = visibleGroups[nextIndex];
-        if (nextGroup) onSelectKey(nextGroup.key);
+        if (nextGroup) onSelect(nextGroup.primary.id);
       };
 
       if (event.key === "ArrowDown" || (!inInput && event.key === "j")) {
@@ -834,14 +804,14 @@ function useSearchPageKeyboard({
       } else if (event.key === "ArrowUp" || (!inInput && event.key === "k")) {
         event.preventDefault();
         moveBy(-1);
-      } else if (event.key === "Enter" && !inInput && activeGroup) {
+      } else if (event.key === "Enter" && !inInput && selection) {
         event.preventDefault();
-        onOpen(activeGroup.primary);
+        onOpen(selection.result.primary);
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [activeGroup, enabled, inputRef, onOpen, onSelectKey, visibleGroups]);
+  }, [enabled, inputRef, onOpen, onSelect, selection, visibleGroups]);
 }
 
 function SearchPageMainContent({
@@ -855,8 +825,9 @@ function SearchPageMainContent({
   directPhotos,
   similarPhotos,
   mediaDebouncing,
-  activeGroupKey,
-  onSelectGroup,
+  selection,
+  onSelect,
+  onOpen,
   isInitialLoading,
   isRefreshing,
   isRelatedLoading,
@@ -885,8 +856,9 @@ function SearchPageMainContent({
   directPhotos: SearchDestination[];
   similarPhotos: SearchDestination[];
   mediaDebouncing: boolean;
-  activeGroupKey: string | null;
-  onSelectGroup: (key: string) => void;
+  selection: SearchSelection | null;
+  onSelect: (id: string) => void;
+  onOpen: (id: string) => void;
   isInitialLoading: boolean;
   isRefreshing: boolean;
   isRelatedLoading: boolean;
@@ -950,8 +922,9 @@ function SearchPageMainContent({
           <SearchResults
             data={relatedResults}
             queryTerms={queryTerms}
-            selectedKey={activeGroupKey}
-            onSelectGroup={onSelectGroup}
+            selection={selection}
+            onSelect={onSelect}
+            onOpen={onOpen}
             isLoading={false}
             error={null}
             onRetry={onRetryRelated}
@@ -1069,8 +1042,9 @@ function SearchPageMainContent({
       <SearchResults
         data={primaryResults}
         queryTerms={queryTerms}
-        selectedKey={activeGroupKey}
-        onSelectGroup={onSelectGroup}
+        selection={selection}
+        onSelect={onSelect}
+        onOpen={onOpen}
         isLoading={isInitialLoading}
         isRefreshing={isRefreshing}
         error={primaryError}
@@ -1109,8 +1083,9 @@ function SearchPageMainContent({
           <SearchResults
             data={relatedResults}
             queryTerms={queryTerms}
-            selectedKey={activeGroupKey}
-            onSelectGroup={onSelectGroup}
+            selection={selection}
+            onSelect={onSelect}
+            onOpen={onOpen}
             isLoading={false}
             error={null}
             onRetry={() => undefined}
@@ -1382,8 +1357,9 @@ function RelatedStatusNotice({
 function SearchResults({
   data,
   queryTerms,
-  selectedKey,
-  onSelectGroup,
+  selection,
+  onSelect,
+  onOpen,
   isLoading,
   isRefreshing = false,
   error,
@@ -1395,8 +1371,10 @@ function SearchResults({
 }: {
   data: SearchResultGroup[];
   queryTerms: readonly string[];
-  selectedKey: string | null;
-  onSelectGroup: (key: string) => void;
+  selection: SearchSelection | null;
+  onSelect: (id: string) => void;
+  /** Runs before a result link leaves the page. */
+  onOpen: (id: string) => void;
   isLoading: boolean;
   isRefreshing?: boolean;
   error: unknown;
@@ -1407,6 +1385,25 @@ function SearchResults({
   emptyHint?: string;
 }) {
   const families = useExpandedFamilies();
+  // Landing on a folded sibling opens its family, and it stays open once the
+  // selection moves on.
+  const siblingFamily =
+    selection?.isFoldedSibling && data.includes(selection.row)
+      ? selection.row
+      : null;
+  const siblingFamilyKey = siblingFamily?.key;
+  const { toggle } = families;
+  useEffect(() => {
+    if (siblingFamilyKey) toggle(siblingFamilyKey, true);
+  }, [siblingFamilyKey, toggle]);
+  const toggleFamily = (group: SearchResultGroup) => {
+    if (group === siblingFamily) {
+      onSelect(group.primary.id);
+      toggle(group.key, false);
+    } else toggle(group.key);
+  };
+  const isExpanded = (group: SearchResultGroup) =>
+    group === siblingFamily || families.isExpanded(group.key);
   const feedback = getSearchResultsFeedback({
     isLoading,
     error,
@@ -1438,30 +1435,32 @@ function SearchResults({
         group.kind === "product" ? (
           <ProductSearchRow
             key={group.key}
-            expanded={families.isExpanded(group.key)}
-            selected={selectedKey === group.key}
+            expanded={isExpanded(group)}
+            selectedId={selection?.id}
             group={group}
             queryTerms={queryTerms}
             reserveToggleSlot={reserveToggleSlot}
-            onSelect={() => onSelectGroup(group.key)}
+            onSelect={onSelect}
+            onOpen={onOpen}
             onPreview={onPreview}
             onPrefetch={onPrefetch}
             onPrefetchEnd={onPrefetchEnd}
-            onToggle={() => families.toggle(group.key)}
+            onToggle={() => toggleFamily(group)}
           />
         ) : (
           <SearchRow
             key={group.key}
-            expanded={families.isExpanded(group.key)}
-            selected={selectedKey === group.key}
+            expanded={isExpanded(group)}
+            selectedId={selection?.id}
             group={group}
             queryTerms={queryTerms}
             reserveToggleSlot={reserveToggleSlot}
-            onSelect={() => onSelectGroup(group.key)}
+            onSelect={onSelect}
+            onOpen={onOpen}
             onPreview={onPreview}
             onPrefetch={onPrefetch}
             onPrefetchEnd={onPrefetchEnd}
-            onToggle={() => families.toggle(group.key)}
+            onToggle={() => toggleFamily(group)}
           />
         ),
       )}
@@ -1472,10 +1471,11 @@ function SearchResults({
 function SearchRow({
   group,
   expanded,
-  selected,
+  selectedId,
   queryTerms,
   reserveToggleSlot,
   onSelect,
+  onOpen,
   onPreview,
   onPrefetch,
   onPrefetchEnd,
@@ -1483,16 +1483,18 @@ function SearchRow({
 }: {
   group: Extract<SearchResultGroup, { kind: "entity" }>;
   expanded: boolean;
-  selected: boolean;
+  selectedId: string | undefined;
   queryTerms: readonly string[];
   reserveToggleSlot: boolean;
-  onSelect: () => void;
+  onSelect: (id: string) => void;
+  onOpen: (id: string) => void;
   onPreview: SearchPreviewHandler;
   onPrefetch: SearchPreviewHandler;
   onPrefetchEnd: SearchPreviewHandler;
   onToggle: () => void;
 }) {
   const item = group.primary;
+  const selected = selectedId === item.id;
   const previewRow = { original: item };
   const snippet = getSearchMatchSnippet(item, true);
   const hasSiblings = searchGroupHasFoldedSiblings(group);
@@ -1511,8 +1513,10 @@ function SearchRow({
   return (
     <div className="border-b border-border last:border-b-0">
       <div
+        data-search-result={item.id}
         className={cn(
           "group relative flex items-center gap-3 px-2.5 py-2 transition-colors",
+          SEARCH_RESULT_SCROLL_MARGIN,
           selected ? "bg-accent/70" : "hover:bg-muted/45",
         )}
       >
@@ -1520,7 +1524,7 @@ function SearchRow({
           type="button"
           aria-label={`Inspect ${item.title}`}
           aria-pressed={selected}
-          onClick={onSelect}
+          onClick={() => onSelect(item.id)}
           className="absolute inset-0 z-0 cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
         />
         {reserveToggleSlot ? (
@@ -1546,6 +1550,7 @@ function SearchRow({
           <div className="flex min-w-0 items-center gap-1.5">
             <Link
               {...getSearchResultRoute(item)}
+              onClick={() => onOpen(item.id)}
               onPointerEnter={(event) => {
                 if (event.pointerType !== "touch") onPrefetch(previewRow);
               }}
@@ -1553,7 +1558,7 @@ function SearchRow({
                 if (event.pointerType !== "touch") onPrefetchEnd(previewRow);
               }}
               onFocus={() => {
-                onSelect();
+                onSelect(item.id);
                 onPrefetch(previewRow);
               }}
               onBlur={() => onPrefetchEnd(previewRow)}
@@ -1608,6 +1613,9 @@ function SearchRow({
           <FoldedSiblingLinks
             siblings={group.foldedSiblings}
             queryTerms={queryTerms}
+            selectedId={selectedId}
+            onSelect={onSelect}
+            onOpen={onOpen}
           />
         </ProductFamilyRegion>
       ) : null}
@@ -1632,10 +1640,16 @@ function ProductFamilyLinks({
   id,
   group,
   queryTerms,
+  selectedId,
+  onSelect,
+  onOpen,
 }: {
   id: string;
   group: ProductSearchGroup;
   queryTerms: readonly string[];
+  selectedId: string | undefined;
+  onSelect: (id: string) => void;
+  onOpen: (id: string) => void;
 }) {
   const family = useProductFamilyDetails(group, true);
   const { children } = productFamilyChildren(
@@ -1649,6 +1663,9 @@ function ProductFamilyLinks({
         <FoldedSiblingLinks
           siblings={group.foldedSiblings}
           queryTerms={queryTerms}
+          selectedId={selectedId}
+          onSelect={onSelect}
+          onOpen={onOpen}
         />
       ) : null}
       {family.isLoading ? (
@@ -1664,6 +1681,7 @@ function ProductFamilyLinks({
         <Link
           key={child.key}
           {...getSearchResultRoute(child.destination)}
+          onClick={() => onOpen(group.primary.id)}
           className="flex min-h-11 items-center gap-3 px-5 py-1.5 hover:bg-muted/60"
         >
           <ProductFamilyChildContent child={child} />
@@ -1675,28 +1693,31 @@ function ProductFamilyLinks({
 
 function ProductSearchRow({
   expanded,
-  selected,
+  selectedId,
   group,
   queryTerms,
   reserveToggleSlot,
   onSelect,
+  onOpen,
   onPreview,
   onPrefetch,
   onPrefetchEnd,
   onToggle,
 }: {
   expanded: boolean;
-  selected: boolean;
+  selectedId: string | undefined;
   group: ProductSearchGroup;
   queryTerms: readonly string[];
   reserveToggleSlot: boolean;
-  onSelect: () => void;
+  onSelect: (id: string) => void;
+  onOpen: (id: string) => void;
   onPreview: SearchPreviewHandler;
   onPrefetch: SearchPreviewHandler;
   onPrefetchEnd: SearchPreviewHandler;
   onToggle: () => void;
 }) {
   const previewRow = { original: group.primary };
+  const selected = selectedId === group.primary.id;
   const regionId = `search-family-${group.primary.id}`;
   const hasChildren = productFamilyHasChildren(group);
   const foldLabel = foldedSiblingsLabel(group);
@@ -1711,8 +1732,10 @@ function ProductSearchRow({
   return (
     <div className="border-b border-border last:border-b-0">
       <div
+        data-search-result={group.primary.id}
         className={cn(
           "group relative flex items-center gap-3 px-2.5 py-2 transition-colors",
+          SEARCH_RESULT_SCROLL_MARGIN,
           selected ? "bg-accent/70" : "hover:bg-muted/45",
         )}
       >
@@ -1720,7 +1743,7 @@ function ProductSearchRow({
           type="button"
           aria-label={`Inspect ${group.primary.title}`}
           aria-pressed={selected}
-          onClick={onSelect}
+          onClick={() => onSelect(group.primary.id)}
           className="absolute inset-0 z-0 cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
         />
         {reserveToggleSlot ? (
@@ -1746,6 +1769,7 @@ function ProductSearchRow({
           <div className="flex min-w-0 items-center gap-1.5">
             <Link
               {...getSearchResultRoute(group.primary)}
+              onClick={() => onOpen(group.primary.id)}
               onPointerEnter={(event) => {
                 if (event.pointerType !== "touch") onPrefetch(previewRow);
               }}
@@ -1753,7 +1777,7 @@ function ProductSearchRow({
                 if (event.pointerType !== "touch") onPrefetchEnd(previewRow);
               }}
               onFocus={() => {
-                onSelect();
+                onSelect(group.primary.id);
                 onPrefetch(previewRow);
               }}
               onBlur={() => onPrefetchEnd(previewRow)}
@@ -1803,6 +1827,9 @@ function ProductSearchRow({
           id={regionId}
           group={group}
           queryTerms={queryTerms}
+          selectedId={selectedId}
+          onSelect={onSelect}
+          onOpen={onOpen}
         />
       ) : null}
     </div>

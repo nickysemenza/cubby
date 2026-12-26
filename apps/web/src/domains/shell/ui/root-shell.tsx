@@ -136,6 +136,7 @@ export function RootComponent() {
         (match) => match.routeId === "/_authenticated" || match.routeId === "/",
       ),
   });
+  const workspace = authed && isWorkspaceRoute;
   const menu = React.useRef<CommandMenuHandle>(null);
   const openCommandMenu = React.useCallback(() => menu.current?.open(), []);
 
@@ -170,7 +171,7 @@ export function RootComponent() {
               {nativeWorkspaceParam === "records" && <HostedRecordsPage />}
               {!nativeAuth && routeContent}
             </main>
-          ) : authed && isWorkspaceRoute ? (
+          ) : workspace ? (
             <AuthenticatedAppShell
               buildMetadata={buildMetadata}
               mainContentId={mainContentId}
@@ -183,7 +184,7 @@ export function RootComponent() {
             <div className="flex min-h-dvh flex-col">
               <div className="safe-top sticky top-0 z-40 border-b bg-card print:hidden">
                 <div className="mx-auto flex h-12 w-full max-w-7xl items-center px-2 md:px-6">
-                  <MainNav className="mx-0" onSearchClick={openCommandMenu} />
+                  <MainNav onSearchClick={openCommandMenu} />
                 </div>
                 <NavigationProgress />
               </div>
@@ -197,7 +198,9 @@ export function RootComponent() {
               <AppFooter metadata={buildMetadata} />
             </div>
           )}
-          {!nativeWorkspace && <BottomNav />}
+          {!nativeWorkspace && (
+            <BottomNav authed={authed} workspace={workspace} />
+          )}
           {!nativeWorkspace && <CommandMenuHost ref={menu} />}
           <Toaster />
           <ErrorDetailsDialogHost />

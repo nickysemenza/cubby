@@ -16,7 +16,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { photoRunImage, run as runTable } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 
-import { photoDescriptionReadySql } from "./photo-run-progress";
+import { photoDescriptionReadySql } from "./photo-run-lookup";
 
 /** Arm a photo run only after upload has produced pending targets. */
 export async function startPhotoInventoryCoordinator(

@@ -17,7 +17,6 @@ import {
   computeDiaryPersonBudget,
   impliedMacroKcal,
   parseVoiceOrTextFoodEstimate,
-  suggestBalancedPortionGrams,
   type DiaryTargets,
 } from "./diary-model";
 
@@ -25,7 +24,6 @@ const mealTypeSchema =
   entityFieldEnvelopeSchemas.meal.detail.shape.fields.shape.mealType;
 
 const ALEX = { id: testShortcode("ledgerParty", "PTY-2AAA"), name: "Alex" };
-const SAM = { id: testShortcode("ledgerParty", "PTY-2BBB"), name: "Sam" };
 const MEAL_LUNCH = testShortcode("meal", "MEL-2AAA");
 const MEAL_DINNER = testShortcode("meal", "MEL-2BBB");
 const PROD_YOGURT = testShortcode("product", "PRD-2AAA");
@@ -195,7 +193,6 @@ describe("diary-model", () => {
       upper: 1500,
     });
     expect(budget.macros.fiber.actual).toMatchObject({ status: "unavailable" });
-    expect(suggestBalancedPortionGrams(400, [budget]).size).toBe(0);
     expect(budget.counts.logged).toBe(1);
     expect(budget.counts.planned).toBe(1);
     expect(budget.hasEstimates).toBe(true);
@@ -270,7 +267,7 @@ describe("diary-model", () => {
     });
   });
 
-  it("balances shared portion grams proportionally to both members' remaining calorie budgets", () => {
+  it("shows what a portion leaves of the day's budget", () => {
     const alexBudget = computeDiaryPersonBudget(null, ALEX, {
       kcal: 2400,
       protein: 160,
@@ -279,19 +276,6 @@ describe("diary-model", () => {
       fiber: null,
       source: "program",
     });
-    const samBudget = computeDiaryPersonBudget(null, SAM, {
-      kcal: 1200,
-      protein: 100,
-      carbs: null,
-      fat: null,
-      fiber: null,
-      source: "program",
-    });
-
-    const split = suggestBalancedPortionGrams(600, [alexBudget, samBudget]);
-    expect(split.get(ALEX.id)).toBe(400);
-    expect(split.get(SAM.id)).toBe(200);
-
     const impact = computeBudgetImpact(alexBudget, pointDelta(550, 42));
     expect(impact.kcal.estimate).toMatchObject({
       status: "complete",

@@ -4,14 +4,7 @@ import type {
 } from "@cubby/schemas/calendar";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
-import {
-  type ComponentProps,
-  Suspense,
-  useCallback,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 
 import type { CalendarCreatableKind } from "~/domains/calendar/ui/calendar-day-panel";
 import { calendarEntityFilterSpecs } from "~/domains/calendar/ui/calendar-filter-specs";
@@ -28,10 +21,8 @@ import {
 import { calendarRead } from "~/domains/calendar/ui/calendar-read";
 import type { CalendarRecordRef } from "~/domains/calendar/ui/calendar-search";
 import { useCalendarDayRefresh } from "~/domains/calendar/ui/use-calendar-day-refresh";
-import type {
-  EntityEditDialog as EntityEditDialogComponent,
-  EntityEditDialogRequest,
-} from "~/entity/editing/entity-edit-dialog";
+import type { EntityEditDialogRequest } from "~/entity/editing/entity-edit-dialog";
+import { RequestedEntityDialog } from "~/entity/editing/requested-entity-dialog";
 import type { ListSearch } from "~/entity/entity-list/list-slot-types";
 import { prefetchEntityPreview } from "~/entity/entity-query";
 import {
@@ -43,24 +34,10 @@ import { formatCalendarDay } from "~/lib/date-format";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { formatPlainDate } from "~/lib/plain-date";
 import { useHouseholdToday } from "~/lib/use-household-today";
-import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 import { Button } from "~/ui/primitives/button";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { FloatingInspectorLayout } from "~/ui/surfaces/floating-inspector";
 import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
-
-const LazyEntityEditDialog = browserOnlyLazy<
-  ComponentProps<typeof EntityEditDialogComponent>
->(
-  import.meta.env.SSR
-    ? null
-    : () =>
-        import("~/entity/editing/entity-edit-dialog").then(
-          ({ EntityEditDialog }) => ({
-            default: EntityEditDialog,
-          }),
-        ),
-);
 
 const SOURCE: EntityCalendarSourceKind = "task";
 const LOCKED_KINDS: EntityCalendarSourceKind[] = [SOURCE];
@@ -310,17 +287,10 @@ export function TasksDateStrip({
           ) : null}
         </section>
       </FloatingInspectorLayout>
-      {createRequest ? (
-        <Suspense fallback={null}>
-          <LazyEntityEditDialog
-            open
-            onOpenChange={(open) => {
-              if (!open) setCreateRequest(null);
-            }}
-            request={createRequest}
-          />
-        </Suspense>
-      ) : null}
+      <RequestedEntityDialog
+        request={createRequest}
+        setRequest={setCreateRequest}
+      />
     </>
   );
 }

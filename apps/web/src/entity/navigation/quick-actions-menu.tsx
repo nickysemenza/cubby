@@ -1,3 +1,4 @@
+import { SIDEBAR_SECTIONS } from "@cubby/schemas/sidebar-manifest";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useRef } from "react";
@@ -21,20 +22,17 @@ import {
 import { domainForEntity } from "~/ui/surfaces/domain-wayfinding";
 
 import { actionsForSurface } from "../actions/action-items";
-import { navGroups } from "./nav-items";
 
 const createActions = actionsForSurface("navbar-create");
-const domainGroups = navGroups.map((group) => ({
+const topics = SIDEBAR_SECTIONS.filter((section) => section.domain !== null);
+const domainGroups = topics.map((group) => ({
   label: group.label,
   actions: createActions.filter(({ entity }) => {
-    if (!entity) return false;
-    const domain = domainForEntity(entity);
-    // Records and System can share a domain. Each command has one home.
-    return navGroups.find((candidate) => candidate.domain === domain) === group;
+    return entity !== undefined && domainForEntity(entity) === group.domain;
   }),
 }));
 const groupedActions = new Set(domainGroups.flatMap((group) => group.actions));
-/** Create follows the sidebar's domains; anything without one leads as Create. */
+/** Create follows the catalogue's domains; anything without one leads as Create. */
 const createGroups = [
   {
     label: "Create",
@@ -61,8 +59,8 @@ export const QuickActionsMenu = ({ expanded }: { expanded?: boolean }) => {
                   variant={expanded ? "default" : "ghost"}
                   size="sm"
                   className={cn(
-                    "h-8 px-2",
-                    expanded !== undefined && "size-7 p-0",
+                    "size-11 p-0 md:h-8 md:w-auto md:px-2",
+                    expanded !== undefined && "size-7 md:size-7 md:p-0",
                     expanded && "lg:w-full lg:justify-start lg:px-2",
                   )}
                   aria-label="Quick actions"
@@ -71,7 +69,7 @@ export const QuickActionsMenu = ({ expanded }: { expanded?: boolean }) => {
             />
           }
         >
-          <AddIcon className="size-4" />
+          <AddIcon className="size-5 md:size-4" />
           {expanded && <span className="hidden lg:inline">Create</span>}
         </TooltipTrigger>
         <TooltipContent>

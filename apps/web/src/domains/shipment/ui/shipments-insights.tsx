@@ -1,11 +1,13 @@
-import type {
-  PlotBucket,
-  PlotGranularity,
-  PlotQueryOutput,
-  PlotShipmentRowsOutput,
+import {
+  OTHER_CARRIER_KEY,
+  type PlotBucket,
+  type PlotGranularity,
+  type PlotQueryOutput,
+  type PlotShipmentRowsOutput,
+  type ShipmentTimingExclusionReason,
 } from "@cubby/schemas/plot";
 import { skipToken, useQuery } from "@tanstack/react-query";
-import { useNavigate, useSearch } from "@tanstack/react-router";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
@@ -26,8 +28,6 @@ import {
 import { formatHumanDateRange } from "~/domains/plot/ui/plot-format";
 import { splitRollupSeries } from "~/domains/plot/ui/plot-layout";
 import { useAnalyticsWindow } from "~/domains/plot/ui/use-analytics-window";
-import { PIVOT_VIEW_ID } from "~/entity/entity-list/list-grouping";
-import { generatedBrowserRoutes } from "~/entity/generated/entity-routes.gen";
 import { Page } from "~/entity/page/page";
 import { plot } from "~/integrations/tanstack-query/generated/domains/plot.gen";
 import { resolvePlotSeriesStyle, useChartTokens } from "~/lib/chart-theme";
@@ -39,15 +39,17 @@ import { CheckIcon } from "~/ui/icons/check.gen";
 import { CopyIcon } from "~/ui/icons/copy.gen";
 import { InfoIcon } from "~/ui/icons/info.gen";
 import { Badge } from "~/ui/primitives/badge";
-import { Button } from "~/ui/primitives/button";
+import { Button, buttonVariants } from "~/ui/primitives/button";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import {
+  buildCarrierVolumeExploreSearch,
   buildEmptyShipmentRowsOutput,
   buildRankedCarrierRows,
+  buildShipmentListUrl,
   buildShipmentRowsQueryInput,
   buildShippingExploreSearch,
   buildShippingTakeaway,
@@ -61,7 +63,6 @@ import {
   isOtherCarrierKey,
   isUnknownCarrierKey,
   mergeHighlightIntoSearch,
-  OTHER_CARRIER_KEY,
   OTHER_DELIVERY_CARRIER_KEY,
   resolveHighlightedOtherFilter,
   resolveOtherComplementState,
@@ -74,7 +75,6 @@ import {
   type RankedCarrierRow,
   type ReportFilterCompatibility,
   type ShipmentDateBasis,
-  type ShipmentTimingExclusionReason,
   type ShipmentTimingInclusion,
   type ShipmentTimingViewId,
   type ShipmentTimingViewSpec,
@@ -97,24 +97,6 @@ const EMPTY_SEARCH: ShipmentsInsightsSearch = {};
 /** Shipments bucket by week at most: daily delivery counts are too sparse to read. */
 function shipmentGranularity(spanDays: number): PlotGranularity {
   return spanDays <= 120 ? "week" : "month";
-}
-
-function buildShipmentListUrl(opts: {
-  dateFrom: string;
-  dateTo: string;
-  carrierKey: string | null;
-  pivot?: boolean;
-}): string {
-  const params = new URLSearchParams();
-  params.set("activityDate", `${opts.dateFrom}..${opts.dateTo}`);
-  if (isNamedCarrierKey(opts.carrierKey)) {
-    params.set("carrierId", opts.carrierKey);
-  }
-  if (opts.pivot) {
-    params.set("view", PIVOT_VIEW_ID);
-    params.set("groupBy", JSON.stringify([{ key: "carrierId" }]));
-  }
-  return `${generatedBrowserRoutes.shipment.routes.list}?${params.toString()}`;
 }
 
 function PanelStatusBadges({
@@ -656,39 +638,70 @@ function TimingTrendSection({
   );
 }
 
-function ActivityPlotsSection({
-  volumeData,
-  volumeError,
-  volumeLoading,
-  volumeUpdating,
-  breakdownMode,
-  onBreakdownModeChange,
+/** Carrier volume over time is a saved Explore report; this opens it with the same scope. */
+function CarrierVolumeReportLink({
+  search,
+  totalShipments,
+  unfilteredLabel,
+  displayedActivityFrom,
+  displayedActivityTo,
+}: {
+  search: ReturnType<typeof buildCarrierVolumeExploreSearch>;
+  totalShipments: number | undefined;
+  unfilteredLabel: string | null;
+  displayedActivityFrom: string;
+  displayedActivityTo: string;
+}) {
+  const period = formatHumanDateRange(
+    displayedActivityFrom,
+    displayedActivityTo,
+  );
+  return (
+    <Panel
+      tone="default"
+      title="Shipment volume by carrier"
+      caption={
+        totalShipments === undefined
+          ? `Activity date · ${period}`
+          : `${formatCount(totalShipments)} ${totalShipments === 1 ? "shipment" : "shipments"} · Activity date · ${period}`
+      }
+      headingAs="h2"
+      actions={
+        <Row gap="xs" align="center">
+          <PanelStatusBadges
+            unfilteredLabel={unfilteredLabel}
+            isUpdating={false}
+          />
+          <Link
+            to="/explore"
+            search={search}
+            className={cn(buttonVariants({ size: "sm", variant: "outline" }))}
+          >
+            Open volume report
+          </Link>
+        </Row>
+      }
+    />
+  );
+}
+
+function StatusPlotSection({
   statusData,
   statusError,
   statusUpdating,
   unfilteredLabel,
   displayedActivityFrom,
   displayedActivityTo,
-  onInspectVolume,
   onInspectStatus,
-  onHighlightVolumeBucket,
   onHighlightStatusBucket,
 }: {
-  volumeData: PlotQueryOutput | undefined;
-  volumeError: unknown;
-  volumeLoading: boolean;
-  volumeUpdating: boolean;
-  breakdownMode: BreakdownDisplayMode;
-  onBreakdownModeChange: (mode: BreakdownDisplayMode) => void;
   statusData: PlotQueryOutput | undefined;
   statusError: unknown;
   statusUpdating: boolean;
   unfilteredLabel: string | null;
   displayedActivityFrom: string;
   displayedActivityTo: string;
-  onInspectVolume: (target: PlotInspectTarget) => void;
   onInspectStatus: (target: PlotInspectTarget) => void;
-  onHighlightVolumeBucket: (bucket: PlotBucket) => void;
   onHighlightStatusBucket: (bucket: PlotBucket) => void;
 }) {
   const { plotted: statusPlotted } = splitRollupSeries(
@@ -721,62 +734,29 @@ function ActivityPlotsSection({
     };
   }, [statusData]);
 
+  if (statusError) {
+    return <QueryErrorSheet label="shipment status" error={statusError} />;
+  }
+  if (!styledStatusData || statusPlotted.length === 0) return null;
   return (
-    <>
-      {volumeError ? (
-        <QueryErrorSheet label="shipment volume" error={volumeError} />
-      ) : volumeLoading && !volumeData ? (
-        <Skeleton className="h-[300px] w-full rounded-sheet" />
-      ) : volumeData ? (
-        <div
-          className={cn("transition-opacity", volumeUpdating && "opacity-75")}
-        >
-          <PlotCanvas
-            data={volumeData}
-            layout="breakdown"
-            breakdownMode={breakdownMode}
-            onBreakdownModeChange={onBreakdownModeChange}
-            title="Shipment volume, share, and trends by carrier"
-            subtitle="Activity date · top 5 named carriers · Other and Unknown carrier shown separately · click a bar to inspect or highlight period"
-            height={300}
-            onInspect={onInspectVolume}
-            onBucketClick={(_idx, bucket) => onHighlightVolumeBucket(bucket)}
-            headerControls={
-              <PanelStatusBadges
-                unfilteredLabel={unfilteredLabel}
-                isUpdating={volumeUpdating}
-              />
-            }
-            csvFilename={`cubby-shipments-volume-${displayedActivityFrom}-${displayedActivityTo}.csv`}
+    <div className={cn("transition-opacity", statusUpdating && "opacity-75")}>
+      <PlotCanvas
+        data={styledStatusData}
+        layout="breakdown"
+        title="Shipments by status"
+        subtitle="Latest status per shipment, by activity date · click a bar to inspect or highlight period"
+        height={240}
+        onInspect={onInspectStatus}
+        onBucketClick={(_idx, bucket) => onHighlightStatusBucket(bucket)}
+        headerControls={
+          <PanelStatusBadges
+            unfilteredLabel={unfilteredLabel}
+            isUpdating={statusUpdating}
           />
-        </div>
-      ) : null}
-
-      {statusError ? (
-        <QueryErrorSheet label="shipment status" error={statusError} />
-      ) : styledStatusData && statusPlotted.length > 0 ? (
-        <div
-          className={cn("transition-opacity", statusUpdating && "opacity-75")}
-        >
-          <PlotCanvas
-            data={styledStatusData}
-            layout="breakdown"
-            title="Shipments by status"
-            subtitle="Latest status per shipment, by activity date · click a bar to inspect or highlight period"
-            height={240}
-            onInspect={onInspectStatus}
-            onBucketClick={(_idx, bucket) => onHighlightStatusBucket(bucket)}
-            headerControls={
-              <PanelStatusBadges
-                unfilteredLabel={unfilteredLabel}
-                isUpdating={statusUpdating}
-              />
-            }
-            csvFilename={`cubby-shipments-status-${displayedActivityFrom}-${displayedActivityTo}.csv`}
-          />
-        </div>
-      ) : null}
-    </>
+        }
+        csvFilename={`cubby-shipments-status-${displayedActivityFrom}-${displayedActivityTo}.csv`}
+      />
+    </div>
   );
 }
 
@@ -1136,25 +1116,6 @@ export function ShipmentsInsights({
     placeholderData: (prev) => prev,
   });
 
-  const volumeQuery = useQuery({
-    ...plot.query.queryOptions({
-      dateFrom: effectiveActivityFrom,
-      dateTo: effectiveActivityTo,
-      granularity,
-      compare: activityCompare,
-      trimLeadingEmpty: trimActivity,
-      series: [
-        {
-          metric: "shipment.count",
-          groupBy: "carrier",
-          topN: 5,
-          filters: plotCarrierFilters,
-        },
-      ],
-    }),
-    placeholderData: (prev) => prev,
-  });
-
   const statusQuery = useQuery({
     ...plot.query.queryOptions({
       dateFrom: effectiveActivityFrom,
@@ -1184,10 +1145,6 @@ export function ShipmentsInsights({
     carrierVolumeQuery.data &&
     (carrierVolumeQuery.isPlaceholderData || carrierVolumeQuery.isFetching),
   );
-  const volumeIsUpdating = Boolean(
-    volumeQuery.data &&
-    (volumeQuery.isPlaceholderData || volumeQuery.isFetching),
-  );
   const statusIsUpdating = Boolean(
     statusQuery.data &&
     (statusQuery.isPlaceholderData || statusQuery.isFetching),
@@ -1208,11 +1165,8 @@ export function ShipmentsInsights({
       hasAppliedRange: Boolean(clampedAppliedActivityRange),
       fallbackFrom: effectiveActivityFrom,
       fallbackTo: effectiveActivityTo,
-      queryData: volumeQuery.data ?? carrierVolumeQuery.data,
-      isPlaceholderData:
-        volumeQuery.data !== undefined
-          ? volumeQuery.isPlaceholderData
-          : carrierVolumeQuery.isPlaceholderData,
+      queryData: carrierVolumeQuery.data,
+      isPlaceholderData: carrierVolumeQuery.isPlaceholderData,
     });
 
   const timingSummary = useMemo(
@@ -1333,10 +1287,10 @@ export function ShipmentsInsights({
   );
   const periods = useMemo(
     () =>
-      (timingTrendData?.buckets ?? volumeQuery.data?.buckets ?? []).map(
+      (timingTrendData?.buckets ?? carrierVolumeQuery.data?.buckets ?? []).map(
         (b) => b.key,
       ),
-    [timingTrendData, volumeQuery.data],
+    [timingTrendData, carrierVolumeQuery.data],
   );
 
   const highlightedCarrierLabel = resolveCarrierDisplayLabel(
@@ -1435,26 +1389,23 @@ export function ShipmentsInsights({
     }
   };
 
+  const exploreScope = {
+    from: analyticsWindow.storedFrom,
+    to: isAllTime ? undefined : dateTo,
+    granularity,
+    isAllTime,
+    breakdownMode,
+    appliedCarrier,
+    appliedCarrierLabel,
+    appliedDeliveryRange: clampedAppliedDeliveryRange,
+    appliedActivityRange: clampedAppliedActivityRange,
+    rowsInput: rowsQueryEnabled ? rowsInput : undefined,
+  };
   const exploreSearch =
     otherComplement.status === "pending" || otherComplement.status === "error"
       ? undefined
-      : buildShippingExploreSearch({
-          from: analyticsWindow.storedFrom,
-          to: isAllTime ? undefined : dateTo,
-          granularity,
-          isAllTime,
-          timingSpec,
-          breakdownMode,
-          appliedCarrier,
-          appliedCarrierLabel,
-          appliedDeliveryRange: clampedAppliedDeliveryRange,
-          appliedActivityRange: clampedAppliedActivityRange,
-          rowsInput:
-            otherComplement.status === "expected_empty" ? undefined : rowsInput,
-        });
+      : buildShippingExploreSearch({ ...exploreScope, timingSpec });
 
-  const inspectVolume = (target: PlotInspectTarget) =>
-    volumeQuery.data && evidence.inspect(target, volumeQuery.data);
   const inspectStatus = (target: PlotInspectTarget) =>
     statusQuery.data && evidence.inspect(target, statusQuery.data);
 
@@ -1494,7 +1445,7 @@ export function ShipmentsInsights({
   };
 
   const handleInspectCarrier = (row: RankedCarrierRow) => {
-    const sourceData = carrierVolumeQuery.data ?? volumeQuery.data;
+    const sourceData = carrierVolumeQuery.data;
     if (!row.volumeSeries || !sourceData) return;
     evidence.inspect(
       {
@@ -1673,31 +1624,26 @@ export function ShipmentsInsights({
             onInspectCarrier={handleInspectCarrier}
           />
 
-          <ActivityPlotsSection
-            volumeData={volumeQuery.data}
-            volumeError={volumeQuery.error}
-            volumeLoading={volumeQuery.isLoading}
-            volumeUpdating={volumeIsUpdating}
-            breakdownMode={breakdownMode}
-            onBreakdownModeChange={(nextMode) =>
-              commitSearch((prev) => ({ ...prev, breakdown: nextMode }), {
-                replace: true,
-              })
+          <CarrierVolumeReportLink
+            search={buildCarrierVolumeExploreSearch(exploreScope)}
+            totalShipments={
+              carrierVolumeQuery.data
+                ? rankedCarriers.totalShipments
+                : undefined
             }
+            unfilteredLabel={unfiltered.activity}
+            displayedActivityFrom={displayedActivityFrom}
+            displayedActivityTo={displayedActivityTo}
+          />
+
+          <StatusPlotSection
             statusData={statusQuery.data}
             statusError={statusQuery.error}
             statusUpdating={statusIsUpdating}
             unfilteredLabel={unfiltered.activity}
             displayedActivityFrom={displayedActivityFrom}
             displayedActivityTo={displayedActivityTo}
-            onInspectVolume={inspectVolume}
             onInspectStatus={inspectStatus}
-            onHighlightVolumeBucket={(bucket) =>
-              handleHighlightBucket(bucket, "activity", {
-                from: volumeQuery.data?.dateFrom ?? displayedActivityFrom,
-                to: volumeQuery.data?.dateTo ?? displayedActivityTo,
-              })
-            }
             onHighlightStatusBucket={(bucket) =>
               handleHighlightBucket(bucket, "activity", {
                 from: statusQuery.data?.dateFrom ?? displayedActivityFrom,

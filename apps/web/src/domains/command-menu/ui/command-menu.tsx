@@ -16,8 +16,11 @@ import { z } from "zod";
 import { installFeatures } from "~/domains/registry";
 import { productFamilySummary } from "~/domains/search/ui/product-family";
 import {
+  useUnscopedCounts,
+  withoutShownItems,
+} from "~/domains/search/ui/search-results";
+import {
   buildVisibleSearchScopes,
-  searchScopeCounts,
   SearchScopeStrip,
 } from "~/domains/search/ui/search-scope-strip";
 import {
@@ -68,6 +71,7 @@ import { recordCommandMenuOpened } from "./command-menu-loader";
 import {
   canonicalCommandPage,
   commandPageLabel,
+  commandPagePath,
   recentCommandPages,
   uniqueCommandPages,
 } from "./command-navigation";
@@ -87,7 +91,9 @@ import {
   SlashCommandGroup,
 } from "./quick-add-draft";
 import {
+  CommandHighlightObserver,
   CommandSearchPreviewPane,
+  highlightedSearchResult,
   searchGroupItemValue,
 } from "./search-preview-pane";
 import { parseCommandSearchScope } from "./search-scope";
@@ -122,7 +128,9 @@ interface GlobalCommandMenuProps {
 
 type GoToPage = (
   path: string,
-  searchParams?: { create?: true; upload?: true },
+  searchParams?:
+    | { create?: true; upload?: true }
+    | Readonly<Record<string, string>>,
 ) => void;
 
 function useShortcodePreview(
@@ -296,38 +304,19 @@ export function GlobalCommandMenu({
     searchScope || quickAdd || slashCommands ? [] : matchingPages(search);
   const hasResults = (results?.length ?? 0) > 0;
   const hasRelatedResults = relatedResults.length > 0;
-  const similarPhotos = media.photos.filter(
-    (photo) =>
-      !(results ?? []).some(
-        (group) =>
-          group.primary.entityKind === "image" && group.primary.id === photo.id,
-      ),
+  const similarPhotos = withoutShownItems(
+    media.photos,
+    (results ?? []).map((group) => group.primary),
   );
   const scopeLabel = searchScope ? entities[searchScope].pluralLabel : null;
   const showSplitView =
     hasSearch && !quickAdd && !slashCommands && !parsedShortcode;
 
-  // Keep unscoped per-type counts visible for the current query while a filter
-  // chip is active so clicking between types never drops the chip strip.
-  const unscopedCountsRef = React.useRef<{
-    query: string;
-    counts: Map<SearchableEntity, number>;
-  } | null>(null);
-  const scopeCounts = React.useMemo(() => {
-    if (!trimmedSearch) {
-      unscopedCountsRef.current = null;
-      return null;
-    }
-    if (searchScope === null && countsByKind) {
-      const counts = searchScopeCounts(countsByKind);
-      unscopedCountsRef.current = { query: trimmedSearch, counts };
-      return counts;
-    }
-    if (unscopedCountsRef.current?.query === trimmedSearch) {
-      return unscopedCountsRef.current.counts;
-    }
-    return null;
-  }, [countsByKind, searchScope, trimmedSearch]);
+  const scopeCounts = useUnscopedCounts(
+    trimmedSearch,
+    countsByKind,
+    searchScope !== null,
+  );
 
   const visibleScopes = React.useMemo(
     () =>
@@ -347,11 +336,22 @@ export function GlobalCommandMenu({
     searchInputRef.current?.focus();
   };
 
+  const highlightedItem = React.useRef<string | undefined>(undefined);
+  const onHighlight = React.useCallback((itemValue: string | undefined) => {
+    highlightedItem.current = itemValue;
+  }, []);
   const seeAll = () => {
     if (!hasSearch) return;
     void navigate({
       to: "/search",
-      search: { q: trimmedSearch, type: searchScope ?? undefined },
+      search: {
+        q: trimmedSearch,
+        type: searchScope ?? undefined,
+        selected: highlightedSearchResult(
+          [...(results ?? []), ...relatedResults],
+          highlightedItem.current,
+        )?.id,
+      },
     });
     setOpen(false);
   };
@@ -418,6 +418,7 @@ export function GlobalCommandMenu({
             shouldFilter={false}
             className={cn(showSplitView ? "sm:max-w-4xl" : "sm:max-w-2xl")}
           >
+            <CommandHighlightObserver onHighlight={onHighlight} />
             <CommandInput
               ref={searchInputRef}
               aria-label={
@@ -909,9 +910,9 @@ function MatchingPages({
       <CommandGroup heading="Go to">
         {pages.map((leaf) => (
           <CommandItem
-            key={leaf.to}
-            value={`page:${leaf.to}`}
-            onSelect={() => onGoToPage(leaf.to)}
+            key={commandPagePath(leaf)}
+            value={`page:${commandPagePath(leaf)}`}
+            onSelect={() => onGoToPage(leaf.to, leaf.search)}
           >
             <leaf.icon className="size-4" />
             <span>{commandPageLabel(leaf, goToLeaves)}</span>
@@ -1063,7 +1064,7 @@ function DefaultCommandMenu({
 }) {
   if (hasSearch || searchScope || isLoading) return null;
   const recentLeaves = recentCommandPages(goToLeaves, recentPages);
-  const recentPaths = new Set(recentLeaves.map((leaf) => leaf.to));
+  const recentPaths = new Set(recentLeaves.map(commandPagePath));
 
   return (
     <>
@@ -1072,9 +1073,9 @@ function DefaultCommandMenu({
           <CommandGroup heading="Recent">
             {recentLeaves.map((leaf) => (
               <CommandItem
-                key={leaf.to}
-                value={`page:${leaf.to}`}
-                onSelect={() => onGoToPage(leaf.to)}
+                key={commandPagePath(leaf)}
+                value={`page:${commandPagePath(leaf)}`}
+                onSelect={() => onGoToPage(leaf.to, leaf.search)}
               >
                 <leaf.icon className="size-4" />
                 <span>{commandPageLabel(leaf, goToLeaves)}</span>
@@ -1090,12 +1091,12 @@ function DefaultCommandMenu({
       <CommandSeparator />
       <CommandGroup heading="Go to">
         {goToLeaves
-          .filter((leaf) => !recentPaths.has(leaf.to))
+          .filter((leaf) => !recentPaths.has(commandPagePath(leaf)))
           .map((leaf) => (
             <CommandItem
-              key={leaf.to}
-              value={`page:${leaf.to}`}
-              onSelect={() => onGoToPage(leaf.to)}
+              key={commandPagePath(leaf)}
+              value={`page:${commandPagePath(leaf)}`}
+              onSelect={() => onGoToPage(leaf.to, leaf.search)}
             >
               <leaf.icon className="size-4" />
               <span>{commandPageLabel(leaf, goToLeaves)}</span>

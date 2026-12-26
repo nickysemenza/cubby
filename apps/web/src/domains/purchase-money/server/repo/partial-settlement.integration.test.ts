@@ -303,11 +303,17 @@ describe("shipment settlement", () => {
       }
       expect(await reconcile(charge.id)).toMatchObject({ kind: "ambiguous" });
       const [card] = await cards();
-      await answerNeedsYouQuestion(ctx.db, ctx.actor, {
-        questionId: card!.id,
-        actionId: card!.actions.find((a) => a.payload.secondaryId === other.id)!
-          .id,
-      });
+      await answerNeedsYouQuestion(
+        ctx.db,
+        ctx.actor,
+        {
+          questionId: card!.id,
+          actionId: card!.actions.find(
+            (a) => a.payload.secondaryId === other.id,
+          )!.id,
+        },
+        { memberPartyId: card!.memberPartyId },
+      );
       expect(await allocations()).toMatchObject([
         { purchaseId: other.id, transactionId: charge.id },
       ]);
@@ -329,18 +335,28 @@ describe("shipment settlement", () => {
     const action = card.actions.find((a) => a.label.includes(other.shortcode))!;
     await updateSeedBankTransaction(ctx.db, charge.id, { status: "void" });
     await expect(
-      answerNeedsYouQuestion(ctx.db, ctx.actor, {
-        questionId: card.id,
-        actionId: action.id,
-      }),
+      answerNeedsYouQuestion(
+        ctx.db,
+        ctx.actor,
+        {
+          questionId: card.id,
+          actionId: action.id,
+        },
+        { memberPartyId: card.memberPartyId },
+      ),
     ).rejects.toThrow("settlement choices changed");
     expect(await allocations()).toHaveLength(0);
     expect(await cards()).toMatchObject([{ id: card.id, status: "open" }]);
     await updateSeedBankTransaction(ctx.db, charge.id, { status: "posted" });
-    await answerNeedsYouQuestion(ctx.db, ctx.actor, {
-      questionId: card.id,
-      actionId: action.id,
-    });
+    await answerNeedsYouQuestion(
+      ctx.db,
+      ctx.actor,
+      {
+        questionId: card.id,
+        actionId: action.id,
+      },
+      { memberPartyId: card.memberPartyId },
+    );
     expect(await allocations()).toMatchObject([
       { purchaseId: other.id, transactionId: charge.id, amountMinor: 6000n },
     ]);
@@ -393,15 +409,25 @@ describe("shipment settlement", () => {
     )!;
     await updateSeedBankTransaction(ctx.db, changed.id, { amount: 6500n });
 
-    await answerNeedsYouQuestion(ctx.db, ctx.actor, {
-      questionId: card.id,
-      actionId: action.id,
-    });
+    await answerNeedsYouQuestion(
+      ctx.db,
+      ctx.actor,
+      {
+        questionId: card.id,
+        actionId: action.id,
+      },
+      { memberPartyId: card.memberPartyId },
+    );
     await expect(
-      answerNeedsYouQuestion(ctx.db, ctx.actor, {
-        questionId: changedCard.id,
-        actionId: changedAction.id,
-      }),
+      answerNeedsYouQuestion(
+        ctx.db,
+        ctx.actor,
+        {
+          questionId: changedCard.id,
+          actionId: changedAction.id,
+        },
+        { memberPartyId: changedCard.memberPartyId },
+      ),
     ).rejects.toThrow("settlement choices changed");
 
     const settled = await allocations();
@@ -445,19 +471,29 @@ describe("shipment settlement", () => {
     const secondCard = open.find(
       ({ primaryEntityId }) => primaryEntityId === second.id,
     )!;
-    await answerNeedsYouQuestion(ctx.db, ctx.actor, {
-      questionId: firstCard.id,
-      actionId: firstCard.actions.find(
-        ({ payload }) => payload.secondaryId === firstOrder.id,
-      )!.id,
-    });
-    await expect(
-      answerNeedsYouQuestion(ctx.db, ctx.actor, {
-        questionId: secondCard.id,
-        actionId: secondCard.actions.find(
-          ({ payload }) => payload.secondaryId === other.id,
+    await answerNeedsYouQuestion(
+      ctx.db,
+      ctx.actor,
+      {
+        questionId: firstCard.id,
+        actionId: firstCard.actions.find(
+          ({ payload }) => payload.secondaryId === firstOrder.id,
         )!.id,
-      }),
+      },
+      { memberPartyId: firstCard.memberPartyId },
+    );
+    await expect(
+      answerNeedsYouQuestion(
+        ctx.db,
+        ctx.actor,
+        {
+          questionId: secondCard.id,
+          actionId: secondCard.actions.find(
+            ({ payload }) => payload.secondaryId === other.id,
+          )!.id,
+        },
+        { memberPartyId: secondCard.memberPartyId },
+      ),
     ).rejects.toThrow("Selected action is no longer offered");
     expect(await allocations()).toMatchObject([
       { purchaseId: firstOrder.id, transactionId: first.id },
@@ -471,12 +507,17 @@ describe("shipment settlement", () => {
       "merge_same",
       "keep_distinct",
     ]);
-    await answerNeedsYouQuestion(ctx.db, ctx.actor, {
-      questionId: refreshed.id,
-      actionId: refreshed.actions.find(
-        (a) => a.payload.secondaryId === other.id,
-      )!.id,
-    });
+    await answerNeedsYouQuestion(
+      ctx.db,
+      ctx.actor,
+      {
+        questionId: refreshed.id,
+        actionId: refreshed.actions.find(
+          (a) => a.payload.secondaryId === other.id,
+        )!.id,
+      },
+      { memberPartyId: refreshed.memberPartyId },
+    );
     expect(await allocations()).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -505,10 +546,15 @@ describe("shipment settlement", () => {
     });
 
     await expect(
-      answerNeedsYouQuestion(ctx.db, ctx.actor, {
-        questionId: card!.id,
-        actionId: oldAction.id,
-      }),
+      answerNeedsYouQuestion(
+        ctx.db,
+        ctx.actor,
+        {
+          questionId: card!.id,
+          actionId: oldAction.id,
+        },
+        { memberPartyId: card!.memberPartyId },
+      ),
     ).rejects.toThrow("settlement choices changed");
     expect(await allocations()).toHaveLength(0);
     const [refreshed] = await cards();
@@ -517,10 +563,15 @@ describe("shipment settlement", () => {
       ({ payload }) => payload.secondaryId === other.id,
     )!;
     expect(newAction.id).not.toBe(oldAction.id);
-    await answerNeedsYouQuestion(ctx.db, ctx.actor, {
-      questionId: refreshed!.id,
-      actionId: newAction.id,
-    });
+    await answerNeedsYouQuestion(
+      ctx.db,
+      ctx.actor,
+      {
+        questionId: refreshed!.id,
+        actionId: newAction.id,
+      },
+      { memberPartyId: refreshed!.memberPartyId },
+    );
     expect(await allocations()).toMatchObject([
       { purchaseId: other.id, transactionId: charge.id, amountMinor: 6000n },
     ]);

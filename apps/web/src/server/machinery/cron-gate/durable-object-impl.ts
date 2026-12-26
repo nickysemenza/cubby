@@ -2,6 +2,7 @@ import type { SqlStorage } from "@cloudflare/workers-types";
 import { HOUSEHOLD_TIMEZONE } from "@cubby/schemas/values/client-constants";
 
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
+import { LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE } from "~/server/machinery/schedule-descriptors";
 
 import {
   admission,
@@ -33,25 +34,14 @@ const DEFAULT_LEASE_MS = 10 * 60_000;
 const LEGACY_SLOT_KEY_PREFIX = "slot:";
 const LEGACY_SLOT_KEY_PREFIX_END = "slot;";
 
-const EVERY_TWO_HOURS_JOBS: readonly CronGateJobKey[] = [
-  "mailbox-discovery",
-  "tracking-link-poll",
-  "parcel-sync",
-  "calendar-sync",
-];
-const TWICE_DAILY_JOBS: readonly CronGateJobKey[] = [
-  "shop-sync",
-  "oauth-client-prune",
-  "product-cover-lookup",
-];
-const DAILY_JOBS: readonly CronGateJobKey[] = [
-  "daily-maintenance",
-  "retention",
-  "purchase-discovery",
-  "embedding-sync",
-  "photo-embedding-sync",
-];
-const WEEKLY_JOBS: readonly CronGateJobKey[] = ["derived-rebuild"];
+const EVERY_TWO_HOURS_JOBS: readonly CronGateJobKey[] =
+  LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE.every_two_hours;
+const TWICE_DAILY_JOBS: readonly CronGateJobKey[] =
+  LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE.twice_daily;
+const DAILY_JOBS: readonly CronGateJobKey[] =
+  LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE.daily_upkeep;
+const WEEKLY_JOBS: readonly CronGateJobKey[] =
+  LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE.weekly_upkeep;
 const ALL_JOBS: readonly CronGateJobKey[] = [
   ...EVERY_TWO_HOURS_JOBS,
   ...TWICE_DAILY_JOBS,

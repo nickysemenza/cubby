@@ -1,43 +1,18 @@
-import { entityRoster } from "@cubby/schemas/entity-roster";
-import type { NeedsYouQuestionWire } from "@cubby/schemas/needs-you";
-import { countLabel } from "@cubby/schemas/values/pluralize";
 import { sentenceCase } from "@cubby/schemas/values/text-case";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useId, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
-import {
-  FinanceRulesList,
-  OpenClustersPreview,
-} from "~/domains/work-queue/ui/triage-rules";
+import { OpenClustersPreview } from "~/domains/work-queue/ui/triage-rules";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { ClusterRecords } from "~/entity/machinery/needs-you";
-import {
-  AiSuggestionNote,
-  ComparedRefs,
-  comparedRefs,
-  isNeedsYouAlert,
-  NeedsYouBandFilter,
-  NeedsYouDetail,
-  UrgencyBadge,
-  type NeedsYouBand,
-} from "~/entity/machinery/needs-you-parts";
-import {
-  clusterBulkable,
-  needsYouTriageQueryOptions,
-  useNeedsYouClusterDecision,
-} from "~/entity/machinery/needs-you-triage";
 import { Page } from "~/entity/page/page";
 import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { sourceTransactionRecord } from "~/integrations/tanstack-query/generated/domains/sourceTransactionRecord.gen";
-import { formatInstant } from "~/lib/date-format";
 import { formatCount, formatCurrency } from "~/lib/number-format";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { Badge, type BadgeVariant } from "~/ui/primitives/badge";
-import { Button } from "~/ui/primitives/button";
-import { Checkbox } from "~/ui/primitives/checkbox";
-import { EmptyState } from "~/ui/primitives/empty-state";
+import { Button, buttonVariants } from "~/ui/primitives/button";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
@@ -45,8 +20,6 @@ import { Switch } from "~/ui/primitives/switch";
 import { Panel } from "~/ui/surfaces/panel";
 import { Stack } from "~/ui/surfaces/stack";
 
-/** Needs you clusters read at once; one representative question each. */
-const CLUSTER_LIMIT = 100;
 /** How often a running drain's Run is re-read. */
 const DRAIN_POLL_MS = 3_000;
 /** A Run still moving; anything else is a final state. */
@@ -336,179 +309,35 @@ function DrainCard() {
   );
 }
 
-const isFinance = (item: NeedsYouQuestionWire) =>
-  entityRoster[item.primaryRef.entity].domain === "finance";
-
-/** One cluster: its prompt, AI suggestion, one-click group answer and records. */
-function ClusterRow({ item }: { item: NeedsYouQuestionWire }) {
-  const [open, setOpen] = useState(false);
-  const [saveRule, setSaveRule] = useState(false);
-  const saveRuleId = useId();
-  const bulk = useNeedsYouClusterDecision();
-  const suggestion = item.aiSuggestion;
-  // The AI recommendation answers the group; an alert without one offers
-  // Acknowledge for the whole group.
-  const suggested = suggestion
-    ? item.actions.find((action) => action.id === suggestion.actionId)
-    : isNeedsYouAlert(item)
-      ? item.actions.find((action) => action.kind === "acknowledge_alert")
-      : undefined;
-  const groupAnswer =
-    suggested && clusterBulkable(suggested) ? suggested : null;
-  const canSaveRule = groupAnswer?.kind === "classify_kind";
+/** Direct links to the single Needs you queue and standing rules in Work. */
+function FinanceWorkHandoff() {
   return (
-    <li className="flex min-w-0 flex-col gap-2 border-b border-hairline-soft py-3 last:border-b-0">
-      <div className="flex min-w-0 flex-wrap items-start gap-x-3 gap-y-2">
-        <div className="flex min-w-0 flex-1 basis-64 flex-col gap-1">
-          <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm font-medium text-foreground-strong">
-            <UrgencyBadge item={item} />
-            <span className="min-w-0">{item.prompt}</span>
-          </span>
-          <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-            <Badge
-              variant="signal"
-              size="sm"
-              radius="full"
-              className="font-mono tabular-nums"
-            >
-              {formatCount(item.clusterCount)}
-            </Badge>
-            <EntityRefLink
-              entity={item.primaryRef.entity}
-              id={item.primaryRef.id}
-              name={item.primaryRef.label ?? undefined}
-            />
-            {item.primaryRef.qualifier ? (
-              <span>{item.primaryRef.qualifier}</span>
-            ) : null}
-            <span className="font-mono tabular-nums">
-              {formatInstant(item.createdAt, "dateShort")}
-            </span>
-            <ComparedRefs refs={comparedRefs(item)} />
-          </span>
-          <NeedsYouDetail item={item} />
-          {suggestion ? (
-            <AiSuggestionNote suggestion={suggestion} actions={item.actions} />
-          ) : null}
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {groupAnswer ? (
-            <>
-              {canSaveRule ? (
-                <span className="flex items-center gap-1.5 text-xs">
-                  <Checkbox
-                    id={saveRuleId}
-                    checked={saveRule}
-                    onCheckedChange={(checked) => setSaveRule(checked)}
-                  />
-                  <label htmlFor={saveRuleId}>Save as rule</label>
-                </span>
-              ) : null}
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={bulk.pending}
-                onClick={() =>
-                  bulk.apply({
-                    clusterKey: item.clusterKey,
-                    actionId: groupAnswer.id,
-                    saveAsStandingRule: canSaveRule && saveRule,
-                    ruleLabel: suggestion?.proposedRule?.label,
-                  })
-                }
-              >
-                {bulk.pending
-                  ? "Applying…"
-                  : item.clusterCount > 1
-                    ? `${groupAnswer.label} · all ${formatCount(Math.min(item.clusterCount, 100))}`
-                    : groupAnswer.label}
-              </Button>
-            </>
-          ) : null}
-          <Button
-            size="sm"
-            variant="outline"
-            aria-expanded={open}
-            onClick={() => setOpen(!open)}
-          >
-            {open ? "Hide records" : "Review records"}
-          </Button>
-        </div>
+    <Section id="finance-work" title="Questions and standing rules">
+      <p className="max-w-prose text-sm text-muted-foreground">
+        Review held finance questions and manage finance standing rules in Work,
+        filtered to Finance.
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <Link
+          to="/work"
+          search={{ domain: "finance" }}
+          className={buttonVariants({ size: "sm", variant: "outline" })}
+        >
+          Open Finance questions in Work
+        </Link>
+        <Link
+          to="/work/standing-rules"
+          search={{ domain: "finance" }}
+          className={buttonVariants({ size: "sm", variant: "ghost" })}
+        >
+          Finance standing rules
+        </Link>
       </div>
-      {open ? (
-        <div className="min-w-0 pl-0 sm:pl-4">
-          <ClusterRecords cluster={item.clusterKey} />
-        </div>
-      ) : null}
-    </li>
-  );
-}
-
-const inBand = (item: NeedsYouQuestionWire, band: NeedsYouBand) =>
-  band === "all" || (band === "alert") === isNeedsYouAlert(item);
-
-/**
- * The finance Needs you clusters in two bands, loud Alerts first then quiet
- * Missing facts, oldest first within each, each answerable as a group.
- */
-function NeedsYouClusters() {
-  const [band, setBand] = useState<NeedsYouBand>("all");
-  const needs = useQuery(needsYouTriageQueryOptions(CLUSTER_LIMIT));
-  const finance = (needs.data?.items ?? []).filter(isFinance);
-  const counts = { totalCount: 0, alertCount: 0, missingFactCount: 0 };
-  for (const item of finance) {
-    counts.totalCount += item.clusterCount;
-    if (isNeedsYouAlert(item)) counts.alertCount += item.clusterCount;
-    else counts.missingFactCount += item.clusterCount;
-  }
-  const clusters = finance.filter((item) => inBand(item, band));
-  const open = clusters.reduce((sum, item) => sum + item.clusterCount, 0);
-  return (
-    <Section
-      id="finance-needs-you"
-      title="Open Needs you clusters"
-      aside={
-        needs.data ? (
-          <span className="text-xs text-muted-foreground tabular-nums">
-            {countLabel(clusters.length, "group", { formatted: true })} ·{" "}
-            {countLabel(open, "question", { formatted: true })}
-          </span>
-        ) : null
-      }
-    >
-      <NeedsYouBandFilter
-        value={band}
-        counts={needs.data ? counts : undefined}
-        onValueChange={setBand}
-      />
-      {needs.isError ? (
-        <QueryError query={needs} title="Needs you" />
-      ) : needs.isPending ? (
-        <div aria-busy="true" className="grid gap-2">
-          {Array.from({ length: 3 }, (_, row) => (
-            <Skeleton key={row} className="h-12 w-full" />
-          ))}
-        </div>
-      ) : clusters.length === 0 ? (
-        <EmptyState size="inline">
-          {band === "alert"
-            ? "No finance alerts. Anything odd in the world shows here."
-            : band === "missing_fact"
-              ? "No missing facts are waiting on you."
-              : "No finance questions are waiting on you."}
-        </EmptyState>
-      ) : (
-        <ul aria-label="Finance clusters" className="flex min-w-0 flex-col">
-          {clusters.map((item) => (
-            <ClusterRow key={item.clusterKey} item={item} />
-          ))}
-        </ul>
-      )}
     </Section>
   );
 }
 
-/** Largest open statement clusters, surfaced above standing rules. */
+/** Largest open statement clusters, with inline rule creation. */
 function TopOpenClusters() {
   return (
     <Section id="finance-top-clusters" title="Top open clusters">
@@ -517,40 +346,18 @@ function TopOpenClusters() {
   );
 }
 
-/** Finance rules acting today or proposed. */
-function FinanceRules() {
-  return (
-    <Section
-      id="finance-rules"
-      title="Finance standing rules"
-      aside={
-        <Button
-          size="sm"
-          variant="ghost"
-          nativeButton={false}
-          render={<Link to="/work/standing-rules" />}
-        >
-          All standing rules
-        </Button>
-      }
-    >
-      <FinanceRulesList />
-    </Section>
-  );
-}
-
 /**
- * Finance triage: drain safe statement history, answer what it holds for you
- * in groups, and keep the standing rules that settle the rest.
+ * Finance triage: drain safe statement history, inspect held-statement
+ * previews and create rules, and hand off question review and rule management
+ * to Work filtered to Finance.
  */
 export function FinanceTriagePage() {
   return (
     <Page variant="list" deferredBody title="Finance triage" layout="full">
       <Stack gap="lg" className="mx-auto w-full max-w-5xl px-4 py-4 md:px-6">
         <DrainCard />
-        <NeedsYouClusters />
+        <FinanceWorkHandoff />
         <TopOpenClusters />
-        <FinanceRules />
       </Stack>
     </Page>
   );

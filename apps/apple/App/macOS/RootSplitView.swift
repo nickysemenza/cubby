@@ -13,9 +13,6 @@ import SwiftUI
 struct RootSplitView: View {
     @Environment(AppModel.self) private var model
     @SceneStorage("cubby.selectedSection") private var storedSection = AppSection.today.rawValue
-    /// Manifest section ids; retain existing domain preferences across windows and launches.
-    @AppStorage("cubby.sidebar.collapsedDomains") private var collapsedDomains = ""
-    @AppStorage("cubby.sidebar.expandedSections") private var expandedSections = ""
     @AppStorage(HostedRecords.enabledKey) private var hostsRecords = false
     @SceneStorage("cubby.navigation") private var storedNavigation: Data?
     @SceneStorage("cubby.columnVisibility") private var storedVisibility: Data?
@@ -24,7 +21,6 @@ struct RootSplitView: View {
     @State private var didRestoreSection = false
     @State private var browsing: NativeBrowserSession?
     @State private var refresh = SceneRefresh()
-    @State private var creating: NewRecordRequest?
     @State private var showsPalette = false
 
     /// The list on screen. Its records open beside it, so it changes only when the list is left.
@@ -32,8 +28,13 @@ struct RootSplitView: View {
         model.navigator.section == .browse ? model.navigator.browseKey : nil
     }
 
+    /// True when the content column hosts a selectable record list beside the detail column.
+    /// Selecting Records with no active entity (`browseKey == nil`) shows the full-width Records
+    /// chooser instead.
     private var isBrowser: Bool {
-        model.navigator.section == .search || model.navigator.section == .browse
+        model.navigator.section == .search
+            || (model.navigator.section == .browse
+                && (model.navigator.browseKey != nil || model.navigator.selectedRecords[.browse] != nil))
     }
 
     var body: some View {
@@ -69,6 +70,12 @@ struct RootSplitView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .toolbar {
+            ToolbarItem {
+                RootSearchToolbarButton()
+            }
+            ToolbarItem {
+                RootCreateToolbarButton()
+            }
             if usesContentColumn {
                 ToolbarItem {
                     RootDetailToggleToolbarButton(detailVisible: $detailVisible)
@@ -95,14 +102,18 @@ struct RootSplitView: View {
             \.sceneCommands,
             SceneCommandActions(
                 target: model.navigator.commandTarget,
-                create: { creating = NewRecordRequest(key: $0) })
+                create: { model.navigator.creatingRecord = NewRecordRequest(key: $0) })
         )
         .focusedSceneValue(\.commandPalette, CommandPaletteAction { showsPalette = true })
         .sheet(isPresented: $showsPalette) {
             CommandPalette().environment(model)
         }
-        .sheet(item: $creating) { request in
-            EntityEditorSheet(key: request.key, mode: .create(prefill: [:])) { id in
+        .sheet(
+            item: Binding(
+                get: { model.navigator.creatingRecord },
+                set: { model.navigator.creatingRecord = $0 })
+        ) { request in
+            EntityEditorSheet(key: request.key, mode: .create(prefill: request.prefill)) { id in
                 model.navigator.open(.entity(request.key, id: id))
             }
             .environment(model)
@@ -161,37 +172,50 @@ struct RootSplitView: View {
                 set: { if let value = $0 { model.navigator.macDestination = value } }
             )
         ) {
-            ForEach(SidebarManifest.sections) { section in
-                if section.label.isEmpty {
-                    Section {
-                        manifestRows(section)
-                        ForEach([AppSection.capture, .photos, .search]) { native in
-                            Label {
-                                Text(native.title)
-                            } icon: {
-                                Image(native.symbol).foregroundStyle(.secondary)
-                            }
-                            .tag(SidebarDestination.section(native))
+            Section {
+                ForEach(SidebarManifest.Root.allCases) { root in
+                    HStack {
+                        Label {
+                            Text(root.label)
+                        } icon: {
+                            Image(root.icon).foregroundStyle(.secondary)
                         }
+                        Spacer(minLength: 4)
+                        SidebarRootBadge(root: root)
                     }
-                    SidebarWorkingSection()
-                } else {
-                    Section(isExpanded: isExpanded(section)) {
-                        manifestRows(section)
-                    } header: {
-                        HStack(spacing: 6) {
-                            if let domain = section.domain {
-                                DomainMark(AppDomain(domain), style: .dot, size: 7, hued: true)
-                            }
-                            Text(section.label)
+                    .contentShape(Rectangle())
+                    .tag(SidebarDestination.section(root.section))
+                }
+            }
+            Section("Shortcuts") {
+                ForEach(SidebarManifest.shortcuts) { destination in
+                    let domain = Self.domain(for: destination)
+                    if let native = destination.nativeDestination {
+                        sidebarLabel(destination, domain: domain)
+                            .tag(native)
+                    } else {
+                        OpenOnWebButton(target: destination.webTarget) {
+                            sidebarLabel(destination, domain: domain)
                         }
+                        .buttonStyle(.plain)
+                        .selectionDisabled()
                     }
                 }
             }
+            Section("Device") {
+                ForEach([AppSection.capture, .photos, .search]) { native in
+                    Label {
+                        Text(native.title)
+                    } icon: {
+                        Image(native.symbol).foregroundStyle(.secondary)
+                    }
+                    .tag(SidebarDestination.section(native))
+                }
+            }
+            SidebarWorkingSection()
         }
         .listStyle(.sidebar)
-        // Everything at a glance: the pinned Dispatch card keeps live work and Needs You in view
-        // however far the tree scrolls.
+        // Keeps live work and Needs You in view across every destination.
         .safeAreaInset(edge: .bottom, spacing: 0) {
             DispatchStatusCard()
                 .padding(CubbyTokens.Space.sm)
@@ -201,50 +225,19 @@ struct RootSplitView: View {
         .navigationSplitViewColumnWidth(min: 180, ideal: 200, max: 260)
     }
 
-    private func isExpanded(_ section: SidebarManifest.Section) -> Binding<Bool> {
-        Binding(
-            get: {
-                if collapsedSectionSet.contains(section.id) { return false }
-                if expandedSectionSet.contains(section.id) { return true }
-                return !section.defaultFolded
-            },
-            set: { expanded in
-                var collapsed = collapsedSectionSet
-                var opened = expandedSectionSet
-                if expanded {
-                    collapsed.remove(section.id)
-                    opened.insert(section.id)
-                } else {
-                    collapsed.insert(section.id)
-                    opened.remove(section.id)
-                }
-                collapsedDomains = collapsed.sorted().joined(separator: ",")
-                expandedSections = opened.sorted().joined(separator: ",")
-            }
-        )
-    }
-
-    private var collapsedSectionSet: Set<String> {
-        Set(collapsedDomains.split(separator: ",").map(String.init))
-    }
-
-    private var expandedSectionSet: Set<String> {
-        Set(expandedSections.split(separator: ",").map(String.init))
-    }
-
-    @ViewBuilder private func manifestRows(_ section: SidebarManifest.Section) -> some View {
-        ForEach(section.destinations, id: \.route) { destination in
-            if let native = destination.nativeDestination {
-                sidebarLabel(destination, domain: section.domain)
-                    .tag(native)
-            } else {
-                OpenOnWebButton(target: destination.webTarget) {
-                    sidebarLabel(destination, domain: section.domain)
-                }
-                .buttonStyle(.plain)
-                .selectionDisabled()
+    private static let domainByDestinationID: [SidebarManifest.DestinationID: WayfindingDomain] = {
+        var result: [SidebarManifest.DestinationID: WayfindingDomain] = [:]
+        for section in SidebarManifest.sections {
+            guard let domain = section.domain else { continue }
+            for destination in section.destinations {
+                result[destination.id] = domain
             }
         }
+        return result
+    }()
+
+    private static func domain(for destination: SidebarManifest.Destination) -> WayfindingDomain? {
+        domainByDestinationID[destination.id]
     }
 
     private func sidebarLabel(
@@ -529,6 +522,40 @@ private struct DispatchStatusCard: View {
         case 0: "Idle"
         case 1: working[0].title
         default: "\(working.count) running"
+        }
+    }
+}
+
+/// Isolated toolbar buttons so toolbar state changes never invalidate `RootSplitView.body`.
+private struct RootSearchToolbarButton: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Button {
+            model.navigator.openSearch()
+        } label: {
+            Label("Search", icon: .search)
+        }
+        .help("Search everything (⌥⌘F)")
+        .accessibilityIdentifier("global.search")
+    }
+}
+
+private struct RootCreateToolbarButton: View {
+    var body: some View {
+        GlobalCreateMenu()
+            .help("Create a record")
+    }
+}
+
+private struct SidebarRootBadge: View {
+    let root: SidebarManifest.Root
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if root == .work, model.needsYouCount > 0 {
+            LiveCountBadge(count: model.needsYouCount, attention: true)
+                .help("Needs you")
         }
     }
 }

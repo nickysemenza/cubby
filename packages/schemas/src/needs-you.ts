@@ -22,6 +22,13 @@ const needsYouKindSchema = z.enum([
 export const needsYouUrgencySchema = z.enum(["alert", "missing_fact"]);
 export type NeedsYouUrgency = z.infer<typeof needsYouUrgencySchema>;
 
+/**
+ * The entity-roster domains a Needs you read or bulk answer can be narrowed
+ * to. A question belongs to the domain of its primary record.
+ */
+export const needsYouDomainSchema = z.enum(["finance"]);
+export type NeedsYouDomain = z.infer<typeof needsYouDomainSchema>;
+
 const needsYouActionKindSchema = z.enum([
   "map_account",
   "merge_same",
@@ -187,6 +194,20 @@ export const needsYouQuestionWireSchema = z.discriminatedUnion("kind", [
   }),
 ]);
 export type NeedsYouQuestionWire = z.infer<typeof needsYouQuestionWireSchema>;
+
+/**
+ * Whether one answer may apply across selected questions. A merge and a repair
+ * choice name their own records, so they stay per card, and a duplicate or
+ * conflict takes only an answer that means the same on every card.
+ */
+export function isNeedsYouBulkAnswer(
+  question: NeedsYouQuestionWire["kind"],
+  action: NeedsYouActionWire["kind"],
+): boolean {
+  if (question === "duplicate_or_conflict")
+    return action === "keep_distinct" || action === "dismiss";
+  return action !== "merge_same" && action !== "repair_choice";
+}
 
 const needsYouSummaryGroupSchema = z.strictObject({
   clusterKey: z.string().min(1),

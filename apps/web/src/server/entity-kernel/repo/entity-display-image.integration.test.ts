@@ -47,7 +47,8 @@ import { setFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { recordScopeKey as recordSubject } from "~/server/ai/fields/repo/provenance-keys";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
-import { getDb } from "~/server/db/helpers/core";
+import { entityIdentity } from "~/server/db/entity-identity-schema";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { mapImages } from "~/server/db/helpers/transform";
 import {
   entityAttachment,
@@ -2542,16 +2543,29 @@ describe("entity display image resolver", () => {
         entity: { entityKind: "planting", entityId: planted.id },
         mode: "auto",
       });
-      await setEntityImageHidden(ctx.db, {
-        entity: { entityKind: "planting", entityId: planted.id },
-        imageId: newerImg.shortcode,
-        hidden: true,
+      const entity = { entityKind: "planting" as const, entityId: planted.id };
+      const imageId = newerImg.shortcode;
+      await withTransaction(ctx.db, async (tx) => {
+        await setEntityImageHidden(tx, { entity, imageId, hidden: true });
+        // A competing pin must wait until it can see the hidden row.
+        const available = await getDb(ctx.db)
+          .select({ id: entityIdentity.id })
+          .from(entityIdentity)
+          .where(eq(entityIdentity.id, plantingId))
+          .for("no key update", { skipLocked: true });
+        expect(available).toEqual([]);
       });
+      await expect(
+        setEntityCoverPreference(ctx.db, { entity, imageId, mode: "pinned" }),
+      ).rejects.toThrow("not an eligible cover candidate");
       const afterHide = await resolveEntityDisplayMedia(ctx.db, [ref]);
       expect(afterHide.displayImages.get(key)?.map((img) => img.id)).toEqual([
         olderImg.shortcode,
       ]);
-      expect(afterHide.displayCovers.get(key)?.count).toBe(1);
+      expect(afterHide.displayCovers.get(key)).toMatchObject({
+        count: 1,
+        coverMode: "auto",
+      });
 
       // The hidden photo is still attached to its owning GardenEntry!
       const newerEntryId = (await resolveLiveShortcode(

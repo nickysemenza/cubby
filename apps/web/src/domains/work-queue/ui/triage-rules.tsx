@@ -398,9 +398,19 @@ function RuleListSkeleton() {
  * Cross-domain triage rules with domain and status filters: AI proposals to
  * approve, active rules to pause, disabled ones to bring back.
  */
-export function TriageRulesSection() {
-  const [domain, setDomain] = useState<StandingRuleDomain | null>(null);
+export function TriageRulesSection({
+  domain: controlledDomain,
+  onDomainChange,
+}: {
+  domain?: StandingRuleDomain | null;
+  onDomainChange?: (domain: StandingRuleDomain | null) => void;
+} = {}) {
+  const [localDomain, setLocalDomain] = useState<StandingRuleDomain | null>(
+    controlledDomain ?? null,
+  );
   const [status, setStatus] = useState<StandingRuleStatus | null>(null);
+  const domain = onDomainChange ? (controlledDomain ?? null) : localDomain;
+  const setDomain = onDomainChange ?? setLocalDomain;
   const rules = useQuery(
     standingRules.list.queryOptions({
       ...(domain ? { domain } : {}),
@@ -449,30 +459,6 @@ export function TriageRulesSection() {
         <TriageRuleRows rules={rules.data.items} label="Triage rules" />
       )}
     </section>
-  );
-}
-
-/**
- * The finance rules that act today or wait for approval; disabled ones stay
- * on the full Standing rules page.
- */
-export function FinanceRulesList() {
-  const rules = useQuery(
-    standingRules.list.queryOptions({ domain: "finance" }),
-  );
-  if (rules.isError) return <QueryError query={rules} title="finance rules" />;
-  if (rules.isPending) return <RuleListSkeleton />;
-  const live = rules.data.items
-    .filter((rule) => rule.status !== "disabled")
-    // Proposals first: they are the ones waiting on a member.
-    .toSorted(
-      (a, b) =>
-        Number(b.status === "proposed") - Number(a.status === "proposed"),
-    );
-  return live.length === 0 ? (
-    <EmptyState size="inline">No active or proposed finance rules.</EmptyState>
-  ) : (
-    <TriageRuleRows rules={live} label="Finance rules" showDomain={false} />
   );
 }
 

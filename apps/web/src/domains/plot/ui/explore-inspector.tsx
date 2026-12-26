@@ -9,7 +9,7 @@ import type {
   PlotSeriesRequest,
 } from "@cubby/schemas/plot";
 import { cn } from "cn";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useId, useMemo, useRef, useState } from "react";
 
 import { resolvePlotSeriesStyle, useChartTokens } from "~/lib/chart-theme";
 import { formatCount } from "~/lib/number-format";
@@ -38,7 +38,10 @@ import {
   type ExploreReportFilter,
   type HighlightFilterPreview,
 } from "./explore-state";
-import type { PlotInspectTarget } from "./plot-canvas";
+import {
+  buildPlotEvidenceSelection,
+  PlotEvidenceSlice,
+} from "./plot-evidence-inspector";
 import { canInspectPlotSeries } from "./plot-evidence-inspector-model";
 import {
   formatHumanDateRange,
@@ -514,7 +517,6 @@ export interface ExploreInspectorProps {
   onClearHighlight: () => void;
   onInspectHighlight: () => void;
   onSelectSeriesRow: (series: PlotSeriesOut) => void;
-  onInspectTarget: (target: PlotInspectTarget, data: PlotQueryOutput) => void;
   /** Optional ROOT-mounted full 3-way pivot table slot. */
   pivotSlot?: ReactNode;
 }
@@ -546,7 +548,6 @@ export function ExploreInspector({
   onClearHighlight,
   onInspectHighlight,
   onSelectSeriesRow,
-  onInspectTarget,
   pivotSlot,
 }: ExploreInspectorProps) {
   const tokens = useChartTokens();
@@ -902,7 +903,7 @@ export function ExploreInspector({
       ) : null}
 
       {/* View body: Summary | Rows | Pivot */}
-      <div className="p-3">
+      <div className="@container p-3">
         {view === "pivot" ? (
           pivotSlot ? (
             pivotSlot
@@ -913,7 +914,7 @@ export function ExploreInspector({
               data={activeData}
               tokens={tokens}
               onSelectRow={onSelectSeriesRow}
-              onInspectTarget={onInspectTarget}
+              requests={activeEffectiveSeries}
             />
           )
         ) : view === "rows" ? (
@@ -923,7 +924,7 @@ export function ExploreInspector({
             tokens={tokens}
             selectedRows={selectedRows}
             onSelectRow={onSelectSeriesRow}
-            onInspectTarget={onInspectTarget}
+            requests={activeEffectiveSeries}
           />
         ) : (
           <SummaryGrid
@@ -962,7 +963,7 @@ function SummaryGrid({
   }
 
   return (
-    <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
+    <div className="grid grid-cols-1 gap-1.5 @md:grid-cols-2 @3xl:grid-cols-3">
       {series.slice(0, 12).map((s) => {
         const style = resolvePlotSeriesStyle(s, tokens);
         const selected = selectedRows.has(s);
@@ -1016,21 +1017,72 @@ function SummaryGrid({
   );
 }
 
+const LEDGER_ROW =
+  "grid grid-cols-[minmax(8rem,2fr)_minmax(4rem,1fr)_minmax(4rem,1fr)_minmax(3.5rem,1fr)_auto] items-center gap-2";
+
+/** One row's records, read for the same window and filters as its total. */
+function RowEvidence({
+  id,
+  series,
+  data,
+  requests,
+  onClose,
+}: {
+  id: string;
+  series: PlotSeriesOut;
+  data: PlotQueryOutput;
+  requests: readonly PlotSeriesRequest[];
+  onClose: () => void;
+}) {
+  const selection = useMemo(
+    () =>
+      buildPlotEvidenceSelection(
+        {
+          series,
+          bucketIndex: null,
+          bucket: null,
+          value: series.total,
+          buckets: data.buckets,
+        },
+        data,
+        { requests },
+      ),
+    [data, requests, series],
+  );
+  return (
+    <div id={id} className="pb-2">
+      <PlotEvidenceSlice
+        selection={selection}
+        requests={requests}
+        onClose={onClose}
+      />
+    </div>
+  );
+}
+
 function RowsLedger({
   series,
   data,
   tokens,
   selectedRows,
+  requests,
   onSelectRow,
-  onInspectTarget,
 }: {
   series: readonly PlotSeriesOut[];
   data: PlotQueryOutput | undefined;
   tokens: ReturnType<typeof useChartTokens>;
   selectedRows: ReadonlySet<PlotSeriesOut>;
+  requests: readonly PlotSeriesRequest[];
   onSelectRow: (series: PlotSeriesOut) => void;
-  onInspectTarget: (target: PlotInspectTarget, data: PlotQueryOutput) => void;
 }) {
+  const evidenceId = useId();
+  const [openSeriesId, setOpenSeriesId] = useState<string | null>(null);
+  const openToggleRef = useRef<HTMLButtonElement>(null);
+  const closeEvidence = () => {
+    openToggleRef.current?.focus();
+    setOpenSeriesId(null);
+  };
+
   if (!data || series.length === 0) {
     return (
       <p className="text-xs text-muted-foreground">
@@ -1043,9 +1095,14 @@ function RowsLedger({
     <div className="overflow-x-auto">
       <div
         aria-label="Series rows"
-        className="min-w-[32rem] divide-y divide-hairline text-xs"
+        className="min-w-[24rem] divide-y divide-hairline text-xs"
       >
-        <div className="grid grid-cols-[minmax(10rem,2fr)_minmax(5rem,1fr)_minmax(5rem,1fr)_minmax(5rem,1fr)_auto] items-center gap-2 pb-1.5 text-2xs font-medium text-muted-foreground">
+        <div
+          className={cn(
+            LEDGER_ROW,
+            "pb-1.5 text-2xs font-medium text-muted-foreground",
+          )}
+        >
           <span>Series</span>
           <span className="text-right">Value</span>
           <span className="text-right">Compare</span>
@@ -1059,68 +1116,85 @@ function RowsLedger({
             const highlighted = selectedRows.has(s);
             const delta = formatPlotDelta(s.total, s.compareTotal, s.unit);
             const samples = s.meta?.sampleCount ?? s.count;
+            const isOpen = openSeriesId === s.id;
 
             return (
+              // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Escape bubbles from the toggle and the records it opened.
               <li
                 key={s.id}
-                className={cn(
-                  "grid grid-cols-[minmax(10rem,2fr)_minmax(5rem,1fr)_minmax(5rem,1fr)_minmax(5rem,1fr)_auto] items-center gap-2 py-1.5",
-                  highlighted ? "bg-well/70" : "",
-                )}
+                className={highlighted ? "bg-well/70" : undefined}
+                onKeyDown={(event) => {
+                  if (!isOpen || event.key !== "Escape") return;
+                  event.preventDefault();
+                  // The desk clears its highlight on Escape; close these first.
+                  event.stopPropagation();
+                  closeEvidence();
+                }}
               >
-                <button
-                  type="button"
-                  onClick={() => onSelectRow(s)}
-                  className="flex min-w-0 items-center gap-1.5 text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                >
-                  <span
-                    className="size-2 shrink-0 rounded-full"
-                    style={{ backgroundColor: style.color }}
-                    aria-hidden="true"
-                  />
-                  <span className="truncate font-medium text-foreground-strong">
-                    {s.path && s.path.length > 0
-                      ? s.path.map((step) => step.label).join(" › ")
-                      : seriesDisplayLabel(s)}
+                <div className={cn(LEDGER_ROW, "py-1.5")}>
+                  <button
+                    type="button"
+                    onClick={() => onSelectRow(s)}
+                    className="flex min-w-0 items-center gap-1.5 text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  >
+                    <span
+                      className="size-2 shrink-0 rounded-full"
+                      style={{ backgroundColor: style.color }}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate font-medium text-foreground-strong">
+                      {s.path && s.path.length > 0
+                        ? s.path.map((step) => step.label).join(" › ")
+                        : seriesDisplayLabel(s)}
+                    </span>
+                  </button>
+                  <span className="text-right font-mono text-foreground-strong tabular-nums">
+                    {formatPlotValue(s.total, s.unit)}
                   </span>
-                </button>
-                <span className="text-right font-mono text-foreground-strong tabular-nums">
-                  {formatPlotValue(s.total, s.unit)}
-                </span>
-                <span className="text-right font-mono text-muted-foreground tabular-nums">
-                  {delta ? (delta.pctText ?? delta.text) : "—"}
-                  {delta && <SeriesCompareNote series={[s]} />}
-                </span>
-                <span className="text-right font-mono text-muted-foreground tabular-nums">
-                  {samples !== null && samples !== undefined
-                    ? formatCount(samples)
-                    : "—"}
-                </span>
-                <div className="text-right">
-                  {canInspectPlotSeries(s) ? (
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      onClick={() =>
-                        onInspectTarget(
-                          {
-                            series: s,
-                            bucketIndex: null,
-                            bucket: null,
-                            value: s.total,
-                            buckets: data.buckets,
-                          },
-                          data,
-                        )
-                      }
-                    >
-                      Inspect
-                    </Button>
-                  ) : (
-                    <span className="text-2xs text-muted-foreground">—</span>
-                  )}
+                  <span className="text-right font-mono text-muted-foreground tabular-nums">
+                    {delta ? (delta.pctText ?? delta.text) : "—"}
+                    {delta && <SeriesCompareNote series={[s]} />}
+                  </span>
+                  <span className="text-right font-mono text-muted-foreground tabular-nums">
+                    {samples !== null && samples !== undefined
+                      ? formatCount(samples)
+                      : "—"}
+                  </span>
+                  <div className="text-right">
+                    {canInspectPlotSeries(s) ? (
+                      <Button
+                        ref={isOpen ? openToggleRef : undefined}
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        aria-expanded={isOpen}
+                        aria-controls={isOpen ? evidenceId : undefined}
+                        onClick={() => setOpenSeriesId(isOpen ? null : s.id)}
+                        className="gap-1"
+                      >
+                        Inspect
+                        <ChevronDownIcon
+                          className={cn(
+                            "size-3 transition-transform",
+                            isOpen ? "rotate-180" : "",
+                          )}
+                          aria-hidden="true"
+                        />
+                      </Button>
+                    ) : (
+                      <span className="text-2xs text-muted-foreground">—</span>
+                    )}
+                  </div>
                 </div>
+                {isOpen ? (
+                  <RowEvidence
+                    id={evidenceId}
+                    series={s}
+                    data={data}
+                    requests={requests}
+                    onClose={closeEvidence}
+                  />
+                ) : null}
               </li>
             );
           })}
@@ -1135,15 +1209,15 @@ function PivotFallbackSummary({
   series,
   data,
   tokens,
+  requests,
   onSelectRow,
-  onInspectTarget,
 }: {
   selectedRows: ReadonlySet<PlotSeriesOut>;
   series: readonly PlotSeriesOut[];
   data: PlotQueryOutput | undefined;
   tokens: ReturnType<typeof useChartTokens>;
+  requests: readonly PlotSeriesRequest[];
   onSelectRow: (series: PlotSeriesOut) => void;
-  onInspectTarget: (target: PlotInspectTarget, data: PlotQueryOutput) => void;
 }) {
   return (
     <Stack gap="sm">
@@ -1156,8 +1230,8 @@ function PivotFallbackSummary({
         series={series}
         data={data}
         tokens={tokens}
+        requests={requests}
         onSelectRow={onSelectRow}
-        onInspectTarget={onInspectTarget}
       />
     </Stack>
   );

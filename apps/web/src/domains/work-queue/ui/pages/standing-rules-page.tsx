@@ -1,4 +1,5 @@
 import { useMutation, useSuspenseQuery } from "@tanstack/react-query";
+import { getRouteApi } from "@tanstack/react-router";
 import { useDeferredValue, useState } from "react";
 import type { z } from "zod";
 
@@ -46,7 +47,11 @@ function ruleMatches(rule: StandingRule, query: string) {
   );
 }
 
+const standingRulesRoute = getRouteApi("/_authenticated/work/standing-rules");
+
 export function StandingRulesPage() {
+  const { domain } = standingRulesRoute.useSearch();
+  const navigate = standingRulesRoute.useNavigate();
   return (
     <Page
       variant="list"
@@ -54,7 +59,14 @@ export function StandingRulesPage() {
       layout="full"
       bodyGutter="standard"
     >
-      <TriageRulesSection />
+      <TriageRulesSection
+        domain={domain ?? null}
+        onDomainChange={(next) =>
+          void navigate({
+            search: { domain: next ?? undefined },
+          })
+        }
+      />
       <Disclosure summary="Preview open clusters" className="text-sm">
         <div className="grid gap-2 pt-1">
           <p className="max-w-prose text-muted-foreground">

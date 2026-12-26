@@ -179,10 +179,15 @@ describe("duplicate fold of charges without a bank status", () => {
       .where(eq(needsYouQuestion.status, "open"));
     const action = card!.actions.find(({ kind }) => kind === choice)!;
     return () =>
-      answerNeedsYouQuestion(ctx.db, ctx.actor, {
-        questionId: card!.id,
-        actionId: action.id,
-      });
+      answerNeedsYouQuestion(
+        ctx.db,
+        ctx.actor,
+        {
+          questionId: card!.id,
+          actionId: action.id,
+        },
+        { memberPartyId: card!.memberPartyId },
+      );
   }
 
   const undo = (input: { purchaseId: string; reconcileId: string }) =>

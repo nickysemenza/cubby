@@ -187,7 +187,12 @@ function EntryFlags({
         </Badge>
       )}
       {item.kind === "planting" && (
-        <Badge size="sm" variant="secondary">
+        <Badge
+          size="sm"
+          variant={
+            item.milestone === "planned_transplant" ? "warning" : "secondary"
+          }
+        >
           {CALENDAR_PLANTING_MILESTONE_LABELS[item.milestone]}
         </Badge>
       )}

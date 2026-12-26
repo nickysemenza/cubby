@@ -9,9 +9,15 @@ import { urlStringParam } from "~/lib/search-params";
 const searchSchema = z.object({
   q: urlStringParam,
   type: searchTypeSchema.optional().catch(undefined),
+  /** Shortcode of the result to land on, folded siblings included. */
+  selected: urlStringParam,
 });
 
-const searchDefaults = { q: undefined, type: undefined } as const;
+const searchDefaults = {
+  q: undefined,
+  type: undefined,
+  selected: undefined,
+} as const;
 
 export const Route = createFileRoute("/_authenticated/search/")({
   validateSearch: searchSchema,

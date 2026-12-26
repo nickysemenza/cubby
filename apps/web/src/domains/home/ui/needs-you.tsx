@@ -4,9 +4,9 @@ import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 
 import { NeedsYouCard } from "~/entity/machinery/needs-you-card";
+import { isNeedsYouAlert } from "~/entity/machinery/needs-you-parts";
 import {
   needsYouSummaryQueryOptions,
-  needsYouTriageQueryOptions,
   useNeedsYouDecision,
 } from "~/entity/machinery/needs-you-triage";
 import { Badge } from "~/ui/primitives/badge";
@@ -17,13 +17,13 @@ import { Panel } from "~/ui/surfaces/panel";
 
 import { TodaySection } from "./home-list";
 
-const TODAY_ROWS = 4;
+const TODAY_PRIORITY_ROWS = 3;
 
 function NeedsYouSection({
-  count,
+  alertCount,
   children,
 }: {
-  count?: number;
+  alertCount?: number;
   children: ReactNode;
 }) {
   return (
@@ -31,14 +31,14 @@ function NeedsYouSection({
       id="today-needs-you"
       title="Needs you"
       count={
-        count !== undefined && count > 0 ? (
+        alertCount !== undefined && alertCount > 0 ? (
           <Badge
             variant="signal"
             size="sm"
             radius="full"
             className="font-mono tabular-nums"
           >
-            {countLabel(count, "question", { formatted: true })}
+            {countLabel(alertCount, "priority question", { formatted: true })}
           </Badge>
         ) : null
       }
@@ -75,26 +75,30 @@ export function NeedsYouDigest() {
 }
 
 function NeedsYouRows() {
+  // Shares the single summary read prefetched by the `/` route loader:
+  // alerts sort first, so Today surfaces a few priority questions and hands
+  // the rest of the queue (including optional missing facts) to Work.
   const summary = useSuspenseQuery(needsYouSummaryQueryOptions());
-  const triage = useSuspenseQuery(needsYouTriageQueryOptions(TODAY_ROWS));
-  const { data } = triage;
+  const { data } = summary;
   const decision = useNeedsYouDecision();
-  const rows = data.items.filter((item) => !decision.answered.has(item.id));
-  const later = data.clusterCount - data.items.length;
-  const clear =
-    data.totalCount === 0 &&
-    summary.data.totalCount === 0 &&
-    !summary.isError &&
-    !triage.isError;
+  const remaining = data.items.filter(
+    (item) => !decision.answered.has(item.id),
+  );
+  const priority = remaining
+    .filter(isNeedsYouAlert)
+    .slice(0, TODAY_PRIORITY_ROWS);
+  const laterGroups = Math.max(0, data.clusterCount - priority.length);
+  const clear = data.totalCount === 0 && !summary.isError;
+  const optionalOnly =
+    data.alertCount === 0 && data.missingFactCount > 0 && !summary.isError;
+
   return (
-    <NeedsYouSection count={data.totalCount}>
-      {triage.isError || summary.isError ? (
+    <NeedsYouSection alertCount={data.alertCount}>
+      {summary.isError ? (
         <ErrorDisplay
           title="Needs you refresh"
-          error={triage.error ?? summary.error}
-          onRetry={() =>
-            void Promise.all([summary.refetch(), triage.refetch()])
-          }
+          error={summary.error}
+          onRetry={() => void summary.refetch()}
         />
       ) : null}
       {clear ? (
@@ -112,13 +116,13 @@ function NeedsYouRows() {
             will ask here when it does.
           </span>
         </Panel>
-      ) : rows.length > 0 ? (
-        <ul aria-label="Needs you" className="grid gap-1.5">
-          {rows.map((item, index) => (
+      ) : priority.length > 0 ? (
+        <ul aria-label="Priority questions" className="grid gap-1.5">
+          {priority.map((item, index) => (
             <li key={item.id}>
               <NeedsYouCard
                 item={item}
-                // Today's one filled action: the oldest question's answer.
+                // Today's one filled action: the oldest priority question's answer.
                 primary={index === 0}
                 pending={decision.pendingKey === item.id}
                 onAnswer={(...answer) => decision.apply(item, ...answer)}
@@ -126,19 +130,43 @@ function NeedsYouRows() {
             </li>
           ))}
         </ul>
-      ) : !triage.isError && !summary.isError ? (
+      ) : optionalOnly ? (
+        <Panel
+          tone="default"
+          flush
+          className="flex min-h-10 flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm text-muted-foreground"
+        >
+          <span className="min-w-0">
+            <span className="text-foreground">No priority questions.</span>{" "}
+            {countLabel(data.missingFactCount, "optional question", {
+              formatted: true,
+            })}{" "}
+            waiting in Work.
+          </span>
+          <Link
+            to="/work"
+            className="shrink-0 rounded-sm text-xs font-medium text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            Review in Work
+          </Link>
+        </Panel>
+      ) : !summary.isError ? (
         <output className="text-sm text-muted-foreground">
-          {summary.isFetching || triage.isFetching
-            ? "Updating questions…"
-            : "Open Work to review remaining questions."}
+          {summary.isFetching ? (
+            "Updating questions…"
+          ) : (
+            <Link to="/work" className="text-link hover:underline">
+              Open Work to review remaining questions.
+            </Link>
+          )}
         </output>
       ) : null}
-      {later > 0 ? (
+      {priority.length > 0 && laterGroups > 0 ? (
         <Link
           to="/work"
           className="w-fit rounded-sm px-0.5 text-xs text-muted-foreground outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring max-md:inline-flex max-md:min-h-11 max-md:items-center"
         >
-          {countLabel(later, "more group", { formatted: true })} in Work
+          {countLabel(laterGroups, "more group", { formatted: true })} in Work
         </Link>
       ) : null}
     </NeedsYouSection>

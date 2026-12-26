@@ -10,23 +10,21 @@ public struct TodayBatchResult: Sendable {
     public let events: Result<[CalendarEntry], any Error>
     public let nutrition: Result<MealNutritionOut, any Error>
     public let needsYou: Result<NeedsYouListResponse, any Error>
-    public let highlights: Result<AuditLogListOut, any Error>
     public let counts: Result<EntityCounts, any Error>?
     public let plotCatalog: Result<PlotCatalogOutput, any Error>?
 }
 
 extension CubbyClient {
     /// Fetches Today's independent launch queries in a single `batch~` HTTP POST instead of
-    /// 5–7 separate authenticated requests. When `includePlotCatalog` is true and succeeds, the
+    /// 4–6 separate authenticated requests. When `includePlotCatalog` is true and succeeds, the
     /// result is also seeded into `plotCatalogCache` so `TodayTrendsModel` proceeds straight to
-    /// `plot.query`. `orders` is whose recorded changes the highlights show.
+    /// `plot.query`. `observability.householdPulse` posts on its own dedicated route so quiet-hours
+    /// auth keeps the database asleep.
     public func fetchTodayBatch(
         day: String,
         calendarDay: EpochDay,
         includeCounts: Bool,
-        includePlotCatalog: Bool,
-        orders: OrderScope,
-        highlightsLimit: Int = 6
+        includePlotCatalog: Bool
     ) async throws -> TodayBatchResult {
         let range = DayRange(start: calendarDay, end: calendarDay + 1)
         var items: [OperationBatchItem] = [
@@ -52,11 +50,6 @@ extension CubbyClient {
             try Self.batchItem(
                 "machinery.needsYou",
                 body: MachineryNeedsYouInput(urgency: nil, summary: true)),
-            try Self.batchItem(
-                "auditLog.list",
-                body: AuditLogListInput(
-                    orders: .init(rawValue: orders.rawValue), limit: Double(highlightsLimit),
-                    cursor: nil)),
         ]
         var countsIndex: Int?
         if includeCounts {
@@ -80,7 +73,6 @@ extension CubbyClient {
         }
         let nutrition: Result<MealNutritionOut, any Error> = Self.decodeBatchOutcome(outcomes[2])
         let needsYou: Result<NeedsYouListResponse, any Error> = Self.decodeBatchOutcome(outcomes[3])
-        let highlights: Result<AuditLogListOut, any Error> = Self.decodeBatchOutcome(outcomes[4])
         let counts: Result<EntityCounts, any Error>? = countsIndex.map { index in
             Self.decodeBatchOutcome(outcomes[index], as: Dictionary<String, JSONValue>.self)
                 .map(EntityCounts.init(fields:))
@@ -96,7 +88,6 @@ extension CubbyClient {
             events: events,
             nutrition: nutrition,
             needsYou: needsYou,
-            highlights: highlights,
             counts: counts,
             plotCatalog: plotCatalog)
     }

@@ -4,8 +4,6 @@ import { cn } from "cn";
 
 import { formatHumanDateRange } from "~/domains/plot/ui/plot-format";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { PIVOT_VIEW_ID } from "~/entity/entity-list/list-grouping";
-import { generatedBrowserRoutes } from "~/entity/generated/entity-routes.gen";
 import { plot } from "~/integrations/tanstack-query/generated/domains/plot.gen";
 import { formatCount } from "~/lib/number-format";
 import { CloseIcon } from "~/ui/icons/close.gen";
@@ -18,6 +16,7 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import {
+  buildShipmentListUrl,
   buildShipmentRowsQueryInput,
   buildShipmentsInsightsSearchFromRowsInput,
   encodeShippingRowsInput,
@@ -32,24 +31,6 @@ import { ShipmentContributingTable } from "./shipment-timing-table";
 import { buildShipmentsInsightsUrl } from "./shipments-insights-search";
 
 const SHIPMENTS_INSIGHTS_PATH = "/shipments/insights";
-
-function buildShipmentListUrl(opts: {
-  dateFrom: string;
-  dateTo: string;
-  carrierKey: string | null;
-  pivot?: boolean;
-}): string {
-  const params = new URLSearchParams();
-  params.set("activityDate", `${opts.dateFrom}..${opts.dateTo}`);
-  if (isNamedCarrierKey(opts.carrierKey)) {
-    params.set("carrierId", opts.carrierKey);
-  }
-  if (opts.pivot) {
-    params.set("view", PIVOT_VIEW_ID);
-    params.set("groupBy", JSON.stringify([{ key: "carrierId" }]));
-  }
-  return `${generatedBrowserRoutes.shipment.routes.list}?${params.toString()}`;
-}
 
 export interface ShipmentExploreEvidenceProps {
   encoded: string;

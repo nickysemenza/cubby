@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { plainDate } from "./base-entity";
+import { vendorShortcode } from "./identifiers";
 
 const shipmentTimingBasisSchema = z.enum(["order", "notice", "carrier"]);
 
@@ -19,9 +20,16 @@ const shipmentTimingExclusionReasonSchema = z.enum([
   "coarse_possession_time",
   "negative_duration",
 ]);
+export type ShipmentTimingExclusionReason = z.infer<
+  typeof shipmentTimingExclusionReasonSchema
+>;
 
-const OTHER_CARRIER_BUCKET = "__other__";
-const UNKNOWN_CARRIER_BUCKET = "__unknown_carrier__";
+/** Carriers folded out of the ranked list; needs `excludeCarriers` as proof. */
+export const OTHER_CARRIER_KEY = "__other__";
+/** Packages with no carrier recorded. */
+export const UNKNOWN_CARRIER_KEY = "__unknown_carrier__";
+
+const isNamedCarrier = (key: string) => vendorShortcode.safeParse(key).success;
 
 export const plotShipmentRowsInputSchema = z
   .object({
@@ -29,9 +37,32 @@ export const plotShipmentRowsInputSchema = z
     dateTo: plainDate,
     basis: shipmentTimingBasisSchema.default("order"),
     /** Carrier vendor shortcode, "__unknown_carrier__", or "__other__" (with excludeCarriers). */
-    carrier: z.string().min(1).max(64).optional(),
+    carrier: z
+      .string()
+      .min(1)
+      .max(64)
+      .refine(
+        (key) =>
+          key === UNKNOWN_CARRIER_KEY ||
+          key === OTHER_CARRIER_KEY ||
+          isNamedCarrier(key),
+        "Expected a carrier's vendor shortcode, __unknown_carrier__, or __other__.",
+      )
+      .optional(),
     /** Named carrier shortcodes excluded when drilling into "__other__". */
-    excludeCarriers: z.array(z.string().min(1).max(64)).max(20).optional(),
+    excludeCarriers: z
+      .array(
+        z
+          .string()
+          .min(1)
+          .max(64)
+          .refine(
+            isNamedCarrier,
+            "excludeCarriers must contain named carrier keys, not synthetic buckets.",
+          ),
+      )
+      .max(20)
+      .optional(),
     inclusion: z.enum(["all", "eligible", "excluded"]).default("all"),
     exclusionReason: shipmentTimingExclusionReasonSchema.optional(),
     sortBy: z
@@ -43,34 +74,19 @@ export const plotShipmentRowsInputSchema = z
   })
   .superRefine((input, ctx) => {
     const excluded = input.excludeCarriers;
-    if (input.carrier === OTHER_CARRIER_BUCKET) {
-      if (!excluded || excluded.length === 0) {
+    if (input.carrier === OTHER_CARRIER_KEY) {
+      if (!excluded?.length) {
         ctx.addIssue({
           code: "custom",
           path: ["excludeCarriers"],
           message:
             "excludeCarriers is required to prove Other carrier complement membership.",
         });
-        return;
       }
-      excluded.forEach((key, index) => {
-        if (
-          key.trim().length === 0 ||
-          key === OTHER_CARRIER_BUCKET ||
-          key === UNKNOWN_CARRIER_BUCKET
-        ) {
-          ctx.addIssue({
-            code: "custom",
-            path: ["excludeCarriers", index],
-            message:
-              "excludeCarriers must contain named carrier keys, not synthetic buckets.",
-          });
-        }
-      });
       return;
     }
 
-    if (excluded && excluded.length > 0) {
+    if (excluded?.length) {
       ctx.addIssue({
         code: "custom",
         path: ["excludeCarriers"],

@@ -167,6 +167,20 @@ export function CellEditorOverlay({
     if (next) tabMove.current = null;
     setFailure(next);
   }, []);
+  // Disabling a control while saving drops focus to document.body; when the
+  // save fails, recover focus back into the editor so the draft is ready to fix.
+  React.useEffect(() => {
+    if (saving || !failure) return;
+    const overlay = overlayRef.current;
+    if (!overlay) return;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && overlay.contains(active)) return;
+    overlay
+      .querySelector<HTMLElement>(
+        'input:not([type="hidden"]):not([disabled]), textarea:not([disabled]), [role="combobox"]:not([aria-disabled="true"]), button:not([disabled])',
+      )
+      ?.focus({ preventScroll: true });
+  }, [saving, failure]);
   React.useEffect(
     () => () => {
       if (tabMove.current === null) return;

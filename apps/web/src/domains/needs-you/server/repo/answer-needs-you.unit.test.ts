@@ -7,9 +7,11 @@ import {
   keepDistinctTargets,
   mergeSameTarget,
   mergesProductsDirectly,
+  proposedRuleForAnswer,
   resolveClusterAction,
   uploadEvidenceRecordIds,
 } from "~/domains/needs-you/server/repo/answer-needs-you";
+import { machineryContract } from "~/domains/work/machinery.contract";
 import type { Database } from "~/server/db/database";
 import type { NeedsYouQuestionAction } from "~/server/db/tables/needs-you";
 
@@ -116,39 +118,43 @@ describe("mergesProductsDirectly", () => {
 });
 
 describe("resolveClusterAction", () => {
-  const ignore = action("ignore", "classify_kind", {
-    disposition: "ignored",
-    dispositionReason: "not_a_purchase",
-  });
-
-  it("matches a classification by payload when ids differ", () => {
-    const sibling = action("ignore:other", "classify_kind", {
+  it("takes only the exact action a row offers, never a similar one", () => {
+    const ignore = action("ignore", "classify_kind", {
       disposition: "ignored",
       dispositionReason: "not_a_purchase",
     });
-    expect(
-      resolveClusterAction(ignore, {
-        kind: "triage_decision",
-        actions: [
-          action("kind:purchase", "classify_kind", { kind: "purchase" }),
-          sibling,
-        ],
-      }),
-    ).toBe(sibling);
+    const row = { kind: "triage_decision" as const, actions: [ignore] };
+    expect(resolveClusterAction("ignore", row)).toBe(ignore);
+    expect(resolveClusterAction("ignore:other", row)).toBeNull();
   });
 
   it("allows only uniform keep-distinct or dismiss on duplicate cards", () => {
     const distinct = action("distinct:all", "keep_distinct");
     const row = {
       kind: "duplicate_or_conflict" as const,
-      actions: [action(`same:${FT1}`, "merge_same"), distinct],
+      actions: [
+        action(`same:${FT1}`, "merge_same"),
+        action("upload_evidence", "upload_evidence"),
+        distinct,
+      ],
     };
+    expect(resolveClusterAction("distinct:all", row)).toBe(distinct);
+    expect(resolveClusterAction("distinct:x", row)).toBeNull();
+    expect(resolveClusterAction(`same:${FT1}`, row)).toBeNull();
+    expect(resolveClusterAction("upload_evidence", row)).toBeNull();
+  });
+});
+
+describe("decideCluster input", () => {
+  it("rejects a request that names no questions", () => {
+    const { input } = machineryContract.ops.decideCluster;
+    const group = { clusterKey: "synthetic", actionId: "dismiss" };
+    expect(input.safeParse(group).success).toBe(false);
+    expect(input.safeParse({ ...group, questionIds: [] }).success).toBe(false);
     expect(
-      resolveClusterAction(action("distinct:x", "keep_distinct"), row),
-    ).toBe(distinct);
-    expect(
-      resolveClusterAction(action(`same:${FT1}`, "merge_same"), row),
-    ).toBeNull();
+      input.safeParse({ ...group, questionIds: [FT1], domain: "finance" })
+        .success,
+    ).toBe(true);
   });
 });
 
@@ -164,6 +170,31 @@ describe("classifyKindPayloadSchema", () => {
         disposition: "ignored",
       }).success,
     ).toBe(false);
+  });
+});
+
+describe("proposedRuleForAnswer", () => {
+  it("uses the AI's rule only when the member chose the AI's answer", () => {
+    const proposedRule = {
+      label: "Synthetic transfer rule",
+      match: {
+        domain: "finance",
+        direction: "outflow",
+        field: "descriptor",
+        patternKind: "contains",
+        pattern: "synthetic transfer",
+      },
+      outcome: { domain: "finance", kind: "account_transfer" },
+    };
+    const metadata = { aiSuggestion: { actionId: "transfer", proposedRule } };
+    expect(proposedRuleForAnswer(metadata, "transfer")).toMatchObject({
+      label: "Synthetic transfer rule",
+    });
+    expect(proposedRuleForAnswer(metadata, "purchase")).toBeNull();
+    expect(
+      proposedRuleForAnswer({ aiSuggestion: { proposedRule } }, "transfer"),
+    ).toBeNull();
+    expect(proposedRuleForAnswer(null, "transfer")).toBeNull();
   });
 });
 

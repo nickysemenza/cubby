@@ -141,7 +141,7 @@ function deriveShopStripState(input: {
     return {
       label: "Rate limited",
       stage: "waiting",
-      reason: formatCountdown(retryAtMs, now),
+      reason: `Retry at ${formatInstant(new Date(retryAtMs).toISOString(), "clock")} (${formatCountdown(retryAtMs, now)})`,
     };
   }
   if (backfill?.status === "running") {
@@ -309,9 +309,7 @@ function ShopSyncStripSection({
   now,
   displayNow,
   syncPending,
-  clearLimitPending,
   onSync,
-  onClearLimit,
 }: {
   data: ShopConnectionStatus;
   delay: number;
@@ -320,9 +318,7 @@ function ShopSyncStripSection({
   now: number;
   displayNow: number | undefined;
   syncPending: boolean;
-  clearLimitPending: boolean;
   onSync: (input: { mode: "incremental" | "backfill"; from?: string }) => void;
-  onClearLimit: () => void;
 }) {
   const syncHealth = data.syncHealth;
   const backfill = syncHealth?.backfill ?? null;
@@ -368,14 +364,14 @@ function ShopSyncStripSection({
       <SourceSyncStrip
         status={stripStatus}
         facts={facts}
-        sourcesLinkLabel="Shop sync log"
-        sourcesView="history"
+        sourcesLinkLabel="Shop source & sync detail"
+        sourcesSource="shop"
         actions={
           data.connected ? (
             <>
               <Button
                 size="sm"
-                disabled={syncPending}
+                disabled={syncPending || delay > 0}
                 onClick={() => onSync({ mode: "incremental" })}
               >
                 Sync now
@@ -383,7 +379,7 @@ function ShopSyncStripSection({
               <Button
                 size="sm"
                 variant="outline"
-                disabled={backfillDisabled}
+                disabled={backfillDisabled || delay > 0}
                 onClick={() =>
                   onSync(
                     resumeDatedBackfill && backfill?.from
@@ -394,16 +390,6 @@ function ShopSyncStripSection({
               >
                 {backfillButtonLabel}
               </Button>
-              {delay > 0 ? (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={clearLimitPending}
-                  onClick={onClearLimit}
-                >
-                  Clear rate limit
-                </Button>
-              ) : null}
             </>
           ) : undefined
         }
@@ -444,9 +430,6 @@ export function ShopConnection() {
         void refetch();
       },
     }),
-  );
-  const clearLimit = useMutation(
-    shop.clearRateLimit.mutationOptions({ onSuccess }),
   );
   const disconnect = useMutation(
     shop.disconnect.mutationOptions({
@@ -555,17 +538,9 @@ export function ShopConnection() {
         now={now}
         displayNow={displayNow}
         syncPending={sync.isPending}
-        clearLimitPending={clearLimit.isPending}
         onSync={(input) => sync.mutate(input)}
-        onClearLimit={() => clearLimit.mutate()}
       />
 
-      {clearLimit.isError && (
-        <ActionFailureNotice
-          title="Couldn't clear the limit"
-          error={clearLimit.error}
-        />
-      )}
       {sync.data && (
         <StatusText>
           <RecordPillHost host="prose">

@@ -1,9 +1,10 @@
 import type { HouseholdPulse } from "@cubby/schemas/observability";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { formatInstant } from "~/lib/date-format";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
+import { showErrorToast } from "~/ui/primitives/error-details";
 
 export type PulseData = NonNullable<HouseholdPulse["data"]>;
 
@@ -34,6 +35,43 @@ export function useHouseholdPulse() {
   return useHydrated()
     ? { data, isPending, isError, refetch }
     : { data: undefined, isPending: true, isError: false, refetch };
+}
+
+/**
+ * Advances the signed-in member's activity watermark and updates Today's
+ * cached outcome digest in place so neither Today nor Work → Changes has to
+ * re-read the pulse.
+ */
+export function useMarkActivitySeen(options?: {
+  onSuccess?: (activitySeenAt: string) => void;
+}) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => observability.markActivitySeen.call({}),
+    onSuccess: ({ activitySeenAt }) => {
+      const { queryKey } = householdPulseQueryOptions();
+      queryClient.setQueryData<HouseholdPulse>(queryKey, (previous) =>
+        previous?.data
+          ? {
+              ...previous,
+              data: {
+                ...previous.data,
+                handledDigest: {
+                  ...previous.data.handledDigest,
+                  sinceAt: activitySeenAt,
+                  items: previous.data.handledDigest.items.map((item) => ({
+                    ...item,
+                    sinceLastSeenCount: 0,
+                  })),
+                },
+              },
+            }
+          : previous,
+      );
+      options?.onSuccess?.(activitySeenAt);
+    },
+    onError: (error) => showErrorToast(error, "Couldn't mark caught up"),
+  });
 }
 
 /** "7:00 AM PT" from the server's quiet-hours instant, or "morning". */

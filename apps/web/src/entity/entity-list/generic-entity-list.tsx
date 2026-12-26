@@ -425,10 +425,10 @@ export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
     preview: {},
     selectable: false,
   });
-  const { closePreview, onRowClick } = list.inspection;
+  const { closePreview, closePreviewFor, onRowClick } = list.inspection;
   const fieldInspector = useListFieldInspector({
     rows: () => list.workbench.table.getRowModel().rows,
-    onOpen: closePreview,
+    onOpen: closePreviewFor,
     steps: true,
   });
   const codec = compileFilterCodec(getEntityFilters(queryClient, entity));
@@ -690,6 +690,7 @@ function ServerListBody({
     preview,
     floatingInspector,
     closePreview,
+    closePreviewFor,
     rowOverlay,
     inspectorToggle,
   } = list.inspection;
@@ -698,7 +699,7 @@ function ServerListBody({
       renderedView === "table"
         ? list.workbench.table.getRowModel().rows
         : list.data.map((original) => ({ id: original.id, original })),
-    onOpen: closePreview,
+    onOpen: closePreviewFor,
     steps: renderedView === "table",
   });
   const { currentRowId, inspector } = fieldInspector.over({

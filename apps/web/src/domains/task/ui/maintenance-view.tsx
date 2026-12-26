@@ -4,7 +4,11 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { ExpenseLedgerSummary } from "~/domains/expense/ui/list-columns";
+import { resolveMaintenanceScope } from "~/domains/task/maintenance-scope";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { taskCaptureRequest } from "~/entity/editing/editor-requests";
+import type { EntityEditDialogRequest } from "~/entity/editing/entity-edit-dialog";
+import { RequestedEntityDialog } from "~/entity/editing/requested-entity-dialog";
 import { EmbeddedEntityList } from "~/entity/entity-list/generic-entity-list";
 import type { ListSlotProps } from "~/entity/entity-list/list-slot-types";
 import { task } from "~/integrations/tanstack-query/generated/domains/task.gen";
@@ -12,6 +16,7 @@ import { householdLocalDate } from "~/lib/household-date";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
+import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
@@ -31,10 +36,10 @@ export function MaintenanceView({
   navigate,
   filters,
 }: ListSlotProps & { filters: TaskFilters }) {
-  const scope = {
-    ...filters,
-    maintenanceProjectSearch: filters.maintenanceProjectSearch ?? "maintenance",
-  };
+  const scope = resolveMaintenanceScope(filters).taskFilters;
+  const [logRequest, setLogRequest] = useState<EntityEditDialogRequest | null>(
+    null,
+  );
   const history = useQuery(task.maintenanceHistory.queryOptions(scope));
   // Declared slot-only search keys use the generated urlStringParam codec.
   const requestedYear =
@@ -88,7 +93,26 @@ export function MaintenanceView({
       <Section
         title="Observed cadence"
         headingAs="h2"
-        caption="Based on recorded work dates across all years. Similar task names stay separate."
+        caption="Based on recorded work dates across all years. Similar task names stay separate; log each recurring occurrence as its own dated task."
+        actions={
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            onClick={() =>
+              setLogRequest(
+                taskCaptureRequest({
+                  status: "done",
+                  completedOn: householdLocalDate(),
+                  projectId:
+                    projectIds.length === 1 ? projectIds[0] : undefined,
+                }),
+              )
+            }
+          >
+            Log completion…
+          </Button>
+        }
       >
         {history.isPending ? (
           <LoadingLine align="center" />
@@ -176,6 +200,30 @@ export function MaintenanceView({
                                   excluded
                                 </span>
                               )}
+                              <div>
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="xs"
+                                  onClick={() =>
+                                    setLogRequest(
+                                      taskCaptureRequest({
+                                        status: "done",
+                                        completedOn: householdLocalDate(),
+                                        name: group.name,
+                                        subjectProductId:
+                                          group.subjectProductId,
+                                        projectId:
+                                          projectIds.length === 1
+                                            ? projectIds[0]
+                                            : undefined,
+                                      }),
+                                    )
+                                  }
+                                >
+                                  Log new date…
+                                </Button>
+                              </div>
                             </Stack>
                           </Disclosure>
                         ),
@@ -263,6 +311,7 @@ export function MaintenanceView({
           <Description>No maintenance projects loaded.</Description>
         )}
       </Section>
+      <RequestedEntityDialog request={logRequest} setRequest={setLogRequest} />
     </Stack>
   );
 }

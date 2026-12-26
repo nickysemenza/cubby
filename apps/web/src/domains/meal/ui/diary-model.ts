@@ -1,5 +1,4 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
 import type {
   MealFoodAmount,
   MealFoodNutrients,
@@ -31,7 +30,6 @@ import {
   assessMealGoal,
   EMPTY_INTAKE,
   hasMissingAlternatives,
-  supportedNutritionPoint,
   type GoalAssessment,
 } from "./meal-measurement";
 
@@ -661,41 +659,6 @@ export function computeBudgetImpact(
     };
   };
   return { kcal: after("kcal"), protein: after("protein") };
-}
-
-/** Divide available grams in proportion to supported calorie headroom. */
-export function suggestBalancedPortionGrams(
-  totalGrams: number,
-  budgets: readonly DiaryPersonBudget[],
-): ReadonlyMap<LedgerPartyShortcode, number> {
-  const result = new Map<LedgerPartyShortcode, number>();
-  const grams = Math.round(totalGrams);
-  if (grams <= 0 || budgets.length === 0) return result;
-
-  const weights = budgets.map(({ macros: { kcal } }) => {
-    const intake = supportedNutritionPoint(kcal.projected);
-    return kcal.target != null &&
-      intake != null &&
-      kcal.projectedEvidence.fullySupported
-      ? Math.max(0, kcal.target - intake)
-      : null;
-  });
-  if (weights.some((weight) => weight == null)) return result;
-  const weightSum = weights.reduce<number>(
-    (sum, weight) => sum + (weight ?? 0),
-    0,
-  );
-  if (weightSum <= 0) return result;
-
-  let cumulative = 0;
-  let allocated = 0;
-  budgets.forEach((budget, index) => {
-    cumulative += weights[index] ?? 0;
-    const next = Math.round((grams * cumulative) / weightSum);
-    result.set(budget.eater.id, next - allocated);
-    allocated = next;
-  });
-  return result;
 }
 
 /** Macro-implied calories (`4*P + 4*C + 9*F`) for quick-macro sanity hint. */

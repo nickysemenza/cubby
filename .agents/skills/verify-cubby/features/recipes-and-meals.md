@@ -10,8 +10,8 @@ Recipes link structured ingredients to stocked products for live cost and weight
 
 ## How to get to it (user POV)
 
-- Choose `Recipes` in the `Cook` sidebar section (`/recipes`), or open `/recipes/new` to create one.
-- Choose `Meals` in the `Plan` sidebar section (`/meals`), or click `Log meal` from the Today header (`/`).
+- Choose `Recipes` in the sidebar shortcuts (`/recipes`), or open `/recipes/new` to create one.
+- Choose `Plan`, then the `Meals` tab (`/meals`), or click `Log meal` from the Today header (`/`).
 - Open any seeded recipe such as `Oatmeal for two mornings` or seeded meal (`Lunch on the patio`) from `/recipes`, `/meals`, or `/search`.
 
 ## Driving it with T3 preview browser and Playwright

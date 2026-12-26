@@ -303,14 +303,26 @@ function cardLines(
         detail: itemSpanLabel(item, today),
       };
     }
-    case "planting":
+    case "planting": {
+      const planned = item.milestone === "planned_transplant";
       return {
         context: join([
           CALENDAR_PLANTING_MILESTONE_LABELS[item.milestone],
           item.locationName,
         ]),
-        detail: item.plannedWindow ? `Window ${item.plannedWindow}` : null,
+        detail: join([
+          planned ? dueText(item.startDate, today) : null,
+          item.plannedWindow ? `Window ${item.plannedWindow}` : null,
+        ]),
+        tentative: planned
+          ? item.startDate < today
+            ? "late"
+            : item.startDate === today
+              ? "today"
+              : "future"
+          : null,
       };
+    }
     case "shipment":
       return shipmentCard(item, today);
     case "outing":

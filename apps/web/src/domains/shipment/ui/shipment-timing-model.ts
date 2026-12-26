@@ -4,7 +4,10 @@ import {
   type VendorShortcode,
 } from "@cubby/schemas/identifiers";
 import {
+  OTHER_CARRIER_KEY,
+  PLOT_PRESETS,
   plotShipmentRowsInputSchema,
+  UNKNOWN_CARRIER_KEY,
   type PlotGranularity,
   type PlotMetricId,
   type PlotQueryOutput,
@@ -12,9 +15,11 @@ import {
   type PlotShipmentRowsInput,
   type PlotShipmentRowsOutput,
   type PlotUnit,
+  type ShipmentTimingExclusionReason,
 } from "@cubby/schemas/plot";
 
 import {
+  panelFromPreset,
   serializeExploreState,
   type ExploreDeskState,
   type ExplorePanelState,
@@ -28,6 +33,8 @@ import {
   formatPlotValue,
 } from "~/domains/plot/ui/plot-format";
 import { splitRollupSeries } from "~/domains/plot/ui/plot-layout";
+import { PIVOT_VIEW_ID } from "~/entity/entity-list/list-grouping";
+import { generatedBrowserRoutes } from "~/entity/generated/entity-routes.gen";
 import { formatCount, formatPercent } from "~/lib/number-format";
 
 import {
@@ -40,12 +47,7 @@ export type ShipmentTimingViewId = PlotShipmentRowsInput["basis"];
 export type ShipmentTimingInclusion = PlotShipmentRowsInput["inclusion"];
 export type ShipmentTimingSortBy = PlotShipmentRowsInput["sortBy"];
 export type ShipmentTimingSortDir = PlotShipmentRowsInput["sortDir"];
-export type ShipmentTimingExclusionReason = NonNullable<
-  PlotShipmentRowsInput["exclusionReason"]
->;
 
-export const UNKNOWN_CARRIER_KEY = "__unknown_carrier__";
-export const OTHER_CARRIER_KEY = "__other__";
 export const OTHER_ACTIVITY_CARRIER_KEY = "__other__:activity";
 export const OTHER_DELIVERY_CARRIER_KEY = "__other__:delivery";
 
@@ -1177,6 +1179,25 @@ export function describeReportFilterCompatibility(selection: {
   return { compatiblePanels: [], incompatiblePanels: [], note: null };
 }
 
+/** Shipment list link for an activity window, optionally grouped by carrier. */
+export function buildShipmentListUrl(opts: {
+  dateFrom: string;
+  dateTo: string;
+  carrierKey: string | null;
+  pivot?: boolean;
+}): string {
+  const params = new URLSearchParams();
+  params.set("activityDate", `${opts.dateFrom}..${opts.dateTo}`);
+  if (isNamedCarrierKey(opts.carrierKey)) {
+    params.set("carrierId", opts.carrierKey);
+  }
+  if (opts.pivot) {
+    params.set("view", PIVOT_VIEW_ID);
+    params.set("groupBy", JSON.stringify([{ key: "carrierId" }]));
+  }
+  return `${generatedBrowserRoutes.shipment.routes.list}?${params.toString()}`;
+}
+
 /**
  * Clamp a selected calendar bucket (`start..end`) to its originating query
  * bounds (`from..to`) so selecting a partial boundary bucket never expands a
@@ -1209,19 +1230,9 @@ export function clampAppliedDateRange(
   return { from, to };
 }
 
-const SHIPPING_ROWS_ALLOWED_KEYS = new Set<string>([
-  "dateFrom",
-  "dateTo",
-  "basis",
-  "carrier",
-  "excludeCarriers",
-  "inclusion",
-  "exclusionReason",
-  "sortBy",
-  "sortDir",
-  "page",
-  "pageSize",
-]);
+const SHIPPING_ROWS_ALLOWED_KEYS = new Set(
+  Object.keys(plotShipmentRowsInputSchema.shape),
+);
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -1229,74 +1240,31 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * Validate an untrusted or constructed `PlotShipmentRowsInput` payload for URL
- * handoff. Rejects unknown/private keys, invalid date ranges, malformed carrier
- * shortcodes, and invalid `excludeCarriers` complements (fail-closed).
+ * handoff. The row contract owns carriers, exclusions and dates; a link adds
+ * two checks: no unknown (possibly private) keys, and no exclusion reason
+ * beside an inclusion that contradicts it.
  */
 function validateShippingRowsInput(raw: unknown): PlotShipmentRowsInput | null {
   if (!isPlainRecord(raw)) return null;
-  for (const key of Object.keys(raw)) {
-    if (!SHIPPING_ROWS_ALLOWED_KEYS.has(key)) return null;
+  if (Object.keys(raw).some((key) => !SHIPPING_ROWS_ALLOWED_KEYS.has(key))) {
+    return null;
   }
-
   const parsed = plotShipmentRowsInputSchema.safeParse(raw);
   if (!parsed.success) return null;
 
-  const data = parsed.data;
-  if (data.carrier !== undefined) {
-    const validCarrier =
-      data.carrier === UNKNOWN_CARRIER_KEY ||
-      data.carrier === OTHER_CARRIER_KEY ||
-      isNamedCarrierKey(data.carrier);
-    if (!validCarrier) return null;
-  }
-
-  if (data.carrier === OTHER_CARRIER_KEY) {
-    if (!data.excludeCarriers || data.excludeCarriers.length === 0) {
-      return null;
-    }
-  }
-
-  if (data.excludeCarriers !== undefined) {
-    if (data.carrier !== OTHER_CARRIER_KEY && data.excludeCarriers.length > 0) {
-      return null;
-    }
-    for (const excluded of data.excludeCarriers) {
-      if (!isNamedCarrierKey(excluded)) return null;
-    }
-  }
-
+  const { excludeCarriers, ...data } = parsed.data;
   if (
-    data.exclusionReason !== undefined &&
+    data.exclusionReason &&
     raw.inclusion !== undefined &&
     raw.inclusion !== "excluded"
   ) {
     return null;
   }
-
-  const normalized: PlotShipmentRowsInput = {
-    dateFrom: data.dateFrom,
-    dateTo: data.dateTo,
-    basis: data.basis,
-    inclusion: data.exclusionReason ? "excluded" : data.inclusion,
-    sortBy: data.sortBy,
-    sortDir: data.sortDir,
-    page: data.page,
-    pageSize: data.pageSize,
+  return {
+    ...data,
+    ...(data.exclusionReason ? { inclusion: "excluded" } : {}),
+    ...(excludeCarriers?.length ? { excludeCarriers } : {}),
   };
-  if (data.carrier !== undefined) {
-    normalized.carrier = data.carrier;
-  }
-  if (
-    data.carrier === OTHER_CARRIER_KEY &&
-    data.excludeCarriers &&
-    data.excludeCarriers.length > 0
-  ) {
-    normalized.excludeCarriers = [...data.excludeCarriers];
-  }
-  if (data.exclusionReason !== undefined) {
-    normalized.exclusionReason = data.exclusionReason;
-  }
-  return normalized;
 }
 
 /** Parse and validate a serialized `shippingRows` URL parameter; fails closed on any invalid input. */
@@ -1358,27 +1326,134 @@ export function buildShipmentsInsightsSearchFromRowsInput(
   });
 }
 
-/**
- * Build a versioned `/explore` search payload carrying the full Shipping
- * Insights configuration: both the delivery-date timing panel and the
- * activity-date carrier volume panel, distinct date-basis report filters,
- * breakdown layout mode, carrier scope, and serialized `shippingRows` for
- * active row-level evidence scopes (Unknown, Other with exclusions, named,
- * inclusion/exclusion, and sorting).
- */
-export function buildShippingExploreSearch(params: {
+interface ShippingExploreScope {
   from: string | undefined;
   to: string | undefined;
   granularity: PlotGranularity;
   isAllTime: boolean;
-  timingSpec: ShipmentTimingViewSpec;
   breakdownMode: BreakdownDisplayMode;
   appliedCarrier: string | null;
   appliedCarrierLabel: string | null;
   appliedDeliveryRange: { from: string; to: string } | null;
   appliedActivityRange: { from: string; to: string } | null;
   rowsInput?: PlotShipmentRowsInput;
-}): Record<string, string | undefined> {
+}
+
+const CARRIER_VOLUME_PRESET = PLOT_PRESETS.find(
+  (preset) => preset.id === "shipments-carrier-volume",
+)!;
+
+/** The saved carrier volume report, with the display and comparison a shipments link asked for. */
+function carrierVolumePanel(
+  id: string,
+  scope: ShippingExploreScope,
+): ExplorePanelState {
+  return {
+    ...panelFromPreset(id, CARRIER_VOLUME_PRESET),
+    breakdown: scope.breakdownMode,
+    compare:
+      scope.isAllTime && !scope.appliedActivityRange
+        ? "none"
+        : "previous_period",
+  };
+}
+
+/** Serialize shipment panels with the scope every shipments link shares. */
+function serializeShippingDesk(
+  scope: ShippingExploreScope,
+  desk: Pick<ExploreDeskState, "deskLayout" | "panels" | "view">,
+): Record<string, string | undefined> {
+  const filters: ExploreReportFilter[] = [];
+  if (isNamedCarrierKey(scope.appliedCarrier)) {
+    filters.push({
+      id: `carrier:${scope.appliedCarrier}`,
+      filterKey: "carrier",
+      value: scope.appliedCarrier,
+      label: `Carrier: ${scope.appliedCarrierLabel ?? scope.appliedCarrier}`,
+    });
+  }
+  if (scope.appliedDeliveryRange) {
+    const label = formatHumanDateRange(
+      scope.appliedDeliveryRange.from,
+      scope.appliedDeliveryRange.to,
+    );
+    filters.push({
+      id: `date:shipment_delivery:${scope.appliedDeliveryRange.from}..${scope.appliedDeliveryRange.to}`,
+      label: `Delivery: ${label}`,
+      dateSpan: {
+        from: scope.appliedDeliveryRange.from,
+        to: scope.appliedDeliveryRange.to,
+        basis: "shipment_delivery",
+        label,
+      },
+    });
+  }
+  if (scope.appliedActivityRange) {
+    const label = formatHumanDateRange(
+      scope.appliedActivityRange.from,
+      scope.appliedActivityRange.to,
+    );
+    filters.push({
+      id: `date:shipment_activity:${scope.appliedActivityRange.from}..${scope.appliedActivityRange.to}`,
+      label: `Activity: ${label}`,
+      dateSpan: {
+        from: scope.appliedActivityRange.from,
+        to: scope.appliedActivityRange.to,
+        basis: "shipment_activity",
+        label,
+      },
+    });
+  }
+
+  const serialized = serializeExploreState({
+    ...desk,
+    version: EXPLORE_URL_VERSION,
+    activePanelId: desk.panels[0]!.id,
+    from: scope.from,
+    to: scope.to,
+    granularity: scope.granularity,
+    compare: "none",
+    filters,
+    overlays: [],
+    repairs: [],
+  });
+  const out: Record<string, string | undefined> = {};
+  for (const [key, value] of Object.entries(serialized)) {
+    if (value === undefined) continue;
+    if (typeof value === "string" || typeof value === "number") {
+      out[key] = String(value);
+    }
+  }
+  if (scope.rowsInput) {
+    const validatedRows = validateShippingRowsInput(scope.rowsInput);
+    if (validatedRows && hasShippingRowsScope(validatedRows)) {
+      out.shippingRows = JSON.stringify(validatedRows);
+    }
+  }
+  return out;
+}
+
+/**
+ * Open the carrier volume report in Explore with its rows showing. Carries the
+ * window, filters, and active `shippingRows` scope of the shipments report.
+ */
+export function buildCarrierVolumeExploreSearch(
+  scope: ShippingExploreScope,
+): Record<string, string | undefined> {
+  return serializeShippingDesk(scope, {
+    deskLayout: "focus",
+    panels: [carrierVolumePanel("p1", scope)],
+    view: "rows",
+  });
+}
+
+/**
+ * Open timing by delivery date beside carrier volume by activity date. Each
+ * date filter keeps its own basis.
+ */
+export function buildShippingExploreSearch(
+  params: ShippingExploreScope & { timingSpec: ShipmentTimingViewSpec },
+): Record<string, string | undefined> {
   const isSyntheticCarrier =
     params.appliedCarrier !== null && !isNamedCarrierKey(params.appliedCarrier);
 
@@ -1409,96 +1484,9 @@ export function buildShippingExploreSearch(params: {
         ],
   };
 
-  const activityPanel: ExplorePanelState = {
-    id: "p2",
-    title: "Shipment volume by carrier",
-    breakdown: params.breakdownMode,
-    layout: params.breakdownMode === "trends" ? "overlay" : "breakdown",
-    trendline: "none",
-    compare:
-      params.isAllTime && !params.appliedActivityRange
-        ? "none"
-        : "previous_period",
-    series: [
-      {
-        seriesKey: "s0",
-        metric: "shipment.count",
-        groupBy: "carrier",
-        topN: 5,
-      },
-    ],
-  };
-
-  const filters: ExploreReportFilter[] = [];
-  if (isNamedCarrierKey(params.appliedCarrier)) {
-    filters.push({
-      id: `carrier:${params.appliedCarrier}`,
-      filterKey: "carrier",
-      value: params.appliedCarrier,
-      label: `Carrier: ${params.appliedCarrierLabel ?? params.appliedCarrier}`,
-    });
-  }
-  if (params.appliedDeliveryRange) {
-    const label = formatHumanDateRange(
-      params.appliedDeliveryRange.from,
-      params.appliedDeliveryRange.to,
-    );
-    filters.push({
-      id: `date:shipment_delivery:${params.appliedDeliveryRange.from}..${params.appliedDeliveryRange.to}`,
-      label: `Delivery: ${label}`,
-      dateSpan: {
-        from: params.appliedDeliveryRange.from,
-        to: params.appliedDeliveryRange.to,
-        basis: "shipment_delivery",
-        label,
-      },
-    });
-  }
-  if (params.appliedActivityRange) {
-    const label = formatHumanDateRange(
-      params.appliedActivityRange.from,
-      params.appliedActivityRange.to,
-    );
-    filters.push({
-      id: `date:shipment_activity:${params.appliedActivityRange.from}..${params.appliedActivityRange.to}`,
-      label: `Activity: ${label}`,
-      dateSpan: {
-        from: params.appliedActivityRange.from,
-        to: params.appliedActivityRange.to,
-        basis: "shipment_activity",
-        label,
-      },
-    });
-  }
-
-  const deskState: ExploreDeskState = {
-    version: EXPLORE_URL_VERSION,
+  return serializeShippingDesk(params, {
     deskLayout: "pair",
-    panels: [timingPanel, activityPanel],
-    activePanelId: "p1",
-    from: params.from,
-    to: params.to,
-    granularity: params.granularity,
-    compare: "none",
-    filters,
+    panels: [timingPanel, carrierVolumePanel("p2", params)],
     view: "chart",
-    overlays: [],
-    repairs: [],
-  };
-
-  const serialized = serializeExploreState(deskState);
-  const out: Record<string, string | undefined> = {};
-  for (const [key, value] of Object.entries(serialized)) {
-    if (value === undefined) continue;
-    if (typeof value === "string" || typeof value === "number") {
-      out[key] = String(value);
-    }
-  }
-  if (params.rowsInput) {
-    const validatedRows = validateShippingRowsInput(params.rowsInput);
-    if (validatedRows && hasShippingRowsScope(validatedRows)) {
-      out.shippingRows = JSON.stringify(validatedRows);
-    }
-  }
-  return out;
+  });
 }

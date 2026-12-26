@@ -5,7 +5,10 @@ import Foundation
 public enum NativeWorkspaceSurface: Sendable {
     case runEvidence(String)
     case connections(entity: String?, id: String?)
-    case work(cluster: String?, question: UUID? = nil)
+    /// The Work queue, optionally opened to one group or question and narrowed to one domain.
+    case work(cluster: String?, question: UUID? = nil, domain: NeedsYouDomainFilter? = nil)
+    /// The shared web Explore workbench, optionally opened to a saved report or preset query.
+    case explore(query: [String: String] = [:])
     /// The ordinary web screens for a list or record. One web view may move between any of them,
     /// so the path is what it shows first, not a limit.
     case records(HostedRecordPath)
@@ -63,7 +66,7 @@ public struct NativeWorkspacePolicy: Sendable {
     public func workspaceURL(_ surface: NativeWorkspaceSurface) -> URL {
         switch surface {
         case .runEvidence(let id): return evidenceURL(id: id)
-        case .work(let cluster, let question):
+        case .work(let cluster, let question, let domain):
             var parts = URLComponents(url: baseURL.appending(path: "work"), resolvingAgainstBaseURL: false)!
             parts.queryItems = [URLQueryItem(name: "nativeWorkspace", value: "work")]
             if let question {
@@ -71,6 +74,9 @@ public struct NativeWorkspacePolicy: Sendable {
                     URLQueryItem(name: "question", value: question.uuidString.lowercased()))
             }
             if let cluster { parts.queryItems?.append(URLQueryItem(name: "cluster", value: cluster)) }
+            if let domain {
+                parts.queryItems?.append(URLQueryItem(name: "domain", value: domain.rawValue))
+            }
             parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
             return parts.url!
         case .connections(let entity, let id):
@@ -81,6 +87,15 @@ public struct NativeWorkspacePolicy: Sendable {
                 query += [URLQueryItem(name: "source", value: entity), URLQueryItem(name: "id", value: id)]
             }
             parts.queryItems = query
+            return parts.url!
+        case .explore(let query):
+            var parts = URLComponents(
+                url: baseURL.appending(path: "explore"), resolvingAgainstBaseURL: false)!
+            var items = [URLQueryItem(name: "nativeWorkspace", value: "explore")]
+            for (key, value) in query.sorted(by: { $0.key < $1.key }) where key != "nativeWorkspace" {
+                items.append(URLQueryItem(name: key, value: value))
+            }
+            parts.queryItems = items
             return parts.url!
         case .records(let path):
             var parts = URLComponents(
@@ -114,6 +129,13 @@ public struct NativeWorkspacePolicy: Sendable {
             return query.filter { $0.name == "nativeWorkspace" } == [
                 URLQueryItem(name: "nativeWorkspace", value: "connections")
             ]
+        case .explore:
+            guard trusts(url), url.path == baseURL.appending(path: "explore").path,
+                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            else { return false }
+            return query.filter { $0.name == "nativeWorkspace" } == [
+                URLQueryItem(name: "nativeWorkspace", value: "explore")
+            ]
         case .records:
             guard trusts(url),
                 url.path == recordsStartURL.path || HostedRecordPath(path: url.path) != nil,
@@ -128,7 +150,7 @@ public struct NativeWorkspacePolicy: Sendable {
     public func isWorkspaceEntry(_ url: URL, surface: NativeWorkspaceSurface) -> Bool {
         switch surface {
         case .runEvidence(let id): return isEvidence(url, id: id)
-        case .connections, .work, .records: return isWorkspaceDocument(url, surface: surface)
+        case .connections, .work, .explore, .records: return isWorkspaceDocument(url, surface: surface)
         }
     }
 
@@ -254,6 +276,18 @@ public enum NativeWorkspaceError: LocalizedError {
         case .invalidMessage: "Invalid hosted workspace navigation message."
         case .missingCookie: "The workspace session response did not contain a trusted session cookie."
         case .bootstrap(let status, let body): "Workspace session HTTP \(status): \(body)"
+        }
+    }
+
+    /// True when loading or bootstrapping failed because the device could not reach the server.
+    public static func isOfflineError(_ error: any Error) -> Bool {
+        guard let urlError = error as? URLError else { return false }
+        switch urlError.code {
+        case .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost,
+            .dnsLookupFailed, .dataNotAllowed, .internationalRoamingOff:
+            return true
+        default:
+            return false
         }
     }
 }

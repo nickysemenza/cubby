@@ -40,7 +40,13 @@ import {
   DELIVERY_CODE_PATTERNS,
   OTP_DENY_PATTERNS,
 } from "@cubby/schemas/message-intake";
-import { SIDEBAR_SECTIONS } from "@cubby/schemas/sidebar-manifest";
+import {
+  NAV_ROOTS,
+  NAV_SHORTCUTS,
+  SIDEBAR_SECTIONS,
+  type NavDestination,
+  navDestination,
+} from "@cubby/schemas/sidebar-manifest";
 import {
   ACTIVE_RUN_STATUSES,
   COMPANION_DEVICE_SYNC_MS,
@@ -82,6 +88,31 @@ import type { EntityArtifacts } from "../declarations.ts";
 
 const swiftString = (value: string): string => JSON.stringify(value);
 
+/** What Apple can open; web-only destinations stay out of the Swift. */
+const appleSections = SIDEBAR_SECTIONS.map((section) => {
+  const destinations: readonly NavDestination[] = section.destinations;
+  return {
+    ...section,
+    destinations: destinations.filter(({ webOnly }) => !webOnly),
+  };
+});
+
+function swiftDestination(destination: NavDestination): string {
+  const query = Object.entries(destination.search ?? {}).map(
+    ([key, value]) => `${swiftString(key)}: ${swiftString(value)}`,
+  );
+  return `Destination(${[
+    `id: .${swiftCaseName(destination.id)}`,
+    `label: ${swiftString(destination.label)}`,
+    `route: ${swiftString(destination.route)}`,
+    `query: [${query.length > 0 ? query.join(", ") : ":"}]`,
+    `entity: ${destination.entity ? `.${swiftCaseName(destination.entity)}` : "nil"}`,
+    `icon: ${destination.icon ? `.${destination.icon}` : "nil"}`,
+    `root: ${destination.root ? `.${destination.root}` : "nil"}`,
+    `aliases: [${(destination.aliases ?? []).map(swiftString).join(", ")}]`,
+  ].join(", ")})`;
+}
+
 const swiftLabels = (labels: Record<string, string>): string =>
   Object.entries(labels)
     .map(
@@ -113,29 +144,86 @@ export const renderSwiftSharedConstants = (): EntityArtifacts[] => {
 import CubbyAPISupport
 
 public enum SidebarManifest {
-    public struct Destination: Hashable, Sendable {
+    /// The five main destinations, in order.
+    public enum Root: String, CaseIterable, Identifiable, Hashable, Codable, Sendable {
+${NAV_ROOTS.map(({ id }) => `        case ${id}`).join("\n")}
+
+        public var id: String { rawValue }
+        public var label: String {
+            switch self {
+${NAV_ROOTS.map(({ id, label }) => `            case .${id}: ${swiftString(label)}`).join("\n")}
+            }
+        }
+        public var icon: CubbyIcon {
+            switch self {
+${NAV_ROOTS.map(({ id, icon }) => `            case .${id}: .${icon}`).join("\n")}
+            }
+        }
+        /// The web route the root opens.
+        public var route: String {
+            switch self {
+${NAV_ROOTS.map(({ id, opens }) => `            case .${id}: ${swiftString(navDestination(opens).route)}`).join("\n")}
+            }
+        }
+    }
+    /// Stable across label and route changes.
+    public enum DestinationID: String, CaseIterable, Hashable, Codable, Sendable {
+${appleSections
+  .flatMap(({ destinations }) => destinations)
+  .map(
+    ({ id }) =>
+      `        case ${swiftCaseName(id)}${swiftCaseName(id) === id ? "" : ` = ${swiftString(id)}`}`,
+  )
+  .join("\n")}
+    }
+    public struct Destination: Identifiable, Hashable, Sendable {
+        public let id: DestinationID
         public let label: String
         public let route: String
+        /// Search the web route opens with.
+        public let query: [String: String]
         public let entity: EntityKey?
         /// Entity destinations draw EntityManifest's descriptor icon.
         public let icon: CubbyIcon?
+        /// The one root that owns it, or nil when only search and device navigation reach it.
+        public let root: Root?
+        /// Other names search matches.
+        public let aliases: [String]
     }
     public struct Section: Identifiable, Sendable {
         public let id: String
         public let label: String
         public let domain: WayfindingDomain?
-        public let defaultFolded: Bool
         public let destinations: [Destination]
     }
+    /// Every destination by topic.
     public static let sections: [Section] = [
-${SIDEBAR_SECTIONS.map(
-  (
-    section,
-  ) => `        Section(id: ${swiftString(section.id)}, label: ${swiftString(section.label)}, domain: ${section.domain ? `.${section.domain}` : "nil"}, defaultFolded: ${section.defaultFolded}, destinations: [
-${section.destinations.map((destination) => `            Destination(label: ${swiftString(destination.label)}, route: ${swiftString(destination.route)}, entity: ${"entity" in destination ? `.${swiftCaseName(destination.entity)}` : "nil"}, icon: ${"icon" in destination ? `.${destination.icon}` : "nil"}),`).join("\n")}
+${appleSections
+  .map(
+    (
+      section,
+    ) => `        Section(id: ${swiftString(section.id)}, label: ${swiftString(section.label)}, domain: ${section.domain ? `.${section.domain}` : "nil"}, destinations: [
+${section.destinations.map((destination) => `            ${swiftDestination(destination)},`).join("\n")}
         ]),`,
-).join("\n")}
+  )
+  .join("\n")}
     ]
+    /// The direct links under the roots on desktop, in order.
+    public static let shortcuts: [Destination] = [
+${NAV_SHORTCUTS.map((id) => `        destination(.${swiftCaseName(id)}),`).join("\n")}
+    ]
+
+    /// A root's destinations in catalogue order.
+    public static func destinations(in root: Root) -> [Destination] {
+        sections.flatMap(\\.destinations).filter { $0.root == root }
+    }
+
+    public static func destination(_ id: DestinationID) -> Destination {
+        byID[id]!
+    }
+
+    private static let byID = Dictionary(
+        uniqueKeysWithValues: sections.flatMap(\\.destinations).map { ($0.id, $0) })
 }
 `,
     },

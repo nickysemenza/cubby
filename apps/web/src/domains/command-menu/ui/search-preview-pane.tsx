@@ -3,14 +3,34 @@ import type {
   SearchResultGroup,
 } from "@cubby/schemas/search";
 import { useCommandState } from "cmdk";
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 
 import { SearchInspectorPane } from "~/domains/search/ui/search-inspector-pane";
+import { findSearchSelection } from "~/domains/search/ui/search-results";
 
-export function searchGroupItemValue(group: SearchResultGroup): string {
-  return group.kind === "product"
-    ? `product-${group.primary.id}`
-    : `${group.primary.entityKind}-${group.primary.id}`;
+const RESULT_VALUE_PREFIX = "result:";
+export const searchGroupItemValue = (group: SearchResultGroup): string =>
+  RESULT_VALUE_PREFIX + group.primary.id;
+
+/** The search result a highlighted menu item stands for, if it is one. */
+export const highlightedSearchResult = (
+  groups: readonly SearchResultGroup[],
+  // cmdk reports undefined, against its types, while nothing is highlighted.
+  itemValue: string | undefined,
+) =>
+  itemValue?.startsWith(RESULT_VALUE_PREFIX)
+    ? findSearchSelection(groups, itemValue.slice(RESULT_VALUE_PREFIX.length))
+    : null;
+
+/** Reports the highlighted item to the menu without re-rendering it. */
+export function CommandHighlightObserver({
+  onHighlight,
+}: {
+  onHighlight: (itemValue: string | undefined) => void;
+}) {
+  const value = useCommandState((state) => state.value);
+  useEffect(() => onHighlight(value), [onHighlight, value]);
+  return null;
 }
 
 /**
@@ -31,9 +51,8 @@ export function CommandSearchPreviewPane({
 
   const activeGroup = useMemo(() => {
     const combined = [...(results ?? []), ...(relatedResults ?? [])];
-    if (combined.length === 0) return null;
     return (
-      combined.find((group) => searchGroupItemValue(group) === selectedValue) ??
+      highlightedSearchResult(combined, selectedValue)?.result ??
       combined[0] ??
       null
     );

@@ -7,7 +7,7 @@ const catalogFixtures = await deferredImport(
   () => import("./fixtures/catalog"),
 );
 
-test("calendar events open under their day in the floating inspector, edit through the dialog, and step back on Escape", async ({
+test("calendar events open under their day in the floating inspector, edit in place, and step back on Escape", async ({
   page,
 }, testInfo) => {
   const name = `e2e inline calendar task ${Date.now()}-${testInfo.workerIndex}-${testInfo.repeatEachIndex}`;
@@ -33,12 +33,14 @@ test("calendar events open under their day in the floating inspector, edit throu
   await expect(page).toHaveURL(/record=task(:|%3A)/);
   await inspector.getByRole("button", { name: "Edit record" }).click();
 
-  const editor = page.getByRole("dialog", { name: "Edit Task" });
+  const editor = inspector.getByRole("region", { name: "Edit Task" });
+  await expect(editor).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await editor.getByLabel("Name").fill(updatedName);
   const committed = waitForDndMutation(page, "task");
   await editor.getByRole("button", { name: "Save changes" }).click();
   await committed;
-  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(editor).toHaveCount(0);
 
   const updatedEvent = page
     .getByRole("button", { name: `${updatedName}, All day` })

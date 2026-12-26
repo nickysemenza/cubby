@@ -118,4 +118,54 @@ describe("ordinary collection edit intent", () => {
   it("refuses an update without a saved baseline", () => {
     expect(() => collectionDraft(undefined, false)).toThrow("saved collection");
   });
+
+  it("rejects competing primaries in the same scope without mutating the draft, while allowing distinct scopes (#9)", () => {
+    const draft = collectionDraft([first, second], false);
+    rowAt(draft, 0).primaryIntent = true;
+    rowAt(draft, 1).primaryIntent = true;
+    expect(() => collectionWireValue(draft, options)).toThrow(
+      "Choose only one primary per source and kind.",
+    );
+    // Failed validation keeps the draft intact so the member can correct it.
+    expect(rowAt(draft, 0).primaryIntent).toBe(true);
+    expect(rowAt(draft, 1).primaryIntent).toBe(true);
+
+    const otherKind = { ...second, kind: "gtin", isPrimary: false };
+    const crossScope = collectionDraft([first, otherKind], false);
+    rowAt(crossScope, 0).primaryIntent = true;
+    rowAt(crossScope, 1).primaryIntent = true;
+    expect(collectionWireValue(crossScope, options)).toEqual([
+      {
+        op: "replace",
+        key: { source: "sample", kind: "sku", externalId: "A" },
+        value: { isPrimary: true },
+        expect: { url: null, isPrimary: true },
+      },
+      {
+        op: "replace",
+        key: { source: "sample", kind: "gtin", externalId: "B" },
+        value: { isPrimary: true },
+        expect: { url: null, isPrimary: false },
+      },
+    ]);
+  });
+
+  it("emits no patches when rows are only reordered and distinguishes duplicate active keys (#9)", () => {
+    const draft = collectionDraft([first, second], false);
+    draft.collectionEdit.rows.reverse();
+    expect(collectionWireValue(draft, options)).toEqual([]);
+
+    draft.collectionEdit.rows.push({
+      localKey: "dup-row",
+      baseline: null,
+      value: { ...first },
+      primaryIntent: false,
+      replacing: false,
+    });
+    expect(() => collectionWireValue(draft, options)).toThrow(
+      "This identifier already exists in the collection.",
+    );
+    // Draft rows remain intact after failure.
+    expect(draft.collectionEdit.rows).toHaveLength(3);
+  });
 });

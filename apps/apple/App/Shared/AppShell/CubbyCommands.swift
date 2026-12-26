@@ -69,11 +69,35 @@ struct CubbyCommands: Commands {
             }
             CommandMenu("Actions") { recordActionCommands }
             CommandMenu("Go") {
-                ForEach(Array(AppSection.tabs.enumerated()), id: \.element) { index, section in
-                    Button(Self.sidebarTitle(section)) {
-                        AppModel.active?.navigator.section = section
+                ForEach(Array(SidebarManifest.Root.allCases.enumerated()), id: \.element) { index, root in
+                    Button(root.label) {
+                        AppModel.active?.navigator.macDestination = .section(root.section)
                     }
                     .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
+                }
+                Divider()
+                ForEach(SidebarManifest.shortcuts) { shortcut in
+                    if let native = shortcut.nativeDestination {
+                        Button(shortcut.label) {
+                            AppModel.active?.navigator.macDestination = native
+                        }
+                    } else {
+                        Button(shortcut.label) {
+                            if let model = AppModel.active {
+                                NSWorkspace.shared.open(model.webHandoff.url(shortcut.webTarget))
+                            }
+                        }
+                    }
+                }
+                Divider()
+                ForEach([AppSection.capture, .photos, .search, .graph]) { section in
+                    Button(section.title) {
+                        if section == .search {
+                            openSearch()
+                        } else {
+                            AppModel.active?.navigator.macDestination = .section(section)
+                        }
+                    }
                 }
                 Divider()
                 devButton
@@ -93,19 +117,21 @@ struct CubbyCommands: Commands {
                 refreshButton
                 Button("Search") { openSearch() }
                     .keyboardShortcut("f", modifiers: .command)
+                Button("New Task") {
+                    AppModel.active?.navigator.creatingRecord = .taskDueToday()
+                }
+                .keyboardShortcut("n", modifiers: .command)
+                Button("Photos") {
+                    AppModel.active?.navigator.open(.photos)
+                }
+                .keyboardShortcut("p", modifiers: [.shift, .command])
+                Button("Capture") {
+                    AppModel.active?.navigator.openCamera(mode: nil)
+                }
                 devButton
             }
         #endif
     }
-
-    #if os(macOS)
-        /// The sidebar's own name for a section (the shared manifest's label), so the Go menu
-        /// never calls a row something the sidebar does not; native-only sections keep theirs.
-        private static func sidebarTitle(_ section: AppSection) -> String {
-            SidebarManifest.sections.lazy.flatMap(\.destinations)
-                .first { $0.nativeDestination == .section(section) }?.label ?? section.title
-        }
-    #endif
 
     private var refreshButton: some View {
         Button("Refresh") { refresh?.run() }
@@ -121,9 +147,7 @@ struct CubbyCommands: Commands {
     }
 
     private func openSearch() {
-        guard let model = AppModel.active else { return }
-        model.navigator.section = .search
-        model.navigator.focusSearchRequest += 1
+        AppModel.active?.navigator.openSearch()
     }
 
     #if os(macOS)
