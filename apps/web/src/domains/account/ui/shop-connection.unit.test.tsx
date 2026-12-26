@@ -280,7 +280,7 @@ describe("ShopConnection", () => {
     expect(screen.getByText("222 orders · 25 pages")).toBeVisible();
     expect(screen.getByText("Apr 10, 2022")).toBeVisible();
     expect(
-      screen.getAllByText(/Shop pagination cursor expired after 25 pages/)[0],
+      screen.getByText(/Shop pagination cursor expired after 25 pages/),
     ).toBeVisible();
 
     fireEvent.click(screen.getByRole("button", { name: "Resume backfill" }));

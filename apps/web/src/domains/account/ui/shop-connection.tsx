@@ -112,7 +112,6 @@ function deriveShopStripState(input: {
           ? "Reconnect required"
           : "Backfill paused",
       stage: "needs_you",
-      reason: backfill.issue ?? undefined,
     };
   }
   if (delay > 0) {
@@ -141,14 +140,12 @@ function deriveShopStripState(input: {
           ? "Reconnect required"
           : "Backfill paused",
       stage: "needs_you",
-      reason: backfill?.issue ?? undefined,
     };
   }
   if (isFailedBackfill(backfill)) {
     return {
       label: "Backfill failed",
       stage: "stuck",
-      reason: backfill?.issue ?? undefined,
     };
   }
   return hasCompletedSync
@@ -355,7 +352,10 @@ function ShopSyncStripSection({
               <Button
                 size="sm"
                 variant="outline"
-                disabled={syncPending}
+                disabled={
+                  syncPending ||
+                  (backfill?.scope === "all" && backfill.status === "running")
+                }
                 onClick={() => onSync("backfill")}
               >
                 {backfillButtonLabel}
