@@ -33,6 +33,7 @@ import {
   captureUrlInBackground,
   recoverInterruptedWork,
   releaseFinishedRun,
+  relinquishTab,
   hasBusyEvidenceSlots,
   isEvidenceRunnerTab,
   lastCommandPollKey,
@@ -51,8 +52,10 @@ import {
   clipTab,
   readBundle,
   usableConnection,
+  type ClipResult,
   type ClipTargets,
 } from "./clip.ts";
+import { PageRead, READ_STOPPED, stopReading } from "./page-overlay.ts";
 import {
   disconnectCommandDoorbell,
   isCommandDoorbellHealthy,
@@ -87,6 +90,8 @@ import {
   evidencePaused,
   effectiveTrackingOrigins,
   ensureDefaultConnection,
+  isActiveGrant,
+  newConnection,
   isAllowedCaptureOrigin,
   markActiveRunTerminal,
   prepareStorage,
@@ -258,12 +263,9 @@ let badgeRevision = 0;
 async function refreshCarrierBadge() {
   const revision = ++badgeRevision;
   await runnerReady;
-  const { connection, config } = await readState();
-  const grantId =
-    connection &&
-    !connection.refusedAt &&
-    !connection.signedOut &&
-    config?.config.grant.id;
+  const state = await readState();
+  const { config } = state;
+  const grantId = isActiveGrant(state, null) && config?.config.grant.id;
   const automaticOrigins = config?.config.automaticSetup?.trackingOrigins;
   const paused =
     grantId &&
@@ -375,36 +377,33 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 chrome.contextMenus?.onClicked?.addListener((info, tab) => {
   const tabId = tab?.id;
   if (tabId === undefined || tab?.incognito || isUpdateActivating()) return;
-  void (async () => {
-    if (isUpdateActivating()) return;
-    activeManualClips++;
-    try {
-      if (info.menuItemId === MENU_SAVE_PAGE) {
-        const outcome = await clipTab({
-          tabId,
-          destination: "auto",
-          trigger: "manual",
-        });
-        await applyTabBadge(tabId, outcome.ok ? "known" : "problem");
-      } else if (info.menuItemId === MENU_SAVE_IMAGE && info.srcUrl) {
-        const outcome = await clipDirectMedia({
-          tabId,
-          mediaUrl: info.srcUrl,
-          mediaKind: "image",
-        });
-        await applyTabBadge(tabId, outcome.ok ? "known" : "problem");
-      } else if (info.menuItemId === MENU_SAVE_PDF && info.linkUrl) {
-        const outcome = await clipDirectMedia({
-          tabId,
-          mediaUrl: info.linkUrl,
-          mediaKind: "pdf",
-        });
-        await applyTabBadge(tabId, outcome.ok ? "known" : "problem");
-      }
-    } finally {
-      activeManualClips = Math.max(0, activeManualClips - 1);
-    }
-  })().catch(() => {});
+  const { menuItemId, srcUrl, linkUrl } = info;
+  void manualRead(tabId, async (read) => {
+    let outcome: ClipResult;
+    if (menuItemId === MENU_SAVE_PAGE)
+      outcome = await clipTab({
+        tabId,
+        destination: "auto",
+        trigger: "manual",
+        read,
+      });
+    else if (menuItemId === MENU_SAVE_IMAGE && srcUrl)
+      outcome = await clipDirectMedia({
+        tabId,
+        mediaUrl: srcUrl,
+        mediaKind: "image",
+        read,
+      });
+    else if (menuItemId === MENU_SAVE_PDF && linkUrl)
+      outcome = await clipDirectMedia({
+        tabId,
+        mediaUrl: linkUrl,
+        mediaKind: "pdf",
+        read,
+      });
+    else return;
+    await applyTabBadge(tabId, outcome.ok ? "known" : "problem");
+  }).catch(() => {});
 });
 
 /**
@@ -466,6 +465,20 @@ async function applyTabBadge(
 /** Fingerprints in flight in this worker, so one receipt is sent once. */
 const passiveInFlight = new Set<string>();
 let activeManualClips = 0;
+/** A read the member asked for: the page shows it, and no update interrupts. */
+async function manualRead<T>(
+  tabId: number,
+  run: (read: PageRead) => Promise<T>,
+) {
+  activeManualClips++;
+  const read = new PageRead().show(tabId);
+  try {
+    return await run(read);
+  } finally {
+    void read.end();
+    activeManualClips = Math.max(0, activeManualClips - 1);
+  }
+}
 const isUpdaterBusy = () =>
   activeManualClips > 0 || passiveInFlight.size > 0 || hasBusyEvidenceSlots();
 
@@ -946,13 +959,7 @@ async function inspectChecks(
   ]);
   const { sites } = await carrierEligibility(grantId, state);
   const current = await readState();
-  if (
-    !sameConnection(current.connection, connection) ||
-    current.connection?.refusedAt ||
-    current.connection?.signedOut ||
-    current.config?.config.grant.id !== grantId
-  )
-    return disconnected;
+  if (!isActiveGrant(current, connection, grantId)) return disconnected;
   return {
     ok: true,
     data: {
@@ -981,19 +988,7 @@ async function handleBridgeCommand(
   const runningVersion = runningExtensionVersion();
 
   switch (command) {
-    case "nudgeSync": {
-      const state = await readState();
-      if (
-        state.connection &&
-        !state.connection.refusedAt &&
-        (!senderOrigin || state.connection.origin === senderOrigin) &&
-        (state.connection.signedOut || !state.config)
-      ) {
-        await refreshConfig().catch(() => false);
-      }
-      return { ok: true, data: { synced: true } };
-    }
-
+    case "nudgeSync":
     case "ping": {
       let state = await readState();
       if (
@@ -1005,44 +1000,31 @@ async function handleBridgeCommand(
         await refreshConfig().catch(() => false);
         state = await readState();
       }
-      const config = state.config?.config ?? null;
-      const active = Boolean(
-        state.connection &&
-        !state.connection.refusedAt &&
-        !state.connection.signedOut &&
-        config,
-      );
-      const originMatches =
-        senderOrigin === null ||
-        !state.connection ||
-        state.connection.origin === senderOrigin;
-      if (!originMatches) {
-        return {
-          ok: true,
-          data: {
-            installed: true,
-            version: runningVersion,
-            connected: false,
-            origin: null,
-            grantId: null,
-            deviceLabel: null,
-            memberName: null,
-            paused: false,
-          },
-        };
-      }
+      if (command === "nudgeSync") return { ok: true, data: { synced: true } };
+      // Another Cubby learns only that Capture is installed.
+      const { connection } = state;
+      const seen =
+        !senderOrigin || !connection || connection.origin === senderOrigin
+          ? state
+          : null;
+      const config = seen?.config?.config;
       return {
         ok: true,
         data: {
           installed: true,
           version: runningVersion,
-          connected: active,
-          origin: state.connection?.origin ?? null,
+          connected: Boolean(
+            config &&
+            connection &&
+            !connection.refusedAt &&
+            !connection.signedOut,
+          ),
+          origin: seen?.connection?.origin ?? null,
           grantId: config?.grant.id ?? null,
           deviceLabel:
-            state.connection?.deviceLabel ?? config?.grant.deviceLabel ?? null,
+            seen?.connection?.deviceLabel ?? config?.grant.deviceLabel ?? null,
           memberName: config?.member.name ?? null,
-          paused: state.paused,
+          paused: seen?.paused ?? false,
         },
       };
     }
@@ -1188,9 +1170,11 @@ async function popupPost<T>(
   body: unknown,
   expectedGrantId: string | undefined,
   failure: string,
+  read?: PageRead,
 ): Promise<PopupResult<T>> {
   const bound = await popupGrant(expectedGrantId);
   if (!bound.ok) return bound;
+  if (read?.stopped) return { ok: false, message: READ_STOPPED };
   const res = await cubby<T>(bound.connection, path, {
     method: "POST",
     body,
@@ -1206,6 +1190,7 @@ async function popupPost<T>(
 
 /** Sends the page in view, and the one after it for as long as Cubby asks. */
 async function fillFromPages(
+  read: PageRead,
   tabId: number,
   action: Extract<QuickActionRequest, { action: "fill_charges" }>,
   expectedGrantId?: string,
@@ -1222,6 +1207,7 @@ async function fillFromPages(
       { ...action, ...extra },
       expectedGrantId,
       "Couldn’t save this. Try again.",
+      read,
     );
   let last: PopupResult<QuickActionResponse> = {
     ok: false,
@@ -1242,14 +1228,16 @@ async function fillFromPages(
   try {
     for (;;) {
       const bundle = await readBundle(tabId).catch(() => null);
-      if (bundle?.pageUrl !== action.url)
+      if (!read.stopped && bundle?.pageUrl !== action.url)
         return await stop(bundle ? "address" : "lost");
-      action.tables.push(...bundle.tables);
+      action.tables.push(...(bundle?.tables ?? []));
       const done = await send({ hasNext: (await turn(false)) === "found" });
+      // Earlier pages are saved, and the last answer says what is unread.
+      if (read.stopped && !done.ok) return last.ok ? last : done;
       if (!done.ok && last.ok)
         return { ok: false, message: `${last.result.summary} ${done.message}` };
       last = done;
-      if (!last.ok || !last.result.next) return last;
+      if (!last.ok || !last.result.next || read.stopped) return last;
       action.after = last.result.next;
       tellStep(tabId, "read", action.after.page);
       const turned = await turn(true);
@@ -1290,15 +1278,22 @@ async function startPopupInvestigate(
     );
   // Seed Pi's first observation directly from the active tab when fresh & clean
   // so investigations avoid reopening the page the member is already viewing.
+  const { tabId } = request;
   const initialObservation =
-    !repeat && request.tabId !== undefined
-      ? await buildSeedObservationForTab(
-          connection,
-          request.tabId,
-          safeUrl,
-          initiatingGrantId,
-        ).catch(() => null)
+    !repeat && tabId !== undefined
+      ? await manualRead(tabId, async (read) => {
+          const page = await buildSeedObservationForTab(
+            connection,
+            tabId,
+            safeUrl,
+            initiatingGrantId,
+            read,
+          ).catch(() => null);
+          return read.stopped ? READ_STOPPED : page;
+        })
       : null;
+  if (initialObservation === READ_STOPPED)
+    return { ok: false, message: READ_STOPPED };
   const body = {
     targetKind: request.targetKind,
     shortcode: request.shortcode,
@@ -1344,14 +1339,9 @@ async function readPopupRunStatus(
   runShortcode: string,
   expectedGrantId: string,
 ): Promise<RunStatusResponse | null> {
-  const { connection, paused, config } = await readState();
-  if (
-    !connection ||
-    connection.refusedAt ||
-    connection.signedOut ||
-    config?.config.grant.id !== expectedGrantId
-  )
-    return null;
+  const state = await readState();
+  const { connection, paused } = state;
+  if (!connection || !isActiveGrant(state, null, expectedGrantId)) return null;
   const res = await cubby<RunStatusResponse>(
     connection,
     `runs/${encodeURIComponent(runShortcode)}`,
@@ -1372,7 +1362,7 @@ async function handle(
   sender?: chrome.runtime.MessageSender,
 ): Promise<unknown> {
   switch (request.type) {
-    case "clip":
+    case "clip": {
       if (isUpdateActivating()) {
         return {
           ok: false,
@@ -1380,11 +1370,11 @@ async function handle(
             "Cubby Capture is reloading for an update; try again in a moment.",
         };
       }
-      activeManualClips++;
-      try {
-        const { type: _type, expectedTabUrl, ...clip } = request;
-        return await clipTab({
+      const { type: _type, expectedTabUrl, ...clip } = request;
+      return manualRead(clip.tabId, (read) =>
+        clipTab({
           ...clip,
+          read,
           trigger: "manual",
           onStep: (step) => tellStep(clip.tabId, step),
           stillValid: async () => {
@@ -1394,10 +1384,9 @@ async function handle(
               ? null
               : "The page changed before saving.";
           },
-        });
-      } finally {
-        activeManualClips = Math.max(0, activeManualClips - 1);
-      }
+        }),
+      );
+    }
     case "detect":
       return detect(request.tabId);
     case "set-tab-badge":
@@ -1430,7 +1419,9 @@ async function handle(
     case "quick-action": {
       const { action } = request;
       if (action.action === "fill_charges")
-        return fillFromPages(request.tabId, action, request.expectedGrantId);
+        return manualRead(request.tabId, (read) =>
+          fillFromPages(read, request.tabId, action, request.expectedGrantId),
+        );
       return popupPost<QuickActionResponse>(
         "quick-action",
         action,
@@ -1467,16 +1458,9 @@ async function handle(
       if (!isAllowedCaptureOrigin(request.origin)) return false;
       const current =
         (await readState()).connection ?? (await ensureDefaultConnection());
-      const installationId = current?.installationId ?? crypto.randomUUID();
-      await writeConnection({
-        origin: request.origin,
-        installationId,
-        deviceLabel: null,
-        memberName: null,
-        signedOut: false,
-        refusedAt: null,
-        refusal: null,
-      });
+      await writeConnection(
+        newConnection(request.origin, current?.installationId),
+      );
       return refreshConfig();
     }
     case "updater-status":
@@ -1526,6 +1510,12 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       () => reply({ ok: false, error: "Extension request failed." }),
     );
     return true;
+  }
+  // From the overlay Cubby drew. A tab can stop only the read of itself.
+  if (typed.type === "stop-reading" && sender.tab?.id !== undefined) {
+    stopReading(sender.tab.id);
+    relinquishTab(sender.tab.id);
+    return;
   }
   // All other messages come strictly from the extension's own pages.
   if (!sender.url?.startsWith(chrome.runtime.getURL(""))) return;

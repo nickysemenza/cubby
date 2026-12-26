@@ -174,7 +174,8 @@ export function orderLinkDomain(page: string): string | undefined {
 /** Query keys that carry a session, signature or contact detail. */
 const SECRET_QUERY_KEY =
   /^(?:token|sig|signature|auth|key|secret|password|session|email|code)$|token|signature|secret|password|session/iu;
-const EMAIL = /[^\s@/?&=]+@[^\s@/?&=]+\.[a-z]{2,}/iu;
+/** An action, a sign-in or an email address. */
+const unsafeForm = (form: string) => unsafeLinkWord(form) || form.includes("@");
 
 /**
  * Whether `rawUrl` is a safe order detail link to open from the order list
@@ -212,23 +213,11 @@ export function safeOrderDetailUrl(
   )
     return false;
   const pathForms = decodedForms(url.pathname);
-  if (
-    !pathForms ||
-    pathForms.some(
-      (form) => unsafeLinkWord(form) || EMAIL.test(form) || form.includes("@"),
-    )
-  )
-    return false;
+  if (!pathForms || pathForms.some(unsafeForm)) return false;
   const rawQuery = url.search.startsWith("?") ? url.search.slice(1) : "";
   if (!rawQuery) return true;
   const searchForms = decodedForms(url.search);
-  if (
-    !searchForms ||
-    searchForms.some(
-      (form) => unsafeLinkWord(form) || EMAIL.test(form) || form.includes("@"),
-    )
-  )
-    return false;
+  if (!searchForms || searchForms.some(unsafeForm)) return false;
   for (const pair of rawQuery.split("&")) {
     const eq = pair.indexOf("=");
     const rawKey = (eq === -1 ? pair : pair.slice(0, eq)).replace(/\+/gu, " ");
@@ -239,16 +228,9 @@ export function safeOrderDetailUrl(
       !keyForms ||
       !valForms ||
       keyForms.some(
-        (form) =>
-          SECRET_QUERY_KEY.test(form) ||
-          unsafeLinkWord(form) ||
-          EMAIL.test(form) ||
-          form.includes("@"),
+        (form) => SECRET_QUERY_KEY.test(form) || unsafeForm(form),
       ) ||
-      valForms.some(
-        (form) =>
-          unsafeLinkWord(form) || EMAIL.test(form) || form.includes("@"),
-      )
+      valForms.some(unsafeForm)
     )
       return false;
   }

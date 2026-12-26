@@ -62,6 +62,22 @@ export type SyncResult =
   | { status: "revoked" }
   | { status: "unavailable"; config: CachedConfig | null };
 
+/** Saves `config`, unless another connection or a newer sync got there first. */
+async function saveConfig(
+  connection: Connection,
+  config: CachedConfig,
+  seq: number,
+): Promise<SyncResult> {
+  if (await writeConfig(connection, config, seq))
+    return { status: "ok", config };
+  const latest = await readState();
+  if (!latest.connection || latest.connection.refusedAt)
+    return { status: "revoked" };
+  return latest.config
+    ? { status: "ok", config: latest.config }
+    : { status: "unavailable", config: null };
+}
+
 const inflight = new Map<string, Promise<SyncResult>>();
 
 /** Fetches Cubby's config, reusing a fresh copy unless `force`. */
@@ -95,16 +111,7 @@ export function syncConfig(
       }
       if (result.status === 304 && cached) {
         const next = { ...cached, syncedAt: new Date().toISOString() };
-        const wrote = await writeConfig(connection, next, seq);
-        if (!wrote) {
-          const latest = await readState();
-          if (!latest.connection || latest.connection.refusedAt)
-            return { status: "revoked" };
-          return latest.config
-            ? { status: "ok", config: latest.config }
-            : { status: "unavailable", config: null };
-        }
-        return { status: "ok", config: next };
+        return await saveConfig(connection, next, seq);
       }
       // A 200 means the grant is active; an answer of another shape (an
       // older or newer Cubby) is never cached.
@@ -115,16 +122,7 @@ export function syncConfig(
         etag: result.etag,
         syncedAt: new Date().toISOString(),
       };
-      const wrote = await writeConfig(connection, next, seq);
-      if (!wrote) {
-        const latest = await readState();
-        if (!latest.connection || latest.connection.refusedAt)
-          return { status: "revoked" };
-        return latest.config
-          ? { status: "ok", config: latest.config }
-          : { status: "unavailable", config: null };
-      }
-      return { status: "ok", config: next };
+      return await saveConfig(connection, next, seq);
     } catch (error) {
       if (error instanceof CubbyUnavailable)
         return { status: "unavailable", config: cached };
@@ -184,6 +182,16 @@ export function isCubbyOrigin(
 export function isDenied(url: string | undefined, state: ExtensionState) {
   return isCubbyOrigin(url, state.connection) || isDeniedUrl(url);
 }
+
+/** Whether Cubby may read, and so touch, the page in `tab`. */
+export const mayRead = (
+  tab: chrome.tabs.Tab | null,
+  state: ExtensionState,
+): tab is chrome.tabs.Tab & { url: string } =>
+  !!tab?.url &&
+  !tab.incognito &&
+  !isDenied(tab.url, state) &&
+  !(tab.pendingUrl && isDenied(tab.pendingUrl, state));
 
 /** Whether Chrome lets this profile read pages at `url`. */
 export function hasHostPermission(url: string) {
