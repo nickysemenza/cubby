@@ -19,30 +19,38 @@ export function statementOrderReference(description: string | null) {
   return refs.size === 1 ? [...refs][0]! : null;
 }
 
-/** Whose number a bank line prints: this order's, another order's, or one so
- * like it that only a member can tell. The store's name or a letter may be glued
- * to its front, and a suffix is part of it. Without the word "order" beside it,
- * only a number of eight digits or more counts. */
+/** Whose number a bank line prints: this order's, another order's, or one that
+ * only a member can tell. A number that the line itself calls an order's counts
+ * as it stands. Without that word a number needs eight digits, and the store's
+ * name or a letter may be glued to its front. */
 export function orderOnStatement(description: string | null, orderId: string) {
+  const text = description ?? "";
+  const labelled = new Set(
+    [
+      ...text.matchAll(
+        /\border\s*(?:(?:number|no|id)\b[\s.#:]*|[#:][\s#:]*)([\w-]+)/giu,
+      ),
+    ]
+      .map((match) => normalizeOrderKey(match[1]!))
+      .filter((value) => /\d/u.test(value)),
+  );
+  if (labelled.size > 1) return "unclear";
+  if (labelled.size)
+    return labelled.has(normalizeOrderKey(orderId)) ? "this" : "another";
   const bare = (value: string) =>
     normalizeOrderKey(value).replace(/^[A-Z]+(?=\d)/u, "");
   const shape = (value: string) => value.replace(/\d/gu, "0");
   const long = (value: string) => value.match(/\d{8,}/u)?.[0];
   const own = bare(orderId);
-  const reference = statementOrderReference(description);
-  const isNamed = reference !== null && bare(reference) === own;
-  if (reference !== null && !isNamed) return "another";
-  const numbers =
-    own.replace(/\D/gu, "").length < 8
-      ? []
-      : (description?.match(/[a-z0-9]+(?:-[a-z0-9]+)*/giu) ?? []).map(bare);
+  if (own.replace(/\D/gu, "").length < 8) return null;
+  const numbers = (text.match(/[a-z0-9]+(?:-[a-z0-9]+)*/giu) ?? []).map(bare);
   const isAlike = (value: string) => shape(value) === shape(own);
   const isRelated = (value: string) =>
     long(own) !== undefined && long(value) === long(own);
   const others = numbers.filter(
     (value) => value !== own && (isAlike(value) || isRelated(value)),
   );
-  if (!others.length) return isNamed || numbers.includes(own) ? "this" : null;
+  if (!others.length) return numbers.includes(own) ? "this" : null;
   return !numbers.includes(own) &&
     others.every((value) => isAlike(value) && isRelated(value))
     ? "another"

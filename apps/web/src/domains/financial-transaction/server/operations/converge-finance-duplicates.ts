@@ -370,13 +370,10 @@ async function provenEmptyOrders(
   groups: readonly GroupedDuplicateSettlementResult[],
 ) {
   const proven: GroupedDuplicateSettlementResult[] = [];
-  for (const group of groups)
-    if (
-      group.proven &&
-      (group.proven.isNamed ||
-        !(await hasEqualRival(db, group.proven.transactionId, group.orderUuid)))
-    )
-      proven.push(group);
+  for (const group of groups) {
+    const { provenTransactionId: id, orderUuid } = group;
+    if (id && !(await hasEqualRival(db, id, orderUuid))) proven.push(group);
+  }
   return proven;
 }
 

@@ -30,6 +30,7 @@ import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-
 import { acceptedOrdersBoundToSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { purchaseOwnerMatchesPartySql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import {
+  mailFitsVendorSql,
   matchingOrderIdSql,
   normalizedOrderIdSql,
 } from "~/domains/purchase-money/server/repo/order-identity-sql";
@@ -71,7 +72,7 @@ export async function orderNumberTouchesMail(
       AND event."supersededAt" IS NULL AND ${notDeleted("mail")}
       AND ${unwithdrawnMailEventSql(sql`event.id`)}
       AND mail."ledgerPartyId"=${partyId}
-      AND (original."vendorId"=${vendorId} OR original."vendorId" IS NULL)
+      AND ${mailFitsVendorSql(sql`original."vendorId"`, sql`${vendorId}::uuid`)}
     LIMIT 1`,
     "objects",
   );
@@ -130,7 +131,7 @@ const exactOrderPurchasesSql = (purchaseIds?: SQL): SQL => sql`
     WHERE p."orderId" = event."orderId"
       AND ${matchingOrderIdSql(sql`p."orderId"`, sql`event."orderId"`)}
       ${purchaseIds ? sql`AND p."id" IN (${purchaseIds})` : sql``}
-      AND (original."vendorId" IS NULL OR p."vendorId" = original."vendorId")`;
+      AND ${mailFitsVendorSql(sql`original."vendorId"`, sql`p."vendorId"`)}`;
 
 /** Includes other subjects' decisions that explicitly name this Email's events. */
 const correlatedEmailLinkDecisionsSql = emailLinkDecisionsForEmailsSql(

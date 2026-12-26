@@ -31,7 +31,10 @@ import {
   memberImportWorld,
   retainedMailFixture,
 } from "~/domains/purchase-import/server/operations/order-import.fixtures";
-import { updatePurchase } from "~/domains/purchase/server/repo/purchase";
+import {
+  reclassifyPurchaseDocument,
+  updatePurchase,
+} from "~/domains/purchase/server/repo/purchase";
 import { receiptsToRead } from "~/domains/retailer-capture/server/repo/repair-admission";
 import { recordSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record";
 import { listSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record.fixtures";
@@ -58,6 +61,10 @@ import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { requireActor } from "~/server/http/request-context";
 import { createMcpServer } from "~/server/mcp/server";
 import { callMcpTool } from "~/server/testing/mcp-test-utils";
+import {
+  createImageFixture,
+  insertEntityAttachments,
+} from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
 import { readWorkQueueFixture } from "~/server/testing/work-queue.fixtures";
 
@@ -75,9 +82,10 @@ import { reconcilePurchaseOrder } from "./reconcile-purchase-order";
 
 const ORDERED = "2026-10-01";
 
-const pays = (amount: number, cardLastFour?: string) => ({
+const pays = (amount: number, cardLastFour?: string, chargedAt?: string) => ({
   amount,
   cardLastFour,
+  ...(chargedAt && { chargedAt }),
 });
 
 describe("a charge beside an order without a total", () => {
@@ -711,7 +719,7 @@ describe("a charge beside an order without a total", () => {
       order: { id: PurchaseId },
       printed: {
         total?: number;
-        payments?: { amount: number; cardLastFour?: string | undefined }[];
+        payments?: ({ amount: number } & Partial<ReturnType<typeof pays>>)[];
         currency?: string;
       },
     ) =>
@@ -883,6 +891,30 @@ describe("a charge beside an order without a total", () => {
           (w) => w.charge({ amount: 420n }),
         ],
         [
+          "an equal charge is booked to another order",
+          1,
+          (w) => booked(w, "2026-10-05", { orderId: "S-2" }),
+        ],
+        [
+          "an equal charge has a total of its own",
+          1,
+          (w) => booked(w, "2026-10-05", { statedTotal: 420n }),
+        ],
+        [
+          "a charge of another amount names the order",
+          1,
+          async (w) =>
+            printOnBankLine(
+              await booked(w, "2026-10-05", { statedTotal: 900n }, 9),
+              "SYNTHETIC ORDER #SYNTH-OPEN-1",
+            ),
+        ],
+        [
+          "an order with the same total is not paid yet",
+          1,
+          (w) => w.order("SYNTH-OPEN-2", { statedTotal: 420n }),
+        ],
+        [
           "an edit gave the charge's line another project than the order's",
           1,
           async (_w, lump) => {
@@ -1016,6 +1048,9 @@ describe("a charge beside an order without a total", () => {
     it.each([
       ["R700100200-1", "SYNTHETIC R700100200-2"],
       ["SYNTH-OPEN-1", "SYNTHETIC ORDER #S900800700"],
+      ["R700100200-1", "SYNTHETIC ORDER #S700100200-1"],
+      ["R700100200-1", "SYNTHETIC ORDER #XYZ-42"],
+      ["R700100200", "SYNTHETIC ORDER NO. S700100200"],
     ])(
       "neither joins nor offers to %s a charge named %s",
       async (orderId, line) => {
@@ -1048,6 +1083,20 @@ describe("a charge beside an order without a total", () => {
         "R700100200",
         [{ payments: [pays(4.2, "1111")] }],
       ],
+      ["prints its total", "ORDER #XYZ-42 ORDER #S900800700", [{ total: 4.2 }]],
+      [
+        "prints payments on two days",
+        "",
+        [
+          { payments: [pays(4.2, undefined, "2026-10-01T18:00:00Z")] },
+          { payments: [pays(4.2, undefined, "2026-10-04T18:00:00Z")] },
+        ],
+      ],
+      [
+        "prints payments with two cards",
+        "",
+        [{ payments: [pays(4.2, "8888")] }, { payments: [pays(4.2, "9999")] }],
+      ],
     ])("asks when the mail %s, bank line %s", async (_name, line, readings) => {
       const w = await world();
       await getDb(ctx.db)
@@ -1072,12 +1121,130 @@ describe("a charge beside an order without a total", () => {
       expect(await live()).toEqual([lump.id, order.id].toSorted());
     });
 
-    it("joins when no account has the card its mail prints", async () => {
+    it("joins when no account has the card its mails print", async () => {
       const w = await world();
       await booked(w);
       const order = await w.order("SYNTH-OPEN-1");
-      await read(w, order, { payments: [pays(4.2, "9999")] });
+      const payment = pays(4.2, "9999", "2026-10-01T18:00:00Z");
+      await read(w, order, { payments: [payment] });
+      await read(w, order, { payments: [payment] });
       expect(await sweep()).toMatchObject({ merged: 1, questionsOpened: 0 });
+    });
+
+    it.each<[string, number, (string | null)[]]>([
+      ["joins", 1, [null]],
+      ["asks", 0, [null, null]],
+      ["asks", 0, ["2026-01-31", null]],
+    ])(
+      "%s (%i merged) when the printed card ends on accounts as %j",
+      async (_name, merged, ends) => {
+        const w = await world();
+        const lump = await booked(w);
+        const [paid] = await getDb(ctx.db)
+          .select({ accountId: financialTransaction.accountId })
+          .from(financialTransaction);
+        for (const [index, validTo] of ends.entries())
+          await getDb(ctx.db)
+            .update(financialAccount)
+            .set({
+              cardNumbers: [
+                {
+                  last4: "1111",
+                  kind: "primary",
+                  validFrom: null,
+                  validTo,
+                  note: null,
+                },
+              ],
+            })
+            .where(
+              eq(financialAccount.id, index ? w.card.id : paid!.accountId),
+            );
+        const order = await w.order("SYNTH-OPEN-1");
+        await read(w, order, { payments: [pays(4.2, "1111")] });
+        expect(await sweep()).toMatchObject({
+          merged,
+          questionsOpened: 1 - merged,
+        });
+        expect((await live()).includes(lump.id)).toBe(!merged);
+      },
+    );
+
+    /** A member refuses this charge for a mail that prints this order number. */
+    const refuse = async (
+      w: World,
+      lump: { id: PurchaseId },
+      vendorId: World["vendor"]["id"],
+      number: string,
+    ) => {
+      const mail = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: w.party.id,
+        vendorId,
+        messageId: "synthetic-refused",
+        checksum: "b".repeat(64),
+        orderKeys: [number],
+      });
+      const [event] = await getDb(ctx.db)
+        .insert(orderMailEvent)
+        .values({
+          orderMailId: mail.id,
+          event: "shipped",
+          orderId: number,
+          sourceKey: "synthetic-refused-event",
+          payload: {},
+        })
+        .returning();
+      await publishEmailLinkDecision(
+        ctx.db,
+        {
+          eventId: event!.id,
+          purchaseId: lump.id,
+          decision: "distinct",
+          evidenceChecksum: mail.rawChecksum,
+          decidedByUserId: ctx.actor.userId,
+          proposedBy: "member",
+        },
+        "member",
+      );
+    };
+
+    it("asks about an equal charge beside the one its member refused", async () => {
+      const w = await world();
+      await refuse(w, await booked(w), w.vendor.id, "SYNTH-OPEN-1");
+      await booked(w, "2026-10-04");
+      await read(w, await w.order("SYNTH-OPEN-1"), { total: 4.2 });
+      expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 1 });
+      const [card] = await openQuestions();
+      expect(card!.actions.map(({ label }) => label)).toEqual([
+        "Paid by $4.20 on 2026-10-04",
+        "None of these",
+      ]);
+    });
+
+    it("asks about an equal charge beside one that is none of these", async () => {
+      const w = await world();
+      await booked(w);
+      const order = await w.order("SYNTH-OPEN-1");
+      await sweep();
+      await answer((await openQuestions())[0]!, "keep_distinct");
+      await booked(w, "2026-10-04");
+      await read(w, order, { total: 4.2 });
+      expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 1 });
+    });
+
+    it("ignores a refusal for another store's mail with the same number", async () => {
+      const w = await world();
+      const store = await insertFieldsFixture(ctx.db, "vendor", {
+        name: "Synthetic other store",
+      });
+      const lump = await booked(w);
+      await printOnBankLine(lump, "SYNTHETIC R700100200");
+      await booked(w, "2026-10-04");
+      await refuse(w, lump, store.id, "R700100200");
+      await read(w, await w.order("R700100200"), { total: 4.2 });
+      expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 1 });
+      const [card] = await openQuestions();
+      expect(card!.actions[0]!.label).toBe("Paid by $4.20 on 2026-10-02");
     });
 
     it.each(["read in the mail", "copied from the order and withdrawn"])(
@@ -1141,11 +1308,17 @@ describe("a charge beside an order without a total", () => {
       },
     );
 
-    it("asks when other charges add up to the order's total too", async () => {
+    it.each<
+      [string, (amount: number) => Partial<typeof purchase.$inferInsert>]
+    >([
+      ["", () => ({})],
+      [" with totals", (amount) => ({ statedTotal: BigInt(amount * 100) })],
+      [" of other orders", (amount) => ({ orderId: `S-${amount}` })],
+    ])("asks when charges%s add up to the total too", async (_name, own) => {
       const w = await world();
       await booked(w, "2026-10-02", {}, 40);
-      await booked(w, "2026-10-03", {}, 15);
-      await booked(w, "2026-10-04", {}, 25);
+      await booked(w, "2026-10-03", own(15), 15);
+      await booked(w, "2026-10-04", own(25), 25);
       const order = await w.order("SYNTH-OPEN-1");
       await read(w, order, { total: 40 });
       expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 1 });
@@ -1222,6 +1395,36 @@ describe("a charge beside an order without a total", () => {
       expect(await live()).toContain(order.id);
       expect(await live()).not.toContain(lump.id);
     });
+
+    it.each([true, false])(
+      "refuses Undo once a document that came along changed: %s",
+      async (isChanged) => {
+        const w = await world();
+        const lump = await booked(w);
+        const image = await createImageFixture(ctx.db, "synthetic-document");
+        await insertEntityAttachments(ctx.db, {
+          entityId: lump.id,
+          imageId: image.id,
+          role: "attachment",
+          documentKind: "other",
+        });
+        const order = await w.order("SYNTH-OPEN-1");
+        await read(w, order, { total: 4.2 });
+        expect(await sweep()).toMatchObject({ merged: 1 });
+        await (isChanged &&
+          reclassifyPurchaseDocument(
+            ctx.db,
+            {
+              purchaseId: order.shortcode,
+              imageId: image.shortcode,
+              documentKind: "invoice",
+            },
+            ctx.actor,
+          ));
+        expect(!!(await undoJoin(order)).isError).toBe(isChanged);
+        expect((await live()).includes(lump.id)).toBe(!isChanged);
+      },
+    );
 
     it("gives each value the join wrote back by itself", async () => {
       const w = await world();
