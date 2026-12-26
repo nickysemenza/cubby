@@ -5,6 +5,7 @@ import {
   userId,
   type ExpenseId,
   type PurchaseId,
+  type RunId,
 } from "@cubby/schemas/identifiers";
 import {
   importExtractionOutcome,
@@ -13,6 +14,7 @@ import {
 } from "@cubby/schemas/purchase-import";
 import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
 import { moneyToMinor } from "@cubby/schemas/values/money";
+import { fromPartial } from "@total-typescript/shoehorn";
 import {
   and,
   asc,
@@ -41,6 +43,7 @@ import {
   memberImport,
   retainedMailFixture,
 } from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import { authorizePurchaseAgent } from "~/domains/purchase-import/server/repo/purchase-agent-workerd.fixtures";
 import { convergeFinancialEvidence } from "~/domains/purchase-money/server/repo/financial-convergence";
 import {
   loadItemizationGraph,
@@ -51,6 +54,7 @@ import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle
 import { updatePurchase } from "~/domains/purchase/server/repo/purchase";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { MODEL_FOR_TIER } from "~/server/ai/policy/feature-identity";
+import { withCfEnv } from "~/server/cf-env";
 import {
   browserAgentCommand,
   browserCompanionGrant,
@@ -69,6 +73,7 @@ import {
   financialTransaction,
   financialTransactionAllocation,
   ledgerSourceClaim,
+  oauthRefreshToken,
   purchase,
   run,
   shipmentItem,
@@ -2252,6 +2257,57 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     // A replay needs no model.
     expect(await itemize()).toEqual({ ...receipt, replayed: true });
     expect(reads).toHaveLength(1);
+  });
+
+  describe("the requests of a second reading", () => {
+    /** Read with the real reader, and list how each request was paid. */
+    const sent = async (meanwhile?: (runId: RunId) => unknown) => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const { run: active, itemize } = await repairRun(home, target);
+      await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+      const routes: (string | null)[] = [];
+      const gateway = {
+        fetch: async (_url: unknown, init?: RequestInit) => {
+          routes.push(
+            new Headers(init?.headers).get("x-cubby-inference-funding"),
+          );
+          return new Response("{}", { status: 400 });
+        },
+      };
+      const features = await import("~/server/ai/run-feature");
+      const real = features.runStructuredFeature;
+      using _ask = vi
+        .spyOn(features, "runStructuredFeature")
+        .mockImplementation(async (...args) => {
+          await meanwhile?.(active.id);
+          return real(...args);
+        });
+      const result = await withCfEnv(
+        fromPartial<Env & { CUBBY_TEST_AI_GATEWAY: typeof gateway }>({
+          CUBBY_TEST_AI_GATEWAY: gateway,
+        }),
+        () => itemize({}, {}, { read: undefined }),
+      );
+      expect(result).toMatchObject({ reason: "reader_unavailable" });
+      return routes;
+    };
+
+    it("go out while the Run and the member's grant are live", async () => {
+      expect((await sent()).length).toBeGreaterThan(0);
+    });
+
+    it("stop with the Run", async () => {
+      const stop = (runId: RunId) =>
+        q().update(run).set({ status: "cancelled" }).where(eq(run.id, runId));
+      expect(await sent(stop)).toEqual([]);
+    });
+
+    it("stop with the member's grant", async () => {
+      const revoke = () =>
+        q().update(oauthRefreshToken).set({ revoked: new Date() });
+      expect(await sent(revoke)).toEqual([]);
+    });
   });
 
   describe("when the second reading contradicts itself", () => {

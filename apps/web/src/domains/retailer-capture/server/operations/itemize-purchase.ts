@@ -360,7 +360,8 @@ async function askModel<T>(
   { includedOnly, again, beforeSend, ...owner }: Parameters<OrderReader>[1],
 ) {
   let model: string = feature.model;
-  const admit = (route: "paid" | "included_cover") => async () => {
+  const admit = async () => {
+    const route = includedOnly ? "included_cover" : "paid";
     await assertCoordinatorSend(owner.db, owner.runId, route);
     await beforeSend();
   };
@@ -378,12 +379,11 @@ async function askModel<T>(
           applicationCache: false,
         }
       : {}),
+    // Credits and the plan are asked before a paid route is.
+    beforeIncludedRequest: admit,
     ...(includedOnly
-      ? {
-          funding: "included" as const,
-          beforeIncludedRequest: admit("included_cover"),
-        }
-      : { beforePaidRequest: admit("paid") }),
+      ? { funding: "included" as const }
+      : { beforePaidRequest: admit }),
     onAnswered: (answered) => {
       model = answered;
     },

@@ -743,6 +743,54 @@ describe("a title that one reading gives longer", () => {
     }
   });
 
+  describe("where only case or a sign tells two items apart", () => {
+    const priced = (...[one, two]: [string, number][]) => ({
+      ...reading(BOWL),
+      lines: [one!, two!].map(([title, amount], at) => ({
+        ...reading(BOWL).lines[at]!,
+        title,
+        amount,
+      })),
+    });
+    it.each([
+      ["1 MΩ", "1 mΩ"],
+      ["100 Mb/s", "100 MB/s"],
+      ["+5 V", "-5 V"],
+    ])("tells %s from %s", (one, two) => {
+      const right = priced([one, 12], [two, 8]);
+      const swapped = priced([one, 8], [two, 12]);
+      for (const mailed of [true, false]) {
+        const turned = priced([two, 8], [one, 12]);
+        expect(() => agree(right, turned, mailed)).not.toThrow();
+        expect(() => agree(swapped, right, mailed)).toThrow(refused);
+      }
+    });
+
+    it("refuses where one reading drops the case that tells them apart", () => {
+      const right = priced(["1 MΩ", 12], ["1 mΩ", 8]);
+      const capitals = priced(["1 MΩ", 12], ["1 MΩ", 8]);
+      for (const mailed of [true, false]) {
+        expect(() => agree(right, capitals, mailed)).toThrow(refused);
+        expect(() => agree(capitals, right, mailed)).toThrow(refused);
+      }
+    });
+
+    it("still takes names in capitals, also one name at two prices", () => {
+      for (const mailed of [true, false]) {
+        const mugs = priced(["Pine mug", 12], ["Oak tray", 8]);
+        const twice = priced(["Pine mug", 12], ["Pine mug", 8]);
+        for (const own of [mugs, twice]) {
+          const lines = own.lines.map((line) => ({
+            ...line,
+            title: line.title.toUpperCase(),
+          }));
+          expect(() => agree(own, { ...own, lines }, mailed)).not.toThrow();
+          expect(() => agree({ ...own, lines }, own, mailed)).not.toThrow();
+        }
+      }
+    });
+  });
+
   it.each([
     ["only the variant", "LARGE No onion", BOWL],
     ["half a word", BOWL, "Garden Bo"],
