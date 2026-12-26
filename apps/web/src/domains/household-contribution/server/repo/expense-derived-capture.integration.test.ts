@@ -1726,9 +1726,33 @@ describe("targeted expense beneficiary and contribution write capture", () => {
       }),
     ]);
     await assertMatchesFullRebuild(db, [expenseB.id]);
+
+    // 3. A write to the absorbed Purchase also reaches an Expense left on it.
+    const stranded = await insertWithShortcode(db, "expense", {
+      purchaseId: purchaseA.id,
+      name: "Synthetic Stranded Expense",
+      date: DATE,
+      cost: moneyToMinor(5),
+      costType: "materials",
+      lineKind: "principal",
+      future: false,
+    });
+    await settleBaseline(db);
+    await q
+      .update(purchase)
+      .set({ purchaserOverrideId: alpha.id })
+      .where(eq(purchase.id, purchaseA.id));
+    const pending = await checkDirtyExpenseContributions(db, {
+      expenseIds: [expenseB.id, stranded.id],
+      includeFuture: true,
+    });
+    expect(pending.isBroad).toBe(false);
+    expect(new Set(pending.dirtyIds)).toEqual(
+      new Set([expenseB.id, stranded.id]),
+    );
   });
 
-  it("refreshes contribution projectId on Project soft-delete, ProductCategory feature change, and Product category change", async () => {
+  async function projectFixture() {
     const db = ctx.db;
     const q = getDb(db);
 
@@ -1823,7 +1847,33 @@ describe("targeted expense beneficiary and contribution write capture", () => {
     expect(await storedProjectIdOf(expenseProj.id)).toBe(projectA.id);
     expect(await storedProjectIdOf(expenseFood.id)).toBeNull();
 
-    // 1. Soft-delete projectA -> pending read clears projectId, drain refreshes stored row, matches rebuild.
+    return {
+      db,
+      q,
+      householdProject,
+      projectA,
+      category,
+      product,
+      expenseProj,
+      expenseFood,
+      allIds,
+      projectIdOf,
+      storedProjectIdOf,
+    };
+  }
+
+  it("clears a contribution's project when the Project is deleted", async () => {
+    const {
+      db,
+      q,
+      projectA,
+      expenseProj,
+      allIds,
+      projectIdOf,
+      storedProjectIdOf,
+    } = await projectFixture();
+
+    // Soft-delete projectA -> pending read clears projectId, drain refreshes stored row, matches rebuild.
     await q
       .update(project)
       .set({ deletedAt: new Date() })
@@ -1834,8 +1884,21 @@ describe("targeted expense beneficiary and contribution write capture", () => {
     expect(projectDrain.contributionIds).toContain(expenseProj.id);
     expect(await storedProjectIdOf(expenseProj.id)).toBeNull();
     await assertMatchesFullRebuild(db, allIds);
+  });
 
-    // 2. Set ProductCategory feature to "food" via real writer -> pending read & drain resolve PRJ-HSHD.
+  it("follows ProductCategory feature and Product category changes to a contribution's project", async () => {
+    const {
+      db,
+      householdProject,
+      category,
+      product,
+      expenseFood,
+      allIds,
+      projectIdOf,
+      storedProjectIdOf,
+    } = await projectFixture();
+
+    // Set ProductCategory feature to "food" via real writer -> pending read & drain resolve PRJ-HSHD.
     await updateProductCategory(
       db,
       category.shortcode,
@@ -1849,7 +1912,7 @@ describe("targeted expense beneficiary and contribution write capture", () => {
     expect(await storedProjectIdOf(expenseFood.id)).toBe(householdProject.id);
     await assertMatchesFullRebuild(db, allIds);
 
-    // 3. Clear Product.categoryId via real writer -> pending read & drain clear PRJ-HSHD.
+    // Clear Product.categoryId via real writer -> pending read & drain clear PRJ-HSHD.
     await updateProduct(db, product.id, { categoryId: null }, ctx.actor);
 
     expect(await projectIdOf(expenseFood.id)).toBeNull();

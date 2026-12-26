@@ -215,10 +215,7 @@ type ReceiptToReadRow = {
 /** SQL for {@link receiptsToRead}. Evaluates lacking purchases once in a
  * MATERIALIZED CTE, reads billing undos and repair Runs once as sets, and checks
  * receipt-only ownership once for unowned purchases that have a receipt. */
-export function receiptsToReadSql(
-  member: CaptureMember,
-  scope?: ReceiptScope,
-): SQL {
+function receiptsToReadSql(member: CaptureMember, scope?: ReceiptScope): SQL {
   const manualRepair = and(
     ne(run.trigger, runTrigger.enum.scheduled),
     sql`${run.input}->>'mode' = ${"repair"}`,
