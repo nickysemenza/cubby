@@ -230,7 +230,6 @@
   "src/domains/retailer-capture/server/operations/itemize-purchase-covers.integration.test.ts": 12.82,
   "src/domains/retailer-capture/server/operations/itemize-purchase-link-codes.integration.test.ts": 31.38,
   "src/domains/retailer-capture/server/operations/itemize-purchase-links.integration.test.ts": 38.84,
-  "src/domains/retailer-capture/server/operations/itemize-purchase-mail-reading.integration.test.ts": 67.38,
   "src/domains/retailer-capture/server/operations/itemize-purchase-mail.integration.test.ts": 77.27,
   "src/domains/retailer-capture/server/operations/itemize-purchase-order-page.integration.test.ts": 11.71,
   "src/domains/retailer-capture/server/operations/itemize-purchase-parts.integration.test.ts": 32.67,

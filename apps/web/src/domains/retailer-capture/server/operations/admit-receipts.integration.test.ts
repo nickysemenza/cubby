@@ -267,17 +267,17 @@ describe("a repair Run that Cubby starts for a linked receipt", () => {
       expect(await lines(target.id)).toMatchObject(ITEMS);
     });
 
-    it.each([
-      ["the linked mail has another number", ["TEST-2002"], 20, ORDER],
-      ["the claim has another number of it", [ORDER], 20, "TEST-SHIPMENT-1"],
-      ["the one charge is not its total", [ORDER], 25, ORDER],
+    it.each<[string, string, string[], number?, string?]>([
+      ["wrong_store", "the linked mail has another number", ["TEST-2002"]],
+      ["wrong_store", "the claim has another", [ORDER], 20, "TEST-SHIPMENT-1"],
+      ["needs_member", "the one charge is not its total", [ORDER], 25],
     ])(
-      "takes nothing from it when %s",
-      async (_what, numbers, amount, orderId) => {
+      "answers %s when %s",
+      async (reason, _what, numbers, amount = 20, orderId = ORDER) => {
         const { target, mail, active } = await confirmed(numbers, amount);
         expect(
           await itemize(active, target, mail.cite, { orderId }),
-        ).toMatchObject({ reason: "wrong_store" });
+        ).toMatchObject({ reason });
         expect(await lines(target.id)).toHaveLength(1);
       },
     );

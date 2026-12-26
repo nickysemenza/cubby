@@ -706,7 +706,6 @@ function receiptRefusal(text: string, order: unknown) {
       }),
       itemizePurchaseRequest.shape.order.parse(order),
       [],
-      "2026-01-02",
     );
     return null;
   } catch (error) {
@@ -1131,7 +1130,6 @@ it.runIf(subscription)(
           tables: "",
           readOn: "2026-02-04",
           mail: true,
-          asks: true,
         });
         const { value } = await runSubscriptionStructured({
           synthetic: true,

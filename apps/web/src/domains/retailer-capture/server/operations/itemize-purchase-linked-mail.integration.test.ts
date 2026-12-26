@@ -155,10 +155,13 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
     expect(await lines(target.id)).toMatchObject(ITEMS);
   });
 
-  it("asks neither reader about a mail that nothing links", async () => {
-    const sent = await send(UNLINKED, { answers: undefined });
-    applied(sent.result);
-    expect(sent.reads[0]).not.toHaveProperty("asks");
+  const unsure = { answers: { ...YES, listsEveryItem: "no" as const } };
+  it.each<[string, Partial<Claim>, Reading]>([
+    ["claim", unsure, {}],
+    ["second reading", {}, unsure],
+  ])("asks the %s about a mail that nothing links", async (_, ...given) => {
+    const { result } = await send(UNLINKED, ...given);
+    expect(outcome(result)).toEqual(["order_unclear", "answers"]);
   });
 
   it.each(WRONG_READINGS)("refuses a mail that $name", async (shape) => {
@@ -919,14 +922,17 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
       },
     );
 
-    it("books nothing from a mail that nothing links", async () => {
-      const sent = await send(
-        { ...UNLINKED, text },
-        { ...none, answers: undefined },
+    it("books from a mail that nothing links", async () => {
+      const { target, result } = await send(
+        { ...UNLINKED, stored: { ...UNLINKED.stored, orderKeys: [] }, text },
         none,
-        { orderId: null },
+        none,
+        {
+          orderId: null,
+        },
       );
-      expect(outcome(sent.result)).toEqual(["not_printed", "orderId"]);
+      applied(result);
+      expect(await lines(target.id)).toMatchObject(ITEMS);
     });
   });
 
@@ -1139,9 +1145,9 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
       expect(outcome(result)[0]).toBe("not_printed");
     });
 
-    it("reads no PDF of a mail that nothing links", async () => {
-      const { reads } = await invoice({ ...UNLINKED, text: BODY }, printed);
-      expect(reads).toEqual([]);
+    it("reads the PDF of a mail that nothing links", async () => {
+      const { result } = await invoice({ ...UNLINKED, text: BODY }, printed);
+      expect(outcome(result)).toEqual(["applied"]);
     });
   });
 

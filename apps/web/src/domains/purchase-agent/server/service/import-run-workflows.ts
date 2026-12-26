@@ -219,12 +219,12 @@ save what they prove and report the rest with citations.
       When no order page is known, read the receipts in \`emails\` and send the
       claim of one that prints the whole order before you open any page, also
       before \`initialUrl\`. When no order page is known or can be read, a
-      receipt's claim has its \`emailShortcode\` instead of \`pageRef\`. Unless
-      it is marked unlinked, answer the three questions in \`answers\` from the
-      mail alone. A no or an unsure is a right answer: never bend one to get the
-      items saved. One marked unlinked may be another order's. When it prints the order number
-      this purchase already has, it is this order's: send its claim, and Cubby
-      checks it.
+      receipt's claim has its \`emailShortcode\` instead of \`pageRef\`.
+      Answer the three questions in \`answers\` from the mail alone. A no or an
+      unsure is a right answer: never bend one to get the items saved. One marked
+      unlinked may be another order's. Send its claim when it prints this
+      purchase's order number, or when its total is what was paid for this
+      purchase, and Cubby checks it.
       The \`inspect_target_purchase\` behind it gives the new Expense shortcodes.
       When it is refused and step 6 allows no correction, that is the result:
       skip b unless this purchase already has its order number, and still do c

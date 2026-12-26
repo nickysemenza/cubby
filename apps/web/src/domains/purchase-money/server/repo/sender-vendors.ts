@@ -182,7 +182,7 @@ function allLetters({ subject, sender, content }: Mail, read: string[]) {
 }
 
 /** Whether a reader sees this name as whole words; a link or an address is none. */
-function printsName(text: string, name: string) {
+export function printsName(text: string, name: string) {
   const read = text
     .split(/\s+/u)
     .filter((word) => !/[/@]|[\p{L}\p{N}]\.[\p{L}\p{N}]/u.test(word));
