@@ -28,19 +28,13 @@ import { assertCoordinatorSend } from "~/domains/purchase-import/server/service/
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { orderEventKey } from "~/domains/purchase-money/server/policy/payment-keys";
 import {
-  matchUndoneOrder,
-  releaseUndoneOrder,
-} from "~/domains/purchase-money/server/repo/itemization-undo";
-import {
   digestOtherPurchases,
   joinItemizationParts,
   loadItemizationGraph,
   lockPossibleParts,
   readItemizations,
-  ownUndoneHolds,
   partyCents,
   recordItemization,
-  releaseUndoneItemization,
   splitShares,
   type ItemizationGraph,
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
@@ -118,14 +112,9 @@ import {
   withoutIncluded,
 } from "../policy/printed-order";
 import { carriesNumber, isUnattended } from "../policy/unattended-repair";
+import { toBinding, type CaptureBinding } from "../repo/grants";
 import {
-  lockCapture,
-  orderAccountConflict,
-  toBinding,
-  type CaptureBinding,
-} from "../repo/grants";
-import {
-  findUnreleasedHolds,
+  type findUnreleasedHolds,
   heldCopyDifferences,
   linkHeldCopy,
   memberReasons,
@@ -150,6 +139,7 @@ import {
 import { mayContinue } from "../repo/repair-admission";
 import { readCapturedObservation } from "../repo/settle-receipt";
 import { bundleOf, captureKeys, replayAliases } from "./clip-handler";
+import { openBooking } from "./open-booking";
 import {
   admittedByMail,
   assertSameRequest,
@@ -1173,7 +1163,6 @@ async function writeItemization(
       `The order cannot be booked from this page: ${[...new Set(gates)].join(", ")}.`,
     );
 
-  // The same locks and conflict checks as a Chrome clip of this order.
   const captured = account && toBinding(member, account);
   const binding: StoreBinding = captured ?? { ...member, ...vendor };
 
@@ -1186,75 +1175,43 @@ async function writeItemization(
         binding.vendorId,
         order.orderId,
       );
-  if (
-    await lockCapture(
-      tx,
-      captured,
-      [
-        ...vendor.vendorIds.map((vendorId) =>
-          sourceOrderKey({ vendorId, orderId, orderLocator }),
-        ),
-        externalKey,
-        ...alternateExternalKeys,
-      ].toSorted(),
-      grantId,
-    )
-  )
-    throw repairUnauthorized(
-      "The browser or its store account is no longer linked.",
-    );
-  if (
-    await orderAccountConflict(
-      tx,
-      binding,
-      sourceOrderKey({ vendorId: binding.vendorId, orderId, orderLocator }),
-      orderId,
-      externalKey,
-      target.id,
-    )
-  )
-    refuse(
-      "account_conflict",
-      "This order belongs to another member or merchant.",
-    );
-  const undone = receipts.find((entry) => entry.undone);
-  const ownHolds = await ownUndoneHolds(tx, receipts);
-  const holds = await findUnreleasedHolds(tx, member, {
+  const opened = await openBooking(tx, actor, {
+    authority: isUnattended(loaded.run) ? "scheduled" : "member",
+    store: binding,
     vendorIds: vendor.vendorIds,
+    account: captured,
+    grantId,
+    order,
+    orderLocator,
     externalKey,
     alternateExternalKeys,
-    orderId: order.orderId,
-    aliases: await replayAliases([page.url, page.finalUrl], [order.orderId]),
-    exceptIds: ownHolds,
+    aliases: await replayAliases([page.url, page.finalUrl], [orderId]),
+    target: {
+      id: target.id,
+      vendorId: target.vendorId,
+      receipts,
+      totalMinor,
+    },
   });
-  const undoneScope = {
-    vendorIds: [...vendor.vendorIds, target.vendorId],
-    ledgerPartyId: member.ledgerPartyId,
-    candidate: { orderId },
-  };
-  const booking = { totalMinor, date: order.orderedAt };
-  // A member may ask again for what they took back. Cubby alone never does.
-  if (
-    isUnattended(loaded.run) &&
-    (await matchUndoneOrder(tx, {
-      ...undoneScope,
-      booking,
-      hasMemberTarget: false,
-      linkedPurchaseId: target.id,
-    }))
-  )
-    refuse(
-      "held",
-      "This is an order whose items a member took back. Only the member can settle it.",
-    );
+  if ("refused" in opened)
+    switch (opened.refused) {
+      case "account_conflict":
+        return refuse(
+          "account_conflict",
+          "This order belongs to another member or merchant.",
+        );
+      case "undone":
+        return refuse(
+          "held",
+          "This is an order whose items a member took back. Only the member can settle it.",
+        );
+      default:
+        throw repairUnauthorized(
+          "The browser or its store account is no longer linked.",
+        );
+    }
+  const { holds, ownHolds } = opened;
   refuseUnlessAgreeing(holds, order);
-
-  // This explicit request answers the member's earlier undo of this order.
-  if (undone) await releaseUndoneItemization(tx, actor, undone.receipt);
-  await releaseUndoneOrder(tx, actor, undoneScope, undefined, {
-    ...booking,
-    linkedPurchaseId: target.id,
-  });
 
   const closedQuestions = await watchNeedsYouQuestions(tx, [target.id]);
   let [others, parties] = await Promise.all([

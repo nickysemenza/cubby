@@ -34,7 +34,6 @@ import { attachProjectResources } from "~/domains/project/server/repo/tools";
 import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/repo/order-identity";
 import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
-import { sourceOrderKey } from "~/domains/purchase-money/server/repo/source-order-key";
 import {
   extractFromTextWorkflow,
   insertImportWorkflow,
@@ -101,9 +100,7 @@ import {
   fenceGrant,
   GrantFenceError,
   isGrantLastSeenFresh,
-  lockCapture,
   memberAccounts,
-  orderAccountConflict,
   recordGrantCapture,
   recordHeartbeat,
   resolveBrowserInstance,
@@ -113,11 +110,7 @@ import {
   withGrantFence,
   type CaptureMember,
 } from "../repo/grants";
-import {
-  addToHeldReceipt,
-  findUnreleasedHold,
-  findUnreleasedHolds,
-} from "../repo/held-receipts";
+import { addToHeldReceipt, findUnreleasedHolds } from "../repo/held-receipts";
 import { buildKnownIndex, knownIndexVersion } from "../repo/known-index";
 import {
   consumeMediaReservation,
@@ -179,6 +172,7 @@ import {
   matchProduct,
 } from "./context-lookup";
 import { fillCharges } from "./fill-charges";
+import { openBooking } from "./open-booking";
 import {
   enrichOrderLines,
   isRecordedInFull,
@@ -808,6 +802,7 @@ function clipPorts(
         input,
       ),
     ingestOrder: ({
+      authority,
       vendor,
       order,
       externalKey,
@@ -818,77 +813,35 @@ function clipPorts(
     }) =>
       withMoneyLock(db, async (tx) => {
         const binding = toBinding(member, vendor.account);
-        const key = sourceOrderKey({
-          vendorId: binding.vendorId,
-          orderId: order.orderId,
-          orderLocator: externalKey.slice(-128),
-        });
-        // A sibling retailer's capture of the same order (one store's mail,
-        // the other's receipt page) converges on one Purchase, so both take
-        // every sibling's order lock in one sorted order.
-        const siblingKeys = order.orderId
-          ? (await loadSiblingVendorIds(tx, binding.vendorId)).map((vendorId) =>
-              sourceOrderKey({ vendorId, orderId: order.orderId }),
-            )
-          : [];
-        const denied = await lockCapture(
-          tx,
-          binding,
-          [
-            key,
-            ...siblingKeys,
-            externalKey,
-            ...(alternateExternalKeys ?? []),
-          ].toSorted(),
-          grant.grantId,
-        );
-        if (denied === "grant_revoked" || denied === "binding_invalid")
-          return { kind: "refused" as const, reason: denied };
-        if (
-          order.orderId &&
-          (await orderAccountConflict(
-            tx,
-            binding,
-            key,
-            order.orderId,
-            externalKey,
-          ))
-        )
-          return {
-            kind: "refused" as const,
-            reason: "account_conflict" as const,
-          };
-        // A receipt already held for review stays held, whatever the gates
-        // say now (auto-settle turned on, a bank charge since, or an order
-        // number appearing on a page previously held by URL): only the
-        // member's explicit release books it. The hold is found at this
-        // Vendor and every sibling, under the normalized order number, so a
-        // re-clip spelled differently, from another URL or the sibling's
-        // store never bypasses it.
         const vendorIds = [
           binding.vendorId,
           ...(await loadSiblingVendorIds(tx, binding.vendorId)),
         ];
-        const existingHold = await findUnreleasedHold(tx, member, {
+        const opened = await openBooking(tx, actor, {
+          authority,
+          store: binding,
           vendorIds,
+          account: binding,
+          grantId: grant.grantId,
+          order,
+          orderLocator: externalKey.slice(-128),
           externalKey,
           alternateExternalKeys,
-          orderId: order.orderId,
           aliases: replayAliases,
-          exceptIds: await reusedNumberHolds(
-            tx,
-            member.ledgerPartyId,
-            vendorIds,
-            order,
-          ),
         });
+        if ("refused" in opened)
+          return { kind: "refused" as const, reason: opened.refused };
+        // A receipt already held for review stays held, whatever the gates
+        // say now (a bank charge since, or an order number appearing on a page
+        // previously held by URL): only the member's explicit release books it.
+        const [existingHold] = opened.holds;
         if (existingHold) {
           await addToHeldReceipt(
             tx,
             member,
             existingHold.id,
             gateReasons,
-            replayAliases ?? [],
+            replayAliases,
           );
           return {
             kind: "ingested" as const,

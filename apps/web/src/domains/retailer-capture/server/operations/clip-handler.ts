@@ -58,6 +58,7 @@ import { receiptFingerprint } from "../policy/receipt-fingerprint";
 import type { AccountRow } from "../repo/grants";
 import type { PurchaseState } from "../repo/purchase-state";
 import type { BrowserClipPageClass } from "./clip-ai";
+import type { BookingAuthority } from "./open-booking";
 
 /** The Vendor a page's host resolved to (see `resolveStoreVendor`). */
 export type ClipStoreVendor = {
@@ -192,11 +193,12 @@ export type ClipPorts = {
     linkUnlinkedProducts: boolean;
   }): Promise<BrowserEnrichmentOutcome & { attachedMedia: ImageShortcode[] }>;
   /**
-   * Ingest under the money lock, and settle only when `gateReasons` is empty
-   * and the member's auto-settle setting, re-read under lock, still allows
-   * it. `reviewReasons` is every reason the order was held.
+   * Ingest under the money lock, and settle only when `gateReasons` is empty.
+   * No setting is asked: a passive visit books by those gates alone, as a save
+   * does. `reviewReasons` is every reason the order was held.
    */
   ingestOrder(input: {
+    authority: Exclude<BookingAuthority, "scheduled">;
     vendor: Extract<VendorResolution, { kind: "resolved" }>;
     order: BrowserExtractedOrder;
     externalKey: string;
@@ -1598,6 +1600,7 @@ async function clipOrder(
     return dedupedRevisit({ ...memory, purchase: existing });
   }
   const outcome = await ports.ingestOrder({
+    authority: input.trigger === "passive" ? "passive" : "member",
     vendor: account,
     order: extracted,
     ...(await captureKeys(
