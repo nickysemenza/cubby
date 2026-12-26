@@ -214,6 +214,9 @@ describe("a repair Run that Cubby starts for a linked receipt", () => {
     // It goes on after its own items took the purchase off the list.
     expect(await loadActivePurchaseRepairRun(ctx.db, active.id)).not.toBeNull();
     await end(active);
+    // Even without the key of its first try, a filled purchase starts none.
+    await q().update(run).set({ clientKey: null }).where(eq(run.id, active.id));
+    expect(await admit()).toBeNull();
     await fixture.undoWrite(home, target.id, receipt.receiptRef);
     expect(await lines(target.id)).toHaveLength(1);
     expect(await admit()).toBeNull();

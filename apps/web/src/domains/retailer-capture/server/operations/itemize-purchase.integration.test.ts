@@ -13,7 +13,17 @@ import {
 } from "@cubby/schemas/purchase-import";
 import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
 import { moneyToMinor } from "@cubby/schemas/values/money";
-import { and, asc, eq, inArray, isNotNull, like, ne, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  inArray,
+  isNotNull,
+  like,
+  ne,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -493,42 +503,165 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       },
     );
 
-    it("lets a later export of the order refine the items", async () => {
-      const { id, shortcode } = await supplies();
-      // A lump charge ranks the page below an export that names the charge.
-      const exported: Claim = {
-        ...taxed,
-        lines: taxed.lines.map((line) => ({ ...line, quantity: 1 })),
-      };
-      const lump: Claim = {
-        ...exported,
-        charges: [
-          {
-            kind: "other_adjustment" as "fee",
-            label: "Tax and fees",
-            amount: 2,
-          },
-        ],
-      };
-      const { home, target, itemize } = await edited(chosen(shortcode), {
-        order: lump,
+    /** An outing and two people with unequal shares, which no cent fits. */
+    async function shared() {
+      const outing = await insert(ctx.db, "outing", {
+        name: "Synthetic show",
+        startDate: DAY,
       });
-      applied(await itemize());
-      const [outcome] = await importOrder(
-        home,
-        claimAsExtraction(exported),
-        undefined,
-        "vendor_export",
+      const people = await Promise.all(
+        ["Synthetic guest", "Synthetic friend"].map((name) =>
+          insert(ctx.db, "ledgerParty", { kind: "guest", name }),
+        ),
       );
-      expect(outcome!.result).toMatchObject({
-        reason: "refined_breakdown_applied",
-      });
-      expect(await filed(target.id)).toMatchObject([
-        { name: "Oak tray", counted: id },
-        { name: "Pine mug", counted: id },
-        { name: "Sales tax" },
-      ]);
+      const weights = [1, 2];
+      return {
+        data: {
+          outingId: parseShortcodeFor("outing", outing.shortcode),
+          beneficiaries: people.map(({ shortcode }, at) => ({
+            partyId: parseShortcodeFor("ledgerParty", shortcode),
+            weight: weights[at]!,
+          })),
+        },
+        /** What one line then holds. */
+        held: {
+          outingId: outing.id,
+          shares: people
+            .map(({ id }, at) => `beneficiary:${id}:${weights[at]}`)
+            .toSorted(),
+        },
+      };
+    }
+    const heldBy = async (purchaseId: PurchaseId) => {
+      const { expenses, attributions } = await withTransactionDatabase(
+        ctx.db,
+        (tx) => loadItemizationGraph(tx, purchaseId, []),
+      );
+      return expenses.map((line) => ({
+        outingId: line.outingId,
+        shares: attributions
+          .filter(({ expenseId }) => expenseId === line.id)
+          .map((row) => [row.role, row.ledgerPartyId, row.weight].join(":"))
+          .toSorted(),
+      }));
+    };
+
+    it.each([
+      ["without an order number", undefined],
+      ["with an order number", ORDER],
+    ])(
+      "gives every line its outing and people %s, and undoes it exactly",
+      async (_shape, orderId) => {
+        const { id, shortcode } = await supplies();
+        const { data, held } = await shared();
+        const { target, before, itemize } = await edited(
+          { name: "Synthetic studio order", ...chosen(shortcode), ...data },
+          { orderId },
+        );
+        const receipt = applied(await itemize());
+        expect(await heldBy(target.id)).toEqual([held, held, held]);
+        expect(await purchaseCategory(target.id)).toMatchObject({ id });
+
+        await undo(target.id, receipt.receiptRef);
+        expect(await stateOf(target.id)).toEqual(before);
+        expect(await heldBy(target.id)).toEqual([held]);
+      },
+    );
+
+    it("refuses when a member chose who paid", async () => {
+      const { data } = await shared();
+      const { itemize } = await edited({ funders: data.beneficiaries });
+      const before = await evidence();
+      expect(await refusal(itemize)).toBe("needs_member");
+      expect(await evidence()).toEqual(before);
     });
+
+    it.each([
+      ["as they are", "same"],
+      ["whose charge has an outing and shares of its own", "own"],
+      ["whose two charges disagree about them", "disagree"],
+    ] as const)(
+      "lets a later export of the order refine items %s",
+      async (_, charges) => {
+        const { id, shortcode } = await supplies();
+        const { data, held } = await shared();
+        // A lump charge ranks the page below an export that names the charge.
+        const exported: Claim = {
+          ...taxed,
+          lines: taxed.lines.map((line) => ({ ...line, quantity: 1 })),
+        };
+        const lump: Claim = {
+          ...exported,
+          charges: [
+            {
+              kind: "other_adjustment" as "fee",
+              label: "Tax and fees",
+              amount: 2,
+            },
+          ],
+        };
+        const { home, target, itemize } = await edited(
+          { ...chosen(shortcode), ...data },
+          { order: lump },
+        );
+        applied(await itemize());
+        const own = {
+          outingId: (await shared()).held.outingId,
+          shares: held.shares.map((share) => share.replace(/\d+$/u, "7")),
+        };
+        const [charge] = await q()
+          .select()
+          .from(expense)
+          .where(and(eq(expense.name, "Tax and fees"), notDeleted(expense)));
+        if (charges === "own") {
+          await q()
+            .update(expense)
+            .set({ outingId: own.outingId })
+            .where(eq(expense.id, charge!.id));
+          await q()
+            .update(expenseAttribution)
+            .set({ weight: 7 })
+            .where(eq(expenseAttribution.expenseId, charge!.id));
+        }
+        if (charges === "disagree") {
+          await q()
+            .update(expense)
+            .set({ cost: 100n })
+            .where(eq(expense.id, charge!.id));
+          await insert(ctx.db, "expense", {
+            purchaseId: target.id,
+            name: "Synthetic fee",
+            cost: 100n,
+            date: DAY,
+            lineKind: charge!.lineKind,
+            lineBasis: charge!.lineBasis,
+            costType: charge!.costType,
+            trade: charge!.trade,
+          });
+        }
+        const [outcome] = await importOrder(
+          home,
+          claimAsExtraction(exported),
+          undefined,
+          "vendor_export",
+        );
+        expect(outcome!.result).toMatchObject({
+          reason: "refined_breakdown_applied",
+        });
+        expect(await filed(target.id)).toMatchObject([
+          { name: "Oak tray", counted: id },
+          { name: "Pine mug", counted: id },
+          { name: "Sales tax" },
+        ]);
+        const none = { outingId: null, shares: [] };
+        const last = { same: held, own, disagree: none }[charges];
+        const sorted = (rows: unknown[]) =>
+          rows.map((row) => JSON.stringify(row)).toSorted();
+        expect(sorted(await heldBy(target.id))).toEqual(
+          sorted([held, held, last]),
+        );
+      },
+    );
 
     it("accepts the same category on the purchase, not another", async () => {
       const mine = await supplies();
@@ -1468,10 +1601,32 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     ]);
   });
 
-  it("refuses to change how a shared purchase is split between people", async () => {
+  it.each<[string, "beneficiary" | "funder", SQL]>([
+    [
+      "gives two people each other's weight",
+      "beneficiary",
+      sql`UPDATE "ExpenseAttribution" SET weight = 4 - weight WHERE "deletedAt" IS NULL AND role = ${"beneficiary"}`,
+    ],
+    [
+      "gives each person items of their own",
+      "beneficiary",
+      sql`DELETE FROM "ExpenseAttribution" a USING "Expense" e
+        WHERE e.id = a."expenseId" AND a.role = ${"beneficiary"} AND (e.name = ${"Pine mug"}) = (a.weight = 1)`,
+    ],
+    [
+      "takes the people off one item",
+      "beneficiary",
+      sql`DELETE FROM "ExpenseAttribution" a USING "Expense" e
+        WHERE e.id = a."expenseId" AND a.role = ${"beneficiary"} AND e.name = ${"Pine mug"}`,
+    ],
+    [
+      "gives two payers each other's weight",
+      "funder",
+      sql`UPDATE "ExpenseAttribution" SET weight = 4 - weight WHERE "deletedAt" IS NULL AND role = ${"funder"}`,
+    ],
+  ])("refuses a settlement that %s", async (_what, role, change) => {
     const home = await household();
     const target = await bankPurchase(home);
-    const [line] = await lines(target.id);
     const guest = await insert(ctx.db, "ledgerParty", {
       kind: "guest",
       name: "Synthetic guest",
@@ -1479,23 +1634,33 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     await q()
       .update(expenseAttribution)
       .set({ deletedAt: new Date() })
-      .where(eq(expenseAttribution.role, "beneficiary"));
+      .where(eq(expenseAttribution.role, role));
     const [row] = await q()
       .select({ id: expense.id })
       .from(expense)
-      .where(eq(expense.shortcode, line!.shortcode));
+      .where(eq(expense.purchaseId, target.id));
     await q()
       .insert(expenseAttribution)
       .values(
         [home.party, guest].map(({ id }, index) => ({
           expenseId: row!.id,
-          role: "beneficiary" as const,
+          role,
           ledgerPartyId: id,
-          weight: index + 1,
+          weight: index * 2 + 1,
         })),
       );
     const { itemize } = await repairRun(home, target);
-    expect(await refusal(() => itemize())).toBe("needs_member");
+    const before = await evidence();
+    const settle: typeof settleOrderEvidence = async (tx, ...rest) => {
+      const outcomes = await settleOrderEvidence(tx, ...rest);
+      await repositoryQueries(tx).execute(change);
+      return outcomes;
+    };
+    expect(await refusal(() => itemize({}, {}, { settle }))).toBe(
+      "needs_member",
+    );
+    expect(await evidence()).toEqual(before);
+    applied(await itemize());
   });
 
   it("refuses when several purchases could be this order", async () => {

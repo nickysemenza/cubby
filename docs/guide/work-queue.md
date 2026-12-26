@@ -355,9 +355,11 @@ mail do not count, only a title or subject that names a cancellation, refund, re
 credit or gift card, a status in the page's own order markup, and what either reading
 gives as a refund or as other money. A mail Cubby already knows as a cancellation or
 refund always refuses.
-A placeholder a member only renamed or put in a category is replaced too, and
-the Purchase takes over that category. Any other edit by a member still refuses,
-as does either of these on a charge whose tip was charged apart.
+A placeholder a member only renamed, put in a category, linked to an outing or
+shared between people is replaced too. The Purchase takes over that category, and
+every new line, charges too, the outing and the people with their weights. Any
+other edit by a member still refuses, as does any of these on a charge whose tip
+was charged apart.
 
 The order then goes through ordinary settlement. It must match the Run's
 Purchase, and its total and each person's share must stay the same. Every

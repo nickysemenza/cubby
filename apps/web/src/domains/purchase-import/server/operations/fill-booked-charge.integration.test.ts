@@ -15,8 +15,10 @@ import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   expense,
+  expenseAttribution,
   financialTransaction,
   needsYouQuestion,
   purchase,
@@ -364,18 +366,6 @@ describe("an order mail whose charge is already booked", () => {
   >([
     ["renamed too", ({ change }) => change({ name: "Synthetic gift" })],
     [
-      "shared with someone",
-      ({ change, w }) =>
-        change({
-          beneficiaries: [
-            {
-              partyId: parseShortcodeFor("ledgerParty", w.party.shortcode),
-              weight: 1,
-            },
-          ],
-        }),
-    ],
-    [
       "gave a category that became a group since",
       ({ category }) =>
         getDb(ctx.db)
@@ -408,6 +398,40 @@ describe("an order mail whose charge is already booked", () => {
       asks,
     );
     expect(await edited.w.books()).toEqual(before);
+  });
+
+  it("gives every line the person a member shared the charge with", async () => {
+    const { w, target, change } = await editedCharge();
+    await change({
+      beneficiaries: [
+        {
+          partyId: parseShortcodeFor("ledgerParty", w.party.shortcode),
+          weight: 1,
+        },
+      ],
+    });
+    const before = await w.books();
+    await (await w.mail("order")).send();
+    const { expenses } = await w.books();
+    expect(expenses).toHaveLength(2);
+    expect(
+      await getDb(ctx.db)
+        .select({
+          expenseId: expenseAttribution.expenseId,
+          ledgerPartyId: expenseAttribution.ledgerPartyId,
+        })
+        .from(expenseAttribution)
+        .where(notDeleted(expenseAttribution)),
+    ).toEqual(
+      expect.arrayContaining(
+        expenses.map(({ id }) => ({
+          expenseId: id,
+          ledgerPartyId: w.party.id,
+        })),
+      ),
+    );
+    await w.undo(target);
+    expect(await w.books()).toEqual(before);
   });
 
   it.each(["fee", "shipping"] as const)(

@@ -41,9 +41,9 @@ import {
 import {
   loadItemizationGraph,
   ownUndoneHolds,
-  partyCents,
   readItemizations,
   recordItemization,
+  splitShares,
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import {
   AGGREGATE_TRANSFER,
@@ -503,7 +503,7 @@ async function beginBookedFill(
         liveLinks("purchaseProduct"),
       ),
     );
-    return { graph, kept: `${products}:${await partyCents(tx, graph)}` };
+    return { graph, kept: `${products}:${await splitShares(tx, graph)}` };
   };
   const before = await read();
   const placeholderId = before.graph.expenses[0]!.id;
