@@ -452,6 +452,36 @@ describe("mergeProducts", () => {
       )
       .orderBy(asc(productUnitMappings.createdAt));
 
+  it("keeps care instructions in either direction without overwriting the survivor's", async () => {
+    const careAfterMerge = async (
+      keeperCare: string | null,
+      loserCare: string | null,
+    ) => {
+      const tag = `${keeperCare}/${loserCare}`;
+      const keeper = await seedProduct(`Synthetic garment keeper ${tag}`, {
+        careInstructions: keeperCare,
+      });
+      const loser = await seedProduct(`Synthetic garment donor ${tag}`, {
+        careInstructions: loserCare,
+      });
+      await mergeProducts(
+        ctx.db,
+        { keepId: keeper.shortcode, mergeIds: [loser.shortcode] },
+        TEST_ACTOR,
+      );
+      const [survivor] = await getDb(ctx.db)
+        .select({ careInstructions: product.careInstructions })
+        .from(product)
+        .where(eq(product.id, keeper.id))
+        .limit(1);
+      return survivor?.careInstructions;
+    };
+
+    expect(await careAfterMerge(null, "Line dry")).toBe("Line dry");
+    expect(await careAfterMerge("Hand wash", null)).toBe("Hand wash");
+    expect(await careAfterMerge("Hand wash", "Line dry")).toBe("Hand wash");
+  });
+
   it("fills a purchase-created survivor's empty brandName from the photo-created loser", async () => {
     // An unknown Brand on the keeper must carry the donor's canonical reference.
     const keeper = await seedProduct("Everyday Crew Tee Heather Gray", {
