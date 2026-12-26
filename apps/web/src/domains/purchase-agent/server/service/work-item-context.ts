@@ -500,9 +500,34 @@ function toolValue<T>(message: Message, schema: z.ZodType<T>): T | undefined {
 }
 
 /**
+ * One copy of each tool exchange. An identical request replays its stored
+ * Answer, tool call ids included, and providers expect a call id once.
+ */
+function latestToolExchanges(messages: readonly Message[]): Message[] {
+  const calls = new Map<string, number>();
+  const results = new Map<string, number>();
+  for (const [index, message] of messages.entries()) {
+    if (message.role === "toolResult") results.set(message.toolCallId, index);
+    if (message.role !== "assistant") continue;
+    for (const part of message.content)
+      if (part.type === "toolCall") calls.set(part.id, index);
+  }
+  return messages.filter((message, index) => {
+    if (message.role === "toolResult")
+      return results.get(message.toolCallId) === index;
+    if (message.role !== "assistant") return true;
+    const own = message.content.filter((part) => part.type === "toolCall");
+    return !own.length || own.some((part) => calls.get(part.id) === index);
+  });
+}
+
+/**
  * Photo decisions and the pending boundary live in proposals, not accumulated
  * reads. Publication closes a page; the next request reloads remaining photos
  * and its boundary. This projection never mutates pi's evidence transcript.
+ *
+ * Every tool result must change the next request. A model turn's Answer is
+ * stored by its request, so a dropped result repeats that Answer forever.
  */
 export function currentPhotoWorkItemMessages(
   messages: readonly Message[],
@@ -516,49 +541,44 @@ export function currentPhotoWorkItemMessages(
   }
   let start: number | undefined;
   let pageCallId: string | undefined;
-  let published = false;
   for (const message of messages) {
     if (message.role !== "toolResult") continue;
     if (message.toolName === PHOTO_READ && toolValue(message, photoPage)) {
       start = calls.get(message.toolCallId);
       pageCallId = message.toolCallId;
-      published = false;
     }
     if (
       message.toolName === PHOTO_WRITE &&
       toolValue(message, photoAcknowledgement)
     ) {
       start = calls.get(message.toolCallId);
-      published = true;
+      pageCallId = undefined;
     }
   }
-  const persistent = messages.filter(
-    (message) => message.role === "user" || message.role === "system",
-  );
-  if (start === undefined || published) {
-    return [
-      ...persistent,
-      {
-        role: "user",
-        timestamp: 0,
-        content:
-          "Reload durable photo grouping progress before further work: call run_read run_context with remaining: true and no cursor. It returns only uncovered photos and the saved mutable boundary group. Keep member and settled decisions unchanged. Earlier tool evidence remains in the Run transcript.",
-      },
-    ];
+  if (pageCallId === undefined) {
+    // No page is open: continue with the lookups made since the publication.
+    const next = messages.findIndex(
+      (message, index) => message.role === "assistant" && index > (start ?? -1),
+    );
+    start = next === -1 ? messages.length : next;
   }
+  const earlier = messages.slice(0, start);
   const current = [
-    ...messages
-      .slice(0, start)
-      .filter(
-        (message) => message.role === "user" || message.role === "system",
-      ),
-    ...messages.slice(start),
+    ...earlier.filter(
+      (message) => message.role === "user" || message.role === "system",
+    ),
+    ...(pageCallId === undefined
+      ? [
+          reloadPhotoPage(
+            earlier.filter((message) => message.role === "toolResult").length,
+          ),
+        ]
+      : []),
+    ...latestToolExchanges(messages.slice(start)),
   ];
   if (new TextEncoder().encode(JSON.stringify(current)).byteLength <= 96_000)
     return current;
-  const latest = [...messages]
-    .reverse()
-    .find((message) => message.role === "toolResult");
+  const latest = current.findLast((message) => message.role === "toolResult");
   const keep = new Set([
     pageCallId,
     latest?.role === "toolResult" ? latest.toolCallId : undefined,
@@ -566,7 +586,7 @@ export function currentPhotoWorkItemMessages(
   // Candidate reads are unpublished reasoning. Retain complete exchanges for
   // this page and the latest lookup; saved decisions reload from proposals.
   return [
-    ...messages.flatMap((message): Message[] => {
+    ...current.flatMap((message): Message[] => {
       if (message.role === "user" || message.role === "system")
         return [message];
       if (message.role === "toolResult")
@@ -581,7 +601,16 @@ export function currentPhotoWorkItemMessages(
       role: "user",
       timestamp: 0,
       content:
-        "The current photo page and latest complete lookup are retained; earlier unpublished lookups were removed to stay within the model budget. Publish the supported item now with a durable boundary when needed, then reload remaining photos. Do not reconstruct earlier speculative choices from memory.",
+        pageCallId === undefined
+          ? "Only the latest complete lookup is retained; earlier lookups were removed to stay within the model budget. Reload remaining photos before proposing groups."
+          : "The current photo page and latest complete lookup are retained; earlier unpublished lookups were removed to stay within the model budget. Publish the supported item now with a durable boundary when needed, then reload remaining photos. Do not reconstruct earlier speculative choices from memory.",
     },
   ];
 }
+
+/** Counting the results left out keeps each publication's request distinct. */
+const reloadPhotoPage = (omittedResults: number): UserMessage => ({
+  role: "user",
+  timestamp: 0,
+  content: `Reload durable photo grouping progress before further work: call run_read run_context with remaining: true and no cursor. It returns only uncovered photos and the saved mutable boundary group. Keep member and settled decisions unchanged. Earlier tool evidence remains in the Run transcript${omittedResults ? ` (${omittedResults} tool results)` : ""}.`,
+});

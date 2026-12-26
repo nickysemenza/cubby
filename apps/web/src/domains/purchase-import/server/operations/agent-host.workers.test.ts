@@ -1691,6 +1691,130 @@ describe("coordinator idle settlement", () => {
     },
   );
 
+  it("moves a photo Run past its claim when each request's answer is stored", async ({
+    signal,
+  }) => {
+    const runId = crypto.randomUUID();
+    const identityName = importRunAgentIdentity(runId, "photo_inventory");
+    const stub = env.PURCHASE_IMPORT_RUN.getByName(identityName);
+    await runInDurableObject(stub, async (instance, state) => {
+      stubAlarmServices(instance);
+      const respond = (item: object) => {
+        const response = {
+          id: `resp_${crypto.randomUUID()}`,
+          object: "response",
+          status: "completed",
+          output: [item],
+          usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+        };
+        return [
+          { type: "response.created", response: { id: response.id } },
+          { type: "response.output_item.added", output_index: 0, item },
+          { type: "response.output_item.done", output_index: 0, item },
+          { type: "response.completed", response },
+        ]
+          .map((event) => `data: ${JSON.stringify(event)}\n\n`)
+          .join("");
+      };
+      const stored = new Map<string, string>();
+      let turns = 0;
+      const sent: string[] = [];
+      const agent = new PurchaseImportRunAgent(
+        state,
+        fromPartial<PurchaseAgentEnvironment>({
+          // The Ask keeps one Answer per request, as `runAgentTurn` does.
+          modelTurn: async (
+            input: { request: unknown },
+            send: () => Promise<Response>,
+          ) => {
+            turns += 1;
+            if (turns > 5) throw new Error("The photo Run repeated its turns");
+            const key = JSON.stringify(input.request);
+            const answer = stored.get(key) ?? (await (await send()).text());
+            stored.set(key, answer);
+            return new Response(answer, {
+              headers: { "content-type": "text/event-stream" },
+            });
+          },
+          gateway: () => ({
+            id: "cubby",
+            environment: "development",
+            send: async () => {
+              throw new Error("testModel handles requests");
+            },
+          }),
+          fixedModel: "openai-responses",
+          testModel: {
+            fetch: async (request: Request) => {
+              const body = await request.text();
+              sent.push(body);
+              return new Response(
+                respond(
+                  body.includes('"function_call_output"')
+                    ? {
+                        type: "message",
+                        id: "msg_synthetic",
+                        role: "assistant",
+                        status: "completed",
+                        content: [
+                          {
+                            type: "output_text",
+                            text: "Done",
+                            annotations: [],
+                          },
+                        ],
+                      }
+                    : {
+                        type: "function_call",
+                        id: "fc_synthetic",
+                        call_id: "call_synthetic",
+                        name: "claim_next_import_work",
+                        arguments: "{}",
+                        status: "completed",
+                      },
+                ),
+                { headers: { "content-type": "text/event-stream" } },
+              );
+            },
+          },
+          mcpTools: async () => [],
+          services: {
+            authorize: async () => {},
+            admitInference: async () => {},
+            recordAgentUsage: async () => {},
+            reconcileSettledRun: async () => ({
+              reconciled: true,
+              status: "completed",
+            }),
+            claimNextWork: async () => ({ kind: "photo_inventory" }),
+            updateAgentProgress: async () => ({ recorded: true }),
+          },
+          settlementPollMs: 60_000,
+        }),
+      );
+      Object.defineProperty(agent, "name", { value: identityName });
+      await agent.__unsafe_ensureInitialized();
+      await agent.dispatch({
+        identity: { runId, purpose: "photo_inventory" },
+        operationId: "op-photo-claim",
+        generation: GENERATION,
+        signal: {
+          type: "photo-inventory.start_or_resume",
+          body: "Synthetic photo start",
+          attributes: { eventId: "evt-photo-claim" },
+        },
+      });
+      await agent.waitUntilParked(signal);
+      await agent.abortForRetirement();
+      await agent.harness.dispose();
+      state.storage.sql.exec("DELETE FROM cf_agents_jobs");
+      await state.storage.deleteAlarm();
+      expect(turns).toBe(2);
+      expect(sent).toHaveLength(2);
+      expect(sent[1]).toContain("photo_inventory");
+    });
+  });
+
   it("keeps local refusals out of agent usage and never marks recovered refusals or 401 quota prose funding-paused", async ({
     signal,
   }) => {

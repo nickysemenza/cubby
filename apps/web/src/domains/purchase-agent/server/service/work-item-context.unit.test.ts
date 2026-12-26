@@ -5,6 +5,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   AttachmentImages,
   attachmentImagePlaceholder,
+  currentPhotoWorkItemMessages,
   currentWorkItemMessages,
   handedOffWork,
   handoffWork,
@@ -318,5 +319,88 @@ describe("ephemeral attachment images", () => {
     expect(held.size).toBe(1);
     const key = /attachment-image:([\w-]+)/u.exec(old.text)?.[1];
     expect(held.get(key!)).toBeUndefined();
+  });
+});
+
+describe("currentPhotoWorkItemMessages", () => {
+  const kickoff: Message = fromPartial({
+    role: "user",
+    timestamp: 1,
+    content: "Synthetic photo kickoff",
+  });
+  const exchange = (id: string, name: string, value: unknown): Message[] => [
+    call(id, name),
+    fromPartial({
+      role: "toolResult",
+      toolCallId: id,
+      toolName: name,
+      isError: false,
+      content: [{ type: "text", text: JSON.stringify(value) }],
+    }),
+  ];
+  const claim = (id: string) =>
+    exchange(id, "claim_next_import_work", { kind: "photo_inventory" });
+  const page = (id: string, image: string) =>
+    exchange(id, "mcp__cubby__run_read", {
+      remaining: true,
+      images: [{ id: image }],
+      boundaryGroup: null,
+    });
+  const publish = (id: string, key: string) =>
+    exchange(id, "mcp__cubby__run", { savedGroupKeys: [key] });
+  const callIds = (messages: readonly Message[]) =>
+    messages.flatMap((message) =>
+      message.role === "toolResult" ? [message.toolCallId] : [],
+    );
+
+  it("advances past a claim when identical requests replay their stored answer", () => {
+    // Each model turn is stored by its request, as `runAgentTurn` stores it.
+    const answers = new Map<string, Message[]>();
+    const script = [
+      claim("claim-1"),
+      page("page-1", "synthetic-a"),
+      publish("publish-1", "a"),
+      claim("claim-2"),
+      page("page-2", "synthetic-b"),
+      publish("publish-2", "b"),
+    ];
+    const transcript: Message[] = [kickoff];
+    for (let turn = 0; turn < script.length; turn += 1) {
+      const request = JSON.stringify(currentPhotoWorkItemMessages(transcript));
+      const answer = answers.get(request) ?? script[answers.size]!;
+      answers.set(request, answer);
+      transcript.push(...answer);
+    }
+    expect(answers.size).toBe(script.length);
+    expect(callIds(transcript).at(-1)).toBe("publish-2");
+  });
+
+  it("sends one copy of an exchange an earlier replay loop repeated", () => {
+    const first = currentPhotoWorkItemMessages([kickoff]);
+    const looped = Array.from({ length: 200 }, () => claim("claim-1")).flat();
+    const projected = currentPhotoWorkItemMessages([kickoff, ...looped]);
+    expect(projected).toEqual([...first, ...claim("claim-1")]);
+  });
+
+  it("drops a published page and keeps the lookups after it", () => {
+    const projected = currentPhotoWorkItemMessages([
+      kickoff,
+      ...claim("claim-1"),
+      ...page("page-1", "synthetic-a"),
+      ...publish("publish-1", "a"),
+      ...exchange("lookup", "mcp__cubby__playbook", { kind: "synthetic" }),
+    ]);
+    expect(callIds(projected)).toEqual(["lookup"]);
+  });
+
+  it("keeps the latest lookup when lookups before a page exceed the budget", () => {
+    const large = (id: string) =>
+      exchange(id, "mcp__cubby__playbook", { text: id.repeat(20_000) });
+    const projected = currentPhotoWorkItemMessages([
+      kickoff,
+      ...large("one"),
+      ...large("two"),
+    ]);
+    expect(callIds(projected)).toEqual(["two"]);
   });
 });
