@@ -782,7 +782,7 @@ export function compactPageBundle(
     let length = 0;
     const walker = document.createTreeWalker(
       document.body ?? document.documentElement,
-      investigation && imageResult.urls.length
+      investigation && (imageResult.urls.length || selectedAnchors.size)
         ? NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT
         : NodeFilter.SHOW_TEXT,
     );
@@ -1165,9 +1165,13 @@ export function compactPageBundle(
       if (orderCards.has(node)) return true;
     return false;
   };
+  const isReceiptGallery = () =>
+    investigation && !orderRows.length && pageKind !== "product";
   const fitsImageSlot = (image: HTMLImageElement, displayed: number) => {
     if (displayed >= 100) return true;
     if (!limits.imageLimit) return false;
+    if (isReceiptGallery())
+      return displayed >= (image.closest("a[href]") ? 32 : 48);
     const pixels = Math.min(image.naturalWidth, image.naturalHeight);
     if (image.closest("a[href]"))
       return (
@@ -1433,40 +1437,6 @@ export function compactPageBundle(
     "[class*='recently-viewed' i],[id*='recently-viewed' i],[class*='related-product' i],[id*='similarities' i]",
     "[class*='sponsored' i],[id*='sponsored' i],[aria-label*='sponsored' i],[aria-label*='advertisement' i],[data-ad]:not([data-ad='false']):not([data-ad='0']),[data-ad-slot]",
   ].join(",");
-  const IMAGE_TITLE_STOPWORDS = new Set([
-    "shop",
-    "store",
-    "market",
-    "online",
-    "official",
-    "brand",
-    "product",
-    "item",
-    "image",
-    "photo",
-    "picture",
-    "with",
-    "from",
-    "this",
-    "that",
-    "pack",
-    "count",
-    "ounce",
-    "ounces",
-    "inch",
-    "inches",
-  ]);
-  const titleTokensOf = (
-    raw: string,
-    extraStopwords?: ReadonlySet<string>,
-  ): Set<string> => {
-    const out = new Set<string>();
-    for (const token of raw.toLowerCase().match(/[a-z0-9]{4,}/gu) ?? []) {
-      if (!IMAGE_TITLE_STOPWORDS.has(token) && !extraStopwords?.has(token))
-        out.add(token);
-    }
-    return out;
-  };
 
   const readImages = () => {
     const images = new Map<
@@ -1498,44 +1468,20 @@ export function compactPageBundle(
       });
     };
     addImage(openGraphImage, { source: "og" });
-    function addLdImages() {
-      for (const record of ldRecords(jsonLd, ["@graph"], 4)) {
-        const image = record["image"];
-        for (const item of Array.isArray(image) ? image : [image]) {
-          const raw =
-            typeof item === "string"
-              ? item
-              : (item as { url?: unknown } | null)?.url;
-          // Fetch the original URL in the worker, expose only the bare URL.
-          if (typeof raw === "string")
-            addImage(ldImageSources.get(raw) ?? raw, { source: "jsonLd" });
-        }
+    for (const record of ldRecords(jsonLd, ["@graph"], 4)) {
+      const image = record["image"];
+      for (const item of Array.isArray(image) ? image : [image]) {
+        const raw =
+          typeof item === "string"
+            ? item
+            : (item as { url?: unknown } | null)?.url;
+        // Fetch the original URL in the worker, expose only the bare URL.
+        if (typeof raw === "string")
+          addImage(ldImageSources.get(raw) ?? raw, { source: "jsonLd" });
       }
     }
 
-    addLdImages();
-
     const page = URL.parse(pageUrl);
-    const hostStopwords = new Set(
-      page?.hostname.split(".").filter((label) => label.length >= 4),
-    );
-    const visibleH1s = [...document.querySelectorAll("h1")]
-      .filter((h) => visible(h) && !h.closest(AD_OR_CHROME_IMAGE))
-      .map((h) => clean(walkText(h)))
-      .filter(Boolean)
-      .slice(0, 2);
-    const pageTokens = titleTokensOf(
-      [title, ...visibleH1s].join(" "),
-      hostStopwords,
-    );
-
-    const titleOverlap = (image: HTMLImageElement) => {
-      if (!pageTokens.size || !image.alt) return 0;
-      return [...titleTokensOf(image.alt, hostStopwords)].filter((token) =>
-        pageTokens.has(token),
-      ).length;
-    };
-
     const linksElsewhere = (anchor: HTMLAnchorElement, rawHref: string) => {
       if (!rawHref || rawHref.startsWith("#")) return false;
       const dest = URL.parse(anchor.href, pageUrl);
@@ -1556,6 +1502,7 @@ export function compactPageBundle(
       const r = img.getBoundingClientRect();
       return r.width > 0 && r.height > 0;
     });
+    const receiptGallery = isReceiptGallery();
 
     const galleryImage = (image: HTMLImageElement) =>
       readableImage(image) &&
@@ -1573,39 +1520,38 @@ export function compactPageBundle(
       Math.min(box.width, box.height) >= 200
         ? box
         : { width: image.naturalWidth, height: image.naturalHeight };
-    const ranked: Array<{ image: HTMLImageElement; score: number }> = [];
-    for (const image of domImages) {
+    const imageScore = (image: HTMLImageElement): number | null => {
       const anchor = image.closest<HTMLAnchorElement>("a[href]");
       const rect = image.getBoundingClientRect();
       const { width, height } = photoSize(image, rect);
       const shortSide = Math.min(width, height);
-      if (shortSide < 80 || !galleryImage(image)) continue;
+      if (shortSide < 80 || !galleryImage(image)) return null;
 
       const natRatio = Math.max(width, height) / shortSide;
-      if (natRatio > 5) continue;
+      if (natRatio > 5) return null;
       const displayed = Math.min(rect.width, rect.height);
       const renRatio = hasLayout
         ? Math.max(rect.width, rect.height) / displayed
         : natRatio;
       if (hasLayout && (renRatio > 4.5 || !fitsImageSlot(image, displayed)))
-        continue;
+        return null;
 
       const rawHref = anchor?.getAttribute("href")?.trim() ?? "";
-      if (anchor && RECOMMENDATION_LINK.test(rawHref)) continue;
-      const overlap = titleOverlap(image);
+      if (anchor && RECOMMENDATION_LINK.test(rawHref)) return null;
+      if (receiptGallery) return 0;
       if (shortSide < 200) {
-        if (!limits.imageLimit) continue;
+        if (!limits.imageLimit) return null;
         // Responsive photos can fill a gallery despite density-adjusted pixels.
         const prominent =
           !anchor &&
-          overlap >= 2 &&
+          Boolean(image.alt.trim()) &&
           displayed >= 200 &&
-          Math.max(image.naturalWidth, image.naturalHeight) >= 200;
+          Math.max(width, height) >= 200;
         const thumbnail =
           shortSide >= 100 &&
           image.alt.trim() &&
           (anchor || (investigation && inCard(image)));
-        if (!prominent && !thumbnail) continue;
+        if (!prominent && !thumbnail) return null;
       }
       const linkPenalty = anchor && linksElsewhere(anchor, rawHref) ? 0.2 : 1;
       const area = hasLayout
@@ -1629,10 +1575,12 @@ export function compactPageBundle(
             : docTop <= 3000
               ? 0.45
               : 0.2;
-
-      const titleBonus = overlap >= 2 ? 250 : overlap === 1 ? 100 : 0;
-      const score = (area * framing * position + titleBonus) * linkPenalty;
-      ranked.push({ image, score });
+      return area * framing * position * linkPenalty;
+    };
+    const ranked: Array<{ image: HTMLImageElement; score: number }> = [];
+    for (const image of domImages) {
+      const score = imageScore(image);
+      if (score !== null) ranked.push({ image, score });
     }
     ranked.sort(
       (left, right) =>
@@ -2402,10 +2350,6 @@ export function compactPageBundle(
 
   const ITEM_QUANTITY_CUE = /\b(?:qty|quantity|unit price)\b/iu;
 
-  const foldedPhotos = new WeakMap<
-    Element,
-    NonNullable<ReturnType<typeof lineImage>>
-  >();
   // Stop at the first boundary between items. A visible product link can
   // borrow a sibling thumbnail, but never one across a summary or second SKU.
   const orderCard = (
@@ -2458,30 +2402,8 @@ export function compactPageBundle(
         if (ITEM_QUANTITY_CUE.test(text)) return node;
       } else {
         fallback ??= node;
-        if (!collapsed) {
-          if (lineImage(node)) return node;
-          continue;
-        }
-        // Keep the original price cell for text. Look for its sibling
-        // thumbnail only inside the same folded, single-item container.
-        if (
-          mode !== "investigation" ||
-          visible(node) ||
-          node.querySelectorAll("a[href]").length !== 1
-        )
-          break;
-        const images = node.querySelectorAll("img");
-        if (!images.length) continue;
-        if (
-          images.length !== 1 ||
-          images[0]!.closest(AD_OR_CHROME_IMAGE) ||
-          insideRecommendationSection(images[0]!, true)
-        )
-          break;
-        const photo = lineImage(node, true);
-        if (photo && !SVG_IMAGE_PATH.test(new URL(photo.imageSrc).pathname))
-          foldedPhotos.set(fallback, photo);
-        break;
+        if (collapsed) break;
+        if (lineImage(node)) return node;
       }
     }
     return fallback;
@@ -2553,7 +2475,7 @@ export function compactPageBundle(
     return rows;
   };
 
-  const readItems = (mounted?: Set<Element>) => {
+  const readItems = () => {
     const priced = new Set<Element>();
     const candidates = new Set<Element>();
     for (const element of visibleRows()) {
@@ -2571,7 +2493,7 @@ export function compactPageBundle(
       if (mode !== "evidence") return { hasItemRow: true, evidence: null };
       priced.add(element);
     }
-    const collapsed = mounted ?? collapsedRows();
+    const collapsed = collapsedRows();
     for (const element of collapsed) {
       candidates.add(element);
       priced.add(element);
@@ -2633,8 +2555,7 @@ export function compactPageBundle(
     };
   };
 
-  const UNREAD_NON_BUTTON =
-    "script,style,noscript,template,input,textarea,select,option,iframe,object,embed,svg,canvas,[contenteditable]:not([contenteditable=false]),[aria-hidden=true],[hidden],[type=password],[autocomplete*=cc-]";
+  const UNREAD_NON_BUTTON = UNREAD.replace(",button", "");
 
   const toggleVisible = (element: Element) => {
     if (
@@ -3516,6 +3437,91 @@ export function compactPageBundle(
 
   const links = fullRead ? readLinks() : [];
   const compactText = wantText() ? readText() : "";
+  const tables = fullRead ? readTables() : [];
+
+  // Mounted accessible disclosures (<details> and aria-controls panels) for Pi,
+  // read structurally without item/title/currency heuristics.
+  const readDisclosures = () => {
+    const root = document.querySelector("main") ?? document.body;
+    const items: string[] = [];
+    const photos: { imageSrc: string; alt: string }[] = [];
+    if (!root) return { items, photos };
+    const blocked = (el: Element) =>
+      Boolean(
+        el.closest(UNREAD) ||
+        el.closest(COLLAPSED_CHROME) ||
+        isInSupportLinkCluster(el) ||
+        insideRecommendationSection(el, true),
+      );
+    const hidden = (el: Element) => visible(el) || blocked(el);
+    const textOf = (el: Element) => clean(walkText(el, true));
+    const rows: Element[] = [];
+    const collectRows = (panel: Element) => {
+      if (hidden(panel)) return;
+      const structured = [
+        ...panel.querySelectorAll("tr, li, article, [role='row']"),
+      ].filter((el) => !hidden(el) && textOf(el));
+      if (structured.length) return void rows.push(...innermost(structured));
+      let node = panel;
+      for (let depth = 0; depth < 3; depth++) {
+        if (node.querySelector(":scope > img, :scope > a > img")) break;
+        const kids = [...node.children].filter(
+          (el) => !hidden(el) && textOf(el),
+        );
+        if (
+          kids.length >= 2 &&
+          kids.every((el) => el.matches("div, section, p, dt, dd"))
+        )
+          return void rows.push(...kids);
+        if (kids.length === 1 && kids[0]!.matches("div, section"))
+          node = kids[0]!;
+        else break;
+      }
+      rows.push(node);
+    };
+    const seen = new Set<Element>();
+    for (const details of root.querySelectorAll("details:not([open])")) {
+      if (!visible(details) || blocked(details)) continue;
+      seen.add(details);
+      const summary = [...details.children].find(
+        (c) => c.tagName === "SUMMARY",
+      );
+      const body = [...details.children].filter((c) => c !== summary);
+      if (body.length) body.forEach(collectRows);
+      else rows.push(details);
+    }
+    for (const panel of collectControlledDisclosures())
+      if (root.contains(panel) && !seen.has(panel)) collectRows(panel);
+    for (const row of innermost(rows)) {
+      if (items.length >= 100 || row.querySelector("select")) continue;
+      const raw = textOf(row);
+      const summary =
+        row.tagName === "DETAILS"
+          ? [...row.children].find((c) => c.tagName === "SUMMARY")
+          : undefined;
+      const head = summary ? clean(walkText(summary, false)) : "";
+      const text = sliceSafe(
+        head && raw.startsWith(head) ? raw.slice(head.length).trim() : raw,
+        600,
+      );
+      if (!text) continue;
+      items.push(text);
+      const imgs = [...row.querySelectorAll("img")].flatMap((img) => {
+        const src =
+          readableImage(img, true) &&
+          !img.closest(AD_OR_CHROME_IMAGE) &&
+          !insideRecommendationSection(img, true) &&
+          thumbnailSize(img, 32)
+            ? thumbnailUrl(img)
+            : undefined;
+        return src && !SVG_IMAGE_PATH.test(new URL(src).pathname)
+          ? [{ imageSrc: src, alt: sliceSafe(clean(img.alt), 300) }]
+          : [];
+      });
+      if (imgs.length === 1) photos.push(imgs[0]!);
+    }
+    return { items, photos };
+  };
 
   const receiptItems = () => {
     const empty = { hasItemRow: false, evidence: null };
@@ -3523,7 +3529,7 @@ export function compactPageBundle(
     if (!investigation) return readItems();
 
     // WASM only needs an item to disambiguate a product with a printed
-    // order ID. Pi can also read folded rows on a structured receipt.
+    // order ID. Pi reads mounted disclosures structurally on receipt pages.
     if (
       pageKind !== "order" &&
       !queryOrderIds.some((id) => id.shown) &&
@@ -3532,22 +3538,15 @@ export function compactPageBundle(
       )
     )
       return empty;
-    const mounted = collapsedRows();
-    const items = pageKind === "product" ? readItems(mounted) : empty;
-    const folded = innermost(
-      [...mounted].filter(
-        (element) => !visible(element) && !element.closest(NON_LINE_CHROME),
-      ),
-    ).slice(0, 100);
-    if (!folded.length) return items;
+    const { items: collapsedItems, photos: collapsedPhotos } =
+      readDisclosures();
+    const hasItemRow =
+      pageKind === "product" &&
+      (collapsedItems.length > 0 || tables.length > 0);
     return {
-      ...items,
-      collapsedItems: folded.map((element) =>
-        sliceSafe(clean(walkText(element, true)), 600),
-      ),
-      collapsedPhotos: folded.flatMap(
-        (element) => foldedPhotos.get(element) ?? [],
-      ),
+      hasItemRow,
+      evidence: null,
+      ...(collapsedItems.length ? { collapsedItems, collapsedPhotos } : {}),
     };
   };
   const { evidence, ...items } = receiptItems();
@@ -3717,7 +3716,7 @@ export function compactPageBundle(
     kind: pageKind,
     compactText,
     textCut,
-    tables: fullRead ? readTables() : [],
+    tables,
     ...(tableAssets.length ? { tableAssets } : {}),
     jsonLd,
     labelEvidenceComplete,

@@ -324,3 +324,138 @@ it("leaves ambiguous or partial sections for Chrome", () => {
     ).toBeUndefined();
   }
 });
+
+describe("summarizeObservationForModel order-detail positions", () => {
+  it("retains valid order-detail photo/link positions including duplicates and non-DOM images", () => {
+    const text =
+      "Order SYN-5001\nGlass Kettle ¥3,200\nFilter Pack A kr 199\nFilter Pack B Free";
+    const positions = [
+      { offset: text.indexOf("Glass Kettle"), ref: "l1" },
+      { offset: text.indexOf("Glass Kettle"), ref: "i2" },
+      { offset: text.indexOf("Filter Pack A"), ref: "i3" },
+      { offset: text.indexOf("Filter Pack B"), ref: "i3" },
+    ];
+    const obs = makeOrderObservation({
+      text,
+      collapsedItems: ["Matcha Bowl · ¥2,400"],
+      images: [
+        {
+          ref: "i1",
+          src: "https://shop.example/images/og-banner.jpg",
+          alt: "",
+          width: 0,
+          height: 0,
+          stagedMediaKey: "IMG-AAAAA",
+        },
+        {
+          ref: "i2",
+          src: "https://shop.example/images/kettle.jpg",
+          alt: "",
+          width: 120,
+          height: 120,
+          stagedMediaKey: "IMG-BBBBB",
+        },
+        {
+          ref: "i3",
+          src: "https://shop.example/images/shared.jpg",
+          alt: "Shared Pack",
+          width: 120,
+          height: 120,
+          stagedMediaKey: "IMG-CCCCC",
+        },
+      ],
+      positions,
+    });
+
+    for (const compact of [false, "auto", true] as const) {
+      const preview = summarizeObservationForModel("p1", obs, compact) as {
+        positions?: typeof positions;
+        flow?: unknown;
+        collapsedItems?: string[];
+        text: string;
+        links: Array<{ ref: string }>;
+        images: Array<{ ref: string }>;
+      };
+      expect(preview.positions).toEqual(positions);
+      expect(preview.flow).toBeUndefined();
+      expect(preview.collapsedItems).toEqual(["Matcha Bowl · ¥2,400"]);
+      expect(preview.text).toBe(text);
+      expect(preview.links).toHaveLength(1);
+      expect(preview.images).toHaveLength(3);
+    }
+  });
+
+  it("omits order-detail positions when compact preview overflows or positions are invalid", () => {
+    const obs = makeOrderObservation({
+      positions: [
+        { offset: 0, ref: "l1" },
+        { offset: 12, ref: "i1" },
+      ],
+    });
+    const overflowing = makeOrderObservation({
+      text: `Order SYN-5001\n${"Policy filler text. ".repeat(500)}`,
+      positions: [
+        { offset: 0, ref: "l1" },
+        { offset: 5000, ref: "i1" },
+      ],
+    });
+    const compactOverflow = summarizeObservationForModel(
+      "p1",
+      overflowing,
+      true,
+    ) as Record<string, unknown>;
+    expect(jsonBytes(compactOverflow)).toBeLessThanOrEqual(PAGE_PREVIEW_BYTES);
+    expect(compactOverflow).not.toHaveProperty("positions");
+
+    const surrogateObs = makeOrderObservation({ text: "Order 🧶 SYN-5001" });
+    const badPatches: Partial<BrowserCommandObservation>[] = [
+      { positions: [{ offset: -1, ref: "l1" }] },
+      { positions: [{ offset: obs.text.length + 1, ref: "l1" }] },
+      {
+        positions: [
+          { offset: 12, ref: "i1" },
+          { offset: 5, ref: "l1" },
+        ],
+      },
+      { positions: [{ offset: 0, ref: "l99" }] },
+      { challenge: { detected: true, reason: "login_required" } },
+      {
+        incomplete: {
+          reason: "busy_indicator",
+          textChars: 10,
+          linkCount: 0,
+          retryable: true,
+        },
+      },
+    ];
+    for (const patch of badPatches) {
+      for (const compact of [false, "auto", true] as const) {
+        expect(
+          summarizeObservationForModel("p1", { ...obs, ...patch }, compact),
+        ).not.toHaveProperty("positions");
+      }
+    }
+    expect(
+      summarizeObservationForModel(
+        "p1",
+        {
+          ...surrogateObs,
+          positions: [{ offset: "Order ".length + 1, ref: "l1" }],
+        },
+        false,
+      ),
+    ).not.toHaveProperty("positions");
+  });
+
+  it("keeps strict full-ref coverage requirement on order_list observations", () => {
+    const obs = makeOrderObservation({
+      kind: "order_list",
+      positions: [{ offset: 0, ref: "l1" }],
+    });
+    for (const compact of [false, "auto", true] as const) {
+      const preview = summarizeObservationForModel("p1", obs, compact);
+      expect(preview).not.toHaveProperty("positions");
+      expect(preview).not.toHaveProperty("flow");
+    }
+  });
+});

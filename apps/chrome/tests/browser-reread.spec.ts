@@ -3346,7 +3346,7 @@ test("repair keeps linked gallery labels past the preview without staging the wh
   }
 });
 
-test("investigations keep a prominent narrow 2x photo matching the page title", async ({
+test("investigations keep prominent narrow 2x photos without title-token filtering", async ({
   page,
 }) => {
   const png = await page.evaluate(() => {
@@ -3392,6 +3392,7 @@ test("investigations keep a prominent narrow 2x photo matching the page title", 
 
   expect(bundle.candidateImageUrls).toEqual([
     "https://fixture.test/img/cedar-lamp-2x.png",
+    "https://fixture.test/img/other-2x.png",
   ]);
   expect(bundle.candidateImageMetadata).toEqual([
     {
@@ -3400,7 +3401,185 @@ test("investigations keep a prominent narrow 2x photo matching the page title", 
       height: 397,
       source: "dom",
     },
+    {
+      alt: "Woven wool blanket",
+      width: 99,
+      height: 397,
+      source: "dom",
+    },
   ]);
+});
+
+test("investigation reads structural disclosures and order-detail proximity on unfamiliar layouts and currencies", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    const url = "https://store.example/orders/SYN-9201";
+    const { PNG } = await import("./mock-cubby.ts");
+    await harness.context.route(
+      "https://cdn.shop.example/assets/**",
+      async (route) => {
+        await route.fulfill({
+          contentType: "image/png",
+          body: PNG,
+          headers: { "Access-Control-Allow-Origin": "*" },
+        });
+      },
+    );
+    await harness.serve(
+      url,
+      `<!doctype html><html><head>
+        <meta charset="utf-8">
+        <title>Order #SYN-9201</title>
+        <meta property="og:image" content="https://cdn.shop.example/assets/og-banner.png">
+      </head><body><main>
+        <h1>Order #SYN-9201</h1>
+        <div class="receipt-grid">
+          <div class="row">
+            <img width="64" height="64" alt="" src="https://cdn.shop.example/assets/kettle.png">
+            <span>Glass Kettle — ¥3,200</span>
+          </div>
+          <div class="row">
+            <a href="/catalog/tea-42"><img width="48" height="48" alt="Oolong Tea" src="https://cdn.shop.example/assets/tea.png"></a>
+            <a href="/catalog/tea-42">Oolong Tea</a>
+            <span>CHF 18.50</span>
+          </div>
+          <div class="row">
+            <img width="64" height="64" alt="Shared Pack" src="https://cdn.shop.example/assets/shared.png">
+            <span>Filter Pack A — kr 199</span>
+          </div>
+          <div class="row">
+            <img width="64" height="64" alt="Shared Pack" src="https://cdn.shop.example/assets/shared.png">
+            <span>Filter Pack B — Free gift</span>
+          </div>
+          <div class="row">
+            <img width="64" height="64" alt="Red Cup" src="https://cdn.shop.example/assets/cup.png?color=red">
+            <span>Red Cup — 12,50 €</span>
+          </div>
+          <div class="row">
+            <img width="64" height="64" alt="Blue Cup" src="https://cdn.shop.example/assets/cup.png?color=blue">
+            <span>Blue Cup — 12,50 €</span>
+          </div>
+          <img width="18" height="18" alt="Tiny badge" src="https://cdn.shop.example/assets/badge.png">
+          <img style="display:none" width="120" height="120" alt="Hidden photo" src="https://cdn.shop.example/assets/hidden.png">
+        </div>
+        <details>
+          <summary>Packed separately</summary>
+          <div class="folded-card">
+            <img width="80" height="80" alt="Matcha Bowl" src="https://cdn.shop.example/assets/bowl.png">
+            <div><a href="/catalog/bowl-1">Matcha Bowl</a> · ¥2,400</div>
+          </div>
+          <div class="folded-card">
+            <img width="80" height="80" alt="Whisk A" src="https://cdn.shop.example/assets/whisk-a.png">
+            <img width="80" height="80" alt="Whisk B" src="https://cdn.shop.example/assets/whisk-b.png">
+            <div>Bamboo Whisk · Included</div>
+          </div>
+          <div aria-hidden="true">
+            <img width="80" height="80" alt="Private photo" src="https://cdn.shop.example/assets/private.png">
+            <span>PRIVATE_ARIA_SECRET</span>
+          </div>
+          <span hidden>PRIVATE_HIDDEN_SECRET</span>
+          <input value="PRIVATE_INPUT_SECRET">
+        </details>
+        <button aria-expanded="false" aria-controls="more-panel">More details</button>
+        <div id="more-panel" style="display:none">
+          <ul>
+            <li>Wooden Tray · CHF 9.00</li>
+            <li>Linen Cloth · Free</li>
+          </ul>
+        </div>
+        <div id="uncontrolled-secret" style="display:none">PRIVATE_UNCONTROLLED_SECRET</div>
+        <aside>
+          <img width="200" height="200" alt="Aside promo" src="https://cdn.shop.example/assets/promo.png">
+        </aside>
+        <p>Order total ¥5,600</p>
+      </main></body></html>`,
+    );
+    queueRead(mock, url, "store.example");
+    await connect(harness);
+    await expect.poll(() => mock.results.length).toBe(1);
+    const result = mock.results[0];
+    if (result?.outcome !== "completed") throw new Error("Missing receipt");
+    const obs = result.observation;
+    expect(obs.kind).toBe("order");
+    expect(obs.collapsedItems).toEqual([
+      "Matcha Bowl · ¥2,400",
+      "Bamboo Whisk · Included",
+      "Wooden Tray · CHF 9.00",
+      "Linen Cloth · Free",
+    ]);
+    // Privacy: arbitrary hidden/private nodes and inputs never enter text, disclosures, links or images.
+    const serialized = JSON.stringify(obs);
+    for (const secret of [
+      "PRIVATE_ARIA_SECRET",
+      "PRIVATE_HIDDEN_SECRET",
+      "PRIVATE_INPUT_SECRET",
+      "PRIVATE_UNCONTROLLED_SECRET",
+      "private.png",
+      "hidden.png",
+      "badge.png",
+      "promo.png",
+      "whisk-a.png",
+      "whisk-b.png",
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+    // Hidden disclosure links never grant navigation.
+    expect(obs.links.map((l) => l.href)).toEqual([
+      "https://store.example/catalog/tea-42",
+    ]);
+    // Visible unlinked/linked compact thumbnails, query variants, and single folded photo are retained.
+    expect(obs.images.map(({ src, alt }) => [src, alt])).toEqual([
+      ["https://cdn.shop.example/assets/og-banner.png", ""],
+      ["https://cdn.shop.example/assets/kettle.png", ""],
+      ["https://cdn.shop.example/assets/tea.png", "Oolong Tea"],
+      ["https://cdn.shop.example/assets/shared.png", "Shared Pack"],
+      ["https://cdn.shop.example/assets/cup.png", "Red Cup"],
+      ["https://cdn.shop.example/assets/cup.png", "Blue Cup"],
+      ["https://cdn.shop.example/assets/bowl.png", "Matcha Bowl"],
+    ]);
+    expect(obs.images.every((img) => Boolean(img.stagedMediaKey))).toBe(true);
+    // Duplicate shared photo is uploaded once, while both query variants stay distinct.
+    expect(
+      obs.images.filter((img) => img.src.endsWith("/shared.png")),
+    ).toHaveLength(1);
+    expect(
+      obs.images.filter((img) => img.src.endsWith("/cup.png")),
+    ).toHaveLength(2);
+    // Order-detail positions retain visible DOM photo/link proximity in monotonic text order.
+    const positions = obs.positions ?? [];
+    expect(positions.length).toBeGreaterThan(0);
+    for (const [i, { offset }] of positions.entries()) {
+      expect(offset).toBeGreaterThanOrEqual(positions[i - 1]?.offset ?? 0);
+      expect(offset).toBeLessThanOrEqual(obs.text.length);
+    }
+    const kettleRef = obs.images.find((i) =>
+      i.src.endsWith("/kettle.png"),
+    )!.ref;
+    const teaLinkRef = obs.links[0]!.ref;
+    const sharedRef = obs.images.find((i) =>
+      i.src.endsWith("/shared.png"),
+    )!.ref;
+    const [redRef, blueRef] = obs.images
+      .filter((i) => i.src.endsWith("/cup.png"))
+      .map((i) => i.ref);
+    expect(positions.some((p) => p.ref === kettleRef)).toBe(true);
+    expect(positions.some((p) => p.ref === teaLinkRef)).toBe(true);
+    expect(positions.filter((p) => p.ref === sharedRef)).toHaveLength(2);
+    expect(positions.filter((p) => p.ref === redRef)).toHaveLength(1);
+    expect(positions.filter((p) => p.ref === blueRef)).toHaveLength(1);
+    // Non-DOM og:image and collapsed photo stay out of visible text positions.
+    const ogRef = obs.images[0]!.ref;
+    const bowlRef = obs.images.find((i) => i.src.endsWith("/bowl.png"))!.ref;
+    expect(positions.some((p) => p.ref === ogRef || p.ref === bowlRef)).toBe(
+      false,
+    );
+  } finally {
+    await harness.cleanup();
+  }
 });
 
 test("product fields survive unrelated metadata without forwarding the tag collection", async ({
