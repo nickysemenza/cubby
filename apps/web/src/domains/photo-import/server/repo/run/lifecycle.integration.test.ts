@@ -438,9 +438,9 @@ describe("photo run lifecycle", () => {
       processed: 2,
       total: 3,
       failures: 1,
-      // One description settled in this Run's first second; the reused one
-      // is not part of its pace.
-      ratePerSecond: 1,
+      // Settled counts include reused results, so they are not a pace.
+      ratePerSecond: null,
+      etaSeconds: null,
     });
 
     await settle(codes[2]!, "ready", new Date(run.startedAt.getTime() + 2_000));
@@ -484,27 +484,60 @@ describe("photo run lifecycle", () => {
 
     await propose("second", [codes[1]!, codes[2]!]);
     expect(await progress()).toMatchObject({
-      current: { phase: "review_images", processed: 0, total: 3 },
+      current: {
+        phase: "review_images",
+        label: "Member review",
+        processed: 0,
+        total: 3,
+        ratePerSecond: null,
+      },
       completed: [],
     });
   });
 
-  it("reports upload before descriptions and leaves a legacy Run's review counts", async () => {
+  // Regression: upload and grouping divided the roster by the Run's age, and a
+  // failed device analysis replaced the cloud stage with device preparation.
+  it("reports a chosen-processor stage without a pace or device failures, and keeps legacy counts", async () => {
     const { run } = await seedRun({
       processor: "cubby",
       open: true,
       describe: "pending",
     });
-    expect(
-      (await getRunWorkProgress(ctx.db, run.shortcode))!.current,
-    ).toMatchObject({ phase: "upload_images", processed: 2, total: 2 });
+    const progress = async () =>
+      (await getRunWorkProgress(ctx.db, run.shortcode))!.current;
+    const unpaced = { ratePerSecond: null, etaSeconds: null, failures: 0 };
+    await getDb(ctx.db)
+      .update(runTable)
+      .set({ updatedAt: new Date(run.startedAt.getTime() + 10_000) })
+      .where(eq(runTable.id, run.id));
+    await getDb(ctx.db)
+      .update(photoRunImage)
+      .set({ deviceWorkState: "failed" })
+      .where(eq(photoRunImage.runId, run.id));
+    expect(await progress()).toMatchObject({
+      ...unpaced,
+      phase: "upload_images",
+      processed: 2,
+      total: 2,
+    });
+
     await getDb(ctx.db)
       .update(runTable)
       .set({ input: null })
       .where(eq(runTable.id, run.id));
-    expect(
-      (await getRunWorkProgress(ctx.db, run.shortcode))!.current,
-    ).toMatchObject({
+    expect(await progress()).toMatchObject({
+      phase: "prepare_images",
+      label: "Preparing images",
+      processed: 2,
+      total: 2,
+      failures: 2,
+    });
+
+    await getDb(ctx.db)
+      .update(photoRunImage)
+      .set({ deviceWorkState: null })
+      .where(eq(photoRunImage.runId, run.id));
+    expect(await progress()).toMatchObject({
       phase: "review_images",
       label: "Reviewing images",
       processed: 0,
