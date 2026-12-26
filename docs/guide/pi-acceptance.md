@@ -919,12 +919,20 @@ charge, are checked as before.
 | Card that the paying account had only earlier                        | refused | booked  |
 | Either reader says no or unsure to a question                        | booked  | refused |
 | Another count, price or charge, or an amount the mail does not print | refused | refused |
+| Another order's number, or an order placed after the charge          | refused | refused |
+| Gift card, points or a split payment in either reading               | refused | refused |
 
 The second reader's model answered for 12 invented mails, three times each. It said no
 to all 8 that must not be booked and yes to the 4 others, in 36 of 36 readings. Six of
 the 8 have the shape of a mail that exists. A refund under a neutral subject and two
 orders under one charge are only invented. Repeat it with
 `pnpm --dir apps/web test:pi-browser:subscription -t "questions about a linked receipt"`.
+
+An independent review then booked wrong orders with false readings: a second look that
+turned a "no" into a "yes", and items of equal price that stood for each other. Tests
+now hold both, and the other cases it found. A mail that shows a short form of its order
+number and the full one below it still refuses: the model gave the short one in 6 of 6
+readings of an invented copy.
 
 **Proof gap.** Pi's own answers are not measured, and no live Run has used the
 questions. Both readers can make the same mistake, and an item's name then has only the

@@ -10,6 +10,7 @@ import {
 } from "~/server/db/schema";
 
 import { claimAsExtraction } from "../policy/ai-receipt-extraction";
+import type { OrderReader } from "./itemize-purchase";
 import {
   claim,
   type Claim,
@@ -19,6 +20,7 @@ import {
   ORDER,
   pageText,
   type Reading,
+  readingOf,
   receiptMailFixture,
   UNLINKED,
   YES,
@@ -47,19 +49,30 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
     reading: Reading = {},
     {
       orderId = ORDER,
+      paidOn,
       prepare,
-    }: { orderId?: string | null; prepare?: (home: Household) => unknown } = {},
+      read,
+    }: {
+      orderId?: string | null;
+      paidOn?: string;
+      prepare?: (home: Household) => unknown;
+      read?: OrderReader;
+    } = {},
   ) => {
     const home = await household();
-    const target = await bankPurchase(home, { orderId: orderId ?? undefined });
+    const target = await bankPurchase(home, {
+      orderId: orderId ?? undefined,
+      paidOn,
+    });
     await prepare?.(home);
     const mail = await receive(home, target, shape);
     const { itemize, reads } = await repairRun(home, target, { reading });
     const before = await stateOf(target.id);
-    const result = await itemize({
-      ...mail.cite,
-      order: { ...claim, ...order },
-    });
+    const result = await itemize(
+      { ...mail.cite, order: { ...claim, ...order } },
+      {},
+      read && { read },
+    );
     return { target, result, reads, before };
   };
   const outcome = (result: Awaited<ReturnType<typeof send>>["result"]) =>
@@ -69,6 +82,9 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
   /** How an honest reader reads what this claim says. */
   const readAs = (order: Partial<Claim>): Reading =>
     claimAsExtraction({ ...claim, ...order });
+
+  const { lines: items } = claimAsExtraction(claim);
+  const [mug, tray] = [items[0]!, items[1]!];
 
   const doubts = Object.keys(YES).flatMap((question) =>
     (["no", "unsure"] as const).flatMap((answer) =>
@@ -89,6 +105,25 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
       });
       expect(reads).toHaveLength(reader === "claim" ? 0 : 1);
       expect(await stateOf(target.id)).toEqual(before);
+    },
+  );
+
+  it.each(["no", "unsure", undefined] as const)(
+    "keeps a first %s, though its sums disagree and a second look says yes",
+    async (answer) => {
+      const looks: unknown[] = [];
+      const read: OrderReader = async (_page, { again }) => {
+        looks.push(again);
+        return again
+          ? readingOf({ answers: YES })
+          : readingOf({
+              lines: [mug],
+              answers: answer && { ...YES, listsEveryItem: answer },
+            });
+      };
+      const { result } = await send({}, {}, {}, { read });
+      expect(outcome(result)[1]).toBe("answers");
+      expect(looks).toEqual([undefined]);
     },
   );
 
@@ -145,8 +180,6 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
     );
   });
 
-  const { lines: items } = claimAsExtraction(claim);
-  const [mug, tray] = [items[0]!, items[1]!];
   it.each<[string, Reading]>([
     [
       "words every name otherwise",
@@ -179,6 +212,17 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
     ["lines", "swaps two prices", { lines: swapped }],
     [
       "lines",
+      "swaps two prices under other names",
+      { lines: swapped.map((one) => ({ ...one, title: `${one.title} set` })) },
+    ],
+    [
+      "lines",
+      "takes a count for a weight",
+      { lines: [{ ...mug, unit: "kg" }, tray] },
+    ],
+    ["orderId", "gives another order's number", { orderId: "TEST-1002" }],
+    [
+      "lines",
       "swaps two counts",
       {
         lines: [
@@ -197,9 +241,64 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
     },
   );
 
-  it("dates the order by its charge when the readers give no common day", async () => {
+  const giftCard = {
+    tender: "gift_card" as const,
+    label: "Gift card",
+    amount: 5,
+    cardLastFour: null,
+  };
+  it.each<[string, Partial<Claim>]>([
+    ["a gift card payment", { payments: [giftCard] }],
+    ["a split tender", { tender: "split_or_stored_value" }],
+    ["a note of a gift card", { tenderNotes: ["Gift card applied"] }],
+  ])("refuses %s in the claim", async (_what, paid) => {
+    expect(outcome((await send({}, paid)).result)[0]).toBe("order_unclear");
+  });
+  it.each<[string, Reading]>([
+    [
+      "a gift card payment",
+      { payments: readAs({ payments: [giftCard] }).payments },
+    ],
+    ["a split tender", { tender: "split_or_stored_value" }],
+    ["a note of a gift card", { tenderNotes: ["Gift card applied"] }],
+  ])("refuses %s that only the second reader sees", async (_what, reading) => {
+    expect(outcome((await send({}, {}, reading)).result)[0]).toBe(
+      "order_unclear",
+    );
+  });
+
+  it("refuses a charge whose name the mail does not print", async () => {
+    const order: Partial<Claim> = {
+      lines: [{ ...claim.lines[0]!, quantity: 1, amount: 12 }],
+      charges: [{ kind: "shipping", label: "Courier fee", amount: 8 }],
+    };
+    const text = `Order number ${ORDER}\nPine mug $12.00\nShipping $8.00\nTotal $20.00`;
+    const { result } = await send({ text }, order, readAs(order));
+    expect(outcome(result)).toEqual(["not_printed", "charges"]);
+  });
+
+  const undated = pageText().replace("Order placed February 3, 2026\n", "");
+  it.each<[string, string, Partial<Claim>, Reading]>([
+    ["only the claim", pageText(), {}, { orderedAt: null }],
+    [
+      "only the second reader",
+      undated.replace("Pine", "2026-02-03\nPine"),
+      { orderedAt: "2026-01-27" },
+      {},
+    ],
+  ])(
+    "refuses an order that %s dates a week after the charge",
+    async (_who, text, order, reading) => {
+      const { result } = await send({ text }, order, reading, {
+        paidOn: "2026-01-27",
+      });
+      expect(outcome(result)[0]).toBe("needs_member");
+    },
+  );
+
+  it("dates the order by its charge when neither reader finds a day", async () => {
     const { target, result } = await send(
-      { text: pageText().replace("Order placed February 3, 2026\n", "") },
+      { text: undated, receivedAt: new Date("2026-02-09T20:00:00Z") },
       { orderedAt: "2026-02-09" },
       { orderedAt: null },
     );
@@ -218,11 +317,22 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
     note: null,
   };
   it.each([
-    ["applied", "a card the account had before", "2025-01-31", "4242"],
+    [
+      "applied",
+      "a card the account had before",
+      { validTo: "2025-01-31" },
+      "4242",
+    ],
+    [
+      "account_conflict",
+      "a card the account got later",
+      { validFrom: "2026-02-04" },
+      "4242",
+    ],
     ["account_conflict", "a card the account never had", null, "9898"],
   ])(
     "answers %s for a purchase without a number whose mail prints %s",
-    async (answer, _what, validTo, ending) => {
+    async (answer, _what, valid, ending) => {
       const { result } = await send(
         { text: pageText().replace("4242", ending) },
         {},
@@ -230,12 +340,12 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
         {
           orderId: null,
           prepare: ({ card }) =>
-            validTo &&
+            valid &&
             q()
               .update(financialAccount)
               .set({
                 cardNumbers: [
-                  { ...cardNumber, last4: "4242", validTo },
+                  { ...cardNumber, last4: "4242", ...valid },
                   { ...cardNumber, last4: "5353" },
                 ],
               })

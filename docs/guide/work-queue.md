@@ -392,14 +392,20 @@ is linked to this Purchase alone and its total is the Purchase's one final
 charge. Otherwise the store itself must have sent it, proven by the member's mail
 provider, and a forwarded copy never counts.
 
-For a mail of the first kind, the bank says what was paid, when and with what. Pi and
+For a mail of the first kind, the bank says what was paid and with what. Pi and
 the second reader each answer three questions about it: does it show one whole
 purchase, does that purchase stand, and does it list every item with a price of its
-own? A "no" or "unsure" from either books nothing, and the reason says which. Beyond
-that, the order must add up to the charge, the mail must print the order number and
-every amount and word booked, and both readings must have the same counts, prices and
-charges. Names may differ, and Pi's are booked. Without a common day, the order gets
-the day of its charge if the mail came within two weeks of it.
+own? A "no" or "unsure" from either books nothing, and the reason says which. No
+later reading replaces it.
+
+The order must also add up to the charge, and the mail must print its number and
+every amount and word booked. Neither reading may name a gift card, points or a split
+payment. Both must have the same items, each with the same count, unit and price, and
+the same charges. An item's name may be worded otherwise if it still points to one item
+alone, and Pi's names are booked. The second reader may miss a number the Purchase has,
+but not give another. A day that either reader found must fit the charge. If neither
+found one, the order gets the day of its charge, if the mail came within two weeks of
+it.
 
 Such bookings are the Runs with a `browser.order_reading` operation whose
 `result.order.answers` is set.

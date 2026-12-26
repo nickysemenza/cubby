@@ -175,7 +175,7 @@ export async function checkRecordedPayment(
     mailLinked?: boolean | undefined;
     /** Whether that mail is tied to this purchase alone, whose one final charge
      * is its total. A recorded order number then says the rest, and without one
-     * a card the account had at any time does. */
+     * a card the account had by then does, also one it gave up before. */
     vouched?: boolean;
     tenderInferred: boolean;
     /** Whether a reading gives no payment at all. */
@@ -192,9 +192,13 @@ export async function checkRecordedPayment(
   if (
     cardEndings.length &&
     !(vouched && target.orderId !== null) &&
-    payments.some(({ known, account }) => {
+    payments.some(({ known, account, paidAt }) => {
       const cards = vouched
-        ? account.cardNumbers.map(({ last4 }) => last4)
+        ? account.cardNumbers
+            .filter(
+              ({ validFrom }) => !validFrom || !paidAt || validFrom <= paidAt,
+            )
+            .map(({ last4 }) => last4)
         : known;
       return cards.length ? !paidByCard(cards) : target.orderId === null;
     })

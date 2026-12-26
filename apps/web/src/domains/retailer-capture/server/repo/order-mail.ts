@@ -408,6 +408,7 @@ async function mailTies(
   const paidWhole = charge?.amountMinor === moneyToMinor(total);
   const isShared = rows.length > 0;
   return {
+    charge,
     paidWhole,
     isShared,
     /** Linked to this purchase alone, whose one final charge is its total. The
@@ -725,6 +726,7 @@ export async function citedOrderMail(
     receivedOn,
     linked: mail.linked,
     vouched: ties.vouched,
+    charge: ties.charge,
     mail: {
       emailId: mail.emailId,
       checksum: mail.rawChecksum,

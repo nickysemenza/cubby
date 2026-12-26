@@ -8,6 +8,7 @@ import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-c
 import { claimAsExtraction } from "./ai-receipt-extraction";
 import {
   checkReadingsAgree,
+  checkSameMoney,
   checkStoredPage,
   claimedDayIsInferred,
   provenCard,
@@ -917,5 +918,153 @@ describe("a confirmation's layout", () => {
     expect(
       states(ITEMS, TOTAL, offer, "•••• 4242\n9/20/26 1:05 PM\n$40.00"),
     ).toBe(true);
+  });
+});
+
+describe("the items of a linked receipt, read twice", () => {
+  type Item = [title: string, amount: number];
+  const order = (items: Item[]) =>
+    claimAsExtraction(
+      fromPartial<ItemizedOrderClaim>({
+        orderId: "SYN-1001",
+        currency: "USD",
+        total: 20,
+        lines: items.map(([title, amount]) => ({
+          title,
+          amount,
+          quantity: 1,
+          unit: null,
+          unitPrice: null,
+        })),
+        charges: [],
+        payments: [],
+        refunds: [],
+        tenderNotes: [],
+        warnings: [],
+      }),
+    );
+  const compare = (claimed: Item[], read: Item[]) => () =>
+    checkSameMoney(order(claimed), order(read), true);
+  const sizes: Item[] = [
+    ["Acme 12oz mug", 8],
+    ["Acme 16oz mug", 12],
+  ];
+
+  it.each<[string, Item[], Item[]]>([
+    ["one item by one word", [["Acme pine mug", 20]], [["Mug, large", 20]]],
+    [
+      "a name that another one contains",
+      [
+        ["Acme red mug", 14],
+        ["Acme red mug lid", 6],
+      ],
+      [
+        ["Red mug", 14],
+        ["Acme red mug lid", 6],
+      ],
+    ],
+    [
+      "both of two such names, worded otherwise",
+      [
+        ["Acme red mug", 14],
+        ["Acme red mug lid", 6],
+      ],
+      [
+        ["Red mug lid", 6],
+        ["Red mug", 14],
+      ],
+    ],
+    [
+      "sizes glued to their unit",
+      sizes,
+      [
+        ["12 oz", 8],
+        ["16 oz", 12],
+      ],
+    ],
+    [
+      "one letter that tells two items apart",
+      [
+        ["Code H liners, white", 8],
+        ["Code V liners, white", 12],
+      ],
+      [
+        ["Code V liners", 12],
+        ["Code H liners", 8],
+      ],
+    ],
+    [
+      "one name at two prices",
+      [
+        ["Pine mug", 8],
+        ["Pine mug", 12],
+      ],
+      [
+        ["Pine mug", 12],
+        ["Pine mug", 8],
+      ],
+    ],
+  ])("agree on %s", (_what, claimed, read) => {
+    expect(compare(claimed, read)).not.toThrow();
+  });
+
+  it.each<[string, Item[], Item[]]>([
+    [
+      "an item named twice at the other's price",
+      [
+        ["Pine mug", 10],
+        ["Oak tray", 10],
+      ],
+      [
+        ["Pine mug", 10],
+        ["Pine mug", 10],
+      ],
+    ],
+    [
+      "an advert at an item's price",
+      [
+        ["Pine mug", 12],
+        ["Oak tray", 8],
+      ],
+      [
+        ["Pine mug", 12],
+        ["Cedar lamp", 8],
+      ],
+    ],
+    [
+      "an advert of the same brand",
+      [
+        ["Acme mug", 10],
+        ["Acme tray", 6],
+        ["Cedar lamp", 4],
+      ],
+      [
+        ["Acme mug", 10],
+        ["Acme bowl", 6],
+        ["Cedar lamp", 4],
+      ],
+    ],
+    [
+      "two sizes at each other's price",
+      sizes,
+      [
+        ["12 oz", 12],
+        ["16 oz", 8],
+      ],
+    ],
+    [
+      "two names at each other's price, worded otherwise",
+      [
+        ["Pine mug", 12],
+        ["Oak tray", 8],
+      ],
+      [
+        ["Pine mug, blue", 8],
+        ["Tray of oak", 12],
+      ],
+    ],
+    ["one item by an idle word", [["Set of mugs", 20]], [["Bag of rice", 20]]],
+  ])("do not agree on %s", (_what, claimed, read) => {
+    expect(compare(claimed, read)).toThrow("which item has which price");
   });
 });

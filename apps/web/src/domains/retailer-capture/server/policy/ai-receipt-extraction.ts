@@ -1102,6 +1102,15 @@ export const withWholePayment = (
         : order.payments,
   });
 
+/** Whether an order says that a gift card, points or the like paid some of it. */
+export const paidOtherwise = ({ tender, payments }: BrowserExtractedOrder) =>
+  tender === "split_or_stored_value" ||
+  payments.some(
+    (payment) =>
+      STORED_VALUE_TENDERS.has(payment.tender) ||
+      TENDER_PATTERN.test(payment.label),
+  );
+
 /** Whether at most what its one card paid is unclear about the tender: the page
  * prints no payment, one without an amount, or one of the whole total. */
 export const lacksOnlyPaidAmount = (order: BrowserExtractedOrder): boolean => {

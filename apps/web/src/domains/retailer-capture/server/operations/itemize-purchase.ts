@@ -17,6 +17,7 @@ import type {
 import { captureProductResolution } from "@cubby/schemas/retailer-capture";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq, like, ne, sql } from "drizzle-orm";
+import { uniq } from "es-toolkit";
 import { z } from "zod";
 
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
@@ -53,7 +54,6 @@ import { closeOrderSourceReviews } from "~/domains/run/server/repo/import-review
 import { executeLeasedOperation } from "~/domains/run/server/repo/operation";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { plainDateDaysBetween } from "~/lib/household-date";
-import { normalizeExtractedDate } from "~/lib/printed-date";
 import { MODEL_FOR_TIER } from "~/server/ai/policy/feature-identity";
 import { BROWSER_ORDER_EXTRACTION_FEATURE } from "~/server/ai/policy/features";
 import {
@@ -87,6 +87,7 @@ import {
   lacksOnlyPaidAmount,
   previewOnlyReasons,
   tenderClean,
+  paidOtherwise,
   withWholePayment,
 } from "../policy/ai-receipt-extraction";
 import {
@@ -95,6 +96,8 @@ import {
   checkReadingsAgree,
   checkSameMoney,
   checkStoredPage,
+  foundDay,
+  isAllYes,
   ItemizationRefused,
   type PageFacts,
   isLabelled,
@@ -401,7 +404,7 @@ const REREAD_WITHIN_MS = 60_000;
  * One reading per page per Run, however often the Run read that page. A
  * corrected claim is held to the reading already made, so nothing is gained
  * by asking again. Only a reading that contradicts itself is replaced, once,
- * by whatever the second one says.
+ * by whatever the second one says. A doubt about the mail itself stands.
  */
 async function readPageOnce(
   db: Database,
@@ -422,6 +425,7 @@ async function readPageOnce(
         const started = Date.now();
         const first = await read(page, { db, ...owner });
         return contradictsItself(first.order) &&
+          (!page.asks || isAllYes(first.order.answers)) &&
           Date.now() - started < REREAD_WITHIN_MS
           ? read(page, { db, ...owner, again: true })
           : first;
@@ -688,7 +692,9 @@ async function checkRequest(
   const read = pageRef ? await readRunPage(tx, scope, pageRef) : null;
   const page = cited?.page ?? read!.page;
   const { ledgerPartyId } = scope.loaded.member;
-  const charge = await soleCharge(tx, target.id, ledgerPartyId);
+  const charge = cited
+    ? cited.charge
+    : await soleCharge(tx, target.id, ledgerPartyId);
   const facts = cited?.vouched
     ? checkLinkedMail(page, order)
     : checkStoredPage(
@@ -820,27 +826,36 @@ const withMailFacts = (
 /**
  * Both readings of a linked mail whose whole order one final charge paid. The
  * bank says how much, in which currency and by what, so what the mail prints
- * of that is left out, and so is its subtotal. Its day counts when both read
- * the same one, else the charge's does.
+ * of that is left out, and so is its subtotal. The order's day is the one the
+ * readers found. Without one, or with two, it is the charge's, and the later of
+ * two still has to fit the charge.
  */
 function asCharged(
   claim: ItemizePurchaseRequest["order"],
   reading: AnsweredOrder,
   facts: PageFacts,
-  { chargedOn, isNumberKnown }: { chargedOn: string; isNumberKnown: boolean },
+  {
+    chargedOn,
+    mailedOn,
+    isNumberKnown,
+  }: { chargedOn: string; mailedOn: string; isNumberKnown: boolean },
 ) {
   checkAnswers(reading.answers, "A second reading");
-  const isSameDay =
-    normalizeExtractedDate(reading.orderedAt)?.slice(0, 10) === claim.orderedAt;
+  const [day = chargedOn, later] = uniq(
+    [claim.orderedAt, reading.orderedAt].flatMap(
+      (given) => foundDay(given, facts, mailedOn) ?? [],
+    ),
+  ).toSorted();
   const charged = (given: BrowserExtractedOrder) => ({
     ...withoutIncluded(
       withWholePayment({
         ...withoutWarning(withoutWarning(given, NO_NUMBER), NO_TOTAL),
-        orderedAt: isSameDay ? claim.orderedAt : chargedOn,
+        orderedAt: later ? chargedOn : day,
         currency: given.currency ?? "USD",
         total: given.total ?? claim.total,
-        tender: "single_payment",
-        tenderNotes: [],
+        tender: paidOtherwise(given)
+          ? "split_or_stored_value"
+          : "single_payment",
         payments: [
           {
             tender: "card",
@@ -860,6 +875,7 @@ function asCharged(
   return {
     order,
     read,
+    latestDay: later ?? day,
     lacksPayment: false,
     tenderInferred: false,
     totalEstimated: false,
@@ -889,6 +905,7 @@ function asPrinted(
   return {
     order,
     read,
+    latestDay: claim.orderedAt,
     lacksPayment: checkReadingsAgree(order, read, facts, isMail),
     tenderInferred: [claim, reading].some(({ payments }) =>
       payments.some((payment) => payment.amount === null),
@@ -938,9 +955,10 @@ async function writeItemization(
   const { member } = loaded;
   if (digestValue(checked.bundle) !== reading.pageDigest)
     refuse("page_unusable", "The stored page changed while it was read.");
-  const { order, read, ...left } = chargedOn
+  const { order, read, latestDay, ...left } = chargedOn
     ? asCharged(request.order, reading.order, facts, {
         chargedOn,
+        mailedOn: mailedOn!,
         isNumberKnown: target.orderId !== null,
       })
     : asPrinted(request.order, reading.order, facts, {
@@ -981,7 +999,7 @@ async function writeItemization(
             }
           : null,
       },
-      { orderedAt: order.orderedAt!, totalMinor },
+      { orderedAt: latestDay, totalMinor },
     ));
     // No card shows yet that the login is the member's alone.
     if (byMail) namesAccount = false;
@@ -1007,11 +1025,9 @@ async function writeItemization(
       conservation: conservationRefusal(candidate),
       vendor: "resolved",
       // One final charge of the whole total stands for a payment not given.
-      tenderClean:
-        chargedOn !== null ||
-        (candidate.payments.length
-          ? tenderClean(candidate, paidInFull)
-          : lacksOnlyPaidAmount(candidate)),
+      tenderClean: candidate.payments.length
+        ? tenderClean(candidate, paidInFull || chargedOn !== null)
+        : lacksOnlyPaidAmount(candidate),
       corroboratedByLedger: corroborated,
       confidence: candidate.confidence,
       warnings: candidate.warnings,

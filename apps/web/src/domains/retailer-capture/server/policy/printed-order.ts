@@ -939,6 +939,9 @@ const QUESTIONS = {
   listsEveryItem: "whether it lists every item with a price of its own",
 } satisfies Record<keyof ReceiptAnswers, string>;
 
+export const isAllYes = (answers: ReceiptAnswers | undefined) =>
+  !!answers && Object.values(answers).every((answer) => answer === "yes");
+
 /** Refuse unless this reader of a linked mail says yes to every question. */
 export function checkAnswers(
   answers: ReceiptAnswers | undefined,
@@ -982,16 +985,19 @@ export function checkLinkedMail(
   const amounts = printedAmounts(text);
   needsAmounts(amounts, "total", order.total);
   const printed = new Set(tokens(text).split(" "));
+  const needsWords = (field: "lines" | "charges", name: string) =>
+    tokens(name)
+      .split(" ")
+      .every((word) => printed.has(word)) ||
+    missing(field, "every word of one of the stated names");
   for (const { title, amount, unitPrice } of order.lines) {
     needsAmounts(amounts, "lines", amount, unitPrice);
-    if (
-      !tokens(title)
-        .split(" ")
-        .every((word) => printed.has(word))
-    )
-      missing("lines", "every word of one of the stated titles");
+    needsWords("lines", title);
   }
-  needsAmounts(amounts, "charges", ...order.charges.map((one) => one.amount));
+  for (const { label, amount } of order.charges) {
+    needsAmounts(amounts, "charges", amount);
+    needsWords("charges", label);
+  }
   return { lines, cardEndings: cardEndingsIn(text), yearInferred: false };
 }
 
@@ -1010,6 +1016,27 @@ const shortOrderDays = (text: string, receivedOn: string) =>
         .find((day) => day && first <= day && day <= receivedOn) ?? null
     );
   });
+
+/** The day a reader of a mail found in it, or null: without one it may give
+ * the day the mail came, which counts only where the mail prints it. */
+export function foundDay(
+  given: string | null,
+  { lines }: PageFacts,
+  receivedOn: string,
+) {
+  const day = normalizeExtractedDate(given)?.slice(0, 10) ?? null;
+  if (day !== receivedOn) return day;
+  const text = lines.join("\n").replace(/(\d)(?:st|nd|rd|th)\b/gu, "$1");
+  const printed = [
+    ...[...text.matchAll(FULL_DATE)].map(([date]) => date),
+    ...[...text.matchAll(MONTH_DAY)].map(
+      ([date]) => `${date} ${day.slice(0, 4)}`,
+    ),
+  ].map(normalizeExtractedDate);
+  return [...printed, ...shortOrderDays(text, receivedOn)].includes(day)
+    ? day
+    : null;
+}
 
 /**
  * True when the page prints the claimed day as the order's, without a year.
@@ -1296,10 +1323,82 @@ const countOf = (line: Line) => line.quantity ?? (unitOf(line) ? null : 1);
 const charged = ({ charges }: BrowserExtractedOrder) =>
   charges.filter((charge) => toCents(charge.amount) !== 0);
 
+/** The words of a name in any order, with "12oz" as "12 oz". */
+const nameWords = ({ title }: Line) =>
+  uniq(
+    tokens(title)
+      .replace(/(?<=\d)(?=\p{L})|(?<=\p{L})(?=\d)/gu, " ")
+      .split(" ")
+      .filter(Boolean),
+  ).toSorted();
+const within = (part: readonly string[], whole: readonly string[]) =>
+  part.length > 0 && part.every((word) => whole.includes(word));
+
 /**
- * Refuse unless both readings of a linked mail book the same money: as many
- * items, each with a count and price of the other's, and the same charges. How
- * either words a name says nothing, but one name at two prices does.
+ * Whether each item of one reading is one of the other's, by its name, and is
+ * the `same` there. Equal names go first. Two others can be one item when one
+ * has all words of the other, or when both have words that no other item has
+ * together. An item with only one such counterpart takes it, which can settle
+ * the next. Those left must be the `same` whichever way they are paired.
+ */
+function sameItems(
+  claimed: readonly Line[],
+  read: readonly Line[],
+  same: (left: Line, right: Line) => boolean,
+) {
+  const names = new Map(
+    [...claimed, ...read].map((one) => [one, nameWords(one)]),
+  );
+  const isAlso = (left: Line, right: Line) => {
+    const [own, other] = [names.get(left)!, names.get(right)!];
+    const shared = own.filter((word) => other.includes(word));
+    return (
+      within(own, other) ||
+      within(other, own) ||
+      (shared.some((word) => /\p{L}{3}/u.test(word)) &&
+        ![...names].some(
+          ([line, name]) =>
+            line !== left && line !== right && within(shared, name),
+        ))
+    );
+  };
+  const left = new Set(claimed);
+  const right = new Set(read);
+  for (const own of claimed) {
+    const equal = [...right].find(
+      (other) =>
+        names.get(own)!.join() === names.get(other)!.join() && same(own, other),
+    );
+    if (equal) {
+      left.delete(own);
+      right.delete(equal);
+    }
+  }
+  let open = [...left].flatMap((own) =>
+    [...right].flatMap((other) => (isAlso(own, other) ? [{ own, other }] : [])),
+  );
+  for (;;) {
+    const only = open.find(
+      ({ own, other }) =>
+        open.filter((pair) => pair.own === own).length === 1 ||
+        open.filter((pair) => pair.other === other).length === 1,
+    );
+    if (!only) break;
+    if (!same(only.own, only.other)) return false;
+    left.delete(only.own);
+    right.delete(only.other);
+    open = open.filter(({ own, other }) => left.has(own) && right.has(other));
+  }
+  return (
+    open.every(({ own, other }) => same(own, other)) &&
+    sameEntries([...left], [...right], isAlso)
+  );
+}
+
+/**
+ * Refuse unless both readings of a linked mail book the same money: the same
+ * items, each with its count, unit and price, and the same charges. A name may
+ * be worded otherwise.
  */
 export function checkSameMoney(
   claimed: BrowserExtractedOrder,
@@ -1307,10 +1406,12 @@ export function checkSameMoney(
   /** Whether the purchase already has the claim's order number. */
   isNumberKnown: boolean,
 ) {
-  agree("orderId", isNumberKnown || sameOrderId(claimed.orderId, read.orderId));
+  agree(
+    "orderId",
+    (isNumberKnown && !read.orderId) ||
+      sameOrderId(claimed.orderId, read.orderId),
+  );
   agree("total", sameCents(claimed.total, read.total));
-  const same = (left: Line, right: Line) =>
-    countOf(left) === countOf(right) && sameCents(left.amount, right.amount);
   agree(
     "lines",
     claimed.lines.length === read.lines.length,
@@ -1318,14 +1419,15 @@ export function checkSameMoney(
   );
   agree(
     "lines",
-    sameEntries(claimed.lines, read.lines, same) &&
-      claimed.lines.every((line) => {
-        const named = read.lines.filter(
-          ({ title }) => tokens(title) === tokens(line.title),
-        );
-        return !named.length || named.some((other) => same(line, other));
-      }),
-    () => "an item's count or price",
+    sameItems(
+      claimed.lines,
+      read.lines,
+      (left, right) =>
+        countOf(left) === countOf(right) &&
+        unitOf(left) === unitOf(right) &&
+        sameCents(left.amount, right.amount),
+    ),
+    () => "which item has which price, count and unit",
   );
   agree(
     "charges",

@@ -52,6 +52,7 @@ import {
 import { startPurchaseRepairRun } from "./browser-repair";
 import type { ActiveGrant } from "./capture-endpoint";
 import { itemizePurchase } from "./itemize-purchase";
+import { YES } from "./itemize-purchase.fixtures";
 import type { EnterRepair } from "./repair-target";
 
 export const HOST = "store.example";
@@ -659,13 +660,16 @@ ${printed}`;
           requestKey,
           purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
           ...(emailShortcode ? { emailShortcode } : { pageRef }),
-          order: claim,
+          order: { ...claim, ...(emailShortcode && { answers: YES }) },
         },
         {
-          read: async (_page, { beforeSend }) => (
+          read: async (page, { beforeSend }) => (
             await during(beforeSend),
             {
-              order: claimAsExtraction(claim),
+              order: {
+                ...claimAsExtraction(claim),
+                ...(page.asks && { answers: YES }),
+              },
               model: "synthetic-reader",
             }
           ),
