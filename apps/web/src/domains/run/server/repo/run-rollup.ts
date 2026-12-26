@@ -4,6 +4,7 @@ import {
   type RunWaitingOn,
 } from "@cubby/schemas/execution";
 import type { RunId } from "@cubby/schemas/identifiers";
+import { ImageStatus } from "@cubby/schemas/image";
 import { imageProcessingJobState } from "@cubby/schemas/image-processing";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { runStepState } from "@cubby/schemas/run-step";
@@ -33,26 +34,47 @@ import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { outer, related } from "~/server/db/helpers/related";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { imageProcessingJob, run } from "~/server/db/retained-tables";
+import {
+  image,
+  imageProcessingJob,
+  photoRunImage,
+  run,
+} from "~/server/db/retained-tables";
 
 const STALE_RUN_GRACE_MS = 15 * 60_000;
 
 /**
  * Cloud descriptions run as image jobs, not Run turns, so they never beat the
- * Run's heartbeat. A lease or finish within the grace is that Run's activity;
- * queued and failed jobs are not. Uses `ImageProcessingJob_runId_idx`.
+ * Run's heartbeat. A job is reused across Runs, so find it from the Run's
+ * pending photos and their current source (as photo progress does), never from
+ * `job.runId`. A pending lease or a finish within the grace is activity; queued
+ * and failed jobs are not. Uses `PhotoRunImage_run_image_work_key` and
+ * `ImageProcessingJob_imageId_createdAt_idx`.
  */
 const recentDescriptionWork = (cutoff: Date) => {
   const since = sql`${cutoff.toISOString()}::timestamp`;
-  return related(imageProcessingJob, (job) => eq(job.runId, outer(run.id)))
+  return related(photoRunImage, (target) => eq(target.runId, outer(run.id)))
+    .where((target) => eq(target.state, "pending"))
+    .join(
+      image,
+      (source, target) =>
+        sql`${source.id} = ${target.imageId} AND ${source.status} = ${ImageStatus.enum.UPLOADED}`,
+    )
+    .join(
+      imageProcessingJob,
+      (job, source) =>
+        sql`${job.imageId} = ${source.id} AND ${job.sourceContentHash} = ${source.sha256}`,
+    )
     .where((job) =>
       and(
         eq(job.kind, "describe_image"),
         eq(job.lane, "cloud"),
         isNull(job.supersededAt),
-        isNull(job.deletedAt),
         or(
-          gt(job.leaseUntil, since),
+          and(
+            eq(job.state, imageProcessingJobState.enum.pending),
+            gt(job.leaseUntil, since),
+          ),
           and(
             eq(job.state, imageProcessingJobState.enum.ready),
             gt(job.completedAt, since),
