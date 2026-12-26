@@ -391,13 +391,16 @@ test("a Run that asks again at the same site gives no second notice", async () =
       run.pendingIntervention = shop.asks("sign_in", id);
       await shop.check();
       await says(shop.shopTab, "Sign in and Cubby will continue");
-      expect(await shop.created()).toHaveLength(1);
+      // The notice comes a moment after the pill.
+      await expect.poll(shop.created).toHaveLength(1);
       shop.pages.set("/orders/1", ACCOUNT);
       await shop.shopTab().reload();
       await expect.poll(() => shop.answers().length).toBe(index + 1);
       run.pendingIntervention = null;
       await expect.poll(shop.open).toEqual([]);
     }
+    await quiet();
+    expect(await shop.created()).toHaveLength(1);
   } finally {
     await shop.cleanup();
   }
@@ -478,18 +481,17 @@ test("another shop on a shared platform is another site", async () => {
     await shop.read("RUN-AAAA", orders);
     run.pendingIntervention = shop.asks("sign_in", "ask-1", orders);
     await shop.check();
-    const tab = shop.context
-      .pages()
-      .find((page) => page.url().startsWith(platform))!;
+    const tab = () =>
+      shop.context.pages().find((page) => page.url().startsWith(platform))!;
     await says(tab, "Sign in and Cubby will continue");
-    expect(await shop.created()).toEqual([
+    await expect.poll(shop.created).toEqual([
       expect.objectContaining({
         title: "exploretock.com/shop-a needs you first",
       }),
     ]);
-    await tab.goto(`${platform}/shop-b/orders`);
+    await tab().goto(`${platform}/shop-b/orders`);
     await quiet();
-    expect(await pill(tab)).toBeNull();
+    expect(await pill(tab())).toBeNull();
     expect(shop.answers()).toEqual([]);
   } finally {
     await shop.cleanup();
@@ -504,6 +506,7 @@ test("a tab the member took elsewhere is not shown for the site", async () => {
     run.pendingIntervention = shop.asks("sign_in", "ask-1");
     await shop.check();
     await says(shop.shopTab, "Sign in and Cubby will continue");
+    await expect.poll(shop.created).toHaveLength(1);
     await shop.serve("https://news.example/", ACCOUNT);
     await shop.shopTab().goto("https://news.example/");
     await shop.options.evaluate(
@@ -512,6 +515,7 @@ test("a tab the member took elsewhere is not shown for the site", async () => {
     );
     await expect.poll(shop.tabs).toEqual([{ url: ORDER, active: true }]);
     await says(shop.shopTab, "Sign in and Cubby will continue");
+    await quiet();
     expect(await shop.created()).toHaveLength(1);
   } finally {
     await shop.cleanup();
