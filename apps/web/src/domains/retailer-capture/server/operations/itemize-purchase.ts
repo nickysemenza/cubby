@@ -124,6 +124,7 @@ import { ORDER_READING } from "../repo/printed-counts";
 import {
   checkRecordedPayment,
   recordedPayments,
+  soleCharge,
 } from "../repo/recorded-payments";
 import { mayContinue } from "../repo/repair-admission";
 import { readCapturedObservation } from "../repo/settle-receipt";
@@ -676,7 +677,15 @@ async function checkRequest(
       );
   const read = pageRef ? await readRunPage(tx, scope, pageRef) : null;
   const page = cited?.page ?? read!.page;
-  const facts = checkStoredPage(page, order, read?.pages, cited?.receivedOn);
+  const { ledgerPartyId } = scope.loaded.member;
+  const charge = await soleCharge(tx, target.id, ledgerPartyId);
+  const facts = checkStoredPage(
+    page,
+    order,
+    read?.pages,
+    cited?.receivedOn,
+    charge?.amountMinor === moneyToMinor(order.total),
+  );
   if (
     target.orderId &&
     normalizeOrderKey(target.orderId) !==

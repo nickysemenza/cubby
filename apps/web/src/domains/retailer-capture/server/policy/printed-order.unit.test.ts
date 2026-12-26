@@ -204,6 +204,7 @@ You're saving $9.95`;
     links: { label: string; href: string }[] = [],
     pages: BrowserCommandObservation[] = [],
     line: Partial<ItemizedOrderClaim["lines"][number]> = {},
+    paidWhole = false,
   ) {
     const order: ItemizedOrderClaim = {
       orderId: "TEST-1001",
@@ -248,7 +249,13 @@ You're saving $9.95`;
       truncated: false,
       observedAt: "2026-03-08T12:00:00.000Z",
     });
-    const facts = checkStoredPage(page, order, [page, ...pages]);
+    const facts = checkStoredPage(
+      page,
+      order,
+      [page, ...pages],
+      null,
+      paidWhole,
+    );
     const reading = claimAsExtraction(order);
     checkReadingsAgree(reading, reading, facts);
     return facts.cardEndings;
@@ -507,6 +514,39 @@ You're saving $9.95`;
       },
     ])
       expect(other(page)).toEqual(["4242"]);
+  });
+
+  it("lets one whole charge outweigh words, but no order markup", () => {
+    const beside = (page: object, paidWhole: boolean) =>
+      check(
+        `${TEXT}\nPaid by gift card? See the Refund Policy`,
+        [],
+        [],
+        [
+          fromPartial<BrowserCommandObservation>({
+            title: "Order details",
+            kind: "order",
+            finalUrl: "https://shop.example/orders/test-1001",
+            headings: [],
+            text: "Order cancelled",
+            tables: [],
+            links: [],
+            ...page,
+          }),
+        ],
+        {},
+        paidWhole,
+      );
+    const status = (orderStatus: string) => ({
+      jsonLdSummary: JSON.stringify([
+        { "@type": "Order", orderNumber: "TEST-1001", orderStatus },
+      ]),
+    });
+    expect(beside({}, true)).toEqual(["4242"]);
+    expect(() => beside({}, false)).toThrow(unclear);
+    expect(() => beside(status("OrderCancelled"), true)).toThrow(unclear);
+    for (const title of ["Refund of $26.50", "Order cancelled", "Your return"])
+      expect(() => beside({ title }, true)).toThrow(unclear);
   });
 
   const weigh = (row: string, quantity: number, unit: string | null = "lb") =>

@@ -8,11 +8,11 @@ import {
 import {
   emailStatus,
   mailboxClassification,
+  MAIL_READ_TEXT_MAX_BYTES,
   mailEvent,
   type RetainedMailContent,
 } from "@cubby/schemas/mailbox-research";
 import type { ItemizePurchaseRequest } from "@cubby/schemas/purchase-itemization";
-import { BROWSER_COMMAND_MAX_TEXT_CHARS } from "@cubby/schemas/values/browser-capture";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import {
   and,
@@ -514,6 +514,23 @@ export type OrderConfirmation = NonNullable<
   Awaited<ReturnType<typeof orderConfirmation>>
 >;
 
+/** How often these mails are known to say that an order was taken back. */
+const countUndone = (tx: Database, mails: readonly Pick<StoreMail, "id">[]) =>
+  repositoryQueries(tx).$count(
+    orderMailEvent,
+    and(
+      inArray(
+        orderMailEvent.orderMailId,
+        mails.map(({ id }) => id),
+      ),
+      inArray(orderMailEvent.event, [
+        mailEvent.enum.cancelled,
+        mailEvent.enum.refunded,
+      ]),
+      isNull(orderMailEvent.supersededAt),
+    ),
+  );
+
 /**
  * The one mail in the member's own mailbox that confirms this order as Cubby
  * recorded it: its number, total and day. A mail that prints no day counts for
@@ -538,17 +555,7 @@ export async function orderConfirmation(
   const { cancelled, refunded, confirmation } = mailEvent.enum;
   const q = repositoryQueries(tx);
   const [undone, observations] = await Promise.all([
-    q.$count(
-      orderMailEvent,
-      and(
-        inArray(
-          orderMailEvent.orderMailId,
-          mails.map(({ id }) => id),
-        ),
-        inArray(orderMailEvent.event, [cancelled, refunded]),
-        isNull(orderMailEvent.supersededAt),
-      ),
-    ),
+    countUndone(tx, mails),
     // Whoever's mailbox it came to, and also where it is on no purchase yet.
     q
       .selectDistinctOn([sourceOrderObservation.sourceExternalKey], {
@@ -688,6 +695,11 @@ export async function citedOrderMail(
       "wrong_store",
       "This is not a receipt mail of this purchase that its store is proven to have sent. An ordering platform can vouch for its store only once the purchase has an order number.",
     );
+  if (await countUndone(tx, [mail]))
+    refuse(
+      "order_unclear",
+      "This mail is about a cancellation or refund, not the order's receipt.",
+    );
   const pages = current.map((entry) => mailPage(entry));
   const page = pages[at]!;
   const isPlatform = isOrderingPlatform(senderAddress(mail.sender)!);
@@ -762,7 +774,8 @@ export async function citedOrderMail(
   };
 }
 
-/** A mail in a page's shape. Its links are left out: Cubby follows none. */
+/** A mail in a page's shape. Its links are left out: Cubby follows none. Its
+ * text is whole, so it may be as long as what one read shows Pi. */
 function mailPage(mail: LoadedMail): BrowserCommandObservation {
   const { text, truncated } = readCompleteMail(mail.content);
   const address = `email:${mail.shortcode}`;
@@ -781,7 +794,7 @@ function mailPage(mail: LoadedMail): BrowserCommandObservation {
     images: [],
     challenge: { detected: false },
     truncated:
-      truncated || !text.trim() || text.length > BROWSER_COMMAND_MAX_TEXT_CHARS,
+      truncated || !text.trim() || text.length > MAIL_READ_TEXT_MAX_BYTES,
     observedAt: `${received}T00:00:00.000Z`,
   };
 }

@@ -869,6 +869,37 @@ a word such as "redeemed" stands beside it. If the total is printed after it and
 readers call it a discount, the order is booked with that discount, now also when a
 note repeats the bare name. The cents are still what the card paid.
 
+### Policy text beside one whole charge · J1, G1
+
+25 December 2026 · Baseline `9d60754d7b`. Receipts explain refunds, renewals and gift
+cards that have nothing to do with their order, and each such sentence refused a right
+order. One final charge of exactly the total rules out a gift card, a split payment and
+an item cancelled before the charge, and a later refund does not change what was bought.
+So the words of a page or mail then do not count, but its title or subject does: a
+mail about a refund can print the same total and items. This replaces the row above for a
+page that prints a gift card. A long mail also counted as cut off, though both readers
+had all of its text.
+
+| Page, readings and bank                                                         | Before  | Now     |
+| ------------------------------------------------------------------------------- | ------- | ------- |
+| Policy text, or another page that says cancelled, one whole charge              | refused | booked  |
+| The same, charge pending, shared or one of two                                  | refused | refused |
+| The same, a reader gives a refund or a gift card                                | refused | refused |
+| Order markup of a page that says cancelled, one whole charge                    | refused | refused |
+| Subject that names a refund or a cancellation, one whole charge                 | refused | refused |
+| Mail the import knows as a cancellation or refund                               | booked  | refused |
+| Discount named "GiftCard123" or "Credit applied"                                | booked  | refused |
+| Subject "Your returns are complete" or "Canceling your order", one whole charge | booked  | refused |
+| Mail longer than a saved page, within one read                                  | refused | booked  |
+| Mail longer than one read, or cut off                                           | refused | refused |
+
+**Proof gap.** No model has run on such a mail with this change. A reader that notes a
+policy's gift card as a payment still refuses the order. No reader sees another page of
+the order, so a cancellation printed only there goes unreported. Order markup inside a
+mail is not read. No confirmation in a sample over many stores had any, and the words of
+its other markup could refuse a right order. A mail that says so only there refuses once
+the import has recorded its cancellation or refund.
+
 ### No second wait for an absent browser · J1, G4
 
 23 December 2026 · Baseline `6c50a7ef2c`. A page request waits three minutes for

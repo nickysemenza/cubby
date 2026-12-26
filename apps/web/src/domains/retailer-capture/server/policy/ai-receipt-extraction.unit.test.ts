@@ -88,6 +88,31 @@ describe("JSON-LD tender", () => {
     ).toBe(true);
   });
 
+  it.each(["GiftCard123", "Gift card 123", "Credit applied", "Credits used"])(
+    "never takes %j for a discount",
+    (label) => {
+      const paid = {
+        ...orderFromJsonLd([order()])!,
+        tender: "single_payment" as const,
+        payments: [
+          {
+            tender: "card" as const,
+            label: "Visa",
+            amount: 10,
+            cardLastFour: null,
+          },
+        ],
+      };
+      const charge = { kind: "discount" as const, amount: -10 };
+      expect(
+        tenderClean({ ...paid, charges: [{ ...charge, label: "Promo" }] }),
+      ).toBe(true);
+      expect(tenderClean({ ...paid, charges: [{ ...charge, label }] })).toBe(
+        false,
+      );
+    },
+  );
+
   it.each([
     "GiftCard",
     "StoreCredit",
