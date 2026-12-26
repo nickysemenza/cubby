@@ -46,6 +46,7 @@ import {
   vendor as vendorTable,
   email,
   orderMail,
+  orderMailEvent,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
@@ -2008,6 +2009,33 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         expect(await refusal(() => itemize(mail.cite))).toBe("needs_member");
       });
     });
+
+    it.each(["cancelled", "refunded"] as const)(
+      "refuses a mail that Cubby knows as %s, until that is replaced",
+      async (event) => {
+        const home = await household();
+        const target = await bankPurchase(home, { orderId: ORDER });
+        const mail = await receive(home, target);
+        const [known] = await q()
+          .insert(orderMailEvent)
+          .values({
+            orderMailId: mail.id,
+            event,
+            orderId: null,
+            sourceKey: `synthetic-${event}`,
+          })
+          .returning({ id: orderMailEvent.id });
+        const { itemize, reads } = await repairRun(home, target);
+        expect(await refusal(() => itemize(mail.cite))).toBe("order_unclear");
+        expect(reads).toEqual([]);
+        await q()
+          .update(orderMailEvent)
+          .set({ supersededAt: new Date() })
+          .where(eq(orderMailEvent.id, known!.id));
+        const again = await repairRun(home, target);
+        applied(await again.itemize(mail.cite));
+      },
+    );
 
     it("refuses another member's mail", async () => {
       const home = await household();

@@ -504,6 +504,9 @@ const MENU_ENTRY =
 const REFUND_BUTTON = /^request (?:an? )?(?:item )?refund$/u;
 const REFUND_STATE =
   /\d|\b(?:requested|submitted|received|pending|processing|progress|review|approved|accepted|denied|declined|sent|completed?|done)\b/u;
+/** What a mail or page about an order taken back, or paid otherwise, is named. */
+const UNDONE_TITLE =
+  /\b(?:cancel|refund|return)|\bcredit (?:memo|issued)\b|store\s?credit|gift\s?card/iu;
 /** Refuse a page that says more than a plain paid order, menu entries aside:
  * a link, or a line with nothing under it. Capture drops some links. Once one
  * final charge paid the whole order, only its title and markup count: a mail
@@ -512,8 +515,8 @@ const REFUND_STATE =
 function refuseCues(page: BrowserCommandObservation, paidWhole: boolean) {
   const jsonLd = documents(page.jsonLdSummary);
   const { title } = page;
-  const isReturn = /\breturn\b/iu.test(title);
-  if (paidWhole && !isReturn && !pageConflictCues({ title, jsonLd }).length)
+  const isUndone = paidWhole && UNDONE_TITLE.test(title);
+  if (paidWhole && !isUndone && !pageConflictCues({ title, jsonLd }).length)
     return;
   const isMenu = (line: string, next?: string, afterNext = "") => {
     const own = page.links.filter(({ label }) => words(label) === words(line));
@@ -546,7 +549,7 @@ function refuseCues(page: BrowserCommandObservation, paidWhole: boolean) {
   });
   // The shared cues need a word's end. A page can glue the card's code to it.
   if (
-    isReturn ||
+    isUndone ||
     cues.length ||
     /\bgift\s?card(?!s)|\bstore\s?credit/iu.test(printed)
   )

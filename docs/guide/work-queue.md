@@ -351,8 +351,10 @@ quantity is the final weight, not a count of pieces beside it. When a page folds
 its items away, Pi itemizes from the page's own item list, invoice or print
 view. A refund or cancellation on any page of the order this Run read refuses,
 unless one final charge paid exactly the order's total. Then the words of a page or
-mail do not count, only its title or subject, a status in the page's own order markup,
-and what either reading gives as a refund or as other money.
+mail do not count, only a title or subject that names a cancellation, refund, return,
+credit or gift card, a status in the page's own order markup, and what either reading
+gives as a refund or as other money. A mail Cubby already knows as a cancellation or
+refund always refuses.
 A placeholder a member only renamed or put in a category is replaced too, and
 the Purchase takes over that category. Any other edit by a member still refuses,
 as does either of these on a charge whose tip was charged apart.

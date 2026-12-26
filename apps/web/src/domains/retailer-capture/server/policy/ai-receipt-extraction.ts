@@ -775,7 +775,7 @@ export function conservationRefusal(
 }
 
 const TENDER_PATTERN =
-  /\b(gift ?cards?|e-?gift|vouchers?|rewards?|points?|store ?credit|(?:account |gift )?balance (?:applied|used)|promo(?:tional)? credit|refund|pending|split (?:payment|tender)|partial(?:ly)? paid|partial payment)\b/iu;
+  /\b(gift ?cards?\d*|e-?gift|vouchers?|rewards?|points?|store ?credit|(?:balance|credits?) (?:applied|used)|promo(?:tional)? credit|refund|pending|split (?:payment|tender)|partial(?:ly)? paid|partial payment)\b/iu;
 const LOYALTY_WORDS = /\b(?:rewards?|points?)\b/giu;
 const ONLY_LOYALTY =
   /^(?:[^\p{L}]|\b(?:rewards?|points?|loyalty|member|my|your|cash|certificates?|discount|applied|used|redeemed|redemption|earned)\b)+$/iu;

@@ -880,20 +880,25 @@ mail about a refund can print the same total and items. This replaces the row ab
 page that prints a gift card. A long mail also counted as cut off, though both readers
 had all of its text.
 
-| Page, readings and bank                                            | Before  | Now     |
-| ------------------------------------------------------------------ | ------- | ------- |
-| Policy text, or another page that says cancelled, one whole charge | refused | booked  |
-| The same, charge pending, shared or one of two                     | refused | refused |
-| The same, a reader gives a refund or a gift card                   | refused | refused |
-| Order markup that says cancelled, one whole charge                 | refused | refused |
-| Subject that names a refund or a cancellation, one whole charge    | refused | refused |
-| Subject "Your return is complete", one whole charge                | booked  | refused |
-| Mail longer than a saved page, within one read                     | refused | booked  |
-| Mail longer than one read, or cut off                              | refused | refused |
+| Page, readings and bank                                                         | Before  | Now     |
+| ------------------------------------------------------------------------------- | ------- | ------- |
+| Policy text, or another page that says cancelled, one whole charge              | refused | booked  |
+| The same, charge pending, shared or one of two                                  | refused | refused |
+| The same, a reader gives a refund or a gift card                                | refused | refused |
+| Order markup of a page that says cancelled, one whole charge                    | refused | refused |
+| Subject that names a refund or a cancellation, one whole charge                 | refused | refused |
+| Mail the import knows as a cancellation or refund                               | booked  | refused |
+| Discount named "GiftCard123" or "Credit applied"                                | booked  | refused |
+| Subject "Your returns are complete" or "Canceling your order", one whole charge | booked  | refused |
+| Mail longer than a saved page, within one read                                  | refused | booked  |
+| Mail longer than one read, or cut off                                           | refused | refused |
 
 **Proof gap.** No model has run on such a mail with this change. A reader that notes a
 policy's gift card as a payment still refuses the order. No reader sees another page of
-the order, so a cancellation printed only there goes unreported.
+the order, so a cancellation printed only there goes unreported. Order markup inside a
+mail is not read. No confirmation in a sample over many stores had any, and the words of
+its other markup could refuse a right order. A mail that says so only there refuses once
+the import has recorded its cancellation or refund.
 
 ### No second wait for an absent browser · J1, G4
 

@@ -1143,6 +1143,16 @@ Manage your subscription in your account settings.`,
           "Your cancellation is confirmed",
           "Your return is complete",
           "We received your returned items",
+          "We had to cancel your order",
+          "Canceling your order",
+          "Cancelling your order",
+          "We're refunding your order",
+          "Your returns are complete",
+          "Returning your order",
+          "Credit memo for your order",
+          "Credit issued for your order",
+          "GiftCard123 applied to your order",
+          "Store credit for your order",
         ].map(
           (
             subject,
@@ -1164,6 +1174,16 @@ Manage your subscription in your account settings.`,
             subject,
           ],
         ),
+        // Before the charge is final, that check of the subject says nothing.
+        [
+          "applied",
+          "an item with such a name and a pending charge",
+          {},
+          {},
+          { status: "pending" },
+          pageText(),
+          "Your order of The Return of the King",
+        ],
       ])(
         "answers %s for %s",
         async (

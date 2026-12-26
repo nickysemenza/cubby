@@ -514,6 +514,23 @@ export type OrderConfirmation = NonNullable<
   Awaited<ReturnType<typeof orderConfirmation>>
 >;
 
+/** How often these mails are known to say that an order was taken back. */
+const countUndone = (tx: Database, mails: readonly Pick<StoreMail, "id">[]) =>
+  repositoryQueries(tx).$count(
+    orderMailEvent,
+    and(
+      inArray(
+        orderMailEvent.orderMailId,
+        mails.map(({ id }) => id),
+      ),
+      inArray(orderMailEvent.event, [
+        mailEvent.enum.cancelled,
+        mailEvent.enum.refunded,
+      ]),
+      isNull(orderMailEvent.supersededAt),
+    ),
+  );
+
 /**
  * The one mail in the member's own mailbox that confirms this order as Cubby
  * recorded it: its number, total and day. A mail that prints no day counts for
@@ -538,17 +555,7 @@ export async function orderConfirmation(
   const { cancelled, refunded, confirmation } = mailEvent.enum;
   const q = repositoryQueries(tx);
   const [undone, observations] = await Promise.all([
-    q.$count(
-      orderMailEvent,
-      and(
-        inArray(
-          orderMailEvent.orderMailId,
-          mails.map(({ id }) => id),
-        ),
-        inArray(orderMailEvent.event, [cancelled, refunded]),
-        isNull(orderMailEvent.supersededAt),
-      ),
-    ),
+    countUndone(tx, mails),
     // Whoever's mailbox it came to, and also where it is on no purchase yet.
     q
       .selectDistinctOn([sourceOrderObservation.sourceExternalKey], {
@@ -687,6 +694,11 @@ export async function citedOrderMail(
     return refuse(
       "wrong_store",
       "This is not a receipt mail of this purchase that its store is proven to have sent. An ordering platform can vouch for its store only once the purchase has an order number.",
+    );
+  if (await countUndone(tx, [mail]))
+    refuse(
+      "order_unclear",
+      "This mail is about a cancellation or refund, not the order's receipt.",
     );
   const pages = current.map((entry) => mailPage(entry));
   const page = pages[at]!;
