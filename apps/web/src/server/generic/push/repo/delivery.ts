@@ -35,7 +35,6 @@ import {
   deviceInstall,
   ledgerParty,
 } from "~/server/db/schema";
-import { loadRecordPartyHooks } from "~/server/entity-kernel/plugins";
 import { resolveEntityDisplayCovers } from "~/server/entity-kernel/repo/entity-display-image";
 import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
 import {
@@ -43,6 +42,7 @@ import {
   shipmentMilestoneKind,
 } from "~/server/generic/push/repo/admission";
 
+import { isAlertForMember, resolveAlertOwners } from "./alert-ownership";
 import {
   apnsJwt,
   fetchApns,
@@ -201,19 +201,24 @@ export async function sendDeviceAlert(
 }
 
 /**
- * One digest of the batch's receipts that are `member`'s or nobody's known; the
- * rest are never counted or named. Null when none is left to tell.
+ * One digest of the batch's receipts routed to `member` (either owned by
+ * `member` or shared/unknown); receipts belonging to other members are filtered
+ * out before grouping and are never counted or named. Null when none is left to
+ * tell.
  */
 async function resultContent(
   db: Database,
-  batch: readonly { entityKind: Entity; entityId: string }[],
+  batch: readonly {
+    entityKind: Entity;
+    entityId: string;
+    runId: string | null;
+  }[],
   member: LedgerPartyShortcode,
 ) {
-  const { isMine, loadRecordParties } = await loadRecordPartyHooks();
-  const parties = await loadRecordParties(db, batch);
+  const owners = await resolveAlertOwners(db, batch);
   const receipts = batch.filter((receipt) =>
-    isMine(
-      parties.get(entityRefKey(receipt.entityKind, receipt.entityId)),
+    isAlertForMember(
+      owners.get(entityRefKey(receipt.entityKind, receipt.entityId)),
       member,
     ),
   );
@@ -328,6 +333,11 @@ const MILESTONE_TITLE = {
   delayed: "Delayed",
 } as const;
 
+const recipientListFormat = new Intl.ListFormat("en", {
+  style: "long",
+  type: "conjunction",
+});
+
 /**
  * What a member hears when someone else's package lands: whose it is and nothing
  * about it. It omits `backgroundResults`, whose tap opens the list of handled work when no
@@ -335,19 +345,32 @@ const MILESTONE_TITLE = {
  */
 async function othersDeliveredContent(
   db: Database,
-  party: LedgerPartyShortcode,
+  parties: ReadonlySet<LedgerPartyShortcode>,
 ) {
-  const [buyer] = await getDb(db)
+  if (parties.size === 0) return null;
+  const buyers = await getDb(db)
     .select({ name: ledgerParty.name })
     .from(ledgerParty)
-    .where(and(eq(ledgerParty.shortcode, party), notDeleted(ledgerParty)));
-  const firstName = buyer?.name.trim().split(/\s+/u)[0];
-  if (!firstName) return null;
+    .where(
+      and(
+        inArray(ledgerParty.shortcode, [...parties]),
+        notDeleted(ledgerParty),
+      ),
+    );
+  const firstNames = [
+    ...new Set(
+      buyers.flatMap((buyer) => {
+        const firstName = buyer.name.trim().split(/\s+/u)[0];
+        return firstName ? [firstName] : [];
+      }),
+    ),
+  ].sort((a, b) => a.localeCompare(b));
+  if (firstNames.length === 0) return null;
   return {
     aps: {
       alert: {
         title: MILESTONE_TITLE.delivered,
-        body: `A package for ${firstName} was delivered`,
+        body: `A package for ${recipientListFormat.format(firstNames)} was delivered`,
       },
       sound: "default",
     },
@@ -398,14 +421,15 @@ async function shipmentMilestoneContent(
     WHERE s.id = ${id.data}::uuid AND ${notDeleted("s")}`);
   const [row] = z.array(milestoneRow).parse(result.rows);
   if (!row) return null;
-  const { isMine, loadRecordParties } = await loadRecordPartyHooks();
-  const party = (
-    await loadRecordParties(db, [{ entityKind: "shipment", entityId: id.data }])
+  const owners = (
+    await resolveAlertOwners(db, [
+      { entityKind: "shipment", entityId: id.data },
+    ])
   ).get(entityRefKey("shipment", id.data));
-  if (party && !isMine(party, member)) {
+  if (owners && !isAlertForMember(owners, member)) {
     const content =
       kind.data === "delivered"
-        ? await othersDeliveredContent(db, party)
+        ? await othersDeliveredContent(db, owners)
         : null;
     return content && { collapseId: null, content };
   }
@@ -493,15 +517,22 @@ export async function dispatchBackgroundAlerts(
       current && isMilestone
         ? await shipmentMilestoneContent(db, first.creationKey, current.member)
         : null;
-    const receipts = await getDb(db)
-      .select({ entityKind: auditLog.entityKind, entityId: auditLog.entityId })
-      .from(auditLog)
-      .where(
-        inArray(
-          auditLog.id,
-          claimed.map((row) => row.auditId),
-        ),
-      );
+    const receipts =
+      current && !isMilestone
+        ? await getDb(db)
+            .select({
+              entityKind: auditLog.entityKind,
+              entityId: auditLog.entityId,
+              runId: auditLog.runId,
+            })
+            .from(auditLog)
+            .where(
+              inArray(
+                auditLog.id,
+                claimed.map((row) => row.auditId),
+              ),
+            )
+        : [];
     const content = !current
       ? null
       : isMilestone
