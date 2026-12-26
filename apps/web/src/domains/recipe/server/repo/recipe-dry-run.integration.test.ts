@@ -85,7 +85,10 @@ describe("recipe.dryRunRecomputeTotals", () => {
         const totals = await costing.computeTotals(recipes);
         for (const row of recipes) {
           const computed = totals.get(row.id);
-          if (computed && !isEqual(row.totals, toStoredTotals(computed.totals)))
+          if (
+            computed &&
+            !isEqual(row.storedTotals, toStoredTotals(computed.totals))
+          )
             changed.push(row.id);
         }
       }
@@ -108,5 +111,11 @@ describe("recipe.dryRunRecomputeTotals", () => {
     // already on the page, so the closure reads nothing more.
     expect(current.statements).toBeLessThan(legacy.statements);
     expect(current.statements).toBeLessThanOrEqual(20);
+
+    // Once stored, the same figures are no change.
+    await costing.recompute(ids);
+    expect(
+      await costing.dryRunRecomputeTotals({ pageSize: 100 }),
+    ).toMatchObject({ scanned: 61, wouldChange: 0, changedRecipeIds: [] });
   });
 });

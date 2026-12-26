@@ -78,7 +78,6 @@ import {
   normalizeRecipeSourceUrl,
 } from "~/domains/recipe/server/repo/source-url";
 import { recipeRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.recipe.gen";
-import { totalsForRead } from "~/lib/nutrition-estimates";
 import {
   collectSubRecipeIds,
   type RecipeGraphRecipe,
@@ -225,7 +224,10 @@ export type CostingRecipeGraph = {
   id: RecipeShortcode;
   name: string;
   yield: RecipeYield | null;
-  totals: StoredRecipeTotals | null;
+  /** As stored, unlike the totals readers get, so a recompute can compare them. */
+  storedTotals: StoredRecipeTotals | null;
+  /** Cleared by an edit until the totals are computed again. */
+  totalsComputedAt: Date | null;
   defaultSubstituteIngredientId: IngredientShortcode | null;
   defaultSubstituteIngredientName: string | null;
   sections: {
@@ -258,7 +260,7 @@ export const getRecipesForCosting = async (
           name: recipe.name,
           yield: recipe.yield,
           totals: recipe.totals,
-          totalsPublishedAt: recipe.totalsPublishedAt,
+          totalsComputedAt: recipe.totalsComputedAt,
           defaultSubstituteIngredientId: recipe.defaultSubstituteIngredientId,
         })
         .from(recipe)
@@ -556,7 +558,8 @@ export const getRecipesForCosting = async (
           id: parseShortcodeFor("recipe", row.shortcode),
           name: row.name,
           yield: row.yield,
-          totals: totalsForRead(row.totals, row.totalsPublishedAt),
+          storedTotals: row.totals,
+          totalsComputedAt: row.totalsComputedAt,
           defaultSubstituteIngredientId: defaultSub
             ? parseShortcodeFor("ingredient", defaultSub.shortcode)
             : null,
