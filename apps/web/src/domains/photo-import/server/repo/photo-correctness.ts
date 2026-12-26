@@ -83,7 +83,7 @@ function comparableSize(raw: string, system?: string | null) {
     return [];
   // Waist by length is inches whatever region was saved with it, and
   // "numeric" names no region that a printed one could disagree with.
-  const sizeSystem = reading.size.includes("x")
+  const sizeSystem = /^\d+x\d+$/.test(reading.size)
     ? "waist"
     : reading.sizeSystem === "numeric"
       ? null
@@ -136,14 +136,16 @@ export function readPrintedSizes(
       .split(/[\n,;|·•]/)) {
       const whole = line.trim();
       if (/^\d{2}\s*[x×/]\s*\d{2}$/.test(whole)) raw.push(whole);
-      for (const part of whole.split("/"))
+      for (const part of whole.split("/")) {
+        const label = part.trim().replace(/^(?:us|eu|uk|jp)\s+(?=[a-z])/i, "");
         if (
           new RegExp(
             `^(?:${ALPHA_TOKEN}|\\d{1,2}(?:\\.5)?\\s*(?:[mdw]|e{1,3}))$`,
             "i",
-          ).test(part.trim())
+          ).test(label)
         )
-          raw.push(part.trim());
+          raw.push(label);
+      }
     }
   const readings = raw.flatMap((value) =>
     comparableSize(value.replace(/([wl])\s(?=\d)/gi, "$1")),

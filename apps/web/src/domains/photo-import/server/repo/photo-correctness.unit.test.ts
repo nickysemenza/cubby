@@ -411,6 +411,8 @@ it.each([
   ["M", null, "Size US M", null],
   ["L", null, "Size US M", "Size L conflicts with the label (M)"],
   ["M", null, "US M / EU M / UK M", null],
+  ["XL", null, "US M / EU M / UK M", "Size XL conflicts with the label (M)"],
+  ["M", null, "US XL", "Size M conflicts with the label (XL)"],
   ["M", null, "L/S Crewneck Tee\nSize M", null],
   ["M", null, "S/S Polo", null],
   ["M", null, "S/N 12345\nM/N 12345", null],
