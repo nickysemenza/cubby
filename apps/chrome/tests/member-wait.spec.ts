@@ -391,7 +391,7 @@ test("a Run that asks again at the same site gives no second notice", async () =
       run.pendingIntervention = shop.asks("sign_in", id);
       await shop.check();
       await says(shop.shopTab, "Sign in and Cubby will continue");
-      // The notice comes a moment after the pill.
+      // The notice does not wait for the pill, nor the pill for it.
       await expect.poll(shop.created).toHaveLength(1);
       shop.pages.set("/orders/1", ACCOUNT);
       await shop.shopTab().reload();
@@ -402,6 +402,61 @@ test("a Run that asks again at the same site gives no second notice", async () =
     await quiet();
     expect(await shop.created()).toHaveLength(1);
   } finally {
+    await shop.cleanup();
+  }
+});
+
+test("a page that hangs holds up no notice, neither its own nor another store's", async () => {
+  const shop = await waiting(SIGN_IN);
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  try {
+    const other = "https://second.example/orders/2";
+    await shop.serve(other, SIGN_IN);
+    const first = shop.start("RUN-AAAA");
+    const second = shop.start("RUN-BBBB");
+    await shop.read("RUN-AAAA");
+    await shop.read("RUN-BBBB", other);
+
+    // The page runs nothing more until its request has an answer.
+    let hangs = false;
+    await shop.context.route(`${SHOP}/hold`, async (route) => {
+      hangs = true;
+      await held;
+      await route.fulfill({ body: "" });
+    });
+    const tab = shop.shopTab();
+    await tab.evaluate(() => {
+      setTimeout(() => {
+        const request = new XMLHttpRequest();
+        request.open("GET", "/hold", false);
+        request.send();
+      });
+    });
+    await expect.poll(() => hangs).toBe(true);
+
+    first.pendingIntervention = shop.asks("sign_in", "ask-1");
+    await shop.check();
+    await expect.poll(shop.created).toHaveLength(1);
+    // Nor does taking its pill away hold up the next one.
+    first.status = "cancelled";
+    first.pendingIntervention = null;
+    await shop.check();
+    await expect.poll(shop.open).toEqual([]);
+    second.pendingIntervention = shop.asks("sign_in", "ask-2", other);
+    await shop.check();
+    await expect
+      .poll(shop.created)
+      .toEqual([
+        expect.objectContaining({ title: "shop.example needs you first" }),
+        expect.objectContaining({ title: "second.example needs you first" }),
+      ]);
+
+    release();
+    await quiet();
+    await saysNothing(tab);
+  } finally {
+    release();
     await shop.cleanup();
   }
 });
