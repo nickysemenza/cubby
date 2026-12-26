@@ -12,6 +12,7 @@ import {
   hydrateAttachmentImages,
   MAIL_YIELD_CONTINUATION,
   rememberPersistentInputs,
+  savedPhotoGroups,
   withPersistentInputs,
   workItemHandoff,
 } from "./work-item-context";
@@ -376,10 +377,9 @@ describe("currentPhotoWorkItemMessages", () => {
   });
 
   it("sends one copy of an exchange an earlier replay loop repeated", () => {
-    const first = currentPhotoWorkItemMessages([kickoff]);
     const looped = Array.from({ length: 200 }, () => claim("claim-1")).flat();
     const projected = currentPhotoWorkItemMessages([kickoff, ...looped]);
-    expect(projected).toEqual([...first, ...claim("claim-1")]);
+    expect(projected.slice(2)).toEqual(claim("claim-1"));
   });
 
   it("drops a published page and keeps the lookups after it", () => {
@@ -390,7 +390,7 @@ describe("currentPhotoWorkItemMessages", () => {
       ...publish("publish-1", "a"),
       ...exchange("lookup", "mcp__cubby__playbook", { kind: "synthetic" }),
     ]);
-    expect(callIds(projected)).toEqual(["lookup"]);
+    expect(callIds(projected)).toEqual(["claim-1", "lookup"]);
   });
 
   it("keeps the latest lookup when lookups before a page exceed the budget", () => {
@@ -402,5 +402,208 @@ describe("currentPhotoWorkItemMessages", () => {
       ...large("two"),
     ]);
     expect(callIds(projected)).toEqual(["two"]);
+  });
+
+  /** Every request a provider accepts: each call id once, with its result after it. */
+  const expectPaired = (messages: readonly Message[]) => {
+    const open = new Set<string>();
+    const seen: string[] = [];
+    for (const message of messages) {
+      if (message.role === "assistant")
+        for (const part of message.content)
+          if (part.type === "toolCall") {
+            open.add(part.id);
+            seen.push(part.id);
+          }
+      if (message.role === "toolResult")
+        expect(open.delete(message.toolCallId)).toBe(true);
+    }
+    expect([...open]).toEqual([]);
+    expect(new Set(seen).size).toBe(seen.length);
+  };
+  const unanswered = (
+    id: string,
+    name: string,
+    stopReason: "aborted" | "error" | "stop",
+  ): Message =>
+    fromPartial({
+      role: "assistant",
+      stopReason,
+      content: [{ type: "toolCall", id, name, arguments: {} }],
+    });
+  const largePage = (id: string) =>
+    exchange(id, "mcp__cubby__run_read", {
+      remaining: true,
+      images: Array.from({ length: 20 }, (_, index) => ({
+        id: `synthetic-${index}`,
+        description: "d".repeat(1_500),
+      })),
+      boundaryGroup: null,
+    });
+  const lookup = (id: string, bytes = 30_000) =>
+    exchange(id, "mcp__cubby__product_enrichment_read", {
+      text: "x".repeat(bytes),
+    });
+  const guide = (id: string) =>
+    exchange(id, "mcp__cubby__playbook", { text: "g".repeat(14_000) });
+  /** 60 rounds of the live loop: each page read hid the claim, so it claimed again. */
+  const loopedHistory = () => [
+    kickoff,
+    ...guide("guide"),
+    ...Array.from({ length: 60 }, (_, index) => [
+      ...claim(`claim-${index}`),
+      ...largePage(`page-${index}`),
+    ]).flat(),
+  ];
+
+  it("keeps the claim and playbook beside a full page after a long loop", () => {
+    const projected = currentPhotoWorkItemMessages(loopedHistory());
+    expect(callIds(projected)).toEqual(["guide", "claim-59", "page-59"]);
+    expectPaired(projected);
+  });
+
+  it("keeps the claim, page and newest lookups when a page exceeds the budget", () => {
+    const projected = currentPhotoWorkItemMessages([
+      ...loopedHistory(),
+      ...lookup("old"),
+      ...lookup("newer"),
+      ...lookup("newest", 5_000),
+    ]);
+    expect(callIds(projected)).toEqual([
+      "guide",
+      "claim-59",
+      "page-59",
+      "newer",
+      "newest",
+    ]);
+    expect(JSON.stringify(projected).length).toBeLessThan(100_000);
+    expectPaired(projected);
+  });
+
+  it("reloads a page that a later claim made unwritable", () => {
+    const projected = currentPhotoWorkItemMessages([
+      kickoff,
+      ...claim("claim-1"),
+      ...page("page-1", "synthetic-a"),
+      ...lookup("lookup", 10),
+      ...claim("claim-2"),
+    ]);
+    expect(callIds(projected)).toEqual(["lookup", "claim-2"]);
+    expect(JSON.stringify(projected)).toContain("do not claim again");
+  });
+
+  it("recognizes a publication whose full acknowledgement was cut", () => {
+    const projected = currentPhotoWorkItemMessages([
+      kickoff,
+      ...claim("claim-1"),
+      ...page("page-1", "synthetic-a"),
+      fromPartial({
+        role: "assistant",
+        content: [
+          {
+            type: "toolCall",
+            id: "publish-1",
+            name: "mcp__cubby__run",
+            arguments: { action: "propose_groups" },
+          },
+        ],
+      }),
+      fromPartial({
+        role: "toolResult",
+        toolCallId: "publish-1",
+        toolName: "mcp__cubby__run",
+        isError: false,
+        content: [{ type: "text", text: '{"proposals":[{"cut' }],
+      }),
+    ]);
+    expect(callIds(projected)).toEqual(["claim-1"]);
+  });
+
+  it.each(["aborted", "error", "stop"] as const)(
+    "keeps a page whose replayed call ended %s without a result",
+    (stopReason) => {
+      const projected = currentPhotoWorkItemMessages([
+        kickoff,
+        ...claim("claim-1"),
+        ...page("page-1", "synthetic-a"),
+        ...lookup("lookup", 10),
+        unanswered("page-1", "mcp__cubby__run_read", stopReason),
+      ]);
+      expect(callIds(projected)).toEqual(["claim-1", "page-1", "lookup"]);
+      expectPaired(projected);
+    },
+  );
+
+  it("keeps a page whose replay failed and still changes the request", () => {
+    const history = [
+      kickoff,
+      ...claim("claim-1"),
+      ...page("page-1", "synthetic-a"),
+    ];
+    const [made] = page("page-1", "synthetic-a");
+    const projected = currentPhotoWorkItemMessages([
+      ...history,
+      made!,
+      fromPartial({
+        role: "toolResult",
+        toolCallId: "page-1",
+        toolName: "mcp__cubby__run_read",
+        isError: true,
+        content: [{ type: "text", text: "Synthetic read failure" }],
+      }),
+    ]);
+    expect(callIds(projected)).toEqual(["claim-1", "page-1"]);
+    expectPaired(projected);
+    expect(projected).not.toEqual(currentPhotoWorkItemMessages(history));
+  });
+
+  it("pairs each result with its own message when replays partly overlap", () => {
+    const round = (...ids: string[]): Message =>
+      fromPartial({
+        role: "assistant",
+        content: ids.map((id) => ({
+          type: "toolCall",
+          id,
+          name: "mcp__cubby__product_enrichment_read",
+          arguments: {},
+        })),
+      });
+    const answer = (id: string) => lookup(id, 10)[1]!;
+    const projected = currentPhotoWorkItemMessages([
+      kickoff,
+      ...claim("claim-1"),
+      ...page("page-1", "synthetic-a"),
+      round("a", "b"),
+      answer("a"),
+      answer("b"),
+      round("a", "c"),
+      answer("a"),
+    ]);
+    expect(callIds(projected)).toEqual(["claim-1", "page-1", "b", "a"]);
+    expectPaired(projected);
+  });
+
+  it("drops a result whose only call was aborted", () => {
+    const projected = currentPhotoWorkItemMessages([
+      kickoff,
+      ...claim("claim-1"),
+      unanswered("lost", "mcp__cubby__product_enrichment_read", "aborted"),
+      lookup("lost", 10)[1]!,
+    ]);
+    expect(callIds(projected)).toEqual(["claim-1"]);
+    expectPaired(projected);
+  });
+
+  it("counts only saved groups as progress", () => {
+    const reply = (value: unknown, isError = false) => ({
+      isError,
+      content: [{ type: "text", text: JSON.stringify(value) }],
+    });
+    const args = { action: "propose_groups" };
+    const saved = (output: ReturnType<typeof reply>) =>
+      savedPhotoGroups("mcp__cubby__run", args, output);
+    expect(saved(reply({ savedGroupKeys: ["a"] }))).toBe(true);
+    expect(saved(reply({ savedGroupKeys: [] }))).toBe(false);
+    expect(saved(reply({ savedGroupKeys: ["a"] }, true))).toBe(false);
   });
 });
