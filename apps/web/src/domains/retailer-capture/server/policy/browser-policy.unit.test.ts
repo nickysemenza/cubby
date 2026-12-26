@@ -209,6 +209,26 @@ describe("AI receipt gates", () => {
     expect(withWholePayment(read)).toEqual(order());
   });
 
+  it.each([
+    ["a list price above what was charged", { unitPrice: 15 }, null],
+    ["a printed count of three for two", { quantity: 3, unitPrice: 5 }, null],
+    ["a price below what was charged", { unitPrice: 8 }, "line_arithmetic"],
+    [
+      "the charge as the price of each",
+      { quantity: 3, unitPrice: 10 },
+      "line_arithmetic",
+    ],
+    [
+      "a price per weight",
+      { quantity: 3, unit: "lb", unitPrice: 5 },
+      "line_arithmetic",
+    ],
+  ])("reads %s beside the line's amount", (_what, patch, refusal) => {
+    const read = order({ lines: [{ ...widget!, ...patch }] });
+    expect(conservationRefusal(read)).toBe("line_arithmetic");
+    expect(conservationRefusal(withWholePayment(read))).toBe(refusal);
+  });
+
   it.each<[string, Partial<BrowserExtractedOrder>]>([
     ["no line of that price", { charges: [off("Out of stock", -3)] }],
     [

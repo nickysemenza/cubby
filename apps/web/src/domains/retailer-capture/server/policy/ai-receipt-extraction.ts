@@ -1084,13 +1084,30 @@ export const isOnlyEstimated = (order: { warnings: readonly string[] }) =>
   order.warnings.length > 0 &&
   order.warnings.every((warning) => ESTIMATE_LABEL.test(warning));
 
+/** A receipt can print the price of one from before a discount that its line's
+ * amount already has. The amounts still have to make the total. */
+const withoutListPrice = (
+  line: BrowserExtractedOrder["lines"][number],
+): BrowserExtractedOrder["lines"][number] => {
+  const { amount, unitPrice, unit, quantity } = line;
+  const isListPrice =
+    amount !== null &&
+    unitPrice !== null &&
+    unit === null &&
+    // Then it is the amount itself, and the count is in doubt.
+    unitPrice !== amount &&
+    cents(unitPrice * (quantity ?? 1)) > cents(amount) + 2;
+  return isListPrice ? { ...line, unitPrice: null } : line;
+};
+
 /** A sole payment printed without an amount paid the whole printed total. A
  * reader that calls such a card "not printed" means its amount. The bank must
  * show that total, which also settles an estimated one. */
 export const withWholePayment = (
-  order: BrowserExtractedOrder,
-): BrowserExtractedOrder =>
-  normalizeCountedLineAmounts({
+  given: BrowserExtractedOrder,
+): BrowserExtractedOrder => {
+  const order = { ...given, lines: given.lines.map(withoutListPrice) };
+  return normalizeCountedLineAmounts({
     ...withoutUnavailable(order),
     ...(isOnlyEstimated(order) && { warnings: [], confidence: "high" }),
     tender:
@@ -1108,6 +1125,7 @@ export const withWholePayment = (
           }))
         : order.payments,
   });
+};
 
 /** Whether an order says that a gift card, points or the like paid some of it. */
 export const paidOtherwise = ({ tender, payments }: BrowserExtractedOrder) =>

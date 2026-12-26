@@ -2400,6 +2400,26 @@ each, not one item for the plan.
 **Proof gap.** No model has run on that sentence. Live Runs have to show it, and that
 the bookings above are right.
 
+### List prices and charges that came later · J1, G1
+
+26 December 2026 · Baseline `922ece2247`. Two printed forms stopped a receipt whose
+money and items were right.
+
+A receipt can print an item's price from before a discount beside the amount charged.
+Cubby then refused, as count times price was not the amount. It now books the item
+without that price, when count times price is above the amount, the line has no unit, and
+the price is not the amount itself. The items and charges still have to make the total.
+Unit and PostgreSQL tests with invented orders check this and what still refuses.
+
+A receipt can also say "Total paid today $0.00" when the full charge follows. Pi was then
+unsure whether something else had paid.
+
+Both readers have one new sentence: "Total paid today $0.00" beside the full total only
+means that the charge came later, so it is no other payment and no warning.
+
+**Proof gap.** No model has run on that sentence. Live Runs have to show that Pi and the
+second reader follow it, and that a mail about a gift card or points still gets a "no".
+
 ### The order link after a refused claim · J1, J3
 
 25 December 2026 · Baseline `e97c9dc865`. When Cubby refused a Purchase's items, Pi was told
