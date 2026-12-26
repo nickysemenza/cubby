@@ -444,6 +444,7 @@ it("keeps a dual size that a remaining label supports", () => {
     sources: [
       {
         groupKey: "shirt",
+        existing: false,
         facts: { size: "M/L" },
         memberFields: new Set(),
         images: new Map([
