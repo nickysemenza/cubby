@@ -11,7 +11,7 @@ import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { and, inArray } from "drizzle-orm";
 
 import { createMealWithEntityId } from "~/domains/meal/server/repo/crud";
-import { readReceiptOrderObservation } from "~/domains/message-intake/server/repo/receipt-booking";
+import { readRecordedOrder } from "~/domains/message-intake/server/repo/receipt-booking";
 import { receiptsReferencing } from "~/domains/message-intake/server/repo/receipt-queries";
 import {
   extractToastReceiptUrl,
@@ -200,7 +200,7 @@ export async function importToastReceipt(
   // SAFETY: the id is the member's LedgerParty row, resolved by imports.ingestMessage; parseEntityId checked its shape.
   const ledgerPartyId = parseEntityId("ledgerParty", source.ledgerPartyId);
   const orderLocator = link.token.slice(0, 128);
-  await ingestRetailerCapture(
+  const intake = await ingestRetailerCapture(
     db,
     actor,
     ledgerPartyId,
@@ -238,11 +238,11 @@ export async function importToastReceipt(
     }),
     { route: "message_receipt" },
   );
-  const observation = await readReceiptOrderObservation(db, {
-    ledgerPartyId,
-    vendorId,
-    orderLocator,
-  });
+  // The copy just recorded: a receipt sent again with a tip has an older one.
+  const observation = await readRecordedOrder(
+    db,
+    intake.items[0]!.observationId,
+  );
   if (!observation)
     return {
       status: "failed",
@@ -289,6 +289,9 @@ export async function importToastReceipt(
     );
     mealRef = { entity: "meal", id: meal.output.id };
   }
+  const total = formatCurrency(conserved.totalCents / 100, 2, {
+    fixedCents: true,
+  });
   return {
     status: "recorded",
     parserStage,
@@ -297,7 +300,10 @@ export async function importToastReceipt(
       { entity: "purchase", id: purchaseCode },
       mealRef,
     ],
-    summary: `${receipt.restaurantName} · ${formatCurrency(conserved.totalCents / 100, 2, { fixedCents: true })} booked as a Purchase and a ${mealKindFor(receipt.diningOption).replace("_", " ")} Meal.`,
+    summary:
+      settled.status === "settled"
+        ? `${receipt.restaurantName} · ${total} booked as a Purchase and a ${mealKindFor(receipt.diningOption).replace("_", " ")} Meal.`
+        : `${receipt.restaurantName} · the receipt now says ${total}, but the Purchase keeps its earlier details until a matching bank charge posts.`,
   };
 }
 

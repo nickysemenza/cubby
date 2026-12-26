@@ -2326,17 +2326,45 @@ async function allocateBankTransactionToPurchase(
   };
 }
 
-async function tryReconcileUnlinkedObservationForBankTx(
+/** The Purchase a reconcile just gave this charge to, if any. */
+async function chargeAllocation(
+  tx: Database,
+  transactionId: FinancialTransactionId,
+): Promise<ReconcilePurchaseOrderResult | null> {
+  const [allocated] = await repositoryQueries(tx)
+    .select({
+      allocationId: financialTransactionAllocation.id,
+      purchaseId: purchase.id,
+      purchaseShortcode: purchase.shortcode,
+    })
+    .from(financialTransactionAllocation)
+    .innerJoin(
+      purchase,
+      eq(purchase.id, financialTransactionAllocation.purchaseId),
+    )
+    .where(
+      and(
+        eq(financialTransactionAllocation.transactionId, transactionId),
+        notDeleted(financialTransactionAllocation),
+      ),
+    )
+    .limit(1);
+  return allocated
+    ? { kind: "allocated_existing", ...allocated, transactionId }
+    : null;
+}
+
+async function tryReconcileReceiptForBankTx(
   tx: Database,
   input: {
     unlinkedObservationIds: readonly string[];
+    evidencePurchaseIds: readonly PurchaseId[];
     ft: typeof financialTransaction.$inferSelect;
     actor: ActorContext;
     windowDays: number;
   },
 ): Promise<ReconcilePurchaseOrderResult | null> {
   const { unlinkedObservationIds, ft, actor, windowDays } = input;
-  const q = repositoryQueries(tx);
   // Callers pass only observations whose own date and Vendor match `ft`
   // (`findPaymentEvidenceMatches`); the bank scope keeps the observation's
   // reconcile from touching any Purchase but its own.
@@ -2349,20 +2377,8 @@ async function tryReconcileUnlinkedObservationForBankTx(
       { bankTransactionId: ft.id },
     );
 
-    const [nowAllocated] = await q
-      .select({
-        id: financialTransactionAllocation.id,
-        purchaseId: financialTransactionAllocation.purchaseId,
-      })
-      .from(financialTransactionAllocation)
-      .where(
-        and(
-          eq(financialTransactionAllocation.transactionId, ft.id),
-          notDeleted(financialTransactionAllocation),
-        ),
-      )
-      .limit(1);
-    if (!nowAllocated) {
+    const allocated = await chargeAllocation(tx, ft.id);
+    if (!allocated) {
       const isPendingSettlementSetHold =
         obsOutcome.kind === "conflict" &&
         (obsOutcome.gaps?.some(
@@ -2378,24 +2394,51 @@ async function tryReconcileUnlinkedObservationForBankTx(
       }
       continue;
     }
-    if (obsOutcome.kind === "merged_duplicate") {
-      return obsOutcome;
-    }
-
-    const [allocPurchase] = await q
-      .select({ shortcode: purchase.shortcode })
-      .from(purchase)
-      .where(eq(purchase.id, nowAllocated.purchaseId))
-      .limit(1);
-    return {
-      kind: "allocated_existing",
-      purchaseId: nowAllocated.purchaseId,
-      purchaseShortcode: allocPurchase?.shortcode ?? "",
-      transactionId: ft.id,
-      allocationId: nowAllocated.id,
-    };
+    return obsOutcome.kind === "merged_duplicate" ? obsOutcome : allocated;
   }
-  return null;
+  return tryApplyWaitingRevisionForBankTx(tx, input);
+}
+
+/**
+ * A later copy of an order's receipt that changed its total (a tip added after
+ * the first one) links to the order's unpaid Purchase and waits for bank proof.
+ * The charge for the new total is that proof, so the copy reconciles again.
+ */
+async function tryApplyWaitingRevisionForBankTx(
+  tx: Database,
+  input: {
+    evidencePurchaseIds: readonly PurchaseId[];
+    ft: typeof financialTransaction.$inferSelect;
+    actor: ActorContext;
+    windowDays: number;
+  },
+): Promise<ReconcilePurchaseOrderResult | null> {
+  const { evidencePurchaseIds, ft, actor, windowDays } = input;
+  if (evidencePurchaseIds.length !== 1 || ft.kind !== "purchase") return null;
+  const waiting = (
+    await repositoryQueries(tx)
+      .select({
+        id: sourceOrderObservation.id,
+        extraction: sourceOrderObservation.extraction,
+      })
+      .from(sourceOrderObservation)
+      .innerJoin(purchase, eq(purchase.id, sourceOrderObservation.purchaseId))
+      .where(
+        and(
+          eq(purchase.id, evidencePurchaseIds[0]!),
+          notDeleted(purchase),
+          ne(purchase.statedTotal, ft.amount),
+        ),
+      )
+  ).filter(({ extraction }) => {
+    const total = extraction.candidate?.printedGrandTotal;
+    return total != null && moneyToMinor(total) === ft.amount;
+  });
+  if (waiting.length !== 1) return null;
+  await reconcileOrderObservationTarget(tx, waiting[0]!.id, actor, windowDays, {
+    bankTransactionId: ft.id,
+  });
+  return chargeAllocation(tx, ft.id);
 }
 
 async function createPurchaseFromBankTransaction(
@@ -6910,14 +6953,20 @@ async function reconcileBankTransactionTarget(
       actor,
     });
 
-  // If an unlinked revision observation's payment matches this bank charge,
-  // try reconciling that observation first (it will apply the bank-proven
+  // If an unlinked or waiting revision observation's payment matches this bank
+  // charge, try reconciling that observation first (it will apply the bank-proven
   // revision and allocate this transaction atomically if merchant & amount prove it).
   const revAllocated =
     !directOnly &&
     !settlementReview &&
-    (await tryReconcileUnlinkedObservationForBankTx(tx, {
+    (await tryReconcileReceiptForBankTx(tx, {
       unlinkedObservationIds,
+      // A Purchase a member told apart from this charge, or took it off, stays.
+      evidencePurchaseIds: evidencePurchaseIds.filter(
+        (id) =>
+          !distinctPurchaseIds.has(id) &&
+          !allocationHistory.some((row) => row.purchaseId === id),
+      ),
       ft,
       actor,
       windowDays,

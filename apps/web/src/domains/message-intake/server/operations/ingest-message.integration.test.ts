@@ -5,11 +5,14 @@ import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { memberImportWorld } from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import { reconcilePurchaseOrder } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { updateShipmentWhere } from "~/domains/shipment/server/repo/shipment-mutations";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   meal,
   messageIntakeReceipt,
@@ -767,6 +770,71 @@ describe("imports.ingestMessage", () => {
     expect(await getDb(ctx.db).select().from(meal)).toHaveLength(1);
     expect(await getDb(ctx.db).select().from(purchase)).toHaveLength(1);
   });
+
+  it.each(["before", "after"] as const)(
+    "changes a booked Toast total once the bank charge, posted %s the new receipt, proves the tip",
+    async (posted) => {
+      const who = await member();
+      const link = "https://www.toasttab.com/receipts/synthetic-token-6/again";
+      const send = (page: string, content: string, receivedAt: string) =>
+        ingestMessage(
+          ctx.db,
+          who,
+          message(`${content}: ${link}`, { receivedAt }),
+          deps({ fetchPage: fetchPage(page) }),
+        );
+      const charge = async () => {
+        const card = await insertWithShortcode(ctx.db, "financialAccount", {
+          name: "Synthetic card",
+          identity: { kind: "credit_card", network: "visa" },
+          cardNumbers: [
+            {
+              last4: "4242",
+              kind: "primary",
+              validFrom: null,
+              validTo: null,
+              note: null,
+            },
+          ],
+          ledgerPartyId: who.ledgerPartyId,
+        });
+        const row = await seedBankTransaction(ctx.db, {
+          accountId: card.id,
+          kind: "purchase",
+          status: "posted",
+          amount: 4_126n,
+          postedDate: "2026-07-16",
+          merchant: "SYNTHETIC NOODLE HOUSE",
+        });
+        await reconcilePurchaseOrder(
+          ctx.db,
+          { kind: "transaction", transactionId: row.id },
+          { actor: ctx.actor },
+        );
+      };
+      const totals = async () =>
+        (
+          await getDb(ctx.db)
+            .select({ total: purchase.statedTotal })
+            .from(purchase)
+            .where(notDeleted(purchase))
+        ).map((row) => row.total);
+
+      await send(TOAST_PAGE, "Receipt", "2026-07-15T16:00:00-07:00");
+      if (posted === "before") await charge();
+      const again = await send(
+        TOAST_PAGE.replace("$5.00", "$8.00").replaceAll("$38.26", "$41.26"),
+        "Updated receipt",
+        "2026-07-16T17:00:00-07:00",
+      );
+      expect(again.status).toBe("recorded");
+      expect(again.summary).toContain(
+        posted === "before" ? "$41.26 booked" : "keeps its earlier details",
+      );
+      if (posted === "after") await charge();
+      expect(await totals()).toEqual([4_126n]);
+    },
+  );
 
   it("asks the model when the page reading does not add up", async () => {
     const who = await member();

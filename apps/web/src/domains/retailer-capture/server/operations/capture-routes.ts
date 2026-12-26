@@ -139,6 +139,7 @@ import { recordProductEvidence } from "../repo/product-evidence";
 import { captureProductExpectedSql } from "../repo/product-link-policy";
 import { memberOwnsPurchase } from "../repo/purchase-scope";
 import { readPurchaseStates } from "../repo/purchase-state";
+import { reusedNumberHolds } from "../repo/receipt-hold";
 import { settleCapturedReceipt } from "../repo/settle-receipt";
 import { resolveStoreVendor, type StoreVendor } from "../repo/store-resolver";
 import { admitPurchaseGap } from "./admit-purchase-gap";
@@ -487,7 +488,7 @@ function clipPorts(
         : { kind: "unknown" };
     },
     ledgerCorroborates: (input) => ledgerCorroborates(db, member, input),
-    orderMemory: async ({ vendorIds, orderId, pageKey, urls }) => {
+    orderMemory: async ({ vendorIds, orderId, orderedAt, pageKey, urls }) => {
       const located = await locatorsByUrl(db, member, vendorIds, urls);
       const locatedOrderIds = [
         ...new Set(
@@ -516,7 +517,7 @@ function clipPorts(
             : null;
         found = only ? [only] : [];
       }
-      const [holds, memory] = await Promise.all([
+      const [holds, memory, otherOrders] = await Promise.all([
         observedOrders(
           db,
           member,
@@ -525,25 +526,36 @@ function clipPorts(
           true,
         ).then((held) => [...held.values()].flat()),
         locatorsByKey(db, member, vendorIds, [key]),
+        reusedNumberHolds(db, member.ledgerPartyId, vendorIds, {
+          orderId: effective,
+          orderedAt,
+        }),
       ]);
-      const held = !!(await findOpenHold(db, member, vendorIds, holds));
+      const own = holds.filter(({ id }) => !otherOrders.includes(id));
+      const held = !!(await findOpenHold(db, member, vendorIds, own));
       return {
         locatedOrderId,
         purchase: found.length === 1 ? clipPurchaseOf(found[0]!) : null,
         ambiguous: found.length > 1,
         held,
-        holdAnswered: holds.length > 0 && !held,
+        holdAnswered: own.length > 0 && !held,
         fingerprint:
           memory.find((row) => row.receiptFingerprint)?.receiptFingerprint ??
           null,
       };
     },
-    findHold: async ({ vendorIds, orderId, aliases, reasons }) => {
+    findHold: async ({ vendorIds, orderId, orderedAt, aliases, reasons }) => {
       const holds = await findUnreleasedHolds(db, member, {
         vendorIds,
         externalKey: null,
         orderId,
         aliases,
+        exceptIds: await reusedNumberHolds(
+          db,
+          member.ledgerPartyId,
+          vendorIds,
+          { orderId, orderedAt },
+        ),
       });
       const held = await findOpenHold(db, member, vendorIds, holds);
       if (held)
@@ -853,15 +865,22 @@ function clipPorts(
         // Vendor and every sibling, under the normalized order number, so a
         // re-clip spelled differently, from another URL or the sibling's
         // store never bypasses it.
+        const vendorIds = [
+          binding.vendorId,
+          ...(await loadSiblingVendorIds(tx, binding.vendorId)),
+        ];
         const existingHold = await findUnreleasedHold(tx, member, {
-          vendorIds: [
-            binding.vendorId,
-            ...(await loadSiblingVendorIds(tx, binding.vendorId)),
-          ],
+          vendorIds,
           externalKey,
           alternateExternalKeys,
           orderId: order.orderId,
           aliases: replayAliases,
+          exceptIds: await reusedNumberHolds(
+            tx,
+            member.ledgerPartyId,
+            vendorIds,
+            order,
+          ),
         });
         if (existingHold) {
           await addToHeldReceipt(
@@ -919,7 +938,10 @@ function clipPorts(
           });
           purchaseId = settled.purchaseId;
           if (settled.status !== "settled")
-            settlementReason = `settlement_${settled.status}`;
+            settlementReason =
+              settled.status === "items_removed"
+                ? settled.status
+                : `settlement_${settled.status}`;
         }
         if (item.status === "ingested")
           await recordGrantCapture(tx, grant.grantId);

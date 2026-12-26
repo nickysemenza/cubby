@@ -13,6 +13,7 @@ import { and, desc, eq, ne, sql } from "drizzle-orm";
 
 import { classifyPurchaseExpenseSides } from "~/domains/financial-transaction/server/policy/expense-side";
 import { orderEventKey } from "~/domains/purchase-money/server/policy/payment-keys";
+import { bookedLines } from "~/domains/purchase-money/server/repo/booked-lines";
 import { hasProtectedRefundExpenseDate } from "~/domains/purchase-money/server/repo/protected-expense-date";
 import { attachResidualOrderPayments } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import {
@@ -71,6 +72,7 @@ export type SettleCapturedReceiptInput = {
  */
 type ReceiptSettlementHold =
   | "order_not_settled"
+  | "items_removed"
   | "purchase_missing"
   | "gift_card_payment_evidence_mismatch"
   | "payment_set_mismatch"
@@ -93,6 +95,8 @@ export type SettleCapturedReceiptResult = {
    * `held`: the order settled but a movement is held for review.
    * Otherwise the order's own settlement status (`waiting`, `conflict`,
    * `failed`) or `missing_observation`; requested movements are then held.
+   * `items_removed`: the order is booked, but some of its items were removed
+   * or moved since, which saving it again does not put back.
    */
   status:
     | "settled"
@@ -100,6 +104,7 @@ export type SettleCapturedReceiptResult = {
     | "waiting"
     | "conflict"
     | "failed"
+    | "items_removed"
     | "missing_observation";
   purchaseId: PurchaseId | null;
   order: { status: SettleOrderOutcome["status"] | "replayed"; error?: string };
@@ -393,6 +398,13 @@ export async function settleCapturedReceipt(
       return holdAll(
         "order_not_settled",
         "The order has not settled to one Purchase; its gift card money waits for that review.",
+      );
+    }
+    if ((await bookedLines(tx, observation.id)).gone) {
+      result.status = "items_removed";
+      return holdAll(
+        "items_removed",
+        "Some items this order booked were removed or moved since.",
       );
     }
     if (!wantsDebit && refundsIn.length === 0) return result;

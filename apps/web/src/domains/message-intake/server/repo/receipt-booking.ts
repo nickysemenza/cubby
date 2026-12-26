@@ -1,34 +1,14 @@
-import type { LedgerPartyId, VendorId } from "@cubby/schemas/identifiers";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 
-import { sourceOrderKey } from "~/domains/purchase-money/server/repo/source-order-key";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { sourceOrderObservation } from "~/server/db/schema";
 
-/** The member's order observation a receipt capture appended, by its order key. */
-export async function readReceiptOrderObservation(
-  db: Database,
-  input: {
-    ledgerPartyId: LedgerPartyId;
-    vendorId: VendorId;
-    orderLocator: string;
-  },
-) {
-  const orderKey = sourceOrderKey({
-    vendorId: input.vendorId,
-    orderId: null,
-    orderLocator: input.orderLocator,
-  });
+/** The order observation a receipt capture recorded. */
+export async function readRecordedOrder(db: Database, observationId: string) {
   const [row] = await getDb(db)
     .select()
     .from(sourceOrderObservation)
-    .where(
-      and(
-        eq(sourceOrderObservation.ledgerPartyId, input.ledgerPartyId),
-        eq(sourceOrderObservation.orderKey, orderKey),
-      ),
-    )
-    .limit(1);
+    .where(eq(sourceOrderObservation.id, observationId));
   return row ?? null;
 }

@@ -455,15 +455,16 @@ describe("order clips", () => {
     });
   });
 
-  it("asks the ledger when the read has no printed id", async () => {
+  it("holds an order whose page prints no number, even one a charge matches", async () => {
     const p = ports({
       extractOrder: vi.fn(async () => ({ ...extracted, orderId: null })),
       ledgerCorroborates: vi.fn(async () => true),
     });
-    expect((await run(input(), p)).stage).toBe("settled");
-    expect(p.ledgerCorroborates).toHaveBeenCalledWith(
-      expect.objectContaining({ orderId: null, total: 12.5 }),
-    );
+    expect(await run(input(), p)).toMatchObject({
+      stage: "needs_review",
+      entity: null,
+      reviewReasons: ["missing_order_number"],
+    });
   });
 
   it("does not ingest when the vendor is unknown or ambiguous", async () => {
@@ -1219,6 +1220,7 @@ describe("round 2 containment", () => {
       expect(findHold).toHaveBeenCalledWith({
         vendorIds: store.vendorIds,
         orderId: "SYN-1001",
+        orderedAt: null,
         aliases: expect.arrayContaining(aliases),
         reasons: [],
       });

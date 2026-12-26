@@ -75,6 +75,7 @@ import { jsonSnapshot } from "~/server/lib/canonical-json";
 import { captureInputFromExtraction } from "../policy/ai-receipt-extraction";
 import { claimAsExtraction } from "../policy/ai-receipt-extraction";
 import { releaseHeldReceipt } from "../repo/held-receipts";
+import { reusedNumberHolds } from "../repo/receipt-hold";
 import {
   claimNextBrowserCommand,
   enqueueBrowserCommand,
@@ -2361,6 +2362,15 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       settlementStatus: "held",
     });
     expect(await orderDecisions()).toEqual(before);
+    // A clip asks the same of an order it has not recorded yet.
+    const undoneBy = (orderedAt: string | null) =>
+      reusedNumberHolds(ctx.db, home.party.id, [home.vendor.id], {
+        orderId: ORDER,
+        orderedAt,
+      });
+    expect(await undoneBy("2026-10-03")).toHaveLength(1);
+    expect(await undoneBy("2026-02-10")).toEqual([]);
+    expect(await undoneBy(null)).toEqual([]);
     // Release those copies, so only the undo's own hold is left.
     for (const { id } of await q()
       .select({ id: sourceOrderObservation.id })
