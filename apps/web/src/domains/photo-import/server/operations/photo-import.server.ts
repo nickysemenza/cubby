@@ -23,6 +23,7 @@ import {
 } from "~/domains/photo-import/server/repo/photo-product-candidates";
 import {
   admitPhotoRunBatch,
+  advancePhotoRunQuietly,
   startPhotoGroupingForActor,
   excludeFailedPhotoRunImages,
   readPhotoRunSnapshot,
@@ -528,8 +529,8 @@ export const photoImportHandlers = implementOperationDomain(
     // A run-bound coordinator's envelope carries its signed dispatch
     // generation (`tool-registration` drops any unsigned value); any other
     // MCP caller is an external Claude/Codex session.
-    proposeGroups: (context, input) =>
-      proposePhotoGroups(
+    proposeGroups: async (context, input) => {
+      const proposed = await proposePhotoGroups(
         context.db,
         buildCrudServices,
         input,
@@ -540,7 +541,15 @@ export const photoImportHandlers = implementOperationDomain(
             : "member",
         input._runExecution?.generation,
         context.actorContext,
-      ),
+      );
+      // A handoff moves the Run's lifecycle, so its Live Activity follows.
+      if (input.takeOverPausedRun)
+        await advancePhotoRunQuietly(
+          context.db,
+          await resolveOrThrow(context.db, "run", input.runId),
+        );
+      return proposed;
+    },
     commitGroup: (context, input) =>
       commitPhotoGroup(
         context.db,

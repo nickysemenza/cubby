@@ -54,12 +54,15 @@ import {
   run as runTable,
   runPushRegistration,
 } from "~/server/db/schema";
-import { buildCrudServices } from "~/server/http/request-context";
+import { buildCrudServices, requireActor } from "~/server/http/request-context";
+import { createMcpServer } from "~/server/mcp/server";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
+import { callMcpTool } from "~/server/testing/mcp-test-utils";
 import {
   createImageFixture,
   insertEntityFixtures,
 } from "~/server/testing/repo.fixtures";
+import { createTestRequestContext } from "~/server/testing/request-context";
 
 import {
   admitPhotoRunBatch,
@@ -122,6 +125,9 @@ import {
 // 23. A late response for an old app identity or APNs environment ends or
 //     overwrites a corrected same-token registration.
 // 24. A previous batch's late APNs refusal ends a new batch's subscription.
+// 25. A paused Run is taken over without the explicit flag, by a Pi, or while
+//     photos are still uploading or undescribed; a refused takeover unpauses
+//     it; or the old coordinator writes, or a new one starts, afterwards.
 
 describe("photo run lifecycle", () => {
   const ctx = withTestDb();
@@ -813,6 +819,211 @@ describe("photo run lifecycle", () => {
     expect(
       preserved.map((group) => [group.groupKey, group.origin]),
     ).toContainEqual(["late", "member"]);
+  });
+
+  describe("paused Run handoff", () => {
+    const client = "synthetic-client";
+    const session = buildActorContext(ctx.actor.userId, "mcp", {
+      oauthClientId: client,
+      agentId: `member-session:${client}`,
+    });
+    const group = (groupKey: string, id: string) => ({
+      groupKey,
+      images: [
+        { id: parseShortcodeFor("image", id), purpose: "item" as const },
+      ],
+      product: {
+        kind: "create" as const,
+        create: { name: `Synthetic Handoff ${groupKey}` },
+      },
+    });
+    /** The published MCP tool, as a direct Claude/Codex session calls it. */
+    const propose = (
+      runId: string,
+      groups: ReturnType<typeof group>[],
+      extra: Record<string, unknown> = {},
+      actorContext = session,
+    ) =>
+      callMcpTool(
+        createMcpServer(),
+        "run",
+        {
+          action: "propose_groups",
+          input: { runId, groups, resultDetail: "compact", ...extra },
+          _runExecution: { run: runId, operationId: crypto.randomUUID() },
+        },
+        {
+          ...requireActor(
+            createTestRequestContext(ctx.db, {
+              auth: { userId: actorContext.userId },
+            }),
+          ),
+          actorContext,
+        },
+      );
+    const pause = (runPublicId: string) =>
+      controlRun(ctx.db, ctx.actor, { runPublicId, action: "pause" });
+    const takeOver = { takeOverPausedRun: true };
+
+    it("publishes chunks from a direct session and fences the old coordinator", async () => {
+      const { run, batch, codes } = await seedRun({
+        processor: "cubby",
+        images: 4,
+        generation: true,
+      });
+      const generation = run.dispatchEventId!;
+      const defaults = { stockIntent: "evidence" as const, locationId: null };
+      await getDb(ctx.db)
+        .update(runTable)
+        .set({ input: { ...storedPhotoRunInput.parse(run.input)!, defaults } })
+        .where(eq(runTable.id, run.id));
+      await proposePhotoGroups(
+        ctx.db,
+        buildCrudServices,
+        { runId: run.shortcode, groups: [group("pi-saved", codes[0]!)] },
+        "coordinator",
+        generation,
+      );
+      await pause(run.shortcode);
+
+      // Pause still refuses an ordinary external write.
+      const plain = await propose(run.shortcode, [group("one", codes[1]!)]);
+      expect(plain.isError).toBe(true);
+      expect((await readRun(run.id)).status).toBe("paused");
+
+      const first = await propose(
+        run.shortcode,
+        [group("one", codes[1]!)],
+        takeOver,
+      );
+      expect(first).not.toMatchObject({ isError: true });
+      const handed = await readRun(run.id);
+      expect(handed).toMatchObject({
+        status: "needs_review",
+        dispatchEventId: null,
+        failureCode: null,
+        ledgerPartyId: run.ledgerPartyId,
+        actorUserId: run.actorUserId,
+      });
+      expect(storedPhotoRunInput.parse(handed.input)).toMatchObject({
+        processor: "external",
+        defaults,
+        batches: [batch],
+      });
+
+      // A replay with the flag and a later chunk without it both land.
+      for (const extra of [takeOver, {}]) {
+        const next = await propose(
+          run.shortcode,
+          [group("one", codes[1]!), group("two", codes[2]!)],
+          extra,
+        );
+        expect(next).not.toMatchObject({ isError: true });
+      }
+      for (const stale of [generation, undefined])
+        await expect(
+          proposePhotoGroups(
+            ctx.db,
+            buildCrudServices,
+            { runId: run.shortcode, groups: [group("late", codes[3]!)] },
+            "coordinator",
+            stale,
+          ),
+        ).rejects.toThrow(/generation is no longer active/);
+
+      // Nothing restarts Pi, and nothing was approved or dropped.
+      await advancePhotoRun(ctx.db, run.shortcode);
+      await advanceWaitingPhotoRuns(ctx.db);
+      await expect(
+        controlRun(ctx.db, ctx.actor, {
+          runPublicId: run.shortcode,
+          action: "resume",
+        }),
+      ).rejects.toThrow(/fenced in needs_review/);
+      const list = await listPhotoGroupProposals(ctx.db, run.shortcode);
+      expect(
+        new Set(
+          list.proposals.map((row) => [row.groupKey, row.origin, row.state]),
+        ),
+      ).toEqual(
+        new Set([
+          ["one", "external_agent", "proposed"],
+          ["pi-saved", "coordinator", "proposed"],
+          ["two", "external_agent", "proposed"],
+        ]),
+      );
+      expect(list.unassignedImageIds).toEqual([codes[3]]);
+
+      // Later photos reopen the Run without dispatching Pi or losing groups.
+      await admitPhotoRunBatch(ctx.db, {
+        runId: run.shortcode,
+        clientBatchId: crypto.randomUUID(),
+        imageCount: 1,
+      });
+      expect(await readRun(run.id)).toMatchObject({
+        status: "running",
+        dispatchEventId: null,
+      });
+      expect(
+        (await listPhotoGroupProposals(ctx.db, run.shortcode)).proposals,
+      ).toHaveLength(3);
+    });
+
+    it("leaves the Run paused when the takeover or its groups are refused", async () => {
+      const ready = await seedRun({ processor: "cubby", generation: true });
+      const open = await seedRun({
+        processor: "cubby",
+        open: true,
+        generation: true,
+      });
+      const undescribed = await seedRun({
+        processor: "cubby",
+        describe: "pending",
+        generation: true,
+      });
+      const refusals = [
+        [open, /upload is not sealed/, session],
+        [undescribed, /2 pending photos have no description/, session],
+        [
+          ready,
+          /own Claude\/Codex session/,
+          buildActorContext(ctx.actor.userId, "mcp", {
+            agentId: "member-pi:synthetic",
+          }),
+        ],
+      ] as const;
+      const running = await propose(
+        ready.run.shortcode,
+        [group("one", ready.codes[0]!)],
+        takeOver,
+      );
+      expect(JSON.stringify(running.content)).toMatch(/running, not paused/);
+      for (const { run } of [ready, open, undescribed])
+        await pause(run.shortcode);
+      for (const [seeded, reason, actorContext] of refusals) {
+        const result = await propose(
+          seeded.run.shortcode,
+          [group("one", seeded.codes[0]!)],
+          takeOver,
+          actorContext,
+        );
+        expect(result.isError).toBe(true);
+        expect(JSON.stringify(result.content)).toMatch(reason);
+      }
+      // The handoff and its first chunk are one write.
+      const foreign = await propose(
+        ready.run.shortcode,
+        [group("one", open.codes[0]!)],
+        takeOver,
+      );
+      expect(foreign.isError).toBe(true);
+      for (const { run } of [ready, open, undescribed]) {
+        const row = await readRun(run.id);
+        expect(row.status).toBe("paused");
+        expect(row.dispatchEventId).toBe(run.dispatchEventId);
+        expect(storedPhotoRunInput.parse(row.input)?.processor).toBe("cubby");
+      }
+    });
   });
 
   it("never dispatches Pi for an external Run", async () => {

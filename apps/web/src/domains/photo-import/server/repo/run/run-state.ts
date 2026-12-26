@@ -1,14 +1,18 @@
 import { type RunId } from "@cubby/schemas/identifiers";
 import { imageProcessingJobState } from "@cubby/schemas/image-processing";
 import { runPurpose } from "@cubby/schemas/purchase-import";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 
 import { assertRunCapability } from "~/domains/run/server/repo/purpose-policy";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
-import { run as runTable, runOperation } from "~/server/db/schema";
+import {
+  photoRunImage,
+  run as runTable,
+  runOperation,
+} from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 
 import {
@@ -53,6 +57,19 @@ export async function loadRunImages(db: Database, runId: RunId) {
   const byCode = new Map(ordered.map((entry) => [entry.shortcode, entry]));
   const byId = new Map(ordered.map((entry) => [entry.imageId, entry]));
   return { byCode, byId, ordered };
+}
+
+/** Stopping a Run for review keeps its unfinished photos reviewable. */
+export async function leavePhotoTargetsForReview(db: Database, runId: RunId) {
+  await getDb(db)
+    .update(photoRunImage)
+    .set({ state: "unresolved", outcome: null, updatedAt: new Date() })
+    .where(
+      and(
+        eq(photoRunImage.runId, runId),
+        inArray(photoRunImage.state, ["pending", "prepared", "needs_evidence"]),
+      ),
+    );
 }
 
 export type PhotoRunImageRoster = Awaited<ReturnType<typeof loadRunImages>>;
