@@ -310,32 +310,23 @@ async function runClaimedCloudImageJob(
   });
 }
 
-/**
- * Jobs one drain runs at once. A Worker invocation holds six connections and
- * its database pool takes two; the analysis renditions are also sized for four
- * overlapping photos per isolate. Two drains fill `CLOUD_IMAGE_SLOTS`.
- */
-export const CLOUD_DRAIN_LANES = 4;
+/** Jobs one drain runs at once. Two drains fill `CLOUD_IMAGE_SLOTS`. */
+export const CLOUD_DRAIN_LANES = 2;
+/** One claim in this many takes the oldest work, so optional jobs keep moving. */
+const CLOUD_OLDEST_CLAIM_EVERY = 4;
 /** Stop claiming here, so the drain ends well inside the queue's time limit. */
 const CLOUD_DRAIN_CLAIM_MS = 60_000;
-/** Past every lease the drain could hold if its Worker dies. */
+/** Past the lease of a job claimed now, in case its Worker dies. */
 const CLOUD_DRAIN_RECHECK_MS = CLOUD_IMAGE_LEASE_MS + 5_000;
 /** A job due later than this waits for the next cron. */
 const CLOUD_DRAIN_RETRY_HORIZON_MS = 10 * 60_000;
 const CLAIM_CONTENTION_TRIES = 3;
 
-/** Rechecks share minute marks, so waiting chains meet and the slot check ends the extras. */
-const recheckDelaySeconds = () => {
-  const now = Date.now();
-  const mark = Math.ceil((now + CLOUD_DRAIN_RECHECK_MS) / 60_000) * 60_000;
-  return Math.ceil((mark - now) / 1_000);
-};
-
 /**
  * Run due cloud jobs in rolling lanes, each job under its own lease, and wake
  * another drain only for work this one leaves. A wake that finds nothing due,
- * or too few free slots for a whole drain, ends without waking anything: the
- * drains holding those slots check again when they finish.
+ * or too few free slots for a whole drain, ends without waking anything: each
+ * drain holding a slot already has a recheck queued for after its last lease.
  */
 export async function dispatchDueCloudImageJobs(
   db: Database,
@@ -354,29 +345,43 @@ export async function dispatchDueCloudImageJobs(
   const claimUntil = Date.now() + (options.claimMs ?? CLOUD_DRAIN_CLAIM_MS);
   let ran = 0;
   let deferred = false;
-  let recheckSent = false;
   let progressed = false;
+  let recheckAt = 0;
+  let recheck: Promise<unknown> | undefined;
+  // A random start keeps the ratio even across drains too short to reach a
+  // fixed turn.
+  let turn = Math.floor(Math.random() * CLOUD_OLDEST_CLAIM_EVERY);
 
-  /** Once a provider answers, fill the other slots and outlive a dead Worker. */
+  /**
+   * Queue a recheck that outlasts the next lease before taking it, so a Worker
+   * that dies at any point leaves a wake behind. Rechecks share minute marks,
+   * so waiting chains meet and the slot check ends the extras.
+   */
+  const coverNextLease = async () => {
+    const now = Date.now();
+    if (now + CLOUD_DRAIN_RECHECK_MS <= recheckAt) return recheck;
+    recheckAt = Math.ceil((now + CLOUD_DRAIN_RECHECK_MS) / 60_000) * 60_000;
+    recheck = options.wake(Math.ceil((recheckAt - now) / 1_000));
+    return recheck;
+  };
+
+  /** Once a provider answers, fill the other slots. */
   const onFirstCompletion = async () => {
     if (progressed) return;
     progressed = true;
-    const backlog = await readCloudImageBacklog(db);
-    if (backlog.due === 0) return;
-    await options.wake(recheckDelaySeconds());
-    recheckSent = true;
-    if (roomForDrain(backlog)) await options.wake(0);
+    if (roomForDrain(await readCloudImageBacklog(db))) await options.wake(0);
   };
 
-  const lane = async (index: number) => {
+  const lane = async () => {
     let misses = 0;
     let deferrals = 0;
     while (Date.now() < claimUntil) {
+      await coverNextLease();
       const claimed = await claimImageProcessingJob(db, {
         kinds: CLOUD_IMAGE_KINDS,
         leaseMs: CLOUD_IMAGE_LEASE_MS,
-        // One lane in four keeps optional work moving behind a large Run.
-        cloudOrder: index === 0 ? "oldest" : "run_first",
+        cloudOrder:
+          turn++ % CLOUD_OLDEST_CLAIM_EVERY === 0 ? "oldest" : "run_first",
       });
       if (!claimed) {
         // Another claim's row lock, or a spent job it just settled, can hide
@@ -417,7 +422,7 @@ export async function dispatchDueCloudImageJobs(
     }
   };
   const lanes = await Promise.allSettled(
-    Array.from({ length: CLOUD_DRAIN_LANES }, (_, index) => lane(index)),
+    Array.from({ length: CLOUD_DRAIN_LANES }, lane),
   );
   const broken = lanes.find((result) => result.status === "rejected");
   if (broken) {
@@ -430,9 +435,8 @@ export async function dispatchDueCloudImageJobs(
 
   const backlog = await readCloudImageBacklog(db);
   if (backlog.due > 0) {
-    if (deferred) {
-      if (!recheckSent) await options.wake(recheckDelaySeconds());
-    } else if (roomForDrain(backlog)) await options.wake(0);
+    // After a deferral, the queued recheck is the back-off.
+    if (!deferred && roomForDrain(backlog)) await options.wake(0);
   } else if (backlog.nextDueAt) {
     const waitMs = backlog.nextDueAt.getTime() - Date.now();
     if (waitMs <= CLOUD_DRAIN_RETRY_HORIZON_MS)

@@ -855,8 +855,11 @@ export async function assertImageLeaseHeld(
 
 /** Concurrent subject-lift leases across every device. */
 const SUBJECT_LIFT_SLOTS = 4;
-/** Concurrent cloud image leases. */
-export const CLOUD_IMAGE_SLOTS = 8;
+/**
+ * Concurrent cloud image leases. Drains can share one isolate's 128 MB, and
+ * each job holds several encoded copies of its photo while a provider answers.
+ */
+export const CLOUD_IMAGE_SLOTS = 4;
 
 /** Live leases among pending jobs matching `where`, read at wall time. */
 const liveImageLeases = (where: ReturnType<typeof sql>) =>
