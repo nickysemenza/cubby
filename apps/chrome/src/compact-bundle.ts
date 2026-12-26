@@ -998,16 +998,13 @@ export function compactPageBundle(
       };
       const rawMap = byKey(rawUrl);
       const cleanMap = byKey(cleanUrl);
-      if (rawMap.size !== cleanMap.size) return true;
-      for (const [key, rawValues] of rawMap) {
-        const cleanValues = cleanMap.get(key);
-        if (!cleanValues || cleanValues.length !== rawValues.length)
-          return true;
-        for (let i = 0; i < rawValues.length; i++) {
-          if (rawValues[i] !== cleanValues[i]) return true;
-        }
-      }
-      return false;
+      return (
+        rawMap.size !== cleanMap.size ||
+        [...rawMap].some(
+          ([key, values]) =>
+            JSON.stringify(values) !== JSON.stringify(cleanMap.get(key)),
+        )
+      );
     } catch {
       return false;
     }
@@ -1090,6 +1087,24 @@ export function compactPageBundle(
   const normalizedDetails = new WeakMap<HTMLAnchorElement, string>();
   const detailHref = (anchor: HTMLAnchorElement) =>
     normalizedDetails.get(anchor) ?? anchor.href;
+  // The store itself shows this number, in a row with no other such link.
+  const printedInRow = (anchor: HTMLAnchorElement, url: URL, id: string) => {
+    const here = anchor.origin + anchor.search === location.origin;
+    if (!here || !/^\d+(?:-\d+)*$/u.test(id)) return false;
+    const list = url.href.slice(0, url.href.lastIndexOf(id));
+    let row: Element | null = anchor;
+    while (row && !row.matches("main,[role=main],body")) {
+      for (const { href } of row.querySelectorAll<HTMLAnchorElement>(
+        "a[href]:not(svg a)",
+      )) {
+        const other = href.startsWith(list) && href.slice(list.length);
+        if (other && other.split(/[/?#]/u)[0] !== id) return false;
+      }
+      if (printedTokens(visibleRowText(row))?.includes(id)) return true;
+      row = row.matches("article,tr,[role=row]") ? null : row.parentElement;
+    }
+    return false;
+  };
   // A store can pair a printed order number with an opaque detail key.
   const linkPath = (url: URL, anchor: HTMLAnchorElement) => {
     const detailKey =
@@ -1113,7 +1128,10 @@ export function compactPageBundle(
           !/^[a-z]{1,18}(?:-[a-z]{1,18}){2,10}$/u.test(
             name.replace(/^\d{1,3}-|-\d{1,3}(?=-|$)/u, ""),
           ) &&
-          !(segment === detailKey && i === segments.length - 1))
+          !(
+            i === segments.length - 1 &&
+            (segment === detailKey || printedInRow(anchor, url, segment))
+          ))
       )
         return null;
       if (!/^[\p{L}-]*$/u.test(name)) index = false;
@@ -2020,17 +2038,10 @@ export function compactPageBundle(
     try {
       const rawUrl = new URL(rawHref, location.href);
       const cleanUrl = new URL(cleanHref);
-      const cleanByKey = new Map<string, string[]>();
-      for (const [key, value] of cleanUrl.searchParams.entries()) {
-        const list = cleanByKey.get(key) ?? [];
-        list.push(value);
-        cleanByKey.set(key, list);
-      }
       const dropped: [string, string][] = [];
       for (const [key, value] of rawUrl.searchParams.entries()) {
         if (TRACKING_PARAM.test(key)) continue;
-        const keptValues = cleanByKey.get(key);
-        if (keptValues?.includes(value)) continue;
+        if (cleanUrl.searchParams.getAll(key).includes(value)) continue;
         const normalizedKey = key.toLowerCase().replace(/[_-]/gu, "");
         if (IDENTITY_OR_VARIANT_PARAM.test(normalizedKey)) return null;
         dropped.push([key.toLowerCase(), value]);
@@ -3085,23 +3096,18 @@ export function compactPageBundle(
       safeUrl(url.href) !== url.href
     )
       return true;
-    if (
+    return (
       !navigationVisible(anchor) ||
       inactiveLink(anchor) ||
-      anchor.closest("[onclick]")
-    )
-      return true;
-    return false;
+      !!anchor.closest("[onclick]")
+    );
   };
 
   const orderLinkCandidate = (anchor: HTMLAnchorElement, here: string) => {
     if (!visible(anchor)) return null;
-    let url: URL;
-    try {
-      url = new URL(anchor.getAttribute("href") ?? "", location.href);
-    } catch {
-      return null;
-    }
+    const href = anchor.getAttribute("href") ?? "";
+    if (!URL.canParse(href, location.href)) return null;
+    const url = new URL(href, location.href);
     if (outsideHistory(url)) return null;
     url.hash = "";
     const sibling = url.origin !== location.origin;
@@ -3383,12 +3389,7 @@ export function compactPageBundle(
       for (const link of node.querySelectorAll<HTMLAnchorElement>("a[href]")) {
         const href = safeUrl(link.href, false);
         if (!href) continue;
-        let targetPath: string;
-        try {
-          targetPath = new URL(href).pathname.toLowerCase();
-        } catch {
-          continue;
-        }
+        const targetPath = new URL(href).pathname.toLowerCase();
         if (!PRODUCT_ITEM_PATH.test(targetPath)) continue;
         if (targetPath === path) return false;
         hasForeign = true;
