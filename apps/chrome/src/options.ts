@@ -16,13 +16,13 @@ import type {
   SearchResponse,
   Stage,
 } from "./api.ts";
-import { clipSummary, cubby, isHttpsUrl } from "./api.ts";
+import { clipSummary, cubby, isHttpsUrl, isPendingOrderClip } from "./api.ts";
 import {
   ALLOW_LOCAL_ORIGINS,
   BROWSER_TARGET,
   CAPTURE_ORIGINS,
 } from "./capture-origins.ts";
-import type { ClipResult, ClipTargets } from "./clip.ts";
+import { clipRunScope, type ClipResult, type ClipTargets } from "./clip.ts";
 import {
   carrierEligibility,
   isDenied,
@@ -149,6 +149,7 @@ type PageInfo = {
   grantId: string | null;
   denied: boolean;
   detected: Detected | null;
+  clipScope?: string | null;
   context: PageContext | null;
   contextState: ContextState;
   /** The slower look for the same thing under another name; true once done. */
@@ -221,6 +222,12 @@ async function resolveLoadPageTab(pinnedTab?: {
     return null;
   }
   return tab;
+}
+
+function detectedClipScope(grantId: string | null, detected: Detected) {
+  return grantId && detected.kind !== "order_list"
+    ? clipRunScope(grantId, detected.pageUrl, detected.orderId)
+    : Promise.resolve(null);
 }
 
 /** Reads the current page, with explicit revision-guarded context states. */
@@ -305,6 +312,8 @@ async function loadPage(
     await render();
     return;
   }
+  info.clipScope = await detectedClipScope(grantId, detected);
+  if (rev !== pageRevision) return;
   info.contextState = "loading";
   await render();
   beginStep("lookup");
@@ -687,8 +696,14 @@ const isRunning = (run: ActiveRun | undefined): run is ActiveRun =>
 function pageRun(session: SessionState): ActiveRun | undefined {
   const { purchase, product, vendorAccount } = page?.context ?? {};
   const record = purchase ?? product ?? (isOrderList() ? vendorAccount : null);
+  const targetShortcode = record?.shortcode;
+  const clipScope = isOrderList() ? null : (page?.clipScope ?? null);
+  if (!targetShortcode && !clipScope) return undefined;
   return session.activeRuns.find(
-    (run) => run.targetShortcode === record?.shortcode,
+    (run) =>
+      (targetShortcode !== undefined &&
+        run.targetShortcode === targetShortcode) ||
+      (clipScope !== null && run.clipScope === clipScope),
   );
 }
 const isSettled = ({ contextState }: PageInfo) =>
@@ -752,7 +767,7 @@ function answerFor(
     return {
       title: question.ask.prompt,
       detail: run.targetLabel,
-      link: answer.link ?? null,
+      link: answer.link ?? runLink("Open the Run"),
     };
   if (isRunning(run)) {
     const saved = status?.savedOrders;
@@ -768,7 +783,7 @@ function answerFor(
       actions: canOpenSidePanel()
         ? [{ id: "watch", label: "Watch in side panel", go: openSidePanel }]
         : [],
-      link: answer.link ?? null,
+      link: answer.link ?? runLink("Open the Run"),
     };
   }
   const summary = status?.summary ?? "";
@@ -1422,6 +1437,10 @@ function savePage(
       };
     if (!res.ok) return { text: res.message, problem: true };
     const { response, cover } = res;
+    if (isPendingOrderClip(response)) {
+      void pollRuns();
+      return { text: "" };
+    }
     const saved = {
       text: `${clipSummary(response)}${checked === false ? " Similar items weren’t checked." : ""}`,
       problem:

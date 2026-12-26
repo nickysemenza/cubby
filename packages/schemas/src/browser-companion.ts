@@ -507,6 +507,12 @@ export const browserClipOut = z.object({
   deduped: z.boolean(),
   /** Set for an order clip that enriched an existing Purchase. */
   enrichment: browserEnrichmentOutcome.nullable(),
+  /**
+   * Set for an order clip (`stage: "captured"`) whose evidence Cubby accepted
+   * for Pi to process asynchronously; `entity` is nullable with no promise of
+   * a saved Purchase yet.
+   */
+  runShortcode: runShortcode.optional(),
 });
 export type BrowserClipOut = z.infer<typeof browserClipOut>;
 

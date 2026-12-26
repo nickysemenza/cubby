@@ -324,12 +324,13 @@ export async function startMockCubby(): Promise<MockCubby> {
     ).size;
     const evidenceLinks = input.evidenceDoc?.links ?? [];
     const evidenceImages = input.evidenceDoc?.images ?? [];
+    const override = state.clipAnswers.shift();
     const deduped =
       order &&
       input.trigger === "passive" &&
       input.receiptFingerprint !== undefined &&
       state.fingerprints.has(input.receiptFingerprint);
-    if (input.receiptFingerprint)
+    if (input.receiptFingerprint && !override?.runShortcode)
       state.fingerprints.add(input.receiptFingerprint);
     const shortcode =
       kind === "purchase"
@@ -338,7 +339,7 @@ export async function startMockCubby(): Promise<MockCubby> {
         : kind
           ? `${ENTITY_PREFIX[kind]}-SYN22`
           : null;
-    if (order && input.orderId && !deduped)
+    if (order && input.orderId && !deduped && !override?.runShortcode)
       state.orders.set(orderKey(input.orderId), {
         status: "complete",
         purchaseShortcode: shortcode!,
@@ -372,7 +373,7 @@ export async function startMockCubby(): Promise<MockCubby> {
                 queuedEnrichmentCount: 0,
               }
             : null,
-        ...state.clipAnswers.shift(),
+        ...override,
       },
       send,
     );

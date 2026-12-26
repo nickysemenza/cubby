@@ -18,6 +18,7 @@ import {
   bareUrl,
   cubby,
   isHttpsUrl,
+  isPendingOrderClip,
   type ClipDestination,
   type ClipIntent,
   type InvestigateRequest,
@@ -372,6 +373,52 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   })().catch(() => {});
 });
 
+async function applyClipTabBadge(
+  tabId: number,
+  outcome: ClipResult,
+  alreadyKnown = false,
+) {
+  if (!outcome.ok) {
+    await applyTabBadge(tabId, "problem");
+  } else if (isPendingOrderClip(outcome.response)) {
+    if (!alreadyKnown)
+      await applyTabBadge(tabId, "clear", "Cubby is working on this order");
+  } else {
+    await applyTabBadge(tabId, "known");
+  }
+}
+
+async function passiveRunBlocksRetry(
+  connection: Connection,
+  grantId: string,
+  fingerprint: string,
+): Promise<boolean> {
+  const existingRun = (await readSession()).activeRuns.find(
+    (run) => !run.terminal && run.passiveFingerprint === fingerprint,
+  );
+  if (!existingRun) return false;
+  const statusRes = await readRun(
+    connection,
+    existingRun.runShortcode,
+    grantId,
+  );
+  if (!statusRes) return true;
+  if (statusRes.ok) {
+    if (statusRes.body.status === "running") return true;
+    await finishActiveRun(
+      existingRun.runShortcode,
+      statusRes.body.status,
+      grantId,
+    );
+    return statusRes.body.status === "completed";
+  }
+  if (statusRes.status === 404) {
+    await markActiveRunTerminal(existingRun.runShortcode, grantId);
+    return false;
+  }
+  return true;
+}
+
 chrome.contextMenus?.onClicked?.addListener((info, tab) => {
   const tabId = tab?.id;
   if (tabId === undefined || tab?.incognito || isUpdateActivating()) return;
@@ -400,7 +447,7 @@ chrome.contextMenus?.onClicked?.addListener((info, tab) => {
         read,
       });
     else return;
-    await applyTabBadge(tabId, outcome.ok ? "known" : "problem");
+    await applyClipTabBadge(tabId, outcome);
   }).catch(() => {});
 });
 
@@ -664,6 +711,8 @@ async function onPageSettled(
   if (!fingerprint || !(await claimFingerprint(fingerprint))) return null;
   const orderId = inspection.orderId;
   try {
+    if (await passiveRunBlocksRetry(connection, binding.grantId, fingerprint))
+      return null;
     const now = await chrome.tabs.get(tabId).catch(() => null);
     if (now?.url !== url) return null;
     const result = await clipBundle(connection, tabId, bundle, {
@@ -676,8 +725,9 @@ async function onPageSettled(
       expectedOrderId: orderId,
       stillValid: () => passiveStillValid(binding, tabId, url, orderId),
     });
-    if (result.ok) await recordFingerprint(fingerprint, binding.grantId);
-    await applyTabBadge(tabId, result.ok ? "known" : "problem");
+    if (result.ok && !isPendingOrderClip(result.response))
+      await recordFingerprint(fingerprint, binding.grantId);
+    await applyClipTabBadge(tabId, result, isKnown);
   } finally {
     passiveInFlight.delete(fingerprint);
   }
@@ -1344,6 +1394,21 @@ async function startPopupInvestigate(
   return res;
 }
 
+async function finishActiveRun(
+  runShortcode: string,
+  status: Exclude<RunStatusResponse["status"], "running">,
+  expectedGrantId: string,
+) {
+  const run = (await readSession()).activeRuns.find(
+    (entry) => entry.runShortcode === runShortcode,
+  );
+  if (status === "completed" && run?.passiveFingerprint) {
+    await recordFingerprint(run.passiveFingerprint, expectedGrantId);
+  }
+  await releaseFinishedRun(runShortcode, expectedGrantId);
+  await markActiveRunTerminal(runShortcode, expectedGrantId);
+}
+
 async function readPopupRunStatus(
   runShortcode: string,
   expectedGrantId: string,
@@ -1357,8 +1422,7 @@ async function readPopupRunStatus(
   if (res.body.status === "running" && !paused) {
     wakeAgentCommandsBurst(30_000);
   } else if (res.body.status !== "running") {
-    await releaseFinishedRun(runShortcode, expectedGrantId);
-    await markActiveRunTerminal(runShortcode, expectedGrantId);
+    await finishActiveRun(runShortcode, res.body.status, expectedGrantId);
   }
   return res.body;
 }

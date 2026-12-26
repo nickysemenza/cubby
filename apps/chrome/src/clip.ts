@@ -13,6 +13,7 @@
  */
 import type { WorkerStep } from "./messages.ts";
 import { isErrorPageTitle } from "@cubby/schemas/values/browser-capture";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { bundleLimits, RECIPE_HTML_LIMIT } from "./bundle-limits.ts";
 import {
   bareUrl,
@@ -20,6 +21,7 @@ import {
   enrichmentSummary,
   cubby,
   isHttpsUrl,
+  isPendingOrderClip,
   type ClipDestination,
   type ClipIntent,
   type ClipPayload,
@@ -56,6 +58,7 @@ import {
   appendActivity,
   readState,
   sameConnection,
+  upsertActiveRun,
   type ActivityRecord,
   type Connection,
 } from "./state.ts";
@@ -204,6 +207,20 @@ const isOrderClip = (
 /** A host without a leading `www.`, so `www.shop.example` is `shop.example`. */
 export const bareHost = (host: string | null | undefined) =>
   host?.toLowerCase().replace(/^www\./u, "") ?? null;
+
+/** Hashes an order clip's page identity so session storage keeps no URLs or order numbers. */
+export function clipRunScope(
+  grantId: string,
+  pageUrl: string,
+  orderId?: string | null,
+): Promise<string> {
+  const host = bareHost(hostOf(pageUrl)) ?? "";
+  const key = orderId ? orderKey(orderId) : null;
+  const parts = key
+    ? [grantId, "order", host, key]
+    : [grantId, "page", bareUrl(pageUrl) ?? pageUrl];
+  return sha256Hex(JSON.stringify(parts));
+}
 
 /**
  * The order part of a clip: the ranked order number, its opaque locator, the
@@ -558,11 +575,39 @@ async function sendClip(
     if (status >= 500) throw new Error("Cubby failed");
     if (!ok)
       return failure("refused", body.message ?? "Cubby refused this clip.");
-    await appendActivity(
-      connection,
-      activityFor(payload, body),
-      expectedGrantId,
-    );
+    if (isPendingOrderClip(body)) {
+      const targetShortcode =
+        body.entity?.kind === "purchase"
+          ? body.entity.shortcode
+          : payload.targetPurchaseId;
+      const clipScope = await clipRunScope(
+        expectedGrantId,
+        payload.pageUrl,
+        payload.orderId,
+      );
+      await upsertActiveRun(
+        {
+          runShortcode: body.runShortcode,
+          runUrl: `/runs/${body.runShortcode}`,
+          targetLabel: body.entity?.title || payload.title,
+          ...(targetShortcode
+            ? { targetKind: "purchase" as const, targetShortcode }
+            : {}),
+          clipScope,
+          ...(payload.receiptFingerprint
+            ? { passiveFingerprint: payload.receiptFingerprint }
+            : {}),
+          startedAt: Date.now(),
+        },
+        expectedGrantId,
+      );
+    } else {
+      await appendActivity(
+        connection,
+        activityFor(payload, body),
+        expectedGrantId,
+      );
+    }
     const { destination, pageUrl, title, coverUrls } = payload;
     const cover = coverUrls && { destination, pageUrl, title, coverUrls };
     return { ok: true, response: body, inspection, cover };

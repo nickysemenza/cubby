@@ -1,6 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import type { BrowserRunStatusOut } from "@cubby/schemas/browser-companion";
 import {
   knownIndexHash,
   normalizeKnownUrl,
@@ -874,4 +875,101 @@ test("the sole toolbar popup can reload itself without ignoring another view", (
   expect(hasBlockingUpdateView([panel], { documentId: "panel" })).toBe(false);
   expect(hasBlockingUpdateView([popup, panel], { url })).toBe(true);
   expect(hasBlockingUpdateView([popup, popup], { url })).toBe(true);
+});
+
+test("passive pending Pi order clip is not marked known or saved, deduplicates while running or completed, and retries after failure or cancellation", async () => {
+  test.setTimeout(90_000);
+  const harness = await launch("consented");
+  try {
+    const options = await connect(harness);
+    await options.close();
+
+    const makeRun = (
+      code: string,
+      status: BrowserRunStatusOut["status"] = "running",
+    ): BrowserRunStatusOut => {
+      const runShortcode = code as BrowserRunStatusOut["runShortcode"];
+      const entry: BrowserRunStatusOut = {
+        runShortcode,
+        status,
+        stage: status === "running" ? "Reading order evidence" : status,
+        summary: null,
+        steps: [],
+        pendingIntervention: null,
+        runUrl: `/runs/${runShortcode}`,
+      };
+      harness.mock.runStatuses.set(runShortcode, entry);
+      harness.mock.clipAnswers.push({
+        stage: "captured",
+        entity: null,
+        runShortcode,
+        preview: { summary: "Evidence accepted for Pi." },
+      });
+      return entry;
+    };
+
+    const run1 = makeRun("RUN-SYN6A");
+    const page = await visit(harness, ORDER_URL);
+    await expect.poll(() => passiveClips(harness).length).toBe(1);
+
+    // Passive acknowledgement never marks the tab known or writes a saved activity row.
+    expect(await badgeText(harness, page)).toBe("");
+    expect(await storedActivity(harness)).toHaveLength(0);
+    const sessionAfterEnqueue = await harness.worker.evaluate(() =>
+      chrome.storage.session.get(["passiveSent", "activeRuns"]),
+    );
+    expect(sessionAfterEnqueue["passiveSent"] ?? {}).toEqual({});
+    expect(sessionAfterEnqueue["activeRuns"]).toEqual([
+      expect.objectContaining({ runShortcode: "RUN-SYN6A" }),
+    ]);
+
+    // No background polling while idle.
+    await quiet();
+    expect(harness.mock.callsTo("runs/RUN-SYN6A")).toHaveLength(0);
+
+    // Revisit while still running: single pre-read check suppresses duplicate clip.
+    await page.reload();
+    await quiet();
+    expect(passiveClips(harness)).toHaveLength(1);
+    expect(harness.mock.callsTo("runs/RUN-SYN6A")).toHaveLength(1);
+    expect(await badgeText(harness, page)).toBe("");
+
+    // After failure, revisiting retries passively.
+    run1.status = "failed";
+    run1.stage = "failed";
+    const run2 = makeRun("RUN-SYN6B");
+    await page.reload();
+    await expect.poll(() => passiveClips(harness).length).toBe(2);
+    expect(await badgeText(harness, page)).toBe("");
+    expect(await storedActivity(harness)).toHaveLength(0);
+
+    // After cancellation, revisiting retries passively again.
+    run2.status = "cancelled";
+    run2.stage = "cancelled";
+    const run3 = makeRun("RUN-SYN6C");
+    await page.reload();
+    await expect.poll(() => passiveClips(harness).length).toBe(3);
+
+    // After completion, revisiting records terminal dedup and sends no more clips or status reads.
+    run3.status = "completed";
+    run3.stage = "completed";
+    await page.reload();
+    await quiet();
+    expect(passiveClips(harness)).toHaveLength(3);
+    expect(harness.mock.callsTo("runs/RUN-SYN6C")).toHaveLength(1);
+    const passiveSent = await harness.worker.evaluate(
+      async () => (await chrome.storage.session.get("passiveSent")).passiveSent,
+    );
+    expect(
+      Object.keys((passiveSent as Record<string, number>) ?? {}),
+    ).toHaveLength(1);
+
+    // Next revisit hits terminal dedup locally with zero extra run-status reads.
+    await page.reload();
+    await quiet();
+    expect(passiveClips(harness)).toHaveLength(3);
+    expect(harness.mock.callsTo("runs/RUN-SYN6C")).toHaveLength(1);
+  } finally {
+    await harness.cleanup();
+  }
 });
