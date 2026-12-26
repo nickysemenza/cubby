@@ -9,9 +9,8 @@ import {
   formatCountdown,
   useSecondClock,
 } from "~/domains/run/ui/run-health-model";
-import type { ShopStatus } from "~/domains/shop/shop.contract";
+import type { ShopConnectionStatus } from "~/domains/shop/shop.contract";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { shop } from "~/integrations/tanstack-query/generated/domains/shop.gen";
 import { formatCompactRelative, formatInstant } from "~/lib/date-format";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
@@ -31,12 +30,8 @@ export function ShopConnection() {
   const client = useQueryClient();
   const options = shop.status.queryOptions();
   const status = useQuery(options);
-  const overview = useQuery({
-    ...observability.sourcesOverview.queryOptions({}),
-    enabled: Boolean(status.data?.connected),
-  });
   const displayNow = useDisplayNow();
-  const onSuccess = (data: ShopStatus) =>
+  const onSuccess = (data: ShopConnectionStatus) =>
     client.setQueryData(options.queryKey, data);
   const start = useMutation(shop.startDevice.mutationOptions({ onSuccess }));
   const {
@@ -81,14 +76,9 @@ export function ShopConnection() {
       />
     );
 
-  const timeline = overview.data?.data?.shopTimeline ?? null;
-  const latestIncremental = timeline?.recentWindows.find(
-    (w) => w.mode === "incremental",
-  );
-  const latestBackfill = timeline?.recentWindows.find(
-    (w) => w.mode === "backfill",
-  );
-  const activeRetryAt = timeline?.activeRetryAt ?? null;
+  const syncHealth = status.data.syncHealth;
+  const latestIncremental = syncHealth?.latestIncremental ?? null;
+  const latestBackfill = syncHealth?.latestBackfill ?? null;
 
   const stripStatus: SourceSyncState =
     delay > 0
@@ -97,31 +87,24 @@ export function ShopConnection() {
           stage: "waiting",
           reason: formatCountdown(retryAtMs, now),
         }
-      : activeRetryAt
-        ? {
-            label: "Retrying",
-            stage: "waiting",
-            reason:
-              displayNow === undefined
-                ? formatInstant(activeRetryAt, "clock")
-                : formatCompactRelative(activeRetryAt, displayNow),
-          }
-        : latestIncremental || latestBackfill
-          ? { label: "Healthy", stage: "done" }
-          : { label: "Connected", stage: "ended" };
+      : latestIncremental || latestBackfill
+        ? { label: "Healthy", stage: "done" }
+        : { label: "Connected", stage: "ended" };
 
-  const facts: Fact[] = [];
-  if (latestIncremental) {
-    facts.push({
+  const facts: Fact[] = [
+    {
       label: "Last sync",
-      value:
-        displayNow === undefined
+      value: latestIncremental
+        ? displayNow === undefined
           ? formatInstant(latestIncremental.completedAt, "monthDayTime")
-          : formatCompactRelative(latestIncremental.completedAt, displayNow),
-      title: formatInstant(latestIncremental.completedAt, "timestampExact"),
+          : formatCompactRelative(latestIncremental.completedAt, displayNow)
+        : "Not yet",
+      title: latestIncremental
+        ? formatInstant(latestIncremental.completedAt, "timestampExact")
+        : undefined,
       className: "font-mono tabular-nums",
-    });
-  }
+    },
+  ];
   if (latestBackfill) {
     facts.push({
       label: "Latest backfill window",
@@ -129,12 +112,12 @@ export function ShopConnection() {
       className: "font-mono tabular-nums",
     });
   }
-  if (timeline) {
+  if (syncHealth) {
     facts.push({
       label: "Rate limits",
-      value: `${formatCount(timeline.totalUpstream429s)} 429s · ${formatCount(timeline.totalLocalDeferrals)} deferrals`,
+      value: `${formatCount(syncHealth.upstream429Count)} 429s · ${formatCount(syncHealth.localDeferralCount)} deferrals`,
       className: "font-mono tabular-nums",
-      tone: timeline.totalUpstream429s > 0 ? "warning" : undefined,
+      tone: syncHealth.upstream429Count > 0 ? "warning" : undefined,
     });
   }
 
