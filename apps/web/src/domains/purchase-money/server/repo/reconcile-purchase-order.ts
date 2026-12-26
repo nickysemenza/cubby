@@ -14980,7 +14980,7 @@ async function tryHandleReviewedOrderSource(
 
 /** The caller asked to replace this placeholder, and the Purchase already has
  * the order's number and its one posted payment. Naming the Purchase for this
- * order then says nothing its number does not. */
+ * order then says nothing its number does not. A receipt may print no payment. */
 const isOwnPlaceholder = async (
   tx: Database,
   {
@@ -14993,7 +14993,7 @@ const isOwnPlaceholder = async (
   placeholderId !== undefined &&
   orderId !== null &&
   canonicalOrderId(orderId) === canonicalOrderId(candidate.orderId) &&
-  candidate.payments.length === 1 &&
+  candidate.payments.length <= 1 &&
   paid !== undefined &&
   !others.length &&
   (await repositoryQueries(tx).$count(

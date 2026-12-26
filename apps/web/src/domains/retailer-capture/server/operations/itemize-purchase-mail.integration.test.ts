@@ -646,6 +646,25 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         expect(await evidence()).toEqual(before);
       });
 
+      it("itemizes from a receipt that prints no payment, and undoes it", async () => {
+        const [text] = pageText().split("\nPayment method");
+        const { home, target, mail } = await held(
+          { orderId: ORDER },
+          undefined,
+          undefined,
+          text,
+        );
+        const before = [await stateOf(target.id), await reviews()];
+        const order = { ...claim, payments: [] };
+        const { itemize } = await repairRun(home, target, {
+          reading: claimAsExtraction(order),
+        });
+        const receipt = applied(await itemize({ ...mail.cite, order }));
+        expect(await lines(target.id)).toMatchObject(ITEMS);
+        await undo(target.id, receipt.receiptRef);
+        expect([await stateOf(target.id), await reviews()]).toEqual(before);
+      });
+
       it("settles one without a number once a member sets it, and closes the review", async () => {
         const { home, target, mail } = await held({});
         // An earlier mail of the same order that still waits.
