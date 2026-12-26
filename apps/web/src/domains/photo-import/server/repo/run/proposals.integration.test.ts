@@ -777,6 +777,11 @@ describe("photo group proposals", () => {
         ctx.actor,
       ),
     ).rejects.toThrow("no attached photo");
+    const review = await listPhotoGroupProposals(ctx.db, run.shortcode);
+    expect(review.proposals[0]).toMatchObject({
+      inventory: null,
+      review: { stockIntent: "evidence" },
+    });
     await expectApprovalSkipsOnly(seeded);
   });
 

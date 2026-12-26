@@ -546,6 +546,11 @@ async function toViews(
         ) ?? null,
     };
     const roster = liveRoster(row, imagesById);
+    // Preview older skip-only proposals exactly as approval will apply them.
+    if (row.state === "proposed" && !row.images.length) {
+      row.inventory = null;
+      if (row.review) row.review.stockIntent = "evidence";
+    }
     const productSummary = row.productId
       ? strip(summaryById.get(row.productId))
       : null;
