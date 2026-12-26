@@ -18,7 +18,6 @@ import {
   type AccountReconciliationRequest,
   type BrowserCommandObservation,
   type BrowserInterventionDecisionInput,
-  type BrowserRepairAction,
   type BrowserRepairActionOutcome,
   type BrowserRepairApplySummary,
   type BrowserRepairProposalStatus,
@@ -36,6 +35,7 @@ import {
   parseEntityRef,
   parseShortcodeFor,
   runEntityId,
+  type ImageId,
   type ImageShortcode,
   type LedgerPartyId,
   type ProductId,
@@ -175,6 +175,7 @@ import {
   buildCrudServices,
   type CurrentParty,
 } from "~/server/http/request-context";
+import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 import { memoryCheckpoint } from "~/server/observability/isolate-activity";
 
 import { isForbiddenBrowserHost, SEED_COMMAND } from "../policy/browser-policy";
@@ -251,22 +252,22 @@ export {
   reportBrowserCommandResult,
 } from "./browser-command-lifecycle";
 
-/**
- * Deterministic recursive canonical JSON serializer so PostgreSQL `jsonb`
- * object-key reordering never makes equal values look different.
- */
-function canonicalJson(value: unknown): string {
-  if (value === null || typeof value !== "object") {
-    return JSON.stringify(value);
-  }
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => (item === undefined ? "null" : canonicalJson(item))).join(",")}]`;
-  }
-  const record = value as Record<string, unknown>;
-  const keys = Object.keys(record)
-    .filter((key) => record[key] !== undefined)
-    .sort();
-  return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(",")}}`;
+type ActiveRepairRun = NonNullable<
+  Awaited<ReturnType<typeof loadActivePurchaseRepairRun>>
+>;
+
+const refused = (message: string) =>
+  createAppError("RUN_CONTROL_REFUSED", message);
+const unsupported = (message: string) =>
+  createAppError("OPERATION_KIND_UNSUPPORTED", message);
+
+async function requireRepairRun(db: Database, runId: RunId) {
+  const loaded = await loadRepairRun(db, runId);
+  if (loaded) return loaded;
+  throw createAppError(
+    "RUN_NOT_FOUND",
+    "Purchase repair Run is not available.",
+  );
 }
 
 /** What a Run was opened on, in the columns its report is filed under. */
@@ -282,12 +283,8 @@ function reportTarget(input: PurchaseRepairRunInput) {
   return { ...none, purchaseId: parseEntityId("purchase", input.purchaseId) };
 }
 
-async function releaseUnusedRunStagedMedia(
-  db: Database,
-  runId: RunId,
-  member: CaptureMember,
-  now = new Date(),
-): Promise<void> {
+/** Every photo a page of this Run left staged. */
+async function runStagedMedia(db: Database, runId: RunId) {
   const rows = await repositoryQueries(db)
     .select({ observation: browserAgentCommand.observation })
     .from(browserAgentCommand)
@@ -297,12 +294,17 @@ async function releaseUnusedRunStagedMedia(
         eq(browserAgentCommand.status, "completed"),
       ),
     );
-  const shortcodes = new Set<string>();
-  for (const row of rows) {
-    for (const img of row.observation?.images ?? []) {
-      if (img.stagedMediaKey) shortcodes.add(img.stagedMediaKey);
-    }
-  }
+  const images = rows.flatMap((row) => row.observation?.images ?? []);
+  return new Set(images.flatMap((image) => image.stagedMediaKey ?? []));
+}
+
+async function releaseUnusedRunStagedMedia(
+  db: Database,
+  runId: RunId,
+  member: CaptureMember,
+  now = new Date(),
+): Promise<void> {
+  const shortcodes = await runStagedMedia(db, runId);
   if (shortcodes.size === 0) return;
   const imageIds = [
     ...(await resolveLiveShortcodes(db, [...shortcodes], "image")).values(),
@@ -461,8 +463,7 @@ function validateResearch(
     publicResearch &&
     (input.mode !== "investigate" || targetGrantId || input.url)
   )
-    throw createAppError(
-      "RUN_CONTROL_REFUSED",
+    throw refused(
       "Public product research requires a preview-only Run without a browser target.",
     );
   return publicResearch;
@@ -484,8 +485,7 @@ async function planAccountRepair(
       input.focusPurchaseShortcodes?.length ||
       seeded)
   )
-    throw createAppError(
-      "RUN_CONTROL_REFUSED",
+    throw refused(
       "Start a dated reconciliation from the account without a page or order selection.",
     );
   const [accountRow] = await q
@@ -757,10 +757,7 @@ export async function startPurchaseRepairRun(
       : await repairProductSources(db, party.id, productRow.id);
     const initialParsed =
       parseVerifiedBrowserUrl(input.url) ??
-      extRows
-        .map((r) => parseVerifiedBrowserUrl(r.url))
-        .find((u): u is URL => Boolean(u)) ??
-      evRows
+      [...extRows, ...evRows]
         .map((r) => parseVerifiedBrowserUrl(r.url))
         .find((u): u is URL => Boolean(u)) ??
       null;
@@ -922,8 +919,7 @@ export async function startPurchaseRepairRun(
             { runPublicId, action: "cancel" },
           );
       else if (active.length)
-        throw createAppError(
-          "RUN_CONTROL_REFUSED",
+        throw refused(
           "Another Run is active on this account. Finish or stop it before changing the scope.",
         );
     }
@@ -1233,13 +1229,7 @@ export async function searchRepairProductCandidates(
   rawInput: z.input<typeof searchRepairProductCandidatesInput>,
 ): Promise<z.infer<typeof searchRepairProductCandidatesResult>> {
   const input = searchRepairProductCandidatesInput.parse(rawInput);
-  const loaded = await loadRepairRun(db, runId);
-  if (!loaded) {
-    throw createAppError(
-      "RUN_NOT_FOUND",
-      "Purchase repair Run is not available.",
-    );
-  }
+  const loaded = await requireRepairRun(db, runId);
   let vendorId: VendorId | null = null;
   let vendorSlug: string | null = null;
   if (
@@ -1326,9 +1316,7 @@ export async function searchRepairProductCandidates(
 async function loadProductRepairContextBranch(
   db: Database,
   input: Extract<PurchaseRepairRunInput, { targetKind: "product" }>,
-  member: NonNullable<
-    Awaited<ReturnType<typeof loadActivePurchaseRepairRun>>
-  >["member"],
+  member: ActiveRepairRun["member"],
   verifiedInitialUrl: string | null,
   hasConnectedBrowser: boolean,
 ): Promise<PurchaseRepairContextResult> {
@@ -1393,6 +1381,15 @@ async function loadProductRepairContextBranch(
   };
 }
 
+const purchaseHeader = {
+  id: purchase.id,
+  shortcode: purchase.shortcode,
+  orderId: purchase.orderId,
+  date: purchase.date,
+  statedTotal: purchase.statedTotal,
+  sourceCurrency: purchase.sourceCurrency,
+  notes: purchase.notes,
+};
 const ACCOUNT_CONTEXT_PAGE_SIZE = 25;
 type AccountSelection = z.infer<typeof repairContextSelection>;
 
@@ -1407,15 +1404,6 @@ async function loadVendorAccountContextPurchases(
 ) {
   const { afterPurchase, orderNumbers } = selection;
   const q = repositoryQueries(db);
-  const cols = {
-    id: purchase.id,
-    shortcode: purchase.shortcode,
-    orderId: purchase.orderId,
-    date: purchase.date,
-    statedTotal: purchase.statedTotal,
-    sourceCurrency: purchase.sourceCurrency,
-    notes: purchase.notes,
-  };
   const scope = and(
     orderNumbers && vendorOrderIdsSql(purchase.orderId, orderNumbers),
     purchaseWindow(reconciliation),
@@ -1501,7 +1489,7 @@ async function loadVendorAccountContextPurchases(
   const rows = await q
     .with(ranked, links, destinations, summary)
     .select({
-      ...cols,
+      ...purchaseHeader,
       urls: destinations.urls,
       total: summary.total,
       anchor: summary.anchor,
@@ -1529,9 +1517,7 @@ async function loadAccountRepairContextBranch(
   observedPages: Promise<BrowserCommandObservation[]>,
   run: { dispatchEventId: string | null; status: string },
   input: Extract<PurchaseRepairRunInput, { targetKind: "vendor_account" }>,
-  member: NonNullable<
-    Awaited<ReturnType<typeof loadActivePurchaseRepairRun>>
-  >["member"],
+  member: ActiveRepairRun["member"],
   verifiedInitialUrl: string | null,
   hasConnectedBrowser: boolean,
   selection: AccountSelection,
@@ -1754,13 +1740,7 @@ export async function loadPurchaseRepairContext(
   selection: AccountSelection = {},
   preloadGeneration?: string | null,
 ): Promise<PurchaseRepairContextResult> {
-  const loaded = await loadRepairRun(db, runId);
-  if (!loaded) {
-    throw createAppError(
-      "RUN_NOT_FOUND",
-      "Purchase repair Run is not available.",
-    );
-  }
+  const loaded = await requireRepairRun(db, runId);
   const { input, member } = loaded;
   if (
     (selection.afterPurchase ||
@@ -1768,10 +1748,7 @@ export async function loadPurchaseRepairContext(
       selection.accountRevision) &&
     input.targetKind !== "vendor_account"
   )
-    throw createAppError(
-      "RUN_CONTROL_REFUSED",
-      "Only Vendor Account investigations have purchase pages.",
-    );
+    throw refused("Only Vendor Account investigations have purchase pages.");
   const hasConnectedBrowser = await hasConnectedBrowserGrant(db, member);
   const verifiedInitialUrl =
     parseVerifiedBrowserUrl(input.initialUrl)?.toString() ?? null;
@@ -1942,15 +1919,9 @@ async function loadOrderContext(
 
   const [purchaseRow] = await q
     .select({
-      id: purchase.id,
-      shortcode: purchase.shortcode,
+      ...purchaseHeader,
       vendorId: purchase.vendorId,
       vendorAccountShortcode: vendorAccount.shortcode,
-      orderId: purchase.orderId,
-      date: purchase.date,
-      statedTotal: purchase.statedTotal,
-      sourceCurrency: purchase.sourceCurrency,
-      notes: purchase.notes,
     })
     .from(purchase)
     .leftJoin(
@@ -2100,8 +2071,7 @@ async function classifyStagedImage(
       },
     ).catch(async () => {
       await admit();
-      throw createAppError(
-        "OPERATION_KIND_UNSUPPORTED",
+      throw unsupported(
         "Cover verification unavailable. Leave this cover unresolved and continue with other evidence.",
       );
     });
@@ -2161,26 +2131,19 @@ export async function repairImageSources(
     loaded.run.status !== "running" ||
     !loaded.run.dispatchEventId
   ) {
-    throw createAppError("RUN_CONTROL_REFUSED", "Run is no longer active.");
+    throw refused("Run is no longer active.");
   }
   const generation = loaded.run.dispatchEventId;
-  if (generation !== dispatch)
-    throw createAppError("RUN_CONTROL_REFUSED", "Run generation is stale.");
+  if (generation !== dispatch) throw refused("Run generation is stale.");
   const pages = await completedRunPages(db, runId, generation);
   const stagedEvidence = await stagedImageEvidence(pages);
   for (const key of keys) {
     if (!stagedEvidence.has(key))
-      throw createAppError(
-        "OPERATION_KIND_UNSUPPORTED",
-        `Staged media ${key} was not observed in this Run.`,
-      );
+      throw unsupported(`Staged media ${key} was not observed in this Run.`);
   }
   const ids = await resolveLiveShortcodes(db, keys, "image");
   if (ids.size !== keys.length)
-    throw createAppError(
-      "OPERATION_KIND_UNSUPPORTED",
-      "Some staged media is no longer available.",
-    );
+    throw unsupported("Some staged media is no longer available.");
   const reservations = await repositoryQueries(db)
     .select({
       imageId: browserMediaReservation.imageId,
@@ -2214,10 +2177,7 @@ export async function repairImageSources(
   for (const key of keys) {
     const row = reservations.find((r) => r.imageId === ids.get(key));
     if (!row)
-      throw createAppError(
-        "OPERATION_KIND_UNSUPPORTED",
-        `Staged media ${key} has no live member reservation.`,
-      );
+      throw unsupported(`Staged media ${key} has no live member reservation.`);
     const page = pages.find((p) =>
       p.observation?.images.some((image) => image.stagedMediaKey === key),
     );
@@ -2229,10 +2189,7 @@ export async function repairImageSources(
       (!checked.has(page.id) &&
         !(await deliverableObservation(db, page, loaded)))
     )
-      throw createAppError(
-        "RUN_CONTROL_REFUSED",
-        "The photo is outside the current browser scope.",
-      );
+      throw refused("The photo is outside the current browser scope.");
     checked.add(page.id);
     sources.push({
       ...row,
@@ -2254,22 +2211,13 @@ async function fetchRepairPhoto(
     mimeType !== "image/jpeg" &&
     mimeType !== "image/webp"
   )
-    throw createAppError(
-      "OPERATION_KIND_UNSUPPORTED",
-      "This staged file is not a supported photo.",
-    );
+    throw unsupported("This staged file is not a supported photo.");
   const response = await getS3ObjectRange(row.key, row.byteLength);
   if (response.status !== 200)
-    throw createAppError(
-      "OPERATION_KIND_UNSUPPORTED",
-      "The staged photo is unavailable.",
-    );
+    throw unsupported("The staged photo is unavailable.");
   const bytes = new Uint8Array(await response.arrayBuffer());
   if (bytes.length !== row.byteLength)
-    throw createAppError(
-      "RUN_CONTROL_REFUSED",
-      "The staged photo changed during the read.",
-    );
+    throw refused("The staged photo changed during the read.");
   return {
     attachmentId: row.attachmentId,
     filename: row.attachmentId + "." + mimeType.slice(6),
@@ -2290,16 +2238,10 @@ export async function readRepairImages(
     rows.reduce((sum, row) => sum + row.byteLength, 0) >
       MAIL_ATTACHMENT_MAX_BYTES
   )
-    throw createAppError(
-      "OPERATION_KIND_UNSUPPORTED",
-      "Select fewer photos to fit the combined size limit.",
-    );
+    throw unsupported("Select fewer photos to fit the combined size limit.");
   const stagedPhotos = await Promise.all(rows.map(fetchRepairPhoto));
   if (canonicalJson(await source()) !== canonicalJson(rows))
-    throw createAppError(
-      "RUN_CONTROL_REFUSED",
-      "The staged photos changed during the read.",
-    );
+    throw refused("The staged photos changed during the read.");
   return { stagedPhotos };
 }
 
@@ -2313,17 +2255,14 @@ async function readCover(
   const source = () =>
     repairImageSources(db, runId, generation, [stagedMediaKey]);
   const [row] = await source();
-  if (!row) throw createAppError("RUN_CONTROL_REFUSED", "Missing cover.");
+  if (!row) throw refused("Missing cover.");
   if (row.byteLength <= 0 || row.byteLength > EMBEDDED_IMAGE_MAX_BYTES)
     return null;
   const photo = await fetchRepairPhoto(row);
   const recheck = async () => {
     const [current] = await source();
     if (!current || canonicalJson(current) !== canonicalJson(row))
-      throw createAppError(
-        "RUN_CONTROL_REFUSED",
-        "The staged photo changed during the read.",
-      );
+      throw refused("The staged photo changed during the read.");
   };
   await recheck();
   return {
@@ -2348,23 +2287,25 @@ export async function saveBrowserRepairProposal(
   const input = saveBrowserRepairProposalInput.parse(rawInput);
   const loaded = await loadActivePurchaseRepairRun(db, runId);
   if (!loaded || loaded.run.status !== "running") {
-    throw createAppError("RUN_CONTROL_REFUSED", "Run is no longer active.");
+    throw refused("Run is no longer active.");
   }
   if (loaded.run.dispatchEventId !== input.generation) {
-    throw createAppError("RUN_CONTROL_REFUSED", "Run generation is stale.");
+    throw refused("Run generation is stale.");
   }
 
   // A replay returns the saved report without checking its pages again.
-  const [saved] = await repositoryQueries(db)
-    .select({ status: browserRepairProposal.status })
-    .from(browserRepairProposal)
-    .where(
-      and(
-        eq(browserRepairProposal.id, input.proposalId),
-        eq(browserRepairProposal.runId, runId),
-      ),
-    )
-    .limit(1);
+  const proposalStatus = (q: Database) =>
+    repositoryQueries(q)
+      .select({ status: browserRepairProposal.status })
+      .from(browserRepairProposal)
+      .where(
+        and(
+          eq(browserRepairProposal.id, input.proposalId),
+          eq(browserRepairProposal.runId, runId),
+        ),
+      )
+      .limit(1);
+  const [saved] = await proposalStatus(db);
   if (saved) return { proposalId: input.proposalId, status: saved.status };
 
   const observations = await completedObservations(db, runId, input.generation);
@@ -2379,8 +2320,7 @@ export async function saveBrowserRepairProposal(
   const listing = repairLabel(loaded.input, observations, allowedSource);
   for (const finding of input.proposal.findings) {
     if (finding.sourceUrl && !allowedSource(finding.sourceUrl)) {
-      throw createAppError(
-        "OPERATION_KIND_UNSUPPORTED",
+      throw unsupported(
         `Finding ${finding.id} references a sourceUrl outside this Purchase's approved origins.`,
       );
     }
@@ -2436,7 +2376,9 @@ export async function saveBrowserRepairProposal(
     observations,
     allowedSource,
   );
-  const proposalHash = await sha256Hex(canonicalJson(proposal));
+  const proposalHash = await sha256Hex(
+    canonicalJson(jsonSnapshot.parse(proposal)),
+  );
 
   memoryCheckpoint(
     "proposal.checked",
@@ -2457,23 +2399,13 @@ export async function saveBrowserRepairProposal(
         and(
           eq(runTable.id, runId),
           eq(runTable.purpose, runPurpose.enum.purchase_repair),
-          isNull(runTable.deletedAt),
-          isNull(runTable.retiredAt),
+          runIsLive,
         ),
       )
       .for("no key update")
       .limit(1);
     // A concurrent replay waits for this lock, then finds the saved report.
-    const [existing] = await tx
-      .select({ status: browserRepairProposal.status })
-      .from(browserRepairProposal)
-      .where(
-        and(
-          eq(browserRepairProposal.id, input.proposalId),
-          eq(browserRepairProposal.runId, runId),
-        ),
-      )
-      .limit(1);
+    const [existing] = await proposalStatus(txDb);
     if (existing)
       return { proposalId: input.proposalId, status: existing.status };
     if (
@@ -2484,10 +2416,7 @@ export async function saveBrowserRepairProposal(
       lockedRun.ledgerPartyId !== loaded.member.ledgerPartyId ||
       !(await mayContinue(txDb, loaded))
     ) {
-      throw createAppError(
-        "RUN_CONTROL_REFUSED",
-        "Run is no longer active for this generation.",
-      );
+      throw refused("Run is no longer active for this generation.");
     }
     await authorize?.(txDb);
 
@@ -2512,6 +2441,8 @@ export async function saveBrowserRepairProposal(
     return { proposalId: input.proposalId, status: "findings_only" as const };
   });
 }
+
+const runIsLive = and(isNull(runTable.deletedAt), isNull(runTable.retiredAt));
 
 /** The repair Run, when this member started it. */
 async function ownRepairRun(
@@ -2543,7 +2474,7 @@ export async function respondBrowserIntervention(
   const input = browserInterventionDecisionInput.parse(rawInput);
   const numericTaskId = Number(taskId);
   if (!Number.isSafeInteger(numericTaskId) || numericTaskId <= 0) {
-    throw createAppError("OPERATION_KIND_UNSUPPORTED", "Invalid taskId.");
+    throw unsupported("Invalid taskId.");
   }
   const scope = await ownRepairRun(db, actor, party, runShortcodeValue);
   if (!scope) {
@@ -2553,10 +2484,7 @@ export async function respondBrowserIntervention(
     );
   }
   if (scope.public.status !== "running") {
-    throw createAppError(
-      "RUN_CONTROL_REFUSED",
-      `Run is ${scope.public.status} and cannot continue.`,
-    );
+    throw refused(`Run is ${scope.public.status} and cannot continue.`);
   }
 
   // Verify the matching pending intervention BEFORE mutating Run scope or waking Pi.
@@ -2567,26 +2495,19 @@ export async function respondBrowserIntervention(
     pending.interventionId !== input.interventionId ||
     pending.taskId !== taskId
   ) {
-    throw createAppError(
-      "RUN_CONTROL_REFUSED",
-      "No matching pending intervention is waiting on this Run.",
-    );
+    throw refused("No matching pending intervention is waiting on this Run.");
   }
 
   let validatedUrl: URL | null = null;
   if (input.url) {
     if (pending.kind !== "missing_url" || input.action !== "continue") {
-      throw createAppError(
-        "OPERATION_KIND_UNSUPPORTED",
+      throw unsupported(
         "A new URL may only be supplied when continuing a missing_url intervention.",
       );
     }
     validatedUrl = parseVerifiedBrowserUrl(input.url);
     if (!validatedUrl) {
-      throw createAppError(
-        "OPERATION_KIND_UNSUPPORTED",
-        "URL failed Cubby's verifiedPageUrl safety policy.",
-      );
+      throw unsupported("URL failed Cubby's verifiedPageUrl safety policy.");
     }
     const host = normalizeBrowserDomain(validatedUrl.hostname);
     if (!host || isForbiddenBrowserHost(host)) {
@@ -2614,8 +2535,7 @@ export async function respondBrowserIntervention(
             eq(runTable.id, scope.public.runId),
             eq(runTable.actorUserId, actor.userId),
             eq(runTable.ledgerPartyId, party.id),
-            isNull(runTable.deletedAt),
-            isNull(runTable.retiredAt),
+            runIsLive,
             currentRepairTarget(),
           ),
         )
@@ -2626,10 +2546,7 @@ export async function respondBrowserIntervention(
         locked.status !== "running" ||
         locked.generation !== scope.public.dispatchEventId
       ) {
-        throw createAppError(
-          "RUN_CONTROL_REFUSED",
-          "Run is no longer active for this generation.",
-        );
+        throw refused("Run is no longer active for this generation.");
       }
       const parsed = purchaseRepairRunInput.safeParse(locked.input);
       if (
@@ -2637,10 +2554,7 @@ export async function respondBrowserIntervention(
         !locked.generation ||
         parsed.data.kind !== "purchase_repair"
       )
-        throw createAppError(
-          "RUN_CONTROL_REFUSED",
-          "This Run no longer has an active browser scope.",
-        );
+        throw refused("This Run no longer has an active browser scope.");
       // An existing parent domain already covers its subdomains. Never
       // silently truncate a member-provided host or evict a prior approval.
       const origins = parsed.data.allowedOrigins;
@@ -2653,8 +2567,7 @@ export async function respondBrowserIntervention(
           : [...origins, host],
       });
       if (!next.success)
-        throw createAppError(
-          "RUN_CONTROL_REFUSED",
+        throw refused(
           "This URL exceeds the Run’s URL or origin limit. Use a shorter URL on an approved site or start a separate Run.",
         );
       // Dated account Runs and saved order bindings can exclude a page
@@ -2675,8 +2588,7 @@ export async function respondBrowserIntervention(
           },
         ))
       )
-        throw createAppError(
-          "RUN_CONTROL_REFUSED",
+        throw refused(
           "Cubby can’t verify this page for the current order selection. Use a saved link or skip this wait.",
         );
       await tx
@@ -2705,8 +2617,7 @@ export async function respondBrowserIntervention(
     },
   });
   if (!delivered.ok) {
-    throw createAppError(
-      "RUN_CONTROL_REFUSED",
+    throw refused(
       delivered.error ??
         "Could not wake the browser investigation agent; please retry.",
     );
@@ -2733,21 +2644,8 @@ export async function loadAuthorizedStagedImageBytes(
   if (!scope) {
     return null;
   }
-  const commands = await repositoryQueries(db)
-    .select({ observation: browserAgentCommand.observation })
-    .from(browserAgentCommand)
-    .where(
-      and(
-        eq(browserAgentCommand.runId, scope.public.runId),
-        eq(browserAgentCommand.status, "completed"),
-      ),
-    );
-  const observedInRun = commands.some((row) =>
-    (row.observation?.images ?? []).some(
-      (img) => img.stagedMediaKey === uploadId,
-    ),
-  );
-  if (!observedInRun) return null;
+  const staged = await runStagedMedia(db, scope.public.runId);
+  if (!staged.has(uploadId)) return null;
 
   const resolvedUuid = await resolveLiveShortcode(db, uploadId, "image");
   if (!resolvedUuid) return null;
@@ -2766,23 +2664,8 @@ export async function loadAuthorizedStagedImageBytes(
 
   // For pending staged images, require an owned reservation with a live grant.
   if (imgRow.status !== "UPLOADED") {
-    const [reservation] = await repositoryQueries(db)
-      .select({ id: browserMediaReservation.id })
-      .from(browserMediaReservation)
-      .innerJoin(
-        browserCompanionGrant,
-        eq(browserCompanionGrant.id, browserMediaReservation.grantId),
-      )
-      .where(
-        and(
-          eq(browserMediaReservation.imageId, imageId),
-          eq(browserMediaReservation.userId, actor.userId),
-          eq(browserMediaReservation.ledgerPartyId, party.id),
-          isNull(browserMediaReservation.consumedAt),
-          isNull(browserCompanionGrant.revokedAt),
-        ),
-      )
-      .limit(1);
+    const member = { userId: actor.userId, ledgerPartyId: party.id };
+    const [reservation] = await liveReservation(db, member, imageId);
     if (!reservation) return null;
   }
 
@@ -2804,12 +2687,7 @@ export async function loadAuthorizedStagedImageBytes(
     }
   }
   return {
-    body: new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(rawBytes);
-        controller.close();
-      },
-    }),
+    body: new Response(rawBytes).body,
     contentType: imgRow.contentType || "application/octet-stream",
   };
 }
@@ -2825,8 +2703,7 @@ function requireOrderInWindow(
     (request.from && date < request.from) ||
     (request.to && date > request.to)
   )
-    throw createAppError(
-      "OPERATION_KIND_UNSUPPORTED",
+    throw unsupported(
       "A missing order must have an ISO date within the selected account period.",
     );
 }
@@ -2839,7 +2716,7 @@ function requireOrderInWindow(
 async function validateMissingOrderFindings(
   db: Database,
   observations: readonly BrowserCommandObservation[],
-  loaded: NonNullable<Awaited<ReturnType<typeof loadActivePurchaseRepairRun>>>,
+  loaded: ActiveRepairRun,
   findings: readonly z.output<
     typeof saveBrowserRepairProposalInput
   >["proposal"]["findings"][number][],
@@ -2849,8 +2726,7 @@ async function validateMissingOrderFindings(
 
   const runInput = loaded.input;
   if (runInput.targetKind === "product") {
-    throw createAppError(
-      "OPERATION_KIND_UNSUPPORTED",
+    throw unsupported(
       "missingOrder findings are not supported on a Product investigation.",
     );
   }
@@ -2917,14 +2793,12 @@ async function validateMissingOrderFindings(
     const orderId = finding.missingOrder!.orderId;
     const normalizedKey = orderMemoryKey(orderId);
     if (!normalizedKey) {
-      throw createAppError(
-        "OPERATION_KIND_UNSUPPORTED",
+      throw unsupported(
         `Finding ${finding.id} has an invalid missingOrder.orderId.`,
       );
     }
     if (existingOrderKeys.has(normalizedKey)) {
-      throw createAppError(
-        "OPERATION_KIND_UNSUPPORTED",
+      throw unsupported(
         `Finding ${finding.id} reports order ${orderId} as missing, but it is already recorded in Cubby.`,
       );
     }
@@ -2935,8 +2809,7 @@ async function validateMissingOrderFindings(
       !verifiedSource ||
       !supportsOrderFinding(observations, verifiedSource, finding.missingOrder!)
     ) {
-      throw createAppError(
-        "OPERATION_KIND_UNSUPPORTED",
+      throw unsupported(
         `Finding ${finding.id} must match the observed order ID and detail URL. If you include a date, match the labeled order date on that detail page (ISO or English month) or its Order JSON-LD.`,
       );
     }
@@ -2944,111 +2817,44 @@ async function validateMissingOrderFindings(
 }
 
 /**
- * Compute exact SHA-256 digests of every staged image referenced by a proposal
- * AND enforce independent visual product verification against those exact bytes
- * (verifying Run provenance, member ownership, unconsumed reservation, live
- * grant, and `product_photo` classification for the intended product).
+ * The SHA-256 of one staged photo of this Run, once a model recognized
+ * `expectedProduct` in those exact bytes. `readCover` checks that the Run saw
+ * it and that its member still holds it.
  */
-export async function computeStagedMediaDigests(
+export async function verifiedCoverDigest(
   db: Database,
   runId: RunId,
   generation: string,
-  actions: readonly BrowserRepairAction[],
-): Promise<Record<string, string>> {
-  const attachProductCodes = new Set<string>();
-  for (const action of actions) {
-    if (action.kind === "attach_product_cover") {
-      attachProductCodes.add(action.productShortcode);
-    }
-  }
-
-  const productNameByCode = new Map<string, string>();
-  if (attachProductCodes.size > 0) {
-    const rows = await repositoryQueries(db)
-      .select({ shortcode: product.shortcode, name: product.name })
-      .from(product)
-      .where(
-        and(
-          inArray(product.shortcode, [...attachProductCodes]),
-          notDeleted(product),
-        ),
+  coverKey: ImageShortcode,
+  expectedProduct: string,
+): Promise<string> {
+  try {
+    const cover = await readCover(db, runId, coverKey, generation);
+    if (!cover) throw unsupported("Cover exceeds the image size limit.");
+    const { verdict } = await classifyStagedImageCached({
+      ...cover,
+      expectedProduct,
+    });
+    if (verdict !== "product_photo")
+      throw unsupported(
+        `Failed visual product verification for "${expectedProduct}" (verdict: ${verdict}).`,
       );
-    for (const row of rows) {
-      productNameByCode.set(row.shortcode, row.name.trim());
-    }
-    for (const code of attachProductCodes) {
-      if (!productNameByCode.has(code)) {
-        throw createAppError(
-          "OPERATION_KIND_UNSUPPORTED",
-          `Product ${code} referenced by attach_product_cover was not found.`,
-        );
-      }
-    }
+    return cover.photo.checksum;
+  } catch (error) {
+    // Name the photo without turning a revoked grant or stale dispatch into
+    // a recoverable image error.
+    if (
+      error instanceof AppError &&
+      (error.reason === "OPERATION_KIND_UNSUPPORTED" ||
+        error.reason === "IMAGE_ATTACH_FAILED")
+    )
+      throw createAppError(
+        error.reason,
+        `Staged media ${coverKey}: ${error.message}`,
+        error,
+      );
+    throw error;
   }
-
-  const expectedProductsByKey = new Map<ImageShortcode, Set<string>>();
-  const addRequirement = (key: ImageShortcode, expectedProduct: string) => {
-    let set = expectedProductsByKey.get(key);
-    if (!set) {
-      set = new Set();
-      expectedProductsByKey.set(key, set);
-    }
-    set.add(expectedProduct);
-  };
-  for (const action of actions) {
-    if (action.kind === "attach_product_cover") {
-      // Always verify against the live persisted Product name rather than an
-      // optional rename action that the member may decline at approval time.
-      const expectedName = productNameByCode.get(action.productShortcode);
-      if (!expectedName) {
-        throw createAppError(
-          "OPERATION_KIND_UNSUPPORTED",
-          `Product ${action.productShortcode} referenced by attach_product_cover has no name.`,
-        );
-      }
-      addRequirement(action.stagedMediaKey, expectedName);
-    }
-  }
-
-  const digests: Record<string, string> = {};
-  for (const [uploadId, expectedProducts] of expectedProductsByKey) {
-    try {
-      const cover = await readCover(db, runId, uploadId, generation);
-      if (!cover)
-        throw createAppError(
-          "OPERATION_KIND_UNSUPPORTED",
-          "Cover exceeds the image size limit.",
-        );
-      for (const expectedProduct of expectedProducts) {
-        const verification = await classifyStagedImageCached({
-          ...cover,
-          expectedProduct,
-        });
-        if (verification.verdict !== "product_photo") {
-          throw createAppError(
-            "OPERATION_KIND_UNSUPPORTED",
-            `Failed visual product verification for "${expectedProduct}" (verdict: ${verification.verdict}).`,
-          );
-        }
-      }
-      digests[uploadId] = cover.photo.checksum;
-    } catch (error) {
-      // Identify the failed candidate without turning a revoked grant or
-      // stale dispatch into a recoverable image error.
-      if (
-        error instanceof AppError &&
-        (error.reason === "OPERATION_KIND_UNSUPPORTED" ||
-          error.reason === "IMAGE_ATTACH_FAILED")
-      )
-        throw createAppError(
-          error.reason,
-          `Staged media ${uploadId}: ${error.message}`,
-          error,
-        );
-      throw error;
-    }
-  }
-  return digests;
 }
 
 /**
@@ -3103,107 +2909,86 @@ export async function listSettledPurchaseRepairSignals(
   );
 }
 
-type BoundUpload = Awaited<ReturnType<typeof bindStagedImageUpload>>;
-type PreboundStagedImage = {
+type BoundCover = {
   evidenceRef: string;
-  uploadId: ImageShortcode;
   reservationId: string;
   grantId: string;
-  bound: BoundUpload;
+  bound: Awaited<ReturnType<typeof bindStagedImageUpload>>;
   linked: boolean;
-  reused: boolean;
 };
 
-export async function prebindValidatedStagedImages(
+/** The unused upload of a photo by this member, while its browser may write. */
+const liveReservation = (
   db: Database,
   member: CaptureMember,
-  stagedEvidence: ReadonlyMap<string, string>,
-  stagedMediaDigests: Readonly<Record<string, string>> | undefined,
-  actions: readonly BrowserRepairAction[],
-  approvedSet: ReadonlySet<string>,
-): Promise<Map<string, PreboundStagedImage>> {
-  const requestedKeys = new Set<ImageShortcode>();
-  for (const action of actions) {
-    if (!approvedSet.has(action.id)) continue;
-    if (action.kind === "attach_product_cover") {
-      requestedKeys.add(action.stagedMediaKey);
-    }
-  }
+  imageId: ImageId,
+) =>
+  repositoryQueries(db)
+    .select({
+      id: browserMediaReservation.id,
+      grantId: browserMediaReservation.grantId,
+      contentType: browserMediaReservation.contentType,
+      byteLength: browserMediaReservation.byteLength,
+    })
+    .from(browserMediaReservation)
+    .innerJoin(
+      browserCompanionGrant,
+      eq(browserCompanionGrant.id, browserMediaReservation.grantId),
+    )
+    .where(
+      and(
+        eq(browserMediaReservation.imageId, imageId),
+        eq(browserMediaReservation.userId, member.userId),
+        eq(browserMediaReservation.ledgerPartyId, member.ledgerPartyId),
+        isNull(browserMediaReservation.consumedAt),
+        eq(browserCompanionGrant.userId, member.userId),
+        eq(browserCompanionGrant.ledgerPartyId, member.ledgerPartyId),
+        isNull(browserCompanionGrant.revokedAt),
+      ),
+    )
+    .limit(1);
 
-  const boundMap = new Map<string, PreboundStagedImage>();
-  for (const uploadId of requestedKeys) {
-    const evidenceRef = stagedEvidence.get(uploadId);
-    if (!evidenceRef) continue;
-    const expectedSha256 = stagedMediaDigests?.[uploadId];
-    if (!expectedSha256) continue;
-    const stagedId = await resolveLiveShortcode(db, uploadId, "image");
-    if (!stagedId) continue;
-    const stagedImageId = parseEntityId("image", stagedId);
-    // Require unconsumed reservation owned by member AND originating grant still live.
-    const [reservation] = await repositoryQueries(db)
-      .select({
-        id: browserMediaReservation.id,
-        grantId: browserMediaReservation.grantId,
-        contentType: browserMediaReservation.contentType,
-        byteLength: browserMediaReservation.byteLength,
-      })
-      .from(browserMediaReservation)
-      .innerJoin(
-        browserCompanionGrant,
-        eq(browserCompanionGrant.id, browserMediaReservation.grantId),
-      )
-      .where(
-        and(
-          eq(browserMediaReservation.imageId, stagedImageId),
-          eq(browserMediaReservation.userId, member.userId),
-          eq(browserMediaReservation.ledgerPartyId, member.ledgerPartyId),
-          isNull(browserMediaReservation.consumedAt),
-          eq(browserCompanionGrant.userId, member.userId),
-          eq(browserCompanionGrant.ledgerPartyId, member.ledgerPartyId),
-          isNull(browserCompanionGrant.revokedAt),
-        ),
-      )
-      .limit(1);
-    if (!reservation) continue;
-    try {
-      const bound = await bindStagedImageUpload(db, uploadId, {
-        entityKind: "product",
-        folder: "browser-companion",
-        contentType: reservation.contentType,
-        expectedBytes: reservation.byteLength,
-        expectedSha256,
-        browserKey: {
-          userId: member.userId,
-          ledgerPartyId: member.ledgerPartyId,
-          grantId: reservation.grantId,
-        },
-      });
-      boundMap.set(uploadId, {
-        evidenceRef,
-        uploadId,
-        reservationId: reservation.id,
-        grantId: reservation.grantId,
-        bound,
-        linked: false,
-        reused: false,
-      });
-    } catch {
-      // SILENT: an unbindable staged upload is skipped and reported as unavailable during apply.
-    }
+/** Null when the staged photo is gone or cannot be bound any more. */
+export async function bindCoverPhoto(
+  db: Database,
+  member: CaptureMember,
+  coverKey: ImageShortcode,
+  evidenceRef: string,
+  expectedSha256: string,
+): Promise<BoundCover | null> {
+  const stagedId = await resolveLiveShortcode(db, coverKey, "image");
+  if (!stagedId) return null;
+  const imageId = parseEntityId("image", stagedId);
+  const [reservation] = await liveReservation(db, member, imageId);
+  if (!reservation) return null;
+  const { id: reservationId, grantId } = reservation;
+  try {
+    const bound = await bindStagedImageUpload(db, coverKey, {
+      entityKind: "product",
+      folder: "browser-companion",
+      contentType: reservation.contentType,
+      expectedBytes: reservation.byteLength,
+      expectedSha256,
+      browserKey: {
+        userId: member.userId,
+        ledgerPartyId: member.ledgerPartyId,
+        grantId,
+      },
+    });
+    return { evidenceRef, reservationId, grantId, bound, linked: false };
+  } catch {
+    // SILENT: a photo that cannot be bound is reported as gone.
+    return null;
   }
-  return boundMap;
 }
 
-export async function attachPreboundImageInTx(
+export async function attachCoverInTx(
   db: Database,
   member: CaptureMember,
-  preboundMap: Map<string, PreboundStagedImage>,
+  entry: BoundCover,
   actor: ActorContext,
   productShortcode: string,
-  uploadId: ImageShortcode,
 ): Promise<ImageShortcode | null> {
-  const entry = preboundMap.get(uploadId);
-  if (!entry || entry.linked) return null;
   // Revalidate and lock the originating browser grant inside this write transaction.
   await fenceGrant(db, { member, grantId: entry.grantId });
   const productUuid = await resolveLiveShortcode(
@@ -3230,7 +3015,6 @@ export async function attachPreboundImageInTx(
     { actor, sourcePageUrl: null, evidenceRef: entry.evidenceRef },
   );
   entry.linked = true;
-  entry.reused = linked.reused;
   return linked.imageId;
 }
 
@@ -3261,6 +3045,22 @@ type UndoKernelCtx = {
   db: Database;
   actorContext: ActorContext;
 } & ReturnType<typeof buildCrudServices>;
+
+const restoreEntity = (
+  kernelCtx: UndoKernelCtx,
+  entity: "purchase" | "expense" | "product",
+  id: string,
+  data: Record<string, unknown>,
+) =>
+  executeEntity(
+    kernelCtx,
+    entityBrowserMutationCommandSchema.parse({
+      action: "update",
+      entity,
+      id,
+      data,
+    }),
+  );
 
 export async function undoPurchaseMetadataInTx(
   tx: Parameters<Parameters<typeof withTransaction>[1]>[0],
@@ -3318,15 +3118,7 @@ export async function undoPurchaseMetadataInTx(
     patch.notes = undo.before.notes;
   }
   if (Object.keys(patch).length > 0) {
-    await executeEntity(
-      kernelCtx,
-      entityBrowserMutationCommandSchema.parse({
-        action: "update",
-        entity: "purchase",
-        id: undo.purchaseShortcode,
-        data: patch,
-      }),
-    );
+    await restoreEntity(kernelCtx, "purchase", undo.purchaseShortcode, patch);
     if (numbers.length)
       await checkRepairMailEffects(txDb, partyId, cur.vendorId, numbers);
   }
@@ -3462,25 +3254,17 @@ export async function undoLinkExpenseProductInTx(
     }
     restoreProductShortcode = prevProd.shortcode;
   }
-  await executeEntity(
-    kernelCtx,
-    entityBrowserMutationCommandSchema.parse({
-      action: "update",
-      entity: "expense",
-      id: undo.expenseShortcode,
-      data: {
-        productId: restoreProductShortcode,
-        ...(name !== undefined && {
-          name: undo.before?.name,
-          lineBasis: undo.before?.lineBasis,
-        }),
-        ...(restoreProductShortcode !== null &&
-        undo.before?.productQuantity !== undefined
-          ? { productQuantity: undo.before.productQuantity }
-          : {}),
-      },
+  await restoreEntity(kernelCtx, "expense", undo.expenseShortcode, {
+    productId: restoreProductShortcode,
+    ...(name !== undefined && {
+      name: undo.before?.name,
+      lineBasis: undo.before?.lineBasis,
     }),
-  );
+    ...(restoreProductShortcode !== null &&
+    undo.before?.productQuantity !== undefined
+      ? { productQuantity: undo.before.productQuantity }
+      : {}),
+  });
   if (undo.createdProductShortcode && createdProdId && createdProdUntouched) {
     if (
       !(await hasRepairProductDependencies(txDb, createdProdId, createdRows))
@@ -3517,15 +3301,9 @@ export async function undoProductCoverInTx(
     constraintViolation(
       "The cover changed or its original attachment cannot be verified. Undo skipped.",
     );
-  await executeEntity(
-    kernelCtx,
-    entityBrowserMutationCommandSchema.parse({
-      action: "update",
-      entity: "product",
-      id: productShortcode,
-      data: { removeImageIds: [attachedImageShortcode] },
-    }),
-  );
+  await restoreEntity(kernelCtx, "product", productShortcode, {
+    removeImageIds: [attachedImageShortcode],
+  });
 }
 
 async function undoSingleActionInTx(
@@ -3581,10 +3359,7 @@ async function undoSingleActionInTx(
       .for("no key update")
       .limit(1);
     if (!target)
-      throw createAppError(
-        "RUN_CONTROL_REFUSED",
-        "The purchase is no longer available to this member.",
-      );
+      throw refused("The purchase is no longer available to this member.");
     if (undo.orderKey && orderMemoryKey(target.orderId ?? "") !== undo.orderKey)
       throw new Error("The order changed after the receipt link was saved.");
     await refuseUnderLaterReceipt(txDb, target, undo);
@@ -3784,42 +3559,19 @@ async function restoreOrderLocatorInTx(
     .where(where)
     .for("no key update")
     .limit(1);
-  if (!cur) {
+  if (!cur)
     constraintViolation("Order locator no longer exists; undo skipped.");
-  }
-  if (
-    undo.after?.locatorDetailUrl !== undefined &&
-    (cur.detailUrl ?? null) !== (undo.after.locatorDetailUrl ?? null)
-  ) {
-    constraintViolation(
-      "Order locator URL changed after Pi saved it; undo skipped.",
-    );
-  }
-  if (
-    undo.after?.locatorPurchaseId !== undefined &&
-    (cur.purchaseId ?? null) !== (undo.after.locatorPurchaseId ?? null)
-  ) {
-    constraintViolation(
-      "Order locator purchase association changed after Pi saved it; undo skipped.",
-    );
-  }
-  if (
-    undo.after?.locatorOrderId !== undefined &&
-    (cur.orderId ?? null) !== (undo.after.locatorOrderId ?? null)
-  ) {
-    constraintViolation(
-      "Order locator order ID changed after Pi saved it; undo skipped.",
-    );
-  }
-  if (
-    undo.after?.locatorVerifiedAt !== undefined &&
-    (cur.verifiedAt?.toISOString() ?? null) !==
-      (undo.after.locatorVerifiedAt ?? null)
-  ) {
-    constraintViolation(
-      "Order locator was reverified after Pi saved it; undo skipped.",
-    );
-  }
+  const { after } = undo;
+  for (const [saved, now, changed] of [
+    [after?.locatorDetailUrl, cur.detailUrl, "URL changed"],
+    [after?.locatorPurchaseId, cur.purchaseId, "purchase association changed"],
+    [after?.locatorOrderId, cur.orderId, "order ID changed"],
+    [after?.locatorVerifiedAt, cur.verifiedAt?.toISOString(), "was reverified"],
+  ])
+    if (saved !== undefined && (now ?? null) !== (saved ?? null))
+      constraintViolation(
+        `Order locator ${changed} after Pi saved it; undo skipped.`,
+      );
   if (undo.before?.locatorExisted || cur.receiptFingerprint) {
     // Always UPDATE pre-existing rows or rows that later gained passive
     // receiptFingerprint, restoring URL, verifiedAt, purchaseId, and orderId
@@ -4074,8 +3826,7 @@ export async function readBrowserRunStatusForGrant(
         eq(runTable.purpose, runPurpose.enum.purchase_repair),
         eq(runTable.actorUserId, grant.member.userId),
         eq(runTable.ledgerPartyId, grant.member.ledgerPartyId),
-        isNull(runTable.deletedAt),
-        isNull(runTable.retiredAt),
+        runIsLive,
       ),
     )
     .limit(1);
@@ -4206,13 +3957,7 @@ export async function respondBrowserInterventionForGrant(
 export const purchaseRepairLifecycle: RunPurposeLifecycle = {
   targets: async () => [],
   handOff: async () => {},
-  cancelled: async (tx, { runId }) => {
-    await closeOpenRepairWork(tx, runId);
-  },
-  failed: async (tx, { runId }) => {
-    await closeOpenRepairWork(tx, runId);
-  },
-  dispatchFailed: async (tx, runId) => {
-    await closeOpenRepairWork(tx, runId);
-  },
+  cancelled: (tx, { runId }) => closeOpenRepairWork(tx, runId),
+  failed: (tx, { runId }) => closeOpenRepairWork(tx, runId),
+  dispatchFailed: closeOpenRepairWork,
 };

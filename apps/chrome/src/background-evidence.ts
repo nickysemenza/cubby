@@ -117,15 +117,15 @@ export async function readEvidenceDocument(
       }
       return skipped;
     };
+    const missing = (disclosureIssue?: string): DomRead => ({
+      kind: "refused",
+      reason: "unavailable",
+      parcelIssue: "missing",
+      disclosureIssue,
+    });
     // Some detail views put the identity in the title and repeat it in
     // a facts table. Keep the adjacent event section, not the entire page.
     const readSeparateHistory = (): DomRead | undefined => {
-      const missing = (disclosureIssue: string): DomRead => ({
-        kind: "refused",
-        reason: "unavailable",
-        parcelIssue: "missing",
-        disclosureIssue,
-      });
       const headings = [
         ...document.querySelectorAll<HTMLElement>("h1,h2,h3,h4,[role=heading]"),
       ].filter(show);
@@ -445,13 +445,7 @@ export async function readEvidenceDocument(
     };
     if (!block && allowDisclosure && openTrackingDetails())
       return { kind: "expanded" };
-    if (!block || excerpt.length > 6000)
-      return {
-        kind: "refused",
-        reason: "unavailable",
-        parcelIssue: "missing",
-        disclosureIssue,
-      };
+    if (!block || excerpt.length > 6000) return missing(disclosureIssue);
     return { kind: "parcel_page", trackingNumber: id, excerpt };
   };
   return readParcel();
