@@ -30,10 +30,10 @@ import {
 import { fetchAnalysisRendition } from "~/domains/image/server/repo/analysis-rendition";
 import { readImageIdentification } from "~/domains/image/server/repo/image-identification";
 import { inspectImageFile } from "~/domains/image/server/repo/image-integrity";
-import { encodeBase64 } from "~/lib/base64";
 import { transformedImageUrl } from "~/lib/image-url";
 import { runDecisionChoice } from "~/server/ai/decision-model";
 import type { InferenceFunding } from "~/server/ai/gateway-request";
+import { mediaBase64, withResolvedImage } from "~/server/ai/model-media";
 import type { DecisionImage } from "~/server/ai/policy/decision-choice";
 import {
   IMAGE_DESCRIPTION_FEATURE,
@@ -66,6 +66,39 @@ function imageAnalysisRenditionUrl(originalUrl: string): string {
     format: "jpeg",
     anyOrigin: true,
   });
+}
+
+/**
+ * Read, verify and store one attempt's JPEG. A suspended async frame retains
+ * its locals, so the raw bytes stay in this one: only their base64 survives
+ * into the caller's model calls.
+ */
+async function storeDescriptionInput(input: {
+  key: string;
+  sourceUrl: string;
+  sourceKey: string;
+  rendition?: { key: string; sha256: string } | null;
+}) {
+  const bytes = input.rendition
+    ? await readResponseWithLimit(
+        await getS3Object(input.rendition.key),
+        MAX_DESCRIPTION_RENDITION_BYTES,
+      )
+    : await fetchAnalysisRendition({
+        sourceUrl: input.sourceUrl,
+        renditionUrl: imageAnalysisRenditionUrl(input.sourceUrl),
+        sourceKey: input.sourceKey,
+        maxEdge: DESCRIPTION_RENDITION_EDGE,
+        maxBytes: MAX_DESCRIPTION_RENDITION_BYTES,
+      });
+  const inspected = await inspectImageFile(bytes, "image/jpeg");
+  if (
+    inspected.detectedContentType !== "image/jpeg" ||
+    (input.rendition && inspected.sha256 !== input.rendition.sha256)
+  )
+    throw new Error("Analysis rendition must match the verified JPEG");
+  await uploadToS3({ key: input.key, body: bytes, contentType: "image/jpeg" });
+  return { inspected, base64: mediaBase64(bytes) };
 }
 
 /**
@@ -117,36 +150,18 @@ export async function describeOriginalImage(
     cached: false,
   });
   const sourceUrl = getR2PublicUrl(source.key);
-  let analysisUrl = imageAnalysisRenditionUrl(sourceUrl);
   const key = imageAnalysisKey("input", input.attemptId);
   if (!(await reserveImageAnalysisInput(db, input.attemptId, key)))
     throw new Error("Image analysis attempt is no longer current");
-  const bytes = input.rendition
-    ? await readResponseWithLimit(
-        await getS3Object(input.rendition.key),
-        MAX_DESCRIPTION_RENDITION_BYTES,
-      )
-    : await fetchAnalysisRendition({
-        sourceUrl,
-        renditionUrl: analysisUrl,
-        sourceKey: source.key,
-        maxEdge: DESCRIPTION_RENDITION_EDGE,
-        maxBytes: MAX_DESCRIPTION_RENDITION_BYTES,
-      });
-  const inspected = await inspectImageFile(bytes, "image/jpeg");
-  if (
-    inspected.detectedContentType !== "image/jpeg" ||
-    (input.rendition && inspected.sha256 !== input.rendition.sha256)
-  )
-    throw new Error("Analysis rendition must match the verified JPEG");
-  await uploadToS3({
+  const { inspected, base64 } = await storeDescriptionInput({
     key,
-    body: Buffer.from(bytes),
-    contentType: "image/jpeg",
+    sourceUrl,
+    sourceKey: source.key,
+    rendition: input.rendition,
   });
   if (!(await retainImageAnalysisInput(db, input.attemptId, key)))
     throw new Error("Image was removed during analysis input upload");
-  analysisUrl = getR2PublicUrl(key);
+  const analysisUrl = getR2PublicUrl(key);
   fingerprint = imageDescriptionInputFingerprint({
     sourceContentHash: source.sha256,
     contentType: source.contentType,
@@ -187,7 +202,10 @@ export async function describeOriginalImage(
   let model: SupportedChatModel = IMAGE_DESCRIPTION_FEATURE.model;
   const raw = await runStructuredFeature(
     IMAGE_DESCRIPTION_FEATURE,
-    IMAGE_DESCRIPTION_FEATURE.request(analysisUrl),
+    withResolvedImage(IMAGE_DESCRIPTION_FEATURE.request(analysisUrl), {
+      content: { type: "image", data: base64, mimeType: "image/jpeg" },
+      sha256: inspected.sha256,
+    }),
     {
       db,
       runId: input.runId,
@@ -205,7 +223,7 @@ export async function describeOriginalImage(
   input.onProviderResult?.();
   const embeddedImage: DecisionImage = {
     content_type: "image/jpeg",
-    base64: encodeBase64(bytes),
+    base64,
     ...(inspected.width !== null && inspected.height !== null
       ? { width: inspected.width, height: inspected.height }
       : {}),
