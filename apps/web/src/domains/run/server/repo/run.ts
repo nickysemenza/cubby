@@ -3,7 +3,6 @@ import { browserEvidenceRunInput } from "@cubby/schemas/browser-repair";
 import { runRawOut as rawRunOut } from "@cubby/schemas/entity-contracts/run";
 import { parseShortcodeFor, runEntityId } from "@cubby/schemas/identifiers";
 import { mailboxDiscoveryInput } from "@cubby/schemas/mailbox-research";
-import { storedPhotoRunInput } from "@cubby/schemas/photo-import-run";
 import {
   mailResearchRunInput,
   RUN_PURPOSE_LABEL,
@@ -89,7 +88,11 @@ import {
   listRunTargetOutcomes,
   readMailRunOutcomeCounts,
 } from "./run-target";
-import { readRunStepWorkProgress, usesStepWorkProgress } from "./work-progress";
+import {
+  readRunStepWorkProgress,
+  usesPhotoLifecycle,
+  usesStepWorkProgress,
+} from "./work-progress";
 
 /**
  * The manifest read side of an import run. Writes stay in
@@ -783,12 +786,10 @@ function runWorkProgressOf(
 ) {
   const hold = waitingOn ?? runPauseHold(row);
   const runSteps = byRun.get(row.id) ?? [];
-  const lifecycleStaged =
-    row.purpose === runPurpose.enum.photo_inventory &&
-    storedPhotoRunInput.safeParse(row.input).data?.processor;
-  const samples = lifecycleStaged
-    ? undefined
-    : runWorkSamples.safeParse(row.liveProgress?.work).data;
+  const samples =
+    !row.endedAt && usesPhotoLifecycle(row)
+      ? undefined
+      : runWorkSamples.safeParse(row.liveProgress?.work).data;
   return (
     readRunStepWorkProgress(runSteps, row.status, row.startedAt, now, hold) ??
     (samples
