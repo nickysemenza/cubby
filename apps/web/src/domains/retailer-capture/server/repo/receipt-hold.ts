@@ -21,6 +21,28 @@ import type { Database } from "~/server/db";
 import { findUnreleasedHold } from "./held-receipts";
 
 /**
+ * The undo holds on another order that printed this number. A much later
+ * order may reuse it, and an undo says nothing about that one. An order whose
+ * day is unknown reuses nothing.
+ */
+export async function reusedNumberHolds(
+  tx: Database,
+  ledgerPartyId: LedgerPartyId,
+  vendorIds: readonly string[],
+  order: { orderId: string | null; orderedAt: string | null },
+): Promise<string[]> {
+  const reused = await reusedNumberPurchases(
+    tx,
+    { vendorIds, ledgerPartyId, candidate: { orderId: order.orderId } },
+    order.orderedAt ? printedOrderDate(order.orderedAt) : null,
+  );
+  const receipts = await Promise.all(
+    reused.map((id) => readItemizations(tx, parseEntityId("purchase", id))),
+  );
+  return ownUndoneHolds(tx, receipts.flat());
+}
+
+/**
  * The hold this receipt, however it changed since, waits under. An
  * undo's own hold does not cover a much later order that reuses its number.
  */
@@ -38,14 +60,6 @@ export async function waitsUnderHold(
     receipt.vendorId,
     ...(await loadSiblingVendorIds(tx, receipt.vendorId)),
   ];
-  const reused = await reusedNumberPurchases(
-    tx,
-    { vendorIds, ledgerPartyId, candidate: { orderId: receipt.orderId } },
-    receipt.orderedAt ? printedOrderDate(receipt.orderedAt) : null,
-  );
-  const receipts = await Promise.all(
-    reused.map((id) => readItemizations(tx, parseEntityId("purchase", id))),
-  );
   const orderKey = normalizeOrderKey(receipt.orderId ?? "");
   const hold = await findUnreleasedHold(
     tx,
@@ -54,7 +68,7 @@ export async function waitsUnderHold(
       ...receipt,
       vendorIds,
       aliases: orderKey ? [`order:${orderKey}`] : [],
-      exceptIds: await ownUndoneHolds(tx, receipts.flat()),
+      exceptIds: await reusedNumberHolds(tx, ledgerPartyId, vendorIds, receipt),
     },
   );
   return hold && browserHoldDetail(browserHoldReasons(hold.extraction));

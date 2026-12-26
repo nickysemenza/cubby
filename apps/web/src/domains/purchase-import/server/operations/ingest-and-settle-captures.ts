@@ -6,17 +6,16 @@ import type {
   IngestRetailerCaptureItemOut,
   IngestRetailerCaptureOut,
 } from "@cubby/schemas/retailer-capture";
-import { eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { omit } from "es-toolkit";
 
 import { orderEventKey } from "~/domains/purchase-money/server/policy/payment-keys";
-import { acceptedOrderLinesForObservationsSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
+import { bookedLines } from "~/domains/purchase-money/server/repo/booked-lines";
 import { resolveCanonicalEntityId } from "~/domains/purchase-money/server/repo/canonical-entity";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import { waitsUnderHold } from "~/domains/retailer-capture/server/repo/receipt-hold";
 import type { Database } from "~/server/db";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
-import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sourceOrderObservation } from "~/server/db/schema";
@@ -33,26 +32,6 @@ type Settlement = {
   reason: string | null;
   purchaseId: string | null;
 };
-
-/**
- * How much of what this capture booked is still live on its Purchase. A
- * deleted Purchase does not count: a reimport may have replaced it.
- */
-async function bookedLines(tx: Database, observationId: string) {
-  const { rows } = await repositoryQueries(tx).execute<{
-    live: number;
-    gone: number;
-    purchaseId: string | null;
-  }>(sql`
-    SELECT count(expense.id)::int AS live,
-      count(line."expenseId") FILTER (WHERE expense.id IS NULL)::int AS gone,
-      min(line."purchaseId"::text) AS "purchaseId"
-    FROM ${acceptedOrderLinesForObservationsSql(sql`observation.id = ${observationId}`)} line
-    LEFT JOIN "Expense" expense ON expense.id = line."expenseId"
-      AND expense."purchaseId" = line."purchaseId" AND ${notDeleted("expense")}
-    WHERE line."purchaseId" IS NOT NULL`);
-  return rows[0]!;
-}
 
 const LINES_GONE = "Some items this order booked were removed or moved since.";
 

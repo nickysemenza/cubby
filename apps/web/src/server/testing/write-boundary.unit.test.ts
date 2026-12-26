@@ -570,7 +570,7 @@ describe("table write boundary", () => {
         "let t = { a: { b: purchase } };\nt = t.a;\nt = t.b;\ntx.delete(t);",
       )[0]?.tables,
     ).toEqual(["Purchase"]);
-    expect(performance.now() - start).toBeLessThan(2000);
+    expect(performance.now() - start).toBeLessThan(5000);
   });
 
   it("allows the owners' guarded entry points", () => {

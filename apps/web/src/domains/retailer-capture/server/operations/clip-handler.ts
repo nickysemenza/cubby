@@ -139,6 +139,8 @@ export type ClipPorts = {
   orderMemory(input: {
     vendorIds: readonly VendorId[];
     orderId: string | null;
+    /** The day the page prints, when known before reading it. */
+    orderedAt: string | null;
     pageKey: string;
     urls: readonly string[];
   }): Promise<ClipOrderMemory>;
@@ -151,6 +153,7 @@ export type ClipPorts = {
   findHold(input: {
     vendorIds: readonly VendorId[];
     orderId: string | null;
+    orderedAt: string | null;
     aliases: readonly string[];
     /** What this reading found against the receipt; a hold keeps it. */
     reasons: readonly string[];
@@ -1190,6 +1193,7 @@ async function answerBeforeRead(
     (await ports.findHold({
       vendorIds: vendor.vendorIds,
       orderId: page.knownOrderId,
+      orderedAt: printedDay(page.printed),
       aliases: page.aliases,
       reasons:
         page.cues.includes("page_conflict_cue") && printsRefund(input)
@@ -1317,6 +1321,7 @@ async function readAndEnrichOrder(
   const heldAfterRead = await ports.findHold({
     vendorIds: ctx.vendor.vendorIds,
     orderId: ctx.holdOrderId ?? extracted.orderId,
+    orderedAt: extracted.orderedAt,
     aliases: [
       ...new Set([
         ...ctx.aliases,
@@ -1342,6 +1347,10 @@ async function readAndEnrichOrder(
     { totalLineCount: extracted.lines.length },
   );
 }
+
+/** The day a page's own markup prints, known before anything reads it. */
+const printedDay = (printed: BrowserExtractedOrder | null) =>
+  normalizeExtractedDate(printed?.orderedAt ?? null);
 
 /** Whether the page leaves open only what an itemized Purchase of the same
  * order and total may answer, so there may be nothing to review. */
@@ -1398,6 +1407,7 @@ async function clipOrder(
     ? await ports.orderMemory({
         vendorIds: vendor.vendorIds,
         orderId: pageOrderId,
+        orderedAt: printedDay(printed),
         pageKey,
         urls: [input.orderLocatorUrl, input.pageUrl, input.canonicalUrl].filter(
           (url): url is string => !!url,
@@ -1559,7 +1569,14 @@ async function clipOrder(
     refundPresent: extracted.refunds.length > 0,
   });
   // Deterministic conflicts hold the receipt whichever tier read it.
-  const gateReasons = [...new Set([...decision.reasons, ...cues])];
+  // Without a number, a second copy of the order could not be told from it.
+  const gateReasons = [
+    ...new Set([
+      ...decision.reasons,
+      ...cues,
+      ...(extracted.orderId ? [] : ["missing_order_number"]),
+    ]),
+  ];
   const remember = (purchaseId: string | null) =>
     ports.rememberOrder({
       vendorId: account.vendor.vendorId,

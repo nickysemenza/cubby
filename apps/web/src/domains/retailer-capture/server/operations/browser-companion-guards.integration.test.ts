@@ -3065,6 +3065,83 @@ describe("Browser Companion guards", () => {
       ).toBeNull();
     });
 
+    it("holds an order with no number until the member books it", async () => {
+      const t = await setup();
+      const { db, first: a } = t;
+      await a.charge(18, "2026-02-01", "Synthetic shop");
+      const pageUrl = `https://${SHOP_HOST}/account/orders/latest`;
+      extractedOverrides.set(pageUrl, {
+        ...mockOrder("", [
+          {
+            title: "Synthetic gadget",
+            quantity: 1,
+            unit: null,
+            unitPrice: null,
+            amount: 18,
+            sku: null,
+            sourceBlockIds: [],
+            productLinkId: null,
+            imageId: null,
+          },
+        ]),
+        orderId: null,
+        orderedAt: "2026-02-01",
+        tender: "single_payment",
+        payments: [
+          { tender: "card", label: "Card", amount: 18, cardLastFour: null },
+        ],
+      });
+      const clip = await a.post(t.endpoint.clip, "/api/capture/clip", {
+        destination: "order",
+        pageUrl,
+        title: "Your order",
+        compactText: "Synthetic gadget Total $18.00",
+      });
+      expect(clip.body).toMatchObject({
+        stage: "needs_review",
+        entity: null,
+        reviewReasons: ["missing_order_number"],
+      });
+      const [held] = await repositoryQueries(db)
+        .select({ id: sourceOrderObservation.id })
+        .from(sourceOrderObservation);
+      await releaseHeldReceipt(db, ctx.actor, a.key, held!.id);
+      expect(
+        await repositoryQueries(db)
+          .select({ purchaseId: sourceOrderObservation.purchaseId })
+          .from(sourceOrderObservation),
+      ).toEqual([{ purchaseId: expect.any(String) }]);
+    });
+
+    it("says so when a saved order's items were removed since", async () => {
+      const t = await setup();
+      const { db, first: a } = t;
+      await a.charge(19, "2026-02-01", "Synthetic shop");
+      const pageUrl = `https://${SHOP_HOST}/orders/SYN-1902`;
+      printedReceipts.set(pageUrl, { orderId: "SYN-1902", total: "19.00" });
+      const clip = async (title: string) =>
+        (
+          await a.post(t.endpoint.clip, "/api/capture/clip", {
+            destination: "order",
+            pageUrl,
+            orderId: "SYN-1902",
+            title,
+            compactText: `${title} SYN-1902 Synthetic gadget Total $19.00`,
+          })
+        ).body as BrowserClipOut;
+      expect((await clip("Order")).stage).toBe("itemized");
+      const booked = await purchasesFor(db, ["SYN-1902"]);
+      await repositoryQueries(db)
+        .update(expense)
+        .set({ deletedAt: new Date() })
+        .where(eq(expense.purchaseId, booked[0]!.id));
+      expect(await clip("Order again")).toMatchObject({
+        stage: "needs_review",
+        reviewReasons: ["items_removed"],
+      });
+      expect(await purchasesFor(db, ["SYN-1902"])).toEqual(booked);
+    });
+
     it("keeps automatic passive enrichment proposal-only and skips bare unlinked lines", async () => {
       const t = await setup();
       const { db, first: a } = t;
