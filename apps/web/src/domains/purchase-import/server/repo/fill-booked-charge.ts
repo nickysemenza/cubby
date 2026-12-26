@@ -262,9 +262,10 @@ export async function releaseAnsweredUndo(
   for (const { at, mail, vendorId, bookedChargeId } of orders) {
     const { id, extraction } = observations[at]!;
     const linked = await memberChosenCharge(tx, mail);
+    const filled = linked === bookedChargeId ? linked : null;
     const answered = [
       ...(distinctFrom.get(id) ?? []),
-      ...(linked && linked === bookedChargeId ? [linked] : []),
+      ...(filled ? [filled] : []),
     ];
     if (!answered.length) continue;
     await releaseUndoneOrder(
@@ -276,6 +277,8 @@ export async function releaseAnsweredUndo(
         candidate: extraction.candidate,
       },
       answered,
+      // Only the charge they linked it to is the one to fill again.
+      { totalMinor: null, date: null, linkedPurchaseId: filled },
     );
     const receipts = await Promise.all(
       answered.map((purchaseId) => readItemizations(tx, purchaseId)),
