@@ -1,5 +1,5 @@
 import type { BrowserContextOut } from "@cubby/schemas/browser-companion";
-import { decisionChannel, decisionKind } from "@cubby/schemas/field-provenance";
+import { decisionKind } from "@cubby/schemas/field-provenance";
 import type { VendorId } from "@cubby/schemas/identifiers";
 import { minorToMoney } from "@cubby/schemas/values/money";
 import {
@@ -30,8 +30,6 @@ import { memberOwnsPurchase } from "./purchase-scope";
 const billingFillDecisions = (kind: "set" | "none") =>
   sql`FROM ${decisionCurrentState} fill
     WHERE fill."subjectType" = 'repairWrite'
-      AND fill.channel = ${decisionChannel.enum.assignment}
-      AND fill.field = 'repairWrite'
       AND fill.kind = ${decisionKind.enum[kind]}
       AND fill.value->>'kind' = 'fill_from_billing'`;
 
