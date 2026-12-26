@@ -642,6 +642,7 @@ describe("a title that one reading gives longer", () => {
         ),
         cardEndings: ["4242"],
         yearInferred: false,
+        rest: null,
       },
       mailed,
     );

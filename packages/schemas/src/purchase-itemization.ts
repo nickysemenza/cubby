@@ -52,7 +52,9 @@ const itemizedOrderClaim = z.strictObject({
     .trim()
     .length(3)
     .describe("ISO 4217 code of the printed currency."),
-  total: dollars.describe("The printed grand total."),
+  total: dollars.describe(
+    "The printed grand total. When a mail prints none, what its one card payment or this purchase's one final charge paid.",
+  ),
   subtotal: dollars.nullable().default(null),
   lines: z
     .array(
@@ -152,7 +154,7 @@ export const itemizePurchaseRequest = z
     emailShortcode: emailShortcode
       .optional()
       .describe(
-        "Instead of pageRef: a receipt mail listed for this purchase that prints the whole order.",
+        "Instead of pageRef: a receipt mail listed for this purchase that prints every item of the order with its price.",
       ),
     order: itemizedOrderClaim,
   })

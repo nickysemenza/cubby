@@ -106,7 +106,14 @@ export const browserExtractedOrderSchema = z.object({
   warnings: z.array(z.string()),
   confidence: z.enum(["high", "medium", "low"]),
 });
-export type BrowserExtractedOrder = z.infer<typeof browserExtractedOrderSchema>;
+type ReadOrder = z.infer<typeof browserExtractedOrderSchema>;
+type ReadCharge = ReadOrder["charges"][number];
+/** Only Cubby itself adds an `other_adjustment`. No reader can give one. */
+export type BrowserExtractedOrder = Omit<ReadOrder, "charges"> & {
+  charges: (Omit<ReadCharge, "kind"> & {
+    kind: ReadCharge["kind"] | "other_adjustment";
+  })[];
+};
 
 export const browserExtractedProductSchema = z.object({
   title: z.string().nullable(),

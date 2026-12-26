@@ -676,7 +676,13 @@ async function checkRequest(
       );
   const read = pageRef ? await readRunPage(tx, scope, pageRef) : null;
   const page = cited?.page ?? read!.page;
-  const facts = checkStoredPage(page, order, read?.pages, cited?.receivedOn);
+  const facts = checkStoredPage(
+    page,
+    order,
+    read?.pages,
+    cited?.receivedOn,
+    cited?.totalProven,
+  );
   if (
     target.orderId &&
     normalizeOrderKey(target.orderId) !==
@@ -756,7 +762,12 @@ const NO_TOTAL =
  * printed subtotal, the charges make up the rest, nothing is deducted, and it
  * prints no other card or amount. The bank's final charge must then match. A
  * total the reader gives and the mail does not print counts for nothing. */
-function withPaidTotal(read: BrowserExtractedOrder, facts: PageFacts) {
+function withPaidTotal(
+  read: BrowserExtractedOrder,
+  facts: PageFacts,
+  proven: number,
+) {
+  if (facts.rest) return withoutWarning({ ...read, total: proven }, NO_TOTAL);
   if (printsTotal(facts, read.total)) return read;
   const [paid, ...more] = read.payments;
   const order = { ...read, total: paid?.amount ?? null };
@@ -824,10 +835,14 @@ async function writeItemization(
   const { member } = loaded;
   if (digestValue(checked.bundle) !== reading.pageDigest)
     refuse("page_unusable", "The stored page changed while it was read.");
-  const order = withoutIncluded(claimAsExtraction(request.order), facts.lines);
+  const withRest = <T extends BrowserExtractedOrder>(given: T): T =>
+    facts.rest ? { ...given, charges: [...given.charges, facts.rest] } : given;
+  const order = withRest(
+    withoutIncluded(claimAsExtraction(request.order), facts.lines),
+  );
   const stated = mail
     ? withMailFacts(
-        withPaidTotal(reading.order, facts),
+        withPaidTotal(reading.order, facts, request.order.total),
         {
           orderId: target.orderId,
           orderedAt: facts.yearInferred ? order.orderedAt : null,
@@ -835,10 +850,8 @@ async function writeItemization(
         facts,
       )
     : reading.order;
-  const read = withoutIncluded(
-    withWholePayment(stated),
-    facts.lines,
-    order.subtotal,
+  const read = withRest(
+    withoutIncluded(withWholePayment(stated), facts.lines, order.subtotal),
   );
   const lacksPayment = checkReadingsAgree(order, read, facts, mail !== null);
 

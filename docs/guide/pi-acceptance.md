@@ -932,6 +932,22 @@ limits are the same. Postgres tests cover each condition and the undo.
 
 **Proof gap.** No live Run has used this rule or the new wording yet.
 
+### A receipt mail that leaves out tax and total · J1, G1
+
+25 December 2026 · Baseline `0081b0b7ce`. Some delivery mails print each item with
+its price, but no tax and no total. Pi made no claim of them, or the sums did not
+reach the charge. Pi now sends the one final charge as the total, and Cubby books
+the difference as a line of its own under the conditions in the
+[work queue guide](work-queue.md). A price per measure beside an item of count
+one, "$0.40/EA", no longer fails that item's arithmetic. The models, tools and
+limits are the same. Postgres tests cover each condition and the undo.
+
+A mail of a part of the order can look complete. An item worth at most 12% of the
+others would then be hidden in the new line, at the right total. An order that
+cost more than its one recorded charge is not noticed.
+
+**Proof gap.** No live Run has used this rule or the new wording yet.
+
 ### An item's option printed on its name's line · J1, G1
 
 23 December 2026 · Baseline `7752253f4d`. Some receipt mails print an item's name

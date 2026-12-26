@@ -66,7 +66,11 @@ import { createLogger } from "~/server/observability/log";
 
 import type { RepairScope } from "../operations/repair-target";
 import { senderDoubt } from "../policy/mail-authentication";
-import { printsAmount, refuse } from "../policy/printed-order";
+import {
+  contradictsTotal,
+  printsAmount,
+  refuse,
+} from "../policy/printed-order";
 import { isUnattended } from "../policy/unattended-repair";
 import type { CaptureMember } from "./grants";
 import { memberOwnsPurchase } from "./purchase-scope";
@@ -700,6 +704,8 @@ export async function citedOrderMail(
     page,
     receivedOn,
     linked: mail.linked,
+    /** The one final charge has the claimed total, and the mail no other. */
+    totalProven: ties.vouched && !contradictsTotal(page.text, order.total),
     mail: {
       emailId: mail.emailId,
       checksum: mail.rawChecksum,
