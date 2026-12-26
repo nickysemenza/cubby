@@ -409,6 +409,8 @@ describe("currentPhotoWorkItemMessages", () => {
     const open = new Set<string>();
     const seen: string[] = [];
     for (const message of messages) {
+      if (message.role === "assistant" || message.role === "user")
+        expect([...open]).toEqual([]);
       if (message.role === "assistant")
         for (const part of message.content)
           if (part.type === "toolCall") {
@@ -446,6 +448,33 @@ describe("currentPhotoWorkItemMessages", () => {
     });
   const guide = (id: string) =>
     exchange(id, "mcp__cubby__playbook", { text: "g".repeat(14_000) });
+
+  it("keeps the initial instructions ahead of the reload notice", () => {
+    const system: Message = fromPartial({ role: "system", content: "rules" });
+    for (const prefix of [
+      [system, kickoff],
+      [kickoff, system],
+    ]) {
+      const projected = currentPhotoWorkItemMessages([
+        ...prefix,
+        ...claim("c"),
+      ]);
+      expect(projected.slice(0, 2)).toEqual(prefix);
+    }
+  });
+
+  it("ignores a late result from an aborted replay across turns", () => {
+    const projected = currentPhotoWorkItemMessages([
+      kickoff,
+      ...claim("c"),
+      ...guide("guide"),
+      unanswered("c", "claim_next_import_work", "aborted"),
+      claim("c")[1]!,
+    ]);
+    expectPaired(projected);
+    expect(callIds(projected)).toEqual(["c", "guide"]);
+  });
+
   /** 60 rounds of the live loop: each page read hid the claim, so it claimed again. */
   const loopedHistory = () => [
     kickoff,

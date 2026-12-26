@@ -551,6 +551,8 @@ function answeredToolExchanges(messages: readonly Message[]) {
   const exchanges = new Map<string, ToolExchange>();
   let failedReplays = 0;
   for (const [index, message] of messages.entries()) {
+    // A result can only answer a pending call in the same assistant turn.
+    if (message.role === "assistant" || message.role === "user") calls.clear();
     if (message.role === "assistant") {
       // pi-ai drops these messages, so a result kept for one has no call.
       if (message.stopReason === "aborted" || message.stopReason === "error")
@@ -566,6 +568,7 @@ function answeredToolExchanges(messages: readonly Message[]) {
     if (message.role !== "toolResult") continue;
     const made = calls.get(message.toolCallId);
     if (!made) continue;
+    calls.delete(message.toolCallId);
     const earlier = exchanges.get(message.toolCallId);
     if (earlier && !earlier.output.isError && message.isError) {
       failedReplays += 1;
@@ -668,11 +671,18 @@ export function currentPhotoWorkItemMessages(
         }
       : undefined;
   });
+  // Keep the initial instructions ahead of the changing reload notice.
+  let insertAt = start;
+  while (
+    messages[insertAt]?.role === "user" ||
+    messages[insertAt]?.role === "system"
+  )
+    insertAt += 1;
   // A kept exchange that spans the boundary must not be split by the notice.
   const boundary = exchanges.reduce(
     (at, { id, call, result }) =>
       kept.has(id) && call < at ? Math.max(at, result + 1) : at,
-    start,
+    insertAt,
   );
   const notice = [
     ...(omitted
