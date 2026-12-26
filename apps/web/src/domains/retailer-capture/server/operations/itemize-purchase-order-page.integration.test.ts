@@ -612,6 +612,90 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         expect(await visit(SITE)).toBe(true);
       });
 
+      it.each([
+        ["the store's own domain", `https://${HOST}/orders/{orderId}`, true],
+        ["a domain it lists", "https://orders.example/o/{orderId}", true],
+        ["a query it may use", `${SITE}detail?orderId={orderId}`, true],
+        ["another store's domain", "https://other.example/{orderId}", false],
+        ["no number", `${SITE}account/orders`, false],
+        ["a member's address", `${SITE}{orderId}/a@example.test`, false],
+        ["an action", `${SITE}cancel/{orderId}`, false],
+      ])(
+        "starts at the order's own page for a template with %s: %s",
+        async (_, orderUrlTemplate, isStart) => {
+          const home = await household();
+          await saveOrdersPage(LISTED);
+          await q()
+            .update(vendor)
+            .set({ orderUrlTemplate })
+            .where(eq(vendor.id, home.vendor.id));
+          await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+          const start = async (
+            orderId?: string,
+            link?: string,
+            options?: Parameters<typeof startPurchaseRepairRun>[4],
+          ) => {
+            const target = await bankPurchase(home, orderId ? { orderId } : {});
+            if (link) await saveLink(home, target.id, { detailUrl: link });
+            const { runShortcode } = await startPurchaseRepairRun(
+              ctx.db,
+              { userId: ctx.actor.userId, name: home.party.name, email: null },
+              {
+                ...home.party,
+                shortcode: parseShortcodeFor(
+                  "ledgerParty",
+                  home.party.shortcode,
+                ),
+              },
+              {
+                mode: "repair",
+                purchaseShortcode: parseShortcodeFor(
+                  "purchase",
+                  target.shortcode,
+                ),
+              },
+              options,
+            );
+            const [active] = await q()
+              .update(run)
+              .set({ status: "running", agentSessionId: crypto.randomUUID() })
+              .where(eq(run.shortcode, runShortcode))
+              .returning();
+            const { initialUrl, purchase: seen } =
+              await loadPurchaseRepairContext(ctx.db, active!.id);
+            const visit = (url: string) =>
+              enqueueBrowserCommand(ctx.db, active!.id, {
+                commandId: crypto.randomUUID(),
+                generation: active!.dispatchEventId!,
+                piTaskId: url,
+                kind: "read",
+                url,
+              }).then(
+                ({ status }) => status,
+                () => "refused",
+              );
+            return { initialUrl, next: seen?.vendorWebsite, visit };
+          };
+          // A number is no part of the address until it is encoded.
+          const page = orderUrlTemplate.replace("{orderId}", "T%2F1001");
+          const numbered = await start("T/1001");
+          expect(numbered).toMatchObject({
+            initialUrl: isStart ? page : null,
+            next: LISTED,
+          });
+          expect((await numbered.visit(page)) === "queued").toBe(isStart);
+          expect(await start()).toMatchObject({ initialUrl: null });
+          const scheduled = { clientKey: "synthetic" };
+          expect(await start("T/1003", undefined, { scheduled })).toMatchObject(
+            { initialUrl: null },
+          );
+          const link = `${SITE}saved/1002`;
+          expect(await start("T-1002", link)).toMatchObject({
+            initialUrl: link,
+          });
+        },
+      );
+
       /** What a Run gets that asks for a page `after` seconds of searching. */
       async function next(
         after: number,

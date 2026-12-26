@@ -56,6 +56,18 @@ export function sameAddress(left: string, right: string | null) {
   return !!a && a === b;
 }
 
+/** Whether a whole part of this address's path, or a whole value of its query,
+ * is this very number. */
+export function carriesNumber(address: string, number: string) {
+  const url = URL.parse(address);
+  const own = url && plainAddress(url);
+  return (
+    !!own &&
+    (own.parts.includes(number) ||
+      own.query.some(([, value]) => value === number))
+  );
+}
+
 /**
  * Whether a Run nobody asked for may start at this address. It is never the
  * order history, which Cubby knows by a digest or by the vendor's bookmark. A
