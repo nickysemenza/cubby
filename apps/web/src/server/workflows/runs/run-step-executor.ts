@@ -70,6 +70,7 @@ import {
   type ShopPrefetchState,
   type ShopRead,
 } from "~/domains/shop/server/policy/read";
+import { scrubText } from "~/domains/shop/server/policy/scrub";
 import { sumShopSyncReceiptTotals } from "~/domains/shop/server/repo/sync-health";
 import { findErrorCause } from "~/lib/error-diagnostics";
 import { householdDateTime, shiftPlainDate } from "~/lib/household-date";
@@ -1207,7 +1208,7 @@ async function pauseShopSyncRunCas(
     .set({
       status: options.status,
       failureCode: options.failureCode,
-      dispatchError: options.dispatchError,
+      dispatchError: scrubText(options.dispatchError),
       heartbeatAt: new Date(),
       progress: buildShopCursorProgressSql(
         generation,
@@ -1497,7 +1498,7 @@ async function handleShopUpstreamRejected(
 
   const skippedDays = [
     ...(ctx.page.skippedDays ?? []),
-    { day: ctx.page.from, detail: detail ?? null },
+    { day: ctx.page.from, detail: detail ? scrubText(detail) : null },
   ];
   const nextFrom = shiftPlainDate(ctx.page.to, 1);
   if (nextFrom > ctx.parsedInput.to!) {
@@ -1808,7 +1809,7 @@ async function commitShopSyncPage(
             ) {
               throw error;
             }
-            const reason = getErrorMessage(error);
+            const reason = scrubText(getErrorMessage(error));
             const retained = await withTransactionDatabase(tx, (sp) =>
               retainUnresolvedShopOrder(
                 sp,
@@ -2079,7 +2080,9 @@ async function mapShopPageRecords(
     try {
       records.push(await mapShopOrder(raw, standalone));
     } catch (error) {
-      const reason = `Failed to parse Shop order payload: ${getErrorMessage(error)}`;
+      const reason = scrubText(
+        `Failed to parse Shop order payload: ${getErrorMessage(error)}`,
+      );
       const fallback = tryMapSourceOnlyShopOrder(raw, standalone);
       if (fallback) {
         parseFallbacks.push({ mapped: fallback, reason });

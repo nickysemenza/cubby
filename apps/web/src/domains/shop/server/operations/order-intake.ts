@@ -870,6 +870,7 @@ async function prepareShopReplay(
   ledgerPartyId: LedgerPartyId,
   runId: RunId,
   row: MappedShopOrder["row"],
+  options?: { isolateCaptureRefusals?: boolean },
 ) {
   const q = getDb(tx);
   const [prior] = await q
@@ -923,11 +924,23 @@ async function prepareShopReplay(
       lastSyncedAt,
       shortcode,
     )) {
-      await recordShipmentEvidence(
-        tx,
-        { ...capture, purchaseId: null },
-        actorInRun(actor, runId),
-      );
+      if (options?.isolateCaptureRefusals) {
+        await withTransactionDatabase(tx, (sp) =>
+          recordShipmentEvidence(
+            sp,
+            { ...capture, purchaseId: null },
+            actorInRun(actor, runId),
+          ),
+        ).catch((error) => {
+          if (!isRecoverableShopOrderRefusal(error)) throw error;
+        });
+      } else {
+        await recordShipmentEvidence(
+          tx,
+          { ...capture, purchaseId: null },
+          actorInRun(actor, runId),
+        );
+      }
     }
     await auditShopOrderIntake(
       tx,
@@ -960,6 +973,7 @@ export function intakeShopOrder(
       ledgerPartyId,
       runId,
       row,
+      { isolateCaptureRefusals: true },
     );
     if (replay.sourceOnly) return { purchaseId: null };
     const { previous } = replay;
@@ -1235,27 +1249,42 @@ function isTransientShopDbError(error: unknown): boolean {
   );
 }
 
+const NON_RECOVERABLE_SHOP_OWNERSHIP_RE =
+  /does not own|no longer running|differs from the calling Run|requires its active Shop sync Run/iu;
+
 /**
- * Per-order domain refusals (such as ambiguous seller resolution or booking
- * conflicts) that should roll back only the single order's savepoint, retain
- * its raw `ShopOrder` evidence unlinked, and let the rest of the page advance.
+ * Per-order domain refusals (such as ambiguous seller resolution, booking
+ * conflicts, or payload/evidence Zod validation errors) that should roll back
+ * only the single order's savepoint, retain its raw `ShopOrder` evidence
+ * unlinked, and let the rest of the page advance.
  */
 export function isRecoverableShopOrderRefusal(error: unknown): boolean {
   if (isTransientShopDbError(error)) return false;
+  const message = error instanceof Error ? error.message : String(error);
+  if (NON_RECOVERABLE_SHOP_OWNERSHIP_RE.test(message)) {
+    return false;
+  }
   const appError = findErrorCause(
     error,
     (cause): cause is AppError => cause instanceof AppError,
   );
-  if (appError && RECOVERABLE_SHOP_ORDER_REASONS.has(appError.reason)) {
-    return true;
+  if (appError) {
+    if (NON_RECOVERABLE_SHOP_OWNERSHIP_RE.test(appError.message)) {
+      return false;
+    }
+    if (RECOVERABLE_SHOP_ORDER_REASONS.has(appError.reason)) {
+      return true;
+    }
+    if (appError.code !== "BAD_REQUEST") {
+      return false;
+    }
   }
-  const message = error instanceof Error ? error.message : String(error);
-  if (
-    /does not own|no longer running|differs from the calling Run/iu.test(
-      message,
-    )
-  ) {
-    return false;
+  const zodError = findErrorCause(
+    error,
+    (cause): cause is z.ZodError => cause instanceof z.ZodError,
+  );
+  if (zodError) {
+    return true;
   }
   return (
     /Shop seller identifiers belong to different vendors/iu.test(message) ||
@@ -1287,6 +1316,7 @@ export function retainUnresolvedShopOrder(
       ledgerPartyId,
       runId,
       row,
+      { isolateCaptureRefusals: true },
     );
     if (replay.sourceOnly) {
       return { id: replay.id, shortcode: replay.shortcode };

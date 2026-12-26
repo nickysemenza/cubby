@@ -10,23 +10,51 @@ import { shopLineVariant } from "../../variant";
 import type { ShopRecord } from "./read";
 
 const text = z.string().trim().min(1);
+const optionalText = z.string().nullish();
+const optionalId = z
+  .union([z.string(), z.int().nonnegative().transform(String)])
+  .nullish();
+
+/** Trim a string, returning `null` when missing, non-string, or blank. */
+function nonBlankText(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/** Cap a display string to `max` chars, returning `null` when blank. */
+function cappedDisplayText(value: unknown, max: number): string | null {
+  const trimmed = nonBlankText(value);
+  if (!trimmed) return null;
+  return trimmed.length > max
+    ? trimmed.slice(0, max).trimEnd() || null
+    : trimmed;
+}
+
+/** Keep an identity string only when non-blank and within `max` (never truncate). */
+function boundedIdentityText(value: unknown, max: number): string | null {
+  const trimmed = nonBlankText(value);
+  if (!trimmed || trimmed.length > max) return null;
+  return trimmed;
+}
+
 const eventFields = z.object({
-  id: z.union([text, z.int().nonnegative().transform(String)]).nullish(),
-  tracking_number: text.max(300).nullish(),
-  tracking_url: text.nullish(),
+  id: optionalId,
+  tracking_number: optionalText,
+  tracking_url: optionalText,
   tracking: z
     .object({
-      number: text.max(300).nullish(),
-      carrier: text.max(300).nullish(),
+      number: optionalText,
+      carrier: optionalText,
     })
     .nullish(),
-  carrier: text.max(300).nullish(),
-  type: text.nullish(),
-  status: text.nullish(),
-  delivery_status: text.nullish(),
-  occurred_at: text.nullish(),
-  updated_at: text.nullish(),
-  description: text.nullish(),
+  carrier: optionalText,
+  type: optionalText,
+  status: optionalText,
+  delivery_status: optionalText,
+  occurred_at: optionalText,
+  updated_at: optionalText,
+  description: optionalText,
   location: z.unknown().optional(),
 });
 const aliases = new Map<string, ShipmentObservationInput["kind"]>([
@@ -45,14 +73,14 @@ const expectationFields = z.object({
   estimated_delivery_date: z.unknown().optional(),
   delivery_window: z
     .object({
-      end: text.nullish(),
-      ends_at: text.nullish(),
-      max: text.nullish(),
-      start: text.nullish(),
+      end: optionalText,
+      ends_at: optionalText,
+      max: optionalText,
+      start: optionalText,
     })
     .nullish(),
-  description: text.max(4000).nullish(),
-  delivery_window_description: text.max(4000).nullish(),
+  description: optionalText,
+  delivery_window_description: optionalText,
 });
 
 /** An instant, wall-clock time or calendar day as a shipment event time. */
@@ -92,14 +120,16 @@ export function shopFulfillmentEstimate(raw: ShopRecord) {
       literal(fields.estimated_fulfillment_time),
     ];
     for (const candidate of candidates) {
-      const time = shopEventTime(candidate);
+      const trimmedCandidate = nonBlankText(candidate);
+      const time = shopEventTime(trimmedCandidate);
       if (time)
         return {
           time,
           description:
-            fields.delivery_window_description ??
-            fields.description ??
-            `Estimated delivery ${candidate}`,
+            cappedDisplayText(fields.delivery_window_description, 4000) ??
+            cappedDisplayText(fields.description, 4000) ??
+            cappedDisplayText(`Estimated delivery ${trimmedCandidate}`, 4000) ??
+            "Estimated delivery",
         };
     }
   }
@@ -166,7 +196,11 @@ export function shopShipmentLineItems(raw: ShopRecord) {
     const event = eventFields
       .extend({ line_items: z.array(z.unknown()).nullish() })
       .safeParse(entry).data;
-    const trackingNumber = event?.tracking_number ?? event?.tracking?.number;
+    const trackingNumber = boundedIdentityText(
+      nonBlankText(event?.tracking_number) ??
+        nonBlankText(event?.tracking?.number),
+      300,
+    );
     if (!event?.line_items?.length || !trackingNumber) continue;
     const items = byTracking.get(trackingNumber) ?? [];
     for (const line of event.line_items) {
@@ -218,27 +252,31 @@ export function shopShipmentCaptures(
   const estimate = shopFulfillmentEstimate(raw);
   return events.flatMap((entry) => {
     const event = eventFields.safeParse(entry).data;
-    const parentNumber =
-      typeof raw.tracking_number === "string"
-        ? raw.tracking_number.trim()
-        : null;
-    const trackingNumber =
-      event?.tracking_number ?? event?.tracking?.number ?? parentNumber;
-    if (!event || !trackingNumber) return [];
-    const carrierName =
-      event.carrier ??
-      event.tracking?.carrier ??
-      (trackingNumber === parentNumber && typeof raw.carrier === "string"
-        ? raw.carrier.trim()
-        : null);
+    if (!event) return [];
+    const parentNumber = nonBlankText(raw.tracking_number);
+    const rawTrackingNumber =
+      nonBlankText(event.tracking_number) ??
+      nonBlankText(event.tracking?.number) ??
+      parentNumber;
+    const trackingNumber = boundedIdentityText(rawTrackingNumber, 300);
+    if (!trackingNumber) return [];
+    const rawCarrierName =
+      nonBlankText(event.carrier) ??
+      nonBlankText(event.tracking?.carrier) ??
+      (trackingNumber === parentNumber ? nonBlankText(raw.carrier) : null);
+    const carrierName = boundedIdentityText(rawCarrierName, 300);
     const rawStatus =
-      event.type ?? event.delivery_status ?? event.status ?? "unknown";
+      nonBlankText(event.type) ??
+      nonBlankText(event.delivery_status) ??
+      nonBlankText(event.status) ??
+      "unknown";
     const normalizedStatus = rawStatus.toLowerCase();
     const kind =
       shipmentEventKind.safeParse(normalizedStatus).data ??
       aliases.get(normalizedStatus) ??
       "unknown";
-    const stamp = event.occurred_at ?? event.updated_at;
+    const stamp =
+      nonBlankText(event.occurred_at) ?? nonBlankText(event.updated_at);
     const instant = z.iso.datetime({ offset: true }).safeParse(stamp).data;
     const local = instant
       ? undefined
@@ -253,20 +291,40 @@ export function shopShipmentCaptures(
             kind: "date" as const,
             value: day ?? householdLocalDate(capturedAt),
           };
+    const sourceEventKey =
+      entry === raw ? null : boundedIdentityText(event.id, 500);
     const observation = {
-      sourceEventKey: entry === raw ? null : (event.id ?? null),
+      sourceEventKey,
       kind,
       time,
       timeBasis:
         instant || local || day
           ? ("stated_event" as const)
           : ("notification_received" as const),
-      rawStatus: event.description ?? rawStatus,
-      location: typeof event.location === "string" ? event.location : null,
+      rawStatus:
+        cappedDisplayText(event.description, 4000) ??
+        cappedDisplayText(rawStatus, 4000) ??
+        "unknown",
+      location: cappedDisplayText(event.location, 500),
       carrierName,
       carrierId: null,
       trackingNumber,
     };
+    const fullContent = canonicalJson(jsonSnapshot.parse(event));
+    const content =
+      fullContent.length <= 200_000
+        ? fullContent
+        : canonicalJson(
+            jsonSnapshot.parse({
+              id: sourceEventKey,
+              trackingNumber,
+              carrierName,
+              kind,
+              rawStatus: observation.rawStatus,
+              location: observation.location,
+              time,
+            }),
+          );
     return [
       {
         source: {
@@ -275,7 +333,7 @@ export function shopShipmentCaptures(
           capturedAt: capturedAt.toISOString(),
           trackingNumber,
           carrierName,
-          content: canonicalJson(jsonSnapshot.parse(event)),
+          content,
         },
         shipments: [
           {

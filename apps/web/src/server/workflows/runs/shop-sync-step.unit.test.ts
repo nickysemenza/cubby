@@ -272,6 +272,22 @@ describe("Shop sync helpers", () => {
     expect(merged).toHaveLength(10);
     expect(merged?.[0]?.shopOrder).toBe("SHO-0005");
     expect(merged?.at(-1)?.shopOrder).toBe("SHO-0014");
+
+    expect(
+      mergeUnresolvedSamples(undefined, [
+        {
+          shopOrder: "raw\0-id",
+          sellerName: "Bad\0Seller",
+          reason: "bad\0reason?key=secret",
+        },
+      ]),
+    ).toEqual([
+      {
+        shopOrder: "raw-id",
+        sellerName: "BadSeller",
+        reason: "badreason",
+      },
+    ]);
   });
 
   it("clears cursorResets once a restarted traversal progresses past prior expiry depth", () => {

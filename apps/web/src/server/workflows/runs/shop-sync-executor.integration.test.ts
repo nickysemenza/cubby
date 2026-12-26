@@ -4,11 +4,13 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { z } from "zod";
 
 import { memberImportWorld } from "~/domains/purchase-import/server/operations/order-import.fixtures";
 import { retainOrderAliases } from "~/domains/purchase-money/server/repo/order-aliases";
 import {
   intakeShopOrder,
+  isRecoverableShopOrderRefusal,
   retainUnresolvedShopOrder,
 } from "~/domains/shop/server/operations/order-intake";
 import {
@@ -35,6 +37,7 @@ import {
   shopSyncWindowReceipt,
   vendor,
 } from "~/server/db/schema";
+import { createAppError } from "~/server/errors/app-error";
 import type { ExternalAccountRpc } from "~/server/generic/external-account/rpc";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
@@ -1943,6 +1946,261 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
         .where(eq(runTable.id, runId));
       expect(afterNonTransient?.status).toBe("running");
       expect(afterNonTransient?.progress).toMatchObject({ shopStepSeq: 2 });
+    });
+  });
+
+  it("handles blank/overlong shipment fields, NUL bytes, and remaining ZodErrors across normal, fallback, and valid sibling orders without pausing or rolling back siblings", async () => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const db = getDb(ctx.db);
+
+    // Direct refusal classification checks: ZodError in cause chain is
+    // recoverable, while ownership/liveness and 5xx AppErrors are never swallowed.
+    const zodFailure = z.string().min(1).safeParse("").error!;
+    expect(isRecoverableShopOrderRefusal(zodFailure)).toBe(true);
+    expect(
+      isRecoverableShopOrderRefusal(
+        new Error("shipment validation failed", { cause: zodFailure }),
+      ),
+    ).toBe(true);
+    expect(
+      isRecoverableShopOrderRefusal(
+        createAppError("INVALID_INPUT", "bad shipment payload", zodFailure),
+      ),
+    ).toBe(true);
+    expect(
+      isRecoverableShopOrderRefusal(
+        createAppError("AI_SUGGESTION_UNUSABLE", "internal error", zodFailure),
+      ),
+    ).toBe(false);
+    expect(
+      isRecoverableShopOrderRefusal(
+        createAppError(
+          "CONSTRAINT_VIOLATION",
+          "This Shop sync Run does not own the order or is no longer running.",
+        ),
+      ),
+    ).toBe(false);
+    expect(
+      isRecoverableShopOrderRefusal(
+        new Error(
+          "This Shop sync Run does not own the order or is no longer running.",
+          { cause: zodFailure },
+        ),
+      ),
+    ).toBe(false);
+
+    // 1) Normal order with blank location "", overlong location (>500), blank
+    // parent carrier "", overlong description (>4000), and NUL bytes -> normalizes
+    // cleanly, books Purchase, and records shipment evidence.
+    const normalizedNormalOrder = {
+      ...syntheticOrder({
+        id: "syn-ship-norm-1",
+        placedAt: "2026-08-20T12:00:00Z",
+        sellerName: "Synthetic Ship\0Norm Co",
+        sellerDomain: "ship-norm.example",
+        shopifyShopId: "shop-ship-norm-1",
+        shopifyOrderId: "ord-ship-norm-1",
+      }),
+      tracking_number: "TRACK-NORM-1",
+      carrier: "",
+      fulfillment: {
+        events: [
+          {
+            id: "ev-norm-blank-loc",
+            tracking_number: "TRACK-NORM-1",
+            type: "in_transit",
+            occurred_at: "2026-08-20T14:00:00Z",
+            location: "",
+            description: `${"D".repeat(4500)}\0tail`,
+          },
+          {
+            id: "ev-norm-overlong-loc",
+            tracking_number: "TRACK-NORM-2",
+            type: "in_transit",
+            occurred_at: "2026-08-20T15:00:00Z",
+            location: `${"L".repeat(600)}\0loc`,
+            description: "In transit\0update",
+          },
+        ],
+      },
+    };
+
+    // 2) Parse fallback order (whitespace-only title) with blank location ""
+    // and NUL bytes -> retained via retainUnresolvedShopOrder without crashing.
+    const fallbackBlankLocOrder = {
+      ...syntheticOrder({
+        id: "syn-ship-fallback-2",
+        placedAt: "2026-08-19T12:00:00Z",
+        sellerName: "Synthetic Fallback\0Ship",
+        sellerDomain: "fallback-ship.example",
+        shopifyShopId: "shop-ship-fb-2",
+        shopifyOrderId: "ord-ship-fb-2",
+      }),
+      tracking_number: "TRACK-FB-2",
+      carrier: "",
+      line_items: [
+        {
+          item: { id: "item-fb-blank", price: 1500, title: "   " },
+          quantity: { total: 1 },
+          totals: [{ type: "total", amount: 1500 }],
+        },
+      ],
+      fulfillment: {
+        events: [
+          {
+            id: "ev-fb-blank-loc",
+            tracking_number: "TRACK-FB-2",
+            type: "in_transit",
+            occurred_at: "2026-08-19T14:00:00Z",
+            location: "",
+          },
+        ],
+      },
+    };
+
+    // 3) Remaining ZodError inside recordShipmentEvidence (local datetime >100
+    // chars passes z.iso.datetime({ local: true }) but fails text.max(100)) on
+    // BOTH a normal order AND a parse fallback order -> isolated in savepoints
+    // on both intake and retention capture paths!
+    const overlongLocalTime = `2026-08-18T14:00:00.${"0".repeat(90)}`;
+    const normalRemainingZodOrder = {
+      ...syntheticOrder({
+        id: "syn-zod-normal-3",
+        placedAt: "2026-08-18T12:00:00Z",
+        sellerName: "Synthetic Zod Normal",
+        sellerDomain: "zod-normal.example",
+        shopifyShopId: "shop-zod-3",
+        shopifyOrderId: "ord-zod-3",
+      }),
+      fulfillment: {
+        events: [
+          {
+            id: "ev-zod-normal",
+            tracking_number: "TRACK-ZOD-3",
+            type: "in_transit",
+            occurred_at: overlongLocalTime,
+          },
+        ],
+      },
+    };
+    const fallbackRemainingZodOrder = {
+      ...syntheticOrder({
+        id: "syn-zod-fallback-4",
+        placedAt: "2026-08-17T12:00:00Z",
+        sellerName: "Synthetic Zod Fallback",
+        sellerDomain: "zod-fallback.example",
+        shopifyShopId: "shop-zod-4",
+        shopifyOrderId: "ord-zod-4",
+      }),
+      line_items: [
+        {
+          item: { id: "item-zod-fb", price: 1500, title: "   " },
+          quantity: { total: 1 },
+          totals: [{ type: "total", amount: 1500 }],
+        },
+      ],
+      fulfillment: {
+        events: [
+          {
+            id: "ev-zod-fallback",
+            tracking_number: "TRACK-ZOD-4",
+            type: "in_transit",
+            occurred_at: overlongLocalTime,
+          },
+        ],
+      },
+    };
+
+    // 4) Unretainable record containing NUL bytes in raw id & seller name ->
+    // scrubbed before persisting into unresolvedSamples.
+    const unretainableNulRecord = {
+      id: "syn-nul\0-raw-5",
+      source: "invalid_source_kind",
+      seller: { name: "Broken\0Seller" },
+    };
+
+    // 5) Valid sibling order on the same page -> must commit and not roll back.
+    const validSiblingOrder = syntheticOrder({
+      id: "syn-ship-sibling-6",
+      placedAt: "2026-08-16T12:00:00Z",
+      sellerName: "Synthetic Good Sibling",
+      sellerDomain: "good-sibling.example",
+      shopifyShopId: "shop-sib-6",
+      shopifyOrderId: "ord-sib-6",
+    });
+
+    const harness = makeShopTestEnv({
+      searchOrders: async () => ({
+        ok: true,
+        data: {
+          orders: [
+            normalizedNormalOrder,
+            fallbackBlankLocOrder,
+            normalRemainingZodOrder,
+            fallbackRemainingZodOrder,
+            unretainableNulRecord,
+            validSiblingOrder,
+          ],
+          shipments: [],
+          pagination: { has_next_page: false },
+        },
+      }),
+    });
+
+    await withCfEnv(harness.env, async () => {
+      const runId = await startShopSync(
+        ctx.db,
+        ctx.actor,
+        party.id,
+        "backfill",
+      );
+      const step = await executeRunStepJob(ctx.db, {
+        runId,
+        purpose: "shop_sync",
+      });
+      expect(step).toEqual({ status: "terminal", runStatus: "completed" });
+
+      const orders = await db.select().from(shopOrder);
+      const byId = new Map(orders.map((o) => [o.shopOrderId, o]));
+
+      // Normalized normal order and valid sibling both booked Purchases.
+      expect(byId.get("syn-ship-norm-1")?.linkedPurchaseId).not.toBeNull();
+      expect(byId.get("syn-ship-norm-1")?.sellerName).toBe(
+        "Synthetic ShipNorm Co",
+      );
+      expect(byId.get("syn-ship-sibling-6")?.linkedPurchaseId).not.toBeNull();
+
+      // Fallback blank-loc order, normal remaining-Zod order, and fallback
+      // remaining-Zod order were all retained as raw ShopOrders without rolling
+      // back siblings or pausing the Run.
+      for (const unresolvedId of [
+        "syn-ship-fallback-2",
+        "syn-zod-normal-3",
+        "syn-zod-fallback-4",
+      ]) {
+        expect(byId.get(unresolvedId)).toMatchObject({
+          shopOrderId: unresolvedId,
+          linkedPurchaseId: null,
+        });
+      }
+
+      const [completed] = await db
+        .select({ status: runTable.status, progress: runTable.progress })
+        .from(runTable)
+        .where(eq(runTable.id, runId));
+      expect(completed?.status).toBe("completed");
+      expect(completed?.progress).toMatchObject({
+        shopSummary: {
+          pagesFetched: 1,
+          nativeOrders: 5,
+          unresolvedOrders: 4,
+          oldestPlacedAt: "2026-08-16T12:00:00.000Z",
+        },
+      });
+      const serialized = JSON.stringify(completed?.progress);
+      expect(serialized).not.toContain("\\u0000");
+      expect(serialized).toContain("syn-nul-raw-5");
+      expect(serialized).toContain("BrokenSeller");
     });
   });
 });

@@ -11,6 +11,7 @@ import type {
   ShopOrderSearch,
   ShopSyncMode,
 } from "~/domains/shop/server/policy/read";
+import { scrubText } from "~/domains/shop/server/policy/scrub";
 import { shiftPlainDate } from "~/lib/household-date";
 import {
   isLockContention,
@@ -319,18 +320,36 @@ export function minPlacedAtIso(
   return Number.isFinite(oldestMs) ? new Date(oldestMs).toISOString() : null;
 }
 
+function sanitizeUnresolvedSample(
+  sample: ShopBackfillUnresolvedSample,
+): ShopBackfillUnresolvedSample {
+  return {
+    shopOrder: scrubText(sample.shopOrder).trim() || "(missing id)",
+    sellerName: sample.sellerName
+      ? scrubText(sample.sellerName).trim() || null
+      : null,
+    reason: scrubText(sample.reason).slice(0, 240),
+  };
+}
+
 export function mergeUnresolvedSamples(
   existing: readonly ShopBackfillUnresolvedSample[] | undefined,
   additions: readonly ShopBackfillUnresolvedSample[],
 ): ShopBackfillUnresolvedSample[] | undefined {
   if (!additions.length) {
     return existing?.length
-      ? [...existing].slice(-MAX_UNRESOLVED_SAMPLES)
+      ? existing.map(sanitizeUnresolvedSample).slice(-MAX_UNRESOLVED_SAMPLES)
       : undefined;
   }
   const byOrder = new Map<string, ShopBackfillUnresolvedSample>();
-  for (const sample of existing ?? []) byOrder.set(sample.shopOrder, sample);
-  for (const sample of additions) byOrder.set(sample.shopOrder, sample);
+  for (const sample of existing ?? []) {
+    const clean = sanitizeUnresolvedSample(sample);
+    byOrder.set(clean.shopOrder, clean);
+  }
+  for (const sample of additions) {
+    const clean = sanitizeUnresolvedSample(sample);
+    byOrder.set(clean.shopOrder, clean);
+  }
   return [...byOrder.values()].slice(-MAX_UNRESOLVED_SAMPLES);
 }
 

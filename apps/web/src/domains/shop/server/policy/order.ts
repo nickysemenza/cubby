@@ -9,7 +9,7 @@ import { z } from "zod";
 import { shopLineVariant } from "../../variant";
 import { shopAmount } from "./amount";
 import type { ShopRecord } from "./read";
-import { scrubRecord } from "./scrub";
+import { scrubRecord, scrubText } from "./scrub";
 
 const identifier = z.union([
   z.string().min(1),
@@ -196,17 +196,16 @@ export function rawShopRecordIdentity(input: ShopRecord): {
   sellerName: string | null;
 } {
   const parsedId = identifier.safeParse(input.id);
+  const cleanedId = parsedId.success ? scrubText(parsedId.data).trim() : "";
   const sellerObj =
     typeof input.seller === "object" && input.seller !== null
       ? (input.seller as Record<string, unknown>)
       : null;
-  const sellerName =
-    typeof sellerObj?.name === "string" && sellerObj.name.trim()
-      ? sellerObj.name.trim()
-      : null;
+  const cleanedSeller =
+    typeof sellerObj?.name === "string" ? scrubText(sellerObj.name).trim() : "";
   return {
-    recordId: parsedId.success ? parsedId.data : "(missing id)",
-    sellerName,
+    recordId: cleanedId || "(missing id)",
+    sellerName: cleanedSeller || null,
   };
 }
 

@@ -3,8 +3,9 @@ import type { z } from "zod";
 import type { ShopRecord } from "./read";
 
 export function scrubText(value: string) {
-  // Query parameters also occur in relative paths, GIDs and URLs embedded in text.
-  return value.replace(/[?&][^?#\s"'<>]*/gu, (query) => {
+  // Strip NUL bytes (Postgres text/jsonb rejects \0) and scrub secret `key`
+  // query parameters that also occur in relative paths, GIDs and URLs.
+  return value.replaceAll("\0", "").replace(/[?&][^?#\s"'<>]*/gu, (query) => {
     const kept = query
       .slice(1)
       .split("&")
