@@ -396,11 +396,10 @@ mail counts when it is linked to this Purchase.
 Often only the shipping mail belongs to the Purchase, and the store's confirmation lies
 beside it unlinked. While the Purchase has no order number, such a confirmation counts as
 linked if all the Purchase's own mails that name an order name this one. Mails its parcel
-came from are its own too. The claim must give that number. A Run that Cubby started by itself may take this one unlinked
-mail and no other.
+came from are its own too. The claim must give that number.
 
-A member's Run may also take a mail that nothing links, from within two weeks of the
-Purchase. It must come from the store's own address. Many shops send through one platform,
+A Run may also take a mail that nothing links, from within two weeks of the
+Purchase, also when Cubby started it by itself. It must come from the store's own address. Many shops send through one platform,
 such as Square or Toast, and a mail from there counts when its sender or subject
 names the store or one of its aliases. One recorded as another store's is refused, and a
 sibling store's mail counts only by the order number. A card it prints must be the paying
@@ -768,20 +767,24 @@ A member's own Run at the account cancels a search under way there, and a site
 the member blocked is never searched.
 
 With the flag on, Cubby also starts a repair for a Purchase of any age that lacks its
-items and has a receipt linked in that member's own mailbox. It opens no page, so it needs
+items and has a receipt in that member's own mailbox. That receipt is linked, or it is one of
+the store's unlinked mails described above and the Purchase is recorded as that member's. The Run opens no page, so it needs
 neither an open browser nor an order number, and no store's sign-in or history stops it. It starts when a Mail import or a
 repair completes, and once each morning, with the newest Purchase first. A member has
-one such Run at a time. The same mails and payment are tried once, by Cubby or by the member.
+one such Run at a time. The same linked mails and payment are tried once, by Cubby or by the member.
+Without a linked mail, the payment is tried once. When Cubby finds no mail for a Purchase, it looks
+again the next day.
 Another charge counts as new, also one of the same amount. A Purchase whose fill from a
 billing page a member undid is left alone.
-A Run that fails starts no next one, so the morning goes on from there.
+A Run that fails starts the next one too. Two failures in a row start none, so the next import or
+the morning goes on from there.
 
 A Purchase with neither a purchaser nor a store account can be repaired from a receipt when every
 mail linked to it came to one member's own mailboxes. That member's Run may then read it, save its
 items from the mail and undo that. Nothing else treats the Purchase as theirs.
 
-The receipt has to pass every check that a linked receipt mail cited in any other repair passes. It must also be linked to
-that Purchase alone, and one final charge must have paid the whole order and
+The receipt has to pass every check that a receipt mail cited in any other repair passes. It may be linked to
+no other Purchase, and one final charge must have paid the whole order and
 nothing else, with a card that no other member alone uses. The Run saves items only. Their
 Products stay open.
 

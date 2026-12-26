@@ -1,7 +1,7 @@
 import { parseShortcodeFor, type PurchaseId } from "@cubby/schemas/identifiers";
 import { testUserId } from "@cubby/schemas/testing";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import {
@@ -18,6 +18,7 @@ import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixture
 import { setCfEnv } from "~/server/cf-env";
 import { user } from "~/server/db/auth.schema";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
+import { observabilitySnapshot } from "~/server/db/observability-schema";
 import {
   decision,
   email,
@@ -57,7 +58,7 @@ import {
 } from "./itemize-purchase.fixtures";
 
 // Every member, store, order and amount here is synthetic.
-describe("a repair Run that Cubby starts for a linked receipt", () => {
+describe("a repair Run that Cubby starts for a receipt", () => {
   const ctx = withTestDb();
   const fixture = itemizePurchaseFixture(ctx);
   const { q, bankPurchase, repairRun, applied, lines, ITEMS } = fixture;
@@ -93,6 +94,12 @@ describe("a repair Run that Cubby starts for a linked receipt", () => {
     { id }: { id: PurchaseId },
     values: Partial<typeof purchase.$inferInsert>,
   ) => q().update(purchase).set(values).where(eq(purchase.id, id));
+  /** A mail of the store that nothing links. */
+  const unlinked = (mark = "a", orderKeys = [ORDER]): MailShape => ({
+    mark,
+    linked: false,
+    stored: { orderKeys, mailKeysChecksum: mark.repeat(64) },
+  });
   /** A charge from long ago without an order number, and its receipt. */
   async function charged(
     home: Household,
@@ -201,6 +208,7 @@ describe("a repair Run that Cubby starts for a linked receipt", () => {
       { text: pageText().replace(/Order # .*\n/u, "") },
       { orderId: null },
     ],
+    ["a receipt nothing links", unlinked(), {}],
   ])(
     "fills an old purchase without an order number from %s, opens no page and leaves an undo alone",
     async (_what, shape, order) => {
@@ -314,18 +322,67 @@ describe("a repair Run that Cubby starts for a linked receipt", () => {
     expect((await admitted()).input.purchaseId).toBe(old.target.id);
   });
 
+  it("tries a purchase without a linked receipt once, and only from its store's mail", async () => {
+    const home = await household();
+    const { target } = await charged(
+      home,
+      {},
+      { ...unlinked(), sender: "news@other.example" },
+    );
+    expect(await admit()).toBeNull();
+    await q().delete(observabilitySnapshot);
+    await receive(home, target, unlinked("b"));
+    await change(target, { purchaserOverrideId: null });
+    expect(await admit()).toBeNull();
+    await change(target, { purchaserOverrideId: home.party.id });
+    const first = await admitted();
+    expect(first.input.purchaseId).toBe(target.id);
+    await end(first);
+    await receive(home, target, unlinked("c"));
+    expect(await admit()).toBeNull();
+    // A receipt that is linked later is new evidence.
+    await receive(home, target, { mark: "d" });
+    expect((await admitted()).input.purchaseId).toBe(target.id);
+  });
+
+  it("passes over a purchase without a mail, and looks again the next day", async () => {
+    const home = await household();
+    const { target } = await charged(home, {}, unlinked());
+    const newer = await bankPurchase(home, { date: "2026-05-04" });
+    await change(newer, { itemizationExpectation: "required" });
+    const first = await admitted();
+    expect(first.input.purchaseId).toBe(target.id);
+    await end(first);
+    await receive(home, newer, {
+      ...unlinked("b", ["TEST-2002"]),
+      receivedAt: new Date("2026-05-04T20:00:00Z"),
+    });
+    expect(await admit()).toBeNull();
+    await q()
+      .update(observabilitySnapshot)
+      .set({
+        payload: sql`${observabilitySnapshot.payload} || '{"day":"2026-05-05"}'`,
+      });
+    expect((await admitted()).input.purchaseId).toBe(newer.id);
+  });
+
   it.each([
     ["completed", "as usual", 2],
     ["completed", "while the next cannot be looked up", 1],
-    ["failed", "as usual", 1],
+    ["failed", "as usual", 2],
+    ["failed", "like the one before it", 2],
   ] as const)(
     "after a Run has %s %s, %i were started",
     async (status, next, count) => {
       const home = await household();
       await charged(home, {}, { mark: "a" });
       await charged(home, { date: "2026-05-04" }, { mark: "b" });
+      if (next === "like the one before it") {
+        await charged(home, { date: "2026-06-04" }, { mark: "c" });
+        await end(await admitted(), status);
+      }
       const first = await admitted();
-      if (next !== "as usual")
+      if (next === "while the next cannot be looked up")
         vi.spyOn(admission, "receiptsToRead").mockImplementation(() => {
           throw new Error("synthetic failure");
         });

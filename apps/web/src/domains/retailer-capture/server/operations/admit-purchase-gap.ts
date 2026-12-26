@@ -5,13 +5,15 @@ import {
 import { runStatus } from "@cubby/schemas/run-fields";
 import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { z } from "zod";
 
 import { householdDateTime, householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
+import { observabilitySnapshot } from "~/server/db/observability-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { ledgerParty, run } from "~/server/db/schema";
 import { quietHoursEndAt } from "~/server/machinery/cron-gate/policy";
@@ -22,7 +24,11 @@ import {
   unattendedEnabled,
   unattendedSwitchHint,
 } from "../repo/itemization-switch";
-import { isSentByStore, type OrderConfirmation } from "../repo/order-mail";
+import {
+  isSentByStore,
+  offeredMails,
+  type OrderConfirmation,
+} from "../repo/order-mail";
 import { soleCharge } from "../repo/recorded-payments";
 import { receiptsToRead, repairableOrders } from "../repo/repair-admission";
 import {
@@ -83,18 +89,20 @@ export async function admitPurchaseGap(
 
 /**
  * Start a private repair Run for each member's newest purchase that a receipt in
- * their own mailbox may itemize. It opens no page, so it needs no browser and no
- * order number and counts toward no sample limit. A member has one at a time,
- * and the same mails and payment are tried once.
+ * their own mailbox may itemize, linked or not. It opens no page, so it needs no
+ * browser and no order number and counts toward no sample limit. A member has
+ * one at a time. The same linked mails and payment are tried once, and so is a
+ * payment without any. `afterFailure`, two failed Runs in a row start no next
+ * one, so a spent allowance does not use up every purchase.
  */
-export const admitReceipts = (db: Database, now = new Date()) =>
-  startReceipts(db, now).catch((error: unknown) =>
+export const admitReceipts = (db: Database, afterFailure = false) =>
+  startReceipts(db, afterFailure).catch((error: unknown) =>
     // Its callers have finished work of their own. The next one tries again.
     log.warn("receipt admission failed", { error }),
   );
 
-async function startReceipts(db: Database, now: Date) {
-  if (nearQuietHours(now)) return;
+async function startReceipts(db: Database, afterFailure: boolean) {
+  if (nearQuietHours(new Date())) return;
   const members = await repositoryQueries(db)
     .select({
       ledgerPartyId: ledgerParty.id,
@@ -111,11 +119,11 @@ async function startReceipts(db: Database, now: Date) {
   for (const { ledgerPartyId, userId, memberName } of members) {
     if (!userId) continue;
     const member = { ledgerPartyId, userId };
-    const receipt = await nextReceipt(db, member);
+    const receipt = await nextReceipt(db, member, { afterFailure });
     if (receipt)
       await start(db, { member, memberName }, receipt, async (tx) =>
         (await unattendedEnabled(tx, ledgerPartyId))
-          ? nextReceipt(tx, member)
+          ? nextReceipt(tx, member, { only: receipt.scheduled.clientKey })
           : null,
       );
   }
@@ -160,17 +168,22 @@ async function start(
   }
 }
 
-/** The newest purchase a member's mail may itemize, unless such a Run of theirs
- * is under way. */
+/** The purchases for which a member's mailbox had no unlinked receipt today. */
+const lookedUp = z.object({ day: z.string(), purchases: z.array(z.string()) });
+
+/** The newest purchase a member's mail may itemize, or the `only` one asked for,
+ * unless such a Run of theirs is under way. */
 async function nextReceipt(
   db: Database,
   member: ActiveGrant["member"],
+  { only, afterFailure }: { only?: string; afterFailure?: boolean },
 ): Promise<Candidate | null> {
   const past = await repositoryQueries(db)
     .select({
       key: run.clientKey,
       active: sql<boolean>`${inArray(run.status, [...ACTIVE_RUN_STATUSES])}
         AND ${notDeleted(run)} AND ${isNull(run.retiredAt)}`,
+      status: run.status,
     })
     .from(run)
     .where(
@@ -178,24 +191,53 @@ async function nextReceipt(
         eq(run.ledgerPartyId, member.ledgerPartyId),
         sql`starts_with(${run.clientKey}, ${RECEIPT_PREFIX})`,
       ),
-    );
+    )
+    .orderBy(desc(run.createdAt));
   if (past.some(({ active }) => active)) return null;
+  const failed = past.slice(0, 2).filter(({ status }) => status === "failed");
+  if (afterFailure && failed.length === 2) return null;
+  // Every lookup takes several reads, so one that found nothing waits a day.
+  const snapshot = `receipt-lookups:${member.ledgerPartyId}`;
+  const [stored] = await repositoryQueries(db)
+    .select({ payload: observabilitySnapshot.payload })
+    .from(observabilitySnapshot)
+    .where(eq(observabilitySnapshot.key, snapshot));
+  const day = householdLocalDate();
+  const before = lookedUp.safeParse(stored?.payload).data;
+  const without = new Set(before?.day === day ? before.purchases : []);
+  const known = without.size;
+  let next: Candidate | null = null;
   for (const row of await receiptsToRead(db, member)) {
     if (row.taken || !row.paid) continue;
     const evidence = [EVIDENCE_VERSION, row.id, row.mails, row.paid];
     const clientKey =
       RECEIPT_PREFIX + (await sha256Hex(JSON.stringify(evidence)));
+    if (only && clientKey !== only) continue;
     if (past.some(({ key }) => key === clientKey)) continue;
+    if (!row.mails && !only && without.has(row.id)) continue;
     const charge = await soleCharge(db, row.id, member.ledgerPartyId);
-    if (`${charge?.transactionId}:${charge?.amountMinor}` !== row.paid)
+    if (
+      `${charge?.transactionId}:${charge?.amountMinor}` !== row.paid ||
+      (!row.mails && !(await offeredMails(db, { member }, row.id)).length)
+    ) {
+      if (!row.mails) without.add(row.id);
       continue;
+    }
     const purchaseShortcode = parseShortcodeFor("purchase", row.shortcode);
-    return {
+    next = {
       target: { purchaseShortcode, mode: "repair", includedOnly: true },
       scheduled: { clientKey },
     };
+    break;
   }
-  return null;
+  if (!only && without.size > known) {
+    const set = { payload: { day, purchases: [...without] } };
+    await repositoryQueries(db)
+      .insert(observabilitySnapshot)
+      .values({ key: snapshot, ...set })
+      .onConflictDoUpdate({ target: observabilitySnapshot.key, set });
+  }
+  return next;
 }
 
 /** The switch and the sample limits. */

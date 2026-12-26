@@ -75,7 +75,6 @@ import { createLogger } from "~/server/observability/log";
 import type { RepairScope } from "../operations/repair-target";
 import { senderDoubt } from "../policy/mail-authentication";
 import { isSameReceipt, printsAmount, refuse } from "../policy/printed-order";
-import { isUnattended } from "../policy/unattended-repair";
 import type { CaptureMember } from "./grants";
 import { memberOwnsPurchase } from "./purchase-scope";
 import {
@@ -93,7 +92,7 @@ import {
 const log = createLogger("order-mail");
 
 type Scope = Pick<RepairScope, "target"> & {
-  loaded: Pick<RepairScope["loaded"], "member" | "run">;
+  loaded: Pick<RepairScope["loaded"], "member">;
 };
 
 /** More mails than this near a purchase are too many to tell apart. */
@@ -194,7 +193,7 @@ async function storeMails(
     loaded,
     target,
   }: {
-    loaded: { member: CaptureMember; run: { trigger: string | null } };
+    loaded: { member: CaptureMember };
     target: Pick<
       typeof purchase.$inferSelect,
       "id" | "date" | "vendorId" | "orderId"
@@ -202,7 +201,7 @@ async function storeMails(
   },
   cited?: ItemizePurchaseRequest["emailShortcode"],
 ) {
-  const { member, run } = loaded;
+  const { member } = loaded;
   const day = (days: number) =>
     householdDateTime(shiftPlainDate(target.date!, days));
   const [siblingIds, named, linkedRows, unsettled] = await Promise.all([
@@ -356,13 +355,12 @@ async function storeMails(
         stores.includes(proven.id) &&
         !!distinctSenderDomain(address));
     // Any other unlinked mail may be another order's, and is if it has a number
-    // while the purchase's own mails give theirs. A Run Cubby starts itself takes
-    // none of those.
+    // while the purchase's own mails give theirs.
     const isAnothers = named.length > 0 && !!row.orderKeys?.length;
     const offered =
       row.offered &&
       (!recorded || stores.includes(recorded)) &&
-      (shared.length > 0 || (isTrusted && !isUnattended(run) && !isAnothers));
+      (shared.length > 0 || (isTrusted && !isAnothers));
     sent.push({ ...row, isStores, named: shared, offered });
   }
   return {
@@ -391,7 +389,7 @@ export type LoadedMail = StoreMail & {
  * purchase. */
 export async function offeredMails(
   db: Database,
-  { member, run }: Pick<RepairScope["loaded"], "member" | "run">,
+  { member }: { member: CaptureMember },
   purchaseId: string,
 ) {
   const [target] = await repositoryQueries(db)
@@ -405,7 +403,7 @@ export async function offeredMails(
       ),
     );
   if (!target) return [];
-  const { mails } = await storeMails(db, { loaded: { member, run }, target });
+  const { mails } = await storeMails(db, { loaded: { member }, target });
   if (target.orderId === null && mails.length > MAX_MAILS) return [];
   return mails
     .filter(({ linked, offered }) => offered && !linked)
@@ -559,7 +557,7 @@ export async function orderConfirmation(
   const key = normalizeOrderKey(target.orderId ?? "");
   if (!key || target.statedTotal === null) return null;
   const { mails, unread, vendorIds } = await storeMails(tx, {
-    loaded: { member, run: { trigger: null } },
+    loaded: { member },
     target,
   });
   if (!mails.length || unread.length) return null;

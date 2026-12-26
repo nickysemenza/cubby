@@ -1252,7 +1252,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         numbers?: string[];
         linked?: boolean;
         shape?: MailShape;
-        unattended?: boolean;
         more?: (
           home: Household,
           target: { id: PurchaseId },
@@ -1273,7 +1272,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         numbers,
         linked = false,
         shape,
-        unattended,
         more,
       }: Setup) => {
         const home = await household();
@@ -1290,11 +1288,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         });
         await more?.(home, target, notice);
         const { run: active, itemize, reads } = await repairRun(home, target);
-        if (unattended)
-          await q()
-            .update(run)
-            .set({ trigger: "scheduled" })
-            .where(eq(run.id, active.id));
         const found = (await listed(active.id)).find(
           ({ shortcode }) => shortcode === mail.cite.emailShortcode,
         );
@@ -1374,13 +1367,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           expect(found?.unlinked).toBe(
             setup.numbers?.length ? undefined : true,
           );
-        },
-      );
-      it.each(proofless)(
-        "gives a Run Cubby starts itself nothing when that mail %s",
-        async (_what, setup) => {
-          const { found } = await twoMails({ ...setup, unattended: true });
-          expect(found).toBeUndefined();
         },
       );
 
