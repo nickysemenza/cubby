@@ -1183,4 +1183,81 @@ describe("wardrobe photo review", () => {
     );
     expect((await reload(runId, "coat")).inventory).toMatchObject(reset);
   });
+
+  it("keeps another copy only when a Product change names a new entry", async () => {
+    const { runId, photos } = await seedRun([null]);
+    const [first, second] = await Promise.all(
+      ["Synthetic first scarf", "Synthetic second scarf"].map((name) =>
+        createProductIdentityFixture(
+          ctx.db,
+          makeProductInput({ name }),
+          ctx.actor,
+        ),
+      ),
+    );
+    const closet = await createLocationFixture(
+      ctx.db,
+      makeLocationInput({
+        name: "Synthetic closet",
+        parentId: TEST_HOME_SHORTCODE,
+      }),
+      ctx.actor,
+    );
+    const entries = await insertEntityFixtures(
+      ctx.db,
+      inventoryEntry,
+      "inventory",
+      [first!, second!].map((known) => ({
+        productId: known.entityId,
+        locationId: closet.entityId,
+        shortcode: generateShortcode("inventory"),
+        amountValue: 1,
+        amountUnit: "each" as const,
+        ownershipMode: "explicit" as const,
+        ownerLedgerPartyId: null,
+      })),
+    );
+    const [firstEntry, secondEntry] = entries.map((entry) =>
+      parseShortcodeFor("inventory", entry.shortcode),
+    );
+    const staged = (
+      known: NonNullable<typeof first>,
+      existingEntryId: typeof firstEntry,
+    ): PhotoGroupProposalGroup => ({
+      ...group("scarf", [photos[0]!], []),
+      product: { kind: "existing", existingId: known.id },
+      review: {
+        observedName: "Synthetic scarf",
+        unresolvedReason: null,
+        stockIntent: "receive",
+      },
+      inventory: {
+        locationId: parseShortcodeFor("location", closet.id),
+        quantity: 1,
+        mode: existingEntryId ? "add" : "create",
+        existingEntryId,
+        anotherCopy: true,
+      },
+    });
+    const switchTo = async (existingEntryId: typeof firstEntry) => {
+      await save(runId, [staged(first!, firstEntry)], "member");
+      await save(runId, [staged(second!, existingEntryId)], "member");
+      return reload(runId, "scarf");
+    };
+
+    // The first Product's entry, or none, says nothing about the second's stock.
+    for (const stale of [firstEntry, undefined]) {
+      const reset = await switchTo(stale);
+      expect(reset.inventory?.anotherCopy).toBeUndefined();
+      expect(reset.blockedReason).toContain("already stocked");
+    }
+
+    const chosen = await switchTo(secondEntry);
+    expect(chosen.inventory).toMatchObject({
+      mode: "add",
+      existingEntryId: secondEntry,
+      anotherCopy: true,
+    });
+    expect(chosen.blockedReason).toBeNull();
+  });
 });

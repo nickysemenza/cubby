@@ -73,7 +73,13 @@ const NUMBER_TOKEN = "\\d{1,3}(?:\\.\\d+)?";
 /** A size approval can compare: letter, number, or waist by length. */
 function comparableSize(raw: string, system?: string | null) {
   const reading = normalizeSizeValue(
-    raw.replace(/(\d)\s*(?:w|e{1,3}|wide)$/i, "$1").replace(/-/g, " "),
+    raw
+      .trim()
+      .replace(/(\d)\s*(?:w|e{1,3}|wide)$/i, "$1")
+      // "X-Large" is XL; the hyphens left join words, as in "one-size".
+      .replace(/^(x{1,3})-?(s|l)(?:mall|arge)$/i, "$1$2")
+      .replace(/^3xs$/i, "xxxs")
+      .replace(/-/g, " "),
     system,
   );
   if (
@@ -171,6 +177,13 @@ export function relateSizes(
     second.map((b): SizeRelation => {
       const [left, right] = [a.size!, b.size!];
       if (ALPHA_SIZE.test(left) !== ALPHA_SIZE.test(right)) return "unknown";
+      // US trousers are numbered by waist inches, so "US 32" is a 32 waist.
+      if (
+        left === right &&
+        [a, b].some((size) => size.sizeSystem === "waist") &&
+        [a, b].some((size) => size.sizeSystem === "us")
+      )
+        return "same";
       if (left.includes("x") !== right.includes("x"))
         return !ALPHA_SIZE.test(left) &&
           left.split("x")[0] === right.split("x")[0]

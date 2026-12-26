@@ -1719,6 +1719,24 @@ async function joinedBarcodeConflicts(
   );
 }
 
+type StagedInventory = NonNullable<PhotoGroupProposalGroup["inventory"]>;
+
+/** Drop a stock choice made about the previous Product's entries. */
+function stockForNewProduct(
+  previous: NonNullable<ProposalRow["inventory"]>,
+  next: StagedInventory,
+): StagedInventory {
+  if (
+    previous.existingEntryId &&
+    previous.existingEntryId === next.existingEntryId
+  )
+    return withoutStockChoice(next);
+  // Naming a different entry is a new choice, so another copy there stands.
+  return previous.anotherCopy && !next.existingEntryId
+    ? { ...next, anotherCopy: undefined }
+    : next;
+}
+
 /**
  * Settle what a regroup leaves true: member edits are recorded first, then
  * facts, match proof and stock choices that the group's photos no longer
@@ -1848,15 +1866,8 @@ async function recheckRegroupedPhotos(
 
   if (group.inventory) {
     // A stock choice was about the previous Product's entries.
-    if (own?.inventory && !sameDestination(group, productId, own)) {
-      if (
-        own.inventory.existingEntryId &&
-        own.inventory.existingEntryId === group.inventory.existingEntryId
-      )
-        group.inventory = withoutStockChoice(group.inventory);
-      else if (own.inventory.anotherCopy)
-        group.inventory = { ...group.inventory, anotherCopy: undefined };
-    }
+    if (own?.inventory && !sameDestination(group, productId, own))
+      group.inventory = stockForNewProduct(own.inventory, group.inventory);
     // Counting copies is the member's decision, not the unattended grouper's.
     if (origin === "coordinator" && group.inventory.anotherCopy)
       group.inventory = { ...group.inventory, anotherCopy: undefined };
