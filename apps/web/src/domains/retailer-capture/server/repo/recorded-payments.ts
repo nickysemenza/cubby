@@ -176,6 +176,7 @@ export async function checkRecordedPayment(
     mailedOn,
     isTied = false,
     byWallet = false,
+    otherMasks = [],
     givenDays = [],
     tenderInferred,
     lacksPayment = false,
@@ -193,6 +194,8 @@ export async function checkRecordedPayment(
     isTied?: boolean | undefined;
     /** Whether both readings of it say that a wallet paid. */
     byWallet?: boolean;
+    /** Those of `cardEndings` that are no card's, as both readings give another. */
+    otherMasks?: string[];
     /** The days its readers gave the order. None may be long before a payment. */
     givenDays?: string[];
     tenderInferred: boolean;
@@ -227,7 +230,12 @@ export async function checkRecordedPayment(
             paidAt,
           )
         : known;
-      return cards.length ? !paidByCard(cards, named) : target.orderId === null;
+      return cards.length
+        ? !paidByCard(
+            cards,
+            named.filter((ending) => !otherMasks.includes(ending)),
+          )
+        : target.orderId === null;
     })
   )
     refuse(

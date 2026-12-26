@@ -2420,6 +2420,32 @@ means that the charge came later, so it is no other payment and no warning.
 **Proof gap.** No model has run on that sentence. Live Runs have to show that Pi and the
 second reader follow it, and that a mail about a gift card or points still gets a "no".
 
+### Masked numbers and cut-off names in a receipt · J1, G1
+
+26 December 2026 · Baseline `b626c33dd3`. Two more side facts refused a receipt whose
+money and items were right.
+
+A receipt can mask other numbers than the card's, such as an item's or a member's, and
+Cubby took each for a card. A masked number now counts for nothing when no words beside it
+call it a card's and both readings give one other printed card. That card must still be
+one of the paying account's. A second number that the mail calls a card's, one that a
+reader gives as the card, and a reading without a card still refuse.
+
+A mail can also cut an item's name off. Pi's prompt told it to lower `confidence` for that,
+which refused the claim. A clumsy name is acceptable now, so both readers have one rule: a
+name that the mail itself cuts off is given as printed, and is no warning and no doubt. On
+an order page it still is one. A name with a template code, such as "@@plan@@", is refused
+by the server too, where before only Pi's own rating did.
+
+The second reader once gave an item's masked number as the card. It has one new sentence:
+`cardLastFour` is the payment's own number.
+
+PostgreSQL tests with invented receipts check the masked numbers and the template codes.
+
+**Proof gap.** No model has run on the new sentences. Earlier trials booked cut-off titles
+once the prompt allowed them, and no server check sees that a title is cut off. Live Runs
+have to show the rule for mails, and that order pages still refuse.
+
 ### The order link after a refused claim · J1, J3
 
 25 December 2026 · Baseline `e97c9dc865`. When Cubby refused a Purchase's items, Pi was told
