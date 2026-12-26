@@ -11,6 +11,7 @@ import {
   UserEntry,
   UsageDoc,
 } from "@earendil-works/pi-durable";
+import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { openPiSessionStore } from "agents/harness/pi";
 import { runInDurableObject } from "cloudflare:test";
@@ -1818,17 +1819,37 @@ describe("coordinator idle settlement", () => {
     });
   });
 
-  it("stops a photo Run for review when its paid turns save no groups", async ({
-    signal,
-  }) => {
+  type PhotoCall = { name: string; arguments?: object };
+  const PHOTO_CLAIM: PhotoCall = { name: "claim_next_import_work" };
+
+  /** A synthetic photo Run whose model makes `callsFor(turn)` in one round. */
+  async function runPhotoRounds(
+    signal: AbortSignal,
+    callsFor: (turn: number) => PhotoCall[],
+    onClaim: (
+      claims: number,
+      agent: PurchaseImportRunAgent,
+      abortMarked: () => boolean,
+    ) => unknown = () => undefined,
+  ) {
     const runId = crypto.randomUUID();
     const identityName = importRunAgentIdentity(runId, "photo_inventory");
     const stub = env.PURCHASE_IMPORT_RUN.getByName(identityName);
+    let sent = 0;
+    let claims = 0;
+    const stops: Parameters<RunServices["stopForReview"]>[0][] = [];
+    const mcp = createMcpHandler(() => {
+      const server = new McpServer({ name: "synthetic", version: "1" });
+      server.registerTool("run", { inputSchema: z.looseObject({}) }, () => ({
+        content: [
+          { type: "text", text: JSON.stringify({ savedGroupKeys: ["a"] }) },
+        ],
+      }));
+      return server;
+    });
     await runInDurableObject(stub, async (instance, state) => {
       stubAlarmServices(instance);
-      let sent = 0;
-      const stops: Parameters<RunServices["stopForReview"]>[0][] = [];
-      const agent = new PurchaseImportRunAgent(
+      const agent: PurchaseImportRunAgent = new PurchaseImportRunAgent(
         state,
         fromPartial<PurchaseAgentEnvironment>({
           modelTurn: async (_input: unknown, send: () => Promise<Response>) =>
@@ -1847,26 +1868,44 @@ describe("coordinator idle settlement", () => {
               sent += 1;
               if (sent > MAX_PHOTO_CALLS_WITHOUT_PROGRESS + 5)
                 throw new Error("The photo Run kept sending paid turns");
-              const item = {
+              const items = callsFor(sent).map((call, index) => ({
                 type: "function_call",
-                id: `fc_${sent}`,
-                call_id: `call_${sent}`,
-                name: "claim_next_import_work",
-                arguments: "{}",
+                id: `fc_${sent}_${index}`,
+                call_id: `call_${sent}_${index}`,
+                name: call.name,
+                arguments: JSON.stringify(call.arguments ?? {}),
                 status: "completed",
-              };
+              }));
               const response = {
                 id: `resp_${sent}`,
                 object: "response",
                 status: "completed",
-                output: [item],
+                output: items.length
+                  ? items
+                  : [
+                      {
+                        type: "message",
+                        id: `msg_${sent}`,
+                        role: "assistant",
+                        status: "completed",
+                        content: [
+                          {
+                            type: "output_text",
+                            text: "Done",
+                            annotations: [],
+                          },
+                        ],
+                      },
+                    ],
                 usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
               };
               return new Response(
                 [
                   { type: "response.created", response: { id: response.id } },
-                  { type: "response.output_item.added", output_index: 0, item },
-                  { type: "response.output_item.done", output_index: 0, item },
+                  ...response.output.flatMap((item, output_index) => [
+                    { type: "response.output_item.added", output_index, item },
+                    { type: "response.output_item.done", output_index, item },
+                  ]),
                   { type: "response.completed", response },
                 ]
                   .map((event) => `data: ${JSON.stringify(event)}\n\n`)
@@ -1875,7 +1914,13 @@ describe("coordinator idle settlement", () => {
               );
             },
           },
-          mcpTools: async () => [],
+          mcpTools: async () => [
+            {
+              name: "run",
+              description: "Synthetic photo grouping writer",
+              inputSchema: { type: "object" },
+            },
+          ],
           services: {
             authorize: async () => {},
             admitInference: async () => {},
@@ -1884,7 +1929,20 @@ describe("coordinator idle settlement", () => {
               reconciled: true,
               status: "needs_review",
             }),
-            claimNextWork: async () => ({ kind: "photo_inventory" }),
+            mcpFetch: (request: Request) => mcp.fetch(request),
+            loadScope: async () => ({ purpose: "photo_inventory" }),
+            claimNextWork: async () => {
+              claims += 1;
+              await onClaim(
+                claims,
+                agent,
+                () =>
+                  state.storage.sql
+                    .exec("SELECT id FROM pi_tasks WHERE abort_requested = 1")
+                    .toArray().length > 0,
+              );
+              return { kind: "photo_inventory" };
+            },
             stopForReview: async (
               input: Parameters<RunServices["stopForReview"]>[0],
             ) => {
@@ -1900,12 +1958,12 @@ describe("coordinator idle settlement", () => {
       await agent.__unsafe_ensureInitialized();
       await agent.dispatch({
         identity: { runId, purpose: "photo_inventory" },
-        operationId: "op-photo-no-progress",
+        operationId: "op-photo-rounds",
         generation: GENERATION,
         signal: {
           type: "photo-inventory.start_or_resume",
           body: "Synthetic photo start",
-          attributes: { eventId: "evt-photo-no-progress" },
+          attributes: { eventId: "evt-photo-rounds" },
         },
       });
       await agent.waitUntilParked(signal);
@@ -1913,10 +1971,100 @@ describe("coordinator idle settlement", () => {
       await agent.harness.dispose();
       state.storage.sql.exec("DELETE FROM cf_agents_jobs");
       await state.storage.deleteAlarm();
-      expect(sent).toBe(MAX_PHOTO_CALLS_WITHOUT_PROGRESS);
-      expect(stops).toHaveLength(1);
-      expect(stops[0]?.reason).toBe("other");
     });
+    return { sent, claims, stops };
+  }
+
+  it.for([
+    {
+      round: "one call",
+      before: MAX_PHOTO_CALLS_WITHOUT_PROGRESS - 1,
+      last: 1,
+    },
+    // Only the second call reaches the limit.
+    {
+      round: "parallel calls that reach it",
+      before: MAX_PHOTO_CALLS_WITHOUT_PROGRESS - 2,
+      last: 2,
+    },
+    // Both calls are at or past the limit.
+    {
+      round: "parallel calls that pass it",
+      before: MAX_PHOTO_CALLS_WITHOUT_PROGRESS - 1,
+      last: 2,
+    },
+  ])(
+    "stops a photo Run for review once at the no-progress limit: $round",
+    async ({ before, last }, { signal }) => {
+      const { sent, claims, stops } = await runPhotoRounds(signal, (turn) =>
+        Array.from({ length: turn > before ? last : 1 }, () => PHOTO_CLAIM),
+      );
+      expect(claims).toBe(before + last);
+      expect(sent).toBe(before + 1);
+      expect(stops).toEqual([
+        expect.objectContaining({
+          operationId: `photo-progress:${GENERATION}`,
+          reason: "other",
+        }),
+      ]);
+    },
+  );
+
+  it("does not stop a photo Run for review when its round is aborted", async ({
+    signal,
+  }) => {
+    const { sent, stops } = await runPhotoRounds(
+      signal,
+      () => [PHOTO_CLAIM],
+      async (claims, agent, abortMarked) => {
+        if (claims < MAX_PHOTO_CALLS_WITHOUT_PROGRESS) return;
+        // The abort waits for this call, which returns once it is marked.
+        void agent.abortForRetirement();
+        await vi.waitFor(() => expect(abortMarked()).toBe(true));
+      },
+    );
+    expect(sent).toBe(MAX_PHOTO_CALLS_WITHOUT_PROGRESS);
+    expect(stops).toEqual([]);
+  });
+
+  it("restarts the photo count when any call of a round saves groups", async ({
+    signal,
+  }) => {
+    const save: PhotoCall = {
+      name: "mcp__cubby__run",
+      arguments: { action: "propose_groups" },
+    };
+    const { sent, stops } = await runPhotoRounds(signal, (turn) => {
+      if (turn < MAX_PHOTO_CALLS_WITHOUT_PROGRESS) return [PHOTO_CLAIM];
+      if (turn === MAX_PHOTO_CALLS_WITHOUT_PROGRESS)
+        return [PHOTO_CLAIM, save, PHOTO_CLAIM];
+      return turn === MAX_PHOTO_CALLS_WITHOUT_PROGRESS + 1 ? [PHOTO_CLAIM] : [];
+    });
+    expect(sent).toBe(MAX_PHOTO_CALLS_WITHOUT_PROGRESS + 2);
+    expect(stops).toEqual([]);
+  });
+
+  it("does not stop a photo Run again beside the agent's own stop", async ({
+    signal,
+  }) => {
+    const { sent, stops } = await runPhotoRounds(signal, (turn) =>
+      turn < MAX_PHOTO_CALLS_WITHOUT_PROGRESS
+        ? [PHOTO_CLAIM]
+        : [
+            {
+              name: "stop_import_run_for_review",
+              arguments: {
+                operationId: "synthetic-stop",
+                reason: "unreadable_evidence",
+              },
+            },
+            PHOTO_CLAIM,
+          ],
+    );
+    expect(sent).toBe(MAX_PHOTO_CALLS_WITHOUT_PROGRESS);
+    expect(stops.map(({ operationId }) => operationId)).toEqual([
+      "synthetic-stop",
+    ]);
   });
 
   it("keeps local refusals out of agent usage and never marks recovered refusals or 401 quota prose funding-paused", async ({
