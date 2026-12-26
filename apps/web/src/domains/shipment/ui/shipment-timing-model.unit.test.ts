@@ -1,11 +1,13 @@
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import {
+  OTHER_CARRIER_KEY,
   PLOT_METRICS,
   PLOT_PRESETS,
   plotShipmentRowsInputSchema,
   plotShipmentRowsOutputSchema,
   type PlotQueryOutput,
   type PlotSeriesOut,
+  UNKNOWN_CARRIER_KEY,
 } from "@cubby/schemas/plot";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
@@ -36,7 +38,6 @@ import {
   mergeHighlightIntoSearch,
   normalizeCarrierKey,
   OTHER_ACTIVITY_CARRIER_KEY,
-  OTHER_CARRIER_KEY,
   OTHER_DELIVERY_CARRIER_KEY,
   parseShippingRowsParam,
   resolveHighlightedOtherFilter,
@@ -45,7 +46,6 @@ import {
   resolveVolumeOtherExcludeCarriers,
   SHIPMENT_TIMING_VIEWS,
   sliceTimingTrendQuery,
-  UNKNOWN_CARRIER_KEY,
 } from "./shipment-timing-model";
 import {
   buildShipmentsInsightsUrl,
@@ -890,10 +890,11 @@ describe("shipment-timing-model", () => {
       "shipment.notice_to_delivery_p90_days",
     ]);
     expect(parsedNamed.panels[1]).toMatchObject({
+      presetId: "shipments-carrier-volume",
       breakdown: "trends",
-      layout: "overlay",
+      layout: "breakdown",
       compare: "previous_period",
-      series: [{ metric: "shipment.count", groupBy: "carrier", topN: 5 }],
+      series: [{ metric: "shipment.count", groupBy: "carrier", topN: 7 }],
     });
     expect(parsedNamed.filters).toEqual([
       {

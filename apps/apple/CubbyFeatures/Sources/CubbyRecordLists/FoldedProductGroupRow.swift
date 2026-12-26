@@ -60,28 +60,7 @@ package struct FoldedProductGroupRow: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                Text(fold.label)
-                    .font(.caption2.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(CubbyTokens.interaction)
-                    .padding(.horizontal, CubbyTokens.Space.sm)
-                    .padding(.vertical, 3)
-                    .background(
-                        Capsule().fill(CubbyTokens.positiveSurface)
-                    )
-                    .overlay(
-                        Capsule().strokeBorder(
-                            CubbyTokens.interaction.opacity(0.25),
-                            lineWidth: CubbyTokens.hairlineWidth
-                        )
-                    )
-
-                Image(expanded ? .chevronDown : .chevronRight)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(
-                        expanded ? CubbyTokens.interaction : CubbyTokens.graphiteSecondary
-                    )
-                    .frame(width: 24, height: CubbyTokens.touchTarget)
-                    .accessibilityHidden(true)
+                ProductFamilyIndicator(label: fold.label, expanded: expanded)
             }
             .padding(.vertical, CubbyTokens.Space.xs)
             .frame(minHeight: CubbyTokens.touchTarget)

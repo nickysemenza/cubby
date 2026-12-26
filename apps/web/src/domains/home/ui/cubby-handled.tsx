@@ -1,20 +1,16 @@
-import type { HouseholdPulse } from "@cubby/schemas/observability";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 
-import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { formatCount } from "~/lib/number-format";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { Button } from "~/ui/primitives/button";
-import { showErrorToast } from "~/ui/primitives/error-details";
 import { Section } from "~/ui/surfaces/section";
 
 import { HomeRowsLoading } from "./home-list";
 import {
-  householdPulseQueryOptions,
   type PulseData,
   useHouseholdPulse,
+  useMarkActivitySeen,
 } from "./household-pulse";
 
 type Item = PulseData["handledDigest"]["items"][number];
@@ -28,35 +24,13 @@ function receiptText(item: Pick<Item, "verbLabel" | "count">) {
 }
 
 function MarkCaughtUp({ since }: { since: string | null }) {
-  const queryClient = useQueryClient();
-  const mark = useMutation({
-    mutationFn: () => observability.markActivitySeen.call({}),
-    onSuccess: ({ activitySeenAt }) => {
-      const { queryKey } = householdPulseQueryOptions();
-      queryClient.setQueryData<HouseholdPulse>(queryKey, (previous) =>
-        previous?.data
-          ? {
-              ...previous,
-              data: {
-                ...previous.data,
-                handledDigest: {
-                  ...previous.data.handledDigest,
-                  sinceAt: activitySeenAt,
-                  items: previous.data.handledDigest.items.map((item) => ({
-                    ...item,
-                    sinceLastSeenCount: 0,
-                  })),
-                },
-              },
-            }
-          : previous,
-      );
-    },
-    onError: (error) => showErrorToast(error, "Couldn't mark caught up"),
-  });
+  const mark = useMarkActivitySeen();
   return (
     <>
-      <Link to="/work/handled" search={since ? { since } : {}}>
+      <Link
+        to="/work/handled"
+        search={{ since: since ?? undefined, orders: "everyone" }}
+      >
         View all
       </Link>
       <Button
@@ -93,7 +67,9 @@ export function CubbyHandled() {
         digest && fresh > 0 ? (
           <MarkCaughtUp since={digest.sinceAt} />
         ) : (
-          <Link to="/work/handled">View all</Link>
+          <Link to="/work/handled" search={{ orders: "everyone" }}>
+            View all
+          </Link>
         )
       }
     >

@@ -1,6 +1,7 @@
 import {
   plotShipmentRowsOutputSchema,
   SHIPMENT_TIMING_METRICS,
+  UNKNOWN_CARRIER_KEY,
 } from "@cubby/schemas/plot";
 import type { ShipmentObservationInput } from "@cubby/schemas/shipment-evidence";
 import { describe, expect, it } from "vite-plus/test";
@@ -14,7 +15,6 @@ import {
   buildShipmentTimingSeries,
   evaluateShipmentTiming,
   interpolatedPercentile,
-  UNKNOWN_CARRIER_KEY,
   UNKNOWN_CARRIER_LABEL,
   type ShipmentTimingInput,
   type ShipmentTimingObservationRecord,
@@ -499,9 +499,9 @@ describe("evaluateShipmentTiming — acceptance fixtures", () => {
       evaluateShipmentTiming(
         makeShipment({
           id: "a1",
-          carrierKey: "VND-A",
+          carrierKey: "VEN-AAAA",
           carrierLabel: "Carrier A",
-          carrierShortcode: "VND-A",
+          carrierShortcode: "VEN-AAAA",
           purchaseDate: "2026-04-01",
           observations: [
             makeObs(
@@ -516,9 +516,9 @@ describe("evaluateShipmentTiming — acceptance fixtures", () => {
       evaluateShipmentTiming(
         makeShipment({
           id: "a2",
-          carrierKey: "VND-A",
+          carrierKey: "VEN-AAAA",
           carrierLabel: "Carrier A",
-          carrierShortcode: "VND-A",
+          carrierShortcode: "VEN-AAAA",
           purchaseDate: "2026-04-01",
           observations: [
             makeObs(
@@ -533,9 +533,9 @@ describe("evaluateShipmentTiming — acceptance fixtures", () => {
       evaluateShipmentTiming(
         makeShipment({
           id: "a3",
-          carrierKey: "VND-A",
+          carrierKey: "VEN-AAAA",
           carrierLabel: "Carrier A",
-          carrierShortcode: "VND-A",
+          carrierShortcode: "VEN-AAAA",
           purchaseDate: "2026-04-01",
           observations: [
             makeObs(
@@ -551,9 +551,9 @@ describe("evaluateShipmentTiming — acceptance fixtures", () => {
       evaluateShipmentTiming(
         makeShipment({
           id: "b1",
-          carrierKey: "VND-B",
+          carrierKey: "VEN-BBBB",
           carrierLabel: "Carrier B",
-          carrierShortcode: "VND-B",
+          carrierShortcode: "VEN-BBBB",
           merchantCount: 2,
           purchaseDate: "2026-04-01",
           observations: [
@@ -570,9 +570,9 @@ describe("evaluateShipmentTiming — acceptance fixtures", () => {
       evaluateShipmentTiming(
         makeShipment({
           id: "c1",
-          carrierKey: "VND-C",
+          carrierKey: "VEN-CCCC",
           carrierLabel: "Carrier C",
-          carrierShortcode: "VND-C",
+          carrierShortcode: "VEN-CCCC",
           purchaseDate: "2026-04-01",
           observations: [
             makeObs(
@@ -612,7 +612,7 @@ describe("evaluateShipmentTiming — acceptance fixtures", () => {
     });
     const series = buildShipmentTimingSeries(ctx, facts, "order", 0.5);
 
-    const carrierA = series.find((s) => s.breakdownKey === "VND-A");
+    const carrierA = series.find((s) => s.breakdownKey === "VEN-AAAA");
     const other = series.find((s) => s.breakdownKey === OTHER_BUCKET);
     const unknown = series.find((s) => s.breakdownKey === UNKNOWN_CARRIER_KEY);
     const rollup = series.find((s) => s.breakdownKey === ROLLUP_BUCKET);
@@ -636,13 +636,13 @@ describe("evaluateShipmentTiming — acceptance fixtures", () => {
     expect(rollup?.meta?.eligibleCounts).toEqual([6]);
     expect(rollup?.meta?.sampleCounts).toEqual([5]);
 
-    // Reconcile contributing rows for Other (exact complement of topN = ["VND-A"])
+    // Reconcile contributing rows for Other (exact complement of topN = ["VEN-AAAA"])
     const otherRows = buildPlotShipmentRowsOutput(facts, {
       dateFrom: "2026-04-01",
       dateTo: "2026-04-30",
       basis: "order",
       carrier: OTHER_BUCKET,
-      excludeCarriers: ["VND-A"],
+      excludeCarriers: ["VEN-AAAA"],
       inclusion: "all",
       sortBy: "date",
       sortDir: "desc",
@@ -843,9 +843,9 @@ describe("evaluateShipmentTiming — acceptance fixtures", () => {
     const dated = evaluateShipmentTiming(
       makeShipment({
         id: "dated-a",
-        carrierKey: "VND-A",
+        carrierKey: "VEN-AAAA",
         carrierLabel: "Carrier A",
-        carrierShortcode: "VND-A",
+        carrierShortcode: "VEN-AAAA",
         purchaseDate: "2026-04-01",
         observations: [
           makeObs(
@@ -860,9 +860,9 @@ describe("evaluateShipmentTiming — acceptance fixtures", () => {
     const undatedA = evaluateShipmentTiming(
       makeShipment({
         id: "undated-a",
-        carrierKey: "VND-A",
+        carrierKey: "VEN-AAAA",
         carrierLabel: "Carrier A",
-        carrierShortcode: "VND-A",
+        carrierShortcode: "VEN-AAAA",
         observations: [
           makeObs("d-u-a", "delivered", { kind: "unknown" }, "stated_event"),
         ],
@@ -871,9 +871,9 @@ describe("evaluateShipmentTiming — acceptance fixtures", () => {
     const undatedB = evaluateShipmentTiming(
       makeShipment({
         id: "undated-b",
-        carrierKey: "VND-B",
+        carrierKey: "VEN-BBBB",
         carrierLabel: "Carrier B",
-        carrierShortcode: "VND-B",
+        carrierShortcode: "VEN-BBBB",
         observations: [
           makeObs(
             "d-u-b",
@@ -915,9 +915,9 @@ describe("evaluateShipmentTiming — acceptance fixtures", () => {
     const undatedWithNoticeFallback = evaluateShipmentTiming(
       makeShipment({
         id: "undated-fallback",
-        carrierKey: "VND-A",
+        carrierKey: "VEN-AAAA",
         carrierLabel: "Carrier A",
-        carrierShortcode: "VND-A",
+        carrierShortcode: "VEN-AAAA",
         observations: [
           makeObs("d-u-conf", "delivered", { kind: "unknown" }, "stated_event"),
           makeObs(
@@ -978,7 +978,7 @@ describe("evaluateShipmentTiming — acceptance fixtures", () => {
       dateFrom: "2026-04-01",
       dateTo: "2026-04-30",
       basis: "order",
-      carrier: "VND-A",
+      carrier: "VEN-AAAA",
       inclusion: "all",
       sortBy: "date",
       sortDir: "desc",
@@ -993,7 +993,7 @@ describe("evaluateShipmentTiming — acceptance fixtures", () => {
       dateTo: "2026-04-30",
       basis: "order",
       carrier: OTHER_BUCKET,
-      excludeCarriers: ["VND-A"],
+      excludeCarriers: ["VEN-AAAA"],
       inclusion: "all",
       sortBy: "date",
       sortDir: "desc",
@@ -1103,9 +1103,9 @@ describe("evaluateShipmentTiming — acceptance fixtures", () => {
       evaluateShipmentTiming(
         makeShipment({
           id: "s-1",
-          carrierKey: "VND-A",
+          carrierKey: "VEN-AAAA",
           carrierLabel: "Carrier A",
-          carrierShortcode: "VND-A",
+          carrierShortcode: "VEN-AAAA",
           purchaseDate: "2026-04-01",
           observations: [
             makeObs("d1", "delivered", { kind: "date", value: "2026-04-04" }),
@@ -1148,8 +1148,8 @@ describe("evaluateShipmentTiming — acceptance fixtures", () => {
         dateFrom: "2026-04-01",
         dateTo: "2026-04-30",
         basis: "order",
-        carrier: "VND-A",
-        excludeCarriers: ["VND-B"],
+        carrier: "VEN-AAAA",
+        excludeCarriers: ["VEN-BBBB"],
         inclusion: "all",
         sortBy: "date",
         sortDir: "desc",

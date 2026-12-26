@@ -1,5 +1,6 @@
 import CubbyDesignSystem
 import CubbyKit
+import Foundation
 import SwiftUI
 
 /// What the File menu's record commands (Open on Web ⌥⌘O, Copy Link ⇧⌘C, New ⌘N) act on in one
@@ -109,12 +110,20 @@ package struct DetailVisibilityAction {
 }
 
 package struct NewRecordRequest: Identifiable {
+    package let id = UUID()
     package let key: EntityKey
+    package let prefill: [String: JSONValue]
 
-    package init(key: EntityKey) {
+    package init(key: EntityKey, prefill: [String: JSONValue] = [:]) {
         self.key = key
+        self.prefill = prefill
     }
-    package var id: EntityKey { key }
+
+    package static func taskDueToday(now: Date = .now) -> Self {
+        Self(
+            key: .task,
+            prefill: ["due": .object(["start": .string(HouseholdDay.string(for: now)), "end": .null])])
+    }
 }
 
 package extension FocusedValues {

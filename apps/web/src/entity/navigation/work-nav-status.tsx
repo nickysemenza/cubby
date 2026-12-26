@@ -21,7 +21,6 @@ import { Badge } from "~/ui/primitives/badge";
 import {
   BadgeCount,
   BadgeLink,
-  BadgeWarning,
   useBadgeMayBeStale,
   type BadgeLinkProps,
 } from "./badge-link";
@@ -282,23 +281,6 @@ export function WorkBadgeLink(link: BadgeLinkProps) {
       </span>
     ) : null;
   return <BadgeLink {...link} badge={badge} stale={behind} />;
-}
-
-/** The System row's trailing signal: a warning glyph while background work is stuck. */
-export function SystemBadgeLink(link: BadgeLinkProps) {
-  const { stuck } = useWorkNavStatus(true);
-  const badge = stuck ? (
-    <span
-      className={
-        link.railLabel
-          ? "absolute -top-1 -right-1 flex items-center"
-          : "ml-auto flex shrink-0 items-center pl-1"
-      }
-    >
-      <BadgeWarning label="Background work stuck" />
-    </span>
-  ) : null;
-  return <BadgeLink {...link} badge={badge} />;
 }
 
 /** The Work tab's Priority count from the single cached `workQueue.status` read. */

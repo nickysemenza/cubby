@@ -1,57 +1,35 @@
 // The read side of a photo Run's lifecycle. Kept apart from advancing it so
 // run progress can use it without an import cycle through Run control.
 import {
-  imageId,
-  ledgerPartyShortcode,
   parseShortcodeFor,
-  runShortcode,
+  type runShortcode,
   type ImageId,
   type RunId,
 } from "@cubby/schemas/identifiers";
-import {
-  imageProcessingJobKind,
-  imageProcessingJobState,
-  type ImageProcessingJobState,
-} from "@cubby/schemas/image-processing";
-import {
-  storedPhotoRunInput,
-  type PhotoInventoryRunInput,
-  type PhotoRunLifecycle,
-  type PhotoRunLifecyclePhase,
+import type { ImageProcessingJobState } from "@cubby/schemas/image-processing";
+import type {
+  PhotoInventoryRunInput,
+  PhotoRunLifecycle,
+  PhotoRunLifecyclePhase,
 } from "@cubby/schemas/photo-import-run";
-import { runPurpose, runStatus } from "@cubby/schemas/purchase-import";
-import { PHOTO_RUN_IMAGE_LIMIT } from "@cubby/schemas/values/client-constants";
-import { and, desc, eq, isNull, sql, type SQLWrapper } from "drizzle-orm";
+import { runPurpose, type runStatus } from "@cubby/schemas/purchase-import";
+import { eq } from "drizzle-orm";
 
-import { imageJobDisplayStateSql } from "~/domains/image-processing/server/repo/image-job-state";
-import { IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION } from "~/domains/image-processing/server/repo/processor-policy";
 import { assertRunCapability } from "~/domains/run/server/repo/purpose-policy";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
-import { notDeleted } from "~/server/db/helpers/predicates";
 import {
-  image,
-  imageProcessingJob,
-  ledgerParty,
   photoGroupProposal,
-  photoRunImage,
-  run as runTable,
+  type photoRunImage,
+  type run as runTable,
 } from "~/server/db/schema";
 
-/** A current Apple or cloud result can release the description barrier. */
-export const photoDescriptionReadySql = (
-  imageExpr: SQLWrapper,
-  sourceExpr: SQLWrapper,
-) => sql<boolean>`EXISTS (
-  SELECT 1 FROM "ImageProcessingJob" job
-  WHERE job."imageId" = ${imageExpr} AND ${notDeleted("job")}
-    AND job."kind" = ${imageProcessingJobKind.enum.describe_image}
-    AND (job."supersededAt" IS NULL
-      OR (job."processorRevision" = ${IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION}
-        AND nullif(btrim(job."result"->'description'->>'description'), '') IS NOT NULL))
-    AND job."sourceContentHash" = ${sourceExpr}
-    AND job."state" = ${imageProcessingJobState.enum.ready}
-)`;
+import {
+  loadPhotoRunRow,
+  loadRunImageRows,
+  parsePhotoRunRow,
+  PhotoRunNotFoundError,
+} from "./photo-run-lookup";
 
 /**
  * A description waiting for a capable device is not settled either; matches
@@ -102,96 +80,11 @@ export const awaitingDescription = (
     ? requireJob
     : DESCRIPTION_IN_FLIGHT.has(imageRow.cloudDescribe));
 
-const runSelection = {
-  id: runTable.id,
-  shortcode: runTable.shortcode,
-  purpose: runTable.purpose,
-  status: runTable.status,
-  notes: runTable.notes,
-  updatedAt: runTable.updatedAt,
-  deletedAt: runTable.deletedAt,
-  ledgerPartyShortcode: ledgerParty.shortcode,
-  input: runTable.input,
-  actorUserId: runTable.actorUserId,
-  dispatchEventId: runTable.dispatchEventId,
-  dispatchError: runTable.dispatchError,
-  liveProgress: runTable.liveProgress,
-  retiredAt: runTable.retiredAt,
-};
-
 async function loadPhotoRunForProgress(db: Database, publicId: string) {
-  const [row] = await getDb(db)
-    .select(runSelection)
-    .from(runTable)
-    .leftJoin(ledgerParty, eq(ledgerParty.id, runTable.ledgerPartyId))
-    .where(eq(runTable.shortcode, runShortcode.parse(publicId)))
-    .limit(1);
-  if (!row) {
-    const error = new Error(`Import run ${publicId} was not found`);
-    error.name = "PhotoRunNotFoundError";
-    throw error;
-  }
+  const row = await loadPhotoRunRow(db, publicId);
+  if (!row) throw new PhotoRunNotFoundError(publicId);
   assertRunCapability(runPurpose.parse(row.purpose), "photo_commit");
-  return {
-    ...row,
-    shortcode: runShortcode.parse(row.shortcode),
-    status: runStatus.parse(row.status),
-    ledgerPartyId: row.ledgerPartyShortcode
-      ? ledgerPartyShortcode.parse(row.ledgerPartyShortcode)
-      : null,
-    input: storedPhotoRunInput.parse(row.input ?? null),
-  };
-}
-
-async function loadRunImagesForProgress(db: Database, runId: RunId) {
-  const q = getDb(db);
-  const cloudDescription = q
-    .select({ state: imageJobDisplayStateSql() })
-    .from(imageProcessingJob)
-    .where(
-      and(
-        eq(imageProcessingJob.imageId, image.id),
-        eq(imageProcessingJob.sourceContentHash, image.sha256),
-        eq(imageProcessingJob.kind, imageProcessingJobKind.enum.describe_image),
-        isNull(imageProcessingJob.supersededAt),
-        notDeleted(imageProcessingJob),
-      ),
-    )
-    .orderBy(desc(imageProcessingJob.processorRevision))
-    .limit(1);
-  const rows = await q
-    .select({
-      imageId: image.id,
-      shortcode: image.shortcode,
-      sha256: image.sha256,
-      imageDeletedAt: image.deletedAt,
-      diff: photoRunImage.commitReceipt,
-      cloudDescribe: sql<ImageProcessingJobState | null>`(${cloudDescription})`,
-      descriptionReady: photoDescriptionReadySql(image.id, image.sha256),
-      position: photoRunImage.position,
-      capturedAt: image.capturedAt,
-      capturedAtOffsetMinutes: image.capturedAtOffsetMinutes,
-      state: photoRunImage.state,
-      skipReason: photoRunImage.skipReason,
-      deviceWorkState: photoRunImage.deviceWorkState,
-      deviceWorkError: photoRunImage.deviceWorkError,
-      deviceWorkAttempts: photoRunImage.deviceWorkAttempts,
-    })
-    .from(photoRunImage)
-    .innerJoin(image, eq(image.id, photoRunImage.imageId))
-    .where(eq(photoRunImage.runId, runId))
-    .orderBy(
-      sql`${image.capturedAt} asc nulls last`,
-      sql`${photoRunImage.createdAt} asc nulls last`,
-      sql`${photoRunImage.position} asc nulls last`,
-      sql`${image.createdAt} asc`,
-      sql`${image.shortcode} asc`,
-    )
-    .limit(PHOTO_RUN_IMAGE_LIMIT);
-  return rows.map((row) => ({
-    ...row,
-    imageId: imageId.parse(row.imageId),
-  }));
+  return parsePhotoRunRow(row);
 }
 
 /**
@@ -287,7 +180,7 @@ export function derivePhotoRunProgress(
 export async function readPhotoRunProgress(db: Database, publicId: string) {
   const run = await loadPhotoRunForProgress(db, publicId);
   const [images, proposals] = await Promise.all([
-    loadRunImagesForProgress(db, run.id),
+    loadRunImageRows(db, run.id),
     getDb(db)
       .select({
         state: photoGroupProposal.state,

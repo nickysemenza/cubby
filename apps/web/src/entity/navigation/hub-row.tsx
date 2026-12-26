@@ -10,6 +10,7 @@ import { StuckTabStatus, WorkTabStatus } from "./work-nav-status";
 
 type RouteTab = {
   to: NonNullable<LinkProps["to"]>;
+  search?: Readonly<Record<string, string>>;
   label: string;
   icon: Icon;
   /** A count or problem glyph after the label, with its own screen-reader text. */
@@ -29,12 +30,12 @@ function RouteTabs({
 }: {
   label: string;
   tabs: readonly RouteTab[];
-  /** The selected tab's `to`: the location being shown or being loaded. */
-  current: string | undefined;
+  /** The tab of the location being shown or being loaded. */
+  current: RouteTab;
   pending: boolean;
 }) {
   const { containerRef, indicatorRef } = useSlidingIndicator<HTMLElement>(
-    current,
+    current.label,
     { scrollActiveIntoView: true },
   );
   return (
@@ -44,15 +45,23 @@ function RouteTabs({
       className="relative flex min-w-0 [scrollbar-width:none] items-stretch gap-1 overflow-x-auto overscroll-x-contain"
     >
       {tabs.map((tab) => {
-        const active = String(tab.to) === current;
+        const active = tab.label === current.label;
         const TabIcon = tab.icon;
         return (
           <Link
-            key={String(tab.to)}
+            key={tab.label}
             to={tab.to}
+            {...(tab.search ? { search: tab.search } : {})}
             preload="intent"
             preloadDelay={40}
-            activeOptions={{ exact: true, includeSearch: false }}
+            // Link marks its own current page. Tabs that share a path (Tasks,
+            // Maintenance) must compare search too, or both would claim it.
+            activeOptions={{
+              exact: true,
+              includeSearch: tabs.some(
+                (other) => other !== tab && other.to === tab.to,
+              ),
+            }}
             aria-current={active ? "page" : undefined}
             data-indicator-active={active ? "" : undefined}
             data-pending={active && pending ? "" : undefined}
@@ -91,6 +100,7 @@ function RouteTabs({
 function tabsFor(hub: Hub): RouteTab[] {
   return hub.tabs.map((tab) => ({
     to: tab.to,
+    ...(tab.search ? { search: tab.search } : {}),
     label: tab.label,
     icon: tab.icon,
     adornment:
@@ -109,13 +119,12 @@ function tabsFor(hub: Hub): RouteTab[] {
  * under a hub keep their own header.
  */
 export function HubRow() {
-  const pathname = useRouterState({
-    select: (state) => state.location.pathname,
+  const match = useRouterState({
+    select: ({ location }) => hubTabForPath(location.pathname, location.search),
   });
   const pending = useRouterState({
     select: (state) => state.status === "pending",
   });
-  const match = hubTabForPath(pathname);
   if (!match) return null;
   const { hub, tab } = match;
   return (
@@ -132,7 +141,7 @@ export function HubRow() {
         key={hub.id}
         label={`${hub.label} pages`}
         tabs={tabsFor(hub)}
-        current={String(tab.to)}
+        current={tab}
         pending={pending}
       />
     </div>

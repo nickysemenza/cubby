@@ -559,7 +559,7 @@ function Diary({
               onClick={() => setRepeatOpen(true)}
             >
               <CopyIcon />
-              Repeat day or meal
+              Repeat meal, day or week
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -685,6 +685,7 @@ function Diary({
       <RepeatDiaryDialog
         open={repeatOpen}
         targetDate={selectedDate}
+        weekStart={weekStart}
         onOpenChange={setRepeatOpen}
       />
 

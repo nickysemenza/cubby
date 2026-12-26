@@ -110,6 +110,23 @@ test("Shipment insights answers delivery timing, filters carriers across reload,
   await page.keyboard.press("Escape");
   await expect(matchingTable).toHaveCount(0);
 
+  // Carrier volume opens as a saved Explore report with its rows beside it.
+  await page.getByRole("link", { name: "Open volume report" }).click();
+  await expect(page).toHaveURL(/\/explore\?.*preset=shipments-carrier-volume/);
+  await expect(page.getByText(/Shipment activity date/).first()).toBeVisible();
+  const volumeRow = page
+    .getByRole("region", { name: "Synchronized inspector" })
+    .getByRole("listitem")
+    .filter({ hasText: dataset.vendors.carrierAlpha.name })
+    .first();
+  await volumeRow.getByRole("button", { name: "Inspect" }).click();
+  await expect(
+    volumeRow.getByRole("table", { name: "Matching records" }),
+  ).toBeVisible();
+  await expectThemeAndNoHorizontalOverflow(page, "light");
+  await page.goBack();
+  await waitForAppHydration(page);
+
   // Contributing shipment records table + interactive exclusion chip filter.
   const contributingTable = page.getByRole("table", {
     name: "Contributing shipment records",

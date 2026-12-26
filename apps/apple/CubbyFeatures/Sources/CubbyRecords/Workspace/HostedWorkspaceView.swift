@@ -1,8 +1,37 @@
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
+import Foundation
+import Network
 import SwiftUI
 import WebKit
+
+/// Remembers the last web URL shown when a persistent hosted workspace disappears (such as a tab
+/// switch), scoped to the exact requested surface URL and reload token so opening a different
+/// report or reopening the same link never resurrects a stale page.
+package struct HostedWorkspaceResumeState: Equatable, Sendable {
+    package let surfaceURL: URL
+    package let reloadToken: UUID?
+    package let documentURL: URL
+
+    package init(surfaceURL: URL, reloadToken: UUID?, documentURL: URL) {
+        self.surfaceURL = surfaceURL
+        self.reloadToken = reloadToken
+        self.documentURL = documentURL
+    }
+
+    package func documentURL(
+        for surface: NativeWorkspaceSurface,
+        reloadToken: UUID?,
+        policy: NativeWorkspacePolicy
+    ) -> URL? {
+        guard self.surfaceURL == policy.workspaceURL(surface),
+            self.reloadToken == reloadToken,
+            policy.isWorkspaceEntry(documentURL, surface: surface)
+        else { return nil }
+        return documentURL
+    }
+}
 
 package struct HostedWorkspaceView: View {
     package let surface: NativeWorkspaceSurface
@@ -11,6 +40,13 @@ package struct HostedWorkspaceView: View {
     /// The record or run this workspace is scoped to, shown as the subtitle and in loading and
     /// failure text. Defaults to the surface's own identifier; nil for the unscoped graph.
     package var context: String? = nil
+    /// Custom offline headline and explanation for embedded workspaces such as Explore.
+    package var offlineTitle: String? = nil
+    package var offlineDescription: String? = nil
+    /// Changing this token forces a fresh load of `surface` and discards any saved resume URL.
+    package var reloadToken: UUID? = nil
+    /// Called with the live committed workspace URL as the page loads or updates via history.
+    package var onURLChange: ((URL?) -> Void)? = nil
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -18,18 +54,28 @@ package struct HostedWorkspaceView: View {
         @Environment(\.openWindow) private var openWindow
     #endif
     @State private var host: HostedWorkspaceHost?
-    @State private var resumeURL: URL?
+    @State private var resumeState: HostedWorkspaceResumeState?
+    @State private var activeReloadToken: UUID?
+    @State private var isOffline = false
 
     package init(
         surface: NativeWorkspaceSurface,
         title: String,
         showsDone: Bool = true,
-        context: String? = nil
+        context: String? = nil,
+        offlineTitle: String? = nil,
+        offlineDescription: String? = nil,
+        reloadToken: UUID? = nil,
+        onURLChange: ((URL?) -> Void)? = nil
     ) {
         self.surface = surface
         self.title = title
         self.showsDone = showsDone
         self.context = context
+        self.offlineTitle = offlineTitle
+        self.offlineDescription = offlineDescription
+        self.reloadToken = reloadToken
+        self.onURLChange = onURLChange
     }
 
     package var body: some View {
@@ -37,7 +83,9 @@ package struct HostedWorkspaceView: View {
             if let host {
                 HostedWorkspaceWebView(host: host)
                     .id(ObjectIdentifier(host))
-                if let error = host.error {
+                if !host.ready && (isOffline || host.isOfflineError) {
+                    offlineState(diagnostic: isOffline ? nil : host.error)
+                } else if let error = host.error {
                     LoadFailureView(title: "Couldn’t load \(scopedTitle)", message: error) { start() }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(CubbyTokens.canvas)
@@ -45,6 +93,23 @@ package struct HostedWorkspaceView: View {
                     LoadingIndicator.screen(label: "Loading \(scopedTitle)")
                         .background(CubbyTokens.canvas)
                 }
+            } else if isOffline {
+                offlineState(diagnostic: nil)
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if isOffline, host?.ready == true {
+                HStack(spacing: CubbyTokens.Space.xs) {
+                    Image(.offline)
+                    Text("Offline — showing last loaded view")
+                }
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(CubbyTokens.warningInk)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, CubbyTokens.Space.xs)
+                .padding(.horizontal, CubbyTokens.Space.md)
+                .background(CubbyTokens.warningSurface)
+                .accessibilityIdentifier("workspace.offlineBanner")
             }
         }
         .navigationTitle(title)
@@ -55,21 +120,62 @@ package struct HostedWorkspaceView: View {
         .toolbar {
             if showsDone { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
         }
-        .task(id: "\(model.baseURL)|\(surface)|\(model.nativeWorkspaces.identityGeneration)") { start() }
+        .task {
+            var wasOffline = false
+            for await path in NWPathMonitor() {
+                let offline = path.status != .satisfied
+                isOffline = offline
+                if wasOffline && !offline && host?.ready != true {
+                    start()
+                }
+                wasOffline = offline
+            }
+        }
+        .task(id: loadKey) { start() }
         .onDisappear {
-            if !showsDone { resumeURL = host?.webView.url }
+            if !showsDone, let host, let url = host.resumeDocumentURL {
+                resumeState = HostedWorkspaceResumeState(
+                    surfaceURL: host.policy.workspaceURL(host.surface),
+                    reloadToken: activeReloadToken,
+                    documentURL: url
+                )
+            }
             host?.stop()
         }
         #if os(macOS)
             .frame(minWidth: 480, idealWidth: 800, minHeight: 420, idealHeight: 640)
         #endif
     }
+
+    private func offlineState(diagnostic: String?) -> some View {
+        ContentUnavailableView {
+            Label(offlineTitle ?? "\(title) is offline", icon: .offline)
+        } description: {
+            VStack(spacing: CubbyTokens.Space.xs) {
+                Text(
+                    offlineDescription
+                        ?? "Reconnect to load \(scopedTitle) from your Cubby server.")
+                if let diagnostic {
+                    Text(diagnostic)
+                        .font(.footnote)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+            }
+        } actions: {
+            Button("Try again") { start() }
+                .buttonStyle(.cubbyPrimary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(CubbyTokens.canvas)
+        .accessibilityIdentifier("workspace.offline")
+    }
+
     private var resolvedContext: String? {
         if let context { return context }
         switch surface {
         case .runEvidence(let runID): return runID
         case .connections(_, let id): return id
-        case .work, .records: return nil
+        case .work, .explore, .records: return nil
         }
     }
 
@@ -78,10 +184,32 @@ package struct HostedWorkspaceView: View {
         resolvedContext.map { "\(title.lowercased()) for \($0)" } ?? title.lowercased()
     }
 
+    private struct LoadKey: Hashable {
+        let workspaceURL: URL
+        let identityGeneration: Int
+        let reloadToken: UUID?
+    }
+
+    private var loadKey: LoadKey {
+        LoadKey(
+            workspaceURL: NativeWorkspacePolicy(baseURL: model.baseURL).workspaceURL(surface),
+            identityGeneration: model.nativeWorkspaces.identityGeneration,
+            reloadToken: reloadToken
+        )
+    }
+
     private func start() {
         host?.stop()
+        let policy = NativeWorkspacePolicy(baseURL: model.baseURL)
+        let resumed = resumeState?.documentURL(
+            for: surface, reloadToken: reloadToken, policy: policy)
+        if resumed == nil {
+            resumeState = nil
+        }
+        activeReloadToken = reloadToken
+        onURLChange?(resumed)
         let next = HostedWorkspaceHost(
-            model: model, surface: surface, documentURL: resumeURL,
+            model: model, surface: surface, documentURL: resumed,
             handlers: .init(
                 externalURL: { openURL($0) },
                 navigate: { selection, replace in
@@ -94,6 +222,9 @@ package struct HostedWorkspaceView: View {
                     #if os(macOS)
                         openWindow(id: "main")
                     #endif
+                },
+                urlChanged: { url in
+                    onURLChange?(url)
                 }))
         host = next
         next.retry()

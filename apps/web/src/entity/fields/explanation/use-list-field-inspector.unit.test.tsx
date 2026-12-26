@@ -40,7 +40,7 @@ describe("useListFieldInspector with folded product groups", () => {
       () =>
         useListFieldInspector({
           rows: () => rows,
-          onOpen: vi.fn(),
+          onOpen: vi.fn((proceed) => proceed()),
           steps: false,
         }),
       { wrapper },
@@ -100,5 +100,64 @@ describe("useListFieldInspector with folded product groups", () => {
     } finally {
       table.remove();
     }
+  });
+
+  it("defers replacing the record preview until a guarded onOpen invokes proceed", () => {
+    const productId = "PRD-OL16";
+    const rows = [
+      { id: productId, original: { id: productId, name: "Olive Oil" } },
+    ];
+    let pendingProceed: (() => void) | null = null;
+    const onOpen = vi.fn((proceed: () => void) => {
+      pendingProceed = proceed;
+    });
+
+    const { result } = renderHook(
+      () =>
+        useListFieldInspector({
+          rows: () => rows,
+          onOpen,
+          steps: false,
+        }),
+      { wrapper },
+    );
+
+    const dirtyEditorContent = <div>Dirty docked editor</div>;
+    const preview = {
+      title: "Product",
+      onClose: vi.fn(),
+      content: dirtyEditorContent,
+      currentRowId: "PRD-DIRTY",
+    };
+
+    const opener = document.createElement("button");
+    act(() => {
+      result.current.host.open(
+        {
+          entity: "product",
+          id: productId,
+          field: "cost",
+          label: "Cost",
+          surface: "list",
+        },
+        opener,
+      );
+    });
+
+    // Until the guard confirms discard, the existing preview content stays mounted.
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(result.current.over(preview).inspector.content).toBe(
+      dirtyEditorContent,
+    );
+    expect(result.current.over(preview).currentRowId).toBe("PRD-DIRTY");
+
+    // Confirming discard runs proceed and switches the inspector to the field panel.
+    act(() => {
+      pendingProceed?.();
+    });
+    expect(result.current.over(preview).inspector.content).not.toBe(
+      dirtyEditorContent,
+    );
+    expect(result.current.over(preview).currentRowId).toBe(productId);
   });
 });

@@ -1,6 +1,18 @@
 import CubbyKitCore
 import Foundation
 
+/// The record domains a Needs you read can narrow to. The server filters each question by its
+/// primary record before it groups, counts and pages.
+public enum NeedsYouDomainFilter: String, Hashable, Sendable {
+    case finance
+}
+
+/// A group answer that names no question. The server never picks questions itself.
+public struct NeedsYouEmptySelectionError: LocalizedError {
+    public init() {}
+    public var errorDescription: String? { "Select at least one question to answer." }
+}
+
 extension CubbyClient {
     /// One representative open question per Needs you cluster, oldest first, with exact counts.
     /// `urgency` narrows the digest to alerts or missing facts; the band counts stay whole.
@@ -9,16 +21,22 @@ extension CubbyClient {
     }
 
     /// One page of Work groups, with priority groups first.
-    public func needsYouGroups(limit: Int, offset: Int) async throws -> NeedsYouListResponse {
-        try await native_machinery_needsYou(body: .init(limit: limit, offset: offset))
-    }
-
-    /// One cluster's open questions, oldest first, a page at a time.
-    public func needsYouCluster(
-        _ clusterKey: String, limit: Int = 50, offset: Int = 0, urgency: NeedsYouUrgency? = nil
+    public func needsYouGroups(
+        limit: Int, offset: Int, domain: NeedsYouDomainFilter? = nil
     ) async throws -> NeedsYouListResponse {
         try await native_machinery_needsYou(
-            body: .init(limit: limit, offset: offset, clusterKey: clusterKey, urgency: urgency))
+            body: .init(limit: limit, offset: offset, domain: domain?.rawValue))
+    }
+
+    /// One cluster's open questions, alerts first then oldest first, a page at a time.
+    public func needsYouCluster(
+        _ clusterKey: String, limit: Int = 50, offset: Int = 0, urgency: NeedsYouUrgency? = nil,
+        domain: NeedsYouDomainFilter? = nil
+    ) async throws -> NeedsYouListResponse {
+        try await native_machinery_needsYou(
+            body: .init(
+                limit: limit, offset: offset, clusterKey: clusterKey, urgency: urgency,
+                domain: domain?.rawValue))
     }
 
     /// Answers one question with one of its offered actions.
@@ -28,21 +46,25 @@ extension CubbyClient {
         try await native_machinery_decide(body: .init(questionId: questionId, actionId: actionId))
     }
 
-    /// Answers a cluster's open questions (or the selected `questionIds`) with one action. With
+    /// Answers exactly `questionIds`, which must be open in the cluster and `domain`, with an
+    /// action each one offers. The server skips any that no longer qualify. With
     /// `saveAsStandingRule`, a `classify_kind` answer also saves an active StandingRule.
     public func decideNeedsYouCluster(
         clusterKey: String,
         actionId: String,
-        questionIds: [String]? = nil,
+        questionIds: [String],
+        domain: NeedsYouDomainFilter? = nil,
         saveAsStandingRule: Bool = false,
         ruleLabel: String? = nil
     ) async throws -> MachineryDecideClusterOutput {
+        guard !questionIds.isEmpty else { throw NeedsYouEmptySelectionError() }
         let label = ruleLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
         return try await native_machinery_decideCluster(
             body: .init(
                 clusterKey: clusterKey,
                 actionId: actionId,
-                questionIds: questionIds?.isEmpty == false ? questionIds : nil,
+                questionIds: questionIds,
+                domain: domain?.rawValue,
                 saveAsStandingRule: saveAsStandingRule ? true : nil,
                 ruleLabel: saveAsStandingRule && label?.isEmpty == false ? label : nil))
     }
@@ -53,7 +75,7 @@ extension CubbyClient {
 public struct NeedsYouAction: Identifiable, Hashable, Sendable {
     public enum Kind: Hashable, Sendable {
         case mapAccount, mergeSame, keepDistinct, setPurchaser, classifyKind, approveRule
-        case acknowledgeAlert, uploadEvidence, dismiss
+        case acknowledgeAlert, uploadEvidence, repairChoice, dismiss
         case other(String)
 
         public init(wire: String) {
@@ -66,6 +88,7 @@ public struct NeedsYouAction: Identifiable, Hashable, Sendable {
             case "approve_rule": self = .approveRule
             case "acknowledge_alert": self = .acknowledgeAlert
             case "upload_evidence": self = .uploadEvidence
+            case "repair_choice": self = .repairChoice
             case "dismiss": self = .dismiss
             default: self = .other(wire)
             }
@@ -208,10 +231,10 @@ extension NeedsYouQuestionWire {
         }
     }
 
-    /// The actions one answer can apply across the whole cluster: every action on one-record
-    /// questions, only the uniform `keep_distinct` / `dismiss` on duplicate cards (merges stay
-    /// per card), and only `acknowledge_alert` / `dismiss` on world anomalies, matching the
-    /// server's `resolveClusterAction`.
+    /// The actions one answer can apply across the whole cluster, as the server accepts them
+    /// (`isNeedsYouBulkAnswer`): only the uniform `keep_distinct` / `dismiss` on duplicate cards,
+    /// and never a merge or a repair question, which stay per card. World anomalies offer only
+    /// `acknowledge_alert` / `dismiss`.
     public var clusterActions: [NeedsYouAction] {
         switch self {
         case .unrecognized: []
@@ -219,8 +242,18 @@ extension NeedsYouQuestionWire {
             actions.filter { $0.kind == .keepDistinct || $0.kind == .dismiss }
         case .worldAnomaly:
             actions.filter { $0.kind == .acknowledgeAlert || $0.kind == .dismiss }
-        default: actions
+        case .triageDecision(let question) where question.parts?.isEmpty == false: []
+        default:
+            actions.filter { $0.kind != .mergeSame && $0.kind != .repairChoice }
         }
+    }
+
+    /// Whether a later read still asks what this one did, so a selection made here still stands.
+    /// Cluster counts move with every answer and don't count as a change.
+    public func asksTheSame(as other: NeedsYouQuestionWire) -> Bool {
+        prompt == other.prompt && actions == other.actions && primaryRef == other.primaryRef
+            && candidateRefs == other.candidateRefs && missingFact == other.missingFact
+            && anomaly == other.anomaly
     }
 }
 

@@ -1463,6 +1463,8 @@ const lineClassName =
 
 const MILESTONE_CLASS: Record<string, string> = {
   sowed: "rounded-full bg-domain-garden",
+  planned_transplant:
+    "rotate-45 rounded-[1px] bg-sheet ring-2 ring-domain-garden ring-inset",
   transplanted: "rotate-45 rounded-[1px] bg-domain-garden",
   finished: "rounded-full bg-sheet ring-2 ring-domain-garden ring-inset",
 };

@@ -2,6 +2,7 @@ import type {
   PlotShipmentRow,
   PlotShipmentRowsOutput,
   PlotUnit,
+  ShipmentTimingExclusionReason,
 } from "@cubby/schemas/plot";
 import { humanize } from "@cubby/schemas/values/text-case";
 import { cn } from "cn";
@@ -51,7 +52,6 @@ import {
   isOtherCarrierKey,
   isUnknownCarrierKey,
   type RankedCarrierRow,
-  type ShipmentTimingExclusionReason,
   type ShipmentTimingInclusion,
   type ShipmentTimingSortBy,
   type ShipmentTimingSortDir,

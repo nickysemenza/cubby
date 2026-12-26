@@ -29,7 +29,7 @@ interface MyRouterContext {
 
 const workspaceSearch = z.object({
   nativeWorkspace: z
-    .enum(["run-evidence", "connections", "work", "records"])
+    .enum(["run-evidence", "connections", "work", "explore", "records"])
     .optional()
     .catch(undefined),
 });

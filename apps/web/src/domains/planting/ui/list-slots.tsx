@@ -1,121 +1,125 @@
 import type { ListSlotId } from "@cubby/schemas/entity-manifest";
-import { Link } from "@tanstack/react-router";
-import { useMemo } from "react";
+import type { GardenCropKey } from "@cubby/schemas/garden-guide";
+import { locationShortcode, plantShortcode } from "@cubby/schemas/identifiers";
+import { useQuery } from "@tanstack/react-query";
+import { Link, useNavigate } from "@tanstack/react-router";
+import { useEffect, useMemo } from "react";
 
 import { entityCalendar } from "~/domains/calendar/ui/entity-calendar";
-import {
-  plantingScheduleRows,
-  yearWindow,
-} from "~/domains/garden/ui/garden-schedule";
-import { usePlantingScheduleLabel } from "~/domains/garden/ui/planting-schedule-label";
-import { ScheduleGrid } from "~/domains/schedule/ui/schedule-grid";
+import { entityDetailFor } from "~/entity/entity-detail";
 import type {
   ListSlotComponent,
   ListSlotProps,
 } from "~/entity/entity-list/list-slot-types";
-import { useAllEntityRecords } from "~/entity/hooks/use-all-entity-records";
-import { usePageCount } from "~/entity/page/page";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
-import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
-import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-function searchYear(value: ListSlotProps["search"]["year"]): number {
+function parseYear(value: unknown): number | undefined {
   const parsed = Number(value);
   return Number.isInteger(parsed) && parsed >= 2000 && parsed <= 2100
     ? parsed
-    : new Date().getUTCFullYear();
+    : undefined;
 }
 
-function PlantingsScheduleSlot({ search, navigate }: ListSlotProps) {
-  const year = searchYear(search.year);
-  const plantingRead = useAllEntityRecords("planting");
-  const plantRead = useAllEntityRecords("plant");
-  usePageCount(plantingRead.totalCount);
-  const guideKeyByPlant = useMemo(
-    () =>
-      new Map(
-        plantRead.records.map((plant) => [plant.id, plant.gardenGuideKey]),
-      ),
-    [plantRead.records],
+function yearFromDate(value: unknown): number | undefined {
+  if (typeof value !== "string") return undefined;
+  const match = /^(\d{4})-\d{2}-\d{2}$/.exec(value);
+  return match ? parseYear(match[1]) : undefined;
+}
+
+function singleSearchToken(value: unknown): string | undefined {
+  if (Array.isArray(value)) {
+    return value.length === 1 && typeof value[0] === "string"
+      ? value[0]
+      : undefined;
+  }
+  if (typeof value !== "string") return undefined;
+  const parts = value
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  return parts.length === 1 ? parts[0] : undefined;
+}
+
+export function gardenPlanHandoffSearch(
+  search: ListSlotProps["search"],
+  options?: { crop?: GardenCropKey; currentYear?: number },
+): {
+  mode: "plan";
+  year: number;
+  location?: ReturnType<typeof locationShortcode.parse>;
+  crop?: GardenCropKey;
+} {
+  const year =
+    parseYear(search.year) ??
+    yearFromDate(search.sowedFrom) ??
+    yearFromDate(search.activeFrom) ??
+    options?.currentYear ??
+    new Date().getUTCFullYear();
+  const locationCandidate = singleSearchToken(
+    search.locationId ?? search.location,
   );
-  const rows = useMemo(
-    () => plantingScheduleRows(plantingRead.records, year, guideKeyByPlant),
-    [plantingRead.records, year, guideKeyByPlant],
+  const location = locationShortcode.safeParse(locationCandidate).data;
+  return {
+    mode: "plan",
+    year,
+    ...(location ? { location } : {}),
+    ...(options?.crop ? { crop: options.crop } : {}),
+  };
+}
+
+/**
+ * Plantings no longer renders a second ScheduleGrid. Selecting Schedule hands
+ * off to Garden → Plan while preserving the selected year and active bed/crop.
+ */
+export function PlantingsScheduleHandoff({ search }: ListSlotProps) {
+  const navigate = useNavigate();
+  const singlePlantId = useMemo(
+    () => plantShortcode.safeParse(singleSearchToken(search.plantId)).data,
+    [search.plantId],
   );
-  const window = useMemo(() => yearWindow(year), [year]);
-  const scheduleLabel = usePlantingScheduleLabel(rows, plantingRead.records);
+  const plantQuery = useQuery({
+    ...entityDetailFor("plant").queryOptions(singlePlantId ?? "PNT-0000"),
+    enabled: Boolean(singlePlantId),
+  });
+  const crop = singlePlantId
+    ? (plantQuery.data?.gardenGuideKey ?? undefined)
+    : undefined;
+  const ready = !singlePlantId || !plantQuery.isPending;
+  const target = useMemo(
+    () => gardenPlanHandoffSearch(search, { crop }),
+    [crop, search],
+  );
+
+  useEffect(() => {
+    if (!ready) return;
+    void navigate({
+      to: "/garden",
+      search: target,
+      replace: true,
+    });
+  }, [navigate, ready, target]);
 
   return (
-    <Stack gap="md">
-      <Row align="center" justify="between" className="flex-wrap gap-2">
-        <div>
-          <h2 className="text-sm font-semibold">Planting schedule</h2>
-          <Description size="xs">
-            Grouped by current location. Recorded dates, expected harvests,
-            cited recommendations, and free-text plans stay distinct.
-          </Description>
-        </div>
-        <Row align="center" gap="sm">
-          <PrevNextButtons
-            previous={{
-              label: "Previous year",
-              disabled: year <= 2000,
-              onClick: () => navigate({ year: year - 1 }),
-            }}
-            next={{
-              label: "Next year",
-              disabled: year >= 2100,
-              onClick: () => navigate({ year: year + 1 }),
-            }}
-          >
-            <span className="min-w-12 text-center text-sm tabular-nums">
-              {year}
-            </span>
-          </PrevNextButtons>
-          <Button
-            variant="outline"
-            size="sm"
-            render={<Link to="/garden" search={{ year }} />}
-          >
-            Garden workbench
-          </Button>
-        </Row>
-      </Row>
-      {plantingRead.error || plantRead.error ? (
-        <ErrorDisplay
-          error={plantingRead.error ?? plantRead.error}
-          title="garden records"
-          onRetry={() => {
-            void plantingRead.refetch();
-            void plantRead.refetch();
-          }}
-        />
-      ) : plantingRead.isLoading || plantRead.isLoading ? (
-        <p className="text-sm text-muted-foreground">
-          Loading the complete schedule… {plantingRead.records.length}
-          {plantingRead.totalCount != null
-            ? ` of ${plantingRead.totalCount}`
-            : ""}{" "}
-          plantings
-        </p>
-      ) : (
-        <>
-          <ScheduleGrid
-            rows={rows}
-            window={window}
-            ariaLabel={`Planting schedule for ${year}`}
-            renderLabel={scheduleLabel}
-          />
-        </>
-      )}
+    <Stack gap="sm" className="py-4">
+      <Description>
+        The annual planting plan lives in Garden → Plan for {target.year}.
+      </Description>
+      <div>
+        <Button
+          variant="outline"
+          size="sm"
+          render={<Link to="/garden" search={target} />}
+        >
+          Open Garden plan ({target.year})
+        </Button>
+      </div>
     </Stack>
   );
 }
 
 export const plantingListSlots = {
   calendar: entityCalendar("planting"),
-  schedule: PlantingsScheduleSlot,
+  schedule: PlantingsScheduleHandoff,
 } satisfies Record<ListSlotId<"planting">, ListSlotComponent>;

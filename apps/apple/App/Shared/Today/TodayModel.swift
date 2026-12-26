@@ -4,19 +4,20 @@ import CubbyKit
 import Foundation
 import Observation
 
-/// The phone and readable-width Today reading order: Needs you, tasks, the day's schedule, the
-/// last 30 days' trends, meals, nutrition, views, then Work (All work and Problems). The audit feed
-/// stays in Work › All changes there; only the Mac dashboard shows recent changes inline.
+/// The phone and readable-width Today reading order: priority Needs you, calendar highlights,
+/// tasks, arrivals, the single Cubby handled outcome digest, meals, nutrition, saved views,
+/// trends, browse shortcuts, and Work. Full audit history lives in Work › Changes.
 enum TodaySection: String, CaseIterable, Identifiable {
     case needsYou = "Needs you"
-    case tasks = "Next up"
     case events = "Today’s schedule"
-    case trends = "Last 30 days"
+    case tasks = "Next up"
+    case arriving = "Arriving"
+    case handled = "Cubby handled"
     case meals = "Tonight’s meals"
     case nutrition = "Nutrition today"
-    case browse = "Browse records"
-    case changes = "Recent changes"
     case views = "Your views"
+    case trends = "Last 30 days"
+    case browse = "Browse records"
     case work = "Work"
 
     var id: Self { self }
@@ -108,11 +109,11 @@ final class TodayModel {
     /// retaining every distinct raw response; a loaded or pending section keeps the dashboard.
     static func failureMessage(
         tasks: TodaySectionState<EntityReportOut>, meals: TodaySectionState<[EntityRow]>,
-        nutrition: TodaySectionState<MealNutritionOut>, changesError: String?,
+        nutrition: TodaySectionState<MealNutritionOut>, pulseError: String?,
         events: TodaySectionState<[CalendarEntry]> = .loaded([])
     ) -> String? {
         guard case .failed(let tasksError) = tasks, case .failed(let mealsError) = meals,
-            case .failed(let nutritionError) = nutrition, let changesError
+            case .failed(let nutritionError) = nutrition, let pulseError
         else { return nil }
         let eventError: String?
         switch events {
@@ -122,9 +123,202 @@ final class TodayModel {
             eventError = nil
         case .failed(let message): eventError = message
         }
-        return [tasksError, mealsError, nutritionError, changesError, eventError].compactMap { $0 }
+        return [tasksError, mealsError, nutritionError, pulseError, eventError].compactMap { $0 }
             .reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
             .joined(separator: "\n\n")
+    }
+}
+
+/// Shared in-memory member activity watermark so marking caught up on Today or in Work › Changes
+/// updates both views immediately without an extra pulse read.
+@MainActor
+@Observable
+final class ActivityWatermarkState {
+    static let shared = ActivityWatermarkState()
+
+    private(set) var seenAtByHost: [String: Date] = [:]
+
+    func seenAt(for host: String) -> Date? {
+        seenAtByHost[host]
+    }
+
+    func record(seenAt: Date, host: String) {
+        if let existing = seenAtByHost[host], existing >= seenAt { return }
+        seenAtByHost[host] = seenAt
+    }
+
+    func reset(host: String) {
+        seenAtByHost.removeValue(forKey: host)
+    }
+}
+
+/// Single shared `observability.householdPulse` state for Today's status line, arrivals,
+/// single outcome digest ("Cubby handled"), and "Where is my update?". Quiet-hours refusals
+/// (HTTP 503) or cold night snapshots (`data == nil`) keep Today standing without an error.
+@MainActor
+@Observable
+final class TodayPulseModel {
+    private(set) var pulse: HouseholdPulse?
+    private(set) var isLoading = false
+    private(set) var error: String?
+    private(set) var isMarkingCaughtUp = false
+    private(set) var markCaughtUpError: String?
+
+    private let client: CubbyClient
+    private let host: String
+    private let watermark: ActivityWatermarkState
+
+    init(
+        client: CubbyClient, host: String = "",
+        watermark: ActivityWatermarkState = .shared
+    ) {
+        self.client = client
+        self.host = host
+        self.watermark = watermark
+    }
+
+    var data: HouseholdPulseData? { pulse?.data }
+    var meta: HouseholdPulseMeta? { pulse?.meta }
+    var isQuietNightWithoutData: Bool { meta?.nightMode == true && data == nil }
+    var failureForOutage: String? { pulse == nil ? error : nil }
+
+    /// "7:00 AM PT" from the server's quiet-hours instant, or "morning".
+    var quietHoursWakeText: String {
+        guard let until = meta?.quietHoursUntil else { return "morning" }
+        return "\(DatePresentation.format(until, as: .clock)) PT"
+    }
+
+    /// Member watermark after folding any local Mark caught up written since this pulse loaded.
+    var effectiveSinceAt: Date? {
+        let server = data?.handledDigest.sinceAt
+        let local = watermark.seenAt(for: host)
+        switch (server, local) {
+        case (let s?, let l?): return max(s, l)
+        case (let s?, nil): return s
+        case (nil, let l?): return l
+        case (nil, nil): return nil
+        }
+    }
+
+    /// True when the member marked caught up locally after the server computed this digest.
+    var markedCaughtUpLocally: Bool {
+        guard let local = watermark.seenAt(for: host) else { return false }
+        guard let server = data?.handledDigest.sinceAt else { return true }
+        return local > server
+    }
+
+    var handledItems: [HouseholdPulseDataHandledDigestItemsItem] {
+        data?.handledDigest.items ?? []
+    }
+
+    func sinceLastSeenCount(for item: HouseholdPulseDataHandledDigestItemsItem) -> Int {
+        markedCaughtUpLocally ? 0 : item.sinceLastSeenCount
+    }
+
+    var freshHandledCount: Int {
+        handledItems.reduce(0) { $0 + sinceLastSeenCount(for: $1) }
+    }
+
+    /// Filters `data.arriving` locally by Mine/Everyone without re-reading the pulse.
+    func arriving(for scope: OrderScope) -> [HouseholdPulseDataArrivingItem] {
+        let all = data?.arriving ?? []
+        return scope == .everyone ? all : all.filter(\.mine)
+    }
+
+    var hasArrivals: Bool { !(data?.arriving.isEmpty ?? true) }
+    var hasOtherArrivals: Bool { (data?.arriving ?? []).contains { !$0.mine } }
+
+    @discardableResult
+    func refresh() async -> Result<HouseholdPulse, any Error> {
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let fetched = try await client.householdPulse(.init())
+            if let since = fetched.data?.handledDigest.sinceAt {
+                watermark.record(seenAt: since, host: host)
+            }
+            pulse = fetched
+            error = nil
+            return .success(fetched)
+        } catch is CancellationError {
+            return .failure(CancellationError())
+        } catch {
+            if !HouseholdPulseRefresh.isQuietHoursRefusal(error) {
+                self.error = error.userMessage
+                Diagnostics.report(error, context: "observability.householdPulse")
+            }
+            return .failure(error)
+        }
+    }
+
+    func markCaughtUp() async {
+        guard !isMarkingCaughtUp else { return }
+        isMarkingCaughtUp = true
+        markCaughtUpError = nil
+        defer { isMarkingCaughtUp = false }
+        do {
+            let seen = try await client.markActivitySeen()
+            watermark.record(seenAt: seen.activitySeenAt, host: host)
+        } catch is CancellationError {
+            return
+        } catch {
+            markCaughtUpError = error.userMessage
+            Diagnostics.report(error, context: "observability.markActivitySeen")
+        }
+    }
+
+    /// "Filed orders" with 4 reads "Filed 4 orders"; one reads "Filed 1 order".
+    static func receiptText(verbLabel: String, count: Int) -> String {
+        let parts = verbLabel.split(separator: " ", maxSplits: 1)
+        guard parts.count == 2 else { return "\(verbLabel) \(ValueFormat.count(count))" }
+        let verb = parts[0]
+        var noun = String(parts[1])
+        if count == 1 {
+            if noun.hasSuffix("ies") {
+                noun = String(noun.dropLast(3)) + "y"
+            } else if noun.hasSuffix("s") {
+                noun = String(noun.dropLast())
+            }
+        }
+        return "\(verb) \(ValueFormat.count(count)) \(noun)"
+    }
+
+    /// Maps an outcome digest row key to its native record list destination.
+    static func digestDestination(for key: String) -> EntityKey? {
+        switch key {
+        case "orders": .purchase
+        case "charges": .financialTransaction
+        case "deliveries": .shipment
+        case "products": .product
+        default: nil
+        }
+    }
+
+    /// Human-readable arrival status label matching web Today and the Home Screen widget.
+    static func arrivalStatusLabel(for item: HouseholdPulseDataArrivingItem) -> String {
+        let key =
+            item.convergence.delivered
+            ? "delivered"
+            : item.delayed
+                ? "delayed"
+                : item.outForDelivery ? "out_for_delivery" : item.status
+        return SharedConstants.shipmentStatusLabels[key]
+            ?? SharedConstants.unknownShipmentStatusLabel
+    }
+
+    enum ArrivalTone: Equatable, Sendable {
+        case live, warn, neutral, done
+    }
+
+    static func arrivalStatusTone(for item: HouseholdPulseDataArrivingItem) -> ArrivalTone {
+        if item.convergence.delivered { return .done }
+        if item.delayed || item.status == "delivery_attempt" { return .warn }
+        if item.outForDelivery || item.status == "in_transit"
+            || item.status == "carrier_possession"
+        {
+            return .live
+        }
+        return .neutral
     }
 }
 

@@ -64,6 +64,8 @@ import type { ExploreDeskLayout, ExploreSearch } from "./explore-search";
 import type { ExploreWorkbenchSlots } from "./explore-slots";
 import {
   EXPLORE_DOMAIN_LABELS,
+  EXPLORE_DATE_BASIS_LABELS,
+  metricDateBasis,
   EXPLORE_GRANULARITY_LABELS,
   EXPLORE_GROUP_BY_LABELS,
   MAX_DIMENSIONS,
@@ -400,6 +402,17 @@ function ResolvedWorkbench({
     });
     return map;
   }, [deskState.panels, panelResolutions]);
+
+  const effectiveSeriesByPanelId = useMemo(
+    () =>
+      new Map(
+        deskState.panels.map((panel, idx) => [
+          panel.id,
+          panelResolutions[idx]!.effectiveSeries,
+        ]),
+      ),
+    [deskState.panels, panelResolutions],
+  );
 
   const activePanelQuery = panelQueries[activePanelIndex];
   const activePanelData = activePanelQuery?.data;
@@ -776,9 +789,11 @@ function ResolvedWorkbench({
   }, [handleUndo, highlight, inspectHighlight, undoStack.length]);
 
   const copyShareLink = useCallback(() => {
-    const href = typeof window !== "undefined" ? window.location.href : "";
-    if (!href) return;
-    void copyText(href).then(() => {
+    if (typeof window === "undefined") return;
+    // The Cubby app's embed flag means nothing to whoever opens the link.
+    const url = new URL(window.location.href);
+    url.searchParams.delete("nativeWorkspace");
+    void copyText(url.href).then(() => {
       setCopiedLink(true);
       if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
       copiedTimerRef.current = setTimeout(() => setCopiedLink(false), 1800);
@@ -986,7 +1001,7 @@ function ResolvedWorkbench({
           onTrendlineChange: (next) =>
             updatePanelAt(index, (p) => ({ ...p, trendline: next })),
           title,
-          subtitle: `${formatHumanDateRange(displayedDateFrom, displayedDateTo)} · ${EXPLORE_GRANULARITY_LABELS[panelGranularity]} buckets${
+          subtitle: `${formatHumanDateRange(displayedDateFrom, displayedDateTo)} · ${panelDateBases(panel, metricById)} · ${EXPLORE_GRANULARITY_LABELS[panelGranularity]} buckets${
             query.data.compareRange
               ? ` · vs ${formatHumanDateRange(query.data.compareRange.dateFrom, query.data.compareRange.dateTo)}`
               : ""
@@ -1620,27 +1635,117 @@ function ResolvedWorkbench({
             onOpenAllStarters={() => setStarterPickerOpen(true)}
           />
 
-          <div className="min-w-0 flex-1 space-y-3">
-            {deskState.deskLayout === "focus" ? (
-              renderPanelCard(deskState.panels[0]!, 0)
-            ) : deskState.deskLayout === "pair" ? (
-              <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-                {deskState.panels
-                  .slice(0, 2)
-                  .map((p, i) => renderPanelCard(p, i))}
+          <div className="@container min-w-0 flex-1 space-y-3">
+            <div
+              className={cn(
+                "grid grid-cols-1 items-start gap-3",
+                evidenceColumns(deskState),
+              )}
+            >
+              <div className="min-w-0">
+                {deskState.deskLayout === "focus" ? (
+                  renderPanelCard(deskState.panels[0]!, 0)
+                ) : deskState.deskLayout === "pair" ? (
+                  <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                    {deskState.panels
+                      .slice(0, 2)
+                      .map((p, i) => renderPanelCard(p, i))}
+                  </div>
+                ) : (
+                  <Stack gap="sm">
+                    {renderPanelCard(deskState.panels[0]!, 0)}
+                    <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                      {deskState.panels
+                        .slice(1, 3)
+                        .map((p, i) => renderPanelCard(p, i + 1))}
+                    </div>
+                  </Stack>
+                )}
               </div>
-            ) : (
-              <Stack gap="sm">
-                {renderPanelCard(deskState.panels[0]!, 0)}
-                <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-                  {deskState.panels
-                    .slice(1, 3)
-                    .map((p, i) => renderPanelCard(p, i + 1))}
-                </div>
-              </Stack>
-            )}
-
-            {/* One synchronized inspector below */}
+              <div className="min-w-0">
+                <ExploreInspector
+                  view={deskState.view}
+                  onViewChange={(view) => commitState({ ...deskState, view })}
+                  panels={deskState.panels}
+                  activePanel={activePanel}
+                  dataByPanelId={dataByPanelId}
+                  dateFrom={dateFrom}
+                  dateTo={dateTo}
+                  granularity={activeGranularity}
+                  presets={presets}
+                  metricById={metricById}
+                  highlight={highlight}
+                  filterPreview={filterPreview}
+                  filters={deskState.filters}
+                  onApplyHighlightFilter={applyHighlightFilter}
+                  onClearHighlight={() => setSelection(null)}
+                  onInspectHighlight={inspectHighlight}
+                  onSelectSeriesRow={(series: PlotSeriesOut) => {
+                    setHighlight(
+                      buildHighlightFromTarget(
+                        activePanel.id,
+                        activePanel,
+                        {
+                          series,
+                          bucket: null,
+                          bucketIndex: null,
+                          value: series.total,
+                        },
+                        metricById,
+                        { effectiveSeries: activeResolution.effectiveSeries },
+                      ),
+                    );
+                  }}
+                  effectiveSeriesByPanelId={effectiveSeriesByPanelId}
+                  pivotSlot={
+                    slots?.pivotTable?.({
+                      activePanel,
+                      data: activePanelData,
+                      isLoading: Boolean(activePanelQuery?.isLoading),
+                      dateFrom,
+                      dateTo,
+                      granularity: activeGranularity,
+                      filters: deskState.filters,
+                      highlight,
+                      onHighlight: setHighlight,
+                      onInspect: (target, data) => inspectActive(target, data),
+                    }) ??
+                    (deskState.view === "pivot" && activePanelData ? (
+                      <Suspense fallback={<Skeleton className="h-32" />}>
+                        <ExactLedger
+                          key={activePanel.id}
+                          state={activePanel.ledger}
+                          onStateChange={(ledger) =>
+                            commitState(
+                              {
+                                ...deskState,
+                                panels: deskState.panels.map((p) =>
+                                  p.id === activePanel.id
+                                    ? { ...p, ledger }
+                                    : p,
+                                ),
+                              },
+                              { replace: true, skipUndo: true },
+                            )
+                          }
+                          input={{
+                            dateFrom: activeResolution.effectiveDateFrom,
+                            dateTo: activeResolution.effectiveDateTo,
+                            granularity: activeGranularity,
+                            compare: activeCompare,
+                            series: activeResolution.effectiveSeries,
+                            formulas: activePanel.formulas,
+                            trimLeadingEmpty: activeUnbounded || undefined,
+                          }}
+                          data={activePanelData}
+                          inspect={inspectActive}
+                        />
+                      </Suspense>
+                    ) : null)
+                  }
+                />
+              </div>
+            </div>
             {deskState.shippingRows && (
               <Suspense fallback={<div>Loading shipment evidence…</div>}>
                 <ShipmentExploreEvidence
@@ -1651,85 +1756,6 @@ function ResolvedWorkbench({
                 />
               </Suspense>
             )}
-            <ExploreInspector
-              view={deskState.view}
-              onViewChange={(view) => commitState({ ...deskState, view })}
-              panels={deskState.panels}
-              activePanel={activePanel}
-              dataByPanelId={dataByPanelId}
-              dateFrom={dateFrom}
-              dateTo={dateTo}
-              granularity={activeGranularity}
-              presets={presets}
-              metricById={metricById}
-              highlight={highlight}
-              filterPreview={filterPreview}
-              filters={deskState.filters}
-              onApplyHighlightFilter={applyHighlightFilter}
-              onClearHighlight={() => setSelection(null)}
-              onInspectHighlight={inspectHighlight}
-              onSelectSeriesRow={(series: PlotSeriesOut) => {
-                setHighlight(
-                  buildHighlightFromTarget(
-                    activePanel.id,
-                    activePanel,
-                    {
-                      series,
-                      bucket: null,
-                      bucketIndex: null,
-                      value: series.total,
-                    },
-                    metricById,
-                    { effectiveSeries: activeResolution.effectiveSeries },
-                  ),
-                );
-              }}
-              onInspectTarget={(target, data) => inspectActive(target, data)}
-              pivotSlot={
-                slots?.pivotTable?.({
-                  activePanel,
-                  data: activePanelData,
-                  isLoading: Boolean(activePanelQuery?.isLoading),
-                  dateFrom,
-                  dateTo,
-                  granularity: activeGranularity,
-                  filters: deskState.filters,
-                  highlight,
-                  onHighlight: setHighlight,
-                  onInspect: (target, data) => inspectActive(target, data),
-                }) ??
-                (deskState.view === "pivot" && activePanelData ? (
-                  <Suspense fallback={<Skeleton className="h-32" />}>
-                    <ExactLedger
-                      key={activePanel.id}
-                      state={activePanel.ledger}
-                      onStateChange={(ledger) =>
-                        commitState(
-                          {
-                            ...deskState,
-                            panels: deskState.panels.map((p) =>
-                              p.id === activePanel.id ? { ...p, ledger } : p,
-                            ),
-                          },
-                          { replace: true, skipUndo: true },
-                        )
-                      }
-                      input={{
-                        dateFrom: activeResolution.effectiveDateFrom,
-                        dateTo: activeResolution.effectiveDateTo,
-                        granularity: activeGranularity,
-                        compare: activeCompare,
-                        series: activeResolution.effectiveSeries,
-                        formulas: activePanel.formulas,
-                        trimLeadingEmpty: activeUnbounded || undefined,
-                      }}
-                      data={activePanelData}
-                      inspect={inspectActive}
-                    />
-                  </Suspense>
-                ) : null)
-              }
-            />
           </div>
         </div>
       </Stack>
@@ -2272,6 +2298,27 @@ function ExactLedger({
       onInspect={(target) => inspect(target, rows)}
     />
   );
+}
+
+/** Which date each measure counts by, so activity never passes for delivery. */
+function panelDateBases(
+  panel: ExplorePanelState,
+  metricById: ReadonlyMap<PlotMetricId, PlotMetricDescriptor>,
+) {
+  const labels = panel.series.map(
+    ({ metric }) =>
+      EXPLORE_DATE_BASIS_LABELS[
+        metricDateBasis(metricById.get(metric) ?? metric)
+      ],
+  );
+  return [...new Set(labels)].join(", ");
+}
+
+/** One report reads beside its evidence; several, or a pivot, need the width. */
+function evidenceColumns({ deskLayout, view }: ExploreDeskState) {
+  return deskLayout === "focus" && view !== "pivot"
+    ? "@4xl:grid-cols-[minmax(0,6fr)_minmax(24rem,5fr)]"
+    : undefined;
 }
 
 function initialPanelDays(

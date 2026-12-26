@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
+import type { OperationWireValue } from "~/lib/operation-result";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
 import { SourcesObservability } from "./sources-observability";
@@ -283,6 +284,30 @@ const syntheticOverview: SourcesOverview = {
   },
 };
 
+const emptyDiagnostics = {
+  observedAt: at(0),
+  quietHoursActive: false,
+  quietHoursUntil: null,
+  sources: {
+    runsAvailable: true,
+    providersAvailable: true,
+    unavailableIntegrityChecks: [],
+  },
+  otherMemberStuckWork: false,
+  groups: [],
+  failures: [],
+  lastFinishedAt: at(-5),
+  writeGate: {
+    observedAt: at(0),
+    waiting: 0,
+    longestCurrentWaitMs: null,
+    holderTransactionAgeMs: null,
+    retainedRefusalCount: 0,
+    refusalCount: null,
+  },
+  retainedWriteFailures: [],
+};
+
 describe("SourcesObservability layout preview", () => {
   let restore: (() => void) | null = null;
   let harness: ReturnType<typeof createBrowserTestHarness> | null = null;
@@ -294,11 +319,13 @@ describe("SourcesObservability layout preview", () => {
     harness = null;
   });
 
-  it("keeps status and last synced readable at desktop and 390px", async () => {
+  it("keeps status and last synced readable at desktop and 390px in the unified Sources list", async () => {
     harness = createBrowserTestHarness();
     restore = overrideOperationDispatch(async (operation) => {
       if (operation === "observability.sourcesOverview")
         return { ok: true, data: syntheticOverview };
+      if (operation === "workQueue.diagnostics")
+        return { ok: true, data: emptyDiagnostics as OperationWireValue };
       throw new Error(`Unexpected operation: ${operation}`);
     });
 
@@ -313,12 +340,17 @@ describe("SourcesObservability layout preview", () => {
       { wrapper: harness.wrapper },
     );
 
-    const table = await screen.findByRole("table", { name: "Data sources" });
-    const rows = within(table.querySelector("tbody")!).getAllByRole("row");
-    const overdueRow = rows[0]!;
+    const table = await screen.findByRole("table", { name: "Sources" });
+    const overdueRow = within(table)
+      .getByRole("button", { name: "Water portal" })
+      .closest("tr")!;
     expect(within(table).getByText("Home Assistant")).toBeInTheDocument();
     expect(within(table).getByText("Water portal")).toBeInTheDocument();
     expect(within(table).getByText("Utility bills")).toBeInTheDocument();
+    // Overdue sources are automatically expanded in place.
+    expect(
+      screen.getByRole("region", { name: "Water portal detail" }),
+    ).toBeInTheDocument();
 
     for (const [width, height, label] of [
       [1440, 900, "desktop"],
@@ -326,15 +358,15 @@ describe("SourcesObservability layout preview", () => {
     ] as const) {
       await page.viewport(width, height);
       const cells = within(overdueRow).getAllByRole("cell");
-      const statusBox = cells[1]!.getBoundingClientRect();
-      const syncedBox = cells[2]!.getBoundingClientRect();
+      const statusBox = cells[0]!.getBoundingClientRect();
+      const syncedBox = cells[1]!.getBoundingClientRect();
       expect(statusBox.width).toBeGreaterThan(60);
       expect(syncedBox.width).toBeGreaterThan(40);
       expect(syncedBox.left).toBeLessThan(width);
       // A reported time and its label both show whole.
       await waitFor(() => {
-        for (const label of within(table).getAllByText("reported"))
-          for (const part of [label.previousElementSibling!, label]) {
+        for (const text of within(table).getAllByText("reported"))
+          for (const part of [text.previousElementSibling!, text]) {
             expect(part.clientWidth).toBeGreaterThan(8);
             expect(part.scrollWidth).toBeLessThanOrEqual(part.clientWidth);
             expect(part.getBoundingClientRect().right).toBeLessThanOrEqual(

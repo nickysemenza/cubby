@@ -1,8 +1,10 @@
 import {
   plotShipmentRowsInputSchema,
+  UNKNOWN_CARRIER_KEY,
   type PlotShipmentRow,
   type PlotShipmentRowsInput,
   type PlotShipmentRowsOutput,
+  type ShipmentTimingExclusionReason,
 } from "@cubby/schemas/plot";
 import {
   shipmentEventKind,
@@ -37,10 +39,8 @@ import { OTHER_BUCKET } from "./fold";
 import {
   evaluateShipmentTiming,
   interpolatedPercentile,
-  UNKNOWN_CARRIER_KEY,
   UNKNOWN_CARRIER_LABEL,
   type EvaluatedShipmentTiming,
-  type ShipmentTimingExclusionReason,
 } from "./sources/shipment-timing";
 import { round2 } from "./types";
 

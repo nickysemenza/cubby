@@ -315,6 +315,15 @@ describe("calendar overview, detail and timeline reads", () => {
       end: null,
     });
     const undated = await planting("growing", null);
+    const planned = await createPlanting(
+      ctx.db,
+      {
+        plantId: plant.id,
+        status: "planned",
+        plannedTransplantOn: "2026-11-08",
+      },
+      ctx.actor,
+    );
     const inside = await planting("growing", {
       start: "2026-11-04",
       end: null,
@@ -353,6 +362,12 @@ describe("calendar overview, detail and timeline reads", () => {
       expect.arrayContaining([straddles, openSeason, undated, inside]),
     );
     expect(timelineIds).not.toContain(finishedBefore);
+    for (const rows of [timeline.plantings, schedule.plantings]) {
+      expect(rows.find((row) => row.id === planned.id)).toMatchObject({
+        plannedTransplantOn: "2026-11-08",
+        transplantedOn: null,
+      });
+    }
     expect(
       timeline.plantings.find((row) => row.id === finishedUnknown)?.finished,
     ).toBe(true);
@@ -365,6 +380,7 @@ describe("calendar overview, detail and timeline reads", () => {
         displayName: rich.displayName,
         locationName: rich.locationName,
         plannedWindow: rich.plannedWindow,
+        plannedTransplantOn: rich.plannedTransplantOn,
         season: rich.season,
         transplantedOn: rich.transplantedOn,
       });

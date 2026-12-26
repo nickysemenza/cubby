@@ -5,16 +5,17 @@ import {
   needsYouMissingFactSchema,
   needsYouQuestionWireSchema,
   shortcodeEntitySchema,
+  type NeedsYouDomain,
   type NeedsYouListResponse,
   type NeedsYouQuestionWire,
   type NeedsYouSummaryGroup,
 } from "@cubby/schemas/needs-you";
-import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, or, sql } from "drizzle-orm";
 
 import {
   countOpenNeedsYouQuestions,
-  isOpenNeedsYouQuestion,
   needsYouQuestionNow,
+  openNeedsYouInScope,
 } from "~/domains/needs-you/server/repo/needs-you";
 import { repairQuestionView } from "~/domains/retailer-capture/server/repo/repair-ask";
 import type { Database } from "~/server/db/database";
@@ -121,14 +122,6 @@ function toWireQuestion(
   return parsed.success ? parsed.data : null;
 }
 
-function visibilityFilter(memberPartyId?: string | null) {
-  if (!memberPartyId) return undefined;
-  return or(
-    isNull(needsYouQuestion.memberPartyId),
-    eq(needsYouQuestion.memberPartyId, memberPartyId),
-  );
-}
-
 /**
  * Reads open `NeedsYouQuestion` rows directly from Postgres (ADR 0036).
  * - Without `clusterKey`: returns one representative per cluster, plus summary
@@ -139,6 +132,8 @@ function visibilityFilter(memberPartyId?: string | null) {
  * - `urgency` narrows rows to one band. `totalCount` and `clusterCount` count
  *   the narrowed view; `alertCount` and `missingFactCount` always count every
  *   open visible row so both band tabs can show their totals.
+ * - `domain` narrows everything, both band counts included, to questions
+ *   whose primary record belongs to that domain, before grouping and paging.
  */
 export async function readNeedsYouQuestions(
   db: Database,
@@ -147,20 +142,22 @@ export async function readNeedsYouQuestions(
     questionId?: string;
     clusterKey?: string | null;
     urgency?: NeedsYouQuestionUrgency | null;
+    domain?: NeedsYouDomain | null;
     limit?: number;
     offset?: number;
   },
 ): Promise<NeedsYouListResponse> {
   const q = repositoryQueries(db);
-  const conditions = [isOpenNeedsYouQuestion(options?.memberPartyId)];
-  const vis = visibilityFilter(options?.memberPartyId);
-  if (vis) conditions.push(vis);
-  if (options?.urgency)
-    conditions.push(eq(needsYouQuestion.urgency, options.urgency));
-  const baseWhere = and(...conditions);
+  const { memberPartyId, domain } = options ?? {};
+  const baseWhere = and(
+    openNeedsYouInScope({ memberPartyId, domain }),
+    options?.urgency
+      ? eq(needsYouQuestion.urgency, options.urgency)
+      : undefined,
+  );
 
   const [bandCounts, clusterRows] = await Promise.all([
-    countOpenNeedsYouQuestions(db, options?.memberPartyId),
+    countOpenNeedsYouQuestions(db, memberPartyId, domain),
     q
       .select({
         clusterKey: needsYouQuestion.clusterKey,
@@ -297,7 +294,6 @@ export async function readNeedsYouForRecord(
     memberPartyId?: string | null;
   },
 ): Promise<NeedsYouQuestionWire[]> {
-  const vis = visibilityFilter(input.memberPartyId);
   const recordMatch = or(
     and(
       eq(needsYouQuestion.primaryEntity, input.entity),
@@ -313,8 +309,7 @@ export async function readNeedsYouForRecord(
     ])}::jsonb`,
   );
   const where = and(
-    isOpenNeedsYouQuestion(input.memberPartyId),
-    vis,
+    openNeedsYouInScope({ memberPartyId: input.memberPartyId }),
     recordMatch,
   );
 

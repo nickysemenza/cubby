@@ -1,7 +1,7 @@
 import { useLocation, useParams } from "@tanstack/react-router";
 
 import { hubTabForPath } from "~/entity/navigation/hubs";
-import { completeNavLeaves, findActiveTo } from "~/entity/navigation/nav-items";
+import { navLeafForPath } from "~/entity/navigation/nav-items";
 import { readRecordOpening } from "~/entity/navigation/record-opening-state";
 import { RecordTitle } from "~/entity/page/record-title";
 import { useDocumentTitle } from "~/lib/hooks/use-document-title";
@@ -21,11 +21,8 @@ import { Panel } from "~/ui/surfaces/panel";
 export function RoutePending() {
   const pathname = useLocation({ select: (location) => location.pathname });
   const hubTab = hubTabForPath(pathname);
-  const activeTo = findActiveTo(pathname);
   const destination =
-    hubTab?.tab.name ??
-    completeNavLeaves.find((item) => item.to === activeTo)?.label ??
-    "Cubby";
+    hubTab?.tab.name ?? navLeafForPath(pathname)?.label ?? "Cubby";
   const label = `Loading ${destination.toLocaleLowerCase()}…`;
 
   return (

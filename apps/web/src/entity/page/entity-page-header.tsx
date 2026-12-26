@@ -22,7 +22,7 @@ import { useRecordSequence } from "~/entity/entity-detail/record-sequence";
 import { ImageChainPopover } from "~/entity/fields/explanation/image-chain";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import { hubForRoute, hubTabForPath } from "~/entity/navigation/hubs";
-import { getEntityNavGroup } from "~/entity/navigation/nav-items";
+import { entityTopicLabel } from "~/entity/navigation/nav-items";
 import { RecordTitle } from "~/entity/page/record-title";
 import { readPathValue } from "~/entity/read-path";
 import { householdLocalDate } from "~/lib/household-date";
@@ -140,9 +140,7 @@ function DetailBreadcrumb({
   const listIsHubRoot = hub?.tabs[0].to === def.routes.list;
   const rawLeadingLabel =
     wayfinding?.label ??
-    (domain
-      ? domainWayfinding(domain).label
-      : getEntityNavGroup(entity)?.label);
+    (domain ? domainWayfinding(domain).label : entityTopicLabel(entity));
   const leadingLabel =
     !hub && rawLeadingLabel === def.pluralLabel ? undefined : rawLeadingLabel;
   const NavIcon = listIsHubRoot ? hub.tabs[0].icon : def.icon;

@@ -27,3 +27,16 @@ it("deduplicates the Runs alias and recent destinations without merging distinct
   expect(commandPageLabel(pages[1]!, pages)).toBe("Archive · /first/archive");
   expect(commandPageLabel(pages[2]!, pages)).toBe("Archive · /second/archive");
 });
+
+it("keeps two pages that share a path but open with different search", () => {
+  const pages = uniqueCommandPages([
+    { label: "Tasks", to: "/tasks" },
+    { label: "Maintenance", to: "/tasks", search: { view: "maintenance" } },
+  ]);
+  expect(pages).toHaveLength(2);
+  expect(
+    recentCommandPages(pages, ["/tasks?view=maintenance"]).map(
+      (page) => page.label,
+    ),
+  ).toEqual(["Maintenance"]);
+});

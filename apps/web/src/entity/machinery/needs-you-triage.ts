@@ -1,7 +1,8 @@
-import type {
-  NeedsYouActionWire,
-  NeedsYouQuestionWire,
-  NeedsYouUrgency,
+import {
+  isNeedsYouBulkAnswer,
+  type NeedsYouActionWire,
+  type NeedsYouDomain,
+  type NeedsYouQuestionWire,
 } from "@cubby/schemas/needs-you";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -19,23 +20,23 @@ import { invalidateOperationTags } from "~/integrations/tanstack-query/operation
 import { formatCount } from "~/lib/number-format";
 import { showErrorToast } from "~/ui/primitives/error-details";
 
-/**
- * One row per cluster, alerts first then oldest first: the queue Today and
- * the triage deck work. `urgency` reads one band; the band counts always
- * cover every open question.
- */
-export const needsYouTriageQueryOptions = (
-  limit: number,
-  urgency?: NeedsYouUrgency,
-) => machinery.needsYou.queryOptions(urgency ? { limit, urgency } : { limit });
-
 /** Cluster counts and Today's handful of representative questions. */
-export const needsYouSummaryQueryOptions = () =>
-  machinery.needsYou.queryOptions({ summary: true });
+export const needsYouSummaryQueryOptions = (domain?: NeedsYouDomain) =>
+  machinery.needsYou.queryOptions({
+    summary: true,
+    ...(domain ? { domain } : {}),
+  });
 
-/** Answers a whole group can share: merges always stay per card. */
-export const clusterBulkable = (action: NeedsYouActionWire) =>
-  action.kind !== "merge_same";
+/**
+ * Whether `item` can take `action` as part of a group answer. The server
+ * refuses a question with parts in a group, whatever the answer.
+ */
+export const clusterBulkable = (
+  item: NeedsYouQuestionWire,
+  action: NeedsYouActionWire,
+) =>
+  questionParts(item).length === 0 &&
+  isNeedsYouBulkAnswer(item.kind, action.kind);
 
 /**
  * The answers a row offers inline, the AI-recommended one (or an alert's
@@ -50,7 +51,7 @@ export function inlineActions(item: NeedsYouQuestionWire) {
         (action) =>
           action.standing ||
           action.id === item.aiSuggestion?.actionId ||
-          (item.kind === "world_anomaly" && clusterBulkable(action)),
+          (item.kind === "world_anomaly" && clusterBulkable(item, action)),
       )
     : ordered;
 }
@@ -107,7 +108,7 @@ type ClusterDecisionResult = {
 };
 
 /** `Answered 12 · 3 skipped · 40 left · saved rule RUL-AB12`. */
-function clusterDecisionNotice(result: ClusterDecisionResult): string {
+export function clusterDecisionNotice(result: ClusterDecisionResult): string {
   return [
     `Answered ${countLabel(result.applied, "question", { formatted: true })}`,
     result.skipped > 0 ? `${formatCount(result.skipped)} skipped` : null,
@@ -121,31 +122,36 @@ function clusterDecisionNotice(result: ClusterDecisionResult): string {
 export type ClusterDecisionInput = {
   clusterKey: string;
   actionId: string;
-  /** Omit to answer the cluster's oldest 100 open questions. */
-  questionIds?: string[];
+  /** Exact visible, selected question IDs to answer (required, nonempty). */
+  questionIds: readonly string[];
+  domain?: NeedsYouDomain;
   saveAsStandingRule?: boolean;
   ruleLabel?: string;
 };
 
 /**
- * `machinery.decideCluster`: one answer across a Needs you cluster (selected
- * questions, or up to 100 when none are named), optionally saving the
- * matching standing rule. Toasts the counts and any saved `RUL-…` code.
+ * `machinery.decideCluster`: one answer across explicit, selected open
+ * questions in a Needs you cluster, optionally saving the matching standing
+ * rule. Toasts the counts and any saved `RUL-…` code.
  */
 export function useNeedsYouClusterDecision() {
   const mutation = useMutation(machinery.decideCluster.mutationOptions());
   const apply = (
     input: ClusterDecisionInput,
-    options: { onSettled?: () => void } = {},
+    options: {
+      onSuccess?: (result: ClusterDecisionResult) => void;
+      onSettled?: () => void;
+    } = {},
   ) => {
+    const questionIds = Array.from(new Set(input.questionIds));
+    if (questionIds.length === 0) return;
     const ruleLabel = input.ruleLabel?.trim();
     mutation.mutate(
       {
         clusterKey: input.clusterKey,
         actionId: input.actionId,
-        ...(input.questionIds?.length
-          ? { questionIds: input.questionIds }
-          : {}),
+        questionIds,
+        ...(input.domain ? { domain: input.domain } : {}),
         ...(input.saveAsStandingRule
           ? {
               saveAsStandingRule: true,
@@ -154,7 +160,10 @@ export function useNeedsYouClusterDecision() {
           : {}),
       },
       {
-        onSuccess: (result) => toast.success(clusterDecisionNotice(result)),
+        onSuccess: (result) => {
+          toast.success(clusterDecisionNotice(result));
+          options.onSuccess?.(result);
+        },
         onError: (error) => showErrorToast(error, "Couldn't answer this group"),
         onSettled: options.onSettled,
       },

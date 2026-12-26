@@ -328,23 +328,42 @@ export function ProductFamilyChildContent({
   );
 }
 
+/** Keeps a result scrolled into view clear of the sticky header and tab bar. */
+export const SEARCH_RESULT_SCROLL_MARGIN =
+  "scroll-mt-[calc(var(--app-chrome-top)+6.75rem)] scroll-mb-20";
+
 export function FoldedSiblingLinks({
   siblings,
   queryTerms,
+  selectedId,
+  onSelect,
+  onOpen,
 }: {
   siblings: readonly SearchFoldedSibling[];
   queryTerms: readonly string[];
+  selectedId: string | undefined;
+  onSelect: (id: string) => void;
+  onOpen: (id: string) => void;
 }) {
   if (siblings.length === 0) return null;
   return (
     <>
       {siblings.map((sibling) => {
         const factText = foldedSiblingFactText(sibling);
+        const selected = sibling.primary.id === selectedId;
         return (
           <Link
             key={`sibling-${sibling.primary.id}`}
             {...getSearchResultRoute(sibling.primary)}
-            className="flex min-h-11 items-center gap-3 px-5 py-1.5 hover:bg-muted/60"
+            data-search-result={sibling.primary.id}
+            aria-current={selected || undefined}
+            onFocus={() => onSelect(sibling.primary.id)}
+            onClick={() => onOpen(sibling.primary.id)}
+            className={cn(
+              "flex min-h-11 items-center gap-3 px-5 py-1.5",
+              SEARCH_RESULT_SCROLL_MARGIN,
+              selected ? "bg-accent/70" : "hover:bg-muted/60",
+            )}
           >
             <SearchResultMedia item={sibling.primary} />
             <span className="min-w-0 flex-1">

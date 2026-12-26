@@ -171,6 +171,28 @@ final class NutritionDiaryModel {
         people.map { progress(for: $0) }
     }
 
+    /// The least calories that could remain without the diary entries a new portion replaces. Nil
+    /// without a target or when the day's calories are estimated, incomplete or out of date.
+    func remainingCalories(
+        for person: NutritionPersonOption, replacing replaces: (MealNutritionFood) -> Bool
+    ) -> Double? {
+        guard let summary else { return nil }
+        let foods = summary.people.first(where: { $0.id == person.id })?.foods ?? []
+        return Self.remainingCalories(foods: foods, target: target(for: person.id), replacing: replaces)
+    }
+
+    static func remainingCalories(
+        foods: [MealNutritionFood], target: NutritionBudgetTarget?,
+        replacing replaces: (MealNutritionFood) -> Bool
+    ) -> Double? {
+        let kept = foods.filter { $0.countsAsProjected && !replaces($0) }
+        let intake = MacroRollup(foods: kept)
+        guard !intake.hasEstimates, !kept.contains(where: { $0.totals?.stale == true }) else { return nil }
+        return DiaryNutrient.calories.goal(in: target).flatMap {
+            GoalProgress(intake: intake.calories, goal: $0).supportedRemaining?.lower
+        }
+    }
+
     /// Computes live post-log budget impact for every household member receiving a portion.
     /// `replaces` names a diary entry the portion takes the place of, which is left out of the base.
     func budgetImpacts(
@@ -547,41 +569,17 @@ final class NutritionDiaryModel {
         await load(forceHistory: true)
     }
 
-    /// Repeats a single meal onto `targetDay` via `meal.duplicate`.
-    func repeatMeal(mealID: String, to targetDay: String) async throws {
-        isMutating = true
-        defer { isMutating = false }
-        let body: JSONValue = .object([
-            "mealId": .string(mealID),
-            "date": .string(targetDay),
-        ])
-        _ = try await client.executeCommand(operation: "meal.duplicate", body: body)
-        onMealMutation()
-        bannerMessage =
-            targetDay == day
-            ? "Meal repeated onto this day."
-            : "Meal copied to \(DatePresentation.format(day: targetDay, as: .weekdayMonthDay) ?? targetDay)."
-        await load(forceHistory: true)
-    }
-
-    /// Repeats all meals from `sourceDay` onto `targetDay` via `meal.copyRange`.
+    /// Copies meals as plans appended to the target days; nothing is logged. Returns how many.
+    /// With nothing to copy, the diary is unchanged and the caller explains why.
     @discardableResult
-    func repeatDay(from sourceDay: String, to targetDay: String) async throws -> Int {
+    func repeatMeals(_ command: MealRepeat) async throws -> Int {
         isMutating = true
         defer { isMutating = false }
-        let body: JSONValue = .object([
-            "from": .string(sourceDay),
-            "to": .string(sourceDay),
-            "targetFrom": .string(targetDay),
-        ])
-        let out = try await client.executeCommand(operation: "meal.copyRange", body: body)
-        let copied = Int(out["copied"]?.doubleValue ?? 0)
+        let out = try await client.executeCommand(operation: command.operation, body: command.body)
+        let copied = command.copiedCount(in: out)
+        guard copied > 0 else { return 0 }
         onMealMutation()
-        if copied == 0 {
-            bannerMessage = "No meals were recorded on that day to copy."
-        } else {
-            bannerMessage = "Copied \(copied) \(copied == 1 ? "meal" : "meals") as planned portions."
-        }
+        bannerMessage = command.feedback(copied: copied)
         await load(forceHistory: true)
         return copied
     }

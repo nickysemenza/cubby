@@ -22,6 +22,7 @@ export type EntityListRecord<E extends ListEntity> =
 /** Keeps fetching until an infinite query has loaded every page. */
 export function useLoadAllPages(
   query: {
+    data: { pages: readonly unknown[] } | undefined;
     hasNextPage: boolean;
     isFetchingNextPage: boolean;
     isError: boolean;
@@ -30,11 +31,20 @@ export function useLoadAllPages(
   enabled = true,
 ) {
   const { hasNextPage, isFetchingNextPage, isError, fetchNextPage } = query;
+  // Cached pages can settle between renders without changing the fetching flags.
+  const pageCount = query.data?.pages.length ?? 0;
   useEffect(() => {
     if (enabled && hasNextPage && !isFetchingNextPage && !isError) {
       fetchNextPage({ cancelRefetch: false });
     }
-  }, [enabled, hasNextPage, isFetchingNextPage, isError, fetchNextPage]);
+  }, [
+    enabled,
+    hasNextPage,
+    isFetchingNextPage,
+    isError,
+    fetchNextPage,
+    pageCount,
+  ]);
 }
 
 /**

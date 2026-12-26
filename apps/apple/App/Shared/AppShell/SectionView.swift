@@ -25,10 +25,8 @@ struct SectionView: View {
             case .capture: CameraView()
             case .photos: PhotosRootView()
             case .browse:
-                // The Mac split view draws Browse's lists itself; only iOS has a catalog.
-                #if os(iOS)
-                    BrowseRootView { HealthArchiveView() }
-                #endif
+                BrowseRootView(title: SidebarManifest.Root.records.label) { HealthArchiveView() }
+            case .explore: ExploreWorkspaceView()
             case .search: SearchView()
             case .dev: DevView()
             case .settings: SettingsView(isSidebarRoot: true)
@@ -54,13 +52,13 @@ struct SectionView: View {
             Group {
                 switch tab {
                 case .today: TodayView()
-                case .library: BrowseRootView(title: "Library") { HealthArchiveView() }
-                case .photos: PhotosRootView()
-                case .find: SearchView()
                 case .work: ActivityView()
+                case .plan: CalendarScreen(host: .section)
+                case .records:
+                    BrowseRootView(title: SidebarManifest.Root.records.label) { HealthArchiveView() }
+                case .explore: ExploreWorkspaceView()
                 case .capture: CameraView()
                 case .settings: SettingsView(isSidebarRoot: true)
-                case .calendar: CalendarScreen(host: .pushed)
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
@@ -119,6 +117,8 @@ struct AppRouteDestinationView: View {
             )
         case .settings: SettingsView()
         case .calendar(let request): CalendarScreen(request: request, host: .pushed)
+        case .photos: PhotosRootView()
+        case .explore(let query): ExploreWorkspaceView(initialQuery: query)
         case .catalogHome: CatalogHomeView(standalone: true)
         }
     }

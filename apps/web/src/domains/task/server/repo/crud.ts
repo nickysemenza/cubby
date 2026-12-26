@@ -219,29 +219,32 @@ export const readTasksByIds = async (
   );
 
 /** Auto-stamp today's household date when creating a done task without an explicit date. */
-function resolveCreatedCompletedOn(
+export function resolveCreatedCompletedOn(
   status: TaskCreateInput["status"],
   completedOn: TaskCreateInput["completedOn"],
+  today: string = householdLocalDate(),
 ): string | null | undefined {
   if (completedOn !== undefined) return completedOn;
-  if (status === "done") return householdLocalDate();
+  if (status === "done") return today;
   return undefined;
 }
 
 /**
- * Auto-stamp today's household date when transitioning into `done` without an
- * explicit `completedOn`. Reopening away from `done` preserves any prior
- * `completedOn` unless explicitly cleared (recurring maintenance tasks keep
- * their last completion date).
+ * Resolve `completedOn` on update:
+ * - An explicit `completedOn` (date or `null`) always wins.
+ * - Transitioning into `done` without an explicit date stamps `today`, never
+ *   silently retaining a stale earlier date from before a reopen.
+ * - Reopening away from `done` preserves any prior `completedOn` unless
+ *   explicitly cleared.
  */
-function resolveUpdatedCompletedOn(
+export function resolveUpdatedCompletedOn(
   nextStatus: TaskUpdateData["status"],
   explicitCompletedOn: TaskUpdateData["completedOn"],
   before: Pick<TaskStoredRow, "status" | "completedOn">,
+  today: string = householdLocalDate(),
 ): string | null | undefined {
   if (explicitCompletedOn !== undefined) return explicitCompletedOn;
-  if (nextStatus === "done" && before.status !== "done")
-    return before.completedOn ?? householdLocalDate();
+  if (nextStatus === "done" && before.status !== "done") return today;
   return undefined;
 }
 

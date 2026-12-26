@@ -10,7 +10,7 @@ import {
   searchEntityScope,
 } from "@cubby/schemas/search";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
-import { type SQL, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { mapConcurrently } from "~/lib/concurrency-limiter";
@@ -41,22 +41,23 @@ import {
   executeSearchDocumentSql,
   resolveSearchCoverUrl,
   searchDocumentKindsSql,
-  searchMatchFieldSql,
-  searchMatchKindSql,
 } from "~/server/generic/search/repo/search-document";
 import {
   buildPrefixTsQuery,
   buildLexicalTsQuerySql,
   cleanSnippet,
-  dualSearchVector,
   fuzzyEntityKindSql,
   lexicalTierSql,
+  matchClassificationSql,
   matchSnippetSql,
-  photoCaptionOnlySql,
   snippetTextSql,
   exactCodeMatch,
   indexedSearchArrayMatch,
+  searchMatchFieldSql,
+  searchMatchKindSql,
   searchTerms,
+  searchTermsSql,
+  titlePrefixMatch,
   typoMatch,
 } from "~/server/generic/search/repo/search-lexical";
 import type {
@@ -64,7 +65,6 @@ import type {
   SearchHitRef,
 } from "~/server/generic/search/repo/search-read-port";
 import { liveAliasSql } from "~/server/lib/live-row";
-import { textArrayMatchSql } from "~/server/lib/name-alias-match";
 import { createLogger } from "~/server/observability/log";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
@@ -143,14 +143,6 @@ const productionRelatedSearchPort: RelatedSearchPort = {
   vectorStore: productionVectorStore,
   rerank: rerankContexts,
 };
-
-const textArray = (values: string[]): SQL =>
-  values.length === 0
-    ? sql`ARRAY[]::text[]`
-    : sql`ARRAY[${sql.join(
-        values.map((value) => sql`${value}`),
-        sql`, `,
-      )}]::text[]`;
 
 async function hydrateThumbnails(
   db: Database,
@@ -249,10 +241,7 @@ export async function findLexicalSearchCandidates(
     ? Math.min((offset + limit) * 2, 200)
     : Math.min(limit * 2, 60);
   const entityKinds = searchEntityScope(input);
-  const matchTerms = textArray(searchTerms(input.query));
-  const titlePrefixMatch = /[%_\\]/u.test(normalized)
-    ? sql`(lower(sd.title) = ${normalized} OR lower(sd.title) LIKE ${`${normalized}%`})`
-    : sql`lower(sd.title) LIKE ${`${normalized}%`}`;
+  const matchTerms = searchTermsSql(input.query);
   // Bounded index-driven UNION arms: high-tier exact/prefix arms run first and
   // short-circuit the full-text GIN arm whenever they already fill the requested
   // window. The FTS arm is capped before `ts_rank_cd` and `Entity` joins, and
@@ -276,7 +265,7 @@ export async function findLexicalSearchCandidates(
       FROM "SearchDocument" sd
       WHERE ${liveAliasSql("sd")}
         AND ${searchDocumentKindsSql("sd", entityKinds)}
-        AND ${titlePrefixMatch}
+        AND ${titlePrefixMatch(normalized)}
       UNION
       SELECT sd.id
       FROM "SearchDocument" sd
@@ -335,39 +324,7 @@ export async function findLexicalSearchCandidates(
         sd.emoji, sd."coverImageKey", sd.facts, sd."fieldFacts",
         sd."groupProductId"::text AS "groupProductId", sd."groupRole", sd."placementSummary",
         sd.body, sd."imageText",
-        CASE
-          WHEN r.tier <= 2 THEN ${searchMatchKindSql("exact")}
-          WHEN r.tier = 3 THEN ${searchMatchKindSql("prefix")}
-          WHEN r.tier < 5 THEN ${searchMatchKindSql("text")}
-          ELSE ${searchMatchKindSql("fuzzy")}
-        END AS "matchKind",
-        CASE
-          WHEN r.tier = 0 THEN ${searchMatchFieldSql("shortcode")}
-          WHEN lower(sd.title) = ${normalized} OR lower(sd.title) LIKE ${`${normalized}%`} THEN ${searchMatchFieldSql("title")}
-          WHEN ${textArrayMatchSql({ values: sql`sd.aliases`, query: normalized, match: "exact-or-prefix" })} THEN ${searchMatchFieldSql("alias")}
-          WHEN ${textArrayMatchSql({ values: sql`sd.keywords`, query: normalized, match: "exact-or-prefix" })} THEN ${searchMatchFieldSql("keyword")}
-          WHEN ${dualSearchVector(sql`sd.title`)} @@ q.query THEN ${searchMatchFieldSql("title")}
-          WHEN ${dualSearchVector(sql`array_to_string(sd.aliases, ' ')`)} @@ q.query THEN ${searchMatchFieldSql("alias")}
-          WHEN ${dualSearchVector(sql`array_to_string(sd.keywords, ' ')`)} @@ q.query THEN ${searchMatchFieldSql("keyword")}
-          WHEN ${photoCaptionOnlySql} THEN ${searchMatchFieldSql("imageCaption")}
-          WHEN sd."searchVector" @@ q.query THEN ${searchMatchFieldSql("body")}
-          ELSE ${searchMatchFieldSql("title")}
-        END AS "matchField",
-        CASE
-          WHEN r.tier = 0 THEN 'Exact shortcode match'
-          WHEN r.tier = 1 THEN 'Exact title match'
-          WHEN ${textArrayMatchSql({ values: sql`sd.aliases`, query: normalized, match: "exact" })} THEN 'Exact alias match'
-          WHEN ${textArrayMatchSql({ values: sql`sd.keywords`, query: normalized, match: "exact" })} THEN 'Exact identifier match'
-          WHEN lower(sd.title) LIKE ${`${normalized}%`} THEN 'Title prefix match'
-          WHEN ${textArrayMatchSql({ values: sql`sd.aliases`, query: normalized, match: "prefix" })} THEN 'Alias prefix match'
-          WHEN ${textArrayMatchSql({ values: sql`sd.keywords`, query: normalized, match: "prefix" })} THEN 'Identifier prefix match'
-          WHEN ${dualSearchVector(sql`sd.title`)} @@ q.query THEN 'Title text match'
-          WHEN ${dualSearchVector(sql`array_to_string(sd.aliases, ' ')`)} @@ q.query THEN 'Alias text match'
-          WHEN ${dualSearchVector(sql`array_to_string(sd.keywords, ' ')`)} @@ q.query THEN 'Identifier text match'
-          WHEN ${photoCaptionOnlySql} THEN 'Photo caption match'
-          WHEN sd."searchVector" @@ q.query THEN 'Body text match'
-          ELSE 'Title typo match'
-        END AS "matchReason",
+        ${matchClassificationSql(normalized)},
         r.tier, r.text_rank, r.sim_rank, r."updatedAt", r."shortcode"
       FROM ranked r
       JOIN "SearchDocument" sd ON sd.id = r.id

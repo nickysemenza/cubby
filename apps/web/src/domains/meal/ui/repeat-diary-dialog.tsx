@@ -1,11 +1,9 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import type { MealShortcode } from "@cubby/schemas/identifiers";
 import { MEAL_TYPE_LABELS } from "@cubby/schemas/meal-classification";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { toast } from "sonner";
 
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { formatCalendarDay } from "~/lib/date-format";
@@ -15,26 +13,28 @@ import { CopyIcon } from "~/ui/icons/copy.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { showErrorToast } from "~/ui/primitives/error-toast";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
+import { lastWeekRange, useRepeatMeals } from "./copy-meals";
 import { sortMealsChronologically } from "./diary-model";
 import { SpokenMeasure } from "./meal-contributions";
 import { hasMissingAlternatives, mealEstimateText } from "./meal-measurement";
 import { mealTypeIcon } from "./meal-options";
-import { useInvalidateMeals } from "./use-meal-mutations";
 
 export function RepeatDiaryDialog({
   open,
   targetDate,
+  weekStart,
   onOpenChange,
 }: {
   open: boolean;
   targetDate: string;
+  /** First day of the week shown around `targetDate`. */
+  weekStart: string;
   onOpenChange: (open: boolean) => void;
 }) {
   if (!open) return null;
@@ -42,6 +42,7 @@ export function RepeatDiaryDialog({
     <RepeatDiaryContent
       key={targetDate}
       targetDate={targetDate}
+      weekStart={weekStart}
       onOpenChange={onOpenChange}
     />
   );
@@ -49,57 +50,27 @@ export function RepeatDiaryDialog({
 
 function RepeatDiaryContent({
   targetDate,
+  weekStart,
   onOpenChange,
 }: {
   targetDate: string;
+  /** First day of the week shown around `targetDate`. */
+  weekStart: string;
   onOpenChange: (open: boolean) => void;
 }) {
-  const invalidate = useInvalidateMeals();
   const [sourceDate, setSourceDate] = useState(() =>
     shiftPlainDate(targetDate, -1),
-  );
-  const [copyingMealId, setCopyingMealId] = useState<MealShortcode | null>(
-    null,
   );
 
   const sourceNutrition = useQuery(
     meal.getNutrition.queryOptions({ date: sourceDate }),
   );
 
-  const copyDay = useMutation(
-    meal.copyRange.mutationOptions({
-      onSuccess: (result) => {
-        invalidate();
-        if (result.copied === 0) {
-          toast.info("No meals found on that day to copy.");
-          return;
-        }
-        toast.success(
-          `Copied ${countLabel(result.copied, "meal")} to ${formatCalendarDay(targetDate, "monthDay")}`,
-        );
-        onOpenChange(false);
-      },
-      onError: (error) => {
-        showErrorToast(error);
-      },
-    }),
-  );
-
-  const copyOneMeal = useMutation(
-    meal.duplicate.mutationOptions({
-      onSuccess: () => {
-        invalidate();
-        toast.success(
-          `Meal repeated on ${formatCalendarDay(targetDate, "monthDay")}`,
-        );
-        setCopyingMealId(null);
-      },
-      onError: (error) => {
-        showErrorToast(error);
-        setCopyingMealId(null);
-      },
-    }),
-  );
+  const repeat = useRepeatMeals((kind) => {
+    // One meal leaves the dialog open to pick another.
+    if (kind === "range") onOpenChange(false);
+  });
+  const lastWeek = lastWeekRange(weekStart);
 
   const quickPresets = [
     { label: "Yesterday", date: shiftPlainDate(targetDate, -1) },
@@ -110,35 +81,29 @@ function RepeatDiaryContent({
   const sourceMeals = sortMealsChronologically(
     sourceNutrition.data?.meals ?? [],
   );
-  const busy = copyDay.isPending || copyOneMeal.isPending;
 
   return (
     <Overlay
       open
       onOpenChange={(next) => {
-        if (!next && !busy) onOpenChange(false);
+        if (!next && !repeat.pending) onOpenChange(false);
       }}
       size="md"
-      title="Repeat a meal or day"
+      title="Repeat a meal, day or week"
       description={`Copy meals onto ${formatCalendarDay(targetDate, "weekdayMonthDay")}. Copies arrive as plans and append to any meals already there.`}
       onCancel={() => onOpenChange(false)}
       primary={{
         label:
           sourceMeals.length > 0
-            ? `Copy entire day (${countLabel(sourceMeals.length, "meal")})`
-            : "Copy entire day",
-        pending: copyDay.isPending,
+            ? `Repeat day (${countLabel(sourceMeals.length, "meal")})`
+            : "Repeat day",
+        pending: repeat.pending && repeat.repeatingMealId == null,
         disabled:
           sourceNutrition.isLoading ||
           sourceMeals.length === 0 ||
           sourceDate === targetDate ||
-          copyOneMeal.isPending,
-        onClick: () =>
-          copyDay.mutate({
-            from: sourceDate,
-            to: sourceDate,
-            targetFrom: targetDate,
-          }),
+          repeat.pending,
+        onClick: () => repeat.repeatDay(sourceDate, targetDate),
       }}
     >
       <Stack gap="md">
@@ -166,7 +131,7 @@ function RepeatDiaryContent({
 
         {sourceDate === targetDate ? (
           <Description size="xs">
-            Pick a different day to copy the entire day, or repeat an individual
+            Pick a different day to repeat it whole, or repeat an individual
             meal below.
           </Description>
         ) : null}
@@ -273,20 +238,37 @@ function RepeatDiaryContent({
                     type="button"
                     size="xs"
                     variant="outline"
-                    disabled={busy}
-                    onClick={() => {
-                      setCopyingMealId(m.id);
-                      copyOneMeal.mutate({ mealId: m.id, date: targetDate });
-                    }}
+                    disabled={repeat.pending}
+                    onClick={() => repeat.repeatMeal(m.id, targetDate)}
                   >
                     <CopyIcon className="size-3" />
-                    {copyingMealId === m.id ? "Copying…" : "Repeat meal"}
+                    {repeat.repeatingMealId === m.id
+                      ? "Copying…"
+                      : "Repeat meal"}
                   </Button>
                 </Panel>
               );
             })}
           </Stack>
         )}
+
+        <Row align="center" justify="between" gap="sm" wrap>
+          <Description size="xs">
+            Or copy {formatCalendarDay(lastWeek.from, "monthDay")} to{" "}
+            {formatCalendarDay(lastWeek.to, "monthDay")} onto the week of{" "}
+            {formatCalendarDay(weekStart, "monthDay")}.
+          </Description>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            disabled={repeat.pending}
+            onClick={() => repeat.repeatLastWeek(weekStart)}
+          >
+            <CopyIcon className="size-3" />
+            Repeat last week
+          </Button>
+        </Row>
       </Stack>
     </Overlay>
   );

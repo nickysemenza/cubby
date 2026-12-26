@@ -4,11 +4,14 @@ import CubbyCalendar
 import CubbyDesignSystem
 import CubbyKit
 import CubbyPhoto
+import CubbyRecordWorkflows
 import CubbyRecords
 import SwiftUI
 
-/// The iPhone shell: five Liquid Glass tabs (Today · Library · Photos · Work · Search) with a live
-/// citron Needs You badge on Work. Capture opens from the toolbar and returns to the selected tab.
+/// The iPhone and iPad shell: five Liquid Glass tabs in shared manifest order
+/// (`Today · Work · Plan · Records · Explore`) with a live citron Needs You badge on Work.
+/// Search, Create, and Capture are globally available from every root; Capture opens full screen
+/// and returns to the selected tab.
 struct RootTabsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -33,15 +36,22 @@ struct RootTabsView: View {
                 })
         ) {
             ForEach(PhoneTab.primary) { tab in
-                Tab(
-                    tab.title, systemImage: tab.symbol.systemName, value: tab,
-                    role: tab == .find ? .search : nil
-                ) {
-                    NavigationStack(path: navigator.path(for: tab)) {
-                        PhoneTabRootView(tab: tab)
-                            .toolbar {
-                                if tab != .photos {
-                                    ToolbarItem(placement: .topBarTrailing) {
+                Tab(tab.title, systemImage: tab.symbol.systemName, value: tab) {
+                    if tab == .plan {
+                        // No outer stack: the iPad day card floats over the grid with a stack of
+                        // its own, keeping the selected day and record intact across resizing.
+                        CalendarScreen(host: .section)
+                    } else {
+                        NavigationStack(path: navigator.path(for: tab)) {
+                            PhoneTabRootView(tab: tab)
+                                .toolbar {
+                                    ToolbarItemGroup(placement: .topBarTrailing) {
+                                        Button("Search", systemImage: CubbyIcon.search.systemName) {
+                                            navigator.openSearch()
+                                        }
+                                        .accessibilityHint("Search records, codes, and destinations")
+                                        .accessibilityIdentifier("global.search")
+                                        GlobalCreateMenu()
                                         Button("Capture", systemImage: CubbyIcon.camera.systemName) {
                                             navigator.openCamera(mode: nil)
                                         }
@@ -49,7 +59,7 @@ struct RootTabsView: View {
                                         .accessibilityIdentifier("capture.toolbar")
                                     }
                                 }
-                            }
+                        }
                     }
                 }
                 .badge(
@@ -63,15 +73,6 @@ struct RootTabsView: View {
             }
             .tabPlacement(.sidebarOnly)
             .hidden(horizontalSizeClass == .compact)
-            // No stack around it: the day card floats over the grid with a stack of its own.
-            Tab(
-                PhoneTab.calendar.title, systemImage: PhoneTab.calendar.symbol.systemName,
-                value: PhoneTab.calendar
-            ) {
-                CalendarScreen(host: .section)
-            }
-            .tabPlacement(.sidebarOnly)
-            .hidden(horizontalSizeClass == .compact)
         }
         .tabViewStyle(.sidebarAdaptable)
         // Citron is the attention colour: the Work badge is the live Needs You count.
@@ -79,16 +80,12 @@ struct RootTabsView: View {
         .onChange(of: horizontalSizeClass, initial: true) { _, sizeClass in
             if sizeClass == .compact {
                 navigator.adaptSettingsToCompactNavigation()
-                navigator.adaptCalendarToCompactNavigation()
             }
         }
-        // A link or Today's week strip opens Calendar; a compact width has no tab for it.
-        .onChange(of: navigator.section) { previous, section in
+        .onChange(of: navigator.section) { _, section in
             guard horizontalSizeClass == .compact else { return }
             if section == .settings {
                 navigator.adaptSettingsToCompactNavigation()
-            } else if section == .calendar {
-                navigator.adaptCalendarToCompactNavigation(from: previous)
             }
         }
         .onChange(of: navigator.phoneTab, initial: true) { _, tab in
@@ -98,6 +95,35 @@ struct RootTabsView: View {
         }
         .tabBarMinimizeBehavior(.onScrollDown)
         .modifier(BackgroundActivityAccessory())
+        .sheet(
+            isPresented: Binding(
+                get: { navigator.showsSearch },
+                set: { navigator.showsSearch = $0 })
+        ) {
+            NavigationStack {
+                SearchView()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { navigator.showsSearch = false }
+                                .accessibilityIdentifier("search.done")
+                        }
+                    }
+                    .navigationDestination(for: Route.self) {
+                        RouteDestinationView(route: $0, stack: .local)
+                    }
+            }
+            .environment(model)
+        }
+        .sheet(
+            item: Binding(
+                get: { navigator.creatingRecord },
+                set: { navigator.creatingRecord = $0 })
+        ) { request in
+            EntityEditorSheet(key: request.key, mode: .create(prefill: request.prefill)) { id in
+                navigator.open(.entity(request.key, id: id))
+            }
+            .environment(model)
+        }
         .fullScreenCover(
             isPresented: Binding(
                 get: { navigator.phoneTab == .capture },

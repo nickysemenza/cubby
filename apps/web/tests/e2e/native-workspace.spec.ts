@@ -623,6 +623,7 @@ test("Other hosted workspaces still report ready", async ({ page }) => {
   for (const [path, surface] of [
     ["/graph", "connections"],
     ["/work", "work"],
+    ["/explore", "explore"],
   ] as const) {
     await page.goto(`${path}?nativeWorkspace=${surface}`);
     await expect(page.locator("html")).toHaveAttribute(
@@ -636,4 +637,32 @@ test("Other hosted workspaces still report ready", async ({ page }) => {
       (await workspaceMessages(page)).filter(({ type }) => type === "page"),
     ).toEqual([]);
   }
+});
+
+test("Hosted Explore stays embedded as a report changes", async ({ page }) => {
+  await installWorkspaceBridge(page);
+  await page.goto(
+    "/explore?nativeWorkspace=explore&preset=shipments-carrier-volume",
+  );
+  const inspector = page.getByRole("region", {
+    name: "Synchronized inspector",
+  });
+  await inspector.getByRole("tab", { name: "Rows" }).click();
+  await expect(page).toHaveURL(/view=rows/);
+  expect(new URL(page.url()).searchParams.getAll("nativeWorkspace")).toEqual([
+    "explore",
+  ]);
+
+  // A page native does not host stays shut and says where to find it.
+  await page.evaluate(() => {
+    const link = document.createElement("a");
+    link.href = "/shipments/insights";
+    link.textContent = "Leave the report";
+    document.querySelector("main")?.prepend(link);
+  });
+  await page.getByRole("link", { name: "Leave the report" }).click();
+  await expect(
+    page.getByText("Open this page from Cubby's navigation."),
+  ).toBeVisible();
+  await expect(page).toHaveURL(/\/explore\?/);
 });

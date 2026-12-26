@@ -4,6 +4,12 @@ import type { SqlStorage } from "@cloudflare/workers-types";
 import { describe, expect, it } from "vite-plus/test";
 
 import { householdDateTime } from "~/lib/household-date";
+import {
+  LIVE_SCHEDULED_JOB_DESCRIPTORS,
+  LIVE_SCHEDULED_JOB_KEYS,
+  LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE,
+  STATIC_EVENT_DRIVEN_JOB_DESCRIPTORS,
+} from "~/server/machinery/schedule-descriptors";
 
 import { CronGateDurableObjectImpl } from "./durable-object-impl";
 
@@ -42,6 +48,43 @@ describe("CronGateDurableObjectImpl", () => {
       await gate.setSetting(key, null, { ifCurrent: "synthetic-member-b" }),
     ).toEqual({ applied: true, value: null });
     expect(await gate.getSetting(key)).toBeNull();
+  });
+
+  it("derives the 13 scheduled job keys and cadence groups from live descriptors without event-only jobs", async () => {
+    expect(LIVE_SCHEDULED_JOB_KEYS).toHaveLength(13);
+    expect(LIVE_SCHEDULED_JOB_KEYS).toEqual(
+      LIVE_SCHEDULED_JOB_DESCRIPTORS.map((job) => job.key),
+    );
+    expect(LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE).toEqual({
+      every_two_hours: [
+        "mailbox-discovery",
+        "tracking-link-poll",
+        "parcel-sync",
+        "calendar-sync",
+      ],
+      twice_daily: ["shop-sync", "oauth-client-prune", "product-cover-lookup"],
+      daily_upkeep: [
+        "daily-maintenance",
+        "retention",
+        "purchase-discovery",
+        "embedding-sync",
+        "photo-embedding-sync",
+      ],
+      weekly_upkeep: ["derived-rebuild"],
+    });
+    for (const eventJob of STATIC_EVENT_DRIVEN_JOB_DESCRIPTORS) {
+      expect(LIVE_SCHEDULED_JOB_KEYS).not.toContain(eventJob.key);
+    }
+
+    const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
+    const sevenAm = householdDateTime("2026-12-08", 7 * 60).getTime();
+    const coldStatus = await gate.status(sevenAm);
+    expect(coldStatus.jobs.map((job) => job.jobKey)).toEqual(
+      LIVE_SCHEDULED_JOB_KEYS,
+    );
+
+    const first = await gate.tick(sevenAm);
+    expect(first.dueJobs).toEqual(LIVE_SCHEDULED_JOB_KEYS);
   });
 
   it("skips all jobs during quiet hours (23:00-07:00 PT) without waking Neon", async () => {

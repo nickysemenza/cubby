@@ -1,5 +1,23 @@
 import { z } from "zod";
 
+/** Whether text is a real `YYYY-MM-DD` day, so `2026-02-30` fails. */
+export function isValidCalendarDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [y, m, d] = value.split("-").map(Number);
+  if (!y || !m || !d || m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d
+  );
+}
+
+export const plotDateSchema = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, "Expected YYYY-MM-DD date")
+  .refine(isValidCalendarDate, "Expected a valid calendar date");
+
 export const plotGranularitySchema = z.enum(["day", "week", "month"]);
 export type PlotGranularity = z.infer<typeof plotGranularitySchema>;
 

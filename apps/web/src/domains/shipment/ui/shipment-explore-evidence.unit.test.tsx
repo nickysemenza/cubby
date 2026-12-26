@@ -1,14 +1,21 @@
-import type {
-  PlotQueryInput,
-  PlotQueryOutput,
-  PlotShipmentRowsInput,
-  PlotShipmentRowsOutput,
+import {
+  OTHER_CARRIER_KEY,
+  PLOT_METRICS,
+  PLOT_PRESETS,
+  UNKNOWN_CARRIER_KEY,
+  type PlotQueryInput,
+  type PlotQueryOutput,
+  type PlotShipmentRowsInput,
+  type PlotShipmentRowsOutput,
 } from "@cubby/schemas/plot";
 import { testShortcode } from "@cubby/schemas/testing";
+import { defaultParseSearch } from "@tanstack/react-router";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { exploreSearchSchema } from "~/domains/plot/ui/explore-search";
+import { ExploreWorkbench } from "~/domains/plot/ui/explore-workbench";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
@@ -16,9 +23,7 @@ import { ShipmentExploreEvidence } from "./shipment-explore-evidence";
 import {
   buildShipmentRowsQueryInput,
   encodeShippingRowsInput,
-  OTHER_CARRIER_KEY,
   parseShippingRowsParam,
-  UNKNOWN_CARRIER_KEY,
 } from "./shipment-timing-model";
 import { ShipmentsInsights } from "./shipments-insights";
 import {
@@ -1310,4 +1315,131 @@ describe("ShipmentsInsights Other complement proof", () => {
       cleanup();
     }
   });
+});
+
+describe("carrier volume report", () => {
+  let restoreDispatch: (() => void) | null = null;
+  let disposeHarness: (() => void) | null = null;
+
+  afterEach(() => {
+    restoreDispatch?.();
+    disposeHarness?.();
+  });
+
+  const carrier = testShortcode("vendor", "VND-AAA");
+
+  function setup() {
+    const queries: PlotQueryInput[] = [];
+    const harness = createBrowserTestHarness();
+    disposeHarness = harness.dispose;
+    restoreDispatch = overrideOperationDispatch(async (operationId, input) => {
+      if (operationId === "plot.catalog") {
+        return {
+          ok: true,
+          data: {
+            metrics: [...PLOT_METRICS],
+            presets: [...PLOT_PRESETS],
+            healthAuthorized: false,
+          },
+        };
+      }
+      if (operationId === "plot.query") {
+        const typed = input as PlotQueryInput;
+        queries.push(typed);
+        return {
+          ok: true,
+          data: buildSyntheticPlotOutput(typed, [
+            { key: carrier, label: "Carrier Alpha" },
+          ]),
+        };
+      }
+      if (operationId === "plot.shipmentRows") {
+        return {
+          ok: true,
+          data: buildSyntheticRowsOutput(input as PlotShipmentRowsInput),
+        };
+      }
+      throw new Error(`Unexpected operation: ${operationId}`);
+    });
+    return { Wrapper: harness.wrapper, queries };
+  }
+
+  const carrierVolumeQueries = (queries: readonly PlotQueryInput[]) =>
+    queries.filter((query) =>
+      query.series.some(
+        (series) =>
+          series.metric === "shipment.count" && series.groupBy === "carrier",
+      ),
+    );
+
+  // The shipments page still reads carrier volume for its table. Explore must
+  // read the same window, comparison and carrier from the link it is given.
+  it.each([
+    ["a fixed window", "from=2026-01-01&to=2026-03-31", undefined],
+    [
+      "a carrier, both date filters, and Trends",
+      `from=2026-01-01&to=2026-06-30&breakdown=trends&carrier=${carrier}&deliveryFrom=2026-03-01&deliveryTo=2026-03-31&activityFrom=2026-02-01&activityTo=2026-02-28`,
+      "trends",
+    ],
+    [
+      "a delivery filter that leaves activity alone",
+      "from=2026-01-01&to=2026-06-30&deliveryFrom=2026-03-01&deliveryTo=2026-03-31",
+      undefined,
+    ],
+    ["all time", "from=all", undefined],
+    [
+      "all time with an activity filter",
+      "from=all&breakdown=percent&activityFrom=2026-02-01&activityTo=2026-02-28",
+      "percent",
+    ],
+    ["unknown carriers", `carrier=${UNKNOWN_CARRIER_KEY}`, undefined],
+  ])(
+    "opens in Explore over the same shipments for %s",
+    async (_label, saved, breakdown) => {
+      const { Wrapper, queries } = setup();
+      const view = render(
+        <Wrapper>
+          <ShipmentsInsights
+            search={parseShipmentsInsightsSearch(
+              Object.fromEntries(new URLSearchParams(saved)),
+            )}
+            onSearchChange={() => {}}
+          />
+        </Wrapper>,
+      );
+      // Dates settle once an all-time read reports its real bounds.
+      expect(await screen.findByText(/^\d+ shipments? · /)).toBeTruthy();
+      const link = screen.getByRole("link", { name: "Open volume report" });
+      const [before, ...repeats] = carrierVolumeQueries(queries);
+      expect(repeats).toEqual([]);
+      const href = new URL(link.getAttribute("href")!, "https://example.test");
+      view.unmount();
+      queries.length = 0;
+
+      const search = exploreSearchSchema.parse(defaultParseSearch(href.search));
+      expect(href.pathname).toBe("/explore");
+      expect(search.preset).toBe("shipments-carrier-volume");
+      expect(search.view).toBe("rows");
+      expect(search.breakdown ?? "amount").toBe(breakdown ?? "amount");
+      render(
+        <Wrapper>
+          <ExploreWorkbench
+            search={search}
+            onSearchChange={() => {}}
+            renderCanvas={() => <div />}
+          />
+        </Wrapper>,
+      );
+      await waitFor(() => expect(queries).toHaveLength(1), { timeout: 5000 });
+      const scope = (query: PlotQueryInput) => ({
+        dateFrom: query.dateFrom,
+        dateTo: query.dateTo,
+        granularity: query.granularity,
+        compare: query.compare,
+        trimLeadingEmpty: query.trimLeadingEmpty,
+        carrier: query.series[0]?.filters?.carrier,
+      });
+      expect(scope(queries[0]!)).toEqual(scope(before!));
+    },
+  );
 });

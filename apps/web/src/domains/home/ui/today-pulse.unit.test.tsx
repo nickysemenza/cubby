@@ -1,14 +1,19 @@
+import type { NeedsYouListResponse } from "@cubby/schemas/needs-you";
 import type { HouseholdPulse } from "@cubby/schemas/observability";
+import { testShortcode } from "@cubby/schemas/testing";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
+import { HandledPage } from "~/domains/activity/ui/handled-page";
+import type { HandledSearch } from "~/domains/activity/ui/handled-search";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
 import { Arriving } from "./arriving";
 import { CubbyHandled } from "./cubby-handled";
 import { HouseholdVitals } from "./household-vitals";
-import { RecentActivityFeed } from "./recent-activity-feed";
+import { NeedsYouDigest } from "./needs-you";
 import { WhereIsMyUpdate } from "./where-is-my-update";
 import { WorkStatusLine } from "./work-status-line";
 
@@ -235,6 +240,10 @@ describe("Today household refresh", () => {
       "href",
       expect.stringContaining("/work/handled?since="),
     );
+    expect(screen.getByRole("link", { name: "View all" })).toHaveAttribute(
+      "href",
+      expect.stringContaining("orders=everyone"),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Mark caught up" }));
     await waitFor(() =>
       expect(screen.queryByTestId("since-last-seen")).toBeNull(),
@@ -397,22 +406,169 @@ describe("Today household refresh", () => {
     ).toBeVisible();
   });
 
-  it("opens What changed on orders: mine and switches to everyone", async () => {
-    const requested: Array<Record<string, unknown>> = [];
+  it("reads Needs you once on Today, caps priority questions at 3, and links the rest to Work", async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    const makeAlert = (
+      index: number,
+    ): NeedsYouListResponse["items"][number] => ({
+      kind: "world_anomaly",
+      id: `00000000-0000-4000-8000-00000000000${index}`,
+      clusterKey: `alert-${index}`,
+      clusterCount: 1,
+      prompt: `Synthetic alert ${index}`,
+      createdAt: "2026-11-30T10:00:00.000Z",
+      primaryRef: {
+        entity: "purchase",
+        id: testShortcode("purchase", `today-alert-${index}`),
+      },
+      secondaryRef: null,
+      urgency: "alert",
+      actions: [
+        {
+          id: `ack-${index}`,
+          kind: "acknowledge_alert",
+          label: "Acknowledge",
+          standing: false,
+        },
+      ],
+    });
+    const response: NeedsYouListResponse = {
+      totalCount: 9,
+      alertCount: 4,
+      missingFactCount: 5,
+      clusterCount: 6,
+      items: [makeAlert(1), makeAlert(2), makeAlert(3), makeAlert(4)],
+      groups: [],
+    };
     harness = createBrowserTestHarness();
     restore = overrideOperationDispatch(async (operation, input) => {
-      if (operation === "auditLog.list") {
-        requested.push(input as Record<string, unknown>);
-        return { ok: true, data: { entries: [] } };
+      if (operation === "machinery.needsYou") {
+        calls.push(input as Record<string, unknown>);
+        return { ok: true, data: response };
       }
       throw new Error(`Unexpected ${operation}`);
     });
-    render(<RecentActivityFeed limit={6} />, { wrapper: harness.wrapper });
-    expect(await screen.findByText(/No activity yet/u)).toBeVisible();
-    expect(requested).toEqual([{ limit: 6, orders: "mine" }]);
+    render(<NeedsYouDigest />, { wrapper: harness.wrapper });
+    expect(await screen.findByText("Synthetic alert 1")).toBeVisible();
+    expect(screen.getByText("Synthetic alert 3")).toBeVisible();
+    expect(screen.queryByText("Synthetic alert 4")).toBeNull();
+    expect(screen.getByText("4 priority questions")).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: "3 more groups in Work" }),
+    ).toHaveAttribute("href", "/work");
+    expect(calls).toEqual([{ summary: true }]);
+  });
+
+  it("keeps optional-only questions quiet on Today with a link to Work", async () => {
+    const response: NeedsYouListResponse = {
+      totalCount: 5,
+      alertCount: 0,
+      missingFactCount: 5,
+      clusterCount: 2,
+      items: [
+        {
+          kind: "triage_decision",
+          id: "00000000-0000-4000-8000-000000000099",
+          clusterKey: "opt-1",
+          clusterCount: 5,
+          prompt: "Synthetic optional question",
+          createdAt: "2026-11-30T10:00:00.000Z",
+          primaryRef: {
+            entity: "purchase",
+            id: testShortcode("purchase", "today-opt-1"),
+          },
+          secondaryRef: null,
+          urgency: "missing_fact",
+          actions: [
+            {
+              id: "dismiss-opt-1",
+              kind: "dismiss",
+              label: "Dismiss",
+              standing: false,
+            },
+          ],
+        },
+      ],
+      groups: [],
+    };
+    harness = createBrowserTestHarness();
+    restore = overrideOperationDispatch(async (operation) => {
+      if (operation === "machinery.needsYou") {
+        return { ok: true, data: response };
+      }
+      throw new Error(`Unexpected ${operation}`);
+    });
+    render(<NeedsYouDigest />, { wrapper: harness.wrapper });
+    expect(await screen.findByText("No priority questions.")).toBeVisible();
+    expect(screen.queryByText("Synthetic optional question")).toBeNull();
+    expect(
+      screen.getByRole("link", { name: "Review in Work" }),
+    ).toHaveAttribute("href", "/work");
+  });
+
+  it("opens Work Changes on orders: mine, filters by since, switches to everyone, and marks caught up", async () => {
+    const auditCalls: Array<Record<string, unknown>> = [];
+    const seenCalls: unknown[] = [];
+    harness = createBrowserTestHarness();
+    restore = overrideOperationDispatch(async (operation, input) => {
+      if (operation === "auditLog.list") {
+        auditCalls.push(input as Record<string, unknown>);
+        return { ok: true, data: { entries: [] } };
+      }
+      if (operation === "observability.householdPulse") {
+        return { ok: true, data: { meta: META, data: pulseData() } };
+      }
+      if (operation === "observability.markActivitySeen") {
+        seenCalls.push(input);
+        return {
+          ok: true,
+          data: { activitySeenAt: "2026-11-30T18:00:00.000Z" },
+        };
+      }
+      if (operation === "entity.list") {
+        return {
+          ok: true,
+          data: { rows: [], meta: { totalCount: 0, hasMore: false } },
+        };
+      }
+      throw new Error(`Unexpected ${operation}`);
+    });
+    function Harness() {
+      const [search, setSearch] = useState<HandledSearch>({
+        since: "2026-11-29T08:00:00.000Z",
+      });
+      return (
+        <HandledPage
+          search={search}
+          onSearch={(patch) => setSearch((prev) => ({ ...prev, ...patch }))}
+          session={{ isAuthenticated: true, isPending: false }}
+        />
+      );
+    }
+    render(<Harness />, { wrapper: harness.wrapper });
+    await waitFor(() =>
+      expect(auditCalls).toContainEqual(
+        expect.objectContaining({
+          orders: "mine",
+          createdAtFrom: "2026-11-29T08:00:00.000Z",
+        }),
+      ),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Everyone" }));
     await waitFor(() =>
-      expect(requested).toContainEqual({ limit: 6, orders: "everyone" }),
+      expect(auditCalls).toContainEqual(
+        expect.objectContaining({
+          orders: "everyone",
+          createdAtFrom: "2026-11-29T08:00:00.000Z",
+        }),
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Mark caught up" }));
+    await waitFor(() => expect(seenCalls).toEqual([{}]));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Mark caught up" }),
+      ).toBeNull(),
     );
   });
 });

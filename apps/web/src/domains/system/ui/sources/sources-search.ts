@@ -11,6 +11,10 @@ export type SourcesView = z.infer<typeof sourcesViewSchema>;
 
 export const sourcesSearchSchema = z.object({
   view: sourcesViewSchema.optional().catch(undefined),
+  /** Deep-linked source row ID to expand and focus in the unified Sources list. */
+  source: z.string().max(100).optional().catch(undefined),
+  /** Deep-linked diagnostic group key (`type:kind:reason`) from Work or Pipelines. */
+  focus: z.string().max(200).optional().catch(undefined),
   vendor: z.string().optional(),
   mailbox: z.string().optional(),
   account: z.string().optional(),

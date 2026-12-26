@@ -135,4 +135,29 @@ describe("ParcelConnection", () => {
     await waitFor(() => expect(screen.queryByText("Cap paused")).toBeNull());
     expect(calls).toContain("parcel.clearRateLimit");
   });
+
+  it("enforces an active rate limit and links directly to the Parcel source detail", async () => {
+    harness = createBrowserTestHarness();
+    restore = overrideOperationDispatch(async (operation) => {
+      if (operation === "parcel.status")
+        return {
+          ok: true,
+          data: status({
+            connected: true,
+            retryAfterMs: 120_000,
+            lastSyncedAt: "2026-12-01T17:00:00.000Z",
+          }),
+        };
+      throw new Error(`Unexpected ${operation}`);
+    });
+    render(<ParcelConnection />, { wrapper: harness.wrapper });
+    expect(await screen.findByText(/Rate limit enforced/u)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Sync now" })).toBeDisabled();
+    expect(
+      screen.queryByRole("button", { name: "Clear rate limit" }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("link", { name: "Parcel source & sync detail" }),
+    ).toHaveAttribute("href", "/system/sources?source=parcel");
+  });
 });

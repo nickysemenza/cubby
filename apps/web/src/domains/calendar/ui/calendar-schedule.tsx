@@ -137,6 +137,15 @@ function plantingSegments(
       });
     }
   }
+  if (planting.plannedTransplantOn && !planting.transplantedOn) {
+    segments.push({
+      id: `planting:${planting.id}:plannedTransplantOn`,
+      label: "Planned transplant",
+      startDate: planting.plannedTransplantOn,
+      variant: "reference",
+      color: GARDEN_COLOR,
+    });
+  }
   return segments;
 }
 

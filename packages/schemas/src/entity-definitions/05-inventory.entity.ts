@@ -308,7 +308,10 @@ const { definition, readSchemas } = defineEntityModel(
         ],
         extraActions: ["moveTo"],
         quickActions: ["moveTo"],
-        links: [{ label: "Suggestions", path: "/meals/suggestions" }],
+        links: [
+          { label: "Suggestions", path: "/meals/suggestions" },
+          { label: "Print labels", path: "/labels" },
+        ],
       },
     },
     model: {

@@ -18,18 +18,16 @@ import { HouseholdVitals } from "./household-vitals";
 import { TodayMeals } from "./meals-card";
 import { NeedsYouDigest } from "./needs-you";
 import { PinnedViews } from "./pinned-views";
-import { RecentActivityFeed } from "./recent-activity-feed";
 import { TodayEvents } from "./today-events";
 import { WhereIsMyUpdate } from "./where-is-my-update";
 import { WorkStatusLine } from "./work-status-line";
 
 /**
- * Today: the date and the household's one-sentence pulse, then plain
- * sections of hairline sheets on the canvas. Needs you, Meals and Schedule
- * lead the main column, with What changed as its own sheet after them;
- * inventory, spend and the household context fill the second column from
- * 1000px of pane, and below that it follows the first. The page's one filled
- * action is the first Needs-you answer.
+ * Today: the household date and one-sentence status, then a daily agenda of
+ * priority questions, Schedule (calendar highlights, tasks and arrivals), and
+ * Meals. The single outcome digest (Cubby handled), saved views, update status,
+ * nutrition, inventory and spend fill the second column from 1000px of pane;
+ * full audit history lives in Work → Changes.
  */
 function TodayPage({ asOf }: { asOf: HomeAsOfWindow }) {
   return (
@@ -56,7 +54,6 @@ function TodayPage({ asOf }: { asOf: HomeAsOfWindow }) {
         <div className="grid grid-cols-1 gap-x-5 gap-y-5 @min-[1000px]/today:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
           <div className="flex min-w-0 flex-col gap-5">
             <NeedsYouDigest />
-            <TodayMeals asOf={asOf} />
             <TodaySection
               id="today-schedule"
               title="Schedule"
@@ -68,20 +65,18 @@ function TodayPage({ asOf }: { asOf: HomeAsOfWindow }) {
               </HomeCard>
               <Arriving />
             </TodaySection>
-            <HomeCard>
-              <RecentActivityFeed limit={6} />
-            </HomeCard>
+            <TodayMeals asOf={asOf} />
           </div>
           <aside
             aria-label="Household context"
             className="flex min-w-0 flex-col gap-5"
           >
-            <HomePantry />
-            <HomeMoney asOf={asOf} />
             <div className="flex min-w-0 flex-col gap-1.5">
               <HomeCard>
                 <CubbyHandled />
               </HomeCard>
+              <PinnedViews />
+              <WhereIsMyUpdate />
               <HomeCard>
                 <VisibleContent
                   fallback={
@@ -91,9 +86,9 @@ function TodayPage({ asOf }: { asOf: HomeAsOfWindow }) {
                   <TodayNutrition initialDate={asOf.meals.from} />
                 </VisibleContent>
               </HomeCard>
-              <PinnedViews />
-              <WhereIsMyUpdate />
             </div>
+            <HomePantry />
+            <HomeMoney asOf={asOf} />
           </aside>
         </div>
       </div>

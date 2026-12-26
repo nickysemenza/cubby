@@ -541,10 +541,15 @@ describe("a charge beside an order without a total", () => {
     question: Awaited<ReturnType<typeof openQuestions>>[number],
     kind: "merge_same" | "keep_distinct",
   ) =>
-    answerNeedsYouQuestion(ctx.db, ctx.actor, {
-      questionId: question.id,
-      actionId: question.actions.find((action) => action.kind === kind)!.id,
-    });
+    answerNeedsYouQuestion(
+      ctx.db,
+      ctx.actor,
+      {
+        questionId: question.id,
+        actionId: question.actions.find((action) => action.kind === kind)!.id,
+      },
+      { memberPartyId: question.memberPartyId },
+    );
 
   it.each([
     ["the household's card", null, true],

@@ -3,11 +3,12 @@ import {
   useQueryClient,
   type QueryClient,
 } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { z } from "zod";
 
 import type { EntityActionRow } from "~/entity/actions/entity-actions";
+import { useDockedEditorHost } from "~/entity/editing/docked-editor-guard";
 import { detailEditRequest } from "~/entity/editing/editor-requests";
 import {
   EntityEditDialog,
@@ -52,8 +53,23 @@ function ResolvedInspectorRecord<E extends GenericDetailEntity>({
 }) {
   const queryClient = useQueryClient();
   useEntityMetadata(entity);
-  const [editing, setEditing] = useState(false);
+  const dockedHost = useDockedEditorHost();
+  const [localEditing, setLocalEditing] = useState(false);
+  const editButtonRef = useRef<HTMLButtonElement>(null);
+  const wasEditingRef = useRef(false);
   const EditOverride = detailEditOverrideFor(entity);
+  const usesDockedHost =
+    dockedHost !== null &&
+    EditOverride === undefined &&
+    isGeneratedBrowserCrudEntity(entity);
+  const recordKey = `${entity}:${record.id}`;
+  const editing = usesDockedHost
+    ? dockedHost.editingRecordKey === recordKey
+    : localEditing;
+  const setEditing = (next: boolean) => {
+    if (usesDockedHost) dockedHost.setEditingRecord(next ? recordKey : null);
+    else setLocalEditing(next);
+  };
   const editable = presentationEditable(
     queryClient,
     entity,
@@ -77,13 +93,27 @@ function ResolvedInspectorRecord<E extends GenericDetailEntity>({
     onRecordResolved(record);
     onNameResolved(typeof name === "string" ? name : record.id);
   }, [record, name, onRecordResolved, onNameResolved]);
+  useEffect(() => {
+    if (wasEditingRef.current && !editing) {
+      const active = document.activeElement;
+      if (active === null || active === document.body) {
+        requestAnimationFrame(() => {
+          editButtonRef.current?.focus({ preventScroll: true });
+        });
+      }
+    }
+    wasEditingRef.current = editing;
+  }, [editing]);
   return (
     <>
       {editable && editSlot
         ? createPortal(
             <Button
+              ref={editButtonRef}
               variant="outline"
               size="xs"
+              aria-expanded={editing}
+              disabled={editing && !EditOverride}
               onClick={() => setEditing(true)}
             >
               Edit record
@@ -91,13 +121,23 @@ function ResolvedInspectorRecord<E extends GenericDetailEntity>({
             editSlot,
           )
         : null}
-      {/* The record page's sheet at the panel's width. */}
-      <RecordDetailBody
-        entity={entity}
-        record={record}
-        onEdit={editable ? () => setEditing(true) : null}
-        page={false}
-      />
+      {/* Dock the shared editor inside the existing inspector so list context stays visible. */}
+      {editRequest ? (
+        <EntityEditDialog
+          open
+          presentation="docked"
+          onOpenChange={setEditing}
+          request={editRequest}
+        />
+      ) : (
+        /* The record page's sheet at the panel's width. */
+        <RecordDetailBody
+          entity={entity}
+          record={record}
+          onEdit={editable ? () => setEditing(true) : null}
+          page={false}
+        />
+      )}
       {EditOverride && editing ? (
         // oxlint-disable-next-line react/static-components -- resolves a stable component from a module-level registry
         <EditOverride
@@ -106,13 +146,6 @@ function ResolvedInspectorRecord<E extends GenericDetailEntity>({
             record as never
           }
           onClose={() => setEditing(false)}
-        />
-      ) : null}
-      {editRequest ? (
-        <EntityEditDialog
-          open
-          onOpenChange={setEditing}
-          request={editRequest}
         />
       ) : null}
     </>

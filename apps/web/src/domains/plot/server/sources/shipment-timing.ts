@@ -1,7 +1,9 @@
-import type {
-  PlotSeriesOut,
-  ShipmentTimingBasis,
-  ShipmentTimingMetric,
+import {
+  UNKNOWN_CARRIER_KEY,
+  type PlotSeriesOut,
+  type ShipmentTimingBasis,
+  type ShipmentTimingExclusionReason,
+  type ShipmentTimingMetric,
 } from "@cubby/schemas/plot";
 import type { ShipmentObservationInput } from "@cubby/schemas/shipment-evidence";
 import type { ShipmentPurpose } from "@cubby/schemas/shipment-fields";
@@ -16,25 +18,9 @@ import { OTHER_BUCKET, ROLLUP_BUCKET } from "../fold";
 import { bucketKeyForDate } from "../spine";
 import { plotSeries, round2, type PlotSourceContext } from "../types";
 
-export const UNKNOWN_CARRIER_KEY = "__unknown_carrier__";
 export const UNKNOWN_CARRIER_LABEL = "Unknown carrier";
 
 export type { ShipmentTimingBasis };
-
-export type ShipmentTimingExclusionReason =
-  | "missing_purchase_link"
-  | "multiple_order_dates"
-  | "notification_only_delivery"
-  | "conflicting_delivery_dates"
-  | "conflicting_delivery_times"
-  | "undatable_delivery"
-  | "coarse_delivery_time"
-  | "label_only"
-  | "missing_dispatch_notice"
-  | "missing_carrier_possession"
-  | "conflicting_possession_time"
-  | "coarse_possession_time"
-  | "negative_duration";
 
 export interface ShipmentTimingObservationRecord {
   id: string;

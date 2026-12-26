@@ -16,7 +16,8 @@ import Foundation
 /// - `cubby://today` opens Today.
 /// - `cubby://calendar?period=<week|fortnight|4-weeks|month|quarter|year>&date=YYYY-MM-DD` opens the
 ///   calendar on that period and day; both are optional, and a malformed one rejects the link.
-/// - `cubby://search` opens the Search tab (home-screen quick action).
+/// - `cubby://explore` opens Explore (optionally with saved-report query parameters).
+/// - `cubby://search` opens global Search (home-screen quick action).
 /// - `cubby://dev` opens the Dev screen.
 /// - `cubby://ui` opens the Design System kitchen sink (`cubby://ui?layer=<name>` jumps to a layer).
 /// - `cubby://activity` opens Activity; `cubby://activity/<IPR-…|RUN-…>` opens that Image job or
@@ -40,6 +41,7 @@ public enum CubbyLink: Sendable, Hashable {
     case camera(mode: CameraMode, locationId: LocationCode?)
     case today
     case calendar(period: CalendarViewPeriod?, date: String?)
+    case explore(query: [String: String] = [:])
     case photos
     case identify
     case search
@@ -94,6 +96,9 @@ public enum CubbyLink: Sendable, Hashable {
         case ("calendar", 0):
             guard let request = Self.calendarRequest(components.queryItems) else { return nil }
             self = .calendar(period: request.period, date: request.date)
+        case ("explore", 0):
+            guard let query = Self.exploreQuery(components.queryItems) else { return nil }
+            self = .explore(query: query)
         case ("search", 0):
             self = .search
         case ("dev", 0):
@@ -141,6 +146,18 @@ public enum CubbyLink: Sendable, Hashable {
             date = value
         }
         return (period, date)
+    }
+
+    /// Single-valued saved-report query parameters for Explore; rejects duplicate or reserved keys.
+    private static func exploreQuery(_ queryItems: [URLQueryItem]?) -> [String: String]? {
+        var result: [String: String] = [:]
+        for item in queryItems ?? [] {
+            guard !item.name.isEmpty, item.name != "nativeWorkspace", let value = item.value,
+                result[item.name] == nil
+            else { return nil }
+            result[item.name] = value
+        }
+        return result
     }
 
     /// An Image job (`IPR-…`) or Run (`RUN-…`) shortcode, uppercased; the Activity link accepts
@@ -220,6 +237,12 @@ public enum CubbyLink: Sendable, Hashable {
             let items =
                 (period.map { [URLQueryItem(name: "period", value: $0.rawValue)] } ?? [])
                 + (date.map { [URLQueryItem(name: "date", value: $0)] } ?? [])
+            components.queryItems = items.isEmpty ? nil : items
+        case .explore(let query):
+            components.host = "explore"
+            let items = query.sorted { $0.key < $1.key }.map {
+                URLQueryItem(name: $0.key, value: $0.value)
+            }
             components.queryItems = items.isEmpty ? nil : items
         case .search:
             components.host = "search"

@@ -8,10 +8,11 @@ import {
 import { ensureEntityMetadata } from "~/entity/metadata";
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
+import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { pageTitle } from "~/lib/page-title";
 
 const VIEW_ENTITIES = {
-  overview: ["vendor", "run", "shopOrder"] as const,
+  overview: ["vendor", "run", "shopOrder", "ledgerParty"] as const,
   mail: ["email", "vendor", "vendorAccount", "purchase", "run"] as const,
   reconciliation: ["purchase", "vendor", "email", "shopOrder"] as const,
   history: [] as const,
@@ -34,6 +35,11 @@ export const Route = createFileRoute("/_authenticated/system/sources")({
     const overview = context.queryClient.prefetchQuery(
       observability.sourcesOverview.queryOptions({}),
     );
+    if (deps.view === "overview") {
+      void context.queryClient.prefetchQuery(
+        workQueue.diagnostics.queryOptions({}),
+      );
+    }
     if (deps.view === "mail") {
       void context.queryClient.prefetchQuery(
         purchaseImport.mailCoverage.queryOptions({}),

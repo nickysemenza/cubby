@@ -23,7 +23,7 @@ import {
   type BadgeLinkProps,
 } from "./badge-link";
 import type { NavItem } from "./nav-items";
-import { SystemBadgeLink, WorkBadgeLink } from "./work-nav-status";
+import { WorkBadgeLink } from "./work-nav-status";
 
 const localCountKeys = dashboardLocalCounts.keyof();
 
@@ -123,7 +123,6 @@ export function NavigationBadgeLink({
   ...link
 }: BadgeLinkProps & NavigationCount & { item: NavItem }) {
   if (item.to === "/work") return <WorkBadgeLink {...link} />;
-  if (item.to === "/system") return <SystemBadgeLink {...link} />;
   if (item.entity && !link.railLabel)
     return <CountBadgeLink count={count} stale={stale} {...link} />;
   return link.railLabel ? <BadgeLink {...link} /> : link.render(null);

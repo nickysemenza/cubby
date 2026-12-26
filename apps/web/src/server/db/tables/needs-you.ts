@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { and, eq, isNull, not, or, type SQL, sql } from "drizzle-orm";
 import {
   check,
   index,
@@ -185,5 +185,23 @@ export const needsYouQuestion = pgTable(
  * closes by itself, so only the Needs you reads, which check both, show it.
  */
 export const isRepairQuestion = sql<boolean>`coalesce(${needsYouQuestion.metadata} ? 'repairAsks', false)`;
+
+/** Repair asks stay private to their member and require a live resolution check. */
+export const openQuestionForMember = (
+  memberPartyId?: string | null,
+  pendingRepair?: SQL,
+) =>
+  and(
+    eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+    or(
+      and(isNull(needsYouQuestion.memberPartyId), not(isRepairQuestion)),
+      memberPartyId
+        ? and(
+            eq(needsYouQuestion.memberPartyId, memberPartyId),
+            or(not(isRepairQuestion), pendingRepair),
+          )
+        : undefined,
+    ),
+  );
 
 export type NeedsYouQuestionRow = typeof needsYouQuestion.$inferSelect;

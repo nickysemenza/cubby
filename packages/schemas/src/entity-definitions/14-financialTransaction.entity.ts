@@ -1,4 +1,5 @@
 import { fkEdge } from "./edges";
+import { evidenceCoverageFields } from "./evidence-coverage-fields";
 import {
   defaultVal,
   entitySelect,
@@ -214,190 +215,13 @@ const { definition, readSchemas } = defineEntityModel(
           kind: "json",
           nullable: true,
         },
-        {
-          key: "bookingCoverage",
-          kind: "enum",
+        ...evidenceCoverageFields({
+          coverage: financialTransactionCoverage.shape,
           provenance: {
             kind: "derived",
             sources: [{ label: "Source evidence and booked expenses" }],
           },
-          control: {
-            kind: "select",
-            options: [
-              {
-                value: "missing",
-                label: "Missing",
-                color: "destructive",
-              },
-              {
-                value: "partial",
-                label: "Partial",
-                color: "warning",
-              },
-              {
-                value: "recorded",
-                label: "Recorded",
-                color: "positive",
-              },
-              {
-                value: "not_applicable",
-                label: "Not applicable",
-                color: "neutral-status",
-              },
-              {
-                value: "unclassified",
-                label: "Unclassified",
-                color: "neutral-status",
-                glyph: "unknown",
-              },
-            ],
-          },
-          display: {
-            columnGroup: "Evidence",
-            columnLabel: "Booked",
-            optionRole: "status",
-            optionColor: "neutral-status",
-          },
-          validation: readOnly(financialTransactionCoverage.shape.booking),
-        },
-        {
-          key: "documentCoverage",
-          kind: "enum",
-          provenance: {
-            kind: "derived",
-            sources: [{ label: "Source evidence and booked expenses" }],
-          },
-          control: {
-            kind: "select",
-            options: [
-              {
-                value: "missing",
-                label: "Missing",
-                color: "destructive",
-              },
-              {
-                value: "partial",
-                label: "Partial",
-                color: "warning",
-              },
-              {
-                value: "present",
-                label: "Present",
-                color: "positive",
-              },
-              {
-                value: "not_expected",
-                label: "Not expected",
-                color: "neutral-status",
-              },
-              {
-                value: "unknown",
-                label: "Unclassified",
-                color: "neutral-status",
-                glyph: "unknown",
-              },
-            ],
-          },
-          display: {
-            columnGroup: "Evidence",
-            columnLabel: "Documented",
-            optionRole: "status",
-            optionColor: "neutral-status",
-          },
-          validation: readOnly(financialTransactionCoverage.shape.document),
-        },
-        {
-          key: "itemizationCoverage",
-          kind: "enum",
-          provenance: {
-            kind: "derived",
-            sources: [{ label: "Source evidence and booked expenses" }],
-          },
-          control: {
-            kind: "select",
-            options: [
-              {
-                value: "missing",
-                label: "Missing",
-                color: "destructive",
-              },
-              {
-                value: "partial",
-                label: "Partial",
-                color: "warning",
-              },
-              {
-                value: "present",
-                label: "Present",
-                color: "positive",
-              },
-              {
-                value: "not_expected",
-                label: "Not expected",
-                color: "neutral-status",
-              },
-              {
-                value: "unknown",
-                label: "Unclassified",
-                color: "neutral-status",
-                glyph: "unknown",
-              },
-            ],
-          },
-          display: {
-            columnGroup: "Evidence",
-            columnLabel: "Itemized",
-            optionRole: "status",
-            optionColor: "neutral-status",
-          },
-          validation: readOnly(financialTransactionCoverage.shape.itemization),
-        },
-        {
-          key: "productsCoverage",
-          kind: "enum",
-          provenance: {
-            kind: "derived",
-            sources: [{ label: "Source evidence and booked expenses" }],
-          },
-          control: {
-            kind: "select",
-            options: [
-              {
-                value: "missing",
-                label: "Missing",
-                color: "destructive",
-              },
-              {
-                value: "partial",
-                label: "Partial",
-                color: "warning",
-              },
-              {
-                value: "present",
-                label: "Present",
-                color: "positive",
-              },
-              {
-                value: "not_expected",
-                label: "Not expected",
-                color: "neutral-status",
-              },
-              {
-                value: "unknown",
-                label: "Unclassified",
-                color: "neutral-status",
-                glyph: "unknown",
-              },
-            ],
-          },
-          display: {
-            columnGroup: "Evidence",
-            columnLabel: "Products",
-            optionRole: "status",
-            optionColor: "neutral-status",
-          },
-          validation: readOnly(financialTransactionCoverage.shape.products),
-        },
+        }),
         hiddenField("coverage", "json", financialTransactionCoverage, {
           provenance: {
             kind: "derived",

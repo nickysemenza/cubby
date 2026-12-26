@@ -1,43 +1,41 @@
-import { MACHINERY_UNKNOWN_CALL_NOTE } from "@cubby/schemas/field-envelope-presentation";
-import { AGENT_AUTHORIZATION_REQUIRED } from "@cubby/schemas/import-run-agent";
-import {
-  workRetryTarget,
-  type WorkDiagnosticsRecompute,
-  type workDiagnostics,
-} from "@cubby/schemas/work-status";
-import { useMutation } from "@tanstack/react-query";
+import type { WorkDiagnosticsRecompute } from "@cubby/schemas/work-status";
+import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useEffect, useRef, useState } from "react";
-import type { z } from "zod";
 
-import { AuthorizeAgentLink } from "~/domains/run/ui/authorize-agent-link";
-import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
-import { copyTextWithToast } from "~/lib/clipboard";
+import { formatCountdown } from "~/domains/run/ui/run-health-model";
 import { formatInstant, formatRelative } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import { formatCount } from "~/lib/number-format";
-import { DateDisplay } from "~/ui/data-ink/date-display";
 import { Facts } from "~/ui/domain/facts";
-import { RecordPillHost } from "~/ui/domain/record-pill";
 import { StateBadge } from "~/ui/domain/state-badge";
-import { Button } from "~/ui/primitives/button";
+import { Button, buttonVariants } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { showErrorToast } from "~/ui/primitives/error-details";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import type { RecordStage } from "~/ui/primitives/record-stage";
 import { FloatingInspectorLayout } from "~/ui/surfaces/floating-inspector";
 import { Panel } from "~/ui/surfaces/panel";
-import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 import { SidePanel } from "~/ui/surfaces/side-panel";
 import { Stack } from "~/ui/surfaces/stack";
 
-export type WorkDiagnosticsData = z.infer<typeof workDiagnostics>;
-type DiagnosticsGroup = WorkDiagnosticsData["groups"][number];
-type Failure = WorkDiagnosticsData["failures"][number];
+import {
+  formatDiagnosticKindLabel,
+  RecoveryFailureList,
+} from "./recovery-detail";
+import {
+  type DiagnosticsFailure,
+  type DiagnosticsGroup,
+  focusKeyForGroup,
+  isRetryWindowActive,
+  parseRetryUntilIso,
+  sourceDisplayLabel,
+  type SourceId,
+  sourceIdForDiagnosticKind,
+  type WorkDiagnosticsData,
+} from "./sources/source-recovery-model";
 
-const ITEM_CAP = 10;
+export type { WorkDiagnosticsData };
 
 const TYPE_LABEL = {
   scope: "Record reconciliation",
@@ -45,12 +43,6 @@ const TYPE_LABEL = {
   pass: "Background pass",
   integrity: "Data integrity",
 } as const satisfies Record<DiagnosticsGroup["type"], string>;
-
-const sentenceCase = (text: string) =>
-  text.charAt(0).toUpperCase() + text.slice(1);
-
-const kindLabel = (kind: string) =>
-  sentenceCase(kind.replaceAll(/[-_.:]+/gu, " ").trim());
 
 function ago(at: string, now: number) {
   const relative = formatRelative(at, now);
@@ -71,24 +63,22 @@ interface ImpactLedgerItem {
   title: string;
   subtitle: string;
   sourceLabel: string;
+  sourceId: SourceId | null;
   count: number;
   countAtLeast: boolean;
   countUnit: string;
   oldestAt: string | null;
   oldestAgeMs: number | null;
-  failures: Failure[];
+  nextRetryAt: string | null;
+  failures: DiagnosticsFailure[];
   recompute?: WorkDiagnosticsRecompute;
-}
-
-function focusKeyForGroup(type: string, kind: string, reason: string) {
-  return `${type}:${kind}:${reason}`;
 }
 
 function buildImpactLedgerItems(
   data: WorkDiagnosticsData,
   now: number,
 ): ImpactLedgerItem[] {
-  const failuresByKey = new Map<string, Failure[]>();
+  const failuresByKey = new Map<string, DiagnosticsFailure[]>();
   for (const failure of data.failures) {
     const key = focusKeyForGroup(
       failure.target.type,
@@ -113,6 +103,12 @@ function buildImpactLedgerItems(
     const isUnknown =
       group.reason === "unknown_outcome" ||
       failures.some((failure) => failure.unknown);
+
+    const nextRetryAt = isProvider
+      ? (failures
+          .map((failure) => parseRetryUntilIso(failure.error))
+          .find((iso) => isRetryWindowActive(iso, now)) ?? null)
+      : null;
 
     const severity: ImpactSeverity = isProvider ? 4 : isIntegrity ? 2 : 3;
 
@@ -145,7 +141,7 @@ function buildImpactLedgerItems(
               ? "Stopped at attempt limit"
               : group.reason === "run_failed"
                 ? "Run failed"
-                : kindLabel(group.reason);
+                : formatDiagnosticKindLabel(group.reason);
 
     return {
       key,
@@ -157,10 +153,14 @@ function buildImpactLedgerItems(
       workState,
       healthLabel:
         isIntegrity || isAuthRequired ? "Needs review" : "Action needed",
-      title: `${kindLabel(group.kind)} · ${isProvider ? "Blocked" : kindLabel(group.reason)}`,
+      title: `${formatDiagnosticKindLabel(group.kind)} · ${isProvider ? "Blocked" : formatDiagnosticKindLabel(group.reason)}`,
       subtitle: [
         TYPE_LABEL[group.type],
-        oldestAt ? `oldest ${ago(oldestAt, now)}` : null,
+        nextRetryAt
+          ? `next retry ${formatInstant(nextRetryAt, "clock")} (${formatCountdown(Date.parse(nextRetryAt), now)})`
+          : oldestAt
+            ? `oldest ${ago(oldestAt, now)}`
+            : null,
       ]
         .filter(Boolean)
         .join(" · "),
@@ -169,11 +169,13 @@ function buildImpactLedgerItems(
         : isIntegrity
           ? "Integrity detectors"
           : "Household Run ledger",
+      sourceId: isIntegrity ? null : sourceIdForDiagnosticKind(group.kind),
       count: group.count,
       countAtLeast: Boolean(group.countAtLeast),
       countUnit: isProvider ? "gate" : isIntegrity ? "finding" : "item",
       oldestAt,
       oldestAgeMs,
+      nextRetryAt,
       failures,
     };
   });
@@ -240,6 +242,7 @@ function buildImpactLedgerItems(
       title: "Derived projections",
       subtitle: recompute.summary,
       sourceLabel: "DerivedDirtyTarget & DerivedDrain",
+      sourceId: null,
       count: affectedCount,
       countAtLeast: false,
       countUnit: recompute.pendingWrites > 0 ? "dirty write" : "sweep",
@@ -248,6 +251,7 @@ function buildImpactLedgerItems(
           ? new Date(Math.max(0, now - oldestAgeMs)).toISOString()
           : null,
       oldestAgeMs: oldestAgeMs > 0 ? oldestAgeMs : null,
+      nextRetryAt: null,
       failures: [],
       recompute,
     });
@@ -259,148 +263,6 @@ function buildImpactLedgerItems(
       b.count - a.count ||
       (b.oldestAgeMs ?? -1) - (a.oldestAgeMs ?? -1) ||
       a.title.localeCompare(b.title),
-  );
-}
-
-const failureKey = (failure: Failure) => JSON.stringify(failure.target);
-
-function StuckItem({
-  failure,
-  onRetried,
-}: {
-  failure: Failure;
-  onRetried: () => void;
-}) {
-  const target = failure.target;
-  const retryTarget =
-    target.type === "pass" && target.kind.startsWith("provider:")
-      ? workRetryTarget.safeParse(target).data
-      : undefined;
-  const retry = useMutation(
-    workQueue.retry.mutationOptions({
-      onSuccess: onRetried,
-      onError: (error: Error) => showErrorToast(error, "Retry didn't start"),
-    }),
-  );
-  return (
-    <li className="py-0.5">
-      <Row wrap align="center" gap="sm" className="min-h-8 gap-y-1">
-        {failure.record ? (
-          <EntityRefLink
-            entity={failure.record.entity}
-            id={failure.record.id}
-            name={failure.label}
-          />
-        ) : (
-          <span className="font-mono text-xs break-all text-muted-foreground">
-            {target.type === "ask" ? target.id : `${target.kind} ${target.key}`}
-          </span>
-        )}
-        <span className="text-xs text-muted-foreground">
-          <DateDisplay timestamp={failure.at} clock="day" />
-        </span>
-        {failure.failureClass ? (
-          <span className="text-xs text-muted-foreground">
-            {kindLabel(failure.failureClass)}
-          </span>
-        ) : null}
-        {failure.failureClass === AGENT_AUTHORIZATION_REQUIRED &&
-        failure.controlledByViewer ? (
-          <AuthorizeAgentLink />
-        ) : null}
-        {retry.data ? (
-          <output className="text-xs text-muted-foreground">
-            {retry.data.retried
-              ? "Provider block cleared."
-              : "The provider is already unblocked."}
-          </output>
-        ) : failure.unknown ? (
-          <span className="text-xs text-muted-foreground">Outcome unknown</span>
-        ) : retryTarget ? (
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={retry.isPending}
-            onClick={() => retry.mutate(retryTarget)}
-          >
-            Clear block
-          </Button>
-        ) : null}
-      </Row>
-    </li>
-  );
-}
-
-function ErrorGroup({
-  error,
-  failures,
-  onRetried,
-}: {
-  error: string;
-  failures: readonly Failure[];
-  onRetried: () => void;
-}) {
-  const [all, setAll] = useState(false);
-  const shown = all ? failures : failures.slice(0, ITEM_CAP);
-  return (
-    <Stack gap="xs">
-      <Panel
-        tone="muted"
-        caption={
-          failures.length === 1
-            ? "Diagnostic"
-            : `Diagnostic shared by ${formatCount(failures.length)} items`
-        }
-        actions={
-          error ? (
-            <Button
-              variant="ghost"
-              size="xs"
-              onClick={() => void copyTextWithToast(error, "Details copied")}
-            >
-              Copy
-            </Button>
-          ) : null
-        }
-      >
-        {error ? (
-          <pre className="max-h-[30vh] overflow-auto font-mono text-xs/4 break-words whitespace-pre-wrap text-foreground">
-            {error}
-          </pre>
-        ) : (
-          <p className="text-xs text-muted-foreground">
-            No diagnostic was recorded.
-          </p>
-        )}
-      </Panel>
-      {failures.some((failure) => failure.unknown) ? (
-        <p className="max-w-prose text-xs text-muted-foreground">
-          {MACHINERY_UNKNOWN_CALL_NOTE}
-        </p>
-      ) : null}
-      <RecordPillHost host="prose">
-        <ul>
-          {shown.map((failure) => (
-            <StuckItem
-              key={failureKey(failure)}
-              failure={failure}
-              onRetried={onRetried}
-            />
-          ))}
-        </ul>
-      </RecordPillHost>
-      {failures.length > ITEM_CAP ? (
-        <Button
-          variant="ghost"
-          size="xs"
-          className="self-start"
-          aria-expanded={all}
-          onClick={() => setAll(!all)}
-        >
-          {all ? "Show fewer" : `Show all ${formatCount(failures.length)}`}
-        </Button>
-      ) : null}
-    </Stack>
   );
 }
 
@@ -421,14 +283,6 @@ function ImpactDetailPanel({
   onNext?: () => void;
   onRetried: () => void;
 }) {
-  const byError = new Map<string, Failure[]>();
-  for (const failure of item.failures) {
-    const list = byError.get(failure.error) ?? [];
-    list.push(failure);
-    byError.set(failure.error, list);
-  }
-  const hiddenCount = Math.max(0, item.count - item.failures.length);
-
   return (
     <SidePanel
       label={`${item.title} details`}
@@ -459,6 +313,16 @@ function ImpactDetailPanel({
               value: `${item.countAtLeast ? "At least " : ""}${formatCount(item.count)}`,
               className: "font-mono tabular-nums",
             },
+            ...(item.nextRetryAt && isRetryWindowActive(item.nextRetryAt, now)
+              ? [
+                  {
+                    label: "Next eligible retry",
+                    value: `${formatInstant(item.nextRetryAt, "clock")} (${formatCountdown(Date.parse(item.nextRetryAt), now)})`,
+                    className: "font-mono tabular-nums",
+                    tone: "warning" as const,
+                  },
+                ]
+              : []),
             ...(item.oldestAt
               ? [
                   {
@@ -487,6 +351,18 @@ function ImpactDetailPanel({
               : []),
           ]}
         />
+
+        {item.sourceId ? (
+          <div>
+            <Link
+              to="/system/sources"
+              search={{ source: item.sourceId, focus: item.key }}
+              className={buttonVariants({ size: "xs", variant: "outline" })}
+            >
+              Open {sourceDisplayLabel(item.sourceId)} in Sources
+            </Link>
+          </div>
+        ) : null}
 
         {item.category === "recompute" && item.recompute ? (
           <Stack gap="sm">
@@ -552,23 +428,13 @@ function ImpactDetailPanel({
             Review individual records in Problems. Navigation here is read-only.
           </p>
         ) : (
-          <Stack gap="sm">
-            {hiddenCount > 0 ? (
-              <p className="text-xs text-muted-foreground">
-                {item.failures.length > 0
-                  ? `Showing the ${formatCount(item.failures.length)} oldest visible item${item.failures.length === 1 ? "" : "s"} of ${item.countAtLeast ? "at least " : ""}${formatCount(item.count)} in this group (100-item sample cap).`
-                  : "Items in this group fall outside the 100 oldest visible sample cap."}
-              </p>
-            ) : null}
-            {[...byError].map(([error, failures]) => (
-              <ErrorGroup
-                key={error}
-                error={error}
-                failures={failures}
-                onRetried={onRetried}
-              />
-            ))}
-          </Stack>
+          <RecoveryFailureList
+            failures={item.failures}
+            totalCount={item.count}
+            countAtLeast={item.countAtLeast}
+            now={now}
+            onRetried={onRetried}
+          />
         )}
       </Stack>
     </SidePanel>
@@ -578,10 +444,11 @@ function ImpactDetailPanel({
 /**
  * Impact-sorted Orchard hairline ledger across Runs, provider gates, standing
  * integrity checks, and derived projection lag, paired with a floating detail
- * inspector (and phone detent sheet). Strictly read-only aside from the
- * existing blocked-provider clear action.
+ * inspector (and phone detent sheet). Strictly read-only aside from clearing
+ * expired provider blocks; active rate limits are enforced.
  */
 export function ImpactLedger({
+  title = "Impact ledger",
   data,
   now,
   isError,
@@ -591,6 +458,7 @@ export function ImpactLedger({
   focus,
   onFocusChange,
 }: {
+  title?: string;
   data: WorkDiagnosticsData;
   now: number;
   isError: boolean;
@@ -645,7 +513,7 @@ export function ImpactLedger({
     ...(data.derivedRecompute && !data.derivedRecompute.available
       ? ["derived projections"]
       : []),
-    ...sources.unavailableIntegrityChecks.map(kindLabel),
+    ...sources.unavailableIntegrityChecks.map(formatDiagnosticKindLabel),
   ];
   const partial = unavailable.length > 0;
   const totalIssues = items
@@ -688,7 +556,7 @@ export function ImpactLedger({
     >
       <Section
         headingAs="h2"
-        title="Impact ledger"
+        title={title}
         count={
           totalIssues > 0 || (!partial && !isError)
             ? `${lowerBound ? "At least " : ""}${formatCount(totalIssues)}`

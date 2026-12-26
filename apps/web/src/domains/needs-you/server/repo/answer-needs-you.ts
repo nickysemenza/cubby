@@ -2,6 +2,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import { financialTransactionSettlementViolation } from "@cubby/schemas/financial-transaction";
 import { financialTransactionKind } from "@cubby/schemas/financial-transaction-fields";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { isNeedsYouBulkAnswer } from "@cubby/schemas/needs-you";
 import { sourceTransactionRecordDispositionReason } from "@cubby/schemas/source-transaction-record-fields";
 import {
   financeRuleOutcomeSchema,
@@ -31,9 +32,10 @@ import {
 import {
   dismissNeedsYouByDedupeKey,
   dismissNeedsYouForRecord,
-  isOpenNeedsYouQuestion,
   markNeedsYouAnswered,
   needsYouQuestionNow,
+  openNeedsYouInScope,
+  type NeedsYouScope,
 } from "~/domains/needs-you/server/repo/needs-you";
 import { mergeProducts } from "~/domains/product/server/repo/merge";
 import { reconcileSiblingSettlementReviews } from "~/domains/purchase-money/server/repo/duplicate-fold";
@@ -72,9 +74,7 @@ import { decision } from "~/server/db/tables/field-provenance";
 import {
   needsYouCandidates,
   needsYouQuestion,
-  needsYouQuestionStatus,
   type NeedsYouQuestionAction,
-  type NeedsYouQuestionKind,
   type NeedsYouQuestionRow,
 } from "~/server/db/tables/needs-you";
 import { AppError, createAppError } from "~/server/errors/app-error";
@@ -136,27 +136,6 @@ export type ClassifyKindPayload = z.infer<typeof classifyKindPayloadSchema>;
 const approveRulePayloadSchema = z.object({
   ruleId: standingRuleShortcodeSchema,
 });
-
-/** Question kinds whose open rows may be answered in bulk. */
-const BULK_KINDS: ReadonlySet<NeedsYouQuestionKind> = new Set([
-  "triage_decision",
-  "unmapped_account",
-  "ambiguous_purchaser",
-  "duplicate_or_conflict",
-  "world_anomaly",
-]);
-
-/** On duplicate cards only these uniform answers may be bulk-applied. */
-const BULK_DUPLICATE_ACTIONS: ReadonlySet<NeedsYouQuestionAction["kind"]> =
-  new Set(["keep_distinct", "dismiss"]);
-
-/** Payload-free answers a bulk answer maps to each row's single same-kind action. */
-const UNIFORM_ACTIONS: ReadonlySet<NeedsYouQuestionAction["kind"]> = new Set([
-  ...BULK_DUPLICATE_ACTIONS,
-  "acknowledge_alert",
-]);
-
-const CLUSTER_PAGE = 100;
 
 const DEFAULT_IGNORE_NOTE = "Ignored from Needs you.";
 
@@ -231,8 +210,6 @@ async function applyMapAccountAction(
     value: account.shortcode,
   });
 
-  const siblingSourceRecordIds = new Set<string>();
-
   const descriptor = parsed.accountDescriptor ?? parsed.descriptor;
 
   // If standing mapping requested and source/alias present, append sourceAlias on FinancialAccount.
@@ -266,52 +243,11 @@ async function applyMapAccountAction(
         },
       });
     }
-
-    const siblingQuestions = await q
-      .select({
-        primaryEntity: needsYouQuestion.primaryEntity,
-        primaryEntityId: needsYouQuestion.primaryEntityId,
-      })
-      .from(needsYouQuestion)
-      .where(
-        and(
-          eq(needsYouQuestion.clusterKey, row.clusterKey),
-          eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-        ),
-      );
-    for (const sibling of siblingQuestions) {
-      if (
-        sibling.primaryEntity === "sourceTransactionRecord" &&
-        sibling.primaryEntityId !== row.primaryEntityId
-      ) {
-        siblingSourceRecordIds.add(sibling.primaryEntityId);
-      }
-    }
-
-    // Dismiss sibling open questions in the exact same account cluster.
-    await q
-      .update(needsYouQuestion)
-      .set({
-        status: needsYouQuestionStatus.enum.answered,
-        answeredActionId: action.id,
-        answeredByUserId: actor.userId,
-        answeredAt: new Date(),
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(needsYouQuestion.clusterKey, row.clusterKey),
-          eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-        ),
-      );
   }
 
-  // Follow-up bank reconciliation for the mapped record and any standing cluster siblings.
+  // Other records waiting on this account keep their own questions.
   if (row.primaryEntity === "sourceTransactionRecord") {
     await reconcileBankTransaction(tx, row.primaryEntityId, { actor });
-  }
-  for (const siblingId of siblingSourceRecordIds) {
-    await reconcileBankTransaction(tx, siblingId, { actor });
   }
 
   return `Mapped to ${account.name}.`;
@@ -1186,9 +1122,10 @@ async function applyApproveRuleAction(
 }
 
 /**
- * Answers one open `NeedsYouQuestion` directly inside a serialized transaction,
- * recording `Decision` + `AuditLog` entries, invoking follow-up reconciliation,
- * and closing the question (ADR 0036).
+ * Answers one open `NeedsYouQuestion` the member can see, directly inside a
+ * serialized transaction: records `Decision` + `AuditLog` entries, invokes
+ * follow-up reconciliation for its own record, and closes it (ADR 0036). A
+ * standing account map saves the alias but answers no other question.
  */
 export async function answerNeedsYouQuestion(
   db: Database,
@@ -1197,10 +1134,11 @@ export async function answerNeedsYouQuestion(
     questionId: string;
     actionId: string;
   },
-  /** The member, and how their answers to a repair question are applied. */
-  repair?: {
-    memberPartyId: string;
-    answer: (
+  /** Who is answering; without a member, only shared questions qualify. */
+  member?: {
+    memberPartyId: string | null;
+    /** Applies answers to a repair question, which is refused without it. */
+    answer?: (
       tx: Database,
       row: NeedsYouQuestionRow,
     ) => Promise<{ notice: string } | { error: Error }>;
@@ -1216,7 +1154,7 @@ export async function answerNeedsYouQuestion(
         .where(
           and(
             eq(needsYouQuestion.id, input.questionId),
-            isOpenNeedsYouQuestion(repair?.memberPartyId),
+            openNeedsYouInScope({ memberPartyId: member?.memberPartyId }),
           ),
         )
         .limit(1);
@@ -1228,13 +1166,19 @@ export async function answerNeedsYouQuestion(
         );
       }
 
-      if (repair && row.metadata?.repairAsks)
+      if (row.metadata?.repairAsks) {
+        if (!member?.answer)
+          throw createAppError(
+            "CONSTRAINT_VIOLATION",
+            "Answer this question on its own.",
+          );
         return {
           questionId: row.id,
           actionId: input.actionId,
           kind: "repair_choice",
-          ...(await repair.answer(tx, row)),
+          ...(await member.answer(tx, row)),
         };
+      }
 
       const action = row.actions.find(
         (candidate) => candidate.id === input.actionId,
@@ -1367,46 +1311,16 @@ export async function answerNeedsYouQuestion(
 }
 
 /**
- * The action a bulk answer applies to one row: the exact `actionId` when the
- * row offers it, else the row's single action of the same uniform kind
- * (`keep_distinct`, `dismiss`, `acknowledge_alert`), or a `classify_kind`
- * with the same payload.
+ * The action a bulk answer applies to one row: only the exact `actionId` the
+ * row itself offers. A merge stays per card.
  */
 export function resolveClusterAction(
-  template: NeedsYouQuestionAction,
+  actionId: string,
   row: Pick<NeedsYouQuestionRow, "kind" | "actions">,
 ): NeedsYouQuestionAction | null {
-  if (!BULK_KINDS.has(row.kind)) return null;
-  if (
-    row.kind === "duplicate_or_conflict" &&
-    !BULK_DUPLICATE_ACTIONS.has(template.kind)
-  )
-    return null;
-  const exact = row.actions.find((action) => action.id === template.id);
-  if (exact) return exact.kind === template.kind ? exact : null;
-  const sameKind = row.actions.filter(
-    (action) => action.kind === template.kind,
-  );
-  if (UNIFORM_ACTIONS.has(template.kind))
-    return sameKind.length === 1 ? sameKind[0]! : null;
-  if (template.kind === "classify_kind") {
-    const wanted = classifyKindPayloadSchema.safeParse(template.payload);
-    if (!wanted.success) return null;
-    return (
-      sameKind.find((action) => {
-        const offered = classifyKindPayloadSchema.safeParse(action.payload);
-        return (
-          offered.success &&
-          (offered.data.kind ?? null) === (wanted.data.kind ?? null) &&
-          (offered.data.disposition ?? null) ===
-            (wanted.data.disposition ?? null) &&
-          (offered.data.dispositionReason ?? null) ===
-            (wanted.data.dispositionReason ?? null)
-        );
-      }) ?? null
-    );
-  }
-  return null;
+  const action = row.actions.find((candidate) => candidate.id === actionId);
+  if (!action) return null;
+  return isNeedsYouBulkAnswer(row.kind, action.kind) ? action : null;
 }
 
 /**
@@ -1467,6 +1381,25 @@ export function financeRuleDraftForRecord(input: {
   });
 }
 
+/**
+ * The standing rule the AI proposed with the answer the member chose. A rule
+ * proposed for another answer would save the wrong match and label.
+ */
+export function proposedRuleForAnswer(
+  metadata: NeedsYouQuestionRow["metadata"],
+  actionId: string,
+): StandingRuleDraft | null {
+  const suggestion = z
+    .object({
+      actionId: z.string(),
+      proposedRule: standingRuleDraftSchema.nullable().optional(),
+    })
+    .safeParse(metadata?.aiSuggestion);
+  return suggestion.success && suggestion.data.actionId === actionId
+    ? (suggestion.data.proposedRule ?? null)
+    : null;
+}
+
 async function draftClusterRule(
   tx: Database,
   template: NeedsYouQuestionAction,
@@ -1521,13 +1454,10 @@ async function draftClusterRule(
       .limit(1);
     accountShortcode = account?.shortcode ?? null;
   }
-  const suggestion = z
-    .object({ proposedRule: standingRuleDraftSchema.nullable().optional() })
-    .safeParse(sample.metadata?.aiSuggestion);
   return financeRuleDraftForRecord({
     label,
     classification,
-    proposedRule: suggestion.success ? suggestion.data.proposedRule : null,
+    proposedRule: proposedRuleForAnswer(sample.metadata, template.id),
     record: {
       accountId: accountShortcode,
       source: record.source,
@@ -1539,20 +1469,23 @@ async function draftClusterRule(
 }
 
 /**
- * Answers open `NeedsYouQuestion` rows in one cluster with one action inside
- * a single serialized transaction: the explicitly selected `questionIds`, or
- * the oldest 100 open rows. Duplicate cards accept only a uniform
- * `keep_distinct` or `dismiss`; merges stay per card. With
- * `saveAsStandingRule`, a `classify_kind` answer also saves the matching
- * active StandingRule in the same transaction.
+ * Answers the selected `questionIds` of one cluster with one action inside a
+ * single serialized transaction. Each must still be open, in the cluster and
+ * in scope, and offer that exact action; the rest count as skipped and stay
+ * as they are. No question outside the selection is chosen, and the call
+ * refuses when none of the selection qualifies. `remaining` counts the
+ * cluster's open questions in the same scope. With `saveAsStandingRule`, a
+ * `classify_kind` answer also saves the matching active StandingRule in the
+ * same transaction.
  */
 export async function answerNeedsYouCluster(
   db: Database,
   actor: ActorContext,
+  scope: NeedsYouScope & { memberPartyId: string },
   input: {
     clusterKey: string;
     actionId: string;
-    questionIds?: readonly string[];
+    questionIds: readonly string[];
     saveAsStandingRule?: boolean;
     ruleLabel?: string;
   },
@@ -1565,80 +1498,42 @@ export async function answerNeedsYouCluster(
   return withMoneyLock(db, async (tx) => {
     const q = repositoryQueries(tx);
     const openInCluster = and(
+      openNeedsYouInScope(scope),
       eq(needsYouQuestion.clusterKey, input.clusterKey),
-      eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
     );
-    const requested = input.questionIds?.length
-      ? [...new Set(input.questionIds)]
-      : null;
-    const rows = requested
-      ? await q
-          .select()
-          .from(needsYouQuestion)
-          .where(inArray(needsYouQuestion.id, requested))
-      : await q
-          .select()
-          .from(needsYouQuestion)
-          .where(openInCluster)
-          .orderBy(asc(needsYouQuestion.createdAt), asc(needsYouQuestion.id))
-          .limit(CLUSTER_PAGE);
+    const requested = [...new Set(input.questionIds)];
+    const selected = await q
+      .select({ id: needsYouQuestion.id })
+      .from(needsYouQuestion)
+      .where(and(openInCluster, inArray(needsYouQuestion.id, requested)))
+      .orderBy(asc(needsYouQuestion.createdAt), asc(needsYouQuestion.id));
 
-    const sample =
-      rows.find(
-        (row) =>
-          row.clusterKey === input.clusterKey &&
-          row.status === needsYouQuestionStatus.enum.open &&
-          row.actions.some((action) => action.id === input.actionId),
-      ) ??
-      (
-        await q
-          .select()
-          .from(needsYouQuestion)
-          .where(openInCluster)
-          .orderBy(asc(needsYouQuestion.createdAt))
-          .limit(CLUSTER_PAGE)
-      ).find((row) =>
-        row.actions.some((action) => action.id === input.actionId),
-      );
-    const template = sample?.actions.find(
-      (action) => action.id === input.actionId,
-    );
-    if (!sample || !template)
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "Selected action is not offered in this cluster.",
-      );
-
-    let firstApplied: NeedsYouQuestionRow | null = null;
+    let first: {
+      row: NeedsYouQuestionRow;
+      action: NeedsYouQuestionAction;
+    } | null = null;
     let refusal: AppError | null = null;
     let applied = 0;
-    let skipped = (requested?.length ?? rows.length) - rows.length;
-    for (const candidate of rows) {
-      // Re-read: an earlier answer (a standing account map) may close siblings.
+    for (const { id } of selected) {
+      // Re-read: an earlier answer may have settled or changed this one.
       const [row] = await q
         .select()
         .from(needsYouQuestion)
-        .where(eq(needsYouQuestion.id, candidate.id))
+        .where(and(openInCluster, eq(needsYouQuestion.id, id)))
         .limit(1);
-      const action =
-        row &&
-        row.status === needsYouQuestionStatus.enum.open &&
-        row.clusterKey === input.clusterKey
-          ? resolveClusterAction(template, row)
-          : null;
-      if (!row || !action) {
-        skipped += 1;
-        continue;
-      }
+      const action = row ? resolveClusterAction(input.actionId, row) : null;
+      if (!row || !action) continue;
       try {
         await repositoryTransactionDatabase(tx, (savepoint) =>
-          answerNeedsYouQuestion(savepoint, actor, {
-            questionId: row.id,
-            actionId: action.id,
-          }),
+          answerNeedsYouQuestion(
+            savepoint,
+            actor,
+            { questionId: row.id, actionId: action.id },
+            { memberPartyId: scope.memberPartyId },
+          ),
         );
         applied += 1;
-        firstApplied ??= row;
+        first ??= { row, action };
       } catch (error) {
         if (
           !(error instanceof AppError) ||
@@ -1647,25 +1542,27 @@ export async function answerNeedsYouCluster(
           throw error;
         // One refused card stays open without undoing its siblings.
         refusal ??= error;
-        skipped += 1;
       }
     }
-    if (applied === 0 && refusal) throw refusal;
+    if (!first)
+      throw (
+        refusal ??
+        createAppError(
+          "CONSTRAINT_VIOLATION",
+          "None of the selected questions can take this answer now. Refresh before answering.",
+        )
+      );
 
     let ruleShortcode: string | null = null;
     if (input.saveAsStandingRule) {
-      if (template.kind === "approve_rule") {
-        ruleShortcode = approveRulePayloadSchema.parse(template.payload).ruleId;
+      // Drafted from a card the answer applied to, never a refused one.
+      const { row, action } = first;
+      if (action.kind === "approve_rule") {
+        ruleShortcode = approveRulePayloadSchema.parse(action.payload).ruleId;
       } else {
-        // Drafted from a card the answer applied to, never a refused one.
         const rule = await saveMemberStandingRule(
           tx,
-          await draftClusterRule(
-            tx,
-            template,
-            firstApplied ?? sample,
-            input.ruleLabel,
-          ),
+          await draftClusterRule(tx, action, row, input.ruleLabel),
           actor,
         );
         await recordStandingRuleHit(tx, rule.id, applied);
@@ -1673,15 +1570,13 @@ export async function answerNeedsYouCluster(
       }
     }
 
-    const remainingRows = await q
-      .select({ id: needsYouQuestion.id })
-      .from(needsYouQuestion)
-      .where(openInCluster);
-
     return {
       applied,
-      skipped,
-      remaining: remainingRows.length,
+      skipped: requested.length - applied,
+      remaining: await repositoryQueries(tx).$count(
+        needsYouQuestion,
+        openInCluster,
+      ),
       ruleShortcode,
     };
   });

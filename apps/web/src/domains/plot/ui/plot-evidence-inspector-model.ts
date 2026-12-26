@@ -5,6 +5,7 @@ import {
   plotExpenseRowsFiltersSchema,
   SHIPMENT_TIMING_METRIC_BY_ID,
   PLOT_METRIC_BY_ID,
+  UNKNOWN_CARRIER_KEY,
   type ExpensePlotDimension,
   type ExpensePlotMetricId,
   type PlotBucket,
@@ -47,7 +48,6 @@ const ASLEEP_STAGE_SET = new Set<SleepStageKey>(ASLEEP_STAGE_KEYS);
 const OTHER_BUCKET = "__other__";
 const ROLLUP_BUCKET = "__rollup__";
 const DIRECT_PARENT_BUCKET = "__direct__";
-const UNKNOWN_CARRIER_KEY = "__unknown_carrier__";
 
 export type ShipmentTimingBasis = PlotShipmentRowsInput["basis"];
 

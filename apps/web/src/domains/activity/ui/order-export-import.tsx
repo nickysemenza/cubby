@@ -9,6 +9,7 @@ import { useId, useState } from "react";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { imports } from "~/integrations/tanstack-query/generated/domains/imports.gen";
 import { formatOrderExportAmount } from "~/lib/order-export-amount";
+import { FileDropField } from "~/ui/forms/file-drop-field";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Disclosure } from "~/ui/surfaces/disclosure";
@@ -25,7 +26,7 @@ const statusLabels: Record<OrderExportRow["status"], string> = {
 };
 
 export function OrderExportImport() {
-  const pickerId = useId();
+  const headingId = useId();
   const [file, setFile] = useState<{ name: string; csv: string } | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [fileError, setFileError] = useState<string | null>(null);
@@ -94,10 +95,10 @@ export function OrderExportImport() {
     <section
       id="retailer-files"
       className="grid gap-3"
-      aria-labelledby={`${pickerId}-heading`}
+      aria-labelledby={headingId}
     >
       <div>
-        <h2 id={`${pickerId}-heading`} className="text-base font-semibold">
+        <h2 id={headingId} className="text-base font-semibold">
           Import retailer files
         </h2>
         <p className="text-sm text-muted-foreground">
@@ -105,30 +106,16 @@ export function OrderExportImport() {
           Preview a CSV, then confirm the rows to import.
         </p>
       </div>
-      <div
-        className="grid gap-2 rounded-control border border-dashed border-border p-3"
-        onDragOver={(event) => event.preventDefault()}
-        onDrop={(event) => {
-          event.preventDefault();
-          if (pending) return;
-          const [dropped] = event.dataTransfer.files;
-          if (event.dataTransfer.files.length === 1 && dropped)
-            void readFile(dropped);
-          else setFileError("Choose one CSV at a time.");
-        }}
-      >
-        <label htmlFor={pickerId} className="font-medium">
-          Drop a CSV here or choose a file
-        </label>
-        <input
-          id={pickerId}
-          className="max-w-full text-sm file:mr-2 file:rounded-control file:border-0 file:bg-well file:px-2 file:py-1"
-          type="file"
+      <div className="grid gap-2">
+        <FileDropField
           accept=".csv,text/csv"
           disabled={pending}
-          onChange={(event) => {
-            const next = event.currentTarget.files?.[0];
-            event.currentTarget.value = "";
+          label="Drop a CSV here or choose a file"
+          description="CSV up to 2 MB. Extract the CSV from the retailer’s ZIP first."
+          maxFiles={1}
+          maxSize={ORDER_EXPORT_MAX_BYTES}
+          onFilesAdded={(files) => {
+            const [next] = files;
             if (next) void readFile(next);
           }}
         />

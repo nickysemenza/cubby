@@ -15,21 +15,30 @@ package final class Navigator {
     package var selectedActivity: ActivitySelection?
     package var browseKey: EntityKey?
     package var selectedRecords: [AppSection: RecordSelection] = [:]
+    /// Global Search sheet presentation on iOS (on Mac, `.search` is its own split-view section).
+    package var showsSearch = false
+    /// Global Create sheet presentation across roots on iPhone, iPad, and Mac.
+    package var creatingRecord: NewRecordRequest?
+    /// The non-capture section behind Camera so closing Capture or launching Search from Capture
+    /// returns to the prior root.
+    @ObservationIgnored private var sectionBeforeCapture: AppSection = .today
 
     package var phoneTab: PhoneTab {
         get {
             switch section {
-            case .today: .today
+            case .today, .search, .dev: .today
             case .activity: .work
+            case .calendar: .plan
+            case .browse, .photos, .graph: .records
+            case .explore: .explore
             case .capture: .capture
-            case .photos: .photos
-            case .browse, .graph: .library
-            case .search, .dev: .find
             case .settings: .settings
-            case .calendar: .calendar
             }
         }
-        set { section = newValue.rootSection }
+        set {
+            if newValue != .capture { sectionBeforeCapture = newValue.rootSection }
+            section = newValue.rootSection
+        }
     }
 
     package func path(for tab: PhoneTab) -> Binding<[Route]> {
@@ -44,27 +53,27 @@ package final class Navigator {
             paths[.settings] = []
             section = .today
         }
-    #endif
 
-    #if os(iOS)
-        /// The sidebar-only Calendar becomes a push when an iPad window narrows or a link opens
-        /// it on iPhone: onto the tab it was opened from (Library when that has no stack of its
-        /// own), keeping what it was asked to show.
-        package func adaptCalendarToCompactNavigation(from previous: AppSection = .browse) {
-            guard section == .calendar else { return }
-            section = previous
-            if !PhoneTab.primary.contains(phoneTab) { section = .browse }
-            paths[phoneTab.rootSection, default: []].append(.calendar(pendingCalendar ?? CalendarRequest()))
-            pendingCalendar = nil
+        /// Plan (`CalendarScreen`) has no outer NavigationStack so its floating iPad day card can
+        /// own a stack of its own; routes pushed from Plan open on Records instead.
+        private func iOSStackSection(fallback: AppSection = .browse) -> AppSection {
+            let root = phoneTab.rootSection
+            guard root != .calendar, root != .capture else {
+                section = fallback
+                return fallback
+            }
+            return root
         }
     #endif
 
-    /// What the next calendar shown should jump to; the calendar section takes it once.
+    /// What the next calendar shown should jump to; the Plan calendar takes it once.
     package var pendingCalendar: CalendarRequest?
 
-    /// Opens the calendar: its own section on Mac and in a regular-width iPad sidebar, and a push
-    /// on Library on iPhone (`adaptCalendarToCompactNavigation`).
+    /// Opens Plan's shared calendar on iPhone, iPad, and Mac, optionally on a period and day.
     package func openCalendar(_ request: CalendarRequest = CalendarRequest()) {
+        #if os(iOS)
+            showsSearch = false
+        #endif
         pendingCalendar = request
         section = .calendar
     }
@@ -74,12 +83,66 @@ package final class Navigator {
         return pendingCalendar
     }
 
+    /// Saved-report request for Explore; `ExploreWorkspaceView` takes it once. Each request gets a
+    /// fresh token so reopening the same link after editing the report reloads it.
+    package var pendingExplore: ExploreRequest?
+
+    package func openExplore(query: [String: String]? = nil) {
+        #if os(iOS)
+            showsSearch = false
+        #endif
+        if let query {
+            pendingExplore = ExploreRequest(query: query)
+        }
+        section = .explore
+        paths[.explore] = []
+    }
+
+    package func takeExploreRequest() -> ExploreRequest? {
+        defer { pendingExplore = nil }
+        return pendingExplore
+    }
+
+    /// Opens global Search from any root: a sheet on iPhone and iPad, or the Search browser on Mac.
+    package func openSearch(query: String? = nil) {
+        if let query { pendingSearchQuery = query }
+        focusSearchRequest += 1
+        #if os(iOS)
+            if section == .capture { section = sectionBeforeCapture }
+            showsSearch = true
+        #else
+            section = .search
+            paths[.search] = []
+        #endif
+    }
+
+    /// Opens a native entity list: directly in the Mac split browser, or pushed in Records on iOS.
+    package func openEntityList(
+        _ key: EntityKey, filters: EntityFilterState = EntityFilterState(), savedView: String? = nil
+    ) {
+        #if os(macOS)
+            if filters.isEmpty, savedView == nil {
+                macDestination = .entity(key)
+            } else {
+                section = .browse
+                browseKey = key
+                paths[.browse] = [.entityList(key, filters: filters, savedView: savedView)]
+            }
+        #else
+            showsSearch = false
+            section = .browse
+            paths[.browse] = [.entityList(key, filters: filters, savedView: savedView)]
+        #endif
+    }
+
     package func openGraph(root: EntityRef? = nil) {
         #if os(macOS)
             section = .graph
             paths[.graph] = root.map { [.graph($0)] } ?? []
         #else
-            paths[phoneTab.rootSection, default: []].append(.graph(root))
+            showsSearch = false
+            let stack = iOSStackSection(fallback: .browse)
+            paths[stack, default: []].append(.graph(root))
         #endif
     }
 
@@ -143,7 +206,9 @@ package final class Navigator {
                 paths[section, default: []].append(.entityDetail(record.key, id: record.id))
             }
         #else
-            paths[phoneTab.rootSection, default: []].append(.entityDetail(record.key, id: record.id))
+            showsSearch = false
+            let stack = iOSStackSection(fallback: .browse)
+            paths[stack, default: []].append(.entityDetail(record.key, id: record.id))
         #endif
     }
 
@@ -152,7 +217,9 @@ package final class Navigator {
         #if os(macOS)
             paths[section, default: []].append(route)
         #else
-            paths[phoneTab.rootSection, default: []].append(route)
+            showsSearch = false
+            let stack = iOSStackSection(fallback: .browse)
+            paths[stack, default: []].append(route)
         #endif
     }
 
@@ -219,30 +286,104 @@ package final class Navigator {
     package private(set) var launchLinkApplied = false
 
     /// Window-owned scene storage keeps this snapshot separate from other windows and sessions.
+    /// `version` lets a navigation consolidation reset obsolete transient restored paths once while
+    /// preserving durable saved views and valid selection state.
     package struct Restoration: Codable, Equatable {
+        package static let currentVersion = 2
+
+        package var version: Int
         package var browseKey: EntityKey?
         package var paths: [AppSection: [Route]]
         package var selectedRecords: [AppSection: RecordSelection]
         package var selectedActivity: ActivitySelection?
+
+        package init(
+            version: Int = Self.currentVersion,
+            browseKey: EntityKey?,
+            paths: [AppSection: [Route]],
+            selectedRecords: [AppSection: RecordSelection],
+            selectedActivity: ActivitySelection?
+        ) {
+            self.version = version
+            self.browseKey = browseKey
+            self.paths = paths
+            self.selectedRecords = selectedRecords
+            self.selectedActivity = selectedActivity
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case version, browseKey, paths, selectedRecords, selectedActivity
+        }
+
+        package init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            version = try container.decodeIfPresent(Int.self, forKey: .version) ?? 1
+            browseKey = try container.decodeIfPresent(EntityKey.self, forKey: .browseKey)
+            paths = try container.decodeIfPresent([AppSection: [Route]].self, forKey: .paths) ?? [:]
+            selectedRecords =
+                try container.decodeIfPresent([AppSection: RecordSelection].self, forKey: .selectedRecords)
+                ?? [:]
+            selectedActivity = try container.decodeIfPresent(
+                ActivitySelection.self, forKey: .selectedActivity)
+        }
     }
 
     package var restoration: Restoration {
         Restoration(
+            version: Restoration.currentVersion,
             browseKey: browseKey, paths: paths, selectedRecords: selectedRecords,
             selectedActivity: selectedActivity)
     }
 
     package func restore(section storedSection: String, navigation data: Data?) {
         guard !launchLinkApplied else { return }
-        if let section = AppSection(rawValue: storedSection) {
+        #if !os(macOS)
+            // Photos moved into Records. Keep any restored saved views behind it.
+            defer {
+                if storedSection == AppSection.photos.rawValue, paths[.browse]?.last != .photos {
+                    paths[.browse, default: []].append(.photos)
+                }
+            }
+        #endif
+        if let stored = AppSection(rawValue: storedSection) {
             #if os(macOS)
                 // Mac Settings is its own window; an older build may have stored it as a section.
-                if section != .settings { self.section = section }
+                if stored != .settings { self.section = stored }
             #else
-                self.section = section
+                switch stored {
+                case .photos:
+                    self.section = .browse
+                case .search:
+                    self.section = .today
+                default:
+                    self.section = stored
+                }
             #endif
         }
-        guard let data, let saved = try? JSONDecoder().decode(Restoration.self, from: data) else { return }
+        guard let data, let saved = try? JSONDecoder().decode(Restoration.self, from: data) else {
+            return
+        }
+        if saved.version < Restoration.currentVersion {
+            // Reset obsolete transient restored paths once across the navigation consolidation;
+            // keep durable saved-view list routes and valid selection context.
+            browseKey = saved.browseKey.flatMap { key in
+                EntityCatalog.browsable.contains(where: { $0.key == key })
+                    && key.nativeActions.contains(.list)
+                    ? key : nil
+            }
+            var migratedPaths: [AppSection: [Route]] = [:]
+            let preservedSavedViews = saved.paths.values.flatMap { $0 }.filter { route in
+                if case .entityList(_, _, let savedView) = route { return savedView != nil }
+                return false
+            }
+            if !preservedSavedViews.isEmpty {
+                migratedPaths[.browse] = preservedSavedViews
+            }
+            paths = migratedPaths
+            selectedRecords = saved.selectedRecords.filter { $0.key == .browse || $0.key == .search }
+            selectedActivity = saved.selectedActivity
+            return
+        }
         browseKey = saved.browseKey
         paths = saved.paths
         selectedRecords = saved.selectedRecords
@@ -266,6 +407,9 @@ package final class Navigator {
         launchLinkApplied = true
         switch link {
         case .entity(let key, let id):
+            #if os(iOS)
+                showsSearch = false
+            #endif
             section = .browse
             #if os(macOS)
                 browseKey = key.nativeActions.contains(.list) ? key : nil
@@ -281,18 +425,28 @@ package final class Navigator {
         case .camera(let mode, let location):
             openCamera(mode: mode, location: location)
         case .photos:
-            section = .photos
-            paths[.photos] = []
+            #if os(iOS)
+                showsSearch = false
+                section = .browse
+                paths[.browse] = [.photos]
+            #else
+                section = .photos
+                paths[.photos] = []
+            #endif
         case .identify:
             openCamera(mode: .identify)
         case .today:
+            #if os(iOS)
+                showsSearch = false
+            #endif
             section = .today
             paths[.today] = []
         case .calendar(let period, let date):
             openCalendar(CalendarRequest(period: period, date: date))
+        case .explore(let query):
+            openExplore(query: query)
         case .search:
-            section = .search
-            paths[.search] = []
+            openSearch()
         case .dev:
             openDev()
         case .designSystem(let layer):
@@ -314,7 +468,9 @@ package final class Navigator {
     /// selects it directly instead.
     package func openDev() {
         #if os(iOS)
-            paths[phoneTab.rootSection, default: []].append(.dev)
+            showsSearch = false
+            let stack = iOSStackSection(fallback: .today)
+            paths[stack, default: []].append(.dev)
         #else
             section = .dev
             paths[.dev] = []
@@ -325,9 +481,10 @@ package final class Navigator {
     /// window's Dev stack (where detail collapses so the kitchen sink takes the full width).
     package func openDesignSystem(layer: String? = nil) {
         #if os(iOS)
+            showsSearch = false
             // Copy out and write back once: indexing `paths[root]` inside its own mutation is an
             // exclusivity conflict on the observed property.
-            let root = phoneTab.rootSection
+            let root = iOSStackSection(fallback: .today)
             var path = paths[root] ?? []
             if case .designSystem = path.last {
                 path[path.index(before: path.endIndex)] = .designSystem(layer: layer)
@@ -342,10 +499,14 @@ package final class Navigator {
     }
 
     /// Opens a `BackgroundActivity`'s destination: a server run deep-links into Activity's list, a
-    /// device-local activity opens its own detail, and `.photos` moves to the Photos tab. `nil` —
-    /// no specific activity, or several running at once with no single target — lands on the
-    /// Activity list itself, same as `.serverRun`/`.localActivity` with an empty path.
+    /// device-local activity opens its own detail, and `.photos` opens Photos (first in Records on
+    /// iOS, Photos section on Mac). `nil` — no specific activity, or several running at once with
+    /// no single target — lands on Work itself, same as `.serverRun`/`.localActivity` with an empty
+    /// path.
     package func openActivity(_ link: BackgroundActivity.Link?) {
+        #if os(iOS)
+            showsSearch = false
+        #endif
         switch link {
         case .serverRun(let id):
             section = .activity
@@ -369,13 +530,17 @@ package final class Navigator {
     /// member acts inside the panel.
     package func openCamera(mode: CameraMode?, location: LocationCode? = nil, count: CountWrite = .recount) {
         launchLinkApplied = true
+        #if os(iOS)
+            showsSearch = false
+            if section != .capture { sectionBeforeCapture = section }
+        #endif
         section = .capture
         paths[.capture] = []
         pendingCamera = CameraRequest(mode: mode, count: mode == .count ? count : nil, location: location)
     }
 
-    /// Opens an entity on top of the section the user is already in, so a result found from the
-    /// Search tab reads as a push there rather than a jump to Browse. Non-entity links (capture,
+    /// Opens an entity on top of the section the user is already in, so a result found from Search
+    /// lands on the active stack (or Records when coming from Plan). Non-entity links (capture,
     /// audit, today, search) still move sections.
     package func openInPlace(_ link: CubbyLink) {
         if case .entity(let key, let id) = link {
@@ -398,6 +563,18 @@ package final class Navigator {
     package func takeSearchQuery() -> String? {
         defer { pendingSearchQuery = nil }
         return pendingSearchQuery
+    }
+}
+
+/// One request to open Explore to a specific query. A fresh `token` makes reopening the same link
+/// after editing the report in the web view force a fresh load.
+package struct ExploreRequest: Hashable, Identifiable {
+    package let token = UUID()
+    package var query: [String: String]
+    package var id: UUID { token }
+
+    package init(query: [String: String] = [:]) {
+        self.query = query
     }
 }
 
@@ -452,14 +629,27 @@ package extension SidebarManifest.Destination {
         {
             return .entity(entity)
         }
-        switch route {
-        case "/": return .section(.today)
-        case "/work": return .section(.activity)
-        case "/graph": return .section(.graph)
-        case "/calendar": return .section(.calendar)
+        switch id {
+        case .today: return .section(.today)
+        case .work: return .section(.activity)
+        case .calendar: return .section(.calendar)
+        case .explore: return .section(.explore)
+        case .graph: return .section(.graph)
         default: return nil
         }
     }
 
-    var webTarget: WebHandoff.Target { .route(path: route) }
+    var webTarget: WebHandoff.Target { .route(path: route, query: query) }
+
+    /// Matches the destination's label, declared search aliases, or entity plural name.
+    func matchesSearch(_ needle: String) -> Bool {
+        let trimmed = needle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        if label.localizedCaseInsensitiveContains(trimmed) { return true }
+        if aliases.contains(where: { $0.localizedCaseInsensitiveContains(trimmed) }) { return true }
+        if let entity, EntityCatalog[entity].plural.localizedCaseInsensitiveContains(trimmed) {
+            return true
+        }
+        return false
+    }
 }

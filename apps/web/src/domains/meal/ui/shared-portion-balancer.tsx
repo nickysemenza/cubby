@@ -1,3 +1,4 @@
+import type { WPortionPlan } from "@cubby/recipebridge";
 import type { DiarySavePreparationInput } from "@cubby/schemas/diary";
 import type { MealRecipeId, MealShortcode } from "@cubby/schemas/identifiers";
 import type {
@@ -31,23 +32,19 @@ import {
   computeBudgetImpact,
   deltaFromTotals,
   computeDiaryPersonBudget,
-  suggestBalancedPortionGrams,
   type DiaryPersonBudget,
 } from "./diary-model";
 import { BudgetImpactValue, SpokenMeasure } from "./meal-contributions";
+import { amountRange, mealEstimateText } from "./meal-measurement";
 import {
-  amountRange,
-  mealEstimateText,
-  supportedNutritionPoint,
-} from "./meal-measurement";
+  planPortions,
+  portionDrafts,
+  portionLeftover,
+  portionRequest,
+  portionSupply,
+  type PortionRequest,
+} from "./portion-plan";
 import { useInvalidateMeals } from "./use-meal-mutations";
-
-function effectiveBatchGrams(prep: MealRecipePreparationOut): number | null {
-  if (prep.actualYieldGrams != null) return prep.actualYieldGrams;
-  if (prep.estimatedYieldGrams != null) return prep.estimatedYieldGrams;
-  if (prep.yieldBasis.kind !== "missing") return prep.yieldBasis.lowerGrams;
-  return null;
-}
 
 export type DiaryPreparationTarget = {
   sourceMealId: MealShortcode;
@@ -80,6 +77,11 @@ export function SharedPortionBalancer({
   );
 }
 
+const leftoverText = (value: number, unit: "g" | "serving") =>
+  unit === "g"
+    ? `${formatCount(value, 0)} g`
+    : `${formatCount(value, 2)} ${value === 1 ? "serving" : "servings"}`;
+
 function invalidPortions(
   previews: readonly { raw: string; value: number }[],
   sharedGramsText: string,
@@ -108,6 +110,130 @@ function needsPortionReview(
   );
 }
 
+/** Says which side of the batch each end of the range is on. */
+function leftoverLabel(
+  lower: number,
+  upper: number | undefined,
+  unit: "g" | "serving",
+) {
+  if (lower >= 0)
+    return `${upper == null ? "" : "At least "}${leftoverText(lower, unit)} left over`;
+  const over = `${leftoverText(-lower, unit)} over batch`;
+  if (upper == null) return over;
+  if (upper < 0) return `At least ${leftoverText(-upper, unit)} over batch`;
+  return upper === 0
+    ? `Up to ${over}`
+    : `Up to ${leftoverText(upper, unit)} left or ${over}`;
+}
+
+function LeftoverBadge({
+  request,
+  assigned,
+}: {
+  request: PortionRequest;
+  assigned: number;
+}) {
+  const leftover = portionLeftover(request, assigned);
+  if (!leftover)
+    return (
+      <Badge variant="outline" size="xs">
+        Leftovers unknown
+      </Badge>
+    );
+  const { lower, upper } = leftover;
+  return (
+    <Badge variant={lower < 0 ? "warning" : "secondary"} size="xs">
+      {leftoverLabel(lower, upper, request.unit)}
+    </Badge>
+  );
+}
+
+function PortionPlanActions({
+  request,
+  fit,
+  assigned,
+  suggested,
+  onApply,
+  onClear,
+}: {
+  request: PortionRequest;
+  fit: WPortionPlan;
+  assigned: number;
+  suggested: boolean;
+  onApply: (plan: WPortionPlan) => void;
+  onClear: () => void;
+}) {
+  const divideAll = planPortions(request, "divide_by_budget");
+  // Splits what is on the plates, or the whole batch when they are empty.
+  const even = planPortions(request, "divide_by_share", assigned);
+  const notes = new Set(
+    [fit, divideAll].flatMap((plan) =>
+      plan.status === "unsupported" ? [plan.message] : [],
+    ),
+  );
+  // Entering an amount only helps when the amount is what is missing.
+  if (even.status === "unsupported")
+    notes.add(
+      even.reason === "amount_unknown" || even.reason === "amount_ranged"
+        ? "Enter an amount to split evenly."
+        : even.message,
+    );
+  return (
+    <>
+      <Row gap="xs" wrap className="max-md:[&>button]:min-h-11">
+        <Button
+          type="button"
+          size="xs"
+          disabled={fit.status !== "planned"}
+          onClick={() => onApply(fit)}
+        >
+          <AdjustIcon className="size-3" />
+          Fit remaining budgets
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          disabled={divideAll.status !== "planned"}
+          onClick={() => onApply(divideAll)}
+        >
+          Divide all
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost"
+          disabled={even.status !== "planned"}
+          onClick={() => onApply(even)}
+        >
+          Split evenly
+        </Button>
+      </Row>
+      {suggested ? (
+        <Row align="center" gap="xs" wrap>
+          <Description size="xs">
+            Suggestions fit each person’s remaining calories.
+          </Description>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            className="max-md:min-h-11"
+            onClick={onClear}
+          >
+            Clear
+          </Button>
+        </Row>
+      ) : null}
+      {[...notes].map((note) => (
+        <Description key={note} size="xs">
+          {note}
+        </Description>
+      ))}
+    </>
+  );
+}
+
 function SharedPortionBalancerContent({
   targetMealId,
   targetSlot,
@@ -125,7 +251,7 @@ function SharedPortionBalancerContent({
     (entry) => entry.mealRecipeId === mealRecipeId,
   );
 
-  const batchGrams = preparation ? effectiveBatchGrams(preparation) : null;
+  const batchGrams = preparation?.yieldBasis.lowerGrams ?? null;
   const usesGrams = batchGrams != null;
   const defaultUnit = usesGrams ? "g" : "serving";
 
@@ -136,6 +262,8 @@ function SharedPortionBalancerContent({
   const [draftValues, setDraftValues] = useState<Record<string, string>>({});
   const [sharedGramsText, setSharedGramsText] = useState("");
   const [initialized, setInitialized] = useState(false);
+  // Until someone edits, the fields follow the suggested fit.
+  const [suggesting, setSuggesting] = useState(false);
 
   useEffect(() => {
     if (!preparation || initialized) return;
@@ -158,6 +286,12 @@ function SharedPortionBalancerContent({
     }
     setInitialValues(nextDrafts);
     setDraftValues(nextDrafts);
+    // Never offer to replace portions that were already chosen.
+    setSuggesting(
+      budgets.length > 1 &&
+        preparation.closedAt == null &&
+        Object.values(nextDrafts).every((value) => value === ""),
+    );
     setSharedGramsText(
       preparation.sharedGrams > 0 ? String(preparation.sharedGrams) : "",
     );
@@ -182,10 +316,39 @@ function SharedPortionBalancerContent({
     );
   }, [budgets, preparation, targetMealId]);
 
+  const eaterIds = useMemo(
+    () => new Set(budgets.map(({ eater }) => eater.id)),
+    [budgets],
+  );
+  const request = useMemo(
+    () =>
+      preparation
+        ? portionRequest(
+            preparation,
+            portionSupply(preparation, {
+              targetMealId,
+              eaterIds,
+              sharedGrams: Number(sharedGramsText),
+            }),
+            baseBudgets,
+          )
+        : null,
+    [preparation, targetMealId, eaterIds, sharedGramsText, baseBudgets],
+  );
+  const fit = useMemo(
+    () => (request ? planPortions(request, "fit_budgets") : null),
+    [request],
+  );
+  const suggested = suggesting && fit?.status === "planned" ? fit : null;
+  const portionValues = useMemo(
+    () => (suggested ? portionDrafts(suggested, baseBudgets) : draftValues),
+    [suggested, baseBudgets, draftValues],
+  );
+
   const previews = useMemo(() => {
     if (!preparation) return [];
     return baseBudgets.map((baseBudget) => {
-      const raw = (draftValues[baseBudget.eater.id] ?? "").trim();
+      const raw = (portionValues[baseBudget.eater.id] ?? "").trim();
       const parsed = Number(raw);
       const valid = raw !== "" && Number.isFinite(parsed) && parsed > 0;
       const calc = valid
@@ -214,38 +377,11 @@ function SharedPortionBalancerContent({
         impact,
       };
     });
-  }, [preparation, baseBudgets, draftValues, defaultUnit]);
+  }, [preparation, baseBudgets, portionValues, defaultUnit]);
 
   const currentAssignedHere = previews.reduce((acc, row) => acc + row.value, 0);
 
-  const otherMealAssignedGrams = useMemo(() => {
-    if (!preparation) return 0;
-    return preparation.portions
-      .filter(
-        (portion) =>
-          portion.targetMeal.id !== targetMealId &&
-          portion.intakeState !== "skipped",
-      )
-      .reduce((acc, portion) => acc + (portion.grams ?? 0), 0);
-  }, [preparation, targetMealId]);
   /* oxlint-enable react/preserve-manual-memoization */
-
-  const availableBatchGrams =
-    batchGrams != null
-      ? Math.max(
-          0,
-          Math.round(
-            batchGrams -
-              otherMealAssignedGrams -
-              (Number(sharedGramsText) > 0 ? Number(sharedGramsText) : 0),
-          ),
-        )
-      : null;
-
-  const remainingAfterHere =
-    availableBatchGrams != null
-      ? availableBatchGrams - Math.round(currentAssignedHere)
-      : null;
 
   const saveOptions = {
     onSuccess: () => {
@@ -263,64 +399,16 @@ function SharedPortionBalancerContent({
   );
   const isSaving = save.isPending || saveToSlot.isPending;
 
-  const exactYield =
-    preparation &&
-    (preparation.actualYieldGrams != null ||
-      (preparation.yieldBasis.kind !== "missing" &&
-        (preparation.yieldBasis.upperGrams == null ||
-          preparation.yieldBasis.lowerGrams ===
-            preparation.yieldBasis.upperGrams)));
-  const pool =
-    currentAssignedHere > 0 ? currentAssignedHere : (availableBatchGrams ?? 0);
-  const batchAvailable =
-    preparation &&
-    exactYield &&
-    availableBatchGrams != null &&
-    preparation.portions.every(
-      (portion) =>
-        portion.targetMeal.id === targetMealId || portion.grams != null,
-    );
-  const autoSplit =
-    batchAvailable &&
-    pool <= availableBatchGrams &&
-    supportedNutritionPoint(preparation.totals.nutrition.kcal) != null
-      ? suggestBalancedPortionGrams(pool, baseBudgets)
-      : null;
-  const canAutoBalance = autoSplit != null && autoSplit.size > 0;
-
-  const handleAutoBalance = () => {
-    if (!canAutoBalance) return;
-    setDraftValues((prev) => {
-      const next = { ...prev };
-      for (const [partyId, grams] of autoSplit) {
-        next[partyId] = String(grams);
-      }
-      return next;
-    });
+  const editPortions = (next: Record<string, string>) => {
+    setSuggesting(false);
+    setDraftValues(next);
   };
-
-  const evenPool =
-    currentAssignedHere > 0
-      ? currentAssignedHere
-      : batchAvailable
-        ? availableBatchGrams
-        : 0;
-
-  const handleEvenSplit = () => {
-    if (evenPool <= 0 || budgets.length === 0) return;
-    const precision = usesGrams ? 1 : 100;
-    const units = Math.round(evenPool * precision);
-    setDraftValues(
-      Object.fromEntries(
-        budgets.map(({ eater }, index) => {
-          const before = Math.round((units * index) / budgets.length);
-          const after = Math.round((units * (index + 1)) / budgets.length);
-          return [eater.id, String((after - before) / precision)];
-        }),
-      ),
-    );
+  const editPortion = (eaterId: string, text: string) =>
+    editPortions({ ...portionValues, [eaterId]: text });
+  const applyPlan = (plan: WPortionPlan) => {
+    if (plan.status === "planned")
+      editPortions(portionDrafts(plan, baseBudgets));
   };
-
   const invalidDraft = invalidPortions(previews, sharedGramsText);
   const canSave = initialized && !needsReview && !invalidDraft;
   const handleSubmit = () => {
@@ -386,12 +474,8 @@ function SharedPortionBalancerContent({
         if (!next && !isSaving) onClose();
       }}
       size="lg"
-      title={
-        preparation
-          ? `Balance portions · ${preparation.recipe.name}`
-          : "Balance shared portions"
-      }
-      description="Adjust each member’s portion and watch both daily budgets update before saving."
+      title="Balance portions"
+      description={preparation?.recipe.name}
       onCancel={onClose}
       primary={{
         label: "Save portions",
@@ -482,53 +566,22 @@ function SharedPortionBalancerContent({
                   No gram yield · using servings
                 </Badge>
               )}
-              {remainingAfterHere != null ? (
-                <Badge
-                  variant={remainingAfterHere < 0 ? "warning" : "secondary"}
-                  size="xs"
-                >
-                  {remainingAfterHere >= 0
-                    ? `${formatCount(remainingAfterHere, 0)} g left for leftovers`
-                    : `${formatCount(Math.abs(remainingAfterHere), 0)} g over batch`}
-                  {!exactYield ? " at low yield" : ""}
-                </Badge>
+              {request ? (
+                <LeftoverBadge
+                  request={request}
+                  assigned={currentAssignedHere}
+                />
               ) : null}
             </div>
-            <Row gap="xs" wrap>
-              {usesGrams && budgets.length > 1 ? (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  disabled={!canAutoBalance}
-                  onClick={handleAutoBalance}
-                >
-                  <AdjustIcon className="size-3" />
-                  Balance to kcal left
-                </Button>
-              ) : null}
-              {budgets.length > 1 ? (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  disabled={evenPool <= 0}
-                  onClick={handleEvenSplit}
-                >
-                  Split evenly
-                </Button>
-              ) : null}
-            </Row>
-            {budgets.length > 1 && evenPool <= 0 ? (
-              <Description size="xs">
-                Enter an amount to split evenly.
-              </Description>
-            ) : null}
-            {usesGrams && budgets.length > 1 && !canAutoBalance ? (
-              <Description size="xs">
-                Balancing needs supported calorie amounts, positive headroom for
-                at least one diner, and a known amount available to split.
-              </Description>
+            {request && fit && budgets.length > 1 ? (
+              <PortionPlanActions
+                request={request}
+                fit={fit}
+                assigned={currentAssignedHere}
+                suggested={suggested != null}
+                onApply={applyPlan}
+                onClear={() => editPortions({})}
+              />
             ) : null}
           </Panel>
 
@@ -566,7 +619,11 @@ function SharedPortionBalancerContent({
                       )}
                     </Row>
 
-                    <Row align="center" gap="xs">
+                    <Row
+                      align="center"
+                      gap="xs"
+                      className="max-md:[&>button]:min-h-11 max-md:[&>button]:min-w-11"
+                    >
                       <Button
                         type="button"
                         variant="outline"
@@ -574,10 +631,10 @@ function SharedPortionBalancerContent({
                         aria-label={`Decrease ${row.eater.name} portion`}
                         onClick={() => {
                           const next = Math.max(0, row.value - stepAmount);
-                          setDraftValues((prev) => ({
-                            ...prev,
-                            [row.eater.id]: next === 0 ? "" : String(next),
-                          }));
+                          editPortion(
+                            row.eater.id,
+                            next === 0 ? "" : String(next),
+                          );
                         }}
                       >
                         −{stepAmount}
@@ -592,10 +649,7 @@ function SharedPortionBalancerContent({
                         placeholder="0"
                         value={draftNumber(row.raw)}
                         onValueChange={(next) =>
-                          setDraftValues((prev) => ({
-                            ...prev,
-                            [row.eater.id]: numberDraft(next),
-                          }))
+                          editPortion(row.eater.id, numberDraft(next))
                         }
                       />
                       <Button
@@ -606,10 +660,7 @@ function SharedPortionBalancerContent({
                         onClick={() => {
                           const next =
                             Math.round((row.value + stepAmount) * 100) / 100;
-                          setDraftValues((prev) => ({
-                            ...prev,
-                            [row.eater.id]: String(next),
-                          }));
+                          editPortion(row.eater.id, String(next));
                         }}
                       >
                         +{stepAmount}

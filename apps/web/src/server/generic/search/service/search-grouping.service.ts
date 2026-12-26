@@ -31,8 +31,6 @@ import {
   resolveSearchCoverUrl,
   searchDocumentKindsSql,
   searchEntitySql,
-  searchMatchFieldSql,
-  searchMatchKindSql,
   searchRequestedRows,
   unindexedSearchDocumentsSql,
 } from "~/server/generic/search/repo/search-document";
@@ -40,14 +38,18 @@ import {
   buildPrefixTsQuery,
   buildLexicalTsQuerySql,
   cleanSnippet,
-  dualSearchVector,
   fuzzyEntityKindSql,
+  matchClassificationSql,
   matchSnippetSql,
-  photoCaptionOnlySql,
+  nameTierSql,
   snippetTextSql,
   exactCodeMatch,
   indexedSearchArrayMatch,
   searchTerms,
+  searchTermsSql,
+  textTierSql,
+  titlePrefixMatch,
+  titleTierSql,
   typoMatch,
 } from "~/server/generic/search/repo/search-lexical";
 import {
@@ -59,7 +61,6 @@ import {
 } from "~/server/generic/search/service/search.service";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { liveAliasSql } from "~/server/lib/live-row";
-import { textArrayMatchSql } from "~/server/lib/name-alias-match";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 import {
@@ -171,14 +172,6 @@ const groupedLexicalBatchSchema = z.object({
   unindexedCount: z.number().int().nonnegative(),
 });
 
-const textArray = (values: string[]) =>
-  values.length === 0
-    ? sql`ARRAY[]::text[]`
-    : sql`ARRAY[${sql.join(
-        values.map((value) => sql`${value}`),
-        sql`, `,
-      )}]::text[]`;
-
 /**
  * Single-query grouped lexical retrieval: collapses duplicate product anchors
  * inside SQL, gates GiST trigram fuzzy matching behind direct hit counts, and
@@ -211,7 +204,7 @@ async function findGroupedLexicalCandidates(
   const candidateLimit = groupingEnabled
     ? Math.min(Math.max(input.limit * 4, 32), MAX_GROUP_CANDIDATES)
     : input.limit;
-  const matchTerms = textArray(searchTerms(input.query));
+  const matchTerms = searchTermsSql(input.query);
   const anchorRole = "anchor";
   const activityRole = "activity";
   const productEntitySql = searchEntitySql("product");
@@ -223,9 +216,6 @@ async function findGroupedLexicalCandidates(
   );
   const ftsLimit = Math.min(Math.max(candidateLimit * 20, 800), 2000);
   const fuzzyLimit = Math.min(Math.max(input.limit * 2, 24), 60);
-  const titlePrefixMatch = /[%_\\]/u.test(normalized)
-    ? sql`(lower(sd.title) = ${normalized} OR lower(sd.title) LIKE ${`${normalized}%`})`
-    : sql`lower(sd.title) LIKE ${`${normalized}%`}`;
 
   const batch = await withTrace(
     TraceNames.service("search", "groupedLexical"),
@@ -247,18 +237,15 @@ async function findGroupedLexicalCandidates(
         AND ${exactCodeMatch(normalized)}
       UNION ALL
       SELECT sd.id, sd."entityId", sd."entityKind", sd."groupProductId", sd."groupRole", sd."updatedAt",
-        CASE WHEN lower(sd.title) = ${normalized} THEN 1::double precision ELSE 3::double precision END AS tier,
+        (${titleTierSql(normalized)})::double precision AS tier,
         ts_rank_cd(sd."searchVector", q.query)::double precision AS text_rank
       FROM "SearchDocument" sd CROSS JOIN q
       WHERE ${liveAliasSql("sd")}
         AND ${searchDocumentKindsSql("sd", entityKinds)}
-        AND ${titlePrefixMatch}
+        AND ${titlePrefixMatch(normalized)}
       UNION ALL
       SELECT sd.id, sd."entityId", sd."entityKind", sd."groupProductId", sd."groupRole", sd."updatedAt",
-        CASE
-          WHEN ${textArrayMatchSql({ values: sql`sd.aliases || sd.keywords`, query: normalized, match: "exact" })} THEN 2::double precision
-          ELSE 3::double precision
-        END AS tier,
+        (${nameTierSql(normalized)})::double precision AS tier,
         ts_rank_cd(sd."searchVector", q.query)::double precision AS text_rank
       FROM "SearchDocument" sd CROSS JOIN q
       WHERE ${liveAliasSql("sd")}
@@ -267,9 +254,7 @@ async function findGroupedLexicalCandidates(
     ),
     fts_hits AS MATERIALIZED (
       SELECT sd.id, sd."entityId", sd."entityKind", sd."groupProductId", sd."groupRole", sd."updatedAt",
-        (4::double precision
-          + CASE WHEN ${photoCaptionOnlySql} THEN 0.2 ELSE 0 END
-          + CASE WHEN sd."searchVector" @@ q.prefix THEN 0 ELSE 0.1 END) AS tier,
+        ${textTierSql}::double precision AS tier,
         ts_rank_cd(sd."searchVector", q.query)::double precision AS text_rank
       FROM "SearchDocument" sd CROSS JOIN q
       WHERE ${liveAliasSql("sd")}
@@ -403,39 +388,7 @@ async function findGroupedLexicalCandidates(
         prod_sd.facts AS "prodFacts",
         prod_sd."fieldFacts" AS "prodFieldFacts",
         prod_sd."placementSummary" AS "prodPlacementSummary",
-        CASE
-          WHEN r.tier <= 2 THEN ${searchMatchKindSql("exact")}
-          WHEN r.tier = 3 THEN ${searchMatchKindSql("prefix")}
-          WHEN r.tier < 5 THEN ${searchMatchKindSql("text")}
-          ELSE ${searchMatchKindSql("fuzzy")}
-        END AS "matchKind",
-        CASE
-          WHEN r.tier = 0 THEN ${searchMatchFieldSql("shortcode")}
-          WHEN lower(sd.title) = ${normalized} OR lower(sd.title) LIKE ${`${normalized}%`} THEN ${searchMatchFieldSql("title")}
-          WHEN ${textArrayMatchSql({ values: sql`sd.aliases`, query: normalized, match: "exact-or-prefix" })} THEN ${searchMatchFieldSql("alias")}
-          WHEN ${textArrayMatchSql({ values: sql`sd.keywords`, query: normalized, match: "exact-or-prefix" })} THEN ${searchMatchFieldSql("keyword")}
-          WHEN ${dualSearchVector(sql`sd.title`)} @@ q.query THEN ${searchMatchFieldSql("title")}
-          WHEN ${dualSearchVector(sql`array_to_string(sd.aliases, ' ')`)} @@ q.query THEN ${searchMatchFieldSql("alias")}
-          WHEN ${dualSearchVector(sql`array_to_string(sd.keywords, ' ')`)} @@ q.query THEN ${searchMatchFieldSql("keyword")}
-          WHEN ${photoCaptionOnlySql} THEN ${searchMatchFieldSql("imageCaption")}
-          WHEN sd."searchVector" @@ q.query THEN ${searchMatchFieldSql("body")}
-          ELSE ${searchMatchFieldSql("title")}
-        END AS "matchField",
-        CASE
-          WHEN r.tier = 0 THEN 'Exact shortcode match'
-          WHEN r.tier = 1 THEN 'Exact title match'
-          WHEN ${textArrayMatchSql({ values: sql`sd.aliases`, query: normalized, match: "exact" })} THEN 'Exact alias match'
-          WHEN ${textArrayMatchSql({ values: sql`sd.keywords`, query: normalized, match: "exact" })} THEN 'Exact identifier match'
-          WHEN lower(sd.title) LIKE ${`${normalized}%`} THEN 'Title prefix match'
-          WHEN ${textArrayMatchSql({ values: sql`sd.aliases`, query: normalized, match: "prefix" })} THEN 'Alias prefix match'
-          WHEN ${textArrayMatchSql({ values: sql`sd.keywords`, query: normalized, match: "prefix" })} THEN 'Identifier prefix match'
-          WHEN ${dualSearchVector(sql`sd.title`)} @@ q.query THEN 'Title text match'
-          WHEN ${dualSearchVector(sql`array_to_string(sd.aliases, ' ')`)} @@ q.query THEN 'Alias text match'
-          WHEN ${dualSearchVector(sql`array_to_string(sd.keywords, ' ')`)} @@ q.query THEN 'Identifier text match'
-          WHEN ${photoCaptionOnlySql} THEN 'Photo caption match'
-          WHEN sd."searchVector" @@ q.query THEN 'Body text match'
-          ELSE 'Title typo match'
-        END AS "matchReason",
+        ${matchClassificationSql(normalized)},
         r.tier, r.kind_priority, r.text_rank, r.sim_rank, r."updatedAt", e."shortcode"
       FROM ranked r
       JOIN "SearchDocument" sd ON sd.id = r.id

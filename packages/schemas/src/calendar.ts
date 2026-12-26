@@ -411,7 +411,7 @@ export const calendarProjectItem = z.object({
  * `loadCalendarPlantings`/`mapPlantingItems` in repo/calendar-plantings.ts.
  */
 const calendarPlantingMilestone = z
-  .enum(["sowed", "transplanted", "finished"])
+  .enum(["sowed", "planned_transplant", "transplanted", "finished"])
   .meta({ id: "CalendarPlantingMilestone" });
 export type CalendarPlantingMilestone = z.infer<
   typeof calendarPlantingMilestone
@@ -421,6 +421,7 @@ export type CalendarPlantingMilestone = z.infer<
  * event summary, so the two never name a milestone differently. */
 export const CALENDAR_PLANTING_MILESTONE_LABELS = {
   sowed: "Sowed",
+  planned_transplant: "Planned transplant",
   transplanted: "Transplanted",
   finished: "Finished",
 } satisfies Record<CalendarPlantingMilestone, string>;
@@ -1115,6 +1116,7 @@ const calendarTimelinePlanting = z.object({
   plannedWindow: z.string().nullable(),
   /** Sowed to finished, as on the Planting. */
   season: storedDateRangeSchema.nullable(),
+  plannedTransplantOn: plainDate.nullable(),
   transplantedOn: plainDate.nullable(),
 });
 

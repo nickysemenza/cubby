@@ -521,7 +521,11 @@ describe("answerNeedsYouQuestion and bank triage sign guards", () => {
 
   it("skips one refused card in a cluster answer without undoing its siblings, and refuses when nothing applies", async () => {
     const q = getDb(ctx.db);
-    const seeded = [];
+    const seeded: {
+      tag: string;
+      obs: Awaited<ReturnType<typeof seedAccountAndObs>>["obs"];
+      questionId: string;
+    }[] = [];
     for (const [tag, providerAmount] of [
       ["bad", 55],
       ["ok1", -20],
@@ -551,16 +555,45 @@ describe("answerNeedsYouQuestion and bank triage sign guards", () => {
             payload: { kind: "fee" },
           },
         ],
+        // Proposed for another answer, so the saved rule must ignore it.
+        metadata: {
+          aiSuggestion: {
+            actionId: "kind:account_transfer",
+            confidence: 0.9,
+            rationale: "Synthetic pick.",
+            proposedRule: {
+              label: "Synthetic transfer rule",
+              match: {
+                domain: "finance",
+                direction: "either",
+                field: "descriptor",
+                patternKind: "contains",
+                pattern: "syn",
+              },
+              outcome: { domain: "finance", kind: "account_transfer" },
+            },
+          },
+        },
       });
       seeded.push({ tag, obs, questionId: question!.id });
     }
 
+    const member = await createRepoEntity(ctx, "ledgerParty", {
+      name: "Synthetic Cluster Member",
+      kind: "member",
+    });
     const answer = () =>
-      answerNeedsYouCluster(ctx.db, ctx.actor, {
-        clusterKey: "triage:syn-cluster",
-        actionId: "kind:fee",
-        saveAsStandingRule: true,
-      });
+      answerNeedsYouCluster(
+        ctx.db,
+        ctx.actor,
+        { memberPartyId: member.entityId },
+        {
+          clusterKey: "triage:syn-cluster",
+          actionId: "kind:fee",
+          questionIds: seeded.map(({ questionId }) => questionId),
+          saveAsStandingRule: true,
+        },
+      );
     const rules = () =>
       q
         .select({ match: standingRule.match, hitCount: standingRule.hitCount })

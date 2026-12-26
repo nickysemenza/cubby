@@ -232,17 +232,15 @@ export const EMPTY_INTAKE: MeasureEstimate = {
   coverage: { covered: 0, total: 0 },
 };
 
-/** Automatic decisions require a supported point. A span may mix portion and source variation. */
-export function supportedNutritionPoint(
+/** Automatic decisions read bounds only when every contributor is known; a proxy bounds nothing. */
+export const supportedNutritionBounds = (
   estimate: MeasureEstimate,
-): number | null {
-  return estimate.status === "complete" &&
-    !hasMissingAlternatives(estimate) &&
-    !estimate.coverage.supplementFdcIds?.length &&
-    (estimate.upper == null || estimate.upper === estimate.lower)
-    ? estimate.lower
+): { lower: number; upper: number | null } | null =>
+  estimate.status === "complete" &&
+  !hasMissingAlternatives(estimate) &&
+  !estimate.coverage.supplementFdcIds?.length
+    ? { lower: estimate.lower, upper: estimate.upper }
     : null;
-}
 
 // ── Figures with their qualifiers stated once ────────────────────────────────
 

@@ -16,7 +16,7 @@ import {
 } from "react";
 
 import { itemSpanLabel } from "~/domains/calendar/calendar-span";
-import { DuplicateMealButton } from "~/domains/meal/ui/copy-meals";
+import { RepeatMealButton } from "~/domains/meal/ui/copy-meals";
 import { useCachedHouseholdMembers } from "~/entity/components/member-full-name";
 import { entities } from "~/entity/entities";
 import type { EntityWorkbenchInspector as EntityWorkbenchInspectorComponent } from "~/entity/entity-detail/entity-workbench-inspector";
@@ -211,7 +211,7 @@ export function CalendarRecordInspector({
         overviewSupplement={
           record.kind === "meal" ? (
             <div className="flex items-center justify-end border-b border-border/60 px-4 py-1.5">
-              <DuplicateMealButton mealId={record.id} />
+              <RepeatMealButton mealId={record.id} />
             </div>
           ) : undefined
         }

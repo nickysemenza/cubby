@@ -30,21 +30,6 @@ export const hasFutureUnblock = (
   nowMs: number,
 ) => gates.some((gate) => futureMs(gate, nowMs) !== null);
 
-/** The soonest unblock among blocked gates, as epoch ms; null when none is ahead. */
-export function earliestUnblockMs(
-  gates: readonly ProviderGateState[],
-  nowMs: number,
-): number | null {
-  let earliest: number | null = null;
-  for (const gate of gates) {
-    if (!isBlockedGate(gate)) continue;
-    const until = futureMs(gate, nowMs);
-    if (until !== null && (earliest === null || until < earliest))
-      earliest = until;
-  }
-  return earliest;
-}
-
 /** `+4 min 12 s` while the gate is closed ahead of now; null otherwise. */
 export function gateCountdown(
   gate: ProviderGateState,

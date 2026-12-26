@@ -5,10 +5,19 @@ import {
   type WayfindingDomain,
 } from "@cubby/schemas/entity-definitions/definition-constants";
 import { entityRoster } from "@cubby/schemas/entity-roster";
+import type { OrderScope } from "@cubby/schemas/values/filter";
 import { useState } from "react";
 
-import { AuditLogList } from "~/entity/audit-log/audit-log-list";
+import {
+  useHouseholdPulse,
+  useMarkActivitySeen,
+} from "~/domains/home/ui/household-pulse";
+import {
+  AuditLogList,
+  type AuditLogSession,
+} from "~/entity/audit-log/audit-log-list";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { OrderScopePicker } from "~/entity/components/order-scope-picker";
 import { Page } from "~/entity/page/page";
 import { FindSuggestionsDialog } from "~/entity/suggestions/find-suggestions-dialog";
 import {
@@ -41,7 +50,7 @@ const DOMAIN_OPTIONS = WAYFINDING_DOMAINS.filter(
 }));
 
 const WHO_OPTIONS = [
-  { value: "all", label: "Everyone" },
+  { value: "all", label: "All writers" },
   { value: "cubby", label: "Cubby" },
 ];
 
@@ -49,9 +58,12 @@ const WHO_OPTIONS = [
 export function HandledPage({
   search,
   onSearch,
+  session,
 }: {
   search: HandledSearch;
   onSearch: (patch: Partial<HandledSearch>, replace?: boolean) => void;
+  /** Auth state override for browser tests. */
+  session?: AuditLogSession;
 }) {
   const [finding, setFinding] = useState(false);
   const runningSweep = useRunningSweep(!search.sweep);
@@ -60,7 +72,20 @@ export function HandledPage({
     search.status === "automatic" || search.status === "applied_automatically";
   const record = parseRecordParam(search.record);
   const recordCode = record?.code;
+  const orders: OrderScope = search.orders ?? "mine";
+  const scopedOrders = recordCode ? undefined : orders;
   const domainKinds = search.domain ? kindsOn(search.domain) : undefined;
+  const pulse = useHouseholdPulse();
+  const fresh =
+    pulse.data?.data?.handledDigest.items.reduce(
+      (sum, item) => sum + item.sinceLastSeenCount,
+      0,
+    ) ?? 0;
+  const markCaughtUp = useMarkActivitySeen({
+    onSuccess: () => {
+      if (search.since) onSearch({ since: undefined }, true);
+    },
+  });
   return (
     <Page
       variant="list"
@@ -68,11 +93,22 @@ export function HandledPage({
       layout="full"
       bodyGutter="standard"
       actions={
-        // Opens the "Find suggestions" dialog, whose own button starts the
-        // Sweep. No ellipsis: in Cubby a trailing "…" marks work in progress.
-        <Button variant="outline" onClick={() => setFinding(true)}>
-          Find suggestions
-        </Button>
+        <>
+          {fresh > 0 || search.since ? (
+            <Button
+              variant="outline"
+              disabled={markCaughtUp.isPending}
+              onClick={() => markCaughtUp.mutate()}
+            >
+              {markCaughtUp.isPending ? "Marking…" : "Mark caught up"}
+            </Button>
+          ) : null}
+          {/* Opens the "Find suggestions" dialog, whose own button starts the
+              Sweep. No ellipsis: in Cubby a trailing "…" marks work in progress. */}
+          <Button variant="outline" onClick={() => setFinding(true)}>
+            Find suggestions
+          </Button>
+        </>
       }
     >
       <FindSuggestionsDialog
@@ -96,6 +132,14 @@ export function HandledPage({
           />
         ) : null}
         <Row gap="sm" align="center" wrap>
+          {recordCode ? null : (
+            <OrderScopePicker
+              value={orders}
+              onValueChange={(next) =>
+                onSearch({ orders: next === "mine" ? undefined : next }, true)
+              }
+            />
+          )}
           <Picker
             mode="segmented"
             label="Changed by"
@@ -156,8 +200,11 @@ export function HandledPage({
           <AuditLogList
             cubbyChanges
             channel="system"
+            orders={scopedOrders}
+            createdAtFrom={search.since}
             showEntityLink
             entityId={recordCode}
+            session={session}
           />
         ) : (
           <AuditLogList
@@ -166,6 +213,9 @@ export function HandledPage({
             entityKind={search.entityKind}
             entityKinds={search.entityKind ? undefined : domainKinds}
             entityId={recordCode}
+            orders={scopedOrders}
+            createdAtFrom={search.since}
+            session={session}
           />
         )}
       </Stack>

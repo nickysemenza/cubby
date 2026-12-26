@@ -13,6 +13,7 @@ import { serverActionState } from "~/entity/actions/server-action-state";
 import { entityMutationOptionsFactory } from "~/entity/entity-contracts";
 import { useUpdateMutation } from "~/entity/hooks/use-update-mutation";
 import { defineEntityWebPlugin } from "~/entity/plugin-types";
+import { householdLocalDate } from "~/lib/household-date";
 
 const taskList = listSlotsFrom(() =>
   import("./list-slots").then((m) => m.taskListSlots),
@@ -31,7 +32,10 @@ function useCompleteTaskAction(): EntityActionHandles {
     serverActionState(row, "complete")?.enabled === true;
   const complete = async (row: EntityActionRow) => {
     if (!open(row)) return false;
-    await update.mutateAsync({ id: row.id, data: { status: "done" } });
+    await update.mutateAsync({
+      id: row.id,
+      data: { status: "done", completedOn: householdLocalDate() },
+    });
     return true;
   };
   return {
