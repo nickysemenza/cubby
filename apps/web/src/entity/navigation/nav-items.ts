@@ -2,8 +2,9 @@ import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import type { WayfindingDomain } from "@cubby/schemas/entity-summary";
 import {
   type CatalogueDestination,
+  NAV_CONTEXT,
   NAV_ROOTS,
-  NAV_SHORTCUTS,
+  NAV_VISIBLE,
   type NavRootId,
   navDestination,
   SIDEBAR_SECTIONS,
@@ -11,7 +12,12 @@ import {
 import { type LinkProps, useLocation } from "@tanstack/react-router";
 
 import { entityIdentity } from "~/entity/entity-identity";
-import { HUBS } from "~/entity/navigation/hubs";
+import {
+  HUBS,
+  type Hub,
+  hubTabForPath,
+  pageForSearch,
+} from "~/entity/navigation/hubs";
 import { navIcons } from "~/entity/navigation/nav-icons";
 import type { Icon } from "~/ui/icon";
 import { DocsIcon } from "~/ui/icons/docs.gen";
@@ -83,9 +89,6 @@ export const navRoots: (NavItem & { root: NavRootId })[] = NAV_ROOTS.map(
     root: id,
   }),
 );
-/** The direct links under the roots on desktop. */
-export const navShortcuts: NavItem[] = NAV_SHORTCUTS.map(itemFor);
-
 /** The Records chooser: every record list by topic. */
 export const recordTopics: RecordTopic[] = SIDEBAR_SECTIONS.map((section) => {
   const rows = section.destinations
@@ -158,6 +161,37 @@ export const completeNavLeaves: NavItem[] = [
   ),
 ];
 
+export type NavSection = {
+  root: NavItem & { root: NavRootId };
+  /** Always listed, so they never move. */
+  visible: readonly NavItem[];
+  /** Listed after them while the section holds the current page. */
+  more: readonly NavItem[];
+};
+
+/**
+ * The desktop sidebar: each root over its links. A root's own web-only pages
+ * (Work's Changes and Standing rules) come from its hub, not the manifest.
+ */
+export const navSections: NavSection[] = navRoots.map((root) => {
+  const own = new Set(
+    HUBS.find((hub) => hub.id === root.root)
+      ?.tabs.map((tab) => tab.to)
+      .filter((to) => !cataloguePaths.has(to)),
+  );
+  const visible = NAV_VISIBLE[root.root];
+  return {
+    root,
+    visible: visible.map(itemFor),
+    more: [
+      ...completeNavLeaves.filter((leaf) => own.has(leaf.to)),
+      ...NAV_CONTEXT[root.root]
+        .filter((id) => !visible.includes(id))
+        .map(itemFor),
+    ],
+  };
+});
+
 /** The page a path belongs to: a planting record's is Plantings. */
 export const navLeafForPath = (pathname: string): NavItem | undefined =>
   longestPrefix(completeNavLeaves, pathname);
@@ -165,22 +199,60 @@ export const navLeafForPath = (pathname: string): NavItem | undefined =>
 export const navRootForPath = (pathname: string): NavRootId | undefined =>
   navLeafForPath(pathname)?.root;
 
-/**
- * The one current row on the desktop rail: the shortcut that owns the path,
- * otherwise its root.
- */
-export function currentRailItem(pathname: string): NavItem | undefined {
-  const shortcut = longestPrefix(navShortcuts, pathname);
-  if (shortcut) return shortcut;
-  if (segmentMatches(pathname, "/settings")) return settingsNavItem;
+const sectionForPath = (pathname: string): NavSection | undefined => {
   const root = navRootForPath(pathname);
-  return navRoots.find((item) => item.root === root);
+  return navSections.find((section) => section.root.root === root);
+};
+
+/**
+ * The one current sidebar row: the link that owns the page, otherwise its
+ * root. Only the page's own section counts, so it always matches the phone tab.
+ */
+export function currentSidebarItem(
+  pathname: string,
+  search: Readonly<Record<string, unknown>> = {},
+): NavItem | undefined {
+  if (segmentMatches(pathname, "/settings")) return settingsNavItem;
+  const section = sectionForPath(pathname);
+  if (!section) return undefined;
+  const links = [...section.visible, ...section.more];
+  const owner = longestPrefix(links, pathname);
+  if (!owner) return section.root;
+  return pageForSearch(
+    links.filter((link) => link.to === owner.to),
+    search,
+  );
 }
 
-/** Reactive {@link currentRailItem} for the current pathname. */
-export function useCurrentRailItem(): NavItem | undefined {
+/** Reactive {@link currentSidebarItem} for the current location. */
+export function useCurrentSidebarItem(): NavItem | undefined {
   return useLocation({
-    select: (location) => currentRailItem(location.pathname),
+    select: ({ pathname, search }) => currentSidebarItem(pathname, search),
+  });
+}
+
+/**
+ * Whether the page's hub shows its tab row. `unlabelled` hubs show it only
+ * where the sidebar is not spelled out (phones, narrow and collapsed desktop):
+ * the full sidebar already lists every one of their tabs.
+ */
+export type HubRowVisibility = "always" | "unlabelled" | "never";
+
+function listsEveryTab({ root, visible, more }: NavSection, hub: Hub) {
+  const paths = new Set([root, ...visible, ...more].map((item) => item.to));
+  return hub.tabs.every((tab) => paths.has(tab.to));
+}
+
+export function hubRowVisibility(pathname: string): HubRowVisibility {
+  const hub = hubTabForPath(pathname)?.hub;
+  if (!hub) return "never";
+  const section = sectionForPath(pathname);
+  return section && listsEveryTab(section, hub) ? "unlabelled" : "always";
+}
+
+export function useHubRowVisibility(): HubRowVisibility {
+  return useLocation({
+    select: (location) => hubRowVisibility(location.pathname),
   });
 }
 

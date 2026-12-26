@@ -41,8 +41,9 @@ import {
   OTP_DENY_PATTERNS,
 } from "@cubby/schemas/message-intake";
 import {
+  NAV_CONTEXT,
   NAV_ROOTS,
-  NAV_SHORTCUTS,
+  NAV_VISIBLE,
   SIDEBAR_SECTIONS,
   type NavDestination,
   navDestination,
@@ -208,10 +209,23 @@ ${section.destinations.map((destination) => `            ${swiftDestination(dest
   )
   .join("\n")}
     ]
-    /// The direct links under the roots on desktop, in order.
-    public static let shortcuts: [Destination] = [
-${NAV_SHORTCUTS.map((id) => `        destination(.${swiftCaseName(id)}),`).join("\n")}
-    ]
+    /// Links that stay visible when another section is active.
+    public static func visible(in root: Root) -> [Destination] {
+        Array(context(in: root).prefix(visibleCount(in: root)))
+    }
+
+    private static func visibleCount(in root: Root) -> Int {
+        switch root {
+${NAV_ROOTS.map(({ id }) => `        case .${id}: ${NAV_VISIBLE[id].length}`).join("\n")}
+        }
+    }
+
+    /// Desktop links beneath the active root, in display order.
+    public static func context(in root: Root) -> [Destination] {
+        switch root {
+${NAV_ROOTS.map(({ id }) => `        case .${id}: [${NAV_CONTEXT[id].map((item) => `destination(.${swiftCaseName(item)})`).join(", ")}]`).join("\n")}
+        }
+    }
 
     /// A root's destinations in catalogue order.
     public static func destinations(in root: Root) -> [Destination] {

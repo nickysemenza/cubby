@@ -25,6 +25,15 @@
    Exclude light panes nested inside a dark root so `dark:` utilities don't leak. */
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *):not(:where([data-theme="dark"] [data-theme="light"], [data-theme="dark"] [data-theme="light"] *)));
 
+/* Desktop with the full sidebar: wide enough, and not collapsed to icons. */
+@custom-variant sidebar-labelled {
+  @media (width >= 64rem) {
+    [data-sidebar-labelled] & {
+      @slot;
+    }
+  }
+}
+
 /* Owned headless state variants for @base-ui/react primitives (replaces shadcn/tailwind.css). */
 @custom-variant data-open {
   &:where([data-state="open"]),
@@ -430,7 +439,7 @@
   --ledger-label-height: var(--input-height);
   --section-heading-pad: 0.375rem;
   --section-body-gap: 0.5rem;
-  --app-sidebar-expanded-width: 10.5rem;
+  --app-sidebar-expanded-width: 12.5rem;
   --app-sidebar-collapsed-width: 3rem;
   --app-sidebar-header-height: 2.5rem;
   --side-panel-width: 28rem;

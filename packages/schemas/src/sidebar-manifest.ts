@@ -63,7 +63,7 @@ export type SidebarSection = {
 
 /**
  * Every stable destination by topic, shared by web and generated Swift. Roots,
- * shortcuts, search and the Records chooser all select from this catalogue.
+ * contextual links, search and the Records chooser all select from this catalogue.
  */
 export const SIDEBAR_SECTIONS = [
   {
@@ -351,7 +351,6 @@ export const SIDEBAR_SECTIONS = [
         icon: "maintenance",
         root: "plan",
         aliases: ["Upkeep"],
-        webOnly: true,
       },
     ],
   },
@@ -590,17 +589,6 @@ export const NAV_ROOTS = [
   readonly opens: NavDestinationId;
 }[];
 
-/** The seven direct links under the roots on desktop, in order. */
-export const NAV_SHORTCUTS = [
-  "inventory",
-  "transactions",
-  "sources",
-  "cookbooks",
-  "tasks",
-  "accounts",
-  "recipes",
-] as const satisfies readonly NavDestinationId[];
-
 const destinations = SIDEBAR_SECTIONS.flatMap(
   (section): readonly CatalogueDestination[] => section.destinations,
 );
@@ -616,3 +604,42 @@ export const navDestinationsIn = (
   root: NavRootId,
 ): readonly CatalogueDestination[] =>
   destinations.filter((destination) => destination.root === root);
+
+type DesktopLinks = Readonly<Record<NavRootId, readonly NavDestinationId[]>>;
+
+/** These links stay visible while the user works in another section. */
+export const NAV_VISIBLE: DesktopLinks = {
+  today: [],
+  work: ["sources", "transaction-imports"],
+  plan: ["calendar", "tasks", "projects", "meals", "garden"],
+  records: [
+    "inventory",
+    "products",
+    "transactions",
+    "accounts",
+    "recipes",
+    "cookbooks",
+    "images",
+  ],
+  explore: ["spending", "cash-flow"],
+};
+
+/** The active section adds its related pages. Records opens the full chooser. */
+export const NAV_CONTEXT: DesktopLinks = {
+  ...NAV_VISIBLE,
+  work: [...NAV_VISIBLE.work, "suggested-categories", "finance-triage"],
+  plan: [
+    ...NAV_VISIBLE.plan,
+    "maintenance",
+    "what-can-i-make",
+    "shopping-list",
+    "outings",
+  ],
+  explore: [
+    ...NAV_VISIBLE.explore,
+    "contributions",
+    "points",
+    "shipment-insights",
+    "rankings",
+  ],
+};

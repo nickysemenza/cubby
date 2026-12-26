@@ -145,8 +145,8 @@ struct CommandPalette: View {
         items.first { $0.id == selected } ?? items.first
     }
 
-    /// Five shared roots, the seven desktop shortcuts, native device tools, then the rest of the
-    /// shared manifest catalogue (with alias search) and Design System.
+    /// The five shared roots, the links the sidebar nests under them, native device tools,
+    /// then the rest of the shared manifest catalogue (with alias search) and Design System.
     private var goItems: [Item] {
         var seenDestinations = Set<SidebarDestination>()
         var seenWebIDs = Set<SidebarManifest.DestinationID>()
@@ -173,14 +173,25 @@ struct CommandPalette: View {
                 destination: .section(root.section))
         }
 
-        for shortcut in SidebarManifest.shortcuts {
-            if let native = shortcut.nativeDestination {
-                let symbol = shortcut.entity.map { EntityCatalog[$0].icon } ?? shortcut.icon ?? .link
+        func append(_ destination: SidebarManifest.Destination) {
+            if destination.id == .health {
+                guard !all.contains(where: { $0.id == "go:health" }) else { return }
+                all.append(
+                    .health(
+                        label: destination.label, aliases: destination.aliases,
+                        symbol: destination.icon ?? .activity))
+            } else if let native = destination.nativeDestination {
+                let symbol = destination.entity.map { EntityCatalog[$0].icon } ?? destination.icon ?? .link
                 appendNative(
-                    label: shortcut.label, aliases: shortcut.aliases, symbol: symbol, destination: native)
-            } else if seenWebIDs.insert(shortcut.id).inserted {
-                all.append(.web(shortcut))
+                    label: destination.label, aliases: destination.aliases, symbol: symbol,
+                    destination: native)
+            } else if seenWebIDs.insert(destination.id).inserted {
+                all.append(.web(destination))
             }
+        }
+
+        for root in SidebarManifest.Root.allCases {
+            for link in model.navigator.sidebarLinks(in: root) { append(link) }
         }
 
         for section in [AppSection.capture, .photos, .search] {
@@ -190,22 +201,7 @@ struct CommandPalette: View {
         }
 
         for section in SidebarManifest.sections {
-            for destination in section.destinations {
-                if destination.id == .health {
-                    all.append(
-                        .health(
-                            label: destination.label, aliases: destination.aliases,
-                            symbol: destination.icon ?? .activity))
-                } else if let native = destination.nativeDestination {
-                    let symbol =
-                        destination.entity.map { EntityCatalog[$0].icon } ?? destination.icon ?? .link
-                    appendNative(
-                        label: destination.label, aliases: destination.aliases, symbol: symbol,
-                        destination: native)
-                } else if seenWebIDs.insert(destination.id).inserted {
-                    all.append(.web(destination))
-                }
-            }
+            for destination in section.destinations { append(destination) }
         }
 
         all.append(.designSystem)

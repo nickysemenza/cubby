@@ -80,9 +80,12 @@ struct ActivityView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("activity.standingRules")
-                    ForEach(Self.manifestDestinations) { destination in
-                        manifestDestinationRow(destination)
-                    }
+                    // On Mac the sidebar nests these under Work.
+                    #if os(iOS)
+                        ForEach(Self.manifestDestinations) { destination in
+                            manifestDestinationRow(destination)
+                        }
+                    #endif
                 }
             }
             // Rows are sheets on the Sunroom canvas, as on Today and record detail.
@@ -257,29 +260,31 @@ struct ActivityView: View {
     }
 
     /// Every Work destination declared in `SidebarManifest` except Work itself (Sources,
-    /// Transaction imports, Suggested categories, Finance triage, etc.), rendered unconditionally
-    /// even when the review queue is empty.
+    /// Transaction imports, Suggested categories, Finance triage, etc.), rendered on iPhone and
+    /// iPad even when the review queue is empty.
     static var manifestDestinations: [SidebarManifest.Destination] {
         SidebarManifest.destinations(in: .work).filter { $0.id != .work }
     }
 
-    private func manifestDestinationRow(_ destination: SidebarManifest.Destination) -> some View {
-        let icon = destination.entity.map { EntityCatalog[$0].icon } ?? destination.icon ?? .openInBrowser
-        return OpenOnWebButton(target: destination.webTarget) {
-            HStack(spacing: CubbyTokens.Space.sm) {
-                Label("Open \(destination.label) on web", icon: icon)
-                    .foregroundStyle(CubbyTokens.foreground)
-                Spacer(minLength: CubbyTokens.Space.sm)
-                Image(.open)
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
+    #if os(iOS)
+        private func manifestDestinationRow(_ destination: SidebarManifest.Destination) -> some View {
+            let icon = destination.entity.map { EntityCatalog[$0].icon } ?? destination.icon ?? .openInBrowser
+            return OpenOnWebButton(target: destination.webTarget) {
+                HStack(spacing: CubbyTokens.Space.sm) {
+                    Label("Open \(destination.label) on web", icon: icon)
+                        .foregroundStyle(CubbyTokens.foreground)
+                    Spacer(minLength: CubbyTokens.Space.sm)
+                    Image(.open)
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("activity.destination.\(destination.id.rawValue)")
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("activity.destination.\(destination.id.rawValue)")
-    }
+    #endif
 
     @ViewBuilder private func activityDestination<Label: View>(
         _ route: Route, @ViewBuilder label: () -> Label

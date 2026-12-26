@@ -7,7 +7,7 @@ import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
 import { BottomNav } from "./bottom-nav";
 import { HubRow } from "./hub-row";
-import { currentRailItem } from "./nav-items";
+import { currentSidebarItem } from "./nav-items";
 import { SidebarNav } from "./sidebar-nav";
 
 let harness: ReturnType<typeof createBrowserTestHarness> | undefined;
@@ -36,37 +36,73 @@ const currentLinks = () =>
     .getAllByRole("link", { current: "page" })
     .map((link) => link.textContent);
 
-describe("desktop rail", () => {
-  it.each([true, false])(
-    "names every link and marks one current (expanded: %s)",
-    (expanded) => {
-      mount(
-        <SidebarNav
-          expanded={expanded}
-          current={currentRailItem("/cookbooks/CBK-1234")}
-          countFor={() => ({})}
-        />,
-        "/cookbooks/CBK-1234",
-      );
-      expect(links(screen.getByRole("list", { name: "Main" }))).toEqual([
-        "Today",
-        "Work",
-        "Plan",
-        "Records",
-        "Explore",
-      ]);
-      expect(links(screen.getByRole("list", { name: "Shortcuts" }))).toEqual([
-        "Inventory",
-        "Transactions",
-        "Sources",
-        "Cookbooks",
-        "Tasks",
-        "Accounts",
-        "Recipes",
-      ]);
-      expect(currentLinks()).toEqual(["Cookbooks"]);
-    },
+function mountSidebar(expanded: boolean, path: string) {
+  const { pathname, searchParams } = new URL(path, "http://cubby.test");
+  mount(
+    <SidebarNav
+      expanded={expanded}
+      current={currentSidebarItem(pathname, Object.fromEntries(searchParams))}
+      countFor={() => ({})}
+    />,
+    path,
   );
+}
+const pagesOf = (root: string) => {
+  const list = screen.queryByRole("list", { name: `${root} pages` });
+  return list ? links(list) : [];
+};
+
+describe("desktop sidebar", () => {
+  it("keeps main links under every root and adds the rest to the open one", () => {
+    mountSidebar(true, "/calendar");
+    expect(pagesOf("Work")).toEqual(["Sources", "Transaction imports"]);
+    expect(pagesOf("Plan")).toEqual([
+      "Calendar",
+      "Tasks",
+      "Projects",
+      "Meals",
+      "Garden year",
+      "Maintenance",
+      "What can I make?",
+      "Shopping list",
+      "Outings",
+    ]);
+    expect(pagesOf("Explore")).toEqual(["Spending", "Cash flow"]);
+    // Plan opens the calendar too; only the page itself is current.
+    expect(currentLinks()).toEqual(["Calendar"]);
+  });
+
+  it("marks one row where two share a path or a prefix", () => {
+    mountSidebar(true, "/work/handled");
+    expect(pagesOf("Work")).toEqual([
+      "Sources",
+      "Transaction imports",
+      "Changes",
+      "Standing rules",
+      "Suggested categories",
+      "Finance triage",
+    ]);
+    expect(currentLinks()).toEqual(["Changes"]);
+  });
+
+  it("links the whole Records chooser from its title", () => {
+    mountSidebar(true, "/vendors");
+    const records = screen.getByRole("link", { name: "Records All" });
+    expect(records.getAttribute("href")).toBe("/records");
+    expect(currentLinks()).toEqual(["Records All"]);
+  });
+
+  it("collapses to the roots and the open section's main links", () => {
+    mountSidebar(false, "/cookbooks/CBK-1234");
+    expect(pagesOf("Records")).toContain("Cookbooks");
+    expect(pagesOf("Plan")).toEqual([]);
+    expect(currentLinks()).toEqual(["Cookbooks"]);
+  });
+
+  it("marks the root in the icon rail for a page it leaves out", () => {
+    mountSidebar(false, "/outings");
+    expect(currentLinks()).toEqual(["Plan"]);
+  });
 });
 
 describe("phone tab bar", () => {
