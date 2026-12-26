@@ -64,6 +64,7 @@ import { liveAliasSql } from "~/server/lib/live-row";
 
 import { captureInputFromExtraction } from "../policy/ai-receipt-extraction";
 import { claimAsExtraction } from "../policy/ai-receipt-extraction";
+import type { toClaimedName } from "../policy/printed-order";
 import { resolveBrowserInstance } from "../repo/grants";
 import * as writesSwitch from "../repo/itemization-switch";
 import { fillFromBilling } from "./fill-from-billing";
@@ -88,6 +89,8 @@ Grand total $${total}
 Payment method
 Visa ending in 4242 $${total}`;
 
+/** A model's answer on which item of one reading is which of the other. */
+export type ItemPairs = Parameters<typeof toClaimedName>[2];
 export type BankStatus = typeof financialTransaction.$inferInsert.status;
 export type Claim = ItemizePurchaseRequest["order"];
 export const claim: Claim = {
@@ -344,9 +347,12 @@ export function itemizePurchaseFixture(ctx: TestContext) {
       host?: string;
       /** What the second reader sees on the page, where it is not `claim`. */
       reading?: Reading;
+      /** How a model pairs the items' names. In order, where it is not said. */
+      pairs?: ItemPairs;
     } = {},
   ) {
     const reads: Parameters<OrderReader>[0][] = [];
+    const askedPairs: [claimed: string[], read: string[]][] = [];
     const generation = crypto.randomUUID();
     const url = `https://${options.host ?? HOST}/orders/1001${options.query ?? ""}`;
     const active = await insert(ctx.db, "run", {
@@ -447,6 +453,13 @@ export function itemizePurchaseFixture(ctx: TestContext) {
               model,
             };
           },
+          pair: async (claimed, read) => {
+            askedPairs.push([claimed, read]);
+            return (
+              options.pairs ??
+              claimed.map((_, at) => ({ a: at + 1, b: at + 1 }))
+            );
+          },
           ...deps,
         },
       );
@@ -502,7 +515,7 @@ export function itemizePurchaseFixture(ctx: TestContext) {
           pageRef: request.pageRef,
         },
       );
-    return { run: active, itemize, reads, savePage, link, fill };
+    return { run: active, itemize, reads, askedPairs, savePage, link, fill };
   }
 
   /** Everything the write may touch, without bookkeeping timestamps. */

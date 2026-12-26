@@ -75,6 +75,8 @@ import {
   browserExtractedProductSchema,
   browserOrderExtractionRequest,
   browserProductExtractionRequest,
+  itemPairsRequest,
+  itemPairsSchema,
   type BrowserExtractedOrder,
   type BrowserExtractedProduct,
 } from "./prompts/browser-clip";
@@ -610,9 +612,22 @@ export const BROWSER_ORDER_EXTRACTION_FEATURE = defineFeature({
   effort: "low",
   cache: true,
   collectPayload: false,
-  promptVersion: "2026-12-23.1",
+  promptVersion: "2026-12-25.1",
   schema: browserExtractedOrderSchema,
 }) satisfies AiStructuredFeature<BrowserExtractedOrder>;
+
+/** Which item of one reading of a linked receipt is which of the other. */
+export const ITEM_PAIRS_FEATURE = defineFeature({
+  request: itemPairsRequest,
+  feature: "receipt-item-pairs",
+  tier: "fast",
+  maxTokens: 4_000,
+  effort: "low",
+  cache: true,
+  collectPayload: false,
+  promptVersion: "2026-12-25.1",
+  schema: itemPairsSchema,
+}) satisfies AiStructuredFeature<z.infer<typeof itemPairsSchema>>;
 
 /** Browser Companion product clip: a product page bundle to one listing. */
 export const BROWSER_PRODUCT_EXTRACTION_FEATURE = defineFeature({

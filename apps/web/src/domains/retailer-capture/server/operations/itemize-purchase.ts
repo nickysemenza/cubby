@@ -7,6 +7,7 @@ import {
   type LedgerPartyId,
   type PurchaseId,
   type RunId,
+  type VendorId,
 } from "@cubby/schemas/identifiers";
 import { isBrowserReviewHeld } from "@cubby/schemas/purchase-import";
 import type {
@@ -16,7 +17,7 @@ import type {
 } from "@cubby/schemas/purchase-itemization";
 import { captureProductResolution } from "@cubby/schemas/retailer-capture";
 import { moneyToMinor } from "@cubby/schemas/values/money";
-import { and, eq, like, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, like, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
@@ -53,8 +54,16 @@ import { closeOrderSourceReviews } from "~/domains/run/server/repo/import-review
 import { executeLeasedOperation } from "~/domains/run/server/repo/operation";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { plainDateDaysBetween } from "~/lib/household-date";
-import { MODEL_FOR_TIER } from "~/server/ai/policy/feature-identity";
-import { BROWSER_ORDER_EXTRACTION_FEATURE } from "~/server/ai/policy/features";
+import { normalizeExtractedDate } from "~/lib/printed-date";
+import {
+  type AiChatRequest,
+  type AiStructuredFeature,
+  MODEL_FOR_TIER,
+} from "~/server/ai/policy/feature-identity";
+import {
+  BROWSER_ORDER_EXTRACTION_FEATURE,
+  ITEM_PAIRS_FEATURE,
+} from "~/server/ai/policy/features";
 import {
   linkedReceiptSchema,
   type AnsweredOrder,
@@ -95,7 +104,7 @@ import {
   checkReadingsAgree,
   checkSameMoney,
   checkStoredPage,
-  foundDay,
+  differInNames,
   isAllYes,
   ItemizationRefused,
   type PageFacts,
@@ -106,6 +115,7 @@ import {
   provesTotal,
   readingsGiveCard,
   refuse,
+  toClaimedName,
   withoutIncluded,
 } from "../policy/printed-order";
 import { isUnattended } from "../policy/unattended-repair";
@@ -132,6 +142,7 @@ import {
 } from "../repo/order-mail";
 import { isOrderTakenBack } from "../repo/order-number-guard";
 import { ORDER_READING } from "../repo/printed-counts";
+import { purchaseOrderKey } from "../repo/purchase-scope";
 import {
   checkRecordedPayment,
   recordedPayments,
@@ -343,49 +354,70 @@ export const ORDER_REREAD_FEATURE = {
   model: MODEL_FOR_TIER.quality,
 };
 
-/** The second reader: the order extraction every Chrome clip uses. */
-const readClipOrder: OrderReader = async (
-  page,
-  { includedOnly, again, beforeSend, ...owner },
-) => {
-  const feature = again
-    ? ORDER_REREAD_FEATURE
-    : BROWSER_ORDER_EXTRACTION_FEATURE;
+/** One question to a model, under the Run's funding and stop rules. */
+async function askModel<T>(
+  feature: AiStructuredFeature<T>,
+  request: AiChatRequest,
+  { includedOnly, again, beforeSend, ...owner }: Parameters<OrderReader>[1],
+) {
   let model: string = feature.model;
   const admit = (route: "paid" | "included_cover") => async () => {
     await assertCoordinatorSend(owner.db, owner.runId, route);
     await beforeSend();
   };
-  const order = await runStructuredFeature<AnsweredOrder>(
+  const answer = await runStructuredFeature<T>(feature, request, {
+    ...owner,
+    operation: "run.itemizePurchase.read",
+    interactive: true,
+    // `readPageOnce` owns the durable reading of a page.
+    ownAsk: true,
+    // No cache may answer the second ask.
+    ...(again
+      ? {
+          minTier: ORDER_REREAD_FEATURE.tier,
+          force: true,
+          applicationCache: false,
+        }
+      : {}),
+    ...(includedOnly
+      ? {
+          funding: "included" as const,
+          beforeIncludedRequest: admit("included_cover"),
+        }
+      : { beforePaidRequest: admit("paid") }),
+    onAnswered: (answered) => {
+      model = answered;
+    },
+  });
+  return { answer, model };
+}
+
+/** The second reader: the order extraction every Chrome clip uses. */
+const readClipOrder: OrderReader = async (page, owner) => {
+  const feature = owner.again
+    ? ORDER_REREAD_FEATURE
+    : BROWSER_ORDER_EXTRACTION_FEATURE;
+  const { answer, model } = await askModel<AnsweredOrder>(
     page.asks ? { ...feature, schema: linkedReceiptSchema } : feature,
     BROWSER_ORDER_EXTRACTION_FEATURE.request(page),
-    {
-      ...owner,
-      operation: "run.itemizePurchase.read",
-      interactive: true,
-      // `readPageOnce` owns the durable reading of this page.
-      ownAsk: true,
-      // No cache may answer the second ask.
-      ...(again
-        ? {
-            minTier: ORDER_REREAD_FEATURE.tier,
-            force: true,
-            applicationCache: false,
-          }
-        : {}),
-      ...(includedOnly
-        ? {
-            funding: "included" as const,
-            beforeIncludedRequest: admit("included_cover"),
-          }
-        : { beforePaidRequest: admit("paid") }),
-      onAnswered: (answered) => {
-        model = answered;
-      },
-    },
+    owner,
   );
-  return { order, model };
+  return { order: answer, model };
 };
+
+/** Which item of one list is which of the other. It is given no prices. */
+const pairNames = async (
+  claimed: string[],
+  read: string[],
+  owner: Parameters<OrderReader>[1],
+) =>
+  (
+    await askModel(
+      ITEM_PAIRS_FEATURE,
+      ITEM_PAIRS_FEATURE.request(claimed, read),
+      owner,
+    )
+  ).answer.pairs;
 
 /** Its own lines and charges are not its own total. A refund, a split tender, a
  * missing amount, a discount its prices contain or a doubt it names can each
@@ -398,6 +430,17 @@ const contradictsItself = (order: BrowserExtractedOrder) =>
   order.tender !== "split_or_stored_value";
 /** Two reads must fit in the 180 seconds Pi waits for the tool. */
 const REREAD_WITHIN_MS = 60_000;
+
+const unreadable = (
+  error: unknown,
+  { runId, commandId }: { runId: RunId; commandId: string | null },
+) => {
+  log.warn("second reading unavailable", { runId, commandId, error });
+  return refuse(
+    "reader_unavailable",
+    "The page could not be read a second time, so nothing was booked. Try the same request again later.",
+  );
+};
 
 /**
  * One reading per page per Run, however often the Run read that page. A
@@ -431,12 +474,32 @@ async function readPageOnce(
       },
     );
   } catch (error) {
-    log.warn("second reading unavailable", { runId, commandId, error });
-    return refuse(
-      "reader_unavailable",
-      "The page could not be read a second time, so nothing was booked. Try the same request again later.",
-    );
+    return unreadable(error, { runId, commandId });
   }
+}
+
+/** The second reading of a linked mail, its items under the claim's names where
+ * only the names differ and a model says which item is which. */
+async function withClaimedNames(
+  db: Database,
+  { page: _page, commandId, ...owner }: Extract<Plan, { page: unknown }>,
+  claim: ItemizePurchaseRequest["order"],
+  { order, model }: OrderReading,
+  pair: typeof pairNames,
+): Promise<OrderReading> {
+  const { lines: own } = claimAsExtraction(claim);
+  const { lines: other } = withWholePayment({
+    ...order,
+    total: order.total ?? claim.total,
+  });
+  if (!isAllYes(order.answers) || !differInNames(own, other))
+    return { order, model };
+  const titles = (lines: typeof own) => lines.map(({ title }) => title);
+  const pairs = await pair(titles(own), titles(other), { db, ...owner }).catch(
+    (error: unknown) => unreadable(error, { runId: owner.runId, commandId }),
+  );
+  const lines = order.lines.map(toClaimedName(own, other, pairs));
+  return { order: { ...order, lines }, model };
 }
 
 /**
@@ -455,6 +518,7 @@ export async function itemizePurchase(
   request: ItemizePurchaseRequest,
   deps: {
     read?: OrderReader;
+    pair?: typeof pairNames;
     settle?: typeof settleOrderEvidence;
     wait?: (ms: number) => Promise<void>;
   } = {},
@@ -491,7 +555,13 @@ export async function itemizePurchase(
     });
     if ("refusal" in plan) throw plan.refusal;
     if ("replay" in plan) return plan.replay;
-    const reading = await readPageOnce(db, plan, deps.read ?? readClipOrder);
+    const reading = await withClaimedNames(
+      db,
+      plan,
+      request.order,
+      await readPageOnce(db, plan, deps.read ?? readClipOrder),
+      deps.pair ?? pairNames,
+    );
     return await withRetriedMoneyLock(
       db,
       (locked) =>
@@ -832,15 +902,20 @@ function asCharged(
   claim: ItemizePurchaseRequest["order"],
   reading: AnsweredOrder,
   facts: PageFacts,
-  {
-    chargedOn,
-    mailedOn,
-    isNumberKnown,
-  }: { chargedOn: string; mailedOn: string; isNumberKnown: boolean },
+  { chargedOn, isNumberKnown }: { chargedOn: string; isNumberKnown: boolean },
 ) {
   checkAnswers(reading.answers, "A second reading");
   const day = [claim.orderedAt, reading.orderedAt]
-    .flatMap((given) => foundDay(given, facts, mailedOn) ?? [])
+    .flatMap((given) =>
+      given
+        ? (normalizeExtractedDate(given)?.slice(0, 10) ??
+          refuse(
+            "readings_disagree",
+            "A reading's day is no date.",
+            "orderedAt",
+          ))
+        : [],
+    )
     .toSorted()
     .at(-1);
   const charged = (given: BrowserExtractedOrder) => ({
@@ -881,9 +956,13 @@ function asPrinted(
   claim: ItemizePurchaseRequest["order"],
   reading: BrowserExtractedOrder,
   facts: PageFacts,
-  { isMail, orderId }: { isMail: boolean; orderId: string | null },
+  { mailedOn, orderId }: { mailedOn: string | null; orderId: string | null },
 ) {
-  const order = withoutIncluded(claimAsExtraction(claim), facts.lines);
+  const isMail = mailedOn !== null;
+  const order = withoutIncluded(
+    claimAsExtraction({ ...claim, orderedAt: claim.orderedAt ?? mailedOn }),
+    facts.lines,
+  );
   const stated = isMail
     ? withMailFacts(
         withPaidTotal(reading, facts),
@@ -907,6 +986,32 @@ function asPrinted(
       (isMail && !printsTotal(facts, reading.total)) ||
       [claim, stated].some(isOnlyEstimated),
   };
+}
+
+/** Only a linked mail's short number can differ from the claim's. */
+async function checkShortNumber(
+  tx: Database,
+  targetId: PurchaseId,
+  vendorIds: VendorId[],
+  [own, short]: (string | null)[],
+) {
+  const key = normalizeOrderKey(short ?? "");
+  if (!key || key === normalizeOrderKey(own ?? "")) return;
+  const others = await repositoryQueries(tx).$count(
+    purchase,
+    and(
+      ne(purchase.id, targetId),
+      inArray(purchase.vendorId, vendorIds),
+      eq(purchaseOrderKey, key),
+      notDeleted(purchase),
+    ),
+  );
+  if (others)
+    refuse(
+      "readings_disagree",
+      "A second reading gives the order number of another purchase.",
+      "orderId",
+    );
 }
 
 async function writeItemization(
@@ -951,13 +1056,16 @@ async function writeItemization(
   const { order, read, ...left } = chargedOn
     ? asCharged(request.order, reading.order, facts, {
         chargedOn,
-        mailedOn: mailedOn!,
         isNumberKnown: target.orderId !== null,
       })
     : asPrinted(request.order, reading.order, facts, {
-        isMail: mail !== null,
+        mailedOn: mailedOn ?? null,
         orderId: target.orderId,
       });
+  await checkShortNumber(tx, target.id, vendor.vendorIds, [
+    order.orderId,
+    read.orderId,
+  ]);
 
   const orderSubjects = [
     ...new Set([...vendor.vendorIds, target.vendorId]),

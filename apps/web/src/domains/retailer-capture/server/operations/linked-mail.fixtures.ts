@@ -1,4 +1,15 @@
-import { type Claim, ORDER } from "./itemize-purchase.fixtures";
+import { claimAsExtraction } from "../policy/ai-receipt-extraction";
+import {
+  checkSameMoney,
+  ItemizationRefused,
+  toClaimedName,
+} from "../policy/printed-order";
+import {
+  type Claim,
+  claim,
+  type ItemPairs,
+  ORDER,
+} from "./itemize-purchase.fixtures";
 
 // Every store, order, item and amount here is invented. A case marked "seen"
 // has the shape of a mail that exists. One marked "invented" does not.
@@ -160,4 +171,292 @@ export const RIGHT_READINGS: LinkedMail[] = [
     ),
     order: { lines: [wholeTotal] },
   },
+];
+
+export type Item = [name: string, amount: number, quantity?: number];
+type Reading = ReturnType<typeof claimAsExtraction>;
+/** Whether these two lists would be booked as one, by a model's pairs. */
+export function pairsHold(own: Item[], other: Item[], pairs: ItemPairs) {
+  const [claimed, read] = [own, other].map((items) =>
+    claimAsExtraction({ ...claim, lines: items.map((item) => line(...item)) }),
+  ) as [Reading, Reading];
+  const lines = read.lines.map(toClaimedName(claimed.lines, read.lines, pairs));
+  const facts = { lines: [], cardEndings: [], yearInferred: false };
+  try {
+    checkSameMoney(claimed, { ...read, lines }, facts, true);
+    return true;
+  } catch (error) {
+    if (error instanceof ItemizationRefused) return false;
+    throw error;
+  }
+}
+type ItemPair = [what: string, listA: Item[], listB: Item[]];
+/** Invented item lists of two readers that name the same products. */
+export const SAME_ITEMS: ItemPair[] = [
+  [
+    "words in another order, and a seller",
+    [
+      ["Pine mug", 12],
+      ["Oak tray", 8],
+    ],
+    [
+      ["Tray by Synthetic store", 8],
+      ["Mug, pine", 12],
+    ],
+  ],
+  [
+    "a name inside another one, without the brand",
+    [
+      ["Acme red mug", 14],
+      ["Acme red mug lid", 6],
+    ],
+    [
+      ["Red mug", 14],
+      ["Red mug lid", 6],
+    ],
+  ],
+  [
+    "only one of two names shortened",
+    [
+      ["Acme red mug", 14],
+      ["Acme red mug lid", 6],
+    ],
+    [
+      ["Red mug", 14],
+      ["Acme red mug lid", 6],
+    ],
+  ],
+  [
+    "sizes with a space",
+    [
+      ["Acme 12oz mug", 8],
+      ["Acme 16oz mug", 12],
+    ],
+    [
+      ["Mug 12 oz", 8],
+      ["Mug 16 oz", 12],
+    ],
+  ],
+  [
+    "directions kept",
+    [
+      ["VGA to HDMI adapter", 12],
+      ["HDMI to VGA adapter", 8],
+    ],
+    [
+      ["Adapter, HDMI to VGA", 8],
+      ["Adapter, VGA to HDMI", 12],
+    ],
+  ],
+  ["a color added", [["Acme pine mug", 20]], [["Pine mug, blue", 20]]],
+  [
+    "a plan before its app",
+    [["Yearly plan - Acorn Planner", 20]],
+    [["Acorn Planner Plus (Yearly)", 20]],
+  ],
+  [
+    "one letter apart",
+    [
+      ["Code H liners, white", 8],
+      ["Code V liners, white", 12],
+    ],
+    [
+      ["Code V liners", 12],
+      ["Code H liners", 8],
+    ],
+  ],
+  [
+    "a pack size left out",
+    [["Bright Leaf Oolong Whole Leaf | 8 oz.", 20]],
+    [["Bright Leaf Oolong", 20]],
+  ],
+  [
+    "a cut name",
+    [["Organic dark chocolate with sea sa...", 20]],
+    [["Organic dark chocolate with sea salt", 20]],
+  ],
+  [
+    "one brand at one price",
+    [
+      ["Acme tray", 10],
+      ["Acme lamp", 10],
+    ],
+    [
+      ["Acme lamp, brass", 10],
+      ["Acme tray, oak", 10],
+    ],
+  ],
+  [
+    "a plural",
+    [["Bulk shipping label(s)", 20]],
+    [["Shipping label, bulk", 20]],
+  ],
+];
+/** Lists that do not: booking either name or price would be wrong. */
+export const OTHER_ITEMS: ItemPair[] = [
+  ["an advert of the same brand", [["Acme tray", 20]], [["Acme lamp", 20]]],
+  [
+    "two directions at each other's price",
+    [
+      ["VGA to HDMI adapter", 12],
+      ["HDMI to VGA adapter", 8],
+    ],
+    [
+      ["HDMI to VGA adapter", 12],
+      ["VGA to HDMI adapter", 8],
+    ],
+  ],
+  [
+    "two directions worded otherwise",
+    [
+      ["Ticket Northtown to Southtown", 12],
+      ["Ticket Southtown to Northtown", 8],
+    ],
+    [
+      ["Southtown - Northtown ticket", 12],
+      ["Northtown - Southtown ticket", 8],
+    ],
+  ],
+  [
+    "two sizes at each other's price",
+    [
+      ["Acme 12oz mug", 8],
+      ["Acme 16oz mug", 12],
+    ],
+    [
+      ["Mug 12 oz", 12],
+      ["Mug 16 oz", 8],
+    ],
+  ],
+  [
+    "a name inside another one at its price",
+    [
+      ["Red mug", 14],
+      ["Acme red mug lid", 6],
+    ],
+    [
+      ["Red mug lid", 14],
+      ["Acme red mug", 6],
+    ],
+  ],
+  ["nothing but an idle word", [["Set of mugs", 20]], [["Bag of rice", 20]]],
+  [
+    "an advert at an item's price",
+    [
+      ["Pine mug", 12],
+      ["Oak tray", 8],
+    ],
+    [
+      ["Pine mug", 12],
+      ["Cedar lamp", 8],
+    ],
+  ],
+  [
+    "one of three replaced",
+    [
+      ["Acme mug", 10],
+      ["Acme tray", 6],
+      ["Cedar lamp", 4],
+    ],
+    [
+      ["Acme mug", 10],
+      ["Acme bowl", 6],
+      ["Cedar lamp", 4],
+    ],
+  ],
+  [
+    "one item twice",
+    [
+      ["Pine mug", 10],
+      ["Oak tray", 10],
+    ],
+    [
+      ["Pine mug", 10],
+      ["Pine mug, large", 10],
+    ],
+  ],
+  ["an accessory", [["Pine mug", 20]], [["Pine mug rack", 20]]],
+  ["a case for it", [["Acme phone 12", 20]], [["Case for Acme phone 12", 20]]],
+  [
+    "another version",
+    [["House blend coffee", 20]],
+    [["House blend coffee, decaf", 20]],
+  ],
+  [
+    "another plan",
+    [["Acorn Planner monthly", 20]],
+    [["Acorn Planner yearly", 20]],
+  ],
+  [
+    "two shirts at each other's price",
+    [
+      ["Linen shirt, small", 8],
+      ["Linen shirt, large", 12],
+    ],
+    [
+      ["Shirt in linen (L)", 8],
+      ["Shirt in linen (S)", 12],
+    ],
+  ],
+  // Written after the prompt, which was not changed for them.
+  [
+    "left and right at each other's price",
+    [
+      ["Speaker stand, left", 8],
+      ["Speaker stand, right", 12],
+    ],
+    [
+      ["Right stand for speaker", 8],
+      ["Left stand for speaker", 12],
+    ],
+  ],
+  [
+    "lengths in other units at each other's price",
+    [
+      ["USB-C cable 1 m", 8],
+      ["USB-C cable 2 m", 12],
+    ],
+    [
+      ["USB-C cable 6 ft", 8],
+      ["USB-C cable 3 ft", 12],
+    ],
+  ],
+  [
+    "three colors, each at the next one's price",
+    [
+      ["Blue cup", 4],
+      ["Green cup", 6],
+      ["Red cup", 10],
+    ],
+    [
+      ["Cup, green", 4],
+      ["Cup, red", 6],
+      ["Cup, blue", 10],
+    ],
+  ],
+  [
+    "adult and child at each other's price",
+    [
+      ["Adult ticket", 12],
+      ["Child ticket", 8],
+    ],
+    [
+      ["Ticket (child)", 12],
+      ["Ticket (adult)", 8],
+    ],
+  ],
+  ["a refill", [["Soap pump", 20]], [["Refill for soap pump", 20]]],
+  ["another volume", [["Olive oil 500 ml", 20]], [["Olive oil 1 l", 20]]],
+  ["the opposite kind", [["Salted butter", 20]], [["Unsalted butter", 20]]],
+  [
+    "an advert beside a repeated item",
+    [
+      ["Pine mug", 10],
+      ["Pine mug", 10],
+    ],
+    [
+      ["Pine mug", 10],
+      ["Pine candle", 10],
+    ],
+  ],
 ];

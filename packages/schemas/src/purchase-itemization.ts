@@ -25,9 +25,10 @@ const dollars = z.number().finite().min(-1_000_000).max(1_000_000);
 export const WEIGHED_ITEM_RULE =
   "For a weighed or measured item (produce, deli, meat), such as '2 / 1.50 lb ($4.00/lb) / $6.00', set quantity to the printed weight/measure (1.5), unit to its printed unit (lb, kg, oz — never 'each') and unitPrice to the printed price per unit (4); amount is the final printed charge for that line (6). Leave out a count of pieces printed beside the weight (the 2). An estimated weight or charge is never the quantity or amount. A weight adjusted from an estimate is final and needs no warning.";
 
-/** Said to both readers of a receipt mail, which need not date its order. */
+/** Said to both readers of a receipt mail, which need not date its order. A day
+ * they give must fit the charge, and the day of the mail need not. */
 export const MAIL_DATE_RULE =
-  "Only for a mail, an order date that is not printed is never a warning: Cubby takes the day the member received it.";
+  "Only for a mail: when it prints no day for the order, give null as its date, never the day the mail came. That is not a warning.";
 
 /** Said to both readers of an order, so a title says what was bought. */
 export const SUBSCRIPTION_TITLE_RULE =
@@ -60,8 +61,9 @@ const itemizedOrderClaim = z.strictObject({
     ),
   orderedAt: z.iso
     .date()
+    .nullable()
     .describe(
-      "The printed order date as YYYY-MM-DD. When the page prints no year, the latest such day before the page was read. When a mail prints no order date, the day it was received.",
+      "The printed order date as YYYY-MM-DD. When the page prints no year, the latest such day before the page was read. Null when a mail prints no day for the order, never the day it came.",
     ),
   currency: z
     .string()

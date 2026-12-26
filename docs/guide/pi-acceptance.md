@@ -928,12 +928,20 @@ the 8 have the shape of a mail that exists. A refund under a neutral subject and
 orders under one charge are only invented. Repeat it with
 `pnpm --dir apps/web test:pi-browser:subscription -t "questions about a linked receipt"`.
 
-An independent review then booked wrong orders with false readings: a second look that
-turned a "no" into a "yes", and items of equal price that stood for each other. Tests
-now hold both, and the other cases it found. A mail can show a short form of its order
-number and the full one below it. The model gave the short one in 6 of 6 readings of an
-invented copy, so the opening of the Purchase's own number counts as that number when
-the mail prints both.
+Two independent reviews then booked wrong orders with false readings: a second look that
+turned a "no" into a "yes", an advert of the same brand, two adapters at each other's
+price, a day thrown away for its spelling. Rules on words lost each time, so a model now
+says which item is which. Asked for a yes or no with the prices in view, it passed the
+swapped adapters in 3 of 3 tries. Asked to pair the names alone, with code comparing the
+prices, it let nothing wrong through: 22 wrong pairs of lists and 12 right ones, all
+invented, three times each. All 12 right ones passed. Eight of the wrong ones were
+written after the prompt. Repeat it with
+`pnpm --dir apps/web test:pi-browser:subscription -t "pairs the items of two readings"`.
+
+The second reader gave no day for three undated mails and the right one for `02/03/26`
+and `02-03-2026`, in 15 of 15 readings. A mail can show a short form of its order number
+and the full one below it. The model gave the short one in 6 of 6 readings of an invented
+copy, so it counts when the mail prints both and no other Purchase of the store has it.
 
 **Proof gap.** Pi's own answers are not measured, and no live Run has used the
 questions. Both readers can make the same mistake, and an item's name then has only the

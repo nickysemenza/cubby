@@ -5,16 +5,14 @@ import { describe, expect, it } from "vite-plus/test";
 
 import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
 
+import { type Item, pairsHold } from "../operations/linked-mail.fixtures";
 import { claimAsExtraction } from "./ai-receipt-extraction";
 import {
   checkReadingsAgree,
-  checkSameMoney,
   checkStoredPage,
   claimedDayIsInferred,
-  foundDay,
   provenCard,
   readingsGiveCard,
-  type PageFacts,
   statesTotal,
 } from "./printed-order";
 
@@ -923,198 +921,88 @@ describe("a confirmation's layout", () => {
   });
 });
 
-describe("the items of a linked receipt, read twice", () => {
-  type Item = [title: string, amount: number];
-  const order = (items: Item[]) =>
-    claimAsExtraction(
-      fromPartial<ItemizedOrderClaim>({
-        orderId: "SYN-1001",
-        currency: "USD",
-        total: 20,
-        lines: items.map(([title, amount]) => ({
-          title,
-          amount,
-          quantity: 1,
-          unit: null,
-          unitPrice: null,
-        })),
-        charges: [],
-        payments: [],
-        refunds: [],
-        tenderNotes: [],
-        warnings: [],
-      }),
-    );
-  const compare = (claimed: Item[], read: Item[]) => () =>
-    checkSameMoney(
-      order(claimed),
-      order(read),
-      fromPartial({ lines: [] }),
-      true,
-    );
-  const sizes: Item[] = [
-    ["Acme 12oz mug", 8],
-    ["Acme 16oz mug", 12],
-  ];
+describe("the pairs a model made of two readings' names", () => {
+  const items = (...of: Item[]) => of;
+  const claimed = items(["Acme pine mug", 12], ["Acme oak tray", 8]);
+  const read = items(["Tray, oak", 8], ["Mug, pine", 12]);
+  const twice = items(["Pine mug", 8], ["Pine mug", 12]);
+  const apart = items(["Mug, small", 12], ["Mug, large", 8]);
+  type Pairs = Parameters<typeof pairsHold>[2];
 
-  it.each<[string, Item[], Item[]]>([
-    ["one item by one word", [["Acme pine mug", 20]], [["Mug, large", 20]]],
+  it.each<[string, Item[], Item[], Pairs]>([
     [
-      "a name that another one contains",
+      "each item has its own",
+      claimed,
+      read,
       [
-        ["Acme red mug", 14],
-        ["Acme red mug lid", 6],
-      ],
-      [
-        ["Red mug", 14],
-        ["Acme red mug lid", 6],
+        { a: 1, b: 2 },
+        { a: 2, b: 1 },
       ],
     ],
     [
-      "a name that the claim gives shorter",
+      "items of one name fit the other way round",
+      twice,
+      apart,
       [
-        ["Red mug", 14],
-        ["Acme red mug lid", 6],
-      ],
-      [
-        ["Acme red mug", 14],
-        ["Acme red mug lid", 6],
+        { a: 1, b: 1 },
+        { a: 2, b: 2 },
       ],
     ],
-    [
-      "one name twice at one price, worded otherwise",
-      [
-        ["Red mug", 10],
-        ["Red mug", 10],
-      ],
-      [
-        ["Red mug, large", 10],
-        ["Red mug, small", 10],
-      ],
-    ],
-    [
-      "both of two such names, worded otherwise",
-      [
-        ["Acme red mug", 14],
-        ["Acme red mug lid", 6],
-      ],
-      [
-        ["Red mug lid", 6],
-        ["Red mug", 14],
-      ],
-    ],
-    [
-      "sizes glued to their unit",
-      sizes,
-      [
-        ["12 oz", 8],
-        ["16 oz", 12],
-      ],
-    ],
-    [
-      "one letter that tells two items apart",
-      [
-        ["Code H liners, white", 8],
-        ["Code V liners, white", 12],
-      ],
-      [
-        ["Code V liners", 12],
-        ["Code H liners", 8],
-      ],
-    ],
-    [
-      "one name at two prices",
-      [
-        ["Pine mug", 8],
-        ["Pine mug", 12],
-      ],
-      [
-        ["Pine mug", 12],
-        ["Pine mug", 8],
-      ],
-    ],
-  ])("agree on %s", (_what, claimed, read) => {
-    expect(compare(claimed, read)).not.toThrow();
+  ])("hold when %s", (_what, own, other, pairs) => {
+    expect(pairsHold(own, other, pairs)).toBe(true);
   });
 
-  it.each<[string, Item[], Item[]]>([
+  it.each<[string, Item[], Pairs]>([
     [
-      "an item named twice at the other's price",
+      "prices are swapped",
+      items(["Tray, oak", 12], ["Mug, pine", 8]),
       [
-        ["Pine mug", 10],
-        ["Oak tray", 10],
-      ],
-      [
-        ["Pine mug", 10],
-        ["Pine mug", 10],
+        { a: 1, b: 2 },
+        { a: 2, b: 1 },
       ],
     ],
     [
-      "an advert at an item's price",
+      "a count differs",
+      items(["Tray, oak", 8, 2], ["Mug, pine", 12]),
       [
-        ["Pine mug", 12],
-        ["Oak tray", 8],
-      ],
-      [
-        ["Pine mug", 12],
-        ["Cedar lamp", 8],
+        { a: 1, b: 2 },
+        { a: 2, b: 1 },
       ],
     ],
     [
-      "an advert of the same brand",
+      "an item has none",
+      read,
       [
-        ["Acme mug", 10],
-        ["Acme tray", 6],
-        ["Cedar lamp", 4],
-      ],
-      [
-        ["Acme mug", 10],
-        ["Acme bowl", 6],
-        ["Cedar lamp", 4],
+        { a: 1, b: 2 },
+        { a: 2, b: "none" },
       ],
     ],
     [
-      "two sizes at each other's price",
-      sizes,
+      "an item is unsure",
+      read,
       [
-        ["12 oz", 12],
-        ["16 oz", 8],
+        { a: 1, b: 2 },
+        { a: 2, b: "unsure" },
+      ],
+    ],
+    ["an item is left out", read, [{ a: 1, b: 2 }]],
+    [
+      "one item stands for two",
+      items(["Tray, oak", 12], ["Mug, pine", 12]),
+      [
+        { a: 1, b: 2 },
+        { a: 2, b: 2 },
       ],
     ],
     [
-      "two names at each other's price, worded otherwise",
+      "a number is no item's",
+      read,
       [
-        ["Pine mug", 12],
-        ["Oak tray", 8],
-      ],
-      [
-        ["Pine mug, blue", 8],
-        ["Tray of oak", 12],
+        { a: 1, b: 2 },
+        { a: 2, b: 3 },
       ],
     ],
-    [
-      "which of two worded otherwise has which price",
-      [
-        ["Red mug", 8],
-        ["Red mug", 12],
-      ],
-      [
-        ["Red mug, large", 8],
-        ["Red mug, small", 12],
-      ],
-    ],
-    ["one item by an idle word", [["Set of mugs", 20]], [["Bag of rice", 20]]],
-  ])("do not agree on %s", (_what, claimed, read) => {
-    expect(compare(claimed, read)).toThrow("which has which price");
+  ])("do not hold when %s", (_what, other, pairs) => {
+    expect(pairsHold(claimed, other, pairs)).toBe(false);
   });
-});
-
-it.each([
-  ["Feb 3rd, 2026", "2026-02-03"],
-  ["3 February", "2026-02-03"],
-  ["Order placed 2/3", "2026-02-03"],
-  ["Thank you", null],
-])("finds the day the mail came in %j: %s", (line, day) => {
-  const facts = fromPartial<PageFacts>({ lines: [line.toLowerCase()] });
-  expect(foundDay("2026-02-03", facts, "2026-02-03")).toBe(day);
 });

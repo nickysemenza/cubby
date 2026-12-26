@@ -1341,6 +1341,24 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       },
     );
 
+    it("takes the day an unlinked mail came when neither reader finds one", async () => {
+      const home = await household();
+      const target = await bankPurchase(home, { orderId: ORDER });
+      const mail = await receive(home, target, {
+        ...UNLINKED,
+        text: pageText().replace("Order placed February 3, 2026\n", ""),
+        receivedAt: new Date(`${DAY}T20:00:00Z`),
+      });
+      const { itemize } = await repairRun(home, target, {
+        reading: { orderedAt: null },
+      });
+      const order = { ...claim, orderedAt: null };
+      applied(await itemize({ ...mail.cite, order }));
+      expect(await itemize({ requestKey: "page", order })).toMatchObject({
+        status: "refused",
+      });
+    });
+
     const WEEK_LATER = "2026-02-10";
     const atSisterStore = async (home: Household) => {
       await q()

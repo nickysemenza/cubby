@@ -15,6 +15,7 @@ import {
   claim,
   type Claim,
   type Household,
+  type ItemPairs,
   itemizePurchaseFixture,
   type MailShape,
   ORDER,
@@ -50,11 +51,13 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
     {
       orderId = ORDER,
       paidOn,
+      pairs,
       prepare,
       read,
     }: {
       orderId?: string | null;
       paidOn?: string;
+      pairs?: ItemPairs;
       prepare?: (home: Household) => unknown;
       read?: OrderReader;
     } = {},
@@ -66,14 +69,17 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
     });
     await prepare?.(home);
     const mail = await receive(home, target, shape);
-    const { itemize, reads } = await repairRun(home, target, { reading });
+    const { itemize, reads, askedPairs } = await repairRun(home, target, {
+      reading,
+      pairs,
+    });
     const before = await stateOf(target.id);
     const result = await itemize(
       { ...mail.cite, order: { ...claim, ...order } },
       {},
       read && { read },
     );
-    return { target, result, reads, before };
+    return { target, result, reads, askedPairs, before };
   };
   const outcome = (result: Awaited<ReturnType<typeof send>>["result"]) =>
     "reason" in result
@@ -339,6 +345,19 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
     expect(outcome(result)).toEqual(["not_printed", "charges"]);
   });
 
+  it("refuses a short number that is another purchase's own", async () => {
+    const { result } = await send(
+      { text: `Previous order #58b1c904\n${pageText().replace(ORDER, FULL)}` },
+      { orderId: FULL },
+      { orderId: "58b1c904" },
+      {
+        orderId: FULL,
+        prepare: (home) => bankPurchase(home, { orderId: "58b1c904" }),
+      },
+    );
+    expect(outcome(result)).toEqual(["readings_disagree", "orderId"]);
+  });
+
   it.each<[string, string, MailShape, Partial<Claim>]>([
     [
       "not_printed",
@@ -378,27 +397,31 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
   const undated = pageText().replace("Order placed February 3, 2026\n", "");
   it.each<[string, string, Partial<Claim>, Reading]>([
     ["only the claim", pageText(), {}, { orderedAt: null }],
+    ["only the second reader", pageText(), { orderedAt: null }, {}],
+    ["both readers, printed short,", `02/03/26\n${undated}`, {}, {}],
     [
-      "only the second reader",
-      undated.replace("Pine", "2026-02-03\nPine"),
-      { orderedAt: "2026-01-27" },
-      {},
+      "a reader, in no known form,",
+      undated,
+      { orderedAt: null },
+      { orderedAt: "the third" },
     ],
   ])(
     "refuses an order that %s dates a week after the charge",
     async (_who, text, order, reading) => {
-      const { result } = await send({ text }, order, reading, {
+      const { target, result, before } = await send({ text }, order, reading, {
         paidOn: "2026-01-27",
       });
-      expect(outcome(result)[0]).toBe("needs_member");
+      expect(result.status).toBe("refused");
+      expect(await stateOf(target.id)).toEqual(before);
     },
   );
 
+  const noDay = { orderedAt: null };
   it("refuses an undated mail that came a month after the charge", async () => {
     const { result } = await send(
       { text: undated, receivedAt: new Date("2026-03-03T20:00:00Z") },
-      { orderedAt: "2026-03-03" },
-      { orderedAt: null },
+      noDay,
+      noDay,
     );
     expect(outcome(result)[0]).toBe("needs_member");
   });
@@ -406,8 +429,8 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
   it("dates the order by its charge when neither reader finds a day", async () => {
     const { target, result } = await send(
       { text: undated, receivedAt: new Date("2026-02-09T20:00:00Z") },
-      { orderedAt: "2026-02-09" },
-      { orderedAt: null },
+      noDay,
+      noDay,
     );
     applied(result);
     const [row] = await q()
@@ -416,6 +439,117 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
       .where(eq(purchase.id, target.id));
     expect(row).toEqual({ date: "2026-02-03" });
   });
+
+  const renamed: Reading = {
+    lines: [
+      { ...tray, title: "Tray by Synthetic store" },
+      { ...mug, title: "Mug, pine" },
+    ],
+  };
+  const crossed = [
+    { a: 1, b: 2 },
+    { a: 2, b: 1 },
+  ];
+  it("asks a model, by name alone, which item is which", async () => {
+    const { target, result, askedPairs } = await send({}, {}, renamed, {
+      pairs: crossed,
+    });
+    applied(result);
+    expect(askedPairs).toEqual([
+      [
+        ["Pine mug", "Oak tray"],
+        ["Tray by Synthetic store", "Mug, pine"],
+      ],
+    ]);
+    expect(await lines(target.id)).toMatchObject(ITEMS);
+  });
+
+  it("books nothing for items a model cannot pair", async () => {
+    const home = await household();
+    const target = await bankPurchase(home, { orderId: ORDER });
+    const mail = await receive(home, target);
+    const { itemize } = await repairRun(home, target, {
+      reading: renamed,
+      pairs: [
+        { a: 1, b: 2 },
+        { a: 2, b: "unsure" },
+      ],
+    });
+    const before = await stateOf(target.id);
+    for (const _try of ["first", "again"])
+      expect(outcome(await itemize(mail.cite))).toEqual([
+        "readings_disagree",
+        "lines",
+      ]);
+    expect(await stateOf(target.id)).toEqual(before);
+  });
+
+  const priced = (...named: [title: string, amount: number][]) => ({
+    lines: named.map(([title, amount]) => ({ ...tray, title, amount })),
+  });
+  it.each<[string, string, Reading, Reading, ItemPairs]>([
+    [
+      "an advert of the item's brand at its price",
+      "Acme tray $20.00\nYou may also like\nAcme lamp $20.00",
+      priced(["Acme lamp", 20]),
+      priced(["Acme tray", 20]),
+      [{ a: 1, b: "none" }],
+    ],
+    [
+      "two adapters at each other's price",
+      "VGA to HDMI adapter $12.00\nHDMI to VGA adapter $8.00",
+      priced(["VGA to HDMI adapter", 8], ["HDMI to VGA adapter", 12]),
+      priced(["VGA to HDMI adapter", 12], ["HDMI to VGA adapter", 8]),
+      [
+        { a: 1, b: 1 },
+        { a: 2, b: 2 },
+      ],
+    ],
+    [
+      "two adapters worded otherwise at each other's price",
+      "VGA to HDMI adapter $12.00\nHDMI to VGA adapter $8.00",
+      priced(["VGA to HDMI adapter", 8], ["HDMI to VGA adapter", 12]),
+      priced(["Adapter, VGA to HDMI", 12], ["Adapter, HDMI to VGA", 8]),
+      [
+        { a: 1, b: 1 },
+        { a: 2, b: 2 },
+      ],
+    ],
+  ])("does not book %s", async (_what, printed, order, reading, pairs) => {
+    const text = `Order # ${ORDER}\nOrder placed February 3, 2026\n${printed}\nGrand total $20.00`;
+    const { target, result, before } = await send(
+      { text },
+      order as Partial<Claim>,
+      reading,
+      { pairs },
+    );
+    expect(outcome(result)).toEqual(["readings_disagree", "lines"]);
+    expect(await stateOf(target.id)).toEqual(before);
+  });
+
+  it("books nothing while no model can be asked about the names", async () => {
+    const home = await household();
+    const target = await bankPurchase(home, { orderId: ORDER });
+    const mail = await receive(home, target);
+    const { itemize } = await repairRun(home, target, { reading: renamed });
+    const pair = () => Promise.reject(new Error("no model"));
+    const read = async () => readingOf({ answers: YES, ...renamed });
+    expect(outcome(await itemize(mail.cite, {}, { read, pair }))[0]).toBe(
+      "reader_unavailable",
+    );
+  });
+
+  it.each<[string, Reading]>([
+    ["say the same", {}],
+    ["differ in a price", { lines: [{ ...mug, amount: 11 }, tray] }],
+    ["differ in their number", { lines: [mug] }],
+    ["leave a doubt", { ...renamed, answers: { ...YES, stands: "unsure" } }],
+  ])(
+    "asks no model about names when the readings %s",
+    async (_what, reading) => {
+      expect((await send({}, {}, reading)).askedPairs).toEqual([]);
+    },
+  );
 
   const cardNumber = {
     kind: "primary" as const,

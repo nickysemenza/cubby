@@ -14,7 +14,10 @@ import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-
 import { shiftPlainDate } from "~/lib/household-date";
 import { formatDecimal } from "~/lib/number-format";
 import { normalizeExtractedDate } from "~/lib/printed-date";
-import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
+import type {
+  BrowserExtractedOrder,
+  ItemPairs,
+} from "~/server/ai/policy/prompts/browser-clip";
 
 import {
   claimAsExtraction,
@@ -1017,26 +1020,6 @@ const shortOrderDays = (text: string, receivedOn: string) =>
     );
   });
 
-/** The day a reader of a mail found in it, or null: without one it may give
- * the day the mail came, which counts only where the mail prints it. */
-export function foundDay(
-  given: string | null,
-  { lines }: PageFacts,
-  receivedOn: string,
-) {
-  const day = normalizeExtractedDate(given)?.slice(0, 10) ?? null;
-  if (day !== receivedOn) return day;
-  const text = lines.join("\n").replace(/(\d)(?:st|nd|rd|th)\b/gu, "$1");
-  const isPrinted =
-    shortOrderDays(text, receivedOn).includes(day) ||
-    [...text.matchAll(FULL_DATE), ...text.matchAll(MONTH_DAY)].some(([date]) =>
-      [date, `${date} ${day.slice(0, 4)}`].some(
-        (one) => normalizeExtractedDate(one) === day,
-      ),
-    );
-  return isPrinted ? day : null;
-}
-
 /**
  * True when the page prints the claimed day as the order's, without a year.
  * The claim is then the latest such day before the page was read, and needs
@@ -1044,9 +1027,11 @@ export function foundDay(
  */
 export function claimedDayIsInferred(
   page: BrowserCommandObservation,
-  { orderedAt }: Pick<ItemizedOrderClaim, "orderedAt">,
+  order: Pick<ItemizedOrderClaim, "orderedAt">,
   receivedOn: string | null = null,
 ): boolean {
+  const orderedAt =
+    order.orderedAt ?? receivedOn ?? missing("orderedAt", "an order date");
   const text = printedLines(page).join("\n");
   const plain = text.replace(/(\d)(?:st|nd|rd|th)\b/gu, "$1");
   const days = (pattern: RegExp, year = "") =>
@@ -1322,65 +1307,43 @@ const countOf = (line: Line) => line.quantity ?? (unitOf(line) ? null : 1);
 const charged = ({ charges }: BrowserExtractedOrder) =>
   charges.filter((charge) => toCents(charge.amount) !== 0);
 
-/** The words of a name, with "12oz" as "12 oz". */
-const nameWords = ({ title }: Line) =>
-  tokens(title)
-    .replace(/(?<=\d)(?=\p{L})|(?<=\p{L})(?=\d)/gu, " ")
-    .split(" ");
+const sameLine = (left: Line, right: Line) =>
+  countOf(left) === countOf(right) &&
+  unitOf(left) === unitOf(right) &&
+  sameCents(left.amount, right.amount);
+const sameItem = (left: Line, right: Line) =>
+  words(left.title) === words(right.title) && sameLine(left, right);
 
-/**
- * Pair the items of two readings by name, each used once, and say whether every
- * pair is the `same`. Two names can be one item when one has all words of the
- * other, or when they share a word and no other item has all they share, so a
- * brand alone pairs nothing. Equal names go first, then an item with one
- * possible partner, which can settle the next. Any other choice must not matter:
- * partners at different prices refuse.
- */
-function sameItems(
-  claimed: readonly Line[],
-  read: readonly Line[],
-  same: (own: Line, other: Line) => boolean,
-) {
+/** Whether two readings have the same counts, units and prices, but not under
+ * the same names. */
+export const differInNames = (claimed: Line[], read: Line[]) =>
+  sameEntries(claimed, read, sameLine) && !sameEntries(claimed, read, sameItem);
+
+/** Gives a line of the second reading its claimed name, by the `pairs` a model
+ * made. It keeps its own unless every item has one of its own on both sides. */
+export function toClaimedName(claimed: Line[], read: Line[], pairs: ItemPairs) {
+  const isWhole = [pairs.map(({ a }) => a), pairs.map(({ b }) => b)].every(
+    (side) =>
+      side.length === claimed.length &&
+      claimed.every((_, at) => side.includes(at + 1)),
+  );
   const names = new Map(
-    [...claimed, ...read].map((one) => [one, nameWords(one)]),
+    isWhole
+      ? pairs.map(({ a, b }) => [
+          read[Number(b) - 1]!.title,
+          claimed[a - 1]!.title,
+        ])
+      : [],
   );
-  const has = (line: Line, words: readonly string[]) =>
-    words.every((word) => names.get(line)!.includes(word));
-  const isEqual = (own: Line, other: Line) =>
-    has(own, names.get(other)!) && has(other, names.get(own)!);
-  const canBe = (own: Line, other: Line) => {
-    const shared = names.get(own)!.filter((word) => has(other, [word]));
-    return (
-      has(own, names.get(other)!) ||
-      has(other, names.get(own)!) ||
-      (shared.some((word) => /\p{L}{3}/u.test(word)) &&
-        [...names.keys()].filter((line) => has(line, shared)).length === 2)
-    );
-  };
-  let pairs = claimed.flatMap((own) =>
-    read
-      .filter((other) => canBe(own, other))
-      .map((other) => [own, other] as const),
-  );
-  const isOnly = (side: 0 | 1, line: Line) =>
-    pairs.filter((pair) => pair[side] === line).length === 1;
-  for (let left = claimed.length; left > 0; left--) {
-    const next =
-      pairs.find((pair) => isEqual(...pair) && same(...pair)) ??
-      pairs.find(([own, other]) => isOnly(0, own) || isOnly(1, other)) ??
-      (pairs.every((pair) => same(...pair)) ? pairs[0] : undefined);
-    if (!next || !same(...next)) return false;
-    pairs = pairs.filter(
-      ([own, other]) => own !== next[0] && other !== next[1],
-    );
-  }
-  return true;
+  return (line: Line) => ({
+    ...line,
+    title: names.get(line.title) ?? line.title,
+  });
 }
 
 /**
  * Refuse unless both readings of a linked mail book the same money: the same
- * items, each with its count, unit and price, and the same charges. A name may
- * be worded otherwise.
+ * items, each with its name, count, unit and price, and the same charges.
  */
 export function checkSameMoney(
   claimed: BrowserExtractedOrder,
@@ -1403,15 +1366,7 @@ export function checkSameMoney(
   agree("total", sameCents(claimed.total, read.total));
   agree(
     "lines",
-    claimed.lines.length === read.lines.length &&
-      sameItems(
-        claimed.lines,
-        read.lines,
-        (left, right) =>
-          countOf(left) === countOf(right) &&
-          unitOf(left) === unitOf(right) &&
-          sameCents(left.amount, right.amount),
-      ),
+    sameEntries(claimed.lines, read.lines, sameItem),
     () => "the items and which has which price, count and unit",
   );
   agree(

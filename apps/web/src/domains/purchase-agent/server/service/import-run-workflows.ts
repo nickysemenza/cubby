@@ -208,8 +208,8 @@ save what they prove and report the rest with citations.
       ${SUBSCRIPTION_TITLE_RULE}
       A receipt that prints no total or no quantity is still a claim to send:
       \`total\` is then its one card payment and \`quantity\` null.
-      When a receipt prints no order date, \`orderedAt\` is the \`receivedOn\` that
-      comes with its text, and that does not lower \`confidence\`.
+      When a receipt prints no day for the order, \`orderedAt\` is null, never the
+      \`receivedOn\` that comes with its text. That does not lower \`confidence\`.
       A total or quantity the receipt does not print does not lower
       \`confidence\`. A name that is cut off, or a value you had to guess or
       choose between, does. Send the claim even when the amounts do not add up.
