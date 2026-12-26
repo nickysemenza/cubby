@@ -131,6 +131,40 @@ describe("photo group proposals", () => {
     review: { observedName: name, unresolvedReason: null, stockIntent },
   });
 
+  /**
+   * Holds the Run lock until the started writer is waiting on it, so `edit`
+   * lands after that writer's first read with no timing assumption.
+   */
+  const editWhileWaiting = (
+    runId: string,
+    start: () => void,
+    edit: (holder: typeof ctx.db) => Promise<unknown>,
+  ) =>
+    withTransactionDatabase(ctx.db, async (holder) => {
+      const connection = await getDb(holder).execute<{ pid: number }>(
+        sql`SELECT pg_backend_pid() AS pid`,
+      );
+      const pid = connection.rows[0]!.pid;
+      await getDb(holder)
+        .select({ id: runTable.id })
+        .from(runTable)
+        .where(eq(runTable.id, parseEntityId("run", runId)))
+        .for("update");
+      start();
+      await expect
+        .poll(
+          async () => {
+            const waiting = await getDb(ctx.db).execute<{ count: number }>(sql`
+            SELECT count(*)::int AS count FROM pg_stat_activity
+            WHERE datname = current_database() AND ${pid} = ANY(pg_blocking_pids(pid))`);
+            return waiting.rows[0]!.count;
+          },
+          { timeout: 5_000, interval: 20 },
+        )
+        .toBe(1);
+      await edit(holder);
+    });
+
   const readRow = async (runId: string, groupKey: string) => {
     const [row] = await getDb(ctx.db)
       .select()
@@ -1847,46 +1881,26 @@ describe("photo group proposals", () => {
       | Awaited<ReturnType<typeof approvePhotoGroupProposals>>
       | undefined;
     try {
-      await withTransactionDatabase(ctx.db, async (holder) => {
-        const connection = await getDb(holder).execute<{ pid: number }>(
-          sql`SELECT pg_backend_pid() AS pid`,
-        );
-        const pid = connection.rows[0]!.pid;
-        await getDb(holder)
-          .select({ id: runTable.id })
-          .from(runTable)
-          .where(eq(runTable.id, run.id))
-          .for("update");
-        approval = approvePhotoGroupProposals(
-          ctx.db,
-          buildCrudServices,
-          {
-            runId: run.shortcode,
-            groupKeys: ["hat"],
-            expectedRevisions: [{ groupKey: "hat", updatedAt: revision }],
-          },
-          ctx.actor,
-        );
-        // Observe the writer actually waiting for this transaction, so the
-        // edit lands after its initial precheck with no timing assumption.
-        await expect
-          .poll(
-            async () => {
-              const waiting = await getDb(ctx.db).execute<{
-                count: number;
-              }>(sql`
-            SELECT count(*)::int AS count FROM pg_stat_activity
-            WHERE datname = current_database() AND ${pid} = ANY(pg_blocking_pids(pid))`);
-              return waiting.rows[0]!.count;
+      await editWhileWaiting(
+        run.id,
+        () => {
+          approval = approvePhotoGroupProposals(
+            ctx.db,
+            buildCrudServices,
+            {
+              runId: run.shortcode,
+              groupKeys: ["hat"],
+              expectedRevisions: [{ groupKey: "hat", updatedAt: revision }],
             },
-            { timeout: 5_000, interval: 20 },
-          )
-          .toBe(1);
-        await proposePhotoGroups(holder, buildCrudServices, {
-          runId: run.shortcode,
-          groups: [createGroup("hat", codes, "Synthetic edited hat")],
-        });
-      });
+            ctx.actor,
+          );
+        },
+        (holder) =>
+          proposePhotoGroups(holder, buildCrudServices, {
+            runId: run.shortcode,
+            groups: [createGroup("hat", codes, "Synthetic edited hat")],
+          }),
+      );
     } finally {
       if (approval) approved = await approval;
     }
@@ -1932,5 +1946,35 @@ describe("photo group proposals", () => {
     expect(retry.proposals[0]?.committedProduct?.name).toBe(
       "Synthetic edited hat",
     );
+  });
+
+  it("does not discard over an edit that lands while it waits for the Run", async () => {
+    const { run, codes } = await seedRun(2);
+    await proposePhotoGroups(ctx.db, buildCrudServices, {
+      runId: run.shortcode,
+      groups: [createGroup("hat", [codes[0]!])],
+    });
+    let discard: Promise<unknown> | undefined;
+    await editWhileWaiting(
+      run.id,
+      () => {
+        discard = discardPhotoGroupProposal(
+          ctx.db,
+          buildCrudServices,
+          { runId: run.shortcode, groupKey: "hat" },
+          ctx.actor,
+        ).catch((error: unknown) => error);
+      },
+      (holder) =>
+        proposePhotoGroups(holder, buildCrudServices, {
+          runId: run.shortcode,
+          groups: [createGroup("hat", codes, "Synthetic edited hat")],
+        }),
+    );
+    expect(String(await discard)).toContain("Photo group review changed");
+    expect(await readRow(run.id, "hat")).toMatchObject({
+      state: "proposed",
+      productCreate: { name: "Synthetic edited hat" },
+    });
   });
 });

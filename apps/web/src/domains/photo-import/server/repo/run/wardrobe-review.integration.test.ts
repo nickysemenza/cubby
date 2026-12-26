@@ -19,6 +19,7 @@ import { getDb } from "~/server/db/helpers/core";
 import {
   aiAnalysis,
   inventoryEntry,
+  photoGroupProposal,
   photoRunImage,
   product,
   run as runTable,
@@ -36,6 +37,7 @@ import {
 import {
   approvePhotoGroupProposals,
   chooseExistingProductForPhotoGroup,
+  discardPhotoGroupProposal,
   listPhotoGroupProposals,
   proposePhotoGroups,
   resolvePhotoGroupConcern,
@@ -607,6 +609,261 @@ describe("wardrobe photo review", () => {
       .from(product)
       .where(eq(product.id, known.entityId));
     expect(saved).toEqual({ size: "Medium", care: "Hand wash cold" });
+  });
+
+  it("keeps every omitted draft field and applies explicit clears", async () => {
+    const { runId, photos } = await seedRun([null]);
+    const brand = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Garment Label",
+    });
+    const category = await insertWithShortcode(ctx.db, "productCategory", {
+      name: "Synthetic Shirts",
+    });
+    const facts = {
+      brandId: parseShortcodeFor("vendor", brand.shortcode),
+      categoryId: parseShortcodeFor("productCategory", category.shortcode),
+      model: "SYN-1",
+      size: "M",
+      notes: "Synthetic note",
+    };
+    await save(
+      runId,
+      [group("shirt", [photos[0]!], [], facts)],
+      "external_agent",
+    );
+    const edit = async (
+      fields: Partial<Parameters<typeof updatePhotoGroupProductDraft>[2]>,
+    ) => {
+      await updatePhotoGroupProductDraft(
+        ctx.db,
+        buildCrudServices,
+        { runId, groupKey: "shirt", name: "Synthetic renamed", ...fields },
+        ctx.actor,
+      );
+      return draftOf(await reload(runId, "shirt"));
+    };
+    expect(await edit({ color: "Blue" })).toMatchObject({
+      ...facts,
+      name: "Synthetic renamed",
+      color: "Blue",
+    });
+    const cleared = { brandId: null, categoryId: null, model: null };
+    expect(await edit({ ...cleared, notes: null })).toMatchObject({
+      ...cleared,
+      notes: null,
+      size: "M",
+    });
+  });
+
+  it("refuses a one-group action on a revision the reviewer never saw", async () => {
+    const { runId, photos } = await seedRun([null]);
+    const known = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic chosen shirt" }),
+      ctx.actor,
+    );
+    await save(runId, [group("shirt", [photos[0]!], [])], "external_agent");
+    const seen = { runId, groupKey: "shirt" };
+    const stale = {
+      ...seen,
+      expectedRevision: (await reload(runId, "shirt")).updatedAt,
+    };
+    await updatePhotoGroupProductDraft(
+      ctx.db,
+      buildCrudServices,
+      { ...stale, name: "Synthetic current shirt" },
+      ctx.actor,
+    );
+    const current = await reload(runId, "shirt");
+    for (const attempt of [
+      () =>
+        updatePhotoGroupProductDraft(
+          ctx.db,
+          buildCrudServices,
+          { ...stale, name: "Synthetic stale shirt" },
+          ctx.actor,
+        ),
+      () =>
+        chooseExistingProductForPhotoGroup(
+          ctx.db,
+          buildCrudServices,
+          { ...stale, productId: known.id },
+          ctx.actor,
+        ),
+      () =>
+        discardPhotoGroupProposal(ctx.db, buildCrudServices, stale, ctx.actor),
+    ])
+      await expect(attempt()).rejects.toThrow("Photo group review changed");
+    expect(await reload(runId, "shirt")).toEqual(current);
+    await discardPhotoGroupProposal(
+      ctx.db,
+      buildCrudServices,
+      { ...seen, expectedRevision: current.updatedAt },
+      ctx.actor,
+    );
+    expect((await reload(runId, "shirt")).state).toBe("discarded");
+  });
+
+  it("does not take facts copied into a split for member edits", async () => {
+    const { runId, photos } = await seedRun([null, TAG, null, null]);
+    const copied = { size: "M", color: "Blue", externalIds };
+    await save(
+      runId,
+      [
+        group("first", [photos[0]!, photos[2]!], [photos[1]!], copied),
+        group("other", [photos[3]!], []),
+      ],
+      "external_agent",
+    );
+    const first = await reload(runId, "first");
+    const split = group("split", [photos[2]!], [photos[1]!], copied);
+    split.product = {
+      kind: "create",
+      create: { ...copied, name: "Synthetic split", fit: "Relaxed" },
+    };
+    await save(
+      runId,
+      [
+        raw(first, [{ id: photos[0]!, purpose: "item" }]),
+        // The label came along, so its facts are still supported here.
+        split,
+      ],
+      "member",
+      revisions(first),
+    );
+    expect(draftOf(await reload(runId, "first")).size).toBeUndefined();
+    const saved = await reload(runId, "split");
+    expect(draftOf(saved)).toMatchObject({ ...copied, fit: "Relaxed" });
+    expect(saved.review?.memberFields?.toSorted()).toEqual(["fit", "name"]);
+
+    await moveLabel(runId, "split", "other");
+    const draft = draftOf(await reload(runId, "split"));
+    expect(draft).toMatchObject({ color: "Blue", fit: "Relaxed" });
+    expect(draft.size).toBeUndefined();
+    expect(draft.externalIds).toBeUndefined();
+  });
+
+  it("holds a member's clear of an existing Product's field after the match falls", async () => {
+    const { runId, photos } = await seedRun([null, TAG, null]);
+    await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Synthetic known shirt",
+        barcode: GTIN,
+        color: "Blue",
+      }),
+      ctx.actor,
+    );
+    await save(
+      runId,
+      [
+        group("first", [photos[0]!], [photos[1]!], {
+          color: "Blue",
+          externalIds,
+        }),
+        group("second", [photos[2]!], []),
+      ],
+      "external_agent",
+    );
+    const bound = await reload(runId, "first");
+    expect(bound.product.kind).toBe("existing");
+    const cleared = raw(bound, bound.images);
+    cleared.review!.productChanges = { color: null };
+    await save(runId, [cleared], "member", revisions(bound));
+    expect((await reload(runId, "first")).review?.memberFields).toEqual([
+      "color",
+    ]);
+    await moveLabel(runId, "first", "second");
+    expect(draftOf(await reload(runId, "first")).color).toBeNull();
+  });
+
+  it("flags but never clears facts of a member row saved without a field record", async () => {
+    const { runId, photos } = await seedRun([null, TAG, null]);
+    await save(
+      runId,
+      [
+        group("first", [photos[0]!], [photos[1]!], { size: "M" }),
+        group("second", [photos[2]!], []),
+      ],
+      "member",
+    );
+    const { memberFields: _unrecorded, ...review } = (
+      await reload(runId, "first")
+    ).review!;
+    await getDb(ctx.db)
+      .update(photoGroupProposal)
+      .set({ review })
+      .where(eq(photoGroupProposal.groupKey, "first"));
+    await updatePhotoGroupProductDraft(
+      ctx.db,
+      buildCrudServices,
+      { runId, groupKey: "first", name: "Synthetic renamed" },
+      ctx.actor,
+    );
+    await moveLabel(runId, "first", "second");
+    const first = await reload(runId, "first");
+    expect(draftOf(first).size).toBe("M");
+    expect(first.blockedReason).toContain("check size M");
+  });
+
+  it("checks a moved label's barcode against the chosen Product's own", async () => {
+    const { runId, photos } = await seedRun([null, TAG, null, TAG, null]);
+    const chosen = async (groupKey: string, index: number, barcode: string) => {
+      const known = await createProductIdentityFixture(
+        ctx.db,
+        makeProductInput({ name: `Synthetic ${groupKey}`, barcode }),
+        ctx.actor,
+      );
+      return {
+        ...group(groupKey, [photos[index]!], []),
+        product: { kind: "existing" as const, existingId: known.id },
+      };
+    };
+    await save(
+      runId,
+      [
+        await chosen("same", 0, GTIN),
+        await chosen("other", 2, "012345678905"),
+        group("tags", [photos[4]!], [photos[1]!, photos[3]!]),
+      ],
+      "external_agent",
+    );
+    await moveLabel(runId, "tags", "same");
+    await moveLabel(runId, "tags", "other");
+    expect((await reload(runId, "same")).blockedReason).toBeNull();
+    expect((await reload(runId, "other")).blockedReason).toBe(
+      "Photos changed; check barcode",
+    );
+  });
+
+  it("leaves a concern with the group it is about when one photo moves", async () => {
+    const { runId, photos } = await seedRun([null, null, null, null]);
+    const source = group("source", [photos[0]!, photos[1]!], [photos[2]!]);
+    source.review!.unresolvedReason = "Check fabric";
+    await save(
+      runId,
+      [source, group("target", [photos[3]!], [])],
+      "external_agent",
+    );
+    await moveLabel(runId, "source", "target");
+    expect((await reload(runId, "source")).blockedReason).toBe("Check fabric");
+    expect((await reload(runId, "target")).blockedReason).toBeNull();
+
+    // Only a skipped photo stays behind, which would never ask about it.
+    const before = await reload(runId, "source");
+    await save(
+      runId,
+      [
+        {
+          ...raw(before, []),
+          skip: [{ id: photos[1]!, reason: "Synthetic duplicate" }],
+        },
+        group("moved", [photos[0]!], []),
+      ],
+      "member",
+      revisions(before),
+    );
+    expect((await reload(runId, "moved")).blockedReason).toBe("Check fabric");
   });
 
   it("refuses a whole save when any touched, removed or new group moved on", async () => {

@@ -289,7 +289,7 @@ export const photoImportHandlers = implementOperationDomain(
       const discarded = await discardPhotoGroupProposal(
         context.db,
         buildCrudServices,
-        { runId: input.runId, groupKey: input.groupKey },
+        input,
         context.actorContext,
       );
       return { ...discarded, results: [], frozenGroupKeys: [] };

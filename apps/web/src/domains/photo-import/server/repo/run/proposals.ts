@@ -1,4 +1,5 @@
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
+import { normalizeGtin } from "@cubby/schemas/external-id";
 import {
   parseShortcodeFor,
   type ImageId,
@@ -91,7 +92,8 @@ import {
   withoutStockChoice,
 } from "~/domains/photo-import/server/repo/run/converge-open-proposals";
 import {
-  memberHeldFields,
+  joinedBarcodes,
+  memberFactRecord,
   photoDeparture,
   recheckPhotoFacts,
   type PhotoEvidenceText,
@@ -115,6 +117,7 @@ import {
 } from "~/domains/photo-import/server/repo/run/writer";
 import { assertAssignableProductCategory } from "~/domains/product-category/server/repo/category-feature-read";
 import { getProductCoverImageUrlsByProductIds } from "~/domains/product/server/repo/crud";
+import { loadVerifiedIdentifiers } from "~/domains/product/server/repo/proven-identity";
 import { appendDecisions } from "~/server/ai/fields/repo/append-decisions";
 import type { Database } from "~/server/db";
 import {
@@ -354,15 +357,16 @@ async function linkedCodes(db: Database, rows: readonly ProposalRow[]) {
       : null;
   return {
     /**
-     * Every fact a row states, for comparison with a later save. A deleted
-     * Brand reads as absent here instead of refusing the save that replaces it.
+     * Every fact a row states, for comparison with a later save; null is an
+     * explicit clear. A deleted Brand reads as absent here instead of refusing
+     * the save that replaces it.
      */
     facts: (row: ProposalRow, observed: boolean): PhotoProductChanges => {
       const stated = row.productCreate ?? row.review?.productChanges ?? {};
       const brandId = row.productCreateBrandId
         ? brandById.get(row.productCreateBrandId)
-        : undefined;
-      const categoryId = categoryCodeOf(row) ?? undefined;
+        : null;
+      const categoryId = categoryCodeOf(row);
       return {
         ...(observed ? row.review?.observedIdentity : {}),
         ...stated,
@@ -1596,6 +1600,7 @@ function photoFactSource(
   return {
     groupKey: row.groupKey,
     facts,
+    existing: row.productKind === "existing",
     // Without a record, any fact may be the member's: flag it, never clear it.
     memberFields: new Set(
       carriedMemberFields(row) ?? [
@@ -1691,6 +1696,24 @@ async function conflictLostToRelabel(
   return `${before}; check the photo moved from label to item`;
 }
 
+/** Whether labels that joined the group print a barcode its Product lacks. */
+async function joinedBarcodeConflicts(
+  txDb: Database,
+  productId: ProductId | null,
+  facts: PhotoProductChanges,
+  joined: readonly string[],
+): Promise<boolean> {
+  if (!joined.length) return false;
+  const saved = productId
+    ? (await loadVerifiedIdentifiers(getDb(txDb), [productId])).get(productId)
+    : undefined;
+  const known = new Set(saved?.gtins.flatMap((id) => normalizeGtin(id) ?? []));
+  return (
+    (known.size > 0 || Boolean(facts.externalIds?.length)) &&
+    joined.some((code) => !known.has(code))
+  );
+}
+
 /**
  * Settle what a regroup leaves true: member edits are recorded first, then
  * facts, match proof and stock choices that the group's photos no longer
@@ -1729,15 +1752,24 @@ async function recheckRegroupedPhotos(
   const sources = input.predecessors.map((row) =>
     photoFactSource(row, linked, runImages),
   );
+  const ownSource = sources.find(
+    (source) => source.groupKey === group.groupKey,
+  );
+  let memberFields = new Set(review.memberFields);
+  // A row saved before edits were recorded stays that way, so its facts keep
+  // being flagged rather than cleared; so does a group split from one.
+  const unrecorded =
+    origin === "member" &&
+    (own ? [own] : input.predecessors).some((row) => !carriedMemberFields(row));
   if (origin === "member") {
-    const held = memberHeldFields(
-      facts,
-      own && {
-        ...photoFactSource(own, linked, runImages),
-        facts: linked.facts(own, own.productKind !== group.product.kind),
-        memberFields: new Set(own.review?.memberFields),
-      },
-      own !== undefined && own.productKind !== group.product.kind,
+    const { edited, carried } = memberFactRecord(
+      { facts, existing: group.product.kind === "existing" },
+      own &&
+        ownSource && {
+          ...ownSource,
+          facts: linked.facts(own, own.productKind !== group.product.kind),
+        },
+      sources,
     );
     const choseProduct = own
       ? !keptProduct || own.review?.memberFields?.includes("product")
@@ -1745,9 +1777,12 @@ async function recheckRegroupedPhotos(
         !input.predecessors.some((row) =>
           sameDestination(group, productId, row),
         );
-    review.memberFields = [...held, ...(choseProduct ? ["product"] : [])];
+    if (choseProduct) edited.add("product");
+    review.memberFields = [...edited, ...carried];
+    // What another group's member held is still rechecked against these photos.
+    memberFields =
+      own && !unrecorded ? new Set(review.memberFields) : new Set(edited);
   }
-  const memberFields = new Set(review.memberFields);
   const recheck = (target: PhotoProductChanges) =>
     recheckPhotoFacts({
       groupKey: group.groupKey,
@@ -1759,14 +1794,21 @@ async function recheckRegroupedPhotos(
       brands: input.brands,
     });
   const uncertain = recheck(facts);
+  if (
+    await joinedBarcodeConflicts(
+      txDb,
+      productId,
+      facts,
+      joinedBarcodes(ownSource, facts, group.images, input.photos),
+    )
+  )
+    uncertain.push("barcode");
   const concerns: string[] = [];
 
   const current = new Map(
     group.images.map((image) => [String(image.id), image.purpose]),
   );
-  const ownImages = sources.find(
-    (source) => source.groupKey === group.groupKey,
-  )?.images;
+  const ownImages = ownSource?.images;
   const rosterChanged =
     ownImages !== undefined &&
     (ownImages.size !== current.size ||
@@ -1845,6 +1887,7 @@ async function recheckRegroupedPhotos(
         ...concerns,
       ]),
     ].join("\n");
+  if (unrecorded) review.memberFields = undefined;
 }
 
 /** A reviewer's whole save applies only to the groups exactly as they saw them. */
@@ -1867,6 +1910,12 @@ function assertSaveRevisions(
         "Photo group review changed; reload before saving these edits",
       );
   }
+}
+
+/** Refuse a one-group action whose caller saw another revision. */
+function assertSeenRevision(updatedAt: string, expected: string | undefined) {
+  if (expected && updatedAt !== expected)
+    throw new Error("Photo group review changed; reload and try again");
 }
 
 /**
@@ -1910,7 +1959,7 @@ export async function proposePhotoGroups(
 ): Promise<ProposePhotoGroupsOutput> {
   const input = proposePhotoGroupsInput.parse(rawInput);
   const run = await loadRun(db, input.runId);
-  const frozenGroupKeys = await withTransactionDatabase(db, async (txDb) => {
+  const saved = await withTransactionDatabase(db, async (txDb) => {
     await checkPiWriteScope(txDb);
     // Vendor merge/delete locks the same rows exclusively. Take shared locks
     // in its canonical order before touching proposal rows, through persistence.
@@ -2047,6 +2096,20 @@ export async function proposePhotoGroups(
       txDb,
       writable.length ? existing.filter((row) => row.state === "proposed") : [],
     );
+    // A group that still holds one of its attached photos keeps its own concerns.
+    const keepsConcerns = new Set(
+      writable.flatMap((group) =>
+        existingByKey
+          .get(group.groupKey)
+          ?.images.some((entry) =>
+            group.images.some(
+              ({ id }) => id === runImages.byId.get(entry.imageId)?.shortcode,
+            ),
+          )
+          ? [group.groupKey]
+          : [],
+      ),
+    );
     const resolved: ResolvedGroup[] = [];
     let vetoes: Awaited<ReturnType<typeof loadPhotoProductVetoes>> | undefined;
     for (const group of writable) {
@@ -2079,10 +2142,17 @@ export async function proposePhotoGroups(
       // Only resolvePhotoGroupConcern may clear a predecessor's concern.
       const concerns = [
         ...new Set([
-          ...predecessors.flatMap(
-            (row) =>
-              normalizeReview(row.review)?.unresolvedReason?.split("\n") ?? [],
-          ),
+          ...predecessors
+            .filter(
+              (row) =>
+                row.groupKey === group.groupKey ||
+                !keepsConcerns.has(row.groupKey),
+            )
+            .flatMap(
+              (row) =>
+                normalizeReview(row.review)?.unresolvedReason?.split("\n") ??
+                [],
+            ),
           ...(normalizeReview(group.review)?.unresolvedReason?.split("\n") ??
             []),
         ]),
@@ -2200,9 +2270,17 @@ export async function proposePhotoGroups(
         input.boundaryGroupKey,
         origin,
       );
-    return frozen;
+    return {
+      frozenGroupKeys: frozen,
+      // A reviewer's next save trusts these revisions, so read them before
+      // another writer can land; agent batches release the Run lock first.
+      list: origin === "member" ? await buildList(txDb, run) : null,
+    };
   });
-  return { ...(await buildList(db, run)), frozenGroupKeys };
+  return {
+    ...(saved.list ?? (await buildList(db, run))),
+    frozenGroupKeys: saved.frozenGroupKeys,
+  };
 }
 
 /** Resolution is explicit; ordinary edits preserve the original concern. */
@@ -2217,7 +2295,7 @@ export async function resolvePhotoGroupConcern(
   actor: ActorContext,
 ): Promise<PhotoGroupProposalList> {
   const run = await loadRun(db, input.runId);
-  await withTransactionDatabase(db, async (txDb) => {
+  return withTransactionDatabase(db, async (txDb) => {
     await getDb(txDb)
       .select({ id: runTable.id })
       .from(runTable)
@@ -2229,13 +2307,7 @@ export async function resolvePhotoGroupConcern(
     const roster = await loadRunImages(txDb, run.id);
     if (!row || row.state !== "proposed")
       throw new Error("Proposed photo group was not found");
-    if (
-      input.expectedRevision &&
-      row.updatedAt.toISOString() !== input.expectedRevision
-    )
-      throw new Error(
-        "Photo group review changed; reload before resolving its concern",
-      );
+    assertSeenRevision(row.updatedAt.toISOString(), input.expectedRevision);
     const review = normalizeReview(row.review);
     const members = new Set(row.images.map((entry) => entry.imageId));
     const [view] = await toViews(
@@ -2249,7 +2321,8 @@ export async function resolvePhotoGroupConcern(
       ),
     );
     const sizeConflict = view?.sizeConflict;
-    if (!review || (!review.unresolvedReason && !sizeConflict)) return;
+    if (!review || (!review.unresolvedReason && !sizeConflict))
+      return buildList(txDb, run);
     const resolution = {
       reply: input.reply?.trim() || null,
       by: actor.userId,
@@ -2284,15 +2357,21 @@ export async function resolvePhotoGroupConcern(
         updatedAt: new Date(),
       })
       .where(eq(photoGroupProposal.id, row.id));
+    // Read under the lock, so the revisions returned are this save's own.
+    return buildList(txDb, run);
   });
-  return buildList(db, run);
 }
 
 /** A reviewer changes only the destination Product; the photo roster and other evidence stay put. */
 export async function chooseExistingProductForPhotoGroup(
   db: Database,
   servicesFor: KernelServicesFor,
-  input: { runId: string; groupKey: string; productId: string },
+  input: {
+    runId: string;
+    groupKey: string;
+    productId: string;
+    expectedRevision?: string;
+  },
   /** The member; moving off a proven Product records their veto. */
   actor?: ActorContext,
 ) {
@@ -2302,6 +2381,7 @@ export async function chooseExistingProductForPhotoGroup(
   );
   if (!group || group.state !== "proposed")
     throw new Error("Proposed photo group was not found");
+  assertSeenRevision(group.updatedAt, input.expectedRevision);
   if (
     !group.review &&
     group.product.kind === "existing" &&
@@ -2354,7 +2434,10 @@ export async function chooseExistingProductForPhotoGroup(
   );
 }
 
-/** Keep the reviewed photo grouping intact while correcting a new Product's identity. */
+/**
+ * Keep the reviewed photo grouping intact while correcting a new Product's
+ * identity: an omitted field stays as drafted, null clears it.
+ */
 export async function updatePhotoGroupProductDraft(
   db: Database,
   servicesFor: KernelServicesFor,
@@ -2372,6 +2455,7 @@ export async function updatePhotoGroupProductDraft(
     materialComposition?: string | null;
     careInstructions?: string | null;
     notes?: string | null;
+    expectedRevision?: string;
   },
   /** The member; moving off a proven Product records their veto. */
   actor?: ActorContext,
@@ -2382,6 +2466,8 @@ export async function updatePhotoGroupProductDraft(
   );
   if (!group || group.state !== "proposed" || group.product.kind !== "create")
     throw new Error("Proposed new-product group was not found");
+  const { runId: _runId, groupKey: _key, expectedRevision, ...edits } = input;
+  assertSeenRevision(group.updatedAt, expectedRevision);
   const inventory = group.inventory?.locationId
     ? {
         locationId: group.inventory.locationId,
@@ -2407,40 +2493,14 @@ export async function updatePhotoGroupProductDraft(
             kind: "create",
             create: {
               ...group.product.create,
-              name: input.name,
-              brandCreate:
-                input.brandId === undefined
-                  ? group.product.create.brandCreate
-                  : undefined,
-              categoryId: input.categoryId ?? undefined,
-              brandId:
-                input.brandId === undefined
-                  ? group.product.create.brandId
-                  : input.brandId,
-              model: input.model ?? undefined,
-              size:
-                input.size === undefined
-                  ? group.product.create.size
-                  : input.size,
-              sizeSystem:
-                input.sizeSystem === undefined
-                  ? group.product.create.sizeSystem
-                  : input.sizeSystem,
-              color:
-                input.color === undefined
-                  ? group.product.create.color
-                  : input.color,
-              fit:
-                input.fit === undefined ? group.product.create.fit : input.fit,
-              materialComposition:
-                input.materialComposition === undefined
-                  ? group.product.create.materialComposition
-                  : input.materialComposition,
-              careInstructions:
-                input.careInstructions === undefined
-                  ? group.product.create.careInstructions
-                  : input.careInstructions,
-              notes: input.notes ?? undefined,
+              ...(input.brandId === undefined
+                ? {}
+                : { brandCreate: undefined }),
+              ...Object.fromEntries(
+                Object.entries(edits).filter(
+                  ([, value]) => value !== undefined,
+                ),
+              ),
             },
           },
           review: {
@@ -2857,7 +2917,7 @@ export async function approvePhotoGroupProposals(
 export async function discardPhotoGroupProposal(
   db: Database,
   servicesFor: KernelServicesFor,
-  input: { runId: string; groupKey: string },
+  input: { runId: string; groupKey: string; expectedRevision?: string },
   actor: ActorContext,
 ): Promise<PhotoGroupProposalList> {
   const run = await loadRun(db, input.runId);
@@ -2869,7 +2929,10 @@ export async function discardPhotoGroupProposal(
   if (!row) throw new Error(`Group ${input.groupKey} does not exist`);
   if (row.state !== "proposed")
     throw new Error(`Group ${input.groupKey} is already ${row.state}`);
+  assertSeenRevision(row.updatedAt.toISOString(), input.expectedRevision);
   const roster = liveRoster(row, images.byId);
+  const settle = (txDb: Database) =>
+    persistSettled(txDb, run, row, roster, "discarded", row.productId);
   // A group whose photos were all deleted has nothing left to skip.
   if (roster.images.length || roster.skip.length) {
     await commitPhotoGroup(
@@ -2891,9 +2954,26 @@ export async function discardPhotoGroupProposal(
         product: { kind: "create", create: { name: row.groupKey } },
       },
       actor,
+      // The writer refuses a row that changed since this read, under its lock.
+      { id: row.id, updatedAt: row.updatedAt },
+      settle,
     );
-  }
-  await persistSettled(db, run, row, roster, "discarded", row.productId);
+  } else
+    await withTransactionDatabase(db, async (txDb) => {
+      await getDb(txDb)
+        .select({ id: runTable.id })
+        .from(runTable)
+        .where(eq(runTable.id, run.id))
+        .for("update");
+      const current = (await loadProposalRows(txDb, run.id)).find(
+        (entry) => entry.id === row.id && entry.state === "proposed",
+      );
+      assertSeenRevision(
+        current?.updatedAt.toISOString() ?? "",
+        row.updatedAt.toISOString(),
+      );
+      await settle(txDb);
+    });
   return buildList(db, await loadRun(db, input.runId));
 }
 

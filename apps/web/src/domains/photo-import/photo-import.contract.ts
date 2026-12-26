@@ -444,6 +444,7 @@ export const photoImportContract = defineContract(
         runId: runShortcode,
         groupKey: z.string().min(1).max(200),
         productId: productShortcode,
+        expectedRevision: z.iso.datetime().optional(),
       }),
       output: reviewPhotoGroupsOutput,
     }),
@@ -466,7 +467,7 @@ export const photoImportContract = defineContract(
     }),
     updateDraft: mutation({
       description:
-        "Correct one proposed group's new-Product identity before approval.",
+        "Correct one proposed group's new-Product identity before approval; omitted fields stay as drafted and null clears one.",
       nativeModels: { input: "json" },
       input: z.object({
         runId: runShortcode,
@@ -477,6 +478,7 @@ export const photoImportContract = defineContract(
         model: z.string().trim().max(500).nullable().optional(),
         notes: z.string().trim().max(5000).nullable().optional(),
         ...photoGroupApparelFields.shape,
+        expectedRevision: z.iso.datetime().optional(),
       }),
       output: reviewPhotoGroupsOutput,
     }),
@@ -503,6 +505,7 @@ export const photoImportContract = defineContract(
       input: z.object({
         runId: runShortcode,
         groupKey: z.string().min(1).max(200),
+        expectedRevision: z.iso.datetime().optional(),
       }),
       output: reviewPhotoGroupsOutput,
       invalidates: ["runOnly"],

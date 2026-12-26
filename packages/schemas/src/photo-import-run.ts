@@ -644,6 +644,7 @@ export const reviewPhotoGroupsAction = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("discard"),
     groupKey: z.string().trim().min(1).max(200),
+    expectedRevision: z.iso.datetime().optional(),
   }),
 ]);
 export type ReviewPhotoGroupsAction = z.infer<typeof reviewPhotoGroupsAction>;

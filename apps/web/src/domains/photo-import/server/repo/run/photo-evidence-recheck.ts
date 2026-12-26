@@ -35,6 +35,8 @@ export type PhotoEvidenceText = {
 export type PhotoFactSource = {
   groupKey: string;
   facts: PhotoFacts;
+  /** Corrections to an existing Product, where null or [] clears its value. */
+  existing: boolean;
   memberFields: ReadonlySet<string>;
   images: ReadonlyMap<string, Purpose>;
 };
@@ -78,29 +80,48 @@ const gtinsOf = (facts: PhotoFacts) =>
   (facts.externalIds ?? []).map((id) => id.externalId);
 const gtinField = (id: string) => `externalIds:${id}`;
 
-/** Fields this member save changed, on top of those the group already held. */
-export function memberHeldFields(
-  next: PhotoFacts,
-  previous: PhotoFactSource | undefined,
-  /** The save swapped new-Product facts for corrections to an existing one, or back. */
-  switchedProduct: boolean,
-): string[] {
-  const before = previous?.facts ?? {};
-  const held = new Set<string>();
+type StatedFacts = Pick<PhotoFactSource, "facts" | "existing">;
+const states = ({ facts, existing }: StatedFacts, field: keyof PhotoFacts) =>
+  existing ? facts[field] !== undefined : present(facts[field]);
+
+/**
+ * Fields this member save entered, changed or cleared, apart from those it
+ * carried over unchanged from a group where the member already held them. A
+ * new group (no `own`) inherits from the groups its photos came from.
+ */
+export function memberFactRecord(
+  next: StatedFacts,
+  own: PhotoFactSource | undefined,
+  predecessors: readonly PhotoFactSource[],
+) {
+  const edited = new Set<string>();
+  const carried = new Set<string>();
+  const before = own ? [own] : predecessors;
+  const record = (field: string, from: readonly PhotoFactSource[]) => {
+    if (!from.length) edited.add(field);
+    else if (from.some((source) => source.memberFields.has(field)))
+      carried.add(field);
+  };
+  // Swapping a draft for corrections, or back, drops fields without clearing.
+  const canClear = own?.existing === next.existing;
   for (const field of MEMBER_FIELDS) {
-    if (!same(next[field], before[field])) {
-      if (present(next[field]) || !switchedProduct) held.add(field);
-    } else if (
-      previous?.memberFields.has(field) &&
-      (present(next[field]) || !switchedProduct)
-    )
-      held.add(field);
+    const stated = states(next, field);
+    if (stated || canClear)
+      record(
+        field,
+        before.filter(
+          (source) =>
+            states(source, field) === stated &&
+            same(next.facts[field], source.facts[field]),
+        ),
+      );
   }
-  const known = new Set(gtinsOf(before));
-  for (const id of gtinsOf(next))
-    if (!known.has(id) || previous?.memberFields.has(gtinField(id)))
-      held.add(gtinField(id));
-  return [...held];
+  for (const id of gtinsOf(next.facts))
+    record(
+      gtinField(id),
+      before.filter((source) => gtinsOf(source.facts).includes(id)),
+    );
+  return { edited, carried };
 }
 
 const STOPWORDS = new Set(
@@ -337,17 +358,23 @@ export function recheckPhotoFacts(input: {
       flag("name", facts.name);
   }
 
-  // A label that joined with another barcode questions the ones already here.
-  const joinedLabels = [...current].flatMap(([id, purpose]) =>
-    own && purpose === "label" && !own.images.has(id) ? [id] : [],
-  );
-  const expected = gtinsOf(facts);
-  if (expected.length) {
-    const added = digits(text(joinedLabels))
-      .match(/(?<!\d)\d{12,14}(?!\d)/g)
-      ?.flatMap((code) => normalizeGtin(code) ?? []);
-    if (added?.some((code) => !expected.includes(code))) flag("barcode");
-  }
-
   return uncertain;
+}
+
+/** Barcodes on labels that joined a stored group, less the ones it states. */
+export function joinedBarcodes(
+  own: PhotoFactSource | undefined,
+  facts: PhotoFacts,
+  images: PhotoGroupProposalGroup["images"],
+  photos: ReadonlyMap<string, PhotoEvidenceText>,
+): string[] {
+  if (!own) return [];
+  const printed = images
+    .filter((image) => image.purpose === "label" && !own.images.has(image.id))
+    .map((image) => photos.get(image.id)?.printed ?? "")
+    .join("\n");
+  const stated = gtinsOf(facts);
+  return (digits(printed).match(/(?<!\d)\d{12,14}(?!\d)/g) ?? [])
+    .flatMap((code) => normalizeGtin(code) ?? [])
+    .filter((code) => !stated.includes(code));
 }
