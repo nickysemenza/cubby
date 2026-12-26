@@ -2442,8 +2442,31 @@ missing number refuses, as the number may stand there for something else.
 - On one invented page of that kind the second reader's model gave the number 3 times out of
   3 with its prompt unchanged, in the local Codex CLI.
 
-Proof gap: no model has run on the new sentence for Pi, and no live Run has started from a
-template's address since.
+Both parts are proven live. A repair of a numbered purchase began at its template's address
+without being given one. It itemized the purchase by its transaction number, and the lines
+add up to the total.
+
+### A transaction page as the order's own page · J1, G1
+
+26 December 2026 · Baseline `30512f006d`. That same Run could not save the order page or link
+a Product, as both take only a page that Chrome keeps as an order. Chrome keeps a page
+without an order number it knows as a plain page.
+
+A plain page now proves the order for `save_order_page`, `link_products` and
+`save_product_cover` when the purchase already has the number, the page's stored address
+carries it whole, and its text prints it whole under any name. It may name no order number
+as such and hold no list of orders. All other checks of that proof stay. Findings of
+missing orders and the walk through a store's history take only an order page, as before.
+
+- `itemize-purchase-order-page.integration.test.ts` covers the page at its own path and
+  query. It refuses every other kind, a list, another purchase's address, a number that is
+  not printed or that only Pi gives, and a page that is cut short. Each new condition was
+  taken out once, and a test failed.
+- `itemize-purchase-questions.integration.test.ts` covers an item that such a page does not
+  link. Cubby links and creates nothing by itself. It asks the member, and saves the answer.
+
+Proof gap: no live Run has saved such a page yet. A page without the item's link or picture
+gives no listing and no photo.
 
 ### Masked numbers and cut-off names in a receipt · J1, G1
 

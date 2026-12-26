@@ -31,8 +31,12 @@ import { createAppError } from "~/server/errors/app-error";
 
 import { pageRouteOf } from "../policy/browser-policy";
 import { supportsOrderFinding } from "../policy/order-finding";
-import { provenCard, provesTotal } from "../policy/printed-order";
-import { isUnattended } from "../policy/unattended-repair";
+import {
+  provenCard,
+  provesTotal,
+  textPrintsNumber,
+} from "../policy/printed-order";
+import { carriesNumber, isUnattended } from "../policy/unattended-repair";
 import { orderMemoryKey } from "../repo/order-memory";
 import {
   memberOwnsPurchase,
@@ -378,9 +382,15 @@ export async function readOrderPage(
   const read = await readRunPage(tx, scope, pageRef);
   const { vendor } = await purchaseStore(tx, scope, read.page.finalUrl, refuse);
   const url = verifiedPageUrl(read.page.finalUrl);
+  // A page can call the order's number something else, such as a transaction
+  // number. Its own address and the purchase's record then say what it is.
+  const isOwn = (page: BrowserCommandObservation) =>
+    target.orderId === orderId &&
+    carriesNumber(page.finalUrl, orderId) &&
+    textPrintsNumber(page, orderId);
   const proves = (pages: BrowserCommandObservation[]) =>
     url !== null &&
-    supportsOrderFinding(pages, url, { orderId }, "complete_detail");
+    supportsOrderFinding(pages, url, { orderId }, "complete_detail", isOwn);
   if (!url || !proves([read.page]) || !proves(read.pages))
     return refuse(
       "page_unusable",
