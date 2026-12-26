@@ -1,33 +1,36 @@
+import { PURCHASE_REPAIR_WRITE_TOOL } from "@cubby/schemas/import-run-agent";
 import {
+  AssistantEntry,
   defineExtension,
   defineTask,
-  type EntryRecord,
   GenerationTask,
   hook,
   hookTask,
-  LiveDoc,
+  ToolResultEntry,
 } from "@earendil-works/pi-durable";
 import { z } from "zod";
 
+import { parseJsonAs } from "~/lib/parse-json-as";
+
 import { BrowserInvestigationDoc } from "./browser-tools";
-import { callSucceeded, REPAIR_WRITE_TOOL, resultJson } from "./repair-turns";
+import { CUBBY_MCP_TOOL_PREFIX } from "./tool-protocol";
 
 const receiptFill = z.object({
-  action: z.literal("itemize_purchase"),
-  input: z.object({ emailShortcode: z.string() }),
+  type: z.literal("toolCall"),
+  id: z.string(),
+  name: z.literal(CUBBY_MCP_TOOL_PREFIX + PURCHASE_REPAIR_WRITE_TOOL),
+  arguments: z.object({
+    action: z.literal("itemize_purchase"),
+    input: z.object({ emailShortcode: z.string() }),
+  }),
 });
 
-/** A sign-in, a bot check, or no browser to show the page. */
-const stoppedPage = z.union([
-  z.object({ challenge: z.object({ detected: z.literal(true) }) }),
-  z.object({
-    errorCode: z.enum(["login_required", "captcha", "timeout", "browser_away"]),
-  }),
-]);
-const pageResult = z.union([
-  z.object({ pages: z.array(z.unknown()).min(1) }).transform((r) => r.pages),
-  z.unknown().transform((page) => [page]),
-]);
+const newFill = z.object({
+  status: z.literal("applied"),
+  replayed: z.literal(false),
+  undone: z.literal(false),
+  purchaseShortcode: z.string(),
+});
 
 const EndRun = defineTask<null, { phase: "end" }, { terminate: true }>({
   name: "cubby.receipt_end",
@@ -41,7 +44,8 @@ const EndRun = defineTask<null, { phase: "end" }, { terminate: true }>({
           runtime.conversationId,
         );
         doc.stage = "completed";
-        doc.stageLabel = "Filled from a receipt";
+        // The Run's own status and writes say how it ended.
+        doc.stageLabel = "";
         return {
           status: "terminal",
           outcome: { status: "completed", result: { terminate: true } },
@@ -55,61 +59,45 @@ const EndRun = defineTask<null, { phase: "end" }, { terminate: true }>({
     ),
 });
 
-/** Whether a receipt filled the purchase and whether the last page stopped. */
-function readRun(entries: readonly EntryRecord[]) {
-  const receipts = new Set<string>();
-  const run = { filled: false, stopped: false };
-  for (const entry of entries)
-    for (const message of entry.model ?? [])
-      if (message.role === "assistant") {
-        for (const part of message.content)
-          if (
-            part.type === "toolCall" &&
-            part.name === REPAIR_WRITE_TOOL &&
-            receiptFill.safeParse(part.arguments).success
-          )
-            receipts.add(part.id);
-      } else if (message.role === "toolResult") {
-        if (receipts.has(message.toolCallId))
-          run.filled ||= callSucceeded(message);
-        else if (message.toolName.startsWith("browser_"))
-          run.stopped = pageResult
-            .parse(resultJson(message))
-            .some((page) => stoppedPage.safeParse(page).success);
-      }
-  return run;
-}
-
 /**
- * Ends a purchase's Run once a receipt has filled it. Without a known order
- * page the rest was a search of the store's site, which found nothing. A known
- * page may still be read, but a sign-in or bot check there ends the Run: the
- * work is done, so nobody is asked for help.
+ * Ends a purchase's Run in the turn a receipt fills it. Pi uses a receipt only
+ * without an order page, so what followed was a search of the store's site,
+ * which found nothing. A replayed fill is an earlier dispatch's work, and this
+ * one still owes a report.
  */
 export const receiptEndExtension = defineExtension({
   name: "cubby.receipt_end",
   tasks: [EndRun],
   hooks: [
     hook(GenerationTask, {
-      afterTools: async (_assistant, _results, api, context) => {
+      afterTools: async (assistant, results, api, context) => {
+        const turn = await api.entry(AssistantEntry, assistant, context);
+        const receipts = (turn?.model ?? [])
+          .flatMap((part) => (part.role === "assistant" ? part.content : []))
+          .flatMap((part) => receiptFill.safeParse(part).data?.id ?? []);
+        if (!receipts.length) return;
         const doc = await api.snapshot(
           BrowserInvestigationDoc,
           api.conversationId,
           context,
         );
-        // Unset for an account or a Product, which one receipt never settles.
-        if (doc?.orderPageKnown === undefined) return;
-        const live = await api.snapshot(LiveDoc, api.conversationId, context);
-        const first = live?.run?.first;
-        const { items } = await api.entries(
-          { order: "ascending", ...(first && { minEntryId: first }) },
-          1000,
-          undefined,
-          context,
-        );
-        const { filled, stopped } = readRun(items);
-        if (filled && (!doc.orderPageKnown || stopped))
-          return { tasks: [hookTask(EndRun, null)] };
+        for (const id of results) {
+          const result = (await api.entry(ToolResultEntry, id, context))
+            ?.model?.[0];
+          if (
+            result?.role !== "toolResult" ||
+            !receipts.includes(result.toolCallId)
+          )
+            continue;
+          const [text] = result.content;
+          const saved = parseJsonAs(
+            newFill,
+            text?.type === "text" ? text.text : "",
+          );
+          // An account or Product Run has no purchase of its own.
+          if (saved && saved.purchaseShortcode === doc?.purchaseShortcode)
+            return { tasks: [hookTask(EndRun, null)] };
+        }
       },
     }),
   ],

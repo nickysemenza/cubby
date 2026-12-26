@@ -821,6 +821,7 @@ it
     ];
     const saved = {
       status: "applied",
+      purchaseShortcode: "PUR-TEST2",
       receiptRef: "synthetic",
       replayed: false,
       undone: false,

@@ -33,7 +33,6 @@ import {
   vendor as vendorTable,
 } from "~/server/db/schema";
 
-import { overlayLiveBrowserRepairState } from "../repo/browser-repair-state";
 import { readRunAsks } from "../repo/repair-ask";
 import { readRunRepairWrites } from "../repo/repair-writes";
 import { answerRepairQuestion } from "./answer-repair-question";
@@ -317,38 +316,40 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         },
       );
 
-      it("says what a Run saved that ended without a summary", async () => {
-        const { run: ended, link, code } = await itemized(["Pine mug"]);
+      it("says what a Run without a summary saved, until it is undone", async () => {
+        const {
+          home,
+          target,
+          run: ended,
+          link,
+          code,
+        } = await itemized(["Pine mug"]);
         await link([{ expenseShortcode: code, choices: [newMug] }]);
         await reconcileSettledRun(ctx.db, {
           runId: ended.id,
           operationId: "settled",
           generation: ended.dispatchEventId,
         });
-        const chrome = await readBrowserRunStatusForGrant(
+        const summary = async () => {
+          const chrome = await readBrowserRunStatusForGrant(
+            ctx.db,
+            fromPartial({
+              member: {
+                userId: ctx.actor.userId,
+                ledgerPartyId: ended.ledgerPartyId!,
+              },
+            }),
+            ended.shortcode,
+          );
+          return chrome?.summary;
+        };
+        expect(await summary()).toBe("Linked 1 item");
+        for (const { receiptRef } of await readRunRepairWrites(
           ctx.db,
-          fromPartial({
-            member: {
-              userId: ctx.actor.userId,
-              ledgerPartyId: ended.ledgerPartyId!,
-            },
-          }),
-          ended.shortcode,
-        );
-        const web = await overlayLiveBrowserRepairState(ctx.db, ended.id, {
-          stage: "completed",
-          stageLabel: "Filled from a receipt",
-          observationsUsed: 0,
-          maxObservations: 8,
-          visitedPages: [],
-          pendingIntervention: null,
-          latestProposal: null,
-        });
-        expect([chrome?.status, chrome?.summary, web.stageLabel]).toEqual([
-          "completed",
-          "Linked 1 item",
-          "Linked 1 item",
-        ]);
+          ended.id,
+        ))
+          await undoWrite(home, target.id, receiptRef);
+        expect(await summary()).toBe(ended.notes);
       });
 
       it("completes a Run that asked something but gave no summary", async () => {

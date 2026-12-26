@@ -2129,23 +2129,18 @@ homepage, and none of those then saved an order page, a Product link or a photo.
 The same query does find such saves in Runs that started from an order page. The
 search took most of the Run's time, and it could end at a bot check.
 
-| After a receipt filled the purchase      | Before                     | Now          |
-| ---------------------------------------- | -------------------------- | ------------ |
-| No order page is known                   | Searches from the homepage | The Run ends |
-| Sign-in or bot check on a known page     | Asks the member            | The Run ends |
-| No browser shows the known page          | May ask again              | The Run ends |
-| Known page opens, or the fill is refused | Goes on                    | Goes on      |
-
-The Run's own code decides this from its calls and results, so the prompt has no
-new rule. Such a Run has no report. Its page and the Chrome side panel show what
-it saved instead. Unit tests check each row with a scripted model.
+The Run now ends in the turn a receipt fills its purchase. Its own code decides
+this from the calls and results of that turn, so the prompt has no new rule. A
+refused, undone or replayed fill does not end it, nor does a fill from an order
+page, or any fill in an account or Product Run. A Run that ends so has no report.
+Its page and the Chrome side panel show what it saved instead. Unit tests check
+each case with a scripted model.
 
 Three local Terra runs on invented receipts, one each: both that filled the
 purchase ended there and opened no page. The one whose fill was refused went on
 to the store's page and reported.
 
-**Proof gap.** One store dominates the sample, and no Run in it knew its order
-page. Notes that Pi used to add about the receipt, such as another card, and its
+**Proof gap.** One store dominates the sample. Notes that Pi used to add about the receipt, such as another card, and its
 comparison with Shop parcels no longer appear. Live Runs have to show the time
 saved.
 

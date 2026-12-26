@@ -22,7 +22,13 @@ import { receiptEndExtension } from "./receipt-end";
 
 const context = BACKGROUND_CONTEXT;
 const WRITE = "mcp__cubby__run";
-const applied = { status: "applied", replayed: false, undone: false };
+const OWN = "PUR-44444";
+const applied = {
+  status: "applied",
+  purchaseShortcode: OWN,
+  replayed: false,
+  undone: false,
+};
 const refused = { status: "refused", reason: "not_printed", detail: "x" };
 
 type Call = { name: string; args?: object; answer?: unknown };
@@ -33,13 +39,13 @@ const fill = (source: object, answer: object = applied): Call => ({
 });
 const mail = { emailShortcode: "EML-44444" };
 const receipt = fill(mail);
-const page = (answer: object): Call => ({ name: "browser_read", answer });
-const shown = page({ pageRef: "p1", challenge: { detected: false } });
-const signIn = page({ ok: false, errorCode: "login_required" });
-const botCheck = page({ pageRef: "p1", challenge: { detected: true } });
+const page: Call = {
+  name: "browser_read",
+  answer: { pageRef: "p1", challenge: { detected: false } },
+};
 
 /** Plays the turns and returns how many the Run took, and its saved step. */
-async function play(orderPageKnown: boolean | undefined, turns: Call[][]) {
+async function play(purchaseShortcode: string, turns: Call[][]) {
   const faux = fauxProvider();
   const models = createModels();
   models.setProvider(faux.provider);
@@ -54,7 +60,7 @@ async function play(orderPageKnown: boolean | undefined, turns: Call[][]) {
         generationFor: vi.fn(),
         loadContext: vi.fn(),
       }).hooks,
-      tools: [WRITE, "browser_read", "ask_member"].map((name) =>
+      tools: [WRITE, "browser_read"].map((name) =>
         defineTool({
           name,
           description: name,
@@ -94,7 +100,7 @@ async function play(orderPageKnown: boolean | undefined, turns: Call[][]) {
     );
     await root.commit(async (tx) => {
       const doc = await tx.doc(BrowserInvestigationDoc, root.id);
-      if (orderPageKnown !== undefined) doc.orderPageKnown = orderPageKnown;
+      doc.purchaseShortcode = purchaseShortcode;
     }, context);
     const submission = await root.submit(
       { type: "input", content: "Repair" },
@@ -102,42 +108,34 @@ async function play(orderPageKnown: boolean | undefined, turns: Call[][]) {
     );
     expect((await submission.wait(context)).status).toBe("done");
     const doc = await pi.snapshot(BrowserInvestigationDoc, root.id, context);
-    return { played, stage: doc?.stage };
+    return { played, stage: doc?.stage, label: doc?.stageLabel };
   } finally {
     await pi.close(context);
   }
 }
 
-const ask: Call = { name: "ask_member" };
-
-it.each<[string, boolean, Call[][], number]>([
-  ["at the fill without an order page", false, [[receipt], [shown]], 1],
-  ["whatever else the turn held", false, [[receipt, shown], [shown]], 1],
-  ["at a sign-in on the known page", true, [[receipt], [signIn], [ask]], 2],
-  ["at a bot check on the known page", true, [[receipt], [botCheck], [ask]], 2],
-  [
-    "at a bot check in a group of pages",
-    true,
-    [
-      [receipt],
-      [page({ pages: [{ ok: false, errorCode: "captcha" }], stoppedAt: 1 })],
-      [ask],
-    ],
-    2,
-  ],
-  ["at the fill after a sign-in", true, [[signIn], [receipt], [ask]], 2],
-])("ends the Run %s", async (_, known, turns, played) => {
-  expect(await play(known, turns)).toEqual({ played, stage: "completed" });
+it.each<[string, Call[]]>([
+  ["alone", [receipt]],
+  ["before a page", [receipt, page]],
+  ["before a refused write", [receipt, fill(mail, refused)]],
+])("ends the Run at a fill from a receipt sent %s", async (_, turn) => {
+  expect(await play(OWN, [turn, [page]])).toEqual({
+    played: 1,
+    stage: "completed",
+    // Failed, cancelled and undone Runs would show it too.
+    label: "",
+  });
 });
 
-it.each<[string, boolean | undefined, Call[][]]>([
-  ["a refused fill", false, [[fill(mail, refused)], [shown]]],
-  ["a fill someone undid", false, [[fill(mail, { ...applied, undone: true })]]],
-  ["a fill from the order page", false, [[fill({ pageRef: "p1" })], [shown]]],
-  ["a known page that opened", true, [[receipt], [shown], [shown]]],
-  ["a sign-in the member solved", true, [[signIn], [ask], [shown], [receipt]]],
-  ["a sign-in before any receipt", false, [[signIn], [ask]]],
-  ["a receipt for one purchase of an account", undefined, [[receipt], [shown]]],
-])("goes on after %s", async (_, known, turns) => {
-  expect((await play(known, turns)).played).toBe(turns.length + 1);
+it.each<[string, string, Call]>([
+  ["was refused", OWN, fill(mail, refused)],
+  ["someone undid", OWN, fill(mail, { ...applied, undone: true })],
+  // An earlier dispatch wrote it, so this one still owes its report.
+  ["was already there", OWN, fill(mail, { ...applied, replayed: true })],
+  ["came from the order page", OWN, fill({ pageRef: "p1" })],
+  ["is of another purchase", "PUR-55555", receipt],
+  // An account or Product Run has no purchase of its own.
+  ["is one of an account", "", receipt],
+])("goes on after a fill that %s", async (_, own, call) => {
+  expect((await play(own, [[call], [page]])).played).toBe(3);
 });

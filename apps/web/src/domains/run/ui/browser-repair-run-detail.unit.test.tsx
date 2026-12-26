@@ -147,6 +147,16 @@ it.each([
     undefined,
     "completed" as const,
   ],
+  [
+    "completed",
+    false,
+    0,
+    [{ ...LINK, undone: true }],
+    "Changes undone",
+    undefined,
+    "completed" as const,
+  ],
+  ["failed", false, 0, [LINK], "Failed", undefined, "completed" as const],
   ["failed", true, 1, [LINK], "Failed"],
   ["cancelled", true, 1, [LINK, PAGE], "Cancelled"],
 ])(
