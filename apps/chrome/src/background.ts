@@ -55,13 +55,7 @@ import {
   type ClipResult,
   type ClipTargets,
 } from "./clip.ts";
-import {
-  hideReading,
-  isReadStopped,
-  READ_STOPPED,
-  showReading,
-  stopReading,
-} from "./page-overlay.ts";
+import { PageRead, READ_STOPPED, stopReading } from "./page-overlay.ts";
 import {
   disconnectCommandDoorbell,
   isCommandDoorbellHealthy,
@@ -96,6 +90,7 @@ import {
   evidencePaused,
   effectiveTrackingOrigins,
   ensureDefaultConnection,
+  isActiveGrant,
   newConnection,
   isAllowedCaptureOrigin,
   markActiveRunTerminal,
@@ -268,12 +263,9 @@ let badgeRevision = 0;
 async function refreshCarrierBadge() {
   const revision = ++badgeRevision;
   await runnerReady;
-  const { connection, config } = await readState();
-  const grantId =
-    connection &&
-    !connection.refusedAt &&
-    !connection.signedOut &&
-    config?.config.grant.id;
+  const state = await readState();
+  const { config } = state;
+  const grantId = isActiveGrant(state, null) && config?.config.grant.id;
   const automaticOrigins = config?.config.automaticSetup?.trackingOrigins;
   const paused =
     grantId &&
@@ -386,25 +378,28 @@ chrome.contextMenus?.onClicked?.addListener((info, tab) => {
   const tabId = tab?.id;
   if (tabId === undefined || tab?.incognito || isUpdateActivating()) return;
   const { menuItemId, srcUrl, linkUrl } = info;
-  void manualRead(tabId, async () => {
+  void manualRead(tabId, async (read) => {
     let outcome: ClipResult;
     if (menuItemId === MENU_SAVE_PAGE)
       outcome = await clipTab({
         tabId,
         destination: "auto",
         trigger: "manual",
+        read,
       });
     else if (menuItemId === MENU_SAVE_IMAGE && srcUrl)
       outcome = await clipDirectMedia({
         tabId,
         mediaUrl: srcUrl,
         mediaKind: "image",
+        read,
       });
     else if (menuItemId === MENU_SAVE_PDF && linkUrl)
       outcome = await clipDirectMedia({
         tabId,
         mediaUrl: linkUrl,
         mediaKind: "pdf",
+        read,
       });
     else return;
     await applyTabBadge(tabId, outcome.ok ? "known" : "problem");
@@ -471,13 +466,16 @@ async function applyTabBadge(
 const passiveInFlight = new Set<string>();
 let activeManualClips = 0;
 /** A read the member asked for: the page shows it, and no update interrupts. */
-async function manualRead<T>(tabId: number, read: () => Promise<T>) {
+async function manualRead<T>(
+  tabId: number,
+  run: (read: PageRead) => Promise<T>,
+) {
   activeManualClips++;
-  showReading(tabId);
+  const read = new PageRead().show(tabId);
   try {
-    return await read();
+    return await run(read);
   } finally {
-    void hideReading(tabId);
+    void read.end();
     activeManualClips = Math.max(0, activeManualClips - 1);
   }
 }
@@ -961,13 +959,7 @@ async function inspectChecks(
   ]);
   const { sites } = await carrierEligibility(grantId, state);
   const current = await readState();
-  if (
-    !sameConnection(current.connection, connection) ||
-    current.connection?.refusedAt ||
-    current.connection?.signedOut ||
-    current.config?.config.grant.id !== grantId
-  )
-    return disconnected;
+  if (!isActiveGrant(current, connection, grantId)) return disconnected;
   return {
     ok: true,
     data: {
@@ -1178,9 +1170,11 @@ async function popupPost<T>(
   body: unknown,
   expectedGrantId: string | undefined,
   failure: string,
+  read?: PageRead,
 ): Promise<PopupResult<T>> {
   const bound = await popupGrant(expectedGrantId);
   if (!bound.ok) return bound;
+  if (read?.stopped) return { ok: false, message: READ_STOPPED };
   const res = await cubby<T>(bound.connection, path, {
     method: "POST",
     body,
@@ -1196,6 +1190,7 @@ async function popupPost<T>(
 
 /** Sends the page in view, and the one after it for as long as Cubby asks. */
 async function fillFromPages(
+  read: PageRead,
   tabId: number,
   action: Extract<QuickActionRequest, { action: "fill_charges" }>,
   expectedGrantId?: string,
@@ -1212,6 +1207,7 @@ async function fillFromPages(
       { ...action, ...extra },
       expectedGrantId,
       "Couldn’t save this. Try again.",
+      read,
     );
   let last: PopupResult<QuickActionResponse> = {
     ok: false,
@@ -1232,18 +1228,16 @@ async function fillFromPages(
   try {
     for (;;) {
       const bundle = await readBundle(tabId).catch(() => null);
-      if (isReadStopped(tabId))
-        return last.ok
-          ? await stop("lost")
-          : { ok: false, message: READ_STOPPED };
-      if (bundle?.pageUrl !== action.url)
+      if (!read.stopped && bundle?.pageUrl !== action.url)
         return await stop(bundle ? "address" : "lost");
-      action.tables.push(...bundle.tables);
+      action.tables.push(...(bundle?.tables ?? []));
       const done = await send({ hasNext: (await turn(false)) === "found" });
+      // Earlier pages are saved, and the last answer says what is unread.
+      if (read.stopped && !done.ok) return last.ok ? last : done;
       if (!done.ok && last.ok)
         return { ok: false, message: `${last.result.summary} ${done.message}` };
       last = done;
-      if (!last.ok || !last.result.next) return last;
+      if (!last.ok || !last.result.next || read.stopped) return last;
       action.after = last.result.next;
       tellStep(tabId, "read", action.after.page);
       const turned = await turn(true);
@@ -1287,14 +1281,15 @@ async function startPopupInvestigate(
   const { tabId } = request;
   const initialObservation =
     !repeat && tabId !== undefined
-      ? await manualRead(tabId, async () => {
+      ? await manualRead(tabId, async (read) => {
           const page = await buildSeedObservationForTab(
             connection,
             tabId,
             safeUrl,
             initiatingGrantId,
+            read,
           ).catch(() => null);
-          return isReadStopped(tabId) ? READ_STOPPED : page;
+          return read.stopped ? READ_STOPPED : page;
         })
       : null;
   if (initialObservation === READ_STOPPED)
@@ -1344,14 +1339,9 @@ async function readPopupRunStatus(
   runShortcode: string,
   expectedGrantId: string,
 ): Promise<RunStatusResponse | null> {
-  const { connection, paused, config } = await readState();
-  if (
-    !connection ||
-    connection.refusedAt ||
-    connection.signedOut ||
-    config?.config.grant.id !== expectedGrantId
-  )
-    return null;
+  const state = await readState();
+  const { connection, paused } = state;
+  if (!connection || !isActiveGrant(state, null, expectedGrantId)) return null;
   const res = await cubby<RunStatusResponse>(
     connection,
     `runs/${encodeURIComponent(runShortcode)}`,
@@ -1381,9 +1371,10 @@ async function handle(
         };
       }
       const { type: _type, expectedTabUrl, ...clip } = request;
-      return manualRead(clip.tabId, () =>
+      return manualRead(clip.tabId, (read) =>
         clipTab({
           ...clip,
+          read,
           trigger: "manual",
           onStep: (step) => tellStep(clip.tabId, step),
           stillValid: async () => {
@@ -1428,8 +1419,8 @@ async function handle(
     case "quick-action": {
       const { action } = request;
       if (action.action === "fill_charges")
-        return manualRead(request.tabId, () =>
-          fillFromPages(request.tabId, action, request.expectedGrantId),
+        return manualRead(request.tabId, (read) =>
+          fillFromPages(read, request.tabId, action, request.expectedGrantId),
         );
       return popupPost<QuickActionResponse>(
         "quick-action",

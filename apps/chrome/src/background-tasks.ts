@@ -86,7 +86,7 @@ import {
   reviewKind,
 } from "./inspect.ts";
 import { stageEachImage } from "./media-upload.ts";
-import { hideReading, isReadStopped, showReading } from "./page-overlay.ts";
+import { PageRead, READ_STOPPED } from "./page-overlay.ts";
 import { isQuietHoursNow } from "./quiet-hours.ts";
 import {
   activeGrantId,
@@ -98,7 +98,7 @@ import {
   appendActivity,
   readSession,
   readState,
-  sameConnection,
+  isActiveGrant,
   rememberVerificationTab,
   SIGN_IN_TAB,
   upsertActiveRun,
@@ -533,14 +533,8 @@ export async function openForMember(url: string) {
 }
 
 async function finishAgentTab(tabId?: number) {
-  if (tabId !== undefined) void hideReading(tabId);
   if (tabId !== undefined && runPage?.tabId === tabId) return;
-  if (
-    tabId !== undefined &&
-    !(await chrome.tabs.get(tabId).catch(() => null))?.active &&
-    agentTab === tabId
-  )
-    await closeTab(tabId);
+  await closeUnvisited(tabId, () => agentTab === tabId);
   agentTab = undefined;
   await writeRunnerSession(null);
 }
@@ -606,8 +600,14 @@ async function openTab(
 }
 
 async function closeTab(tabId: number) {
-  void hideReading(tabId);
   await chrome.tabs.remove(tabId).catch(() => {});
+}
+
+/** Closes a tab Cubby opened, unless the member has it or is looking at it. */
+async function closeUnvisited(tabId: number | undefined, ours: () => boolean) {
+  if (tabId === undefined) return;
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (tab?.active === false && ours()) await closeTab(tabId);
 }
 
 const pageChallenge: () => PageProbe = compactPageBundle;
@@ -706,9 +706,7 @@ function recoverEvidenceTabs() {
     for (const key of keys) {
       const tabId: unknown = stored[key];
       if (typeof tabId !== "number") continue;
-      const tab = await chrome.tabs.get(tabId).catch(() => null);
-      if (tab?.active === false && !activatedDuringRecovery?.has(tabId))
-        await closeTab(tabId);
+      await closeUnvisited(tabId, () => !activatedDuringRecovery?.has(tabId));
       await chrome.storage.session.remove(key);
     }
   })().catch((error: unknown) => {
@@ -870,11 +868,12 @@ export async function waitForTabDom(
 /**
  * Shared guarded background-tab loader for `captureUrlInBackground` and Pi
  * `executeClaimedAgentCommand`.
- * Caller MUST close `result.tabId` (when defined) and clear the `"runner"`
- * session in `finally`.
+ * Caller MUST end `read`, close its tab and clear the `"runner"` session in
+ * `finally`, also when this throws.
  */
 async function openGuardedBackgroundTab(options: {
   url: string;
+  read: PageRead;
   taskId: string;
   claimToken?: string;
   grantId?: string | null;
@@ -994,7 +993,7 @@ async function openGuardedBackgroundTab(options: {
           await closeTab(id);
         return false;
       }
-      showReading(id);
+      options.read.show(id);
     },
     !options.exactUrl,
     previous,
@@ -1152,36 +1151,28 @@ async function verifyPostReadDocument(options: {
     return { ok: false, kind: "denied" };
   }
   const settledQuery = meaningfulQueryKey(options.settledParsed);
-  const livePostUrls = [after?.url, after?.pendingUrl].filter(
-    (candidate): candidate is string => Boolean(candidate),
-  );
-  const liveSameDocument =
-    Boolean(after?.url) &&
-    livePostUrls.every((candidate) => {
-      if (!URL.canParse(candidate)) return false;
-      const parsed = new URL(candidate);
-      return (
-        parsed.protocol === "https:" &&
-        bareHost(parsed.hostname) === bareHost(options.expectedHost) &&
-        samePage(candidate, options.settledParsed) &&
-        meaningfulQueryKey(parsed) === settledQuery
-      );
-    });
-  const snapshotSameDocument =
-    !options.snapshotUrl ||
-    (URL.canParse(options.snapshotUrl) &&
-      (() => {
-        const parsed = new URL(options.snapshotUrl);
-        return (
-          parsed.protocol === "https:" &&
-          bareHost(parsed.hostname) === bareHost(options.expectedHost) &&
-          samePage(options.snapshotUrl, options.settledParsed) &&
-          snapshotQueryMatches(parsed, options.settledParsed)
-        );
-      })());
-  if (!liveSameDocument || !snapshotSameDocument)
-    return { ok: false, kind: "navigated" };
-  return { ok: true };
+  const sameDocument = (
+    candidate: string | undefined,
+    sameQuery: (url: URL) => boolean,
+  ) => {
+    const parsed = candidate ? URL.parse(candidate) : null;
+    return (
+      parsed?.protocol === "https:" &&
+      bareHost(parsed.hostname) === bareHost(options.expectedHost) &&
+      samePage(parsed.href, options.settledParsed) &&
+      sameQuery(parsed)
+    );
+  };
+  const live = (url: string | undefined) =>
+    sameDocument(url, (parsed) => meaningfulQueryKey(parsed) === settledQuery);
+  return live(after?.url) &&
+    (!after?.pendingUrl || live(after.pendingUrl)) &&
+    (!options.snapshotUrl ||
+      sameDocument(options.snapshotUrl, (parsed) =>
+        snapshotQueryMatches(parsed, options.settledParsed),
+      ))
+    ? { ok: true }
+    : { ok: false, kind: "navigated" };
 }
 
 /**
@@ -1230,7 +1221,7 @@ export async function captureUrlInBackground(options: {
       const initiatingGrantId = activeGrantId(connection, preState);
       if (!initiatingGrantId)
         return { ok: false, message: "Connect Cubby first." };
-      let tabId: number | undefined;
+      const read = new PageRead();
       const expectedOrderId = options.expectedOrderId?.trim() || null;
       const requireSamePath = Boolean(
         options.targets?.targetProductId || expectedOrderId,
@@ -1241,11 +1232,12 @@ export async function captureUrlInBackground(options: {
       try {
         const guarded = await openGuardedBackgroundTab({
           url: options.url,
+          read,
           taskId: "direct-capture",
           grantId: initiatingGrantId,
           requireSamePath,
         });
-        tabId = guarded.tabId;
+        if (read.stopped) return { ok: false, message: READ_STOPPED };
         if (!guarded.ok) {
           if (guarded.kind === "human") {
             return {
@@ -1281,6 +1273,7 @@ export async function captureUrlInBackground(options: {
         const targetTabId = guarded.tabId;
         const clip = await clipTab({
           tabId: targetTabId,
+          read,
           destination: options.destination,
           trigger: "manual",
           ...(options.intent ? { intent: options.intent } : {}),
@@ -1330,7 +1323,8 @@ export async function captureUrlInBackground(options: {
       } catch {
         return { ok: false, message: "Couldn’t capture that page." };
       } finally {
-        if (tabId !== undefined) await closeTab(tabId);
+        void read.end();
+        await closeUnvisited(read.tabId, () => !read.stopped);
         await writeRunnerSession(null);
       }
     },
@@ -1591,6 +1585,7 @@ async function stageObservedImages(
   rawImages: readonly string[],
   pageUrl: string,
   grantId: string,
+  read: PageRead,
   phases?: BrowserCaptureMs["imagePhases"],
 ) {
   if (!rawImages.length) return [];
@@ -1599,7 +1594,9 @@ async function stageObservedImages(
     rawImages,
     pageUrl,
     reviewKind(inspection) === "order" ? undefined : 4,
-    () => agentBindingStillValid(connection, pageUrl, grantId),
+    async () =>
+      (await agentBindingStillValid(connection, pageUrl, grantId)) &&
+      !read.stopped,
     grantId,
     phases,
   ).catch(() => []);
@@ -1734,7 +1731,7 @@ async function observeAgentPage(
   const { claimToken } = command;
   const fail = async (kind: keyof typeof pageFailures, url?: string) => {
     const [errorCode, errorMessage] =
-      pageFailures[isReadStopped(tabId) ? "stopped" : kind];
+      pageFailures[read.stopped ? "stopped" : kind];
     if (errorCode === "captcha" || errorCode === "login_required")
       await signInTab(command.url, url);
     const observedUrl = sanitizeObservedUrl(url);
@@ -1753,10 +1750,11 @@ async function observeAgentPage(
   };
   const stillBound = (url: string) =>
     agentBindingStillValid(connection, url, initiatingGrantId);
-  let tabId: number | undefined;
+  const read = new PageRead();
   try {
     const guarded = await openGuardedBackgroundTab({
       url: command.url,
+      read,
       command,
       taskId: `agent:${command.id}`,
       homepageDiscovery: command.kind === "read",
@@ -1764,7 +1762,6 @@ async function observeAgentPage(
       grantId: initiatingGrantId,
       maxWaitMs: BROWSER_TARGET === "safari" ? 6_000 : 8_500,
     });
-    tabId = guarded.tabId;
     if (!(await stillBound(command.url))) return false;
     if (!guarded.ok)
       return await fail(
@@ -1797,8 +1794,8 @@ async function observeAgentPage(
       ).catch(() => []);
       if (
         permitted.length &&
-        agentTab === guarded.tabId &&
-        (await stillBound(command.url))
+        (await stillBound(command.url)) &&
+        agentTab === guarded.tabId
       )
         await chrome.scripting
           .executeScript({
@@ -1849,6 +1846,7 @@ async function observeAgentPage(
       rawImages,
       bundle.pageUrl,
       initiatingGrantId,
+      read,
       imagePhases,
     );
     const captureMs = browserCaptureMs.safeParse({
@@ -1954,7 +1952,8 @@ async function observeAgentPage(
       initiatingGrantId,
     );
   } finally {
-    await finishAgentTab(tabId);
+    void read.end();
+    await finishAgentTab(read.tabId);
   }
 }
 
@@ -1967,8 +1966,9 @@ async function observeAgentPage(
 export async function buildSeedObservationForTab(
   connection: Connection,
   tabId: number,
-  expectedUrl?: string | null,
-  expectedGrantId?: string | null,
+  expectedUrl: string | null | undefined,
+  expectedGrantId: string,
+  read: PageRead,
 ) {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   if (!tab?.url || tab.pendingUrl) return null;
@@ -1976,7 +1976,7 @@ export async function buildSeedObservationForTab(
   const initiatingGrantId = activeGrantId(connection, preState);
   if (
     !initiatingGrantId ||
-    (expectedGrantId && initiatingGrantId !== expectedGrantId) ||
+    initiatingGrantId !== expectedGrantId ||
     isDenied(tab.url, preState)
   ) {
     return null;
@@ -2013,18 +2013,15 @@ export async function buildSeedObservationForTab(
     rawImages,
     safeUrl,
     initiatingGrantId,
+    read,
   );
   const images = buildObservedImages(bundle, rawImages, stagedKeys);
   const postState = await readState();
   if (
-    !sameConnection(postState.connection, connection) ||
-    postState.connection?.refusedAt ||
-    postState.connection?.signedOut ||
-    postState.config?.config.grant.id !== initiatingGrantId ||
+    !isActiveGrant(postState, connection, initiatingGrantId) ||
     isDenied(safeUrl, postState)
-  ) {
+  )
     return null;
-  }
   return {
     url: safeUrl,
     finalUrl: safeUrl,
@@ -2220,9 +2217,11 @@ async function executeEvidenceClaim(
   return outcome;
 
   async function observe() {
+    const read = new PageRead();
     try {
       const guarded = await openGuardedBackgroundTab({
         url,
+        read,
         taskId: `evidence:${claim.run}`,
         claimToken: claim.lease,
         grantId,
@@ -2393,13 +2392,11 @@ async function executeEvidenceClaim(
         return;
       }
     } finally {
+      void read.end();
       if (ownedTab !== undefined) {
-        void hideReading(ownedTab);
         try {
           if (!handedOff) {
-            const tab = await chrome.tabs.get(ownedTab).catch(() => null);
-            if (tab?.active === false && owns(ownedTab))
-              await closeTab(ownedTab);
+            await closeUnvisited(ownedTab, stillOwnsTab);
             await chrome.storage.session.remove(evidenceTabKey(slot));
           }
         } finally {

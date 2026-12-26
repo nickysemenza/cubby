@@ -235,7 +235,7 @@ async function clearMemberSessionStateInLock(): Promise<void> {
   await chrome.storage.session.remove([...SESSION_MEMBER_KEYS, ...waiting]);
 }
 
-function isActiveGrant(
+export function isActiveGrant(
   state: ExtensionState,
   source: Pick<Connection, "origin" | "installationId"> | null,
   expectedGrantId?: string | null,

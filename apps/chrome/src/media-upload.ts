@@ -24,6 +24,7 @@ import {
   type MediaUploadResponse,
 } from "./api.ts";
 import { isDenied } from "./config-sync.ts";
+import type { PageRead } from "./page-overlay.ts";
 import {
   readState,
   sameConnection,
@@ -234,6 +235,9 @@ async function connectionStillActive(
   return true;
 }
 
+/** Whether `read` still goes on; one with no Stop always does. */
+export const going = (read?: PageRead) => async () => !read?.stopped;
+
 /**
  * Uploads `files` through presigned URLs, keeping each file's place: the
  * answer at an index is that file's staged key, or null when it was refused,
@@ -312,9 +316,10 @@ async function stageFiles(
   connection: Connection,
   files: StagedFile[],
   expectedGrantId?: string | null,
+  read?: PageRead,
 ): Promise<string[]> {
   return (
-    await stageEach(connection, files, undefined, expectedGrantId)
+    await stageEach(connection, files, going(read), expectedGrantId)
   ).filter((key): key is string => key !== null);
 }
 
@@ -323,9 +328,12 @@ export async function stagePdf(
   connection: Connection,
   url: string,
   expectedGrantId?: string | null,
+  read?: PageRead,
 ): Promise<string | null> {
   try {
-    if (!(await connectionStillActive(connection, undefined, expectedGrantId)))
+    if (
+      !(await connectionStillActive(connection, going(read), expectedGrantId))
+    )
       return null;
     const response = await readableFetch(url, {
       credentials: "omit",
@@ -355,6 +363,7 @@ export async function stagePdf(
       connection,
       [{ blob, contentType: "application/pdf", filename }],
       expectedGrantId,
+      read,
     );
     return keys[0] ?? null;
   } catch {
@@ -371,13 +380,16 @@ export async function stageImages(
   urls: readonly string[],
   max = 1,
   expectedGrantId?: string | null,
+  read?: PageRead,
 ): Promise<string[]> {
   const limit = Math.min(Math.max(0, max), MAX_FILES);
   const candidates = urls.slice(0, limit + 2);
   const fetched: StagedFile[] = [];
   let next = 0;
   while (next < candidates.length && fetched.length < limit) {
-    if (!(await connectionStillActive(connection, undefined, expectedGrantId)))
+    if (
+      !(await connectionStillActive(connection, going(read), expectedGrantId))
+    )
       return [];
     // Only try as many candidates as can still fit, then fill any gaps from
     // the next batch. Promise.all preserves candidate rank within the batch.
@@ -392,7 +404,7 @@ export async function stageImages(
     }
     next += batch.length;
   }
-  return stageFiles(connection, fetched, expectedGrantId);
+  return stageFiles(connection, fetched, expectedGrantId, read);
 }
 
 /**
@@ -442,13 +454,9 @@ export async function stageEachImage(
   phases?: ImagePhases,
 ): Promise<(string | null)[]> {
   const limit = Math.min(max, MAX_FILES);
-  const state = await readState();
-  if (
-    expectedGrantId !== undefined &&
-    (state.config?.config.grant.id ?? null) !== expectedGrantId
-  ) {
+  if (!(await connectionStillActive(connection, stillValid, expectedGrantId)))
     return urls.map(() => null);
-  }
+  const state = await readState();
   const wanted: number[] = [];
   urls.forEach((url, index) => {
     if (

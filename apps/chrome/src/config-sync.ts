@@ -183,6 +183,16 @@ export function isDenied(url: string | undefined, state: ExtensionState) {
   return isCubbyOrigin(url, state.connection) || isDeniedUrl(url);
 }
 
+/** Whether Cubby may read, and so touch, the page in `tab`. */
+export const mayRead = (
+  tab: chrome.tabs.Tab | null,
+  state: ExtensionState,
+): tab is chrome.tabs.Tab & { url: string } =>
+  !!tab?.url &&
+  !tab.incognito &&
+  !isDenied(tab.url, state) &&
+  !(tab.pendingUrl && isDenied(tab.pendingUrl, state));
+
 /** Whether Chrome lets this profile read pages at `url`. */
 export function hasHostPermission(url: string) {
   try {

@@ -158,7 +158,7 @@ test("the overlay changes nothing Cubby reads and nothing on the page", async ()
           const { waitForTabDom } = (await import(
             chrome.runtime.getURL("background-tasks.js")
           )) as typeof import("../src/background-tasks.ts");
-          const { hideReading, showReading } = (await import(
+          const { PageRead } = (await import(
             chrome.runtime.getURL("page-overlay.js")
           )) as typeof import("../src/page-overlay.ts");
           const settled = waitForTabDom(tabId, {
@@ -169,10 +169,10 @@ test("the overlay changes nothing Cubby reads and nothing on the page", async ()
           });
           // It comes and goes while the page is being watched.
           if (draw) {
-            showReading(tabId);
+            const first = new PageRead().show(tabId);
             await new Promise((resolve) => setTimeout(resolve, 700));
-            await hideReading(tabId);
-            showReading(tabId);
+            await first.end();
+            new PageRead().show(tabId);
           }
           return settled;
         },
@@ -332,16 +332,363 @@ test("the overlay goes by itself once nothing in the extension keeps it", async 
     await page.goto(PRODUCT_URL);
     const tabId = await tabIdOf(options, PRODUCT_URL);
     await options.evaluate(async (tabId) => {
-      const { showReading } = (await import(
+      const { PageRead } = (await import(
         chrome.runtime.getURL("page-overlay.js")
       )) as typeof import("../src/page-overlay.ts");
-      showReading(tabId);
+      new PageRead().show(tabId);
     }, tabId);
     await shown(page);
     await page.waitForTimeout(6_000);
     expect(await overlay(page)).not.toBeNull();
     await options.close();
     await gone(page, 8_000);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+/** Holds each request for `url`, in order, until `release` lets one more go. */
+async function hold(harness: Harness, url: string) {
+  const waiting: (() => void)[] = [];
+  let asked = 0;
+  await harness.context.route(url, async (route) => {
+    asked++;
+    await new Promise<void>((resolve) => waiting.push(resolve));
+    await route.fallback();
+  });
+  return {
+    waiting: (count = 1) =>
+      expect
+        .poll(() => waiting.length, { timeout: 15_000 })
+        .toBeGreaterThanOrEqual(count),
+    release: () => waiting.shift()?.(),
+    asked: () => asked,
+  };
+}
+
+const KETTLE = `${SHOP}/img/kettle.png`;
+
+/** The product page, its picture held: a save of it stays under way. */
+async function heldProduct(harness: Harness) {
+  (await slowProduct(harness))();
+  return hold(harness, KETTLE);
+}
+
+async function pressStop(page: Page) {
+  await page.bringToFront();
+  await shown(page);
+  const { x, y } = (await overlay(page))!;
+  await page.mouse.click(x, y);
+  await gone(page);
+}
+
+const readCommand = (url: string) => ({
+  id: crypto.randomUUID(),
+  runShortcode:
+    "RUN-AAAA" as Harness["mock"]["commands"][number]["runShortcode"],
+  kind: "read" as const,
+  url,
+  expectedHost: "shop.example",
+  sectionHint: null,
+  claimToken: crypto.randomUUID(),
+  claimExpiresAt: new Date(Date.now() + 120_000).toISOString(),
+});
+
+const openedTab = async (harness: Harness, url: string) => {
+  const find = () =>
+    harness.context.pages().find((page) => page.url().startsWith(url));
+  await expect.poll(() => Boolean(find()), { timeout: 15_000 }).toBe(true);
+  return find()!;
+};
+
+test("the overlay stays off a page Cubby may not read, and leaves one that becomes so", async () => {
+  const harness = await launch("consented");
+  try {
+    // A page that turns into a sign-in page while Cubby waits for it.
+    const stuck = `${SHOP}/img/stuck.png`;
+    const { waiting } = await hold(harness, stuck);
+    const watch = `<script>
+      window.drawn = 0;
+      new MutationObserver((changes) => {
+        for (const { addedNodes } of changes)
+          for (const node of addedNodes)
+            if (node.nodeName === "CUBBY-READING") window.drawn++;
+      }).observe(document.documentElement, { childList: true });
+    </script>`;
+    const body = (next: string) =>
+      `<!doctype html><title>Synthetic page</title>${watch}<main><p>Synthetic</p><img src="${stuck}"></main>${next}`;
+    await harness.serve(
+      `${SHOP}/orders/first`,
+      body(
+        `<script>setTimeout(() => location.assign("/login"), 1500)</script>`,
+      ),
+    );
+    await harness.serve(`${SHOP}/login`, body(""));
+    harness.mock.commands.push(readCommand(`${SHOP}/orders/first`));
+    const product = await heldProduct(harness);
+    const options = await connect(harness);
+    const opened = await openedTab(harness, `${SHOP}/orders/first`);
+    await shown(opened);
+    await opened.waitForURL(`${SHOP}/login`, { waitUntil: "commit" });
+    await waiting(2);
+    await opened.waitForTimeout(1_500);
+    expect(await opened.evaluate("window.drawn")).toBe(0);
+
+    // The same document, once its address is one Cubby may not read.
+    const page = await harness.context.newPage();
+    await page.goto(PRODUCT_URL, { waitUntil: "commit" });
+    product.release();
+    const saved = save(options, await tabIdOf(options, PRODUCT_URL));
+    await shown(page);
+    await page.evaluate(() => history.pushState(null, "", "/login"));
+    await gone(page, 2_000);
+    await page.evaluate(() => history.pushState(null, "", "/products/other"));
+    await shown(page);
+    await product.waiting();
+    product.release();
+    await saved;
+    await gone(page);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("a page Cubby opened for one save stays with a member who stops it or looks at it", async () => {
+  const harness = await launch("consented");
+  try {
+    const picture = await heldProduct(harness);
+    await connect(harness);
+    const cubby = await harness.context.newPage();
+    await cubby.goto(harness.mock.origin);
+    const capture = () =>
+      cubby.evaluate(
+        (url) =>
+          new Promise<unknown>((resolve) => {
+            const requestId = crypto.randomUUID();
+            window.addEventListener("message", ({ data }) => {
+              if (
+                data?.direction === "ext-to-web" &&
+                data.requestId === requestId
+              )
+                resolve(data);
+            });
+            window.postMessage(
+              {
+                channel: "cubby-capture-bridge",
+                direction: "web-to-ext",
+                requestId,
+                command: "captureUrl",
+                payload: { url, destination: "product" },
+              },
+              location.origin,
+            );
+          }),
+        PRODUCT_URL,
+      );
+    for (const stop of [true, false]) {
+      const outcome = capture();
+      const page = await openedTab(harness, PRODUCT_URL);
+      await picture.waiting();
+      if (stop) await pressStop(page);
+      else await page.bringToFront();
+      picture.release();
+      const answer = JSON.stringify(await outcome);
+      if (stop) expect(answer).toContain("You stopped this");
+      await cubby.waitForTimeout(500);
+      expect(page.isClosed()).toBe(false);
+      expect(await overlay(page)).toBeNull();
+      expect(harness.mock.callsTo("clip")).toHaveLength(stop ? 0 : 1);
+      expect(harness.mock.callsTo("media-upload")).toHaveLength(stop ? 0 : 1);
+      await page.close();
+    }
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("after Stop a billing history is neither turned nor sent", async () => {
+  const harness = await launch("consented");
+  try {
+    const url = `${SHOP}/billing`;
+    await harness.serve(
+      url,
+      `<!doctype html><title>Billing</title><main><h1>Billing history</h1>
+<table><thead><tr><th>Date</th><th>Amount</th></tr></thead><tbody><tr><td>Page 1</td><td>$12.00</td></tr></tbody></table>
+<div><div><button disabled>Previous</button></div><span>Page <b>1</b></span><div><button id="next">Next</button></div></div></main><script>
+window.presses = 0;
+document.querySelector("#next").onclick = () => {
+  window.presses++;
+  setTimeout(() => {
+    document.querySelector("b").textContent = window.presses + 1;
+    document.querySelector("tbody").innerHTML = "<tr><td>Page " + (window.presses + 1) + "</td><td>$12.00</td></tr>";
+  }, 3000);
+};</script>`,
+    );
+    harness.mock.setPagesAsked(9);
+    const answers = await hold(
+      harness,
+      `${harness.mock.origin}/api/capture/quick-action`,
+    );
+    const options = await connect(harness);
+    const page = await harness.context.newPage();
+    await page.goto(url);
+    const tabId = await tabIdOf(options, url);
+    const fill = () =>
+      options.evaluate(
+        ({ tabId, url }) =>
+          chrome.runtime.sendMessage({
+            type: "quick-action",
+            tabId,
+            action: { action: "fill_charges", url, tables: [], hasNext: false },
+          }),
+        { tabId, url },
+      );
+    const presses = () => page.evaluate("window.presses");
+
+    // While Cubby takes the first page in.
+    const first = fill();
+    await answers.waiting();
+    await pressStop(page);
+    answers.release();
+    expect(await first).toMatchObject({
+      ok: true,
+      result: { summary: "Saved this page." },
+    });
+    expect(await presses()).toBe(0);
+    expect(answers.asked()).toBe(1);
+
+    // While the page turns.
+    const second = fill();
+    await answers.waiting();
+    answers.release();
+    await expect.poll(presses).toBe(1);
+    await pressStop(page);
+    expect(await second).toMatchObject({
+      ok: true,
+      result: { summary: "Saved this page." },
+    });
+    await page.waitForTimeout(1_000);
+    expect(await presses()).toBe(1);
+    expect(answers.asked()).toBe(2);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("after Stop neither a picture nor the page it is on leaves the browser", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  try {
+    const picture = await heldProduct(harness);
+    const options = await connect(harness);
+    const page = await harness.context.newPage();
+    await page.goto(PRODUCT_URL);
+    const tabId = await tabIdOf(options, PRODUCT_URL);
+    const calls = () =>
+      ["media-upload", "context", "clip", "investigate"].map(
+        (path) => mock.callsTo(path).length,
+      );
+    const before = calls();
+
+    // The picture menu, as Chrome would report a press on it.
+    await harness.worker.evaluate(
+      async ({ tabId, srcUrl }) => {
+        const { onClicked } = chrome.contextMenus as unknown as {
+          onClicked: { dispatch(info: object, tab: object): void };
+        };
+        onClicked.dispatch(
+          { menuItemId: "cubby-save-image", srcUrl },
+          await chrome.tabs.get(tabId),
+        );
+      },
+      { tabId, srcUrl: KETTLE },
+    );
+    await picture.waiting();
+    await pressStop(page);
+    picture.release();
+    await page.waitForTimeout(1_500);
+    expect(calls()).toEqual(before);
+
+    // The page that would start a Run.
+    const started = options.evaluate(
+      ({ tabId, url }) =>
+        chrome.runtime.sendMessage({
+          type: "investigate",
+          targetKind: "vendor_account",
+          shortcode: "VACCT-2ABC",
+          targetLabel: "Synthetic shop",
+          tabId,
+          url,
+        }),
+      { tabId, url: PRODUCT_URL },
+    );
+    await picture.waiting();
+    await pressStop(page);
+    picture.release();
+    expect(await started).toMatchObject({
+      ok: false,
+      message: "You stopped this. Nothing was saved.",
+    });
+    expect(calls()).toEqual(before);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("two reads of one tab keep their own Stop, and the overlay until the last ends", async () => {
+  const harness = await launch("consented");
+  try {
+    const picture = await heldProduct(harness);
+    const options = await connect(harness);
+    const page = await harness.context.newPage();
+    await page.goto(PRODUCT_URL);
+    const tabId = await tabIdOf(options, PRODUCT_URL);
+    const stopped = save(options, tabId);
+    await picture.waiting();
+    await pressStop(page);
+    const kept = save(options, tabId);
+    await shown(page);
+    await picture.waiting(2);
+    picture.release();
+    expect(await stopped).toMatchObject({
+      ok: false,
+      message: "You stopped this. Nothing was saved.",
+    });
+    await page.waitForTimeout(1_000);
+    await shown(page);
+    expect(harness.mock.callsTo("clip")).toHaveLength(0);
+    picture.release();
+    expect(await kept).toMatchObject({ ok: true });
+    await gone(page, 1_000);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("a read that breaks off while its page opens takes the overlay with it", async () => {
+  const harness = await launch("consented");
+  try {
+    const picture = await hold(harness, KETTLE);
+    await harness.serve(
+      `${SHOP}/orders/first`,
+      `<!doctype html><title>Synthetic order</title><main><p>Synthetic</p><img src="${KETTLE}"></main>`,
+    );
+    harness.mock.commands.push(readCommand(`${SHOP}/orders/first`));
+    await connect(harness);
+    const page = await openedTab(harness, `${SHOP}/orders/first`);
+    await page.bringToFront();
+    await shown(page);
+    await harness.worker.evaluate(() => {
+      const { local } = chrome.storage;
+      const get = local.get.bind(local);
+      local.get = () => Promise.reject(new Error("Synthetic storage failure"));
+      setTimeout(() => (local.get = get), 1_500);
+    });
+    picture.release();
+    // Longer than the overlay lives with nothing to keep it.
+    await page.waitForTimeout(8_000);
+    expect(page.isClosed()).toBe(false);
+    expect(await overlay(page)).toBeNull();
   } finally {
     await harness.cleanup();
   }

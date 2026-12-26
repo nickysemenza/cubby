@@ -1,15 +1,12 @@
 /** Shows on a page that Cubby is reading it, with a way to stop the read. */
+import { mayRead } from "./config-sync.ts";
+import { readState } from "./state.ts";
 
 /** Lives on after a worker that went away, then removes itself. */
 const OVERLAY_TTL_MS = 5_000;
 const REDRAW_MS = 500;
 
-type Read = { stopped: boolean; timer?: ReturnType<typeof setInterval> };
-const reads = new Map<number, Read>();
-
 export const READ_STOPPED = "You stopped this. Nothing was saved.";
-export const isReadStopped = (tabId: number | undefined) =>
-  tabId !== undefined && reads.get(tabId)?.stopped === true;
 
 let styles: Promise<string> | undefined;
 const loadStyles = () =>
@@ -20,17 +17,20 @@ const loadStyles = () =>
     // The brand's shared tokens hang on `:root`, which a shadow tree lacks.
   ).then((sheets) => sheets.join("\n").replaceAll(":root,", ":host,")));
 
+type World = { cubbyOverlay?: { keep(): void; end(): void } };
+
 /**
- * Draws the overlay, keeps the one already there, or removes it without `css`.
+ * Draws the overlay on the page at `url`, or keeps the one already there.
  * It hangs beside `body` with nothing in the light DOM, so no page read,
  * settling check or text comparison can meet it. Self-contained, to be
- * injected. True when it drew a new one.
+ * injected. True when the page has it.
  */
-function drawOverlay(css: string | null, ttlMs: number, announce: boolean) {
-  const world = globalThis as { cubbyOverlay?: { keep(): void; end(): void } };
-  if (css === null) world.cubbyOverlay?.end();
+function drawOverlay(css: string, url: string, ttlMs: number, speak: boolean) {
+  const bare = (href: string) => href.split("#")[0];
+  if (bare(location.href) !== bare(url) || !document.body) return false;
+  const world = globalThis as World;
   world.cubbyOverlay?.keep();
-  if (css === null || world.cubbyOverlay || !document.body) return false;
+  if (world.cubbyOverlay) return true;
   const host = document.createElement("cubby-reading");
   const root = host.attachShadow({ mode: "closed" });
   const sheet = new CSSStyleSheet();
@@ -68,57 +68,96 @@ function drawOverlay(css: string | null, ttlMs: number, announce: boolean) {
   stop.addEventListener("click", (event) => {
     if (!event.isTrusted) return;
     end();
-    void chrome.runtime?.sendMessage({ type: "stop-reading" });
+    chrome.runtime?.sendMessage({ type: "stop-reading" })?.catch(() => {});
   });
   world.cubbyOverlay = { keep, end };
   keep();
   // A live region speaks only what changes after it is there.
-  if (announce) text.role = "status";
+  if (speak) text.role = "status";
   setTimeout(() => (text.textContent = "Cubby is reading this page"));
   return true;
 }
 
-const inject = (tabId: number, css: string | null, announce = false) =>
-  chrome.scripting
-    .executeScript({
-      target: { tabId },
-      injectImmediately: true,
-      func: drawOverlay,
-      args: [css, OVERLAY_TTL_MS, announce],
-    })
-    .then(([frame]) => frame?.result === true)
-    // Not every page takes scripts: the blank one a tab starts on does not.
-    .catch(() => false);
-
-/** Keeps the overlay on `tabId`, also over the pages it goes on to. */
-export function showReading(tabId: number) {
-  void hideReading(tabId);
-  const read: Read = { stopped: false };
-  reads.set(tabId, read);
-  let announced = false;
-  const draw = async () => {
-    const css = await loadStyles();
-    if (reads.get(tabId) !== read || read.stopped) return;
-    if (await inject(tabId, css, !announced)) announced = true;
-  };
-  const redraw = () => void draw().catch(() => (styles = undefined));
-  read.timer = setInterval(redraw, REDRAW_MS);
-  redraw();
+/** The address in `tabId` when Cubby may read it, so also draw on it. */
+async function readableUrl(tabId: number) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  return mayRead(tab, await readState()) ? tab.url : null;
 }
 
-export async function hideReading(tabId: number) {
-  const read = reads.get(tabId);
-  if (!read) return;
-  clearInterval(read.timer);
-  reads.delete(tabId);
-  await inject(tabId, null);
+const reads = new Set<PageRead>();
+const wanted = (tabId: number) =>
+  [...reads].some((read) => read.tabId === tabId && !read.stopped);
+
+/** The document each tab's overlay is in, so removing it meets no later one. */
+const drawnIn = new Map<number, string | undefined>();
+
+async function remove(tabId: number) {
+  if (!drawnIn.has(tabId)) return;
+  const documentId = drawnIn.get(tabId);
+  drawnIn.delete(tabId);
+  // Without a name for its document, one on a forbidden page ends by itself.
+  if (!documentId && !(await readableUrl(tabId))) return;
+  await chrome.scripting
+    .executeScript({
+      target: { tabId, ...(documentId && { documentIds: [documentId] }) },
+      injectImmediately: true,
+      func: () => (globalThis as World).cubbyOverlay?.end(),
+    })
+    .catch(() => []);
+}
+
+/**
+ * One read of a tab. Two can meet in the same tab: each keeps its own Stop,
+ * and the overlay stays until the last one ends. Its owner must `end` it.
+ */
+export class PageRead {
+  /** The member pressed Stop: nothing more may leave the browser. */
+  stopped = false;
+  tabId?: number;
+  #spoken = false;
+  #timer?: ReturnType<typeof setInterval>;
+
+  /** Keeps the overlay on `tabId`, also over the pages it goes on to. */
+  show(tabId: number) {
+    this.tabId = tabId;
+    reads.add(this);
+    const redraw = () =>
+      void this.#draw(tabId).catch(() => (styles = undefined));
+    this.#timer = setInterval(redraw, REDRAW_MS);
+    redraw();
+    return this;
+  }
+
+  async #draw(tabId: number) {
+    const css = await loadStyles();
+    const url = await readableUrl(tabId);
+    if (!wanted(tabId)) return;
+    if (!url) return await remove(tabId);
+    const [frame] = await chrome.scripting
+      .executeScript({
+        target: { tabId },
+        injectImmediately: true,
+        func: drawOverlay,
+        args: [css, url, OVERLAY_TTL_MS, !this.#spoken],
+      })
+      // Not every page takes scripts: the blank one a tab starts on does not.
+      .catch(() => []);
+    if (!frame?.result) return;
+    this.#spoken = true;
+    drawnIn.set(tabId, frame.documentId);
+    if (!wanted(tabId)) await remove(tabId);
+  }
+
+  async end() {
+    clearInterval(this.#timer);
+    reads.delete(this);
+    if (this.tabId !== undefined && !wanted(this.tabId))
+      await remove(this.tabId);
+  }
 }
 
 /** The member's Stop: whoever reads this tab finds out before it sends. */
 export function stopReading(tabId: number) {
-  const read = reads.get(tabId);
-  if (!read) return;
-  read.stopped = true;
-  clearInterval(read.timer);
-  void inject(tabId, null);
+  for (const read of reads) if (read.tabId === tabId) read.stopped = true;
+  void remove(tabId);
 }

@@ -18,6 +18,7 @@ import { displayDomain } from "./deny-list.ts";
 import { sendToWorker } from "./messages.ts";
 import {
   consumeVerificationTab,
+  isActiveGrant,
   isAllowedCaptureOrigin,
   readState,
   resumeCarrierChecks,
@@ -386,9 +387,7 @@ let shownGrantId: string | null = null;
 export function renderConnectionSettings(state: ExtensionState) {
   const { connection } = state;
   const config = state.config?.config ?? null;
-  const usable = Boolean(
-    connection && !connection.refusedAt && !connection.signedOut && config,
-  );
+  const usable = isActiveGrant(state, null) && Boolean(config);
   const manage = byId<HTMLAnchorElement>("manage");
   manage.hidden = !connection;
   if (connection)
