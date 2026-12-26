@@ -50,16 +50,19 @@ type OrderScope = {
 
 const subjectsOf = (candidate: Candidate) =>
   orderIdentityTokens(candidate).map((token) => `${SUBJECT}:${token}`);
+/** An undone order that printed no number is known by its Purchase. */
+const unnumberedAt = (purchaseId: string) =>
+  `${SUBJECT}:purchase:${purchaseId}`;
 const slotOf = (order: UndoneOrder) =>
   `${order.vendorId}:${order.ledgerPartyId ?? "household"}`;
 
-type Unnumbered = {
+type Evidence = {
   totalMinor: bigint | null;
   date: string | null;
-  /** The Purchase this evidence already belongs to. */
+  /** The Purchase this evidence already belongs to, or is asked for. */
   linkedPurchaseId: string | null;
 };
-const isAlike = (order: UndoneOrder, evidence: Unnumbered) =>
+const isAlike = (order: UndoneOrder, evidence: Evidence) =>
   (evidence.linkedPurchaseId === null ||
     evidence.linkedPurchaseId === order.purchaseId) &&
   (!order.date ||
@@ -72,13 +75,19 @@ const isFarFrom = (order: UndoneOrder, date: string | null) =>
   order.date !== null &&
   Math.abs(plainDateDaysBetween(order.date, date)) > ORDER_ID_REUSE_DAYS;
 
-/** The live undo decisions of this order, or of its look-alike without one. */
+/** The live undo decisions of this order, of the unnumbered one on its Purchase,
+ * or, without a number, of its look-alike. */
 async function undoneOrders(
   tx: Database,
   { vendorIds, ledgerPartyId, candidate }: OrderScope,
-  unnumbered?: Unnumbered,
+  evidence?: Evidence,
 ) {
   const subjects = subjectsOf(candidate);
+  if (evidence?.linkedPurchaseId)
+    subjects.push(unnumberedAt(evidence.linkedPurchaseId));
+  const unnumbered = normalizeOrderKey(candidate?.orderId ?? "")
+    ? undefined
+    : evidence;
   const named = subjects.length
     ? inArray(decisionCurrentState.subject, subjects)
     : undefined;
@@ -134,19 +143,26 @@ export async function matchUndoneOrder(
     booking: { totalMinor: bigint | null; date: string | null };
     hasMemberTarget: boolean;
     linkedPurchaseId: string | null;
+    /** The Purchases a member named as other orders. */
+    distinctFrom?: readonly string[];
   },
 ): Promise<"undone" | "reused" | null> {
   const numbered = normalizeOrderKey(scope.candidate?.orderId ?? "") !== "";
-  const found = await undoneOrders(
-    tx,
-    scope,
-    numbered || scope.hasMemberTarget
-      ? undefined
-      : {
-          totalMinor: scope.booking.totalMinor,
-          date: scope.booking.date,
-          linkedPurchaseId: scope.linkedPurchaseId,
-        },
+  const found = (
+    await undoneOrders(
+      tx,
+      scope,
+      scope.hasMemberTarget
+        ? undefined
+        : {
+            totalMinor: scope.booking.totalMinor,
+            date: scope.booking.date,
+            linkedPurchaseId: scope.linkedPurchaseId,
+          },
+    )
+  ).filter(
+    ({ value }) =>
+      !scope.distinctFrom?.includes(undoneOrder.parse(value).purchaseId),
   );
   if (!found.length) return null;
   const { date } = scope.booking;
@@ -181,15 +197,15 @@ export async function reusedNumberPurchases(
     : [];
 }
 
-/** Record the undo for every printed identity of the order. */
+/** Record the undo for every printed identity of the order, or for its Purchase. */
 export async function recordUndoneOrder(
   tx: Database,
   actor: ActorContext,
   candidate: Candidate,
   order: UndoneOrder,
 ): Promise<void> {
-  const subjects = subjectsOf(candidate);
-  if (!subjects.length) return;
+  const named = subjectsOf(candidate);
+  const subjects = named.length ? named : [unnumberedAt(order.purchaseId)];
   await repositoryQueries(tx)
     .insert(decision)
     .values(
@@ -212,8 +228,10 @@ export async function releaseUndoneOrder(
   actor: ActorContext,
   scope: OrderScope,
   purchaseIds?: readonly string[],
+  /** What a member asked to itemize again, and where. */
+  asked?: Evidence,
 ): Promise<void> {
-  const found = (await undoneOrders(tx, scope)).filter(
+  const found = (await undoneOrders(tx, scope, asked)).filter(
     ({ value }) =>
       !purchaseIds || purchaseIds.includes(undoneOrder.parse(value).purchaseId),
   );

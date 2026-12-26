@@ -996,6 +996,13 @@ describe("the pairs a model made of two readings' names", () => {
     expect(await pairsHold(own, items([two, 8], [one, 12]), [])).toBe(true);
   });
 
+  it("need no model for the one item of both", async () => {
+    const one = items(["Trip fare", 12]);
+    expect(await pairsHold(items(["Harbor X", 12]), one, [])).toBe(true);
+    expect(await pairsHold(items(["Harbor X", 11]), one, [])).toBe(false);
+    expect(await pairsHold(items(["Harbor X", 12, 2]), one, [])).toBe(false);
+  });
+
   it.each<[string, Item[], Pairs]>([
     [
       "prices are swapped",

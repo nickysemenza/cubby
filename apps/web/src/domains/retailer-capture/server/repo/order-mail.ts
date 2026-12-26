@@ -404,7 +404,7 @@ async function nearerPurchase(
   came: string,
 ) {
   const day = sql`${came}::date`;
-  const key = normalizeOrderKey(order.orderId);
+  const key = normalizeOrderKey(order.orderId ?? "");
   const total = sql`${String(moneyToMinor(order.total))}::numeric`;
   const { rows } = await repositoryQueries(tx).execute<{ id: string }>(sql`
     WITH facts AS (
@@ -459,7 +459,7 @@ async function mailTies(
     /** Linked to this purchase alone, or of the order its own mails name, and
      * its one final charge is the total. The money is then the bank's. */
     vouched:
-      (linked || named.includes(normalizeOrderKey(order.orderId))) &&
+      (linked || named.includes(normalizeOrderKey(order.orderId ?? ""))) &&
       paidWhole &&
       !isShared,
   };
@@ -738,7 +738,7 @@ export async function citedOrderMail(
       "This is not a receipt mail of this purchase that its store is proven to have sent. Without that proof, it must be linked to this purchase alone, whose one final charge is its total.",
     );
   const sameOrder = ({ orderKeys }: Pick<StoreMail, "orderKeys">) =>
-    orderKeys?.includes(normalizeOrderKey(order.orderId));
+    orderKeys?.includes(normalizeOrderKey(order.orderId ?? ""));
   // Another mail may say so of the order an unlinked one is of.
   const ofOrder = mail.named.length ? current.filter(sameOrder) : [];
   if (await countUndone(tx, [mail, ...ofOrder]))
@@ -748,8 +748,9 @@ export async function citedOrderMail(
     );
   const pages = current.map((entry) => mailPage(entry));
   const page = pages[at]!;
-  const doubt =
-    ties.vouched && mail.linked ? null : senderDoubt(mail, page.text);
+  // A forger would have to know a vouched mail's one charge, and its link or
+  // the order number.
+  const doubt = ties.vouched ? null : senderDoubt(mail, page.text);
   if (doubt) refuse(...doubt);
   if (!mail.receivedAt)
     refuse("page_unusable", "The stored mail does not say when it came.");

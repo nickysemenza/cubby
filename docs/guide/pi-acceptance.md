@@ -1006,10 +1006,40 @@ linked mail. Pi's instructions are the same as before.
 Integration tests book it beside a linked mail and beside the mail a parcel came from, undo
 it exactly, and start such a Run without a member. They refuse another number, a mail that
 is also another Purchase's, a second linked mail with another number, another total, an
-unproven sender and a cancelled order.
+other sender and a cancelled order.
 
-**Proof gap.** No live Run has claimed such a mail yet. Which of the two mails Pi cites is
-not measured.
+**Live.** The first Runs claimed the confirmation and booked it to the cent, or were refused
+for the two reasons at the end of the next table.
+
+### One item, a price without a count and a mail without a number · J1, G1
+
+26 December 2026 · Baseline `857b776302`. The next live Runs on linked receipts, and the
+first on a confirmation that only the purchase's own mails name, again booked no wrong
+amount. These right orders were still refused.
+
+| Linked mail, one whole charge                                        | Before      | Now    |
+| -------------------------------------------------------------------- | ----------- | ------ |
+| One item of the same price and count that the readers call otherwise | refused     | booked |
+| A reader gives the price of one, no count and no amount              | refused     | booked |
+| The mail prints no number and neither reading gives one              | refused     | booked |
+| An attached PDF whose cells run together, "PriceOak tray"            | refused     | booked |
+| An attached PDF its sender gave no type                              | not read    | read   |
+| An invoice for a plan at a store with a billing history              | not claimed | asked  |
+| The purchase's own mails name its order, its sender is not proven    | refused     | booked |
+| It came more than three days before the charge, at most two weeks    | refused     | booked |
+
+An invented case in the database tests covers each row but the fifth and sixth, and fails
+without the change. Pi also could not read the purchase again while such a named
+confirmation lay beside it. Now it can. An undone order without a number is now remembered
+on its Purchase, so no other copy without a number is booked by itself. It stops neither
+another Purchase of the same store and total nor an order a member names as another.
+
+One item on either side needs no model call. When a mail prints the bought item and an
+advert at the same price, and one reader takes the advert, its name can be the one booked.
+The amount is right either way.
+
+**Proof gap.** Pi's own claims are not measured: whether it leaves out a missing number and
+claims a plan's invoice before it looks for a billing history shows only in live Runs.
 
 ### No second wait for an absent browser · J1, G4
 

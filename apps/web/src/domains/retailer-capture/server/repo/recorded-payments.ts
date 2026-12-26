@@ -257,16 +257,20 @@ export async function checkRecordedPayment(
       "orderedAt",
     );
   // Anyone can write a mail, and a stated total may come from this very one.
-  // One well before the payment only announces a charge. One of an order placed
-  // after every payment is of a later order, such as a renewal. So may be one
-  // long after them, unless it is linked: a preorder ships late.
+  // One well before the payment only announces a charge, unless it is vouched and
+  // of an order placed by then: a store may charge when it ships. One of an order
+  // placed after every payment is of a later order, such as a renewal. So may be
+  // one long after them, unless it is linked: a preorder ships late.
   if (
     mailedOn &&
     !(
       payments.every(
         ({ paidAt }) =>
           paidAt &&
-          plainDateDaysBetween(mailedOn, paidAt) <= POSTING_WINDOW_DAYS,
+          plainDateDaysBetween(mailedOn, paidAt) <=
+            (vouched && givenDays.every((day) => day <= mailedOn)
+              ? ORDER_BANK_MATCH_WINDOW_DAYS
+              : POSTING_WINDOW_DAYS),
       ) &&
       payments.some(
         ({ paidAt }) =>

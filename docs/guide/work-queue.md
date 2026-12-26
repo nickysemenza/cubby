@@ -396,8 +396,9 @@ Often only the shipping mail belongs to the Purchase, and the store's confirmati
 beside it unlinked. While the Purchase has no order number, such a confirmation counts as
 linked if all the Purchase's own mails that name an order name this one. Mails its parcel
 came from are its own too. The claim must give that number, its total must be the one final
-charge, the store must be proven to have sent the mail, and no mail of the order may say it
-was cancelled or refunded. A Run that Cubby started by itself may take this one unlinked
+charge, its sender's address must be the store's, and no mail of the order may say it was
+cancelled or refunded. Nothing else has to prove its sender: a forger would have to know the
+number and the charge. A Run that Cubby started by itself may take this one unlinked
 mail and no other.
 
 For a mail of the first kind, the bank says what was paid and with what. Pi and
@@ -407,25 +408,30 @@ own? A "no" or "unsure" from either books nothing, and the reason says which. No
 later reading replaces it. A mail for one service, such as a ride or a plan, may print
 only a total, which is then its price. A promotion or credit of the seller's own is a
 discount. Where the mail alone does not print the claim, both readings also get the text
-of its attached PDFs.
+of its attached PDFs, also of one its sender gave no type but a `.pdf` name.
 
-The order must also add up to the charge, and the mail must print its number and
-every amount and word booked. Neither reading may name a gift card, points or a split
-payment. Both must have the same items, each with the same count, unit and price, and
-the same charges. Where only the names of the items differ, even in one capital letter,
-one more model call gets the two lists of names, without prices, and says which item is
-which. Each item must get one of its own on the other list, and code then compares the
-price, count and unit of each pair. Without an answer nothing is booked. Units may differ,
-unless one is a weight, a volume or a length with a number. Only one that both give is
-booked. The mail must print every word of Pi's names. Pi's name is booked, unless the mail
-prints only the second reader's as one phrase.
+The order must also add up to the charge, and the mail must print its number and every
+amount and word booked. A mail without a number is booked without one, if neither
+reading gives one and the Purchase has none. Only this kind of mail can do that. Neither
+reading may name a gift card, points or a split payment. Both must have the same items,
+each with the same count, unit and price, and the same charges. One item on either side
+is the same item, whatever the two readings call it. Where only the names of several
+items differ, even in one capital letter, one more model call gets the two lists of
+names, without prices, and says which item is which. Each item must get one of its own
+on the other list, and code then compares the price, count and unit of each pair.
+Without an answer nothing is booked. Units may differ, unless one is a weight, a volume
+or a length with a number. Only one that both give is booked. A price of one without a
+count is the amount. The mail must print every word of Pi's names. Pi's name is booked,
+unless the mail prints only the second reader's as one phrase.
 
 The second reader may miss a number the Purchase has. It may also give the first eight
 or more characters of it where the mail prints both, unless another Purchase of the
 store has exactly that number. When a mail prints no day for the order, both readers
 give none, and never the day the mail came. Each day they give must be within two
 weeks before the charge or three days after it, and the later one is booked. If neither
-gives one, the order gets the day of its charge, if the mail came within two weeks of it.
+gives one, the order gets the day of its charge, if the mail came within two weeks of it. A
+store may charge only when it ships, so the mail may come up to two weeks before its charge,
+unless a reading dates the order after the mail.
 
 Such bookings are the Runs with a `browser.order_reading` operation whose
 `result.order.answers` is set.
@@ -638,7 +644,11 @@ Undoing an itemization restores the placeholder and its links
 exactly, along with any Purchase that was joined into this one, and refuses if anything on the Purchase or its items changed
 afterwards. It also marks that member's order at that store as undone. A
 released receipt or a new email or import of the same order then waits
-instead of booking it. Only a new itemize request lifts the mark. A member
+instead of booking it. Only a new itemize request lifts the mark. An order undone without
+a number marks its Purchase. Any other email or import without a number, of the same store
+and total and within two weeks, then waits too, unless a member names it as another order. A
+request to itemize one Purchase meets only what was undone on that one, or an order with
+its own number. A member
 can stop all these changes for the whole household with `run.set_repair_writes`.
 Replays and undo keep working while it is off.
 

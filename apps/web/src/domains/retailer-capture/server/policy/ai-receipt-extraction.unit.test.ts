@@ -320,6 +320,17 @@ describe("counted line amount normalization", () => {
           imageId: null,
         },
         {
+          title: "Measure without its number",
+          quantity: null,
+          unit: "lb",
+          unitPrice: 2.5,
+          amount: null,
+          sku: null,
+          sourceBlockIds: [],
+          productLinkId: null,
+          imageId: null,
+        },
+        {
           title: "Fractional Unit Price",
           quantity: 3,
           unit: null,
@@ -358,6 +369,7 @@ describe("counted line amount normalization", () => {
     expect(normalized).toBe(raw);
     expect(normalized.lines.map((l) => l.amount)).toEqual([
       5.5,
+      null,
       null,
       null,
       null,

@@ -1340,13 +1340,16 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         };
       };
 
-      it.each([
-        ["linked", true],
-        ["the source of its parcel", false],
-      ])("asks two readers about it: %s", async (_what, linked) => {
-        const sent = await claimed({ linked });
+      it.each<[string, Setup]>([
+        ["linked", { linked: true }],
+        ["the source of its parcel", {}],
+        ["sent by nobody known", { shape: { headers: {} } }],
+        ["a forwarded copy", { shape: { subject: "Fwd: Your order" } }],
+      ])("asks two readers about it: %s", async (_what, setup) => {
+        const sent = await claimed(setup);
         expect(sent.found).toMatchObject({ receiptAvailable: true });
-        expect(sent.found?.unlinked).toBeUndefined();
+        // Pi's tools refuse a key without a value.
+        expect(sent.found).not.toHaveProperty("unlinked");
         expect(
           await readReceipt(sent.active, sent.mail.cite.emailShortcode),
         ).toMatchObject({ text: expect.stringContaining(ORDER) });
@@ -1414,11 +1417,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           "wrong_store",
           "another sender names the number",
           { shape: { sender: "orders@forged.example" } },
-        ],
-        [
-          "sender_unproven",
-          "nothing proves who sent it",
-          { shape: { headers: {} } },
         ],
         [
           "order_unclear",

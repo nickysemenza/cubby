@@ -1358,11 +1358,10 @@ export async function loadMailAttachmentPdfMarkdown(
     expectedObjectKey: string;
   },
 ) {
-  const original = await loadMailAttachmentOriginal(db, {
-    ...input,
-    expectedMimeType: "application/pdf",
-  });
-  return convertPdfToMarkdown(original.bytes, original.filename);
+  const original = await loadMailAttachmentOriginal(db, input);
+  return original.mimeType === "application/pdf"
+    ? convertPdfToMarkdown(original.bytes, original.filename)
+    : null;
 }
 
 /** Retained evidence files become Purchase documents; printable labels stay with the Email. */

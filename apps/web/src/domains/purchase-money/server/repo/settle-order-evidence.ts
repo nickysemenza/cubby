@@ -205,8 +205,11 @@ const ENRICHABLE_RESULTS = new Set<ReconcilePurchaseOrderResult["kind"]>([
 export async function settleOrderEvidence(
   db: Database,
   orders: readonly (typeof sourceOrderObservation.$inferSelect)[],
-  /** `placeholderId` counts only for a single order. */
-  options?: Pick<ReconcilePurchaseOrderOptions, "actor" | "placeholderId"> & {
+  /** What belongs to one Purchase counts only for a single order. */
+  options?: Pick<
+    ReconcilePurchaseOrderOptions,
+    "actor" | "placeholderId" | "askedPurchaseId"
+  > & {
     /** By observation: the Purchases its reviewer named as other orders. */
     distinctFrom?: ReadonlyMap<string, readonly PurchaseId[]>;
   },
@@ -236,6 +239,8 @@ export async function settleOrderEvidence(
           actor: options?.actor,
           placeholderId:
             orders.length === 1 ? options?.placeholderId : undefined,
+          askedPurchaseId:
+            orders.length === 1 ? options?.askedPurchaseId : undefined,
           distinctFrom: options?.distinctFrom?.get(order.id),
         },
       );

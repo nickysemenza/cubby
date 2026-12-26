@@ -542,7 +542,7 @@ export async function orderAccountConflict(
   db: Database,
   binding: Pick<CaptureBinding, "vendorId" | "ledgerPartyId">,
   orderKey: string,
-  orderId: string,
+  orderId: string | null,
   captureKey: string,
   /** The Purchase of a repair Run: another member's hold neither stops it nor
    * shows in it. An observation of the same capture that found no order number
@@ -552,8 +552,9 @@ export async function orderAccountConflict(
   const q = repositoryQueries(db);
   const siblingVendorIds = await loadSiblingVendorIds(db, binding.vendorId);
   const allowedVendorIds = [binding.vendorId, ...siblingVendorIds];
-  const siblingOrderKeys = siblingVendorIds.map((vendorId) =>
-    sourceOrderKey({ vendorId, orderId }),
+  const orderIds = orderId === null ? [] : [orderId];
+  const siblingOrderKeys = siblingVendorIds.flatMap((vendorId) =>
+    orderIds.map((number) => sourceOrderKey({ vendorId, orderId: number })),
   );
   const orderKeys = [orderKey, ...siblingOrderKeys];
   const retiredVendors = q
@@ -605,7 +606,7 @@ export async function orderAccountConflict(
               not(
                 and(
                   or(
-                    observedOrderIdsSql([orderId]),
+                    observedOrderIdsSql(orderIds),
                     repairs &&
                       and(
                         sql`position('/order/' in ${sourceOrderObservation.orderKey}) = 0`,
@@ -653,7 +654,7 @@ export async function orderAccountConflict(
       )
       .where(
         and(
-          vendorOrderIdsSql(purchase.orderId, [orderId]),
+          vendorOrderIdsSql(purchase.orderId, orderIds),
           isNull(purchase.deletedAt),
           or(
             // Unrelated cross-vendor orderId collisions stay held: only a

@@ -1,8 +1,15 @@
-import { eq, sql } from "drizzle-orm";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { and, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  mailSource,
+  memberImport,
+  retainedMailFixture,
+} from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import {
+  decisionCurrentState,
   financialAccount,
   orderMail,
   orderMailAttachment,
@@ -41,6 +48,9 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
     lines,
     ITEMS,
     applied,
+    undo,
+    booked,
+    importOrder,
   } = itemizePurchaseFixture(ctx);
   const { receive } = receiptMailFixture(ctx);
 
@@ -569,28 +579,44 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
   );
 
   const noDay = { orderedAt: null };
-  it("refuses an undated mail that came a month after the charge", async () => {
+  it.each(["2026-01-03", "2026-03-03"])(
+    "refuses an undated mail that came a month from the charge, on %s",
+    async (came) => {
+      const { result } = await send(
+        { text: undated, receivedAt: new Date(`${came}T20:00:00Z`) },
+        noDay,
+        noDay,
+      );
+      expect(outcome(result)[0]).toBe("needs_member");
+    },
+  );
+
+  it("takes a dated receipt from a week before the charge", async () => {
     const { result } = await send(
-      { text: undated, receivedAt: new Date("2026-03-03T20:00:00Z") },
-      noDay,
-      noDay,
+      { receivedAt: new Date("2026-02-03T20:00:00Z") },
+      {},
+      {},
+      { paidOn: "2026-02-10" },
     );
-    expect(outcome(result)[0]).toBe("needs_member");
+    expect(result.status).toBe("applied");
   });
 
-  it("dates the order by its charge when neither reader finds a day", async () => {
-    const { target, result } = await send(
-      { text: undated, receivedAt: new Date("2026-02-09T20:00:00Z") },
-      noDay,
-      noDay,
-    );
-    applied(result);
-    const [row] = await q()
-      .select({ date: purchase.date })
-      .from(purchase)
-      .where(eq(purchase.id, target.id));
-    expect(row).toEqual({ date: "2026-02-03" });
-  });
+  it.each(["2026-01-25", "2026-02-09"])(
+    "dates the order by its charge when its mail of %s gives neither reader a day",
+    async (came) => {
+      const { target, result } = await send(
+        { text: undated, receivedAt: new Date(`${came}T20:00:00Z`) },
+        noDay,
+        noDay,
+      );
+      applied(result);
+      const [row] = await q()
+        .select({ date: purchase.date })
+        .from(purchase)
+        .where(eq(purchase.id, target.id));
+      expect(row).toEqual({ date: "2026-02-03" });
+    },
+  );
 
   const renamed: Reading = {
     lines: [
@@ -639,14 +665,272 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
   const priced = (...named: [title: string, amount: number][]) => ({
     lines: named.map(([title, amount]) => ({ ...tray, title, amount })),
   });
+  it("takes the one item of both readings for the same by its price alone", async () => {
+    const { target, result, askedPairs } = await send(
+      {
+        text: `Order # ${ORDER}\nOrder placed February 3, 2026\nHarbor X\nTrip fare $20.00\nTotal $20.00`,
+      },
+      priced(["Harbor X", 20]),
+      priced(["Trip fare", 20]),
+    );
+    applied(result);
+    expect(askedPairs).toEqual([]);
+    expect(await lines(target.id)).toMatchObject([{ name: "Harbor X" }]);
+  });
+
+  it.each<[string, Partial<Claim["lines"][number]>]>([
+    ["price", { amount: 20 }],
+    ["count", { quantity: 2 }],
+    ["measure", { quantity: 1, unit: "lb" }],
+  ])("refuses the one item of both for another %s", async (_what, other) => {
+    const one = { ...claim.lines[0]!, quantity: 1, amount: 18 };
+    const order: Partial<Claim> = {
+      lines: [one],
+      charges: [{ kind: "shipping", label: "Shipping", amount: 2 }],
+    };
+    const { result } = await send(
+      {
+        text: `Order # ${ORDER}\nPine mug $18.00\nShipping $2.00\nTotal $20.00`,
+      },
+      order,
+      {
+        ...readAs(order),
+        ...readAs({ ...order, lines: [{ ...one, ...other }] }),
+      },
+    );
+    expect(outcome(result)).toEqual(["readings_disagree", "lines"]);
+  });
+
+  const loose = { quantity: null, unitPrice: 20, amount: null };
+  it.each([
+    ["the second reader", {}, loose],
+    ["the claim", loose, {}],
+    ["both readers", loose, loose],
+  ])(
+    "takes a price of one without a count, from %s, for the amount",
+    async (_who, own, other) => {
+      const one = { ...claim.lines[0]!, quantity: 1, amount: 20 };
+      const { target, result } = await send(
+        { text: `Order # ${ORDER}\nPine mug $20.00\nTotal $20.00` },
+        { lines: [{ ...one, ...own }] },
+        { lines: [{ ...mug, quantity: 1, amount: 20, ...other }] },
+      );
+      applied(result);
+      expect(await lines(target.id)).toMatchObject([
+        { name: "Pine mug", cost: 2000n },
+      ]);
+    },
+  );
+
+  it("still refuses a price of one that is not the whole", async () => {
+    const { result } = await send(
+      { text: `Order # ${ORDER}\nPine mug $10.00 each\nTotal $20.00` },
+      { lines: [{ ...claim.lines[0]!, ...loose, unitPrice: 10 }] },
+    );
+    expect(outcome(result)[0]).toBe("does_not_add_up");
+  });
+
+  describe("without an order number", () => {
+    const text = pageText().replace(`Order # ${ORDER}\n`, "");
+    const none = { orderId: null };
+
+    it("books the items, leaves the number open and can be undone and asked again", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const mail = await receive(home, target, { text });
+      const { itemize } = await repairRun(home, target, { reading: none });
+      const cite = { ...mail.cite, order: { ...claim, ...none } };
+      const before = await stateOf(target.id);
+      const receipt = applied(await itemize(cite));
+      expect(await lines(target.id)).toMatchObject(ITEMS);
+      const [row] = await q()
+        .select({ orderId: purchase.orderId })
+        .from(purchase)
+        .where(eq(purchase.id, target.id));
+      expect(row).toEqual(none);
+      await undo(target.id, receipt.receiptRef);
+      expect(await lines(target.id)).toHaveLength(1);
+      const { purchases, expenses } = await stateOf(target.id);
+      expect(purchases).toEqual(before.purchases);
+      const undone = await booked();
+      await importOrder(home, none);
+      expect(await booked()).toEqual(undone);
+      // Another order of the same total, weeks later, is no part of the undo.
+      const later = { orderId: "TEST-2002", orderedAt: "2026-04-20" };
+      await importOrder(home, later);
+      expect((await booked()).purchases).toBe(undone.purchases + 1);
+      expect((await stateOf(target.id)).expenses).toEqual(expenses);
+      applied(await itemize({ ...cite, requestKey: "again" }));
+      expect(await lines(target.id)).toMatchObject(ITEMS);
+    });
+
+    const SECOND = "TEST-2002";
+    /** A purchase of the same store and total two days after that one. */
+    const TWO_DAYS_LATER = "2026-02-05";
+    /** Itemize from a mail of its own, by the Run of a member. */
+    const fill = async (
+      home: Household,
+      target: Awaited<ReturnType<typeof bankPurchase>>,
+      mark: string,
+      orderId: string | null,
+      orderedAt = "2026-02-03",
+    ) => {
+      const printed = pageText()
+        .replace(`Order # ${ORDER}\n`, orderId ? `Order # ${orderId}\n` : "")
+        .replace("February 3", `February ${Number(orderedAt.slice(-2))}`);
+      const mail = await receive(home, target, {
+        text: printed,
+        mark,
+        receivedAt: new Date(`${orderedAt}T20:00:00Z`),
+      });
+      const reading = { orderId, orderedAt };
+      const { itemize } = await repairRun(home, target, { reading });
+      return applied(
+        await itemize({ ...mail.cite, order: { ...claim, ...reading } }),
+      );
+    };
+
+    it.each([
+      ["with a number", SECOND],
+      ["without one", null],
+    ])("fills another purchase like the undone one, %s", async (_, orderId) => {
+      const home = await household();
+      const first = await bankPurchase(home);
+      const { receiptRef } = await fill(home, first, "a", null);
+      await undo(first.id, receiptRef);
+      const other = await bankPurchase(home, { date: TWO_DAYS_LATER });
+      await fill(home, other, "b", orderId, TWO_DAYS_LATER);
+      expect(await lines(other.id)).toMatchObject(ITEMS);
+      // The undo still stands on its own purchase.
+      const before = await booked();
+      await importOrder(home, none);
+      expect(await booked()).toEqual(before);
+      expect(await lines(first.id)).toHaveLength(1);
+    });
+
+    it.each([
+      ["with a number, then without one", ORDER, null],
+      ["without a number, then with one", null, ORDER],
+    ])("fills one purchase again: %s", async (_what, undone, again) => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const { receiptRef } = await fill(home, target, "a", undone);
+      await undo(target.id, receiptRef);
+      await fill(home, target, "b", again);
+      expect(await lines(target.id)).toMatchObject(ITEMS);
+      const live = await q()
+        .select({ subject: decisionCurrentState.subject })
+        .from(decisionCurrentState)
+        .where(
+          and(
+            eq(decisionCurrentState.subjectType, "itemizationUndo"),
+            eq(decisionCurrentState.kind, "set"),
+          ),
+        );
+      expect(live).toEqual([]);
+    });
+
+    it.each([
+      ["with a number", SECOND],
+      ["without one", null],
+    ])(
+      "keeps the undo when a member imports another order, %s",
+      async (_what, orderId) => {
+        const home = await household();
+        const first = await bankPurchase(home);
+        const { receiptRef } = await fill(home, first, "a", null);
+        await undo(first.id, receiptRef);
+        const mail = await retainedMailFixture(ctx.db, {
+          ledgerPartyId: home.party.id,
+          vendorId: home.vendor.id,
+          messageId: "synthetic-other",
+          checksum: "b".repeat(64),
+          sender: "orders@mail.store.example",
+          receivedAt: new Date(`${TWO_DAYS_LATER}T20:00:00Z`),
+        });
+        const { committed } = await memberImport(ctx.db, ctx.actor, {
+          key: "another-order",
+          defaultTrade: "other",
+          orders: [
+            {
+              stableOrderId: "another-order",
+              vendorId: parseShortcodeFor("vendor", home.vendor.shortcode),
+              source: mailSource(mail),
+              distinctFromPurchases: [
+                parseShortcodeFor("purchase", first.shortcode),
+              ],
+              extraction: {
+                status: "ready",
+                candidate: {
+                  orderId,
+                  orderedAt: `${TWO_DAYS_LATER}T12:00:00Z`,
+                  merchant: home.vendor.name,
+                  currency: "USD",
+                  printedGrandTotal: 20,
+                  lines: [
+                    { title: "Cedar lamp", amount: 20, lineKind: "principal" },
+                  ],
+                  payments: [],
+                },
+              },
+            },
+          ],
+        });
+        const added = committed.items[0]!.purchaseId;
+        expect(added).toBeTruthy();
+        expect(added).not.toBe(first.shortcode);
+        const before = await booked();
+        await importOrder(home, none);
+        expect(await booked()).toEqual(before);
+        expect(await lines(first.id)).toHaveLength(1);
+      },
+    );
+
+    it.each<[string, string, string, Partial<Claim>, Reading, string | null]>([
+      [
+        "readings_disagree",
+        "only the claim has none",
+        pageText(),
+        none,
+        {},
+        null,
+      ],
+      ["not_printed", "Pi gives one of its own", text, {}, none, null],
+      [
+        "readings_disagree",
+        "the second reader finds one",
+        pageText(),
+        {},
+        none,
+        null,
+      ],
+      ["different_purchase", "the purchase has one", text, none, none, ORDER],
+    ])(
+      "answers %s when %s",
+      async (reason, _what, printed, order, reading, orderId) => {
+        const { target, result, before } = await send(
+          { text: printed },
+          order,
+          reading,
+          { orderId },
+        );
+        expect(outcome(result)[0]).toBe(reason);
+        expect(await stateOf(target.id)).toEqual(before);
+      },
+    );
+
+    it("books nothing from a mail that nothing links", async () => {
+      const sent = await send(
+        { ...UNLINKED, text },
+        { ...none, answers: undefined },
+        none,
+        { orderId: null },
+      );
+      expect(outcome(sent.result)).toEqual(["not_printed", "orderId"]);
+    });
+  });
+
   it.each<[string, string, Reading, Reading, ItemPairs]>([
-    [
-      "an advert of the item's brand at its price",
-      "Acme tray $20.00\nYou may also like\nAcme lamp $20.00",
-      priced(["Acme lamp", 20]),
-      priced(["Acme tray", 20]),
-      [{ a: 1, b: "none" }],
-    ],
     [
       "two adapters at each other's price",
       "VGA to HDMI adapter $12.00\nHDMI to VGA adapter $8.00",
@@ -815,6 +1099,22 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
           compactText: expect.stringMatching(/Your invoice[^]*Pine mug/u),
         }),
       ]);
+    });
+
+    it("knows a name whose cell runs into the next", async () => {
+      const { result } = await invoice({ text: BODY }, async () => ({
+        markdown: `Order # ${ORDER} February 3, 2026\nDescription PricePine mugQty 2\n$12.00Oak trayQty 1\n$8.00Total $20.00`,
+      }));
+      expect(outcome(result)).toEqual(["applied"]);
+    });
+
+    it("reads a PDF that its sender gave no type", async () => {
+      const { result } = await invoice(
+        { text: BODY },
+        printed,
+        "application/octet-stream",
+      );
+      expect(outcome(result)).toEqual(["applied"]);
     });
 
     it("leaves it out where the mail itself prints the order", async () => {
