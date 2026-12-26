@@ -433,6 +433,53 @@ describe("wardrobe photo review", () => {
     expect(draft.color).toBe("Blue");
   });
 
+  it("keeps an open size conflict when its label becomes an item photo", async () => {
+    const conflict = "Size L conflicts with the label (M)";
+    const { runId, photos } = await seedRun([null, "M", "M"]);
+    await save(
+      runId,
+      [group("shirt", [photos[0]!], [photos[1]!], { size: "L" })],
+      "member",
+    );
+    const reclassify = async (images: PhotoGroupProposalGroup["images"]) => {
+      const current = await reload(runId, "shirt");
+      await save(runId, [raw(current, images)], "member", revisions(current));
+      return reload(runId, "shirt");
+    };
+    const asItems = [photos[0]!, photos[1]!].map((id) => ({
+      id,
+      purpose: "item" as const,
+    }));
+
+    const reclassified = await reclassify(asItems);
+    expect(reclassified.blockedReason).toContain(conflict);
+    expect((await approve(runId)).results[0]?.outcome).toBe("failed");
+
+    await resolvePhotoGroupConcern(
+      ctx.db,
+      { runId, groupKey: "shirt", reply: "The letter is a graphic" },
+      ctx.actor,
+    );
+    expect((await reclassify(asItems)).blockedReason).toBeNull();
+
+    // A new label with the same reading blocks once, on its own evidence.
+    const replaced = await reclassify([
+      ...asItems,
+      { id: photos[2]!, purpose: "label" as const },
+    ]);
+    expect(replaced.blockedReason).toBe(conflict);
+  });
+
+  it("ignores a letter graphic on a photo that was never a label", async () => {
+    const { runId, photos } = await seedRun(["M"]);
+    await save(
+      runId,
+      [group("shirt", [photos[0]!], [], { size: "L" })],
+      "member",
+    );
+    expect((await reload(runId, "shirt")).blockedReason).toBeNull();
+  });
+
   it("asks for a count after groups with planned stock merge", async () => {
     const { runId, photos } = await seedRun([null, null]);
     const closet = await createLocationFixture(

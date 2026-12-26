@@ -76,6 +76,7 @@ import {
   photoStockBlock,
   printedPhotoText,
   sizeConflictSettled,
+  type SavedSize,
 } from "~/domains/photo-import/server/repo/photo-correctness";
 import {
   loadPhotoProductVetoes,
@@ -1611,6 +1612,73 @@ const sameDestination = (
   row.productId === productId;
 
 /**
+ * Item photos are read more cautiously than labels, so relabelling one can
+ * hide an open size contradiction. Returns it as a concern for the member.
+ * Only photos that were labels count, so item graphics never do.
+ */
+async function conflictLostToRelabel(
+  txDb: Database,
+  input: {
+    group: PhotoGroupProposalGroup;
+    productId: ProductId | null;
+    sources: readonly PhotoFactSource[];
+    photos: ReadonlyMap<string, PhotoEvidenceText>;
+  },
+): Promise<string | null> {
+  const { group, productId } = input;
+  const relabelled = new Set(
+    group.images
+      .filter(
+        (image) =>
+          image.purpose === "item" &&
+          input.sources.some(
+            (source) => source.images.get(image.id) === "label",
+          ),
+      )
+      .map((image) => image.id),
+  );
+  if (!relabelled.size) return null;
+  let identity: SavedSize;
+  if (group.product.kind === "create") identity = group.product.create;
+  else {
+    const [saved] = await getDb(txDb)
+      .select({
+        name: product.name,
+        size: product.size,
+        sizeSystem: product.sizeSystem,
+      })
+      .from(product)
+      .where(eq(product.id, productId!));
+    const changes = group.review?.productChanges;
+    identity = {
+      name: changes?.name ?? saved?.name ?? "",
+      size: changes?.size === undefined ? saved?.size : changes.size,
+      sizeSystem:
+        changes?.sizeSystem === undefined
+          ? saved?.sizeSystem
+          : changes.sizeSystem,
+    };
+  }
+  const conflictWith = (asLabel: ReadonlySet<string>) =>
+    photoSizeConflict(
+      identity,
+      group.images.map((image) => ({
+        purpose: asLabel.has(image.id) ? "label" : image.purpose,
+        text: input.photos.get(image.id)?.printed ?? "",
+      })),
+    );
+  const before = conflictWith(relabelled);
+  // The same conflict still standing on current evidence blocks by itself.
+  if (
+    !before ||
+    before === conflictWith(new Set()) ||
+    sizeConflictSettled(before, group.groupKey, group.review?.resolvedConcerns)
+  )
+    return null;
+  return `${before}; check the photo moved from label to item`;
+}
+
+/**
  * Settle what a regroup leaves true: member edits are recorded first, then
  * facts, match proof and stock choices that the group's photos no longer
  * support are cleared, and anything undecidable becomes a concern.
@@ -1739,6 +1807,14 @@ async function recheckRegroupedPhotos(
         `Groups merged with a count of ${group.inventory.quantity}; confirm the added photos are extra views, or raise the count for another copy`,
       );
   }
+  const dropped = await conflictLostToRelabel(txDb, {
+    group,
+    productId,
+    sources,
+    photos: input.photos,
+  });
+  if (dropped) concerns.push(dropped);
+
   if (concerns.length)
     review.unresolvedReason = [
       ...new Set([
