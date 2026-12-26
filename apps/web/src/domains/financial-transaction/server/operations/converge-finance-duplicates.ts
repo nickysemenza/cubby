@@ -355,6 +355,69 @@ function pendingPairs<T>(
     .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 }
 
+const ORDER_CARD_STAGE = "4:";
+/** Rehearsed presses one page may run; each is a whole reconcile, rolled back. */
+const ORDER_CARD_PAGE_PRESSES = 6;
+const ORDER_CARD_RECHECK_MS = 7 * 86_400_000;
+
+/**
+ * Opens the grouped duplicate-settlement card of each unsettled order that has
+ * none for its current digest, and rechecks an open one weekly: what an empty
+ * order may take also depends on records outside its digest.
+ */
+async function openOrderCardsPage(
+  db: Database,
+  after: string,
+  maxOrders: number,
+  stopAtMs: number | null,
+) {
+  const groups = await findUnsettledOrdersWithBankDuplicatesDetailed(db);
+  const cardKey = (group: (typeof groups)[number]) =>
+    groupedDuplicateDedupeKey(group.orderUuid, group.item.reviewDigest);
+  const current = await existingNeedsYouDedupeKeys(
+    db,
+    groups.map(cardKey),
+    new Date(Date.now() - ORDER_CARD_RECHECK_MS),
+  );
+  const pending = pendingPairs(
+    groups.filter((group) => !current.has(cardKey(group))),
+    (group) => ORDER_CARD_STAGE + group.orderUuid,
+    after,
+  );
+  let presses = 0;
+  const cut = pending.findIndex(({ item: group }, index) => {
+    presses += group.isEmpty ? group.item.candidates.length : 1;
+    return (
+      index > 0 && (index >= maxOrders || presses > ORDER_CARD_PAGE_PRESSES)
+    );
+  });
+  const batch = cut < 0 ? pending : pending.slice(0, cut);
+  const page = financePage(batch.length, stopAtMs);
+  let questionsOpened = 0;
+  for (const { item: group, key } of batch) {
+    await page.attempt("order_card", key, async () => {
+      const opened = await openGroupedDuplicateSettlementReview(
+        db,
+        group.orderUuid,
+        { group },
+      );
+      if (opened.kind === "review_opened" && opened.opened)
+        questionsOpened += 1;
+      return true;
+    });
+  }
+  const { skipped, remaining, next } = page.result();
+  const left = pending.length - batch.length;
+  return {
+    merged: 0,
+    questionsOpened,
+    questionsLeft: false,
+    skipped,
+    remaining: remaining + left,
+    next: next ?? (left ? (batch.at(-1)?.key ?? null) : null),
+  };
+}
+
 /**
  * Bounded catch-up pass over money duplicates. Pass A folds twin
  * FinancialTransactions: an unallocated cross-snapshot copy merges
@@ -363,9 +426,10 @@ function pendingPairs<T>(
  * with an itemized order) through `sameOrder` booking-fold conservation, and
  * asks about every other pair (or any pair whose fold reports a conflict).
  * Each run opens only questions never asked before, so repeated sweeps are
- * idempotent and later sweeps reach the rest. `remaining` counts merges left
- * for the next page; `questionsLeft` says the question cap was reached, so a
- * later sweep has to look again even if nothing changes.
+ * idempotent and later sweeps reach the rest. The order cards come last, a few
+ * orders per page. `remaining` counts merges and orders left for the next
+ * page; `questionsLeft` says the question cap was reached, so a later sweep has
+ * to look again even if nothing changes.
  */
 export async function convergeFinanceDuplicatesPage(
   db: Database,
@@ -391,6 +455,8 @@ export async function convergeFinanceDuplicatesPage(
   const stopAtMs = options.claim
     ? options.claim.deadline.getTime() - CONVERGE_PAGE_HEADROOM_MS
     : null;
+  if (options.after?.startsWith(ORDER_CARD_STAGE))
+    return openOrderCardsPage(db, options.after, maxQuestions, stopAtMs);
   await dismissStaleDuplicatePurchaseQuestions(db);
   await dismissStaleGroupedDuplicateSettlementReviews(db);
   // Recheck under the same money lock as retirement and allocation moves.
@@ -535,45 +601,18 @@ export async function convergeFinanceDuplicatesPage(
     if (await upsertNeedsYouQuestion(db, question)) questionsOpened += 1;
   }
 
-  // Materialize grouped duplicate-settlement reviews for any remaining
-  // unsettled or partially settled itemized orders (multi-lump subsets,
-  // signed USD deltas, delayed forward-window charges, compact-name and
-  // corroborated cross-Vendor candidates, or subset-search overflow).
-  if (questionsOpened < maxQuestions) {
-    const groupedReviews =
-      await findUnsettledOrdersWithBankDuplicatesDetailed(db);
-    const existingGroupedKeys = await existingNeedsYouDedupeKeys(
-      db,
-      groupedReviews.map((group) =>
-        groupedDuplicateDedupeKey(group.orderUuid, group.item.reviewDigest),
-      ),
-    );
-    for (const group of groupedReviews) {
-      if (questionsOpened >= maxQuestions) break;
-      const dedupeKey = groupedDuplicateDedupeKey(
-        group.orderUuid,
-        group.item.reviewDigest,
-      );
-      // What an empty order may take also depends on records outside its key.
-      const isKnown = existingGroupedKeys.has(dedupeKey);
-      if (isKnown && !group.isEmpty) continue;
-      const opened = await openGroupedDuplicateSettlementReview(
-        db,
-        group.orderUuid,
-      );
-      if (!isKnown && opened.kind === "review_opened" && opened.opened) {
-        questionsOpened += 1;
-      }
-    }
-  }
-
   const { applied, ...progress } = page.result();
-  return {
+  const converged = {
     merged: applied,
     questionsOpened,
     questionsLeft: questionsOpened >= maxQuestions,
     ...progress,
   };
+  if (progress.next || maxQuestions === 0) return converged;
+  // Cards share a page only with earlier stages that found nothing to do.
+  if (applied || progress.skipped || questionsOpened)
+    return { ...converged, next: ORDER_CARD_STAGE };
+  return openOrderCardsPage(db, ORDER_CARD_STAGE, maxQuestions, stopAtMs);
 }
 
 type CreditRow = { id: string; dt: string };

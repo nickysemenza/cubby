@@ -245,14 +245,16 @@ describe("split order payments", () => {
         const first = await convergeFinanceDuplicatesPage(ctx.db);
         expect(first.skipped).toBe(Math.min(8, failures));
         expect(first.merged).toBe(failures > 8 ? 0 : 1);
-        expect(Boolean(first.next)).toBe(failures > 8);
-        const last = first.next
-          ? await convergeFinanceDuplicatesPage(ctx.db, { after: first.next })
-          : first;
+        // "4:" hands the order cards that follow the folds to their own page.
+        expect(first.next === "4:").toBe(failures <= 8);
+        const last =
+          failures > 8
+            ? await convergeFinanceDuplicatesPage(ctx.db, { after: first.next })
+            : first;
         expect(last).toMatchObject({
           merged: 1,
           skipped: failures > 8 ? failures - 8 : failures,
-          next: null,
+          next: "4:",
         });
         expect(spy.mock.calls.filter(([, id]) => id)).toHaveLength(
           failures + 1,
