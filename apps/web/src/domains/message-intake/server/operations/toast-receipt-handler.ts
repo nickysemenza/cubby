@@ -34,6 +34,7 @@ import type {
   MessageSource,
 } from "~/domains/message-intake/server/service/shipment-handler";
 import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
+import { bookedLines } from "~/domains/purchase-money/server/repo/booked-lines";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import {
   findOrCreateVendor,
@@ -300,7 +301,8 @@ export async function importToastReceipt(
     (await readPurchaseTotal(
       db,
       parseEntityId("purchase", settled.purchaseId),
-    )) === BigInt(conserved.totalCents);
+    )) === BigInt(conserved.totalCents) &&
+    !(await bookedLines(db, observation.id)).gone;
   return {
     status: "recorded",
     parserStage,

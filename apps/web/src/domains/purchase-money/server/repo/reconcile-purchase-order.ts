@@ -8267,6 +8267,35 @@ async function sellerCompatibleCharge(
   };
 }
 
+/** A member told the charge apart from the Purchase, or chose another for it. */
+async function memberRulesOutCharge(
+  tx: Database,
+  transactionId: FinancialTransactionId,
+  purchaseId: PurchaseId,
+): Promise<boolean> {
+  const { distinctIds, sameIds } = await loadPurchaseIdentityDecisions(tx, [
+    `financialTransaction:${transactionId}`,
+    `purchaseEvent:${transactionId}`,
+  ]);
+  return (
+    distinctIds.has(purchaseId) ||
+    (sameIds.size > 0 && !sameIds.has(purchaseId))
+  );
+}
+
+/**
+ * Whether items these copies booked were removed or moved since. Rewriting
+ * the order from a revision would put them back.
+ */
+async function bookedItemsGone(
+  tx: Database,
+  copies: readonly (typeof sourceOrderObservation.$inferSelect)[],
+): Promise<boolean> {
+  for (const { id } of copies)
+    if ((await bookedLines(tx, id)).gone) return true;
+  return false;
+}
+
 async function checkOrderBankProof(
   tx: Database,
   input: {
@@ -8446,14 +8475,11 @@ async function checkOrderBankProof(
       rowAllocs.some((a) => a.purchaseId !== ownPurchaseId)
     )
       continue;
-    // A member told this charge apart from the Purchase, so it proves nothing.
-    if (ownPurchaseId !== null) {
-      const { distinctIds } = await loadPurchaseIdentityDecisions(tx, [
-        `financialTransaction:${row.id}`,
-        `purchaseEvent:${row.id}`,
-      ]);
-      if (distinctIds.has(ownPurchaseId)) continue;
-    }
+    if (
+      ownPurchaseId !== null &&
+      (await memberRulesOutCharge(tx, row.id, ownPurchaseId))
+    )
+      continue;
     // Bank proof always requires the row's merchant text to name the seller.
     const charge = await sellerCompatibleCharge(tx, {
       row,
@@ -10887,6 +10913,7 @@ async function applyBankOrderFold(
           if (rowAllocs.some((a) => a.purchaseId !== bankDuplicateRow.id)) {
             continue;
           }
+          if (await memberRulesOutCharge(tx, row.id, survivorRow.id)) continue;
           const charge = await sellerCompatibleCharge(tx, {
             row,
             account: accountById.get(row.accountId),
@@ -10935,7 +10962,7 @@ async function applyBankOrderFold(
       }
     }
 
-    if (!verifiedBankTxs) {
+    if (!verifiedBankTxs || (await bookedItemsGone(tx, priorOtherObs))) {
       return {
         kind: "conservation_mismatch",
         reason: "bank_duplicate_amount_mismatch",
@@ -15241,6 +15268,25 @@ async function handleAggregateLumpExistingOrderPurchase(
   });
 }
 
+/**
+ * The copies whose figures the Purchase may hold. Once one names its total, a
+ * copy naming another is itself waiting for proof, so repeating it settles
+ * nothing.
+ */
+function appliedCopies(
+  { statedTotal }: typeof purchase.$inferSelect,
+  copies: readonly (typeof sourceOrderObservation.$inferSelect)[],
+) {
+  const totalOf = (copy: (typeof copies)[number]) => {
+    const total = copy.extraction.candidate?.printedGrandTotal;
+    return total == null ? null : moneyToMinor(total);
+  };
+  return statedTotal !== null &&
+    copies.some((copy) => totalOf(copy) === statedTotal)
+    ? copies.filter((copy) => [statedTotal, null].includes(totalOf(copy)))
+    : copies;
+}
+
 async function tryHandleReplayOrCosmeticOrderSource(
   tx: Database,
   input: ExistingOrderPurchaseInput,
@@ -15262,10 +15308,11 @@ async function tryHandleReplayOrCosmeticOrderSource(
     enrichment,
     actor,
   } = input;
-  const { provenance, priorOtherObs, hasPendingNewProductChoice } = ctx;
+  const { provenance, hasPendingNewProductChoice } = ctx;
+  const priorOtherObs = appliedCopies(existingRow, ctx.priorOtherObs);
 
   const isSelfAlreadyAccepted =
-    priorOtherObs.length === 0 &&
+    ctx.priorOtherObs.length === 0 &&
     priorAcceptedObs.some((p) => p.id === observation.id);
   const isExactReplay =
     !hasPendingNewProductChoice &&
@@ -15571,13 +15618,15 @@ async function tryHandleBankProvenOrderRevision(
     eventKey,
   });
   if (!bankProof || bankProof.length === 0) return null;
-  // A rewrite would put back items a member removed or moved since.
-  for (const { id } of priorOtherObs)
-    if (
-      !scopeDecisions.supersededByObservationId.has(id) &&
-      (await bookedLines(tx, id)).gone
+  if (
+    await bookedItemsGone(
+      tx,
+      priorOtherObs.filter(
+        ({ id }) => !scopeDecisions.supersededByObservationId.has(id),
+      ),
     )
-      return null;
+  )
+    return null;
 
   const rewritten = await rewriteOrderExpensesFromRevision(tx, {
     observation,

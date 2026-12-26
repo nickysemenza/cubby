@@ -867,19 +867,27 @@ describe("imports.ingestMessage", () => {
       expect(await t.purchases()).toEqual([{ id: t.first.id, total: 4_126n }]);
     });
 
-    it("waits for a later charge, whichever of two copies it proves", async () => {
-      const t = await home();
-      const waiting = await t.send(TIPPED);
-      expect(waiting).toMatchObject({ status: "recorded" });
-      expect(waiting.summary).not.toContain("booked as");
-      await t.send(TIPPED.replace("Noodle Bowl", "noodle bowl"));
-      expect(await t.totalOf(t.first.id)).toBe(3_826n);
-      await t.settle(await t.post());
-      expect(await t.purchases()).toEqual([{ id: t.first.id, total: 4_126n }]);
-      // The first receipt, sent once more, does not put its total back.
-      expect((await t.send(TOAST_PAGE)).summary).not.toContain("booked as");
-      expect(await t.totalOf(t.first.id)).toBe(4_126n);
-    });
+    it.each([
+      ["worded", TIPPED.replace("Noodle Bowl", "noodle bowl")],
+      ["dated", TIPPED.replace("7/15/2026", "7/16/2026")],
+    ])(
+      "waits for a later charge when a second copy is %s apart",
+      async (_how, second) => {
+        const t = await home();
+        const waiting = await t.send(TIPPED);
+        expect(waiting).toMatchObject({ status: "recorded" });
+        expect(waiting.summary).not.toContain("booked as");
+        await t.send(second);
+        expect(await t.totalOf(t.first.id)).toBe(3_826n);
+        await t.settle(await t.post());
+        expect(await t.purchases()).toEqual([
+          { id: t.first.id, total: 4_126n },
+        ]);
+        // The first receipt, sent once more, does not put its total back.
+        expect((await t.send(TOAST_PAGE)).summary).not.toContain("booked as");
+        expect(await t.totalOf(t.first.id)).toBe(4_126n);
+      },
+    );
 
     it.each(["before", "after"] as const)(
       "takes nothing from a charge a member told apart %s the copy came",
@@ -891,6 +899,7 @@ describe("imports.ingestMessage", () => {
         if (when === "before") await t.send(TIPPED);
         await t.settle(await t.post("SYNTHETIC HARDWARE"));
         await t.settle(apart);
+        await t.send(TIPPED);
         expect(await t.totalOf(t.first.id)).toBe(3_826n);
       },
     );
@@ -912,19 +921,24 @@ describe("imports.ingestMessage", () => {
       expect(await t.totalOf(t.first.id)).toBe(3_826n);
     });
 
-    it("does not put back an item a member removed", async () => {
-      const t = await home();
-      await t.send(TIPPED);
-      const [removed] = await t.linesOf();
-      await getDb(ctx.db)
-        .update(expense)
-        .set({ deletedAt: new Date() })
-        .where(eq(expense.id, removed!.id));
-      const kept = await t.linesOf();
-      await t.settle(await t.post());
-      expect(await t.linesOf()).toEqual(kept);
-      expect(await t.totalOf(t.first.id)).toBe(3_826n);
-    });
+    it.each(["before", "after"] as const)(
+      "does not put back an item a member removed, with the charge %s the copy",
+      async (when) => {
+        const t = await home();
+        if (when === "after") await t.send(TIPPED);
+        const [removed] = await t.linesOf();
+        await getDb(ctx.db)
+          .update(expense)
+          .set({ deletedAt: new Date() })
+          .where(eq(expense.id, removed!.id));
+        const kept = await t.linesOf();
+        expect((await t.send(TOAST_PAGE)).summary).not.toContain("booked as");
+        await t.settle(await t.post());
+        if (when === "before") await t.send(TIPPED);
+        expect(await t.linesOf()).toEqual(kept);
+        expect(await t.totalOf(t.first.id)).toBe(3_826n);
+      },
+    );
   });
 
   it("asks the model when the page reading does not add up", async () => {
