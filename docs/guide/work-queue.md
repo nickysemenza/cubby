@@ -392,6 +392,14 @@ is linked to this Purchase alone and its total is the Purchase's one final
 charge. Otherwise the store itself must have sent it, proven by the member's mail
 provider, and a forwarded copy never counts.
 
+Often only the shipping mail belongs to the Purchase, and the store's confirmation lies
+beside it unlinked. While the Purchase has no order number, such a confirmation counts as
+linked if all the Purchase's own mails that name an order name this one. Mails its parcel
+came from are its own too. The claim must give that number, its total must be the one final
+charge, the store must be proven to have sent the mail, and no mail of the order may say it
+was cancelled or refunded. A Run that Cubby started by itself may take this one unlinked
+mail and no other.
+
 For a mail of the first kind, the bank says what was paid and with what. Pi and
 the second reader each answer three questions about it: does it show one whole
 purchase, does that purchase stand, and does it list every item with a price of its

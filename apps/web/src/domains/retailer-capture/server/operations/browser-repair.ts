@@ -1889,13 +1889,13 @@ export async function loadPurchaseRepairContext(
     const { emails } = context.purchase;
     const known = new Set(emails.map(({ shortcode }) => shortcode));
     const offered = await offeredMails(db, loaded, input.purchaseId);
-    for (const { shortcode, subject } of offered)
+    for (const { shortcode, subject, unlinked } of offered)
       if (!known.has(shortcode))
         emails.push({
           shortcode,
           subject,
           receiptAvailable: true,
-          unlinked: true,
+          unlinked,
         });
   }
   if (
