@@ -606,6 +606,22 @@ describe("attention classification and bulk approval guards", () => {
     ["IMG-BBB2", photo("IMG-BBB2")],
   ]);
 
+  it.each([
+    ["A tag exists in IMG-AAA2 but cannot be read.", "Check label"],
+    ["Compare the similar shirts before counting another copy.", "Check count"],
+    ["Confirm the visible brand on this bag.", "Check brand"],
+    ["Choose a location for this pair.", "Check location"],
+    ["Unclear which accessory is pictured in IMG-AAA2.", "Review item"],
+  ])("keeps the full issue behind a short %s badge", (blockedReason, badge) => {
+    expect(
+      classifyProposalAttention(
+        proposal("blocked", ["IMG-AAA2"], "proposed", { blockedReason }),
+        images,
+        "needs_review",
+      ),
+    ).toMatchObject({ badge, issue: blockedReason, selectable: false });
+  });
+
   it("separates true blocked exceptions, failed retryable items, ready groups, and settled items", () => {
     expect(
       classifyProposalAttention(

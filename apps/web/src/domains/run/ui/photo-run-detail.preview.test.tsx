@@ -1714,6 +1714,52 @@ it("retains failed batch selection and its diagnostic while successful items bec
   ).toBeVisible();
 });
 
+it("keeps long questions off narrow cards and advances through issues in order", async () => {
+  const blockedReason =
+    "Compare the similar jackets before counting another copy.";
+  const proposals = Array.from(
+    { length: 9 },
+    (_, index): PhotoGroupProposal => ({
+      ...proposedSweater,
+      groupKey: `jacket-${index}`,
+      blockedReason,
+      product: { kind: "create", create: { name: `Jacket ${index}` } },
+    }),
+  );
+  harness.queryClient.setQueryData(
+    photoImport.review.queryKey({ runId: RUN_ID }),
+    {
+      ...review,
+      lifecycle: { ...review.lifecycle, phase: "ready_for_review" },
+      review: { ...review.review, runStatus: "running", proposals },
+      images: review.images.map((image) => ({
+        ...image,
+        targetState: "pending",
+        describe: "ready",
+      })),
+    } satisfies PhotoRunReview,
+  );
+  answerOperations({ groups: [] });
+  await page.viewport(375, 812);
+  render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+  const card = await screen.findByRole("button", { name: "Jacket 3" });
+  expect(card).toHaveAccessibleDescription(blockedReason);
+  for (const badge of screen.getAllByText("Check count")) {
+    expect(badge.scrollWidth).toBeLessThanOrEqual(badge.clientWidth);
+  }
+  await userEvent.click(card);
+  const nav = await screen.findByRole("navigation", {
+    name: "Items to review",
+  });
+  expect(within(nav).getAllByRole("button")).toHaveLength(5);
+  await userEvent.click(screen.getByRole("button", { name: "Next issue" }));
+  expect(within(nav).getByRole("button", { name: /Jacket 4/ })).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(375);
+});
+
 it("renders Needs attention first then Ready to approve on the Shelf on desktop and phone, preserving selection across detail and back", async () => {
   const blocked: PhotoGroupProposal = {
     ...proposedSweater,
