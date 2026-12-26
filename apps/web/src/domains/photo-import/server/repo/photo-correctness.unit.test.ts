@@ -1,3 +1,4 @@
+import { imageShortcode } from "@cubby/schemas/values/shortcode-named";
 import { expect, it } from "vite-plus/test";
 
 import {
@@ -5,6 +6,7 @@ import {
   photoFieldCrossCheck,
   photoSizeConflict,
 } from "./photo-correctness";
+import { recheckPhotoFacts } from "./run/photo-evidence-recheck";
 
 // Retrieval intentionally drops these tokens; correctness must distinguish sizes and widths.
 it("keeps short, numeric, decimal and fractional identity tokens", () => {
@@ -394,4 +396,65 @@ it("cross-checks the structured size and color, not the name", () => {
     mark: "agree",
     productValue: "Navy",
   });
+});
+
+it.each([
+  ["32x30", "US", "W32 L30", null],
+  ["34x30", "US", "W32 L30", "Size 34x30 conflicts with the label (32x30)"],
+  ["9", null, "US 9", null],
+  ["9", "numeric", "US 9", null],
+  ["9", "numeric", "US 10", "Size 9 conflicts with the label (US 10)"],
+  ["9", null, "US 10", "Size 9 conflicts with the label (US 10)"],
+  ["US 10.5", null, "Size 10 1/2", null],
+  ["10.5", "US", "US 10 1/2", null],
+  ["9", "US", "Size 10 1/2", "Size US 9 conflicts with the label (10.5)"],
+  ["M", null, "Size US M", null],
+  ["L", null, "Size US M", "Size L conflicts with the label (M)"],
+  ["M", null, "US M / EU M / UK M", null],
+  ["M", null, "L/S Crewneck Tee\nSize M", null],
+  ["M", null, "S/S Polo", null],
+  ["M", null, "S/N 12345\nM/N 12345", null],
+  ["L", null, "S/N 12345", null],
+  ["M", null, "S/M", null],
+  ["XL", null, "S/M", "Size XL conflicts with the label (M, S)"],
+])(
+  "relates saved size %s (%s) to printed %s",
+  (size, sizeSystem, text, want) => {
+    expect(
+      photoSizeConflict({ name: "Synthetic shirt", size, sizeSystem }, [
+        label(text),
+      ]),
+    ).toBe(want);
+  },
+);
+
+// A dual size stays backed by the label that prints one of its letters.
+it("keeps a dual size that a remaining label supports", () => {
+  const facts = { size: "M/L" };
+  const kept = imageShortcode.parse("IMG-2222");
+  const gone = imageShortcode.parse("IMG-3333");
+  const uncertain = recheckPhotoFacts({
+    groupKey: "shirt",
+    facts,
+    images: [{ id: kept, purpose: "label" }],
+    memberFields: new Set(),
+    sources: [
+      {
+        groupKey: "shirt",
+        facts: { size: "M/L" },
+        memberFields: new Set(),
+        images: new Map([
+          [kept, "label"],
+          [gone, "label"],
+        ]),
+      },
+    ],
+    photos: new Map([
+      [kept, { printed: "Size M", description: "" }],
+      [gone, { printed: "Size M/L", description: "" }],
+    ]),
+    brands: [],
+  });
+  expect(facts.size).toBe("M/L");
+  expect(uncertain).toEqual([]);
 });

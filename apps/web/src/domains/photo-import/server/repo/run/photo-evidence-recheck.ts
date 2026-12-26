@@ -17,9 +17,9 @@ import {
   correctnessTokens,
   readPrintedSizes,
   relateSizes,
+  savedSizes,
   withoutLabelNumbers,
 } from "~/domains/photo-import/server/repo/photo-correctness";
-import { normalizeSizeValue } from "~/domains/product/server/repo/proven-identity";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
 type PhotoFacts = NonNullable<PhotoGroupReview["productChanges"]>;
@@ -151,13 +151,12 @@ function supports(
     );
   const value = facts[field]!;
   if (field === "size") {
-    const saved = normalizeSizeValue(value, facts.sizeSystem);
+    const saved = savedSizes(value, facts.sizeSystem);
     // "MEN'S" is not a size S, so only a number may match as a bare word.
     return (
-      saved.size !== null &&
-      (relateSizes(readPrintedSizes(text), [saved]) === "same" ||
-        (/\d/.test(value) &&
-          words(withoutLabelNumbers(text)).has(tokenKey(value.toLowerCase()))))
+      relateSizes(readPrintedSizes(text), saved) === "same" ||
+      (/\d/.test(value) &&
+        words(withoutLabelNumbers(text)).has(tokenKey(value.toLowerCase())))
     );
   }
   const printed = words(text);

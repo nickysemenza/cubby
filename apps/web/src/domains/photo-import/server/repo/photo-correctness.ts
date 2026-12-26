@@ -76,16 +76,28 @@ function comparableSize(raw: string, system?: string | null) {
     raw.replace(/(\d)\s*(?:w|e{1,3}|wide)$/i, "$1").replace(/-/g, " "),
     system,
   );
-  return reading.size &&
-    (ALPHA_SIZE.test(reading.size) || /^[\d.]+(?:x\d+)?$/.test(reading.size))
-    ? [reading]
-    : [];
+  if (
+    !reading.size ||
+    !(ALPHA_SIZE.test(reading.size) || /^[\d.]+(?:x\d+)?$/.test(reading.size))
+  )
+    return [];
+  // Waist by length is inches whatever region was saved with it, and
+  // "numeric" names no region that a printed one could disagree with.
+  const sizeSystem = reading.size.includes("x")
+    ? "waist"
+    : reading.sizeSystem === "numeric"
+      ? null
+      : reading.sizeSystem;
+  return [{ size: reading.size, sizeSystem }];
 }
 
-function savedSizes(size: string, system?: string | null): SizeReading[] {
+export function savedSizes(
+  size: string,
+  system?: string | null,
+): SizeReading[] {
   const parts = size.split("/").flatMap((part) => comparableSize(part.trim()));
   // "M/L" is one dual size; "32/30" is a waist and length.
-  return parts.length > 1 && parts.every((part) => ALPHA_SIZE.test(part.size!))
+  return parts.length > 1 && parts.every((part) => ALPHA_SIZE.test(part.size))
     ? parts
     : comparableSize(size, system);
 }
@@ -99,11 +111,13 @@ export function readPrintedSizes(
   text: string,
   explicitOnly = false,
 ): SizeReading[] {
-  const cleaned = withoutLabelNumbers(text.replaceAll("½", ".5"));
+  const cleaned = withoutLabelNumbers(
+    text.replace(/(\d)(?:\s*½|\s+1\/2(?!\d))/g, "$1.5"),
+  );
   const raw = [
     ...cleaned.matchAll(
       new RegExp(
-        `\\b(?:size|sz)\\s*[:#-]?\\s*((?:(?:us|eu|uk|jp)\\s*)?${NUMBER_TOKEN}(?:\\s*[x×/]\\s*\\d{2})?(?:\\s*(?:[mdw]|e{1,3}))?|${ALPHA_TOKEN})(?![\\w.]|['’]\\w)`,
+        `\\b(?:size|sz)\\s*[:#-]?\\s*(?:(?:us|eu|uk|jp)\\s+(?=[a-z]))?((?:(?:us|eu|uk|jp)\\s*)?${NUMBER_TOKEN}(?:\\s*[x×/]\\s*\\d{2})?(?:\\s*(?:[mdw]|e{1,3}))?|${ALPHA_TOKEN})(?![\\w.]|['’]\\w)`,
         "gi",
       ),
     ),
@@ -116,7 +130,10 @@ export function readPrintedSizes(
     ...cleaned.matchAll(/\b(w\s?\d{2}\s*[x×/ ]\s*l\s?\d{2})\b/gi),
   ].map((match) => match[1]!);
   if (!explicitOnly)
-    for (const line of cleaned.split(/[\n,;|·•]/)) {
+    // L/S, S/S, S/N and M/N abbreviate sleeves and numbers, not dual sizes.
+    for (const line of cleaned
+      .replace(/(?<![\w/])[lms]\/[ns](?![\w/])/gi, " ")
+      .split(/[\n,;|·•]/)) {
       const whole = line.trim();
       if (/^\d{2}\s*[x×/]\s*\d{2}$/.test(whole)) raw.push(whole);
       for (const part of whole.split("/"))
