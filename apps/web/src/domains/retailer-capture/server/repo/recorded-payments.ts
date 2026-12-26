@@ -280,19 +280,21 @@ export async function checkRecordedPayment(
       "A reading dates the order too long before its charge.",
       "orderedAt",
     );
-  // A store may charge when it ships. A mail that dates the order later only
-  // announces a charge. An order placed after the payment is a later one, such as
-  // a renewal.
+  // A store may charge when it ships. A mail that gives a later day is a receipt
+  // only if it came with the charge, or else announces one. An order placed after
+  // the payment is a later one, such as a renewal.
+  const isDatedAhead = givenDays.some((day) => day > (mailedOn ?? day));
   if (
     mailedOn &&
     !payments.every(
       ({ paidAt }) =>
         paidAt &&
         plainDateDaysBetween(paidAt, orderedAt) <= POSTING_WINDOW_DAYS &&
-        plainDateDaysBetween(mailedOn, paidAt) <=
-          (givenDays.every((day) => day <= mailedOn)
-            ? ORDER_BANK_MATCH_WINDOW_DAYS
-            : POSTING_WINDOW_DAYS),
+        (isDatedAhead
+          ? Math.abs(plainDateDaysBetween(mailedOn, paidAt)) <=
+            POSTING_WINDOW_DAYS
+          : plainDateDaysBetween(mailedOn, paidAt) <=
+            ORDER_BANK_MATCH_WINDOW_DAYS),
     )
   )
     refuse(

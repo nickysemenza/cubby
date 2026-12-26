@@ -729,9 +729,18 @@ export async function citedOrderMail(
     (_, index) =>
       index !== at && isSameReceipt(pages[index]!, page, order.orderId),
   );
-  // Another mail may say so of the order an unlinked one is of. A linked one
-  // keeps its items, also when a part of them is refunded later.
-  const ofOrder = mail.linked ? [] : [...all.filter(sameOrder), ...copies];
+  // Another mail may say so of the order an unlinked one is of, by any number of
+  // that mail if the claim has none. A linked one keeps its items, also when a
+  // part of them is refunded later.
+  const numbers = key ? [key] : (mail.orderKeys ?? []);
+  const ofOrder = mail.linked
+    ? []
+    : [
+        ...all.filter(({ orderKeys }) =>
+          numbers.some((number) => orderKeys?.includes(number)),
+        ),
+        ...copies,
+      ];
   if (await countUndone(tx, [mail, ...ofOrder]))
     refuse(
       "order_unclear",

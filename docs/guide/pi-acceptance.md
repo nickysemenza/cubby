@@ -2351,6 +2351,33 @@ to the store's page and reported.
 Pi's notes about the receipt, such as another card, and its comparison with Shop
 parcels are lost. Live Runs have to show the time saved.
 
+### Receipts that one doubt still stopped · J1, G1
+
+26 December 2026 · Baseline `3defbdaa97`. In a third batch of receipt mails, both
+readers had the right money and items, and one side fact ended the Run. The one
+final charge of the mail's total settles each of them, so they count less now:
+
+| Only this was in doubt                                  | Before  | Now                            |
+| ------------------------------------------------------- | ------- | ------------------------------ |
+| Pi gives no order number, the second reader one         | refused | booked without a number        |
+| One reader takes the day of a show for the order's      | refused | booked on the charge's day     |
+| The second reader warns that the order has not shipped  | refused | booked                         |
+| Count or unit of an item with the same name and price   | refused | booked without a count or unit |
+| An import named the purchase, which has no order number | asked   | booked                         |
+
+The second reader's number still refuses when it is another purchase's, when another
+mail says that its order was cancelled or refunded, or when a member said that the
+order is not this purchase. A mail with a later day must have come within three days
+of the charge, so one that announces a charge still refuses. A warning about a
+cancellation, a return or other money still refuses too. PostgreSQL and unit tests
+with invented orders check each row and each of these.
+
+Pi's prompt has one new sentence: an invoice that prices several lines has an item for
+each, not one item for the plan.
+
+**Proof gap.** No model has run on that sentence. Live Runs have to show it, and that
+the bookings above are right.
+
 ### The order link after a refused claim · J1, J3
 
 25 December 2026 · Baseline `e97c9dc865`. When Cubby refused a Purchase's items, Pi was told

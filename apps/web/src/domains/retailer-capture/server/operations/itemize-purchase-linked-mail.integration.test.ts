@@ -260,22 +260,7 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
       "swaps two prices under other names",
       { lines: swapped.map((one) => ({ ...one, title: `${one.title} set` })) },
     ],
-    [
-      "lines",
-      "takes a count for a weight",
-      { lines: [{ ...mug, unit: "kg" }, tray] },
-    ],
     ["orderId", "gives another order's number", { orderId: "TEST-1002" }],
-    [
-      "lines",
-      "swaps two counts",
-      {
-        lines: [
-          { ...mug, quantity: 1 },
-          { ...tray, quantity: 2 },
-        ],
-      },
-    ],
     ["charges", "sees a charge", { charges: [shipping] }],
     ["total", "sees another total", { total: 21 }],
   ])(
@@ -300,10 +285,74 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
       lines: [{ ...claim.lines[0]!, quantity: 1 }, claim.lines[1]!],
     };
     const { result } = await send({}, order, {
-      lines: [{ ...mug, unit, quantity }, tray],
+      lines: [{ ...mug, title: "Mug, pine", unit, quantity }, tray],
     });
     expect(outcome(result)[0]).toBe(status);
   });
+
+  it("books an item whose count alone is in dispute", async () => {
+    const { target, result, askedPairs } = await send(
+      {},
+      {},
+      { lines: [{ ...mug, quantity: 2.25, unit: "lb" }, tray] },
+    );
+    applied(result);
+    expect(askedPairs).toEqual([]);
+    expect(await lines(target.id)).toMatchObject(ITEMS);
+  });
+
+  it.each<[string, string, Reading, Partial<Claim>?]>([
+    ["applied", "is not yet shipped", { warnings: ["not yet shipped"] }],
+    [
+      "applied",
+      "has a name that is cut off",
+      { warnings: ["An item is cut off"] },
+    ],
+    ["order_unclear", "was cancelled", { warnings: ["Item cancelled"] }],
+    ["order_unclear", "was returned", { warnings: ["One item returned"] }],
+    ["order_unclear", "used credit", { warnings: ["Store credit applied"] }],
+    [
+      "order_unclear",
+      "has a doubt of the claim itself",
+      {},
+      { warnings: ["not yet shipped"], confidence: "low" },
+    ],
+  ])(
+    "answers %s when the second reader warns that the paid order %s",
+    async (answer, _what, reading, order) => {
+      const { result } = await send({}, order, {
+        ...reading,
+        ...(reading.warnings && { confidence: "low" as const }),
+      });
+      expect(outcome(result)[0]).toBe(answer);
+    },
+  );
+
+  const show = pageText().replace(
+    "Order placed February 3, 2026",
+    "Doors open March 20, 2026",
+  );
+  it.each([
+    ["applied", "with the charge", "2026-02-03"],
+    ["applied", "three days after it", "2026-02-06"],
+    ["needs_member", "four days after it", "2026-02-07"],
+    ["needs_member", "four days before it", "2026-01-30"],
+  ])(
+    "answers %s for a ticket whose reader gives the show's day and whose mail came %s",
+    async (answer, _what, came) => {
+      const { target, result } = await send(
+        { text: show, receivedAt: new Date(`${came}T20:00:00Z`) },
+        { orderedAt: null },
+        { orderedAt: "2026-03-20" },
+      );
+      expect(outcome(result)[0]).toBe(answer);
+      const [row] = await q()
+        .select({ date: purchase.date })
+        .from(purchase)
+        .where(eq(purchase.id, target.id));
+      expect(row).toEqual({ date: "2026-02-03" });
+    },
+  );
 
   it.each([
     ["ton", "ton", "Pine mug (1 ton)"],
@@ -919,15 +968,18 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
       },
     );
 
+    it("leaves the number open when only the second reader finds one", async () => {
+      const { target, result } = await send({}, none, {}, { orderId: null });
+      applied(result);
+      expect(await lines(target.id)).toMatchObject(ITEMS);
+      const [row] = await q()
+        .select({ orderId: purchase.orderId })
+        .from(purchase)
+        .where(eq(purchase.id, target.id));
+      expect(row).toEqual(none);
+    });
+
     it.each<[string, string, string, Partial<Claim>, Reading, string | null]>([
-      [
-        "readings_disagree",
-        "only the claim has none",
-        pageText(),
-        none,
-        {},
-        null,
-      ],
       ["not_printed", "Pi gives one of its own", text, {}, none, null],
       [
         "readings_disagree",
