@@ -4581,7 +4581,9 @@ async function materializeGroupedDuplicateReviewsForLump(
       [...group.lumpUuidsByShortcode.values()].includes(lumpPurchaseId) ||
       group.overflowLumps.some((lump) => lump.id === lumpPurchaseId);
     if (referencesLump) {
-      await openGroupedDuplicateSettlementReview(tx, group.orderUuid);
+      await openGroupedDuplicateSettlementReview(tx, group.orderUuid, {
+        group,
+      });
     }
   }
 }
@@ -4601,13 +4603,18 @@ export async function openGroupedDuplicateSettlementReview(
   options?: {
     config?: GroupedDuplicateSettlementConfig;
     probe?: boolean;
+    /** The order's group, when the caller has just read them all. */
+    group?: GroupedDuplicateSettlementResult;
   },
 ): Promise<GroupedDuplicateSettlementReviewResult> {
-  const groups = await findUnsettledOrdersWithBankDuplicatesDetailed(tx, {
-    orderPurchaseId,
-    config: options?.config,
-  });
-  const group = groups[0];
+  const group =
+    options?.group ??
+    (
+      await findUnsettledOrdersWithBankDuplicatesDetailed(tx, {
+        orderPurchaseId,
+        config: options?.config,
+      })
+    )[0];
   if (!group) {
     if (!options?.probe) {
       await dismissOpenGroupedDuplicateReviewsForOrder(tx, orderPurchaseId);

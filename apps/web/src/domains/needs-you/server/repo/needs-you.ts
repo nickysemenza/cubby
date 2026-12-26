@@ -2,6 +2,7 @@ import {
   and,
   eq,
   getTableColumns,
+  gte,
   inArray,
   isNull,
   like,
@@ -98,17 +99,28 @@ export async function upsertNeedsYouQuestion(
 
 /**
  * The `dedupeKey`s among `keys` that already name a question in any status,
- * so a sweep spends its budget only on questions it has never asked.
+ * so a sweep spends its budget only on questions it has never asked. With
+ * `openSince`, an open question last written before it is left out.
  */
 export async function existingNeedsYouDedupeKeys(
   db: Database,
   keys: readonly string[],
+  openSince?: Date,
 ): Promise<Set<string>> {
   if (keys.length === 0) return new Set();
   const rows = await repositoryQueries(db)
     .select({ dedupeKey: needsYouQuestion.dedupeKey })
     .from(needsYouQuestion)
-    .where(inArray(needsYouQuestion.dedupeKey, [...keys]));
+    .where(
+      and(
+        inArray(needsYouQuestion.dedupeKey, [...keys]),
+        openSince &&
+          or(
+            ne(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+            gte(needsYouQuestion.updatedAt, openSince),
+          ),
+      ),
+    );
   return new Set(rows.map((row) => row.dedupeKey));
 }
 
