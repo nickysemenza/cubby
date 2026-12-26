@@ -17,6 +17,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import type { ExtractedPurchaseLine } from "@cubby/schemas/purchase-import";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
+import type { AppErrorReason } from "@cubby/schemas/values/error-utils";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import {
@@ -1217,10 +1218,11 @@ export function intakeShopOrder(
   });
 }
 
-const RECOVERABLE_SHOP_ORDER_REASONS = new Set<string>([
+const RECOVERABLE_SHOP_ORDER_REASONS = new Set<AppErrorReason>([
   "CONSTRAINT_VIOLATION",
+  "EXTERNAL_ID_CONFLICT",
   "VENDOR_IDENTITY_CHANGED",
-  "CONFLICT",
+  "ORDER_IDENTITY_CANDIDATE",
   "RUN_OPERATION_REPLAY_CONFLICT",
 ]);
 

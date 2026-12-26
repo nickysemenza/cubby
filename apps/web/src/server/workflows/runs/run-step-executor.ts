@@ -59,6 +59,8 @@ import { PASS_MEMBER_KEY } from "~/domains/run/server/repo/run-timing";
 import { checkpointRunWorkProgress } from "~/domains/run/server/repo/work-progress";
 import {
   mapShopOrder,
+  rawShopRecordIdentity,
+  tryMapSourceOnlyShopOrder,
   type MappedShopOrder,
 } from "~/domains/shop/server/policy/order";
 import {
@@ -1327,6 +1329,10 @@ async function resetExpiredFullHistoryCursor(
     lastPageAt: null,
     consecutiveFailures: 0,
     cursorResets: (allPage.cursorResets ?? 0) + 1,
+    lastCursorResetPages: Math.max(
+      ctx.priorCounts.pagesFetched,
+      allPage.lastCursorResetPages ?? 0,
+    ),
   };
   const rawReadyAt = Date.now() + SHOP_BACKFILL_PACE_MS;
   const quietEnd = quietHoursEndAt(rawReadyAt);
@@ -1379,11 +1385,8 @@ async function handleShopUpstreamRejected(
   if (ctx.page.scope === "all") {
     const message =
       detail ?? "Shop rejected the full-history backfill request.";
-    const canResetCursor =
-      Boolean(ctx.page.cursor) &&
-      (ctx.page.cursorResets ?? 0) < MAX_FULL_HISTORY_CURSOR_RESETS;
     if (ctx.page.cursor && isShopExpiredCursorDetail(detail)) {
-      if (canResetCursor) {
+      if ((ctx.page.cursorResets ?? 0) < MAX_FULL_HISTORY_CURSOR_RESETS) {
         return resetExpiredFullHistoryCursor(ctx, ctx.page, message);
       }
       const paused = await pauseShopSyncRunCas(
@@ -1403,15 +1406,12 @@ async function handleShopUpstreamRejected(
       await cancelPendingShopFetch(ctx);
       return { status: "paused", detail: "shop_cursor_expired" };
     }
-    const nextFailures = (ctx.page.consecutiveFailures ?? 0) + 1;
-    if (nextFailures > MAX_SHOP_SYNC_RETRIES && canResetCursor) {
-      return resetExpiredFullHistoryCursor(ctx, ctx.page, message);
-    }
+    // Generic upstream rejections keep the exact cursor, retry boundedly,
+    // and visibly pause without inventing date bounds or skipping pages.
     return retryOrPauseShopFailure(ctx, {
       failureCode: "shop_upstream_rejected",
       detail: message,
       reason: "shop_rejected_retry",
-      cursorExpired: Boolean(ctx.page.cursor),
     });
   }
 
@@ -1605,6 +1605,7 @@ async function fetchShopPage(
   ctx: ShopStepContext,
   request: ShopOrderSearch,
   backstopAtIso: string | undefined,
+  waitingUntilIso: string | undefined,
 ): Promise<
   | { kind: "response"; response: ShopRead<ShopOrders> }
   | { kind: "result"; result: ExecuteRunStepJobResult }
@@ -1629,6 +1630,22 @@ async function fetchShopPage(
       };
     }
     await cancelPendingShopFetch(ctx);
+  }
+  if (
+    prefetch.state === "none" &&
+    (ctx.page.consecutiveFailures ?? 0) > 0 &&
+    waitingUntilIso
+  ) {
+    const waitingUntilMs = Date.parse(waitingUntilIso);
+    if (
+      Number.isFinite(waitingUntilMs) &&
+      waitingUntilMs > Date.now() + 1_000
+    ) {
+      return {
+        kind: "result",
+        result: { status: "skipped", detail: "awaiting_shop_retry" },
+      };
+    }
   }
   try {
     const response =
@@ -1687,6 +1704,8 @@ async function commitShopSyncPage(
   ctx: ShopStepContext,
   input: {
     mappedRecords: readonly MappedShopOrder[];
+    parseFallbacks: readonly { mapped: MappedShopOrder; reason: string }[];
+    unretainableFailures: readonly ShopBackfillUnresolvedSample[];
     counts: ShopWindowCounts;
     pageDelta: {
       nativeOrders: number;
@@ -1758,7 +1777,9 @@ async function commitShopSyncPage(
           return false;
         }
 
-        const unresolvedAdditions: ShopBackfillUnresolvedSample[] = [];
+        const unresolvedAdditions: ShopBackfillUnresolvedSample[] = [
+          ...input.unretainableFailures,
+        ];
         for (const mapped of input.mappedRecords) {
           try {
             const result = await withTransactionDatabase(tx, (sp) =>
@@ -1810,6 +1831,28 @@ async function commitShopSyncPage(
             });
           }
         }
+        for (const fallback of input.parseFallbacks) {
+          const retained = await withTransactionDatabase(tx, (sp) =>
+            retainUnresolvedShopOrder(
+              sp,
+              actor,
+              ctx.row.ledgerPartyId!,
+              ctx.row.id,
+              fallback.mapped,
+            ),
+          );
+          unresolvedAdditions.push({
+            shopOrder: retained.shortcode,
+            sellerName: fallback.mapped.row.sellerName,
+            reason: fallback.reason.slice(0, 240),
+          });
+          log.warn("shop_sync_order_retained_unresolved", {
+            runId: ctx.row.id,
+            shopOrderId: fallback.mapped.row.shopOrderId,
+            shopOrder: retained.shortcode,
+            error: fallback.reason,
+          });
+        }
         if (input.completeRun && ctx.parsedInput.mode !== "tracking") {
           thumbnailTasks.push(
             ...(await reintakeUnlinkedShopifyOrders(
@@ -1817,9 +1860,12 @@ async function commitShopSyncPage(
               actor,
               ctx.row.ledgerPartyId!,
               ctx.row.id,
-              new Set(
-                input.mappedRecords.map((mapped) => mapped.row.shopOrderId),
-              ),
+              new Set([
+                ...input.mappedRecords.map((mapped) => mapped.row.shopOrderId),
+                ...input.parseFallbacks.map(
+                  (fallback) => fallback.mapped.row.shopOrderId,
+                ),
+              ]),
             )),
           );
         }
@@ -1934,7 +1980,12 @@ async function resolveShopStepContext(
   row: RunRow,
   generation: number,
 ): Promise<
-  | { kind: "ctx"; ctx: ShopStepContext; backstopAtIso: string | undefined }
+  | {
+      kind: "ctx";
+      ctx: ShopStepContext;
+      backstopAtIso: string | undefined;
+      waitingUntilIso: string | undefined;
+    }
   | { kind: "skip"; result: ExecuteRunStepJobResult }
 > {
   const parsedInput = shopSyncInput.safeParse(row.input).data;
@@ -1990,6 +2041,7 @@ async function resolveShopStepContext(
   return {
     kind: "ctx",
     backstopAtIso: parsedProgress?.shopBackstopAt,
+    waitingUntilIso: parsedProgress?.waitingUntil,
     ctx: {
       db,
       row,
@@ -2006,45 +2058,49 @@ async function resolveShopStepContext(
   };
 }
 
+type MappedShopPage = {
+  records: MappedShopOrder[];
+  parseFallbacks: Array<{ mapped: MappedShopOrder; reason: string }>;
+  unretainableFailures: ShopBackfillUnresolvedSample[];
+};
+
 async function mapShopPageRecords(
-  ctx: ShopStepContext,
+  runId: RunId,
   data: ShopOrders,
-): Promise<
-  | { kind: "mapped"; records: MappedShopOrder[] }
-  | { kind: "result"; result: ExecuteRunStepJobResult }
-> {
-  try {
-    const records = await Promise.all([
-      ...(data.orders ?? []).map((raw) => mapShopOrder(raw)),
-      ...(data.shipments ?? []).map((raw) => mapShopOrder(raw, true)),
-    ]);
-    return { kind: "mapped", records };
-  } catch (error) {
-    const paused = await pauseShopSyncRunCas(
-      ctx.db,
-      ctx.row.id,
-      ctx.generation,
-      ctx.expectedStepSeq,
-      {
-        status: "paused",
-        failureCode: "shop_record_error",
-        dispatchError: `Failed to parse Shop order payload: ${getErrorMessage(error)}`,
-        cursor: ctx.page,
-        summary: ctx.priorSummary,
-      },
-    );
-    if (!paused) {
-      return {
-        kind: "result",
-        result: { status: "skipped", detail: "checkpoint_advanced" },
-      };
+): Promise<MappedShopPage> {
+  const entries = [
+    ...(data.orders ?? []).map((raw) => ({ raw, standalone: false })),
+    ...(data.shipments ?? []).map((raw) => ({ raw, standalone: true })),
+  ];
+  const records: MappedShopOrder[] = [];
+  const parseFallbacks: Array<{ mapped: MappedShopOrder; reason: string }> = [];
+  const unretainableFailures: ShopBackfillUnresolvedSample[] = [];
+  for (const { raw, standalone } of entries) {
+    try {
+      records.push(await mapShopOrder(raw, standalone));
+    } catch (error) {
+      const reason = `Failed to parse Shop order payload: ${getErrorMessage(error)}`;
+      const fallback = tryMapSourceOnlyShopOrder(raw, standalone);
+      if (fallback) {
+        parseFallbacks.push({ mapped: fallback, reason });
+        continue;
+      }
+      const identity = rawShopRecordIdentity(raw);
+      unretainableFailures.push({
+        shopOrder: identity.recordId,
+        sellerName: identity.sellerName,
+        reason: reason.slice(0, 240),
+      });
+      log.warn("shop_sync_record_unmappable", {
+        runId,
+        recordId: identity.recordId,
+        sellerName: identity.sellerName,
+        standalone,
+        error: reason,
+      });
     }
-    await cancelPendingShopFetch(ctx);
-    return {
-      kind: "result",
-      result: { status: "paused", detail: "shop_record_error" },
-    };
   }
+  return { records, parseFallbacks, unretainableFailures };
 }
 
 async function executeShopSyncStep(
@@ -2054,14 +2110,19 @@ async function executeShopSyncStep(
 ): Promise<ExecuteRunStepJobResult> {
   const setup = await resolveShopStepContext(db, row, generation);
   if (setup.kind === "skip") return setup.result;
-  const { ctx, backstopAtIso } = setup;
+  const { ctx, backstopAtIso, waitingUntilIso } = setup;
   if (ctx.page.done) {
     await cancelPendingShopFetch(ctx);
     return { status: "terminal", runStatus: "completed" };
   }
 
   const request = buildShopSearchRequest(ctx.parsedInput.mode, ctx.page);
-  const fetched = await fetchShopPage(ctx, request, backstopAtIso);
+  const fetched = await fetchShopPage(
+    ctx,
+    request,
+    backstopAtIso,
+    waitingUntilIso,
+  );
   if (fetched.kind === "result") return fetched.result;
   const { response } = fetched;
   if (!response.ok) {
@@ -2089,15 +2150,18 @@ async function executeShopSyncStep(
     if (pagination.kind === "next") fullHistoryNextCursor = pagination.cursor;
   }
 
-  const mapped = await mapShopPageRecords(ctx, response.data);
-  if (mapped.kind === "result") return mapped.result;
-  const mappedRecords = mapped.records;
+  const mapped = await mapShopPageRecords(row.id, response.data);
+  const retainableRecords = [
+    ...mapped.records,
+    ...mapped.parseFallbacks.map((entry) => entry.mapped),
+  ];
 
   const pageDelta = {
-    nativeOrders: mappedRecords.filter((r) => r.row.source === "shopify")
+    nativeOrders: retainableRecords.filter((r) => r.row.source === "shopify")
       .length,
-    emailOrders: mappedRecords.filter((r) => r.row.source === "email").length,
-    standaloneShipments: mappedRecords.filter(
+    emailOrders: retainableRecords.filter((r) => r.row.source === "email")
+      .length,
+    standaloneShipments: retainableRecords.filter(
       (r) => r.row.source === "shipment",
     ).length,
   };
@@ -2114,7 +2178,7 @@ async function executeShopSyncStep(
     ctx.page.scope === "all"
       ? (ctx.page.oldestPlacedAt ?? ctx.priorSummary.oldestPlacedAt)
       : ctx.priorSummary.oldestPlacedAt,
-    mappedRecords.map((r) => r.row.placedAt),
+    retainableRecords.map((r) => r.row.placedAt),
   );
   const windowOrderIds =
     ctx.page.scope === "all"
@@ -2122,7 +2186,7 @@ async function executeShopSyncStep(
       : [
           ...new Set([
             ...(ctx.page.windowOrderIds ?? []),
-            ...mappedRecords.map((r) => r.row.shopOrderId),
+            ...retainableRecords.map((r) => r.row.shopOrderId),
           ]),
         ];
   const transition = planNextShopCursor({
@@ -2140,7 +2204,9 @@ async function executeShopSyncStep(
   let txResult: Awaited<ReturnType<typeof commitShopSyncPage>>;
   try {
     txResult = await commitShopSyncPage(ctx, {
-      mappedRecords,
+      mappedRecords: mapped.records,
+      parseFallbacks: mapped.parseFallbacks,
+      unretainableFailures: mapped.unretainableFailures,
       counts,
       pageDelta,
       windowOrderIds,
@@ -2153,11 +2219,16 @@ async function executeShopSyncStep(
       return { status: "skipped", detail: "interrupted" };
     }
     if (isTransientShopInfraError(error)) {
-      return retryOrPauseShopFailure(ctx, {
+      const outcome = await retryOrPauseShopFailure(ctx, {
         failureCode: "shop_sync_error",
         detail: getErrorMessage(error),
         reason: "shop_db_retry",
       });
+      // If commit already advanced the checkpoint before throwing (e.g. an
+      // after-commit effect or commit-ack disconnect), our CAS misses. Rethrow
+      // so the queue retries instead of stranding the Run.
+      if (outcome.status === "skipped") throw error;
+      return outcome;
     }
     const paused = await pauseShopSyncRunCas(
       db,
@@ -2172,7 +2243,7 @@ async function executeShopSyncStep(
         summary: ctx.priorSummary,
       },
     );
-    if (!paused) return { status: "skipped", detail: "checkpoint_advanced" };
+    if (!paused) throw error;
     await cancelPendingShopFetch(ctx);
     return { status: "paused", detail: "shop_record_error" };
   }

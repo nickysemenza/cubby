@@ -390,4 +390,116 @@ describe("ShopConnection", () => {
     expect(screen.getByText("Latest backfill window")).toBeVisible();
     expect(screen.getByText("Jan 2, 2026")).toBeVisible();
   });
+
+  it("disables Backfill history while an all-history run is on schedule, and re-enables it when overdue", async () => {
+    const now = Date.now();
+    harness = createBrowserTestHarness();
+    let overdue = false;
+    restore = overrideOperationDispatch(async (op) => {
+      if (op !== "shop.status") throw new Error(`Unexpected ${op}`);
+      return {
+        ok: true,
+        data: baseConnected({
+          syncHealth: {
+            upstream429Count: 0,
+            localDeferralCount: 0,
+            latestIncremental: null,
+            latestBackfill: null,
+            backfill: {
+              run: runCode("RUN-4K7R"),
+              scope: "all",
+              status: "running",
+              failureCode: null,
+              issue: null,
+              startedAt: new Date(now - 10 * 60_000).toISOString(),
+              endedAt: null,
+              waitingUntil: overdue
+                ? new Date(now - 3 * 60_000).toISOString()
+                : new Date(now + 45_000).toISOString(),
+              from: null,
+              to: null,
+              pagesFetched: 4,
+              nativeOrders: 40,
+              emailOrders: 0,
+              standaloneShipments: 0,
+              unresolvedOrders: 0,
+              oldestPlacedAt: "2024-01-10T18:00:00.000Z",
+              lastPageAt: new Date(now - 15_000).toISOString(),
+            },
+          },
+        }),
+      };
+    });
+
+    const { unmount } = render(<ShopConnection />, {
+      wrapper: harness.wrapper,
+    });
+    expect(await screen.findByText("Backfilling history")).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Backfill history" }),
+    ).toBeDisabled();
+    unmount();
+
+    overdue = true;
+    harness.queryClient.clear();
+    render(<ShopConnection />, { wrapper: harness.wrapper });
+    expect(await screen.findByText("Backfilling history")).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Backfill history" }),
+    ).toBeEnabled();
+  });
+
+  it("shows Resume backfill for a paused legacy dated run and passes its from date", async () => {
+    harness = createBrowserTestHarness();
+    const calls: Array<{ op: string; input: unknown }> = [];
+    restore = overrideOperationDispatch(async (op, input) => {
+      calls.push({ op, input });
+      if (op === "shop.status") {
+        return {
+          ok: true,
+          data: baseConnected({
+            syncHealth: {
+              upstream429Count: 0,
+              localDeferralCount: 0,
+              latestIncremental: null,
+              latestBackfill: null,
+              backfill: {
+                run: runCode("RUN-4K7S"),
+                scope: "dated",
+                status: "paused",
+                failureCode: "shop_sync_error",
+                issue: "Shop temporarily unavailable",
+                startedAt: "2026-12-26T18:00:00.000Z",
+                endedAt: null,
+                waitingUntil: null,
+                from: "2026-01-01",
+                to: "2026-12-26",
+                pagesFetched: 6,
+                nativeOrders: 42,
+                emailOrders: 0,
+                standaloneShipments: 0,
+                unresolvedOrders: 0,
+                oldestPlacedAt: "2026-01-15T18:00:00.000Z",
+                lastPageAt: "2026-12-26T18:30:00.000Z",
+              },
+            },
+          }),
+        };
+      }
+      if (op === "shop.syncNow") {
+        return { ok: true, data: { run: "RUN-4K7S" } };
+      }
+      throw new Error(`Unexpected ${op}`);
+    });
+
+    render(<ShopConnection />, { wrapper: harness.wrapper });
+    expect(await screen.findByText("Backfill paused")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Resume backfill" }));
+    await waitFor(() =>
+      expect(calls).toContainEqual({
+        op: "shop.syncNow",
+        input: { mode: "backfill", from: "2026-01-01" },
+      }),
+    );
+  });
 });

@@ -34,6 +34,29 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 const BACKFILL_POLL_INTERVAL_MS = 5_000;
+const BACKFILL_WAIT_OVERDUE_MS = 60_000;
+const BACKFILL_HEARTBEAT_OVERDUE_MS = 2 * 60_000;
+
+function isRunningBackfillOverdue(
+  backfill: ShopBackfillStatus | null,
+  referenceNowMs: number,
+): boolean {
+  if (backfill?.status !== "running") return false;
+  if (backfill.waitingUntil) {
+    const waitingMs = Date.parse(backfill.waitingUntil);
+    return (
+      Number.isFinite(waitingMs) &&
+      waitingMs + BACKFILL_WAIT_OVERDUE_MS <= referenceNowMs
+    );
+  }
+  const lastTouch = backfill.lastPageAt ?? backfill.startedAt;
+  if (!lastTouch) return false;
+  const lastTouchMs = Date.parse(lastTouch);
+  return (
+    Number.isFinite(lastTouchMs) &&
+    lastTouchMs + BACKFILL_HEARTBEAT_OVERDUE_MS <= referenceNowMs
+  );
+}
 
 function isPausedBackfill(backfill: ShopBackfillStatus | null): boolean {
   return Boolean(
@@ -298,7 +321,7 @@ function ShopSyncStripSection({
   displayNow: number | undefined;
   syncPending: boolean;
   clearLimitPending: boolean;
-  onSync: (mode: "incremental" | "backfill") => void;
+  onSync: (input: { mode: "incremental" | "backfill"; from?: string }) => void;
   onClearLimit: () => void;
 }) {
   const syncHealth = data.syncHealth;
@@ -325,10 +348,18 @@ function ShopSyncStripSection({
     hasCompletedSync,
   });
   const facts = buildShopFacts(data, displayNow);
+  const resumeDatedBackfill =
+    backfillPaused && backfill?.scope === "dated" && Boolean(backfill.from);
   const backfillButtonLabel =
-    backfill?.scope === "all" && backfillPaused
+    backfillPaused && (backfill?.scope === "all" || resumeDatedBackfill)
       ? "Resume backfill"
       : "Backfill history";
+  const backfillOverdue = isRunningBackfillOverdue(backfill, displayNow ?? now);
+  const backfillDisabled =
+    syncPending ||
+    (backfill?.scope === "all" &&
+      backfill.status === "running" &&
+      !backfillOverdue);
   const showBackfillIssue =
     (backfillPaused || backfillFailed) && Boolean(backfill?.issue);
 
@@ -345,18 +376,21 @@ function ShopSyncStripSection({
               <Button
                 size="sm"
                 disabled={syncPending}
-                onClick={() => onSync("incremental")}
+                onClick={() => onSync({ mode: "incremental" })}
               >
                 Sync now
               </Button>
               <Button
                 size="sm"
                 variant="outline"
-                disabled={
-                  syncPending ||
-                  (backfill?.scope === "all" && backfill.status === "running")
+                disabled={backfillDisabled}
+                onClick={() =>
+                  onSync(
+                    resumeDatedBackfill && backfill?.from
+                      ? { mode: "backfill", from: backfill.from }
+                      : { mode: "backfill" },
+                  )
                 }
-                onClick={() => onSync("backfill")}
               >
                 {backfillButtonLabel}
               </Button>
@@ -522,7 +556,7 @@ export function ShopConnection() {
         displayNow={displayNow}
         syncPending={sync.isPending}
         clearLimitPending={clearLimit.isPending}
-        onSync={(mode) => sync.mutate({ mode })}
+        onSync={(input) => sync.mutate(input)}
         onClearLimit={() => clearLimit.mutate()}
       />
 

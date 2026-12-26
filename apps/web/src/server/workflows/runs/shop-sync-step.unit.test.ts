@@ -11,6 +11,7 @@ import {
   mergeUnresolvedSamples,
   minPlacedAtIso,
   parseFullHistoryPagination,
+  planNextShopCursor,
   resolveShopSyncState,
 } from "./shop-sync-helpers";
 
@@ -271,5 +272,68 @@ describe("Shop sync helpers", () => {
     expect(merged).toHaveLength(10);
     expect(merged?.[0]?.shopOrder).toBe("SHO-0005");
     expect(merged?.at(-1)?.shopOrder).toBe("SHO-0014");
+  });
+
+  it("clears cursorResets once a restarted traversal progresses past prior expiry depth", () => {
+    const baseInput = {
+      parsedInput: {
+        kind: "shop_sync" as const,
+        mode: "backfill" as const,
+        scope: "all" as const,
+      },
+      page: {
+        scope: "all" as const,
+        cursor: "cur-2",
+        cursorResets: 1,
+        lastCursorResetPages: 2,
+      },
+      windowOrderIds: [],
+      oldestPlacedAt: "2024-01-01T00:00:00.000Z",
+      pageNowIso: "2026-12-26T20:00:00.000Z",
+      rawPagination: { has_next_page: true, cursor: "cur-3" },
+      fullHistoryExhausted: false,
+      fullHistoryNextCursor: "cur-3",
+    };
+
+    const atPriorDepth = planNextShopCursor({
+      ...baseInput,
+      counts: {
+        pagesFetched: 2,
+        nativeOrders: 20,
+        emailOrders: 0,
+        standaloneShipments: 0,
+        upstream429Count: 0,
+        localDeferralCount: 0,
+      },
+    });
+    expect(atPriorDepth.nextCursor).toMatchObject({
+      scope: "all",
+      cursor: "cur-3",
+      cursorResets: 1,
+      lastCursorResetPages: 2,
+    });
+
+    const beyondPriorDepth = planNextShopCursor({
+      ...baseInput,
+      counts: {
+        pagesFetched: 3,
+        nativeOrders: 30,
+        emailOrders: 0,
+        standaloneShipments: 0,
+        upstream429Count: 0,
+        localDeferralCount: 0,
+      },
+    });
+    expect(beyondPriorDepth.nextCursor).toMatchObject({
+      scope: "all",
+      cursor: "cur-3",
+    });
+    expect(
+      (beyondPriorDepth.nextCursor as Record<string, unknown>).cursorResets,
+    ).toBeUndefined();
+    expect(
+      (beyondPriorDepth.nextCursor as Record<string, unknown>)
+        .lastCursorResetPages,
+    ).toBeUndefined();
   });
 });

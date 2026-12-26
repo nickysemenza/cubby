@@ -6,7 +6,16 @@ import {
   shopSyncScope,
   type ShopSyncInput,
 } from "@cubby/schemas/run-fields";
-import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  or,
+  sql,
+} from "drizzle-orm";
 import { z } from "zod";
 
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
@@ -50,9 +59,15 @@ async function findActiveShopSync(
   mode: ShopSyncMode,
   options?: { scope?: "all"; from?: string; includePaused?: boolean },
 ) {
-  const statuses = options?.includePaused
-    ? (["running", "paused", "paused_auth"] as const)
-    : (["running"] as const);
+  const statusPredicate = options?.includePaused
+    ? mode === "backfill"
+      ? inArray(run.status, ["running", "paused", "paused_auth"])
+      : or(
+          eq(run.status, "running"),
+          eq(run.status, "paused_auth"),
+          and(eq(run.status, "paused"), eq(run.failureCode, "shop_sync_error")),
+        )
+    : eq(run.status, "running");
   const [active] = await getDb(db)
     .select({
       id: run.id,
@@ -66,7 +81,7 @@ async function findActiveShopSync(
         notDeleted(run),
         eq(run.purpose, "shop_sync"),
         eq(run.ledgerPartyId, party),
-        inArray(run.status, [...statuses]),
+        statusPredicate,
         isNull(run.retiredAt),
         shopSyncScopeMatchSql(mode, options),
       ),
@@ -205,15 +220,25 @@ export async function pauseShopSyncsForDisconnect(
 }
 
 /**
- * Automatically resume any `paused_auth` `shop_sync` Runs for a member after
- * Shop OAuth is reconnected or confirmed healthy.
+ * Automatically resume `paused_auth` `shop_sync` Runs for a member after Shop
+ * OAuth is reconnected or confirmed healthy. When `includeTransientErrors` is
+ * set (scheduled sweep), also resumes Runs paused on transient `shop_sync_error`
+ * outages across every mode (dated/all backfill, incremental, tracking) so a
+ * short outage recovers without manual intervention or duplicate concurrent Runs.
  */
 export async function resumeAuthPausedShopSyncs(
   db: Database,
   party: LedgerPartyId,
   reason = "auth_recovered",
+  options?: { includeTransientErrors?: boolean },
 ): Promise<number> {
   return withTransactionDatabase(db, async (tx) => {
+    const statusFilter = options?.includeTransientErrors
+      ? or(
+          eq(run.status, "paused_auth"),
+          and(eq(run.status, "paused"), eq(run.failureCode, "shop_sync_error")),
+        )
+      : eq(run.status, "paused_auth");
     const paused = await getDb(tx)
       .select({ id: run.id })
       .from(run)
@@ -222,7 +247,7 @@ export async function resumeAuthPausedShopSyncs(
           notDeleted(run),
           eq(run.purpose, "shop_sync"),
           eq(run.ledgerPartyId, party),
-          eq(run.status, "paused_auth"),
+          statusFilter,
           isNull(run.retiredAt),
         ),
       );
@@ -290,6 +315,15 @@ export async function recoverStrandedShopBackfills(
         !Number.isFinite(backstopMs) &&
         lastTouch <= staleCutoff);
     if (!stranded) continue;
+    if (options?.force) {
+      await getDb(db)
+        .update(run)
+        .set({
+          failureCode: null,
+          progress: sql`coalesce(${run.progress}, '{}'::jsonb) - 'waitingUntil' - 'shopBackstopAt'`,
+        })
+        .where(and(eq(run.id, row.id), eq(run.status, "running")));
+    }
     await enqueueBackgroundJob({
       version: BACKGROUND_JOB_MESSAGE_VERSION,
       kind: "run_step",
@@ -375,7 +409,7 @@ export async function startShopSync(
     ? { scope: "all" as const, includePaused: !scheduled }
     : mode === "backfill"
       ? { from: from!, includePaused: !scheduled }
-      : { includePaused: false };
+      : { includePaused: !scheduled };
   return withTransactionDatabase(db, async (tx) => {
     const existing = await findActiveShopSync(tx, party, mode, matchOptions);
     if (existing) {
@@ -467,7 +501,8 @@ export async function runDirectShopDiscovery(db: Database): Promise<void> {
         await resumeAuthPausedShopSyncs(
           db,
           member.party,
-          "scheduled_auth_recovery",
+          "scheduled_recovery",
+          { includeTransientErrors: true },
         );
         await recoverStrandedShopBackfills(db, member.party);
         // The light in-progress poll refreshes active packages without

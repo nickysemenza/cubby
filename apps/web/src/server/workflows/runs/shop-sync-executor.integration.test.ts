@@ -3,9 +3,10 @@ import { shopSyncScope } from "@cubby/schemas/run-fields";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { memberImportWorld } from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import { retainOrderAliases } from "~/domains/purchase-money/server/repo/order-aliases";
 import {
   intakeShopOrder,
   retainUnresolvedShopOrder,
@@ -40,7 +41,22 @@ import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-u
 import { executeRunStepJob } from "./run-step-executor";
 
 const ctx = withTestDb();
-afterEach(() => setCfEnv(undefined));
+afterEach(() => {
+  vi.restoreAllMocks();
+  setCfEnv(undefined);
+});
+
+async function expireShopWaitingUntil(
+  db: ReturnType<typeof getDb>,
+  runId: RunId,
+) {
+  await db
+    .update(runTable)
+    .set({
+      progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || jsonb_build_object('waitingUntil', ${new Date(Date.now() - 5_000).toISOString()}::text)`,
+    })
+    .where(eq(runTable.id, runId));
+}
 
 function makeShopTestEnv(options: {
   searchOrders: (
@@ -298,15 +314,19 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
     const { party } = await memberImportWorld(ctx.db, ctx.actor);
     const db = getDb(ctx.db);
 
+    let searchCalls = 0;
     const harness = makeShopTestEnv({
-      searchOrders: async () => ({
-        ok: true,
-        data: {
-          orders: [],
-          shipments: [],
-          pagination: { has_next_page: true, cursor: null },
-        },
-      }),
+      searchOrders: async () => {
+        searchCalls += 1;
+        return {
+          ok: true,
+          data: {
+            orders: [],
+            shipments: [],
+            pagination: { has_next_page: true, cursor: null },
+          },
+        };
+      },
     });
 
     await withCfEnv(harness.env, async () => {
@@ -322,6 +342,19 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
           purpose: "shop_sync",
         });
         expect(res.status).toBe("waiting");
+        // Early duplicate wake before waitingUntil must be skipped without
+        // hitting Shop or burning retries.
+        const callsBeforeEarly = searchCalls;
+        const earlyWake = await executeRunStepJob(ctx.db, {
+          runId,
+          purpose: "shop_sync",
+        });
+        expect(earlyWake).toEqual({
+          status: "skipped",
+          detail: "awaiting_shop_retry",
+        });
+        expect(searchCalls).toBe(callsBeforeEarly);
+        await expireShopWaitingUntil(db, runId);
       }
       const fourth = await executeRunStepJob(ctx.db, {
         runId,
@@ -885,52 +918,133 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
     });
   });
 
-  it("pauses visibly on bad record payloads without advancing cursor, pauses on auth expiry, and recovers auth-paused + stranded runs", async () => {
+  it("isolates per-record parse failures (preserving usable raw evidence and surfacing unretainable IDs), pauses on auth expiry, and recovers auth-paused + stranded runs", async () => {
     const { party } = await memberImportWorld(ctx.db, ctx.actor);
     const db = getDb(ctx.db);
 
-    // 1) Malformed record payload -> paused with shop_record_error, cursor preserved
+    // 1) Mixed page: one record with a whitespace-only item title (fails
+    // extractedPurchaseLine, falls back to source-only ShopOrder retention),
+    // one unretainable record with invalid source (surfaced by raw ID), and
+    // one valid sibling order (books normally) -> page advances without pausing.
+    const whitespaceTitleOrder = {
+      ...syntheticOrder({
+        id: "syn-blank-title-1",
+        placedAt: "2026-08-12T12:00:00Z",
+        sellerName: "Synthetic Blank Line Shop",
+        sellerDomain: "blank-line.example",
+        shopifyShopId: "shop-blank-1",
+        shopifyOrderId: "ord-blank-1",
+      }),
+      line_items: [
+        {
+          item: { id: "item-blank-1", price: 1500, title: "   " },
+          quantity: { total: 1 },
+          totals: [{ type: "total", amount: 1500 }],
+        },
+      ],
+    };
+    const validSiblingOrder = syntheticOrder({
+      id: "syn-valid-sibling-1",
+      placedAt: "2026-08-11T12:00:00Z",
+      sellerName: "Synthetic Valid Sibling Goods",
+      sellerDomain: "valid-sibling.example",
+      shopifyShopId: "shop-valid-1",
+      shopifyOrderId: "ord-valid-1",
+    });
     const badRecordHarness = makeShopTestEnv({
       searchOrders: async () => ({
         ok: true,
         data: {
-          orders: [{ id: "", source: "invalid_source_kind" }],
+          orders: [
+            whitespaceTitleOrder,
+            {
+              id: "syn-bad-source-1",
+              source: "invalid_source_kind",
+              seller: { name: "Synthetic Broken Source" },
+            },
+            validSiblingOrder,
+          ],
           shipments: [],
-          pagination: { has_next_page: true, cursor: "should-not-advance" },
+          pagination: { has_next_page: true, cursor: "cur-after-bad-page" },
         },
       }),
     });
     await withCfEnv(badRecordHarness.env, async () => {
-      const badRunId = await startShopSync(
+      const mixedRunId = await startShopSync(
         ctx.db,
         ctx.actor,
         party.id,
         "backfill",
       );
       const res = await executeRunStepJob(ctx.db, {
-        runId: badRunId,
+        runId: mixedRunId,
         purpose: "shop_sync",
       });
-      expect(res).toEqual({ status: "paused", detail: "shop_record_error" });
+      expect(res).toMatchObject({
+        status: "waiting",
+        detail: "shop_backfill_pace",
+      });
+      const [retainedBlank] = await db
+        .select()
+        .from(shopOrder)
+        .where(eq(shopOrder.shopOrderId, "syn-blank-title-1"));
+      expect(retainedBlank).toMatchObject({
+        shopOrderId: "syn-blank-title-1",
+        sellerName: "Synthetic Blank Line Shop",
+        vendorId: null,
+        linkedPurchaseId: null,
+        financialChecksum: null,
+      });
+      const [bookedSibling] = await db
+        .select()
+        .from(shopOrder)
+        .where(eq(shopOrder.shopOrderId, "syn-valid-sibling-1"));
+      expect(bookedSibling?.linkedPurchaseId).not.toBeNull();
+
       const [row] = await db
         .select({
           status: runTable.status,
-          failureCode: runTable.failureCode,
           progress: runTable.progress,
         })
         .from(runTable)
-        .where(eq(runTable.id, badRunId));
-      expect(row?.status).toBe("paused");
-      expect(row?.failureCode).toBe("shop_record_error");
-      expect(
-        (row?.progress as { shopCursor?: { cursor?: string } })?.shopCursor
-          ?.cursor,
-      ).toBeUndefined();
+        .where(eq(runTable.id, mixedRunId));
+      expect(row?.status).toBe("running");
+      expect(row?.progress).toMatchObject({
+        shopCursor: { scope: "all", cursor: "cur-after-bad-page" },
+        shopSummary: {
+          pagesFetched: 1,
+          nativeOrders: 2,
+          unresolvedOrders: 2,
+          oldestPlacedAt: "2026-08-11T12:00:00.000Z",
+        },
+      });
+      const samples = (
+        row?.progress as {
+          shopSummary?: {
+            unresolvedSamples?: Array<{
+              shopOrder: string;
+              sellerName: string | null;
+            }>;
+          };
+        }
+      )?.shopSummary?.unresolvedSamples;
+      expect(samples).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            shopOrder: retainedBlank!.shortcode,
+            sellerName: "Synthetic Blank Line Shop",
+          }),
+          expect.objectContaining({
+            shopOrder: "syn-bad-source-1",
+            sellerName: "Synthetic Broken Source",
+          }),
+        ]),
+      );
       // Retire this run before testing auth/stranded recovery
       await db
         .update(runTable)
         .set({ retiredAt: new Date() })
-        .where(eq(runTable.id, badRunId));
+        .where(eq(runTable.id, mixedRunId));
     });
 
     // 2) Auth expiry -> paused_auth, then automatic recovery on reconnect + stranded queue recovery
@@ -1272,6 +1386,563 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
           oldestPlacedAt: "2026-09-16T12:00:00.000Z",
         },
       });
+    });
+  });
+
+  it("isolates order-alias CONFLICT errors in savepoints and advances the page", async () => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const db = getDb(ctx.db);
+    const seedVendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Alias Vendor",
+    });
+
+    // Purchase A & B own two different aliases for the same incoming order ->
+    // purchaseForOrderAliases throws EXTERNAL_ID_CONFLICT ("multiple existing Purchases").
+    const pA = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: seedVendor.id,
+      date: "2026-07-01",
+    });
+    const pB = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: seedVendor.id,
+      date: "2026-07-01",
+    });
+    await retainOrderAliases(ctx.db, pA.id, [
+      {
+        source: "shopify",
+        kind: "platform_order_id",
+        value: "ord-alias-multi-1",
+      },
+    ]);
+    await retainOrderAliases(ctx.db, pB.id, [
+      {
+        source: "shopify",
+        kind: "order_status_token",
+        value: "tok-alias-multi-1",
+      },
+    ]);
+
+    // Purchase C owns order_status_token "tok-alias-held-2", while syn-alias-held-2
+    // is already linked to Purchase D with matching financialChecksum -> unchanged
+    // replay calls retainOrderAliases(pD) and throws EXTERNAL_ID_CONFLICT
+    // ("already belongs to another record").
+    const pC = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: seedVendor.id,
+      date: "2026-07-02",
+    });
+    const pD = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: seedVendor.id,
+      date: "2026-07-02",
+    });
+    await retainOrderAliases(ctx.db, pC.id, [
+      {
+        source: "shopify",
+        kind: "order_status_token",
+        value: "tok-alias-held-2",
+      },
+    ]);
+
+    const heldOrder = {
+      ...syntheticOrder({
+        id: "syn-alias-held-2",
+        placedAt: "2026-07-02T12:00:00Z",
+        sellerName: "Synthetic Alias Vendor",
+        sellerDomain: "alias-vendor.example",
+        shopifyShopId: "shop-alias-2",
+        shopifyOrderId: "ord-alias-held-2",
+      }),
+      permalink_url: "https://alias-vendor.example/orders/tok-alias-held-2",
+    };
+    const heldMapped = await mapShopOrder(heldOrder);
+    await insertWithShortcode(ctx.db, "shopOrder", {
+      ledgerPartyId: party.id,
+      source: "shopify",
+      shopOrderId: "syn-alias-held-2",
+      displayName: "Held Replay Order",
+      sellerName: "Synthetic Alias Vendor",
+      sellerDomain: "alias-vendor.example",
+      shopifyShopId: "shop-alias-2",
+      shopifyOrderId: "ord-alias-held-2",
+      vendorId: seedVendor.id,
+      linkedPurchaseId: pD.id,
+      financialChecksum: heldMapped.row.financialChecksum,
+      rawPayload: {},
+      lastSyncedAt: new Date("2026-07-02T12:00:00Z"),
+    });
+
+    const multiOrder = {
+      ...syntheticOrder({
+        id: "syn-alias-multi-1",
+        placedAt: "2026-07-01T12:00:00Z",
+        sellerName: "Synthetic Alias Vendor",
+        sellerDomain: "alias-vendor.example",
+        shopifyShopId: "shop-alias-1",
+        shopifyOrderId: "ord-alias-multi-1",
+      }),
+      permalink_url: "https://alias-vendor.example/orders/tok-alias-multi-1",
+    };
+    const cleanOrder = syntheticOrder({
+      id: "syn-alias-clean-3",
+      placedAt: "2026-07-03T12:00:00Z",
+      sellerName: "Synthetic Clean Alias Goods",
+      sellerDomain: "clean-alias.example",
+      shopifyShopId: "shop-alias-3",
+      shopifyOrderId: "ord-alias-clean-3",
+    });
+
+    const harness = makeShopTestEnv({
+      searchOrders: async () => ({
+        ok: true,
+        data: {
+          orders: [multiOrder, heldOrder, cleanOrder],
+          shipments: [],
+          pagination: { has_next_page: false },
+        },
+      }),
+    });
+
+    await withCfEnv(harness.env, async () => {
+      const runId = await startShopSync(
+        ctx.db,
+        ctx.actor,
+        party.id,
+        "backfill",
+      );
+      const step = await executeRunStepJob(ctx.db, {
+        runId,
+        purpose: "shop_sync",
+      });
+      expect(step).toEqual({ status: "terminal", runStatus: "completed" });
+
+      const [retainedMulti] = await db
+        .select()
+        .from(shopOrder)
+        .where(eq(shopOrder.shopOrderId, "syn-alias-multi-1"));
+      const [retainedHeld] = await db
+        .select()
+        .from(shopOrder)
+        .where(eq(shopOrder.shopOrderId, "syn-alias-held-2"));
+      const [bookedClean] = await db
+        .select()
+        .from(shopOrder)
+        .where(eq(shopOrder.shopOrderId, "syn-alias-clean-3"));
+
+      expect(retainedMulti?.linkedPurchaseId).toBeNull();
+      expect(retainedHeld?.linkedPurchaseId).toBe(pD.id);
+      expect(retainedHeld?.financialChecksum).toBe(
+        heldMapped.row.financialChecksum,
+      );
+      expect(bookedClean?.linkedPurchaseId).not.toBeNull();
+
+      const [completed] = await db
+        .select({ progress: runTable.progress })
+        .from(runTable)
+        .where(eq(runTable.id, runId));
+      expect(completed?.progress).toMatchObject({
+        shopSummary: {
+          pagesFetched: 1,
+          nativeOrders: 3,
+          unresolvedOrders: 2,
+        },
+      });
+    });
+  });
+
+  it("keeps the exact cursor on generic upstream rejections without resetting or fabricating dates, and allows later cursor-expiry recoveries after passing prior depth", async () => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const db = getDb(ctx.db);
+
+    // Part 1: Generic upstream rejection keeps exact cursor across retries, pauses
+    // without cursorExpired, and resumes from the same cursor.
+    let rejectUpstream = true;
+    const genericHarness = makeShopTestEnv({
+      searchOrders: async () => {
+        if (rejectUpstream) {
+          return {
+            ok: false,
+            code: "upstream_response_rejected",
+            detail: "Shop temporarily refused this request",
+          };
+        }
+        return {
+          ok: true,
+          data: {
+            orders: [],
+            shipments: [],
+            pagination: { has_next_page: false },
+          },
+        };
+      },
+    });
+    await withCfEnv(genericHarness.env, async () => {
+      const runId = await startShopSync(
+        ctx.db,
+        ctx.actor,
+        party.id,
+        "backfill",
+      );
+      await db
+        .update(runTable)
+        .set({
+          progress: {
+            attempt: 1,
+            shopStepSeq: 5,
+            shopCursor: {
+              scope: "all",
+              cursor: "cur-exact-5",
+              counts: {
+                pagesFetched: 5,
+                nativeOrders: 50,
+                emailOrders: 0,
+                standaloneShipments: 0,
+                upstream429Count: 0,
+                localDeferralCount: 0,
+              },
+            },
+            shopSummary: {
+              pagesFetched: 5,
+              nativeOrders: 50,
+              emailOrders: 0,
+              standaloneShipments: 0,
+              upstream429Count: 0,
+              localDeferralCount: 0,
+              unresolvedOrders: 0,
+              oldestPlacedAt: "2024-05-01T12:00:00.000Z",
+              lastPageAt: "2026-12-26T18:00:00.000Z",
+            },
+          },
+        })
+        .where(eq(runTable.id, runId));
+
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const waitRes = await executeRunStepJob(ctx.db, {
+          runId,
+          purpose: "shop_sync",
+        });
+        expect(waitRes.status).toBe("waiting");
+        await expireShopWaitingUntil(db, runId);
+      }
+      const pausedRes = await executeRunStepJob(ctx.db, {
+        runId,
+        purpose: "shop_sync",
+      });
+      expect(pausedRes).toEqual({
+        status: "paused",
+        detail: "shop_upstream_rejected",
+      });
+
+      const [pausedRow] = await db
+        .select({
+          status: runTable.status,
+          failureCode: runTable.failureCode,
+          progress: runTable.progress,
+        })
+        .from(runTable)
+        .where(eq(runTable.id, runId));
+      expect(pausedRow).toMatchObject({
+        status: "paused",
+        failureCode: "shop_upstream_rejected",
+        progress: {
+          shopCursor: { scope: "all", cursor: "cur-exact-5" },
+        },
+      });
+      const pausedCursor = (
+        pausedRow?.progress as { shopCursor?: Record<string, unknown> }
+      )?.shopCursor;
+      expect(pausedCursor?.cursorExpired).toBeUndefined();
+      expect(pausedCursor?.from).toBeUndefined();
+      expect(pausedCursor?.to).toBeUndefined();
+
+      // Resume retries the exact same cursor and completes.
+      rejectUpstream = false;
+      genericHarness.searchRequests.length = 0;
+      await startShopSync(ctx.db, ctx.actor, party.id, "backfill");
+      const resumedStep = await executeRunStepJob(ctx.db, {
+        runId,
+        purpose: "shop_sync",
+      });
+      expect(resumedStep).toEqual({
+        status: "terminal",
+        runStatus: "completed",
+      });
+      expect(genericHarness.searchRequests[0]).toEqual({
+        filters: { status: "all" },
+        pagination: { limit: 10, cursor: "cur-exact-5" },
+      });
+    });
+
+    // Part 2: Expired cursor recovery clears cursorResets once traversal gets
+    // deeper than the prior expiry depth, allowing a second recovery later.
+    let expiredSecondTime = false;
+    const deeperHarness = makeShopTestEnv({
+      searchOrders: async (req): Promise<ShopRead<ShopOrders>> => {
+        const cur = req.pagination?.cursor;
+        if (cur === "cur-first-expire") {
+          return {
+            ok: false,
+            code: "upstream_response_rejected",
+            detail: "Pagination cursor expired",
+          };
+        }
+        if (!cur) {
+          return {
+            ok: true,
+            data: {
+              orders: [],
+              shipments: [],
+              pagination: { has_next_page: true, cursor: "cur-p2" },
+            },
+          };
+        }
+        if (cur === "cur-p2") {
+          return {
+            ok: true,
+            data: {
+              orders: [],
+              shipments: [],
+              pagination: { has_next_page: true, cursor: "cur-p3" },
+            },
+          };
+        }
+        if (cur === "cur-p3" && !expiredSecondTime) {
+          expiredSecondTime = true;
+          return {
+            ok: true,
+            data: {
+              orders: [],
+              shipments: [],
+              pagination: { has_next_page: true, cursor: "cur-second-expire" },
+            },
+          };
+        }
+        if (cur === "cur-second-expire") {
+          return {
+            ok: false,
+            code: "upstream_response_rejected",
+            detail: "Pagination cursor expired",
+          };
+        }
+        return {
+          ok: true,
+          data: {
+            orders: [],
+            shipments: [],
+            pagination: { has_next_page: false },
+          },
+        };
+      },
+    });
+    await withCfEnv(deeperHarness.env, async () => {
+      const runId = await startShopSync(
+        ctx.db,
+        ctx.actor,
+        party.id,
+        "backfill",
+      );
+      await db
+        .update(runTable)
+        .set({
+          progress: {
+            attempt: 1,
+            shopStepSeq: 2,
+            shopCursor: {
+              scope: "all",
+              cursor: "cur-first-expire",
+              counts: {
+                pagesFetched: 2,
+                nativeOrders: 0,
+                emailOrders: 0,
+                standaloneShipments: 0,
+                upstream429Count: 0,
+                localDeferralCount: 0,
+              },
+            },
+          },
+        })
+        .where(eq(runTable.id, runId));
+
+      // First expiry at depth 2 -> auto resets with lastCursorResetPages = 2
+      expect(
+        await executeRunStepJob(ctx.db, { runId, purpose: "shop_sync" }),
+      ).toMatchObject({ status: "waiting", detail: "shop_cursor_reset" });
+      // Progress through pages 1, 2, 3 (pagesFetched=3 > 2 clears cursorResets)
+      for (let i = 0; i < 3; i++) {
+        expect(
+          await executeRunStepJob(ctx.db, { runId, purpose: "shop_sync" }),
+        ).toMatchObject({ status: "waiting", detail: "shop_backfill_pace" });
+      }
+      // Second expiry deeper at page 3 -> automatically resets again instead of pausing!
+      expect(
+        await executeRunStepJob(ctx.db, { runId, purpose: "shop_sync" }),
+      ).toMatchObject({ status: "waiting", detail: "shop_cursor_reset" });
+    });
+  });
+
+  it("auto-resumes transient shop_sync_error pauses across all modes during scheduled sweep without creating duplicate concurrent runs", async () => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const db = getDb(ctx.db);
+    const harness = makeShopTestEnv({
+      searchOrders: async () => ({
+        ok: true,
+        data: {
+          orders: [],
+          shipments: [],
+          pagination: { has_next_page: false },
+        },
+      }),
+    });
+
+    await withCfEnv(harness.env, async () => {
+      const allId = await startShopSync(
+        ctx.db,
+        ctx.actor,
+        party.id,
+        "backfill",
+      );
+      const datedId = await startShopSync(
+        ctx.db,
+        ctx.actor,
+        party.id,
+        "backfill",
+        false,
+        "2026-01-01",
+      );
+      const incId = await startShopSync(
+        ctx.db,
+        ctx.actor,
+        party.id,
+        "incremental",
+      );
+      const trackId = await startShopSync(
+        ctx.db,
+        ctx.actor,
+        party.id,
+        "tracking",
+      );
+      const nonTransientId = await startShopSync(
+        ctx.db,
+        ctx.actor,
+        party.id,
+        "backfill",
+        false,
+        "2025-01-01",
+      );
+
+      for (const id of [allId, datedId, incId, trackId]) {
+        await db
+          .update(runTable)
+          .set({
+            status: "paused",
+            failureCode: "shop_sync_error",
+            dispatchError: "Transient upstream timeout",
+          })
+          .where(eq(runTable.id, id));
+      }
+      await db
+        .update(runTable)
+        .set({
+          status: "paused",
+          failureCode: "shop_upstream_rejected",
+          dispatchError: "Persistent refusal",
+        })
+        .where(eq(runTable.id, nonTransientId));
+
+      harness.queued.length = 0;
+      await runDirectShopDiscovery(ctx.db);
+
+      const runs = await db
+        .select({
+          id: runTable.id,
+          status: runTable.status,
+          failureCode: runTable.failureCode,
+        })
+        .from(runTable)
+        .where(eq(runTable.purpose, "shop_sync"));
+      // No duplicate incremental or tracking Runs created beside the resumed ones.
+      expect(runs).toHaveLength(5);
+
+      const byId = new Map(runs.map((r) => [r.id, r]));
+      for (const id of [allId, datedId, incId, trackId]) {
+        expect(byId.get(id)).toMatchObject({
+          status: "running",
+          failureCode: null,
+        });
+        expect(harness.queued).toContainEqual(
+          expect.objectContaining({
+            kind: "run_step",
+            runId: id,
+            purpose: "shop_sync",
+          }),
+        );
+      }
+      // Non-transient refusal remains visibly paused for manual attention.
+      expect(byId.get(nonTransientId)).toMatchObject({
+        status: "paused",
+        failureCode: "shop_upstream_rejected",
+      });
+    });
+  });
+
+  it("rethrows post-commit errors when CAS misses so the queue retries instead of stranding the Run", async () => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const db = getDb(ctx.db);
+    let pageNum = 0;
+    const harness = makeShopTestEnv({
+      searchOrders: async () => ({
+        ok: true,
+        data: {
+          orders: [],
+          shipments: [],
+          pagination: {
+            has_next_page: true,
+            cursor: `cur-after-commit-${++pageNum}`,
+          },
+        },
+      }),
+    });
+
+    await withCfEnv(harness.env, async () => {
+      const runId = await startShopSync(
+        ctx.db,
+        ctx.actor,
+        party.id,
+        "backfill",
+      );
+
+      // 1) Transient commit-ack error AFTER Postgres committed shopStepSeq 0 -> 1
+      const origTx = db.transaction.bind(db);
+      vi.spyOn(db, "transaction").mockImplementationOnce(async (cb, cfg) => {
+        await origTx(cb, cfg);
+        throw new Error("connection terminated unexpectedly");
+      });
+      await expect(
+        executeRunStepJob(ctx.db, { runId, purpose: "shop_sync" }),
+      ).rejects.toThrow("connection terminated unexpectedly");
+
+      const [afterTransient] = await db
+        .select({ status: runTable.status, progress: runTable.progress })
+        .from(runTable)
+        .where(eq(runTable.id, runId));
+      expect(afterTransient?.status).toBe("running");
+      expect(afterTransient?.progress).toMatchObject({
+        shopStepSeq: 1,
+        shopCursor: { scope: "all", cursor: "cur-after-commit-1" },
+      });
+
+      // 2) Non-transient post-commit error AFTER Postgres committed shopStepSeq 1 -> 2
+      vi.spyOn(db, "transaction").mockImplementationOnce(async (cb, cfg) => {
+        await origTx(cb, cfg);
+        throw new Error("post-commit effect failure");
+      });
+      await expect(
+        executeRunStepJob(ctx.db, { runId, purpose: "shop_sync" }),
+      ).rejects.toThrow("post-commit effect failure");
+
+      const [afterNonTransient] = await db
+        .select({ status: runTable.status, progress: runTable.progress })
+        .from(runTable)
+        .where(eq(runTable.id, runId));
+      expect(afterNonTransient?.status).toBe("running");
+      expect(afterNonTransient?.progress).toMatchObject({ shopStepSeq: 2 });
     });
   });
 });

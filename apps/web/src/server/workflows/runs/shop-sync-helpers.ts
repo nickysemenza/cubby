@@ -73,6 +73,7 @@ const shopSyncAllCursorSchema = z.object({
   lastPageAt: z.iso.datetime({ offset: true }).nullable().optional(),
   consecutiveFailures: z.int().nonnegative().optional(),
   cursorResets: z.int().nonnegative().optional(),
+  lastCursorResetPages: z.int().nonnegative().optional(),
   cursorExpired: z.boolean().optional(),
   done: z.boolean().optional(),
 });
@@ -87,6 +88,7 @@ export type ShopSyncCursor = z.infer<typeof shopSyncCursorSchema>;
 export const shopSyncProgressSchema = z.object({
   shopCursor: shopSyncCursorSchema.optional(),
   shopSummary: shopBackfillSummarySchema.optional(),
+  waitingUntil: z.iso.datetime({ offset: true }).optional(),
   /** When the one queued backstop step for this Run is due. */
   shopBackstopAt: z.iso.datetime({ offset: true }).optional(),
   /** Monotonic checkpoint sequence for CAS fencing against duplicate wakes. */
@@ -448,6 +450,11 @@ export function planNextShopCursor(input: {
     fullHistoryNextCursor,
   } = input;
   if (page.scope === "all") {
+    // Once a restarted traversal progresses past the prior cursor-expiry depth,
+    // clear its reset counter so a later expiry deeper in history can recover.
+    const clearedReset =
+      page.lastCursorResetPages !== undefined &&
+      counts.pagesFetched > page.lastCursorResetPages;
     return {
       nextCursor: {
         scope: "all",
@@ -458,7 +465,16 @@ export function planNextShopCursor(input: {
         oldestPlacedAt,
         lastPageAt: pageNowIso,
         consecutiveFailures: 0,
-        cursorResets: page.cursorResets,
+        ...(clearedReset
+          ? {}
+          : {
+              ...(page.cursorResets !== undefined
+                ? { cursorResets: page.cursorResets }
+                : {}),
+              ...(page.lastCursorResetPages !== undefined
+                ? { lastCursorResetPages: page.lastCursorResetPages }
+                : {}),
+            }),
       },
       writeReceipt: false,
       completeRun: fullHistoryExhausted,
