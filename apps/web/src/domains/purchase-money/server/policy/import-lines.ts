@@ -1,3 +1,4 @@
+import { isPurchaseAdjustmentExpense } from "@cubby/schemas/expense-line-kind";
 import type {
   ExtractedPaymentEvidence,
   ExtractedPurchaseLine,
@@ -96,6 +97,17 @@ export const originalItemFacts = (candidate: ExtractedOrderCandidate) => ({
     lineKind,
   })),
 });
+
+/** Equal when two readings state the same order. The order and count of tip,
+ * fee and tax lines, and those of zero, say nothing about it. */
+export const agreedOrderFacts = (candidate: ExtractedOrderCandidate) => {
+  const { lines, ...order } = originalItemFacts(candidate);
+  const items = lines.filter((line) => !isPurchaseAdjustmentExpense(line));
+  const adjustments = lines
+    .filter((line) => isPurchaseAdjustmentExpense(line) && line.amount !== 0)
+    .map((line) => JSON.stringify({ ...line, quantity: null }));
+  return JSON.stringify([order, items, adjustments.sort()]);
+};
 
 export const importedLineMatchesExpense = (
   row: Pick<

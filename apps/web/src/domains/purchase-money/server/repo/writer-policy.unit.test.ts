@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  agreedOrderFacts,
   decideLineWrite,
   matchCompletePaymentSet,
 } from "~/domains/purchase-money/server/policy/import-lines";
@@ -28,6 +29,34 @@ describe("purchase import writer policy", () => {
         lines,
       ),
     ).toEqual({ kind: "no_op" });
+  });
+
+  it("keeps an unclassified line as strict as an item", () => {
+    const facts = (
+      lineKind: "unclassified" | "fee",
+      quantity: number,
+      more = 0,
+    ) =>
+      agreedOrderFacts({
+        orderId: "SYN-1",
+        orderedAt: "2026-09-01T18:00:00Z",
+        merchant: "Synthetic shop",
+        currency: "USD",
+        printedGrandTotal: 10,
+        lines: [
+          { title: "Unclear", amount: 10, quantity, lineKind },
+          ...Array.from({ length: more }, () => ({
+            title: "Free",
+            amount: 0,
+            lineKind,
+          })),
+        ],
+        payments: [],
+        allShipmentsDelivered: false,
+      });
+    expect(facts("fee", 3, 1)).toBe(facts("fee", 1));
+    expect(facts("unclassified", 3)).not.toBe(facts("unclassified", 1));
+    expect(facts("unclassified", 1, 1)).not.toBe(facts("unclassified", 1));
   });
 
   it("does not attach an equivalent price when the owned Product quantity conflicts", () => {

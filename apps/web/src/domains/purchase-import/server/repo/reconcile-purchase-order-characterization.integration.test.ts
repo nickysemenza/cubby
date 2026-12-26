@@ -1,3 +1,4 @@
+import type { ProductId } from "@cubby/schemas/identifiers";
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { asc } from "drizzle-orm";
@@ -5,6 +6,7 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
+import { reconcilePurchaseOrder } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import {
@@ -15,6 +17,10 @@ import {
   purchasePaymentEvidence,
   sourceOrderObservation,
 } from "~/server/db/schema";
+import {
+  createProductFixture,
+  makeProductInput,
+} from "~/server/testing/repo.fixtures";
 import { runFinding } from "~/server/testing/run-finding.fixtures";
 
 import { memberImport } from "../operations/order-import.fixtures";
@@ -200,6 +206,144 @@ describe("purchase order reconciliation characterization", () => {
       externalKey: receipt.externalKey,
     });
     expect(await ledger()).toEqual(held);
+  });
+
+  describe("a second reading of the same order", () => {
+    const item = { title: "Synthetic lamp", amount: 15, quantity: 2 };
+    const lamp = { ...item, lineKind: "principal" as const };
+    const tip = { title: "Tip", amount: 5, lineKind: "tip" as const };
+    const bag = { title: "Bag fee", amount: 2, lineKind: "fee" as const };
+    const tax = { title: "Tax", amount: 3, lineKind: "tax" as const };
+    const free = {
+      title: "Delivery",
+      amount: 0,
+      lineKind: "shipping" as const,
+    };
+    const lines = [lamp, tax, free, tip, bag];
+    const order = { ...candidate, printedGrandTotal: 25, payments: [] };
+    const counted = [tip, bag, tax].map((line) => ({ ...line, quantity: 1 }));
+
+    const secondReading = async (
+      second: ExtractedOrderCandidate["lines"],
+      charged = false,
+    ) => {
+      const { card, submit, ledger } = await world();
+      const receipt = (externalKey: string) => ({
+        kind: "receipt_photo" as const,
+        externalKey,
+      });
+      await submit(
+        "first",
+        "a".repeat(64),
+        { ...order, lines },
+        receipt("synthetic:first"),
+      );
+      if (charged)
+        await seedBankTransaction(ctx.db, {
+          accountId: card.id,
+          kind: "purchase",
+          status: "posted",
+          amount: moneyToMinor(25),
+          postedDate: "2026-09-02",
+          merchant: "SYNTHETIC CHARACTERIZATION SHOP",
+        });
+      const before = await ledger();
+      const { committed } = await submit(
+        "second",
+        "b".repeat(64),
+        { ...order, lines: second },
+        receipt("synthetic:second"),
+      );
+      const after = await ledger();
+      expect(after.purchases).toEqual(before.purchases);
+      expect(after.expenses).toEqual(before.expenses);
+      return {
+        outcome: committed.items[0]?.outcome,
+        allocated: after.allocations.map((row) => row.amountMinor),
+      };
+    };
+
+    it("agrees over line order, a zero line and the count of a tip, fee or tax", async () => {
+      expect(await secondReading([lamp, ...counted])).toEqual({
+        outcome: "updated",
+        allocated: [],
+      });
+    });
+
+    it("settles the order's open charge", async () => {
+      expect(await secondReading([lamp, ...counted], true)).toEqual({
+        outcome: "updated",
+        allocated: [2500n],
+      });
+    });
+
+    it("conflicts when lines are known only by position", async () => {
+      const { party, vendor, ledger, database } = await world();
+      const lampProduct = await createProductFixture(
+        ctx.db,
+        makeProductInput({ name: "Synthetic lamp" }),
+        ctx.actor,
+      );
+      const read = async (
+        key: string,
+        stated: ExtractedOrderCandidate["lines"],
+        productId: ProductId | null,
+      ) => {
+        const [observation] = await database
+          .insert(sourceOrderObservation)
+          .values({
+            orderKey: order.orderId!,
+            vendorId: vendor.id,
+            ledgerPartyId: party.id,
+            sourceKind: "receipt_photo",
+            sourceExternalKey: `synthetic:${key}`,
+            checksum: key.repeat(64),
+            contentFingerprint: key.repeat(64),
+            factKeys: [`order:vendor:${vendor.id}:${order.orderId}`],
+            productBindings: stated.map((line, lineIndex) => ({
+              lineIndex,
+              productId: line.lineKind === "principal" ? productId : null,
+            })),
+            extraction: {
+              status: "ready",
+              candidate: { ...order, lines: stated },
+            },
+          })
+          .returning();
+        return reconcilePurchaseOrder(
+          ctx.db,
+          { kind: "order", observationId: observation!.id },
+          { actor: ctx.actor },
+        );
+      };
+      await read("a", [free, lamp, tax, tip, bag], null);
+      const before = await ledger();
+      expect(before.expenses).toHaveLength(5);
+      const second = await read("b", [lamp, ...counted], lampProduct.entityId);
+      expect(second.kind).toBe("conflict");
+      expect((await ledger()).expenses).toEqual(before.expenses);
+    });
+
+    it.each([
+      [
+        "another item at the same price",
+        [{ ...lamp, title: "Synthetic vase" }, ...counted],
+      ],
+      ["another item quantity", [{ ...lamp, quantity: 3 }, ...counted]],
+      [
+        "a tip turned into a fee",
+        [
+          lamp,
+          ...counted.map((line) =>
+            line.title === "Tip" ? { ...line, lineKind: "fee" as const } : line,
+          ),
+        ],
+      ],
+    ])("still conflicts over %s", async (_difference, second) => {
+      expect(await secondReading(second)).toMatchObject({
+        outcome: "conflict",
+      });
+    });
   });
 
   // A same-bytes resubmission takes the reviewed-source path, whose attach
