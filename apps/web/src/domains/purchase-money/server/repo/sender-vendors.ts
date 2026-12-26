@@ -75,11 +75,31 @@ export async function senderWebsiteVendors(
   ).filter((row) => vendorWebsiteDomain(row.website) === domain);
 }
 
+export type SenderProofVendor = {
+  id: VendorId;
+  shortcode: string;
+  name: string;
+  aliases: string[];
+  /** The address is on the Vendor's own site, not a relay or storefront. */
+  ownSite: boolean;
+};
+
+/**
+ * Pass-scoped cache for read-only `senderProofVendors` loops, keyed by
+ * normalized sender address (`null` remembers an address with no proven
+ * Vendor). Never share across requests or transactional write decisions.
+ */
+export type SenderProofCache = Map<string, SenderProofVendor | null>;
+
+/** Create a pass-scoped cache for read-only `senderProofVendors` loops. */
+export const createSenderProofCache = (): SenderProofCache => new Map();
+
 /** Exact sender attribution, otherwise the one Vendor whose website matches. */
 export async function senderProofVendors(
   db: Db,
   senders: readonly (string | null)[],
   known?: SenderAttribution[],
+  cache?: SenderProofCache,
 ) {
   const addresses = [
     ...new Set(
@@ -89,55 +109,75 @@ export async function senderProofVendors(
       }),
     ),
   ];
-  const result = new Map<
-    string,
-    {
-      id: VendorId;
-      shortcode: string;
-      name: string;
-      aliases: string[];
-      /** The address is on the Vendor's own site, not a relay or storefront. */
-      ownSite: boolean;
-    }
-  >();
+  const result = new Map<string, SenderProofVendor>();
   if (!addresses.length) return result;
 
-  const attributions = known ?? (await readSenderAttributions(db, addresses));
-  const byAddress = new Map(attributions.map((row) => [row.sender, row]));
-  const eligible = addresses.filter((address) => {
-    const state = byAddress.get(address)?.state;
-    return state !== "shared" && state !== "disputed" && state !== "excluded";
-  });
-  const codes = eligible.flatMap(
-    (address) => byAddress.get(address)?.vendorId ?? [],
-  );
-  const domains = eligible.flatMap(
-    (address) => distinctSenderDomain(address) ?? [],
-  );
-  const vendors = await unwrapDb(db)
-    .select({ ...senderVendorColumns, website: vendor.website })
-    .from(vendor)
-    .where(
-      and(
-        notDeleted(vendor),
-        or(
-          sql`${vendor.shortcode} = ANY(${textArrayParam(codes)})`,
-          websiteCouldBeOn(domains),
-        ),
-      ),
+  // `known` overrides attribution reads (including `[]` for website-only
+  // fallback), so never mix it with a shared cache.
+  const shared = known === undefined ? cache : undefined;
+  const unseen = shared
+    ? addresses.filter((address) => !shared.has(address))
+    : addresses;
+  if (unseen.length) {
+    const attributions = known ?? (await readSenderAttributions(db, unseen));
+    const byAddress = new Map(attributions.map((row) => [row.sender, row]));
+    const eligible = new Set(
+      unseen.filter((address) => {
+        const state = byAddress.get(address)?.state;
+        return (
+          state !== "shared" && state !== "disputed" && state !== "excluded"
+        );
+      }),
     );
-  for (const address of eligible) {
-    const code = byAddress.get(address)?.vendorId;
-    const proven = code && vendors.find((row) => row.shortcode === code);
-    const domain = distinctSenderDomain(address);
-    const matches = domain
-      ? vendors.filter((row) => vendorWebsiteDomain(row.website) === domain)
-      : [];
-    const match = proven || (matches.length === 1 ? matches[0] : undefined);
-    if (match) {
-      const { id, shortcode, name, aliases } = match;
-      const ownSite = !!domain && wholeSiteDomain(match.website) === domain;
-      result.set(address, { id, shortcode, name, aliases, ownSite });
+    const codes = [...eligible].flatMap(
+      (address) => byAddress.get(address)?.vendorId ?? [],
+    );
+    const domains = [...eligible].flatMap(
+      (address) => distinctSenderDomain(address) ?? [],
+    );
+    const vendors =
+      codes.length || domains.length
+        ? await unwrapDb(db)
+            .select({ ...senderVendorColumns, website: vendor.website })
+            .from(vendor)
+            .where(
+              and(
+                notDeleted(vendor),
+                or(
+                  sql`${vendor.shortcode} = ANY(${textArrayParam(codes)})`,
+                  websiteCouldBeOn(domains),
+                ),
+              ),
+            )
+        : [];
+    const resolved = new Map<string, SenderProofVendor | null>();
+    for (const address of unseen) {
+      let proof: SenderProofVendor | null = null;
+      if (eligible.has(address)) {
+        const code = byAddress.get(address)?.vendorId;
+        const proven = code && vendors.find((row) => row.shortcode === code);
+        const domain = distinctSenderDomain(address);
+        const matches = domain
+          ? vendors.filter((row) => vendorWebsiteDomain(row.website) === domain)
+          : [];
+        const match = proven || (matches.length === 1 ? matches[0] : undefined);
+        if (match) {
+          const { id, shortcode, name, aliases } = match;
+          const ownSite = !!domain && wholeSiteDomain(match.website) === domain;
+          proof = { id, shortcode, name, aliases, ownSite };
+        }
+      }
+      resolved.set(address, proof);
+    }
+    for (const [address, proof] of resolved) {
+      if (shared) shared.set(address, proof);
+      else if (proof) result.set(address, proof);
+    }
+  }
+  if (shared) {
+    for (const address of addresses) {
+      const proof = shared.get(address);
+      if (proof) result.set(address, proof);
     }
   }
   return result;

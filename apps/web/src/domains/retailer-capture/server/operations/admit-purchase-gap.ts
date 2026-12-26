@@ -8,6 +8,7 @@ import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { createSenderProofCache } from "~/domains/purchase-money/server/repo/sender-vendors";
 import { householdDateTime, householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
@@ -220,6 +221,7 @@ async function nextReceipt(
     unsaved = 0;
   };
   let failures = 0;
+  const senderProofs = only ? undefined : createSenderProofCache();
   let next: Candidate | null = null;
   for (const row of await receiptsToRead(db, member)) {
     if (row.taken || !row.paid) continue;
@@ -234,7 +236,8 @@ async function nextReceipt(
       isReadable =
         `${charge?.transactionId}:${charge?.amountMinor}` === row.paid &&
         (!!row.mails ||
-          (await offeredMails(db, { member }, row.id)).length > 0);
+          (await offeredMails(db, { member }, row.id, senderProofs)).length >
+            0);
       failures = 0;
     } catch (error) {
       if (only) throw error;
