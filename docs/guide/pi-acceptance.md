@@ -1011,6 +1011,31 @@ unproven sender and a cancelled order.
 **Proof gap.** No live Run has claimed such a mail yet. Which of the two mails Pi cites is
 not measured.
 
+### One item, a price without a count and a mail without a number · J1, G1
+
+26 December 2026 · Baseline `dd6032fb38`. The next live Runs on linked receipts again booked
+no wrong amount. These right orders were still refused.
+
+| Linked mail, one whole charge                                        | Before      | Now    |
+| -------------------------------------------------------------------- | ----------- | ------ |
+| One item of the same price and count that the readers call otherwise | refused     | booked |
+| A reader gives the price of one, no count and no amount              | refused     | booked |
+| The mail prints no number and neither reading gives one              | refused     | booked |
+| An attached PDF whose cells run together, "PriceOak tray"            | refused     | booked |
+| An attached PDF its sender gave no type                              | not read    | read   |
+| An invoice for a plan at a store with a billing history              | not claimed | asked  |
+
+An invented case in the database tests covers each of the first four rows and fails without
+the change. An undone order without a number is now remembered as one with a number was: no
+other copy of it is booked again by itself.
+
+One item on either side needs no model call. When a mail prints the bought item and an
+advert at the same price, and one reader takes the advert, its name can be the one booked.
+The amount is right either way.
+
+**Proof gap.** Pi's own claims are not measured: whether it leaves out a missing number and
+claims a plan's invoice before it looks for a billing history shows only in live Runs.
+
 ### No second wait for an absent browser · J1, G4
 
 23 December 2026 · Baseline `6c50a7ef2c`. A page request waits three minutes for

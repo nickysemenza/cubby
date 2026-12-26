@@ -631,8 +631,8 @@ const exactWholeCents = (value: number) =>
   Number(value.toFixed(2)) === value;
 
 /**
- * Derives exact integer-cent line totals when a page prints only an integer
- * count and a whole-cent unit price without an extended line total. Never
+ * Derives exact integer-cent line totals when a page prints only a whole-cent
+ * unit price, with an integer count or none, and no extended line total. Never
  * overwrites a printed `amount`, never infers weighed/measured lines
  * (`unit !== null`), and leaves non-whole-cent, unsafe-integer, or negative
  * values untouched so downstream conservation still fails closed.
@@ -647,18 +647,18 @@ export function normalizeCountedLineAmounts(
 ): BrowserExtractedOrder {
   let changed = false;
   const lines = order.lines.map((line) => {
+    const count = line.quantity ?? 1;
     if (
       line.amount !== null ||
       line.unit !== null ||
-      line.quantity === null ||
-      !Number.isSafeInteger(line.quantity) ||
-      line.quantity < 1 ||
+      !Number.isSafeInteger(count) ||
+      count < 1 ||
       line.unitPrice === null ||
       line.unitPrice < 0 ||
       !exactWholeCents(line.unitPrice)
     )
       return line;
-    const totalCents = cents(line.unitPrice) * line.quantity;
+    const totalCents = cents(line.unitPrice) * count;
     if (!Number.isSafeInteger(totalCents)) return line;
     changed = true;
     return { ...line, amount: totalCents / 100 };

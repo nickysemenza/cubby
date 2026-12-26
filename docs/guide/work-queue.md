@@ -407,18 +407,21 @@ own? A "no" or "unsure" from either books nothing, and the reason says which. No
 later reading replaces it. A mail for one service, such as a ride or a plan, may print
 only a total, which is then its price. A promotion or credit of the seller's own is a
 discount. Where the mail alone does not print the claim, both readings also get the text
-of its attached PDFs.
+of its attached PDFs, also of one its sender gave no type but a `.pdf` name.
 
-The order must also add up to the charge, and the mail must print its number and
-every amount and word booked. Neither reading may name a gift card, points or a split
-payment. Both must have the same items, each with the same count, unit and price, and
-the same charges. Where only the names of the items differ, even in one capital letter,
-one more model call gets the two lists of names, without prices, and says which item is
-which. Each item must get one of its own on the other list, and code then compares the
-price, count and unit of each pair. Without an answer nothing is booked. Units may differ,
-unless one is a weight, a volume or a length with a number. Only one that both give is
-booked. The mail must print every word of Pi's names. Pi's name is booked, unless the mail
-prints only the second reader's as one phrase.
+The order must also add up to the charge, and the mail must print its number and every
+amount and word booked. A mail without a number is booked without one, if neither
+reading gives one and the Purchase has none. Only this kind of mail can do that. Neither
+reading may name a gift card, points or a split payment. Both must have the same items,
+each with the same count, unit and price, and the same charges. One item on either side
+is the same item, whatever the two readings call it. Where only the names of several
+items differ, even in one capital letter, one more model call gets the two lists of
+names, without prices, and says which item is which. Each item must get one of its own
+on the other list, and code then compares the price, count and unit of each pair.
+Without an answer nothing is booked. Units may differ, unless one is a weight, a volume
+or a length with a number. Only one that both give is booked. A price of one without a
+count is the amount. The mail must print every word of Pi's names. Pi's name is booked,
+unless the mail prints only the second reader's as one phrase.
 
 The second reader may miss a number the Purchase has. It may also give the first eight
 or more characters of it where the mail prints both, unless another Purchase of the

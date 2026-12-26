@@ -834,7 +834,8 @@ export function checkStoredPage(
       "The stored page is a list, a sign-in challenge or incomplete. Read the order's own page.",
     );
   const jsonLd = documents(page.jsonLdSummary);
-  const key = normalizeOrderKey(order.orderId);
+  const orderId = order.orderId ?? missing("orderId", "an order number");
+  const key = normalizeOrderKey(orderId);
   refuseCues(page, paidWhole);
   for (const other of pages) {
     const part = partAbout(other, key);
@@ -855,7 +856,7 @@ export function checkStoredPage(
   if (markup && jsonLdConflicts(markup, claimAsExtraction(order)).length)
     refuse("order_unclear", "The page's own order markup says otherwise.");
 
-  if (!prints(text, words(order.orderId).replace(/^#\s*/u, "")))
+  if (!prints(text, words(orderId).replace(/^#\s*/u, "")))
     missing("orderId", "this order number");
   checkOwnSums(order, lines);
   const amounts = printedAmounts(text);
@@ -970,7 +971,7 @@ export function checkAnswers(
  * What is left to check in a mail's text once the bank shows one final charge
  * of the claim's total and the mail is linked to no other purchase. Money: the
  * claim adds up, and the mail prints every amount in it, as two readers can
- * both work out the same missing tax. Which order: its number is printed. And
+ * both work out the same missing tax. Which order: its number, if it has one. And
  * the booked names, which no other reading confirms, use the mail's own words.
  */
 export function checkLinkedMail(
@@ -983,12 +984,17 @@ export function checkLinkedMail(
   refuseCues(page, true);
   const lines = printedLines(page);
   const text = lines.join(" ");
-  if (!prints(text, words(order.orderId).replace(/^#\s*/u, "")))
+  if (
+    order.orderId !== null &&
+    !prints(text, words(order.orderId).replace(/^#\s*/u, ""))
+  )
     missing("orderId", "this order number");
   checkOwnSums(order, lines, null);
   const amounts = printedAmounts(text);
   needsAmounts(amounts, "total", order.total);
-  const printed = new Set(tokens(text).split(" "));
+  // A PDF's text can run two cells together: "PriceOak tray", "$8.00Pine mug".
+  const cells = page.text.replace(/(?<=[\p{Ll}\d])(?=\p{Lu}\p{Ll})/gu, " ");
+  const printed = new Set(tokens(`${text} ${cells}`).split(" "));
   const needsWords = (field: "lines" | "charges", name: string) =>
     tokens(name)
       .split(" ")
@@ -1331,7 +1337,8 @@ export const sharedUnit = (line: Line, others: readonly Line[]) =>
  * Refuse unless both readings of a linked mail have the same items, each with
  * its count, unit and price. Names count as the same only to the letter, as
  * 1 mΩ is not 1 MΩ. Otherwise `pair` asks a model which item is which, and each
- * must have one of its own on the other side. Returns the claimed items as they
+ * must have one of its own on the other side. The one item of both is the same
+ * by its price and count, whatever its names. Returns the claimed items as they
  * are booked: with a unit only where both give it, and with the claim's name,
  * unless only the other reader's stands in the mail's text as one phrase.
  */
@@ -1341,7 +1348,8 @@ export async function checkSameItems(
   text: string,
   pair: () => Promise<ItemPairs>,
 ): Promise<Line[]> {
-  let pairs: ItemPairs = [];
+  const isOnly = claimed.length === 1;
+  let pairs: ItemPairs = isOnly ? [{ a: 1, b: 1 }] : [];
   const holds = () =>
     [pairs.map(({ a }) => a), pairs.map(({ b }) => b)].every(
       (side) =>
@@ -1357,7 +1365,7 @@ export async function checkSameItems(
       (own, other) => own.title === other.title && sameLine(own, other),
     ) ||
       (sameEntries(claimed, read, sameLine) &&
-        ((pairs = await pair()), holds())),
+        (isOnly || ((pairs = await pair()), holds()))),
     () => "the items and which has which price, count and unit",
   );
   const printed = plain(text);
@@ -1391,13 +1399,15 @@ export function checkSameMoney(
   const short = normalizeOrderKey(read.orderId ?? "");
   agree(
     "orderId",
-    sameOrderId(claimed.orderId, read.orderId) ||
-      (isNumberKnown &&
-        (!short ||
-          // A mail can print the full number and also its opening alone.
-          (short.length >= 8 &&
-            normalizeOrderKey(claimed.orderId!).startsWith(short) &&
-            prints(lines.join("\n"), words(short))))),
+    claimed.orderId === null
+      ? !short
+      : sameOrderId(claimed.orderId, read.orderId) ||
+          (isNumberKnown &&
+            (!short ||
+              // A mail can print the full number and also its opening alone.
+              (short.length >= 8 &&
+                normalizeOrderKey(claimed.orderId).startsWith(short) &&
+                prints(lines.join("\n"), words(short))))),
   );
   agree("total", sameCents(claimed.total, read.total));
   agree(

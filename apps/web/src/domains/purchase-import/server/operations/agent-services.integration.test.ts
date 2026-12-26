@@ -7715,7 +7715,7 @@ ending with 4242`.replaceAll("\n", "\r\n"),
         orderMailId: mail.id,
         providerAttachmentId,
         filename: "private-invoice.pdf",
-        mimeType: "application/pdf",
+        mimeType: "application/octet-stream",
         checksum: pdfChecksum,
         pendingObjectKey,
       })

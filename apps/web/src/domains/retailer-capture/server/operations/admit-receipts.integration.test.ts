@@ -50,6 +50,7 @@ import {
   itemizePurchaseFixture,
   type MailShape,
   ORDER,
+  pageText,
   readingOf,
   receiptMailFixture,
   YES,
@@ -175,7 +176,7 @@ describe("a repair Run that Cubby starts for a linked receipt", () => {
     active: Started,
     target: { shortcode: string },
     cite: Awaited<ReturnType<typeof receive>>["cite"],
-    order: Partial<Claim> = {},
+    { orderId = ORDER }: Partial<Claim> = {},
   ) =>
     itemizePurchase(
       ctx.db,
@@ -188,43 +189,58 @@ describe("a repair Run that Cubby starts for a linked receipt", () => {
         ...cite,
         requestKey: "first",
         purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
-        order: { ...claim, answers: YES, ...order },
+        order: { ...claim, orderId, answers: YES },
       },
-      { read: async () => readingOf({ answers: YES }) },
+      { read: async () => readingOf({ orderId, answers: YES }) },
     );
 
-  it("fills an old purchase without an order number, opens no page and leaves an undo alone", async () => {
-    const home = await household();
-    const { target, mail } = await charged(home);
-    const active = await admitted();
-    expect(active.input).toMatchObject({
-      purchaseId: target.id,
-      initialUrl: null,
-      includedOnly: true,
-    });
-    expect(active.input).not.toHaveProperty("targetGrantId");
-    expect(
-      await enqueueBrowserCommand(ctx.db, active.id, {
-        commandId: crypto.randomUUID(),
-        generation: active.dispatchEventId!,
-        piTaskId: crypto.randomUUID(),
-        kind: "read",
-        url: "https://store.example/orders/1001",
-      }),
-    ).toMatchObject({ status: "refused" });
+  it.each<[string, MailShape, { orderId?: null }]>([
+    ["a receipt that prints its number", {}, {}],
+    [
+      "a receipt without a number",
+      { text: pageText().replace(/Order # .*\n/u, "") },
+      { orderId: null },
+    ],
+  ])(
+    "fills an old purchase without an order number from %s, opens no page and leaves an undo alone",
+    async (_what, shape, order) => {
+      const home = await household();
+      const { target, mail } = await charged(home, {}, shape);
+      const active = await admitted();
+      expect(active.input).toMatchObject({
+        purchaseId: target.id,
+        initialUrl: null,
+        includedOnly: true,
+      });
+      expect(active.input).not.toHaveProperty("targetGrantId");
+      expect(
+        await enqueueBrowserCommand(ctx.db, active.id, {
+          commandId: crypto.randomUUID(),
+          generation: active.dispatchEventId!,
+          piTaskId: crypto.randomUUID(),
+          kind: "read",
+          url: "https://store.example/orders/1001",
+        }),
+      ).toMatchObject({ status: "refused" });
 
-    const receipt = applied(await itemize(active, target, mail.cite));
-    expect(await lines(target.id)).toMatchObject(ITEMS);
-    // It goes on after its own items took the purchase off the list.
-    expect(await loadActivePurchaseRepairRun(ctx.db, active.id)).not.toBeNull();
-    await end(active);
-    // Even without the key of its first try, a filled purchase starts none.
-    await q().update(run).set({ clientKey: null }).where(eq(run.id, active.id));
-    expect(await admit()).toBeNull();
-    await fixture.undoWrite(home, target.id, receipt.receiptRef);
-    expect(await lines(target.id)).toHaveLength(1);
-    expect(await admit()).toBeNull();
-  });
+      const receipt = applied(await itemize(active, target, mail.cite, order));
+      expect(await lines(target.id)).toMatchObject(ITEMS);
+      // It goes on after its own items took the purchase off the list.
+      expect(
+        await loadActivePurchaseRepairRun(ctx.db, active.id),
+      ).not.toBeNull();
+      await end(active);
+      // Even without the key of its first try, a filled purchase starts none.
+      await q()
+        .update(run)
+        .set({ clientKey: null })
+        .where(eq(run.id, active.id));
+      expect(await admit()).toBeNull();
+      await fixture.undoWrite(home, target.id, receipt.receiptRef);
+      expect(await lines(target.id)).toHaveLength(1);
+      expect(await admit()).toBeNull();
+    },
+  );
 
   describe("beside a linked mail that names the order", () => {
     const numbered = (mark: string, orderKeys = [ORDER]): MailShape => ({

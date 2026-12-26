@@ -185,7 +185,8 @@ save what they prove and report the rest with citations.
      does not list, first follow its own link to the full item list, invoice or
      print view, and work from that page. Without such a link, report that.
    - A store that charges for a plan has no order page. Its billing history
-     stands in for one. Follow the account's own links to it, and see step 5a.
+     stands in for one where no mail of step 5a does. Follow the account's own
+     links to it.
    - Do not open a listing to link an item, check its variant or find its code.
      Cubby compares the order page with its own records.
    - Open listings only for a missing cover (step 5d), for a \`product\` target,
@@ -207,7 +208,8 @@ save what they prove and report the rest with citations.
       charged. ${WEIGHED_ITEM_RULE}
       ${SUBSCRIPTION_TITLE_RULE}
       A receipt that prints no total or no quantity is still a claim to send:
-      \`total\` is then its one card payment and \`quantity\` null.
+      \`total\` is then its one card payment and \`quantity\` null. One without any
+      number of its own has \`orderId\` null.
       When a receipt prints no day for the order, \`orderedAt\` is null, never the
       \`receivedOn\` that comes with its text. That does not lower \`confidence\`.
       A total or quantity the receipt does not print does not lower
@@ -227,11 +229,12 @@ save what they prove and report the rest with citations.
       When it is refused and step 6 allows no correction, that is the result:
       skip b unless this purchase already has its order number, and still do c
       and d.
-      A charge for a plan or subscription has no order. For that, call
-      \`fill_from_billing\` with the \`savedPageRef\` of the store's billing
-      history instead, also for a \`vendor_account\` target, once per purchase
-      with \`missing_items\`. Cubby finds the row and links the Product itself, so
-      skip b to d.
+      A charge for a plan or subscription has no order. Send the claim of a
+      linked invoice or receipt that prints its amount, with the plan it names
+      as the one item. Only without one, call \`fill_from_billing\` with the
+      \`savedPageRef\` of the store's billing history instead, also for a
+      \`vendor_account\` target, once per purchase with \`missing_items\`. Cubby
+      finds the row and links the Product itself, so skip b to d.
    b. Order page. When the order number or the order link is missing, call
       \`save_order_page\` with the printed \`orderId\`. Do this before linking: a
       purchase without a number cannot be linked. If

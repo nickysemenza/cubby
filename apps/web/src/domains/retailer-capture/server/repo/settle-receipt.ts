@@ -128,8 +128,8 @@ export async function readCapturedObservation(
   db: Database,
   input: Pick<
     SettleCapturedReceiptInput,
-    "ledgerPartyId" | "vendorId" | "externalKey" | "checksum" | "orderId"
-  >,
+    "ledgerPartyId" | "vendorId" | "externalKey" | "checksum"
+  > & { orderId: string | null },
   sourceKind: "vendor_export" | "mail_message" = "vendor_export",
 ) {
   const rows = await repositoryQueries(db)

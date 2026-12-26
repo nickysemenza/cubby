@@ -28,7 +28,7 @@ import {
   hydrateRetainedMailRows,
   resolveOrderMailContent,
 } from "~/domains/mail/server/repo/retained-mail";
-import { normalizedAttachmentMimeType } from "~/domains/purchase-import/server/repo/gmail/attachment-original";
+import { isMailPdf } from "~/domains/purchase-import/server/repo/gmail/attachment-original";
 import { mailReadContent } from "~/domains/purchase-import/server/repo/gmail/read-content";
 import { EXCLUDED_GMAIL_LABELS } from "~/domains/purchase-import/server/repo/gmail/vendor-mail-scope";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/domains/purchase-import/server/repo/mail-source-identity";
@@ -287,6 +287,7 @@ export async function retainedOrderMailPdfs(
   const rows = await repositoryQueries(db)
     .select({
       id: orderMailAttachment.id,
+      filename: orderMailAttachment.filename,
       mimeType: orderMailAttachment.mimeType,
       checksum: orderMailAttachment.checksum,
       pendingObjectKey: orderMailAttachment.pendingObjectKey,
@@ -301,11 +302,7 @@ export async function retainedOrderMailPdfs(
     .orderBy(asc(orderMailAttachment.createdAt), asc(orderMailAttachment.id));
   return rows.flatMap((row) => {
     const objectKey = row.pendingObjectKey || row.imageKey;
-    if (
-      !objectKey ||
-      normalizedAttachmentMimeType(row.mimeType) !== "application/pdf" ||
-      !SHA256_HEX.test(row.checksum)
-    )
+    if (!objectKey || !isMailPdf(row) || !SHA256_HEX.test(row.checksum))
       return [];
     return [
       {

@@ -56,8 +56,9 @@ const itemizedOrderClaim = z.strictObject({
     .trim()
     .min(1)
     .max(100)
+    .nullable()
     .describe(
-      "The printed order number. In a mail without one, the number that names this trip or receipt.",
+      "The printed order number. In a mail without one, the printed number that names this trip or receipt. Null when a mail prints neither, never a code of Cubby's own.",
     ),
   orderedAt: z.iso
     .date()

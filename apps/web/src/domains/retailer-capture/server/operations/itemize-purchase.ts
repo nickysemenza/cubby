@@ -216,6 +216,9 @@ function tipAndRest({ charges, total }: ItemizePurchaseRequest["order"]) {
 }
 
 type CitedMail = Awaited<ReturnType<typeof citedOrderMail>>;
+/** A mail's own key. A page needs none here, as it always prints a number. */
+const externalKeyOf = (mail: CitedMail["mail"] | null) =>
+  mail?.externalKey ?? "";
 /** A store, with the member's account there when a page shows whose it is. */
 type StoreBinding = Pick<
   CaptureBinding,
@@ -292,7 +295,7 @@ async function recordCapture(
           vendorId: binding.vendorId,
           externalKey: item.externalKey,
           checksum: item.checksum,
-          orderId: order.orderId!,
+          orderId: order.orderId,
         },
         mail ? "mail_message" : undefined,
       )
@@ -794,7 +797,7 @@ async function checkRequest(
   if (
     target.orderId &&
     normalizeOrderKey(target.orderId) !==
-      normalizeOrderKey(request.order.orderId)
+      normalizeOrderKey(request.order.orderId ?? "")
   )
     refuse("different_purchase", "This purchase has another order number.");
   if (
@@ -1100,10 +1103,21 @@ async function writeItemization(
     read.orderId,
   ]);
 
+  const { orderId } = order;
+  const sourceExternalKey = externalKeyOf(mail);
+  const orderLocator = sourceExternalKey.slice(-128);
   const orderSubjects = [
     ...new Set([...vendor.vendorIds, target.vendorId]),
   ].flatMap((vendorId) => {
-    const key = orderKeyAt(vendorId, member.ledgerPartyId, order.orderId!);
+    const key = orderEventKey({
+      vendorId,
+      ledgerPartyId: member.ledgerPartyId,
+      orderKey: sourceOrderKey({ vendorId, orderId, orderLocator }),
+      sourceKind: "mail_message",
+      sourceExternalKey,
+      sourceClaimId: null,
+      extraction: { candidate: { orderId } },
+    });
     return [key, `purchaseEvent:${key}`];
   });
   orderSubjects.push(`purchase:${target.id}`);
@@ -1187,17 +1201,13 @@ async function writeItemization(
         binding.vendorId,
         order.orderId,
       );
-  const key = sourceOrderKey({
-    vendorId: binding.vendorId,
-    orderId: order.orderId,
-  });
   if (
     await lockCapture(
       tx,
       captured,
       [
         ...vendor.vendorIds.map((vendorId) =>
-          sourceOrderKey({ vendorId, orderId: order.orderId }),
+          sourceOrderKey({ vendorId, orderId, orderLocator }),
         ),
         externalKey,
         ...alternateExternalKeys,
@@ -1212,8 +1222,8 @@ async function writeItemization(
     await orderAccountConflict(
       tx,
       binding,
-      key,
-      order.orderId!,
+      sourceOrderKey({ vendorId: binding.vendorId, orderId, orderLocator }),
+      orderId,
       externalKey,
       target.id,
     )
@@ -1235,7 +1245,8 @@ async function writeItemization(
   const undoneScope = {
     vendorIds: [...vendor.vendorIds, target.vendorId],
     ledgerPartyId: member.ledgerPartyId,
-    candidate: { orderId: order.orderId },
+    candidate: { orderId },
+    purchaseIds: [target.id],
   };
   // A member may ask again for what they took back. Cubby alone never does.
   if (
@@ -1480,22 +1491,6 @@ function refuseUnlessAgreeing(
   }
 }
 type HeldCopy = Awaited<ReturnType<typeof findUnreleasedHolds>>[number];
-
-const orderKeyAt = (
-  vendorId: PurchaseVendorId,
-  ledgerPartyId: LedgerPartyId,
-  orderId: string,
-) =>
-  orderEventKey({
-    vendorId,
-    ledgerPartyId,
-    orderKey: sourceOrderKey({ vendorId, orderId }),
-    sourceKind: "vendor_export",
-    sourceExternalKey: "",
-    sourceClaimId: null,
-    extraction: { candidate: { orderId } },
-  });
-type PurchaseVendorId = (typeof purchase.$inferSelect)["vendorId"];
 
 const applied = (
   purchaseShortcode: string,

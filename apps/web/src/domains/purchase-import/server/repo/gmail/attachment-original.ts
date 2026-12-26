@@ -27,9 +27,20 @@ const readOriginal: MailAttachmentReader = async (key, maxBytes) => {
   return readResponseWithLimit(response, maxBytes);
 };
 
-export function normalizedAttachmentMimeType(mimeType: string) {
-  return mimeType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-}
+const normalizedAttachmentMimeType = (mimeType: string) =>
+  mimeType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+const isGeneric = (mimeType: string) =>
+  mimeType === "application/octet-stream" || mimeType === "application/binary";
+
+/** Many senders give a PDF no type of its own. Its name is then enough to load
+ * it, and its bytes are checked there. */
+export const isMailPdf = (sent: { mimeType: string; filename: string }) => {
+  const mimeType = normalizedAttachmentMimeType(sent.mimeType);
+  return (
+    mimeType === "application/pdf" ||
+    (isGeneric(mimeType) && /\.pdf$/iu.test(sent.filename))
+  );
+};
 
 /** The reference is admitted against its parent source before any object read. */
 export async function loadMailAttachmentOriginal(
@@ -38,7 +49,6 @@ export async function loadMailAttachmentOriginal(
     orderMailId: string;
     attachmentRef: string;
     expectedChecksum?: string;
-    expectedMimeType?: string;
     expectedObjectKey?: string;
   },
   read: MailAttachmentReader = readOriginal,
@@ -63,15 +73,8 @@ export async function loadMailAttachmentOriginal(
     );
   const { attachment } = source;
   const mimeType = normalizedAttachmentMimeType(attachment.mimeType);
-  const generic =
-    mimeType === "application/octet-stream" ||
-    mimeType === "application/binary";
+  const generic = isGeneric(mimeType);
   const supported = mailAttachmentOriginal.shape.mimeType.safeParse(mimeType);
-  if (input.expectedMimeType && mimeType !== input.expectedMimeType)
-    throw createAppError(
-      "MAIL_REQUEST_REFUSED",
-      "Original attachment MIME type does not match the requested format.",
-    );
   if (!supported.success && !generic)
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
@@ -119,7 +122,6 @@ export async function loadMailAttachmentOriginal(
     orderMailId: input.orderMailId,
     attachmentRef: attachment.id,
     checksum: attachment.checksum,
-    expectedMimeType: input.expectedMimeType,
   });
   return {
     ...descriptor,
@@ -134,13 +136,11 @@ async function assertMailAttachmentOriginal(
     orderMailId: string;
     attachmentRef: string;
     checksum: string;
-    expectedMimeType?: string;
   },
 ) {
   const [source] = await getDb(db)
     .select({
       checksum: orderMailAttachment.checksum,
-      mimeType: orderMailAttachment.mimeType,
     })
     .from(orderMailAttachment)
     .where(
@@ -151,12 +151,7 @@ async function assertMailAttachmentOriginal(
     )
     .for("share")
     .limit(1);
-  if (
-    !source ||
-    source.checksum !== input.checksum ||
-    (input.expectedMimeType &&
-      normalizedAttachmentMimeType(source.mimeType) !== input.expectedMimeType)
-  )
+  if (!source || source.checksum !== input.checksum)
     throw new Error(
       "Retained mail attachment original changed or no longer belongs to this source.",
     );

@@ -46,10 +46,15 @@ type OrderScope = {
   vendorIds: readonly string[];
   ledgerPartyId: string | null;
   candidate: Candidate;
+  /** Also names what was undone there without a number of its own. */
+  purchaseIds?: readonly string[];
 };
 
 const subjectsOf = (candidate: Candidate) =>
   orderIdentityTokens(candidate).map((token) => `${SUBJECT}:${token}`);
+/** An undone order that printed no number is known by its Purchase. */
+const unnumberedAt = (purchaseId: string) =>
+  `${SUBJECT}:purchase:${purchaseId}`;
 const slotOf = (order: UndoneOrder) =>
   `${order.vendorId}:${order.ledgerPartyId ?? "household"}`;
 
@@ -75,10 +80,11 @@ const isFarFrom = (order: UndoneOrder, date: string | null) =>
 /** The live undo decisions of this order, or of its look-alike without one. */
 async function undoneOrders(
   tx: Database,
-  { vendorIds, ledgerPartyId, candidate }: OrderScope,
+  { vendorIds, ledgerPartyId, candidate, purchaseIds = [] }: OrderScope,
   unnumbered?: Unnumbered,
 ) {
-  const subjects = subjectsOf(candidate);
+  const subjects = [...subjectsOf(candidate), ...purchaseIds.map(unnumberedAt)];
+  const isNumbered = !!normalizeOrderKey(candidate?.orderId ?? "");
   const named = subjects.length
     ? inArray(decisionCurrentState.subject, subjects)
     : undefined;
@@ -110,7 +116,10 @@ async function undoneOrders(
       const isNamed = subjects.includes(row.subject);
       return (
         arePurchasersCompatible(order.ledgerPartyId, ledgerPartyId) &&
-        (isNamed || (unnumbered && isAlike(order, unnumbered))) &&
+        (isNamed ||
+          (unnumbered &&
+            (!isNumbered || row.subject === unnumberedAt(order.purchaseId)) &&
+            isAlike(order, unnumbered))) &&
         (vendorIds.includes(order.vendorId) ||
           vendorIds.includes(
             await resolveCanonicalEntityId(tx, order.vendorId),
@@ -122,9 +131,9 @@ async function undoneOrders(
 }
 
 /**
- * Whether this evidence is for an order the household undid. Evidence that
- * prints no order number counts when its store, total and day are that
- * order's, unless a member already said which Purchase it belongs to. The
+ * Whether this evidence is for an order the household undid. When either has
+ * no order number, it counts when its store, total and day are that order's,
+ * unless a member already said which Purchase it belongs to. The
  * same number on a day far from that order's is `reused`: a store may number
  * another order alike, so a member tells the two apart.
  */
@@ -140,7 +149,7 @@ export async function matchUndoneOrder(
   const found = await undoneOrders(
     tx,
     scope,
-    numbered || scope.hasMemberTarget
+    scope.hasMemberTarget
       ? undefined
       : {
           totalMinor: scope.booking.totalMinor,
@@ -181,15 +190,15 @@ export async function reusedNumberPurchases(
     : [];
 }
 
-/** Record the undo for every printed identity of the order. */
+/** Record the undo for every printed identity of the order, or for its Purchase. */
 export async function recordUndoneOrder(
   tx: Database,
   actor: ActorContext,
   candidate: Candidate,
   order: UndoneOrder,
 ): Promise<void> {
-  const subjects = subjectsOf(candidate);
-  if (!subjects.length) return;
+  const named = subjectsOf(candidate);
+  const subjects = named.length ? named : [unnumberedAt(order.purchaseId)];
   await repositoryQueries(tx)
     .insert(decision)
     .values(
@@ -213,7 +222,7 @@ export async function releaseUndoneOrder(
   scope: OrderScope,
   purchaseIds?: readonly string[],
 ): Promise<void> {
-  const found = (await undoneOrders(tx, scope)).filter(
+  const found = (await undoneOrders(tx, { purchaseIds, ...scope })).filter(
     ({ value }) =>
       !purchaseIds || purchaseIds.includes(undoneOrder.parse(value).purchaseId),
   );

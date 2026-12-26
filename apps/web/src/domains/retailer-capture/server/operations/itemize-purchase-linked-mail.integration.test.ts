@@ -41,6 +41,9 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
     lines,
     ITEMS,
     applied,
+    undo,
+    booked,
+    importOrder,
   } = itemizePurchaseFixture(ctx);
   const { receive } = receiptMailFixture(ctx);
 
@@ -639,14 +642,150 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
   const priced = (...named: [title: string, amount: number][]) => ({
     lines: named.map(([title, amount]) => ({ ...tray, title, amount })),
   });
+  it("takes the one item of both readings for the same by its price alone", async () => {
+    const { target, result, askedPairs } = await send(
+      {
+        text: `Order # ${ORDER}\nOrder placed February 3, 2026\nHarbor X\nTrip fare $20.00\nTotal $20.00`,
+      },
+      priced(["Harbor X", 20]),
+      priced(["Trip fare", 20]),
+    );
+    applied(result);
+    expect(askedPairs).toEqual([]);
+    expect(await lines(target.id)).toMatchObject([{ name: "Harbor X" }]);
+  });
+
+  it.each<[string, Partial<Claim["lines"][number]>]>([
+    ["price", { amount: 20 }],
+    ["count", { quantity: 2 }],
+    ["measure", { quantity: 1, unit: "lb" }],
+  ])("refuses the one item of both for another %s", async (_what, other) => {
+    const one = { ...claim.lines[0]!, quantity: 1, amount: 18 };
+    const order: Partial<Claim> = {
+      lines: [one],
+      charges: [{ kind: "shipping", label: "Shipping", amount: 2 }],
+    };
+    const { result } = await send(
+      {
+        text: `Order # ${ORDER}\nPine mug $18.00\nShipping $2.00\nTotal $20.00`,
+      },
+      order,
+      {
+        ...readAs(order),
+        ...readAs({ ...order, lines: [{ ...one, ...other }] }),
+      },
+    );
+    expect(outcome(result)).toEqual(["readings_disagree", "lines"]);
+  });
+
+  const loose = { quantity: null, unitPrice: 20, amount: null };
+  it.each([
+    ["the second reader", {}, loose],
+    ["the claim", loose, {}],
+    ["both readers", loose, loose],
+  ])(
+    "takes a price of one without a count, from %s, for the amount",
+    async (_who, own, other) => {
+      const one = { ...claim.lines[0]!, quantity: 1, amount: 20 };
+      const { target, result } = await send(
+        { text: `Order # ${ORDER}\nPine mug $20.00\nTotal $20.00` },
+        { lines: [{ ...one, ...own }] },
+        { lines: [{ ...mug, quantity: 1, amount: 20, ...other }] },
+      );
+      applied(result);
+      expect(await lines(target.id)).toMatchObject([
+        { name: "Pine mug", cost: 2000n },
+      ]);
+    },
+  );
+
+  it("still refuses a price of one that is not the whole", async () => {
+    const { result } = await send(
+      { text: `Order # ${ORDER}\nPine mug $10.00 each\nTotal $20.00` },
+      { lines: [{ ...claim.lines[0]!, ...loose, unitPrice: 10 }] },
+    );
+    expect(outcome(result)[0]).toBe("does_not_add_up");
+  });
+
+  describe("without an order number", () => {
+    const text = pageText().replace(`Order # ${ORDER}\n`, "");
+    const none = { orderId: null };
+
+    it("books the items, leaves the number open and can be undone and asked again", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const mail = await receive(home, target, { text });
+      const { itemize } = await repairRun(home, target, { reading: none });
+      const cite = { ...mail.cite, order: { ...claim, ...none } };
+      const before = await stateOf(target.id);
+      const receipt = applied(await itemize(cite));
+      expect(await lines(target.id)).toMatchObject(ITEMS);
+      const [row] = await q()
+        .select({ orderId: purchase.orderId })
+        .from(purchase)
+        .where(eq(purchase.id, target.id));
+      expect(row).toEqual(none);
+      await undo(target.id, receipt.receiptRef);
+      expect(await lines(target.id)).toHaveLength(1);
+      const { purchases, expenses } = await stateOf(target.id);
+      expect(purchases).toEqual(before.purchases);
+      const undone = await booked();
+      for (const copy of [none, {}]) await importOrder(home, copy);
+      expect(await booked()).toEqual(undone);
+      // Another order of the same total, weeks later, is no part of the undo.
+      const later = { orderId: "TEST-2002", orderedAt: "2026-04-20" };
+      await importOrder(home, later);
+      expect((await booked()).purchases).toBe(undone.purchases + 1);
+      expect((await stateOf(target.id)).expenses).toEqual(expenses);
+      applied(await itemize({ ...cite, requestKey: "again" }));
+      expect(await lines(target.id)).toMatchObject(ITEMS);
+    });
+
+    it.each<[string, string, string, Partial<Claim>, Reading, string | null]>([
+      [
+        "readings_disagree",
+        "only the claim has none",
+        pageText(),
+        none,
+        {},
+        null,
+      ],
+      ["not_printed", "Pi gives one of its own", text, {}, none, null],
+      [
+        "readings_disagree",
+        "the second reader finds one",
+        pageText(),
+        {},
+        none,
+        null,
+      ],
+      ["different_purchase", "the purchase has one", text, none, none, ORDER],
+    ])(
+      "answers %s when %s",
+      async (reason, _what, printed, order, reading, orderId) => {
+        const { target, result, before } = await send(
+          { text: printed },
+          order,
+          reading,
+          { orderId },
+        );
+        expect(outcome(result)[0]).toBe(reason);
+        expect(await stateOf(target.id)).toEqual(before);
+      },
+    );
+
+    it("books nothing from a mail that nothing links", async () => {
+      const sent = await send(
+        { ...UNLINKED, text },
+        { ...none, answers: undefined },
+        none,
+        { orderId: null },
+      );
+      expect(outcome(sent.result)).toEqual(["not_printed", "orderId"]);
+    });
+  });
+
   it.each<[string, string, Reading, Reading, ItemPairs]>([
-    [
-      "an advert of the item's brand at its price",
-      "Acme tray $20.00\nYou may also like\nAcme lamp $20.00",
-      priced(["Acme lamp", 20]),
-      priced(["Acme tray", 20]),
-      [{ a: 1, b: "none" }],
-    ],
     [
       "two adapters at each other's price",
       "VGA to HDMI adapter $12.00\nHDMI to VGA adapter $8.00",
@@ -815,6 +954,22 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
           compactText: expect.stringMatching(/Your invoice[^]*Pine mug/u),
         }),
       ]);
+    });
+
+    it("knows a name whose cell runs into the next", async () => {
+      const { result } = await invoice({ text: BODY }, async () => ({
+        markdown: `Order # ${ORDER} February 3, 2026\nDescription PricePine mugQty 2\n$12.00Oak trayQty 1\n$8.00Total $20.00`,
+      }));
+      expect(outcome(result)).toEqual(["applied"]);
+    });
+
+    it("reads a PDF that its sender gave no type", async () => {
+      const { result } = await invoice(
+        { text: BODY },
+        printed,
+        "application/octet-stream",
+      );
+      expect(outcome(result)).toEqual(["applied"]);
     });
 
     it("leaves it out where the mail itself prints the order", async () => {
