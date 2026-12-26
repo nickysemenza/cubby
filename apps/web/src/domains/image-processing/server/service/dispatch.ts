@@ -14,11 +14,14 @@ import { providerFor } from "@cubby/schemas/values/ai/models";
 
 import {
   assertImageLeaseHeld,
+  CLOUD_IMAGE_SLOTS,
   claimImageProcessingJob,
+  type ClaimedImageProcessingJob,
   completeImageProcessingJob,
   failImageProcessingJob,
-  listDueCloudImageJobs,
+  readCloudImageBacklog,
   recordCloudImageProviderRequest,
+  retireObsoleteImageProcessingJobs,
   withImageProcessingTransaction,
 } from "~/domains/image-processing/server/repo/image-processing";
 import {
@@ -49,6 +52,7 @@ import {
   WorkPausedError,
   WorkSupersededError,
 } from "~/server/errors/work-errors";
+import { createLogger } from "~/server/observability/log";
 import { withExecutionFence } from "~/server/workflows/runs/execution";
 
 import { completeCloudImageDescription } from "./cloud-description";
@@ -66,7 +70,10 @@ type CloudImageDispatchOptions = {
   }) => Promise<void>;
 };
 
+const log = createLogger("cloud-image-drain");
+
 const CLOUD_IMAGE_LEASE_MS = 90_000;
+const CLOUD_IMAGE_KINDS = ["identify_image", "describe_image"] as const;
 
 const cloudExecutor = (name: string) => ({
   kind: "cloud" as const,
@@ -103,12 +110,20 @@ export async function dispatchImageProcessingWakeup(
 ): Promise<"completed" | "deferred" | "failed" | "skipped"> {
   const claimed = await claimImageProcessingJob(db, {
     jobId,
-    kinds: ["identify_image", "describe_image"],
+    kinds: CLOUD_IMAGE_KINDS,
     leaseMs: CLOUD_IMAGE_LEASE_MS,
     attemptId: options.attemptId,
   });
   if (!claimed) return "skipped";
   await options.onClaimed?.(claimed);
+  return runClaimedCloudImageJob(db, claimed, options.describe);
+}
+
+async function runClaimedCloudImageJob(
+  db: Database,
+  claimed: ClaimedImageProcessingJob,
+  describe: CloudImageDispatchOptions["describe"],
+): Promise<"completed" | "deferred" | "failed" | "skipped"> {
   const attempt = { jobId: claimed.id, attemptId: claimed.attemptId };
   const requester = async () => readImageWorkRequester(db, claimed.runId);
   let funding: InferenceFunding | null = null;
@@ -183,7 +198,7 @@ export async function dispatchImageProcessingWakeup(
           ? "completed"
           : "skipped";
       }
-      funding = options.describe ? "openai_credit" : await descriptionFunding();
+      funding = describe ? "openai_credit" : await descriptionFunding();
       return (await completeCloudImageDescription(
         db,
         {
@@ -196,7 +211,7 @@ export async function dispatchImageProcessingWakeup(
             anyProviderCallReturned = true;
           },
         },
-        options.describe,
+        describe,
       ))
         ? "completed"
         : "skipped";
@@ -296,17 +311,133 @@ export async function dispatchImageProcessingWakeup(
 }
 
 /**
- * Run up to `limit` due cloud jobs one at a time, each under its own lease.
- * The queue consumer that replaces the kernel image Ask runner calls this.
+ * Jobs one drain runs at once. A Worker invocation holds six connections and
+ * its database pool takes two; the analysis renditions are also sized for four
+ * overlapping photos per isolate. Two drains fill `CLOUD_IMAGE_SLOTS`.
+ */
+export const CLOUD_DRAIN_LANES = 4;
+/** Stop claiming here, so the drain ends well inside the queue's time limit. */
+const CLOUD_DRAIN_CLAIM_MS = 60_000;
+/** Past every lease the drain could hold if its Worker dies. */
+const CLOUD_DRAIN_RECHECK_MS = CLOUD_IMAGE_LEASE_MS + 5_000;
+/** A job due later than this waits for the next cron. */
+const CLOUD_DRAIN_RETRY_HORIZON_MS = 10 * 60_000;
+const CLAIM_CONTENTION_TRIES = 3;
+
+/** Rechecks share minute marks, so waiting chains meet and the slot check ends the extras. */
+const recheckDelaySeconds = () => {
+  const now = Date.now();
+  const mark = Math.ceil((now + CLOUD_DRAIN_RECHECK_MS) / 60_000) * 60_000;
+  return Math.ceil((mark - now) / 1_000);
+};
+
+/**
+ * Run due cloud jobs in rolling lanes, each job under its own lease, and wake
+ * another drain only for work this one leaves. A wake that finds nothing due,
+ * or too few free slots for a whole drain, ends without waking anything: the
+ * drains holding those slots check again when they finish.
  */
 export async function dispatchDueCloudImageJobs(
   db: Database,
-  limit: number,
+  options: {
+    wake: (delaySeconds: number) => Promise<unknown>;
+    describe?: CloudImageDispatchOptions["describe"];
+    claimMs?: number;
+  },
 ): Promise<number> {
+  const roomForDrain = (backlog: { due: number; live: number }) =>
+    backlog.due > 0 && backlog.live + CLOUD_DRAIN_LANES <= CLOUD_IMAGE_SLOTS;
+  // No claim can take a job whose source changed, so settle those first.
+  await retireObsoleteImageProcessingJobs(db, { limit: 100, lane: "cloud" });
+  if (!roomForDrain(await readCloudImageBacklog(db))) return 0;
+
+  const claimUntil = Date.now() + (options.claimMs ?? CLOUD_DRAIN_CLAIM_MS);
   let ran = 0;
-  for (const jobId of await listDueCloudImageJobs(db, limit))
-    if ((await dispatchImageProcessingWakeup(db, jobId)) !== "skipped")
+  let deferred = false;
+  let recheckSent = false;
+  let progressed = false;
+
+  /** Once a provider answers, fill the other slots and outlive a dead Worker. */
+  const onFirstCompletion = async () => {
+    if (progressed) return;
+    progressed = true;
+    const backlog = await readCloudImageBacklog(db);
+    if (backlog.due === 0) return;
+    await options.wake(recheckDelaySeconds());
+    recheckSent = true;
+    if (roomForDrain(backlog)) await options.wake(0);
+  };
+
+  const lane = async (index: number) => {
+    let misses = 0;
+    let deferrals = 0;
+    while (Date.now() < claimUntil) {
+      const claimed = await claimImageProcessingJob(db, {
+        kinds: CLOUD_IMAGE_KINDS,
+        leaseMs: CLOUD_IMAGE_LEASE_MS,
+        // One lane in four keeps optional work moving behind a large Run.
+        cloudOrder: index === 0 ? "oldest" : "run_first",
+      });
+      if (!claimed) {
+        // Another claim's row lock, or a spent job it just settled, can hide
+        // work that is still due.
+        const { due, live } = await readCloudImageBacklog(db);
+        misses += 1;
+        if (
+          !due ||
+          live >= CLOUD_IMAGE_SLOTS ||
+          misses >= CLAIM_CONTENTION_TRIES
+        )
+          return;
+        continue;
+      }
+      misses = 0;
       ran += 1;
+      try {
+        const outcome = await runClaimedCloudImageJob(
+          db,
+          claimed,
+          options.describe,
+        );
+        deferrals = outcome === "deferred" ? deferrals + 1 : 0;
+        if (outcome === "completed") await onFirstCompletion();
+      } catch (error) {
+        // The lease lapses and the job is reclaimed; the lane moves on.
+        log.warn("cloud_image_job_errored", {
+          jobId: claimed.id,
+          error: safeImageProcessingError(error),
+        });
+      }
+      // One refusal moves the next job to another funding source; a second in
+      // a row means the provider is limited or paused.
+      if (deferrals >= 2) {
+        deferred = true;
+        return;
+      }
+    }
+  };
+  const lanes = await Promise.allSettled(
+    Array.from({ length: CLOUD_DRAIN_LANES }, (_, index) => lane(index)),
+  );
+  const broken = lanes.find((result) => result.status === "rejected");
+  if (broken) {
+    if (ran === 0) throw broken.reason;
+    log.warn("cloud_image_lane_stopped", {
+      error: safeImageProcessingError(broken.reason),
+    });
+  }
+  if (ran === 0) return 0;
+
+  const backlog = await readCloudImageBacklog(db);
+  if (backlog.due > 0) {
+    if (deferred) {
+      if (!recheckSent) await options.wake(recheckDelaySeconds());
+    } else if (roomForDrain(backlog)) await options.wake(0);
+  } else if (backlog.nextDueAt) {
+    const waitMs = backlog.nextDueAt.getTime() - Date.now();
+    if (waitMs <= CLOUD_DRAIN_RETRY_HORIZON_MS)
+      await options.wake(Math.max(1, Math.ceil(waitMs / 1_000)));
+  }
   return ran;
 }
 
