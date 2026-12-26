@@ -723,8 +723,10 @@ export async function citedOrderMail(
     );
   const sameOrder = ({ orderKeys }: Pick<StoreMail, "orderKeys">) =>
     orderKeys?.includes(key);
-  // Another mail may say so of the order this one is of.
-  if (await countUndone(tx, [mail, ...all.filter(sameOrder)]))
+  // Another mail may say so of the order an unlinked one is of. A linked one
+  // keeps its items, also when a part of them is refunded later.
+  const ofOrder = mail.linked ? [] : all.filter(sameOrder);
+  if (await countUndone(tx, [mail, ...ofOrder]))
     refuse(
       "order_unclear",
       "This mail is about a cancellation or refund, not the order's receipt.",

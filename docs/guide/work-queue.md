@@ -389,8 +389,9 @@ the order's date, and each bank charge keeps its own.
 
 Pi can cite a receipt mail instead of a page. Its total must be the Purchase's one final
 charge, so a mail waits while the charge is pending or in parts, and it may not be linked to
-another Purchase. No mail of the store with the claimed number may say that the order was
-cancelled or refunded. Whoever sent it, it counts when it is linked to this Purchase.
+another Purchase. A mail that says the order was cancelled or refunded is no receipt. An
+unlinked mail is also refused when another mail with its number says so. Whoever sent it, a
+mail counts when it is linked to this Purchase.
 
 Often only the shipping mail belongs to the Purchase, and the store's confirmation lies
 beside it unlinked. While the Purchase has no order number, such a confirmation counts as

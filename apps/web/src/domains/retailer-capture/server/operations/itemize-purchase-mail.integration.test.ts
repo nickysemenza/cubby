@@ -1977,37 +1977,59 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         );
       });
 
-      it.each([
-        ["order_unclear", "an unlinked mail", undefined, UNLINKED, ORDER],
-        ["order_unclear", "a numbered purchase", ORDER, UNLINKED, ORDER],
+      it.each<
+        [
+          string,
+          "cancelled" | "refunded",
+          string,
+          MailShape,
+          { orderId?: string; key?: string }?,
+        ]
+      >([
+        ["order_unclear", "cancelled", "an unlinked mail", UNLINKED],
+        ["order_unclear", "refunded", "an unlinked mail", UNLINKED],
         [
           "order_unclear",
-          "a linked mail",
-          undefined,
-          { ...UNLINKED, linked: true },
-          ORDER,
+          "cancelled",
+          "a numbered purchase",
+          UNLINKED,
+          { orderId: ORDER },
         ],
-        ["applied", "another order", undefined, UNLINKED, "TEST-1002"],
+        [
+          "applied",
+          "cancelled",
+          "another order",
+          UNLINKED,
+          { key: "TEST-1002" },
+        ],
+        ["applied", "refunded", "a linked mail", { ...UNLINKED, linked: true }],
+        [
+          "applied",
+          "refunded",
+          "a numbered purchase's linked mail",
+          { ...UNLINKED, linked: true },
+          { orderId: ORDER },
+        ],
       ])(
-        "answers %s when another mail cancels the order: %s",
-        async (answer, _what, orderId, shape, cancelledKey) => {
+        "answers %s when another mail says the order was %s: %s",
+        async (answer, event, _what, shape, { orderId, key = ORDER } = {}) => {
           const home = await household();
           const target = await bankPurchase(home, { orderId });
-          const cancelled = await receive(home, target, {
+          const notice = await receive(home, target, {
             linked: false,
             mark: "b",
-            text: "Your order was cancelled",
-            stored: {
-              orderKeys: [cancelledKey],
-              mailKeysChecksum: "b".repeat(64),
-            },
+            text: "About your order",
+            receivedAt: new Date("2026-02-08T20:00:00Z"),
+            stored: { orderKeys: [key], mailKeysChecksum: "b".repeat(64) },
           });
-          await q().insert(orderMailEvent).values({
-            orderMailId: cancelled.id,
-            event: "cancelled",
-            orderId: null,
-            sourceKey: "synthetic-cancelled",
-          });
+          await q()
+            .insert(orderMailEvent)
+            .values({
+              orderMailId: notice.id,
+              event,
+              orderId: null,
+              sourceKey: `synthetic-${event}`,
+            });
           expect(await answerOf(home, target, shape)).toBe(answer);
         },
       );
