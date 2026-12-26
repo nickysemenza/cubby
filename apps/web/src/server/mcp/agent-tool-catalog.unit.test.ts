@@ -142,6 +142,28 @@ describe("agent tool catalog", () => {
       },
     ]);
     expect(mail).toContain("retained attachments");
+    // Every outcome and refusal a mail Run has to settle itself.
+    for (const name of [
+      "linked",
+      "shipment",
+      "financial",
+      "unresolved",
+      "dismissed_non_actionable",
+      "missing_evidence",
+      "source_held",
+      "identity_ambiguity",
+      "member_decision",
+      "invalid_extraction",
+      "purchase_link",
+      "purchaser",
+      "unpriced_itemization",
+      "open_total",
+      "needs_resolution",
+      "operation_error",
+      "MAIL_SOURCE_HELD_BY_RUN",
+      "PURCHASER_EVIDENCE_REQUIRED",
+    ])
+      expect(mail).toMatch(new RegExp(`[\`"]${name}[\`"]`));
     expect(mail).not.toContain("escalate_import_work");
     expect(
       workflowForRun("mail_import", "RUN-TEST", { escalation: true })

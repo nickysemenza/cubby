@@ -22,7 +22,6 @@ import {
 } from "@cubby/schemas/purchase-itemization";
 import photoWorkflow from "cubby/agent-skills/photo-inventory-import/references/run-workflow.md?raw";
 import extractionRules from "cubby/agent-skills/purchase-import/references/extraction.md?raw";
-import settlementRules from "cubby/agent-skills/purchase-import/references/financial-settlement.md?raw";
 import mailImportWorkflow from "cubby/agent-skills/purchase-import/references/mail-import.md?raw";
 
 /**
@@ -31,18 +30,12 @@ import mailImportWorkflow from "cubby/agent-skills/purchase-import/references/ma
  */
 const ESCALATION_INSTRUCTIONS = `## Escalation
 
-You can ask a stronger model one question about the current Email with
-\`escalate_import_work\`, classified as extraction, identity, contradiction, or
-unclassified when you cannot classify it reliably. Ask only when stronger
-reasoning over the Email could settle a specific fact; put that fact in
-\`question\` and what you already established in \`facts\`. The answer comes
-back to you: you keep this Email and make every write. Each Email may ask twice.
-A missing original, a member-only decision, a source held by another Run or a
-transient provider failure is not a reasoning problem: follow its owning
-recovery policy or resolve this Email unresolved with the exact gap, then claim
-the next. A schema refusal names its repair contract; correct it once instead
-of repeating unchanged calls. An unresolved outcome or prepare refusal never
-automatically asks a stronger model.
+When stronger reasoning over the current Email could settle one specific fact,
+ask \`escalate_import_work\`. Put the fact in \`question\` and what you
+established in \`facts\`. You keep the Email and make every write. A missing
+original, a member's decision, a source another Run holds, a provider failure
+or a refused schema is not a reasoning problem: recover or leave the Email
+unresolved as above.
 `;
 
 const purchaseRepairWorkflow = `# Purchase investigation and repair
@@ -326,7 +319,6 @@ export function workflowForRun(
     instructions: [
       mailImportWorkflow,
       extractionRules,
-      settlementRules,
       ...(options.escalation ? [ESCALATION_INSTRUCTIONS] : []),
     ].join("\n\n"),
   };
