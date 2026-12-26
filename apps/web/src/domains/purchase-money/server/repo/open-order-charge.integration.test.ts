@@ -815,7 +815,9 @@ describe("a charge beside an order without a total", () => {
           .where(isNull(entityAttachment.deletedAt)),
       ]);
       return all.map((rows) =>
-        rows.map((row) => ({ ...row, updatedAt: null, readSnapshot: null })),
+        rows
+          .map((row) => ({ ...row, updatedAt: null, readSnapshot: null }))
+          .toSorted((a, b) => a.id.localeCompare(b.id)),
       );
     };
 
@@ -1093,20 +1095,175 @@ describe("a charge beside an order without a total", () => {
       expect(await books()).toEqual(before);
     });
 
-    it("does not move a charge into an outing it was not in", async () => {
+    const file = async (
+      image: { id: Awaited<ReturnType<typeof createImageFixture>>["id"] },
+      entityId: PurchaseId,
+      documentKind: "invoice" | "other",
+    ) =>
+      insertEntityAttachments(ctx.db, {
+        entityId,
+        imageId: image.id,
+        role: "attachment",
+        documentKind,
+      });
+    const refund = async (w: World, lump: { id: PurchaseId }) => {
+      const [line] = await getDb(ctx.db)
+        .select()
+        .from(expense)
+        .where(eq(expense.purchaseId, lump.id));
+      await createPurchaseEventRecords(ctx.db, "expense", [
+        {
+          purchaseId: (await w.order(null, { date: "2026-08-01" })).id,
+          name: "Synthetic refund",
+          cost: -100n,
+          date: "2026-10-05",
+          lineKind: "principal",
+          economicRole: "vendor",
+          costType: "materials",
+          trade: "other",
+          offsetsExpenseId: line!.id,
+        },
+      ]);
+    };
+
+    it.each<
+      [
+        string,
+        (w: World, lump: { id: PurchaseId }) => Promise<unknown>,
+        () => Promise<Partial<typeof purchase.$inferInsert>>,
+      ]
+    >([
+      ["a refund offsets its line", refund, async () => ({})],
+      [
+        "only the order has an outing",
+        async () => {},
+        async () => ({
+          defaultOutingId: (
+            await insertFieldsFixture(ctx.db, "outing", {
+              name: "Synthetic fair",
+              kind: "festival",
+              startDate: "2026-10-02",
+            })
+          ).id,
+        }),
+      ],
+      [
+        "only the order has a project",
+        async () => {},
+        async () => ({
+          defaultProjectId: (
+            await insertFieldsFixture(ctx.db, "project", {
+              name: "Synthetic fence",
+            })
+          ).id,
+        }),
+      ],
+    ])("offers no charge when %s", async (_name, given, own) => {
       const w = await world();
       const lump = await booked(w);
-      const fair = await insertFieldsFixture(ctx.db, "outing", {
-        name: "Synthetic fair",
-        kind: "festival",
-        startDate: "2026-10-02",
-      });
-      const order = await w.order("SYNTH-OPEN-1", {
-        defaultOutingId: fair.id,
-      });
+      await w.order("SYNTH-OPEN-1", await own());
+      await given(w, lump);
+      const before = await books();
+      expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 0 });
+      expect(await openQuestions()).toEqual([]);
+      expect(await books()).toEqual(before);
+    });
+
+    it("takes a charge off an open card once it cannot join", async () => {
+      const w = await world();
+      const lump = await booked(w);
+      const other = await booked(w, "2026-10-03", {}, 9);
+      await w.order("SYNTH-OPEN-1");
       await sweep();
-      await expect(press()).rejects.toThrow("belongs to an outing");
-      expect(await live()).toEqual([lump.id, order.id].toSorted());
+      expect(labels((await openQuestions())[0])).toHaveLength(3);
+      await refund(w, lump);
+      expect(await sweep()).toMatchObject({ questionsOpened: 0 });
+      expect(labels((await openQuestions())[0])).toEqual([
+        "Paid by $9.00 on 2026-10-03",
+        "None of these",
+      ]);
+      await refund(w, other);
+      await sweep();
+      expect(await openQuestions()).toEqual([]);
+    });
+
+    it("offers a shared document's charge only while both agree on its kind", async () => {
+      const w = await world();
+      const lump = await booked(w);
+      const order = await w.order("SYNTH-OPEN-1");
+      const image = await createImageFixture(ctx.db, "synthetic-document");
+      await file(image, lump.id, "invoice");
+      await file(image, order.id, "other");
+      expect(await sweep()).toMatchObject({ questionsOpened: 0 });
+      await reclassifyPurchaseDocument(
+        ctx.db,
+        {
+          purchaseId: order.shortcode,
+          imageId: image.shortcode,
+          documentKind: "invoice",
+        },
+        ctx.actor,
+      );
+      const before = await books();
+      expect(await sweep()).toMatchObject({ questionsOpened: 1 });
+      await press();
+      expect((await undoJoin(order)).isError).toBeFalsy();
+      expect(await books()).toEqual(before);
+    });
+
+    it("shows the bank's date on the button", async () => {
+      const w = await world();
+      const lump = await booked(w);
+      await getDb(ctx.db)
+        .update(purchase)
+        .set({ date: "2026-10-04" })
+        .where(eq(purchase.id, lump.id));
+      await w.order("SYNTH-OPEN-1");
+      await sweep();
+      expect(labels((await openQuestions())[0])).toEqual([
+        "Paid by $4.20 on 2026-10-02",
+        "None of these",
+      ]);
+    });
+
+    it("closes another charge's card that offers the order", async () => {
+      const w = await world();
+      await getDb(ctx.db)
+        .update(financialAccount)
+        .set({ ledgerPartyId: null })
+        .where(eq(financialAccount.id, w.card.id));
+      await booked(w);
+      const order = await w.order("SYNTH-OPEN-1");
+      const waiting = await w.charge();
+      await w.reconcile(waiting);
+      await sweep();
+      const cards = await openQuestions();
+      expect(
+        cards.map(({ primaryEntity }) => primaryEntity).toSorted(),
+      ).toEqual(["financialTransaction", "purchase"]);
+      await answer(
+        cards.find(({ primaryEntity }) => primaryEntity === "purchase")!,
+        "merge_same",
+      );
+      expect(await openQuestions()).toEqual([]);
+      expect(await liveExpenseCents(ctx.db, order.id)).toEqual([420]);
+    });
+
+    it("closes the question once a charge is booked onto the order", async () => {
+      const w = await world();
+      await booked(w);
+      const order = await w.order("SYNTH-OPEN-1");
+      await sweep();
+      expect(await openQuestions()).toHaveLength(1);
+      await bookFinancialTransaction(
+        ctx.db,
+        financialBookingInput.parse({
+          transactionId: (await w.charge()).shortcode,
+          purchaseId: order.shortcode,
+        }),
+        ctx.actor,
+      );
+      expect(await openQuestions()).toEqual([]);
     });
 
     it("lets one charge pay only one of two orders", async () => {

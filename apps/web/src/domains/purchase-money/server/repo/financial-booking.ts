@@ -62,7 +62,10 @@ import {
   openOrderRefusal,
   recordOpenOrderJoin,
 } from "~/domains/purchase-money/server/repo/open-order-charge";
-import { loadDistinctPurchaseIds } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
+import {
+  loadDistinctPurchaseIds,
+  refreshAllocatedOrderReview,
+} from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import { unpricedForeignExpenseSql } from "~/domains/purchase-money/server/repo/writer-policy";
 import { resolveRawDescription } from "~/domains/transaction-import/server/policy/source-intake-plan";
@@ -1623,6 +1626,8 @@ export async function commitFinancialBooking(
       }
     }
     await dismissNeedsYouForRecord(database, "financialTransaction", id);
+    if (review.purchaseId)
+      await refreshAllocatedOrderReview(database, purchaseUuid);
     if (
       review.purchaseId &&
       review.action === "create_aggregate" &&

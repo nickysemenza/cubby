@@ -138,6 +138,8 @@ export type DuplicateSettlementBankLumpInput = {
   exactOnly?: boolean;
   /** Somebody edited its line, so only an empty order may take it. */
   isEdited?: boolean;
+  /** The bank's own date, when somebody gave the Purchase another. */
+  paidOn?: string;
   statement?: string | null;
   statedTotalMinor?: number | null;
   updatedAt?: string | null;
@@ -484,7 +486,7 @@ function buildCandidate(
         purchaseId: parseShortcodeFor("purchase", lump.shortcode),
         vendorId: parseShortcodeFor("vendor", lump.vendorShortcode),
         vendorName: lump.vendorName,
-        date: lump.date,
+        date: (order.empty && lump.paidOn) || lump.date,
         amountMinor: lump.bankTotalMinor,
         dayOffsetFromOrder: lump.dayOffsetFromOrder,
       })),
@@ -1734,6 +1736,7 @@ async function loadEligibleBankLumps(
         ownExpenses,
         protectedLumpExpenseIds,
       ),
+      paidOn: txDate,
       statement: linkedTx.rawDescription,
       statedTotalMinor:
         row.statedTotalMinor === null ? null : Number(row.statedTotalMinor),

@@ -4473,7 +4473,7 @@ function isDelegatedSettlement(actor: ActorContext) {
 
 // A bank allocation changes the remaining order balance. Recompute an open
 // review under the money lock so partial payments retain valid choices.
-async function refreshAllocatedOrderReview(
+export async function refreshAllocatedOrderReview(
   tx: Database,
   orderPurchaseId: string,
   directOnly = false,
@@ -4629,6 +4629,18 @@ export async function openGroupedDuplicateSettlementReview(
       candidateCount: item.candidates.length,
       subsetSearchOverflow: item.subsetSearchOverflow,
     };
+  }
+
+  if (group.isEmpty) {
+    const offered: typeof item.candidates = [];
+    for (const candidate of item.candidates)
+      if (await wouldReconcile(tx, group, candidate.candidateKey))
+        offered.push(candidate);
+    item.candidates = offered;
+    if (!offered.length) {
+      await dismissOpenGroupedDuplicateReviewsForOrder(tx, orderPurchaseId);
+      return { kind: "noop", reason: "no_duplicate_settlement_candidates" };
+    }
   }
 
   const [orderHeader] = await repositoryQueries(tx)
@@ -5770,7 +5782,10 @@ export async function applyGroupedDuplicateSettlementReconcile(
       merchantCtx,
     ] = await Promise.all([
       q
-        .select({ imageId: entityAttachment.imageId })
+        .select({
+          imageId: entityAttachment.imageId,
+          documentKind: entityAttachment.documentKind,
+        })
         .from(entityAttachment)
         .where(
           and(
@@ -5783,6 +5798,7 @@ export async function applyGroupedDuplicateSettlementReconcile(
           id: entityAttachment.id,
           entityId: entityAttachment.entityId,
           imageId: entityAttachment.imageId,
+          documentKind: entityAttachment.documentKind,
         })
         .from(entityAttachment)
         .where(
@@ -5823,6 +5839,23 @@ export async function applyGroupedDuplicateSettlementReconcile(
         .orderBy(asc(entityIdentity.id)),
       loadMerchantConfirmationContext(tx),
     ]);
+
+    // The fold keeps the order's copy of a shared document, and only its kind.
+    if (
+      isEmptyOrder &&
+      donorAttachments.some(
+        ({ imageId, documentKind }) =>
+          (documentKind ?? "other") !== "other" &&
+          survivorAttachments.some(
+            (own) =>
+              own.imageId === imageId && own.documentKind !== documentKind,
+          ),
+      )
+    )
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "The charge and the order file the same document as different kinds. Give both the same kind first.",
+      );
 
     const orderBefore: z.infer<
       typeof groupedReconcileUndoReceiptSchema
@@ -6129,6 +6162,34 @@ export async function applyGroupedDuplicateSettlementReconcile(
       confirmsMerchant: actualConfirmsMerchant,
     };
   });
+}
+
+/** Whether a press on this charge would go through: the press itself, rolled
+ * back, so a card never offers what the writer refuses. */
+async function wouldReconcile(
+  db: Database,
+  { orderUuid, item }: GroupedDuplicateSettlementResult,
+  candidateKey: string,
+): Promise<boolean> {
+  const rolledBack = new Error("The rehearsed press is rolled back.");
+  try {
+    return await withTransaction(db, async (tx): Promise<never> => {
+      await applyGroupedDuplicateSettlementReconcile(
+        databaseForTransaction(tx),
+        systemActor(),
+        {
+          orderPurchaseId: orderUuid,
+          candidateKey,
+          expectedReviewDigest: item.reviewDigest,
+        },
+      );
+      throw rolledBack;
+    });
+  } catch (error) {
+    if (error === rolledBack) return true;
+    if (error instanceof AppError) return false;
+    throw error;
+  }
 }
 
 /**
