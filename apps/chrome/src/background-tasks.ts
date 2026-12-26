@@ -1702,9 +1702,14 @@ async function observeAgentPage(
   initiatingGrantId: string,
 ) {
   const { claimToken } = command;
-  const fail = async (kind: keyof typeof pageFailures, url?: string) => {
+  const fail = async (
+    kind: keyof typeof pageFailures | ["other", string],
+    url?: string,
+  ) => {
+    await read.end();
+    const why = read.stopped ? "stopped" : kind;
     const [errorCode, errorMessage] =
-      pageFailures[read.stopped ? "stopped" : kind];
+      typeof why === "string" ? pageFailures[why] : why;
     if (errorCode === "captcha" || errorCode === "login_required") {
       const tabId = await signInTab(command.url, url);
       const { runShortcode: run, url: page } = command;
@@ -1858,6 +1863,7 @@ async function observeAgentPage(
           }
         : undefined;
 
+    await read.end();
     if (!(await stillOwnDocument(guarded.tabId, observed?.documentId)))
       return await fail("tab_closed");
     const ok = await reportAgentCommandResult(
@@ -1909,15 +1915,12 @@ async function observeAgentPage(
     return ok;
   } catch (error) {
     if (!(await stillBound(command.url))) return false;
-    return await reportAgentFailure(
-      connection,
-      command,
-      initiatingGrantId,
+    return await fail([
       "other",
       error instanceof Error
         ? error.message.slice(0, 500)
         : `Unexpected ${BROWSER_NAME} observation error.`,
-    );
+    ]);
   } finally {
     void read.end();
     await finishAgentTab(read.tabId);
@@ -2209,24 +2212,16 @@ async function executeEvidenceClaim(
         },
       });
       if (!guarded.ok) {
-        const stopReason = ():
-          | Extract<BrowserEvidenceResult, { kind: "refused" }>["reason"]
-          | null => {
-          switch (guarded.kind) {
-            case "open_failed":
-              return null;
-            case "human":
-              return "challenge";
-            case "timeout":
-            case "tab_closed":
-              return "timeout";
-            case "denied":
-              return "permission";
-            default:
-              return "redirect";
-          }
-        };
-        const reason = stopReason();
+        const reasons = {
+          open_failed: null,
+          human: "challenge",
+          timeout: "timeout",
+          tab_closed: "timeout",
+          denied: "permission",
+          host_mismatch: "redirect",
+          root_redirect: "redirect",
+        } as const;
+        const reason = reasons[guarded.kind];
         if (reason) await refuse(reason);
         return;
       }

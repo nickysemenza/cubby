@@ -127,7 +127,7 @@ async function readableUrl(tabId: number) {
 
 const reads = new Set<PageRead>();
 const wanted = (tabId: number) =>
-  [...reads].some((read) => read.tabId === tabId && !read.stopped);
+  [...reads].some((r) => r.tabId === tabId && !r.stopped && !r.over);
 
 /** Leaves a note on the page at `url` in `tabId`, unless Cubby reads there. */
 export const leaveNote = async (tabId: number, url: string, note: Note) =>
@@ -152,6 +152,7 @@ async function remove(tabId: number) {
 export class PageRead {
   /** The member pressed Stop: nothing more may leave the browser. */
   stopped = false;
+  over = false;
   tabId?: number;
   #spoken = false;
   #timer?: ReturnType<typeof setInterval>;
@@ -184,11 +185,16 @@ export class PageRead {
     if (!wanted(tabId)) await remove(tabId);
   }
 
+  /** Takes Stop away first, so `stopped` is final. A stuck page may keep it. */
   async end() {
     clearInterval(this.#timer);
-    reads.delete(this);
+    this.over = true;
     if (this.tabId !== undefined && !wanted(this.tabId))
-      await remove(this.tabId);
+      await Promise.race([
+        remove(this.tabId),
+        new Promise((resolve) => setTimeout(resolve, 1_000)),
+      ]);
+    reads.delete(this);
   }
 }
 

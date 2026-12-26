@@ -309,10 +309,7 @@ test("a page Cubby opened shows the overlay after each navigation, and Stop tell
     // Spoken for the first page, not again for the next.
     expect((await overlay(page))!.status).toBe("");
 
-    await page.bringToFront();
-    const { x, y } = (await overlay(page))!;
-    await page.mouse.click(x, y);
-    await gone(page);
+    await pressStop(page);
     await expect.poll(() => mock.results.length, { timeout: 20_000 }).toBe(1);
     expect(mock.results[0]).toMatchObject({
       outcome: "failed",
@@ -327,6 +324,55 @@ test("a page Cubby opened shows the overlay after each navigation, and Stop tell
     await harness.cleanup();
   }
 });
+
+for (const visited of [false, true])
+  test(`Stop is gone before the Run hears of ${visited ? "a tab the member took" : "a page"}`, async () => {
+    const harness = await launch("consented");
+    const { mock, context } = harness;
+    let answer = () => {};
+    const until = new Promise<void>((resolve) => (answer = resolve));
+    try {
+      const url = `${SHOP}/orders/first`;
+      await harness.serve(
+        url,
+        `<!doctype html><title>Synthetic order</title><main aria-busy="true">
+<h1>Order #1042</h1><p>${"Two hand-thrown cups. ".repeat(20)}</p></main>
+<script>setTimeout(() => document.querySelector("main").removeAttribute("aria-busy"), 3000)</script>`,
+      );
+      const id = crypto.randomUUID();
+      mock.held.set(`commands/${id}/result`, { until });
+      mock.commands.push({
+        id,
+        runShortcode:
+          "RUN-AAAA" as (typeof mock.commands)[number]["runShortcode"],
+        kind: "read",
+        url,
+        expectedHost: "shop.example",
+        sectionHint: null,
+        claimToken: crypto.randomUUID(),
+        claimExpiresAt: new Date(Date.now() + 120_000).toISOString(),
+      });
+      await connect(harness);
+      const opened = () => context.pages().find((page) => page.url() === url);
+      await expect.poll(() => Boolean(opened())).toBe(true);
+      const page = opened()!;
+      await shown(page);
+      if (visited) await page.bringToFront();
+      await expect
+        .poll(() => mock.callsTo(`commands/${id}/result`).length, {
+          timeout: 20_000,
+        })
+        .toBe(1);
+      // A Stop pressed from here on would reach nobody.
+      expect(await overlay(page)).toBeNull();
+      answer();
+      await expect.poll(() => mock.results.length).toBe(1);
+      expect(mock.results[0]!.outcome).toBe(visited ? "failed" : "completed");
+    } finally {
+      answer();
+      await harness.cleanup();
+    }
+  });
 
 test("the overlay goes by itself once nothing in the extension keeps it", async () => {
   const harness = await launch("consented");
@@ -380,6 +426,8 @@ async function heldProduct(harness: Harness) {
 }
 
 async function pressStop(page: Page) {
+  // The pill slides in, so it may not stay where it was found.
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.bringToFront();
   await shown(page);
   const { x, y } = (await overlay(page))!;
