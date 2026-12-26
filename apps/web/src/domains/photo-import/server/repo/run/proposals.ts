@@ -1906,6 +1906,34 @@ async function recheckRegroupedPhotos(
   if (unrecorded) review.memberFields = undefined;
 }
 
+/**
+ * A skip-only group was forced to no stock change, so an item photo returning
+ * to it in a receive Run would otherwise be ready to approve with no stock.
+ */
+function flagStockAfterSkipOnly(
+  run: LoadedRun,
+  group: PhotoGroupProposalGroup,
+  previous: ProposalRow | undefined,
+): void {
+  const review = group.review!;
+  if (
+    run.input?.defaults?.stockIntent !== "receive" ||
+    previous?.state !== "proposed" ||
+    previous.images.length ||
+    !previous.skip.length ||
+    !group.images.some((entry) => entry.purpose === "item") ||
+    review.stockIntent !== "evidence" ||
+    group.inventory
+  )
+    return;
+  review.unresolvedReason = [
+    ...new Set([
+      ...(review.unresolvedReason?.split("\n") ?? []),
+      "This group has an item photo again but no stock; set its stock, or confirm no stock change",
+    ]),
+  ].join("\n");
+}
+
 /** A reviewer's whole save applies only to the groups exactly as they saw them. */
 function assertSaveRevisions(
   existingByKey: ReadonlyMap<string, ProposalRow>,
@@ -2233,6 +2261,7 @@ export async function proposePhotoGroups(
         vetoedProductIds,
         origin,
       });
+      flagStockAfterSkipOnly(run, group, existingByKey.get(group.groupKey));
       if (origin === "member") {
         await releaseProvenMatch(
           txDb,

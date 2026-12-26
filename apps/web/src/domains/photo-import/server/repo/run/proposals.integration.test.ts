@@ -757,6 +757,50 @@ describe("photo group proposals", () => {
     await expectApprovalSkipsOnly(seeded);
   });
 
+  // The forced no-stock choice made a restored item Ready with nothing received.
+  it.each(["receive", "evidence"] as const)(
+    "asks about stock when a skip-only group regains its item in a %s run",
+    async (stockIntent) => {
+      const { run, codes, group } = await seedReceiveWithSkip();
+      await setPhotoRunDefaults(ctx.db, run.shortcode, {
+        stockIntent,
+        locationId: group.inventory.locationId,
+      });
+      const leftover = {
+        ...group,
+        images: [],
+        inventory: undefined,
+        review: { ...group.review!, stockIntent: "evidence" as const },
+      };
+      await proposePhotoGroups(ctx.db, buildCrudServices, {
+        runId: run.shortcode,
+        groups: [leftover, createGroup("split", [codes[0]!])],
+      });
+      const saved = await proposePhotoGroups(ctx.db, buildCrudServices, {
+        runId: run.shortcode,
+        groups: [{ ...leftover, images: group.images }],
+        removeGroupKeys: ["split"],
+      });
+      const restored = saved.proposals.find(
+        (item) => item.groupKey === "leftover",
+      )!;
+      expect(restored.blockedReason?.includes("confirm no stock change")).toBe(
+        stockIntent === "receive" ? true : undefined,
+      );
+      // Resolving is a no-op where nothing was asked.
+      const resolved = await resolvePhotoGroupConcern(
+        ctx.db,
+        { runId: run.shortcode, groupKey: "leftover" },
+        ctx.actor,
+      );
+      expect(resolved.proposals[0]).toMatchObject({
+        blockedReason: null,
+        inventory: null,
+        review: { stockIntent: "evidence" },
+      });
+    },
+  );
+
   it("writes no stock for a skip-only group already stored with it", async () => {
     const seeded = await seedReceiveWithSkip();
     const { run, group } = seeded;
