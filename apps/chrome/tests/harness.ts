@@ -8,6 +8,7 @@ import {
   expect,
   type BrowserContext,
   type Page,
+  type Request,
   type Worker,
 } from "@playwright/test";
 
@@ -217,7 +218,10 @@ export async function launch(
     extensionId,
     mock,
     serve: async (url, body, contentType = "text/html") => {
-      await context.route(url, (route) => route.fulfill({ contentType, body }));
+      await context.route(url, async (route) => {
+        await tabKnown(route.request());
+        await route.fulfill({ contentType, body });
+      });
     },
     cleanup: async () => {
       await context.close();
@@ -227,6 +231,22 @@ export async function launch(
       expect(mock.violations, "Browser Companion wire contract").toEqual([]);
     },
   };
+}
+
+/**
+ * Waits until Playwright knows the tab that asks for a document. Before that it
+ * may let the page's own pictures past every route, to a host that isn't there.
+ */
+async function tabKnown(request: Request) {
+  if (!request.isNavigationRequest()) return;
+  for (let waited = 0; waited < 5_000; waited += 10) {
+    try {
+      request.frame();
+      return;
+    } catch {
+      await quiet(10);
+    }
+  }
 }
 
 export async function openOptions(harness: Harness): Promise<Page> {
