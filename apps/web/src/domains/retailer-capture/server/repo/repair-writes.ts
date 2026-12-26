@@ -1,5 +1,6 @@
 import {
   browserRepairUndoRecord,
+  repairWritesLabel,
   type RunRepairWrite,
 } from "@cubby/schemas/browser-repair";
 import type { ActorContext } from "@cubby/schemas/context";
@@ -226,6 +227,19 @@ export async function readRunRepairWrites(
     findRepairWrite(db, eq(decisionCurrentState.subjectKey, runId)),
   ]);
   return [...itemizations, ...writes.map(shownWrite)];
+}
+
+/** What Capture says of a Run without a report: what it saved, or its task. */
+export async function repairSummary(
+  db: Database,
+  {
+    id,
+    status,
+    notes,
+  }: Pick<typeof run.$inferSelect, "id" | "status" | "notes">,
+): Promise<string | null> {
+  if (status !== "completed") return notes;
+  return repairWritesLabel(await readRunRepairWrites(db, id)) ?? notes;
 }
 
 /** What a member can still take back on a purchase, newest first. Nothing for

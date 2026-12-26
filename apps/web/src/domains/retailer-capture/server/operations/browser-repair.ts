@@ -8,7 +8,6 @@ import type {
 } from "@cubby/schemas/browser-companion";
 import {
   browserInterventionKind,
-  repairWritesLabel,
   savedOrderProgress,
   BROWSER_COMMAND_TTL_MS,
   browserInterventionDecisionInput,
@@ -218,7 +217,7 @@ import {
   observedReceiptSources,
   receiptStart,
 } from "../repo/repair-receipt";
-import { readRunRepairWrites, repairLeftWork } from "../repo/repair-writes";
+import { repairLeftWork, repairSummary } from "../repo/repair-writes";
 import {
   unassignedOrders,
   unassignedBookings,
@@ -4156,12 +4155,7 @@ export async function readBrowserRunStatusForGrant(
     stage,
     summary: stoppedEarly(row)
       ? "Pi stopped before it finished. What it saved is kept."
-      : (latestProposal?.proposal.summary ??
-        (row.status === "completed"
-          ? repairWritesLabel(await readRunRepairWrites(db, row.id))
-          : null) ??
-        row.notes ??
-        null),
+      : (latestProposal?.proposal.summary ?? (await repairSummary(db, row))),
     steps: commands,
     pendingIntervention: pendingIntervention
       ? {
