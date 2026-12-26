@@ -457,6 +457,8 @@ export type PageFacts = {
   /** The page prints the claimed day without its year, or a mail none. */
   yearInferred: boolean;
   lines: string[];
+  /** What the order cost beyond its items, for which a mail prints no row. */
+  rest: BrowserExtractedOrder["charges"][number] | null;
 };
 
 const printedLines = (page: BrowserCommandObservation) =>
@@ -631,6 +633,8 @@ export function isLabelled({ lines }: PageFacts, id: string) {
 export const printsAmount = (page: BrowserCommandObservation, amount: number) =>
   printedAmounts(printedLines(page).join(" ")).has(toCents(amount));
 
+/** "$0.40/oz" beside one item's own price. It says nothing of its count. */
+const PER_MEASURE = new RegExp(`(?:${MONEY.source})(?= ?/ ?\\p{L})`, "gu");
 const SUBTOTAL = /\bsub ?total\b/u;
 const SAVED = /\b(?:sav(?:ed?|ings?)|discounts?|promo\w*|coupons?)\b/u;
 const TAKEN_OFF = new RegExp(`-\\s?(?:${MONEY.source})`, "gu");
@@ -647,7 +651,21 @@ export function withoutIncluded(
   lines: readonly string[],
   claimed = given.subtotal,
 ) {
-  const order = { ...given, subtotal: given.subtotal ?? claimed };
+  const perMeasure = printedAmounts(
+    (lines.join("\n").match(PER_MEASURE) ?? []).join("\n"),
+  );
+  const order = {
+    ...given,
+    subtotal: given.subtotal ?? claimed,
+    lines: given.lines.map((line) =>
+      line.quantity === 1 &&
+      !line.unit &&
+      line.amount !== null &&
+      perMeasure.has(toCents(line.unitPrice ?? Number.NaN))
+        ? { ...line, unitPrice: null }
+        : line,
+    ),
+  };
   const included = includedDiscount(order);
   const [subtotal, ...others] = new Set(totalsIn(lines, SUBTOTAL));
   if (!included || others.length || subtotal !== toCents(order.subtotal!))
@@ -684,6 +702,31 @@ export function withoutIncluded(
   if (lines.slice(from).some(isStray)) return { ...order, included: null };
   const charges = order.charges.filter((charge) => charge !== included);
   return { ...order, charges, included };
+}
+
+const CHARGE_ROW =
+  /\b(?:sub ?total|tax(?:es)?|shipping|delivery|fees?|tips?|discounts?|coupons?|promo\w*|sav(?:ed?|ings?))\b/u;
+/** A larger share of the items could be an item that the mail leaves out. */
+const MOST_NOT_ITEMIZED = 0.12;
+
+/** The one charge that takes a mail's items to its proven total, when the mail
+ * prints no row for any. Its label says that nothing itemizes it. */
+function notItemized(claim: ItemizedOrderClaim, lines: readonly string[]) {
+  const order = withoutIncluded(claimAsExtraction(claim), lines);
+  const items = sumOf(order.lines);
+  const cents = toCents(claim.total) - items;
+  const rest = {
+    kind: "other_adjustment" as const,
+    label: "Tax, shipping or fees (not itemized)",
+    amount: cents / 100,
+  };
+  return cents > 0 &&
+    cents <= items * MOST_NOT_ITEMIZED &&
+    !order.charges.length &&
+    !totalsIn(lines, CHARGE_ROW).length &&
+    !conservationRefusal({ ...order, charges: [rest] })
+    ? rest
+    : null;
 }
 
 const sumOf = (rows: readonly { amount: number | null }[]) =>
@@ -781,6 +824,8 @@ export function checkStoredPage(
   pages: readonly BrowserCommandObservation[] = [],
   /** The day a mail was received, which dates an order that prints no day. */
   receivedOn: string | null = null,
+  /** Whether a linked mail's one final charge has the claimed total. */
+  totalProven = false,
 ): PageFacts {
   if (
     page.challenge.detected ||
@@ -816,8 +861,10 @@ export function checkStoredPage(
 
   if (!prints(text, words(order.orderId).replace(/^#\s*/u, "")))
     missing("orderId", "this order number");
-  checkOwnSums(order, lines);
+  const rest = totalProven ? notItemized(order, lines) : null;
+  if (!rest) checkOwnSums(order, lines);
   const amounts = printedAmounts(text);
+  if (rest) amounts.add(toCents(order.total));
   const amount = (field: ItemizationField, ...values: (number | null)[]) => {
     for (const value of values)
       if (value && !amounts.has(Math.abs(toCents(value))))
@@ -894,6 +941,7 @@ export function checkStoredPage(
   const unnamed = [...lines.join("\n").matchAll(UNNAMED_CARD)];
   return {
     lines,
+    rest,
     cardEndings: [
       ...new Set([...cardEndingsIn(text), ...unnamed.map((own) => own[1]!)]),
     ],

@@ -1237,6 +1237,96 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       },
     );
 
+    describe("that prints its items but not what they cost with tax", () => {
+      const text = pageText()
+        .replace("Grand total $20.00\n", "")
+        .replace("4242 $20.00", "4242")
+        .replace("Oak tray", "Oak tray\n$0.40/EA");
+      const [mug, tray] = claim.lines;
+      const [card] = claim.payments;
+      const seen = {
+        lines: [mug!, { ...tray!, unitPrice: 0.4 }],
+        payments: [{ ...card!, amount: null }],
+      };
+      const attempt = async (
+        paid: number,
+        shape: MailShape = {},
+        reading: Parameters<typeof readingOf>[0] = {},
+        status: BankStatus = "posted",
+      ) => {
+        const home = await household();
+        const target = await bankPurchase(home, {
+          orderId: ORDER,
+          amount: paid,
+          status,
+        });
+        const mail = await receive(home, target, { text, ...shape });
+        const { itemize } = await repairRun(home, target, {
+          reading: {
+            ...claimAsExtraction({ ...claim, ...seen }),
+            total: null,
+            payments: seen.payments,
+            warnings: ["No total is printed."],
+            confidence: "medium",
+            ...reading,
+          },
+        });
+        const order = { ...claim, ...seen, total: paid };
+        return { target, itemize: () => itemize({ ...mail.cite, order }) };
+      };
+
+      it.each([21.72, 22.4])(
+        "books the rest of a charge of %d as one line, and undoes it exactly",
+        async (paid) => {
+          const { target, itemize } = await attempt(paid);
+          const before = await stateOf(target.id);
+          const { receiptRef } = applied(await itemize());
+          expect(await lines(target.id)).toMatchObject([
+            ...ITEMS,
+            {
+              name: "Tax, shipping or fees (not itemized)",
+              cost: moneyToMinor(paid) - 2000n,
+            },
+          ]);
+          expect(
+            await q().$count(expense, eq(expense.lineKind, "other_adjustment")),
+          ).toBe(1);
+          await undo(target.id, receiptRef);
+          expect(await stateOf(target.id)).toEqual(before);
+        },
+      );
+
+      it.each<[string, string, Parameters<typeof attempt>]>([
+        ["does_not_add_up", "is over 12% more than the items", [22.41]],
+        // As when a gift card nobody recorded paid the rest.
+        ["does_not_add_up", "is less than the items", [15]],
+        ["does_not_add_up", "is pending", [21.72, {}, {}, "pending"]],
+        ["does_not_add_up", "no link ties to the mail", [21.72, GIVEN_UP]],
+        [
+          "does_not_add_up",
+          "comes with a printed tax",
+          [21.72, { text: `${text}\nTaxes | $1.60` }],
+        ],
+        [
+          "does_not_add_up",
+          "is not the total the mail prints",
+          [21.72, { text: `${text}\nOrder total $25.00` }],
+        ],
+        [
+          "readings_disagree",
+          "has a fee that only the second reader sees",
+          [
+            21.72,
+            {},
+            { charges: [{ kind: "fee", label: "Bag", amount: 1.72 }] },
+          ],
+        ],
+      ])("answers %s when the charge %s", async (reason, _what, given) => {
+        const { itemize } = await attempt(...given);
+        expect(await refusal(itemize)).toBe(reason);
+      });
+    });
+
     it("takes the final receipt of an order paid by a deposit and the balance", async () => {
       const home = await household();
       const target = await bankPurchase(home, { orderId: ORDER });

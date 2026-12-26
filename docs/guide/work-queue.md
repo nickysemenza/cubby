@@ -392,6 +392,13 @@ discount in the receipt. The page must print the subtotal, and one discount alon
 must explain the difference. It is refused where the page prints that same amount
 on a row that neither the order nor the discount explains.
 
+A mail can print its items and leave out what tax or shipping added. When it is
+linked to this Purchase alone, the one final charge is then the total. Cubby books
+the difference itself, as one line "Tax, shipping or fees (not itemized)". It has
+to be at most 12% of the items, as more could be an item the mail leaves out. It
+is refused when the mail prints a subtotal, tax, shipping, fee or discount, or
+another total.
+
 A Run makes one claim about a purchase. When the claim's own amounts disagree,
 or its page does not print one of its amounts, titles, charges or its day, the
 Run may send one corrected claim for the same page or mail. Cubby counts the
