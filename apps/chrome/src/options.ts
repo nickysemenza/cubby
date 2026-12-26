@@ -48,6 +48,7 @@ import {
 } from "./settings.ts";
 import {
   ensureDefaultConnection,
+  isActiveGrant,
   readSession,
   readState,
   type ActivityRecord,
@@ -542,9 +543,7 @@ async function render() {
   if (version !== revision) return;
   const { connection } = state;
   const config = state.config?.config ?? null;
-  const usable = Boolean(
-    connection && !connection.refusedAt && !connection.signedOut && config,
-  );
+  const usable = isActiveGrant(state, null) && Boolean(config);
   const ready = usable && !state.paused && !configSyncFailed;
   grantId = usable ? (config?.grant.id ?? null) : null;
   const nextConnKey = usable ? connectionKeyOf(connection, grantId) : null;

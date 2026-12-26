@@ -48,7 +48,7 @@ const SIMILAR_NAME_REASON =
 const SAME_DOMAIN_REASON =
   "Same website domain as the order Email's sender, shared by several Vendors.";
 
-export const exactName = (
+const exactName = (
   row: { name: string; aliases: readonly string[] },
   name: string,
 ) =>

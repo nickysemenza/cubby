@@ -7,7 +7,13 @@ import { and, eq, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { readSenderAttributions } from "~/domains/purchase-money/server/repo/sender-attribution-read";
-import { broadcastSender, senderAddress } from "~/lib/vendor/domains";
+import {
+  broadcastSender,
+  distinctSenderDomain,
+  senderAddress,
+  senderDomain,
+  SHARED_PLATFORM_DOMAINS,
+} from "~/lib/vendor/domains";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { unwrapDb } from "~/server/db/helpers/core";
@@ -42,7 +48,15 @@ export async function lockSenderAttributionAddress(
   return true;
 }
 
-/** Accepted receipt evidence can add an address; a member's exclusion is never automatically reversed. */
+/** On a domain that serves many senders, only a platform's tagged address
+ * (`store+<id>@`) names one seller; a member adds any other. */
+const namesOneSeller = (address: string): boolean =>
+  distinctSenderDomain(address) !== null ||
+  (/\+[^@]+@/u.test(address) &&
+    SHARED_PLATFORM_DOMAINS.has(senderDomain(address) ?? ""));
+
+/** Accepted receipt evidence can add an address that names one seller. A member's
+ * exclusion is never automatically reversed. */
 export async function learnAcceptedSender(
   db: Db,
   sender: string | null,
@@ -50,7 +64,7 @@ export async function learnAcceptedSender(
   actor: ActorContext,
 ): Promise<boolean> {
   const address = senderAddress(sender);
-  if (!address || broadcastSender(address)) return false;
+  if (!address || !namesOneSeller(address)) return false;
   const [proof] = await readSenderAttributions(db, [address]);
   return proof ? learnFromProof(db, proof, vendorId, actor) : false;
 }
@@ -62,7 +76,6 @@ async function learnFromProof(
   actor: ActorContext,
 ): Promise<boolean> {
   const address = proof.sender;
-  if (broadcastSender(address)) return false;
   if (
     !proof ||
     proof.state !== "unmapped" ||
@@ -203,7 +216,9 @@ export async function learnAcceptedSenders(
   const proofs = knownAttributions ?? (await readSenderAttributions(db));
   const candidates = proofs.flatMap((proof) => {
     const code = proof.evidence[0]?.vendorId;
-    return proof.state === "unmapped" && code ? [{ proof, code }] : [];
+    return proof.state === "unmapped" && code && namesOneSeller(proof.sender)
+      ? [{ proof, code }]
+      : [];
   });
   if (!candidates.length) return [];
 

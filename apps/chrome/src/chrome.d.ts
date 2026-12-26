@@ -184,6 +184,7 @@ declare namespace chrome {
       target: { tabId: number; allFrames?: false; documentIds?: string[] };
       func: (...args: Args) => T;
       args?: Args;
+      injectImmediately?: boolean;
       world?: "ISOLATED";
     }): Promise<InjectionResult<Awaited<T>>[]>;
   }

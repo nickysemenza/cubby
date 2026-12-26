@@ -951,6 +951,18 @@ printed item prices. Toast's "Order Received" mail prints a total but no item
 price, so the receipt it links is better evidence. A same-total order that Cubby
 has not imported yet cannot be seen.
 
+25 December 2026 · Baseline `9d60754d7b`. The approved platforms are gone. A
+receipt mail from any sender now counts when it is linked to this Purchase alone
+and its total is the Purchase's one final charge. The first Runs that Cubby
+started for linked receipts were often refused for the sender alone: an address
+that several stores share, or an old mail without the provider's result. A false
+mail could then at worst give wrong names or a wrong order number at the right
+total, which the undo takes back. Both readers of a mail are also told to use the
+number of a trip or receipt when it prints no order number. The models, tools and
+limits are the same. Postgres tests cover each condition and the undo.
+
+**Proof gap.** No live Run has used this rule or the new wording yet.
+
 ### An item's option printed on its name's line · J1, G1
 
 23 December 2026 · Baseline `7752253f4d`. Some receipt mails print an item's name

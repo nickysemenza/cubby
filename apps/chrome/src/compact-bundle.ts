@@ -272,6 +272,11 @@ export function compactPageBundle(
     }
     return forms;
   };
+  /** A query pair's name and value in every decoded form; null as above. */
+  const decodePair = (pair: string) => {
+    const [, name = pair, value = ""] = /^([^=]*)=(.*)$/su.exec(pair) ?? [];
+    return [name, value].map((part) => decodeStrict(part.replace(/\+/gu, " ")));
+  };
   const secretValue = (value: string) =>
     /[A-Za-z0-9_\-+/=.~%]{24,}/u.test(value) || value.length > 40;
   const safeUrl = (raw: string | null | undefined, keepQuery = false) => {
@@ -310,33 +315,11 @@ export function compactPageBundle(
         )
           ALLOWLIST.add("purchaseOrderId");
         const kept = new URLSearchParams();
-        const rawQuery = url.search.startsWith("?") ? url.search.slice(1) : "";
-        if (rawQuery) {
-          for (const pair of rawQuery.split("&")) {
-            if (!pair) continue;
-            const eq = pair.indexOf("=");
-            const rawName = (eq === -1 ? pair : pair.slice(0, eq)).replace(
-              /\+/gu,
-              " ",
-            );
-            const rawVal = (eq === -1 ? "" : pair.slice(eq + 1)).replace(
-              /\+/gu,
-              " ",
-            );
-            const nameForms = decodeStrict(rawName);
-            const valForms = decodeStrict(rawVal);
-            if (!nameForms || !valForms) continue;
-            const decodedName = nameForms.at(-1)!;
-            if (!ALLOWLIST.has(decodedName)) continue;
-            const decodedVal = valForms.at(-1)!;
-            if (
-              decodedName === "page" &&
-              !/^[1-9][0-9]{0,5}$/u.test(decodedVal)
-            )
-              continue;
-            if (secretValue(decodedVal)) continue;
-            kept.append(decodedName, decodedVal);
-          }
+        for (const pair of url.search.slice(1).split("&")) {
+          const [name, value] = decodePair(pair).map((forms) => forms?.at(-1));
+          if (!name || value === undefined || !ALLOWLIST.has(name)) continue;
+          if (name === "page" && !/^[1-9][0-9]{0,5}$/u.test(value)) continue;
+          if (!secretValue(value)) kept.append(name, value);
         }
         url.search = kept.toString();
       }
@@ -2977,49 +2960,25 @@ export function compactPageBundle(
    * fail), names an action, a sign-in, a secret or an email address.
    */
   const readOnlyLink = (url: URL) => {
-    const pathForms = decodeStrict(url.pathname);
-    if (
-      !pathForms ||
-      pathForms.some(
-        (form) => UNSAFE_LINK_WORD.test(form) || form.includes("@"),
-      )
-    )
-      return false;
-    const rawQuery = url.search.startsWith("?") ? url.search.slice(1) : "";
-    if (!rawQuery) return true;
-    const rawSearchForms = decodeStrict(url.search);
-    if (
-      !rawSearchForms ||
-      rawSearchForms.some(
-        (form) => UNSAFE_LINK_WORD.test(form) || form.includes("@"),
-      )
-    )
-      return false;
-    for (const pair of rawQuery.split("&")) {
-      const eq = pair.indexOf("=");
-      const rawKey = (eq === -1 ? pair : pair.slice(0, eq)).replace(
-        /\+/gu,
-        " ",
+    const unsafe = (forms: string[] | null | undefined, secret?: RegExp) =>
+      !forms ||
+      forms.some(
+        (form) =>
+          secret?.test(form) ||
+          UNSAFE_LINK_WORD.test(form) ||
+          form.includes("@"),
       );
-      const rawVal = (eq === -1 ? "" : pair.slice(eq + 1)).replace(/\+/gu, " ");
-      const keyForms = decodeStrict(rawKey);
-      const valForms = decodeStrict(rawVal);
-      if (
-        !keyForms ||
-        !valForms ||
-        keyForms.some(
-          (form) =>
-            SECRET_QUERY_KEY.test(form) ||
-            UNSAFE_LINK_WORD.test(form) ||
-            form.includes("@"),
-        ) ||
-        valForms.some(
-          (form) => UNSAFE_LINK_WORD.test(form) || form.includes("@"),
+    return (
+      !unsafe(decodeStrict(url.pathname)) &&
+      !unsafe(decodeStrict(url.search)) &&
+      url.search
+        .slice(1)
+        .split("&")
+        .map(decodePair)
+        .every(
+          ([key, value]) => !unsafe(key, SECRET_QUERY_KEY) && !unsafe(value),
         )
-      )
-        return false;
-    }
-    return true;
+    );
   };
 
   const LIST_PATH =

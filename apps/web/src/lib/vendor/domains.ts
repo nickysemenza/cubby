@@ -1,7 +1,4 @@
-import {
-  ORDERING_PLATFORM_DOMAINS,
-  SHARED_COMMERCE_PLATFORM_DOMAINS,
-} from "@cubby/schemas/values/browser-domains";
+import { SHARED_COMMERCE_PLATFORM_DOMAINS } from "@cubby/schemas/values/browser-domains";
 import {
   GENERIC_SENDER_ADDRESSES,
   SENDER_ADDRESS_PATTERN,
@@ -13,10 +10,6 @@ const SENDER_ADDRESS = new RegExp(SENDER_ADDRESS_PATTERN, "u");
 /** The address a From header names; SQL reads it with `senderAddressSql`. */
 export const senderAddress = (sender: string | null): string | null =>
   SENDER_ADDRESS.exec(sender ?? "")?.[1]?.toLowerCase() ?? null;
-
-/** Whether this is at an ordering platform's own domain, and no subdomain. */
-export const isOrderingPlatform = (address: string): boolean =>
-  ORDERING_PLATFORM_DOMAINS.some((domain) => address.endsWith(`@${domain}`));
 
 /** Delivery and commerce platforms whose addresses can represent unrelated sellers. */
 export const SHARED_PLATFORM_DOMAINS: ReadonlySet<string> = new Set([
@@ -77,8 +70,7 @@ export const distinctSenderDomain = (address: string): string | null =>
 
 /** These provider-wide endpoints cannot become exclusive seller identities. */
 export const broadcastSender = (address: string): boolean =>
-  GENERIC_SENDER_ADDRESSES.has(address.trim().toLowerCase()) ||
-  isOrderingPlatform(address.trim().toLowerCase());
+  GENERIC_SENDER_ADDRESSES.has(address.trim().toLowerCase());
 
 export const vendorWebsiteDomain = (website: string | null): string | null => {
   if (!website) return null;

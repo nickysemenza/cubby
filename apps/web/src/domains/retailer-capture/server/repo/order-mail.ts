@@ -30,7 +30,6 @@ import {
 
 import { emailPurchaseAssociationsSql } from "~/domains/email/server/repo/email-sql";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
-import { isOldObserved } from "~/domains/financial-transaction/server/policy/settlement-window";
 import {
   currentOrderKeys,
   hydrateRetainedMailRows,
@@ -38,7 +37,6 @@ import {
   retainedMailJoin,
 } from "~/domains/mail/server/repo/retained-mail";
 import { readCompleteMail } from "~/domains/purchase-import/server/repo/gmail/read-content";
-import { exactName } from "~/domains/purchase-import/server/repo/import-vendor";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { findPurchasesForEmailViaShipment } from "~/domains/purchase-money/server/repo/fulfillment-graph";
 import { purchaseOwnerMatchesPartySql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
@@ -48,7 +46,6 @@ import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibli
 import { householdDateTime, shiftPlainDate } from "~/lib/household-date";
 import {
   distinctSenderDomain,
-  isOrderingPlatform,
   senderAddress,
   vendorWebsiteDomain,
 } from "~/lib/vendor/domains";
@@ -69,7 +66,7 @@ import { createLogger } from "~/server/observability/log";
 
 import type { RepairScope } from "../operations/repair-target";
 import { senderDoubt } from "../policy/mail-authentication";
-import { printsAmount, printsName, refuse } from "../policy/printed-order";
+import { printsAmount, refuse } from "../policy/printed-order";
 import { isUnattended } from "../policy/unattended-repair";
 import type { CaptureMember } from "./grants";
 import { memberOwnsPurchase } from "./purchase-scope";
@@ -140,7 +137,8 @@ async function storeSenderTest(tx: Database, vendorIds: VendorId[]) {
 /**
  * The mails linked to a purchase, and the store's free mails near its date
  * that could be its receipt: those with its order number or, when it has none,
- * those without another purchase's.
+ * those without another purchase's. A cited linked mail comes with those of its
+ * address whoever sent them, as the purchase's charge may stand for it.
  */
 async function storeMails(
   tx: Database,
@@ -154,19 +152,28 @@ async function storeMails(
       "id" | "date" | "vendorId" | "orderId"
     >;
   },
+  cited?: ItemizePurchaseRequest["emailShortcode"],
 ) {
   const { member, run } = loaded;
   const day = (days: number) =>
     householdDateTime(shiftPlainDate(target.date!, days));
   const [siblingIds, linkedRows] = await Promise.all([
     loadSiblingVendorIds(tx, target.vendorId),
-    repositoryQueries(tx).execute<{ emailId: string }>(
-      sql`SELECT DISTINCT source."emailId" FROM (${repairReceiptSourcesSql(sql`SELECT ${target.id}::uuid AS id`, member, "navigate")}) source`,
+    repositoryQueries(tx).execute<{
+      emailId: string;
+      shortcode: string;
+      sender: string | null;
+    }>(
+      sql`SELECT DISTINCT e.id AS "emailId", e.shortcode, e.sender FROM (${repairReceiptSourcesSql(sql`SELECT ${target.id}::uuid AS id`, member, "navigate")}) source JOIN "Email" e ON e.id = source."emailId"`,
     ),
   ]);
   const vendorIds = [target.vendorId, ...siblingIds];
   const linkedEmailIds = linkedRows.rows.map(({ emailId }) => emailId);
   const linkedIdSet = new Set(linkedEmailIds);
+  const citedSender = senderAddress(
+    linkedRows.rows.find(({ shortcode }) => shortcode === cited)?.sender ??
+      null,
+  );
   const own = and(
     eq(email.ledgerPartyId, member.ledgerPartyId),
     notDeleted(email),
@@ -204,7 +211,11 @@ async function storeMails(
             nearby.where(and(own, near, related)),
             storeSenderTest(tx, vendorIds),
           ]).then(([mails, couldBeStores]) =>
-            mails.filter(({ sender }) => couldBeStores(sender)),
+            mails.filter(
+              ({ sender }) =>
+                couldBeStores(sender) ||
+                (citedSender && senderAddress(sender) === citedSender),
+            ),
           );
     unboundCandidateIds = candidates
       .map(({ id }) => id)
@@ -273,20 +284,18 @@ async function storeMails(
     tx,
     rows.map(({ sender }) => sender),
   );
-  const sent: typeof rows = [];
+  const sent: ((typeof rows)[number] & { isStores: boolean })[] = [];
   for (const row of rows) {
     const address = senderAddress(row.sender) ?? "";
     const proven = senders.get(address);
-    // `checkPlatformReceipt` judges which restaurant a platform's mail is of.
-    const isStores = isOrderingPlatform(address)
-      ? target.orderId !== null
-      : proven && vendorIds.includes(proven.id);
-    if (!isStores) continue;
+    const isStores = !!proven && vendorIds.includes(proven.id);
+    if (!isStores && (!address || address !== citedSender)) continue;
     // A parcel can make it another purchase's, as `reconcileEmail` links them.
     const shipped = row.linked
       ? []
       : await findPurchasesForEmailViaShipment(tx, row.emailId, true);
-    if (shipped.every((id) => id === target.id)) sent.push(row);
+    if (shipped.every((id) => id === target.id))
+      sent.push({ ...row, isStores });
   }
   return {
     vendorIds,
@@ -383,68 +392,28 @@ async function nearerPurchase(
   return rows.length > 0;
 }
 
-/**
- * An ordering platform's mail counts only as the member approved it: in the
- * name of the purchase's restaurant, for a purchase that has its order number,
- * and with one final bank charge of the whole total. No other charge, purchase
- * or order within 14 days, or without a day, may have that total.
- */
-async function checkPlatformReceipt(
+/** What the bank and the links say of a cited mail. */
+async function mailTies(
   tx: Database,
   { loaded, target }: Scope,
-  { emailId, sender }: StoreMail,
-  page: BrowserCommandObservation,
+  { emailId, linked }: StoreMail,
   total: number,
-  store: Parameters<typeof exactName>[0],
 ) {
-  const name = sender!.replace(/<[^<]*$/u, "").replace(/^\s*"|"\s*$/gu, "");
-  if (!exactName(store, name) || !printsName(page, name))
-    refuse(
-      "wrong_store",
-      "This ordering platform's mail is not in the name of the purchase's restaurant.",
-    );
-  const { ledgerPartyId } = loaded.member;
-  const cents = sql`${String(moneyToMinor(total))}::numeric`;
-  const [from, to] = [-14, 14].map((days) =>
-    shiftPlainDate(target.date ?? page.observedAt.slice(0, 10), days),
-  );
-  const near = (day: ReturnType<typeof sql>) =>
-    sql`coalesce(${day} BETWEEN ${from} AND ${to}, true)`;
-  const paidOn = sql`coalesce(t."transactionDate", t."postedDate")::text`;
+  const charge = await soleCharge(tx, target.id, loaded.member.ledgerPartyId);
   const { rows } = await repositoryQueries(tx).execute<
-    Record<"paidOn" | "status", string | null>
+    Record<string, unknown>
   >(sql`
-    SELECT ${paidOn} AS "paidOn", CASE WHEN a.id IS NOT NULL THEN t.status END AS status
-    FROM "FinancialTransaction" t
-    LEFT JOIN "FinancialTransactionAllocation" a ON a."transactionId" = t.id AND a."purchaseId" = ${target.id} AND ${notDeleted("a")}
-    WHERE ${notDeleted("t")} AND t.status <> ${"void"} AND t."amountMinor" = ${cents} AND ${near(paidOn)}
-    UNION ALL
-    SELECT NULL, NULL FROM "Purchase" p
-    LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
-    WHERE ${notDeleted("p")} AND p.id <> ${target.id} AND ${near(sql`p.date::text`)}
-      AND ${purchaseOwnerMatchesPartySql({
-        purchaserOverrideId: sql`p."purchaserOverrideId"`,
-        accountPartyId: sql`account."ledgerPartyId"`,
-        partyId: sql`${ledgerPartyId}::uuid`,
-      })}
-      AND (p."statedTotalMinor" = ${cents} OR ${cents} = (
-        SELECT sum(e."costMinor") FROM "Expense" e WHERE e."purchaseId" = p.id AND ${notDeleted("e")}))
-    UNION ALL
-    SELECT NULL, NULL FROM "SourceOrderObservation" o, LATERAL (SELECT o.extraction->'candidate' AS read) c
-    WHERE o."ledgerPartyId" = ${ledgerPartyId} AND o."purchaseId" IS NULL AND o."emailId" IS DISTINCT FROM ${emailId}
-      AND (read->>'printedGrandTotal')::numeric * 100 = ${cents} AND ${near(sql`left(read->>'orderedAt', 10)`)}
-      AND ${normalizedOrderIdSql(sql`read->>'orderId'`)} IS DISTINCT FROM ${normalizeOrderKey(target.orderId!)}`);
-  if (rows.length > 1)
-    refuse(
-      "several_matches",
-      "Another charge, purchase or order within two weeks has the same total, so an ordering platform's mail cannot tell them apart.",
-    );
-  const { status, paidOn: day = null } = rows[0] ?? {};
-  if (status !== "posted" && !isOldObserved(status ?? "", day))
-    refuse(
-      "needs_member",
-      "An ordering platform's mail needs one posted charge of the whole total on this purchase.",
-    );
+    SELECT 1 FROM "Email", LATERAL (${emailPurchaseAssociationsSql(false, "ignore")}) held
+    WHERE "Email".id = ${emailId} AND held."purchaseId" <> ${target.id} LIMIT 1`);
+  const paidWhole = charge?.amountMinor === moneyToMinor(total);
+  const isShared = rows.length > 0;
+  return {
+    paidWhole,
+    isShared,
+    /** Linked to this purchase alone, whose one final charge is its total. The
+     * money is then the bank's, whoever wrote the mail. */
+    vouched: linked && paidWhole && !isShared,
+  };
 }
 
 /** What else a mail needs when no member asked for the Run, or when nothing but
@@ -452,15 +421,13 @@ async function checkPlatformReceipt(
 async function checkUnasked(
   tx: Database,
   { loaded, target }: Scope,
-  { emailId }: StoreMail,
-  total: number,
+  { paidWhole, isShared }: Awaited<ReturnType<typeof mailTies>>,
 ) {
   const { ledgerPartyId } = loaded.member;
   const unasked = isUnattended(loaded.run);
   if (
     unasked
-      ? (await soleCharge(tx, target.id, ledgerPartyId))?.amountMinor !==
-        moneyToMinor(total)
+      ? !paidWhole
       : !(target.purchaserOverrideId ?? target.vendorAccountId) &&
         (await onAnothersCard(
           tx,
@@ -473,12 +440,7 @@ async function checkUnasked(
       "Another member alone uses the card that paid, or no single final charge paid this whole order.",
       "payments",
     );
-  const others = sql`SELECT held."purchaseId" FROM "Email", LATERAL (${emailPurchaseAssociationsSql(false, "ignore")}) held
-    WHERE "Email".id = ${emailId} AND held."purchaseId" <> ${target.id}`;
-  const { rows } = await repositoryQueries(tx).execute<{ purchaseId: string }>(
-    others,
-  );
-  if (unasked && rows.length)
+  if (unasked && isShared)
     refuse(
       "several_matches",
       "This mail is linked to another purchase too, so a member must choose.",
@@ -491,15 +453,14 @@ export async function loadOrderMails(
   cited: ItemizePurchaseRequest["emailShortcode"],
 ): Promise<LoadedMail[]> {
   const mails = await enter(async (tx, scope) =>
-    comparedMails((await storeMails(tx, scope)).mails, scope, cited),
+    comparedMails((await storeMails(tx, scope, cited)).mails, scope, cited),
   );
   return hydrateRetainedMailRows(mails.slice(0, MAX_MAILS + 1));
 }
 
-/** Whether the store itself sent this mail. An ordering platform's never counts,
- * as it needs a settled charge (`checkPlatformReceipt`). A stored copy never changes, so
- * its answer holds for as long as the mail names that copy. Reads storage, so
- * call it outside every transaction. */
+/** Whether the store itself sent this mail. A stored copy never
+ * changes, so its answer holds for as long as the mail names that copy. Reads
+ * storage, so call it outside every transaction. */
 export async function isSentByStore({ mail }: OrderConfirmation) {
   try {
     const [loaded] = await hydrateRetainedMailRows([mail]);
@@ -668,7 +629,11 @@ export async function citedOrderMail(
       .innerJoin(orderMail, retainedMailJoin)
       .where(eq(email.shortcode, emailShortcode!))
       .for("update");
-  const { mails: all, unread, vendorIds } = await storeMails(tx, scope);
+  const {
+    mails: all,
+    unread,
+    vendorIds,
+  } = await storeMails(tx, scope, emailShortcode);
   const mails = comparedMails(all, scope, emailShortcode);
   if (mails.length > MAX_MAILS)
     refuse(
@@ -690,10 +655,11 @@ export async function citedOrderMail(
       (linked || offered) && shortcode === emailShortcode,
   );
   const mail = current[at];
-  if (!mail)
+  const ties = mail && (await mailTies(tx, scope, mail, order.total));
+  if (!mail || !ties || !(mail.isStores || ties.vouched))
     return refuse(
       "wrong_store",
-      "This is not a receipt mail of this purchase that its store is proven to have sent. An ordering platform can vouch for its store only once the purchase has an order number.",
+      "This is not a receipt mail of this purchase that its store is proven to have sent. Without that proof, it must be linked to this purchase alone, whose one final charge is its total.",
     );
   if (await countUndone(tx, [mail]))
     refuse(
@@ -702,9 +668,7 @@ export async function citedOrderMail(
     );
   const pages = current.map((entry) => mailPage(entry));
   const page = pages[at]!;
-  const isPlatform = isOrderingPlatform(senderAddress(mail.sender)!);
-  // `checkPlatformReceipt` asks more of a platform's mail below.
-  const doubt = senderDoubt(mail, page.text, isPlatform);
+  const doubt = ties.vouched ? null : senderDoubt(mail, page.text);
   if (doubt) refuse(...doubt);
   if (!mail.receivedAt)
     refuse("page_unusable", "The stored mail does not say when it came.");
@@ -752,9 +716,7 @@ export async function citedOrderMail(
       "account_conflict",
       "The purchase is on another member's store account.",
     );
-  if (isPlatform)
-    await checkPlatformReceipt(tx, scope, mail, page, order.total, store);
-  await checkUnasked(tx, scope, mail, order.total);
+  await checkUnasked(tx, scope, ties);
   return {
     page,
     receivedOn,

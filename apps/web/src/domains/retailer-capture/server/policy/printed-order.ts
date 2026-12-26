@@ -646,10 +646,6 @@ export function isLabelled({ lines }: PageFacts, id: string) {
 export const printsAmount = (page: BrowserCommandObservation, amount: number) =>
   printedAmounts(printedLines(page).join(" ")).has(toCents(amount));
 
-/** Whether the page's own text, not its title, prints this name. */
-export const printsName = (page: BrowserCommandObservation, name: string) =>
-  prints(words(page.text), words(name));
-
 const SUBTOTAL = /\bsub ?total\b/u;
 const SAVED = /\b(?:sav(?:ed?|ings?)|discounts?|promo\w*|coupons?)\b/u;
 const TAKEN_OFF = new RegExp(`-\\s?(?:${MONEY.source})`, "gu");

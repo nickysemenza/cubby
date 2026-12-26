@@ -34,7 +34,7 @@ import {
   type BundleReadMode,
   type PageBundle,
 } from "./compact-bundle.ts";
-import { isDenied, syncConfig } from "./config-sync.ts";
+import { isDenied, mayRead, syncConfig } from "./config-sync.ts";
 import { displayDomain, hostOf } from "./deny-list.ts";
 import {
   inspectBundle,
@@ -44,7 +44,13 @@ import {
   type PageInspection,
 } from "./inspect.ts";
 import { captureWasm, type CaptureWasm } from "./wasm.ts";
-import { stageEachImage, stageImages, stagePdf } from "./media-upload.ts";
+import {
+  going,
+  stageEachImage,
+  stageImages,
+  stagePdf,
+} from "./media-upload.ts";
+import { READ_STOPPED, type PageRead } from "./page-overlay.ts";
 import {
   activeGrantId,
   appendActivity,
@@ -99,6 +105,8 @@ export type ClipRequest = {
    * a reason stops the clip with nothing sent.
    */
   stillValid?: (readUrl: string) => Promise<string | null>;
+  /** The read this clip is part of: once stopped, nothing more is sent. */
+  read?: PageRead;
   /** Explicit staged media keys (e.g. from right-click image/PDF menu). */
   stagedMediaKeys?: string[];
   /** The popup's: told as each step of the clip begins. */
@@ -167,15 +175,9 @@ export async function readBundle(
   if (!bundle || isDenied(bundle.pageUrl, state)) return null;
   const after = await chrome.tabs.get(tabId).catch(() => null);
   const latest = await readState();
-  if (
-    !after?.url ||
-    after.incognito ||
-    isDenied(after.url, latest) ||
-    (after.pendingUrl && isDenied(after.pendingUrl, latest)) ||
-    isDenied(bundle.pageUrl, latest)
-  )
-    return null;
-  return bundle;
+  return mayRead(after, latest) && !isDenied(bundle.pageUrl, latest)
+    ? bundle
+    : null;
 }
 
 /** A clip title within the contract: 1–500 characters, never blank. */
@@ -200,7 +202,8 @@ const isOrderClip = (
   (destination === "auto" && inspection.kind === "order");
 
 /** A host without a leading `www.`, so `www.shop.example` is `shop.example`. */
-const bareHost = (host: string | null) => host?.replace(/^www\./u, "") ?? null;
+export const bareHost = (host: string | null | undefined) =>
+  host?.toLowerCase().replace(/^www\./u, "") ?? null;
 
 /**
  * The order part of a clip: the ranked order number, its opaque locator, the
@@ -211,8 +214,7 @@ async function orderFields(
   connection: Connection,
   bundle: PageBundle,
   inspection: PageInspection,
-  pageUrl: string,
-  expectedGrantId?: string | null,
+  { expectedGrantId, read }: Omit<ClipRequest, "tabId">,
 ) {
   const images = new Set<string>();
   const stageSources = async (
@@ -223,9 +225,9 @@ async function orderFields(
       ? stageEachImage(
           connection,
           sources,
-          pageUrl,
+          bundle.pageUrl,
           MAX_LINE_IMAGES,
-          undefined,
+          going(read),
           expectedGrantId,
         )
       : sources.map(() => null);
@@ -337,7 +339,7 @@ async function clipPayload(
   inspection: PageInspection,
   request: Omit<ClipRequest, "tabId">,
 ): Promise<ClipPayload> {
-  const { destination, expectedGrantId } = request;
+  const { destination, expectedGrantId, read } = request;
   const { note: memberNote, ...targets } = request.targets ?? {};
   const order = isOrderClip(destination, inspection);
   const photos = fetchableUrls(bundle.candidateImageUrls);
@@ -350,13 +352,7 @@ async function clipPayload(
   if (bundle.candidateImageUrls.length && !coverUrls.length)
     request.onStep?.("photos");
   const orderPart = order
-    ? await orderFields(
-        connection,
-        bundle,
-        inspection,
-        bundle.pageUrl,
-        expectedGrantId,
-      )
+    ? await orderFields(connection, bundle, inspection, request)
     : null;
   // A line's photo is staged once, on its line, never again for the page.
   // For product/recipe/auto clips, stage up to 4 top candidate images so
@@ -372,6 +368,7 @@ async function clipPayload(
           photos.filter((url) => !orderPart?.lineImages.has(url)),
           heroLimit,
           expectedGrantId,
+          read,
         );
   // The page reader already bounded and allowlisted the page; the worker
   // applies the same `cubby-capture` JSON-LD rules before sending.
@@ -541,21 +538,21 @@ function activityFor(
 async function sendClip(
   connection: Connection,
   payload: ClipPayload,
-  inspection: PageInspection | null = null,
-  initiatingGrantId?: string | null,
+  inspection: PageInspection,
+  { expectedGrantId, read }: Omit<ClipRequest, "tabId">,
 ): Promise<ClipResult> {
   try {
     const preState = await readState();
     if (
-      !initiatingGrantId ||
-      activeGrantId(connection, preState) !== initiatingGrantId
-    ) {
+      !expectedGrantId ||
+      activeGrantId(connection, preState) !== expectedGrantId
+    )
       return failure("refused", "The Cubby connection changed.");
-    }
+    if (read?.stopped) return failure("navigated", READ_STOPPED);
     const { ok, status, body, revoked } = await cubby<ClipResponse>(
       connection,
       "clip",
-      { body: payload, expectedGrantId: initiatingGrantId },
+      { body: payload, expectedGrantId },
     );
     if (revoked) return failure("refused", "Reconnect in Cubby.");
     if (status >= 500) throw new Error("Cubby failed");
@@ -564,7 +561,7 @@ async function sendClip(
     await appendActivity(
       connection,
       activityFor(payload, body),
-      initiatingGrantId,
+      expectedGrantId,
     );
     const { destination, pageUrl, title, coverUrls } = payload;
     const cover = coverUrls && { destination, pageUrl, title, coverUrls };
@@ -585,7 +582,7 @@ function identityProblem(
   liveUrl: string | undefined,
 ): string | null {
   if (request.expectedHost) {
-    const expected = bareHost(request.expectedHost.toLowerCase());
+    const expected = bareHost(request.expectedHost);
     for (const url of [bundle.pageUrl, liveUrl])
       if (url !== undefined && bareHost(hostOf(url)) !== expected)
         return "The page is on another site.";
@@ -677,7 +674,9 @@ export async function clipBundle(
   const mismatch = identityProblem(request, bundle, inspection, live?.url);
   if (mismatch) return failure("identity_mismatch", mismatch);
   const guard = async () =>
-    request.stillValid ? request.stillValid(bundle.pageUrl) : null;
+    request.read?.stopped
+      ? READ_STOPPED
+      : ((await request.stillValid?.(bundle.pageUrl)) ?? null);
   const strayed = await guard();
   if (strayed) return failure("navigated", strayed);
   const payload = await clipPayload(connection, bundle, inspection, request);
@@ -687,7 +686,7 @@ export async function clipBundle(
   if (request.connection && !(await clipConnection(request.connection)))
     return failure("refused", "The Cubby connection changed.");
   request.onStep?.("save");
-  return sendClip(connection, payload, inspection, request.expectedGrantId);
+  return sendClip(connection, payload, inspection, request);
 }
 
 /**
@@ -747,7 +746,9 @@ export async function clipDirectMedia(options: {
   tabId: number;
   mediaUrl: string;
   mediaKind: "image" | "pdf";
+  read: PageRead;
 }): Promise<ClipResult> {
+  const { read } = options;
   const connection = await usableConnection();
   if (!connection) return failure("unavailable", "Connect Cubby first.");
   const state = await readState();
@@ -756,17 +757,31 @@ export async function clipDirectMedia(options: {
     return failure("denied", "Cubby doesn’t read media from this address.");
   const bundle = await readForClip(options.tabId);
   if ("ok" in bundle) return bundle;
-  const grantMoved = async () =>
+  const halted = async () =>
     !initiatingGrantId ||
-    activeGrantId(connection, await readState()) !== initiatingGrantId;
-  if (await grantMoved())
-    return failure("refused", "The Cubby connection changed.");
+    activeGrantId(connection, await readState()) !== initiatingGrantId
+      ? failure("refused", "The Cubby connection changed.")
+      : read.stopped && failure("navigated", READ_STOPPED);
+  const early = await halted();
+  if (early) return early;
   const staged =
     options.mediaKind === "pdf"
-      ? await stagePdf(connection, options.mediaUrl, initiatingGrantId).then(
-          (key) => (key ? [key] : []),
-        )
-      : await stageImages(connection, [options.mediaUrl], 1, initiatingGrantId);
+      ? await stagePdf(
+          connection,
+          options.mediaUrl,
+          initiatingGrantId,
+          read,
+        ).then((key) => (key ? [key] : []))
+      : await stageImages(
+          connection,
+          [options.mediaUrl],
+          1,
+          initiatingGrantId,
+          read,
+        );
+  const inspection = await inspectBundle(bundle);
+  const late = await halted();
+  if (late) return late;
   if (!staged.length)
     return failure(
       "unreadable",
@@ -774,9 +789,6 @@ export async function clipDirectMedia(options: {
         ? "Couldn’t fetch or verify that PDF."
         : "Couldn’t fetch or decode that image.",
     );
-  if (await grantMoved())
-    return failure("refused", "The Cubby connection changed.");
-  const inspection = await inspectBundle(bundle);
   const contextBody: ContextRequest = {
     url: bundle.pageUrl,
     ...(isHttpsUrl(bundle.canonicalUrl)
@@ -812,6 +824,7 @@ export async function clipDirectMedia(options: {
     trigger: "manual",
     stagedMediaKeys: staged,
     expectedGrantId: initiatingGrantId,
+    read,
   });
   if (outcome.ok && outcome.response.attachedMedia.length === 0)
     return failure("refused", "Cubby didn’t attach that media to the record.");
