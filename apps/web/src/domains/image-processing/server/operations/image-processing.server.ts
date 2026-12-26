@@ -1,6 +1,7 @@
 import { imageProcessingStatusOutput } from "@cubby/schemas/image-processing";
 
 import { imageProcessingContract } from "~/domains/image-processing/image-processing.contract";
+import { wakeCloudImageJobsAfterCommit } from "~/domains/image-processing/server/repo/cloud-image-wake";
 import {
   getImageProcessingReadProjection,
   releaseAssignedImageProcessingJob,
@@ -17,26 +18,9 @@ import {
 import { retryImageProcessingFailures } from "~/domains/image-processing/server/service/image-processing.service";
 import { imageAnalysisHistory } from "~/domains/image/server/repo/image-analysis-history";
 import { confirmImageDescription } from "~/domains/image/server/repo/image-description-confirmation";
-import type { Database } from "~/server/db";
-import { runAfterCommit } from "~/server/db/helpers/core";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
-import {
-  BACKGROUND_JOB_MESSAGE_VERSION,
-  enqueueBackgroundJob,
-} from "~/server/worker/background-jobs";
-
-/** Someone is waiting: start the work they asked for instead of at the next sweep. */
-async function wakeCloudImageJobs<T>(db: Database, result: T): Promise<T> {
-  await runAfterCommit(db, async () => {
-    await enqueueBackgroundJob({
-      version: BACKGROUND_JOB_MESSAGE_VERSION,
-      kind: "cloud_image_jobs",
-    });
-  });
-  return result;
-}
 
 export const imageProcessingHandlers = implementOperationDomain(
   imageProcessingContract,
@@ -91,19 +75,19 @@ export const imageProcessingHandlers = implementOperationDomain(
       return result;
     },
     analyses: async (context, input) => imageAnalysisHistory(context.db, input),
-    retry: async (context, input) =>
-      wakeCloudImageJobs(
-        context.db,
-        await retryImageProcessingFailures(context.db, input),
-      ),
-    schedule: async (context, input) =>
-      wakeCloudImageJobs(
-        context.db,
-        await persistImageProcessingSubmission(context.db, {
-          ...input,
-          reidentify: true,
-        }),
-      ),
+    retry: async (context, input) => {
+      const result = await retryImageProcessingFailures(context.db, input);
+      await wakeCloudImageJobsAfterCommit(context.db);
+      return result;
+    },
+    schedule: async (context, input) => {
+      const result = await persistImageProcessingSubmission(context.db, {
+        ...input,
+        reidentify: true,
+      });
+      await wakeCloudImageJobsAfterCommit(context.db);
+      return result;
+    },
     evaluateAppleDescription: async (context, input) =>
       persistAppleImageDescriptionSubmission(context.db, input),
   },

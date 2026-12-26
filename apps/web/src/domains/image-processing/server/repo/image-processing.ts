@@ -115,6 +115,10 @@ import {
 } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 import {
+  hasDueCloudImageJobs,
+  wakeCloudImageJobsAfterCommit,
+} from "./cloud-image-wake";
+import {
   imageJobClaimable,
   imageJobDisplayStateSql,
   imageJobDueAt,
@@ -2127,8 +2131,9 @@ async function schedulePhotoRunDescriptionsForAdvance(
   imageCodes: readonly string[],
 ) {
   const submission = await createImageProcessingSubmission(db);
+  const jobIds: ImageJobId[] = [];
   for (const shortcode of imageCodes) {
-    await withTransactionDatabase(db, async (tx) => {
+    const scheduled = await withTransactionDatabase(db, async (tx) => {
       const targetImageId = await resolveOrThrow(tx, "image", shortcode);
       const source = await getUploadedImageProcessingSource(
         tx,
@@ -2137,7 +2142,7 @@ async function schedulePhotoRunDescriptionsForAdvance(
       );
       if (!source) throw imageNotProcessable(shortcode);
       const existingIds = await readImageSubmissionJobIds(tx, targetImageId);
-      const jobIds: ImageJobId[] = [];
+      const ids: ImageJobId[] = [];
       for (const [kind, processorRevision] of [
         ["describe_image", IMAGE_DESCRIPTION_PROCESSOR_REVISION],
         ["subject_lift", IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION],
@@ -2150,11 +2155,15 @@ async function schedulePhotoRunDescriptionsForAdvance(
           processorRevision,
           runId,
         });
-        if (id) jobIds.push(id);
+        if (id) ids.push(id);
       }
-      await attachSubmissionJobs(tx, submission.id, jobIds, existingIds);
+      await attachSubmissionJobs(tx, submission.id, ids, existingIds);
+      return ids;
     });
+    jobIds.push(...scheduled);
   }
+  if (await hasDueCloudImageJobs(db, jobIds))
+    await wakeCloudImageJobsAfterCommit(db);
   return submission;
 }
 

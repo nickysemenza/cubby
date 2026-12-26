@@ -12,6 +12,10 @@ import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 
 import {
+  hasDueCloudImageJobsForPhotoRun,
+  wakeCloudImageJobsAfterCommit,
+} from "~/domains/image-processing/server/repo/cloud-image-wake";
+import {
   assertPhotoRunReviewer,
   readPhotoRunReview,
 } from "~/domains/photo-import/server/repo/run/proposals";
@@ -279,7 +283,7 @@ export async function sealPhotoRunBatch(
   db: Database,
   input: { runId: string; clientBatchId?: string | undefined },
 ) {
-  await updatePhotoRunInput(db, input.runId, (run) => {
+  const runId = await updatePhotoRunInput(db, input.runId, (run) => {
     if (
       input.clientBatchId &&
       !run.input.batches.some(
@@ -298,12 +302,28 @@ export async function sealPhotoRunBatch(
             : batch,
         ),
       },
-      result: null,
+      result: run.id,
     };
   });
+  let repairedAndWoke = false;
+  const lifecycle = await advancePhotoRunWithRepair(
+    db,
+    input.runId,
+    async (repairDb, targetRunId, imageCodes) => {
+      const submission = await schedulePhotoRunImageProcessing(
+        repairDb,
+        targetRunId,
+        imageCodes,
+      );
+      repairedAndWoke = submission.wokeCloudJobs;
+      return submission;
+    },
+  );
+  if (!repairedAndWoke && (await hasDueCloudImageJobsForPhotoRun(db, runId)))
+    await wakeCloudImageJobsAfterCommit(db);
   return {
     runId: runShortcode.parse(input.runId),
-    lifecycle: await advancePhotoRun(db, input.runId),
+    lifecycle,
   };
 }
 

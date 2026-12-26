@@ -1,5 +1,9 @@
-import type { RunId } from "@cubby/schemas/identifiers";
+import type { ImageJobId, RunId } from "@cubby/schemas/identifiers";
 
+import {
+  hasDueCloudImageJobs,
+  wakeCloudImageJobsAfterCommit,
+} from "~/domains/image-processing/server/repo/cloud-image-wake";
 import { createImageProcessingSubmission } from "~/domains/image-processing/server/repo/image-processing-history";
 import { persistImageProcessingSubmission } from "~/domains/image-processing/server/repo/image-processing-submission";
 import type { Database } from "~/server/db";
@@ -15,12 +19,17 @@ export async function schedulePhotoRunImageProcessing(
   imageCodes: readonly string[],
 ) {
   const submission = await createImageProcessingSubmission(db);
-  for (const shortcode of imageCodes)
-    await persistImageProcessingSubmission(db, {
+  const jobIds: ImageJobId[] = [];
+  for (const shortcode of imageCodes) {
+    const scheduled = await persistImageProcessingSubmission(db, {
       id: shortcode,
       kinds: ["describe_image", "subject_lift", "identify_image"],
       submission: { id: submission.id, publicId: submission.publicId },
       runId,
     });
-  return submission;
+    jobIds.push(...scheduled.jobIds);
+  }
+  const wokeCloudJobs = await hasDueCloudImageJobs(db, jobIds);
+  if (wokeCloudJobs) await wakeCloudImageJobsAfterCommit(db);
+  return { ...submission, wokeCloudJobs };
 }
