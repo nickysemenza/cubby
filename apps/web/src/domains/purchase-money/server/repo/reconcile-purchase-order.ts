@@ -15396,13 +15396,18 @@ async function tryHandleReplayOrCosmeticOrderSource(
   }
 
   if (!hasPendingNewProductChoice && priorOtherObs.length > 0) {
-    const incomingFacts = agreedOrderFacts(candidate);
+    // Lines known only by position cannot move without taking another's Product.
+    const factsOf = booking.lines.every((line) => line.binding?.stableLineId)
+      ? agreedOrderFacts
+      : (order: ExtractedOrderCandidate) =>
+          JSON.stringify(originalItemFacts(order));
+    const incomingFacts = factsOf(candidate);
     const incomingPaySig = normalizedPaymentsSignature(candidate.payments);
     const cosmeticMatch = priorOtherObs.some((p) => {
       const pc = p.extraction.candidate;
       if (!pc || p.sourceKind !== observation.sourceKind) return false;
       return (
-        agreedOrderFacts(pc) === incomingFacts &&
+        factsOf(pc) === incomingFacts &&
         normalizedPaymentsSignature(pc.payments) === incomingPaySig
       );
     });
@@ -15418,11 +15423,13 @@ async function tryHandleReplayOrCosmeticOrderSource(
         actor,
       });
       await linkOrderSource(tx, input, { emailLinks: true });
+      const paymentAttach = await attachOrderPaymentsWhenUnallocated(tx, input);
       return {
         kind: "noop",
         reason: "cosmetic_source_update",
         purchaseId: existingRow.id,
         purchaseShortcode: existingRow.shortcode,
+        paymentOutcomes: paymentAttach.paymentOutcomes,
       };
     }
   }
