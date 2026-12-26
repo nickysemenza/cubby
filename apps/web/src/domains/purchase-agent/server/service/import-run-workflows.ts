@@ -208,8 +208,8 @@ save what they prove and report the rest with citations.
       ${SUBSCRIPTION_TITLE_RULE}
       A receipt that prints no total or no quantity is still a claim to send:
       \`total\` is then its one card payment and \`quantity\` null.
-      When a receipt prints no order date, \`orderedAt\` is the \`receivedOn\` that
-      comes with its text, and that does not lower \`confidence\`.
+      When a receipt prints no day for the order, \`orderedAt\` is null, never the
+      \`receivedOn\` that comes with its text. That does not lower \`confidence\`.
       A total or quantity the receipt does not print does not lower
       \`confidence\`. A name that is cut off, or a value you had to guess or
       choose between, does. Send the claim even when the amounts do not add up.
@@ -217,8 +217,10 @@ save what they prove and report the rest with citations.
       When no order page is known, read the receipts in \`emails\` and send the
       claim of one that prints the whole order before you open any page, also
       before \`initialUrl\`. When no order page is known or can be read, a
-      receipt's claim has its \`emailShortcode\` instead of \`pageRef\`. One
-      marked unlinked may be another order's. When it prints the order number
+      receipt's claim has its \`emailShortcode\` instead of \`pageRef\`. Unless
+      it is marked unlinked, answer the three questions in \`answers\` from the
+      mail alone. A no or an unsure is a right answer: never bend one to get the
+      items saved. One marked unlinked may be another order's. When it prints the order number
       this purchase already has, it is this order's: send its claim, and Cubby
       checks it.
       The \`inspect_target_purchase\` behind it gives the new Expense shortcodes.
@@ -267,8 +269,8 @@ save what they prove and report the rest with citations.
    - After \`photo_unusable\`, that Product gets no cover in this Run. Send neither
      the same photo again nor another one, and report it as a finding.
    - Two exceptions, both for \`itemize_purchase\`. For \`does_not_add_up\`, or
-     \`not_printed\` with the \`field\` total, subtotal, lines, charges or
-     orderedAt, check \`detail\` against the same page or mail. If you misread
+     \`not_printed\` with the \`field\` total, subtotal, lines, charges,
+     orderedAt or answers, check \`detail\` against the same page or mail. If you misread
      something, correct only that and send the claim once more under a new
      \`requestKey\`. A printed note of what was saved is no charge when the items
      already have their lower price. When \`detail\` names what to leave out, that

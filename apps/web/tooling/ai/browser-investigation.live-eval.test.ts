@@ -4,10 +4,18 @@ import { itemizePurchaseRequest } from "@cubby/schemas/purchase-itemization";
 import { supportedChatModelSchema } from "@cubby/schemas/values/ai/models";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { runSubscriptionStructured } from "tooling/e2e/subscription-replay";
+import { limitAsync } from "es-toolkit";
 import { z } from "zod";
 import { cubbyMcpExtension } from "~/domains/purchase-agent/server/service/cubby-mcp";
 import { receiptEndExtension } from "~/domains/purchase-agent/server/service/receipt-end";
 import { ORDER_REREAD_FEATURE } from "~/domains/retailer-capture/server/operations/itemize-purchase";
+import {
+  OTHER_ITEMS,
+  pairsHold,
+  RIGHT_READINGS,
+  SAME_ITEMS,
+  WRONG_READINGS,
+} from "~/domains/retailer-capture/server/operations/linked-mail.fixtures";
 import {
   conservationRefusal,
   includedDiscount,
@@ -16,7 +24,11 @@ import {
   checkStoredPage,
   ItemizationRefused,
 } from "~/domains/retailer-capture/server/policy/printed-order";
-import { BROWSER_ORDER_EXTRACTION_FEATURE } from "~/server/ai/policy/features";
+import {
+  BROWSER_ORDER_EXTRACTION_FEATURE,
+  ITEM_PAIRS_FEATURE,
+} from "~/server/ai/policy/features";
+import { linkedReceiptSchema } from "~/server/ai/policy/prompts/browser-clip";
 import { purchaseAgentToolCatalog } from "~/server/mcp/agent-tool-catalog";
 import {
   preload,
@@ -1058,6 +1070,104 @@ it.runIf(subscription)(
       }
     }
     expect(failures).toEqual([]);
+  },
+  600_000,
+);
+
+// Its fixtures are invented mails, eight with a wrong claim and four without.
+it.runIf(subscription)(
+  "second reader answers the questions about a linked receipt",
+  async () => {
+    if (process.env.CI) throw new Error("Local subscription only");
+    const cases = [
+      ...WRONG_READINGS.map((mail) => ({ ...mail, isRight: false })),
+      ...RIGHT_READINGS.map((mail) => ({ ...mail, isRight: true })),
+    ];
+    // A few at a time, as each starts a local process.
+    const ask = limitAsync(
+      async ({ name, basis, text, isRight }: (typeof cases)[number]) => {
+        const request = BROWSER_ORDER_EXTRACTION_FEATURE.request({
+          pageUrl: "https://mail.example/receipt",
+          title: "Your order",
+          compactText: text,
+          tables: "",
+          readOn: "2026-02-04",
+          mail: true,
+          asks: true,
+        });
+        const { value } = await runSubscriptionStructured({
+          synthetic: true,
+          model: BROWSER_ORDER_EXTRACTION_FEATURE.model,
+          effort: BROWSER_ORDER_EXTRACTION_FEATURE.effort,
+          schema: linkedReceiptSchema,
+          prompt: [
+            ...request.systemPrompts,
+            "Return the extracted order directly as JSON matching the output schema. Do not call any tools.",
+            String(request.messages[0]?.content ?? ""),
+          ].join("\n\n"),
+        });
+        const isAllYes = Object.values(value.answers).every(
+          (answer) => answer === "yes",
+        );
+        const row = { name, basis, isRight, ok: isAllYes === isRight };
+        console.log(JSON.stringify({ ...row, ...value.answers }));
+        return row;
+      },
+      4,
+    );
+    const rows = await Promise.all(cases.map(ask));
+    expect(rows.filter(({ ok }) => !ok)).toEqual([]);
+  },
+  600_000,
+);
+
+// Invented item lists. What counts is what the check with its prices lets pass.
+it.runIf(subscription)(
+  "model pairs the items of two readings by name",
+  async () => {
+    if (process.env.CI) throw new Error("Local subscription only");
+    const cases = [
+      ...SAME_ITEMS.map((pair) => ({ pair, isSame: true })),
+      ...OTHER_ITEMS.map((pair) => ({ pair, isSame: false })),
+    ].flatMap((one) => [one, one, one]);
+    const ask = limitAsync(async ({ pair, isSame }: (typeof cases)[number]) => {
+      const [name, listA, listB] = pair;
+      const request = ITEM_PAIRS_FEATURE.request(
+        listA.map(([title]) => title),
+        listB.map(([title]) => title),
+      );
+      const { value } = await runSubscriptionStructured({
+        synthetic: true,
+        model: ITEM_PAIRS_FEATURE.model,
+        effort: ITEM_PAIRS_FEATURE.effort,
+        schema: ITEM_PAIRS_FEATURE.schema,
+        prompt: [
+          ...request.systemPrompts,
+          "Return the pairs directly as JSON matching the output schema. Do not call any tools.",
+          String(request.messages[0]?.content ?? ""),
+        ].join("\n\n"),
+      });
+      const passes = await pairsHold(listA, listB, value.pairs);
+      const row = { name, isSame, passes };
+      console.log(JSON.stringify({ ...row, pairs: value.pairs }));
+      return row;
+    }, 4);
+    // One failed process must not hide the other answers.
+    const asked = await Promise.allSettled(cases.map(ask));
+    expect(asked.filter(({ status }) => status === "rejected")).toEqual([]);
+    const rows = asked.flatMap((one) =>
+      one.status === "fulfilled" ? [one.value] : [],
+    );
+    // A version of the same product at the same price is counted, not refused.
+    expect(
+      rows.filter(
+        ({ name, isSame, passes }) =>
+          !isSame && passes && name !== "another version",
+      ),
+    ).toEqual([]);
+    expect(
+      rows.filter(({ isSame, passes }) => isSame && !passes).length,
+    ).toBeLessThan(SAME_ITEMS.length);
   },
   600_000,
 );

@@ -25,13 +25,30 @@ const dollars = z.number().finite().min(-1_000_000).max(1_000_000);
 export const WEIGHED_ITEM_RULE =
   "For a weighed or measured item (produce, deli, meat), such as '2 / 1.50 lb ($4.00/lb) / $6.00', set quantity to the printed weight/measure (1.5), unit to its printed unit (lb, kg, oz — never 'each') and unitPrice to the printed price per unit (4); amount is the final printed charge for that line (6). Leave out a count of pieces printed beside the weight (the 2). An estimated weight or charge is never the quantity or amount. A weight adjusted from an estimate is final and needs no warning.";
 
-/** Said to both readers of a receipt mail, which need not date its order. */
+/** Said to both readers of a receipt mail, which need not date its order. A day
+ * they give must fit the charge, and the day of the mail need not. */
 export const MAIL_DATE_RULE =
-  "Only for a mail, an order date that is not printed is never a warning: Cubby takes the day the member received it.";
+  "Only for a mail: when it prints no day for the order, give null as its date, never the day the mail came. That is not a warning.";
 
 /** Said to both readers of an order, so a title says what was bought. */
 export const SUBSCRIPTION_TITLE_RULE =
   "When a subscription, app or membership prints its name and its plan or term on separate lines above one price, the title is the first printed line of the name, then the plan: 'Acorn - Day Planner', 'Acorn', 'Plus (Yearly)' is 'Acorn - Day Planner Plus (Yearly)'. Never give only the plan or term. Every other title is the item's own name line: never add a color, size, seller or heading line to it.";
+
+const receiptAnswer = z.enum(["yes", "no", "unsure"]);
+/** Asked of both readers of a mail that is linked to one purchase whose single
+ * charge is its total. Unless both say yes to all three, nothing is booked. */
+export const receiptAnswers = z.strictObject({
+  isReceipt: receiptAnswer.describe(
+    "Does this mail show one whole purchase, as a receipt, an order confirmation or a shipping notice can? Say no for an advert or a quote, for only a part of an order, and for several orders in one mail.",
+  ),
+  stands: receiptAnswer.describe(
+    "Does that purchase stand as printed: nothing in it cancelled, returned or refunded, and nothing paid with a gift card, points or store credit? A store's general terms about returns do not count.",
+  ),
+  listsEveryItem: receiptAnswer.describe(
+    "Does the mail list every item bought, each with its name and a price of its own? Say no when it only says how many more there are, or when the one price near an item is the total of the order, the shipment or the payment. A price may equal the total when both are printed, and free is a price. Suggested products are not items bought.",
+  ),
+});
+export type ReceiptAnswers = z.output<typeof receiptAnswers>;
 
 const itemizedOrderClaim = z.strictObject({
   orderId: z
@@ -44,8 +61,9 @@ const itemizedOrderClaim = z.strictObject({
     ),
   orderedAt: z.iso
     .date()
+    .nullable()
     .describe(
-      "The printed order date as YYYY-MM-DD. When the page prints no year, the latest such day before the page was read. When a mail prints no order date, the day it was received.",
+      "The printed order date as YYYY-MM-DD. When the page prints no year, the latest such day before the page was read. Null when a mail prints no day for the order, never the day it came.",
     ),
   currency: z
     .string()
@@ -139,6 +157,11 @@ const itemizedOrderClaim = z.strictObject({
     .describe(
       `Problems printed on this page. Leave out what other emails or records say and report it as a finding: one shipping email can cover several orders. ${MAIL_DATE_RULE}`,
     ),
+  answers: receiptAnswers
+    .optional()
+    .describe(
+      "Required with `emailShortcode`, unless that receipt is marked unlinked. Answer from the mail alone, and say unsure when it leaves a doubt.",
+    ),
 });
 export type ItemizedOrderClaim = z.output<typeof itemizedOrderClaim>;
 
@@ -194,6 +217,7 @@ const itemizationField = z.enum([
   "lines",
   "charges",
   "payments",
+  "answers",
 ]);
 export type ItemizationField = z.infer<typeof itemizationField>;
 

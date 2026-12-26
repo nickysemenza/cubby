@@ -64,6 +64,7 @@ import { liveAliasSql } from "~/server/lib/live-row";
 
 import { captureInputFromExtraction } from "../policy/ai-receipt-extraction";
 import { claimAsExtraction } from "../policy/ai-receipt-extraction";
+import type { checkSameItems } from "../policy/printed-order";
 import { resolveBrowserInstance } from "../repo/grants";
 import * as writesSwitch from "../repo/itemization-switch";
 import { fillFromBilling } from "./fill-from-billing";
@@ -88,6 +89,10 @@ Grand total $${total}
 Payment method
 Visa ending in 4242 $${total}`;
 
+/** A model's answer on which item of one reading is which of the other. */
+export type ItemPairs = Awaited<
+  ReturnType<Parameters<typeof checkSameItems>[2]>
+>;
 export type BankStatus = typeof financialTransaction.$inferInsert.status;
 export type Claim = ItemizePurchaseRequest["order"];
 export const claim: Claim = {
@@ -123,11 +128,20 @@ export const claim: Claim = {
 };
 
 /** The clip extraction of an honest reader, which may leave fields null. */
-export type Reading = Partial<ReturnType<typeof claimAsExtraction>>;
+export type Reading = Partial<
+  ReturnType<typeof claimAsExtraction> & Pick<Claim, "answers">
+>;
 export const readingOf = (change: Reading = {}) => ({
   order: { ...claimAsExtraction(claim), ...change },
   model: "synthetic-reader",
 });
+
+/** What an honest reader answers about a whole receipt mail. */
+export const YES = {
+  isReceipt: "yes",
+  stands: "yes",
+  listsEveryItem: "yes",
+} as const;
 
 type TestContext = ReturnType<typeof withTestDb>;
 
@@ -335,9 +349,12 @@ export function itemizePurchaseFixture(ctx: TestContext) {
       host?: string;
       /** What the second reader sees on the page, where it is not `claim`. */
       reading?: Reading;
+      /** How a model pairs the items' names. In order, where it is not said. */
+      pairs?: ItemPairs;
     } = {},
   ) {
     const reads: Parameters<OrderReader>[0][] = [];
+    const askedPairs: [claimed: string[], read: string[]][] = [];
     const generation = crypto.randomUUID();
     const url = `https://${options.host ?? HOST}/orders/1001${options.query ?? ""}`;
     const active = await insert(ctx.db, "run", {
@@ -421,11 +438,29 @@ export function itemizePurchaseFixture(ctx: TestContext) {
               generation: override.generation ?? generation,
             }),
           ),
-        { ...request, ...change },
+        {
+          ...request,
+          ...change,
+          order: {
+            ...(change.emailShortcode && { answers: YES }),
+            ...(change.order ?? request.order),
+          },
+        },
         {
           read: async (page) => {
             reads.push(page);
-            return readingOf(options.reading);
+            const { order, model } = readingOf(options.reading);
+            return {
+              order: { ...(page.asks && { answers: YES }), ...order },
+              model,
+            };
+          },
+          pair: async (claimed, read) => {
+            askedPairs.push([claimed, read]);
+            return (
+              options.pairs ??
+              claimed.map((_, at) => ({ a: at + 1, b: at + 1 }))
+            );
           },
           ...deps,
         },
@@ -482,7 +517,7 @@ export function itemizePurchaseFixture(ctx: TestContext) {
           pageRef: request.pageRef,
         },
       );
-    return { run: active, itemize, reads, savePage, link, fill };
+    return { run: active, itemize, reads, askedPairs, savePage, link, fill };
   }
 
   /** Everything the write may touch, without bookkeeping timestamps. */
@@ -700,6 +735,11 @@ export type MailShape = {
   mark?: string;
   receivedAt?: Date | null;
 };
+/** A mail nothing links, so what it prints has to prove it. */
+export const UNLINKED = {
+  linked: false,
+  stored: { orderKeys: [ORDER], mailKeysChecksum: "a".repeat(64) },
+} satisfies MailShape;
 
 /** Shared by the files that split "from its receipt mail". */
 export function receiptMailFixture(ctx: TestContext) {

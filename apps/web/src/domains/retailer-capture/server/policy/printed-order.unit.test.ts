@@ -5,6 +5,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
 
+import { type Item, pairsHold } from "../operations/linked-mail.fixtures";
 import { claimAsExtraction } from "./ai-receipt-extraction";
 import {
   checkReadingsAgree,
@@ -917,5 +918,87 @@ describe("a confirmation's layout", () => {
     expect(
       states(ITEMS, TOTAL, offer, "•••• 4242\n9/20/26 1:05 PM\n$40.00"),
     ).toBe(true);
+  });
+});
+
+describe("the pairs a model made of two readings' names", () => {
+  const items = (...of: Item[]) => of;
+  const claimed = items(["Acme pine mug", 12], ["Acme oak tray", 8]);
+  const read = items(["Tray, oak", 8], ["Mug, pine", 12]);
+  type Pairs = Parameters<typeof pairsHold>[2];
+
+  it("hold when each item has its own", async () => {
+    const pairs: Pairs = [
+      { a: 1, b: 2 },
+      { a: 2, b: 1 },
+    ];
+    expect(await pairsHold(claimed, read, pairs)).toBe(true);
+  });
+
+  it.each([
+    ["1 MΩ", "1 mΩ"],
+    ["100 Mb/s", "100 MB/s"],
+  ])("tell %s from %s", async (one, two) => {
+    const own = items([one, 12], [two, 8]);
+    const pairs: Pairs = [
+      { a: 1, b: 1 },
+      { a: 2, b: 2 },
+    ];
+    expect(await pairsHold(own, items([one, 8], [two, 12]), pairs)).toBe(false);
+    expect(await pairsHold(own, items([two, 8], [one, 12]), [])).toBe(true);
+  });
+
+  it.each<[string, Item[], Pairs]>([
+    [
+      "prices are swapped",
+      items(["Tray, oak", 12], ["Mug, pine", 8]),
+      [
+        { a: 1, b: 2 },
+        { a: 2, b: 1 },
+      ],
+    ],
+    [
+      "a count differs",
+      items(["Tray, oak", 8, 2], ["Mug, pine", 12]),
+      [
+        { a: 1, b: 2 },
+        { a: 2, b: 1 },
+      ],
+    ],
+    [
+      "an item has none",
+      read,
+      [
+        { a: 1, b: 2 },
+        { a: 2, b: "none" },
+      ],
+    ],
+    [
+      "an item is unsure",
+      read,
+      [
+        { a: 1, b: 2 },
+        { a: 2, b: "unsure" },
+      ],
+    ],
+    ["an item is left out", read, [{ a: 1, b: 2 }]],
+    [
+      "one item stands for two",
+      items(["Tray, oak", 12], ["Mug, pine", 12]),
+      [
+        { a: 1, b: 2 },
+        { a: 2, b: 2 },
+      ],
+    ],
+    [
+      "a number is no item's",
+      read,
+      [
+        { a: 1, b: 2 },
+        { a: 2, b: 3 },
+      ],
+    ],
+  ])("do not hold when %s", async (_what, other, pairs) => {
+    expect(await pairsHold(claimed, other, pairs)).toBe(false);
   });
 });

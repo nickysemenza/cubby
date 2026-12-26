@@ -392,6 +392,31 @@ is linked to this Purchase alone and its total is the Purchase's one final
 charge. Otherwise the store itself must have sent it, proven by the member's mail
 provider, and a forwarded copy never counts.
 
+For a mail of the first kind, the bank says what was paid and with what. Pi and
+the second reader each answer three questions about it: does it show one whole
+purchase, does that purchase stand, and does it list every item with a price of its
+own? A "no" or "unsure" from either books nothing, and the reason says which. No
+later reading replaces it.
+
+The order must also add up to the charge, and the mail must print its number and
+every amount and word booked. Neither reading may name a gift card, points or a split
+payment. Both must have the same items, each with the same count, unit and price, and
+the same charges. Where only the names of the items differ, even in one capital letter,
+one more model call gets the two lists of names, without prices, and says which item is
+which. Each item must get one of its own on the other list, and code then compares the
+price, count and unit of each pair. Without an answer nothing is booked. Pi's names are
+booked, and the mail must print every word of them.
+
+The second reader may miss a number the Purchase has. It may also give the first eight
+or more characters of it where the mail prints both, unless another Purchase of the
+store has exactly that number. When a mail prints no day for the order, both readers
+give none, and never the day the mail came. Each day they give must be within two
+weeks before the charge or three days after it, and the later one is booked. If neither
+gives one, the order gets the day of its charge, if the mail came within two weeks of it.
+
+Such bookings are the Runs with a `browser.order_reading` operation whose
+`result.order.answers` is set.
+
 A printed discount can already be in the printed prices: the order adds up
 without it and not with it. Cubby works that out from the sums, for the claim
 and the second reading alike. It books the prices as printed and keeps the
@@ -711,7 +736,7 @@ A Purchase with neither a purchaser nor a store account can be repaired from a r
 mail linked to it came to one member's own mailboxes. That member's Run may then read it, save its
 items from the mail and undo that. Nothing else treats the Purchase as theirs.
 
-The receipt has to pass every check that a receipt mail cited in any other repair passes. It must also be linked to
+The receipt has to pass every check that a linked receipt mail cited in any other repair passes. It must also be linked to
 that Purchase alone, and one final charge must have paid the whole order and
 nothing else, with a card that no other member alone uses. The Run saves items only. Their
 Products stay open.

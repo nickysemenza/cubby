@@ -1,10 +1,12 @@
 import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
 import { ORDER_BANK_MATCH_WINDOW_DAYS } from "@cubby/schemas/financial-transaction";
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
-import type {
-  ItemizationField,
-  ItemizationRefusal,
-  ItemizedOrderClaim,
+import {
+  receiptAnswers,
+  type ItemizationField,
+  type ItemizationRefusal,
+  type ItemizedOrderClaim,
+  type ReceiptAnswers,
 } from "@cubby/schemas/purchase-itemization";
 import { escapeRegExp, groupBy, uniq } from "es-toolkit";
 
@@ -12,7 +14,10 @@ import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-
 import { shiftPlainDate } from "~/lib/household-date";
 import { formatDecimal } from "~/lib/number-format";
 import { normalizeExtractedDate } from "~/lib/printed-date";
-import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
+import type {
+  BrowserExtractedOrder,
+  ItemPairs,
+} from "~/server/ai/policy/prompts/browser-clip";
 
 import {
   claimAsExtraction,
@@ -738,8 +743,16 @@ function discountBeforeSubtotal(
  * agent nothing but its own numbers. A refund or a split tender can explain a
  * difference, so the gates before booking answer those.
  */
-function checkOwnSums(claim: ItemizedOrderClaim, lines: string[]) {
-  const order = withoutIncluded(claimAsExtraction(claim), lines);
+function checkOwnSums(
+  claim: ItemizedOrderClaim,
+  lines: string[],
+  /** Null leaves the subtotal out: stores print one before or after savings. */
+  subtotal = claim.subtotal,
+) {
+  const order = {
+    ...withoutIncluded(claimAsExtraction(claim), lines),
+    subtotal,
+  };
   if (order.refunds.length || order.tender === "split_or_stored_value") return;
   const cents = (value: number | null) => toCents(value ?? 0);
   const money = (value: number) => formatDecimal(value / 100, 2);
@@ -788,6 +801,16 @@ function checkOwnSums(claim: ItemizedOrderClaim, lines: string[]) {
   }
 }
 
+const needsAmounts = (
+  printed: ReadonlySet<number>,
+  field: ItemizationField,
+  ...values: (number | null)[]
+) => {
+  for (const value of values)
+    if (value && !printed.has(Math.abs(toCents(value))))
+      missing(field, "one of the stated amounts");
+};
+
 /** Refuse what needs no second reading: the page's state and unprinted values. */
 export function checkStoredPage(
   page: BrowserCommandObservation,
@@ -835,14 +858,9 @@ export function checkStoredPage(
     missing("orderId", "this order number");
   checkOwnSums(order, lines);
   const amounts = printedAmounts(text);
-  const amount = (field: ItemizationField, ...values: (number | null)[]) => {
-    for (const value of values)
-      if (value && !amounts.has(Math.abs(toCents(value))))
-        missing(field, "one of the stated amounts");
-  };
-  amount("total", order.total);
-  amount("subtotal", order.subtotal);
-  amount("payments", ...order.payments.map((payment) => payment.amount));
+  needsAmounts(amounts, "total", order.total);
+  needsAmounts(amounts, "subtotal", order.subtotal);
+  needsAmounts(amounts, "payments", ...order.payments.map((one) => one.amount));
   const lone = receivedOn !== null && order.lines.length === 1;
   // A mail's one item can have its name over several lines. The first of them
   // then stands for a title that joins some.
@@ -861,7 +879,7 @@ export function checkStoredPage(
       ),
     );
   for (const line of order.lines) {
-    amount("lines", line.amount, line.unitPrice);
+    needsAmounts(amounts, "lines", line.amount, line.unitPrice);
     const title = printedAs(line);
     if (/\b(?:qty|quantity)\b\.?\s*[:x]?\s*\d|\$\s?\d/u.test(words(line.title)))
       missing("lines", "an item's title together with its count or price");
@@ -894,7 +912,7 @@ export function checkStoredPage(
       missing("lines", "this quantity as an item's final weight");
   }
   for (const charge of order.charges) {
-    amount("charges", charge.amount);
+    needsAmounts(amounts, "charges", charge.amount);
     const label = words(charge.label).replace(/[:*\s]+$/u, "");
     if (!prints(text, label) || /\byou(?:'re| are) saving\b/u.test(label))
       missing("charges", "one of the stated charge labels");
@@ -916,6 +934,74 @@ export function checkStoredPage(
     ],
     yearInferred: claimedDayIsInferred(page, order, receivedOn),
   };
+}
+
+const QUESTIONS = {
+  isReceipt: "whether the mail shows one whole purchase",
+  stands: "whether nothing was cancelled, refunded or paid otherwise",
+  listsEveryItem: "whether it lists every item with a price of its own",
+} satisfies Record<keyof ReceiptAnswers, string>;
+
+export const isAllYes = (answers: ReceiptAnswers | undefined) =>
+  !!answers && Object.values(answers).every((answer) => answer === "yes");
+
+/** Refuse unless this reader of a linked mail says yes to every question. */
+export function checkAnswers(
+  answers: ReceiptAnswers | undefined,
+  reader: string,
+) {
+  if (!answers)
+    return refuse(
+      "not_printed",
+      "This receipt is linked, so the claim needs its `answers`.",
+      "answers",
+    );
+  for (const key of receiptAnswers.keyof().options)
+    if (answers[key] !== "yes")
+      refuse(
+        "order_unclear",
+        `${reader} says "${answers[key]}" on ${QUESTIONS[key]}.`,
+        "answers",
+      );
+}
+
+/**
+ * What is left to check in a mail's text once the bank shows one final charge
+ * of the claim's total and the mail is linked to no other purchase. Money: the
+ * claim adds up, and the mail prints every amount in it, as two readers can
+ * both work out the same missing tax. Which order: its number is printed. And
+ * the booked names, which no other reading confirms, use the mail's own words.
+ */
+export function checkLinkedMail(
+  page: BrowserCommandObservation,
+  order: ItemizedOrderClaim,
+): PageFacts {
+  if (page.truncated)
+    refuse("page_unusable", "The stored mail is empty or cut short.");
+  checkAnswers(order.answers, "The claim");
+  refuseCues(page, true);
+  const lines = printedLines(page);
+  const text = lines.join(" ");
+  if (!prints(text, words(order.orderId).replace(/^#\s*/u, "")))
+    missing("orderId", "this order number");
+  checkOwnSums(order, lines, null);
+  const amounts = printedAmounts(text);
+  needsAmounts(amounts, "total", order.total);
+  const printed = new Set(tokens(text).split(" "));
+  const needsWords = (field: "lines" | "charges", name: string) =>
+    tokens(name)
+      .split(" ")
+      .every((word) => printed.has(word)) ||
+    missing(field, "every word of one of the stated names");
+  for (const { title, amount, unitPrice } of order.lines) {
+    needsAmounts(amounts, "lines", amount, unitPrice);
+    needsWords("lines", title);
+  }
+  for (const { label, amount } of order.charges) {
+    needsAmounts(amounts, "charges", amount);
+    needsWords("charges", label);
+  }
+  return { lines, cardEndings: cardEndingsIn(text), yearInferred: false };
 }
 
 /** The days a mail gives its order in short, each null unless it falls in the
@@ -941,9 +1027,11 @@ const shortOrderDays = (text: string, receivedOn: string) =>
  */
 export function claimedDayIsInferred(
   page: BrowserCommandObservation,
-  { orderedAt }: Pick<ItemizedOrderClaim, "orderedAt">,
+  order: Pick<ItemizedOrderClaim, "orderedAt">,
   receivedOn: string | null = null,
 ): boolean {
+  const orderedAt =
+    order.orderedAt ?? receivedOn ?? missing("orderedAt", "an order date");
   const text = printedLines(page).join("\n");
   const plain = text.replace(/(\d)(?:st|nd|rd|th)\b/gu, "$1");
   const days = (pattern: RegExp, year = "") =>
@@ -1196,6 +1284,98 @@ export const readingsGiveCard = (
       }),
   );
 
+const agree = (
+  field: ItemizationField,
+  same: boolean,
+  where: () => string = () => field,
+) =>
+  same ||
+  refuse(
+    "readings_disagree",
+    `A second reading of the stored page does not agree on ${where()}. Check it against the page.`,
+    field,
+  );
+const sameCents = (left: number | null, right: number | null) =>
+  left !== null && right !== null && toCents(left) === toCents(right);
+const sameOrderId = (left: string | null, right: string | null) => {
+  const key = normalizeOrderKey(left ?? "");
+  return key !== "" && key === normalizeOrderKey(right ?? "");
+};
+const unitOf = ({ unit }: Line) => unit?.trim().toLowerCase() || null;
+/** An unprinted count is one. An unprinted weight is unknown. */
+const countOf = (line: Line) => line.quantity ?? (unitOf(line) ? null : 1);
+const charged = ({ charges }: BrowserExtractedOrder) =>
+  charges.filter((charge) => toCents(charge.amount) !== 0);
+
+const sameLine = (left: Line, right: Line) =>
+  countOf(left) === countOf(right) &&
+  unitOf(left) === unitOf(right) &&
+  sameCents(left.amount, right.amount);
+
+/**
+ * Refuse unless both readings of a linked mail have the same items, each with
+ * its count, unit and price. Names count as the same only to the letter, as
+ * 1 mΩ is not 1 MΩ. Otherwise `pair` asks a model which item is which, and each
+ * must have one of its own on the other side.
+ */
+export async function checkSameItems(
+  claimed: Line[],
+  read: Line[],
+  pair: () => Promise<ItemPairs>,
+) {
+  const holds = (pairs: ItemPairs) =>
+    [pairs.map(({ a }) => a), pairs.map(({ b }) => b)].every(
+      (side) =>
+        side.length === claimed.length &&
+        claimed.every((_, at) => side.includes(at + 1)),
+    ) &&
+    pairs.every(({ a, b }) => sameLine(claimed[a - 1]!, read[Number(b) - 1]!));
+  agree(
+    "lines",
+    sameEntries(
+      claimed,
+      read,
+      (own, other) => own.title === other.title && sameLine(own, other),
+    ) ||
+      (sameEntries(claimed, read, sameLine) && holds(await pair())),
+    () => "the items and which has which price, count and unit",
+  );
+}
+
+/**
+ * Refuse unless both readings of a linked mail are of one order with the same
+ * total and charges. `checkSameItems` compares its items.
+ */
+export function checkSameMoney(
+  claimed: BrowserExtractedOrder,
+  read: BrowserExtractedOrder,
+  { lines }: PageFacts,
+  /** Whether the purchase already has the claim's order number. */
+  isNumberKnown: boolean,
+) {
+  const short = normalizeOrderKey(read.orderId ?? "");
+  agree(
+    "orderId",
+    sameOrderId(claimed.orderId, read.orderId) ||
+      (isNumberKnown &&
+        (!short ||
+          // A mail can print the full number and also its opening alone.
+          (short.length >= 8 &&
+            normalizeOrderKey(claimed.orderId!).startsWith(short) &&
+            prints(lines.join("\n"), words(short))))),
+  );
+  agree("total", sameCents(claimed.total, read.total));
+  agree(
+    "charges",
+    sameEntries(
+      charged(claimed),
+      charged(read),
+      (left, right) =>
+        left.kind === right.kind && sameCents(left.amount, right.amount),
+    ),
+  );
+}
+
 /**
  * Refuse unless both readings are one order, paid with a card on the page.
  * Returns whether one of them gives no payment, which only one final charge of
@@ -1208,34 +1388,17 @@ export function checkReadingsAgree(
   mailed = false,
 ): boolean {
   const lone = mailed && claimed.lines.length === 1;
-  const agree = (
-    field: ItemizationField,
-    same: boolean,
-    where: () => string = () => field,
-  ) =>
-    same ||
-    refuse(
-      "readings_disagree",
-      `A second reading of the stored page does not agree on ${where()}. Check it against the page.`,
-      field,
-    );
-  const cents = (left: number | null, right: number | null) =>
-    left !== null && right !== null && toCents(left) === toCents(right);
-  const key = normalizeOrderKey(claimed.orderId ?? "");
-  agree("orderId", key !== "" && key === normalizeOrderKey(read.orderId ?? ""));
+  agree("orderId", sameOrderId(claimed.orderId, read.orderId));
   const day = normalizeExtractedDate(read.orderedAt)?.slice(0, 10);
   agree("orderedAt", day === claimed.orderedAt);
   agree("currency", claimed.currency === read.currency?.trim().toUpperCase());
-  agree("total", cents(claimed.total, read.total));
+  agree("total", sameCents(claimed.total, read.total));
   agree(
     "subtotal",
     claimed.subtotal === null ||
       read.subtotal === null ||
-      cents(claimed.subtotal, read.subtotal),
+      sameCents(claimed.subtotal, read.subtotal),
   );
-  const unit = (value: string | null) => value?.trim().toLowerCase() || null;
-  // An unprinted count is one. An unprinted weight is unknown.
-  const count = (line: Line) => line.quantity ?? (unit(line.unit) ? null : 1);
   const isSame = (left: Line, right: Line) =>
     sameTitle(lines, left.title, right.title) ||
     (lone &&
@@ -1256,9 +1419,9 @@ export function checkReadingsAgree(
   // In the order a refusal names them. The title alone finds the other line.
   const parts: [string, (left: Line, right: Line) => boolean][] = [
     ["title", (left, right) => isSame(left, right) || isOnlyMatch(left, right)],
-    ["count", (left, right) => count(left) === count(right)],
-    ["unit", (left, right) => unit(left.unit) === unit(right.unit)],
-    ["price", (left, right) => cents(left.amount, right.amount)],
+    ["count", (left, right) => countOf(left) === countOf(right)],
+    ["unit", (left, right) => unitOf(left) === unitOf(right)],
+    ["price", (left, right) => sameCents(left.amount, right.amount)],
   ];
   // Names the part, never the other reading's value.
   const lineAtOdds = () => {
@@ -1280,8 +1443,6 @@ export function checkReadingsAgree(
     ),
     lineAtOdds,
   );
-  const charged = ({ charges }: BrowserExtractedOrder) =>
-    charges.filter((charge) => toCents(charge.amount) !== 0);
   agree(
     "charges",
     sameEntries(
@@ -1290,7 +1451,7 @@ export function checkReadingsAgree(
       (left, right) =>
         left.kind === right.kind &&
         sameCharge(left.label, right.label) &&
-        cents(left.amount, right.amount),
+        sameCents(left.amount, right.amount),
     ),
   );
   const tender = (value: string) => (value === "wallet" ? "card" : value);
@@ -1304,7 +1465,7 @@ export function checkReadingsAgree(
           read.payments,
           (left, right) =>
             tender(left.tender) === tender(right.tender) &&
-            cents(left.amount, right.amount) &&
+            sameCents(left.amount, right.amount) &&
             left.cardLastFour === right.cardLastFour &&
             new Set([...endingsOf(left), ...endingsOf(right)]).size <= 1,
         ),
