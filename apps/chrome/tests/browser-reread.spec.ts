@@ -2224,6 +2224,52 @@ test("commanded history exposes opaque detail keys paired with printed order num
   }
 });
 
+test("a long number in a link is kept only where its own row prints it", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  const host = "store.example";
+  const url = `https://${host}/orders`;
+  const online = "c200000000000001";
+  const inStore = (day: number) => `9-20417-6-51862-2031-04-${day}`;
+  const row = (link: string, prints: string, label = "View details") =>
+    `<div><div><p>Apr 17, 2031</p><p>${prints}</p></div><div><a href="${link}">${label}</a></div></div>`;
+  const at = (id: string) => `/purchases/${id}`;
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    await harness.serve(
+      url,
+      `<title>Purchases</title><main><h1>Purchase history</h1><section>
+   ${row(at(online), "Order# 2000000-00000001")}
+   ${row(at(inStore(10)), `Store purchase# ${inStore(10)}`)}
+   ${row(at(inStore(11)), "Store purchase")}
+   ${row(at(inStore(12)), `Store purchase# ${inStore(11)}`)}
+   ${row(at(inStore(13)), `<span hidden>${inStore(13)}</span><span aria-hidden="true">${inStore(13)}</span>`)}
+   ${row(`${at(inStore(14))}?page=2`, `Store purchase# ${inStore(14)}`)}
+   ${row(`${at(inStore(15))}?utm_source=mail`, `Store purchase# ${inStore(15)}`)}
+   ${row(`${at(inStore(16))}/items`, `Store purchase# ${inStore(16)}`)}
+   ${row(at(inStore(17)), `Store purchase# ${inStore(17)}`, "Return items")}
+   ${row(at(inStore(18)), `Store purchase# ${inStore(18)}-1`)}
+   ${row(at("k".repeat(26)), `Store purchase# ${"k".repeat(26)}`)}
+   </section><table><tr><td>${inStore(19)}</td><td><a href="${at(inStore(19))}">View details</a></td></tr>
+   <tr><td>${inStore(20)}</td></tr><tr><td><a href="${at(inStore(20))}">View details</a></td></tr></table></main>`,
+    );
+    queueRead(mock, url, host);
+    await connect(harness);
+    await expect.poll(() => mock.results.length).toBe(1);
+    const result = mock.results[0];
+    if (result?.outcome !== "completed") throw new Error("Missing history");
+    expect(
+      result.observation.links
+        .map((link) => new URL(link.href).pathname)
+        .sort(),
+    ).toEqual([at(inStore(10)), at(inStore(19)), at(online)]);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
 test("commanded shared commerce history scopes opaque detail keys to the requested tenant", async () => {
   const harness = await launch("consented");
   const { mock } = harness;
