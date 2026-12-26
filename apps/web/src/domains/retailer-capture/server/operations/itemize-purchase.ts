@@ -117,7 +117,7 @@ import {
   otherMasks,
   withoutIncluded,
 } from "../policy/printed-order";
-import { isUnattended } from "../policy/unattended-repair";
+import { carriesNumber, isUnattended } from "../policy/unattended-repair";
 import {
   lockCapture,
   orderAccountConflict,
@@ -963,25 +963,24 @@ function asCharged(
   };
 }
 
-/** Both readings of a page. */
+/** Both readings of a page. At the address of the recorded order, the second one
+ * may miss its number, which the page can call a transaction's. */
 function asPrinted(
   claim: ItemizePurchaseRequest["order"],
-  reading: BrowserExtractedOrder,
+  given: BrowserExtractedOrder,
   facts: PageFacts,
-  isNumberKnown: boolean,
+  isOwnAddress: boolean,
 ) {
   const order = withoutIncluded(claimAsExtraction(claim), facts.lines);
-  // The page prints the recorded number, maybe as a transaction's.
-  const isUnnamed = isNumberKnown && !reading.orderId;
+  const reading =
+    isOwnAddress && !given.orderId
+      ? {
+          ...withoutWarning(given, (warning) => NO_NUMBER.test(warning)),
+          orderId: order.orderId,
+        }
+      : given;
   const read = withoutIncluded(
-    withWholePayment(
-      isUnnamed
-        ? {
-            ...withoutWarning(reading, (warning) => NO_NUMBER.test(warning)),
-            orderId: order.orderId,
-          }
-        : reading,
-    ),
+    withWholePayment(reading),
     facts.lines,
     order.subtotal,
   );
@@ -1079,7 +1078,12 @@ async function writeItemization(
         mailedOn,
         isNumberKnown: target.orderId !== null,
       })
-    : asPrinted(request.order, reading.order, facts, target.orderId !== null);
+    : asPrinted(
+        request.order,
+        reading.order,
+        facts,
+        target.orderId !== null && carriesNumber(page.finalUrl, target.orderId),
+      );
   await checkOtherNumber(tx, target, vendor.vendorIds, [
     order.orderId,
     read.orderId,

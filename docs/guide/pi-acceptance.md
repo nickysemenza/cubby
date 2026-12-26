@@ -2429,13 +2429,16 @@ when that is on the store's own domains and passes the checks of any page Cubby 
 The orders page and the website stay the next places to look. A Run nobody asked for that
 came without a page still opens none.
 
-A page can also call the order's number a transaction's. The check accepts the recorded
-number wherever the page prints it, also when the second reading finds no order number.
-Pi's prompt now says to give the recorded number, whatever the page calls it.
+A page can also call the order's number a transaction's. Pi's prompt now says to give the
+recorded number when the page prints it, whatever it is called there. The second reading
+may then find no order number, but only on a page whose own stored address carries the
+recorded number as a whole part of its path or a whole query value. At any other address a
+missing number refuses, as the number may stand there for something else.
 
 - `itemize-purchase-order-page.integration.test.ts` covers the start for seven templates.
 - `itemize-purchase.integration.test.ts` covers the page with a transaction number, and that
-  another printed number, another number from a reader, and any other doubt still refuse.
+  another printed number, another number from a reader, a list or another purchase's address,
+  an estimated total still pending, and any other doubt still refuse.
 - On one invented page of that kind the second reader's model gave the number 3 times out of
   3 with its prompt unchanged, in the local Codex CLI.
 
