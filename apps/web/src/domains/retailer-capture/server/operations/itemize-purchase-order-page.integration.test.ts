@@ -12,6 +12,7 @@ import { asc, eq, ne } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { authorizePurchaseAgent } from "~/domains/purchase-import/server/repo/purchase-agent-workerd.fixtures";
 import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
 import { updatePurchase } from "~/domains/purchase/server/repo/purchase";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
@@ -27,11 +28,17 @@ import {
   orderMailEvent,
   purchase,
   run,
+  vendor,
   vendorAccount,
 } from "~/server/db/schema";
 
 import { enqueueBrowserCommand } from "./browser-command-lifecycle";
-import { undoBrowserRepairProposal } from "./browser-repair";
+import {
+  loadPurchaseRepairContext,
+  loadSavedOrderContext,
+  startPurchaseRepairRun,
+  undoBrowserRepairProposal,
+} from "./browser-repair";
 import {
   DAY,
   HOST,
@@ -530,6 +537,80 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
 
     describe("the search for an order from the store's home page", () => {
       const SITE = `https://${HOST}/`;
+      const LISTED = "https://orders.example/history";
+      /** Saves the store's orders page, which may be on a domain of its own. */
+      const saveOrdersPage = (ordersListUrl: string) =>
+        q()
+          .update(vendor)
+          .set({
+            browserDomains: ["orders.example"],
+            agentHints: {
+              ordersListUrl,
+              pagination: null,
+              orderLinkPattern: null,
+              notes: [],
+            },
+          })
+          .where(eq(vendor.website, `https://${HOST}`));
+
+      it.each([
+        ["on a domain it lists", LISTED, true],
+        ["on its own subdomain", `https://account.${HOST}/orders`, true],
+        ["on another store's domain", "https://other.example/orders", false],
+        ["with a query", `${SITE}orders?page=2`, false],
+      ])("starts at an orders page %s: %s", async (_, page, isStart) => {
+        const home = await household();
+        const target = await bankPurchase(home);
+        await saveOrdersPage(page);
+        await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+        const purchaseShortcode = parseShortcodeFor(
+          "purchase",
+          target.shortcode,
+        );
+        const { runShortcode } = await startPurchaseRepairRun(
+          ctx.db,
+          { userId: ctx.actor.userId, name: home.party.name, email: null },
+          {
+            ...home.party,
+            shortcode: parseShortcodeFor("ledgerParty", home.party.shortcode),
+          },
+          { mode: "repair", purchaseShortcode },
+        );
+        const [active] = await q()
+          .update(run)
+          .set({ status: "running", agentSessionId: crypto.randomUUID() })
+          .where(eq(run.shortcode, runShortcode))
+          .returning();
+        // The page is where to look, not this purchase's own order page.
+        expect(
+          await loadPurchaseRepairContext(ctx.db, active!.id),
+        ).toMatchObject({
+          initialUrl: null,
+          purchase: { orderUrl: null, vendorWebsite: isStart ? page : SITE },
+        });
+        const member = {
+          userId: ctx.actor.userId,
+          ledgerPartyId: home.party.id,
+        };
+        expect(
+          await loadSavedOrderContext(ctx.db, member, {
+            shortcode: purchaseShortcode,
+          }),
+        ).toMatchObject({ purchase: { vendorWebsite: SITE } });
+        const visit = async (url: string) => {
+          const answer = await enqueueBrowserCommand(ctx.db, active!.id, {
+            commandId: crypto.randomUUID(),
+            generation: active!.dispatchEventId!,
+            piTaskId: url,
+            kind: "read",
+            url,
+          }).catch(() => null);
+          return answer?.status === "queued";
+        };
+        expect(await visit(page)).toBe(isStart);
+        await q().delete(browserAgentCommand);
+        expect(await visit(SITE)).toBe(true);
+      });
 
       /** What a Run gets that asks for a page `after` seconds of searching. */
       async function next(
@@ -542,16 +623,24 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           home?: Partial<typeof browserAgentCommand.$inferInsert>;
           /** Whether it has read an order page since. */
           isFound?: boolean;
+          /** The store has a saved orders page. */
+          hasOrdersPage?: boolean;
         } = {},
       ) {
         const member = await household();
+        if (options.hasOrdersPage) await saveOrdersPage(LISTED);
         const target = await bankPurchase(member);
         // The Run comes with an order page it has read.
         const { run: active } = await repairRun(member, target);
         const input = { ...active.input, initialUrl: null, ...options.input };
         await q()
           .update(run)
-          .set({ input: purchaseRepairRunInput.parse(input) })
+          .set({
+            input: purchaseRepairRunInput.parse({
+              ...input,
+              allowedOrigins: [HOST, "orders.example"],
+            }),
+          })
           .where(eq(run.id, active.id));
         const start = Date.now() - after * 1000;
         const [read] = await q().select().from(browserAgentCommand);
@@ -592,6 +681,10 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
 
       it("opens no page after them", async () => {
         expect(await next(91)).toEqual(over);
+      });
+
+      it.each([LISTED, SITE])("counts from either start: %s", async (url) => {
+        expect(await next(91, { hasOrdersPage: true, url })).toEqual(over);
       });
 
       it.each(["login_required", "captcha"])(

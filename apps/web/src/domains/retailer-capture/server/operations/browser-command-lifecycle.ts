@@ -89,6 +89,7 @@ import { createLogger } from "~/server/observability/log";
 import {
   isForbiddenBrowserHost,
   isMemberCommand,
+  vendorDomainsOf,
 } from "../policy/browser-policy";
 import { foldTitle, orderItemEvidence } from "../policy/order-item-evidence";
 import { provenCard, provesTotal } from "../policy/printed-order";
@@ -316,6 +317,7 @@ export async function orderBinding(
 // cannot authorize a new origin, an order query or a different account.
 export const accountSiteColumns = {
   website: vendor.website,
+  browserDomains: vendor.browserDomains,
   history: sql<string | null>`${vendor.agentHints}->>'ordersListUrl'`,
 };
 
@@ -328,6 +330,21 @@ export function historyBookmark(
     return null;
   const page = parseVerifiedBrowserUrl(bookmark);
   return page && page.origin === home.origin ? page.href : null;
+}
+
+// The first is where a purchase repair without a page starts to look.
+export function startPages(
+  site?: Parameters<typeof vendorDomainsOf>[0] & { history: string | null },
+  reader?: "private_run" | "saved",
+) {
+  const home = parseVerifiedBrowserUrl(site?.website);
+  const page = reader !== "saved" && parseVerifiedBrowserUrl(site?.history);
+  if (!site || !home) return [];
+  return page &&
+    !/[?#]/u.test(page.href) &&
+    isOriginAllowedForRun(page.hostname, vendorDomainsOf(site))
+    ? [page.href, home.href]
+    : [home.href];
 }
 
 export async function accountStartPage(
@@ -650,7 +667,7 @@ async function collectAuthorizedStartUrls(
 
   const purchaseId = parseEntityId("purchase", loaded.input.purchaseId);
   const [site] = await q
-    .select({ website: vendor.website })
+    .select(accountSiteColumns)
     .from(purchase)
     .innerJoin(vendor, eq(vendor.id, purchase.vendorId))
     .where(
@@ -662,7 +679,7 @@ async function collectAuthorizedStartUrls(
       ),
     )
     .limit(1);
-  add(site?.website);
+  startPages(site).forEach(add);
   return urls;
 }
 
@@ -670,7 +687,7 @@ const STORE_SEARCH_MS = 90_000;
 
 /**
  * When a repair without a start page has to stop looking for its order from the
- * store's home page. Reading an order page ends the search and its limit.
+ * store's orders page or website. Reading an order page ends the search and its limit.
  */
 async function storeSearchEnds(
   db: Database,
@@ -691,13 +708,13 @@ async function storeSearchEnds(
     input.receiptStart
   )
     return Infinity;
-  const [home] = await collectAuthorizedStartUrls(db, loaded, request.url);
+  const starts = await collectAuthorizedStartUrls(db, loaded, request.url);
   const start =
-    opened.find(({ url }) => url === home)?.createdAt ??
-    (request.url === home && request.now);
+    opened.find(({ url }) => starts.has(url))?.createdAt ??
+    (starts.has(request.url) && request.now);
   if (
     !start ||
-    opened.some((page) => page.url !== home && page.kind === "order")
+    opened.some((page) => !starts.has(page.url) && page.kind === "order")
   )
     return Infinity;
   const isBlocked = opened.some(
