@@ -43,9 +43,6 @@ const DESCRIPTION_BLOCKING = new Set<ImageProcessingJobState>([
   "failed",
 ]);
 
-const RETIRED_CONCERN =
-  "Confirm the observed identity before applying this group";
-
 export const proposalDisplayName = (proposal: PhotoGroupProposal): string =>
   proposal.product.kind === "create"
     ? proposal.product.create.name
@@ -111,8 +108,10 @@ function shortIssueBadge(reason: string): string {
 }
 
 /**
- * Separates true blocked exceptions, failed retryable proposals, ready
- * proposals, and settled groups in one place.
+ * Separates blocked exceptions, failed retryable proposals, ready proposals,
+ * and settled groups in one place. The server's `blockedReason` owns what
+ * approval needs; only a changed photo roster and a recorded name conflict are
+ * added here, because the server does not report those as blocks.
  */
 export function classifyProposalAttention(
   proposal: PhotoGroupProposal,
@@ -127,92 +126,25 @@ export function classifyProposalAttention(
       selectable: false,
     };
   }
-  const inventory = proposal.inventory;
-  if (proposal.product.kind === "existing" && !proposal.product.existing) {
-    return {
-      kind: "blocked",
-      badge: "Pick product",
-      issue: "Chosen Product was deleted; pick another Product.",
-      selectable: false,
-    };
-  }
-  if (inventory && !inventory.locationId) {
-    return {
-      kind: "blocked",
-      badge: "Choose location",
-      issue: "Chosen Location was deleted; pick another Location.",
-      selectable: false,
-    };
-  }
-  if (proposal.review?.stockIntent === "receive" && !inventory?.locationId) {
-    return {
-      kind: "blocked",
-      badge: "Choose location",
-      issue: "Choose a storage location before adding this item to inventory.",
-      selectable: false,
-    };
-  }
-  if (inventory?.mode === "move" && !inventory.existingEntryId) {
-    return {
-      kind: "blocked",
-      badge: "Choose stock to move",
-      issue: "Choose which existing stock entry to move.",
-      selectable: false,
-    };
-  }
-  if (isStaleGroup(proposal, imagesById, runStatus)) {
-    return {
-      kind: "blocked",
-      badge: "Photos changed",
-      issue: "Photos changed — review or remove this group.",
-      selectable: false,
-    };
-  }
-  if (awaitingDescriptions(proposal, imagesById).length > 0) {
-    return {
-      kind: "blocked",
-      badge: "Description pending",
-      issue: "Waiting for photo descriptions before approval.",
-      selectable: false,
-    };
-  }
-  if (proposal.conflict?.length) {
-    return {
-      kind: "blocked",
-      badge: "Name conflict",
-      issue: "Name matches an existing Product — compare or rename.",
-      selectable: false,
-    };
-  }
-  if (proposal.sizeConflict) {
-    return {
-      kind: "blocked",
-      badge: "Size mismatch",
-      issue: proposal.sizeConflict,
-      selectable: false,
-    };
-  }
-  const concern =
-    proposal.review?.unresolvedReason &&
-    proposal.review.unresolvedReason !== RETIRED_CONCERN
-      ? proposal.review.unresolvedReason
-      : null;
-  if (proposal.blockedReason) {
-    return {
-      kind: "blocked",
-      badge: shortIssueBadge(proposal.blockedReason),
-      issue: proposal.blockedReason,
-      selectable: false,
-    };
-  }
-  if (concern) {
-    return {
-      kind: "blocked",
-      badge: shortIssueBadge(concern),
-      issue: concern,
-      selectable: false,
-    };
-  }
+  const blocked = (badge: string, issue: string) =>
+    ({ kind: "blocked", badge, issue, selectable: false }) as const;
+  if (isStaleGroup(proposal, imagesById, runStatus))
+    return blocked(
+      "Photos changed",
+      "Photos changed — review or remove this group.",
+    );
+  if (proposal.blockedReason)
+    return blocked(
+      proposal.blockedReason === proposal.sizeConflict
+        ? "Size mismatch"
+        : shortIssueBadge(proposal.blockedReason),
+      proposal.blockedReason,
+    );
+  if (proposal.conflict?.length)
+    return blocked(
+      "Name conflict",
+      "Name matches an existing Product — compare or rename.",
+    );
   if (proposal.lastError) {
     return {
       kind: "failed",
@@ -230,10 +162,11 @@ export function classifyProposalAttention(
 }
 
 /**
- * Bulk approval waits until grouping finishes and no photos remain unassigned,
- * so early bulk approval cannot cut off loose tags or in-flight grouping.
+ * Bulk approval waits until grouping finishes, so it cannot cut off in-flight
+ * grouping. After that, photos left outside a group only warn: a label the
+ * reviewer set aside must not hold back the groups that are ready.
  */
-export function bulkApprovalBlockReason({
+export function bulkApprovalNotice({
   lifecyclePhase,
   unassignedCount,
   groupingActive,
@@ -241,19 +174,26 @@ export function bulkApprovalBlockReason({
   lifecyclePhase?: PhotoRunLifecyclePhase | null;
   unassignedCount: number;
   groupingActive?: boolean;
-}): string | null {
+}): { blocked: boolean; message: string } | null {
   if (
     groupingActive ||
     lifecyclePhase === "grouping" ||
     lifecyclePhase === "waiting_for_upload" ||
     lifecyclePhase === "describing"
   ) {
-    return "Bulk approval waits until grouping finishes.";
+    return {
+      blocked: true,
+      message: "Bulk approval waits until grouping finishes.",
+    };
   }
   if (unassignedCount > 0) {
-    return unassignedCount === 1
-      ? "Bulk approval is paused while 1 photo is not in a group. Attach it or approve items individually."
-      : `Bulk approval is paused while ${unassignedCount} photos are not in a group. Attach them or approve items individually.`;
+    return {
+      blocked: false,
+      message:
+        unassignedCount === 1
+          ? "1 photo is not in a group. It stays set aside when you approve; attach it first if it belongs to one of these items."
+          : `${unassignedCount} photos are not in a group. They stay set aside when you approve; attach them first if they belong to these items.`,
+    };
   }
   return null;
 }
@@ -279,6 +219,25 @@ export function buildExpectedRevisions(
     if (updatedAt) revisions.push({ groupKey, updatedAt });
   }
   return revisions;
+}
+
+const ownSaveKey = (groupKey: string, updatedAt: string) =>
+  `${groupKey}\n${updatedAt}`;
+
+/**
+ * The revision a held one stands for now. It moves only along this session's
+ * own accepted saves, so a change made elsewhere is never taken as reviewed.
+ */
+export function followOwnSaves(
+  ownSaves: ReadonlyMap<string, string>,
+  held: PhotoGroupRevisions[number],
+): string {
+  let { updatedAt } = held;
+  for (;;) {
+    const next = ownSaves.get(ownSaveKey(held.groupKey, updatedAt));
+    if (!next) return updatedAt;
+    updatedAt = next;
+  }
 }
 
 /** Detects server stale-revision save rejections so unsaved input stays comparable. */
@@ -910,17 +869,30 @@ export function reviewOutcomeToasts(
   return toasts;
 }
 
+type PhotoReviewDraft = {
+  groupKey: string;
+  value: string;
+  /** The group's `updatedAt` when this edit started. */
+  revision?: string | undefined;
+};
+
 /** Unsaved inputs and selection only; saved proposals and receipts live in the query. */
 type PhotoReviewDraftState = {
   selected: Set<string>;
-  drafts: Map<string, { groupKey: string; value: string }>;
+  /** Every selected item left on its own; do not fall back to all ready items. */
+  selectionEmptied: boolean;
+  drafts: Map<string, PhotoReviewDraft>;
+  /** Accepted saves from this session: the revision each replaced → its result. */
+  ownSaves: ReadonlyMap<string, string>;
   saves: Set<Promise<void>>;
   approving: readonly string[] | null;
 };
 export class PhotoReviewDraftSession {
   private snapshot: PhotoReviewDraftState = {
     selected: new Set<string>(),
-    drafts: new Map<string, { groupKey: string; value: string }>(),
+    selectionEmptied: false,
+    drafts: new Map<string, PhotoReviewDraft>(),
+    ownSaves: new Map<string, string>(),
     saves: new Set<Promise<void>>(),
     approving: null,
   };
@@ -937,7 +909,15 @@ export class PhotoReviewDraftSession {
     for (const listener of this.listeners) listener();
   }
   select(groupKeys: Iterable<string>) {
-    this.publish({ selected: new Set(groupKeys) });
+    this.publish({ selected: new Set(groupKeys), selectionEmptied: false });
+  }
+  /** Drops selected groups that stopped being approvable, so they cannot silently rejoin. */
+  retainSelection(selectable: readonly string[]) {
+    const selected = new Set(
+      [...this.snapshot.selected].filter((key) => selectable.includes(key)),
+    );
+    if (selected.size === this.snapshot.selected.size) return;
+    this.publish({ selected, selectionEmptied: selected.size === 0 });
   }
   settleSelection(submitted: readonly string[], failed: readonly string[]) {
     this.select([
@@ -945,11 +925,47 @@ export class PhotoReviewDraftSession {
       ...failed,
     ]);
   }
-  edit(fieldId: string, groupKey: string, value: string, saved: string) {
+  /** `revision` is kept from the first keystroke until the draft is settled. */
+  edit(
+    fieldId: string,
+    groupKey: string,
+    value: string,
+    saved: string,
+    revision?: string,
+  ) {
     const drafts = new Map(this.snapshot.drafts);
     if (value.trim() === saved.trim()) drafts.delete(fieldId);
-    else drafts.set(fieldId, { groupKey, value });
+    else
+      drafts.set(fieldId, {
+        groupKey,
+        value,
+        revision: drafts.get(fieldId)?.revision ?? revision,
+      });
     this.publish({ drafts });
+  }
+  /** The reviewer saw the newer saved group and chose to keep this edit. */
+  rebase(fieldId: string, revision: string | undefined) {
+    const draft = this.snapshot.drafts.get(fieldId);
+    if (!draft) return;
+    this.publish({
+      drafts: new Map(this.snapshot.drafts).set(fieldId, {
+        ...draft,
+        revision,
+      }),
+    });
+  }
+  /** Call before publishing the saved proposals, so no render sees them as foreign. */
+  recordOwnSave(
+    submitted: PhotoGroupRevisions,
+    saved: readonly PhotoGroupProposal[],
+  ) {
+    const ownSaves = new Map(this.snapshot.ownSaves);
+    for (const { groupKey, updatedAt } of submitted) {
+      const next = saved.find((row) => row.groupKey === groupKey)?.updatedAt;
+      if (next && next > updatedAt)
+        ownSaves.set(ownSaveKey(groupKey, updatedAt), next);
+    }
+    this.publish({ ownSaves });
   }
   acknowledge(fieldId: string, submitted: string) {
     if (this.snapshot.drafts.get(fieldId)?.value.trim() !== submitted.trim())

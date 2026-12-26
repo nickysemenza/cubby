@@ -13,6 +13,7 @@ import type {
   PhotoGroupProposal,
   PhotoGroupProposalGroup,
   PhotoGroupReview as PhotoGroupDecision,
+  PhotoGroupRevisions,
   PhotoFieldCrossCheck,
   PhotoRunImage,
   ReviewPhotoGroupsAction,
@@ -124,7 +125,8 @@ import {
   PhotoReviewDraftSession,
   awaitingDescriptions,
   buildExpectedRevisions,
-  bulkApprovalBlockReason,
+  bulkApprovalNotice,
+  followOwnSaves,
   isStaleGroup,
   isStaleRevisionError,
   mergeGroups,
@@ -153,17 +155,20 @@ import {
 import { loadPhotoRunCandidateChunks } from "./photo-run-candidates";
 import { PhotoTable, PhotoThumb, photoTile } from "./photo-run-photos";
 
-type ReviewSubmission = ReviewPhotoGroupsAction & { onSaved?: () => void };
+type ReviewSubmission = ReviewPhotoGroupsAction & {
+  onSaved?: () => void;
+  /** On a discard: the group's `updatedAt` as the reviewer saw it. */
+  expectedRevision?: string;
+};
 
-function reviewRequest(runId: RunShortcode, action: ReviewPhotoGroupsAction) {
+function reviewRequest(runId: RunShortcode, action: ReviewSubmission) {
   if (action.action === "save")
     return operationCommandRequest(photoImportContract, "saveGroups", {
       runId,
       groups: action.groups,
       removeGroupKeys: action.removeGroupKeys,
-      expectedRevisions: action.expectedRevisions?.length
-        ? action.expectedRevisions
-        : undefined,
+      // An empty list still counts: the server refuses a new group whose key is taken.
+      expectedRevisions: action.expectedRevisions ?? [],
     });
   if (action.action === "approve")
     return operationCommandRequest(photoImportContract, "approveGroups", {
@@ -171,10 +176,12 @@ function reviewRequest(runId: RunShortcode, action: ReviewPhotoGroupsAction) {
       groupKeys: action.groupKeys,
       expectedRevisions: action.expectedRevisions,
     });
-  return operationCommandRequest(photoImportContract, "discardGroup", {
+  const discard = {
     runId,
     groupKey: action.groupKey,
-  });
+    expectedRevision: action.expectedRevision,
+  };
+  return operationCommandRequest(photoImportContract, "discardGroup", discard);
 }
 
 function usePhotoRunCandidates(
@@ -335,11 +342,17 @@ function publishPhotoReview(
   );
 }
 
-function useReviewAction(runId: RunShortcode) {
+function useReviewAction(
+  runId: RunShortcode,
+  session: PhotoReviewDraftSession,
+) {
   const queryClient = useQueryClient();
+  // The mutation scope runs one action at a time, so this is the one in flight.
+  const submitted = useRef<PhotoGroupRevisions>([]);
   const { mutateAsync: execute } = useWorkflowCommand({
     onResult: ({ result }) => {
       const data = reviewPhotoGroupsOutput.parse(result);
+      session.recordOwnSave(submitted.current, data.proposals);
       publishPhotoReview(queryClient, runId, data);
     },
   });
@@ -348,6 +361,8 @@ function useReviewAction(runId: RunShortcode) {
     // Giving the nested operation this same scope would deadlock.
     scope: { id: `photo-run-review-${runId}` },
     mutationFn: async (action: ReviewSubmission) => {
+      submitted.current =
+        action.action === "save" ? (action.expectedRevisions ?? []) : [];
       const { result } = await execute(reviewRequest(runId, action));
       return reviewPhotoGroupsOutput.parse(result);
     },
@@ -825,21 +840,25 @@ function CommitInput({
   const inputId = useId();
   const { session, state } = usePhotoDraft();
   const groupKey = useContext(PhotoDraftGroup);
-  const hasDraft = state.drafts.has(inputId);
-  const draft = state.drafts.get(inputId)?.value ?? value;
-  const savedAtEditStart = useRef<string | null>(null);
-  useEffect(() => {
-    if (!hasDraft) savedAtEditStart.current = null;
-  }, [hasDraft]);
+  const revision = useContext(PhotoProposalsContext).find(
+    (proposal) => proposal.groupKey === groupKey,
+  )?.updatedAt;
+  const entry = state.drafts.get(inputId);
+  const hasDraft = entry !== undefined;
+  const draft = entry?.value ?? value;
   useEffect(
     () => session.acknowledge(inputId, value),
     [session, inputId, value],
   );
   useEffect(() => () => session.forget(inputId), [session, inputId]);
+  // Someone else saved this group since the edit started. Leaving the field must
+  // not write over what the reviewer has not seen; they choose below.
   const savedChangedUnderDraft =
-    hasDraft &&
-    savedAtEditStart.current !== null &&
-    value.trim() !== savedAtEditStart.current.trim();
+    entry?.revision !== undefined &&
+    followOwnSaves(state.ownSaves, {
+      groupKey,
+      updatedAt: entry.revision,
+    }) !== revision;
   const commit = () => {
     if (
       (type === "number" && !/^[1-9]\d*$/.test(draft.trim())) ||
@@ -879,12 +898,12 @@ function CommitInput({
           }
           value={draft}
           disabled={disabled}
-          onChange={(event) => {
-            if (savedAtEditStart.current === null)
-              savedAtEditStart.current = value;
-            session.edit(inputId, groupKey, event.target.value, value);
+          onChange={(event) =>
+            session.edit(inputId, groupKey, event.target.value, value, revision)
+          }
+          onBlur={() => {
+            if (!savedChangedUnderDraft) commit();
           }}
-          onBlur={commit}
           onKeyDown={(event) => {
             if (event.key === "Enter") event.currentTarget.blur();
           }}
@@ -920,6 +939,17 @@ function CommitInput({
             onClick={() => session.forget(inputId)}
           >
             Use latest
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={disabled}
+            onClick={() => {
+              session.rebase(inputId, revision);
+              commit();
+            }}
+          >
+            Keep my edit
           </Button>
         </Row>
       ) : null}
@@ -963,6 +993,11 @@ function IdentityDecision({
       session.save(async () => {
         // Resolution joins the same barrier as field saves before any next edit.
         const data = await photoImport.resolveConcern.call(input);
+        if (input.expectedRevision)
+          session.recordOwnSave(
+            [{ groupKey: input.groupKey, updatedAt: input.expectedRevision }],
+            data.proposals,
+          );
         publishPhotoReview(queryClient, runId, data);
       }),
     onSuccess: async (_data, input) => {
@@ -3115,6 +3150,7 @@ function ProposalCard({
   onRegroup,
   action,
   approve,
+  discard,
 }: {
   runId: string;
   runStatus: string;
@@ -3126,6 +3162,7 @@ function ProposalCard({
   onRegroup: (action: RegroupAction) => void;
   action: ReturnType<typeof useReviewAction>;
   approve: (groupKey: string) => Promise<void>;
+  discard: (proposal: PhotoGroupProposal) => void;
 }) {
   const [evidenceOpen, setEvidenceOpen] = useState(false);
   const currentProduct = useSelectedPhotoProduct(runId, proposal.product);
@@ -3232,12 +3269,7 @@ function ProposalCard({
             size="sm"
             className="min-h-11 sm:min-h-0"
             disabled={busy || stale}
-            onClick={() =>
-              action.mutate({
-                action: "discard",
-                groupKey: proposal.groupKey,
-              })
-            }
+            onClick={() => discard(proposal)}
           >
             <DeleteIcon />
             Discard
@@ -3655,6 +3687,83 @@ function photoDecisionStatus(
   return "Proposal edits save when you leave a field. Approve to apply them.";
 }
 
+/** A regroup dialog keeps the drafts it opened on, not what later refreshes bring. */
+function useHeldRegroup(
+  live: readonly PhotoGroupProposal[],
+  ownSaves: ReadonlyMap<string, string>,
+) {
+  const [held, setHeld] = useState<{
+    action: RegroupAction;
+    proposals: readonly PhotoGroupProposal[];
+  } | null>(null);
+  return {
+    action: held?.action ?? null,
+    proposals: (held?.proposals ?? NO_PROPOSALS).map((row) => {
+      const current = live.find((item) => item.groupKey === row.groupKey);
+      return current?.updatedAt === followOwnSaves(ownSaves, row)
+        ? current
+        : row;
+    }),
+    open: (action: RegroupAction) => setHeld({ action, proposals: live }),
+    close: () => setHeld(null),
+  };
+}
+
+type StaleConflict = { message: string; groupKeys: string[] };
+
+function StaleReviewNotice({
+  conflict,
+  session,
+  query,
+  onSettled,
+}: {
+  conflict: StaleConflict;
+  session: PhotoReviewDraftSession;
+  query: ReturnType<typeof usePhotoRunReview>;
+  onSettled: () => void;
+}) {
+  const hasUnsavedDrafts = conflict.groupKeys.some((key) =>
+    session.hasDraftsForGroup(key),
+  );
+  const reload = () => void query.refetch().then(onSettled);
+  return (
+    <Panel tone="warning" role="alert" className="space-y-2 text-xs">
+      <p className="font-medium text-foreground">
+        Saved review changed elsewhere
+      </p>
+      <p className="text-muted-foreground">
+        {conflict.message}
+        {hasUnsavedDrafts
+          ? " Your unsaved edits are still in the form so you can compare them after reloading."
+          : null}
+      </p>
+      <Row gap="xs" wrap>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={query.isFetching}
+          onClick={reload}
+        >
+          {query.isFetching ? "Reloading…" : "Reload latest"}
+        </Button>
+        {hasUnsavedDrafts ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={query.isFetching}
+            onClick={() => {
+              for (const key of conflict.groupKeys) session.forgetGroup(key);
+              reload();
+            }}
+          >
+            Discard unsaved edits
+          </Button>
+        ) : null}
+      </Row>
+    </Panel>
+  );
+}
+
 export function PhotoGroupReview({
   runId,
   query,
@@ -3688,23 +3797,23 @@ export function PhotoGroupReview({
     visibleReady,
     visibleSettled,
     selectable,
-    filteredReady,
   } = reviewView;
   const draft = useSyncExternalStore(
     session.subscribe,
     session.getSnapshot,
     session.getSnapshot,
   );
+  useEffect(
+    () => session.retainSelection(selectable.map((item) => item.groupKey)),
+    [session, selectable, draft.selected],
+  );
   const queryClient = useQueryClient();
   const [openGroupKey, setOpenGroupKey] = useState<string | null>(null);
   const lastOpenedRef = useRef<string | null>(null);
-  const [pendingRegroup, setPendingRegroup] = useState<RegroupAction | null>(
+  const regroup = useHeldRegroup(proposals ?? NO_PROPOSALS, draft.ownSaves);
+  const [staleConflict, setStaleConflict] = useState<StaleConflict | null>(
     null,
   );
-  const [staleConflict, setStaleConflict] = useState<{
-    message: string;
-    groupKeys: string[];
-  } | null>(null);
 
   const activeKey =
     openGroupKey &&
@@ -3740,7 +3849,7 @@ export function PhotoGroupReview({
     candidateProposals,
     query.data?.images,
   );
-  const action = useReviewAction(runId);
+  const action = useReviewAction(runId, session);
   const defaultsCommand = useWorkflowCommand({
     onResult: ({ result }) => {
       queryClient.setQueryData(
@@ -3750,16 +3859,33 @@ export function PhotoGroupReview({
     },
   });
 
-  const save: Save = async (build, onSaved) => {
+  const offerReloadIfStale = (error: unknown, groupKeys: string[]) => {
+    if (!isStaleRevisionError(error)) return false;
+    setStaleConflict({
+      message:
+        error instanceof Error
+          ? error.message
+          : "This photo group changed elsewhere; reload before saving again.",
+      groupKeys,
+    });
+    return true;
+  };
+
+  const discard = ({ groupKey, updatedAt }: PhotoGroupProposal) =>
+    action.mutate(
+      { action: "discard", groupKey, expectedRevision: updatedAt },
+      { onError: (error) => void offerReloadIfStale(error, [groupKey]) },
+    );
+
+  /** `seen` is what the edit was built from, so a refresh in between is refused. */
+  const saveAgainst = async (
+    seen: readonly PhotoGroupProposal[],
+    build: Parameters<Save>[0],
+    onSaved?: () => void,
+  ) => {
     let touchedKeys: string[] = [];
     try {
       await session.save(async () => {
-        const latestProposals =
-          queryClient.getQueryData<
-            Awaited<ReturnType<typeof photoImport.review.call>>
-          >(photoImport.review.queryKey({ runId }))?.review.proposals ??
-          proposals ??
-          NO_PROPOSALS;
         const edit = await build();
         touchedKeys = [
           ...new Set([
@@ -3767,38 +3893,35 @@ export function PhotoGroupReview({
             ...edit.removeGroupKeys,
           ]),
         ];
-        const expectedRevisions = buildExpectedRevisions(latestProposals, edit);
+        const expectedRevisions = buildExpectedRevisions(seen, edit);
         await action.mutateAsync({
           action: "save",
           ...edit,
           expectedRevisions,
           onSaved,
         });
+        reviewView.admit(edit.groups.map((group) => group.groupKey));
         setStaleConflict(null);
       });
       return true;
     } catch (error) {
-      if (isStaleRevisionError(error)) {
-        setStaleConflict({
-          message:
-            error instanceof Error
-              ? error.message
-              : "This photo group changed elsewhere; reload before saving again.",
-          groupKeys: touchedKeys,
-        });
-      }
+      if (offerReloadIfStale(error, touchedKeys))
+        // A held regroup can only be refused again; reopen it after reloading.
+        regroup.close();
       showErrorToast(error);
       return false;
     }
   };
+  const save: Save = (build, onSaved) =>
+    saveAgainst(proposals ?? NO_PROPOSALS, build, onSaved);
 
   const confirmRegroup = async (mergeStockMode?: MergeStockMode) => {
-    const current = pendingRegroup;
-    if (!current || !proposals) return;
-    const ok = await save(() => {
+    const current = regroup.action;
+    if (!current) return;
+    const ok = await saveAgainst(regroup.proposals, () => {
       if (current.kind === "merge") {
         return mergeGroups(
-          proposals,
+          regroup.proposals,
           current.fromGroupKey,
           current.intoGroupKey,
           {
@@ -3807,17 +3930,17 @@ export function PhotoGroupReview({
         );
       }
       if (current.kind === "set_aside") {
-        return setAsideImage(proposals, current.imageId);
+        return setAsideImage(regroup.proposals, current.imageId);
       }
       if (current.kind === "split") {
-        return moveImage(proposals, current.imageId, null);
+        return moveImage(regroup.proposals, current.imageId, null);
       }
-      return moveImage(proposals, current.imageId, current.toGroupKey, {
+      return moveImage(regroup.proposals, current.imageId, current.toGroupKey, {
         purpose: current.purpose,
       });
     });
     if (ok) {
-      setPendingRegroup(null);
+      regroup.close();
       if (current.kind === "merge" && openGroupKey === current.fromGroupKey) {
         openGroup(current.intoGroupKey);
       }
@@ -3826,8 +3949,13 @@ export function PhotoGroupReview({
 
   const approve = (groupKeys: string[]) =>
     session.approve(groupKeys, async () => {
+      // What the reviewer saw when they clicked. The saves awaited below can
+      // also bring in other people's changes, which this approval must not cover.
+      const reviewed = (proposals ?? NO_PROPOSALS).filter((proposal) =>
+        groupKeys.includes(proposal.groupKey),
+      );
       try {
-        // Blur joins the focused input to the session's save barrier before revision capture.
+        // Blur joins the focused input to the session's save barrier.
         if (document.activeElement instanceof HTMLElement)
           document.activeElement.blur();
         await session.flushSaves();
@@ -3844,12 +3972,11 @@ export function PhotoGroupReview({
             "Save or correct the edited field before applying this group",
           );
         }
-        const latest = queryClient.getQueryData<
-          Awaited<ReturnType<typeof photoImport.review.call>>
-        >(photoImport.review.queryKey({ runId }));
-        const expectedRevisions = (latest?.review.proposals ?? [])
-          .filter((proposal) => groupKeys.includes(proposal.groupKey))
-          .map(({ groupKey, updatedAt }) => ({ groupKey, updatedAt }));
+        const { ownSaves } = session.getSnapshot();
+        const expectedRevisions = reviewed.map((proposal) => ({
+          groupKey: proposal.groupKey,
+          updatedAt: followOwnSaves(ownSaves, proposal),
+        }));
         if (expectedRevisions.length !== groupKeys.length)
           throw new Error(
             "Photo group review changed; reload before approving",
@@ -3864,11 +3991,15 @@ export function PhotoGroupReview({
           result.results
             .filter(
               (item) =>
-                item.outcome === "failed" || item.outcome === "conflict",
+                item.outcome === "failed" &&
+                !result.proposals.some(
+                  (row) => row.groupKey === item.groupKey && row.blockedReason,
+                ),
             )
             .map((item) => item.groupKey),
         );
       } catch (error) {
+        offerReloadIfStale(error, groupKeys);
         showErrorToast(error);
       }
     });
@@ -3924,8 +4055,9 @@ export function PhotoGroupReview({
   const selectedBatch = selectable.filter((proposal) =>
     draft.selected.has(proposal.groupKey),
   );
-  const applyingBatch = draft.selected.size ? selectedBatch : filteredReady;
-  const bulkBlockReason = bulkApprovalBlockReason({
+  const selecting = draft.selected.size > 0 || draft.selectionEmptied;
+  const applyingBatch = selecting ? selectedBatch : visibleReady;
+  const bulkNotice = bulkApprovalNotice({
     lifecyclePhase: query.data.lifecycle.phase,
     unassignedCount: review.unassignedImageIds.length,
     groupingActive,
@@ -3942,9 +4074,6 @@ export function PhotoGroupReview({
     draft.approving !== null;
   // Result links wait through approval's passive detail-cache eviction.
   const approving = draft.approving !== null;
-  const staleHasUnsavedDrafts = Boolean(
-    staleConflict?.groupKeys.some((key) => session.hasDraftsForGroup(key)),
-  );
 
   return (
     <PhotoDraftContext value={session}>
@@ -4041,48 +4170,12 @@ export function PhotoGroupReview({
                 {photoDecisionStatus(action)}
               </output>
               {staleConflict ? (
-                <Panel
-                  tone="warning"
-                  role="alert"
-                  className="space-y-2 text-xs"
-                >
-                  <p className="font-medium text-foreground">
-                    Saved review changed elsewhere
-                  </p>
-                  <p className="text-muted-foreground">
-                    {staleConflict.message} Your unsaved edits are still in the
-                    form so you can compare them after reloading.
-                  </p>
-                  <Row gap="xs" wrap>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={query.isFetching}
-                      onClick={() => {
-                        void query.refetch().then(() => setStaleConflict(null));
-                      }}
-                    >
-                      {query.isFetching ? "Reloading…" : "Reload latest"}
-                    </Button>
-                    {staleHasUnsavedDrafts ? (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        disabled={query.isFetching}
-                        onClick={() => {
-                          for (const key of staleConflict.groupKeys) {
-                            session.forgetGroup(key);
-                          }
-                          void query
-                            .refetch()
-                            .then(() => setStaleConflict(null));
-                        }}
-                      >
-                        Discard unsaved edits
-                      </Button>
-                    ) : null}
-                  </Row>
-                </Panel>
+                <StaleReviewNotice
+                  conflict={staleConflict}
+                  session={session}
+                  query={query}
+                  onSettled={() => setStaleConflict(null)}
+                />
               ) : null}
               {proposed.length === 0 ? (
                 settled.length ? (
@@ -4171,9 +4264,10 @@ export function PhotoGroupReview({
                               imagesById={imagesById}
                               busy={busy}
                               save={save}
-                              onRegroup={setPendingRegroup}
+                              onRegroup={regroup.open}
                               action={action}
                               approve={(groupKey) => approve([groupKey])}
+                              discard={discard}
                             />
                           </DeferredPhotoGroup>
                         </PhotoDraftGroup>
@@ -4209,18 +4303,19 @@ export function PhotoGroupReview({
                 readyCount={reviewView.ready.length}
                 heldCount={reviewView.attentionCount}
                 selectedCount={selectedBatch.length}
+                selecting={selecting}
                 applyingBatch={applyingBatch}
-                selectableReadyCount={filteredReady.length}
+                selectableReadyCount={visibleReady.length}
                 approvingCount={draft.approving ? draft.approving.length : null}
                 busy={busy}
                 defaultsPending={defaultsCommand.isPending}
                 actionPendingNonSave={
                   action.isPending && action.variables?.action !== "save"
                 }
-                bulkBlockReason={bulkBlockReason}
+                bulkNotice={bulkNotice}
                 onSelectAllReady={() =>
                   session.select(
-                    filteredReady.map((proposal) => proposal.groupKey),
+                    visibleReady.map((proposal) => proposal.groupKey),
                   )
                 }
                 onClearSelection={() => session.select([])}
@@ -4272,7 +4367,7 @@ export function PhotoGroupReview({
                             purpose={null}
                             proposals={review.proposals}
                             save={save}
-                            onRegroup={setPendingRegroup}
+                            onRegroup={regroup.open}
                             disabled={busy}
                           />
                         </div>
@@ -4292,11 +4387,11 @@ export function PhotoGroupReview({
             )}
           </Stack>
           <PhotoRegroupDialog
-            action={pendingRegroup}
-            proposals={review.proposals}
+            action={regroup.action}
+            proposals={regroup.proposals}
             imagesById={imagesById}
             pending={busy}
-            onClose={() => setPendingRegroup(null)}
+            onClose={regroup.close}
             onConfirm={(mergeStockMode) => {
               void confirmRegroup(mergeStockMode);
             }}

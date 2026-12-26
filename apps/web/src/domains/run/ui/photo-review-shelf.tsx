@@ -421,13 +421,14 @@ export function PhotoReviewActionBar({
   readyCount,
   heldCount,
   selectedCount,
+  selecting,
   applyingBatch,
   selectableReadyCount,
   approvingCount,
   busy,
   defaultsPending,
   actionPendingNonSave,
-  bulkBlockReason,
+  bulkNotice,
   onSelectAllReady,
   onClearSelection,
   onApproveBatch,
@@ -435,13 +436,15 @@ export function PhotoReviewActionBar({
   readyCount: number;
   heldCount: number;
   selectedCount: number;
+  /** A selection is in force, even when none of it can be approved any more. */
+  selecting: boolean;
   applyingBatch: readonly PhotoGroupProposal[];
   selectableReadyCount: number;
   approvingCount: number | null;
   busy: boolean;
   defaultsPending: boolean;
   actionPendingNonSave: boolean;
-  bulkBlockReason: string | null;
+  bulkNotice: { blocked: boolean; message: string } | null;
   onSelectAllReady: () => void;
   onClearSelection: () => void;
   onApproveBatch: () => void;
@@ -450,7 +453,7 @@ export function PhotoReviewActionBar({
   const failedSelectedCount = applyingBatch.filter((group) =>
     Boolean(group.lastError),
   ).length;
-  const summaryCounts = selectedCount
+  const summaryCounts = selecting
     ? `${selectedCount} selected · ${heldCount} held`
     : `${readyCount} ready · ${heldCount} held`;
 
@@ -467,13 +470,14 @@ export function PhotoReviewActionBar({
               ? ` · ${countLabel(failedSelectedCount, "failed item")} ready to retry`
               : null}
           </p>
-          {bulkBlockReason ? (
+          {bulkNotice ? (
             <StatusText as="p" tone="warning" className="text-xs">
-              {bulkBlockReason}
+              {bulkNotice.message}
             </StatusText>
-          ) : applyingBatch.length > 0 ? (
+          ) : null}
+          {bulkNotice?.blocked ? null : applyingBatch.length > 0 ? (
             <p className="text-muted-foreground">
-              {selectedCount > 0 ? "Selected items" : "Ready items"} — On apply:{" "}
+              {selecting ? "Selected items" : "Ready items"} — On apply:{" "}
               {countLabel(
                 applyingBatch.filter((group) => group.product.kind === "create")
                   .length,
@@ -511,7 +515,9 @@ export function PhotoReviewActionBar({
             </p>
           ) : (
             <p className="text-muted-foreground">
-              No ready items in this scope. Unresolved items stay in review.
+              {selecting
+                ? "The items you selected can no longer be approved. Clear the selection to approve other ready items."
+                : "No ready items in this scope. Unresolved items stay in review."}
             </p>
           )}
         </div>
@@ -524,7 +530,7 @@ export function PhotoReviewActionBar({
           >
             Select all ready items
           </Button>
-          {selectedCount > 0 ? (
+          {selecting ? (
             <Button
               variant="ghost"
               size="sm"
@@ -539,7 +545,7 @@ export function PhotoReviewActionBar({
             onMouseDown={(event) => event.preventDefault()}
             disabled={
               applyingBatch.length === 0 ||
-              Boolean(bulkBlockReason) ||
+              Boolean(bulkNotice?.blocked) ||
               defaultsPending ||
               actionPendingNonSave ||
               approving
@@ -549,7 +555,7 @@ export function PhotoReviewActionBar({
             <CheckIcon />
             {approving
               ? `Approving ${countLabel(approvingCount, "item")}…`
-              : `Approve ${countLabel(applyingBatch.length, selectedCount > 0 ? "selected item" : "ready item")}`}
+              : `Approve ${countLabel(applyingBatch.length, selecting ? "selected item" : "ready item")}`}
           </Button>
         </Row>
       </div>

@@ -9,8 +9,9 @@ import {
   PhotoReviewDraftSession,
   buildExpectedRevisions,
   buildRegroupPreview,
-  bulkApprovalBlockReason,
+  bulkApprovalNotice,
   classifyProposalAttention,
+  followOwnSaves,
   isStaleRevisionError,
   mergeGroups,
   moveImage,
@@ -312,6 +313,7 @@ describe("attention classification and bulk approval guards", () => {
       classifyProposalAttention(
         proposal("size-bad", ["IMG-AAA2"], "proposed", {
           sizeConflict: "Label shows M, draft saves L",
+          blockedReason: "Label shows M, draft saves L",
         }),
         images,
         "running",
@@ -345,21 +347,50 @@ describe("attention classification and bulk approval guards", () => {
     ).toMatchObject({ kind: "settled", badge: "Applied", selectable: false });
   });
 
-  it("blocks bulk approval while grouping or while unassigned photos remain", () => {
+  // Regression: the client re-derived blocks the server had already waived, so
+  // a group that only skips photos asked for a location it will never use.
+  it("lets a skip-only group through without a location or concern", () => {
     expect(
-      bulkApprovalBlockReason({
-        lifecyclePhase: "grouping",
-        unassignedCount: 0,
+      classifyProposalAttention(
+        proposal("skip-only", [], "proposed", {
+          skip: [{ id: img("IMG-AAA2"), reason: "Blurry" }],
+          review: {
+            observedName: "Skipped",
+            unresolvedReason: "Is this the same shirt?",
+            stockIntent: "receive",
+          },
+        }),
+        images,
+        "running",
+      ),
+    ).toMatchObject({ kind: "ready", selectable: true });
+  });
+
+  it("blocks bulk approval while grouping, then only warns about photos left out", () => {
+    expect(
+      bulkApprovalNotice({ lifecyclePhase: "grouping", unassignedCount: 2 }),
+    ).toMatchObject({
+      blocked: true,
+      message: expect.stringMatching(/grouping finishes/i),
+    });
+    expect(
+      bulkApprovalNotice({
+        lifecyclePhase: "ready_for_review",
+        unassignedCount: 2,
+        groupingActive: true,
       }),
-    ).toMatch(/grouping finishes/i);
+    ).toMatchObject({ blocked: true });
     expect(
-      bulkApprovalBlockReason({
+      bulkApprovalNotice({
         lifecyclePhase: "ready_for_review",
         unassignedCount: 2,
       }),
-    ).toMatch(/2 photos are not in a group/i);
+    ).toMatchObject({
+      blocked: false,
+      message: expect.stringMatching(/2 photos are not in a group/i),
+    });
     expect(
-      bulkApprovalBlockReason({
+      bulkApprovalNotice({
         lifecyclePhase: "ready_for_review",
         unassignedCount: 0,
       }),
@@ -492,6 +523,45 @@ describe("photo review draft session", () => {
     session.select(["a", "b", "later"]);
     session.settleSelection(["a", "b"], ["b"]);
     expect([...session.getSnapshot().selected]).toEqual(["later", "b"]);
+  });
+
+  it("keeps the revision an edit started from and moves it only along own saves", () => {
+    const first = "2026-01-01T00:00:01.000Z";
+    const own = "2026-01-01T00:00:02.000Z";
+    const foreign = "2026-01-01T00:00:03.000Z";
+    const session = new PhotoReviewDraftSession();
+    session.edit("name-a", "a", "Edit", "Saved", first);
+    session.edit("name-a", "a", "Edit more", "Saved", foreign);
+    expect(session.getSnapshot().drafts.get("name-a")?.revision).toBe(first);
+
+    // The response also carries another group someone else changed.
+    session.recordOwnSave(
+      [{ groupKey: "a", updatedAt: first }],
+      [
+        proposal("a", ["IMG-AAA2"], "proposed", { updatedAt: own }),
+        proposal("b", ["IMG-BBB2"], "proposed", { updatedAt: foreign }),
+      ],
+    );
+    const { ownSaves } = session.getSnapshot();
+    expect(followOwnSaves(ownSaves, { groupKey: "a", updatedAt: first })).toBe(
+      own,
+    );
+    expect(followOwnSaves(ownSaves, { groupKey: "b", updatedAt: first })).toBe(
+      first,
+    );
+  });
+
+  it("drops groups that stop being approvable without widening to every ready item", () => {
+    const session = new PhotoReviewDraftSession();
+    session.select(["a", "b"]);
+    session.retainSelection(["b", "c"]);
+    expect(session.getSnapshot()).toMatchObject({ selectionEmptied: false });
+    expect([...session.getSnapshot().selected]).toEqual(["b"]);
+    session.retainSelection(["a", "c"]);
+    expect(session.getSnapshot().selected.size).toBe(0);
+    expect(session.getSnapshot().selectionEmptied).toBe(true);
+    session.select([]);
+    expect(session.getSnapshot().selectionEmptied).toBe(false);
   });
 
   it("clears only one group's drafts on forgetGroup", () => {

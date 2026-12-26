@@ -51,54 +51,55 @@ export function usePhotoReviewScope({
       return item ? [item] : [];
     });
     const mode = scope?.mode ?? "review";
-
-    const classify = (item: PhotoGroupProposal) =>
-      classifyProposalAttention(item, imagesById, runStatus);
-
-    const exceptions = admitted.filter((item) => {
-      const state = classify(item).kind;
-      return state === "blocked" || state === "failed";
-    });
-    const readyInScope = admitted.filter(
-      (item) => classify(item).kind === "ready",
+    const states = new Map(
+      rows.map((item) => [
+        item.groupKey,
+        classifyProposalAttention(item, imagesById, runStatus),
+      ]),
     );
-    const settledInScope = admitted.filter(
-      (item) => classify(item).kind === "settled",
-    );
+    const kindOf = (item: PhotoGroupProposal) =>
+      states.get(item.groupKey)?.kind;
+    const needsAttention = (item: PhotoGroupProposal) =>
+      kindOf(item) === "blocked" || kindOf(item) === "failed";
 
-    const visibleExceptions = exceptions;
-    const visibleReady = mode === "attention" ? [] : readyInScope;
-    const visibleSettled = mode === "all" ? settledInScope : [];
-    // Exceptions always appear first, then ready groups, then settled groups.
-    const visible = [...visibleExceptions, ...visibleReady, ...visibleSettled];
-
-    const allReady = rows.filter((item) => classify(item).kind === "ready");
-    const allSelectable = rows.filter((item) => classify(item).selectable);
-    const allAttention = rows.filter((item) => {
-      const state = classify(item).kind;
-      return state === "blocked" || state === "failed";
-    });
-    const allOpen = rows.filter((item) => item.state === "proposed");
+    const visibleExceptions = admitted.filter(needsAttention);
+    const visibleReady =
+      mode === "attention"
+        ? []
+        : admitted.filter((item) => kindOf(item) === "ready");
+    const visibleSettled =
+      mode === "all"
+        ? admitted.filter((item) => kindOf(item) === "settled")
+        : [];
 
     return {
       admitted,
-      visible,
+      // Exceptions always appear first, then ready groups, then settled groups.
+      visible: [...visibleExceptions, ...visibleReady, ...visibleSettled],
       visibleExceptions,
       visibleReady,
       visibleSettled,
       arrivals: rows.filter((item) => !scope?.ids.includes(item.groupKey)),
-      ready: allReady,
-      selectable: allSelectable,
-      filteredReady: visibleReady,
-      attentionCount: allAttention.length,
-      openCount: allOpen.length,
+      ready: rows.filter((item) => kindOf(item) === "ready"),
+      selectable: rows.filter((item) => states.get(item.groupKey)?.selectable),
+      attentionCount: rows.filter(needsAttention).length,
+      openCount: rows.filter((item) => item.state === "proposed").length,
     };
   }, [rows, scope, imagesById, runStatus]);
+
+  /** Groups the reviewer's own save wrote are not arrivals to be announced. */
+  const admit = (groupKeys: readonly string[]) =>
+    setScope((current) =>
+      current && groupKeys.some((key) => !current.ids.includes(key))
+        ? { ...current, ids: [...new Set([...current.ids, ...groupKeys])] }
+        : current,
+    );
 
   return {
     ...groups,
     scope,
     setScope,
+    admit,
     mode: scope?.mode ?? "review",
     attention: (scope?.mode ?? "review") !== "all",
     total: rows.length,
@@ -141,17 +142,7 @@ export function PhotoReviewScopeControls({
         <Button
           variant="outline"
           onClick={() =>
-            review.setScope((current) =>
-              current
-                ? {
-                    ...current,
-                    ids: [
-                      ...current.ids,
-                      ...review.arrivals.map((item) => item.groupKey),
-                    ],
-                  }
-                : current,
-            )
+            review.admit(review.arrivals.map((item) => item.groupKey))
           }
         >
           Show {review.arrivals.length} new items

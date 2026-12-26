@@ -1894,7 +1894,7 @@ it("edits structured apparel fields including careInstructions on new and existi
   );
 });
 
-it("confirms regrouping with paired before/after summary, asks extra views vs additional copies on merge, sets aside a loose label, and pauses bulk approval while unassigned or grouping", async () => {
+it("confirms regrouping with paired before/after summary, asks extra views vs additional copies on merge, sets aside a loose label, and pauses bulk approval only while grouping", async () => {
   const closet = locationShortcode.parse("LOC-4K7M");
   const imgA = imageShortcode.parse("IMG-4K7M");
   const imgLabel = imageShortcode.parse("IMG-4K7N");
@@ -2069,13 +2069,12 @@ it("confirms regrouping with paired before/after summary, asks extra views vs ad
     { groupKey: "shirt-a", updatedAt: "2026-09-20T16:01:00.000Z" },
   ]);
 
-  // Bulk approval is now paused on the Shelf while the loose label waits in
-  // Not in a group, while single-item approval stays enabled in detail.
+  // A label set aside after grouping warns without holding back ready items.
   await userEvent.click(screen.getByRole("button", { name: "All items" }));
   expect(await screen.findByText(/1 photo is not in a group/)).toBeVisible();
   expect(
     screen.getByRole("button", { name: "Approve 2 ready items" }),
-  ).toBeDisabled();
+  ).toBeEnabled();
   await openCard("Black shirt A");
   expect(
     screen.getByRole("button", { name: /Create product and add 1/ }),
@@ -2164,6 +2163,282 @@ it("handles stale save conflicts by preserving unsaved input and letting the rev
 
   await userEvent.click(screen.getByRole("button", { name: "Use latest" }));
   expect(nameInput).toHaveValue("Updated elsewhere");
+});
+
+const shirt = (
+  groupKey: string,
+  name: string,
+  updatedAt: string,
+  overrides: Partial<PhotoGroupProposal> = {},
+): PhotoGroupProposal => ({
+  ...proposedSweater,
+  groupKey,
+  updatedAt,
+  product: { kind: "create", create: { name } },
+  ...overrides,
+});
+const FIRST = "2026-09-20T16:01:00.000Z";
+const SECOND = "2026-09-20T16:02:00.000Z";
+const THIRD = "2026-09-20T16:03:00.000Z";
+
+function presentReview(
+  proposals: PhotoGroupProposal[],
+  unassignedImageIds: PhotoRunReview["review"]["unassignedImageIds"] = [],
+) {
+  harness.queryClient.setQueryData(
+    photoImport.review.queryKey({ runId: RUN_ID }),
+    {
+      ...review,
+      lifecycle: { ...review.lifecycle, phase: "ready_for_review" },
+      review: {
+        ...review.review,
+        runStatus: "needs_review",
+        proposals,
+        unassignedImageIds,
+      },
+      images: review.images.map((image) => ({
+        ...image,
+        targetState: "pending",
+        describe: "ready",
+      })),
+    } satisfies PhotoRunReview,
+  );
+}
+
+const reviewResult = (
+  proposals: PhotoGroupProposal[],
+  results: { groupKey: string; outcome: "committed" }[] = [],
+) => ({
+  ok: true as const,
+  data: reviewPhotoGroupsOutput.parse({
+    ...review.review,
+    runStatus: "needs_review",
+    proposals,
+    results,
+    frozenGroupKeys: [],
+  }),
+});
+
+/** Records each photo write and answers it; reads find nothing. */
+function answerWrites(
+  answer: (
+    operation: string,
+    input: unknown,
+  ) => ReturnType<typeof reviewResult>,
+) {
+  const writes: { operation: string; input: unknown }[] = [];
+  restoreDispatch = overrideOperationDispatch(async (operation, input) => {
+    if (
+      operation === "photoImport.candidatesBatch" ||
+      !operation.startsWith("photoImport.")
+    )
+      return { ok: true, data: { groups: [] } };
+    writes.push({ operation, input });
+    return answer(operation, input);
+  });
+  return writes;
+}
+
+// Regression: leaving the field to click Use latest saved the old draft with
+// the newly refreshed revision, overwriting the value the reviewer asked for.
+it("never saves over a value that changed while typing until the reviewer chooses", async () => {
+  presentReview([shirt("shirt", "Original", FIRST)]);
+  const writes = answerWrites(() =>
+    reviewResult([shirt("shirt", "Kept edit", THIRD)]),
+  );
+  render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+  await openCard("Original");
+  const name = await screen.findByRole("textbox", { name: "New product name" });
+  await userEvent.clear(name);
+  await userEvent.type(name, "First edit");
+  presentReview([shirt("shirt", "Changed elsewhere", SECOND)]);
+  await screen.findByText("Latest saved: Changed elsewhere");
+  await userEvent.click(screen.getByRole("button", { name: "Use latest" }));
+  expect(name).toHaveValue("Changed elsewhere");
+  expect(writes).toEqual([]);
+
+  await userEvent.clear(name);
+  await userEvent.type(name, "Kept edit");
+  presentReview([shirt("shirt", "Changed again", "2026-09-20T16:02:30.000Z")]);
+  await screen.findByText("Latest saved: Changed again");
+  await userEvent.tab();
+  expect(writes).toEqual([]);
+  await userEvent.click(screen.getByRole("button", { name: "Keep my edit" }));
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0]?.input).toMatchObject({
+    groups: [{ product: { create: { name: "Kept edit" } } }],
+    expectedRevisions: [
+      { groupKey: "shirt", updatedAt: "2026-09-20T16:02:30.000Z" },
+    ],
+  });
+  await waitFor(() =>
+    expect(screen.queryByText(/Latest saved:/)).not.toBeInTheDocument(),
+  );
+});
+
+it("confirms a regroup against the drafts shown when its dialog opened", async () => {
+  const roster: PhotoGroupProposal["images"] = [
+    { id: imageShortcode.parse("IMG-4K7M"), purpose: "item" },
+    { id: imageShortcode.parse("IMG-4K7N"), purpose: "label" },
+  ];
+  presentReview([shirt("shirt", "Original", FIRST, { images: roster })]);
+  const writes = answerWrites(() => {
+    throw new Error(
+      "Photo group review changed; reload before saving these edits",
+    );
+  });
+  render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+  await openCard("Original");
+  await userEvent.click(
+    screen.getByRole("button", { name: "Photo IMG-4K7N actions" }),
+  );
+  await userEvent.click(
+    screen.getByRole("menuitem", { name: "Set aside for later" }),
+  );
+  const dialog = await screen.findByRole("alertdialog");
+  presentReview([
+    shirt("shirt", "Changed elsewhere", SECOND, { images: roster }),
+  ]);
+  await userEvent.click(
+    within(dialog).getByRole("button", { name: "Set aside for later" }),
+  );
+  expect(
+    await screen.findByText("Saved review changed elsewhere"),
+  ).toBeVisible();
+  expect(writes).toHaveLength(1);
+  expect(writes[0]?.input).toMatchObject({
+    groups: [{ product: { create: { name: "Original" } } }],
+    expectedRevisions: [{ groupKey: "shirt", updatedAt: FIRST }],
+  });
+  await waitFor(() =>
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(),
+  );
+});
+
+// Regression: revisions were read after the pending save landed, so the batch
+// also approved another group's change that arrived in the same response.
+it("approves what was on screen at the click, advancing only its own save", async () => {
+  presentReview([
+    shirt("mine", "My shirt", FIRST),
+    shirt("other", "Other shirt", FIRST),
+  ]);
+  let finishSave: () => void = () => undefined;
+  const pending = new Promise<void>((resolve) => {
+    finishSave = resolve;
+  });
+  let approved: unknown;
+  restoreDispatch = overrideOperationDispatch(async (operation, input) => {
+    if (operation === "photoImport.candidatesBatch")
+      return { ok: true, data: { groups: [] } };
+    const saved = [
+      shirt("mine", "My edited shirt", SECOND),
+      shirt("other", "Changed elsewhere", THIRD),
+    ];
+    if (operation === "photoImport.saveGroups") {
+      await pending;
+      return reviewResult(saved);
+    }
+    approved = input;
+    return reviewResult(saved);
+  });
+  render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+  await openCard("My shirt");
+  const name = await screen.findByRole("textbox", { name: "New product name" });
+  await userEvent.clear(name);
+  await userEvent.type(name, "My edited shirt");
+  await userEvent.click(screen.getByRole("button", { name: "All items" }));
+  await userEvent.click(
+    screen.getByRole("button", { name: "Approve 2 ready items" }),
+  );
+  finishSave();
+  await waitFor(() =>
+    expect(approved).toMatchObject({
+      expectedRevisions: [
+        { groupKey: "mine", updatedAt: SECOND },
+        { groupKey: "other", updatedAt: FIRST },
+      ],
+    }),
+  );
+});
+
+it("sends an empty revision list for a brand-new group and shows it at once", async () => {
+  const loose = imageShortcode.parse("IMG-4K7N");
+  const existing = shirt("shirt", "Original", FIRST);
+  presentReview([existing], [loose]);
+  const writes = answerWrites((_operation, input) => {
+    const [group] =
+      photoImportContract.ops.saveGroups.input.parse(input).groups;
+    return reviewResult([
+      existing,
+      shirt(group!.groupKey, "New from label", SECOND, {
+        images: group!.images,
+      }),
+    ]);
+  });
+  render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Photo IMG-4K7N actions" }),
+  );
+  await userEvent.click(
+    screen.getByRole("menuitem", { name: "Start a new group" }),
+  );
+  expect(
+    await screen.findByRole("button", { name: "New from label" }),
+  ).toBeVisible();
+  expect(writes[0]?.input).toMatchObject({ expectedRevisions: [] });
+  expect(
+    screen.queryByRole("button", { name: /Show 1 new/ }),
+  ).not.toBeInTheDocument();
+});
+
+it("drops a selected item once it is blocked instead of approving every ready item", async () => {
+  const picked = shirt("picked", "Picked shirt", FIRST);
+  const other = shirt("other", "Other shirt", FIRST);
+  presentReview([picked, other]);
+  answerOperations({ groups: [] });
+  render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+  await userEvent.click(
+    await screen.findByRole("checkbox", { name: /Select Picked shirt/ }),
+  );
+  await screen.findByRole("button", { name: "Approve 1 selected item" });
+
+  presentReview([
+    { ...picked, updatedAt: SECOND, blockedReason: "Check the printed size" },
+    other,
+  ]);
+  expect(
+    await screen.findByRole("button", { name: "Approve 0 selected items" }),
+  ).toBeDisabled();
+
+  presentReview([{ ...picked, updatedAt: THIRD }, other]);
+  expect(
+    await screen.findByRole("checkbox", { name: /Select Picked shirt/ }),
+  ).not.toBeChecked();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Clear selection" }),
+  );
+  expect(
+    screen.getByRole("button", { name: "Approve 2 ready items" }),
+  ).toBeEnabled();
+});
+
+// The client drops fields the contract does not declare, so this starts running
+// when `discardGroup` accepts `expectedRevision`.
+it.skipIf(
+  !("expectedRevision" in photoImportContract.ops.discardGroup.input.shape),
+)("discards only the revision on screen", async () => {
+  presentReview([shirt("shirt", "Original", FIRST)]);
+  const writes = answerWrites(() =>
+    reviewResult([shirt("shirt", "Original", SECOND, { state: "discarded" })]),
+  );
+  render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+  await openCard("Original");
+  await userEvent.click(await screen.findByRole("button", { name: "Discard" }));
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0]).toMatchObject({
+    operation: "photoImport.discardGroup",
+    input: { groupKey: "shirt", expectedRevision: FIRST },
+  });
 });
 
 it("offers explicit Already counted, Move whole stock, and Another copy decisions when stock already exists", async () => {
