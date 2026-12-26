@@ -748,8 +748,9 @@ export async function citedOrderMail(
     );
   const pages = current.map((entry) => mailPage(entry));
   const page = pages[at]!;
-  const doubt =
-    ties.vouched && mail.linked ? null : senderDoubt(mail, page.text);
+  // A forger would have to know a vouched mail's one charge, and its link or
+  // the order number.
+  const doubt = ties.vouched ? null : senderDoubt(mail, page.text);
   if (doubt) refuse(...doubt);
   if (!mail.receivedAt)
     refuse("page_unusable", "The stored mail does not say when it came.");

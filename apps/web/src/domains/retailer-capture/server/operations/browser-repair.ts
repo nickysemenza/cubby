@@ -1873,7 +1873,7 @@ export async function loadPurchaseRepairContext(
           shortcode,
           subject,
           receiptAvailable: true,
-          unlinked,
+          ...(unlinked && { unlinked }),
         });
   }
   if (

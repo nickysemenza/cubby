@@ -572,28 +572,44 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
   );
 
   const noDay = { orderedAt: null };
-  it("refuses an undated mail that came a month after the charge", async () => {
+  it.each(["2026-01-03", "2026-03-03"])(
+    "refuses an undated mail that came a month from the charge, on %s",
+    async (came) => {
+      const { result } = await send(
+        { text: undated, receivedAt: new Date(`${came}T20:00:00Z`) },
+        noDay,
+        noDay,
+      );
+      expect(outcome(result)[0]).toBe("needs_member");
+    },
+  );
+
+  it("takes a dated receipt from a week before the charge", async () => {
     const { result } = await send(
-      { text: undated, receivedAt: new Date("2026-03-03T20:00:00Z") },
-      noDay,
-      noDay,
+      { receivedAt: new Date("2026-02-03T20:00:00Z") },
+      {},
+      {},
+      { paidOn: "2026-02-10" },
     );
-    expect(outcome(result)[0]).toBe("needs_member");
+    expect(result.status).toBe("applied");
   });
 
-  it("dates the order by its charge when neither reader finds a day", async () => {
-    const { target, result } = await send(
-      { text: undated, receivedAt: new Date("2026-02-09T20:00:00Z") },
-      noDay,
-      noDay,
-    );
-    applied(result);
-    const [row] = await q()
-      .select({ date: purchase.date })
-      .from(purchase)
-      .where(eq(purchase.id, target.id));
-    expect(row).toEqual({ date: "2026-02-03" });
-  });
+  it.each(["2026-01-25", "2026-02-09"])(
+    "dates the order by its charge when its mail of %s gives neither reader a day",
+    async (came) => {
+      const { target, result } = await send(
+        { text: undated, receivedAt: new Date(`${came}T20:00:00Z`) },
+        noDay,
+        noDay,
+      );
+      applied(result);
+      const [row] = await q()
+        .select({ date: purchase.date })
+        .from(purchase)
+        .where(eq(purchase.id, target.id));
+      expect(row).toEqual({ date: "2026-02-03" });
+    },
+  );
 
   const renamed: Reading = {
     lines: [

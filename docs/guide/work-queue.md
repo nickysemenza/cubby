@@ -396,8 +396,9 @@ Often only the shipping mail belongs to the Purchase, and the store's confirmati
 beside it unlinked. While the Purchase has no order number, such a confirmation counts as
 linked if all the Purchase's own mails that name an order name this one. Mails its parcel
 came from are its own too. The claim must give that number, its total must be the one final
-charge, the store must be proven to have sent the mail, and no mail of the order may say it
-was cancelled or refunded. A Run that Cubby started by itself may take this one unlinked
+charge, its sender's address must be the store's, and no mail of the order may say it was
+cancelled or refunded. Nothing else has to prove its sender: a forger would have to know the
+number and the charge. A Run that Cubby started by itself may take this one unlinked
 mail and no other.
 
 For a mail of the first kind, the bank says what was paid and with what. Pi and
@@ -428,7 +429,9 @@ or more characters of it where the mail prints both, unless another Purchase of 
 store has exactly that number. When a mail prints no day for the order, both readers
 give none, and never the day the mail came. Each day they give must be within two
 weeks before the charge or three days after it, and the later one is booked. If neither
-gives one, the order gets the day of its charge, if the mail came within two weeks of it.
+gives one, the order gets the day of its charge, if the mail came within two weeks of it. A
+store may charge only when it ships, so the mail may come up to two weeks before its charge,
+unless a reading dates the order after the mail.
 
 Such bookings are the Runs with a `browser.order_reading` operation whose
 `result.order.answers` is set.
