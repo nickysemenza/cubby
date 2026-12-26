@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   paymentProofAnchor,
+  orderOnStatement,
   shipmentCharge,
   shipmentInvoiceDate,
 } from "~/domains/purchase-money/server/policy/partial-settlement";
@@ -235,5 +236,21 @@ describe("shipmentCharge delayed ship-date anchoring (Days 3, 4, 13, 14, 15, 16)
     expect(matchesPaymentCharge(day0!.payment, chargeOn("2026-09-05"))).toBe(
       false,
     ); // Day 4
+  });
+});
+
+describe("orderOnStatement", () => {
+  it.each([
+    [["SYNTHETIC ORDER #R700100200"], "R700100200", "this"],
+    [[null, "SYNTHETIC ORDER #R700100200"], "R700100200", "this"],
+    [["SYNTHETIC ORDER #S700100200"], "R700100200", "another"],
+    [["ORDER #S900800700", "ORDER #R700100200"], "R700100200", "this"],
+    [["SYNTHETIC ORDER #R70010020"], "R700100200", null],
+    [["SYNTHETIC ORDER #R700100200"], "R700100200-1", null],
+    [["ORDER #S900800700 ORDER #S900800701"], "R700100200", null],
+    [["SYNTHETIC S900800700"], "R700100200", null],
+    [[null], "R700100200", null],
+  ])("%j beside %s: %s", (texts, orderId, whose) => {
+    expect(orderOnStatement(texts, orderId)).toBe(whose);
   });
 });

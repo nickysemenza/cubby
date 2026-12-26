@@ -328,6 +328,7 @@ export async function loadIntegrityProblemHooks() {
     { countsAsPosted },
     { isReplaceableBankLumpPurchase },
     { shipmentTrackingKeySql },
+    { loadEmptyOrders },
   ] = await Promise.all([
     import("~/domains/email/server/repo/email-decision-sql"),
     import("~/domains/purchase-money/server/repo/accepted-order-read"),
@@ -335,6 +336,7 @@ export async function loadIntegrityProblemHooks() {
     import("~/domains/financial-transaction/server/policy/settlement-window"),
     import("~/domains/purchase-money/server/policy/order-enrichment"),
     import("~/domains/shipment/server/repo/shipment-identity-sql"),
+    import("~/domains/purchase-money/server/repo/open-order-charge"),
   ]);
   return {
     emailLinkDecisionsForPurchasesSql,
@@ -342,6 +344,7 @@ export async function loadIntegrityProblemHooks() {
     computeAuthoritativeOrderCapacity,
     countsAsPosted,
     isReplaceableBankLumpPurchase,
+    loadEmptyOrders,
     shipmentTrackingKeySql,
   };
 }

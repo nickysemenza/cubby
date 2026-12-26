@@ -554,12 +554,14 @@ export async function convergeFinanceDuplicatesPage(
         group.orderUuid,
         group.item.reviewDigest,
       );
-      if (existingGroupedKeys.has(dedupeKey)) continue;
+      // What an empty order may take also depends on records outside its key.
+      const isKnown = existingGroupedKeys.has(dedupeKey);
+      if (isKnown && !group.isEmpty) continue;
       const opened = await openGroupedDuplicateSettlementReview(
         db,
         group.orderUuid,
       );
-      if (opened.kind === "review_opened" && opened.opened) {
+      if (!isKnown && opened.kind === "review_opened" && opened.opened) {
         questionsOpened += 1;
       }
     }

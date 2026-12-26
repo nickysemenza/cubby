@@ -629,6 +629,11 @@ async function maybeApplyGroupedDuplicateSettlementAction(
     candidateKey: parsed.candidateKey,
     expectedReviewDigest: question.metadata.duplicateSettlementReviewKey,
   });
+  await reconcileSiblingSettlementReviews(
+    tx,
+    actor,
+    reconciled.orderPurchaseId,
+  );
   return `Reconciled ${reconciled.reconciledBankPurchaseIds.join(" + ")} into ${reconciled.orderShortcode}.`;
 }
 

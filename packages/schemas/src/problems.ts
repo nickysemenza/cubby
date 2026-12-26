@@ -497,9 +497,10 @@ export const rawProblemDetectors = {
       vendorName: z.string().min(1),
       orderPurchaseId: purchaseShortcode,
       orderDate: z.string().min(1),
-      orderTotalMinor: z.number().int(),
+      // Null for an order without a total, line or payment yet.
+      orderTotalMinor: z.number().int().nullable(),
       settledMinor: z.number().int(),
-      remainingCapacityMinor: z.number().int(),
+      remainingCapacityMinor: z.number().int().nullable(),
       isPartiallySettled: z.boolean(),
       reviewDigest: z.string().min(1),
       candidates: z.array(

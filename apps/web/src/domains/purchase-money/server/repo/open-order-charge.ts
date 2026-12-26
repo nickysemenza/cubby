@@ -13,24 +13,36 @@ import {
   compactStatementMerchantKey,
   MIN_COMPACT_MERCHANT_KEY_LENGTH,
 } from "@cubby/schemas/statement-answers";
+import { feedbackAuthority } from "@cubby/schemas/suggestion";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sql, type SQLWrapper } from "drizzle-orm";
 import { z } from "zod";
 
-import { emailLinkDecisionsForPurchasesSql } from "~/domains/email/server/repo/email-decision-sql";
+import {
+  emailLinkDecisionsForEmailsSql,
+  emailLinkDecisionsForPurchasesSql,
+} from "~/domains/email/server/repo/email-decision-sql";
 import { POSTING_WINDOW_DAYS } from "~/domains/financial-transaction/server/policy/settlement-window";
 import {
   arePurchasersCompatible,
   DEFAULT_MATCH_WINDOW_DAYS,
 } from "~/domains/purchase-money/server/policy/order-match";
+import { orderOnStatement } from "~/domains/purchase-money/server/policy/partial-settlement";
 import {
   decisionActor,
   DUPLICATE_FOLD_FIELD,
 } from "~/domains/purchase-money/server/repo/itemization-undo";
+import {
+  mailFitsVendorSql,
+  normalizedOrderIdSql,
+} from "~/domains/purchase-money/server/repo/order-identity-sql";
 import { shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { decision } from "~/server/db/tables/field-provenance";
+import type { DuplicateSettlementOrderInput } from "~/server/generic/problems/repo/unsettled-order-duplicates";
 
 const nearPurchase = z.object({
   id: z.uuid().transform((id) => parseEntityId("purchase", id)),
@@ -42,6 +54,28 @@ const nearPurchase = z.object({
     .nullable(),
   open: z.boolean(),
   nothingDue: z.boolean(),
+});
+
+const mailedOrder = z.object({
+  currency: z.string().nullish(),
+  printedGrandTotal: z.number().nullish(),
+  payments: z.array(z.object({ amount: z.number().nullish() })).nullish(),
+});
+
+const emptyOrder = z.object({
+  id: z.uuid().transform((id) => parseEntityId("purchase", id)),
+  shortcode: purchaseShortcode,
+  date: z.string(),
+  orderId: z.string(),
+  updatedAt: z.coerce.date().transform((at) => at.toISOString()),
+  vendorId: z.uuid(),
+  vendorAccountId: z.uuid().nullable(),
+  vendorShortcode: z.string(),
+  vendorName: z.string(),
+  vendorAliases: z.array(z.string()),
+  effectivePurchaserId: z.uuid().nullable(),
+  removed: z.array(z.string()),
+  readings: z.array(mailedOrder).catch([]),
 });
 
 /** Whether a mail of this order printed that nothing was left to pay. Then no
@@ -97,6 +131,124 @@ async function hasRivalCharge(
     );
 }
 
+/** An order with a number but no total, line or payment yet. */
+const isEmptyOrder = sql`(p."orderId" IS NOT NULL AND p."statedTotalMinor" IS NULL
+  AND p."sourceCurrency" IS NULL AND p."lifecycleDisposition" = ${"active"}
+  AND NOT EXISTS (SELECT 1 FROM "Expense" e WHERE e."purchaseId" = p.id AND ${notDeleted("e")})
+  AND NOT EXISTS (SELECT 1 FROM "FinancialTransactionAllocation" a WHERE a."purchaseId" = p.id AND ${notDeleted("a")}))`;
+
+/** Who placed it: its own purchaser or account, else the one member its mails came to. */
+const orderOwner = sql`coalesce(p."purchaserOverrideId", account."ledgerPartyId", (
+  SELECT CASE WHEN count(DISTINCT mail."ledgerPartyId") = 1
+    THEN (array_agg(mail."ledgerPartyId"))[1] END
+  FROM ${emailLinkDecisionsForPurchasesSql(sql`SELECT p.id AS id`)} link
+  JOIN "Email" mail ON mail.id = link."emailId"
+  WHERE link."purchaseId" = p.id AND link.active
+    AND link.decision = ${"linked" satisfies EmailPurchaseDecisionValue}))`;
+
+/** The Purchases a member refused for each of these orders: on an Email of its
+ * Vendor that carries its number, in the text or on an event. A number that was
+ * withdrawn still says which mail the member refused. */
+export async function refusedPurchases(
+  db: Database,
+  orderIds: readonly PurchaseId[],
+) {
+  const refused = new Map<string, Set<PurchaseId>>();
+  if (!orderIds.length) return refused;
+  const { rows } = await repositoryQueries(db).execute<{
+    order: string;
+    id: string;
+  }>(sql`
+    WITH wanted AS MATERIALIZED (
+      SELECT id, "vendorId", ${normalizedOrderIdSql(sql`"orderId"`)} AS key
+      FROM "Purchase" WHERE id = ANY(${uuidArrayParam(orderIds)})
+    ), numbered AS (
+      SELECT mail.id, printed.key FROM "Email" mail
+      CROSS JOIN LATERAL jsonb_array_elements_text(
+        CASE WHEN jsonb_typeof(mail."orderKeys") = 'array' THEN mail."orderKeys" ELSE '[]' END) printed(key)
+      UNION
+      SELECT mail.id, ${normalizedOrderIdSql(sql`event."orderId"`)} FROM "OrderMailEvent" event
+      JOIN "Email" mail ON mail."orderMailId" = event."orderMailId"
+    ), mails AS MATERIALIZED (
+      SELECT wanted.id AS "order", mail.id, mail.checksum
+      FROM wanted JOIN numbered USING (key)
+      JOIN "Email" mail ON mail.id = numbered.id AND ${notDeleted("mail")}
+      LEFT JOIN "OrderMail" original ON original.id = mail."orderMailId"
+      WHERE ${mailFitsVendorSql(sql`original."vendorId"`, sql`wanted."vendorId"`)}
+    )
+    SELECT DISTINCT mails."order", refused."purchaseId" AS id
+    FROM ${emailLinkDecisionsForEmailsSql(sql`ARRAY(SELECT id FROM mails)`)} refused
+    JOIN mails ON mails.id = refused."emailId" AND mails.checksum = refused."evidenceChecksum"
+    WHERE refused.active AND refused.authority = ${feedbackAuthority.enum.member}
+      AND refused.decision <> ${"linked" satisfies EmailPurchaseDecisionValue}`);
+  for (const { order, id } of rows)
+    refused.set(
+      order,
+      (refused.get(order) ?? new Set()).add(parseEntityId("purchase", id)),
+    );
+  return refused;
+}
+
+/** The one total in dollars that every mail of an order gives, as total or as
+ * its only payment. Nothing when they give several, or none. */
+function mailedTotal(orders: readonly z.output<typeof mailedOrder>[]) {
+  const amounts = new Set(
+    orders.flatMap(({ currency, printedGrandTotal, payments }) => {
+      const printed = [
+        printedGrandTotal,
+        ...(payments ?? []).map(({ amount }) => amount),
+      ].filter((amount) => amount != null);
+      const isClear = currency === "USD" && (payments ?? []).length < 2;
+      return printed.map((amount) =>
+        isClear ? Number(moneyToMinor(amount)) : null,
+      );
+    }),
+  );
+  return amounts.size === 1 ? [...amounts][0]! : null;
+}
+
+/** The orders that have a number but nothing else yet. One whose mail printed
+ * that nothing was left to pay needs no charge. */
+export async function loadEmptyOrders(db: Database, purchaseId?: string) {
+  const { rows } = await repositoryQueries(db).execute<
+    Record<string, unknown>
+  >(sql`
+    SELECT p.id, p.shortcode, p.date::text AS date, p."orderId", p."updatedAt",
+      p."vendorId", p."vendorAccountId", v.shortcode AS "vendorShortcode",
+      v.name AS "vendorName", v.aliases AS "vendorAliases",
+      ${orderOwner} AS "effectivePurchaserId",
+      ARRAY(SELECT a."transactionId"::text FROM "FinancialTransactionAllocation" a
+        WHERE a."purchaseId" = p.id) AS removed,
+      coalesce((SELECT jsonb_agg(o.extraction->'candidate') FROM "SourceOrderObservation" o
+        WHERE o."purchaseId" = p.id AND o."sourceKind" = ${"mail_message"}
+          AND jsonb_typeof(o.extraction->'candidate') = 'object'), '[]') AS readings
+    FROM "Purchase" p
+    JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
+    LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
+    WHERE ${notDeleted("p")} AND p.date IS NOT NULL AND ${isEmptyOrder}
+      AND NOT ${nothingDueSql(sql`p.id`)}
+      ${purchaseId ? sql`AND p.id = ${purchaseId}` : sql``}`);
+  const orders = z.array(emptyOrder).parse(rows);
+  const refused = await refusedPurchases(
+    db,
+    orders.map(({ id }) => id),
+  );
+  return orders.map(
+    ({ removed, readings, ...order }): DuplicateSettlementOrderInput => ({
+      ...order,
+      orderTotalMinor: 0,
+      settledMinor: 0,
+      empty: {
+        mailedTotalMinor: mailedTotal(readings),
+        mayTake: ({ id, transactionIds }) =>
+          !refused.get(order.id)?.has(parseEntityId("purchase", id)) &&
+          !transactionIds.some((paid) => removed.includes(paid)),
+        orderOn: (texts) => orderOnStatement(texts, order.orderId),
+      },
+    }),
+  );
+}
+
 /**
  * The open orders a new charge may pay: orders of its Vendor and member that
  * have a number but no total, line or payment yet. Nothing prints what they
@@ -125,20 +277,10 @@ export async function matchOpenOrder(
   const { rows } = await repositoryQueries(db).execute<
     Record<string, unknown>
   >(sql`
-    SELECT p.id, p.shortcode, p.date::text AS date,
-      coalesce(p."purchaserOverrideId", account."ledgerPartyId", (
-        SELECT CASE WHEN count(DISTINCT mail."ledgerPartyId") = 1
-          THEN (array_agg(mail."ledgerPartyId"))[1] END
-        FROM ${emailLinkDecisionsForPurchasesSql(sql`SELECT p.id AS id`)} link
-        JOIN "Email" mail ON mail.id = link."emailId"
-        WHERE link."purchaseId" = p.id AND link.active
-          AND link.decision = ${"linked" satisfies EmailPurchaseDecisionValue}
-      )) AS owner,
-      (p."orderId" IS NOT NULL AND p."statedTotalMinor" IS NULL
-        AND p."sourceCurrency" IS NULL AND p."lifecycleDisposition" = ${"active"}
-        AND NOT EXISTS (SELECT 1 FROM "Expense" e WHERE e."purchaseId" = p.id AND ${notDeleted("e")})
-        AND NOT EXISTS (SELECT 1 FROM "FinancialTransactionAllocation" a WHERE a."purchaseId" = p.id
-          AND (${notDeleted("a")} OR a."transactionId" = ${charge.id}))) AS open,
+    SELECT p.id, p.shortcode, p.date::text AS date, ${orderOwner} AS owner,
+      (${isEmptyOrder}
+        AND NOT EXISTS (SELECT 1 FROM "FinancialTransactionAllocation" a
+          WHERE a."purchaseId" = p.id AND a."transactionId" = ${charge.id})) AS open,
       ${nothingDueSql(sql`p.id`)} AS "nothingDue"
     FROM "Purchase" p
     LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}

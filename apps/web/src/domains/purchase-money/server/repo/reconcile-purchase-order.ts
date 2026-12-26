@@ -38,7 +38,6 @@ import {
   shipmentTimeBasis,
 } from "@cubby/schemas/shipment-evidence";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
-import { feedbackAuthority } from "@cubby/schemas/suggestion";
 import { tradeSchema } from "@cubby/schemas/task-fields";
 import {
   allocateProportionalMinor,
@@ -67,14 +66,13 @@ import {
 } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
+import { countBy } from "es-toolkit";
 import { z } from "zod";
 
-import {
-  emailLinkDecisionsForEmailsSql,
-  emailLinkDecisionsForPurchasesSql,
-} from "~/domains/email/server/repo/email-decision-sql";
+import { emailLinkDecisionsForPurchasesSql } from "~/domains/email/server/repo/email-decision-sql";
 import { readExactOrderLinkCandidates } from "~/domains/email/server/repo/email-purchase-links";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
+import { effectiveExpenseOutingSql } from "~/domains/expense/server/repo/expense-inheritance";
 import { validateProductPolicy } from "~/domains/expense/server/repo/inheritance-validation";
 import { memberHoldsProductLink } from "~/domains/expense/server/repo/product-link-hold";
 import { removeExpenseChildren } from "~/domains/expense/server/repo/remove-children";
@@ -110,6 +108,7 @@ import {
 import {
   createdMoneyChanges,
   purchaseEventAuditDiff,
+  updatePurchaseEventWhere,
 } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { transactionSettlementConflicts } from "~/domains/financial-transaction/server/repo/settlement-conflicts";
 import { getCachedExchangeRate } from "~/domains/fx/server/repo/exchange-rate";
@@ -237,6 +236,7 @@ import {
   joinedCharge,
   matchOpenOrder,
   recordOpenOrderJoin,
+  refusedPurchases,
 } from "~/domains/purchase-money/server/repo/open-order-charge";
 import {
   purchaseForOrderAliases,
@@ -284,6 +284,7 @@ import {
   shiftPlainDate,
 } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
+import type { DrizzleTransaction } from "~/server/db";
 import { browserOrderLocator } from "~/server/db/browser-companion-schema";
 import type { Database } from "~/server/db/database";
 import {
@@ -1147,23 +1148,10 @@ export async function keepApart(
 async function keepRefusedChargesApart(
   tx: Database,
   actor: ActorContext,
-  { id, orderId }: Pick<typeof purchase.$inferSelect, "id" | "orderId">,
+  id: PurchaseId,
 ) {
-  if (!orderId) return;
-  const mails = sql`ARRAY(SELECT e.id FROM "Email" e WHERE ${notDeleted("e")}
-    AND jsonb_typeof(e."orderKeys") = 'array' AND e."orderKeys" ? ${normalizeOrderKey(orderId)})`;
-  const { rows } = await repositoryQueries(tx).execute<{ id: string }>(sql`
-    SELECT DISTINCT refused."purchaseId" AS id
-    FROM ${emailLinkDecisionsForEmailsSql(mails)} refused
-    JOIN "Email" mail ON mail.id = refused."emailId" AND mail.checksum = refused."evidenceChecksum"
-    WHERE refused.active AND refused.authority = ${feedbackAuthority.enum.member}
-      AND refused.decision <> ${emailPurchaseLinkState.enum.linked}`);
-  await keepApart(
-    tx,
-    actor,
-    id,
-    rows.map((row) => parseEntityId("purchase", row.id)),
-  );
+  const refused = await refusedPurchases(tx, [id]);
+  await keepApart(tx, actor, id, [...(refused.get(id) ?? [])]);
 }
 
 /** What a member may choose for a placeholder that its items can take over. */
@@ -4485,7 +4473,7 @@ function isDelegatedSettlement(actor: ActorContext) {
 
 // A bank allocation changes the remaining order balance. Recompute an open
 // review under the money lock so partial payments retain valid choices.
-async function refreshAllocatedOrderReview(
+export async function refreshAllocatedOrderReview(
   tx: Database,
   orderPurchaseId: string,
   directOnly = false,
@@ -4643,6 +4631,18 @@ export async function openGroupedDuplicateSettlementReview(
     };
   }
 
+  if (group.isEmpty) {
+    const offered: typeof item.candidates = [];
+    for (const candidate of item.candidates)
+      if (await wouldReconcile(tx, group, candidate.candidateKey))
+        offered.push(candidate);
+    item.candidates = offered;
+    if (!offered.length) {
+      await dismissOpenGroupedDuplicateReviewsForOrder(tx, orderPurchaseId);
+      return { kind: "noop", reason: "no_duplicate_settlement_candidates" };
+    }
+  }
+
   const [orderHeader] = await repositoryQueries(tx)
     .select({
       purchaserOverrideId: purchase.purchaserOverrideId,
@@ -4681,6 +4681,7 @@ export async function openGroupedDuplicateSettlementReview(
     primaryEntityId: group.orderUuid,
     primaryShortcode: item.orderPurchaseId,
     memberPartyId,
+    ...(group.isEmpty && { urgency: "alert" as const }),
     prompt: item.description,
     actions,
     metadata: {
@@ -4742,7 +4743,8 @@ export function buildGroupedDuplicateReviewActions(
       });
     }
   }
-  for (const lump of overflowLumps) {
+  // An empty order's member refuses only what the card shows.
+  for (const lump of group.isEmpty ? [] : overflowLumps) {
     if (uniqueLumps.has(lump.id)) continue;
     uniqueLumps.set(lump.id, {
       entity: "purchase",
@@ -4757,22 +4759,31 @@ export function buildGroupedDuplicateReviewActions(
   const allLumpUuids = candidateRecords.map((c) => c.id);
 
   const actions: [...Parameters<typeof upsertNeedsYouQuestion>[1]["actions"]] =
-    [
-      {
-        id: `receipt:${group.orderUuid}:${item.reviewDigest}`,
-        kind: "upload_evidence",
-        label: "Retrieve final receipt",
-        payload: {
-          orderPurchaseId: item.orderPurchaseId,
-          reviewDigest: item.reviewDigest,
-        },
-      },
-    ];
+    group.isEmpty
+      ? []
+      : [
+          {
+            id: `receipt:${group.orderUuid}:${item.reviewDigest}`,
+            kind: "upload_evidence",
+            label: "Retrieve final receipt",
+            payload: {
+              orderPurchaseId: item.orderPurchaseId,
+              reviewDigest: item.reviewDigest,
+            },
+          },
+        ];
 
   // Evidence-backed reconciliation is offered ONLY for exact-capacity
   // candidates (`signedDeltaMinor === 0`). Non-zero USD deltas never fabricate
   // balancing adjustments and instead ask for final receipt retrieval or keep
   // distinct.
+  const paidBy = ({
+    bankTotalMinor,
+    lumps,
+    evidenceReasons,
+  }: (typeof item.candidates)[number]) =>
+    `Paid by ${formatCurrency(bankTotalMinor / 100, 2, { fixedCents: true })} on ${lumps[0]!.date}${evidenceReasons.includes("exact_amount") ? ", the total in its mail" : ""}`;
+  const equals = countBy(item.candidates, paidBy);
   for (const candidate of item.candidates) {
     if (candidate.signedDeltaMinor !== 0) continue;
     const lumpUuids = candidate.bankPurchaseIds.flatMap((code) => {
@@ -4781,11 +4792,13 @@ export function buildGroupedDuplicateReviewActions(
     });
     if (lumpUuids.length !== candidate.bankPurchaseIds.length) continue;
     const codes = candidate.bankPurchaseIds.join(" + ");
-    const label = candidate.requiresNonConfirmingMerchant
-      ? `Link cross-vendor ${codes} (keep Vendors separate)`
-      : candidate.isMultiLump
-        ? `Reconcile ${candidate.bankPurchaseIds.length} lumps (${codes})`
-        : `Reconcile with ${codes}`;
+    const label = group.isEmpty
+      ? `${paidBy(candidate)}${equals[paidBy(candidate)]! > 1 ? ` (${codes})` : ""}`
+      : candidate.requiresNonConfirmingMerchant
+        ? `Link cross-vendor ${codes} (keep Vendors separate)`
+        : candidate.isMultiLump
+          ? `Reconcile ${candidate.bankPurchaseIds.length} lumps (${codes})`
+          : `Reconcile with ${codes}`;
     actions.push({
       id: `reconcile:${candidate.candidateKey}:${item.reviewDigest}`,
       kind: "merge_same",
@@ -4807,8 +4820,9 @@ export function buildGroupedDuplicateReviewActions(
   // 1 enumerated group coexists with overflow lumps, plus a clearly labeled
   // union action ("Keep all distinct") when > 1 lump or > 1 group exists.
   const offerPerGroupDistinct =
-    item.candidates.length >= 2 ||
-    (item.candidates.length === 1 && overflowLumps.length > 0);
+    !group.isEmpty &&
+    (item.candidates.length >= 2 ||
+      (item.candidates.length === 1 && overflowLumps.length > 0));
   if (offerPerGroupDistinct) {
     for (const candidate of item.candidates) {
       const lumpUuids = candidate.bankPurchaseIds.flatMap((code) => {
@@ -4834,8 +4848,9 @@ export function buildGroupedDuplicateReviewActions(
     actions.push({
       id: `distinct:${group.orderUuid}:${item.reviewDigest}`,
       kind: "keep_distinct",
-      label:
-        offerPerGroupDistinct || allLumpUuids.length > 1
+      label: group.isEmpty
+        ? "None of these"
+        : offerPerGroupDistinct || allLumpUuids.length > 1
           ? "Keep all distinct"
           : "Keep distinct",
       payload: {
@@ -4891,6 +4906,20 @@ const groupedReconcileUndoReceiptSchema = z.object({
     )
     .optional(),
   survivorExistingImageIds: z.array(z.string()),
+  /** What the fold may write on the line that an empty order takes over. */
+  joinedLineBefore: z
+    .object({
+      projectId: z
+        .uuid()
+        .transform((id) => parseEntityId("project", id))
+        .nullable(),
+      outingId: z
+        .uuid()
+        .transform((id) => parseEntityId("outing", id))
+        .nullable(),
+      trade: tradeSchema.nullable(),
+    })
+    .optional(),
   donors: z.array(
     z.object({
       lumpId: z.uuid(),
@@ -5039,6 +5068,26 @@ async function restorePreFoldSurvivorExpenses(
         sql`${expenseAttribution.id} = ANY(${columnArrayParam(retiredAttributionIds)})`,
       );
   }
+}
+
+/** Keep a line in the outing it is in, before another Purchase takes it over. */
+async function pinEffectiveOuting(
+  tx: DrizzleTransaction,
+  expenseId: ExpenseId,
+  order: Pick<typeof purchase.$inferSelect, "defaultOutingId">,
+) {
+  const isLine = eq(expense.id, expenseId);
+  const [line] = await tx
+    .select({ outingId: effectiveExpenseOutingSql() })
+    .from(expense)
+    .where(isLine);
+  if (line?.outingId)
+    await updatePurchaseEventWhere(tx, "expense", line, isLine);
+  else if (order.defaultOutingId)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "This order belongs to an outing and the charge does not. Give the charge the same outing first.",
+    );
 }
 
 async function computeGroupedReconcileUndoDigest(
@@ -5557,9 +5606,10 @@ export async function applyGroupedDuplicateSettlementReconcile(
         };
       }),
     });
+    const isEmptyOrder = liveGroup.isEmpty;
     if (
-      !liveCapacity ||
-      liveCapacity.remainingCapacityMinor !==
+      !isEmptyOrder &&
+      liveCapacity?.remainingCapacityMinor !==
         liveGroup.item.remainingCapacityMinor
     ) {
       throw createAppError(
@@ -5679,7 +5729,9 @@ export async function applyGroupedDuplicateSettlementReconcile(
       );
       if (
         ownExpenses.length !== 1 ||
-        !isReplaceableBankLumpPurchase(ownExpenses, protectedExpenseIds)
+        // An edit moves along with the spending, so an empty order loses none.
+        (!isEmptyOrder &&
+          !isReplaceableBankLumpPurchase(ownExpenses, protectedExpenseIds))
       ) {
         throw createAppError(
           "CONSTRAINT_VIOLATION",
@@ -5706,7 +5758,10 @@ export async function applyGroupedDuplicateSettlementReconcile(
     const totalMovingMinor = sumMinor(
       validatedDonors.map((donor) => donor.soleAlloc.amountMinor),
     );
-    if (totalMovingMinor !== BigInt(liveCapacity.remainingCapacityMinor)) {
+    if (
+      !isEmptyOrder &&
+      totalMovingMinor !== BigInt(liveCapacity!.remainingCapacityMinor)
+    ) {
       throw createAppError(
         "CONSTRAINT_VIOLATION",
         "Candidate bank lump total no longer matches remaining order capacity.",
@@ -5727,7 +5782,10 @@ export async function applyGroupedDuplicateSettlementReconcile(
       merchantCtx,
     ] = await Promise.all([
       q
-        .select({ imageId: entityAttachment.imageId })
+        .select({
+          imageId: entityAttachment.imageId,
+          documentKind: entityAttachment.documentKind,
+        })
         .from(entityAttachment)
         .where(
           and(
@@ -5740,6 +5798,7 @@ export async function applyGroupedDuplicateSettlementReconcile(
           id: entityAttachment.id,
           entityId: entityAttachment.entityId,
           imageId: entityAttachment.imageId,
+          documentKind: entityAttachment.documentKind,
         })
         .from(entityAttachment)
         .where(
@@ -5780,6 +5839,23 @@ export async function applyGroupedDuplicateSettlementReconcile(
         .orderBy(asc(entityIdentity.id)),
       loadMerchantConfirmationContext(tx),
     ]);
+
+    // The fold keeps the order's copy of a shared document, and only its kind.
+    if (
+      isEmptyOrder &&
+      donorAttachments.some(
+        ({ imageId, documentKind }) =>
+          (documentKind ?? "other") !== "other" &&
+          survivorAttachments.some(
+            (own) =>
+              own.imageId === imageId && own.documentKind !== documentKind,
+          ),
+      )
+    )
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "The charge and the order file the same document as different kinds. Give both the same kind first.",
+      );
 
     const orderBefore: z.infer<
       typeof groupedReconcileUndoReceiptSchema
@@ -5870,13 +5946,21 @@ export async function applyGroupedDuplicateSettlementReconcile(
               // Pass `internalStep` for the internal lump-tombstone audit entry so
               // undoing this reconciliation does not falsely flag the restored lump
               // Expense as member-edited.
-              await retireMatchingBankLumpBeforeFold(
-                innerDb,
-                orderId,
-                donor.lumpRow.id,
-                internalStep(actor),
-                { matchTotalMinor: donor.soleAlloc.amountMinor },
-              );
+              // An empty order has no spending of its own, so there it moves.
+              if (isEmptyOrder)
+                await pinEffectiveOuting(
+                  innerTx,
+                  donor.soleExpense.id,
+                  orderRow,
+                );
+              else
+                await retireMatchingBankLumpBeforeFold(
+                  innerDb,
+                  orderId,
+                  donor.lumpRow.id,
+                  internalStep(actor),
+                  { matchTotalMinor: donor.soleAlloc.amountMinor },
+                );
               const remainingDonorExpenses = await innerQ
                 .select({ id: expense.id })
                 .from(expense)
@@ -5887,14 +5971,19 @@ export async function applyGroupedDuplicateSettlementReconcile(
                   ),
                 )
                 .limit(1);
-              if (remainingDonorExpenses.length > 0) {
+              if (!isEmptyOrder && remainingDonorExpenses.length > 0) {
                 throw createAppError(
                   "CONSTRAINT_VIOLATION",
                   `Candidate ${donor.lumpRow.shortcode} still has a live expense before fold.`,
                 );
               }
 
-              await foldChargeInto(innerTx, donor.lumpRow.id, orderId, actor);
+              await foldChargeInto(
+                innerTx,
+                donor.lumpRow.id,
+                orderId,
+                isEmptyOrder ? internalStep(actor) : actor,
+              );
 
               await dismissNeedsYouForRecord(
                 innerDb,
@@ -6037,6 +6126,9 @@ export async function applyGroupedDuplicateSettlementReconcile(
           afterDigest,
           orderBefore,
           ...(orderExpensesBefore.length > 0 ? { orderExpensesBefore } : {}),
+          ...(isEmptyOrder && {
+            joinedLineBefore: validatedDonors[0]!.soleExpense,
+          }),
           survivorExistingImageIds: survivorAttachments.map(
             (row) => row.imageId,
           ),
@@ -6070,6 +6162,34 @@ export async function applyGroupedDuplicateSettlementReconcile(
       confirmsMerchant: actualConfirmsMerchant,
     };
   });
+}
+
+/** Whether a press on this charge would go through: the press itself, rolled
+ * back, so a card never offers what the writer refuses. */
+async function wouldReconcile(
+  db: Database,
+  { orderUuid, item }: GroupedDuplicateSettlementResult,
+  candidateKey: string,
+): Promise<boolean> {
+  const rolledBack = new Error("The rehearsed press is rolled back.");
+  try {
+    return await withTransaction(db, async (tx): Promise<never> => {
+      await applyGroupedDuplicateSettlementReconcile(
+        databaseForTransaction(tx),
+        systemActor(),
+        {
+          orderPurchaseId: orderUuid,
+          candidateKey,
+          expectedReviewDigest: item.reviewDigest,
+        },
+      );
+      throw rolledBack;
+    });
+  } catch (error) {
+    if (error === rolledBack) return true;
+    if (error instanceof AppError) return false;
+    throw error;
+  }
 }
 
 /**
@@ -6217,9 +6337,18 @@ export async function undoGroupedDuplicateSettlementReconcile(
       }
 
       // 2. Restore retired donor bank-lump Expenses and their ExpenseAttribution children.
+      // A line that an empty order took over goes back as it was.
+      const line = receipt.joinedLineBefore;
       await innerQ
         .update(expense)
-        .set({ deletedAt: null, updatedAt: now })
+        .set({
+          deletedAt: null,
+          updatedAt: now,
+          ...(line && {
+            purchaseId: lumpIds[0]!,
+            ...line,
+          }),
+        })
         .where(inArray(expense.id, expenseIds));
       await restoreEntityIdentities(innerTx, expenseIds);
       if (expenseAttributionIds.length > 0) {
@@ -6271,7 +6400,8 @@ export async function undoGroupedDuplicateSettlementReconcile(
             .where(inArray(emailPurchaseLink.id, donor.emailLinkIds));
         }
 
-        // 5. Clear the identity `same` decision between order and donor.
+        // 5. Clear the identity `same` decision between order and donor. An empty
+        // order would be asked about the same charge again, so there they part.
         const [subject, other] = [
           `purchase:${orderId}`,
           `purchase:${donorLumpId}`,
@@ -6281,7 +6411,7 @@ export async function undoGroupedDuplicateSettlementReconcile(
           subject: subject!,
           slot: other!,
           field: other!,
-          kind: "none",
+          kind: line ? "distinct" : "none",
           other: other!,
           actorKind:
             actor.channel === "system" || actor.runId !== null
@@ -14784,7 +14914,7 @@ async function handleZeroExpenseExistingOrderPurchase(
     orderTotalMinor,
     actor,
   } = input;
-  await keepRefusedChargesApart(tx, actor, existingRow);
+  await keepRefusedChargesApart(tx, actor, existingRow.id);
   const settledMinor = sumMinor(existingAllocs.map((a) => a.amountMinor));
   if (!booking.policy.unpriced && booking.lines.length > 0) {
     const conservation = checkLumpReplacementConservation({

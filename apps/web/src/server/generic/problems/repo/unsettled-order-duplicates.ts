@@ -98,6 +98,16 @@ export type DuplicateSettlementOrderInput = {
   effectivePurchaserId: string | null;
   orderTotalMinor: number;
   settledMinor: number;
+  /** Set when the order has a number but no total, line or payment yet. Any
+   * charge may be the one that pays it. */
+  empty?: {
+    /** The one total its mails give, if they do. */
+    mailedTotalMinor: number | null;
+    /** False for a charge that somebody took off or refused for this order. */
+    mayTake: (lump: DuplicateSettlementBankLumpInput) => boolean;
+    /** Whose order a charge's bank texts name, if one. */
+    orderOn: (texts: readonly (string | null)[]) => "this" | "another" | null;
+  };
   lifecycleDisposition?: string;
   statedTotalMinor?: number | null;
   orderId?: string | null;
@@ -126,6 +136,11 @@ export type DuplicateSettlementBankLumpInput = {
   /** The bank never gave this charge a status, so only an exact match at the
    * same Vendor is worth a question. */
   exactOnly?: boolean;
+  /** Somebody edited its line, so only an empty order may take it. */
+  isEdited?: boolean;
+  /** The bank's own date, when somebody gave the Purchase another. */
+  paidOn?: string;
+  statement?: string | null;
   statedTotalMinor?: number | null;
   updatedAt?: string | null;
   expenses?: readonly OrderExpenseDigestEvidence[];
@@ -154,6 +169,8 @@ export type GroupedDuplicateSettlementResult = {
   item: ProblemItem<"unsettledOrdersWithBankDuplicates">;
   lumpUuidsByShortcode: Map<string, string>;
   overflowLumps: OverflowLumpSummary[];
+  /** The order has nothing yet, so a charge brings its own spending along. */
+  isEmpty: boolean;
 };
 
 type VendorRelation = "same_vendor" | "compact_name_collision" | "cross_vendor";
@@ -392,9 +409,9 @@ function digestDuplicateSettlementReview(payload: {
     orderId: string | null;
     updatedAt: string | null;
     date: string;
-    orderTotalMinor: number;
+    orderTotalMinor: number | null;
     settledMinor: number;
-    remainingCapacityMinor: number;
+    remainingCapacityMinor: number | null;
     expenses: readonly OrderExpenseDigestEvidence[];
     allocations: readonly AllocationDigestEvidence[];
   };
@@ -453,8 +470,9 @@ function buildCandidate(
   const isPartiallySettled = order.settledMinor > 0;
 
   const evidenceReasons: EvidenceReason[] = [vendorRelation];
-  if (signedDeltaMinor === 0) evidenceReasons.push("exact_amount");
-  else evidenceReasons.push("amount_delta");
+  if (signedDeltaMinor !== 0) evidenceReasons.push("amount_delta");
+  else if (!order.empty || order.empty.mailedTotalMinor === bankTotalMinor)
+    evidenceReasons.push("exact_amount");
   if (isMultiLump) evidenceReasons.push("multi_lump_subset");
   if (isPartiallySettled) evidenceReasons.push("partially_settled_order");
   if (isDelayed) evidenceReasons.push("delayed_settlement");
@@ -468,7 +486,7 @@ function buildCandidate(
         purchaseId: parseShortcodeFor("purchase", lump.shortcode),
         vendorId: parseShortcodeFor("vendor", lump.vendorShortcode),
         vendorName: lump.vendorName,
-        date: lump.date,
+        date: (order.empty && lump.paidOn) || lump.date,
         amountMinor: lump.bankTotalMinor,
         dayOffsetFromOrder: lump.dayOffsetFromOrder,
       })),
@@ -518,11 +536,21 @@ function bankWindow(
   // All donors are positive. No single or subset can use a larger donor.
   return {
     earliest: shiftPlainDate(order.date, -standardWindowDays),
-    latest: shiftPlainDate(order.date, delayedForwardWindowDays),
+    latest: shiftPlainDate(
+      order.date,
+      order.empty ? standardWindowDays : delayedForwardWindowDays,
+    ),
     purchaser: order.effectivePurchaserId,
-    ceiling: capacity + sameVendorToleranceMinor(capacity),
+    ceiling: order.empty
+      ? Number.MAX_SAFE_INTEGER
+      : capacity + sameVendorToleranceMinor(capacity),
   };
 }
+
+const orderOnLump = (
+  order: DuplicateSettlementOrderInput,
+  lump: DuplicateSettlementBankLumpInput,
+) => order.empty?.orderOn([...lump.merchantLabels, lump.statement ?? null]);
 
 function lowerBoundDate(
   lumps: readonly PreparedBankLump[],
@@ -560,6 +588,15 @@ function collectEligibleLumpsForOrder(
     const lump = preparedLump.input;
     if (lump.bankTotalMinor > window.ceiling) continue;
     if (lump.id === order.id || lump.bankTotalMinor <= 0) continue;
+    if (
+      order.empty
+        ? lump.vendorId !== order.vendorId ||
+          lump.statedTotalMinor != null ||
+          !order.empty.mayTake(lump) ||
+          orderOnLump(order, lump) === "another"
+        : lump.isEdited
+    )
+      continue;
     if (
       order.effectivePurchaserId !== null &&
       lump.effectivePurchaserId !== null &&
@@ -781,6 +818,12 @@ function buildOrderGroupDescription(
   competingCandidateCount: number,
   subsetSearchOverflow: boolean,
 ): string {
+  if (order.empty)
+    return `Which charge paid ${order.vendorName} order ${order.orderId ?? orderPurchaseId} of ${order.date}? ${
+      order.empty.mailedTotalMinor === null
+        ? "Cubby found no clear total in its mail."
+        : `Its mail gives a total of ${formatDollars(order.empty.mailedTotalMinor)}.`
+    }`;
   const isPartiallySettled = order.settledMinor > 0;
   const orderScope = isPartiallySettled
     ? `partially settled order ${orderPurchaseId} (${formatDollars(remainingCapacityMinor)} remaining of ${formatDollars(order.orderTotalMinor)}, ${order.date})`
@@ -853,7 +896,12 @@ export function buildGroupedDuplicateSettlementCandidates(
 
   for (const order of input.orders) {
     const remainingCapacityMinor = order.orderTotalMinor - order.settledMinor;
-    if (order.orderTotalMinor <= 0 || remainingCapacityMinor <= 0) continue;
+    if (
+      !order.empty &&
+      (order.orderTotalMinor <= 0 || remainingCapacityMinor <= 0)
+    )
+      continue;
+    const isNamed = (lump: EligibleLump) => orderOnLump(order, lump) === "this";
 
     const preparedOrder = prepareOrder(order);
     const eligibleLumps = collectEligibleLumpsForOrder(
@@ -874,29 +922,41 @@ export function buildGroupedDuplicateSettlementCandidates(
     const overflowLumpById = new Map<string, EligibleLump>();
 
     for (const lump of eligibleLumps) {
+      // An empty order may take any amount, unless its mail gives the total.
+      const expected = !order.empty
+        ? remainingCapacityMinor
+        : isNamed(lump)
+          ? lump.bankTotalMinor
+          : (order.empty.mailedTotalMinor ?? lump.bankTotalMinor);
       const tolerance =
-        lump.exactOnly || lump.vendorRelation === "cross_vendor"
+        order.empty || lump.exactOnly || lump.vendorRelation === "cross_vendor"
           ? 0
-          : sameVendorToleranceMinor(remainingCapacityMinor);
-      if (Math.abs(lump.bankTotalMinor - remainingCapacityMinor) <= tolerance) {
-        const built = buildCandidate(order, remainingCapacityMinor, [lump]);
+          : sameVendorToleranceMinor(expected);
+      if (Math.abs(lump.bankTotalMinor - expected) <= tolerance) {
+        const built = buildCandidate(order, expected, [lump]);
         candidateMap.set(built.candidate.candidateKey, built);
         lumpUuidsByShortcode.set(lump.shortcode, lump.id);
       }
     }
 
-    let subsetSearchOverflow = searchPoolSubsets(
-      order,
-      remainingCapacityMinor,
-      eligibleLumps,
-      config,
-      candidateMap,
-      lumpUuidsByShortcode,
-      overflowLumpById,
-    );
+    // An empty order takes one charge, so it is never offered several.
+    let subsetSearchOverflow =
+      !order.empty &&
+      searchPoolSubsets(
+        order,
+        remainingCapacityMinor,
+        eligibleLumps,
+        config,
+        candidateMap,
+        lumpUuidsByShortcode,
+        overflowLumpById,
+      );
 
-    const sortedBuilt = [...candidateMap.values()].toSorted((a, b) =>
-      compareCandidates(a.candidate, b.candidate),
+    const sortedBuilt = [...candidateMap.values()].toSorted(
+      (a, b) =>
+        Number(b.orderedLumps.some(isNamed)) -
+          Number(a.orderedLumps.some(isNamed)) ||
+        compareCandidates(a.candidate, b.candidate),
     );
     const competingCandidateCount = sortedBuilt.length;
     if (competingCandidateCount === 0 && !subsetSearchOverflow) continue;
@@ -927,6 +987,12 @@ export function buildGroupedDuplicateSettlementCandidates(
 
     const orderPurchaseId = parseShortcodeFor("purchase", order.shortcode);
     const vendorId = parseShortcodeFor("vendor", order.vendorShortcode);
+    const totals = order.empty
+      ? {
+          orderTotalMinor: order.empty.mailedTotalMinor,
+          remainingCapacityMinor: order.empty.mailedTotalMinor,
+        }
+      : { orderTotalMinor: order.orderTotalMinor, remainingCapacityMinor };
     const reviewDigest = digestDuplicateSettlementReview({
       order: {
         id: order.id,
@@ -939,9 +1005,8 @@ export function buildGroupedDuplicateSettlementCandidates(
         orderId: order.orderId ?? null,
         updatedAt: order.updatedAt ?? null,
         date: order.date,
-        orderTotalMinor: order.orderTotalMinor,
+        ...totals,
         settledMinor: order.settledMinor,
-        remainingCapacityMinor,
         expenses: [...(order.expenses ?? [])].toSorted((a, b) =>
           a.id.localeCompare(b.id),
         ),
@@ -972,9 +1037,8 @@ export function buildGroupedDuplicateSettlementCandidates(
       vendorName: order.vendorName,
       orderPurchaseId,
       orderDate: order.date,
-      orderTotalMinor: order.orderTotalMinor,
+      ...totals,
       settledMinor: order.settledMinor,
-      remainingCapacityMinor,
       isPartiallySettled: order.settledMinor > 0,
       reviewDigest,
       candidates: shownCandidates,
@@ -995,6 +1059,7 @@ export function buildGroupedDuplicateSettlementCandidates(
     results.push({
       orderUuid: order.id,
       item,
+      isEmpty: !!order.empty,
       lumpUuidsByShortcode,
       overflowLumps: orderedOverflowLumps.map((lump) => ({
         id: lump.id,
@@ -1092,6 +1157,7 @@ const DUPLICATE_TRANSACTION_FIELDS = {
   shortcode: financialTransaction.shortcode,
   accountId: financialTransaction.accountId,
   amount: financialTransaction.amount,
+  rawDescription: financialTransaction.rawDescription,
   status: financialTransaction.status,
   kind: financialTransaction.kind,
   ledgerTransferId: financialTransaction.ledgerTransferId,
@@ -1641,8 +1707,8 @@ async function loadEligibleBankLumps(
       soleExpense.future ||
       soleExpense.offsetsExpenseId !== null ||
       soleExpense.cost !== soleAlloc.amountMinor ||
-      soleExpense.bookingTransactionCode !== linkedTx.shortcode ||
-      !hooks.isReplaceableBankLumpPurchase(ownExpenses, protectedLumpExpenseIds)
+      soleExpense.lineBasis !== expenseLineBasisSchema.enum.allocation ||
+      soleExpense.bookingTransactionCode !== linkedTx.shortcode
     ) {
       continue;
     }
@@ -1666,6 +1732,12 @@ async function loadEligibleBankLumps(
       accountId: linkedTx.accountId,
       accountCardLastFours: accountCards,
       exactOnly: linkedTx.status !== financialTransactionStatus.enum.posted,
+      isEdited: !hooks.isReplaceableBankLumpPurchase(
+        ownExpenses,
+        protectedLumpExpenseIds,
+      ),
+      paidOn: txDate,
+      statement: linkedTx.rawDescription,
       statedTotalMinor:
         row.statedTotalMinor === null ? null : Number(row.statedTotalMinor),
       updatedAt:
@@ -1744,7 +1816,8 @@ function parseDistinctIdentityPairs(rows: readonly DistinctIdentityPairRow[]) {
 
 /**
  * Loads unsettled or partially settled itemized accepted-order Purchases using
- * authoritative `availableSpendingMinor` capacity and groups candidate
+ * authoritative `availableSpendingMinor` capacity, and orders that have only
+ * their number, and groups candidate
  * single-transaction replaceable bank-booked lump Purchases, honoring current
  * `DecisionCurrentState` `distinct` decisions.
  */
@@ -1756,11 +1829,11 @@ export async function findUnsettledOrdersWithBankDuplicatesDetailed(
   },
 ): Promise<GroupedDuplicateSettlementResult[]> {
   const hooks = await loadIntegrityProblemHooks();
-  const orders = await loadAuthoritativeUnsettledOrders(
-    db,
-    options?.orderPurchaseId,
-    hooks,
-  );
+  const [unsettled, empty] = await Promise.all([
+    loadAuthoritativeUnsettledOrders(db, options?.orderPurchaseId, hooks),
+    hooks.loadEmptyOrders(db, options?.orderPurchaseId),
+  ]);
+  const orders = [...unsettled, ...empty];
   if (orders.length === 0) return [];
 
   const standardWindowDays =

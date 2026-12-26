@@ -19,6 +19,21 @@ export function statementOrderReference(description: string | null) {
   return refs.size === 1 ? [...refs][0]! : null;
 }
 
+/** Whose order these bank texts name. Another order's only when a labelled
+ * number is whole and differs: a cut-off or longer one may still be this one. */
+export function orderOnStatement(
+  texts: readonly (string | null)[],
+  orderId: string,
+) {
+  const own = normalizeOrderKey(orderId);
+  const labelled = texts.flatMap((text) => statementOrderReference(text) ?? []);
+  if (labelled.includes(own)) return "this";
+  return labelled.length > 0 &&
+    labelled.every((key) => !key.includes(own) && !own.includes(key))
+    ? "another"
+    : null;
+}
+
 /**
  * Proved shipment invoice date from `vendor_shipped` observations with an
  * explicitly stated event date (`timeBasis === "stated_event"`) when all
