@@ -74,6 +74,18 @@ declare const __CUBBY_EXTENSION_VERSION__: string | undefined;
     const command = data.command;
     const payload = data.payload;
 
+    const reply = (response: object) =>
+      window.postMessage(
+        {
+          channel: BRIDGE_CHANNEL,
+          direction: "ext-to-web",
+          protocol: BRIDGE_PROTOCOL,
+          requestId,
+          ...response,
+        },
+        window.location.origin,
+      );
+
     void (async () => {
       try {
         if (!chrome.runtime?.id) {
@@ -86,17 +98,10 @@ declare const __CUBBY_EXTENSION_VERSION__: string | undefined;
           payload,
           origin: window.location.origin,
         });
-        window.postMessage(
-          {
-            channel: BRIDGE_CHANNEL,
-            direction: "ext-to-web",
-            protocol: BRIDGE_PROTOCOL,
-            requestId,
-            ...(response && typeof response === "object"
-              ? response
-              : { ok: false, error: "Extension did not reply." }),
-          },
-          window.location.origin,
+        reply(
+          response && typeof response === "object"
+            ? response
+            : { ok: false, error: "Extension did not reply." },
         );
       } catch (error: unknown) {
         if (isContextInvalidated(error)) {
@@ -105,18 +110,11 @@ declare const __CUBBY_EXTENSION_VERSION__: string | undefined;
           detach();
           return;
         }
-        window.postMessage(
-          {
-            channel: BRIDGE_CHANNEL,
-            direction: "ext-to-web",
-            protocol: BRIDGE_PROTOCOL,
-            requestId,
-            ok: false,
-            error:
-              error instanceof Error ? error.message : "Extension unavailable.",
-          },
-          window.location.origin,
-        );
+        reply({
+          ok: false,
+          error:
+            error instanceof Error ? error.message : "Extension unavailable.",
+        });
       }
     })();
   };

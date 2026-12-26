@@ -84,7 +84,7 @@ import {
   readBrowserRunStatusForGrant,
   saveBrowserRepairProposal,
   undoBrowserRepairProposal,
-  computeStagedMediaDigests,
+  verifiedCoverDigest,
 } from "~/domains/retailer-capture/server/operations/browser-repair";
 import {
   readCaptureExchange,
@@ -6054,20 +6054,8 @@ describe("non-agent host service authority", () => {
       .spyOn(await import("~/server/ai/run-feature"), "runStructuredFeature")
       .mockResolvedValue({ verdict: "product_photo" });
     try {
-      const item = await insertWithShortcode(ctx.db, "product", {
-        name: "Cup",
-      });
       const verify = (dispatch = generation) =>
-        computeStagedMediaDigests(ctx.db, owned.id, dispatch, [
-          {
-            kind: "attach_product_cover",
-            id: "cover",
-            productShortcode: item.shortcode,
-            label: "Cup photo",
-            rationale: "Listing photo",
-            stagedMediaKey,
-          },
-        ]);
+        verifiedCoverDigest(ctx.db, owned.id, dispatch, stagedMediaKey, "Cup");
       await expect(verify(crypto.randomUUID())).rejects.toThrow(
         /generation is stale/,
       );
@@ -6081,9 +6069,7 @@ describe("non-agent host service authority", () => {
       expect(verifier).not.toHaveBeenCalled();
       verifier.mockResolvedValueOnce({ verdict: "wrong_product" });
       await expect(verify()).rejects.toThrow(/wrong_product/);
-      await expect(verify()).resolves.toEqual({
-        [stagedMediaKey]: expect.stringMatching(/^[a-f0-9]{64}$/),
-      });
+      await expect(verify()).resolves.toMatch(/^[a-f0-9]{64}$/);
       await verify();
       expect(verifier).toHaveBeenCalledTimes(2);
       // Replacing the bytes under the same key invalidates a positive verdict.

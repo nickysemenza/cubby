@@ -33,9 +33,9 @@ import {
   type RepairWrite,
 } from "../repo/repair-writes";
 import {
-  attachPreboundImageInTx,
-  computeStagedMediaDigests,
-  prebindValidatedStagedImages,
+  attachCoverInTx,
+  bindCoverPhoto,
+  verifiedCoverDigest,
 } from "./browser-repair";
 import { differ } from "./link-products";
 import {
@@ -70,25 +70,19 @@ export async function saveProductCover(
     );
     if (plan.replay) return plan.replay;
     const { loaded, generation, item, commandId } = plan;
-    const photo = {
-      kind: "attach_product_cover" as const,
-      id: coverKey,
-      productShortcode,
-      label: item.name,
-      rationale: "",
-      stagedMediaKey: coverKey,
-    };
-    const covers = await prebindValidatedStagedImages(
+    const cover = await bindCoverPhoto(
       db,
       loaded.member,
-      new Map([[coverKey, await browserEvidenceRef(commandId)]]),
-      await computeStagedMediaDigests(db, loaded.run.id, generation, [
-        photo,
-      ]).catch(unusable),
-      [photo],
-      new Set([coverKey]),
+      coverKey,
+      await browserEvidenceRef(commandId),
+      await verifiedCoverDigest(
+        db,
+        loaded.run.id,
+        generation,
+        coverKey,
+        item.name.trim(),
+      ).catch(unusable),
     );
-    const cover = covers.get(coverKey);
     if (!cover) return refuse("photo_unusable", "The photo is gone.");
     let committed = false;
     try {
@@ -100,13 +94,12 @@ export async function saveProductCover(
         if (now.replay) return now.replay;
         if (now.item.name !== item.name)
           refuse("failed", "The Product was renamed meanwhile. Try again.");
-        const image = await attachPreboundImageInTx(
+        const image = await attachCoverInTx(
           tx,
           loaded.member,
-          covers,
+          cover,
           actor,
           productShortcode,
-          coverKey,
         );
         if (!image) return refuse("photo_unusable", "The photo is gone.");
         const receipt = await recordRepairWrite(tx, actor, {

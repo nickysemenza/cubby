@@ -3779,6 +3779,11 @@ export function waitForStableDom(options: {
     let done = false;
     let quietTimer: ReturnType<typeof setTimeout> | null = null;
 
+    const shown = (element: Element) =>
+      element.checkVisibility({
+        opacityProperty: true,
+        visibilityProperty: true,
+      });
     const pending = '[aria-busy="true"], [role="progressbar"]';
     const primary = "main, [role=main], article";
     const primaryStats = () => {
@@ -3787,14 +3792,7 @@ export function waitForStableDom(options: {
         element instanceof HTMLElement
           ? element.innerText
           : (element?.textContent ?? "");
-      let text =
-        root &&
-        root.checkVisibility({
-          opacityProperty: true,
-          visibilityProperty: true,
-        })
-          ? renderedText(root)
-          : "";
+      let text = root && shown(root) ? renderedText(root) : "";
       if (root === document.body) {
         for (const chrome of document.querySelectorAll(
           "header, nav, footer, aside",
@@ -3836,12 +3834,7 @@ export function waitForStableDom(options: {
           ? hasOrderLinks || hasEmptyOrders || primaryChars >= 600
           : hasLd || primaryChars >= 80);
       const assets = Array.from(root?.querySelectorAll("img, a[href]") ?? [])
-        .filter((el) =>
-          el.checkVisibility({
-            opacityProperty: true,
-            visibilityProperty: true,
-          }),
-        )
+        .filter(shown)
         .flatMap((el) =>
           el instanceof HTMLImageElement
             ? ["image", el.currentSrc, el.src, el.srcset, el.alt]
@@ -3859,10 +3852,7 @@ export function waitForStableDom(options: {
                   a.origin === location.origin &&
                   a.pathname !== "/" &&
                   !a.closest("[inert],[aria-hidden=true]") &&
-                  a.checkVisibility({
-                    opacityProperty: true,
-                    visibilityProperty: true,
-                  }),
+                  shown(a),
               )
               .map((a) => [a.href, a.innerText, a.getAttribute("aria-label")])
           : [];

@@ -232,20 +232,15 @@ export async function tryActivateStagedUpdate(
 const retryKey = "deferredCaptureUpdate";
 const autoReloadedKey = "autoReloadedCaptureVersion";
 
-async function readAutoReloaded(): Promise<{
-  from: string;
-  to: string;
-} | null> {
-  const entry = (await chrome.storage.local.get(autoReloadedKey))[
-    autoReloadedKey
-  ];
-  return entry &&
-    typeof entry === "object" &&
-    "from" in entry &&
-    "to" in entry &&
-    typeof entry.from === "string" &&
-    typeof entry.to === "string"
-    ? { from: entry.from, to: entry.to }
+/** The entry at `key`, when each of `fields` in it is text. */
+async function readEntry<K extends string>(
+  area: chrome.storage.StorageArea,
+  key: string,
+  ...fields: K[]
+): Promise<Record<K, string> | null> {
+  const entry = (await area.get(key))[key] as Record<K, string> | undefined;
+  return entry && fields.every((field) => typeof entry[field] === "string")
+    ? entry
     : null;
 }
 
@@ -256,7 +251,12 @@ async function markAutoReloaded(from: string, to: string): Promise<void> {
 async function syncAutoReloaded(
   runningVersion: string,
 ): Promise<{ from: string; to: string } | null> {
-  const entry = await readAutoReloaded();
+  const entry = await readEntry(
+    chrome.storage.local,
+    autoReloadedKey,
+    "from",
+    "to",
+  );
   if (!entry) return null;
   if (entry.to === runningVersion || entry.from !== runningVersion) {
     await chrome.storage.local.remove(autoReloadedKey);
@@ -265,21 +265,10 @@ async function syncAutoReloaded(
   return entry;
 }
 
-export async function deferredUpdate(): Promise<{
-  version: string;
-  reason: string;
-} | null> {
-  if (!UPDATER_ENABLED) return null;
-  const entry = (await chrome.storage.session.get(retryKey))[retryKey];
-  return entry &&
-    typeof entry === "object" &&
-    "version" in entry &&
-    "reason" in entry &&
-    typeof entry.version === "string" &&
-    typeof entry.reason === "string"
-    ? { version: entry.version, reason: entry.reason }
+export const deferredUpdate = async () =>
+  UPDATER_ENABLED
+    ? readEntry(chrome.storage.session, retryKey, "version", "reason")
     : null;
-}
 
 async function activateAutomatic(version: string, isBusy: () => boolean) {
   const result = await tryActivateStagedUpdate(isBusy, { automatic: true });
