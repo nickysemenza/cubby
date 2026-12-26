@@ -1,16 +1,23 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import type { PurchaseId } from "@cubby/schemas/identifiers";
 import type { IngestMessageInput } from "@cubby/schemas/message-intake";
 import type { ShipmentEvidence } from "@cubby/schemas/shipment-evidence";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
+import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { memberImportWorld } from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import { reconcilePurchaseOrder } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { updateShipmentWhere } from "~/domains/shipment/server/repo/shipment-mutations";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
+  expense,
+  financialTransactionAllocation,
   meal,
   messageIntakeReceipt,
   purchase,
@@ -766,6 +773,287 @@ describe("imports.ingestMessage", () => {
     }
     expect(await getDb(ctx.db).select().from(meal)).toHaveLength(1);
     expect(await getDb(ctx.db).select().from(purchase)).toHaveLength(1);
+  });
+
+  describe("a Toast receipt sent again with a tip", () => {
+    const TIPPED = TOAST_PAGE.replace("$5.00", "$8.00").replaceAll(
+      "$38.26",
+      "$41.26",
+    );
+
+    async function home() {
+      const who = await member();
+      const card = await insertWithShortcode(ctx.db, "financialAccount", {
+        name: "Synthetic card",
+        identity: { kind: "credit_card", network: "visa" },
+        cardNumbers: [
+          {
+            last4: "4242",
+            kind: "primary",
+            validFrom: null,
+            validTo: null,
+            note: null,
+          },
+        ],
+        ledgerPartyId: who.ledgerPartyId,
+      });
+      let sent = 0;
+      const send = (page: string) =>
+        ingestMessage(
+          ctx.db,
+          who,
+          message(
+            `Receipt ${++sent}: https://www.toasttab.com/receipts/synthetic-token-6/again`,
+            { receivedAt: `2026-07-16T17:0${sent}:00-07:00` },
+          ),
+          deps({ fetchPage: fetchPage(page) }),
+        );
+      const post = (amount = 4_126n) =>
+        seedBankTransaction(ctx.db, {
+          accountId: card.id,
+          kind: "purchase",
+          status: "posted",
+          amount,
+          postedDate: "2026-07-16",
+          merchant: "SYNTHETIC NOODLE HOUSE",
+        });
+      const settle = ({ id }: Awaited<ReturnType<typeof post>>) =>
+        reconcilePurchaseOrder(
+          ctx.db,
+          { kind: "transaction", transactionId: id },
+          { actor: ctx.actor },
+        );
+      const purchases = () =>
+        getDb(ctx.db)
+          .select({ id: purchase.id, total: purchase.statedTotal })
+          .from(purchase)
+          .where(notDeleted(purchase));
+      const totalOf = async (id: string) =>
+        (await purchases()).find((row) => row.id === id)?.total;
+      const allocationsFor = (purchaseId: PurchaseId) =>
+        getDb(ctx.db)
+          .select({
+            transactionId: financialTransactionAllocation.transactionId,
+            amountMinor: financialTransactionAllocation.amountMinor,
+          })
+          .from(financialTransactionAllocation)
+          .where(
+            and(
+              eq(financialTransactionAllocation.purchaseId, purchaseId),
+              notDeleted(financialTransactionAllocation),
+            ),
+          );
+      await send(TOAST_PAGE);
+      const [first] = await purchases();
+      const linesOf = () =>
+        getDb(ctx.db)
+          .select({ id: expense.id, cost: expense.cost })
+          .from(expense)
+          .where(and(eq(expense.purchaseId, first!.id), notDeleted(expense)));
+      const decideIdentity = (
+        kind: "same" | "distinct",
+        charge: Awaited<ReturnType<typeof post>>,
+        purchaseId: string,
+      ) =>
+        appendDecisionFixtures(ctx.db, ctx.actor, [
+          {
+            channel: "identity",
+            kind,
+            subject: `financialTransaction:${charge.id}`,
+            field: `purchase:${purchaseId}`,
+          },
+        ]);
+      return {
+        first: first!,
+        send,
+        post,
+        settle,
+        purchases,
+        totalOf,
+        allocationsFor,
+        linesOf,
+        decideIdentity,
+      };
+    }
+
+    it("leaves both Purchases alone when the charge posted first", async () => {
+      const t = await home();
+      const charge = await t.post();
+      await t.settle(charge);
+      const before = await t.purchases();
+      const revised = await t.send(TIPPED);
+      expect(revised.summary).toContain("differs");
+      expect(await t.purchases()).toEqual(before);
+      expect(await t.totalOf(t.first.id)).toBe(3_826n);
+      expect(await t.allocationsFor(t.first.id)).toEqual([]);
+    });
+
+    it("waits for a later charge without claiming booked, then updates the Purchase", async () => {
+      const t = await home();
+      const waiting = await t.send(TIPPED);
+      expect(waiting).toMatchObject({ status: "recorded" });
+      expect(waiting.summary).not.toContain("booked as");
+      expect(await t.totalOf(t.first.id)).toBe(3_826n);
+      await t.settle(await t.post());
+      expect(await t.purchases()).toEqual([{ id: t.first.id, total: 4_126n }]);
+    });
+
+    it.each([
+      ["capitalisation", TIPPED.replace("Noodle Bowl", "noodle bowl")],
+      ["date", TIPPED.replace("7/15/2026", "7/16/2026")],
+    ])(
+      "updates the original Purchase after two revised copies differing only in %s",
+      async (_how, second) => {
+        const t = await home();
+        const firstCopy = await t.send(TIPPED);
+        expect(firstCopy).toMatchObject({ status: "recorded" });
+        expect(firstCopy.summary).not.toContain("booked as");
+        const secondCopy = await t.send(second);
+        expect(secondCopy).toMatchObject({ status: "recorded" });
+        expect(secondCopy.summary).not.toContain("booked as");
+        expect(await t.totalOf(t.first.id)).toBe(3_826n);
+        await t.settle(await t.post());
+        expect(await t.purchases()).toEqual([
+          { id: t.first.id, total: 4_126n },
+        ]);
+      },
+    );
+
+    it("keeps the updated total and does not claim booked when the original is re-sent", async () => {
+      const t = await home();
+      await t.send(TIPPED);
+      await t.settle(await t.post());
+      expect(await t.totalOf(t.first.id)).toBe(4_126n);
+      const resent = await t.send(TOAST_PAGE);
+      expect(resent.summary).not.toContain("booked as");
+      expect(await t.totalOf(t.first.id)).toBe(4_126n);
+      const recased = await t.send(
+        TIPPED.replace("Noodle Bowl", "noodle bowl"),
+      );
+      expect(recased.summary).toContain("$41.26 booked");
+    });
+
+    it("updates the original Purchase when the member marks the charge same as the original after the copy arrived", async () => {
+      const t = await home();
+      const waiting = await t.send(TIPPED);
+      expect(waiting.summary).not.toContain("booked as");
+      const charge = await t.post();
+      await t.decideIdentity("same", charge, t.first.id);
+      await t.settle(charge);
+      expect(await t.purchases()).toEqual([{ id: t.first.id, total: 4_126n }]);
+      expect(await t.allocationsFor(t.first.id)).toEqual([
+        { transactionId: charge.id, amountMinor: 4_126n },
+      ]);
+    });
+
+    it("does not claim booked, or restore an item, after one was removed", async () => {
+      const t = await home();
+      const [removed] = await t.linesOf();
+      await getDb(ctx.db)
+        .update(expense)
+        .set({ deletedAt: new Date() })
+        .where(eq(expense.id, removed!.id));
+      const kept = await t.linesOf();
+      expect((await t.send(TOAST_PAGE)).summary).toContain("differs");
+      await t.settle(await t.post());
+      expect((await t.send(TIPPED)).summary).toContain("differs");
+      expect(await t.linesOf()).toEqual(kept);
+    });
+
+    it("changes no money when a copy at the same total arrives", async () => {
+      const t = await home();
+      const [removed] = await t.linesOf();
+      await getDb(ctx.db)
+        .update(expense)
+        .set({ deletedAt: new Date() })
+        .where(eq(expense.id, removed!.id));
+      const kept = await t.linesOf();
+      const charge = await t.post(3_826n);
+      await t.decideIdentity("distinct", charge, t.first.id);
+      await t.send(TOAST_PAGE.replace("Noodle Bowl", "Eggplant"));
+      await t.send(
+        TOAST_PAGE.replace("Noodle Bowl", "Rice").replace(
+          "7/15/2026",
+          "11/15/2026",
+        ),
+      );
+      expect(await t.linesOf()).toEqual(kept);
+      expect(await t.allocationsFor(t.first.id)).toEqual([]);
+      expect(await t.purchases()).toEqual([{ id: t.first.id, total: 3_826n }]);
+    });
+
+    it("does not bring back a deleted Purchase months later", async () => {
+      const t = await home();
+      const deletedAt = new Date();
+      await getDb(ctx.db).update(expense).set({ deletedAt });
+      await getDb(ctx.db).update(purchase).set({ deletedAt });
+      const resent = await t.send(
+        TOAST_PAGE.replace("7/15/2026", "11/15/2026"),
+      );
+      expect(resent.summary).not.toContain("booked as");
+      expect(await t.purchases()).toEqual([]);
+    });
+
+    it("does not claim booked when the original is re-sent after an item's cost is edited", async () => {
+      const t = await home();
+      const [edited] = await t.linesOf();
+      await getDb(ctx.db)
+        .update(expense)
+        .set({ cost: edited!.cost! - 400n })
+        .where(eq(expense.id, edited!.id));
+      const resent = await t.send(TOAST_PAGE);
+      expect(resent.summary).not.toContain("booked as");
+    });
+
+    it("records a first-time receipt conflicting with a manual Purchase, logs the Meal, and says it differs", async () => {
+      const who = await member();
+      const seller = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic Noodle House",
+      });
+      const manual = await insertWithShortcode(ctx.db, "purchase", {
+        vendorId: seller.id,
+        purchaserOverrideId: who.ledgerPartyId,
+        date: "2026-07-15",
+        statedTotal: 3_826n,
+      });
+      await insertWithShortcode(ctx.db, "expense", {
+        purchaseId: manual.id,
+        name: "Synthetic lunch special",
+        date: "2026-07-15",
+        cost: 3_826n,
+        economicRole: "vendor",
+        lineKind: "principal",
+        costType: "services",
+        lineBasis: "item_line",
+      });
+
+      const result = await ingestMessage(
+        ctx.db,
+        who,
+        message(
+          "Receipt: https://www.toasttab.com/receipts/synthetic-token-manual-conflict",
+        ),
+        deps({ fetchPage: fetchPage(TOAST_PAGE) }),
+      );
+      const repeated = await ingestMessage(
+        ctx.db,
+        who,
+        message(
+          "Again: https://www.toasttab.com/receipts/synthetic-token-manual-conflict",
+        ),
+        deps({ fetchPage: fetchPage(TOAST_PAGE) }),
+      );
+      expect(repeated.summary).toContain("differs");
+      expect(result).toMatchObject({ status: "recorded", domain: "receipt" });
+      expect(result.summary).not.toContain("booked as");
+      expect(result.entityRefs).toContainEqual({
+        entity: "purchase",
+        id: manual.shortcode,
+      });
+      expect(result.entityRefs.some((ref) => ref.entity === "meal")).toBe(true);
+      expect(await getDb(ctx.db).select().from(meal)).toHaveLength(1);
+      expect(await getDb(ctx.db).select().from(purchase)).toHaveLength(1);
+    });
   });
 
   it("asks the model when the page reading does not add up", async () => {
