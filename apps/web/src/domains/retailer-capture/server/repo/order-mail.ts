@@ -46,6 +46,7 @@ import { purchaseOwnerMatchesPartySql } from "~/domains/purchase-money/server/re
 import { normalizedOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
 import {
   printsName,
+  type SenderProofCache,
   senderProofVendors,
 } from "~/domains/purchase-money/server/repo/sender-vendors";
 import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
@@ -200,6 +201,7 @@ async function storeMails(
     >;
   },
   cited?: ItemizePurchaseRequest["emailShortcode"],
+  senderProofs?: SenderProofCache,
 ) {
   const { member } = loaded;
   const day = (days: number) =>
@@ -322,6 +324,8 @@ async function storeMails(
   const senders = await senderProofVendors(
     tx,
     rows.map(({ sender }) => sender),
+    undefined,
+    senderProofs,
   );
   const sent: ((typeof rows)[number] & {
     isStores: boolean;
@@ -391,6 +395,7 @@ export async function offeredMails(
   db: Database,
   { member }: { member: CaptureMember },
   purchaseId: string,
+  senderProofs?: SenderProofCache,
 ) {
   const [target] = await repositoryQueries(db)
     .select()
@@ -403,7 +408,12 @@ export async function offeredMails(
       ),
     );
   if (!target) return [];
-  const { mails } = await storeMails(db, { loaded: { member }, target });
+  const { mails } = await storeMails(
+    db,
+    { loaded: { member }, target },
+    undefined,
+    senderProofs,
+  );
   if (target.orderId === null && mails.length > MAX_MAILS) return [];
   return mails
     .filter(({ linked, offered }) => offered && !linked)

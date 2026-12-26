@@ -9,7 +9,7 @@ const EMAIL_VIA_PURCHASE = {
 } as const;
 
 // Canonical families are a root and direct aliases; seeds keep root-owned orders.
-const sourceClaimPurchases = [
+export const SOURCE_CLAIM_PURCHASE_PATH: PathStep[] = [
   {
     table: "ImportSourceClaim",
     from: "id",
@@ -23,6 +23,10 @@ const sourceClaimPurchases = [
     recursive: { maxDepth: 1 },
   },
   { table: "ImportSourceOrder", from: "sourceClaimId", to: "purchaseId" },
+];
+
+const sourceClaimEmails: PathStep[] = [
+  ...SOURCE_CLAIM_PURCHASE_PATH,
   EMAIL_VIA_PURCHASE,
 ];
 
@@ -121,19 +125,19 @@ export const EMAIL_RELATIONSHIP_INPUTS: DerivedStoredInput[] = [
     table: "ImportSourceClaim",
     match: { id: "id" },
     targetWhere: { deletedAt: null },
-    path: sourceClaimPurchases,
+    path: sourceClaimEmails,
     columns: ["canonicalClaimId", "ledgerPartyId", "kind", "externalKey"],
   },
   {
     table: "ImportSourceClaim",
     match: { canonicalClaimId: "id" },
     targetWhere: { deletedAt: null },
-    path: sourceClaimPurchases,
+    path: sourceClaimEmails,
     columns: ["canonicalClaimId", "ledgerPartyId", "kind", "externalKey"],
   },
 ];
 
-const REIMPORT = {
+export const REIMPORT = {
   channel: "assignment",
   field: "reimport-purchase",
   kind: "set",
@@ -142,7 +146,7 @@ const REIMPORT = {
 // Evidence keeps naming an absorbed Purchase, so reach every Purchase that
 // shares the written one's survivor. Entity itself is not captured: a merge or
 // its undo also writes the absorbed Purchase's deletedAt.
-const MERGED_PURCHASES: PathStep[] = [
+export const MERGED_PURCHASES: PathStep[] = [
   {
     table: "Entity",
     from: "id",

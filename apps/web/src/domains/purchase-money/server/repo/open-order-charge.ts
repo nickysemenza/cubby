@@ -161,20 +161,24 @@ export async function refusedPurchases(
   }>(sql`
     WITH wanted AS MATERIALIZED (
       SELECT id, "vendorId", ${normalizedOrderIdSql(sql`"orderId"`)} AS key
-      FROM "Purchase" WHERE id = ANY(${uuidArrayParam(orderIds)})
-    ), numbered AS (
-      SELECT mail.id, printed.key FROM "Email" mail
-      CROSS JOIN LATERAL jsonb_array_elements_text(
-        CASE WHEN jsonb_typeof(mail."orderKeys") = 'array' THEN mail."orderKeys" ELSE '[]' END) printed(key)
+      FROM "Purchase" WHERE id = ANY(${uuidArrayParam(orderIds)}) AND "orderId" IS NOT NULL
+    ), matched AS (
+      SELECT wanted.id AS "order", wanted."vendorId", mail.id, mail.checksum, mail."orderMailId"
+      FROM wanted
+      JOIN "Email" mail ON ${notDeleted("mail")}
+        AND jsonb_typeof(mail."orderKeys") = 'array'
+        AND mail."orderKeys" ? wanted.key
       UNION
-      SELECT mail.id, ${normalizedOrderIdSql(sql`event."orderId"`)} FROM "OrderMailEvent" event
+      SELECT wanted.id AS "order", wanted."vendorId", mail.id, mail.checksum, mail."orderMailId"
+      FROM wanted
+      JOIN "OrderMailEvent" event ON ${normalizedOrderIdSql(sql`event."orderId"`)} = wanted.key
       JOIN "Email" mail ON mail."orderMailId" = event."orderMailId"
+        AND ${notDeleted("mail")}
     ), mails AS MATERIALIZED (
-      SELECT wanted.id AS "order", mail.id, mail.checksum
-      FROM wanted JOIN numbered USING (key)
-      JOIN "Email" mail ON mail.id = numbered.id AND ${notDeleted("mail")}
-      LEFT JOIN "OrderMail" original ON original.id = mail."orderMailId"
-      WHERE ${mailFitsVendorSql(sql`original."vendorId"`, sql`wanted."vendorId"`)}
+      SELECT matched."order", matched.id, matched.checksum
+      FROM matched
+      LEFT JOIN "OrderMail" original ON original.id = matched."orderMailId"
+      WHERE ${mailFitsVendorSql(sql`original."vendorId"`, sql`matched."vendorId"`)}
     )
     SELECT DISTINCT mails."order", refused."purchaseId" AS id
     FROM ${emailLinkDecisionsForEmailsSql(sql`ARRAY(SELECT id FROM mails)`)} refused

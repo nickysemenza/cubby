@@ -26,14 +26,23 @@ import { decisionCurrentState, expense, purchase } from "~/server/db/schema";
 import type { CaptureMember } from "./grants";
 import { memberOwnsPurchase } from "./purchase-scope";
 
+/** Decisions of a fill from a billing history, by outcome kind. */
+const billingFillDecisions = (kind: "set" | "none") =>
+  sql`FROM ${decisionCurrentState} fill
+    WHERE fill."subjectType" = 'repairWrite'
+      AND fill.kind = ${decisionKind.enum[kind]}
+      AND fill.value->>'kind' = 'fill_from_billing'`;
+
 /** A Purchase's receipts of a fill from a billing history. */
 const fillsOf = (kind: "set" | "none") =>
-  sql`FROM ${decisionCurrentState} fill
-    WHERE fill."subjectType" = 'repairWrite' AND fill.kind = ${decisionKind.enum[kind]}
-      AND fill.value->>'kind' = 'fill_from_billing'
+  sql`${billingFillDecisions(kind)}
       AND fill.value->>'purchaseId' = ${outer(purchase.id)}::text`;
 
-export const billingFillNeverUndone = sql`NOT EXISTS (SELECT 1 ${fillsOf("none")})`;
+/** Purchase ids whose billing-history fill a member undid. Read once as a set
+ * instead of scanning `repairWrite` decisions per Purchase. */
+export const undoneBillingFillPurchaseIdsSql = sql`SELECT DISTINCT fill.value->>'purchaseId' AS "purchaseId"
+  ${billingFillDecisions("none")}
+  AND fill.value->>'purchaseId' IS NOT NULL`;
 
 /** The lines of Purchases that are one charge in US dollars, paid at once and
  * without an order, of which Cubby does not yet know what it was for. */

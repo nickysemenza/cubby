@@ -13,6 +13,9 @@ import { expenseBeneficiaryResult } from "../expense-beneficiaries";
 import {
   EXPENSE_BENEFICIARY_INPUTS,
   EXPENSE_CONTRIBUTION_INPUTS,
+  EXPENSE_PRODUCT_INPUT,
+  expenseProductCategoryInput,
+  expenseProjectInput,
 } from "./beneficiary-inputs";
 import {
   attachedImageInputs,
@@ -1102,32 +1105,14 @@ Rules:
               "deletedAt",
             ],
           },
-          {
-            table: "Product",
-            match: { id: "productId" },
-            columns: ["categoryId", "deletedAt"],
-          },
-          {
-            table: "ProductCategory",
-            match: { id: "id" },
-            columns: [
-              "parentId",
-              "spendingCategoryMode",
-              "spendingCategoryId",
-              "feature",
-              "deletedAt",
-            ],
-            path: [
-              {
-                table: "ProductCategory",
-                from: "parentId",
-                to: "id",
-                recursive: { maxDepth: 4 },
-              },
-              { table: "Product", from: "categoryId", to: "id" },
-              { table: "Expense", from: "productId", to: "id" },
-            ],
-          },
+          EXPENSE_PRODUCT_INPUT,
+          expenseProductCategoryInput([
+            "parentId",
+            "spendingCategoryMode",
+            "spendingCategoryId",
+            "feature",
+            "deletedAt",
+          ]),
           {
             table: "Vendor",
             match: { id: "id" },
@@ -1141,12 +1126,7 @@ Rules:
               { table: "Expense", from: "purchaseId", to: "id" },
             ],
           },
-          {
-            table: "Project",
-            match: { id: "id" },
-            targetWhere: { deletedAt: null },
-            columns: ["parentProjectId", "defaultTrade", "deletedAt"],
-          },
+          expenseProjectInput(["parentProjectId", "defaultTrade", "deletedAt"]),
           {
             table: "SpendingCategory",
             match: { id: "id" },

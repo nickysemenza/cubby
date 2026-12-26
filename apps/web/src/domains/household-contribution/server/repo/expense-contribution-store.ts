@@ -1,4 +1,4 @@
-import { decisionChannel } from "@cubby/schemas/field-provenance";
+import { decisionChannel, decisionKind } from "@cubby/schemas/field-provenance";
 import {
   parseEntityId,
   type ExpenseId,
@@ -40,14 +40,38 @@ const BROAD_CONTRIBUTION_TABLES = [
     compute: "table:LedgerParty",
     columns: ["kind", "name", "shortcode", "activeFrom", "deletedAt"],
   },
-  {
-    compute: "table:ImportSourceClaim",
-    columns: ["canonicalClaimId", "ledgerPartyId", "kind", "externalKey"],
-  },
   { compute: "table:VendorAccount", columns: ["ledgerPartyId", "deletedAt"] },
   { compute: "table:Project", columns: ["deletedAt"] },
-  { compute: "table:ProductCategory", columns: ["parentId", "deletedAt"] },
+  {
+    compute: "table:ProductCategory",
+    columns: ["parentId", "feature", "deletedAt"],
+  },
   { compute: "table:Product", columns: ["categoryId", "deletedAt"] },
+] as const;
+
+const CONTRIBUTION_FINANCIAL_ACCOUNT_COLUMNS = [
+  "ledgerPartyId",
+  "fundingPeriods",
+  "authorizedUsers",
+  "cardNumbers",
+  "providerVendorId",
+  "primaryCardholderId",
+  "primaryCardholderMode",
+  "identity",
+  "deletedAt",
+] as const;
+
+const CONTRIBUTION_IMPORT_SOURCE_CLAIM_COLUMNS = [
+  "canonicalClaimId",
+  "ledgerPartyId",
+  "kind",
+  "externalKey",
+] as const;
+
+const CONTRIBUTION_SOURCE_ORDER_OBSERVATION_COLUMNS = [
+  "purchaseId",
+  "emailId",
+  "ledgerPartyId",
 ] as const;
 
 const CONTRIBUTION_EXPENSE_COLUMNS = [
@@ -78,7 +102,10 @@ const broadContributionDirtyConditionSql = (): SQL =>
   sql.join(
     [
       sql`d.compute = 'sweep:expense.contributions'`,
-      sql`(d.compute IN ('table:Expense', 'table:ExpenseAttribution', 'table:Purchase', 'table:FinancialTransactionAllocation', 'table:FinancialTransaction', 'table:FinancialAccount', 'table:ImportSourceOrder', 'table:Decision') AND d."entityId" = ${DERIVED_BROAD_ENTITY_ID}::uuid)`,
+      sql`(d.compute IN ('table:Expense', 'table:ExpenseAttribution', 'table:Purchase', 'table:FinancialTransactionAllocation', 'table:FinancialTransaction', 'table:ImportSourceOrder', 'table:Decision') AND d."entityId" = ${DERIVED_BROAD_ENTITY_ID}::uuid)`,
+      sql`(d.compute = 'table:FinancialAccount' AND d."entityId" = ${DERIVED_BROAD_ENTITY_ID}::uuid AND ${dirtyMatchesColumns("d", CONTRIBUTION_FINANCIAL_ACCOUNT_COLUMNS)})`,
+      sql`(d.compute = 'table:ImportSourceClaim' AND d."entityId" = ${DERIVED_BROAD_ENTITY_ID}::uuid AND ${dirtyMatchesColumns("d", CONTRIBUTION_IMPORT_SOURCE_CLAIM_COLUMNS)})`,
+      sql`(d.compute = 'table:SourceOrderObservation' AND d."entityId" = ${DERIVED_BROAD_ENTITY_ID}::uuid AND ${dirtyMatchesColumns("d", CONTRIBUTION_SOURCE_ORDER_OBSERVATION_COLUMNS)})`,
       ...BROAD_CONTRIBUTION_TABLES.map(
         (entry) =>
           sql`(d.compute = ${entry.compute} AND ${dirtyMatchesColumns("d", entry.columns)})`,
@@ -393,7 +420,7 @@ const dirtyExpenseContributionsCtesSql = (
       SELECT ${expense.id} AS id, ${expense.purchaseId} AS "purchaseId"
       FROM ${expense}
       WHERE ${gateAnd}${condition}
-    ), dirty_purchases AS MATERIALIZED (
+    ), written_purchases AS MATERIALIZED (
       SELECT d."entityId" AS "purchaseId"
       FROM "DerivedDirtyTarget" d
       WHERE ${narrowGuard}
@@ -424,21 +451,80 @@ const dirtyExpenseContributionsCtesSql = (
       JOIN "FinancialTransactionAllocation" fta ON fta."transactionId" = ft.id AND ${notDeleted("fta")}
       WHERE ${narrowGuard}
         AND d.compute = 'table:FinancialAccount'
+        AND ${dirtyMatchesColumns("d", CONTRIBUTION_FINANCIAL_ACCOUNT_COLUMNS)}
       UNION
-      SELECT (dec.value->>'purchaseId')::uuid
+      SELECT iso."purchaseId"
+      FROM "DerivedDirtyTarget" d
+      JOIN "ImportSourceClaim" c ON c.id = d."entityId"
+      JOIN "ImportSourceClaim" fam
+        ON fam.id = coalesce(c."canonicalClaimId", c.id)
+        OR fam."canonicalClaimId" = coalesce(c."canonicalClaimId", c.id)
+      JOIN "ImportSourceOrder" iso ON iso."sourceClaimId" = fam.id
+      WHERE ${narrowGuard}
+        AND d.compute = 'table:ImportSourceClaim'
+        AND ${dirtyMatchesColumns("d", CONTRIBUTION_IMPORT_SOURCE_CLAIM_COLUMNS)}
+        AND iso."purchaseId" IS NOT NULL
+      UNION
+      SELECT soo."purchaseId"
+      FROM "DerivedDirtyTarget" d
+      JOIN "SourceOrderObservation" soo ON soo.id = d."entityId"
+      WHERE ${narrowGuard}
+        AND d.compute = 'table:SourceOrderObservation'
+        AND ${dirtyMatchesColumns("d", CONTRIBUTION_SOURCE_ORDER_OBSERVATION_COLUMNS)}
+        AND soo."purchaseId" IS NOT NULL
+      UNION
+      SELECT NULLIF(val, '')::uuid AS "purchaseId"
+      FROM "DerivedDirtyTarget" d
+      CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.previous->'purchaseId', '[]'::jsonb)) AS val
+      WHERE ${narrowGuard}
+        AND d.compute = 'table:SourceOrderObservation'
+        AND ${dirtyMatchesColumns("d", CONTRIBUTION_SOURCE_ORDER_OBSERVATION_COLUMNS)}
+        AND NULLIF(val, '') IS NOT NULL
+      UNION
+      SELECT parsed.purchase_id AS "purchaseId"
+      FROM "DerivedDirtyTarget" d
+      JOIN "Decision" reimport
+        ON reimport.channel = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)}
+       AND reimport.field = 'reimport-purchase'
+       AND reimport.kind = ${sqlEnumConstant(decisionKind, decisionKind.enum.set)}
+       AND reimport.value->>'observationId' = d."entityId"::text
+      CROSS JOIN LATERAL (
+        SELECT CASE
+          WHEN (reimport.value->>'purchaseId') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+            THEN (reimport.value->>'purchaseId')::uuid
+        END AS purchase_id
+      ) parsed
+      WHERE ${narrowGuard}
+        AND d.compute = 'table:SourceOrderObservation'
+        AND ${dirtyMatchesColumns("d", CONTRIBUTION_SOURCE_ORDER_OBSERVATION_COLUMNS)}
+        AND parsed.purchase_id IS NOT NULL
+      UNION
+      SELECT parsed.purchase_id AS "purchaseId"
       FROM "DerivedDirtyTarget" d
       JOIN "Decision" dec ON dec.id = d."entityId"
+      CROSS JOIN LATERAL (
+        SELECT CASE
+          WHEN (dec.value->>'purchaseId') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+            THEN (dec.value->>'purchaseId')::uuid
+        END AS purchase_id
+      ) parsed
       WHERE ${narrowGuard}
         AND d.compute = 'table:Decision'
         AND dec.channel = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)}
-        AND (dec.value->>'purchaseId') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        AND parsed.purchase_id IS NOT NULL
       UNION
-      SELECT NULLIF(val, '')::uuid
+      SELECT parsed.purchase_id AS "purchaseId"
       FROM "DerivedDirtyTarget" d
       CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.previous->'value.purchaseId', '[]'::jsonb)) AS val
+      CROSS JOIN LATERAL (
+        SELECT CASE
+          WHEN val ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+            THEN val::uuid
+        END AS purchase_id
+      ) parsed
       WHERE ${narrowGuard}
         AND d.compute = 'table:Decision'
-        AND val ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        AND parsed.purchase_id IS NOT NULL
       UNION
       SELECT iso."purchaseId"
       FROM "DerivedDirtyTarget" d
@@ -480,12 +566,19 @@ const dirtyExpenseContributionsCtesSql = (
         AND NULLIF(val, '') IS NOT NULL
         AND e."purchaseId" IS NOT NULL
       UNION
-      SELECT NULLIF(val, '')::uuid
+      SELECT NULLIF(val, '')::uuid AS "purchaseId"
       FROM "DerivedDirtyTarget" d
       CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.previous->'purchaseId', '[]'::jsonb)) AS val
       WHERE ${narrowGuard}
         AND d.compute = 'table:ImportSourceOrder'
         AND NULLIF(val, '') IS NOT NULL
+    ), dirty_purchases AS MATERIALIZED (
+      -- Evidence can keep naming an absorbed Purchase, so its survivor is dirty too.
+      SELECT "purchaseId" FROM written_purchases
+      UNION
+      SELECT owner."mergedIntoId" FROM written_purchases written
+      JOIN "Entity" owner ON owner.id = written."purchaseId"
+      WHERE owner."mergedIntoId" IS NOT NULL
     ), dirty_ids AS MATERIALIZED (
       SELECT s.id
       FROM scoped_ids s

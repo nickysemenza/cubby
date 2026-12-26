@@ -431,7 +431,7 @@ const undoneValue = z.object({
 });
 
 /** No member ever took this Purchase's items back. */
-export const itemizationNeverUndone = (purchaseId: AnyColumn) =>
+export const itemizationNeverUndone = (purchaseId: AnyColumn | SQL) =>
   sql`NOT EXISTS (SELECT 1 FROM ${decision}
     WHERE ${decision.channel} = ${decisionChannel.enum.assignment} AND ${decision.slot} = ${FIELD}
       AND ${decision.kind} = ${decisionKind.enum.none} AND ${decision.subject} = ${subjectOf("")} || ${purchaseId}::text)`;
