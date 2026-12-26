@@ -26,7 +26,6 @@ import {
   includedDiscount,
   jsonLdConflicts,
   jsonLdOrderIds,
-  measuredUnit,
   orderFromJsonLd,
   pageConflictCues,
 } from "./ai-receipt-extraction";
@@ -1303,7 +1302,13 @@ const sameOrderId = (left: string | null, right: string | null) => {
   const key = normalizeOrderKey(left ?? "");
   return key !== "" && key === normalizeOrderKey(right ?? "");
 };
-const unitOf = (line: Line) => measuredUnit(line)?.trim().toLowerCase() ?? null;
+const unitOf = ({ unit }: Line) => unit?.trim().toLowerCase() || null;
+/** Whether its unit says how much was bought. A month, a night or a room does
+ * not, and neither does a measure without its number. */
+const isMeasured = ({ unit, quantity }: Line) =>
+  !!unit && quantity !== null && isMeasureUnit(unit);
+const sameUnit = (left: Line, right: Line) =>
+  unitOf(left) === unitOf(right) || !(isMeasured(left) || isMeasured(right));
 /** An unprinted count is one. */
 const countOf = ({ quantity }: Line) => quantity ?? 1;
 const charged = ({ charges }: BrowserExtractedOrder) =>
@@ -1311,23 +1316,31 @@ const charged = ({ charges }: BrowserExtractedOrder) =>
 
 const sameLine = (left: Line, right: Line) =>
   countOf(left) === countOf(right) &&
-  unitOf(left) === unitOf(right) &&
+  sameUnit(left, right) &&
   sameCents(left.amount, right.amount);
+
+/** The unit to book: the claim's, if another reading gives it too. */
+export const sharedUnit = (line: Line, others: readonly Line[]) =>
+  others.some(
+    (other) => sameLine(line, other) && unitOf(line) === unitOf(other),
+  )
+    ? line.unit
+    : null;
 
 /**
  * Refuse unless both readings of a linked mail have the same items, each with
  * its count, unit and price. Names count as the same only to the letter, as
  * 1 mΩ is not 1 MΩ. Otherwise `pair` asks a model which item is which, and each
- * must have one of its own on the other side. Returns the name to book for each
- * item: the claim's, unless only the other reader's stands in the mail's text
- * as one phrase.
+ * must have one of its own on the other side. Returns the claimed items as they
+ * are booked: with a unit only where both give it, and with the claim's name,
+ * unless only the other reader's stands in the mail's text as one phrase.
  */
 export async function checkSameItems(
   claimed: Line[],
   read: Line[],
   text: string,
   pair: () => Promise<ItemPairs>,
-): Promise<string[]> {
+): Promise<Line[]> {
   let pairs: ItemPairs = [];
   const holds = () =>
     [pairs.map(({ a }) => a), pairs.map(({ b }) => b)].every(
@@ -1348,10 +1361,19 @@ export async function checkSameItems(
     () => "the items and which has which price, count and unit",
   );
   const printed = plain(text);
-  return claimed.map(({ title }, at) => {
+  return claimed.map((line, at) => {
     const pair = pairs.find(({ a }) => a === at + 1);
-    const other = read[Number(pair?.b) - 1]?.title ?? title;
-    return [title, other].find((name) => prints(printed, plain(name))) ?? title;
+    const other = pair
+      ? read[Number(pair.b) - 1]!
+      : read.find((one) => one.title === line.title && sameLine(line, one))!;
+    const title = [line.title, other.title].find((name) =>
+      prints(printed, plain(name)),
+    );
+    return {
+      ...line,
+      title: title ?? line.title,
+      unit: sharedUnit(line, [other]),
+    };
   });
 }
 
@@ -1447,7 +1469,7 @@ export function checkReadingsAgree(
           !(hasTwin(left, claimed) || hasTwin(right, read))),
     ],
     ["count", (left, right) => countOf(left) === countOf(right)],
-    ["unit", (left, right) => unitOf(left) === unitOf(right)],
+    ["unit", sameUnit],
     ["price", (left, right) => sameCents(left.amount, right.amount)],
   ];
   // Names the part, never the other reading's value.

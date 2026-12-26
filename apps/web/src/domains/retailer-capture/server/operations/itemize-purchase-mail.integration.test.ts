@@ -578,6 +578,44 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         },
       );
 
+      it.each([
+        ["another", "Cedar lamp", 0],
+        ["the same", "Pine mug", 1],
+      ])(
+        "goes by the name alone where the import found no order number: %s",
+        async (_what, title, kept) => {
+          const own = await insert(ctx.db, "product", { name: title });
+          const { home, target, mail } = await held(
+            { orderId: ORDER },
+            own.id,
+            [{ title, amount: 20 }],
+            ONE,
+          );
+          const vendorId = home.vendor.id;
+          await q()
+            .update(sourceOrderObservation)
+            .set({ orderKey: sourceOrderKey({ vendorId, orderId: null }) });
+          await reconcileEmail(ctx.db, mail.emailId);
+          const order: Claim = {
+            ...claim,
+            subtotal: null,
+            lines: [
+              {
+                ...claim.lines[0]!,
+                amount: 20,
+                quantity: null,
+                unitPrice: null,
+              },
+            ],
+          };
+          const { itemize } = await repairRun(home, target, {
+            reading: claimAsExtraction(order),
+          });
+          applied(await itemize({ ...mail.cite, order }));
+          expect(await productsOf(target.id)).toEqual(kept ? [own.id] : []);
+        },
+      );
+
       it("keeps no Product of two items with one title and amount", async () => {
         const mug = await insert(ctx.db, "product", { name: "Synthetic mug" });
         const twin = { title: "Pine mug", amount: 10 };

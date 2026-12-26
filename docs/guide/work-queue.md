@@ -407,9 +407,10 @@ payment. Both must have the same items, each with the same count, unit and price
 the same charges. Where only the names of the items differ, even in one capital letter,
 one more model call gets the two lists of names, without prices, and says which item is
 which. Each item must get one of its own on the other list, and code then compares the
-price, count and unit of each pair. Without an answer nothing is booked. Only a weight, a
-volume or a length with a number is a unit. The mail must print every word of Pi's names.
-Pi's name is booked, unless the mail prints only the second reader's as one phrase.
+price, count and unit of each pair. Without an answer nothing is booked. Units may differ,
+unless one is a weight, a volume or a length with a number. Only one that both give is
+booked. The mail must print every word of Pi's names. Pi's name is booked, unless the mail
+prints only the second reader's as one phrase.
 
 The second reader may miss a number the Purchase has. It may also give the first eight
 or more characters of it where the mail prints both, unless another Purchase of the

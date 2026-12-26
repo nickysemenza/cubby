@@ -116,6 +116,7 @@ import {
   provesTotal,
   readingsGiveCard,
   refuse,
+  sharedUnit,
   withoutIncluded,
 } from "../policy/printed-order";
 import { isUnattended } from "../policy/unattended-repair";
@@ -252,7 +253,7 @@ async function recordCapture(
   if (mail && captured) {
     // Keep each live Product the mail's own import gave an item, where one line
     // on either side has its title and amount. The one item of both needs no
-    // title, which the import can word its own way.
+    // title, which the import can word its own way, if it found the number.
     const { rows } = await repositoryQueries(tx).execute<
       Record<string, unknown>
     >(sql`
@@ -263,7 +264,7 @@ async function recordCapture(
         CROSS JOIN jsonb_array_elements(import.extraction#>'{candidate,lines}') WITH ORDINALITY read(line, n)
         JOIN jsonb_array_elements(${JSON.stringify(captured.lines)}::jsonb) WITH ORDINALITY own(line, n)
           ON own.line->'amount' = read.line->'amount' AND (own.line->'title' = read.line->'title'
-            OR ${order.lines.length === 1} AND own.line->>'lineKind' = ${"principal"}
+            OR ${order.lines.length === 1} AND position('/order/' in import."orderKey") > 0 AND own.line->>'lineKind' = ${"principal"}
               AND (SELECT count(*) FROM jsonb_array_elements(import.extraction#>'{candidate,lines}') item WHERE item->>'lineKind' = ${"principal"}) = 1)
         LEFT JOIN jsonb_array_elements(import."productBindings") bound ON (bound->>'lineIndex')::int = read.n - 1
         LEFT JOIN "Entity" e ON e.id = (bound->>'productId')::uuid
@@ -486,7 +487,7 @@ async function checkItems(
   claim: ItemizePurchaseRequest["order"],
   order: AnsweredOrder,
   pair: typeof pairNames,
-): Promise<string[]> {
+): Promise<AnsweredOrder["lines"]> {
   if (!page.asks || !isAllYes(order.answers)) return [];
   const [own, other] = [claimAsExtraction(claim), order].map(
     (given) =>
@@ -556,7 +557,7 @@ export async function itemizePurchase(
     if ("refusal" in plan) throw plan.refusal;
     if ("replay" in plan) return plan.replay;
     const reading = await readPageOnce(db, plan, deps.read ?? readClipOrder);
-    const names = await checkItems(
+    const items = await checkItems(
       db,
       plan,
       request.order,
@@ -569,7 +570,7 @@ export async function itemizePurchase(
         enter(locked, (tx, dispatch) =>
           writeItemization(tx, actor, dispatch, request, {
             reading: { ...reading, pageDigest: digestValue(plan.page) },
-            names,
+            items,
             mails,
             settle: deps.settle ?? settleOrderEvidence,
           }),
@@ -919,7 +920,15 @@ function asCharged(
   claim: ItemizePurchaseRequest["order"],
   reading: AnsweredOrder,
   facts: PageFacts,
-  { chargedOn, isNumberKnown }: { chargedOn: string; isNumberKnown: boolean },
+  {
+    items,
+    chargedOn,
+    isNumberKnown,
+  }: {
+    items: AnsweredOrder["lines"];
+    chargedOn: string;
+    isNumberKnown: boolean;
+  },
 ) {
   checkAnswers(reading.answers, "A second reading");
   const givenDays = [claim.orderedAt, reading.orderedAt]
@@ -958,7 +967,10 @@ function asCharged(
     ),
     subtotal: null,
   });
-  const [order, read] = [charged(claimAsExtraction(claim)), charged(reading)];
+  const [order, read] = [
+    charged({ ...claimAsExtraction(claim), lines: items }),
+    charged(reading),
+  ];
   checkSameMoney(order, read, facts, isNumberKnown);
   return { order, read, givenDays, tenderInferred: false };
 }
@@ -987,10 +999,15 @@ function asPrinted(
     facts.lines,
     order.subtotal,
   );
+  const lacksPayment = checkReadingsAgree(order, read, facts, isMail);
+  const lines = order.lines.map((line) => ({
+    ...line,
+    unit: sharedUnit(line, read.lines),
+  }));
   return {
-    order,
+    order: { ...order, lines },
     read,
-    lacksPayment: checkReadingsAgree(order, read, facts, isMail),
+    lacksPayment,
     tenderInferred: [claim, reading].some(({ payments }) =>
       payments.some((payment) => payment.amount === null),
     ),
@@ -1033,12 +1050,13 @@ async function writeItemization(
   request: ItemizePurchaseRequest,
   {
     reading,
-    names,
+    items,
     mails,
     settle,
   }: {
     reading: OrderReading & { pageDigest: string };
-    names: string[];
+    /** A linked mail's items, as `checkItems` found them in both readings. */
+    items: AnsweredOrder["lines"];
     mails: readonly LoadedMail[];
     settle: typeof settleOrderEvidence;
   },
@@ -1067,12 +1085,9 @@ async function writeItemization(
   const { member } = loaded;
   if (digestValue(checked.bundle) !== reading.pageDigest)
     refuse("page_unusable", "The stored page changed while it was read.");
-  const named = request.order.lines.map((line, at) => ({
-    ...line,
-    title: names[at] ?? line.title,
-  }));
   const { order, read, ...left } = chargedOn
-    ? asCharged({ ...request.order, lines: named }, reading.order, facts, {
+    ? asCharged(request.order, reading.order, facts, {
+        items,
         chargedOn,
         isNumberKnown: target.orderId !== null,
       })

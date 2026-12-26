@@ -291,14 +291,78 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
     expect(outcome(result)[0]).toBe(status);
   });
 
-  it("books no unit that measures nothing", async () => {
-    const plan = { ...claim.lines[0]!, unit: "month", quantity: 1 };
-    const order = { lines: [plan, claim.lines[1]!] };
-    const { target, result } = await send({}, order, readAs(order));
+  it.each([
+    ["ton", "ton", "Pine mug (1 ton)"],
+    ["Month", "month", "Pine mug (1 Month)"],
+    ["month", null, "Pine mug"],
+    [null, "month", "Pine mug"],
+    ["month", "plan", "Pine mug"],
+  ])(
+    "books a unit only as both readers give it: %s and %s",
+    async (own, other, booked) => {
+      const [plan, rest] = [
+        { ...claim.lines[0]!, quantity: 1 },
+        claim.lines[1]!,
+      ];
+      const { target, result } = await send(
+        {},
+        { lines: [{ ...plan, unit: own }, rest] },
+        { lines: [{ ...mug, quantity: 1, unit: other }, tray] },
+      );
+      applied(result);
+      expect((await lines(target.id)).map(({ name }) => name)).toContain(
+        booked,
+      );
+    },
+  );
+
+  it("books no month that one reader gives for a mail nothing links", async () => {
+    const plan = { ...claim.lines[0]!, quantity: 1, unit: "month" };
+    const { target, result } = await send(
+      { ...UNLINKED, text: pageText().replace("Qty: 2", "Qty: 1") },
+      { lines: [plan, claim.lines[1]!] },
+      { lines: [{ ...mug, quantity: 1 }, tray] },
+    );
     applied(result);
     expect((await lines(target.id)).map(({ name }) => name)).toContain(
       "Pine mug",
     );
+  });
+
+  it("gives each item its own name beside one that was taken off", async () => {
+    const own = claim.lines[1]!;
+    const { target, result } = await send(
+      {
+        text: `Order number ${ORDER}\nCedar bowl $5.00\nAcme pine mug $12.00\nAcme oak tray $8.00\nCedar bowl unavailable -$5.00\nTotal $20.00`,
+      },
+      {
+        lines: [
+          { ...own, title: "Cedar bowl", amount: 5 },
+          { ...own, title: "Mug pine", amount: 12 },
+          { ...own, title: "Tray oak", amount: 8 },
+        ],
+        charges: [
+          { kind: "discount", label: "Cedar bowl unavailable", amount: -5 },
+        ],
+      },
+      {
+        lines: [
+          { ...tray, title: "Acme oak tray" },
+          { ...mug, title: "Acme pine mug", quantity: 1 },
+        ],
+      },
+      {
+        pairs: [
+          { a: 1, b: 2 },
+          { a: 2, b: 1 },
+        ],
+      },
+    );
+    applied(result);
+    expect(await lines(target.id)).toMatchObject([
+      { name: "Acme oak tray", cost: 800n },
+      { name: "Acme pine mug", cost: 1200n },
+    ]);
   });
 
   it.each([
