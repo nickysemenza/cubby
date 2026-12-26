@@ -13,8 +13,7 @@ import { and, inArray } from "drizzle-orm";
 import { createMealWithEntityId } from "~/domains/meal/server/repo/crud";
 import {
   isReceiptBooked,
-  readEarlierBoundPurchase,
-  readRecordedOrder,
+  readReceiptOrderObservation,
 } from "~/domains/message-intake/server/repo/receipt-booking";
 import { receiptsReferencing } from "~/domains/message-intake/server/repo/receipt-queries";
 import {
@@ -50,8 +49,7 @@ import { fetchPageMarkdownWithBrowserFallback } from "~/server/clients/scraper";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { withMoneyLock } from "~/server/db/money-lock";
-import { meal, type sourceOrderObservation } from "~/server/db/schema";
+import { meal } from "~/server/db/schema";
 import { AppError } from "~/server/errors/app-error";
 import { lookupEntityReferences } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
@@ -205,7 +203,7 @@ export async function importToastReceipt(
   // SAFETY: the id is the member's LedgerParty row, resolved by imports.ingestMessage; parseEntityId checked its shape.
   const ledgerPartyId = parseEntityId("ledgerParty", source.ledgerPartyId);
   const orderLocator = link.token.slice(0, 128);
-  const intake = await ingestRetailerCapture(
+  await ingestRetailerCapture(
     db,
     actor,
     ledgerPartyId,
@@ -243,11 +241,11 @@ export async function importToastReceipt(
     }),
     { route: "message_receipt" },
   );
-  // The copy just recorded: a receipt sent again with a tip has an older one.
-  const observation = await readRecordedOrder(
-    db,
-    intake.items[0]!.observationId,
-  );
+  const observation = await readReceiptOrderObservation(db, {
+    ledgerPartyId,
+    vendorId,
+    orderLocator,
+  });
   if (!observation)
     return {
       status: "failed",
@@ -255,8 +253,7 @@ export async function importToastReceipt(
       error: "The receipt capture left no order observation.",
       summary: `${receipt.restaurantName} receipt was not retained.`,
     };
-  const totalMinor = BigInt(conserved.totalCents);
-  const settled = await settleToastReceipt(db, observation, actor);
+  const [settled] = await settleOrderEvidence(db, [observation], { actor });
   if (!settled?.purchaseId)
     return {
       status: "failed",
@@ -301,7 +298,7 @@ export async function importToastReceipt(
   const booked = await isReceiptBooked(db, {
     purchaseId: parseEntityId("purchase", settled.purchaseId),
     copy: observation,
-    totalMinor,
+    totalMinor: BigInt(conserved.totalCents),
   });
   return {
     status: "recorded",
@@ -315,24 +312,6 @@ export async function importToastReceipt(
       ? `${receipt.restaurantName} · ${total} booked as a Purchase and a ${mealKindFor(receipt.diningOption).replace("_", " ")} Meal.`
       : `${receipt.restaurantName} · this receipt says ${total}, but the Purchase it belongs to differs. A matching bank charge can update it; one that already posted may have its own Purchase.`,
   };
-}
-
-/**
- * Settle the first copy of a link. A later copy books nothing by itself: it
- * could undo member edits, so it waits for the bank-charge path to prove it.
- */
-async function settleToastReceipt(
-  db: Database,
-  observation: typeof sourceOrderObservation.$inferSelect,
-  actor: ActorContext,
-) {
-  return withMoneyLock(db, async (tx) => {
-    const earlier = await readEarlierBoundPurchase(tx, observation);
-    if (earlier)
-      return { purchaseId: earlier.id, status: "waiting", error: null };
-    const [settled] = await settleOrderEvidence(tx, [observation], { actor });
-    return settled;
-  });
 }
 
 /**

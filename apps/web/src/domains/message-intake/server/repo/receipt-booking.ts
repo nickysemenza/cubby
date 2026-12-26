@@ -1,39 +1,47 @@
-import type { PurchaseId } from "@cubby/schemas/identifiers";
-import { and, eq, sql } from "drizzle-orm";
+import type {
+  LedgerPartyId,
+  PurchaseId,
+  VendorId,
+} from "@cubby/schemas/identifiers";
+import { and, asc, eq, sql } from "drizzle-orm";
 
 import { acceptedOrderPurchasesSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { bookedLines } from "~/domains/purchase-money/server/repo/booked-lines";
+import { sourceOrderKey } from "~/domains/purchase-money/server/repo/source-order-key";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { purchase, sourceOrderObservation } from "~/server/db/schema";
 
-/** The order observation a receipt capture recorded. */
-export async function readRecordedOrder(db: Database, observationId: string) {
+/**
+ * The first copy of a receipt this member sent. Only it is settled: a later
+ * copy waits, unlinked, for the bank-charge path to prove a changed total.
+ */
+export async function readReceiptOrderObservation(
+  db: Database,
+  input: {
+    ledgerPartyId: LedgerPartyId;
+    vendorId: VendorId;
+    orderLocator: string;
+  },
+) {
+  const orderKey = sourceOrderKey({
+    vendorId: input.vendorId,
+    orderId: null,
+    orderLocator: input.orderLocator,
+  });
   const [row] = await getDb(db)
     .select()
     .from(sourceOrderObservation)
-    .where(eq(sourceOrderObservation.id, observationId));
-  return row ?? null;
-}
-
-/** The live Purchase another copy of this member's order belongs to. */
-export async function readEarlierBoundPurchase(
-  db: Database,
-  copy: typeof sourceOrderObservation.$inferSelect,
-) {
-  const [row] = await getDb(db)
-    .select({ id: purchase.id })
-    .from(purchase)
     .where(
       and(
-        notDeleted(purchase),
-        sql`${purchase.id} IN (
-          SELECT accepted."boundPurchaseId" FROM ${acceptedOrderPurchasesSql} accepted
-          WHERE accepted."orderKey" = ${copy.orderKey}
-            AND accepted."ledgerPartyId" IS NOT DISTINCT FROM ${copy.ledgerPartyId}
-            AND accepted.id <> ${copy.id})`,
+        eq(sourceOrderObservation.ledgerPartyId, input.ledgerPartyId),
+        eq(sourceOrderObservation.orderKey, orderKey),
       ),
+    )
+    .orderBy(
+      asc(sourceOrderObservation.createdAt),
+      asc(sourceOrderObservation.id),
     )
     .limit(1);
   return row ?? null;

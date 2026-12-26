@@ -982,6 +982,18 @@ describe("imports.ingestMessage", () => {
       expect(await t.purchases()).toEqual([{ id: t.first.id, total: 3_826n }]);
     });
 
+    it("does not bring back a deleted Purchase months later", async () => {
+      const t = await home();
+      const deletedAt = new Date();
+      await getDb(ctx.db).update(expense).set({ deletedAt });
+      await getDb(ctx.db).update(purchase).set({ deletedAt });
+      const resent = await t.send(
+        TOAST_PAGE.replace("7/15/2026", "11/15/2026"),
+      );
+      expect(resent.summary).not.toContain("booked as");
+      expect(await t.purchases()).toEqual([]);
+    });
+
     it("does not claim booked when the original is re-sent after an item's cost is edited", async () => {
       const t = await home();
       const [edited] = await t.linesOf();
