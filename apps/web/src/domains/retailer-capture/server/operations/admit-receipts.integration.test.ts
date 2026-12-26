@@ -45,9 +45,11 @@ import { loadPurchaseRepairContext } from "./browser-repair";
 import { itemizePurchase } from "./itemize-purchase";
 import {
   claim,
+  type Claim,
   type Household,
   itemizePurchaseFixture,
   type MailShape,
+  ORDER,
   readingOf,
   receiptMailFixture,
   YES,
@@ -173,6 +175,7 @@ describe("a repair Run that Cubby starts for a linked receipt", () => {
     active: Started,
     target: { shortcode: string },
     cite: Awaited<ReturnType<typeof receive>>["cite"],
+    order: Partial<Claim> = {},
   ) =>
     itemizePurchase(
       ctx.db,
@@ -185,7 +188,7 @@ describe("a repair Run that Cubby starts for a linked receipt", () => {
         ...cite,
         requestKey: "first",
         purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
-        order: { ...claim, answers: YES },
+        order: { ...claim, answers: YES, ...order },
       },
       { read: async () => readingOf({ answers: YES }) },
     );
@@ -221,6 +224,47 @@ describe("a repair Run that Cubby starts for a linked receipt", () => {
     await fixture.undoWrite(home, target.id, receipt.receiptRef);
     expect(await lines(target.id)).toHaveLength(1);
     expect(await admit()).toBeNull();
+  });
+
+  describe("beside a linked mail that names the order", () => {
+    const numbered = (mark: string, orderKeys = [ORDER]): MailShape => ({
+      mark,
+      stored: { orderKeys, mailKeysChecksum: mark.repeat(64) },
+    });
+    const confirmed = async (numbers = [ORDER], amount = 20) => {
+      const home = await household();
+      const { target } = await charged(
+        home,
+        { amount },
+        { ...numbered("b", numbers), text: "Your parcel is on its way." },
+      );
+      const mail = await receive(home, target, {
+        ...numbered("a", [ORDER, "TEST-SHIPMENT-1"]),
+        linked: false,
+      });
+      return { target, mail, active: await admitted() };
+    };
+
+    it("books from the store's confirmation, which nothing links", async () => {
+      const { target, mail, active } = await confirmed();
+      applied(await itemize(active, target, mail.cite));
+      expect(await lines(target.id)).toMatchObject(ITEMS);
+    });
+
+    it.each([
+      ["the linked mail has another number", ["TEST-2002"], 20, ORDER],
+      ["the claim has another number of it", [ORDER], 20, "TEST-SHIPMENT-1"],
+      ["the one charge is not its total", [ORDER], 25, ORDER],
+    ])(
+      "takes nothing from it when %s",
+      async (_what, numbers, amount, orderId) => {
+        const { target, mail, active } = await confirmed(numbers, amount);
+        expect(
+          await itemize(active, target, mail.cite, { orderId }),
+        ).toMatchObject({ reason: "wrong_store" });
+        expect(await lines(target.id)).toHaveLength(1);
+      },
+    );
   });
 
   it("reads one receipt at a time, newest first, and the same evidence once", async () => {

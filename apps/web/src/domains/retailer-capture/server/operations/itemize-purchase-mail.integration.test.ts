@@ -1275,6 +1275,174 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       },
     );
 
+    describe("beside a mail of the same order that is this purchase's", () => {
+      type Mail = Awaited<ReturnType<typeof receive>>;
+      type Setup = {
+        /** The order numbers of the mail that is the purchase's already. */
+        numbers?: string[];
+        linked?: boolean;
+        shape?: MailShape;
+        unattended?: boolean;
+        more?: (
+          home: Household,
+          target: { id: PurchaseId },
+          notice: Mail,
+        ) => Promise<unknown>;
+      };
+      const numbered = (mark: string, orderKeys = [ORDER]) =>
+        ({
+          linked: false,
+          mark,
+          stored: {
+            status: "unsettled",
+            orderKeys,
+            mailKeysChecksum: mark.repeat(64),
+          },
+        }) satisfies MailShape;
+      const twoMails = async ({
+        numbers,
+        linked = false,
+        shape,
+        unattended,
+        more,
+      }: Setup) => {
+        const home = await household();
+        const target = await bankPurchase(home);
+        const notice = await receive(home, target, {
+          ...numbered("b", numbers),
+          text: "Your parcel is on its way.",
+          linked,
+        });
+        if (!linked) await shipFrom(notice.emailId, target.id);
+        const mail = await receive(home, target, {
+          ...numbered("a", [ORDER, "TEST-SHIPMENT-1"]),
+          ...shape,
+        });
+        await more?.(home, target, notice);
+        const { run: active, itemize, reads } = await repairRun(home, target);
+        if (unattended)
+          await q()
+            .update(run)
+            .set({ trigger: "scheduled" })
+            .where(eq(run.id, active.id));
+        const found = (await listed(active.id)).find(
+          ({ shortcode }) => shortcode === mail.cite.emailShortcode,
+        );
+        return { target, mail, active, itemize, reads, found };
+      };
+      const claimed = async (setup: Setup) => {
+        const sent = await twoMails(setup);
+        const before = await stateOf(sent.target.id);
+        return {
+          ...sent,
+          before,
+          result: await sent.itemize(sent.mail.cite),
+        };
+      };
+
+      it.each([
+        ["linked", true],
+        ["the source of its parcel", false],
+      ])("asks two readers about it: %s", async (_what, linked) => {
+        const sent = await claimed({ linked });
+        expect(sent.found).toMatchObject({ receiptAvailable: true });
+        expect(sent.found?.unlinked).toBeUndefined();
+        expect(
+          await readReceipt(sent.active, sent.mail.cite.emailShortcode),
+        ).toMatchObject({ text: expect.stringContaining(ORDER) });
+        const { receiptRef } = applied(sent.result);
+        expect(sent.reads).toEqual([expect.objectContaining({ asks: true })]);
+        expect(await lines(sent.target.id)).toMatchObject(ITEMS);
+        await undo(sent.target.id, receiptRef);
+        expect(await stateOf(sent.target.id)).toEqual(sent.before);
+      });
+
+      /** The other mail made another purchase's too. */
+      const share: Setup["more"] = async (home, _target, notice) => {
+        const other = await bankPurchase(home, { date: "2026-02-04" });
+        const [event] = await q()
+          .insert(orderMailEvent)
+          .values({
+            orderMailId: notice.id,
+            event: "shipped",
+            orderId: null,
+            sourceKey: "synthetic-shared",
+          })
+          .returning({ id: orderMailEvent.id });
+        await seedEmailLinkDecision(ctx.db, {
+          eventId: event!.id,
+          purchaseId: other.id,
+          decision: "linked",
+          evidenceChecksum: "b".repeat(64),
+          decidedByUserId: ctx.actor.userId,
+          proposedBy: "member",
+        });
+      };
+      const proofless: [string, Setup][] = [
+        ["has another number", { numbers: ["TEST-2002"] }],
+        ["has no number", { numbers: [] }],
+        ["is another purchase's too", { linked: true, more: share }],
+        [
+          "is beside a third with another number",
+          {
+            more: (home, target) =>
+              receive(home, target, {
+                ...numbered("c", ["TEST-2002"]),
+                linked: true,
+              }),
+          },
+        ],
+      ];
+      it.each(proofless)(
+        "proves nothing when that mail %s",
+        async (_what, setup) => {
+          const { found, reads } = await claimed(setup);
+          expect(found?.unlinked).toBe(true);
+          expect(reads.some(({ asks }) => asks)).toBe(false);
+        },
+      );
+      it.each(proofless)(
+        "gives a Run Cubby starts itself nothing when that mail %s",
+        async (_what, setup) => {
+          const { found } = await twoMails({ ...setup, unattended: true });
+          expect(found).toBeUndefined();
+        },
+      );
+
+      it.each<[string, string, Setup]>([
+        [
+          "wrong_store",
+          "another sender names the number",
+          { shape: { sender: "orders@forged.example" } },
+        ],
+        [
+          "sender_unproven",
+          "nothing proves who sent it",
+          { shape: { headers: {} } },
+        ],
+        [
+          "order_unclear",
+          "the store cancelled that order",
+          {
+            more: async (home, target) => {
+              const cancelled = await receive(home, target, numbered("c"));
+              await q().insert(orderMailEvent).values({
+                orderMailId: cancelled.id,
+                event: "cancelled",
+                orderId: null,
+                sourceKey: "synthetic-cancelled",
+              });
+            },
+          },
+        ],
+      ])("answers %s when %s", async (reason, _what, setup) => {
+        const { target, before, result, reads } = await claimed(setup);
+        expect(result).toMatchObject({ reason });
+        expect(reads).toEqual([]);
+        expect(await stateOf(target.id)).toEqual(before);
+      });
+    });
+
     it("takes a mail that a parcel of this very purchase came from", async () => {
       const home = await household();
       const target = await bankPurchase(home);

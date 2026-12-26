@@ -995,6 +995,22 @@ already refused those by the name of the deduction, and they count as refused ab
 **Proof gap.** Pi's own answers are not measured. Whether a real PDF reads well enough is
 only known from the text Pi was given, and a scan without text still refuses.
 
+### The confirmation beside a linked shipping mail · J1, G1
+
+25 December 2026 · Baseline `dd6032fb38`. Pi read both mails, named the confirmation in its
+report and sent no claim: it was marked as perhaps another order's, and the Purchase had no
+number to compare. Cubby now compares the number of the Purchase's own mails, and lists the
+confirmation without that mark. Pi then answers the three questions about it, as for a
+linked mail. Pi's instructions are the same as before.
+
+Integration tests book it beside a linked mail and beside the mail a parcel came from, undo
+it exactly, and start such a Run without a member. They refuse another number, a mail that
+is also another Purchase's, a second linked mail with another number, another total, an
+unproven sender and a cancelled order.
+
+**Proof gap.** No live Run has claimed such a mail yet. Which of the two mails Pi cites is
+not measured.
+
 ### No second wait for an absent browser · J1, G4
 
 23 December 2026 · Baseline `6c50a7ef2c`. A page request waits three minutes for
