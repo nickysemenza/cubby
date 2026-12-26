@@ -225,7 +225,8 @@ save what they prove and report the rest with citations.
       checks it.
       The \`inspect_target_purchase\` behind it gives the new Expense shortcodes.
       When it is refused and step 6 allows no correction, that is the result:
-      skip b, and still do c and d.
+      skip b unless this purchase already has its order number, and still do c
+      and d.
       A charge for a plan or subscription has no order. For that, call
       \`fill_from_billing\` with the \`savedPageRef\` of the store's billing
       history instead, also for a \`vendor_account\` target, once per purchase

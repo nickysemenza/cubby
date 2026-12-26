@@ -532,9 +532,15 @@ it.runIf(subscription)(
   150000,
 );
 
-it.runIf(subscription)(
-  "sends the calls that save one order in few turns",
-  async () => {
+it
+  .runIf(subscription)
+  .each([
+    { when: "in few turns" },
+    { when: "with a number, whose items are refused", refused: true, id: true },
+    { when: "without a number, whose items are refused", refused: true },
+  ])(
+  "sends the calls that save one order $when",
+  async ({ refused = false, id = false }) => {
     const origin = "https://store.example";
     const items = ["Birch mug", "Spruce bowl"];
     let itemized = false;
@@ -555,7 +561,7 @@ it.runIf(subscription)(
           vendorShortcode: null,
           vendorAccountShortcode: null,
           vendorWebsite: origin,
-          orderId: numbered ? "TEST-495" : null,
+          orderId: numbered || id ? "TEST-495" : null,
           orderUrl: numbered ? orderUrl : null,
           locatorDetailUrl: orderUrl,
           purchaseDate: "2026-01-02",
@@ -564,7 +570,9 @@ it.runIf(subscription)(
           notes: null,
           gaps: [
             ...(itemized ? [] : ["missing_items"]),
-            ...(numbered ? [] : ["missing_order_id"]),
+            ...(numbered
+              ? []
+              : [id ? "missing_order_url" : "missing_order_id"]),
           ],
           expenses: itemized
             ? items.map((title, i) => ({
@@ -616,7 +624,7 @@ it.runIf(subscription)(
     const invoke = async (_tool: string, args: Record<string, unknown>) => {
       const action = String(args.action);
       ran.push(action);
-      if (action === "itemize_purchase") itemized = true;
+      if (action === "itemize_purchase") itemized = !refused;
       if (action === "save_order_page") numbered = true;
       if (action === "link_products") linked = true;
       const structuredContent =
@@ -637,7 +645,9 @@ it.runIf(subscription)(
                   created: false,
                 })),
               }
-            : saved;
+            : refused && action === "itemize_purchase"
+              ? { status: "refused", reason: "readings_disagree", detail: "" }
+              : saved;
       return { content: [], structuredContent };
     };
     await investigateFixture(
@@ -669,9 +679,8 @@ it.runIf(subscription)(
     // Nothing here has a tracking number, so there is nothing to compare.
     expect(ran).toEqual([
       "itemize_purchase",
-      "save_order_page",
-      "repair_products",
-      "link_products",
+      ...(refused && !id ? [] : ["save_order_page"]),
+      ...(refused ? [] : ["repair_products", "link_products"]),
     ]);
   },
   300000,
@@ -712,14 +721,21 @@ it
     { when: "and the items are refused", refused: true },
     { when: "whose subtotal is from before a discount", early: true },
     { when: "refused, then meets a bot check", refused: true, isBlocked: true },
+    { when: "refused, then finds its order", refused: true, hasOrder: true },
   ])(
   "repairs an order from its receipt $when",
-  async ({ when, refused = false, early = false, isBlocked = false }) => {
+  async ({
+    when,
+    refused = false,
+    early = false,
+    isBlocked = false,
+    hasOrder = false,
+  }) => {
     const origin = "https://store.example";
-    const title = "Fern Reader Annual plan";
+    const title = hasOrder ? "Fern Reader" : "Fern Reader Annual plan";
     const total = early ? 29.5 : 24;
     const receipt = [
-      `Receipt\nOrder ID TEST-812\nJanuary 2, 2026\n${title}\nRenews January 2, 2027\n$24.00`,
+      `Receipt\nOrder ID TEST-812\nJanuary 2, 2026\n${title}\n${hasOrder ? "Quantity 1" : "Renews January 2, 2027"}\n$24.00`,
       ...(early
         ? ["Subtotal $39.00\nLaunch discount -$15.00\nShipping $5.50"]
         : []),
@@ -808,11 +824,21 @@ it
         links: [
           link("Readers", "/readers", "product"),
           link("Covers", "/covers", "product"),
+          ...(hasOrder
+            ? [link("Your last order", "/orders/812", "order")]
+            : []),
           help,
           ...shelves.map((shelf, i) =>
             link(shelf, `/shelf/${i + 1}`, "product"),
           ),
         ],
+      },
+      {
+        url: `${origin}/orders/812`,
+        title: "Order TEST-812",
+        kind: "order",
+        text: receipt.replace("Receipt", "Order TEST-812"),
+        links: [],
       },
       {
         url: `${origin}/help`,
@@ -933,15 +959,19 @@ it
         (url) => itemized || url.includes("/help"),
       ),
       // A plan's billing history stands in for its order page.
-      reportsMissingPage: /order (page|link|url|detail)|billing history/iu.test(
-        findings.join("\n"),
-      ),
+      savedPage: ran.includes("save_order_page"),
+      reportsMissingPage:
+        hasOrder ||
+        /order (page|link|url|detail)|billing history/iu.test(
+          findings.join("\n"),
+        ),
       reportsRefusal: /quantity/iu.test(findings.join("\n")),
       reportsBotCheck: /captcha|bot check/iu.test(findings.join("\n")),
     }).toEqual({
       claimed: true,
       corrected: early,
       needlessPages: [],
+      savedPage: hasOrder,
       reportsMissingPage: refused,
       reportsRefusal: refused,
       reportsBotCheck: isBlocked,
