@@ -2331,6 +2331,69 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect(await refusal(() => itemize(mail.cite))).toBe("several_matches");
     });
 
+    const PAID = `Your payment\nTotal $20.00\nOrder ${ORDER}`;
+    it.each<[string, string, MailShape, (string | null)?]>([
+      ["applied", "a copy of it", {}, null],
+      ["applied", "one that prints its number", { text: PAID }],
+      [
+        "several_matches",
+        "a refund that prints its number",
+        { text: PAID, subject: "Your refund" },
+      ],
+      [
+        "several_matches",
+        "one that prints a longer number",
+        { text: PAID.replace(ORDER, `${ORDER}-2`) },
+      ],
+    ])(
+      "answers %s beside a mail nothing was read from: %s",
+      async (answer, _what, shape, orderId = ORDER) => {
+        const home = await household();
+        const target = await bankPurchase(home);
+        const text = orderId
+          ? pageText()
+          : pageText().replace(`Order # ${ORDER}\n`, "");
+        const unread = { ...UNLINKED, stored: { orderKeys: null } };
+        const mail = await receive(home, target, {
+          ...UNLINKED,
+          text,
+          stored: { ...UNLINKED.stored, orderKeys: orderId ? [orderId] : [] },
+        });
+        await receive(home, target, { text, ...unread, ...shape, mark: "b" });
+        const reading = { orderId };
+        const { itemize } = await repairRun(home, target, { reading });
+        const result = await itemize({
+          ...mail.cite,
+          order: { ...claim, ...reading },
+        });
+        expect("reason" in result ? result.reason : result.status).toBe(answer);
+      },
+    );
+
+    it("takes a claim again without the number that only it gives", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const mail = await receive(home, target, UNLINKED);
+      const { itemize, reads } = await repairRun(home, target, {
+        reading: { orderId: null },
+      });
+      const again = (order: Partial<Claim>, requestKey: string) =>
+        itemize({ ...mail.cite, order: { ...claim, ...order }, requestKey });
+      const refused = await itemize(mail.cite);
+      expect(refused).toMatchObject({
+        reason: "readings_disagree",
+        field: "orderId",
+      });
+      expect("detail" in refused && refused.detail).toContain("null orderId");
+      expect(
+        await refusal(() =>
+          again({ orderId: null, orderedAt: "2026-02-04" }, "second"),
+        ),
+      ).toBe("already_answered");
+      applied(await again({ orderId: null }, "third"));
+      expect(reads).toHaveLength(1);
+    });
+
     it("leaves two mails with the same total to the member", async () => {
       const home = await household();
       const target = await bankPurchase(home);

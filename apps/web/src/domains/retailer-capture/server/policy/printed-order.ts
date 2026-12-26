@@ -600,6 +600,19 @@ const mailAmounts = (text: string) =>
   printedAmounts(
     text.replace(/(?<![\d.,])\d[\d,]*\.\d(?![\d%]|[.,]\d)/gu, "$&0"),
   );
+const printsNumber = (text: string, orderId: string) =>
+  prints(text, words(orderId).replace(/^#\s*/u, ""));
+/** Whether another mail is a copy of this receipt or prints its order number,
+ * which has to be long enough to stand for nothing else. */
+export const isSameReceipt = (
+  other: BrowserCommandObservation,
+  receipt: BrowserCommandObservation,
+  orderId: string | null,
+) =>
+  (!other.truncated && other.text === receipt.text) ||
+  (normalizeOrderKey(orderId ?? "").length > 3 &&
+    !UNDONE_TITLE.test(other.title) &&
+    printsNumber(printedLines(other).join(" "), orderId!));
 /** Whether a mail prints this amount anywhere, also in its title. */
 export const printsAmount = (mail: BrowserCommandObservation, amount: number) =>
   mailAmounts(printedLines(mail).join(" ")).has(toCents(amount));
@@ -806,8 +819,7 @@ export function checkStoredPage(
   if (markup && jsonLdConflicts(markup, claimAsExtraction(order)).length)
     refuse("order_unclear", "The page's own order markup says otherwise.");
 
-  if (!prints(text, words(orderId).replace(/^#\s*/u, "")))
-    missing("orderId", "this order number");
+  if (!printsNumber(text, orderId)) missing("orderId", "this order number");
   checkOwnSums(order, lines);
   const amounts = printedAmounts(text);
   needsAmounts(amounts, "total", order.total);
@@ -917,10 +929,7 @@ export function checkReceiptMail(
   refuseCues(page, true);
   const lines = printedLines(page);
   const text = lines.join(" ");
-  if (
-    order.orderId !== null &&
-    !prints(text, words(order.orderId).replace(/^#\s*/u, ""))
-  )
+  if (order.orderId !== null && !printsNumber(text, order.orderId))
     missing("orderId", "this order number");
   checkOwnSums(order, lines, null);
   const amounts = mailAmounts(text);
@@ -1208,6 +1217,10 @@ export function checkSameMoney(
               (short.length >= 8 &&
                 normalizeOrderKey(claimed.orderId).startsWith(short) &&
                 prints(lines.join("\n"), words(short))))),
+    () =>
+      claimed.orderId !== null && !short
+        ? "the order number, as it finds none. If yours is no order's, send the same order again with a null orderId"
+        : "orderId",
   );
   agree("total", sameCents(claimed.total, read.total));
   agree(

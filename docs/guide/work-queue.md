@@ -411,7 +411,8 @@ account's card still refuses it.
 
 Without an order number on the Purchase, the mail is also refused beside any other that
 could be meant. That is another mail of the store that prints the same total or cannot be
-read, unless it is of the same order. A mail linked to the Purchase whose import is not done
+read, unless it is of the same order. A second copy of the mail is, and so is one that
+prints its order number, except a notice of a cancellation or refund. A mail linked to the Purchase whose import is not done
 counts as one that cannot be read. It is also another Purchase of the household at that store
 with the same amount, within two weeks. One with a number of its own counts only when the
 mail prints none. A mail with an order number is not offered when the Purchase's own mails
@@ -429,7 +430,8 @@ type but a `.pdf` name.
 
 The order must also add up to the charge, and the mail must print its number and every
 amount and word booked. A mail without a number is booked without one, if neither
-reading gives one and the Purchase has none. A page never is. Neither
+reading gives one and the Purchase has none. If only Pi gives one, such as a payment's ID,
+Pi may send the same order once more without it. A page is never booked without one. Neither
 reading may name a gift card, points or a split payment. Both must have the same items,
 each with the same count, unit and price, and the same charges. One item on either side
 is the same item, whatever the two readings call it. Where only the names of several
