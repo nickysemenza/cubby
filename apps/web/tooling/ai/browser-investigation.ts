@@ -220,7 +220,11 @@ export async function runInvestigation(
 export type SitePage = Pick<
   BrowserCommandObservation,
   "url" | "title" | "kind" | "text"
-> & { links: Pick<BrowserCommandLink, "label" | "href" | "kind">[] };
+> & {
+  links: Pick<BrowserCommandLink, "label" | "href" | "kind">[];
+  /** The store shows a bot check instead. */
+  isBlocked?: boolean;
+};
 
 /** Following a store's links takes more turns than reading known pages. */
 const turnLimit = (pages: number) => (pages > 1 ? 16 : 9);
@@ -468,6 +472,14 @@ export async function investigateFixture(
               return queued;
             }
             const page = fixturePage(pages, url);
+            if (pages.some((one) => one.url === url && one.isBlocked))
+              return {
+                status: "already_failed",
+                commandId,
+                url,
+                errorCode: "captcha",
+                errorMessage: "Store shows a CAPTCHA.",
+              };
             if (page)
               return {
                 status: "already_completed",
