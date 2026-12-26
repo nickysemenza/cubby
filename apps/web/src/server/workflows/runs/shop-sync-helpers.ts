@@ -11,7 +11,10 @@ import type {
   ShopOrderSearch,
   ShopSyncMode,
 } from "~/domains/shop/server/policy/read";
-import { scrubText } from "~/domains/shop/server/policy/scrub";
+import {
+  scrubText,
+  wellFormedShopText,
+} from "~/domains/shop/server/policy/scrub";
 import { shiftPlainDate } from "~/lib/household-date";
 import {
   isLockContention,
@@ -328,7 +331,7 @@ function sanitizeUnresolvedSample(
     sellerName: sample.sellerName
       ? scrubText(sample.sellerName).trim() || null
       : null,
-    reason: scrubText(sample.reason).slice(0, 240),
+    reason: wellFormedShopText(scrubText(sample.reason).slice(0, 240)),
   };
 }
 

@@ -870,7 +870,6 @@ async function prepareShopReplay(
   ledgerPartyId: LedgerPartyId,
   runId: RunId,
   row: MappedShopOrder["row"],
-  options?: { isolateCaptureRefusals?: boolean },
 ) {
   const q = getDb(tx);
   const [prior] = await q
@@ -924,23 +923,15 @@ async function prepareShopReplay(
       lastSyncedAt,
       shortcode,
     )) {
-      if (options?.isolateCaptureRefusals) {
-        await withTransactionDatabase(tx, (sp) =>
-          recordShipmentEvidence(
-            sp,
-            { ...capture, purchaseId: null },
-            actorInRun(actor, runId),
-          ),
-        ).catch((error) => {
-          if (!isRecoverableShopOrderRefusal(error)) throw error;
-        });
-      } else {
-        await recordShipmentEvidence(
-          tx,
+      await withTransactionDatabase(tx, (sp) =>
+        recordShipmentEvidence(
+          sp,
           { ...capture, purchaseId: null },
           actorInRun(actor, runId),
-        );
-      }
+        ),
+      ).catch((error) => {
+        if (!isRecoverableShopOrderRefusal(error)) throw error;
+      });
     }
     await auditShopOrderIntake(
       tx,
@@ -973,7 +964,6 @@ export function intakeShopOrder(
       ledgerPartyId,
       runId,
       row,
-      { isolateCaptureRefusals: true },
     );
     if (replay.sourceOnly) return { purchaseId: null };
     const { previous } = replay;
@@ -1316,7 +1306,6 @@ export function retainUnresolvedShopOrder(
       ledgerPartyId,
       runId,
       row,
-      { isolateCaptureRefusals: true },
     );
     if (replay.sourceOnly) {
       return { id: replay.id, shortcode: replay.shortcode };

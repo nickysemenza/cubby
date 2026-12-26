@@ -8,6 +8,7 @@ import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
 import { shopLineVariant } from "../../variant";
 import type { ShopRecord } from "./read";
+import { wellFormedShopText } from "./scrub";
 
 const text = z.string().trim().min(1);
 const optionalText = z.string().nullish();
@@ -27,7 +28,7 @@ function cappedDisplayText(value: unknown, max: number): string | null {
   const trimmed = nonBlankText(value);
   if (!trimmed) return null;
   return trimmed.length > max
-    ? trimmed.slice(0, max).trimEnd() || null
+    ? wellFormedShopText(trimmed.slice(0, max)).trimEnd() || null
     : trimmed;
 }
 

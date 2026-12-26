@@ -238,7 +238,7 @@ it("shows split parcels once each without guessing reused tracking numbers or du
 });
 
 it("normalizes blank and overlong optional shipment fields while never truncating identities", () => {
-  const longLoc = "L".repeat(600);
+  const longLoc = "L".repeat(499) + "📍";
   const longDesc = "D".repeat(4500);
   const longTracking = "T".repeat(350);
   const longCarrier = "C".repeat(350);
@@ -308,7 +308,7 @@ it("normalizes blank and overlong optional shipment fields while never truncatin
   expect(second.source.carrierName).toBeNull();
   expect(second.shipments[0]?.observations[0]).toMatchObject({
     sourceEventKey: null,
-    location: "L".repeat(500),
+    location: "L".repeat(499) + "\uFFFD",
     rawStatus: "D".repeat(4000),
     carrierName: null,
   });
