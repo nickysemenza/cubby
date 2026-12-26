@@ -103,4 +103,81 @@ describe("derived capture", () => {
         ?.dependsOn.every((dependency) => dependency.path?.length),
     ).toBe(true);
   });
+
+  it("targets ImportSourceClaim and SourceOrderObservation and narrows FinancialAccount without changing capture triggers", () => {
+    const byTarget = new Map(
+      entityStoredDerivedDeclarations().map((entry) => [entry.target, entry]),
+    );
+    for (const target of [
+      "expense.beneficiaryResult",
+      "expense.contributions",
+    ]) {
+      const declaration = byTarget.get(target);
+      expect(declaration).toBeDefined();
+      const claimInputs = declaration!.inputs.filter(
+        (input) => input.table === "ImportSourceClaim",
+      );
+      expect(claimInputs).toHaveLength(2);
+      expect(claimInputs.map((input) => input.match)).toEqual([
+        { id: "id" },
+        { canonicalClaimId: "id" },
+      ]);
+      for (const input of claimInputs) {
+        expect(input.path?.length).toBe(4);
+        expect(input.path?.map((step) => step.table)).toEqual([
+          "ImportSourceClaim",
+          "ImportSourceClaim",
+          "ImportSourceOrder",
+          "Expense",
+        ]);
+      }
+
+      const observationInputs = declaration!.inputs.filter(
+        (input) => input.table === "SourceOrderObservation",
+      );
+      expect(observationInputs).toEqual([
+        expect.objectContaining({
+          table: "SourceOrderObservation",
+          match: { purchaseId: "id" },
+          columns: ["purchaseId", "emailId", "ledgerPartyId"],
+        }),
+      ]);
+
+      const accountInputs = declaration!.inputs.filter(
+        (input) => input.table === "FinancialAccount",
+      );
+      expect(accountInputs).toHaveLength(1);
+      expect(accountInputs[0]!.columns).toEqual([
+        "ledgerPartyId",
+        "fundingPeriods",
+        "authorizedUsers",
+        "cardNumbers",
+        "providerVendorId",
+        "primaryCardholderId",
+        "primaryCardholderMode",
+        "identity",
+        "deletedAt",
+      ]);
+      expect(accountInputs[0]!.columns).not.toContain("name");
+      expect(accountInputs[0]!.columns).not.toContain("notes");
+    }
+
+    // Trigger arguments must stay unchanged (no DDL required).
+    const tables = derivedCaptureTables();
+    expect(tables.get("ImportSourceClaim")).toEqual({
+      watched: ["canonicalClaimId", "externalKey", "kind", "ledgerPartyId"],
+      ignored: [],
+      previous: [],
+    });
+    expect(tables.get("FinancialAccount")).toEqual({
+      watched: null,
+      ignored: [],
+      previous: ["ledgerPartyId", "providerVendorId"],
+    });
+    expect(tables.get("SourceOrderObservation")).toEqual({
+      watched: null,
+      ignored: [],
+      previous: ["emailId", "purchaseId"],
+    });
+  });
 });

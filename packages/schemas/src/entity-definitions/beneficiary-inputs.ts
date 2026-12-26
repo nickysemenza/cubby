@@ -1,4 +1,8 @@
 import type { DerivedStoredInput } from "./definition/primitives";
+import {
+  MERGED_PURCHASES,
+  SOURCE_CLAIM_PURCHASE_PATH,
+} from "./email-relationship-inputs";
 
 const purchaseExpenses = { table: "Expense", from: "purchaseId", to: "id" };
 const transactionPurchases = {
@@ -6,6 +10,18 @@ const transactionPurchases = {
   from: "transactionId",
   to: "purchaseId",
 };
+const sourceClaimExpenses = [...SOURCE_CLAIM_PURCHASE_PATH, purchaseExpenses];
+const FINANCIAL_ACCOUNT_BENEFICIARY_COLUMNS = [
+  "ledgerPartyId",
+  "fundingPeriods",
+  "authorizedUsers",
+  "cardNumbers",
+  "providerVendorId",
+  "primaryCardholderId",
+  "primaryCardholderMode",
+  "identity",
+  "deletedAt",
+];
 
 /** Raw inputs of the shared beneficiary seed policy, including purchaser evidence. */
 export const EXPENSE_BENEFICIARY_INPUTS: DerivedStoredInput[] = [
@@ -38,6 +54,7 @@ export const EXPENSE_BENEFICIARY_INPUTS: DerivedStoredInput[] = [
   {
     table: "FinancialAccount",
     match: { id: "id" },
+    columns: FINANCIAL_ACCOUNT_BENEFICIARY_COLUMNS,
     path: [
       { table: "FinancialTransaction", from: "accountId", to: "id" },
       transactionPurchases,
@@ -58,28 +75,42 @@ export const EXPENSE_BENEFICIARY_INPUTS: DerivedStoredInput[] = [
     columns: ["sourceClaimId", "purchaseId"],
   },
   {
+    table: "ImportSourceClaim",
+    match: { id: "id" },
+    targetWhere: { deletedAt: null },
+    path: sourceClaimExpenses,
+    columns: ["canonicalClaimId", "ledgerPartyId", "kind", "externalKey"],
+  },
+  {
+    table: "ImportSourceClaim",
+    match: { canonicalClaimId: "id" },
+    targetWhere: { deletedAt: null },
+    path: sourceClaimExpenses,
+    columns: ["canonicalClaimId", "ledgerPartyId", "kind", "externalKey"],
+  },
+  {
+    table: "SourceOrderObservation",
+    match: { purchaseId: "id" },
+    path: [...MERGED_PURCHASES, purchaseExpenses],
+    columns: ["purchaseId", "emailId", "ledgerPartyId"],
+  },
+  {
     table: "Decision",
     match: { value: "purchaseId" },
     json: { key: "purchaseId" },
     where: { channel: "assignment" },
   },
-  // Household creation and accepted-mail identity changes can introduce a new
-  // fallback without an existing cached relationship. Expand conservatively
-  // outside member saves; ordinary relationship edits use the paths above.
-  // Mail ingest writes the mail tables continuously and every write would
-  // sweep all Expenses, so those reach beneficiaries through the daily
-  // rebuild instead of write capture.
+  // Household LedgerParty changes (creation, activeFrom, kind, shortcode, name,
+  // or deletion) can introduce or alter the household fallback across Expenses
+  // without an existing relationship edge. Ordinary relationship edits use the
+  // targeted paths above. Mail ingest writes the mail tables continuously and
+  // every write would sweep all Expenses, so direct mail-table changes reach
+  // beneficiaries through the daily rebuild instead of write capture.
   {
     table: "LedgerParty",
     match: { id: "id" },
     targetWhere: { deletedAt: null },
     columns: ["kind", "name", "shortcode", "activeFrom", "deletedAt"],
-  },
-  {
-    table: "ImportSourceClaim",
-    match: { id: "id" },
-    targetWhere: { deletedAt: null },
-    columns: ["canonicalClaimId", "ledgerPartyId", "kind", "externalKey"],
   },
   {
     table: "OrderMail",

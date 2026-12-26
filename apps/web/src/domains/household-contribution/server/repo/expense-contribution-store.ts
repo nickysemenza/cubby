@@ -40,14 +40,35 @@ const BROAD_CONTRIBUTION_TABLES = [
     compute: "table:LedgerParty",
     columns: ["kind", "name", "shortcode", "activeFrom", "deletedAt"],
   },
-  {
-    compute: "table:ImportSourceClaim",
-    columns: ["canonicalClaimId", "ledgerPartyId", "kind", "externalKey"],
-  },
   { compute: "table:VendorAccount", columns: ["ledgerPartyId", "deletedAt"] },
   { compute: "table:Project", columns: ["deletedAt"] },
   { compute: "table:ProductCategory", columns: ["parentId", "deletedAt"] },
   { compute: "table:Product", columns: ["categoryId", "deletedAt"] },
+] as const;
+
+const CONTRIBUTION_FINANCIAL_ACCOUNT_COLUMNS = [
+  "ledgerPartyId",
+  "fundingPeriods",
+  "authorizedUsers",
+  "cardNumbers",
+  "providerVendorId",
+  "primaryCardholderId",
+  "primaryCardholderMode",
+  "identity",
+  "deletedAt",
+] as const;
+
+const CONTRIBUTION_IMPORT_SOURCE_CLAIM_COLUMNS = [
+  "canonicalClaimId",
+  "ledgerPartyId",
+  "kind",
+  "externalKey",
+] as const;
+
+const CONTRIBUTION_SOURCE_ORDER_OBSERVATION_COLUMNS = [
+  "purchaseId",
+  "emailId",
+  "ledgerPartyId",
 ] as const;
 
 const CONTRIBUTION_EXPENSE_COLUMNS = [
@@ -78,7 +99,10 @@ const broadContributionDirtyConditionSql = (): SQL =>
   sql.join(
     [
       sql`d.compute = 'sweep:expense.contributions'`,
-      sql`(d.compute IN ('table:Expense', 'table:ExpenseAttribution', 'table:Purchase', 'table:FinancialTransactionAllocation', 'table:FinancialTransaction', 'table:FinancialAccount', 'table:ImportSourceOrder', 'table:Decision') AND d."entityId" = ${DERIVED_BROAD_ENTITY_ID}::uuid)`,
+      sql`(d.compute IN ('table:Expense', 'table:ExpenseAttribution', 'table:Purchase', 'table:FinancialTransactionAllocation', 'table:FinancialTransaction', 'table:ImportSourceOrder', 'table:Decision') AND d."entityId" = ${DERIVED_BROAD_ENTITY_ID}::uuid)`,
+      sql`(d.compute = 'table:FinancialAccount' AND d."entityId" = ${DERIVED_BROAD_ENTITY_ID}::uuid AND ${dirtyMatchesColumns("d", CONTRIBUTION_FINANCIAL_ACCOUNT_COLUMNS)})`,
+      sql`(d.compute = 'table:ImportSourceClaim' AND d."entityId" = ${DERIVED_BROAD_ENTITY_ID}::uuid AND ${dirtyMatchesColumns("d", CONTRIBUTION_IMPORT_SOURCE_CLAIM_COLUMNS)})`,
+      sql`(d.compute = 'table:SourceOrderObservation' AND d."entityId" = ${DERIVED_BROAD_ENTITY_ID}::uuid AND ${dirtyMatchesColumns("d", CONTRIBUTION_SOURCE_ORDER_OBSERVATION_COLUMNS)})`,
       ...BROAD_CONTRIBUTION_TABLES.map(
         (entry) =>
           sql`(d.compute = ${entry.compute} AND ${dirtyMatchesColumns("d", entry.columns)})`,
@@ -424,6 +448,37 @@ const dirtyExpenseContributionsCtesSql = (
       JOIN "FinancialTransactionAllocation" fta ON fta."transactionId" = ft.id AND ${notDeleted("fta")}
       WHERE ${narrowGuard}
         AND d.compute = 'table:FinancialAccount'
+        AND ${dirtyMatchesColumns("d", CONTRIBUTION_FINANCIAL_ACCOUNT_COLUMNS)}
+      UNION
+      SELECT iso."purchaseId"
+      FROM "DerivedDirtyTarget" d
+      JOIN "ImportSourceClaim" c ON c.id = d."entityId"
+      JOIN "ImportSourceClaim" fam
+        ON fam.id = coalesce(c."canonicalClaimId", c.id)
+        OR fam."canonicalClaimId" = coalesce(c."canonicalClaimId", c.id)
+      JOIN "ImportSourceOrder" iso ON iso."sourceClaimId" = fam.id
+      WHERE ${narrowGuard}
+        AND d.compute = 'table:ImportSourceClaim'
+        AND ${dirtyMatchesColumns("d", CONTRIBUTION_IMPORT_SOURCE_CLAIM_COLUMNS)}
+        AND iso."purchaseId" IS NOT NULL
+      UNION
+      SELECT coalesce(owner."mergedIntoId", soo."purchaseId") AS "purchaseId"
+      FROM "DerivedDirtyTarget" d
+      JOIN "SourceOrderObservation" soo ON soo.id = d."entityId"
+      LEFT JOIN "Entity" owner ON owner.id = soo."purchaseId"
+      WHERE ${narrowGuard}
+        AND d.compute = 'table:SourceOrderObservation'
+        AND ${dirtyMatchesColumns("d", CONTRIBUTION_SOURCE_ORDER_OBSERVATION_COLUMNS)}
+        AND soo."purchaseId" IS NOT NULL
+      UNION
+      SELECT coalesce(owner."mergedIntoId", NULLIF(val, '')::uuid) AS "purchaseId"
+      FROM "DerivedDirtyTarget" d
+      CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.previous->'purchaseId', '[]'::jsonb)) AS val
+      LEFT JOIN "Entity" owner ON owner.id = NULLIF(val, '')::uuid
+      WHERE ${narrowGuard}
+        AND d.compute = 'table:SourceOrderObservation'
+        AND ${dirtyMatchesColumns("d", CONTRIBUTION_SOURCE_ORDER_OBSERVATION_COLUMNS)}
+        AND NULLIF(val, '') IS NOT NULL
       UNION
       SELECT (dec.value->>'purchaseId')::uuid
       FROM "DerivedDirtyTarget" d
