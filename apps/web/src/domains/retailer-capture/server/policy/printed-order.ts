@@ -1,5 +1,4 @@
 import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
-import { ORDER_BANK_MATCH_WINDOW_DAYS } from "@cubby/schemas/financial-transaction";
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import {
   receiptAnswers,
@@ -8,11 +7,10 @@ import {
   type ItemizedOrderClaim,
   type ReceiptAnswers,
 } from "@cubby/schemas/purchase-itemization";
-import { escapeRegExp, groupBy, uniq } from "es-toolkit";
+import { escapeRegExp, groupBy } from "es-toolkit";
 
 import { isMeasureUnit } from "~/domains/product/server/repo/product-identity-variant-guards";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
-import { shiftPlainDate } from "~/lib/household-date";
 import { formatDecimal } from "~/lib/number-format";
 import { normalizeExtractedDate } from "~/lib/printed-date";
 import type {
@@ -99,15 +97,10 @@ const FULL_DATE = new RegExp(
   `\\d{4}-\\d{2}-\\d{2}|${MONTH}\\s\\d{1,2},?\\s\\d{4}|\\d{1,2}\\s${MONTH},?\\s\\d{4}|\\d{1,2}/\\d{1,2}/\\d{4}`,
   "gu",
 );
-/** A date in any numeric spelling, also ones whose year is in doubt. */
-const NUMERIC_DATE = /(?<![\d/-])\d{1,4}([/-])\d{1,2}\1\d{1,4}(?![\d/-])/gu;
 const MONTH_DAY = new RegExp(
   `${MONTH}\\s\\d{1,2}(?!\\d|,?\\s\\d{4})|\\d{1,2}\\s${MONTH}(?!,?\\s\\d{4})`,
   "gu",
 );
-/** An order's day as 1/20 or 20260120, right after the words that say so. */
-const SHORT_ORDER_DAY =
-  /\b(?:order date|date ordered|order placed|(?:placed|ordered|purchased) on)[:\s]*(?:(\d{1,2}\/\d{1,2})|(\d{4})(\d{2})(\d{2}))(?!\d|[-/.,]\d)/gu;
 export const FOREIGN_CURRENCY =
   /[\u20AC\u00A3\u00A5\u20B9]|\b(?:cad|aud|nzd|sgd|hkd|mxn|eur|gbp|jpy)\b|(?:\bca|\bau|\bnz|\bhk|\bmx|(?<![\p{L}])[cas])\$/u;
 const OTHER_ORDER =
@@ -334,14 +327,6 @@ export function statesTotal(
   );
 }
 
-/** Whether a page prints this total, or names one in some other way. */
-export function printsTotal({ lines }: PageFacts, total: number | null) {
-  const printed = totalsIn(lines);
-  return printed.length
-    ? printed.includes(toCents(total ?? Number.NaN))
-    : lines.some((line) => /(?<!sub[- ]?)totals?\b/u.test(line));
-}
-
 /**
  * The card lines a page prints as its payment, each with an amount right under
  * it. The card stands on the label's own line or within two lines of it. One
@@ -460,7 +445,7 @@ function documents(summary: string | undefined): unknown[] {
 /** What the page's text alone settles, for the checks that follow. */
 export type PageFacts = {
   cardEndings: string[];
-  /** The page prints the claimed day without its year, or a mail none. */
+  /** The page prints the claimed day without its year. */
   yearInferred: boolean;
   lines: string[];
 };
@@ -609,44 +594,6 @@ function partAbout(page: BrowserCommandObservation, key: string) {
 /** A weight beside its price per weight. */
 const WEIGHED =
   /(?<![\d.,])(\d*\.?\d+)\s?(?:lbs?|pounds?|k?g|grams?|oz|ounces?)\b[^\d$]*\$\s?[\d.,]+\s?(?:\/|per)\s?(?:lb|pound|k?g|gram|oz|ounce)\b/gu;
-
-/** Whether a page prints the order's subtotal on a line of its own, no other
- * sum or balance, and no money besides the order's own amounts. */
-export function printsOnly({ lines }: PageFacts, order: BrowserExtractedOrder) {
-  const text = lines.join("\n");
-  const [own = ""] =
-    /^sub[- ]?total:?[ \n]\$? ?[\d,]+\.\d\d$/mu.exec(text) ?? [];
-  const known = [
-    order.subtotal,
-    order.total,
-    ...order.lines.flatMap(({ amount, unitPrice }) => [amount, unitPrice]),
-    ...order.charges.map(({ amount }) => amount),
-  ].map((value) => toCents(value ?? Number.NaN));
-  return (
-    amountsIn(own)[0] === toCents(order.subtotal ?? Number.NaN) &&
-    !/\b(?:(?:sub)?totals?|due|owed|charged|balance|paid)\b/u.test(
-      text.replace(own, ""),
-    ) &&
-    amountsIn(text).every((amount) => known.includes(amount))
-  );
-}
-
-/** A number right after its label. It may stand on the next line when the label
- * says that it is a number. */
-const LABELLED_NUMBER =
-  /\b(?:order|invoice|receipt|confirmation)\b(?:[ :#]*\b(?:order|invoice|receipt|confirmation|number|no|num|id|code|ref|reference)\b)*[ :#.()-]*(?:(?<=(?:[:#]|\b(?:number|no|num|id|code|ref|reference))[ .()-]*)\n[ #]*)?(?=[-\p{L}_/.]*\d)([\p{L}\p{N}](?:[-_/.]?[\p{L}\p{N}]){2,})/gu;
-
-/** Whether a line starts with this order number's label, and no label on the
- * page has another number. */
-export function isLabelled({ lines }: PageFacts, id: string) {
-  const text = lines.join("\n");
-  const found = [...text.matchAll(LABELLED_NUMBER)];
-  const known = words(id).replace(/^#\s*/u, "");
-  return (
-    found.every(([, number]) => number === known) &&
-    found.some(({ index }) => /(?:^|\n)(?:your )?$/u.test(text.slice(0, index)))
-  );
-}
 
 /** Whether the page prints this amount anywhere, also in its title. */
 export const printsAmount = (page: BrowserCommandObservation, amount: number) =>
@@ -818,8 +765,6 @@ export function checkStoredPage(
   order: ItemizedOrderClaim,
   /** Every page the Run read. One of this order can say what this one omits. */
   pages: readonly BrowserCommandObservation[] = [],
-  /** The day a mail was received, which dates an order that prints no day. */
-  receivedOn: string | null = null,
   /** Whether one final charge is all that was paid, and is this total. */
   paidWhole = false,
 ): PageFacts {
@@ -863,41 +808,24 @@ export function checkStoredPage(
   needsAmounts(amounts, "total", order.total);
   needsAmounts(amounts, "subtotal", order.subtotal);
   needsAmounts(amounts, "payments", ...order.payments.map((one) => one.amount));
-  const lone = receivedOn !== null && order.lines.length === 1;
-  // A mail's one item can have its name over several lines. The first of them
-  // then stands for a title that joins some.
-  const printedAs = ({ title, amount: price }: (typeof order.lines)[number]) =>
-    prints(text, words(title)) || !lone
-      ? words(title)
-      : (sameBlock(lines, [tokens(title)], price) ??
-        besidePrice(lines, words(title), price) ??
-        words(title));
   // Titles and, after each, what the page prints up to the next one.
   const rows = lines
     .join("\n")
     .split(
       standing(
-        ...order.lines.map(printedAs).toSorted((a, b) => b.length - a.length),
+        ...order.lines
+          .map(({ title }) => words(title))
+          .toSorted((a, b) => b.length - a.length),
       ),
     );
   for (const line of order.lines) {
     needsAmounts(amounts, "lines", line.amount, line.unitPrice);
-    const title = printedAs(line);
-    if (/\b(?:qty|quantity)\b\.?\s*[:x]?\s*\d|\$\s?\d/u.test(words(line.title)))
+    const title = words(line.title);
+    if (/\b(?:qty|quantity)\b\.?\s*[:x]?\s*\d|\$\s?\d/u.test(title))
       missing("lines", "an item's title together with its count or price");
     if (!prints(text, title)) missing("lines", "one of the stated titles");
     if (!endsLine(lines, title))
       missing("lines", "one of the stated titles in full. Its line goes on");
-    if (
-      lone &&
-      // A mail's subject is no line above its item.
-      isBelowName(
-        printedLines({ ...page, title: "" }),
-        tokens(line.title),
-        line.amount,
-      )
-    )
-      missing("lines", "that title alone. The item's name stands above it");
     if (line.unit && line.quantity === null && isMeasureUnit(line.unit))
       missing("lines", "how much of a measured item was bought");
     const weights = rows.flatMap((row, at) =>
@@ -934,7 +862,7 @@ export function checkStoredPage(
     cardEndings: [
       ...new Set([...cardEndingsIn(text), ...unnamed.map((own) => own[1]!)]),
     ],
-    yearInferred: claimedDayIsInferred(page, order, receivedOn),
+    yearInferred: claimedDayIsInferred(page, order),
   };
 }
 
@@ -947,7 +875,7 @@ const QUESTIONS = {
 export const isAllYes = (answers: ReceiptAnswers | undefined) =>
   !!answers && Object.values(answers).every((answer) => answer === "yes");
 
-/** Refuse unless this reader of a linked mail says yes to every question. */
+/** Refuse unless this reader of a mail says yes to every question. */
 export function checkAnswers(
   answers: ReceiptAnswers | undefined,
   reader: string,
@@ -955,7 +883,7 @@ export function checkAnswers(
   if (!answers)
     return refuse(
       "not_printed",
-      "This receipt is linked, so the claim needs its `answers`.",
+      "The claim of a receipt mail needs its `answers`.",
       "answers",
     );
   for (const key of receiptAnswers.keyof().options)
@@ -968,13 +896,13 @@ export function checkAnswers(
 }
 
 /**
- * What is left to check in a mail's text once the bank shows one final charge
- * of the claim's total and the mail is linked to no other purchase. Money: the
+ * What to check in a mail's text, as one final charge of the claim's total has
+ * to vouch for the rest and no other purchase may have the mail. Money: the
  * claim adds up, and the mail prints every amount in it, as two readers can
  * both work out the same missing tax. Which order: its number, if it has one. And
  * the booked names, which no other reading confirms, use the mail's own words.
  */
-export function checkLinkedMail(
+export function checkReceiptMail(
   page: BrowserCommandObservation,
   order: ItemizedOrderClaim,
 ): PageFacts {
@@ -1011,22 +939,6 @@ export function checkLinkedMail(
   return { lines, cardEndings: cardEndingsIn(text), yearInferred: false };
 }
 
-/** The days a mail gives its order in short, each null unless it falls in the
- * weeks before the mail came. As everywhere, the month comes first. */
-const shortOrderDays = (text: string, receivedOn: string) =>
-  [...text.matchAll(SHORT_ORDER_DAY)].map(([, monthDay, ...compact]) => {
-    const year = Number(receivedOn.slice(0, 4));
-    const read = monthDay
-      ? [year, year - 1].map((each) => `${monthDay}/${each}`)
-      : [compact.join("-")];
-    const first = shiftPlainDate(receivedOn, -ORDER_BANK_MATCH_WINDOW_DAYS);
-    return (
-      read
-        .map(normalizeExtractedDate)
-        .find((day) => day && first <= day && day <= receivedOn) ?? null
-    );
-  });
-
 /**
  * True when the page prints the claimed day as the order's, without a year.
  * The claim is then the latest such day before the page was read, and needs
@@ -1035,10 +947,8 @@ const shortOrderDays = (text: string, receivedOn: string) =>
 export function claimedDayIsInferred(
   page: BrowserCommandObservation,
   order: Pick<ItemizedOrderClaim, "orderedAt">,
-  receivedOn: string | null = null,
 ): boolean {
-  const orderedAt =
-    order.orderedAt ?? receivedOn ?? missing("orderedAt", "an order date");
+  const orderedAt = order.orderedAt ?? missing("orderedAt", "an order date");
   const text = printedLines(page).join("\n");
   const plain = text.replace(/(\d)(?:st|nd|rd|th)\b/gu, "$1");
   const days = (pattern: RegExp, year = "") =>
@@ -1053,39 +963,14 @@ export function claimedDayIsInferred(
           .findLast((line) => ORDER_DAY.test(line) || OTHER_DAY.test(line)) ??
         "";
       const day = normalizeExtractedDate(`${match[0]}${year}`) ?? "";
-      const isOther = OTHER_DAY.test(label);
-      const isOrderDay = ORDER_DAY.test(label) && !isOther;
-      // No order is placed after its mail came. 5/1/2026 can be in January.
-      const isLater =
-        !isOrderDay &&
-        /^\d{4}|[a-z]/u.test(match[0]) &&
-        day > (receivedOn ?? "9");
-      return { day, isOrderDay, isOtherDay: isOther || isLater };
+      return {
+        day,
+        isOrderDay: ORDER_DAY.test(label) && !OTHER_DAY.test(label),
+      };
     });
   const dated = days(FULL_DATE);
   if (dated.some(({ day }) => day === orderedAt)) return false;
   const yearless = days(MONTH_DAY, " 2000");
-  const others = [...dated, ...yearless, ...days(NUMERIC_DATE)];
-  const short = receivedOn ? shortOrderDays(plain, receivedOn) : [];
-  if (short.length && !others.some((day) => day.isOrderDay)) {
-    if (short.every((day) => day === orderedAt)) return true;
-    missing("orderedAt", "this order date");
-  }
-  if (receivedOn && others.every((day) => day.isOtherDay)) {
-    if (orderedAt === receivedOn) return true;
-    refuse(
-      "not_printed",
-      `The mail prints no such order date. It was received on ${receivedOn}.`,
-      "orderedAt",
-    );
-  }
-  const first =
-    receivedOn && shiftPlainDate(receivedOn, -ORDER_BANK_MATCH_WINDOW_DAYS);
-  const near = dated.flatMap(({ day, isOtherDay }) =>
-    first && !isOtherDay && first <= day && day <= receivedOn ? [day] : [],
-  );
-  if (near.length && !others.some((day) => day.isOrderDay))
-    missing("orderedAt", `this order date, but ${uniq(near).join(", ")}`);
   const [year = "", ...monthDay] = orderedAt.split("-");
   const readOn = page.observedAt.slice(0, 10);
   // 2000 is a leap year, so every printed month and day is a real one.
@@ -1142,99 +1027,9 @@ function sameTitle(lines: readonly string[], left: string, right: string) {
   );
 }
 
-/** The lines right above this price, for each line they can start at. */
-const blocksAbove = (lines: readonly string[], price: number | null) => {
-  const printed = lines.map(tokens);
-  return printed.flatMap((first, start) => {
-    const near = lines.slice(start, start + 5).map(printedAmounts);
-    const end = near.findIndex((amounts) => amounts.size > 0);
-    return first &&
-      printed.indexOf(first) === start &&
-      near[end]?.has(toCents(price ?? Number.NaN))
-      ? [
-          {
-            line: lines[start]!,
-            first,
-            block: printed.slice(start, start + end),
-          },
-        ]
-      : [];
-  });
-};
 /** Whether a line only repeats the opening words of another. */
 const opens = (line: string, first: string) =>
   `${first} `.startsWith(`${line} `);
-/** Every title some of these lines make, in order, from one that `starts`. */
-const titlesOf = (block: string[], starts: (line: string) => boolean) => {
-  let titles: string[] = [];
-  for (const line of block)
-    titles = [
-      ...titles.flatMap((title) => [title, `${title} ${line}`]),
-      ...(starts(line) ? [line] : []),
-    ];
-  return titles;
-};
-
-/**
- * A mail can print its one item's name over several lines, right above the
- * price: up to three, and a renewal date. Both titles must be some of those
- * lines, in order, from the first one on, or from one that only repeats its
- * opening words. A longer title that is also printed on one line can be another
- * item. Returns that first line.
- */
-const sameBlock = (
-  lines: readonly string[],
-  titles: string[],
-  price: number | null,
-) =>
-  blocksAbove(lines, price).find(({ first, block }) => {
-    const names = titlesOf(block, (line) => opens(line, first));
-    return titles.every(
-      (title) =>
-        names.includes(title) &&
-        (opens(title, first) || !lines.map(tokens).includes(title)),
-    );
-  })?.line;
-
-/**
- * A mail can print its one item's price between the two lines of its name. The
- * title must be all of both. Returns the first, unless the second has a price,
- * on its line or alone under it, and so can be another item.
- */
-const besidePrice = (
-  lines: readonly string[],
-  title: string,
-  price: number | null,
-) => {
-  const names = lines.map((line) => line.replace(MONEY, "").trim());
-  return names.find(
-    (name, at) =>
-      `${name} ${lines[at + 1] ?? ""}` === title &&
-      [...printedAmounts(lines[at]!)].join() ===
-        `${toCents(price ?? Number.NaN)}` &&
-      !printedAmounts(lines[at + 1]!).size &&
-      names[at + 2] !== "",
-  );
-};
-
-/**
- * Whether a mail's one item has its name above this title: a line, and under it
- * a shorter one that repeats its opening words. Any other line above can be a
- * heading or the store.
- */
-const isBelowName = (
-  lines: readonly string[],
-  title: string,
-  price: number | null,
-) =>
-  blocksAbove(lines, price).some(
-    ({ first, block: [, repeat = "", ...rest] }) =>
-      repeat !== "" &&
-      repeat !== first &&
-      opens(repeat, first) &&
-      titlesOf(rest, () => true).includes(title),
-  );
-
 /**
  * Both labels name one charge. They may differ only in the words of a charge:
  * "Shipping" is "Shipping & handling", and is not "Shipping boxes".
@@ -1334,7 +1129,7 @@ export const sharedUnit = (line: Line, others: readonly Line[]) =>
     : null;
 
 /**
- * Refuse unless both readings of a linked mail have the same items, each with
+ * Refuse unless both readings of a mail have the same items, each with
  * its count, unit and price. Names count as the same only to the letter, as
  * 1 mΩ is not 1 MΩ. Otherwise `pair` asks a model which item is which, and each
  * must have one of its own on the other side. The one item of both is the same
@@ -1386,7 +1181,7 @@ export async function checkSameItems(
 }
 
 /**
- * Refuse unless both readings of a linked mail are of one order with the same
+ * Refuse unless both readings of a mail are of one order with the same
  * total and charges. `checkSameItems` compares its items.
  */
 export function checkSameMoney(
@@ -1430,9 +1225,7 @@ export function checkReadingsAgree(
   claimed: BrowserExtractedOrder,
   read: BrowserExtractedOrder,
   { lines, cardEndings }: PageFacts,
-  mailed = false,
 ): boolean {
-  const lone = mailed && claimed.lines.length === 1;
   agree("orderId", sameOrderId(claimed.orderId, read.orderId));
   const day = normalizeExtractedDate(read.orderedAt)?.slice(0, 10);
   agree("orderedAt", day === claimed.orderedAt);
@@ -1445,10 +1238,7 @@ export function checkReadingsAgree(
       sameCents(claimed.subtotal, read.subtotal),
   );
   const isSame = (left: Line, right: Line) =>
-    sameTitle(lines, left.title, right.title) ||
-    (lone &&
-      sameBlock(lines, [left.title, right.title].map(tokens), left.amount) !==
-        undefined);
+    sameTitle(lines, left.title, right.title);
   const unpaired = (own: readonly Line[], others: readonly Line[]) =>
     own.filter((line) => !others.some((other) => isSame(line, other)));
   const ownTitles = unpaired(claimed.lines, read.lines);

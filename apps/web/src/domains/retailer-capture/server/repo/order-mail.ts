@@ -28,7 +28,10 @@ import {
   sql,
 } from "drizzle-orm";
 
-import { emailPurchaseAssociationsSql } from "~/domains/email/server/repo/email-sql";
+import {
+  emailPurchaseAssociationsSql,
+  purchaseEmailSourcesSql,
+} from "~/domains/email/server/repo/email-sql";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import {
   currentOrderKeys,
@@ -41,12 +44,17 @@ import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-
 import { findPurchasesForEmailViaShipment } from "~/domains/purchase-money/server/repo/fulfillment-graph";
 import { purchaseOwnerMatchesPartySql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import { normalizedOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
-import { senderProofVendors } from "~/domains/purchase-money/server/repo/sender-vendors";
+import {
+  printsName,
+  senderProofVendors,
+} from "~/domains/purchase-money/server/repo/sender-vendors";
 import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
 import { householdDateTime, shiftPlainDate } from "~/lib/household-date";
 import {
   distinctSenderDomain,
   senderAddress,
+  senderDomain,
+  SHARED_PLATFORM_DOMAINS,
   vendorWebsiteDomain,
 } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
@@ -70,11 +78,6 @@ import { printsAmount, refuse } from "../policy/printed-order";
 import { isUnattended } from "../policy/unattended-repair";
 import type { CaptureMember } from "./grants";
 import { memberOwnsPurchase } from "./purchase-scope";
-import {
-  onAnothersCard,
-  recordedPayments,
-  soleCharge,
-} from "./recorded-payments";
 import {
   freeReceipt,
   mailReceivedOn,
@@ -109,13 +112,19 @@ const comparedMails = <T extends { shortcode: string }>(
     ? mails
     : mails.filter(({ shortcode }) => shortcode === cited);
 
+type MailHead = { sender: string | null; subject: string | null };
+
 /**
  * Whether `senderProofVendors` could give a sender to one of `vendorIds`, read
- * by the same domain rules.
+ * by the same domain rules, and whether a mail from a platform that many shops
+ * send from names one of them, or of `ids`.
  */
 async function storeSenderTest(tx: Database, vendorIds: VendorId[]) {
   const stores = await repositoryQueries(tx)
     .select({
+      id: vendor.id,
+      name: vendor.name,
+      aliases: vendor.aliases,
       orderEmailSenders: vendor.orderEmailSenders,
       website: vendor.website,
     })
@@ -127,13 +136,25 @@ async function storeSenderTest(tx: Database, vendorIds: VendorId[]) {
   const domains = new Set(
     stores.map(({ website }) => vendorWebsiteDomain(website)),
   );
-  return (sender: string | null) => {
-    const address = senderAddress(sender);
+  const namesStore = ({ sender, subject }: MailHead, ids = vendorIds) =>
+    SHARED_PLATFORM_DOMAINS.has(
+      senderDomain(senderAddress(sender) ?? "") ?? "",
+    ) &&
+    stores.some(
+      ({ id, name, aliases }) =>
+        ids.includes(id) &&
+        [name, ...aliases].some((one) =>
+          printsName(`${sender} ${subject ?? ""}`, one),
+        ),
+    );
+  const couldBeStores = (mail: MailHead) => {
+    const address = senderAddress(mail.sender);
     if (!address) return false;
-    if (addresses.has(address)) return true;
+    if (addresses.has(address) || namesStore(mail)) return true;
     const domain = distinctSenderDomain(address);
     return !!domain && domains.has(domain);
   };
+  return { namesStore, couldBeStores };
 }
 
 /**
@@ -165,8 +186,7 @@ async function namedOrders(
 /**
  * The mails linked to a purchase, and the store's free mails near its date
  * that could be its receipt: those with its order number or, when it has none,
- * those without another purchase's. A cited linked mail comes with those of its
- * address whoever sent them, as the purchase's charge may stand for it.
+ * those without another purchase's. A cited linked mail counts whoever sent it.
  */
 async function storeMails(
   tx: Database,
@@ -185,24 +205,25 @@ async function storeMails(
   const { member, run } = loaded;
   const day = (days: number) =>
     householdDateTime(shiftPlainDate(target.date!, days));
-  const [siblingIds, named, linkedRows] = await Promise.all([
+  const [siblingIds, named, linkedRows, unsettled] = await Promise.all([
     loadSiblingVendorIds(tx, target.vendorId),
     namedOrders(tx, { loaded, target }),
     repositoryQueries(tx).execute<{
       emailId: string;
-      shortcode: string;
-      sender: string | null;
     }>(
-      sql`SELECT DISTINCT e.id AS "emailId", e.shortcode, e.sender FROM (${repairReceiptSourcesSql(sql`SELECT ${target.id}::uuid AS id`, member, "navigate")}) source JOIN "Email" e ON e.id = source."emailId"`,
+      sql`SELECT DISTINCT source."emailId" FROM (${repairReceiptSourcesSql(sql`SELECT ${target.id}::uuid AS id`, member, "navigate")}) source`,
+    ),
+    // Linked to it too, but their import still works on them.
+    repositoryQueries(tx).execute<Pick<typeof email.$inferSelect, "orderKeys">>(
+      sql`SELECT ${currentOrderKeys} AS "orderKeys" FROM (${purchaseEmailSourcesSql(sql`SELECT ${target.id}::uuid AS id`)}) source
+        JOIN "Email" ON "Email".id = source."emailId" AND ${notDeleted("Email")}
+        WHERE "Email".status IN (${emailStatus.enum.pending}, ${emailStatus.enum.researching})`,
     ),
   ]);
   const vendorIds = [target.vendorId, ...siblingIds];
+  const { namesStore, couldBeStores } = await storeSenderTest(tx, vendorIds);
   const linkedEmailIds = linkedRows.rows.map(({ emailId }) => emailId);
   const linkedIdSet = new Set(linkedEmailIds);
-  const citedSender = senderAddress(
-    linkedRows.rows.find(({ shortcode }) => shortcode === cited)?.sender ??
-      null,
-  );
   const own = and(
     eq(email.ledgerPartyId, member.ledgerPartyId),
     notDeleted(email),
@@ -222,7 +243,7 @@ async function storeMails(
   let unboundCandidateIds: string[] = [];
   if (near) {
     const nearby = repositoryQueries(tx)
-      .select({ id: email.id, sender: email.sender })
+      .select({ id: email.id, sender: email.sender, subject: email.subject })
       .from(email);
     const candidates =
       orderKey !== null
@@ -236,16 +257,7 @@ async function storeMails(
               sql`${email.orderKeys} ? ${orderKey}`,
             ),
           )
-        : await Promise.all([
-            nearby.where(and(own, near, related)),
-            storeSenderTest(tx, vendorIds),
-          ]).then(([mails, couldBeStores]) =>
-            mails.filter(
-              ({ sender }) =>
-                couldBeStores(sender) ||
-                (citedSender && senderAddress(sender) === citedSender),
-            ),
-          );
+        : (await nearby.where(and(own, near, related))).filter(couldBeStores);
     unboundCandidateIds = candidates
       .map(({ id }) => id)
       .filter((id) => !linkedIdSet.has(id));
@@ -321,8 +333,9 @@ async function storeMails(
   for (const row of rows) {
     const address = senderAddress(row.sender) ?? "";
     const proven = senders.get(address);
-    const isStores = !!proven && vendorIds.includes(proven.id);
-    if (!isStores && (!address || address !== citedSender)) continue;
+    const isStores =
+      (!!proven && vendorIds.includes(proven.id)) || namesStore(row);
+    if (!isStores && !(row.linked && row.shortcode === cited)) continue;
     // A parcel can make it another purchase's, as `reconcileEmail` links them.
     const shipped = row.linked
       ? []
@@ -332,8 +345,24 @@ async function storeMails(
       isStores && !row.linked
         ? named.filter((key) => row.orderKeys?.includes(key))
         : [];
-    // A Run Cubby starts itself takes no other unlinked mail.
-    const offered = row.offered && (!isUnattended(run) || shared.length > 0);
+    // Only the order's number makes a sibling store's mail this purchase's.
+    const stores =
+      orderKey !== null || shared.length ? vendorIds : [target.vendorId];
+    const recorded = row.stored?.vendorId;
+    // It comes from the store alone, or names it.
+    const isTrusted =
+      namesStore(row, stores) ||
+      (!!proven &&
+        stores.includes(proven.id) &&
+        !!distinctSenderDomain(address));
+    // Any other unlinked mail may be another order's, and is if it has a number
+    // while the purchase's own mails give theirs. A Run Cubby starts itself takes
+    // none of those.
+    const isAnothers = named.length > 0 && !!row.orderKeys?.length;
+    const offered =
+      row.offered &&
+      (!recorded || stores.includes(recorded)) &&
+      (shared.length > 0 || (isTrusted && !isUnattended(run) && !isAnothers));
     sent.push({ ...row, isStores, named: shared, offered });
   }
   return {
@@ -343,8 +372,12 @@ async function storeMails(
         ? [{ ...stored, ...mail, contentObjectKey: stored.contentObjectKey }]
         : [],
     ),
-    /** Mails that could be its receipt too, but have no stored copy. */
-    unread: sent.filter(({ stored }) => !stored?.contentObjectKey),
+    /** Mails that could be its receipt too, but have no stored copy or are
+     * still being imported. */
+    unread: [
+      ...sent.filter(({ stored }) => !stored?.contentObjectKey),
+      ...unsettled.rows,
+    ],
   };
 }
 type StoreMail = Awaited<ReturnType<typeof storeMails>>["mails"][number];
@@ -390,18 +423,19 @@ export async function offeredMails(
 
 /**
  * Whether another purchase of the store, with the same amount and no other
- * order number, was made or paid nearer to the day a mail came. Renewals can
- * share a number, an amount and the printed day. Either order's tip may have
- * been charged apart. A purchase whose own mails all name another order is of
- * that one.
+ * order number, was made or paid nearer to the day a mail came. A mail without
+ * a number may be of any of them, so all count. Renewals can
+ * share a number, an amount and the printed day. For a mail that nothing ties
+ * to the purchase, any such purchase of the household near that day counts. One
+ * whose own mails all name another order is of that one.
  */
 async function nearerPurchase(
   tx: Database,
   { loaded, target }: Scope,
   vendorIds: VendorId[],
   order: ItemizePurchaseRequest["order"],
-  rest: bigint | undefined,
   came: string,
+  isTied: boolean,
 ) {
   const day = sql`${came}::date`;
   const key = normalizeOrderKey(order.orderId ?? "");
@@ -416,18 +450,18 @@ async function nearerPurchase(
       LEFT JOIN "FinancialTransactionAllocation" a ON a."purchaseId" = p.id AND ${notDeleted("a")}
       LEFT JOIN "FinancialTransaction" t ON t.id = a."transactionId"
       WHERE ${notDeleted("p")} AND ${inArray(sql`p."vendorId"`, vendorIds)}
-        AND (p."orderId" IS NULL OR ${normalizedOrderIdSql(sql`p."orderId"`)} = ${key})
-        AND ${purchaseOwnerMatchesPartySql({
+        AND (${!key} OR p."orderId" IS NULL OR ${normalizedOrderIdSql(sql`p."orderId"`)} = ${key})
+        AND (${!isTied} OR ${purchaseOwnerMatchesPartySql({
           purchaserOverrideId: sql`p."purchaserOverrideId"`,
           accountPartyId: sql`account."ledgerPartyId"`,
           partyId: sql`${loaded.member.ledgerPartyId}::uuid`,
-        })}
+        })})
       GROUP BY p.id
     )
     SELECT other.id FROM facts own JOIN facts other
-      ON other.off < own.off AND ARRAY[other.stated, other.spent, other.paid]
-        && ARRAY[own.paid, ${total}, CASE WHEN own.paid = ${total} THEN ${rest === undefined ? null : String(rest)}::numeric END]
-    WHERE own.id = ${target.id}::uuid AND (other.number IS NOT NULL OR other.id NOT IN (
+      ON other.id <> own.id AND ${total} IN (other.stated, other.spent, other.paid)
+        AND (other.off < own.off OR (${!isTied && target.orderId === null} AND other.off <= ${ORDER_BANK_MATCH_WINDOW_DAYS}))
+    WHERE own.id = ${target.id}::uuid AND (${!key} OR other.number IS NOT NULL OR other.id NOT IN (
       SELECT source."purchaseId"
       FROM (${repairReceiptSourcesSql(sql`SELECT id FROM facts`, loaded.member, "navigate")}) source
       JOIN "Email" ON "Email".id = source."emailId" AND ${notDeleted("Email")}
@@ -435,65 +469,6 @@ async function nearerPurchase(
       HAVING bool_and(jsonb_array_length(coalesce(${currentOrderKeys}, '[]')) > 0 AND NOT ${currentOrderKeys} ? ${key})
     )) LIMIT 1`);
   return rows.length > 0;
-}
-
-/** What the bank and the links say of a cited mail. */
-async function mailTies(
-  tx: Database,
-  { loaded, target }: Scope,
-  { emailId, linked, named }: StoreMail,
-  order: ItemizePurchaseRequest["order"],
-) {
-  const charge = await soleCharge(tx, target.id, loaded.member.ledgerPartyId);
-  const { rows } = await repositoryQueries(tx).execute<
-    Record<string, unknown>
-  >(sql`
-    SELECT 1 FROM "Email", LATERAL (${emailPurchaseAssociationsSql(false, "ignore")}) held
-    WHERE "Email".id = ${emailId} AND held."purchaseId" <> ${target.id} LIMIT 1`);
-  const paidWhole = charge?.amountMinor === moneyToMinor(order.total);
-  const isShared = rows.length > 0;
-  return {
-    charge,
-    paidWhole,
-    isShared,
-    /** Linked to this purchase alone, or of the order its own mails name, and
-     * its one final charge is the total. The money is then the bank's. */
-    vouched:
-      (linked || named.includes(normalizeOrderKey(order.orderId ?? ""))) &&
-      paidWhole &&
-      !isShared,
-  };
-}
-
-/** What else a mail needs when no member asked for the Run, or when nothing but
- * mail says whose purchase this is. */
-async function checkUnasked(
-  tx: Database,
-  { loaded, target }: Scope,
-  { paidWhole, isShared }: Awaited<ReturnType<typeof mailTies>>,
-) {
-  const { ledgerPartyId } = loaded.member;
-  const unasked = isUnattended(loaded.run);
-  if (
-    unasked
-      ? !paidWhole
-      : !(target.purchaserOverrideId ?? target.vendorAccountId) &&
-        (await onAnothersCard(
-          tx,
-          await recordedPayments(tx, target.id),
-          ledgerPartyId,
-        ))
-  )
-    refuse(
-      "needs_member",
-      "Another member alone uses the card that paid, or no single final charge paid this whole order.",
-      "payments",
-    );
-  if (unasked && isShared)
-    refuse(
-      "several_matches",
-      "This mail is linked to another purchase too, so a member must choose.",
-    );
 }
 
 /** Read the mails a request needs. Runs outside every transaction and lock. */
@@ -511,8 +486,8 @@ export async function loadOrderMails(
       cited,
     );
     const own = mails.find(
-      ({ shortcode, linked, named }) =>
-        (linked || named.length) && shortcode === cited,
+      ({ shortcode, linked, offered }) =>
+        (linked || offered) && shortcode === cited,
     );
     return { mails, pdfs: own ? await retainedOrderMailPdfs(tx, own.id) : [] };
   });
@@ -691,8 +666,6 @@ export async function citedOrderMail(
   scope: Scope,
   { emailShortcode, order }: ItemizePurchaseRequest,
   loaded: readonly LoadedMail[],
-  /** The order's total without its tip, if it has one. */
-  rest: bigint | undefined,
   writing: boolean,
 ) {
   const { target } = scope;
@@ -730,17 +703,29 @@ export async function citedOrderMail(
       (linked || offered) && shortcode === emailShortcode,
   );
   const mail = current[at];
-  const ties = mail && (await mailTies(tx, scope, mail, order));
-  const isUnasked = !mail?.linked && isUnattended(scope.loaded.run);
-  if (!mail || !ties || !((mail.isStores && !isUnasked) || ties.vouched))
+  const key = normalizeOrderKey(order.orderId ?? "");
+  // Linked, or of the order its own mails name.
+  const isTied = !!mail && (mail.linked || mail.named.includes(key));
+  if (!mail || (mail.named.length && !isTied))
     return refuse(
       "wrong_store",
-      "This is not a receipt mail of this purchase that its store is proven to have sent. Without that proof, it must be linked to this purchase alone, whose one final charge is its total.",
+      "This is not a receipt mail of this purchase and does not come from its store.",
+    );
+  const { rows: others } = await repositoryQueries(tx).execute<
+    Record<string, unknown>
+  >(sql`
+    SELECT 1 FROM "Email", LATERAL (${emailPurchaseAssociationsSql(false, "ignore")}) held
+    WHERE "Email".id = ${mail.emailId} AND held."purchaseId" <> ${target.id} LIMIT 1`);
+  if (others.length)
+    refuse(
+      "several_matches",
+      "This mail is linked to another purchase too, so a member must choose.",
     );
   const sameOrder = ({ orderKeys }: Pick<StoreMail, "orderKeys">) =>
-    orderKeys?.includes(normalizeOrderKey(order.orderId ?? ""));
-  // Another mail may say so of the order an unlinked one is of.
-  const ofOrder = mail.named.length ? current.filter(sameOrder) : [];
+    orderKeys?.includes(key);
+  // Another mail may say so of the order an unlinked one is of. A linked one
+  // keeps its items, also when a part of them is refunded later.
+  const ofOrder = mail.linked ? [] : all.filter(sameOrder);
   if (await countUndone(tx, [mail, ...ofOrder]))
     refuse(
       "order_unclear",
@@ -748,16 +733,11 @@ export async function citedOrderMail(
     );
   const pages = current.map((entry) => mailPage(entry));
   const page = pages[at]!;
-  // A forger would have to know a vouched mail's one charge, and its link or
-  // the order number.
-  const doubt = ties.vouched ? null : senderDoubt(mail, page.text);
-  if (doubt) refuse(...doubt);
   if (!mail.receivedAt)
     refuse("page_unusable", "The stored mail does not say when it came.");
-  // The charge and the link already say which purchase a vouched mail is of. A
-  // rival is mostly a second copy of the same receipt.
+  // For a tied mail, a rival is mostly a second copy of the same receipt.
   if (
-    !ties.vouched &&
+    !isTied &&
     target.orderId === null &&
     (unread.some((other) => !sameOrder(other)) ||
       current.some(
@@ -772,10 +752,10 @@ export async function citedOrderMail(
       "Another mail from this store near that day prints the same total or cannot be read, so a member must choose.",
     );
   const receivedOn = page.observedAt.slice(0, 10);
-  if (await nearerPurchase(tx, scope, vendorIds, order, rest, receivedOn))
+  if (await nearerPurchase(tx, scope, vendorIds, order, receivedOn, isTied))
     refuse(
       "several_matches",
-      "Another purchase of the same amount is nearer to the day this mail came, so it may be a renewal's.",
+      "This store has another purchase of the same amount near the day this mail came, so it may be that one's.",
     );
   const [store] = await repositoryQueries(tx)
     .select({
@@ -799,14 +779,11 @@ export async function citedOrderMail(
       "account_conflict",
       "The purchase is on another member's store account.",
     );
-  await checkUnasked(tx, scope, ties);
   return {
     page,
+    isTied,
     pdfText: loaded[at]!.pdfText,
     receivedOn,
-    linked: mail.linked,
-    vouched: ties.vouched,
-    charge: ties.charge,
     mail: {
       emailId: mail.emailId,
       checksum: mail.rawChecksum,

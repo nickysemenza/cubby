@@ -451,7 +451,7 @@ export function itemizePurchaseFixture(ctx: TestContext) {
             reads.push(page);
             const { order, model } = readingOf(options.reading);
             return {
-              order: { ...(page.asks && { answers: YES }), ...order },
+              order: { ...(page.mail && { answers: YES }), ...order },
               model,
             };
           },
@@ -735,7 +735,7 @@ export type MailShape = {
   mark?: string;
   receivedAt?: Date | null;
 };
-/** A mail nothing links, so what it prints has to prove it. */
+/** A mail nothing links, with the order's number. */
 export const UNLINKED = {
   linked: false,
   stored: { orderKeys: [ORDER], mailKeysChecksum: "a".repeat(64) },

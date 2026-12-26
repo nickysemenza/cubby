@@ -120,16 +120,17 @@ export async function onAnothersCard(
   });
 }
 
-/** That charge of a purchase, unless another member alone uses its card. */
+/** That charge of a purchase, unless another member alone uses its card and
+ * nothing else says that the purchase is this member's. */
 export async function soleCharge(
   db: Database,
   purchaseId: PurchaseId,
   member: LedgerPartyId,
+  isMembers = false,
 ) {
   const payments = await recordedPayments(db, purchaseId);
-  const charge = soleChargeOf(payments);
-  return charge && !(await onAnothersCard(db, payments, member))
-    ? charge
+  return isMembers || !(await onAnothersCard(db, payments, member))
+    ? soleChargeOf(payments)
     : null;
 }
 
@@ -142,8 +143,7 @@ export async function soleCharge(
  * whole total for a payment printed without its amount or a total labelled
  * estimated or left out, which only a final charge settles, one final charge of
  * the whole total for a payment that a reading does not give, and for a date
- * printed without its year also a day near it on that very card. For a mail,
- * itself of about that day, the card may stay unprinted. Where the
+ * printed without its year also a day near it on that very card. Where the
  * page alone shows whose login it is, `proof` says if both readings give its
  * card, and the order must be from the week before the recorded date. An order
  * found for a purchase without a number may be on a shared card, and not on one
@@ -160,8 +160,7 @@ export async function checkRecordedPayment(
     cardEndings,
     yearInferred,
     mailedOn,
-    mailLinked,
-    vouched = false,
+    isTied = false,
     givenDays = [],
     tenderInferred,
     lacksPayment = false,
@@ -170,14 +169,13 @@ export async function checkRecordedPayment(
   }: {
     cardEndings: string[];
     yearInferred: boolean;
-    /** The day the mail came, when a mail is the evidence. */
+    /** The day the mail came, when a mail is the evidence. The one final charge
+     * is its total. A card on it is one the account had by then, also one it gave
+     * up before. */
     mailedOn?: string | undefined;
-    /** Whether the member or the import tied that mail to this purchase. */
-    mailLinked?: boolean | undefined;
-    /** Whether that mail is tied to this purchase alone, whose one final charge
-     * is its total. A recorded order number then says the rest, and without one
-     * a card the account had by then does, also one it gave up before. */
-    vouched?: boolean;
+    /** Whether that mail is the purchase's own. A recorded order number then says
+     * the rest, whatever card it prints. */
+    isTied?: boolean | undefined;
     /** The days its readers gave the order. None may be long before a payment. */
     givenDays?: string[];
     tenderInferred: boolean;
@@ -194,9 +192,9 @@ export async function checkRecordedPayment(
     cardEndings.every((lastFour) => known.includes(lastFour));
   if (
     cardEndings.length &&
-    !(vouched && target.orderId !== null) &&
+    !(isTied && target.orderId !== null) &&
     payments.some(({ known, account, paidAt }) => {
-      const cards = vouched
+      const cards = mailedOn
         ? cardLastFoursOn(
             account.cardNumbers.map((card) => ({ ...card, validTo: null })),
             paidAt,
@@ -222,11 +220,10 @@ export async function checkRecordedPayment(
     isSoleCharge &&
     cardEndings.length === 1 &&
     payments.every(({ known }) => paidByCard(known));
-  // The day a mail came says less about the order's day than a printed one.
-  const window =
-    orderedAt === mailedOn ? POSTING_WINDOW_DAYS : ORDER_BANK_MATCH_WINDOW_DAYS;
   const near = (day: string | null) =>
-    day !== null && Math.abs(plainDateDaysBetween(day, orderedAt)) <= window;
+    day !== null &&
+    Math.abs(plainDateDaysBetween(day, orderedAt)) <=
+      ORDER_BANK_MATCH_WINDOW_DAYS;
   const lag = target.date ? plainDateDaysBetween(orderedAt, target.date) : -1;
   if (
     proof &&
@@ -256,35 +253,24 @@ export async function checkRecordedPayment(
       "A reading dates the order too long before its charge.",
       "orderedAt",
     );
-  // Anyone can write a mail, and a stated total may come from this very one.
-  // One well before the payment only announces a charge, unless it is vouched and
-  // of an order placed by then: a store may charge when it ships. One of an order
-  // placed after every payment is of a later order, such as a renewal. So may be
-  // one long after them, unless it is linked: a preorder ships late.
+  // A store may charge when it ships. A mail that dates the order later only
+  // announces a charge. An order placed after the payment is a later one, such as
+  // a renewal.
   if (
     mailedOn &&
-    !(
-      payments.every(
-        ({ paidAt }) =>
-          paidAt &&
-          plainDateDaysBetween(mailedOn, paidAt) <=
-            (vouched && givenDays.every((day) => day <= mailedOn)
-              ? ORDER_BANK_MATCH_WINDOW_DAYS
-              : POSTING_WINDOW_DAYS),
-      ) &&
-      payments.some(
-        ({ paidAt }) =>
-          paidAt &&
-          plainDateDaysBetween(paidAt, orderedAt) <= POSTING_WINDOW_DAYS &&
-          (mailLinked ||
-            plainDateDaysBetween(paidAt, mailedOn) <=
-              ORDER_BANK_MATCH_WINDOW_DAYS),
-      )
+    !payments.every(
+      ({ paidAt }) =>
+        paidAt &&
+        plainDateDaysBetween(paidAt, orderedAt) <= POSTING_WINDOW_DAYS &&
+        plainDateDaysBetween(mailedOn, paidAt) <=
+          (givenDays.every((day) => day <= mailedOn)
+            ? ORDER_BANK_MATCH_WINDOW_DAYS
+            : POSTING_WINDOW_DAYS),
     )
   )
     refuse(
       "needs_member",
-      "Cubby has no recorded payment for this mail, or only one from too long before or after it.",
+      "This purchase's payment is from too long before or after this mail.",
     );
   if (
     (yearInferred || tenderInferred || totalEstimated) &&
@@ -298,9 +284,7 @@ export async function checkRecordedPayment(
     );
   if (
     yearInferred &&
-    !payments.every(
-      ({ paidAt, known }) => near(paidAt) && (mailedOn || paidByCard(known)),
-    )
+    !payments.every(({ paidAt, known }) => near(paidAt) && paidByCard(known))
   )
     refuse(
       "needs_member",

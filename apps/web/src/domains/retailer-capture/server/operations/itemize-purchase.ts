@@ -101,7 +101,7 @@ import {
 } from "../policy/ai-receipt-extraction";
 import {
   checkAnswers,
-  checkLinkedMail,
+  checkReceiptMail,
   checkReadingsAgree,
   checkSameItems,
   checkSameMoney,
@@ -109,9 +109,6 @@ import {
   isAllYes,
   ItemizationRefused,
   type PageFacts,
-  isLabelled,
-  printsOnly,
-  printsTotal,
   provenCard,
   provesTotal,
   readingsGiveCard,
@@ -402,7 +399,7 @@ const readClipOrder: OrderReader = async (page, owner) => {
     ? ORDER_REREAD_FEATURE
     : BROWSER_ORDER_EXTRACTION_FEATURE;
   const { answer, model } = await askModel<AnsweredOrder>(
-    page.asks ? { ...feature, schema: linkedReceiptSchema } : feature,
+    page.mail ? { ...feature, schema: linkedReceiptSchema } : feature,
     BROWSER_ORDER_EXTRACTION_FEATURE.request(page),
     owner,
   );
@@ -471,7 +468,7 @@ async function readPageOnce(
         const started = Date.now();
         const first = await read(page, { db, ...owner });
         return contradictsItself(first.order) &&
-          (!page.asks || isAllYes(first.order.answers)) &&
+          (!page.mail || isAllYes(first.order.answers)) &&
           Date.now() - started < REREAD_WITHIN_MS
           ? read(page, { db, ...owner, again: true })
           : first;
@@ -482,7 +479,7 @@ async function readPageOnce(
   }
 }
 
-/** Compare the items of both readings of a linked mail before the write, as it
+/** Compare the items of both readings of a mail before the write, as it
  * can take a model. The write refuses a doubt, and compares any other page. */
 async function checkItems(
   db: Database,
@@ -491,7 +488,7 @@ async function checkItems(
   order: AnsweredOrder,
   pair: typeof pairNames,
 ): Promise<AnsweredOrder["lines"]> {
-  if (!page.asks || !isAllYes(order.answers)) return [];
+  if (!page.mail || !isAllYes(order.answers)) return [];
   const [own, other] = [claimAsExtraction(claim), order].map(
     (given) =>
       withWholePayment({ ...given, total: given.total ?? claim.total }).lines,
@@ -756,23 +753,22 @@ async function checkRequest(
     );
   const cited = pageRef
     ? null
-    : await citedOrderMail(
-        tx,
-        scope,
-        request,
-        mails,
-        tipAndRest(order)[0],
-        writing,
-      );
+    : await citedOrderMail(tx, scope, request, mails, writing);
   const read = pageRef ? await readRunPage(tx, scope, pageRef) : null;
   let page = cited?.page ?? read!.page;
   const { ledgerPartyId } = scope.loaded.member;
-  const charge = cited
-    ? cited.charge
-    : await soleCharge(tx, target.id, ledgerPartyId);
+  const charge = await soleCharge(
+    tx,
+    target.id,
+    ledgerPartyId,
+    cited !== null &&
+      !isUnattended(scope.loaded.run) &&
+      (target.purchaserOverrideId ?? target.vendorAccountId) !== null,
+  );
+  const paidWhole = charge?.amountMinor === moneyToMinor(order.total);
   const checkMail = ({ pdfText }: NonNullable<typeof cited>) => {
     try {
-      return checkLinkedMail(page, order);
+      return checkReceiptMail(page, order);
     } catch (error) {
       if (!pdfText || !(error instanceof ItemizationRefused)) throw error;
       // The mail alone does not print this order. Its invoice may.
@@ -782,18 +778,18 @@ async function checkRequest(
         text,
         truncated: text.length > MAIL_READ_TEXT_MAX_BYTES,
       };
-      return checkLinkedMail(page, order);
+      return checkReceiptMail(page, order);
     }
   };
-  const facts = cited?.vouched
+  const facts = cited
     ? checkMail(cited)
-    : checkStoredPage(
-        page,
-        order,
-        read?.pages,
-        cited?.receivedOn,
-        charge?.amountMinor === moneyToMinor(order.total),
-      );
+    : checkStoredPage(page, order, read?.pages, paidWhole);
+  if (cited && !paidWhole)
+    refuse(
+      "needs_member",
+      "Cubby has no one final charge of this mail's total that paid for this purchase alone.",
+      "payments",
+    );
   if (
     target.orderId &&
     normalizeOrderKey(target.orderId) !==
@@ -841,17 +837,16 @@ async function checkRequest(
       }),
       readOn: page.observedAt.slice(0, 10),
       ...(cited && { mail: true as const }),
-      ...(cited?.vouched && { asks: true as const }),
     },
     grantId: read?.grantId ?? null,
     commandId: read?.commandId ?? null,
     route: read?.route ?? null,
     mail: cited?.mail ?? null,
     mailedOn: cited?.receivedOn,
-    mailLinked: cited?.linked,
+    isTied: cited?.isTied,
     /** The day of the one final charge that vouches for the cited mail. A mail
      * from long after it, such as a renewal's, keeps its own. */
-    chargedOn: !cited?.vouched
+    chargedOn: !cited
       ? null
       : charge?.paidAt &&
           plainDateDaysBetween(charge.paidAt, cited.receivedOn) <=
@@ -879,42 +874,8 @@ const NO_NUMBER =
 const NO_TOTAL =
   /^(?:(?:the )?(?:printed )?(?:grand |order )?total (?:is )?(?:missing(?: or illegible)?|not (?:printed|shown))|no (?:grand |order )?total (?:is )?(?:printed|shown))\.?$/iu;
 
-/** A plain receipt's one card payment is its total: the items equal its one
- * printed subtotal, the charges make up the rest, nothing is deducted, and it
- * prints no other card or amount. The bank's final charge must then match. A
- * total the reader gives and the mail does not print counts for nothing. */
-function withPaidTotal(read: BrowserExtractedOrder, facts: PageFacts) {
-  if (printsTotal(facts, read.total)) return read;
-  const [paid, ...more] = read.payments;
-  const order = { ...read, total: paid?.amount ?? null };
-  if (
-    paid?.tender !== "card" ||
-    more.length ||
-    facts.cardEndings.length > 1 ||
-    conservationRefusal(order) ||
-    [...read.lines, ...read.charges].some(({ amount }) => amount! < 0) ||
-    !printsOnly(facts, order)
-  )
-    return { ...read, total: null };
-  if (read.tender === "not_printed") order.tender = "single_payment";
-  return withoutWarning(order, NO_TOTAL);
-}
-
-/** The reader leaves out an invoice's number and a day not printed. The
- * recorded number, and the received day, stand for them. */
-const withMailFacts = (
-  read: BrowserExtractedOrder,
-  known: Pick<BrowserExtractedOrder, "orderId" | "orderedAt">,
-  facts: PageFacts,
-) => ({
-  ...(!read.orderId && known.orderId && isLabelled(facts, known.orderId)
-    ? { ...withoutWarning(read, NO_NUMBER), orderId: known.orderId }
-    : read),
-  orderedAt: read.orderedAt ?? known.orderedAt,
-});
-
 /**
- * Both readings of a linked mail whose whole order one final charge paid. The
+ * Both readings of a mail whose whole order one final charge paid. The
  * bank says how much, in which currency and by what, so what the mail prints
  * of that is left out, and so is its subtotal. The order's day is the later one
  * the readers found, and each must fit the charge. Without one it is the charge's.
@@ -978,31 +939,19 @@ function asCharged(
   return { order, read, givenDays, tenderInferred: false };
 }
 
-/** Both readings of a page, or of a mail that nothing vouches for. */
+/** Both readings of a page. */
 function asPrinted(
   claim: ItemizePurchaseRequest["order"],
   reading: BrowserExtractedOrder,
   facts: PageFacts,
-  { mailedOn, orderId }: { mailedOn: string | null; orderId: string | null },
 ) {
-  const isMail = mailedOn !== null;
-  const order = withoutIncluded(
-    claimAsExtraction({ ...claim, orderedAt: claim.orderedAt ?? mailedOn }),
-    facts.lines,
-  );
-  const stated = isMail
-    ? withMailFacts(
-        withPaidTotal(reading, facts),
-        { orderId, orderedAt: facts.yearInferred ? order.orderedAt : null },
-        facts,
-      )
-    : reading;
+  const order = withoutIncluded(claimAsExtraction(claim), facts.lines);
   const read = withoutIncluded(
-    withWholePayment(stated),
+    withWholePayment(reading),
     facts.lines,
     order.subtotal,
   );
-  const lacksPayment = checkReadingsAgree(order, read, facts, isMail);
+  const lacksPayment = checkReadingsAgree(order, read, facts);
   const lines = order.lines.map((line) => ({
     ...line,
     unit: sharedUnit(line, read.lines),
@@ -1014,13 +963,11 @@ function asPrinted(
     tenderInferred: [claim, reading].some(({ payments }) =>
       payments.some((payment) => payment.amount === null),
     ),
-    totalEstimated:
-      (isMail && !printsTotal(facts, reading.total)) ||
-      [claim, stated].some(isOnlyEstimated),
+    totalEstimated: [claim, reading].some(isOnlyEstimated),
   };
 }
 
-/** Only a linked mail's short number can differ from the claim's. */
+/** Only a mail's short number can differ from the claim's. */
 async function checkShortNumber(
   tx: Database,
   targetId: PurchaseId,
@@ -1058,7 +1005,7 @@ async function writeItemization(
     settle,
   }: {
     reading: OrderReading & { pageDigest: string };
-    /** A linked mail's items, as `checkItems` found them in both readings. */
+    /** A mail's items, as `checkItems` found them in both readings. */
     items: AnsweredOrder["lines"];
     mails: readonly LoadedMail[];
     settle: typeof settleOrderEvidence;
@@ -1079,7 +1026,7 @@ async function writeItemization(
     route,
     mail,
     mailedOn,
-    mailLinked,
+    isTied,
     chargedOn,
     facts,
     account,
@@ -1094,10 +1041,7 @@ async function writeItemization(
         chargedOn,
         isNumberKnown: target.orderId !== null,
       })
-    : asPrinted(request.order, reading.order, facts, {
-        mailedOn: mailedOn ?? null,
-        orderId: target.orderId,
-      });
+    : asPrinted(request.order, reading.order, facts);
   await checkShortNumber(tx, target.id, vendor.vendorIds, [
     order.orderId,
     read.orderId,
@@ -1136,8 +1080,7 @@ async function writeItemization(
         cardEndings: facts.cardEndings,
         yearInferred: facts.yearInferred,
         mailedOn,
-        mailLinked,
-        vouched: chargedOn !== null,
+        isTied,
         ...left,
         tenderInferred: !byMail && left.tenderInferred,
         proof: card

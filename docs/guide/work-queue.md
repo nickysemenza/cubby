@@ -387,22 +387,35 @@ by itself joins nothing. The Purchase that joins the other may already have
 this order's number, unless another live Purchase has it too. The items take
 the order's date, and each bank charge keeps its own.
 
-Pi can cite a receipt mail instead of a page. Whoever sent it, it counts when it
-is linked to this Purchase alone and its total is the Purchase's one final
-charge. Otherwise the store itself must have sent it, proven by the member's mail
-provider, and a forwarded copy never counts.
+Pi can cite a receipt mail instead of a page. Its total must be the Purchase's one final
+charge, so a mail waits while the charge is pending or in parts, and it may not be linked to
+another Purchase. A mail that says the order was cancelled or refunded is no receipt. An
+unlinked mail is also refused when another mail with its number says so. Whoever sent it, a
+mail counts when it is linked to this Purchase.
 
 Often only the shipping mail belongs to the Purchase, and the store's confirmation lies
 beside it unlinked. While the Purchase has no order number, such a confirmation counts as
 linked if all the Purchase's own mails that name an order name this one. Mails its parcel
-came from are its own too. The claim must give that number, its total must be the one final
-charge, its sender's address must be the store's, and no mail of the order may say it was
-cancelled or refunded. Nothing else has to prove its sender: a forger would have to know the
-number and the charge. A Run that Cubby started by itself may take this one unlinked
+came from are its own too. The claim must give that number. A Run that Cubby started by itself may take this one unlinked
 mail and no other.
 
-For a mail of the first kind, the bank says what was paid and with what. Pi and
-the second reader each answer three questions about it: does it show one whole
+A member's Run may also take a mail that nothing links, from within two weeks of the
+Purchase. It must come from the store's own address. Many shops send through one platform,
+such as Square or Toast, and a mail from there counts when its sender or subject
+names the store or one of its aliases. One recorded as another store's is refused, and a
+sibling store's mail counts only by the order number. A card it prints must be the paying
+account's.
+
+Without an order number on the Purchase, the mail is also refused beside any other that
+could be meant. That is another mail of the store that prints the same total or cannot be
+read, unless it is of the same order. A mail linked to the Purchase whose import is not done
+counts as one that cannot be read. It is also another Purchase of the household at that store
+with the same amount, within two weeks. One with a number of its own counts only when the
+mail prints none. A mail with an order number is not offered when the Purchase's own mails
+name another.
+
+The bank says what was paid and with what. Pi and
+the second reader each answer three questions about the mail: does it show one whole
 purchase, does that purchase stand, and does it list every item with a price of its
 own? A "no" or "unsure" from either books nothing, and the reason says which. No
 later reading replaces it. A mail for one service, such as a ride or a plan, may print
@@ -412,7 +425,7 @@ of its attached PDFs, also of one its sender gave no type but a `.pdf` name.
 
 The order must also add up to the charge, and the mail must print its number and every
 amount and word booked. A mail without a number is booked without one, if neither
-reading gives one and the Purchase has none. Only this kind of mail can do that. Neither
+reading gives one and the Purchase has none. A page never is. Neither
 reading may name a gift card, points or a split payment. Both must have the same items,
 each with the same count, unit and price, and the same charges. One item on either side
 is the same item, whatever the two readings call it. Where only the names of several

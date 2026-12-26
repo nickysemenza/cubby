@@ -10,7 +10,6 @@ import { claimAsExtraction } from "./ai-receipt-extraction";
 import {
   checkReadingsAgree,
   checkStoredPage,
-  claimedDayIsInferred,
   provenCard,
   readingsGiveCard,
   statesTotal,
@@ -250,13 +249,7 @@ You're saving $9.95`;
       truncated: false,
       observedAt: "2026-03-08T12:00:00.000Z",
     });
-    const facts = checkStoredPage(
-      page,
-      order,
-      [page, ...pages],
-      null,
-      paidWhole,
-    );
+    const facts = checkStoredPage(page, order, [page, ...pages], paidWhole);
     const reading = claimAsExtraction(order);
     checkReadingsAgree(reading, reading, facts);
     return facts.cardEndings;
@@ -633,21 +626,6 @@ You're saving $9.95`;
   });
 });
 
-it("reads a mail's 12/30 as the year before when it came in January", () => {
-  const mail = fromPartial<BrowserCommandObservation>({
-    title: "Your order",
-    headings: [],
-    text: "Order date: 12/30",
-    tables: [],
-    observedAt: "2026-01-02T20:00:00Z",
-  });
-  const inferred = (orderedAt: string) =>
-    claimedDayIsInferred(mail, { orderedAt }, "2026-01-02");
-  expect(inferred("2025-12-30")).toBe(true);
-  for (const day of ["2026-12-30", "2026-01-02"])
-    expect(() => inferred(day)).toThrow("does not print this order date");
-});
-
 describe("a title that one reading gives longer", () => {
   const BOWL = "Garden Bowl  LARGE   No onion";
   const SIDE = "Side of Beans  Red";
@@ -669,23 +647,14 @@ describe("a title that one reading gives longer", () => {
         { tender: "card", label: "Visa", amount: 20, cardLastFour: "4242" },
       ],
     });
-  const agree = (
-    claimed: BrowserExtractedOrder,
-    read: BrowserExtractedOrder,
-    mailed = true,
-  ) =>
-    checkReadingsAgree(
-      claimed,
-      read,
-      {
-        lines: MAIL.split("\n").map((line) =>
-          line.toLowerCase().replace(/\s+/gu, " "),
-        ),
-        cardEndings: ["4242"],
-        yearInferred: false,
-      },
-      mailed,
-    );
+  const agree = (claimed: BrowserExtractedOrder, read: BrowserExtractedOrder) =>
+    checkReadingsAgree(claimed, read, {
+      lines: MAIL.split("\n").map((line) =>
+        line.toLowerCase().replace(/\s+/gu, " "),
+      ),
+      cardEndings: ["4242"],
+      yearInferred: false,
+    });
   const refused = expect.objectContaining({
     reason: "readings_disagree",
     field: "lines",
@@ -697,10 +666,8 @@ describe("a title that one reading gives longer", () => {
     ["garden", "Side"],
   ])("agrees with %j, %j on either side and any page", (bowl, side) => {
     const [whole, part] = [reading(BOWL), reading(bowl, side)];
-    for (const mailed of [true, false]) {
-      expect(() => agree(whole, part, mailed)).not.toThrow();
-      expect(() => agree(part, whole, mailed)).not.toThrow();
-    }
+    expect(() => agree(whole, part)).not.toThrow();
+    expect(() => agree(part, whole)).not.toThrow();
   });
 
   it("takes a longer claim that ends as the reader's title", () => {
@@ -737,10 +704,8 @@ describe("a title that one reading gives longer", () => {
     });
     const claimed = priced(["Garden Bowl", 8], ["Garden Bowl Large Hot", 12]);
     const read = priced(["Garden Bowl", 12], ["Garden Bowl Large", 8]);
-    for (const mailed of [true, false]) {
-      expect(() => agree(claimed, read, mailed)).toThrow(refused);
-      expect(() => agree(read, claimed, mailed)).toThrow(refused);
-    }
+    expect(() => agree(claimed, read)).toThrow(refused);
+    expect(() => agree(read, claimed)).toThrow(refused);
   });
 
   describe("where only case or a sign tells two items apart", () => {
@@ -759,34 +724,28 @@ describe("a title that one reading gives longer", () => {
     ])("tells %s from %s", (one, two) => {
       const right = priced([one, 12], [two, 8]);
       const swapped = priced([one, 8], [two, 12]);
-      for (const mailed of [true, false]) {
-        const turned = priced([two, 8], [one, 12]);
-        expect(() => agree(right, turned, mailed)).not.toThrow();
-        expect(() => agree(swapped, right, mailed)).toThrow(refused);
-      }
+      const turned = priced([two, 8], [one, 12]);
+      expect(() => agree(right, turned)).not.toThrow();
+      expect(() => agree(swapped, right)).toThrow(refused);
     });
 
     it("refuses where one reading drops the case that tells them apart", () => {
       const right = priced(["1 MΩ", 12], ["1 mΩ", 8]);
       const capitals = priced(["1 MΩ", 12], ["1 MΩ", 8]);
-      for (const mailed of [true, false]) {
-        expect(() => agree(right, capitals, mailed)).toThrow(refused);
-        expect(() => agree(capitals, right, mailed)).toThrow(refused);
-      }
+      expect(() => agree(right, capitals)).toThrow(refused);
+      expect(() => agree(capitals, right)).toThrow(refused);
     });
 
     it("still takes names in capitals, also one name at two prices", () => {
-      for (const mailed of [true, false]) {
-        const mugs = priced(["Pine mug", 12], ["Oak tray", 8]);
-        const twice = priced(["Pine mug", 12], ["Pine mug", 8]);
-        for (const own of [mugs, twice]) {
-          const lines = own.lines.map((line) => ({
-            ...line,
-            title: line.title.toUpperCase(),
-          }));
-          expect(() => agree(own, { ...own, lines }, mailed)).not.toThrow();
-          expect(() => agree({ ...own, lines }, own, mailed)).not.toThrow();
-        }
+      const mugs = priced(["Pine mug", 12], ["Oak tray", 8]);
+      const twice = priced(["Pine mug", 12], ["Pine mug", 8]);
+      for (const own of [mugs, twice]) {
+        const lines = own.lines.map((line) => ({
+          ...line,
+          title: line.title.toUpperCase(),
+        }));
+        expect(() => agree(own, { ...own, lines })).not.toThrow();
+        expect(() => agree({ ...own, lines }, own)).not.toThrow();
       }
     });
   });
@@ -797,10 +756,7 @@ describe("a title that one reading gives longer", () => {
     ["another item", BOWL, "Garden Soup"],
     ["the other item's words", BOWL, "Side of Beans"],
   ])("refuses %s", (_what, claimed, read) => {
-    for (const mailed of [true, false])
-      expect(() => agree(reading(claimed), reading(read), mailed)).toThrow(
-        refused,
-      );
+    expect(() => agree(reading(claimed), reading(read))).toThrow(refused);
   });
 });
 
@@ -811,7 +767,6 @@ describe("a mail's own total", () => {
     "Grand total\n$40.00",
     "Total (3 items): US$40.00",
     "Subtotal $36.00\nTax $4.00\nTotal $40.00\nTotal paid $40.00",
-    "Estimated delivery: Friday\nOrder total $40.00\nPaid with a synthetic card",
     "Order is paid and confirmed\nTotal $40.00\nCharged to Visa ending in 4242",
   ])("is stated by %j", (text) => {
     expect(

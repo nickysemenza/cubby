@@ -668,7 +668,7 @@ ${printed}`;
             {
               order: {
                 ...claimAsExtraction(claim),
-                ...(page.asks && { answers: YES }),
+                ...(page.mail && { answers: YES }),
               },
               model: "synthetic-reader",
             }

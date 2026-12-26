@@ -1041,6 +1041,39 @@ The amount is right either way.
 **Proof gap.** Pi's own claims are not measured: whether it leaves out a missing number and
 claims a plan's invoice before it looks for a billing history shows only in live Runs.
 
+### The same questions for a mail nothing links · J1, G1
+
+26 December 2026 · Baseline `c92368288d`. A store's mail that nothing links was still
+checked by about a dozen rules on its wording, and Pi was told to claim one only by its
+order number. Every booking from a mail so far had one final charge of the mail's total.
+So that charge is now needed for all of them, the rules on wording are gone, and both
+readers answer the three questions. Pi now also claims an unlinked mail whose total is what
+was paid. Pages are checked as before.
+
+| Unlinked mail of the store, in a member's Run                          | Before  | Now     |
+| ---------------------------------------------------------------------- | ------- | ------- |
+| Names or a day that the word rules did not know                        | refused | booked  |
+| No order number in the mail, in either reading or on the purchase      | refused | booked  |
+| Items only in an attached PDF                                          | refused | booked  |
+| From an ordering platform, its sender or subject names the store       | refused | booked  |
+| From the store's address, without its mail provider's proof            | refused | booked  |
+| Either reader says no or unsure to a question                          | booked  | refused |
+| A pending charge, or one in parts, for a linked mail too               | booked  | refused |
+| Same store and amount within two weeks, also another member's purchase | booked  | refused |
+| Another mail of the store with that total, or one that is unreadable   | refused | refused |
+| No number, beside a numbered Purchase of the same amount               | refused | refused |
+| Another mail says that order was cancelled or refunded                 | booked  | refused |
+| Recorded as another store's                                            | booked  | refused |
+| A sibling store's, without the order's number                          | refused | refused |
+| Prints a card that did not pay, though the Purchase has a number       | refused | refused |
+| The Purchase's own mail is still being imported                        | booked  | refused |
+
+Invented cases in the database tests cover each row. The bookings are undone exactly.
+
+**Proof gap.** No model has run on Pi's new instruction. The second reader's questions are
+the ones measured above, on linked mails. Live Runs must show whether Pi leaves out the mails
+of other orders.
+
 ### No second wait for an absent browser · J1, G4
 
 23 December 2026 · Baseline `6c50a7ef2c`. A page request waits three minutes for

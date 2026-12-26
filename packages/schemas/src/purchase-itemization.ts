@@ -35,8 +35,8 @@ export const SUBSCRIPTION_TITLE_RULE =
   "When a subscription, app or membership prints its name and its plan or term on separate lines above one price, the title is the first printed line of the name, then the plan: 'Acorn - Day Planner', 'Acorn', 'Plus (Yearly)' is 'Acorn - Day Planner Plus (Yearly)'. Never give only the plan or term. Every other title is the item's own name line: never add a color, size, seller or heading line to it.";
 
 const receiptAnswer = z.enum(["yes", "no", "unsure"]);
-/** Asked of both readers of a mail that is linked to one purchase whose single
- * charge is its total. Unless both say yes to all three, nothing is booked. */
+/** Asked of both readers of a mail, whose total must be the one charge of its
+ * purchase. Unless both say yes to all three, nothing is booked. */
 export const receiptAnswers = z.strictObject({
   isReceipt: receiptAnswer.describe(
     "Does this mail show one whole purchase, as a receipt, an order confirmation or a shipping notice can? Say no for an advert or a quote, for only a part of an order, and for several orders in one mail.",
@@ -161,7 +161,7 @@ const itemizedOrderClaim = z.strictObject({
   answers: receiptAnswers
     .optional()
     .describe(
-      "Required with `emailShortcode`, unless that receipt is marked unlinked. Answer from the mail alone, and say unsure when it leaves a doubt.",
+      "Required with `emailShortcode`. Answer from the mail alone, and say unsure when it leaves a doubt.",
     ),
 });
 export type ItemizedOrderClaim = z.output<typeof itemizedOrderClaim>;
