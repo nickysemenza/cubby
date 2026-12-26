@@ -26,6 +26,7 @@ import {
 import { z } from "zod";
 
 import { advancePhotoRunQuietly } from "~/domains/photo-import/server/repo/run/lifecycle";
+import { leavePhotoTargetsForReview } from "~/domains/photo-import/server/repo/run/run-state";
 import {
   hasPublicResearchResult,
   publicResearchProductId,
@@ -54,7 +55,6 @@ import {
   photoGroupProposal,
   run as runTable,
   runOperation,
-  photoRunImage,
 } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
@@ -641,19 +641,7 @@ async function stopRunForReviewOnce(
       !(await staleRunStillEligible(tx, runId, input.staleBefore))
     )
       return { stopped: false };
-    await tx
-      .update(photoRunImage)
-      .set({ state: "unresolved", outcome: null, updatedAt: new Date() })
-      .where(
-        and(
-          eq(photoRunImage.runId, runId),
-          inArray(photoRunImage.state, [
-            "pending",
-            "prepared",
-            "needs_evidence",
-          ]),
-        ),
-      );
+    await leavePhotoTargetsForReview(databaseForTransaction(tx), runId);
     const [stopped] = await tx
       .update(runTable)
       .set({

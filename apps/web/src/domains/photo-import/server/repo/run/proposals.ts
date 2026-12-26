@@ -36,6 +36,7 @@ import {
   type PhotoGroupProposalOrigin,
   type ProposePhotoGroupsOutput,
 } from "@cubby/schemas/photo-import-run";
+import { runStatus } from "@cubby/schemas/purchase-import";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 /**
  * Review queue in front of the photo-inventory writer: an agent proposes item
@@ -100,6 +101,7 @@ import {
   type PhotoFactSource,
 } from "~/domains/photo-import/server/repo/run/photo-evidence-recheck";
 import { photoBrandEvidence } from "~/domains/photo-import/server/repo/run/photo-review-evidence";
+import { handOffPausedPhotoRun } from "~/domains/photo-import/server/repo/run/photo-run-handoff";
 import {
   loadPhotoRun as loadRun,
   loadRunImages,
@@ -2033,6 +2035,7 @@ export async function proposePhotoGroups(
       .select({
         dispatchEventId: runTable.dispatchEventId,
         input: runTable.input,
+        status: runTable.status,
       })
       .from(runTable)
       .where(eq(runTable.id, run.id))
@@ -2048,8 +2051,12 @@ export async function proposePhotoGroups(
         locked?.dispatchEventId !== coordinatorGeneration)
     )
       throw new Error(
-        `Photo run ${run.shortcode} was regrouped after new photos arrived; this coordinator generation is no longer active`,
+        `Photo run ${run.shortcode} was regrouped or handed off; this coordinator generation is no longer active`,
       );
+    // A pause or handoff can commit while this write waits for the lock.
+    if (locked) run.status = runStatus.parse(locked.status);
+    if (input.takeOverPausedRun)
+      await handOffPausedPhotoRun(txDb, run, origin, actor);
     const [runImages, existing] = await Promise.all([
       loadRunImages(txDb, run.id),
       loadProposalRows(txDb, run.id),
