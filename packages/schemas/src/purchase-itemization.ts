@@ -39,7 +39,9 @@ const itemizedOrderClaim = z.strictObject({
     .trim()
     .min(1)
     .max(100)
-    .describe("The printed order number."),
+    .describe(
+      "The printed order number. In a mail without one, the number that names this trip or receipt.",
+    ),
   orderedAt: z.iso
     .date()
     .describe(
