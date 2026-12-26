@@ -403,8 +403,9 @@ every amount and word booked. Neither reading may name a gift card, points or a 
 payment. Both must have the same items, each with the same count, unit and price, and
 the same charges. Where only the names of the items differ, one more model call gets the
 two lists of names, without prices, and says which item is which. Each item must get
-one of its own on the other list, and code then compares their prices. Pi's names are
-booked. The answer is kept, so the same request does not ask again.
+one of its own on the other list, and code then compares their prices, counts and
+units. Without an answer nothing is booked. Pi's names are booked, and the mail must
+print every word of them.
 
 The second reader may miss a number the Purchase has. It may also give the first eight
 or more characters of it where the mail prints both, unless another Purchase of the
