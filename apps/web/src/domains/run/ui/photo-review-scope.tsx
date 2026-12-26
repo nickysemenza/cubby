@@ -14,7 +14,7 @@ import {
 
 const EMPTY: readonly PhotoGroupProposal[] = [];
 
-export type PhotoReviewScopeMode = "review" | "attention" | "all";
+type PhotoReviewScopeMode = "review" | "attention" | "all";
 
 type ReviewScope = {
   ids: string[];

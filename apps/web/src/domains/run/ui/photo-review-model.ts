@@ -533,7 +533,7 @@ export type RegroupAction =
       intoGroupKey: string;
     };
 
-export type RegroupSidePreview = {
+type RegroupSidePreview = {
   role: "source" | "destination";
   groupKey: string | null;
   title: string;
