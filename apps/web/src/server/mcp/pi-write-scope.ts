@@ -437,6 +437,15 @@ async function checkMailScope(
       );
   };
   const externalKey = `${source.provider}:${claimed.mailboxId}:${claimed.messageId}`;
+  // The claim names an order as its Purchase does, the Email as the store does.
+  const orderKeys = known?.orderIds?.length
+    ? [
+        ...known.orderIds.map(normalizeOrderKey),
+        ...(source.keysChecksum === claimed.checksum
+          ? (source.orderKeys ?? [])
+          : []),
+      ]
+    : [];
   const checkPackages = async (
     packets: readonly RetainedShipmentEvidence[],
     purchaseCode?: string | null,
@@ -458,7 +467,6 @@ async function checkMailScope(
     // Delivery evidence never waits on itemization: a trackingless notice
     // reaches its Shipment through the Purchase, a ShopOrder or a sibling Email
     // printing the same order number, with or without a proved Purchase.
-    const orderKeys = known?.orderIds ?? [];
     const [sender] =
       trackingless && known?.senderVendor
         ? await q
@@ -506,7 +514,7 @@ async function checkMailScope(
       externalKey,
       known?.senderVendor,
       (orderId, candidate) =>
-        (known?.orderIds ?? []).includes(normalizeOrderKey(orderId)) ||
+        orderKeys.includes(normalizeOrderKey(orderId)) ||
         (!!known?.senderVendor &&
           known.orderIds?.length === 0 &&
           citableClaim.safeParse(result).success &&

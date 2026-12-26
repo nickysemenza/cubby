@@ -6,12 +6,25 @@ import {
 } from "@cubby/schemas/purchase-order-identity";
 import type { z } from "zod";
 
+import { compactVendorNameKey } from "~/domains/vendor/server/policy/vendor-identity";
 import { plainDateDaysBetween } from "~/lib/household-date";
 
 export { canonicalOrderId, normalizeOrderKey };
 
 export const ORDER_ID_REUSE_DAYS = 60;
 export const RECEIPT_DAYS = 3;
+
+/**
+ * An order number without the store's own name before it: a store prints
+ * "123456" in one place and "STORE-123456" in another. Any other prefix, and
+ * every suffix, can be a return, a part shipment or a period, so those stay.
+ */
+export function withoutStoreName(orderId: string, store: string) {
+  const key = normalizeOrderKey(orderId);
+  const [, name = "", digits] = /^(.+)[-_ #](\d{5,})$/u.exec(key) ?? [];
+  const named = compactVendorNameKey(store);
+  return digits && named && compactVendorNameKey(name) === named ? digits : key;
+}
 
 /** Only a member's explicit receipt selection carries household authority. */
 export function explicitReceiptTarget<Id extends string>(

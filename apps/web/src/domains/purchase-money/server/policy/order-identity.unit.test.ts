@@ -1,7 +1,11 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { describe, expect, it } from "vite-plus/test";
 
-import { explicitReceiptTarget, resolvePurchaseOwner } from "./order-identity";
+import {
+  explicitReceiptTarget,
+  resolvePurchaseOwner,
+  withoutStoreName,
+} from "./order-identity";
 
 const uploader = parseEntityId(
   "ledgerParty",
@@ -82,5 +86,41 @@ describe("receipt photo target ownership", () => {
         candidates,
       ),
     ).toMatchObject({ kind: "review", reason: "target_conflict" });
+  });
+});
+
+describe("an order number with the store's name before it", () => {
+  it.each([
+    "SYNTHETICSTORE-864213",
+    "Synthetic-Store #864213",
+    "synthetic store 864213",
+    "Order #864213",
+  ])("reads %s as the bare number", (orderId) => {
+    expect(withoutStoreName(orderId, "Synthetic Store")).toBe("864213");
+  });
+
+  it.each([
+    // Parts of one marketplace order, and a subscription's periods.
+    "A-864213-1",
+    "A-864213-2",
+    "864213-1",
+    "864213..12",
+    "SYNTHETICSTORE-864213-2",
+    // A combined order, a return, and another store's name.
+    "111111, 222222",
+    "RMA-864213",
+    "OTHERSTORE-864213",
+    // The digits end a longer number, or are too few.
+    "SYNTHETICSTORE-9864213X",
+    "SYNTHETICSTORE864213",
+    "SYNTHETICSTORE-4213",
+  ])("keeps %s apart", (orderId) => {
+    expect(withoutStoreName(orderId, "Synthetic Store")).toBe(
+      orderId.toUpperCase(),
+    );
+  });
+
+  it("takes no sign for the name of a store without letters", () => {
+    expect(withoutStoreName("*-864213", "***")).toBe("*-864213");
   });
 });

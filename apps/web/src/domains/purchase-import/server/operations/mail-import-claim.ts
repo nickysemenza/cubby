@@ -64,7 +64,10 @@ import {
   researchingMailSource,
 } from "~/domains/purchase-import/server/repo/mail-run-membership";
 import { otherMemberPurchaseSql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
-import { normalizeOrderKey } from "~/domains/purchase-money/server/repo/order-identity";
+import {
+  heldOrderKeys,
+  normalizeOrderKey,
+} from "~/domains/purchase-money/server/repo/order-identity";
 import {
   readKeyedOrderTargets,
   readSoleOwnOrder,
@@ -1084,8 +1087,12 @@ async function settleByRule(
     async (proof) =>
       proof ?? orderSenderProof(db, mail, text, await orderKeysPromise),
   );
+  const heldKeysPromise = Promise.all([proofPromise, orderKeysPromise]).then(
+    ([proof, orderKeys]) =>
+      proof ? heldOrderKeys(db, proof.vendor.id, orderKeys) : orderKeys,
+  );
   // Order numbers repeat across Vendors; only the sender-proven Vendor's count.
-  const candidatesPromise = Promise.all([proofPromise, orderKeysPromise]).then(
+  const candidatesPromise = Promise.all([proofPromise, heldKeysPromise]).then(
     ([proof, orderKeys]) =>
       proof && orderKeys.length
         ? readKeyedOrderTargets(db, {
@@ -1143,6 +1150,7 @@ async function settleByRule(
   const [
     proof,
     keys,
+    heldKeys,
     printedOrderId,
     candidates,
     existingOrders,
@@ -1152,6 +1160,7 @@ async function settleByRule(
   ] = await Promise.all([
     proofPromise,
     keysPromise,
+    heldKeysPromise,
     printedPromise,
     candidatesPromise,
     existingOrdersPromise,
@@ -1176,7 +1185,7 @@ async function settleByRule(
           ...(proof.vendor.ownSite && { ownSite: true as const }),
         }
       : null,
-    orderIds: keys.orderKeys,
+    orderIds: printedOrderId ? [] : heldKeys,
     ...(printedOrderId && { printedOrderId }),
     purchases: [
       ...candidates.slice(0, KNOWN_PURCHASES_MAX).map((candidate) => ({

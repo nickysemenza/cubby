@@ -179,6 +179,11 @@ retries automatically with the same model; other failures stop with the raw
 error. When every AI funding source refuses, Runs pause and resume when funding
 returns.
 
+A store can print one order as "123456" in one mail and with its own name, as
+"STORE-123456", in another. A mail's import takes the form that a Purchase of
+that Vendor already carries, and then treats it as any order with that number.
+Any other prefix, and every suffix, stays a different number.
+
 Pi can cite an order number that the Email's index misses. Such a number never
 proves a second order. If the same Vendor has a Purchase with an equal total
 within 14 days, Cubby asks, whatever its number or items. The one booked charge
