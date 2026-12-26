@@ -676,7 +676,12 @@ export class RecipeCostingService {
         for (const r of recipes) {
           scanned++;
           const computed = totalsMap.get(r.id);
-          if (computed && !isEqual(r.totals, toStoredTotals(computed.totals))) {
+          // As the write reports it: new figures, or an edit's cleared ones.
+          if (
+            computed &&
+            (r.totalsComputedAt === null ||
+              !isEqual(r.storedTotals, toStoredTotals(computed.totals)))
+          ) {
             wouldChange++;
             changedRecipeIds.push(r.id);
           }
