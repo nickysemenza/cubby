@@ -913,7 +913,7 @@ async function openGuardedBackgroundTab(options: {
     const human = humanUrl(candidateUrl);
     if (human) return no("human", human);
     if (isDenied(candidateUrl, await readState())) return no("denied");
-    const parsed = URL.parse(candidateUrl);
+    const parsed = URL.canParse(candidateUrl) ? new URL(candidateUrl) : null;
     if (
       parsed?.protocol !== "https:" ||
       (bareHost(parsed.hostname) !== bareHost(expectedHost) &&
