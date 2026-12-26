@@ -23,7 +23,10 @@ import type {
   PurchaseAgentEnvironment,
   RunServices,
 } from "~/domains/purchase-agent/server/service/environment";
-import { PurchaseImportRunAgent } from "~/domains/purchase-agent/server/service/run-agent";
+import {
+  MAX_PHOTO_CALLS_WITHOUT_PROGRESS,
+  PurchaseImportRunAgent,
+} from "~/domains/purchase-agent/server/service/run-agent";
 import { RunSettlement } from "~/domains/purchase-agent/server/service/run-settlement";
 import { recordWorkerTrace } from "~/domains/purchase-agent/server/service/run-tracing";
 import { creditRefusedResponse } from "~/server/ai/gateway-request";
@@ -1812,6 +1815,107 @@ describe("coordinator idle settlement", () => {
       expect(turns).toBe(2);
       expect(sent).toHaveLength(2);
       expect(sent[1]).toContain("photo_inventory");
+    });
+  });
+
+  it("stops a photo Run for review when its paid turns save no groups", async ({
+    signal,
+  }) => {
+    const runId = crypto.randomUUID();
+    const identityName = importRunAgentIdentity(runId, "photo_inventory");
+    const stub = env.PURCHASE_IMPORT_RUN.getByName(identityName);
+    await runInDurableObject(stub, async (instance, state) => {
+      stubAlarmServices(instance);
+      let sent = 0;
+      const stops: Parameters<RunServices["stopForReview"]>[0][] = [];
+      const agent = new PurchaseImportRunAgent(
+        state,
+        fromPartial<PurchaseAgentEnvironment>({
+          modelTurn: async (_input: unknown, send: () => Promise<Response>) =>
+            send(),
+          gateway: () => ({
+            id: "cubby",
+            environment: "development",
+            send: async () => {
+              throw new Error("testModel handles requests");
+            },
+          }),
+          fixedModel: "openai-responses",
+          testModel: {
+            // Each answer is new, so no stored Answer hides the repetition.
+            fetch: async () => {
+              sent += 1;
+              if (sent > MAX_PHOTO_CALLS_WITHOUT_PROGRESS + 5)
+                throw new Error("The photo Run kept sending paid turns");
+              const item = {
+                type: "function_call",
+                id: `fc_${sent}`,
+                call_id: `call_${sent}`,
+                name: "claim_next_import_work",
+                arguments: "{}",
+                status: "completed",
+              };
+              const response = {
+                id: `resp_${sent}`,
+                object: "response",
+                status: "completed",
+                output: [item],
+                usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+              };
+              return new Response(
+                [
+                  { type: "response.created", response: { id: response.id } },
+                  { type: "response.output_item.added", output_index: 0, item },
+                  { type: "response.output_item.done", output_index: 0, item },
+                  { type: "response.completed", response },
+                ]
+                  .map((event) => `data: ${JSON.stringify(event)}\n\n`)
+                  .join(""),
+                { headers: { "content-type": "text/event-stream" } },
+              );
+            },
+          },
+          mcpTools: async () => [],
+          services: {
+            authorize: async () => {},
+            admitInference: async () => {},
+            recordAgentUsage: async () => {},
+            reconcileSettledRun: async () => ({
+              reconciled: true,
+              status: "needs_review",
+            }),
+            claimNextWork: async () => ({ kind: "photo_inventory" }),
+            stopForReview: async (
+              input: Parameters<RunServices["stopForReview"]>[0],
+            ) => {
+              stops.push(input);
+              return { stopped: true };
+            },
+            updateAgentProgress: async () => ({ recorded: true }),
+          },
+          settlementPollMs: 60_000,
+        }),
+      );
+      Object.defineProperty(agent, "name", { value: identityName });
+      await agent.__unsafe_ensureInitialized();
+      await agent.dispatch({
+        identity: { runId, purpose: "photo_inventory" },
+        operationId: "op-photo-no-progress",
+        generation: GENERATION,
+        signal: {
+          type: "photo-inventory.start_or_resume",
+          body: "Synthetic photo start",
+          attributes: { eventId: "evt-photo-no-progress" },
+        },
+      });
+      await agent.waitUntilParked(signal);
+      await agent.abortForRetirement();
+      await agent.harness.dispose();
+      state.storage.sql.exec("DELETE FROM cf_agents_jobs");
+      await state.storage.deleteAlarm();
+      expect(sent).toBe(MAX_PHOTO_CALLS_WITHOUT_PROGRESS);
+      expect(stops).toHaveLength(1);
+      expect(stops[0]?.reason).toBe("other");
     });
   });
 

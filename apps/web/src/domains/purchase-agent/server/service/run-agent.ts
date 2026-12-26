@@ -50,7 +50,12 @@ import {
   type EntryRecord,
   type TaskId,
 } from "@earendil-works/pi-durable";
-import type { ToolExecutionApi } from "@earendil-works/pi-durable";
+import type {
+  HookApi,
+  ToolExecutionApi,
+  ToolExecutionResult,
+  ToolHookCall,
+} from "@earendil-works/pi-durable";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import * as Sentry from "@sentry/cloudflare";
 import { Agent } from "agents";
@@ -150,6 +155,7 @@ import {
   persistentInputs,
   recordPersistentInput,
   rememberPersistentInputs,
+  savedPhotoGroups,
   withPersistentInputs,
 } from "./work-item-context";
 
@@ -238,6 +244,13 @@ const ESCALATION_QUESTION_PROMPT = `You answer one question for a Mail import ag
  * unresolved. Escalated receipts take about 15; a re-claim loop took hundreds.
  */
 const MAX_REQUESTS_PER_MAIL_SOURCE = 16;
+
+/**
+ * Each photo tool call precedes one paid model turn. A page of 20 photos needs
+ * a few lookups per item; past this many without a saved group the Run repeats
+ * itself, so it stops for the member. A resumed dispatch starts a new count.
+ */
+export const MAX_PHOTO_CALLS_WITHOUT_PROGRESS = 40;
 
 /**
  * Live per-request text ceiling for `toolResult` messages sent to the model.
@@ -378,7 +391,11 @@ const STATE_KEYS = {
   lastFailure: "last_failure",
   /** Inputs a work-item handoff restores (`work-item-context.ts`). */
   persistentInputs: "persistent_inputs",
+  /** Photo tool calls since groups were last saved, for one dispatch. */
+  photoCallsWithoutProgress: "photo_calls_without_progress",
 } as const;
+
+const photoCalls = z.object({ generation: z.string(), count: z.number() });
 
 const recordedFailure = z.object({ operationId: z.string(), text: z.string() });
 
@@ -613,6 +630,48 @@ export class PurchaseImportRunAgent
       task = await pi.getTask(task.owner, context);
     }
     return undefined;
+  }
+
+  /**
+   * Stop a photo Run for review once its calls stop saving groups. Ending the
+   * turn at the tool result means no further model request is sent. Saved
+   * proposals stay as they are for the member.
+   */
+  private async stopRepeatedPhotoCalls(
+    call: ToolHookCall,
+    result: ToolExecutionResult,
+    api: HookApi,
+    context: Context,
+  ): Promise<ToolExecutionResult | undefined> {
+    const key = STATE_KEYS.photoCallsWithoutProgress;
+    if (
+      savedPhotoGroups(call.name, call.arguments, {
+        isError: result.isError,
+        content: result.output,
+      })
+    ) {
+      this.writeState(key, "");
+      return undefined;
+    }
+    if (result.control?.terminate) return undefined;
+    const generation = (await this.toolGeneration(api, context)) ?? "";
+    const stored = this.readState(key);
+    const previous = stored ? photoCalls.parse(JSON.parse(stored)) : undefined;
+    const count =
+      (previous?.generation === generation ? previous.count : 0) + 1;
+    this.writeState(key, JSON.stringify({ generation, count }));
+    if (count < MAX_PHOTO_CALLS_WITHOUT_PROGRESS) return undefined;
+    try {
+      await this.services().stopForReview({
+        operationId: `photo-progress:${await sha256Hex(String(api.taskId))}`,
+        reason: "other",
+        detail: `Photo grouping stopped after ${count} steps without saving a group. Saved groups are kept; review them or resume the Run.`,
+      });
+    } catch (error) {
+      // The settlement of the ended turn stops the Run for review instead.
+      this.report(error);
+    }
+    return { ...result, control: { terminate: true } };
   }
 
   private async toolProgressStamp(
@@ -1161,6 +1220,22 @@ export class PurchaseImportRunAgent
                     }
                     webResearch.afterTool(call, result);
                     return escalation.afterTool(call, result);
+                  },
+                }),
+              ]
+            : []),
+          ...(purpose === "photo_inventory"
+            ? [
+                hook(ToolTask, {
+                  afterTool: async (call, result, api, context) => {
+                    // A script's own reads cost no model turn.
+                    if (call.parent) return;
+                    return this.stopRepeatedPhotoCalls(
+                      call,
+                      result,
+                      api,
+                      context,
+                    );
                   },
                 }),
               ]

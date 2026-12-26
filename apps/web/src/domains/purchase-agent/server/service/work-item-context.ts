@@ -6,6 +6,7 @@ import {
   type ImageContent,
   type Message,
   type TextContent,
+  type ToolResultMessage,
   type UserMessage,
 } from "@earendil-works/pi-ai";
 import { z } from "zod";
@@ -483,6 +484,10 @@ export function currentWorkItemMessages(
 }
 
 const PHOTO_WRITE = "mcp__cubby__run";
+const PLAYBOOK_READ = "mcp__cubby__playbook";
+/** Bytes of tool evidence one photo request carries, beyond what it must. */
+const PHOTO_EVIDENCE_BYTES = 96_000;
+const photoClaim = z.object({ kind: z.literal("photo_inventory") });
 const photoPage = z.object({
   remaining: z.literal(true),
   images: z.array(z.object({ id: z.string() })),
@@ -491,35 +496,96 @@ const photoPage = z.object({
 const photoAcknowledgement = z.object({
   savedGroupKeys: z.array(z.string()),
 });
+const photoPublication = z.object({ action: z.literal("propose_groups") });
 
-function toolValue<T>(message: Message, schema: z.ZodType<T>): T | undefined {
-  if (message.role !== "toolResult" || message.isError) return undefined;
-  const text = message.content.find((part) => part.type === "text");
+type ToolOutput = {
+  isError?: boolean;
+  content?: readonly { type: string; text?: string }[];
+};
+
+function toolValue<T>(output: ToolOutput, schema: z.ZodType<T>): T | undefined {
+  if (output.isError) return undefined;
+  const text = output.content?.find((part) => part.type === "text")?.text;
   // Truncated or legacy output cannot establish a durable checkpoint.
-  return text?.type === "text" ? parseJsonAs(schema, text.text) : undefined;
+  return text === undefined ? undefined : parseJsonAs(schema, text);
 }
+
+/** A full (not compact) acknowledgement may be cut, so its call identifies it. */
+const publishesPhotoGroups = (
+  name: string,
+  args: unknown,
+  output: ToolOutput,
+) =>
+  name === PHOTO_WRITE &&
+  !output.isError &&
+  (photoPublication.safeParse(args).success ||
+    toolValue(output, photoAcknowledgement) !== undefined);
+
+/** Whether a tool call saved photo groups. A reply that saved none is no progress. */
+export const savedPhotoGroups = (
+  name: string,
+  args: unknown,
+  output: ToolOutput,
+) =>
+  publishesPhotoGroups(name, args, output) &&
+  toolValue(output, photoAcknowledgement)?.savedGroupKeys.length !== 0;
+
+/** One answered tool call: its assistant message, and the result that answers it. */
+type ToolExchange = {
+  id: string;
+  name: string;
+  args: unknown;
+  call: number;
+  result: number;
+  output: ToolResultMessage;
+};
 
 /**
- * One copy of each tool exchange. An identical request replays its stored
- * Answer, tool call ids included, and providers expect a call id once.
+ * The answered tool calls, in result order, one per call id. An identical
+ * request replays its stored Answer, call ids included, and providers expect a
+ * call id once with its result. A replay that was aborted, failed or never
+ * answered leaves the earlier exchange in place; a newer success replaces it.
  */
-function latestToolExchanges(messages: readonly Message[]): Message[] {
-  const calls = new Map<string, number>();
-  const results = new Map<string, number>();
+function answeredToolExchanges(messages: readonly Message[]) {
+  const calls = new Map<string, Pick<ToolExchange, "name" | "args" | "call">>();
+  const exchanges = new Map<string, ToolExchange>();
+  let failedReplays = 0;
   for (const [index, message] of messages.entries()) {
-    if (message.role === "toolResult") results.set(message.toolCallId, index);
-    if (message.role !== "assistant") continue;
-    for (const part of message.content)
-      if (part.type === "toolCall") calls.set(part.id, index);
+    if (message.role === "assistant") {
+      // pi-ai drops these messages, so a result kept for one has no call.
+      if (message.stopReason === "aborted" || message.stopReason === "error")
+        continue;
+      for (const part of message.content)
+        if (part.type === "toolCall")
+          calls.set(part.id, {
+            name: part.name,
+            args: part.arguments,
+            call: index,
+          });
+    }
+    if (message.role !== "toolResult") continue;
+    const made = calls.get(message.toolCallId);
+    if (!made) continue;
+    const earlier = exchanges.get(message.toolCallId);
+    if (earlier && !earlier.output.isError && message.isError) {
+      failedReplays += 1;
+      continue;
+    }
+    exchanges.set(message.toolCallId, {
+      ...made,
+      id: message.toolCallId,
+      result: index,
+      output: message,
+    });
   }
-  return messages.filter((message, index) => {
-    if (message.role === "toolResult")
-      return results.get(message.toolCallId) === index;
-    if (message.role !== "assistant") return true;
-    const own = message.content.filter((part) => part.type === "toolCall");
-    return !own.length || own.some((part) => calls.get(part.id) === index);
-  });
+  return {
+    exchanges: [...exchanges.values()].sort((a, b) => a.result - b.result),
+    failedReplays,
+  };
 }
+
+const jsonBytes = (value: unknown) =>
+  new TextEncoder().encode(JSON.stringify(value)).byteLength;
 
 /**
  * Photo decisions and the pending boundary live in proposals, not accumulated
@@ -528,89 +594,132 @@ function latestToolExchanges(messages: readonly Message[]): Message[] {
  *
  * Every tool result must change the next request. A model turn's Answer is
  * stored by its request, so a dropped result repeats that Answer forever.
+ *
+ * The claim and the playbook outlive a page. Dropping the claim when its page
+ * arrived made the model claim again, and the server accepts groups only for a
+ * page read after the latest claim, so the Run alternated both and saved nothing.
  */
 export function currentPhotoWorkItemMessages(
   messages: readonly Message[],
 ): readonly Message[] {
-  const calls = new Map<string, number>();
-  for (const [index, message] of messages.entries()) {
-    if (message.role !== "assistant") continue;
-    for (const block of message.content) {
-      if (block.type === "toolCall") calls.set(block.id, index);
+  const { exchanges, failedReplays } = answeredToolExchanges(messages);
+  const claim = exchanges.findLast(
+    ({ name, output }) =>
+      name === CLAIM && toolValue(output, photoClaim) !== undefined,
+  );
+  const checkpoint = exchanges.findLast(
+    ({ name, args, output }) =>
+      (name === PHOTO_READ && toolValue(output, photoPage) !== undefined) ||
+      publishesPhotoGroups(name, args, output),
+  );
+  const page =
+    checkpoint?.name === PHOTO_READ && checkpoint.result > (claim?.result ?? -1)
+      ? checkpoint
+      : undefined;
+  // No page is open: continue with the lookups made since the last one closed.
+  const start = page ? page.call : (checkpoint?.call ?? -1) + 1;
+  const guides = new Map<string, ToolExchange>();
+  for (const exchange of exchanges)
+    if (exchange.name === PLAYBOOK_READ && !exchange.output.isError)
+      guides.set(JSON.stringify(exchange.args), exchange);
+
+  const current = exchanges.filter(({ call }) => call >= start);
+  const latest = current.at(-1);
+  const kept = new Set<string>();
+  let bytes = 0;
+  let omitted = false;
+  const keep = (exchange: ToolExchange | undefined, required: boolean) => {
+    if (!exchange || kept.has(exchange.id)) return;
+    const size =
+      jsonBytes(messages[exchange.call]) + jsonBytes(exchange.output);
+    if (!required && bytes + size > PHOTO_EVIDENCE_BYTES) {
+      omitted ||= exchange.call >= start;
+      return;
     }
-  }
-  let start: number | undefined;
-  let pageCallId: string | undefined;
-  for (const message of messages) {
-    if (message.role !== "toolResult") continue;
-    if (message.toolName === PHOTO_READ && toolValue(message, photoPage)) {
-      start = calls.get(message.toolCallId);
-      pageCallId = message.toolCallId;
-    }
-    if (
-      message.toolName === PHOTO_WRITE &&
-      toolValue(message, photoAcknowledgement)
-    ) {
-      start = calls.get(message.toolCallId);
-      pageCallId = undefined;
-    }
-  }
-  if (pageCallId === undefined) {
-    // No page is open: continue with the lookups made since the publication.
-    const next = messages.findIndex(
-      (message, index) => message.role === "assistant" && index > (start ?? -1),
-    );
-    start = next === -1 ? messages.length : next;
-  }
-  const earlier = messages.slice(0, start);
-  const current = [
-    ...earlier.filter(
-      (message) => message.role === "user" || message.role === "system",
-    ),
-    ...(pageCallId === undefined
-      ? [
-          reloadPhotoPage(
-            earlier.filter((message) => message.role === "toolResult").length,
+    bytes += size;
+    kept.add(exchange.id);
+  };
+  for (const exchange of [page, claim, latest]) keep(exchange, true);
+  for (const exchange of [...guides.values()].reverse()) keep(exchange, false);
+  // Candidate reads are unpublished reasoning: the newest stay while they fit,
+  // and saved decisions reload from proposals.
+  for (const exchange of current.toReversed()) keep(exchange, false);
+
+  const byId = new Map(exchanges.map((exchange) => [exchange.id, exchange]));
+  const projected = messages.map((message, index): Message | undefined => {
+    if (message.role === "user" || message.role === "system") return message;
+    if (message.role === "toolResult")
+      return kept.has(message.toolCallId) &&
+        byId.get(message.toolCallId)?.result === index
+        ? message
+        : undefined;
+    if (message.role !== "assistant") return undefined;
+    const isKept = (id: string) => kept.has(id) && byId.get(id)?.call === index;
+    const made = message.content.filter((part) => part.type === "toolCall");
+    if (!made.length) return index >= start && !omitted ? message : undefined;
+    if (made.every(({ id }) => isKept(id))) return message;
+    // The other parts hold the reasoning a provider pairs with these calls.
+    return made.some(({ id }) => isKept(id))
+      ? {
+          ...message,
+          content: message.content.filter(
+            (part) => part.type !== "toolCall" || isKept(part.id),
           ),
+        }
+      : undefined;
+  });
+  // A kept exchange that spans the boundary must not be split by the notice.
+  const boundary = exchanges.reduce(
+    (at, { id, call, result }) =>
+      kept.has(id) && call < at ? Math.max(at, result + 1) : at,
+    start,
+  );
+  const notice = [
+    ...(omitted
+      ? [
+          page
+            ? "The current photo page and the newest complete lookups are retained; earlier unpublished lookups were removed to stay within the model budget. Publish the supported item now with a durable boundary when needed, then reload remaining photos. Do not reconstruct earlier speculative choices from memory."
+            : "Only the newest complete lookups are retained; earlier lookups were removed to stay within the model budget. Reload remaining photos before proposing groups.",
         ]
       : []),
-    ...latestToolExchanges(messages.slice(start)),
+    // Without this, a failed replay would leave the request unchanged.
+    ...(failedReplays
+      ? [
+          `${failedReplays} repeated tool calls failed; their earlier successful results are retained.`,
+        ]
+      : []),
   ];
-  if (new TextEncoder().encode(JSON.stringify(current)).byteLength <= 96_000)
-    return current;
-  const latest = current.findLast((message) => message.role === "toolResult");
-  const keep = new Set([
-    pageCallId,
-    latest?.role === "toolResult" ? latest.toolCallId : undefined,
-  ]);
-  // Candidate reads are unpublished reasoning. Retain complete exchanges for
-  // this page and the latest lookup; saved decisions reload from proposals.
   return [
-    ...current.flatMap((message): Message[] => {
-      if (message.role === "user" || message.role === "system")
-        return [message];
-      if (message.role === "toolResult")
-        return keep.has(message.toolCallId) ? [message] : [];
-      if (message.role !== "assistant") return [];
-      const content = message.content.filter(
-        (part) => part.type === "toolCall" && keep.has(part.id),
-      );
-      return content.length ? [{ ...message, content }] : [];
-    }),
-    {
-      role: "user",
-      timestamp: 0,
-      content:
-        pageCallId === undefined
-          ? "Only the latest complete lookup is retained; earlier lookups were removed to stay within the model budget. Reload remaining photos before proposing groups."
-          : "The current photo page and latest complete lookup are retained; earlier unpublished lookups were removed to stay within the model budget. Publish the supported item now with a durable boundary when needed, then reload remaining photos. Do not reconstruct earlier speculative choices from memory.",
-    },
+    ...projected.slice(0, boundary).filter((message) => message !== undefined),
+    ...(page
+      ? []
+      : [
+          reloadPhotoPage(
+            messages
+              .slice(0, start)
+              .filter((message) => message.role === "toolResult").length,
+            claim !== undefined,
+          ),
+        ]),
+    ...projected.slice(boundary).filter((message) => message !== undefined),
+    ...(notice.length
+      ? [
+          {
+            role: "user" as const,
+            timestamp: 0,
+            content: notice.join("\n"),
+          },
+        ]
+      : []),
   ];
 }
 
 /** Counting the results left out keeps each publication's request distinct. */
-const reloadPhotoPage = (omittedResults: number): UserMessage => ({
+const reloadPhotoPage = (
+  omittedResults: number,
+  claimed: boolean,
+): UserMessage => ({
   role: "user",
   timestamp: 0,
-  content: `Reload durable photo grouping progress before further work: call run_read run_context with remaining: true and no cursor. It returns only uncovered photos and the saved mutable boundary group. Keep member and settled decisions unchanged. Earlier tool evidence remains in the Run transcript${omittedResults ? ` (${omittedResults} tool results)` : ""}.`,
+  content: `Reload durable photo grouping progress before further work: call run_read run_context with remaining: true and no cursor. It returns only uncovered photos and the saved mutable boundary group. Keep member and settled decisions unchanged.${claimed ? " The retained claim still covers this Run; do not claim again before publishing." : ""} Earlier tool evidence remains in the Run transcript${omittedResults ? ` (${omittedResults} tool results)` : ""}.`,
 });
