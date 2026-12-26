@@ -241,25 +241,16 @@ describe("shipmentCharge delayed ship-date anchoring (Days 3, 4, 13, 14, 15, 16)
 
 describe("orderOnStatement", () => {
   it.each([
-    ["SYNTHETIC INC700100200 SPRINGFIELD", "R700100200", "this"],
-    ["SYNTHETIC R700100200-1", "R700100200-1", "this"],
-    ["SYNTHETIC 113-1234567-7654321", "113-1234567-7654321", "this"],
-    ["SYNTHETIC ORDER #SYN-1001", "SYN-1001", "this"],
-    ["SYNTHETIC R700100200-2", "R700100200-1", "another"],
-    ["SYNTHETIC ORDER #S900800700", "SYNTH-OPEN-1", "another"],
-    ["SYNTHETIC ORDER #S700100200-1", "R700100200-1", "another"],
-    ["SYNTHETIC ORDER #XYZ-42", "R700100200-1", "another"],
-    ["SYNTHETIC ORDER NO. S700100200", "R700100200", "another"],
-    ["ORDER #XYZ-42 ORDER #S900800700", "SYNTH-OPEN-1", "unclear"],
-    ["ORDER #SYN-1001 ORDER ID: SYN-1001", "SYN-1001", "this"],
-    ["SYNTHETIC ORDER #SYN-1001", "1001", "another"],
-    ["SYNTHETIC INC700100999", "R700100200", "unclear"],
-    ["SYNTHETIC R700100200", "R700100200-1", "unclear"],
-    ["R700100200-1 R700100200-2", "R700100200-1", "unclear"],
-    ["SYNTHETIC INC7001002009", "R700100200", null],
-    ["SYNTHETIC 1001", "1001", null],
-    [null, "R700100200", null],
-  ])("%s beside %s: %s", (line, orderId, whose) => {
-    expect(orderOnStatement(line, orderId)).toBe(whose);
+    [["SYNTHETIC ORDER #R700100200"], "R700100200", "this"],
+    [[null, "SYNTHETIC ORDER #R700100200"], "R700100200", "this"],
+    [["SYNTHETIC ORDER #S700100200"], "R700100200", "another"],
+    [["ORDER #S900800700", "ORDER #R700100200"], "R700100200", "this"],
+    [["SYNTHETIC ORDER #R70010020"], "R700100200", null],
+    [["SYNTHETIC ORDER #R700100200"], "R700100200-1", null],
+    [["ORDER #S900800700 ORDER #S900800701"], "R700100200", null],
+    [["SYNTHETIC S900800700"], "R700100200", null],
+    [[null], "R700100200", null],
+  ])("%j beside %s: %s", (texts, orderId, whose) => {
+    expect(orderOnStatement(texts, orderId)).toBe(whose);
   });
 });

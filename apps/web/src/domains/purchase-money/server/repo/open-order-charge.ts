@@ -9,15 +9,13 @@ import {
   purchaseShortcode,
   type VendorId,
 } from "@cubby/schemas/identifiers";
-import { paymentTender } from "@cubby/schemas/purchase-import";
 import {
   compactStatementMerchantKey,
   MIN_COMPACT_MERCHANT_KEY_LENGTH,
 } from "@cubby/schemas/statement-answers";
 import { feedbackAuthority } from "@cubby/schemas/suggestion";
 import { moneyToMinor } from "@cubby/schemas/values/money";
-import { eq, sql, type SQLWrapper } from "drizzle-orm";
-import { isEqual } from "es-toolkit";
+import { sql, type SQLWrapper } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -43,11 +41,6 @@ import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import {
-  financialAccount,
-  financialTransaction,
-  purchase,
-} from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import type { DuplicateSettlementOrderInput } from "~/server/generic/problems/repo/unsettled-order-duplicates";
 
@@ -63,6 +56,12 @@ const nearPurchase = z.object({
   nothingDue: z.boolean(),
 });
 
+const mailedOrder = z.object({
+  currency: z.string().nullish(),
+  printedGrandTotal: z.number().nullish(),
+  payments: z.array(z.object({ amount: z.number().nullish() })).nullish(),
+});
+
 const emptyOrder = z.object({
   id: z.uuid().transform((id) => parseEntityId("purchase", id)),
   shortcode: purchaseShortcode,
@@ -75,23 +74,8 @@ const emptyOrder = z.object({
   vendorName: z.string(),
   vendorAliases: z.array(z.string()),
   effectivePurchaserId: z.uuid().nullable(),
-  defaultProjectId: z.uuid().nullable(),
-  spendingCategoryId: z.uuid().nullable(),
   removed: z.array(z.string()),
-  near: z.array(
-    z.object({
-      owner: z.uuid().nullable(),
-      dueMinor: z.number().nullable(),
-      charges: z.array(
-        z.object({
-          id: z.string(),
-          amountMinor: z.number(),
-          statement: z.string().nullable(),
-        }),
-      ),
-    }),
-  ),
-  readings: z.array(z.unknown()),
+  readings: z.array(mailedOrder).catch([]),
 });
 
 /** Whether a mail of this order printed that nothing was left to pay. Then no
@@ -115,8 +99,6 @@ async function hasRivalCharge(
   },
   first: string,
   last: string,
-  /** Only a charge or refund of this amount counts. */
-  amountMinor: bigint | null = null,
 ) {
   const { rows } = await repositoryQueries(db).execute<
     Record<string, unknown>
@@ -126,7 +108,7 @@ async function hasRivalCharge(
           unnest(ARRAY[t.merchant, t."rawDescription"]) label
         WHERE t.id <> ${charge.id} AND ${notDeleted("t")} AND t.status <> ${"void"}
           AND coalesce(t."transactionDate", t."postedDate") BETWEEN ${first}::date AND ${last}::date
-          AND label IS NOT NULL AND abs(t."amountMinor") = coalesce(${amountMinor}::bigint, abs(t."amountMinor"))
+          AND label IS NOT NULL
           AND (t."amountMinor" < 0 OR NOT EXISTS (SELECT 1 FROM "FinancialTransactionAllocation" a
             WHERE a."transactionId" = t.id AND ${notDeleted("a")}))) AS labels
     FROM "Vendor" v WHERE v.id = ${charge.vendorId}`);
@@ -163,56 +145,6 @@ const orderOwner = sql`coalesce(p."purchaserOverrideId", account."ledgerPartyId"
   JOIN "Email" mail ON mail.id = link."emailId"
   WHERE link."purchaseId" = p.id AND link.active
     AND link.decision = ${"linked" satisfies EmailPurchaseDecisionValue}))`;
-
-const mailedOrder = z.object({
-  currency: z.string().nullish(),
-  printedGrandTotal: z.number().nullish(),
-  payments: z
-    .array(
-      z.object({
-        amount: z.number().nullish(),
-        cardLastFour: z.string().nullish(),
-        tender: z.string().nullish(),
-        chargedAt: z.string().nullish(),
-      }),
-    )
-    .nullish()
-    .transform((payments) => payments ?? []),
-});
-
-/** What the readings of an order's mails say was paid. The total is the one
- * amount they all give, as total or as the only payment. Several amounts or
- * payments, stored value or another currency are mixed and give none. Payments
- * of several mails are one unless their days or cards differ. */
-function mailedPayment(readings: readonly unknown[]) {
-  const { data: orders } = z.array(mailedOrder).safeParse(readings);
-  if (!orders) return { totalMinor: null, isMixed: true };
-  const payments = orders.flatMap((order) => order.payments);
-  const amountsOf = (order: z.output<typeof mailedOrder>) =>
-    [order.printedGrandTotal, ...order.payments.map(({ amount }) => amount)]
-      .filter((amount) => amount != null)
-      .map((amount) => Number(moneyToMinor(amount)));
-  const amounts = new Set(orders.flatMap(amountsOf));
-  const cards = new Set(payments.flatMap((paid) => paid.cardLastFour ?? []));
-  const days = new Set(
-    payments.flatMap((paid) => paid.chargedAt?.slice(0, 10) ?? []),
-  );
-  const isMixed =
-    [amounts, cards, days].some(({ size }) => size > 1) ||
-    orders.some(
-      (order) =>
-        order.payments.length > 1 ||
-        (order.currency
-          ? order.currency !== "USD"
-          : amountsOf(order).length > 0),
-    ) ||
-    payments.some(({ tender }) => tender === paymentTender.enum.stored_value);
-  return {
-    totalMinor: isMixed ? null : ([...amounts][0] ?? null),
-    isMixed,
-    card: [...cards][0],
-  };
-}
 
 /** The Purchases a member refused for each of these orders: on an Email of its
  * Vendor that carries its number, in the text or on an event. A number that was
@@ -257,32 +189,26 @@ export async function refusedPurchases(
   return refused;
 }
 
-const MAX_CHARGE_SUMS = 10_000;
-
-/** Whether some of these charges add up to a total, or too many might. */
-function canAddUpTo(
-  totalMinor: number,
-  charges: readonly { amountMinor: number }[],
-) {
-  let sums = new Set([0]);
-  for (const { amountMinor } of charges) {
-    const larger = [...sums]
-      .map((sum) => sum + amountMinor)
-      .filter((sum) => sum <= totalMinor);
-    sums = new Set([...sums, ...larger]);
-    if (sums.has(totalMinor) || sums.size > MAX_CHARGE_SUMS) return true;
-  }
-  return false;
+/** The one total in dollars that every mail of an order gives, as total or as
+ * its only payment. Nothing when they give several, or none. */
+function mailedTotal(orders: readonly z.output<typeof mailedOrder>[]) {
+  const amounts = new Set(
+    orders.flatMap(({ currency, printedGrandTotal, payments }) => {
+      const printed = [
+        printedGrandTotal,
+        ...(payments ?? []).map(({ amount }) => amount),
+      ].filter((amount) => amount != null);
+      const isClear = currency === "USD" && (payments ?? []).length < 2;
+      return printed.map((amount) =>
+        isClear ? Number(moneyToMinor(amount)) : null,
+      );
+    }),
+  );
+  return amounts.size === 1 ? [...amounts][0]! : null;
 }
 
-const differ = (line: string | null, order: string | null) =>
-  line !== null && order !== null && line !== order;
-
-/**
- * The orders that have a number but nothing else yet, for a charge that was
- * booked before them. One whose mail printed that nothing was left to pay is
- * none of them.
- */
+/** The orders that have a number but nothing else yet. One whose mail printed
+ * that nothing was left to pay needs no charge. */
 export async function loadEmptyOrders(db: Database, purchaseId?: string) {
   const { rows } = await repositoryQueries(db).execute<
     Record<string, unknown>
@@ -290,25 +216,7 @@ export async function loadEmptyOrders(db: Database, purchaseId?: string) {
     SELECT p.id, p.shortcode, p.date::text AS date, p."orderId", p."updatedAt",
       p."vendorId", p."vendorAccountId", v.shortcode AS "vendorShortcode",
       v.name AS "vendorName", v.aliases AS "vendorAliases",
-      ${orderOwner} AS "effectivePurchaserId", p."defaultProjectId", p."spendingCategoryId",
-      coalesce((SELECT jsonb_agg(jsonb_build_object(
-          'owner', coalesce(other."purchaserOverrideId", owned."ledgerPartyId"),
-          'dueMinor', coalesce(other."statedTotalMinor", (SELECT sum(e."costMinor") FROM "Expense" e
-            WHERE e."purchaseId" = other.id AND ${notDeleted("e")})) - booked.paid,
-          'charges', booked.charges))
-        FROM "Purchase" other
-        LEFT JOIN "VendorAccount" owned ON owned.id = other."vendorAccountId" AND ${notDeleted("owned")}
-        CROSS JOIN LATERAL (
-          SELECT coalesce(sum(a."amountMinor"), 0) AS paid, coalesce(jsonb_agg(jsonb_build_object(
-              'id', t.id, 'amountMinor', a."amountMinor", 'statement', t."rawDescription"))
-              FILTER (WHERE a."amountMinor" > 0), '[]') AS charges,
-            array_agg(coalesce(t."transactionDate", t."postedDate")) || other.date AS days
-          FROM "FinancialTransactionAllocation" a
-          JOIN "FinancialTransaction" t ON t.id = a."transactionId" AND ${notDeleted("t")} AND t.status <> ${"void"}
-          WHERE a."purchaseId" = other.id AND ${notDeleted("a")}) booked
-        WHERE other."vendorId" = p."vendorId" AND other.id <> p.id AND ${notDeleted("other")}
-          AND EXISTS (SELECT 1 FROM unnest(booked.days) day
-            WHERE abs(day - p.date) <= ${DEFAULT_MATCH_WINDOW_DAYS}::int)), '[]') AS near,
+      ${orderOwner} AS "effectivePurchaserId",
       ARRAY(SELECT a."transactionId"::text FROM "FinancialTransactionAllocation" a
         WHERE a."purchaseId" = p.id) AS removed,
       coalesce((SELECT jsonb_agg(o.extraction->'candidate') FROM "SourceOrderObservation" o
@@ -321,67 +229,23 @@ export async function loadEmptyOrders(db: Database, purchaseId?: string) {
       AND NOT ${nothingDueSql(sql`p.id`)}
       ${purchaseId ? sql`AND p.id = ${purchaseId}` : sql``}`);
   const orders = z.array(emptyOrder).parse(rows);
-  if (!orders.length) return [];
-  const [refused, accounts] = await Promise.all([
-    refusedPurchases(
-      db,
-      orders.map(({ id }) => id),
-    ),
-    repositoryQueries(db)
-      .select({ id: financialAccount.id, cards: financialAccount.cardNumbers })
-      .from(financialAccount)
-      .where(notDeleted(financialAccount)),
-  ]);
+  const refused = await refusedPurchases(
+    db,
+    orders.map(({ id }) => id),
+  );
   return orders.map(
-    ({ removed, near, readings, ...order }): DuplicateSettlementOrderInput => {
-      const { totalMinor, isMixed, card } = mailedPayment(readings);
-      const holders = accounts
-        .filter(({ cards }) => cards.some(({ last4 }) => last4 === card))
-        .map(({ id }) => id as string);
-      const orderOn = (statement: string | null) =>
-        orderOnStatement(statement, order.orderId);
-      const others = near.filter(({ owner }) =>
-        arePurchasersCompatible(owner, order.effectivePurchaserId),
-      );
-      return {
-        ...order,
-        orderTotalMinor: totalMinor,
-        settledMinor: 0,
-        empty: {
-          removedTransactionIds: removed,
-          refusedPurchaseIds: refused.get(order.id) ?? new Set(),
-          chargedFrom: shiftPlainDate(order.date, -POSTING_WINDOW_DAYS),
-          hasMixedMail: isMixed,
-          orderOn,
-          isContradictedBy: (lump) => {
-            const { accountId, edited } = lump;
-            const line = orderOn(lump.statement ?? null);
-            // What this order may not take still competes for its payment.
-            const charges = others
-              .flatMap((other) => other.charges)
-              .filter(({ id }) => !lump.transactionIds.includes(id));
-            return (
-              isMixed ||
-              line === "unclear" ||
-              charges.some(
-                ({ statement }) =>
-                  (orderOn(statement) ?? "another") !== "another",
-              ) ||
-              (totalMinor !== null && canAddUpTo(totalMinor, charges)) ||
-              (line !== "this" &&
-                others.some(
-                  ({ dueMinor }) => dueMinor === lump.bankTotalMinor,
-                )) ||
-              // A phone prints a number of its own, which no account has.
-              (holders.length > 0 && !isEqual(holders, [accountId])) ||
-              (edited !== undefined &&
-                (differ(edited.projectId, order.defaultProjectId) ||
-                  differ(edited.spendingCategoryId, order.spendingCategoryId)))
-            );
-          },
-        },
-      };
-    },
+    ({ removed, readings, ...order }): DuplicateSettlementOrderInput => ({
+      ...order,
+      orderTotalMinor: 0,
+      settledMinor: 0,
+      empty: {
+        mailedTotalMinor: mailedTotal(readings),
+        mayTake: ({ id, transactionIds }) =>
+          !refused.get(order.id)?.has(parseEntityId("purchase", id)) &&
+          !transactionIds.some((paid) => removed.includes(paid)),
+        orderOn: (texts) => orderOnStatement(texts, order.orderId),
+      },
+    }),
   );
 }
 
@@ -471,41 +335,6 @@ export async function joinedCharge(tx: Database, purchaseId: PurchaseId) {
   return rows[0]
     ? joinReceipt.extend({ shortcode: expenseShortcode }).parse(rows[0])
     : null;
-}
-
-/** Whether another unbooked charge, or a refund, of the same amount may be this
- * order's too. */
-export async function hasEqualRival(
-  db: Database,
-  transactionId: string,
-  purchaseId: string,
-) {
-  const [pair] = await repositoryQueries(db)
-    .select({
-      id: financialTransaction.id,
-      merchant: financialTransaction.merchant,
-      amount: financialTransaction.amount,
-      vendorId: purchase.vendorId,
-      date: purchase.date,
-    })
-    .from(financialTransaction)
-    .innerJoin(purchase, eq(purchase.id, parseEntityId("purchase", purchaseId)))
-    .where(
-      eq(
-        financialTransaction.id,
-        parseEntityId("financialTransaction", transactionId),
-      ),
-    );
-  return (
-    !pair?.date ||
-    hasRivalCharge(
-      db,
-      pair,
-      shiftPlainDate(pair.date, -DEFAULT_MATCH_WINDOW_DAYS),
-      shiftPlainDate(pair.date, DEFAULT_MATCH_WINDOW_DAYS),
-      pair.amount,
-    )
-  );
 }
 
 /** This charge does not pay this order, for every later pass. */
