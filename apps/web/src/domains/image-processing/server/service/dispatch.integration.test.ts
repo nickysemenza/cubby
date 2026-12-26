@@ -3,7 +3,7 @@ import {
   parseEntityId,
   type RunId,
 } from "@cubby/schemas/identifiers";
-import { eq, sql } from "drizzle-orm";
+import { eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -202,8 +202,61 @@ describe("cloud image drain", () => {
     const wakes: number[] = [];
     await drain(describeImage, (delay) => wakes.push(delay));
     expect(seen.calls).toHaveLength(CLOUD_DRAIN_LANES * 2);
-    expect(wakes).toHaveLength(1);
-    expect(wakes[0]).toBeGreaterThanOrEqual(95);
+    // A second recheck is possible only if the drain crosses a minute mark.
+    expect([1, 2]).toContain(wakes.length);
+    expect(Math.min(...wakes)).toBeGreaterThanOrEqual(95);
+  });
+
+  it("leaves a wake that outlasts its leases when a drain dies before any answer", async () => {
+    await queue(6);
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const dead = provider(() => gate);
+    const wakes: number[] = [];
+    const dying = drain(dead.describeImage, (delay) => wakes.push(delay));
+    await expect
+      .poll(() => dead.seen.calls.length, { timeout: 5_000 })
+      .toBe(CLOUD_DRAIN_LANES);
+    expect(wakes.length).toBeGreaterThan(0);
+    expect(Math.min(...wakes)).toBeGreaterThanOrEqual(95);
+
+    await getDb(ctx.db)
+      .update(imageProcessingJob)
+      .set({ leaseUntil: sql`clock_timestamp() - interval '1 second'` })
+      .where(isNotNull(imageProcessingJob.leaseUntil));
+    const { seen, describeImage } = provider(async () => {});
+    expect(await drain(describeImage)).toBe(6);
+    expect(new Set(seen.calls).size).toBe(6);
+    expect((await states()).every((state) => state === "ready")).toBe(true);
+    release();
+    await dying;
+    expect((await states()).every((state) => state === "ready")).toBe(true);
+  });
+
+  it("gives an active Run about three claims in four without starving older work", async () => {
+    const active = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "ai_suggest",
+      trigger: "manual",
+    });
+    await queue(12, { dueMinutesAgo: 60 });
+    await queue(12, { runId: active, dueMinutesAgo: 1 });
+    const older = new Set(
+      (
+        await getDb(ctx.db)
+          .select({ imageId: imageProcessingJob.imageId })
+          .from(imageProcessingJob)
+          .where(isNull(imageProcessingJob.runId))
+      ).map((row) => String(row.imageId)),
+    );
+    const { seen, describeImage } = provider(() => settle(20));
+    await drain(describeImage);
+    // Three of twelve claims; the lanes may reorder one at the edge.
+    const early = seen.calls.slice(0, 12).filter((id) => older.has(id)).length;
+    expect(early).toBeGreaterThanOrEqual(2);
+    expect(early).toBeLessThanOrEqual(4);
+    expect(seen.calls).toHaveLength(24);
   });
 
   it("isolates a failing job and wakes when its retry is due", async () => {
@@ -233,7 +286,7 @@ describe("cloud image drain", () => {
     expect((await states()).every((state) => state === "ready")).toBe(true);
   });
 
-  it("leads with an active Run's descriptions and reserves one lane for the rest", async () => {
+  it("leads with an active Run's descriptions and serves the oldest work on its own claims", async () => {
     const newRun = () =>
       ensureRun(ctx.db, ctx.actor, {
         purpose: "ai_suggest",
@@ -251,7 +304,7 @@ describe("cloud image drain", () => {
       kind: "identify_image",
       dueMinutesAgo: 60,
     });
-    const blocking = await queue(3, { runId: active, dueMinutesAgo: 1 });
+    const blocking = await queue(2, { runId: active, dueMinutesAgo: 1 });
     const next = async (cloudOrder: "run_first" | "oldest") =>
       (
         await claimImageProcessingJob(ctx.db, {
@@ -262,7 +315,6 @@ describe("cloud image drain", () => {
       )?.id;
     expect(await next("oldest")).toBe(abandoned[0]);
     expect([
-      await next("run_first"),
       await next("run_first"),
       await next("run_first"),
       await next("run_first"),
