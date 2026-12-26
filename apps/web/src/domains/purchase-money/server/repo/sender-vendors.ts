@@ -114,10 +114,8 @@ export async function senderProofVendors(
 
   // `known` overrides attribution reads (including `[]` for website-only
   // fallback), so never mix it with a shared cache.
-  const shared = known === undefined ? cache : undefined;
-  const unseen = shared
-    ? addresses.filter((address) => !shared.has(address))
-    : addresses;
+  const proofs: SenderProofCache = (known === undefined && cache) || new Map();
+  const unseen = addresses.filter((address) => !proofs.has(address));
   if (unseen.length) {
     const attributions = known ?? (await readSenderAttributions(db, unseen));
     const byAddress = new Map(attributions.map((row) => [row.sender, row]));
@@ -150,7 +148,6 @@ export async function senderProofVendors(
               ),
             )
         : [];
-    const resolved = new Map<string, SenderProofVendor | null>();
     for (const address of unseen) {
       let proof: SenderProofVendor | null = null;
       if (eligible.has(address)) {
@@ -167,18 +164,12 @@ export async function senderProofVendors(
           proof = { id, shortcode, name, aliases, ownSite };
         }
       }
-      resolved.set(address, proof);
-    }
-    for (const [address, proof] of resolved) {
-      if (shared) shared.set(address, proof);
-      else if (proof) result.set(address, proof);
+      proofs.set(address, proof);
     }
   }
-  if (shared) {
-    for (const address of addresses) {
-      const proof = shared.get(address);
-      if (proof) result.set(address, proof);
-    }
+  for (const address of addresses) {
+    const proof = proofs.get(address);
+    if (proof) result.set(address, proof);
   }
   return result;
 }
