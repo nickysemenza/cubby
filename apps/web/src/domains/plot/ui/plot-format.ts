@@ -73,6 +73,8 @@ export function plotUnitLabel(unit: PlotUnit): string {
       return "steps";
     case "percent":
       return "%";
+    case "bmi":
+      return "kg/m²";
     case "kilowatt_hours":
       return "kWh";
     case "therms":
@@ -137,6 +139,8 @@ export function formatPlotValue(
       return `${fmtNum(value, 0)} ms`;
     case "percent":
       return formatPercent(value / 100, { maximumFractionDigits: 1 });
+    case "bmi":
+      return fmtNum(value, 1);
     case "kilowatt_hours":
       return `${fmtNum(value, 1)} kWh`;
     case "therms":
@@ -180,6 +184,8 @@ export function formatPlotAxisTick(value: number, unit: PlotUnit): string {
         : fmtNum(value, 0);
     case "percent":
       return `${fmtNum(value, 0)}%`;
+    case "bmi":
+      return fmtNum(value, 1);
     case "kilowatt_hours":
     case "therms":
       return fmtNum(value, 1);

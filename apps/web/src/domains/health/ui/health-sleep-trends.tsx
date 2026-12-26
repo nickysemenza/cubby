@@ -8,6 +8,8 @@ import type {
   PlotUnit,
 } from "@cubby/schemas/plot";
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { cn } from "cn";
 import { useMemo, useState, type ReactNode } from "react";
 
 import {
@@ -31,13 +33,16 @@ import { EChartRangePill, EChartSparkLine } from "~/ui/data-ink/spark-echarts";
 import { WaffleChart, type WaffleSegment } from "~/ui/data-ink/waffle-chart";
 import { KeyNumbers, type KeyNumber } from "~/ui/domain/key-numbers";
 import { Picker } from "~/ui/forms/picker";
+import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { HeartRateVariabilityIcon } from "~/ui/icons/heart-rate-variability.gen";
 import { HeartRateIcon } from "~/ui/icons/heart-rate.gen";
 import { SleepIcon } from "~/ui/icons/sleep.gen";
 import { StepsIcon } from "~/ui/icons/steps.gen";
+import { buttonVariants } from "~/ui/primitives/button";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Panel } from "~/ui/surfaces/panel";
+import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { personalNormal, weekVsMonth } from "./health-normals";
@@ -147,6 +152,16 @@ export function HealthSleepTrends({
     ];
   }, [member]);
 
+  const bodyCompSeries: PlotSeriesRequest[] = useMemo(() => {
+    const filters = member ? { member } : undefined;
+    return [
+      { metric: "coaching.scale_weight", filters },
+      { metric: "health.lean_body_mass", filters },
+      { metric: "health.body_fat", filters },
+      { metric: "health.bmi", filters },
+    ];
+  }, [member]);
+
   // Use a single request so duration and stages share the same authorized nights.
   const lanesQuery = useQuery(
     plot.query.queryOptions({
@@ -163,6 +178,18 @@ export function HealthSleepTrends({
           filters: member ? { member } : undefined,
         },
       ],
+    }),
+  );
+
+  // Kept separate so body composition never blocks sleep/vitals on coaching replay.
+  const bodyCompQuery = useQuery(
+    plot.query.queryOptions({
+      dateFrom,
+      dateTo,
+      granularity,
+      compare,
+      trimLeadingEmpty: isAllTime || undefined,
+      series: bodyCompSeries,
     }),
   );
 
@@ -260,10 +287,10 @@ export function HealthSleepTrends({
     stepsSeries,
   ]);
 
-  const periods = useMemo(
-    () => laneBuckets?.map((bucket) => bucket.key) ?? [],
-    [laneBuckets],
-  );
+  const periods = useMemo(() => {
+    const base = laneBuckets ?? bodyCompQuery.data?.buckets ?? [];
+    return base.map((bucket) => bucket.key);
+  }, [bodyCompQuery.data?.buckets, laneBuckets]);
 
   // Explore opens on the same health lanes, member, and window shown here.
   const exploreSearch = useMemo(
@@ -282,6 +309,26 @@ export function HealthSleepTrends({
       granularity,
       isAllTime,
       laneSeries,
+      compare,
+    ],
+  );
+
+  const bodyCompExploreSearch = useMemo(
+    () =>
+      buildExploreSearch({
+        from: analyticsWindow.storedFrom,
+        to: isAllTime ? undefined : dateTo,
+        granularity,
+        layout: "lanes",
+        compare,
+        series: bodyCompSeries,
+      }),
+    [
+      analyticsWindow.storedFrom,
+      dateTo,
+      granularity,
+      isAllTime,
+      bodyCompSeries,
       compare,
     ],
   );
@@ -469,6 +516,55 @@ export function HealthSleepTrends({
             title="Synced wellness lanes"
             subtitle="Hover, drag or arrow through any day to read steps, resting and sleeping heart rate, and HRV alongside sleep"
             csvFilename={`cubby-health-lanes-${dateFrom}-${dateTo}.csv`}
+          />
+        ) : null}
+
+        {/* Body composition (Scale weight, Lean body mass, Body fat %, BMI) */}
+        {bodyCompQuery.error ? (
+          <QueryErrorSheet
+            label="body composition data"
+            error={bodyCompQuery.error}
+          />
+        ) : bodyCompQuery.isLoading && !bodyCompQuery.data ? (
+          <Skeleton className="h-[380px] w-full rounded-sheet" />
+        ) : bodyCompQuery.data ? (
+          <PlotCanvas
+            data={bodyCompQuery.data}
+            layout="lanes"
+            title="Body composition"
+            subtitle="Scale weight, lean body mass, body fat %, and BMI from Apple Health (InBody preferred)"
+            emptyMessage="No body composition readings in this window"
+            emptyDescription="Weight, lean body mass, body fat %, and BMI sync from Apple Health. Try 90D, 1Y, or All for longer history."
+            footer={
+              <Row align="start" gap="sm" className="flex-wrap justify-between">
+                <Disclosure
+                  summary="How body composition is measured"
+                  className="text-xs text-muted-foreground"
+                >
+                  <p className="mt-1.5">
+                    When multiple apps write a body-composition reading on the
+                    same day, InBody takes precedence. Apple Health records lean
+                    body mass (fat-free mass), not skeletal muscle mass. On days
+                    with scale weight and body fat % but no direct lean body
+                    mass sample (such as earlier InBody scans), lean body mass
+                    is derived as weight × (1 − body fat %).
+                  </p>
+                </Disclosure>
+                <Link
+                  to="/explore"
+                  search={bodyCompExploreSearch}
+                  aria-label="Open body composition in Explore"
+                  className={cn(
+                    buttonVariants({ size: "sm", variant: "ghost" }),
+                    "shrink-0 gap-1.5 text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  Open in Explore
+                  <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
+                </Link>
+              </Row>
+            }
+            csvFilename={`cubby-body-composition-${dateFrom}-${dateTo}.csv`}
           />
         ) : null}
       </Stack>

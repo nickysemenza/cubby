@@ -236,6 +236,7 @@ function createSyntheticPlotContext(options: SyntheticDbOptions = {}): {
             [
               "2026-01-10",
               {
+                preferredWeightKg: 76.5,
                 bySourceUnit: [
                   { source: "Watch", unit: "count", sum: 8200, count: 1 },
                   { source: "Watch", unit: "kcal", sum: 450, count: 1 },
@@ -243,12 +244,14 @@ function createSyntheticPlotContext(options: SyntheticDbOptions = {}): {
                   { source: "Watch", unit: "ms", sum: 64, count: 1 },
                   { source: "Watch", unit: "min", sum: 35, count: 1 },
                   { source: "Scale", unit: "%", sum: 18.5, count: 1 },
+                  { source: "Scale", unit: "kg", sum: 62.4, count: 1 },
                 ],
               },
             ],
             [
               "2026-01-11",
               {
+                preferredWeightKg: 76.2,
                 bySourceUnit: [
                   { source: "Watch", unit: "count", sum: 9400, count: 1 },
                   { source: "Watch", unit: "kcal", sum: 520, count: 1 },
@@ -256,6 +259,7 @@ function createSyntheticPlotContext(options: SyntheticDbOptions = {}): {
                   { source: "Watch", unit: "ms", sum: 70, count: 1 },
                   { source: "Watch", unit: "min", sum: 42, count: 1 },
                   { source: "Scale", unit: "%", sum: 18.4, count: 1 },
+                  { source: "Scale", unit: "kg", sum: 62.2, count: 1 },
                 ],
               },
             ],

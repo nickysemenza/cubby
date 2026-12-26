@@ -30,6 +30,7 @@ import {
 } from "drizzle-orm";
 
 import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
+import { lbToKg } from "~/lib/body-weight";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
@@ -1354,6 +1355,8 @@ export async function getHealthWeights(
 // rather than adding a watch, phone and mirrored feed together.
 const cumulative =
   /^(?:ActiveEnergyBurned|BasalEnergyBurned|StepCount|FlightsClimbed|Distance.*|Dietary.*|AppleExerciseTime|AppleStandTime|AppleMoveTime|SwimmingStrokeCount|PushCount|TimeInDaylight)$/;
+const prefersInBody =
+  /^(?:BodyMass|BodyMassIndex|BodyFatPercentage|LeanBodyMass)$/;
 const QUANTITY_PREFIX = "HKQuantityTypeIdentifier";
 const ACTIVITY_SUMMARY = "HKActivitySummaryTypeIdentifier";
 
@@ -1400,6 +1403,14 @@ function quantityNormalizer(name: string) {
         unit: "%",
         normalize: (value: number) => (value <= 1 ? value * 100 : value),
       };
+    case "BodyMassIndex":
+      return { unit: "count", normalize: (value: number) => value };
+    case "LeanBodyMass":
+      return {
+        unit: "kg",
+        normalize: (value: number, unit: string | null) =>
+          unit?.toLowerCase() === "lb" ? lbToKg(value) : value,
+      };
     default:
       return undefined;
   }
@@ -1421,6 +1432,7 @@ export async function readDailyHealthQuantity(
     ? type.slice(QUANTITY_PREFIX.length)
     : type;
   const sum = cumulative.test(name);
+  const preferInBody = prefersInBody.test(name);
   const normalizer = quantityNormalizer(name);
   const found = await resolveStream(() =>
     lookupStreamRollupState(db, memberId, type),
@@ -1471,7 +1483,7 @@ export async function readDailyHealthQuantity(
       SELECT
         ${dayExpr} AS day,
         ${origin.unit} AS unit,
-        ${sum ? sql`${origin.source}` : sql`''::text`} AS source,
+        ${sum || preferInBody ? sql`${origin.source}` : sql`''::text`} AS source,
         sum(${reading.value})::double precision AS sum,
         count(*)::int AS count
       FROM ${reading}
@@ -1516,13 +1528,24 @@ export async function readDailyHealthQuantity(
   }
   const byDay = new Map<string, number>();
   for (const [day, sources] of totals) {
-    const values = [...sources.values()];
-    byDay.set(
-      day,
-      sum
-        ? Math.max(...values.map((source) => source.sum))
-        : values[0]!.sum / values[0]!.count,
-    );
+    const entries = [...sources.entries()];
+    if (sum) {
+      byDay.set(day, Math.max(...entries.map(([, source]) => source.sum)));
+    } else if (preferInBody) {
+      const inBody = entries.filter(([sourceName]) =>
+        sourceName.toLowerCase().includes("inbody"),
+      );
+      const chosen = inBody.length > 0 ? inBody : entries;
+      const totalSum = chosen.reduce((acc, [, source]) => acc + source.sum, 0);
+      const totalCount = chosen.reduce(
+        (acc, [, source]) => acc + source.count,
+        0,
+      );
+      if (totalCount > 0) byDay.set(day, totalSum / totalCount);
+    } else {
+      const first = entries[0]![1];
+      byDay.set(day, first.sum / first.count);
+    }
   }
   return { byDay, unit, cumulative: sum };
 }

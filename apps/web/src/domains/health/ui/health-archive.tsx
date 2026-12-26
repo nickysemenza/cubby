@@ -62,7 +62,13 @@ function title(type: string) {
 }
 function healthMeasurementIcon(type: string): Icon {
   if (type.endsWith("BodyMass")) return WeightIcon;
-  if (type.endsWith("BodyFatPercentage")) return BodyCompositionIcon;
+  if (
+    type.endsWith("BodyFatPercentage") ||
+    type.endsWith("BodyMassIndex") ||
+    type.endsWith("LeanBodyMass")
+  ) {
+    return BodyCompositionIcon;
+  }
   if (type.includes("Sleep")) return SleepIcon;
   if (type.endsWith("StepCount") || type.includes("WalkingRunning")) {
     return StepsIcon;

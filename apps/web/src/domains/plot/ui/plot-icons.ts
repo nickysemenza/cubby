@@ -81,6 +81,8 @@ const metricOverrides: Partial<Record<PlotMetricId, Icon>> = {
   "health.hrv": HeartRateVariabilityIcon,
   "health.exercise_minutes": ExerciseIcon,
   "health.body_fat": BodyCompositionIcon,
+  "health.bmi": BodyCompositionIcon,
+  "health.lean_body_mass": BodyCompositionIcon,
   // System / AI
   "ai.charged_cost": AiIcon,
   "ai.standard_cost": AiIcon,

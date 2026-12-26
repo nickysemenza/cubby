@@ -118,6 +118,8 @@ function syntheticValueForUnit(
       return 4500 + step * 350;
     case "percent":
       return Math.min(95, 25 + step * 3);
+    case "bmi":
+      return Number((22.4 + (step % 5) * 0.3).toFixed(1));
     case "hours":
       return Number((6.4 + (step % 5) * 0.35).toFixed(2));
     case "minutes":

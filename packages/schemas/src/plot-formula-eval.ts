@@ -128,6 +128,7 @@ const NON_ACCUMULABLE_UNITS: ReadonlySet<PlotUnit> = new Set([
   "bpm",
   "ms",
   "percent",
+  "bmi",
   "pounds",
   "kilograms",
 ]);

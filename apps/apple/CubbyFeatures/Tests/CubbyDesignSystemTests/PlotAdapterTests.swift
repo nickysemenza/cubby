@@ -248,6 +248,7 @@ struct PlotAdapterTests {
         (8421.0, .steps, "8,421 steps"),
         (61.25, .bpm, "61 bpm"),
         (12.5, .percent, "12.5%"),
+        (23.14, .bmi, "23.1"),
     ])
     func valuesPrintInTheirUnitAsTheWebDoes(value: Double, unit: PlotUnit, text: String) {
         #expect(PlotAdapter.format(value, unit: unit) == text)

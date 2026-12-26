@@ -40,6 +40,7 @@ describe("plot icon & unit presentation", () => {
       ms: "ms",
       steps: "steps",
       percent: "%",
+      bmi: "kg/m²",
       kilowatt_hours: "kWh",
       therms: "therms",
       gallons: "gal",
@@ -54,5 +55,6 @@ describe("plot icon & unit presentation", () => {
     expect(plotCsvUnitLabel("currency_cents")).toBe("USD");
     expect(plotCsvUnitLabel("usd")).toBe("USD");
     expect(plotCsvUnitLabel("hours")).toBe("h");
+    expect(plotCsvUnitLabel("bmi")).toBe("kg/m²");
   });
 });

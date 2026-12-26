@@ -82,6 +82,8 @@ const HEALTH_METRIC_TO_HK_TYPE: Record<HealthPlotMetricId, string> = {
   "health.hrv": "HKQuantityTypeIdentifierHeartRateVariabilitySDNN",
   "health.exercise_minutes": "HKQuantityTypeIdentifierAppleExerciseTime",
   "health.body_fat": "HKQuantityTypeIdentifierBodyFatPercentage",
+  "health.bmi": "HKQuantityTypeIdentifierBodyMassIndex",
+  "health.lean_body_mass": "HKQuantityTypeIdentifierLeanBodyMass",
 };
 
 const HEALTH_HK_TYPE_LABELS: Record<string, string> = {
@@ -93,6 +95,8 @@ const HEALTH_HK_TYPE_LABELS: Record<string, string> = {
   HKQuantityTypeIdentifierHeartRateVariabilitySDNN: "HRV (SDNN)",
   HKQuantityTypeIdentifierAppleExerciseTime: "Exercise minutes",
   HKQuantityTypeIdentifierBodyFatPercentage: "Body fat %",
+  HKQuantityTypeIdentifierBodyMassIndex: "Body mass index",
+  HKQuantityTypeIdentifierLeanBodyMass: "Lean body mass",
 };
 
 const COACHING_METRIC_IDS = new Set<string>([

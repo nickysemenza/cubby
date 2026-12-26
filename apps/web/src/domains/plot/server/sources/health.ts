@@ -4,9 +4,11 @@ import { and, eq, isNotNull, lte, sql } from "drizzle-orm";
 
 import {
   archiveMember,
+  getHealthWeights,
   readDailyHealthQuantity,
   readSleepingHeartRate,
 } from "~/domains/health/server/repo/archive";
+import { kgToLb } from "~/lib/body-weight";
 import { householdDateTime, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -29,7 +31,10 @@ import {
 
 type QuantityMetric = Exclude<
   Extract<PlotMetricId, `health.${string}`>,
-  "health.sleep_duration" | "health.sleep_stages" | "health.sleeping_hr"
+  | "health.sleep_duration"
+  | "health.sleep_stages"
+  | "health.sleeping_hr"
+  | "health.lean_body_mass"
 >;
 const QUANTITY_TYPES: Record<QuantityMetric, string> = {
   "health.steps": "HKQuantityTypeIdentifierStepCount",
@@ -38,7 +43,44 @@ const QUANTITY_TYPES: Record<QuantityMetric, string> = {
   "health.hrv": "HKQuantityTypeIdentifierHeartRateVariabilitySDNN",
   "health.exercise_minutes": "HKQuantityTypeIdentifierAppleExerciseTime",
   "health.body_fat": "HKQuantityTypeIdentifierBodyFatPercentage",
+  "health.bmi": "HKQuantityTypeIdentifierBodyMassIndex",
 };
+
+/**
+ * Combine direct HealthKit lean body mass (kg) with a fat-free mass fallback
+ * (`weight × (1 − body fat %)`) for days missing a direct reading, returning lb.
+ */
+export function mergeLeanBodyMassDays(
+  directKg: ReadonlyMap<string, number>,
+  weightsKg: ReadonlyMap<string, number>,
+  bodyFatPct: ReadonlyMap<string, number>,
+): Map<string, number> {
+  const byDay = new Map<string, number>();
+  for (const [day, kg] of directKg) {
+    if (Number.isFinite(kg) && kg > 0) {
+      byDay.set(day, kgToLb(kg));
+    }
+  }
+  for (const [day, weightKg] of weightsKg) {
+    if (byDay.has(day)) continue;
+    const bf = bodyFatPct.get(day);
+    if (
+      bf == null ||
+      !Number.isFinite(weightKg) ||
+      weightKg <= 0 ||
+      !Number.isFinite(bf) ||
+      bf <= 0 ||
+      bf >= 100
+    ) {
+      continue;
+    }
+    const derivedKg = weightKg * (1 - bf / 100);
+    if (Number.isFinite(derivedKg) && derivedKg > 0) {
+      byDay.set(day, kgToLb(derivedKg));
+    }
+  }
+  return byDay;
+}
 
 const SLEEP_STAGES: ReadonlyArray<{
   key: SleepStageKey;
@@ -195,6 +237,34 @@ export async function runHealthPlotSource(
     };
   }
 
+  const loadQuantityDays = (hkType: string, spine: TimeSpine) =>
+    memoizePlotQuery(
+      ctx,
+      JSON.stringify([
+        "health-qty",
+        member.id,
+        hkType,
+        spine.effectiveDateFrom,
+        spine.effectiveDateTo,
+      ]),
+      async () => {
+        const { byDay } = await readDailyHealthQuantity(
+          db,
+          member.id,
+          hkType,
+          spine.effectiveDateFrom,
+          spine.effectiveDateTo,
+          (load) =>
+            memoizePlotQuery(
+              ctx,
+              JSON.stringify(["quantity-stream", member.id, hkType]),
+              load,
+            ),
+        );
+        return byDay;
+      },
+    );
+
   const loadDays = async (spine: TimeSpine): Promise<Map<string, number>> => {
     if (metric === "health.sleep_duration") {
       return new Map(
@@ -214,20 +284,35 @@ export async function runHealthPlotSource(
         ),
       );
     }
-    const { byDay } = await readDailyHealthQuantity(
-      db,
-      member.id,
-      QUANTITY_TYPES[metric as QuantityMetric],
-      spine.effectiveDateFrom,
-      spine.effectiveDateTo,
-      (load) =>
-        memoizePlotQuery(
-          ctx,
-          JSON.stringify(["quantity-stream", member.id, metric]),
-          load,
-        ),
-    );
-    return byDay;
+    if (metric === "health.lean_body_mass") {
+      // Run sequentially to stay within the Worker's single-socket MCP budget.
+      const directKg = await loadQuantityDays(
+        "HKQuantityTypeIdentifierLeanBodyMass",
+        spine,
+      );
+      const weightsKg = await memoizePlotQuery(
+        ctx,
+        JSON.stringify([
+          "health-weights",
+          member.id,
+          spine.effectiveDateFrom,
+          spine.effectiveDateTo,
+        ]),
+        () =>
+          getHealthWeights(
+            db,
+            member.id,
+            spine.effectiveDateFrom,
+            spine.effectiveDateTo,
+          ),
+      );
+      const bodyFatPct = await loadQuantityDays(
+        "HKQuantityTypeIdentifierBodyFatPercentage",
+        spine,
+      );
+      return mergeLeanBodyMassDays(directKg, weightsKg, bodyFatPct);
+    }
+    return loadQuantityDays(QUANTITY_TYPES[metric as QuantityMetric], spine);
   };
   const project = async (spine: TimeSpine) =>
     bucketDaily(await loadDays(spine), spine, ctx.granularity, "avg");
