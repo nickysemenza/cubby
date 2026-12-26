@@ -1,21 +1,58 @@
 import { parseShortcodeFor, shortcode } from "@cubby/schemas/identifiers";
-import type { PhotoGroupProposal } from "@cubby/schemas/photo-import-run";
+import type {
+  PhotoGroupProposal,
+  PhotoRunImage,
+} from "@cubby/schemas/photo-import-run";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   PhotoReviewDraftSession,
+  buildExpectedRevisions,
+  buildRegroupPreview,
+  bulkApprovalBlockReason,
+  classifyProposalAttention,
+  isStaleRevisionError,
   mergeGroups,
   moveImage,
   reviewOutcomeToasts,
+  setAsideImage,
   toGroupInput,
 } from "./photo-review-model";
 
 const img = (code: string) => parseShortcodeFor("image", code);
+const loc = (code: string) => parseShortcodeFor("location", code);
+const inv = (code: string) => parseShortcodeFor("inventory", code);
+
+const photo = (id: string, recognizedText?: string): PhotoRunImage => ({
+  id: img(id),
+  position: 1,
+  capturedAt: null,
+  capturedAtOffsetMinutes: null,
+  targetState: "pending",
+  skipReason: null,
+  originalUrl: `https://example.test/${id}.jpg`,
+  cutoutUrl: null,
+  cutout: null,
+  describe: "ready",
+  describeStartedAt: null,
+  describeCompletedAt: null,
+  describeAttemptMs: null,
+  describeWaitingMs: null,
+  localAnalysisReady: Boolean(recognizedText),
+  cutoutReason: null,
+  describeReason: null,
+  description: null,
+  recognizedText: recognizedText ?? null,
+  deviceWorkState: null,
+  deviceWorkError: null,
+  deviceWorkAttempts: 0,
+});
 
 const proposal = (
   groupKey: string,
   images: string[],
   state: PhotoGroupProposal["state"] = "proposed",
+  overrides: Partial<PhotoGroupProposal> = {},
 ): PhotoGroupProposal => ({
   groupKey,
   origin: null,
@@ -36,6 +73,7 @@ const proposal = (
   blockedReason: null,
   committedAt: null,
   updatedAt: "2026-01-01T00:00:00.000Z",
+  ...overrides,
 });
 
 // Regrouping must preserve item/label purpose: a second angle is not a label,
@@ -67,6 +105,19 @@ describe("photo review edits", () => {
       removed: [],
     },
     {
+      name: "an unassigned loose label attaches with label purpose when requested",
+      edit: () =>
+        moveImage(proposals, img("IMG-NEW2"), "b", { purpose: "label" }),
+      groups: { b: ["IMG-BBB2:item", "IMG-NEW2:label"] },
+      removed: [],
+    },
+    {
+      name: "setting aside a label detaches it to unassigned without deleting its group",
+      edit: () => setAsideImage(proposals, img("IMG-AAA3")),
+      groups: { a: ["IMG-AAA2:item"] },
+      removed: [],
+    },
+    {
       name: "combining preserves item purposes and drops the source",
       edit: () => mergeGroups(proposals, "b", "a"),
       groups: { a: ["IMG-AAA2:item", "IMG-AAA3:label", "IMG-BBB2:item"] },
@@ -83,6 +134,115 @@ describe("photo review edits", () => {
       ),
     ).toEqual(groups);
     expect(result.removeGroupKeys).toEqual(removed);
+  });
+
+  it("distinguishes extra views from additional copies when merging groups with stock", () => {
+    const closet = loc("LOC-4K7M");
+    const stocked = [
+      proposal("a", ["IMG-AAA2"], "proposed", {
+        inventory: {
+          locationId: closet,
+          locationName: "Closet",
+          quantity: 1,
+          mode: "create",
+        },
+        review: {
+          observedName: "Item a",
+          unresolvedReason: null,
+          stockIntent: "receive",
+        },
+      }),
+      proposal("b", ["IMG-BBB2"], "proposed", {
+        inventory: {
+          locationId: closet,
+          locationName: "Closet",
+          quantity: 2,
+          mode: "create",
+        },
+        review: {
+          observedName: "Item b",
+          unresolvedReason: null,
+          stockIntent: "receive",
+        },
+      }),
+    ];
+    expect(
+      mergeGroups(stocked, "b", "a", { stockMode: "extra_views" }).groups[0]
+        ?.inventory?.quantity,
+    ).toBe(1);
+    expect(
+      mergeGroups(stocked, "b", "a", { stockMode: "additional_copies" })
+        .groups[0]?.inventory?.quantity,
+    ).toBe(3);
+  });
+
+  it("preserves anotherCopy, move mode, existingEntryId, and careInstructions in toGroupInput", () => {
+    const moved = proposal("move-group", ["IMG-AAA2"], "proposed", {
+      product: {
+        kind: "existing",
+        existing: { id: shortcode("PRD-4K7M"), name: "Shirt", coverUrl: null },
+      },
+      inventory: {
+        locationId: loc("LOC-4K7M"),
+        locationName: "Closet",
+        quantity: 2,
+        mode: "move",
+        existingEntryId: inv("INV-4K7M"),
+      },
+    });
+    expect(toGroupInput(moved).inventory).toEqual({
+      locationId: loc("LOC-4K7M"),
+      quantity: 2,
+      ownershipMode: undefined,
+      ownerPartyId: undefined,
+      mode: "move",
+      existingEntryId: inv("INV-4K7M"),
+    });
+
+    const extraCopy = proposal("copy-group", ["IMG-BBB2"], "proposed", {
+      product: {
+        kind: "create",
+        create: {
+          name: "Linen shirt",
+          size: "M",
+          careInstructions: "Wash cold",
+        },
+      },
+      inventory: {
+        locationId: loc("LOC-4K7M"),
+        locationName: "Closet",
+        quantity: 1,
+        mode: "create",
+        anotherCopy: true,
+      },
+    });
+    const input = toGroupInput(extraCopy);
+    expect(input.inventory?.anotherCopy).toBe(true);
+    expect(
+      input.product.kind === "create"
+        ? input.product.create.careInstructions
+        : null,
+    ).toBe("Wash cold");
+  });
+
+  it("builds expectedRevisions for every touched and removed existing group, omitting newly split ones", () => {
+    const rows = [
+      proposal("a", ["IMG-AAA2", "IMG-AAA3"], "proposed", {
+        updatedAt: "2026-01-01T00:00:01.000Z",
+      }),
+      proposal("b", ["IMG-BBB2"], "proposed", {
+        updatedAt: "2026-01-01T00:00:02.000Z",
+      }),
+    ];
+    expect(
+      buildExpectedRevisions(rows, moveImage(rows, img("IMG-BBB2"), "a")),
+    ).toEqual([
+      { groupKey: "a", updatedAt: "2026-01-01T00:00:01.000Z" },
+      { groupKey: "b", updatedAt: "2026-01-01T00:00:02.000Z" },
+    ]);
+    expect(
+      buildExpectedRevisions(rows, moveImage(rows, img("IMG-AAA3"), null)),
+    ).toEqual([{ groupKey: "a", updatedAt: "2026-01-01T00:00:01.000Z" }]);
   });
 
   // Regression: a Product or Location deleted after proposing used to be
@@ -129,6 +289,120 @@ describe("photo review edits", () => {
         toGroupInput(deletedLocation, { inventory: undefined }).inventory,
       ).toBeUndefined();
     });
+  });
+});
+
+describe("attention classification and bulk approval guards", () => {
+  const images = new Map([
+    ["IMG-AAA2", photo("IMG-AAA2")],
+    ["IMG-AAA3", photo("IMG-AAA3", "55% linen\nSize M")],
+    ["IMG-BBB2", photo("IMG-BBB2")],
+  ]);
+
+  it("separates true blocked exceptions, failed retryable items, ready groups, and settled items", () => {
+    expect(
+      classifyProposalAttention(
+        proposal("ready", ["IMG-AAA2"]),
+        images,
+        "running",
+      ),
+    ).toEqual({ kind: "ready", badge: null, issue: null, selectable: true });
+
+    expect(
+      classifyProposalAttention(
+        proposal("size-bad", ["IMG-AAA2"], "proposed", {
+          sizeConflict: "Label shows M, draft saves L",
+        }),
+        images,
+        "running",
+      ),
+    ).toMatchObject({
+      kind: "blocked",
+      badge: "Size mismatch",
+      selectable: false,
+    });
+
+    expect(
+      classifyProposalAttention(
+        proposal("failed", ["IMG-AAA2"], "proposed", {
+          lastError: "Transient timeout",
+        }),
+        images,
+        "running",
+      ),
+    ).toMatchObject({
+      kind: "failed",
+      badge: "Approval failed",
+      selectable: true,
+    });
+
+    expect(
+      classifyProposalAttention(
+        proposal("done", ["IMG-AAA2"], "committed"),
+        images,
+        "running",
+      ),
+    ).toMatchObject({ kind: "settled", badge: "Applied", selectable: false });
+  });
+
+  it("blocks bulk approval while grouping or while unassigned photos remain", () => {
+    expect(
+      bulkApprovalBlockReason({
+        lifecyclePhase: "grouping",
+        unassignedCount: 0,
+      }),
+    ).toMatch(/grouping finishes/i);
+    expect(
+      bulkApprovalBlockReason({
+        lifecyclePhase: "ready_for_review",
+        unassignedCount: 2,
+      }),
+    ).toMatch(/2 photos are not in a group/i);
+    expect(
+      bulkApprovalBlockReason({
+        lifecyclePhase: "ready_for_review",
+        unassignedCount: 0,
+      }),
+    ).toBeNull();
+  });
+
+  it("builds a paired before/after regroup preview with risky fields and match status", () => {
+    const rows = [
+      proposal("shirt-a", ["IMG-AAA2", "IMG-AAA3"], "proposed", {
+        product: {
+          kind: "create",
+          create: {
+            name: "Black shirt A",
+            size: "M",
+            materialComposition: "55% linen",
+            careInstructions: "Wash cold",
+          },
+        },
+      }),
+      proposal("shirt-b", ["IMG-BBB2"], "proposed", {
+        product: { kind: "create", create: { name: "Black shirt B" } },
+      }),
+    ];
+    const preview = buildRegroupPreview(rows, images, {
+      kind: "move",
+      imageId: img("IMG-AAA3"),
+      fromGroupKey: "shirt-a",
+      toGroupKey: "shirt-b",
+    });
+    expect(preview.movedLabelText).toContain("55% linen");
+    expect(preview.sides).toHaveLength(2);
+    expect(preview.sides[0]?.riskyFacts).toContain("Size: M");
+    expect(preview.sides[0]?.riskyFacts).toContain("Care: Wash cold");
+    expect(preview.sides[1]?.photosAfter).toContain("1 label");
+  });
+
+  it("detects stale revision save errors", () => {
+    expect(
+      isStaleRevisionError(
+        new Error("Photo group review changed; reload before saving"),
+      ),
+    ).toBe(true);
+    expect(isStaleRevisionError(new Error("Name cannot be empty"))).toBe(false);
   });
 });
 
@@ -218,5 +492,16 @@ describe("photo review draft session", () => {
     session.select(["a", "b", "later"]);
     session.settleSelection(["a", "b"], ["b"]);
     expect([...session.getSnapshot().selected]).toEqual(["later", "b"]);
+  });
+
+  it("clears only one group's drafts on forgetGroup", () => {
+    const session = new PhotoReviewDraftSession();
+    session.edit("name-a", "a", "Edited A", "Saved A");
+    session.edit("care-a", "a", "Hand wash", "");
+    session.edit("name-b", "b", "Edited B", "Saved B");
+    expect(session.hasDraftsForGroup("a")).toBe(true);
+    session.forgetGroup("a");
+    expect(session.hasDraftsForGroup("a")).toBe(false);
+    expect(session.hasDraftsForGroup("b")).toBe(true);
   });
 });

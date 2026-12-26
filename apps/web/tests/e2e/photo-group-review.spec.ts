@@ -70,12 +70,11 @@ test("reviews, approves, and discards proposed photo groups on the photo-invento
     page.getByRole("heading", { name: "Photo review", exact: true }),
   );
 
-  // Both proposed groups appear in the item list, with one editor visible.
+  // Both proposed groups appear on the Shelf; open g1 to review and edit.
   await expect(
-    page.getByText("2 to review · 0 settled · 0 photos not in a group", {
-      exact: true,
-    }),
+    page.getByText(/2 to review .* 0 settled · 0 photos not in a group/),
   ).toBeVisible();
+  await page.locator("#photo-item-g1").click();
   const g1Card = page.locator("[data-photo-group]").filter({
     has: page.getByRole("heading", { name: `Gray crew t-shirt — M ${name}` }),
   });
@@ -128,38 +127,24 @@ test("reviews, approves, and discards proposed photo groups on the photo-invento
       name: /^(Create product and |Update product and |Attach photos and |Apply and attach )/,
     })
     .click();
-  await page.locator("#photo-item-g1").click();
   const applied = page.getByRole("heading", {
     name: `Approved · ${correctedName}`,
   });
   await expect(applied).toBeVisible({ timeout: 10_000 });
-  await applied.click();
   await expect(
     page
       .locator("#photo-group-g1")
       .getByRole("link", { name: correctedName, exact: true }),
   ).toBeVisible();
-  await expect(
-    page
-      .getByRole("navigation", { name: "Items to review" })
-      .locator("#photo-item-g1"),
-  ).toContainText("Applied");
   if (recordingVideo) await page.waitForTimeout(1_500);
 
-  // Discard G2: nothing is left pending and the run completes.
-  await page
-    .getByRole("navigation", { name: "Items to review" })
-    .getByRole("button", { name: new RegExp(g2Name) })
-    .click();
+  // Return to Shelf and open G2 to discard it: nothing is left pending and the run completes.
+  await page.getByRole("button", { name: "All items", exact: true }).click();
+  await page.locator("#photo-item-g2").click();
   const g2Card = page
     .locator("[data-photo-group]")
     .filter({ has: page.getByRole("heading", { name: g2Name }) });
   await g2Card.getByRole("button", { name: "Discard", exact: true }).click();
-  await expect(
-    page
-      .getByRole("navigation", { name: "Items to review" })
-      .locator("#photo-item-g1"),
-  ).toContainText("Applied");
   await expect(
     page.getByText("Every proposed group has been approved or discarded.", {
       exact: true,
@@ -251,6 +236,11 @@ test("reviews an occupied location and adds the photo count to its chosen stock 
     `/runs/${seed.runId}#photo-batch`,
     page.getByRole("heading", { name: "Photo review" }),
   );
+  await page.locator("#photo-item-g1").click();
+  await page
+    .locator("#photo-group-g1")
+    .getByRole("button", { name: "Another copy", exact: true })
+    .click();
   const entryPicker = page
     .locator("#photo-group-g1")
     .getByRole("combobox", { name: "existing stock entry" });
@@ -260,7 +250,7 @@ test("reviews an occupied location and adds the photo count to its chosen stock 
     .filter({ hasText: existingName })
     .first()
     .click();
-  await expect(page.getByText(/Add 1 to 2 at/)).toBeVisible();
+  await expect(page.getByText(/Add 1.*to 2 at/)).toBeVisible();
   await page
     .locator("#photo-group-g1")
     .getByRole("button", {
@@ -268,10 +258,10 @@ test("reviews an occupied location and adds the photo count to its chosen stock 
     })
     .click();
   await expect(
-    page
-      .getByRole("navigation", { name: "Items to review" })
-      .locator("#photo-item-g1"),
-  ).toContainText("Applied");
+    page.getByRole("heading", {
+      name: new RegExp(`Approved · ${existingName}`),
+    }),
+  ).toBeVisible({ timeout: 10_000 });
   const updated = await stockRows();
   expect(updated).toHaveLength(1);
   expect(updated[0]).toMatchObject({

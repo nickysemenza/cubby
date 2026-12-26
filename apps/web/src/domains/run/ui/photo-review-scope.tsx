@@ -5,34 +5,42 @@ import { formatCount } from "~/lib/number-format";
 import { Picker } from "~/ui/forms/picker";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { Input } from "~/ui/primitives/input";
 import { Row } from "~/ui/surfaces/row";
 
+import {
+  classifyProposalAttention,
+  type ImagesById,
+} from "./photo-review-model";
+
 const EMPTY: readonly PhotoGroupProposal[] = [];
+
+export type PhotoReviewScopeMode = "review" | "attention" | "all";
+
 type ReviewScope = {
   ids: string[];
-  attentionIds: string[];
-  attention: boolean;
+  mode: PhotoReviewScopeMode;
 };
 
-/** Admission and attention membership stay fixed while live values refresh. */
+/**
+ * Separates true blocked/failed exceptions from ready groups and settled items.
+ * Admission stays stable while live values refresh so new arrivals never shift
+ * cards out from under the reviewer.
+ */
 export function usePhotoReviewScope({
   proposals,
-  getName,
+  imagesById,
+  runStatus,
 }: {
   proposals: readonly PhotoGroupProposal[] | undefined;
-  getName: (proposal: PhotoGroupProposal) => string;
+  imagesById: ImagesById;
+  runStatus: string;
 }) {
   const [scope, setScope] = useState<ReviewScope | null>(null);
-  const [search, setSearch] = useState("");
   if (proposals && scope === null) {
-    const attentionIds = proposals
-      .filter((item) => item.state === "proposed")
-      .map((item) => item.groupKey);
+    const hasOpen = proposals.some((item) => item.state === "proposed");
     setScope({
       ids: proposals.map((item) => item.groupKey),
-      attentionIds,
-      attention: attentionIds.length > 0,
+      mode: hasOpen ? "review" : "all",
     });
   }
   const rows = proposals ?? EMPTY;
@@ -42,36 +50,58 @@ export function usePhotoReviewScope({
       const item = byKey.get(id);
       return item ? [item] : [];
     });
-    const text = search.trim().toLowerCase();
-    const visible = admitted.filter(
-      (item) =>
-        (!scope?.attention || scope.attentionIds.includes(item.groupKey)) &&
-        (!text ||
-          `${getName(item)} ${item.blockedReason ?? ""} ${item.state}`
-            .toLowerCase()
-            .includes(text)),
+    const mode = scope?.mode ?? "review";
+
+    const classify = (item: PhotoGroupProposal) =>
+      classifyProposalAttention(item, imagesById, runStatus);
+
+    const exceptions = admitted.filter((item) => {
+      const state = classify(item).kind;
+      return state === "blocked" || state === "failed";
+    });
+    const readyInScope = admitted.filter(
+      (item) => classify(item).kind === "ready",
     );
+    const settledInScope = admitted.filter(
+      (item) => classify(item).kind === "settled",
+    );
+
+    const visibleExceptions = exceptions;
+    const visibleReady = mode === "attention" ? [] : readyInScope;
+    const visibleSettled = mode === "all" ? settledInScope : [];
+    // Exceptions always appear first, then ready groups, then settled groups.
+    const visible = [...visibleExceptions, ...visibleReady, ...visibleSettled];
+
+    const allReady = rows.filter((item) => classify(item).kind === "ready");
+    const allSelectable = rows.filter((item) => classify(item).selectable);
+    const allAttention = rows.filter((item) => {
+      const state = classify(item).kind;
+      return state === "blocked" || state === "failed";
+    });
+    const allOpen = rows.filter((item) => item.state === "proposed");
+
     return {
       admitted,
       visible,
+      visibleExceptions,
+      visibleReady,
+      visibleSettled,
       arrivals: rows.filter((item) => !scope?.ids.includes(item.groupKey)),
-      ready: rows.filter(
-        (item) => item.state === "proposed" && !item.blockedReason,
-      ),
-      filteredReady: visible.filter(
-        (item) => item.state === "proposed" && !item.blockedReason,
-      ),
+      ready: allReady,
+      selectable: allSelectable,
+      filteredReady: visibleReady,
+      attentionCount: allAttention.length,
+      openCount: allOpen.length,
     };
-  }, [rows, scope, search, getName]);
+  }, [rows, scope, imagesById, runStatus]);
+
   return {
     ...groups,
     scope,
     setScope,
-    search,
-    setSearch,
-    attention: scope?.attention ?? false,
+    mode: scope?.mode ?? "review",
+    attention: (scope?.mode ?? "review") !== "all",
     total: rows.length,
-    attentionCount: rows.filter((item) => item.state === "proposed").length,
   };
 }
 
@@ -87,35 +117,25 @@ export function PhotoReviewScopeControls({
         label="Photo review scope"
         options={[
           {
+            value: "review",
+            label: "To review",
+            hint: formatCount(review.openCount),
+          },
+          {
             value: "attention",
             label: "Needs attention",
             hint: formatCount(review.attentionCount),
           },
           { value: "all", label: "All items", hint: formatCount(review.total) },
         ]}
-        value={review.scope?.attention ? "attention" : "all"}
-        onValueChange={(value) =>
+        value={review.mode}
+        onValueChange={(value) => {
+          if (value !== "review" && value !== "attention" && value !== "all")
+            return;
           review.setScope((current) =>
-            !current
-              ? current
-              : value === "attention"
-                ? {
-                    ...current,
-                    attention: true,
-                    attentionIds: review.admitted
-                      .filter((item) => item.state === "proposed")
-                      .map((item) => item.groupKey),
-                  }
-                : { ...current, attention: false },
-          )
-        }
-      />
-      <Input
-        aria-label="Search photo groups"
-        placeholder="Search photo groups"
-        value={review.search}
-        onChange={(event) => review.setSearch(event.target.value)}
-        className="max-w-sm"
+            current ? { ...current, mode: value } : current,
+          );
+        }}
       />
       {review.arrivals.length ? (
         <Button
@@ -128,12 +148,6 @@ export function PhotoReviewScopeControls({
                     ids: [
                       ...current.ids,
                       ...review.arrivals.map((item) => item.groupKey),
-                    ],
-                    attentionIds: [
-                      ...current.attentionIds,
-                      ...review.arrivals
-                        .filter((item) => item.state === "proposed")
-                        .map((item) => item.groupKey),
                     ],
                   }
                 : current,
@@ -157,7 +171,7 @@ export function PhotoReviewEmpty({
   if (!total || visible) return null;
   return (
     <Description>
-      No photo groups match this view. Clear search or choose All items.
+      No photo groups match this view. Choose To review or All items.
     </Description>
   );
 }

@@ -203,11 +203,13 @@ const fieldLabel = (field: PhotoFieldCrossCheck["field"]) =>
 export function FieldCrossChecks({
   checks,
   product,
+  structuredApparel,
   unavailable,
   identifiers,
 }: {
   checks: readonly PhotoFieldCrossCheck[];
   product?: Pick<PhotoProductEvidence, "name" | "fields" | "model">;
+  structuredApparel?: { size?: string | null; color?: string | null };
   unavailable: boolean;
   identifiers?: ReactNode;
 }) {
@@ -230,6 +232,10 @@ export function FieldCrossChecks({
         : unavailable
           ? "Current product unavailable"
           : "Loading current product…";
+    if (check.field === "size" && structuredApparel?.size)
+      return structuredApparel.size;
+    if (check.field === "color" && structuredApparel?.color)
+      return structuredApparel.color;
     return check.productValue;
   };
   return (
@@ -243,48 +249,54 @@ export function FieldCrossChecks({
           Current product
         </span>
         <span className="hidden sm:block" />
-        {evidenced.map((check) => (
-          <div
-            key={check.field}
-            className="grid grid-cols-1 gap-y-1 sm:contents"
-            data-cross-check={check.field}
-          >
-            <span className="text-muted-foreground">
-              {fieldLabel(check.field)}
-            </span>
-            <span className="break-words">
-              <span className="mb-0.5 block text-2xs text-muted-foreground sm:hidden">
-                Photo label
+        {evidenced.map((check) => {
+          const hasStructuredValue =
+            (check.field === "size" && Boolean(structuredApparel?.size)) ||
+            (check.field === "color" && Boolean(structuredApparel?.color));
+          return (
+            <div
+              key={check.field}
+              className="grid grid-cols-1 gap-y-1 sm:contents"
+              data-cross-check={check.field}
+            >
+              <span className="text-muted-foreground">
+                {fieldLabel(check.field)}
               </span>
-              <span>{check.labelValue ?? "Not shown on label"}</span>
-              {check.field === "identifiers" &&
-              check.labelValue &&
-              check.mark !== "agree" ? (
-                <span className="block text-muted-foreground">
-                  Printed code · type unverified
+              <span className="break-words">
+                <span className="mb-0.5 block text-2xs text-muted-foreground sm:hidden">
+                  Photo label
                 </span>
-              ) : null}
-            </span>
-            <span className="break-words">
-              <span className="mb-0.5 block text-2xs text-muted-foreground sm:hidden">
-                Current product
+                <span>{check.labelValue ?? "Not shown on label"}</span>
+                {check.field === "identifiers" &&
+                check.labelValue &&
+                check.mark !== "agree" ? (
+                  <span className="block text-muted-foreground">
+                    Printed code · type unverified
+                  </span>
+                ) : null}
               </span>
-              <span>
-                {stored(check) || (
-                  <span className="text-muted-foreground">Not recorded</span>
-                )}
-              </span>
-              {check.field === "size" || check.field === "color" ? (
-                <span className="block text-muted-foreground">
-                  From product name
+              <span className="break-words">
+                <span className="mb-0.5 block text-2xs text-muted-foreground sm:hidden">
+                  Current product
                 </span>
-              ) : null}
-            </span>
-            <div className="flex justify-end sm:justify-start">
-              <FieldMark check={check} />
+                <span>
+                  {stored(check) || (
+                    <span className="text-muted-foreground">Not recorded</span>
+                  )}
+                </span>
+                {(check.field === "size" || check.field === "color") &&
+                !hasStructuredValue ? (
+                  <span className="block text-muted-foreground">
+                    From product name
+                  </span>
+                ) : null}
+              </span>
+              <div className="flex justify-end sm:justify-start">
+                <FieldMark check={check} />
+              </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );

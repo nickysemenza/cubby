@@ -1,25 +1,26 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type {
   ImageShortcode,
+  LocationShortcode,
   ProductShortcode,
+  RunShortcode,
 } from "@cubby/schemas/identifiers";
 import {
   parseShortcodeFor,
   productCategoryShortcode,
 } from "@cubby/schemas/identifiers";
-import type { ImageProcessingJobState } from "@cubby/schemas/image-processing";
 import type {
-  PhotoGroupReview as PhotoGroupDecision,
   PhotoGroupProposal,
-  PhotoFieldCrossCheck,
   PhotoGroupProposalGroup,
+  PhotoGroupReview as PhotoGroupDecision,
+  PhotoFieldCrossCheck,
   PhotoRunImage,
   ReviewPhotoGroupsAction,
   ReviewPhotoGroupsOutput,
 } from "@cubby/schemas/photo-import-run";
 import {
-  reviewPhotoGroupsOutput,
   photoRunReviewResponse,
+  reviewPhotoGroupsOutput,
   type PhotoRunDefaults,
 } from "@cubby/schemas/photo-import-run";
 import { countLabel } from "@cubby/schemas/values/pluralize";
@@ -48,6 +49,10 @@ import { flushSync } from "react-dom";
 import { toast } from "sonner";
 
 import { operationCommandRequest } from "~/contracts/define";
+import {
+  LocationDestinationPicker,
+  refuseSourceLocations,
+} from "~/domains/location/ui/location-move-dialog";
 import { photoImportContract } from "~/domains/photo-import/photo-import.contract";
 import { ProductVariantEvidence } from "~/domains/product/ui/product-variant-evidence";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -68,7 +73,6 @@ import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { photoImport } from "~/integrations/tanstack-query/generated/domains/photoImport.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { createRequestBatcher } from "~/integrations/tanstack-query/request-batcher";
-import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { Facts } from "~/ui/domain/facts";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { CheckIcon } from "~/ui/icons/check.gen";
@@ -107,6 +111,7 @@ import {
   useAgentReviewSync,
 } from "./agent-observation";
 import { ExpenseLinkReview } from "./photo-expense-link";
+import { PhotoRegroupDialog } from "./photo-regroup-dialog";
 import {
   FieldCrossChecks,
   FieldMark,
@@ -115,30 +120,50 @@ import {
   SelectedProductEvidence,
 } from "./photo-review-evidence";
 import {
+  PHOTO_APPAREL_FIELDS,
   PhotoReviewDraftSession,
+  awaitingDescriptions,
+  buildExpectedRevisions,
+  bulkApprovalBlockReason,
+  isStaleGroup,
+  isStaleRevisionError,
   mergeGroups,
   moveImage,
+  proposalDisplayName,
   reviewOutcomeToasts,
+  setAsideImage,
   toGroupInput,
   type ImagesById,
+  type MergeStockMode,
+  type PhotoApparelFieldKey,
   type ProposalEdit,
+  type RegroupAction,
 } from "./photo-review-model";
 import {
   PhotoReviewEmpty,
   PhotoReviewScopeControls,
   usePhotoReviewScope,
 } from "./photo-review-scope";
+import {
+  PhotoReviewActionBar,
+  PhotoReviewDetailNav,
+  PhotoReviewShelf,
+  representativePhoto,
+} from "./photo-review-shelf";
 import { loadPhotoRunCandidateChunks } from "./photo-run-candidates";
 import { PhotoTable, PhotoThumb, photoTile } from "./photo-run-photos";
 
 type ReviewSubmission = ReviewPhotoGroupsAction & { onSaved?: () => void };
 
-function reviewRequest(runId: string, action: ReviewPhotoGroupsAction) {
+function reviewRequest(runId: RunShortcode, action: ReviewPhotoGroupsAction) {
   if (action.action === "save")
     return operationCommandRequest(photoImportContract, "saveGroups", {
       runId,
       groups: action.groups,
       removeGroupKeys: action.removeGroupKeys,
+      expectedRevisions: action.expectedRevisions?.length
+        ? action.expectedRevisions
+        : undefined,
     });
   if (action.action === "approve")
     return operationCommandRequest(photoImportContract, "approveGroups", {
@@ -310,7 +335,7 @@ function publishPhotoReview(
   );
 }
 
-function useReviewAction(runId: string) {
+function useReviewAction(runId: RunShortcode) {
   const queryClient = useQueryClient();
   const { mutateAsync: execute } = useWorkflowCommand({
     onResult: ({ result }) => {
@@ -397,13 +422,8 @@ const brandChoice = (proposal: PhotoGroupProposal) =>
     ? proposal.product.create
     : proposal.review?.productChanges;
 
-/** The item photo that stands for a group in lists. */
-const coverPhoto = (proposal: PhotoGroupProposal, imagesById: ImagesById) =>
-  imagesById.get(
-    proposal.images.find((image) => image.purpose === "item")?.id ??
-      proposal.images[0]?.id ??
-      "",
-  );
+const coverPhoto = representativePhoto;
+const proposalName = proposalDisplayName;
 
 function PhotoCategoryPicker({
   label,
@@ -441,26 +461,6 @@ function PhotoCategoryPicker({
   );
 }
 
-const isStaleGroup = (
-  proposal: PhotoGroupProposal,
-  imagesById: ImagesById,
-  runStatus: string,
-) =>
-  proposal.missingImageCount > 0 ||
-  [...proposal.images, ...proposal.skip].some((entry) => {
-    const photo = imagesById.get(entry.id);
-    return (
-      photo !== undefined &&
-      photo.targetState !== "pending" &&
-      !(runStatus === "needs_review" && photo.targetState === "unresolved")
-    );
-  });
-
-const proposalName = (proposal: PhotoGroupProposal): string =>
-  proposal.product.kind === "create"
-    ? proposal.product.create.name
-    : (proposal.product.existing?.name ?? "Deleted product — pick another");
-
 const emptyReviewCopy = (runStatus: string, hasAgent: boolean) => {
   if (runStatus === "needs_review")
     return {
@@ -485,6 +485,7 @@ function ImageMenu({
   purpose,
   proposals,
   save,
+  onRegroup,
   disabled,
 }: {
   imageId: ImageShortcode;
@@ -492,6 +493,7 @@ function ImageMenu({
   purpose: "item" | "label" | null;
   proposals: readonly PhotoGroupProposal[];
   save: Save;
+  onRegroup: (action: RegroupAction) => void;
   disabled: boolean;
 }) {
   const targets = proposals.filter(
@@ -525,7 +527,7 @@ function ImageMenu({
         size="icon-xs"
         aria-label={`Photo ${imageId} actions`}
       />
-      <DropdownMenuContent align="end" className="w-56">
+      <DropdownMenuContent align="end" className="w-60">
         {groupKey ? (
           <>
             <DropdownMenuItem
@@ -538,28 +540,94 @@ function ImageMenu({
                 Mark as label photo
               </DropdownMenuItem>
             ) : null}
+            <DropdownMenuItem
+              onClick={() =>
+                onRegroup({
+                  kind: "set_aside",
+                  imageId,
+                  fromGroupKey: groupKey,
+                })
+              }
+            >
+              Set aside for later
+            </DropdownMenuItem>
             <DropdownMenuSeparator />
           </>
         ) : null}
         <DropdownMenuItem
-          onClick={() => save(() => moveImage(proposals, imageId, null))}
+          onClick={() => {
+            if (groupKey) {
+              onRegroup({ kind: "split", imageId, fromGroupKey: groupKey });
+            } else {
+              void save(() => moveImage(proposals, imageId, null));
+            }
+          }}
         >
           {groupKey ? "Split into a new group" : "Start a new group"}
         </DropdownMenuItem>
         {targets.length ? (
-          <DropdownMenuGroup>
-            <DropdownMenuLabel>Move to</DropdownMenuLabel>
-            {targets.map((target) => (
-              <DropdownMenuItem
-                key={target.groupKey}
-                onClick={() =>
-                  save(() => moveImage(proposals, imageId, target.groupKey))
-                }
-              >
-                <span className="truncate">{proposalName(target)}</span>
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuGroup>
+          groupKey ? (
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>Move to</DropdownMenuLabel>
+              {targets.map((target) => (
+                <DropdownMenuItem
+                  key={target.groupKey}
+                  onClick={() =>
+                    onRegroup({
+                      kind: "move",
+                      imageId,
+                      fromGroupKey: groupKey,
+                      toGroupKey: target.groupKey,
+                    })
+                  }
+                >
+                  <span className="truncate">{proposalName(target)}</span>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuGroup>
+          ) : (
+            <>
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>Attach as label to</DropdownMenuLabel>
+                {targets.map((target) => (
+                  <DropdownMenuItem
+                    key={`label-${target.groupKey}`}
+                    onClick={() =>
+                      onRegroup({
+                        kind: "move",
+                        imageId,
+                        fromGroupKey: null,
+                        toGroupKey: target.groupKey,
+                        purpose: "label",
+                      })
+                    }
+                  >
+                    <span className="truncate">{proposalName(target)}</span>
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuGroup>
+              <DropdownMenuSeparator />
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>Attach as item photo to</DropdownMenuLabel>
+                {targets.map((target) => (
+                  <DropdownMenuItem
+                    key={`item-${target.groupKey}`}
+                    onClick={() =>
+                      onRegroup({
+                        kind: "move",
+                        imageId,
+                        fromGroupKey: null,
+                        toGroupKey: target.groupKey,
+                        purpose: "item",
+                      })
+                    }
+                  >
+                    <span className="truncate">{proposalName(target)}</span>
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuGroup>
+            </>
+          )
         ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
@@ -571,6 +639,7 @@ function GroupPhotos({
   proposals,
   imagesById,
   save,
+  onRegroup,
   editable,
   busy,
 }: {
@@ -578,6 +647,7 @@ function GroupPhotos({
   proposals: readonly PhotoGroupProposal[];
   imagesById: ImagesById;
   save: Save;
+  onRegroup: (action: RegroupAction) => void;
   editable: boolean;
   busy: boolean;
 }) {
@@ -655,6 +725,7 @@ function GroupPhotos({
                     purpose={purpose}
                     proposals={proposals}
                     save={save}
+                    onRegroup={onRegroup}
                     disabled={busy}
                   />
                 </div>
@@ -754,12 +825,21 @@ function CommitInput({
   const inputId = useId();
   const { session, state } = usePhotoDraft();
   const groupKey = useContext(PhotoDraftGroup);
+  const hasDraft = state.drafts.has(inputId);
   const draft = state.drafts.get(inputId)?.value ?? value;
+  const savedAtEditStart = useRef<string | null>(null);
+  useEffect(() => {
+    if (!hasDraft) savedAtEditStart.current = null;
+  }, [hasDraft]);
   useEffect(
     () => session.acknowledge(inputId, value),
     [session, inputId, value],
   );
   useEffect(() => () => session.forget(inputId), [session, inputId]);
+  const savedChangedUnderDraft =
+    hasDraft &&
+    savedAtEditStart.current !== null &&
+    value.trim() !== savedAtEditStart.current.trim();
   const commit = () => {
     if (
       (type === "number" && !/^[1-9]\d*$/.test(draft.trim())) ||
@@ -789,7 +869,7 @@ function CommitInput({
       >
         <Input
           id={inputId}
-          data-photo-unsaved={state.drafts.has(inputId) || undefined}
+          data-photo-unsaved={hasDraft || undefined}
           // Text with a numeric keyboard: the draft is validated as a
           // positive whole number below, so partial entry stays visible.
           inputMode={type === "number" ? "numeric" : undefined}
@@ -799,9 +879,11 @@ function CommitInput({
           }
           value={draft}
           disabled={disabled}
-          onChange={(event) =>
-            session.edit(inputId, groupKey, event.target.value, value)
-          }
+          onChange={(event) => {
+            if (savedAtEditStart.current === null)
+              savedAtEditStart.current = value;
+            session.edit(inputId, groupKey, event.target.value, value);
+          }}
           onBlur={commit}
           onKeyDown={(event) => {
             if (event.key === "Enter") event.currentTarget.blur();
@@ -828,6 +910,19 @@ function CommitInput({
           </div>
         ) : null}
       </div>
+      {savedChangedUnderDraft ? (
+        <Row gap="xs" align="center" wrap className="text-warning-ink">
+          <span>Latest saved: {value || "Empty"}</span>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={disabled}
+            onClick={() => session.forget(inputId)}
+          >
+            Use latest
+          </Button>
+        </Row>
+      ) : null}
       {type === "number" && !/^[1-9]\d*$/.test(draft) && (
         <StatusText tone="destructive">
           Enter a whole number greater than 0.
@@ -876,22 +971,28 @@ function IdentityDecision({
     },
     onError: (error) => showErrorToast(error),
   });
-  const concern = proposal.review?.unresolvedReason;
+  const rawConcern = proposal.review?.unresolvedReason;
+  const concern =
+    rawConcern &&
+    rawConcern !== "Confirm the observed identity before applying this group"
+      ? rawConcern
+      : null;
+  const sizeConflict = proposal.sizeConflict ?? null;
   useEffect(() => {
-    if (
-      !concern ||
-      concern === "Confirm the observed identity before applying this group"
-    )
-      session.forget(replyId);
-  }, [session, replyId, concern]);
-  if (
-    !concern ||
-    concern === "Confirm the observed identity before applying this group"
-  )
-    return null;
+    if (!concern && !sizeConflict) session.forget(replyId);
+  }, [session, replyId, concern, sizeConflict]);
+  if (!concern && !sizeConflict) return null;
   return (
-    <Stack gap="xs">
-      <p className="text-xs">Agent's concern: {concern}</p>
+    <Stack
+      gap="xs"
+      className="rounded-md border border-border bg-warning-surface/40 p-2.5"
+    >
+      {sizeConflict ? (
+        <p className="text-xs font-medium text-warning-ink">
+          Size conflict: {sizeConflict}
+        </p>
+      ) : null}
+      {concern ? <p className="text-xs">Agent's concern: {concern}</p> : null}
       <label htmlFor={replyId} className="flex flex-col gap-1 text-xs">
         Reply (optional)
         <Input
@@ -976,18 +1077,34 @@ function FieldChangeToggle({
   );
 }
 
+const PRODUCT_REVIEW_FIELD_KEYS = [
+  "name",
+  "brandId",
+  "model",
+  ...PHOTO_APPAREL_FIELDS,
+  "notes",
+  "tags",
+] as const;
+
+const isApparelFieldKey = (
+  key: (typeof PRODUCT_REVIEW_FIELD_KEYS)[number],
+): key is PhotoApparelFieldKey =>
+  (PHOTO_APPAREL_FIELDS as readonly string[]).includes(key);
+
+const APPAREL_FIELD_FALLBACK_LABEL: Record<PhotoApparelFieldKey, string> = {
+  color: "Color",
+  size: "Size",
+  sizeSystem: "Size system",
+  fit: "Fit",
+  materialComposition: "Material composition",
+  careInstructions: "Care instructions",
+};
+
 const productReviewFieldsFor = (queryClient: QueryClient) =>
-  (["name", "brandId", "model", "notes", "tags"] as const)
-    .map((key) => ({
-      key,
-      presentation: entityFieldPresentation(
-        queryClient,
-        "product",
-        key,
-        "edit",
-      ),
-    }))
-    .filter(({ presentation }) => presentation.editable);
+  PRODUCT_REVIEW_FIELD_KEYS.map((key) => ({
+    key,
+    presentation: entityFieldPresentation(queryClient, "product", key, "edit"),
+  })).filter(({ presentation }) => presentation.editable);
 const productCategoryPresentation = (queryClient: QueryClient) =>
   entityFieldPresentation(queryClient, "product", "categoryId", "edit");
 
@@ -1002,14 +1119,29 @@ function photoProductChangeCount(
   ).size;
 }
 
+function existingProductApparel(
+  product: ReturnType<typeof useSelectedPhotoProduct>["data"],
+): Record<PhotoApparelFieldKey, string | null> {
+  return {
+    color: product?.color ?? null,
+    size: product?.size ?? null,
+    sizeSystem: product?.sizeSystem ?? null,
+    fit: product?.fit ?? null,
+    materialComposition: product?.materialComposition ?? null,
+    careInstructions: product?.careInstructions ?? null,
+  };
+}
+
 function ExistingProductChanges({
   proposal,
   current,
+  currentApparel,
   save,
   busy,
 }: {
   proposal: PhotoGroupProposal;
   current: ReturnType<typeof useSelectedPhotoProduct>;
+  currentApparel: Record<PhotoApparelFieldKey, string | null>;
   save: SaveGroup;
   busy: boolean;
 }) {
@@ -1052,7 +1184,9 @@ function ExistingProductChanges({
                 ? (fieldValueOf(product.fields.tags)?.join(", ") ?? "")
                 : field === "brandId"
                   ? (fieldValueOf(product.fields.brandName) ?? "")
-                  : (product[field] ?? "");
+                  : isApparelFieldKey(field)
+                    ? (currentApparel[field] ?? "")
+                    : (product[field] ?? "");
             const change = changes[field];
             const after =
               field === "brandId"
@@ -1077,7 +1211,8 @@ function ExistingProductChanges({
                     else if (field === "brandId")
                       next.brandId =
                         brand?.kind === "value" ? brand.value : null;
-                    else next[field] = before;
+                    else if (field === "name") next.name = before;
+                    else next[field] = before || null;
                     return saveChanges(next);
                   }}
                 >
@@ -1190,17 +1325,18 @@ function selectPhotoProduct(
 ): PhotoGroupProposalGroup {
   const product = proposal.product;
   const input = toGroupInput(proposal, { product: next });
-  if (
-    input.inventory?.existingEntryId &&
-    (next.kind !== "existing" ||
-      product.kind !== "existing" ||
-      next.existingId !== product.existing?.id)
-  )
+  const switchedProduct =
+    next.kind !== "existing" ||
+    product.kind !== "existing" ||
+    next.existingId !== product.existing?.id;
+  if (input.inventory && switchedProduct) {
     input.inventory = {
       ...input.inventory,
       mode: "create",
       existingEntryId: undefined,
+      anotherCopy: undefined,
     };
+  }
   const review = reviewDecision(proposal);
   return {
     ...input,
@@ -1208,12 +1344,7 @@ function selectPhotoProduct(
       ...review,
       observedName:
         next.kind === "create" ? next.create.name : review.observedName,
-      productChanges:
-        next.kind === "existing" &&
-        product.kind === "existing" &&
-        next.existingId === product.existing?.id
-          ? review.productChanges
-          : undefined,
+      productChanges: !switchedProduct ? review.productChanges : undefined,
     },
   };
 }
@@ -1615,14 +1746,18 @@ function ProductPanel({
   );
   const queryClient = useQueryClient();
   useEntityMetadata("product");
-  const renderCreateField = (field: "brandId" | "model" | "notes" | "tags") => {
-    if (product.kind !== "create") return null;
+  const currentApparel = existingProductApparel(currentProduct.data);
+  const createFields = product.kind === "create" ? product.create : null;
+  const renderCreateField = (
+    field: "brandId" | "model" | "notes" | "tags" | PhotoApparelFieldKey,
+  ) => {
+    if (product.kind !== "create" || !createFields) return null;
     if (field === "brandId")
       return (
         <PhotoBrandControl
           proposal={proposal}
           label="Brand"
-          value={product.create.brandId}
+          value={createFields.brandId}
           save={saveGroup}
           busy={busy}
         />
@@ -1633,31 +1768,40 @@ function ProductPanel({
       field,
       "create",
     );
-    if (!presentation.editable) return null;
-    const value = product.create[field];
+    if (!presentation.editable && !isApparelFieldKey(field)) return null;
+    const value = createFields[field];
+    const label =
+      field === "notes"
+        ? "Product notes"
+        : field === "tags"
+          ? "Tags (comma separated)"
+          : presentation.label ||
+            (isApparelFieldKey(field)
+              ? APPAREL_FIELD_FALLBACK_LABEL[field]
+              : field);
     return (
       <CommitInput
-        label={
-          field === "notes"
-            ? "Product notes"
-            : field === "tags"
-              ? "Tags (comma separated)"
-              : presentation.label
-        }
+        label={label}
         value={Array.isArray(value) ? value.join(", ") : (value ?? "")}
         crossCheck={
-          field === "model"
+          field === "model" || field === "size" || field === "color"
             ? checks.find((check) => check.field === field)
             : undefined
         }
-        className={field === "model" ? "flex-1" : undefined}
+        className={
+          field === "model"
+            ? "flex-1"
+            : field === "materialComposition" || field === "careInstructions"
+              ? "sm:col-span-2"
+              : undefined
+        }
         disabled={busy}
         onCommit={(next, onSaved) =>
           saveProduct(
             {
               kind: "create",
               create: {
-                ...product.create,
+                ...createFields,
                 [field]: field === "tags" ? splitTags(next) : next || null,
               },
             },
@@ -1667,6 +1811,26 @@ function ProductPanel({
       />
     );
   };
+  const observedFacts = useMemo(() => {
+    const observed = proposal.review?.observedIdentity;
+    if (!observed) return [];
+    const entries: {
+      key: PhotoApparelFieldKey;
+      label: string;
+      value: string;
+    }[] = [];
+    for (const key of PHOTO_APPAREL_FIELDS) {
+      const value = observed[key];
+      if (typeof value === "string" && value.trim()) {
+        entries.push({
+          key,
+          label: APPAREL_FIELD_FALLBACK_LABEL[key],
+          value: value.trim(),
+        });
+      }
+    }
+    return entries;
+  }, [proposal.review]);
   const productIdentifiers = currentProduct.data ? (
     currentProduct.data.externalIds.length ? (
       <ProductExternalIds identifiers={currentProduct.data.externalIds} />
@@ -1775,6 +1939,17 @@ function ProductPanel({
               {renderCreateField("brandId")}
               {renderCreateField("model")}
             </Stack>
+            <fieldset className="grid min-w-0 grid-cols-1 gap-2 border-t border-border pt-2 sm:grid-cols-2">
+              <legend className="text-xs font-medium text-muted-foreground">
+                Size, color, material & care
+              </legend>
+              {renderCreateField("color")}
+              {renderCreateField("size")}
+              {renderCreateField("sizeSystem")}
+              {renderCreateField("fit")}
+              {renderCreateField("materialComposition")}
+              {renderCreateField("careInstructions")}
+            </fieldset>
           </Stack>
           <Disclosure summary="Notes and tags" className="text-xs" keepMounted>
             <Stack gap="xs">
@@ -1799,9 +1974,73 @@ function ProductPanel({
           <FieldCrossChecks
             checks={checks}
             product={currentProduct.data}
+            structuredApparel={{
+              size: currentApparel.size,
+              color: currentApparel.color,
+            }}
             unavailable={currentProduct.isError}
             identifiers={productIdentifiers}
           />
+          {observedFacts.length > 0 ? (
+            <section
+              aria-label="Observed from photos"
+              className="space-y-1 rounded-md border border-border bg-muted/40 p-2 text-xs"
+            >
+              <p className="font-medium text-foreground">
+                Observed from photos
+              </p>
+              <Description size="2xs">
+                Photo observations stay separate from the existing Product
+                unless you select a field under Product changes.
+              </Description>
+              <div className="space-y-1">
+                {observedFacts.map((fact) => {
+                  const currentChanges = proposal.review?.productChanges ?? {};
+                  const alreadyProposed =
+                    Object.hasOwn(currentChanges, fact.key) &&
+                    currentChanges[fact.key] === fact.value;
+                  const matchesCurrent =
+                    (currentApparel[fact.key] ?? "").trim().toLowerCase() ===
+                    fact.value.toLowerCase();
+                  return (
+                    <Row
+                      key={fact.key}
+                      justify="between"
+                      align="center"
+                      gap="xs"
+                      wrap
+                    >
+                      <span>
+                        <span className="text-muted-foreground">
+                          {fact.label}:{" "}
+                        </span>
+                        <span>{fact.value}</span>
+                      </span>
+                      {!matchesCurrent && !alreadyProposed ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={busy}
+                          onClick={() =>
+                            void saveGroup(() =>
+                              withReview(proposal, {
+                                productChanges: {
+                                  ...currentChanges,
+                                  [fact.key]: fact.value,
+                                },
+                              }),
+                            )
+                          }
+                        >
+                          Propose change
+                        </Button>
+                      ) : null}
+                    </Row>
+                  );
+                })}
+              </div>
+            </section>
+          ) : null}
           {currentProduct.isError ? (
             <QueryError query={currentProduct} title="the current Product" />
           ) : null}
@@ -1855,6 +2094,7 @@ function ProductPanel({
           <ExistingProductChanges
             proposal={proposal}
             current={currentProduct}
+            currentApparel={currentApparel}
             save={saveGroup}
             busy={busy}
           />
@@ -2074,21 +2314,472 @@ function usualRunLocation(
   return usual ? { id: usual.id, name: usual.name } : null;
 }
 
+type ExistingStockEntry = NonNullable<
+  NonNullable<
+    ReturnType<typeof useSelectedPhotoProduct>["data"]
+  >["inventoryEntries"]
+>[number];
+
+type StockChoiceValue =
+  | "evidence"
+  | "counted"
+  | "historical"
+  | "receive"
+  | "move"
+  | "another_copy";
+
+function ExistingStockBanner({
+  entries,
+  pickerValue,
+  anotherCopy,
+  busy,
+  moveBlockedReason,
+  receiveBlockedReason,
+  onChoose,
+}: {
+  entries: readonly ExistingStockEntry[];
+  pickerValue: StockChoiceValue;
+  anotherCopy: boolean;
+  busy: boolean;
+  moveBlockedReason: string | undefined;
+  receiveBlockedReason: string | undefined;
+  onChoose: (choice: StockChoiceValue) => void;
+}) {
+  return (
+    <div
+      aria-label="Existing stock choices"
+      className="mb-3 space-y-2 rounded-md border border-border bg-muted/40 p-2.5 text-xs"
+    >
+      <p className="font-medium text-foreground">
+        Stock already exists for this Product
+      </p>
+      {entries.length > 0 ? (
+        <p className="text-muted-foreground">
+          Currently on hand:{" "}
+          {entries
+            .map((entry) => {
+              const amount = fieldValueOf(entry.fields.amount);
+              return `${amount ? `${amount.value} ${amount.unit}` : "stocked"} at ${entry.location.name}`;
+            })
+            .join(" · ")}
+        </p>
+      ) : null}
+      <Row gap="xs" wrap>
+        <Button
+          size="sm"
+          variant={pickerValue === "counted" ? "default" : "outline"}
+          disabled={busy}
+          onClick={() => onChoose("counted")}
+        >
+          Already counted · attach photos
+        </Button>
+        <Button
+          size="sm"
+          variant={pickerValue === "move" ? "default" : "outline"}
+          disabled={busy || Boolean(moveBlockedReason)}
+          onClick={() => onChoose("move")}
+        >
+          Move whole stock
+        </Button>
+        <Button
+          size="sm"
+          variant={
+            pickerValue === "another_copy" && anotherCopy
+              ? "default"
+              : "outline"
+          }
+          disabled={busy || Boolean(receiveBlockedReason)}
+          onClick={() => onChoose("another_copy")}
+        >
+          Another copy
+        </Button>
+      </Row>
+    </div>
+  );
+}
+
+function StagedMoveControls({
+  entries,
+  moveSourceEntry,
+  inventory,
+  selectedLocation,
+  moveSourceLocationIds,
+  moveWholeQuantity,
+  busy,
+  onPickSource,
+  onStageMove,
+  onCancel,
+}: {
+  entries: readonly ExistingStockEntry[];
+  moveSourceEntry: ExistingStockEntry | null;
+  inventory: PhotoGroupProposal["inventory"];
+  selectedLocation: RunLocation | null;
+  moveSourceLocationIds: readonly LocationShortcode[];
+  moveWholeQuantity: number;
+  busy: boolean;
+  onPickSource: (entry: ExistingStockEntry) => void;
+  onStageMove: (locationId: LocationShortcode) => void;
+  onCancel: () => void;
+}) {
+  return (
+    <Stack gap="sm" className="text-xs">
+      {entries.length > 1 ? (
+        <div className="space-y-1">
+          <span className="text-muted-foreground">Stock entry to move</span>
+          <Row gap="xs" wrap>
+            {entries.map((entry) => {
+              const amount = fieldValueOf(entry.fields.amount);
+              const active = moveSourceEntry?.id === entry.id;
+              return (
+                <Button
+                  key={entry.id}
+                  size="sm"
+                  variant={active ? "default" : "outline"}
+                  disabled={busy}
+                  onClick={() => onPickSource(entry)}
+                >
+                  {amount ? amount.value : 1} at {entry.location.name}
+                </Button>
+              );
+            })}
+          </Row>
+        </div>
+      ) : null}
+      <LocationDestinationPicker
+        label="Move to location"
+        value={inventory?.mode === "move" ? selectedLocation : null}
+        setValue={(item) => {
+          if (!busy && item) onStageMove(item.id);
+        }}
+        disabledReason={refuseSourceLocations(moveSourceLocationIds)}
+      />
+      {inventory?.mode === "move" && inventory.locationId ? (
+        <p className="text-muted-foreground">
+          Staged move: moves all {inventory.quantity}
+          {moveSourceEntry
+            ? ` from ${moveSourceEntry.location.name}`
+            : ""} to{" "}
+          <EntityRefLink
+            entity="location"
+            id={inventory.locationId}
+            name={inventory.locationName ?? undefined}
+          />{" "}
+          on approval. Live stock stays unchanged until you approve.
+        </p>
+      ) : (
+        <StatusText tone="warning">
+          Choose a destination location to stage moving all {moveWholeQuantity}{" "}
+          on approval.
+        </StatusText>
+      )}
+      <Button
+        variant="ghost"
+        size="sm"
+        className="self-start"
+        disabled={busy}
+        onClick={onCancel}
+      >
+        Cancel staged move
+      </Button>
+    </Stack>
+  );
+}
+
+function ReceiveStockControls({
+  proposal,
+  existingStockEntries,
+  inventory,
+  quantity,
+  selectedLocation,
+  existingAmount,
+  existingEntryData,
+  hasExistingStock,
+  entryErrorId,
+  entryError,
+  busy,
+  save,
+  saveStock,
+  setOwner,
+}: {
+  proposal: PhotoGroupProposal;
+  existingStockEntries: readonly ExistingStockEntry[];
+  inventory: PhotoGroupProposal["inventory"];
+  quantity: number;
+  selectedLocation: RunLocation | null;
+  existingAmount: { value: number } | null;
+  existingEntryData: ReturnType<typeof useQuery>["data"];
+  hasExistingStock: boolean;
+  entryErrorId: string;
+  entryError: string | undefined;
+  busy: boolean;
+  save: SaveGroup;
+  saveStock: SaveGroup;
+  setOwner: (
+    ownerPartyId: NonNullable<
+      PhotoGroupProposalGroup["inventory"]
+    >["ownerPartyId"],
+  ) => void;
+}) {
+  const queryClient = useQueryClient();
+  const metadata = useEntityMetadata("inventory");
+  const { session } = usePhotoDraft();
+  const ownerField = metadata.fields.fields.find(
+    (field) => field.key === "ownerLedgerPartyId",
+  );
+  const copySuffix = inventory?.anotherCopy ? " (another copy)" : "";
+  const ownerLabel =
+    inventory?.ownershipMode === "explicit" && inventory.ownerPartyId === null
+      ? "Household"
+      : inventory?.ownershipMode === "inherit"
+        ? existingEntryData && ownerField
+          ? (compactFieldText(
+              queryClient,
+              "inventory",
+              existingEntryData as never,
+              ownerField,
+            ) ?? "Inherited from acquisition evidence")
+          : "Inherited from acquisition evidence"
+        : inventory?.ownerPartyId
+          ? "Selected owner"
+          : "Run member";
+
+  return (
+    <Stack gap="sm">
+      <Row gap="sm" align="end" className="min-w-0">
+        <div className="flex min-w-0 flex-1 flex-col gap-1 text-xs">
+          <span className="text-muted-foreground">Receive into</span>
+          <EntityReferencePicker
+            entity="location"
+            label="location"
+            value={selectedLocation}
+            setValue={(item) =>
+              saveStock(() => {
+                if (!item) {
+                  return withReview(
+                    proposal,
+                    { stockIntent: "receive" },
+                    { inventory: undefined },
+                  );
+                }
+                const entryHere = existingStockEntries.find(
+                  (entry) =>
+                    entry.location.id === item.id &&
+                    fieldValueOf(entry.fields.amount)?.unit === "each",
+                );
+                const anotherCopy = hasExistingStock || inventory?.anotherCopy;
+                return withReview(
+                  proposal,
+                  { stockIntent: "receive" },
+                  {
+                    inventory: entryHere
+                      ? {
+                          ownershipMode: inventory?.ownershipMode,
+                          ownerPartyId: inventory?.ownerPartyId,
+                          locationId: item.id,
+                          quantity,
+                          mode: "add",
+                          existingEntryId: entryHere.id,
+                          ...(anotherCopy ? { anotherCopy: true } : {}),
+                        }
+                      : {
+                          ownershipMode: inventory?.ownershipMode,
+                          ownerPartyId: inventory?.ownerPartyId,
+                          locationId: item.id,
+                          quantity,
+                          mode: "create",
+                          existingEntryId: undefined,
+                          ...(anotherCopy ? { anotherCopy: true } : {}),
+                        },
+                  },
+                );
+              })
+            }
+            disabled={busy}
+            placeholder="No inventory entry"
+            clearable
+          />
+        </div>
+        {inventory?.locationId ? (
+          <CommitInput
+            label="Qty"
+            type="number"
+            className="w-20"
+            value={String(quantity)}
+            disabled={busy}
+            onCommit={(next, onSaved) => {
+              const parsed = Number(next);
+              if (Number.isInteger(parsed) && parsed > 0)
+                return save(() => {
+                  const input = toGroupInput(proposal);
+                  return input.inventory
+                    ? {
+                        ...input,
+                        inventory: { ...input.inventory, quantity: parsed },
+                      }
+                    : input;
+                }, onSaved);
+            }}
+          />
+        ) : null}
+      </Row>
+      {inventory?.locationId ? (
+        <p className="mt-2 text-xs text-muted-foreground">
+          {inventory.mode === "add"
+            ? existingAmount
+              ? `Add ${quantity}${copySuffix} to ${existingAmount.value} at ${inventory.locationName}: ${existingAmount.value + quantity} after applying.`
+              : `Add ${quantity}${copySuffix} to the explicitly selected entry at ${inventory.locationName}.`
+            : `Create a count of ${quantity}${copySuffix} at ${inventory.locationName}.`}
+        </p>
+      ) : (
+        <Description size="xs" className="mt-2">
+          Choose a location to receive stock, or choose a stock decision that
+          leaves Inventory unchanged.
+        </Description>
+      )}
+      {proposal.product.kind === "existing" && proposal.product.existing ? (
+        <EntityReferencePicker
+          entity="inventory"
+          label="existing stock entry"
+          scope={{ productIdFilter: proposal.product.existing.id }}
+          value={
+            inventory?.existingEntryId
+              ? { id: inventory.existingEntryId, name: "" }
+              : null
+          }
+          disabled={busy}
+          placeholder="Or choose an existing entry to add to"
+          setValue={(item) => {
+            if (!item) return;
+            session.forget(entryErrorId);
+            void save(async () => {
+              const entry = await entityDetailFor("inventory").readFresh(
+                item.id,
+              );
+              if (!entry) throw new Error("Inventory entry no longer exists");
+              if (
+                fieldValueOf(entry.fields.amount)?.unit !== "each" ||
+                entry.placement !== "stock"
+              )
+                throw new Error("Choose stock counted in whole items");
+              const owner = entry.fields.ownerLedgerPartyId.current.assignment;
+              return withReview(
+                proposal,
+                { stockIntent: "receive" },
+                {
+                  inventory: {
+                    locationId: entry.location.id,
+                    quantity,
+                    mode: "add",
+                    existingEntryId: entry.id,
+                    ...(hasExistingStock || inventory?.anotherCopy
+                      ? { anotherCopy: true }
+                      : {}),
+                    ownershipMode:
+                      owner?.kind === "inherit" ? "inherit" : "explicit",
+                    ownerPartyId: owner?.kind === "value" ? owner.value : null,
+                  },
+                },
+              );
+            }).then((success) => {
+              if (!success)
+                session.edit(
+                  entryErrorId,
+                  proposal.groupKey,
+                  "Retry the stock-entry selection before applying",
+                  "",
+                );
+            });
+          }}
+        />
+      ) : null}
+      {entryError ? (
+        <StatusText
+          id={entryErrorId}
+          tabIndex={-1}
+          tone="destructive"
+          data-photo-unsaved="true"
+        >
+          {entryError}
+        </StatusText>
+      ) : null}
+      {inventory?.locationId && (inventory.mode === "add" || entryError) ? (
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={busy}
+          onClick={() =>
+            saveStock(() => {
+              const input = toGroupInput(proposal);
+              return {
+                ...input,
+                inventory: input.inventory
+                  ? {
+                      ...input.inventory,
+                      mode: "create",
+                      existingEntryId: undefined,
+                      ...(hasExistingStock || input.inventory.anotherCopy
+                        ? { anotherCopy: true }
+                        : {}),
+                    }
+                  : undefined,
+              };
+            })
+          }
+        >
+          Create a fresh count here
+        </Button>
+      ) : null}
+      {inventory?.locationId ? (
+        <Stack gap="xs">
+          <p className="text-xs text-muted-foreground">Owner: {ownerLabel}</p>
+          <EntityReferencePicker
+            entity="ledgerParty"
+            label="stock owner"
+            value={
+              inventory.ownerPartyId
+                ? { id: inventory.ownerPartyId, name: "" }
+                : null
+            }
+            disabled={busy}
+            placeholder="Choose an owner"
+            setValue={(item) => setOwner(item?.id ?? null)}
+            clearable
+          />
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={busy}
+            onClick={() => setOwner(null)}
+          >
+            Use household ownership
+          </Button>
+        </Stack>
+      ) : (
+        <StatusText tone="warning">
+          Choose a location before receiving stock.
+        </StatusText>
+      )}
+    </Stack>
+  );
+}
+
 function InventoryFields({
   proposal,
+  currentProduct,
   save,
   busy,
   runLocation,
   receiveBlockedReason,
+  stockAlreadyCounted,
 }: {
   proposal: PhotoGroupProposal;
+  currentProduct: ReturnType<typeof useSelectedPhotoProduct>;
   save: SaveGroup;
   busy: boolean;
   runLocation: RunLocation | null;
   receiveBlockedReason: string | undefined;
+  stockAlreadyCounted: boolean;
 }) {
-  const queryClient = useQueryClient();
-  const metadata = useEntityMetadata("inventory");
   const inventory = proposal.inventory;
   const quantity = inventory?.quantity ?? 1;
   const { session, state } = usePhotoDraft();
@@ -2100,14 +2791,36 @@ function InventoryFields({
       { enabled: Boolean(inventory?.existingEntryId) },
     ),
   );
-  const ownerField = metadata.fields.fields.find(
-    (field) => field.key === "ownerLedgerPartyId",
-  );
   const existingAmount = existingEntry.data
     ? fieldValueOf(existingEntry.data.fields.amount)
     : null;
   const destination =
     proposal.product.kind === "existing" ? proposal.product.existing?.id : null;
+  const existingStockEntries = useMemo(
+    () =>
+      (currentProduct.data?.inventoryEntries ?? []).filter(
+        (entry) => entry.placement === "stock",
+      ),
+    [currentProduct.data?.inventoryEntries],
+  );
+  const hasExistingStock =
+    proposal.product.kind === "existing" &&
+    (stockAlreadyCounted || existingStockEntries.length > 0);
+  const [stagingMove, setStagingMove] = useState(inventory?.mode === "move");
+  const [selectedMoveEntryId, setSelectedMoveEntryId] = useState<
+    NonNullable<PhotoGroupProposalGroup["inventory"]>["existingEntryId"] | null
+  >(inventory?.mode === "move" ? (inventory.existingEntryId ?? null) : null);
+
+  useEffect(() => {
+    if (inventory?.mode === "move") {
+      setStagingMove(true);
+      if (inventory.existingEntryId)
+        setSelectedMoveEntryId(inventory.existingEntryId);
+    } else {
+      setStagingMove(false);
+    }
+  }, [inventory?.mode, inventory?.existingEntryId, destination]);
+
   useEffect(
     () => session.forget(entryErrorId),
     [session, entryErrorId, destination],
@@ -2119,284 +2832,268 @@ function InventoryFields({
       return success;
     });
   const review = reviewDecision(proposal);
-  const changeIntent = (stockIntent: PhotoGroupDecision["stockIntent"]) =>
-    saveStock(() =>
+
+  const moveSourceEntry =
+    existingStockEntries.find((entry) => entry.id === selectedMoveEntryId) ??
+    existingStockEntries.find(
+      (entry) => entry.id === inventory?.existingEntryId,
+    ) ??
+    existingStockEntries[0] ??
+    null;
+  const moveSourceAmount = moveSourceEntry
+    ? fieldValueOf(moveSourceEntry.fields.amount)
+    : existingAmount;
+  const moveWholeQuantity = Math.max(
+    1,
+    Math.round(moveSourceAmount?.value ?? inventory?.quantity ?? 1),
+  );
+  const moveBlockedLocationIds: LocationShortcode[] =
+    existingStockEntries.length > 0
+      ? existingStockEntries.map((entry) => entry.location.id)
+      : existingEntry.data
+        ? [existingEntry.data.location.id]
+        : [];
+  const moveBlockedReason =
+    !existingStockEntries.length && !inventory?.existingEntryId
+      ? "No existing stock entry available to move."
+      : undefined;
+
+  const pickerValue: StockChoiceValue = stagingMove
+    ? "move"
+    : review.stockIntent === "receive" && hasExistingStock
+      ? "another_copy"
+      : review.stockIntent;
+
+  const chooseStockDecision = (choice: StockChoiceValue) => {
+    if (choice === "move") {
+      if (moveBlockedReason) return;
+      setStagingMove(true);
+      if (moveSourceEntry) setSelectedMoveEntryId(moveSourceEntry.id);
+      return;
+    }
+    setStagingMove(false);
+    if (
+      choice === "evidence" ||
+      choice === "counted" ||
+      choice === "historical"
+    ) {
+      void saveStock(() =>
+        withReview(proposal, { stockIntent: choice }, { inventory: undefined }),
+      );
+      return;
+    }
+    if (receiveBlockedReason) return;
+    const isAnotherCopy = choice === "another_copy" || hasExistingStock;
+    void saveStock(() => {
+      const current = toGroupInput(proposal).inventory;
+      const entryAtCurrentLocation =
+        current && current.mode !== "move"
+          ? existingStockEntries.find(
+              (entry) =>
+                entry.location.id === current.locationId &&
+                fieldValueOf(entry.fields.amount)?.unit === "each",
+            )
+          : undefined;
+      const entryAtRunLocation = runLocation
+        ? existingStockEntries.find(
+            (entry) =>
+              entry.location.id === runLocation.id &&
+              fieldValueOf(entry.fields.amount)?.unit === "each",
+          )
+        : undefined;
+      const baseInventory =
+        current && current.mode !== "move"
+          ? current.mode !== "add" && entryAtCurrentLocation
+            ? {
+                ...current,
+                mode: "add" as const,
+                existingEntryId: entryAtCurrentLocation.id,
+                ...(isAnotherCopy ? { anotherCopy: true } : {}),
+              }
+            : { ...current, ...(isAnotherCopy ? { anotherCopy: true } : {}) }
+          : runLocation
+            ? entryAtRunLocation
+              ? {
+                  locationId: runLocation.id,
+                  quantity: 1,
+                  mode: "add" as const,
+                  existingEntryId: entryAtRunLocation.id,
+                  ...(isAnotherCopy ? { anotherCopy: true } : {}),
+                }
+              : {
+                  locationId: runLocation.id,
+                  quantity: 1,
+                  mode: "create" as const,
+                  ...(isAnotherCopy ? { anotherCopy: true } : {}),
+                }
+            : undefined;
+      return withReview(
+        proposal,
+        { stockIntent: "receive" },
+        { inventory: baseInventory },
+      );
+    });
+  };
+
+  const stageMoveToLocation = (
+    targetLocationId: LocationShortcode,
+    sourceEntry = moveSourceEntry,
+  ) => {
+    const entryId = sourceEntry?.id ?? inventory?.existingEntryId;
+    if (!entryId) return;
+    const qty = Math.max(
+      1,
+      Math.round(
+        (sourceEntry ? fieldValueOf(sourceEntry.fields.amount)?.value : null) ??
+          moveWholeQuantity,
+      ),
+    );
+    void saveStock(() =>
       withReview(
         proposal,
-        { stockIntent },
+        { stockIntent: "receive" },
         {
-          inventory:
-            stockIntent !== "receive"
-              ? undefined
-              : (toGroupInput(proposal).inventory ??
-                (runLocation
-                  ? { locationId: runLocation.id, quantity: 1, mode: "create" }
-                  : undefined)),
+          inventory: {
+            locationId: targetLocationId,
+            quantity: qty,
+            mode: "move",
+            existingEntryId: entryId,
+          },
         },
       ),
     );
+  };
+
   const setOwner = (
     ownerPartyId: NonNullable<
       PhotoGroupProposalGroup["inventory"]
     >["ownerPartyId"],
   ) =>
-    saveStock(() =>
-      withReview(proposal, undefined, {
+    saveStock(() => {
+      const current = toGroupInput(proposal).inventory!;
+      return withReview(proposal, undefined, {
         inventory: {
-          ...toGroupInput(proposal).inventory!,
+          ...current,
           ownershipMode: "explicit",
           ownerPartyId,
-          mode: "create",
-          existingEntryId: undefined,
+          mode: current.mode === "move" ? "move" : "create",
+          existingEntryId:
+            current.mode === "move" ? current.existingEntryId : undefined,
         },
-      }),
-    );
-  const selected =
+      });
+    });
+
+  const selectedLocation =
     inventory?.locationId && inventory.locationName
       ? { id: inventory.locationId, name: inventory.locationName }
       : null;
+
+  const pickerOptions = hasExistingStock
+    ? [
+        { value: "counted", label: "Already counted · no stock change" },
+        {
+          value: "move",
+          label: "Move whole stock to another location",
+          disabledReason: moveBlockedReason,
+        },
+        {
+          value: "another_copy",
+          label: "Yes, add to inventory (another copy)",
+          disabledReason: receiveBlockedReason,
+        },
+        { value: "evidence", label: "Just a reference photo" },
+        {
+          value: "historical",
+          label: "Historical or sold · no stock change",
+        },
+      ]
+    : [
+        { value: "evidence", label: "Just a reference photo" },
+        { value: "counted", label: "Already counted · no stock change" },
+        {
+          value: "historical",
+          label: "Historical or sold · no stock change",
+        },
+        {
+          value: "receive",
+          label: "Yes, add to inventory",
+          disabledReason: receiveBlockedReason,
+        },
+      ];
+
   return (
     <div className="border-t border-border pt-3">
+      {hasExistingStock ? (
+        <ExistingStockBanner
+          entries={existingStockEntries}
+          pickerValue={pickerValue}
+          anotherCopy={Boolean(inventory?.anotherCopy)}
+          busy={busy}
+          moveBlockedReason={moveBlockedReason}
+          receiveBlockedReason={receiveBlockedReason}
+          onChoose={chooseStockDecision}
+        />
+      ) : null}
       <div className="mb-2 flex flex-col gap-1 text-xs">
         Inventory
         <Picker
           mode="choose"
           label="stock decision"
-          value={review.stockIntent}
+          value={pickerValue}
           disabled={busy}
-          options={[
-            { value: "evidence", label: "Just a reference photo" },
-            { value: "counted", label: "Already counted · no stock change" },
-            {
-              value: "historical",
-              label: "Historical or sold · no stock change",
-            },
-            {
-              value: "receive",
-              label: "Yes, add to inventory",
-              disabledReason: receiveBlockedReason,
-            },
-          ]}
+          options={pickerOptions}
           onValueChange={(intent) => {
             if (
               intent === "evidence" ||
               intent === "counted" ||
               intent === "historical" ||
-              (intent === "receive" && !receiveBlockedReason)
+              intent === "receive" ||
+              intent === "move" ||
+              intent === "another_copy"
             )
-              void changeIntent(intent);
+              chooseStockDecision(intent);
           }}
         />
       </div>
-      {review.stockIntent === "receive" && !receiveBlockedReason ? (
-        <Stack gap="sm">
-          <Row gap="sm" align="end" className="min-w-0">
-            <div className="flex min-w-0 flex-1 flex-col gap-1 text-xs">
-              <span className="text-muted-foreground">Receive into</span>
-              <EntityReferencePicker
-                entity="location"
-                label="location"
-                value={selected}
-                setValue={(item) =>
-                  saveStock(() =>
-                    withReview(
-                      proposal,
-                      { stockIntent: "receive" },
-                      {
-                        inventory: item
-                          ? {
-                              ownershipMode: inventory?.ownershipMode,
-                              ownerPartyId: inventory?.ownerPartyId,
-                              locationId: item.id,
-                              quantity,
-                              mode: "create",
-                              existingEntryId: undefined,
-                            }
-                          : undefined,
-                      },
-                    ),
-                  )
-                }
-                disabled={busy}
-                placeholder="No inventory entry"
-                clearable
-              />
-            </div>
-            {inventory?.locationId ? (
-              <CommitInput
-                label="Qty"
-                type="number"
-                className="w-20"
-                value={String(quantity)}
-                disabled={busy}
-                onCommit={(next, onSaved) => {
-                  const parsed = Number(next);
-                  if (Number.isInteger(parsed) && parsed > 0)
-                    return save(() => {
-                      const input = toGroupInput(proposal);
-                      return input.inventory
-                        ? {
-                            ...input,
-                            inventory: { ...input.inventory, quantity: parsed },
-                          }
-                        : input;
-                    }, onSaved);
-                }}
-              />
-            ) : null}
-          </Row>
-          {inventory?.locationId ? (
-            <p className="mt-2 text-xs text-muted-foreground">
-              {inventory.mode === "add"
-                ? existingAmount
-                  ? `Add ${quantity} to ${existingAmount.value} at ${inventory.locationName}: ${existingAmount.value + quantity} after applying.`
-                  : `Add ${quantity} to the explicitly selected entry at ${inventory.locationName}.`
-                : `Create a count of ${quantity} at ${inventory.locationName}.`}
-            </p>
-          ) : (
-            <Description size="xs" className="mt-2">
-              Choose a location to receive stock, or choose a stock decision
-              that leaves Inventory unchanged.
-            </Description>
-          )}
-          {proposal.product.kind === "existing" && proposal.product.existing ? (
-            <EntityReferencePicker
-              entity="inventory"
-              label="existing stock entry"
-              scope={{ productIdFilter: proposal.product.existing.id }}
-              value={
-                inventory?.existingEntryId
-                  ? { id: inventory.existingEntryId, name: "" }
-                  : null
-              }
-              disabled={busy}
-              placeholder="Or choose an existing entry to add to"
-              setValue={(item) => {
-                if (!item) return;
-                session.forget(entryErrorId);
-                void save(async () => {
-                  const entry = await entityDetailFor("inventory").readFresh(
-                    item.id,
-                  );
-                  if (!entry)
-                    throw new Error("Inventory entry no longer exists");
-                  if (
-                    fieldValueOf(entry.fields.amount)?.unit !== "each" ||
-                    entry.placement !== "stock"
-                  )
-                    throw new Error("Choose stock counted in whole items");
-                  const owner =
-                    entry.fields.ownerLedgerPartyId.current.assignment;
-                  return withReview(
-                    proposal,
-                    { stockIntent: "receive" },
-                    {
-                      inventory: {
-                        locationId: entry.location.id,
-                        quantity,
-                        mode: "add",
-                        existingEntryId: entry.id,
-                        ownershipMode:
-                          owner?.kind === "inherit" ? "inherit" : "explicit",
-                        ownerPartyId:
-                          owner?.kind === "value" ? owner.value : null,
-                      },
-                    },
-                  );
-                }).then((success) => {
-                  if (!success)
-                    session.edit(
-                      entryErrorId,
-                      proposal.groupKey,
-                      "Retry the stock-entry selection before applying",
-                      "",
-                    );
-                });
-              }}
-            />
-          ) : null}
-          {entryError ? (
-            <StatusText
-              id={entryErrorId}
-              tabIndex={-1}
-              tone="destructive"
-              data-photo-unsaved="true"
-            >
-              {entryError}
-            </StatusText>
-          ) : null}
-          {inventory?.locationId && (inventory.mode === "add" || entryError) ? (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={busy}
-              onClick={() =>
-                saveStock(() => {
-                  const input = toGroupInput(proposal);
-                  return {
-                    ...input,
-                    inventory: input.inventory
-                      ? {
-                          ...input.inventory,
-                          mode: "create",
-                          existingEntryId: undefined,
-                        }
-                      : undefined,
-                  };
-                })
-              }
-            >
-              Create a fresh count here
-            </Button>
-          ) : null}
-          {inventory?.locationId ? (
-            <Stack gap="xs">
-              <p className="text-xs text-muted-foreground">
-                Owner:{" "}
-                {inventory.ownershipMode === "explicit" &&
-                inventory.ownerPartyId === null
-                  ? "Household"
-                  : inventory.ownershipMode === "inherit"
-                    ? existingEntry.data && ownerField
-                      ? (compactFieldText(
-                          queryClient,
-                          "inventory",
-                          existingEntry.data,
-                          ownerField,
-                        ) ?? "Inherited from acquisition evidence")
-                      : "Inherited from acquisition evidence"
-                    : inventory.ownerPartyId
-                      ? "Selected owner"
-                      : "Run member"}
-              </p>
-              <EntityReferencePicker
-                entity="ledgerParty"
-                label="stock owner"
-                value={
-                  inventory.ownerPartyId
-                    ? { id: inventory.ownerPartyId, name: "" }
-                    : null
-                }
-                disabled={busy}
-                placeholder="Choose an owner"
-                setValue={(item) => setOwner(item?.id ?? null)}
-                clearable
-              />
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={busy}
-                onClick={() => setOwner(null)}
-              >
-                Use household ownership
-              </Button>
-            </Stack>
-          ) : (
-            <StatusText tone="warning">
-              Choose a location before receiving stock.
-            </StatusText>
-          )}
-        </Stack>
+      {stagingMove ? (
+        <StagedMoveControls
+          entries={existingStockEntries}
+          moveSourceEntry={moveSourceEntry}
+          inventory={inventory}
+          selectedLocation={selectedLocation}
+          moveSourceLocationIds={moveBlockedLocationIds}
+          moveWholeQuantity={moveWholeQuantity}
+          busy={busy}
+          onPickSource={(entry) => {
+            setSelectedMoveEntryId(entry.id);
+            if (
+              inventory?.mode === "move" &&
+              inventory.locationId &&
+              inventory.locationId !== entry.location.id
+            ) {
+              stageMoveToLocation(inventory.locationId, entry);
+            }
+          }}
+          onStageMove={(locationId) => stageMoveToLocation(locationId)}
+          onCancel={() => chooseStockDecision("counted")}
+        />
+      ) : review.stockIntent === "receive" && !receiveBlockedReason ? (
+        <ReceiveStockControls
+          proposal={proposal}
+          existingStockEntries={existingStockEntries}
+          inventory={inventory}
+          quantity={quantity}
+          selectedLocation={selectedLocation}
+          existingAmount={existingAmount}
+          existingEntryData={existingEntry.data}
+          hasExistingStock={hasExistingStock}
+          entryErrorId={entryErrorId}
+          entryError={entryError}
+          busy={busy}
+          save={save}
+          saveStock={saveStock}
+          setOwner={setOwner}
+        />
       ) : (
         <Description size="xs">
           Attach photos with no Inventory write. Historical photos do not record
@@ -2415,6 +3112,7 @@ function ProposalCard({
   imagesById,
   busy,
   save,
+  onRegroup,
   action,
   approve,
 }: {
@@ -2425,6 +3123,7 @@ function ProposalCard({
   imagesById: ImagesById;
   busy: boolean;
   save: Save;
+  onRegroup: (action: RegroupAction) => void;
   action: ReturnType<typeof useReviewAction>;
   approve: (groupKey: string) => Promise<void>;
 }) {
@@ -2453,6 +3152,8 @@ function ProposalCard({
   const saveProduct: SaveProduct = (next, onSaved) =>
     saveGroup(() => selectPhotoProduct(proposal, next), onSaved);
   const changeCount = photoProductChangeCount(proposal.review?.productChanges);
+  const inventoryView = proposal.inventory;
+  const isStagedMove = inventoryView?.mode === "move";
   return (
     <Section
       data-photo-group={proposal.groupKey}
@@ -2497,13 +3198,11 @@ function ProposalCard({
                     <DropdownMenuItem
                       key={target.groupKey}
                       onClick={() =>
-                        save(() =>
-                          mergeGroups(
-                            proposals,
-                            proposal.groupKey,
-                            target.groupKey,
-                          ),
-                        )
+                        onRegroup({
+                          kind: "merge",
+                          fromGroupKey: proposal.groupKey,
+                          intoGroupKey: target.groupKey,
+                        })
                       }
                     >
                       <span className="truncate">{proposalName(target)}</span>
@@ -2574,6 +3273,7 @@ function ProposalCard({
               proposals={proposals}
               imagesById={imagesById}
               save={save}
+              onRegroup={onRegroup}
               editable
               busy={busy}
             />
@@ -2623,40 +3323,16 @@ function ProposalCard({
             >
               <InventoryFields
                 proposal={proposal}
+                currentProduct={currentProduct}
                 save={saveGroup}
                 busy={busy}
                 runLocation={usualRunLocation(proposals)}
                 receiveBlockedReason={receiveBlockedReason}
+                stockAlreadyCounted={stockAlreadyCounted}
               />
             </section>
           </div>
         </div>
-        {proposal.review?.stockIntent === "receive" &&
-        (stockAlreadyCounted ||
-          currentProduct.data?.inventoryEntries?.length) ? (
-          <div className="mt-3 space-y-2 text-xs">
-            <p>
-              Stock is already recorded for this Product. If these photos show
-              that same item, attach them without adding another unit.
-            </p>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={busy}
-              onClick={() =>
-                void saveGroup(() =>
-                  withReview(
-                    proposal,
-                    { stockIntent: "counted" },
-                    { inventory: undefined },
-                  ),
-                )
-              }
-            >
-              Already counted · attach photos
-            </Button>
-          </div>
-        ) : null}
         {proposal.missingImageCount ? (
           <StatusText as="p" tone="warning" className="mt-3 text-xs">
             {proposal.missingImageCount === 1
@@ -2705,8 +3381,10 @@ function ProposalCard({
             {proposal.product.kind === "create"
               ? `Creates ${proposalName(proposal)} and attaches ${countLabel(proposal.images.length, "photo")}`
               : `Attaches ${countLabel(proposal.images.length, "photo")} to ${proposalName(proposal)}`}
-            {proposal.inventory?.locationId
-              ? ` and adds ${countLabel(proposal.inventory.quantity, "unit")} at ${proposal.inventory.locationName}`
+            {inventoryView?.locationId
+              ? isStagedMove
+                ? ` and moves ${countLabel(inventoryView.quantity, "unit")} to ${inventoryView.locationName}`
+                : ` and adds ${countLabel(inventoryView.quantity, "unit")}${inventoryView.anotherCopy ? " (another copy)" : ""} at ${inventoryView.locationName}`
               : ""}
             .
             {proposal.product.kind === "existing" ? (
@@ -2727,17 +3405,19 @@ function ProposalCard({
               (action.isPending && action.variables?.action !== "save") ||
               stale ||
               descriptionsPending.length > 0 ||
-              Boolean(proposal.blockedReason)
+              Boolean(proposal.blockedReason || proposal.sizeConflict)
             }
             onClick={() => void approve(proposal.groupKey)}
           >
             <CheckIcon />
             {proposal.product.kind === "create"
-              ? proposal.inventory
-                ? `Create product and add ${proposal.inventory.quantity}`
+              ? inventoryView
+                ? `Create product and add ${inventoryView.quantity}`
                 : "Create product and attach photos"
-              : proposal.inventory
-                ? `${changeCount ? "Update product" : "Attach photos"} and add ${proposal.inventory.quantity}`
+              : inventoryView
+                ? isStagedMove
+                  ? `${changeCount ? "Update product" : "Attach photos"} and move ${inventoryView.quantity}`
+                  : `${changeCount ? "Update product" : "Attach photos"} and add ${inventoryView.quantity}`
                 : `Apply and attach ${countLabel(proposal.images.length, "photo")}`}
             <Kbd aria-hidden="true" className="text-xs opacity-70">
               Ctrl/⌘ Enter
@@ -2749,22 +3429,6 @@ function ProposalCard({
   );
 }
 
-const DESCRIPTION_BLOCKING = new Set<ImageProcessingJobState>([
-  "pending",
-  "waiting_for_device",
-  "leased",
-  "failed",
-]);
-
-function awaitingDescriptions(
-  proposal: PhotoGroupProposal,
-  imagesById: ImagesById,
-) {
-  return proposal.images.filter((entry) => {
-    const state = imagesById.get(entry.id)?.describe;
-    return state != null && DESCRIPTION_BLOCKING.has(state);
-  });
-}
 const STOCK_OUTCOME = {
   evidence: "Reference photo only · no stock change",
   counted: "Already counted · no stock change",
@@ -2907,10 +3571,12 @@ function DeferredPhotoGroup({
 
 function PhotoRunDestination({
   defaults,
+  ownerName,
   disabled,
   onChange,
 }: {
   defaults?: PhotoRunDefaults | null;
+  ownerName?: string | null;
   disabled: boolean;
   onChange: (defaults: PhotoRunDefaults) => void;
 }) {
@@ -2924,13 +3590,20 @@ function PhotoRunDestination({
   return (
     <div className="flex flex-wrap items-center gap-3 border-b border-border pb-3">
       <div className="min-w-0 flex-1 basis-48">
-        <p className="text-sm font-medium">
-          {defaults.stockIntent === "receive"
-            ? "Owned items"
-            : defaults.stockIntent === "historical"
-              ? "Historical photos"
-              : "Reference photos"}
-        </p>
+        <Row gap="xs" align="center" wrap>
+          <p className="text-sm font-medium">
+            {defaults.stockIntent === "receive"
+              ? "Owned items"
+              : defaults.stockIntent === "historical"
+                ? "Historical photos"
+                : "Reference photos"}
+          </p>
+          {ownerName ? (
+            <Badge variant="secondary" size="sm">
+              Owner: {ownerName}
+            </Badge>
+          ) : null}
+        </Row>
         <p className="text-xs text-muted-foreground">
           {defaults.stockIntent === "receive"
             ? "Choose a storage location once. Item-specific choices stay unchanged."
@@ -2967,150 +3640,6 @@ function PhotoRunDestination({
   );
 }
 
-function photoItemStatus(
-  item: PhotoGroupProposal,
-  imagesById: ImagesById,
-  runStatus: string,
-) {
-  if (item.state !== "proposed")
-    return item.state === "committed" ? "Applied" : "Discarded";
-  if (item.blockedReason) return item.blockedReason;
-  if (isStaleGroup(item, imagesById, runStatus))
-    return "Photos changed · review this group";
-  if (awaitingDescriptions(item, imagesById).length)
-    return "Waiting for photo descriptions";
-  return `${item.product.kind === "create" ? "New Product" : "Existing Product"} · Ready to approve`;
-}
-
-function PhotoItemList({
-  items,
-  activeGroupKey,
-  setActiveGroupKey,
-  imagesById,
-  selected,
-  onSelectionChange,
-  busy,
-  runStatus,
-}: {
-  items: readonly PhotoGroupProposal[];
-  activeGroupKey?: string;
-  setActiveGroupKey: (key: string) => void;
-  imagesById: ImagesById;
-  selected: ReadonlySet<string>;
-  onSelectionChange: (keys: Iterable<string>) => void;
-  busy: boolean;
-  runStatus: string;
-}) {
-  const isMobile = useIsMobile();
-  return (
-    <nav
-      aria-label="Items to review"
-      className="max-h-[60vh] overflow-auto border-y border-border lg:sticky lg:top-4"
-    >
-      {items.map((item) => (
-        <div
-          key={item.groupKey}
-          className="flex items-start gap-2 border-b border-border last:border-b-0"
-        >
-          {item.state === "proposed" ? (
-            <label
-              htmlFor={`photo-select-${item.groupKey}`}
-              className="flex w-7 shrink-0 items-center justify-center self-stretch max-md:min-h-11 max-md:w-11"
-            >
-              <Checkbox
-                id={`photo-select-${item.groupKey}`}
-                aria-label={`Select ${proposalName(item)} for batch approval`}
-                checked={selected.has(item.groupKey)}
-                disabled={busy || Boolean(item.blockedReason)}
-                onCheckedChange={(checked) =>
-                  onSelectionChange(
-                    checked
-                      ? [...selected, item.groupKey]
-                      : [...selected].filter((key) => key !== item.groupKey),
-                  )
-                }
-              />
-            </label>
-          ) : null}
-          <div className="min-w-0 flex-1">
-            <button
-              type="button"
-              id={`photo-item-${item.groupKey}`}
-              aria-current={
-                activeGroupKey === item.groupKey ? "true" : undefined
-              }
-              aria-controls={`photo-group-${item.groupKey}`}
-              className="flex min-h-11 w-full min-w-0 flex-1 gap-2 p-2 text-left hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring aria-current:bg-muted"
-              onKeyDown={(event) => {
-                if (!(event.target instanceof HTMLButtonElement)) return;
-                const index = items.findIndex(
-                  (item) => item.groupKey === activeGroupKey,
-                );
-                const delta =
-                  event.key === "ArrowDown" || event.key === "j"
-                    ? 1
-                    : event.key === "ArrowUp" || event.key === "k"
-                      ? -1
-                      : 0;
-                if (!delta) return;
-                event.preventDefault();
-                const next =
-                  items[Math.max(0, Math.min(items.length - 1, index + delta))];
-                if (next) {
-                  setActiveGroupKey(next.groupKey);
-                  document
-                    .getElementById(`photo-item-${next.groupKey}`)
-                    ?.focus();
-                }
-              }}
-              onClick={() => {
-                setActiveGroupKey(item.groupKey);
-                if (isMobile)
-                  revealAfterCommit(`photo-group-${item.groupKey}`, "start");
-              }}
-            >
-              <PhotoThumb image={coverPhoto(item, imagesById)} size={40} />
-              <span className="min-w-0 space-y-1">
-                <span className="block text-sm font-medium break-words">
-                  {proposalName(item)}
-                </span>
-                <span className="block text-xs text-muted-foreground">
-                  {photoItemStatus(item, imagesById, runStatus)}
-                </span>
-                {item.inventory ? (
-                  <span className="block text-xs text-muted-foreground">
-                    {item.inventory.quantity} ·{" "}
-                    {item.inventory.locationName ?? "Choose location"}
-                  </span>
-                ) : null}
-              </span>
-            </button>
-            {(() => {
-              const choice = brandChoice(item);
-              return choice?.brandId ? (
-                <div className="px-2 pb-2 text-xs">
-                  <EntityRefLink entity="vendor" id={choice.brandId} />
-                </div>
-              ) : choice?.brandCreate ? (
-                <p className="px-2 pb-2 text-xs text-muted-foreground">
-                  New brand: {choice.brandCreate.name}
-                </p>
-              ) : null;
-            })()}
-          </div>
-        </div>
-      ))}
-    </nav>
-  );
-}
-
-function activePhotoKey(
-  items: readonly PhotoGroupProposal[],
-  key: string | null,
-) {
-  return (items.find((item) => item.groupKey === key) ?? items[0])?.groupKey;
-}
-
 function photoDecisionStatus(
   action: ReturnType<typeof useReviewAction>,
 ): string {
@@ -3130,18 +3659,35 @@ export function PhotoGroupReview({
   runId,
   query,
   hasAgent,
+  ownerName,
+  groupingActive = false,
 }: {
-  runId: string;
+  runId: RunShortcode;
   hasAgent: boolean;
+  ownerName?: string | null;
+  groupingActive?: boolean;
   query: ReturnType<typeof usePhotoRunReview>;
 }) {
   const [session] = useState(() => new PhotoReviewDraftSession());
   const proposals = query.data?.review.proposals;
-  const reviewView = usePhotoReviewScope({ proposals, getName: proposalName });
+  const images = query.data?.images ?? NO_IMAGES;
+  const imagesById: ImagesById = useMemo(
+    () => new Map(images.map((image) => [image.id, image])),
+    [images],
+  );
+  const runStatus = query.data?.review.runStatus ?? "running";
+  const reviewView = usePhotoReviewScope({
+    proposals,
+    imagesById,
+    runStatus,
+  });
   const {
     admitted,
     visible: visibleProposals,
-    ready,
+    visibleExceptions,
+    visibleReady,
+    visibleSettled,
+    selectable,
     filteredReady,
   } = reviewView;
   const draft = useSyncExternalStore(
@@ -3150,8 +3696,35 @@ export function PhotoGroupReview({
     session.getSnapshot,
   );
   const queryClient = useQueryClient();
-  const [activeGroupKey, setActiveGroupKey] = useState<string | null>(null);
-  const activeKey = activePhotoKey(visibleProposals, activeGroupKey);
+  const [openGroupKey, setOpenGroupKey] = useState<string | null>(null);
+  const lastOpenedRef = useRef<string | null>(null);
+  const [pendingRegroup, setPendingRegroup] = useState<RegroupAction | null>(
+    null,
+  );
+  const [staleConflict, setStaleConflict] = useState<{
+    message: string;
+    groupKeys: string[];
+  } | null>(null);
+
+  const activeKey =
+    openGroupKey &&
+    admitted.some((proposal) => proposal.groupKey === openGroupKey)
+      ? openGroupKey
+      : null;
+
+  const openGroup = (groupKey: string) => {
+    lastOpenedRef.current = groupKey;
+    setOpenGroupKey(groupKey);
+    revealAfterCommit("photo-review-detail-top", "nearest");
+  };
+
+  const backToShelf = () => {
+    const returnKey = openGroupKey ?? lastOpenedRef.current;
+    setOpenGroupKey(null);
+    if (returnKey)
+      revealAfterCommit(`photo-item-${returnKey}`, "nearest", true);
+  };
+
   // Duplicate candidates are computed on demand for the group the member has
   // open; nothing refreshes them in the background (#3438).
   const candidateProposals = useMemo(
@@ -3176,19 +3749,81 @@ export function PhotoGroupReview({
       );
     },
   });
-  const nextAttention = useRef<string | null>(null);
+
   const save: Save = async (build, onSaved) => {
+    let touchedKeys: string[] = [];
     try {
       await session.save(async () => {
+        const latestProposals =
+          queryClient.getQueryData<
+            Awaited<ReturnType<typeof photoImport.review.call>>
+          >(photoImport.review.queryKey({ runId }))?.review.proposals ??
+          proposals ??
+          NO_PROPOSALS;
         const edit = await build();
-        await action.mutateAsync({ action: "save", ...edit, onSaved });
+        touchedKeys = [
+          ...new Set([
+            ...edit.groups.map((group) => group.groupKey),
+            ...edit.removeGroupKeys,
+          ]),
+        ];
+        const expectedRevisions = buildExpectedRevisions(latestProposals, edit);
+        await action.mutateAsync({
+          action: "save",
+          ...edit,
+          expectedRevisions,
+          onSaved,
+        });
+        setStaleConflict(null);
       });
       return true;
     } catch (error) {
+      if (isStaleRevisionError(error)) {
+        setStaleConflict({
+          message:
+            error instanceof Error
+              ? error.message
+              : "This photo group changed elsewhere; reload before saving again.",
+          groupKeys: touchedKeys,
+        });
+      }
       showErrorToast(error);
       return false;
     }
   };
+
+  const confirmRegroup = async (mergeStockMode?: MergeStockMode) => {
+    const current = pendingRegroup;
+    if (!current || !proposals) return;
+    const ok = await save(() => {
+      if (current.kind === "merge") {
+        return mergeGroups(
+          proposals,
+          current.fromGroupKey,
+          current.intoGroupKey,
+          {
+            stockMode: mergeStockMode ?? "extra_views",
+          },
+        );
+      }
+      if (current.kind === "set_aside") {
+        return setAsideImage(proposals, current.imageId);
+      }
+      if (current.kind === "split") {
+        return moveImage(proposals, current.imageId, null);
+      }
+      return moveImage(proposals, current.imageId, current.toGroupKey, {
+        purpose: current.purpose,
+      });
+    });
+    if (ok) {
+      setPendingRegroup(null);
+      if (current.kind === "merge" && openGroupKey === current.fromGroupKey) {
+        openGroup(current.intoGroupKey);
+      }
+    }
+  };
+
   const approve = (groupKeys: string[]) =>
     session.approve(groupKeys, async () => {
       try {
@@ -3244,7 +3879,7 @@ export function PhotoGroupReview({
     return <QueryError query={query} title="proposed groups" />;
   if (!query.data) return null;
 
-  const { review, images } = query.data;
+  const { review } = query.data;
   const emptyCopy =
     query.data.lifecycle.phase === "needs_attention"
       ? {
@@ -3268,9 +3903,7 @@ export function PhotoGroupReview({
                 "Grouping waits for uploads and required descriptions. Proposed items will appear here for your approval.",
             }
           : emptyReviewCopy(review.runStatus, hasAgent);
-  const imagesById: ImagesById = new Map(
-    images.map((image) => [image.id, image]),
-  );
+
   const proposed = review.proposals.filter(
     (proposal) => proposal.state === "proposed",
   );
@@ -3288,10 +3921,15 @@ export function PhotoGroupReview({
       productsById.set(proposal.committedProduct.id, proposal);
   }
   const resultProducts = [...productsById.values()];
-  const selectedBatch = ready.filter((proposal) =>
+  const selectedBatch = selectable.filter((proposal) =>
     draft.selected.has(proposal.groupKey),
   );
   const applyingBatch = draft.selected.size ? selectedBatch : filteredReady;
+  const bulkBlockReason = bulkApprovalBlockReason({
+    lifecyclePhase: query.data.lifecycle.phase,
+    unassignedCount: review.unassignedImageIds.length,
+    groupingActive,
+  });
   const groupByImage = new Map<string, string>();
   for (const proposal of review.proposals)
     for (const entry of [...proposal.images, ...proposal.skip]) {
@@ -3304,6 +3942,9 @@ export function PhotoGroupReview({
     draft.approving !== null;
   // Result links wait through approval's passive detail-cache eviction.
   const approving = draft.approving !== null;
+  const staleHasUnsavedDrafts = Boolean(
+    staleConflict?.groupKeys.some((key) => session.hasDraftsForGroup(key)),
+  );
 
   return (
     <PhotoDraftContext value={session}>
@@ -3377,12 +4018,13 @@ export function PhotoGroupReview({
             <Section
               headingAs="h2"
               title="Photo review"
-              caption={`${proposed.length} to review · ${settled.length} settled · ${review.unassignedImageIds.length} photos not in a group`}
+              caption={`${countLabel(images.length, "photo")} · ${proposed.length} to review · ${reviewView.attentionCount} need attention · ${reviewView.ready.length} ready · ${settled.length} settled · ${review.unassignedImageIds.length} photos not in a group`}
             >
               <PhotoReviewScopeControls review={reviewView} />
               {proposed.length > 0 ? (
                 <PhotoRunDestination
                   defaults={query.data.defaults}
+                  ownerName={ownerName}
                   disabled={busy}
                   onChange={(defaults) =>
                     defaultsCommand.mutate(
@@ -3398,98 +4040,49 @@ export function PhotoGroupReview({
               <output className="text-xs text-muted-foreground">
                 {photoDecisionStatus(action)}
               </output>
-              {visibleProposals.some(
-                (group) => group.state === "proposed" && group.blockedReason,
-              ) ? (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    const attention = visibleProposals.filter(
-                      (group) =>
-                        group.state === "proposed" && group.blockedReason,
-                    );
-                    const previous = attention.findIndex(
-                      (group) => group.groupKey === nextAttention.current,
-                    );
-                    const unresolved =
-                      attention[(previous + 1) % attention.length];
-                    nextAttention.current = unresolved?.groupKey ?? null;
-                    if (unresolved) {
-                      setActiveGroupKey(unresolved.groupKey);
-                      revealAfterCommit(
-                        `photo-group-${unresolved.groupKey}`,
-                        "start",
-                        true,
-                      );
-                    }
-                  }}
+              {staleConflict ? (
+                <Panel
+                  tone="warning"
+                  role="alert"
+                  className="space-y-2 text-xs"
                 >
-                  Next item needing a decision
-                </Button>
-              ) : null}
-              {proposed.length > 0 ? (
-                <Row
-                  align="center"
-                  justify="between"
-                  gap="sm"
-                  className="flex-wrap"
-                >
-                  <span className="text-xs text-muted-foreground">
-                    {applyingBatch.length
-                      ? `${draft.selected.size ? "Selected items" : "Ready items in this view"} — On apply: ${countLabel(applyingBatch.filter((group) => group.product.kind === "create").length, "new Product")} · ${countLabel(applyingBatch.filter((group) => group.product.kind === "existing").length, "existing Product")} matched · ${countLabel(
-                          applyingBatch.reduce(
-                            (sum, group) =>
-                              sum + (group.inventory?.quantity ?? 0),
-                            0,
-                          ),
-                          "stock unit",
-                        )} to add · ${countLabel(applyingBatch.filter((group) => !group.inventory).length, "group")} with no stock change.`
-                      : "No ready items in this scope. Unresolved items stay in review."}
-                  </span>
-                  <Row gap="sm" wrap>
+                  <p className="font-medium text-foreground">
+                    Saved review changed elsewhere
+                  </p>
+                  <p className="text-muted-foreground">
+                    {staleConflict.message} Your unsaved edits are still in the
+                    form so you can compare them after reloading.
+                  </p>
+                  <Row gap="xs" wrap>
                     <Button
+                      size="sm"
                       variant="outline"
-                      disabled={busy || filteredReady.length === 0}
-                      onClick={() =>
-                        session.select(
-                          filteredReady.map((proposal) => proposal.groupKey),
-                        )
-                      }
+                      disabled={query.isFetching}
+                      onClick={() => {
+                        void query.refetch().then(() => setStaleConflict(null));
+                      }}
                     >
-                      Select all ready items
+                      {query.isFetching ? "Reloading…" : "Reload latest"}
                     </Button>
-                    {draft.selected.size > 0 ? (
+                    {staleHasUnsavedDrafts ? (
                       <Button
+                        size="sm"
                         variant="ghost"
-                        disabled={busy}
-                        onClick={() => session.select([])}
+                        disabled={query.isFetching}
+                        onClick={() => {
+                          for (const key of staleConflict.groupKeys) {
+                            session.forgetGroup(key);
+                          }
+                          void query
+                            .refetch()
+                            .then(() => setStaleConflict(null));
+                        }}
                       >
-                        Clear selection
+                        Discard unsaved edits
                       </Button>
                     ) : null}
-                    <Button
-                      onMouseDown={(event) => event.preventDefault()}
-                      disabled={
-                        applyingBatch.length === 0 ||
-                        defaultsCommand.isPending ||
-                        (action.isPending &&
-                          action.variables?.action !== "save") ||
-                        approving
-                      }
-                      onClick={() =>
-                        void approve(
-                          applyingBatch.map((proposal) => proposal.groupKey),
-                        )
-                      }
-                    >
-                      <CheckIcon />
-                      {approving
-                        ? `Approving ${countLabel(draft.approving?.length ?? 0, "item")}…`
-                        : `Approve ${countLabel(applyingBatch.length, draft.selected.size ? "selected item" : "ready item")}`}
-                    </Button>
                   </Row>
-                </Row>
+                </Panel>
               ) : null}
               {proposed.length === 0 ? (
                 settled.length ? (
@@ -3500,11 +4093,9 @@ export function PhotoGroupReview({
                   <Stack gap="sm" className="items-start">
                     <StatusText tone="muted">{emptyCopy.title}</StatusText>
                     {images.length ? (
-                      <>
-                        <p className="text-xs text-muted-foreground">
-                          {emptyCopy.detail}
-                        </p>
-                      </>
+                      <p className="text-xs text-muted-foreground">
+                        {emptyCopy.detail}
+                      </p>
                     ) : null}
                   </Stack>
                 )
@@ -3515,19 +4106,47 @@ export function PhotoGroupReview({
               visible={visibleProposals.length}
             />
             {admitted.length > 0 ? (
-              <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(14rem,20rem)_minmax(0,1fr)]">
-                <PhotoItemList
-                  items={visibleProposals}
-                  runStatus={review.runStatus}
-                  activeGroupKey={activeKey}
-                  setActiveGroupKey={setActiveGroupKey}
-                  imagesById={imagesById}
-                  selected={draft.selected}
-                  onSelectionChange={(keys) => session.select(keys)}
-                  busy={busy}
-                />
-                <div className="min-w-0">
-                  {/* Hidden editors stay mounted so filtering preserves unsaved drafts. */}
+              <div className="min-w-0 space-y-4">
+                <div hidden={activeKey !== null}>
+                  <PhotoReviewShelf
+                    exceptions={visibleExceptions}
+                    ready={visibleReady}
+                    settled={visibleSettled}
+                    imagesById={imagesById}
+                    runStatus={review.runStatus}
+                    selected={draft.selected}
+                    activeGroupKey={lastOpenedRef.current}
+                    busy={busy}
+                    onOpen={openGroup}
+                    onToggleSelect={(groupKey, checked) =>
+                      session.select(
+                        checked
+                          ? [...draft.selected, groupKey]
+                          : [...draft.selected].filter((k) => k !== groupKey),
+                      )
+                    }
+                  />
+                </div>
+                {activeKey !== null ? (
+                  <div id="photo-review-detail-top" className="scroll-mt-20">
+                    <PhotoReviewDetailNav
+                      items={
+                        visibleProposals.some(
+                          (item) => item.groupKey === activeKey,
+                        )
+                          ? visibleProposals
+                          : admitted
+                      }
+                      activeGroupKey={activeKey}
+                      imagesById={imagesById}
+                      runStatus={review.runStatus}
+                      onBack={backToShelf}
+                      onSelect={openGroup}
+                    />
+                  </div>
+                ) : null}
+                <div className="min-w-0" hidden={activeKey === null}>
+                  {/* Hidden editors stay mounted so Shelf ↔ Detail switching preserves unsaved drafts. */}
                   {admitted.map((selected) => (
                     <div
                       key={selected.groupKey}
@@ -3552,6 +4171,7 @@ export function PhotoGroupReview({
                               imagesById={imagesById}
                               busy={busy}
                               save={save}
+                              onRegroup={setPendingRegroup}
                               action={action}
                               approve={(groupKey) => approve([groupKey])}
                             />
@@ -3561,7 +4181,7 @@ export function PhotoGroupReview({
                         <Section
                           headingAs="h3"
                           className="min-w-0 border-t border-border pt-3"
-                          disclosure={{}}
+                          disclosure={{ defaultOpen: true }}
                           title={
                             <span>
                               {selected.state === "committed"
@@ -3584,30 +4204,81 @@ export function PhotoGroupReview({
               </div>
             ) : null}
 
+            {proposed.length > 0 && activeKey === null ? (
+              <PhotoReviewActionBar
+                readyCount={reviewView.ready.length}
+                heldCount={reviewView.attentionCount}
+                selectedCount={selectedBatch.length}
+                applyingBatch={applyingBatch}
+                selectableReadyCount={filteredReady.length}
+                approvingCount={draft.approving ? draft.approving.length : null}
+                busy={busy}
+                defaultsPending={defaultsCommand.isPending}
+                actionPendingNonSave={
+                  action.isPending && action.variables?.action !== "save"
+                }
+                bulkBlockReason={bulkBlockReason}
+                onSelectAllReady={() =>
+                  session.select(
+                    filteredReady.map((proposal) => proposal.groupKey),
+                  )
+                }
+                onClearSelection={() => session.select([])}
+                onApproveBatch={() =>
+                  void approve(
+                    applyingBatch.map((proposal) => proposal.groupKey),
+                  )
+                }
+              />
+            ) : null}
+
             {review.unassignedImageIds.length ? (
               <Section
                 headingAs="h2"
                 aria-label="Not in a group"
                 title="Not in a group"
                 count={review.unassignedImageIds.length}
+                caption="Loose labels and ungrouped photos wait here until you attach them to a group or start a new group."
               >
                 <PhotoGrid
                   imageUrl={(image) => image.url}
                   images={review.unassignedImageIds.flatMap((id) =>
                     photoTile(imagesById.get(id)),
                   )}
-                  renderOverlay={(tile) => (
-                    <div className="absolute top-1 right-1">
-                      <ImageMenu
-                        imageId={tile.id}
-                        groupKey={null}
-                        purpose={null}
-                        proposals={review.proposals}
-                        save={save}
-                        disabled={busy}
-                      />
-                    </div>
-                  )}
+                  renderOverlay={(tile) => {
+                    const photo = imagesById.get(tile.id);
+                    const snippet = photo?.recognizedText
+                      ?.split(/\n+/)
+                      .map((line) => line.trim())
+                      .filter(Boolean)
+                      .slice(0, 2)
+                      .join(" · ");
+                    return (
+                      <>
+                        {snippet ? (
+                          <Badge
+                            variant="outline"
+                            size="sm"
+                            title={photo?.recognizedText ?? undefined}
+                            className="absolute bottom-1 left-1 z-10 max-w-[calc(100%-0.5rem)] truncate bg-card/95 font-mono"
+                          >
+                            {snippet}
+                          </Badge>
+                        ) : null}
+                        <div className="absolute top-1 right-1 z-20">
+                          <ImageMenu
+                            imageId={tile.id}
+                            groupKey={null}
+                            purpose={null}
+                            proposals={review.proposals}
+                            save={save}
+                            onRegroup={setPendingRegroup}
+                            disabled={busy}
+                          />
+                        </div>
+                      </>
+                    );
+                  }}
                 />
               </Section>
             ) : null}
@@ -3620,6 +4291,16 @@ export function PhotoGroupReview({
               </StatusText>
             )}
           </Stack>
+          <PhotoRegroupDialog
+            action={pendingRegroup}
+            proposals={review.proposals}
+            imagesById={imagesById}
+            pending={busy}
+            onClose={() => setPendingRegroup(null)}
+            onConfirm={(mergeStockMode) => {
+              void confirmRegroup(mergeStockMode);
+            }}
+          />
         </PhotoCandidatesContext>
       </PhotoProposalsContext>
     </PhotoDraftContext>

@@ -1,24 +1,298 @@
+import type { ImageProcessingJobState } from "@cubby/schemas/image-processing";
 import type {
   PhotoGroupProposal,
   PhotoGroupProposalGroup,
+  PhotoGroupRevisions,
   PhotoRunImage,
+  PhotoRunLifecyclePhase,
   ReviewPhotoGroupsOutput,
 } from "@cubby/schemas/photo-import-run";
+
+export const PHOTO_APPAREL_FIELDS = [
+  "color",
+  "size",
+  "sizeSystem",
+  "fit",
+  "materialComposition",
+  "careInstructions",
+] as const;
+
+export type PhotoApparelFieldKey = (typeof PHOTO_APPAREL_FIELDS)[number];
 
 export type ImagesById = ReadonlyMap<string, PhotoRunImage>;
 
 /**
  * Pure edits over a run's proposed groups. Each returns the `save` payload —
  * the rewritten groups plus any groupKeys that became empty — so one POST
- * applies a move, split or merge atomically and the server re-checks that
- * every image still sits in exactly one group.
+ * applies a move, split, set-aside or merge atomically and the server re-checks
+ * that every image still sits in exactly one group.
  */
 export type ProposalEdit = {
   groups: PhotoGroupProposalGroup[];
   removeGroupKeys: string[];
 };
 
+export type MergeStockMode = "extra_views" | "additional_copies";
+
 type ImageId = PhotoGroupProposalGroup["images"][number]["id"];
+
+const DESCRIPTION_BLOCKING = new Set<ImageProcessingJobState>([
+  "pending",
+  "waiting_for_device",
+  "leased",
+  "failed",
+]);
+
+const RETIRED_CONCERN =
+  "Confirm the observed identity before applying this group";
+
+export const proposalDisplayName = (proposal: PhotoGroupProposal): string =>
+  proposal.product.kind === "create"
+    ? proposal.product.create.name
+    : (proposal.product.existing?.name ?? "Deleted product — pick another");
+
+export function awaitingDescriptions(
+  proposal: PhotoGroupProposal,
+  imagesById: ImagesById,
+) {
+  return proposal.images.filter((entry) => {
+    const state = imagesById.get(entry.id)?.describe;
+    return state != null && DESCRIPTION_BLOCKING.has(state);
+  });
+}
+
+export function isStaleGroup(
+  proposal: PhotoGroupProposal,
+  imagesById: ImagesById,
+  runStatus: string,
+) {
+  return (
+    proposal.missingImageCount > 0 ||
+    [...proposal.images, ...proposal.skip].some((entry) => {
+      const photo = imagesById.get(entry.id);
+      return (
+        photo !== undefined &&
+        photo.targetState !== "pending" &&
+        !(runStatus === "needs_review" && photo.targetState === "unresolved")
+      );
+    })
+  );
+}
+
+export type ProposalAttentionClassification = {
+  kind: "blocked" | "failed" | "ready" | "settled";
+  /** Concise card badge label for exceptions. */
+  badge: string | null;
+  /** Full detail explanation for the exception. */
+  issue: string | null;
+  /** Whether the group can be selected for batch approval / batch retry. */
+  selectable: boolean;
+};
+
+function shortIssueBadge(reason: string): string {
+  const normalized = reason.trim();
+  if (/size/i.test(normalized) && /mismatch|conflict|differ/i.test(normalized))
+    return "Size mismatch";
+  if (
+    /color|colour/i.test(normalized) &&
+    /mismatch|conflict|differ/i.test(normalized)
+  )
+    return "Color mismatch";
+  if (/already counted|existing stock|already on hand/i.test(normalized))
+    return "Already counted?";
+  if (/loose tag|loose label|unattached|label/i.test(normalized))
+    return "Check label";
+  if (/location/i.test(normalized)) return "Choose location";
+  if (/description/i.test(normalized)) return "Description pending";
+  if (/live product|deleted/i.test(normalized)) return "Pick product";
+  if (/move/i.test(normalized)) return "Check move";
+  if (normalized.length <= 28) return normalized;
+  return `${normalized.slice(0, 27).trimEnd()}…`;
+}
+
+/**
+ * Separates true blocked exceptions, failed retryable proposals, ready
+ * proposals, and settled groups in one place.
+ */
+export function classifyProposalAttention(
+  proposal: PhotoGroupProposal,
+  imagesById: ImagesById,
+  runStatus: string,
+): ProposalAttentionClassification {
+  if (proposal.state !== "proposed") {
+    return {
+      kind: "settled",
+      badge: proposal.state === "committed" ? "Applied" : "Discarded",
+      issue: null,
+      selectable: false,
+    };
+  }
+  const inventory = proposal.inventory;
+  if (proposal.product.kind === "existing" && !proposal.product.existing) {
+    return {
+      kind: "blocked",
+      badge: "Pick product",
+      issue: "Chosen Product was deleted; pick another Product.",
+      selectable: false,
+    };
+  }
+  if (inventory && !inventory.locationId) {
+    return {
+      kind: "blocked",
+      badge: "Choose location",
+      issue: "Chosen Location was deleted; pick another Location.",
+      selectable: false,
+    };
+  }
+  if (proposal.review?.stockIntent === "receive" && !inventory?.locationId) {
+    return {
+      kind: "blocked",
+      badge: "Choose location",
+      issue: "Choose a storage location before adding this item to inventory.",
+      selectable: false,
+    };
+  }
+  if (inventory?.mode === "move" && !inventory.existingEntryId) {
+    return {
+      kind: "blocked",
+      badge: "Choose stock to move",
+      issue: "Choose which existing stock entry to move.",
+      selectable: false,
+    };
+  }
+  if (isStaleGroup(proposal, imagesById, runStatus)) {
+    return {
+      kind: "blocked",
+      badge: "Photos changed",
+      issue: "Photos changed — review or remove this group.",
+      selectable: false,
+    };
+  }
+  if (awaitingDescriptions(proposal, imagesById).length > 0) {
+    return {
+      kind: "blocked",
+      badge: "Description pending",
+      issue: "Waiting for photo descriptions before approval.",
+      selectable: false,
+    };
+  }
+  if (proposal.conflict?.length) {
+    return {
+      kind: "blocked",
+      badge: "Name conflict",
+      issue: "Name matches an existing Product — compare or rename.",
+      selectable: false,
+    };
+  }
+  if (proposal.sizeConflict) {
+    return {
+      kind: "blocked",
+      badge: "Size mismatch",
+      issue: proposal.sizeConflict,
+      selectable: false,
+    };
+  }
+  const concern =
+    proposal.review?.unresolvedReason &&
+    proposal.review.unresolvedReason !== RETIRED_CONCERN
+      ? proposal.review.unresolvedReason
+      : null;
+  if (proposal.blockedReason) {
+    return {
+      kind: "blocked",
+      badge: shortIssueBadge(proposal.blockedReason),
+      issue: proposal.blockedReason,
+      selectable: false,
+    };
+  }
+  if (concern) {
+    return {
+      kind: "blocked",
+      badge: shortIssueBadge(concern),
+      issue: concern,
+      selectable: false,
+    };
+  }
+  if (proposal.lastError) {
+    return {
+      kind: "failed",
+      badge: "Approval failed",
+      issue: `Last approval failed: ${proposal.lastError}`,
+      selectable: true,
+    };
+  }
+  return {
+    kind: "ready",
+    badge: null,
+    issue: null,
+    selectable: true,
+  };
+}
+
+/**
+ * Bulk approval waits until grouping finishes and no photos remain unassigned,
+ * so early bulk approval cannot cut off loose tags or in-flight grouping.
+ */
+export function bulkApprovalBlockReason({
+  lifecyclePhase,
+  unassignedCount,
+  groupingActive,
+}: {
+  lifecyclePhase?: PhotoRunLifecyclePhase | null;
+  unassignedCount: number;
+  groupingActive?: boolean;
+}): string | null {
+  if (
+    groupingActive ||
+    lifecyclePhase === "grouping" ||
+    lifecyclePhase === "waiting_for_upload" ||
+    lifecyclePhase === "describing"
+  ) {
+    return "Bulk approval waits until grouping finishes.";
+  }
+  if (unassignedCount > 0) {
+    return unassignedCount === 1
+      ? "Bulk approval is paused while 1 photo is not in a group. Attach it or approve items individually."
+      : `Bulk approval is paused while ${unassignedCount} photos are not in a group. Attach them or approve items individually.`;
+  }
+  return null;
+}
+
+/**
+ * Builds `expectedRevisions` matching `approveGroups` for every existing group
+ * touched or removed by one save call.
+ */
+export function buildExpectedRevisions(
+  proposals: readonly PhotoGroupProposal[],
+  edit: ProposalEdit,
+): PhotoGroupRevisions {
+  const byKey = new Map(
+    proposals.map((proposal) => [proposal.groupKey, proposal.updatedAt]),
+  );
+  const keys = new Set<string>([
+    ...edit.groups.map((group) => group.groupKey),
+    ...edit.removeGroupKeys,
+  ]);
+  const revisions: PhotoGroupRevisions = [];
+  for (const groupKey of keys) {
+    const updatedAt = byKey.get(groupKey);
+    if (updatedAt) revisions.push({ groupKey, updatedAt });
+  }
+  return revisions;
+}
+
+/** Detects server stale-revision save rejections so unsaved input stays comparable. */
+export function isStaleRevisionError(error: unknown): boolean {
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === "string"
+        ? error
+        : "";
+  return /revision|changed since|reload before|stale|conflicts with a member-reviewed group|already settled|updated elsewhere/i.test(
+    message,
+  );
+}
 
 /**
  * A proposal as the `save` action accepts it, with `replace` swapping in a
@@ -40,20 +314,24 @@ export function toGroupInput(
     throw new Error(
       `Group ${proposal.groupKey}'s product was deleted; pick another product first`,
     );
+  const currentInventory = proposal.inventory;
   let inventory: PhotoGroupProposalGroup["inventory"];
   if ("inventory" in replace) inventory = replace.inventory;
-  else if (proposal.inventory && !proposal.inventory.locationId)
+  else if (currentInventory && !currentInventory.locationId)
     throw new Error(
       `Group ${proposal.groupKey}'s inventory location was deleted; pick another location or clear it first`,
     );
-  else if (proposal.inventory?.locationId)
+  else if (currentInventory?.locationId)
     inventory = {
-      locationId: proposal.inventory.locationId,
-      quantity: proposal.inventory.quantity,
-      ownershipMode: proposal.inventory.ownershipMode,
-      ownerPartyId: proposal.inventory.ownerPartyId,
-      mode: proposal.inventory.mode,
-      existingEntryId: proposal.inventory.existingEntryId,
+      locationId: currentInventory.locationId,
+      quantity: currentInventory.quantity,
+      ownershipMode: currentInventory.ownershipMode,
+      ownerPartyId: currentInventory.ownerPartyId,
+      mode: currentInventory.mode,
+      existingEntryId: currentInventory.existingEntryId,
+      ...(currentInventory.anotherCopy !== undefined
+        ? { anotherCopy: currentInventory.anotherCopy }
+        : {}),
     };
   return {
     groupKey: proposal.groupKey,
@@ -90,12 +368,14 @@ function freshGroupKey(taken: readonly string[], base: string): string {
 /**
  * Move one image into `toGroupKey` (or a brand-new group when it is null),
  * from whichever proposed group holds it — or from the unassigned pool. The
- * classified photo retains its purpose; an unassigned photo starts as an item.
+ * classified photo retains its purpose unless `options.purpose` overrides it;
+ * an unassigned photo defaults to `"item"`.
  */
 export function moveImage(
   proposals: readonly PhotoGroupProposal[],
   imageId: ImageId,
   toGroupKey: string | null,
+  options?: { purpose?: "item" | "label" },
 ): ProposalEdit {
   const source = proposals.find(
     (proposal) =>
@@ -105,7 +385,9 @@ export function moveImage(
       ),
   );
   const purpose =
-    source?.images.find((entry) => entry.id === imageId)?.purpose ?? "item";
+    options?.purpose ??
+    source?.images.find((entry) => entry.id === imageId)?.purpose ??
+    "item";
   const groups: PhotoGroupProposalGroup[] = [];
   const removeGroupKeys: string[] = [];
   if (source) {
@@ -144,25 +426,444 @@ export function moveImage(
   return { groups, removeGroupKeys };
 }
 
-/** Fold every photo of `fromGroupKey` into `intoGroupKey`, dropping the emptied group. */
+/**
+ * Detach a photo (such as a loose care or size label) from its current group
+ * so it waits in the unassigned pool for later manual attachment without
+ * guessing which item it belongs to.
+ */
+export function setAsideImage(
+  proposals: readonly PhotoGroupProposal[],
+  imageId: ImageId,
+): ProposalEdit {
+  const source = proposals.find(
+    (proposal) =>
+      proposal.state === "proposed" &&
+      [...proposal.images, ...proposal.skip].some(
+        (image) => image.id === imageId,
+      ),
+  );
+  if (!source) throw new Error(`Photo ${imageId} is not in a proposed group`);
+  const trimmed = withoutImage(toGroupInput(source), imageId);
+  if (isEmpty(trimmed)) {
+    return { groups: [], removeGroupKeys: [source.groupKey] };
+  }
+  return { groups: [trimmed], removeGroupKeys: [] };
+}
+
+/**
+ * Fold every photo of `fromGroupKey` into `intoGroupKey`, dropping the emptied
+ * group. Explicit `stockMode` distinguishes extra views of the same physical
+ * item from additional copies so counts are never silently summed or dropped.
+ */
 export function mergeGroups(
   proposals: readonly PhotoGroupProposal[],
   fromGroupKey: string,
   intoGroupKey: string,
+  options: { stockMode?: MergeStockMode } = {},
 ): ProposalEdit {
   const from = proposals.find((proposal) => proposal.groupKey === fromGroupKey);
   const into = proposals.find((proposal) => proposal.groupKey === intoGroupKey);
   if (!from || !into) throw new Error("Both groups must be on this page");
   const target = toGroupInput(into);
+  const source = toGroupInput(from);
+  const stockMode = options.stockMode ?? "extra_views";
+  let inventory = target.inventory;
+  let review = target.review;
+
+  if (stockMode === "additional_copies") {
+    if (target.inventory && source.inventory) {
+      inventory = {
+        ...target.inventory,
+        quantity: target.inventory.quantity + source.inventory.quantity,
+        ...(target.inventory.anotherCopy || source.inventory.anotherCopy
+          ? { anotherCopy: true }
+          : {}),
+      };
+    } else if (target.inventory) {
+      inventory = {
+        ...target.inventory,
+        quantity: target.inventory.quantity + 1,
+      };
+    } else if (source.inventory) {
+      inventory = { ...source.inventory };
+      review = {
+        observedName: review?.observedName ?? proposalDisplayName(into),
+        unresolvedReason: review?.unresolvedReason ?? null,
+        ...review,
+        stockIntent: "receive",
+      };
+    }
+  }
+
   return {
     groups: [
       {
         ...target,
+        inventory,
+        review,
         images: [...target.images, ...from.images],
         skip: [...(target.skip ?? []), ...from.skip],
       },
     ],
     removeGroupKeys: [fromGroupKey],
+  };
+}
+
+export type RegroupAction =
+  | {
+      kind: "move";
+      imageId: ImageId;
+      fromGroupKey: string | null;
+      toGroupKey: string;
+      purpose?: "item" | "label";
+    }
+  | {
+      kind: "split";
+      imageId: ImageId;
+      fromGroupKey: string;
+    }
+  | {
+      kind: "set_aside";
+      imageId: ImageId;
+      fromGroupKey: string;
+    }
+  | {
+      kind: "merge";
+      fromGroupKey: string;
+      intoGroupKey: string;
+    };
+
+export type RegroupSidePreview = {
+  role: "source" | "destination";
+  groupKey: string | null;
+  title: string;
+  coverImageId: ImageId | null;
+  photosBefore: string;
+  photosAfter: string;
+  riskyFacts: string[];
+  matchBefore: string;
+  matchAfter: string;
+  stockBefore: string;
+  stockAfter: string;
+  removedAfter?: boolean;
+};
+
+export type RegroupPreview = {
+  title: string;
+  summary: string;
+  movedLabelText: string | null;
+  needsMergeStockChoice: boolean;
+  sides: RegroupSidePreview[];
+};
+
+const FIELD_LABELS: Record<PhotoApparelFieldKey | "model", string> = {
+  model: "Model",
+  color: "Color",
+  size: "Size",
+  sizeSystem: "Size system",
+  fit: "Fit",
+  materialComposition: "Material",
+  careInstructions: "Care",
+};
+
+function photoRosterLabel(
+  images: readonly { purpose: "item" | "label" }[],
+  skipCount: number,
+): string {
+  const items = images.filter((image) => image.purpose === "item").length;
+  const labels = images.filter((image) => image.purpose === "label").length;
+  const parts: string[] = [];
+  if (items)
+    parts.push(`${items} ${items === 1 ? "item photo" : "item photos"}`);
+  if (labels) parts.push(`${labels} ${labels === 1 ? "label" : "labels"}`);
+  if (skipCount) parts.push(`${skipCount} skipped`);
+  return parts.length ? parts.join(" + ") : "0 photos";
+}
+
+function riskyFactsForProposal(proposal: PhotoGroupProposal): string[] {
+  const facts: string[] = [];
+  const sourceFields =
+    proposal.product.kind === "create"
+      ? proposal.product.create
+      : {
+          ...proposal.review?.observedIdentity,
+          ...proposal.review?.productChanges,
+        };
+  for (const key of ["model", ...PHOTO_APPAREL_FIELDS] as const) {
+    const value = sourceFields[key];
+    if (typeof value === "string" && value.trim()) {
+      facts.push(`${FIELD_LABELS[key]}: ${value.trim()}`);
+    }
+  }
+  const externalIds =
+    proposal.product.kind === "create"
+      ? proposal.product.create.externalIds
+      : proposal.review?.observedIdentity?.externalIds;
+  if (externalIds?.length) {
+    facts.push(
+      `Barcode: ${externalIds.map((entry) => entry.externalId).join(", ")}`,
+    );
+  }
+  return facts;
+}
+
+function matchSummary(proposal: PhotoGroupProposal): string {
+  if (proposal.product.kind === "existing") {
+    const name = proposal.product.existing?.name ?? "Deleted product";
+    return proposal.review?.provenMatch
+      ? `Proven match: ${name}`
+      : `Matched Product: ${name}`;
+  }
+  return "New Product draft";
+}
+
+function stockSummary(proposal: PhotoGroupProposal): string {
+  const inv = proposal.inventory;
+  if (!inv?.locationId) {
+    const intent = proposal.review?.stockIntent ?? "evidence";
+    if (intent === "counted") return "Already counted (no stock change)";
+    if (intent === "historical") return "Historical (no stock change)";
+    return "No stock change";
+  }
+  const place = inv.locationName ?? inv.locationId;
+  if (inv.mode === "move") return `Move ${inv.quantity} to ${place}`;
+  if (inv.anotherCopy) return `Add ${inv.quantity} (another copy) at ${place}`;
+  return `Add ${inv.quantity} at ${place}`;
+}
+
+function firstPhotoId(
+  images: readonly { id: ImageId; purpose: "item" | "label" }[],
+): ImageId | null {
+  return (
+    images.find((entry) => entry.purpose === "item")?.id ??
+    images[0]?.id ??
+    null
+  );
+}
+
+/**
+ * Builds a paired before/after comparison for regrouping confirmation so both
+ * sides' photo rosters, risky structured fields, matches, and stock impacts
+ * are reviewed before saving.
+ */
+export function buildRegroupPreview(
+  proposals: readonly PhotoGroupProposal[],
+  imagesById: ImagesById,
+  action: RegroupAction,
+  mergeStockMode: MergeStockMode = "extra_views",
+): RegroupPreview {
+  if (action.kind === "merge") {
+    const from = proposals.find((p) => p.groupKey === action.fromGroupKey);
+    const into = proposals.find((p) => p.groupKey === action.intoGroupKey);
+    if (!from || !into) throw new Error("Both groups must be on this page");
+    const combinedImages = [...into.images, ...from.images];
+    const combinedSkip = into.skip.length + from.skip.length;
+    const fromInv = from.inventory;
+    const intoInv = into.inventory;
+    const needsMergeStockChoice = Boolean(fromInv || intoInv);
+    const afterQty =
+      mergeStockMode === "additional_copies"
+        ? (intoInv?.quantity ?? 0) + (fromInv?.quantity ?? (intoInv ? 1 : 0))
+        : (intoInv?.quantity ?? 0);
+    const afterPlace =
+      intoInv?.locationName ??
+      intoInv?.locationId ??
+      fromInv?.locationName ??
+      fromInv?.locationId;
+    const destStockAfter = !afterPlace
+      ? stockSummary(into)
+      : mergeStockMode === "additional_copies"
+        ? `Add ${afterQty} (combined copies) at ${afterPlace}`
+        : intoInv
+          ? stockSummary(into)
+          : "No stock change";
+    return {
+      title: `Combine into ${proposalDisplayName(into)}?`,
+      summary:
+        "Review both drafts before combining. Confirming saves the updated draft for recheck and leaves approval separate.",
+      movedLabelText: null,
+      needsMergeStockChoice,
+      sides: [
+        {
+          role: "source",
+          groupKey: from.groupKey,
+          title: proposalDisplayName(from),
+          coverImageId: firstPhotoId(from.images),
+          photosBefore: photoRosterLabel(from.images, from.skip.length),
+          photosAfter: "Group removed (photos moved into destination)",
+          riskyFacts: riskyFactsForProposal(from),
+          matchBefore: matchSummary(from),
+          matchAfter: "Merged into destination",
+          stockBefore: stockSummary(from),
+          stockAfter:
+            mergeStockMode === "additional_copies"
+              ? "Count combined into destination"
+              : "Treated as extra views (count not added)",
+          removedAfter: true,
+        },
+        {
+          role: "destination",
+          groupKey: into.groupKey,
+          title: proposalDisplayName(into),
+          coverImageId: firstPhotoId(combinedImages),
+          photosBefore: photoRosterLabel(into.images, into.skip.length),
+          photosAfter: photoRosterLabel(combinedImages, combinedSkip),
+          riskyFacts: riskyFactsForProposal(into),
+          matchBefore: matchSummary(into),
+          matchAfter: `${matchSummary(into)} · rechecked after merge`,
+          stockBefore: stockSummary(into),
+          stockAfter: destStockAfter,
+        },
+      ],
+    };
+  }
+
+  const photo = imagesById.get(action.imageId);
+  const movedLabelText = photo?.recognizedText?.trim() || null;
+  const source = action.fromGroupKey
+    ? proposals.find((p) => p.groupKey === action.fromGroupKey)
+    : undefined;
+  const currentPurpose =
+    (action.kind === "move" ? action.purpose : undefined) ??
+    source?.images.find((entry) => entry.id === action.imageId)?.purpose ??
+    "item";
+  const isLabel = currentPurpose === "label" || Boolean(movedLabelText);
+
+  const sourceSide = (): RegroupSidePreview => {
+    if (!source) {
+      return {
+        role: "source",
+        groupKey: null,
+        title: "Not in a group",
+        coverImageId: action.imageId,
+        photosBefore: isLabel ? "1 unattached label" : "1 unassigned photo",
+        photosAfter: "Attached to destination",
+        riskyFacts: movedLabelText ? [`Label text: ${movedLabelText}`] : [],
+        matchBefore: "Unassigned",
+        matchAfter: "Attached to destination",
+        stockBefore: "No stock change",
+        stockAfter: "No stock change",
+      };
+    }
+    const afterImages = source.images.filter(
+      (entry) => entry.id !== action.imageId,
+    );
+    const afterSkip = source.skip.filter(
+      (entry) => entry.id !== action.imageId,
+    );
+    const emptied = afterImages.length === 0 && afterSkip.length === 0;
+    return {
+      role: "source",
+      groupKey: source.groupKey,
+      title: proposalDisplayName(source),
+      coverImageId: firstPhotoId(source.images),
+      photosBefore: photoRosterLabel(source.images, source.skip.length),
+      photosAfter: emptied
+        ? "Group removed (no photos left)"
+        : photoRosterLabel(afterImages, afterSkip.length),
+      riskyFacts: riskyFactsForProposal(source),
+      matchBefore: matchSummary(source),
+      matchAfter: emptied
+        ? "Group removed"
+        : `${matchSummary(source)} · rechecked without this ${isLabel ? "label" : "photo"}`,
+      stockBefore: stockSummary(source),
+      stockAfter: emptied ? "Group removed" : stockSummary(source),
+      removedAfter: emptied,
+    };
+  };
+
+  if (action.kind === "set_aside") {
+    return {
+      title: isLabel
+        ? "Set aside this label for later?"
+        : "Set aside this photo?",
+      summary:
+        "Facts and matches supported only by this photo will be rechecked before approval. The photo stays in Not in a group for manual attachment even after other items are approved.",
+      movedLabelText,
+      needsMergeStockChoice: false,
+      sides: [
+        sourceSide(),
+        {
+          role: "destination",
+          groupKey: null,
+          title: "Not in a group",
+          coverImageId: action.imageId,
+          photosBefore: "Waiting pool",
+          photosAfter: isLabel
+            ? "+1 label waiting for manual attachment"
+            : "+1 photo waiting for manual attachment",
+          riskyFacts: movedLabelText ? [`Label text: ${movedLabelText}`] : [],
+          matchBefore: "None",
+          matchAfter: "No guess — waits until you attach it",
+          stockBefore: "No stock change",
+          stockAfter: "No stock change",
+        },
+      ],
+    };
+  }
+
+  if (action.kind === "split") {
+    const nextName = source
+      ? `${proposalDisplayName(source)} (split)`
+      : "New group";
+    return {
+      title: `Split ${isLabel ? "label" : "photo"} into a new group?`,
+      summary:
+        "Check both drafts before splitting. Unsupported facts and matches on the original group will be rechecked. Final approval stays separate.",
+      movedLabelText,
+      needsMergeStockChoice: false,
+      sides: [
+        sourceSide(),
+        {
+          role: "destination",
+          groupKey: null,
+          title: nextName,
+          coverImageId: action.imageId,
+          photosBefore: "New draft",
+          photosAfter: photoRosterLabel([{ purpose: currentPurpose }], 0),
+          riskyFacts: movedLabelText ? [`Label text: ${movedLabelText}`] : [],
+          matchBefore: "None",
+          matchAfter: "New Product draft · matches checked after save",
+          stockBefore: "None",
+          stockAfter: "No stock change",
+        },
+      ],
+    };
+  }
+
+  const dest = proposals.find((p) => p.groupKey === action.toGroupKey);
+  if (!dest) throw new Error(`Group ${action.toGroupKey} is not on this page`);
+  const destAfterImages = [
+    ...dest.images.filter((entry) => entry.id !== action.imageId),
+    { id: action.imageId, purpose: currentPurpose },
+  ];
+  return {
+    title: isLabel
+      ? `Move this label to ${proposalDisplayName(dest)}?`
+      : `Move photo to ${proposalDisplayName(dest)}?`,
+    summary:
+      "Check both drafts before confirming. Facts, barcodes, and matches on both sides will be rechecked. Final approval stays separate.",
+    movedLabelText,
+    needsMergeStockChoice: false,
+    sides: [
+      sourceSide(),
+      {
+        role: "destination",
+        groupKey: dest.groupKey,
+        title: proposalDisplayName(dest),
+        coverImageId: firstPhotoId(destAfterImages),
+        photosBefore: photoRosterLabel(dest.images, dest.skip.length),
+        photosAfter: photoRosterLabel(destAfterImages, dest.skip.length),
+        riskyFacts: [
+          ...riskyFactsForProposal(dest),
+          ...(movedLabelText ? [`Incoming label: ${movedLabelText}`] : []),
+        ],
+        matchBefore: matchSummary(dest),
+        matchAfter: `${matchSummary(dest)} · rechecked with this ${isLabel ? "label" : "photo"}`,
+        stockBefore: stockSummary(dest),
+        stockAfter: stockSummary(dest),
+      },
+    ],
   };
 }
 
@@ -260,6 +961,23 @@ export class PhotoReviewDraftSession {
     const drafts = new Map(this.snapshot.drafts);
     drafts.delete(fieldId);
     this.publish({ drafts });
+  }
+  forgetGroup(groupKey: string) {
+    const drafts = new Map(this.snapshot.drafts);
+    let changed = false;
+    for (const [id, entry] of drafts) {
+      if (entry.groupKey === groupKey) {
+        drafts.delete(id);
+        changed = true;
+      }
+    }
+    if (changed) this.publish({ drafts });
+  }
+  hasDraftsForGroup(groupKey: string): boolean {
+    for (const entry of this.snapshot.drafts.values()) {
+      if (entry.groupKey === groupKey) return true;
+    }
+    return false;
   }
   async save(work: () => Promise<void>) {
     const pending = Promise.resolve().then(work);

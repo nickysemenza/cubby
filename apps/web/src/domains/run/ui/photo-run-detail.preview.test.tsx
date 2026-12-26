@@ -1,6 +1,8 @@
 import { retryImageProcessingInput } from "@cubby/schemas/activity";
 import {
   imageShortcode,
+  inventoryShortcode,
+  locationShortcode,
   productShortcode,
   shortcode,
   vendorShortcode,
@@ -16,6 +18,7 @@ import type {
   PhotoRunImage,
   PhotoRunReview,
 } from "@cubby/schemas/photo-import-run";
+import { productListInventoryEntryOut } from "@cubby/schemas/product";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import {
   afterEach,
@@ -369,6 +372,9 @@ describe("PhotoImportRunView", () => {
       wrapper: harness.wrapper,
     });
 
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Fixture shirt" }),
+    );
     expect(
       await screen.findByRole("button", { name: /Create product and/ }),
     ).toBeEnabled();
@@ -654,6 +660,9 @@ describe("PhotoImportRunView", () => {
       { wrapper: harness.wrapper },
     );
 
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Fixture sweater" }),
+    );
     const approveItem = await screen.findByRole("button", {
       name: /Create product and/,
     });
@@ -702,6 +711,10 @@ function presentProposal(proposal = proposedSweater) {
   );
 }
 
+async function openCard(name: string | RegExp = "Fixture sweater") {
+  await userEvent.click(await screen.findByRole("button", { name }));
+}
+
 it("retries a failed candidate read without disabling approval", async () => {
   await page.viewport(402, 874);
   presentProposal();
@@ -727,6 +740,7 @@ it("retries a failed candidate read without disabling approval", async () => {
     };
   });
   render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+  await openCard();
   expect(await screen.findByText("Couldn't check ·")).toBeVisible();
   expect(
     screen.getByText("Synthetic candidate check unavailable"),
@@ -777,6 +791,7 @@ it("keeps a weak candidate behind Compare instead of presenting a duplicate warn
     }),
   );
   render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+  await openCard();
   expect(
     await screen.findByRole("button", { name: "Compare existing Products" }),
   ).toBeVisible();
@@ -814,6 +829,7 @@ it.each(["description", "cutout"] as const)(
     );
     answerOperations({ groups: [] });
     render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+    await openCard();
     const notice = await screen.findByText(
       failure === "description"
         ? /Description failed: Synthetic description failure/
@@ -873,6 +889,7 @@ it("shows exact-identifier evidence without hiding a conflicting size", async ()
     }),
   );
   render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+  await openCard(observedName);
   expect(await screen.findByText(/Possible duplicate:/)).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: "Compare" }));
   // An OCR-read identifier ranks a candidate but never proves it.
@@ -1000,6 +1017,7 @@ it("shows a proven pre-bound Product, refreshes candidates on demand, and restor
     };
   });
   render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+  await openCard("Synthetic ridge tee");
   expect(await screen.findByText("Proven · Barcode (GTIN)")).toBeVisible();
   await waitFor(() => expect(candidateReads).toBeGreaterThan(0));
   const reads = candidateReads;
@@ -1055,6 +1073,7 @@ it("offers counted stock for an already-stocked singleton", async () => {
     throw new Error(`Unexpected operation ${operation}`);
   });
   render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+  await openCard("Synthetic sweater");
 
   expect(
     await screen.findByRole("button", {
@@ -1138,6 +1157,7 @@ it("keeps a dirty field through refresh and saves it before approval", async () 
     throw new Error(`Unexpected operation ${operation}`);
   });
   render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+  await openCard();
   const name = await screen.findByRole("textbox", { name: "New product name" });
   await userEvent.clear(name);
   await userEvent.type(name, "Unsaved sweater name");
@@ -1166,7 +1186,9 @@ it("keeps a dirty field through refresh and saves it before approval", async () 
 
   rejectName = false;
   await userEvent.click(approve);
-  await userEvent.click(screen.getByRole("button", { name: /^All items\b/ }));
+  await userEvent.click(
+    screen.getByRole("button", { name: /^All items\s+\d+$/ }),
+  );
   await waitFor(() =>
     expect(screen.getByLabelText("Products from this import")).toBeVisible(),
   );
@@ -1216,6 +1238,7 @@ it("recovers an applied receipt on a completed Run with an unsettled proposal", 
     throw new Error(`Unexpected operation ${operation}`);
   });
   render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+  await openCard();
   await userEvent.click(
     await screen.findByRole("button", { name: "Recover applied result" }),
   );
@@ -1391,6 +1414,7 @@ it("reviews evidence-matched brands in the workbench without replacing explicit 
     };
   });
   render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+  await openCard("First fixture shirt");
   const list = await screen.findByRole("navigation", {
     name: "Items to review",
   });
@@ -1417,17 +1441,12 @@ it("reviews evidence-matched brands in the workbench without replacing explicit 
   await waitFor(() =>
     expect(savedKeys).toEqual(["first-shirt", "second-shirt"]),
   );
-  const first = within(list).getByRole("button", {
-    name: /First fixture shirt/,
-  });
-  first.focus();
-  await userEvent.keyboard("{ArrowDown}");
+  await userEvent.click(
+    within(list).getByRole("button", { name: /Second fixture shirt/ }),
+  );
   expect(screen.getByRole("textbox", { name: "New product name" })).toHaveValue(
     "Second fixture shirt",
   );
-  expect(
-    within(list).getByRole("button", { name: /Second fixture shirt/ }),
-  ).toHaveFocus();
   await page.viewport(402, 874);
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(402);
 });
@@ -1566,6 +1585,7 @@ it.each(["create", "existing"] as const)(
       };
     });
     render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+    await openCard("Fixture shirt");
     await userEvent.click(
       await screen.findByRole("button", { name: "Propose new brand" }),
     );
@@ -1671,22 +1691,616 @@ it("retains failed batch selection and its diagnostic while successful items bec
     screen.getByRole("button", { name: "Approve 2 selected items" }),
   );
   await screen.findByRole("button", { name: "Approve 1 selected item" });
-  const items = screen.getByRole("navigation", { name: "Items to review" });
   expect(
-    within(items).queryByRole("checkbox", {
+    screen.queryByRole("checkbox", {
       name: /Select Ready fixture shirt/,
     }),
   ).not.toBeInTheDocument();
   expect(
-    within(items).getByRole("checkbox", { name: /Select Retry fixture shirt/ }),
+    screen.getByRole("checkbox", { name: /Select Retry fixture shirt/ }),
   ).toBeChecked();
-  await userEvent.click(
-    within(items).getByRole("button", { name: /Retry fixture shirt/ }),
-  );
+  await openCard("Retry fixture shirt");
   expect(
     await screen.findByText("Last approval failed: Synthetic approval failure"),
   ).toBeVisible();
+  await userEvent.click(
+    screen.getByRole("button", { name: /^All items\s+\d+$/ }),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "All items" }));
   expect(
-    within(items).getByRole("button", { name: /Ready fixture shirt/ }),
-  ).toHaveTextContent("Applied");
+    screen.getByRole("button", { name: "Ready fixture shirt" }),
+  ).toBeVisible();
+});
+
+it("renders Needs attention first then Ready to approve on the Shelf on desktop and phone, preserving selection across detail and back", async () => {
+  const blocked: PhotoGroupProposal = {
+    ...proposedSweater,
+    groupKey: "gingham",
+    sizeConflict: "Label shows M, saved size is L",
+    blockedReason: "Label shows M, saved size is L",
+    product: {
+      kind: "create",
+      create: { name: "Gingham shirt", color: "Blue", size: "M" },
+    },
+  };
+  const readyA: PhotoGroupProposal = {
+    ...proposedSweater,
+    groupKey: "flannel",
+    product: {
+      kind: "create",
+      create: { name: "Flannel shirt", color: "Red", size: "M" },
+    },
+  };
+  const nonApparel: PhotoGroupProposal = {
+    ...proposedSweater,
+    groupKey: "kettle",
+    product: {
+      kind: "create",
+      create: { name: "Pour-over kettle", model: "EKG-600" },
+    },
+  };
+  harness.queryClient.setQueryData(
+    photoImport.review.queryKey({ runId: RUN_ID }),
+    {
+      ...review,
+      lifecycle: { ...review.lifecycle, phase: "ready_for_review" },
+      review: {
+        ...review.review,
+        runStatus: "running",
+        proposals: [readyA, blocked, nonApparel],
+      },
+      images: review.images.map((image) => ({
+        ...image,
+        targetState: "pending",
+        describe: "ready",
+      })),
+    } satisfies PhotoRunReview,
+  );
+  answerOperations({ groups: [] });
+
+  await page.viewport(1240, 900);
+  render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+
+  expect(
+    await screen.findByText("Owner: Fixture household member"),
+  ).toBeVisible();
+
+  const attentionSection = screen.getByRole("region", {
+    name: "Needs attention",
+  });
+  const readySection = screen.getByRole("region", {
+    name: "Ready to approve",
+  });
+  expect(
+    Boolean(
+      attentionSection.compareDocumentPosition(readySection) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    ),
+  ).toBe(true);
+
+  expect(
+    within(attentionSection).getByRole("button", { name: "Gingham shirt" }),
+  ).toBeVisible();
+  expect(within(attentionSection).getByText("Size mismatch")).toBeVisible();
+  expect(
+    within(attentionSection).queryByRole("checkbox"),
+  ).not.toBeInTheDocument();
+
+  expect(within(readySection).getByText("Red · M")).toBeVisible();
+  expect(within(readySection).getByText("EKG-600")).toBeVisible();
+
+  const flannelCheck = within(readySection).getByRole("checkbox", {
+    name: "Select Flannel shirt for batch approval",
+  });
+  await userEvent.click(flannelCheck);
+  expect(flannelCheck).toBeChecked();
+
+  await openCard("Gingham shirt");
+  expect(
+    await screen.findByText(/Size conflict: Label shows M, saved size is L/),
+  ).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "All items" }));
+  expect(flannelCheck).toBeChecked();
+
+  await page.viewport(375, 812);
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(375);
+});
+
+it("edits structured apparel fields including careInstructions on new and existing products and settles sizeConflict via resolveConcern", async () => {
+  let savedCare: string | null | undefined;
+  let savedRevisions: unknown;
+  let resolvedPayload: unknown;
+  let proposal: PhotoGroupProposal = {
+    ...proposedSweater,
+    groupKey: "linen-shirt",
+    sizeConflict: "Label prints M, draft saves L",
+    blockedReason: "Label prints M, draft saves L",
+    product: {
+      kind: "create",
+      create: {
+        name: "Linen shirt",
+        color: "Navy",
+        size: "L",
+        materialComposition: "55% linen, 45% cotton",
+      },
+    },
+  };
+  presentProposal(proposal);
+  restoreDispatch = overrideOperationDispatch(async (operation, input) => {
+    if (operation === "photoImport.candidatesBatch")
+      return { ok: true, data: { groups: [] } };
+    if (operation === "photoImport.saveGroups") {
+      const body = photoImportContract.ops.saveGroups.input.parse(input);
+      savedRevisions = body.expectedRevisions;
+      const group = body.groups[0];
+      if (group?.product.kind === "create") {
+        savedCare = group.product.create.careInstructions;
+        proposal = { ...proposal, product: group.product };
+      }
+      return {
+        ok: true,
+        data: reviewPhotoGroupsOutput.parse({
+          ...review.review,
+          proposals: [proposal],
+          results: [],
+          frozenGroupKeys: [],
+        }),
+      };
+    }
+    if (operation === "photoImport.resolveConcern") {
+      resolvedPayload = input;
+      proposal = { ...proposal, sizeConflict: null, blockedReason: null };
+      return {
+        ok: true,
+        data: reviewPhotoGroupsOutput.parse({
+          ...review.review,
+          proposals: [proposal],
+          results: [],
+          frozenGroupKeys: [],
+        }),
+      };
+    }
+    throw new Error(`Unexpected operation ${operation}`);
+  });
+
+  render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+  await openCard("Linen shirt");
+
+  const careInput = await screen.findByRole("textbox", {
+    name: "Care instructions",
+  });
+  await userEvent.type(careInput, "Machine wash cold, line dry");
+  await userEvent.tab();
+
+  await waitFor(() => expect(savedCare).toBe("Machine wash cold, line dry"));
+  expect(savedRevisions).toEqual([
+    { groupKey: "linen-shirt", updatedAt: proposal.updatedAt },
+  ]);
+
+  const reply = screen.getByRole("textbox", { name: "Reply (optional)" });
+  await userEvent.type(reply, "Confirmed garment is L");
+  await userEvent.click(screen.getByRole("button", { name: "Resolved" }));
+
+  await waitFor(() =>
+    expect(resolvedPayload).toMatchObject({
+      runId: RUN_ID,
+      groupKey: "linen-shirt",
+      reply: "Confirmed garment is L",
+      expectedRevision: proposal.updatedAt,
+    }),
+  );
+  await waitFor(() =>
+    expect(screen.queryByText(/Size conflict:/)).not.toBeInTheDocument(),
+  );
+});
+
+it("confirms regrouping with paired before/after summary, asks extra views vs additional copies on merge, sets aside a loose label, and pauses bulk approval while unassigned or grouping", async () => {
+  const closet = locationShortcode.parse("LOC-4K7M");
+  const imgA = imageShortcode.parse("IMG-4K7M");
+  const imgLabel = imageShortcode.parse("IMG-4K7N");
+  const imgB = imageShortcode.parse("IMG-4K7P");
+  let rows: PhotoGroupProposal[] = [
+    {
+      ...proposedSweater,
+      groupKey: "shirt-a",
+      updatedAt: "2026-09-20T16:01:00.000Z",
+      images: [
+        { id: imgA, purpose: "item" },
+        { id: imgLabel, purpose: "label" },
+      ],
+      product: {
+        kind: "create",
+        create: {
+          name: "Black shirt A",
+          size: "M",
+          careInstructions: "Wash cold",
+        },
+      },
+      inventory: {
+        locationId: closet,
+        locationName: "Closet",
+        quantity: 1,
+        mode: "create",
+      },
+      review: {
+        observedName: "Black shirt A",
+        unresolvedReason: null,
+        stockIntent: "receive",
+      },
+    },
+    {
+      ...proposedSweater,
+      groupKey: "shirt-b",
+      updatedAt: "2026-09-20T16:02:00.000Z",
+      images: [{ id: imgB, purpose: "item" }],
+      product: { kind: "create", create: { name: "Black shirt B" } },
+      inventory: {
+        locationId: closet,
+        locationName: "Closet",
+        quantity: 1,
+        mode: "create",
+      },
+      review: {
+        observedName: "Black shirt B",
+        unresolvedReason: null,
+        stockIntent: "receive",
+      },
+    },
+  ];
+  let unassigned: typeof review.review.unassignedImageIds = [];
+  const saveCalls: Array<{
+    groups: unknown[];
+    removeGroupKeys?: string[];
+    expectedRevisions?: unknown;
+  }> = [];
+
+  harness.queryClient.setQueryData(
+    photoImport.review.queryKey({ runId: RUN_ID }),
+    {
+      ...review,
+      lifecycle: { ...review.lifecycle, phase: "grouping" },
+      review: {
+        ...review.review,
+        runStatus: "running",
+        proposals: rows,
+        unassignedImageIds: unassigned,
+      },
+      images: [
+        photo("IMG-4K7M", 1, "pending", { description: "Black shirt A" }),
+        photo("IMG-4K7N", 2, "pending", {
+          recognizedText: "55% linen\nSize M",
+        }),
+        photo("IMG-4K7P", 3, "pending", { description: "Black shirt B" }),
+      ].map((entry) => ({ ...entry, describe: "ready" })),
+    } satisfies PhotoRunReview,
+  );
+  restoreDispatch = overrideOperationDispatch(async (operation, input) => {
+    if (operation === "photoImport.candidatesBatch")
+      return { ok: true, data: { groups: [] } };
+    if (operation !== "photoImport.saveGroups")
+      throw new Error(`Unexpected operation ${operation}`);
+    const body = photoImportContract.ops.saveGroups.input.parse(input);
+    saveCalls.push({
+      groups: body.groups,
+      removeGroupKeys: body.removeGroupKeys,
+      expectedRevisions: body.expectedRevisions,
+    });
+    const removed = new Set(body.removeGroupKeys ?? []);
+    const byKey = new Map(body.groups.map((g) => [g.groupKey, g]));
+    rows = rows
+      .filter((row) => !removed.has(row.groupKey))
+      .map((row) => {
+        const updated = byKey.get(row.groupKey);
+        if (!updated) return row;
+        return {
+          ...row,
+          images: updated.images,
+          skip: updated.skip ?? [],
+          inventory: updated.inventory
+            ? {
+                locationId: updated.inventory.locationId,
+                locationName: "Closet",
+                quantity: updated.inventory.quantity,
+                mode: updated.inventory.mode,
+                existingEntryId: updated.inventory.existingEntryId,
+                anotherCopy: updated.inventory.anotherCopy,
+              }
+            : null,
+        };
+      });
+    const assigned = new Set(rows.flatMap((r) => r.images.map((i) => i.id)));
+    unassigned = [imgA, imgLabel, imgB].filter((id) => !assigned.has(id));
+    return {
+      ok: true,
+      data: reviewPhotoGroupsOutput.parse({
+        ...review.review,
+        proposals: rows,
+        unassignedImageIds: unassigned,
+        results: [],
+        frozenGroupKeys: [],
+      }),
+    };
+  });
+
+  render(<PhotoImportRunView run={{ ...run, status: "running" }} />, {
+    wrapper: harness.wrapper,
+  });
+
+  // Bulk approval is disabled while grouping.
+  expect(
+    await screen.findByText(/Bulk approval waits until grouping finishes/),
+  ).toBeVisible();
+  expect(
+    screen.getByRole("button", { name: "Approve 2 ready items" }),
+  ).toBeDisabled();
+
+  // Finish grouping so bulk approval unlocks, then set aside the loose label.
+  harness.queryClient.setQueryData(
+    photoImport.review.queryKey({ runId: RUN_ID }),
+    (old: PhotoRunReview | undefined) =>
+      old
+        ? { ...old, lifecycle: { ...old.lifecycle, phase: "ready_for_review" } }
+        : old,
+  );
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "Approve 2 ready items" }),
+    ).toBeEnabled(),
+  );
+
+  await openCard("Black shirt A");
+  await userEvent.click(
+    screen.getByRole("button", { name: "Photo IMG-4K7N actions" }),
+  );
+  await userEvent.click(
+    screen.getByRole("menuitem", { name: "Set aside for later" }),
+  );
+
+  const dialog = await screen.findByRole("alertdialog");
+  expect(within(dialog).getAllByText(/Fields to recheck:/)).toHaveLength(2);
+  expect(within(dialog).getByText(/Size: M/)).toBeVisible();
+  expect(within(dialog).getByText(/Care: Wash cold/)).toBeVisible();
+  await userEvent.click(
+    within(dialog).getByRole("button", { name: "Set aside for later" }),
+  );
+
+  await waitFor(() => expect(unassigned).toEqual([imgLabel]));
+  expect(saveCalls[0]?.expectedRevisions).toEqual([
+    { groupKey: "shirt-a", updatedAt: "2026-09-20T16:01:00.000Z" },
+  ]);
+
+  // Bulk approval is now paused on the Shelf while the loose label waits in
+  // Not in a group, while single-item approval stays enabled in detail.
+  await userEvent.click(screen.getByRole("button", { name: "All items" }));
+  expect(await screen.findByText(/1 photo is not in a group/)).toBeVisible();
+  expect(
+    screen.getByRole("button", { name: "Approve 2 ready items" }),
+  ).toBeDisabled();
+  await openCard("Black shirt A");
+  expect(
+    screen.getByRole("button", { name: /Create product and add 1/ }),
+  ).toBeEnabled();
+
+  // Merge Shirt A into Shirt B: requires explicit extra views vs additional copies.
+  await userEvent.click(
+    screen.getByRole("button", { name: "Combine photo groups…" }),
+  );
+  await userEvent.click(
+    screen.getByRole("menuitem", { name: "Black shirt B" }),
+  );
+  const mergeDialog = await screen.findByRole("alertdialog");
+  const confirmMerge = within(mergeDialog).getByRole("button", {
+    name: "Confirm merge",
+  });
+  expect(confirmMerge).toBeDisabled();
+  await userEvent.click(
+    within(mergeDialog).getByRole("radio", { name: /Additional copies/ }),
+  );
+  expect(confirmMerge).toBeEnabled();
+  await userEvent.click(confirmMerge);
+
+  await waitFor(() => expect(saveCalls).toHaveLength(2));
+  expect(saveCalls[1]?.removeGroupKeys).toEqual(["shirt-a"]);
+  expect(saveCalls[1]?.expectedRevisions).toEqual([
+    { groupKey: "shirt-b", updatedAt: "2026-09-20T16:02:00.000Z" },
+    { groupKey: "shirt-a", updatedAt: "2026-09-20T16:01:00.000Z" },
+  ]);
+  expect(rows[0]?.inventory?.quantity).toBe(2);
+});
+
+it("handles stale save conflicts by preserving unsaved input and letting the reviewer compare after reload", async () => {
+  const original: PhotoGroupProposal = {
+    ...proposedSweater,
+    groupKey: "stale-shirt",
+    updatedAt: "2026-09-20T16:01:00.000Z",
+    product: { kind: "create", create: { name: "Original shirt" } },
+  };
+  const refreshed: PhotoGroupProposal = {
+    ...original,
+    updatedAt: "2026-09-20T16:05:00.000Z",
+    product: { kind: "create", create: { name: "Updated elsewhere" } },
+  };
+  presentProposal(original);
+  restoreDispatch = overrideOperationDispatch(async (operation) => {
+    if (operation === "photoImport.candidatesBatch")
+      return { ok: true, data: { groups: [] } };
+    if (operation === "photoImport.saveGroups")
+      throw new Error("Photo group review changed; reload before saving");
+    if (operation === "photoImport.review")
+      return {
+        ok: true,
+        data: {
+          ...review,
+          review: { ...review.review, proposals: [refreshed] },
+          images: review.images.map((image) => ({
+            ...image,
+            targetState: "pending",
+            describe: "ready",
+          })),
+        } satisfies PhotoRunReview,
+      };
+    throw new Error(`Unexpected operation ${operation}`);
+  });
+
+  render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+  await openCard("Original shirt");
+  const nameInput = await screen.findByRole("textbox", {
+    name: "New product name",
+  });
+  await userEvent.clear(nameInput);
+  await userEvent.type(nameInput, "My unsaved edit");
+  await userEvent.tab();
+
+  expect(
+    await screen.findByText("Saved review changed elsewhere"),
+  ).toBeVisible();
+  expect(nameInput).toHaveValue("My unsaved edit");
+
+  await userEvent.click(screen.getByRole("button", { name: "Reload latest" }));
+  expect(
+    await screen.findByText("Latest saved: Updated elsewhere"),
+  ).toBeVisible();
+  expect(nameInput).toHaveValue("My unsaved edit");
+
+  await userEvent.click(screen.getByRole("button", { name: "Use latest" }));
+  expect(nameInput).toHaveValue("Updated elsewhere");
+});
+
+it("offers explicit Already counted, Move whole stock, and Another copy decisions when stock already exists", async () => {
+  const productId = productShortcode.parse("PRD-4K7M");
+  const entryId = inventoryShortcode.parse("INV-4K7M");
+  const hallCloset = locationShortcode.parse("LOC-4K7M");
+  const bedroomCloset = locationShortcode.parse("LOC-7M4K");
+  let savedInventory: PhotoGroupProposal["inventory"] | undefined;
+  let proposal: PhotoGroupProposal = {
+    ...proposedSweater,
+    groupKey: "stocked-shirt",
+    product: {
+      kind: "existing",
+      existing: { id: productId, name: "Blue oxford", coverUrl: null },
+    },
+    review: {
+      observedName: "Blue oxford",
+      unresolvedReason: null,
+      stockIntent: "receive",
+      observedIdentity: {
+        color: "Blue",
+        size: "M",
+        careInstructions: "Wash warm",
+      },
+    },
+    inventory: {
+      locationId: bedroomCloset,
+      locationName: "Bedroom closet",
+      quantity: 1,
+      mode: "create",
+    },
+  };
+  presentProposal(proposal);
+  const existingStockEntry = mock(productListInventoryEntryOut, {
+    overrides: {
+      id: entryId,
+      placement: "stock",
+      location: { id: hallCloset, name: "Hall closet" },
+      fields: {
+        amount: {
+          current: {
+            assignment: {
+              kind: "value",
+              value: { value: 2, unit: "each" },
+              ownership: { kind: "record" },
+            },
+            controls: {
+              kind: "editable",
+              canSetNone: false,
+              canConfirm: false,
+              reset: { kind: "unavailable" },
+            },
+          },
+          result: {
+            kind: "live",
+            decision: {
+              outcome: { kind: "value", value: { value: 2, unit: "each" } },
+              provenance: { kind: "own", ownership: { kind: "record" } },
+            },
+          },
+        },
+      },
+    },
+  });
+  const current = mock(photoProductEvidence, {
+    overrides: {
+      id: productId,
+      name: "Blue oxford",
+      color: "Blue",
+      size: "M",
+      careInstructions: null,
+      stockReceiptAllowed: true,
+      inventoryEntries: [existingStockEntry],
+    },
+  });
+  harness.queryClient.setQueryData(
+    photoImport.productEvidence.queryKey({ runId: RUN_ID, productId }),
+    current,
+  );
+  restoreDispatch = overrideOperationDispatch(async (operation, input) => {
+    if (operation === "photoImport.candidatesBatch")
+      return { ok: true, data: { groups: [] } };
+    if (operation === "photoImport.productEvidence")
+      return { ok: true, data: current };
+    if (operation !== "photoImport.saveGroups")
+      throw new Error(`Unexpected operation ${operation}`);
+    const body = photoImportContract.ops.saveGroups.input.parse(input);
+    const group = body.groups[0];
+    savedInventory = group?.inventory
+      ? {
+          locationId: group.inventory.locationId,
+          locationName: "Bedroom closet",
+          quantity: group.inventory.quantity,
+          mode: group.inventory.mode,
+          existingEntryId: group.inventory.existingEntryId,
+          anotherCopy: group.inventory.anotherCopy,
+        }
+      : null;
+    proposal = {
+      ...proposal,
+      review: group?.review,
+      inventory: savedInventory,
+    };
+    return {
+      ok: true,
+      data: reviewPhotoGroupsOutput.parse({
+        ...review.review,
+        proposals: [proposal],
+        results: [],
+        frozenGroupKeys: [],
+      }),
+    };
+  });
+
+  render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+  await openCard("Blue oxford");
+
+  expect(
+    await screen.findByText("Stock already exists for this Product"),
+  ).toBeVisible();
+  expect(screen.getByText(/Observed from photos/)).toBeVisible();
+  expect(screen.getByText("Wash warm")).toBeVisible();
+
+  await userEvent.click(screen.getByRole("button", { name: "Another copy" }));
+  await waitFor(() => expect(savedInventory?.anotherCopy).toBe(true));
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Move whole stock" }),
+  );
+  expect(
+    await screen.findByText(
+      /Choose a destination location to stage moving all 2/,
+    ),
+  ).toBeVisible();
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Cancel staged move" }),
+  );
+  await waitFor(() => expect(savedInventory).toBeNull());
 });

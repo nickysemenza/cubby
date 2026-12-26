@@ -278,6 +278,13 @@ function CurrentPhotoImportRunView({ run }: { run: RunDetail }) {
     onSettled: () => review.refetch(),
   });
   const failed = review.data?.lifecycle?.failedImageIds ?? [];
+  const ownerName =
+    run.actor?.ledgerParty?.name ?? run.actor?.name ?? undefined;
+  const groupingActive =
+    run.status === "running" &&
+    Boolean(run.dispatch?.eventId) &&
+    !run.latestProgress?.awaitingApproval &&
+    review.data?.lifecycle?.phase !== "ready_for_review";
   return (
     <Stack gap="lg">
       <PhotoGroupReview
@@ -285,6 +292,8 @@ function CurrentPhotoImportRunView({ run }: { run: RunDetail }) {
         runId={run.publicId}
         query={review}
         hasAgent={runHasAgent(run)}
+        ownerName={ownerName}
+        groupingActive={groupingActive}
       />
       <PhotoRunProgress run={run} review={review.data}>
         {review.data?.lifecycle.phase === "waiting_for_upload" ? (
