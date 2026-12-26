@@ -11,7 +11,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { statementDecisionInput } from "@cubby/schemas/statement-decision";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
@@ -43,6 +43,7 @@ import { recordSourceTransactionRecords } from "~/domains/transaction-import/ser
 import { listSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record.fixtures";
 import { decideStatement } from "~/domains/transaction-import/server/repo/statement-decisions";
 import { acceptStatementHistory } from "~/domains/transaction-import/server/repo/statement-history";
+import { shiftPlainDate } from "~/lib/household-date";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import {
@@ -70,6 +71,7 @@ import {
 } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
 import { readWorkQueueFixture } from "~/server/testing/work-queue.fixtures";
+import { discoverPurchases } from "~/server/workflows/catch-up";
 
 import { readLiveDuplicateFold } from "./duplicate-fold";
 import {
@@ -750,6 +752,10 @@ describe("a charge beside an order without a total", () => {
           },
         });
     const sweep = () => convergeFinanceDuplicatesPage(ctx.db);
+    const aWeekPasses = () =>
+      getDb(ctx.db)
+        .update(needsYouQuestion)
+        .set({ updatedAt: new Date(Date.now() - 8 * 86_400_000) });
     const live = async () =>
       (
         await getDb(ctx.db)
@@ -1177,14 +1183,66 @@ describe("a charge beside an order without a total", () => {
       await sweep();
       expect(labels((await openQuestions())[0])).toHaveLength(3);
       await refund(w, lump);
+      // Not rehearsed again at once: a press on it is refused meanwhile.
       expect(await sweep()).toMatchObject({ questionsOpened: 0 });
+      expect(labels((await openQuestions())[0])).toHaveLength(3);
+      await aWeekPasses();
+      await sweep();
       expect(labels((await openQuestions())[0])).toEqual([
         "Paid by $9.00 on 2026-10-03",
         "None of these",
       ]);
       await refund(w, other);
+      await aWeekPasses();
       await sweep();
       expect(await openQuestions()).toEqual([]);
+    });
+
+    it("asks about every order over many small pages, past one that throws", async () => {
+      const w = await world();
+      const orders: { id: PurchaseId }[] = [];
+      for (let n = 0; n < 23; n += 1) {
+        const date = shiftPlainDate("2024-01-01", n * 40);
+        await booked(w, date, {}, 5 + n);
+        orders.push(await w.order(`SYNTH-MANY-${n}`, { date }));
+      }
+      const broken = orders.map(({ id }) => id).toSorted()[2]!;
+      await getDb(ctx.db).execute(
+        sql.raw(`ALTER TABLE "Decision" ADD CONSTRAINT synthetic_failure
+          CHECK (subject <> 'purchase:${broken}') NOT VALID`),
+      );
+      let cursor: Parameters<typeof discoverPurchases>[1] = {
+        phase: "finance_duplicates",
+      };
+      const perPage: number[] = [];
+      try {
+        while (cursor && perPage.length < 20) {
+          const before = (await openQuestions()).length;
+          ({ cursor } = await discoverPurchases(ctx.db, cursor, {
+            deadline: new Date(Date.now() + 25_000),
+            signal: new AbortController().signal,
+            fence: async () => {},
+            renew: async () => true,
+            fenced: async (work) => work(ctx.db),
+          }));
+          perPage.push((await openQuestions()).length - before);
+        }
+      } finally {
+        await getDb(ctx.db).execute(
+          sql`ALTER TABLE "Decision" DROP CONSTRAINT synthetic_failure`,
+        );
+      }
+      // A cursor that ends has been through every later phase.
+      expect(cursor).toBeNull();
+      expect(Math.max(...perPage)).toBeLessThanOrEqual(6);
+      expect(
+        (await openQuestions()).map((row) => row.primaryEntityId).toSorted(),
+      ).toEqual(
+        orders
+          .map(({ id }) => id)
+          .filter((id) => id !== broken)
+          .toSorted(),
+      );
     });
 
     it("offers a shared document's charge only while both agree on its kind", async () => {
