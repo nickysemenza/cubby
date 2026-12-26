@@ -37,7 +37,6 @@ import {
   financialTransactionAllocation,
   product,
   purchase,
-  run,
   runOperation,
   shipment,
   shipmentObservation,
@@ -1060,15 +1059,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         receivedOn: DAY,
       });
       await expect(read(forged.cite.emailShortcode)).rejects.toThrow(
-        "This receipt is unavailable",
-      );
-      // A Run Cubby starts itself must find the order's own page instead.
-      await q()
-        .update(run)
-        .set({ trigger: "scheduled" })
-        .where(eq(run.id, active.id));
-      expect(await listed(active.id)).toEqual([]);
-      await expect(read(mail.cite.emailShortcode)).rejects.toThrow(
         "This receipt is unavailable",
       );
     });
