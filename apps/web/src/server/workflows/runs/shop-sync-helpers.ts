@@ -23,7 +23,7 @@ const MS_PER_DAY = 86_400_000;
 
 export const MAX_SHOP_SYNC_RETRIES = 3;
 export const MAX_FULL_HISTORY_CURSOR_RESETS = 1;
-export const MAX_UNRESOLVED_SAMPLES = 10;
+const MAX_UNRESOLVED_SAMPLES = 10;
 
 const SHOP_RETRY_DELAYS_SECONDS = [15, 60, 300] as const;
 
@@ -45,12 +45,12 @@ export const shopWindowCountsSchema = z.object({
 });
 export type ShopWindowCounts = z.infer<typeof shopWindowCountsSchema>;
 
-export const skippedShopDaySchema = z.object({
+const skippedShopDaySchema = z.object({
   day: z.iso.date(),
   detail: z.string().nullable(),
 });
 
-export const shopSyncDatedCursorSchema = z.object({
+const shopSyncDatedCursorSchema = z.object({
   scope: z.undefined().optional(),
   from: z.iso.date(),
   to: z.iso.date(),
@@ -64,9 +64,8 @@ export const shopSyncDatedCursorSchema = z.object({
   consecutiveFailures: z.int().nonnegative().optional(),
   done: z.boolean().optional(),
 });
-export type ShopSyncDatedCursor = z.infer<typeof shopSyncDatedCursorSchema>;
 
-export const shopSyncAllCursorSchema = z.object({
+const shopSyncAllCursorSchema = z.object({
   scope: z.literal("all"),
   cursor: z.string().optional(),
   counts: shopWindowCountsSchema.optional(),
@@ -79,7 +78,7 @@ export const shopSyncAllCursorSchema = z.object({
 });
 export type ShopSyncAllCursor = z.infer<typeof shopSyncAllCursorSchema>;
 
-export const shopSyncCursorSchema = z.union([
+const shopSyncCursorSchema = z.union([
   shopSyncAllCursorSchema,
   shopSyncDatedCursorSchema,
 ]);
@@ -244,9 +243,7 @@ export function buildShopSearchRequest(
   };
 }
 
-export function nextShopCursorToken(
-  rawPagination: unknown,
-): string | undefined {
+function nextShopCursorToken(rawPagination: unknown): string | undefined {
   const parsed = shopPaginationSchema.safeParse(rawPagination).data;
   if (!parsed?.has_next_page) return undefined;
   const raw = parsed.next_cursor ?? parsed.end_cursor ?? parsed.cursor;

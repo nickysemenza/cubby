@@ -566,7 +566,7 @@ const connectionDiscoveryRunInput = z.strictObject({
 });
 type ConnectionDiscoveryRunInput = z.infer<typeof connectionDiscoveryRunInput>;
 
-export const shopBackfillUnresolvedSampleSchema = z.object({
+const shopBackfillUnresolvedSampleSchema = z.object({
   shopOrder: z.string().min(1),
   sellerName: z.string().nullable(),
   reason: z.string().min(1),
@@ -667,7 +667,7 @@ export type RunInput =
   | PhotoInventoryRunInput
   | PurchaseRepairRunInput
   | BrowserEvidenceRunInput;
-export type ShopSyncRunProgress = {
+type ShopSyncRunProgress = {
   attempt: number;
   shopStepSeq?: number;
   waitingUntil?: string;
