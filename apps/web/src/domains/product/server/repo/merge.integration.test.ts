@@ -530,13 +530,13 @@ describe("mergeProducts", () => {
               action,
               entity: "product",
               id: keeper.shortcode,
-              data: clearedApparel,
+              data: { ...clearedApparel, fit: "" },
             }
           : {
               action,
               entity: "product",
               ids: [keeper.shortcode],
-              data: clearedApparel,
+              data: { ...clearedApparel, fit: " " },
             },
       );
 
@@ -602,7 +602,12 @@ describe("mergeProducts", () => {
       action: "bulkUpdate",
       entity: "product",
       ids: [keeper.shortcode],
-      data: { model: null, careInstructions: null, materialComposition: null },
+      data: {
+        model: null,
+        careInstructions: null,
+        materialComposition: null,
+        fit: "",
+      },
     });
 
     await mergeProducts(
