@@ -1,4 +1,5 @@
 import { shortcodeSchema } from "@cubby/schemas/identifiers";
+import { runStatus } from "@cubby/schemas/run-fields";
 import { shopRateLimitSource } from "@cubby/schemas/shop-fields";
 import { z } from "zod";
 
@@ -28,11 +29,33 @@ const shopSyncWindowSummary = z.object({
 });
 export type ShopSyncWindowSummary = z.infer<typeof shopSyncWindowSummary>;
 
+const shopBackfillStatus = z.object({
+  run: shortcodeSchema("run"),
+  scope: z.enum(["all", "dated"]),
+  status: runStatus,
+  failureCode: z.string().nullable(),
+  issue: z.string().nullable(),
+  startedAt: z.iso.datetime().nullable(),
+  endedAt: z.iso.datetime().nullable(),
+  waitingUntil: z.iso.datetime().nullable(),
+  from: z.iso.date().nullable(),
+  to: z.iso.date().nullable(),
+  pagesFetched: z.int().nonnegative(),
+  nativeOrders: z.int().nonnegative(),
+  emailOrders: z.int().nonnegative(),
+  standaloneShipments: z.int().nonnegative(),
+  unresolvedOrders: z.int().nonnegative(),
+  oldestPlacedAt: z.iso.datetime().nullable(),
+  lastPageAt: z.iso.datetime().nullable(),
+});
+export type ShopBackfillStatus = z.infer<typeof shopBackfillStatus>;
+
 const shopSyncHealth = z.object({
   upstream429Count: z.int().nonnegative(),
   localDeferralCount: z.int().nonnegative(),
   latestIncremental: shopSyncWindowSummary.nullable(),
   latestBackfill: shopSyncWindowSummary.nullable(),
+  backfill: shopBackfillStatus.nullable(),
 });
 
 const shopConnectionStatus = shopStatus.extend({
@@ -127,7 +150,7 @@ export const shopContract = defineContract(
     status: query({
       exposure: "capability",
       description:
-        "Read the calling member's Shop connection state and member-scoped sync health: connected, account email, current issue, rate-limit retryAfterMs, rate-limit counters, and latest incremental and backfill windows.",
+        "Read the calling member's Shop connection state and member-scoped sync health: connected, account email, current issue, rate-limit retryAfterMs, rate-limit counters, latest incremental and dated backfill windows, and active/paused/completed backfill progress including oldest order seen.",
       input: z.undefined(),
       output: shopConnectionStatus,
       cache: { profile: "live-status" },
@@ -136,7 +159,7 @@ export const shopContract = defineContract(
       exposure: "capability",
       openWorld: true,
       description:
-        "Start or join a shop_sync Run for incremental sync or dated historical backfill (mode backfill with from) for the connected member's Shop account. Returns the Run shortcode.",
+        "Start or join a shop_sync Run for incremental sync, full-history backfill (mode backfill without from), or dated historical backfill (mode backfill with from) for the connected member's Shop account. Returns the Run shortcode.",
       command: {
         label: "Sync Shop now",
         confirmation: null,

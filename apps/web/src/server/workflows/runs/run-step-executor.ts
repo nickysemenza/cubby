@@ -17,11 +17,15 @@ import {
   type ExtractedPurchaseLine,
 } from "@cubby/schemas/purchase-import";
 import {
+  isFullHistoryShopBackfill,
   isMemberStartedRun,
   mailReclassifyRunInput,
   runStatus,
   runWorkClass,
+  type ShopBackfillSummary,
+  type ShopBackfillUnresolvedSample,
   shopSyncInput,
+  type ShopSyncInput,
 } from "@cubby/schemas/run-fields";
 import { runStatusEnded } from "@cubby/schemas/run-work-progress";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
@@ -53,15 +57,18 @@ import {
 import { queueRunSummary } from "~/domains/run/server/repo/run-summary-job";
 import { PASS_MEMBER_KEY } from "~/domains/run/server/repo/run-timing";
 import { checkpointRunWorkProgress } from "~/domains/run/server/repo/work-progress";
-import { mapShopOrder } from "~/domains/shop/server/policy/order";
+import {
+  mapShopOrder,
+  type MappedShopOrder,
+} from "~/domains/shop/server/policy/order";
 import {
   SHOP_PACING_DETAIL,
   type ShopOrders,
   type ShopOrderSearch,
   type ShopPrefetchState,
   type ShopRead,
-  type ShopSyncMode,
 } from "~/domains/shop/server/policy/read";
+import { sumShopSyncReceiptTotals } from "~/domains/shop/server/repo/sync-health";
 import { findErrorCause } from "~/lib/error-diagnostics";
 import { householdDateTime, shiftPlainDate } from "~/lib/household-date";
 import { findFundingWait } from "~/server/ai/budget";
@@ -113,6 +120,30 @@ import {
   releaseRoutineMailDiscovery,
   resumeClaimedWorkflowRun,
 } from "~/server/workflows/runs/lifecycle";
+import {
+  buildNextShopSummary,
+  buildShopSearchRequest,
+  isShopAuthError,
+  isShopExpiredCursorDetail,
+  isTransientShopInfraError,
+  MAX_FULL_HISTORY_CURSOR_RESETS,
+  MAX_SHOP_SYNC_RETRIES,
+  midpointPlainDate,
+  minPlacedAtIso,
+  parseFullHistoryPagination,
+  planNextShopCursor,
+  resetFullHistoryTraversal,
+  resolveShopSyncState,
+  shopRetryDelaySeconds,
+  shopStepSeqOf,
+  shopSyncProgressSchema,
+  shopWindowBounded,
+  shopWindowCountsSchema,
+  type ShopSyncAllCursor,
+  type ShopSyncCursor,
+  type ShopWindowCounts,
+  windowEndDate,
+} from "~/server/workflows/runs/shop-sync-helpers";
 
 const log = createLogger("workflows.runs.step-executor");
 
@@ -163,7 +194,6 @@ const SHOP_PREFETCH_BACKSTOP_MS = 15_000;
 /** A pending fetch this far past due means the account alarm stalled; fetch directly. */
 const SHOP_PREFETCH_STALL_MS = 5 * 60_000;
 const SHOP_REJECTED_INCREMENTAL_RETRY_MS = 10_000;
-const MS_PER_DAY = 86_400_000;
 
 export type ExecuteRunStepJobInput = {
   runId: string;
@@ -194,47 +224,6 @@ function coordinatorFailuresOf(progress: unknown): number {
 
 const discoveryStepProgressSchema = z.object({
   discoveryStepCursor: z.json().nullable().optional(),
-});
-
-const shopWindowCountsSchema = z.object({
-  nativeOrders: z.int().default(0),
-  emailOrders: z.int().default(0),
-  standaloneShipments: z.int().default(0),
-  pagesFetched: z.int().default(0),
-  upstream429Count: z.int().default(0),
-  localDeferralCount: z.int().default(0),
-});
-
-const skippedShopDaySchema = z.object({
-  day: z.iso.date(),
-  detail: z.string().nullable(),
-});
-
-const shopSyncCursorSchema = z.object({
-  from: z.iso.date(),
-  to: z.iso.date(),
-  recent: z.boolean().optional(),
-  rejectedOnce: z.boolean().optional(),
-  cursor: z.string().optional(),
-  counts: shopWindowCountsSchema.optional(),
-  windowOrderIds: z.array(z.string()).optional(),
-  skippedDays: z.array(skippedShopDaySchema).optional(),
-  lastCoveredTo: z.iso.date().optional(),
-  done: z.boolean().optional(),
-});
-type ShopSyncCursor = z.infer<typeof shopSyncCursorSchema>;
-
-const shopSyncProgressSchema = z.object({
-  shopCursor: shopSyncCursorSchema.optional(),
-  /** When the one queued backstop step for this Run is due. */
-  shopBackstopAt: z.iso.datetime({ offset: true }).optional(),
-});
-
-const shopPaginationSchema = z.object({
-  has_next_page: z.boolean(),
-  cursor: z.string().nullish(),
-  end_cursor: z.string().nullish(),
-  next_cursor: z.string().nullish(),
 });
 
 function getCronGateStub() {
@@ -1054,40 +1043,20 @@ async function executeMailReclassifyStep(
   }
 }
 
-function windowEndDate(mode: ShopSyncMode, from: string, to: string): string {
-  return mode === "backfill" ? [shiftPlainDate(from, 13), to].sort()[0]! : to;
+function shopRunCasWhere(
+  runId: RunId,
+  generation: number,
+  expectedStepSeq: number,
+) {
+  return and(
+    eq(runTable.id, runId),
+    eq(runTable.status, "running"),
+    isNull(runTable.deletedAt),
+    isNull(runTable.retiredAt),
+    sql`coalesce((${runTable.progress}->>'attempt')::int, 1) = ${generation}`,
+    sql`coalesce((${runTable.progress}->>'shopStepSeq')::int, 0) = ${expectedStepSeq}`,
+  );
 }
-
-function midpointPlainDate(from: string, to: string): string {
-  const start = Date.parse(`${from}T00:00:00Z`);
-  const end = Date.parse(`${to}T00:00:00Z`);
-  const days = Math.floor((end - start) / MS_PER_DAY);
-  return shiftPlainDate(from, Math.floor(days / 2));
-}
-
-/**
- * `tracking` polls only Shop's in-progress orders (no date window) so active
- * packages refresh cheaply; `incremental` and `backfill` page date windows of
- * every order. The two never share a pagination cursor.
- */
-function buildShopSearchRequest(
-  mode: ShopSyncMode,
-  page: Pick<ShopSyncCursor, "from" | "to" | "recent" | "cursor">,
-): ShopOrderSearch {
-  const bounded = shopWindowBounded(mode, page);
-  return {
-    filters: {
-      status: bounded ? "all" : "in_progress",
-      ...(bounded && { date: { from: page.from, to: page.to } }),
-    },
-    pagination: { limit: 10, ...(page.cursor && { cursor: page.cursor }) },
-  };
-}
-
-const shopWindowBounded = (
-  mode: ShopSyncMode,
-  page: Pick<ShopSyncCursor, "recent">,
-) => mode === "backfill" || (mode === "incremental" && page.recent !== false);
 
 /**
  * Keep one backstop step per Run while the account DO owns its next fetch.
@@ -1099,6 +1068,7 @@ async function awaitShopPrefetch(
   db: Database,
   row: RunRow,
   generation: number,
+  expectedStepSeq: number,
   readyAt: number,
   backstopAt: number | null,
 ): Promise<ExecuteRunStepJobResult> {
@@ -1106,13 +1076,22 @@ async function awaitShopPrefetch(
   if (backstopAt !== null && backstopAt > now + 1_000)
     return { status: "skipped", detail: "awaiting_shop_prefetch" };
   const nextBackstop = Math.max(readyAt, now) + SHOP_PREFETCH_BACKSTOP_MS;
-  await getDb(db)
+  const [updated] = await getDb(db)
     .update(runTable)
     .set({
       progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || jsonb_build_object('attempt', ${generation}::int, 'shopBackstopAt', ${new Date(nextBackstop).toISOString()}::text, 'waitingUntil', ${new Date(readyAt).toISOString()}::text)`,
       heartbeatAt: new Date(),
     })
-    .where(and(eq(runTable.id, row.id), eq(runTable.status, "running")));
+    .where(
+      and(
+        shopRunCasWhere(row.id, generation, expectedStepSeq),
+        sql`(${runTable.progress}->>'shopBackstopAt' IS NULL OR (${runTable.progress}->>'shopBackstopAt')::timestamptz <= ${new Date(now + 1_000).toISOString()}::timestamptz)`,
+      ),
+    )
+    .returning({ id: runTable.id });
+  if (!updated) {
+    return { status: "skipped", detail: "awaiting_shop_prefetch" };
+  }
   const delaySeconds = secondsUntil(nextBackstop, 5);
   await requeueRunStep(row.id, "shop_sync", {
     delaySeconds,
@@ -1121,36 +1100,951 @@ async function awaitShopPrefetch(
   return { status: "waiting", delaySeconds, detail: "awaiting_shop_prefetch" };
 }
 
-function nextShopCursorToken(rawPagination: unknown): string | undefined {
-  const parsed = shopPaginationSchema.safeParse(rawPagination).data;
-  if (!parsed?.has_next_page) return undefined;
-  return parsed.next_cursor ?? parsed.end_cursor ?? parsed.cursor ?? undefined;
+function buildShopCursorProgressSql(
+  generation: number,
+  nextStepSeq: number,
+  cursor: ShopSyncCursor,
+  summary: ShopBackfillSummary | undefined,
+  wait?: {
+    waitingUntil: string | null;
+    backstopAt?: string | null;
+  },
+) {
+  const waitingUntil = wait?.waitingUntil ?? null;
+  const backstopAt = wait?.backstopAt ?? null;
+  const basePatch = {
+    attempt: generation,
+    shopStepSeq: nextStepSeq,
+    shopCursor: cursor,
+    ...(summary ? { shopSummary: summary } : {}),
+    ...(waitingUntil ? { waitingUntil } : {}),
+    ...(backstopAt ? { shopBackstopAt: backstopAt } : {}),
+  };
+  return sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'waitingUntil' - 'shopBackstopAt') || ${JSON.stringify(basePatch)}::jsonb`;
 }
 
-async function saveShopCursor(
+async function saveShopCursorCas(
   db: Database,
   runId: RunId,
   generation: number,
+  expectedStepSeq: number,
+  nextStepSeq: number,
   cursor: ShopSyncCursor,
+  summary: ShopBackfillSummary | undefined,
   wait?: {
     failureCode: string | null;
     waitingUntil: string | null;
     backstopAt?: string | null;
   },
-): Promise<void> {
-  const waitingUntil = wait?.waitingUntil ?? null;
-  const backstopAt = wait?.backstopAt ?? null;
-  const progressSql = waitingUntil
-    ? sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'shopBackstopAt') || jsonb_build_object('attempt', ${generation}::int, 'shopCursor', ${JSON.stringify(cursor)}::jsonb, 'waitingUntil', ${waitingUntil}::text)${backstopAt ? sql` || jsonb_build_object('shopBackstopAt', ${backstopAt}::text)` : sql``}`
-    : sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'waitingUntil' - 'shopBackstopAt') || jsonb_build_object('attempt', ${generation}::int, 'shopCursor', ${JSON.stringify(cursor)}::jsonb)${backstopAt ? sql` || jsonb_build_object('shopBackstopAt', ${backstopAt}::text)` : sql``}`;
-  await getDb(db)
+): Promise<boolean> {
+  const [updated] = await getDb(db)
     .update(runTable)
     .set({
-      progress: progressSql,
+      progress: buildShopCursorProgressSql(
+        generation,
+        nextStepSeq,
+        cursor,
+        summary,
+        wait,
+      ),
       failureCode: wait?.failureCode ?? null,
+      dispatchError: null,
       heartbeatAt: new Date(),
     })
-    .where(and(eq(runTable.id, runId), eq(runTable.status, "running")));
+    .where(shopRunCasWhere(runId, generation, expectedStepSeq))
+    .returning({ id: runTable.id });
+  return Boolean(updated);
+}
+
+/**
+ * Post-transaction pacing metadata save: updates ONLY `waitingUntil`,
+ * `shopBackstopAt`, `failureCode`, and `heartbeatAt` fenced on the exact
+ * `(generation, expectedStepSeq)` committed by this step. Never overwrites
+ * `shopCursor` or `shopSummary`, so a stale duplicate wake can never rewind a
+ * newer checkpoint.
+ */
+async function saveShopWaitMetaCas(
+  db: Database,
+  runId: RunId,
+  generation: number,
+  expectedStepSeq: number,
+  wait: {
+    failureCode: string | null;
+    waitingUntil: string;
+    backstopAt: string;
+  },
+): Promise<boolean> {
+  const [updated] = await getDb(db)
+    .update(runTable)
+    .set({
+      progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || jsonb_build_object('waitingUntil', ${wait.waitingUntil}::text, 'shopBackstopAt', ${wait.backstopAt}::text)`,
+      failureCode: wait.failureCode,
+      heartbeatAt: new Date(),
+    })
+    .where(shopRunCasWhere(runId, generation, expectedStepSeq))
+    .returning({ id: runTable.id });
+  return Boolean(updated);
+}
+
+async function pauseShopSyncRunCas(
+  db: Database,
+  runId: RunId,
+  generation: number,
+  expectedStepSeq: number,
+  options: {
+    status: "paused" | "paused_auth";
+    failureCode: string;
+    dispatchError: string;
+    cursor: ShopSyncCursor;
+    summary: ShopBackfillSummary;
+  },
+): Promise<boolean> {
+  const nextStepSeq = expectedStepSeq + 1;
+  const [paused] = await getDb(db)
+    .update(runTable)
+    .set({
+      status: options.status,
+      failureCode: options.failureCode,
+      dispatchError: options.dispatchError,
+      heartbeatAt: new Date(),
+      progress: buildShopCursorProgressSql(
+        generation,
+        nextStepSeq,
+        options.cursor,
+        options.summary,
+      ),
+    })
+    .where(shopRunCasWhere(runId, generation, expectedStepSeq))
+    .returning({
+      id: runTable.id,
+      purpose: runTable.purpose,
+      trigger: runTable.trigger,
+    });
+  if (!paused) return false;
+  await recordChange(db, {
+    kind: "source",
+    categories: ["run"],
+    ringFromBackground: isMemberStartedRun(paused),
+  });
+  return true;
+}
+
+type ShopStepContext = {
+  db: Database;
+  row: RunRow;
+  generation: number;
+  expectedStepSeq: number;
+  nextStepSeq: number;
+  parsedInput: ShopSyncInput;
+  fullHistory: boolean;
+  account: NonNullable<ReturnType<typeof externalAccountStub>>;
+  page: ShopSyncCursor;
+  priorSummary: ShopBackfillSummary;
+  priorCounts: ShopWindowCounts;
+};
+
+async function cancelPendingShopFetch(ctx: ShopStepContext) {
+  await ctx.account.cancelPendingFetch(ctx.row.id, ctx.generation).catch(() => {
+    // SILENT: Best-effort ShopAccountDO pending fetch cleanup.
+  });
+}
+
+async function retryOrPauseShopFailure(
+  ctx: ShopStepContext,
+  options: {
+    failureCode: string;
+    detail: string;
+    reason: string;
+    cursorExpired?: boolean;
+  },
+): Promise<ExecuteRunStepJobResult> {
+  const nextFailures = (ctx.page.consecutiveFailures ?? 0) + 1;
+  if (nextFailures <= MAX_SHOP_SYNC_RETRIES) {
+    const delaySeconds = shopRetryDelaySeconds(nextFailures);
+    const rawReadyAt = Date.now() + delaySeconds * 1_000;
+    const quietEnd = routineStepStorage.getStore()
+      ? quietHoursEndAt(rawReadyAt)
+      : null;
+    const readyAt = quietEnd ? Math.max(rawReadyAt, quietEnd) : rawReadyAt;
+    const effectiveDelay = secondsUntil(readyAt, delaySeconds);
+    const saved = await saveShopCursorCas(
+      ctx.db,
+      ctx.row.id,
+      ctx.generation,
+      ctx.expectedStepSeq,
+      ctx.nextStepSeq,
+      { ...ctx.page, consecutiveFailures: nextFailures },
+      ctx.priorSummary,
+      {
+        failureCode: null,
+        waitingUntil: new Date(readyAt).toISOString(),
+      },
+    );
+    if (!saved) return { status: "skipped", detail: "checkpoint_advanced" };
+    await requeueRunStep(ctx.row.id, "shop_sync", {
+      delaySeconds: effectiveDelay,
+      reason: options.reason,
+    });
+    return {
+      status: "waiting",
+      delaySeconds: effectiveDelay,
+      detail: options.detail,
+    };
+  }
+  const pausedCursor: ShopSyncCursor =
+    ctx.page.scope === "all" && options.cursorExpired
+      ? { ...ctx.page, consecutiveFailures: nextFailures, cursorExpired: true }
+      : { ...ctx.page, consecutiveFailures: nextFailures };
+  const paused = await pauseShopSyncRunCas(
+    ctx.db,
+    ctx.row.id,
+    ctx.generation,
+    ctx.expectedStepSeq,
+    {
+      status: "paused",
+      failureCode: options.failureCode,
+      dispatchError: options.detail,
+      cursor: pausedCursor,
+      summary: ctx.priorSummary,
+    },
+  );
+  if (!paused) return { status: "skipped", detail: "checkpoint_advanced" };
+  await cancelPendingShopFetch(ctx);
+  return { status: "paused", detail: options.failureCode };
+}
+
+async function resetExpiredFullHistoryCursor(
+  ctx: ShopStepContext,
+  allPage: ShopSyncAllCursor,
+  detail: string,
+): Promise<ExecuteRunStepJobResult> {
+  const fresh = resetFullHistoryTraversal(ctx.priorCounts, ctx.priorSummary);
+  const resetCursor: ShopSyncAllCursor = {
+    scope: "all",
+    cursor: undefined,
+    counts: fresh.counts,
+    oldestPlacedAt: null,
+    lastPageAt: null,
+    consecutiveFailures: 0,
+    cursorResets: (allPage.cursorResets ?? 0) + 1,
+  };
+  const rawReadyAt = Date.now() + SHOP_BACKFILL_PACE_MS;
+  const quietEnd = quietHoursEndAt(rawReadyAt);
+  const readyAt = quietEnd ? Math.max(rawReadyAt, quietEnd) : rawReadyAt;
+  const backstopAt = readyAt + SHOP_PREFETCH_BACKSTOP_MS;
+  const saved = await saveShopCursorCas(
+    ctx.db,
+    ctx.row.id,
+    ctx.generation,
+    ctx.expectedStepSeq,
+    ctx.nextStepSeq,
+    resetCursor,
+    fresh.summary,
+    {
+      failureCode: null,
+      waitingUntil: new Date(readyAt).toISOString(),
+      backstopAt: new Date(backstopAt).toISOString(),
+    },
+  );
+  if (!saved) return { status: "skipped", detail: "checkpoint_advanced" };
+  await retryDoCall(
+    () =>
+      ctx.account.schedulePendingFetch({
+        runId: ctx.row.id,
+        generation: ctx.generation,
+        mode: ctx.parsedInput.mode,
+        request: buildShopSearchRequest(ctx.parsedInput.mode, resetCursor),
+        readyAt,
+      }),
+    { maxAttempts: 2 },
+  );
+  const delaySeconds = secondsUntil(backstopAt, 5);
+  await requeueRunStep(ctx.row.id, "shop_sync", {
+    delaySeconds,
+    reason: "shop_cursor_reset",
+  });
+  log.warn("shop_sync_cursor_reset", {
+    runId: ctx.row.id,
+    pagesFetched: ctx.priorCounts.pagesFetched,
+    cursorResets: resetCursor.cursorResets,
+    detail,
+  });
+  return { status: "waiting", delaySeconds, detail: "shop_cursor_reset" };
+}
+
+async function handleShopUpstreamRejected(
+  ctx: ShopStepContext,
+  detail: string | undefined,
+): Promise<ExecuteRunStepJobResult> {
+  if (ctx.page.scope === "all") {
+    const message =
+      detail ?? "Shop rejected the full-history backfill request.";
+    const canResetCursor =
+      Boolean(ctx.page.cursor) &&
+      (ctx.page.cursorResets ?? 0) < MAX_FULL_HISTORY_CURSOR_RESETS;
+    if (ctx.page.cursor && isShopExpiredCursorDetail(detail)) {
+      if (canResetCursor) {
+        return resetExpiredFullHistoryCursor(ctx, ctx.page, message);
+      }
+      const paused = await pauseShopSyncRunCas(
+        ctx.db,
+        ctx.row.id,
+        ctx.generation,
+        ctx.expectedStepSeq,
+        {
+          status: "paused",
+          failureCode: "shop_cursor_expired",
+          dispatchError: `Shop pagination cursor expired after ${ctx.priorCounts.pagesFetched} pages. Resume to restart full-history backfill from the newest orders.`,
+          cursor: { ...ctx.page, cursorExpired: true },
+          summary: ctx.priorSummary,
+        },
+      );
+      if (!paused) return { status: "skipped", detail: "checkpoint_advanced" };
+      await cancelPendingShopFetch(ctx);
+      return { status: "paused", detail: "shop_cursor_expired" };
+    }
+    const nextFailures = (ctx.page.consecutiveFailures ?? 0) + 1;
+    if (nextFailures > MAX_SHOP_SYNC_RETRIES && canResetCursor) {
+      return resetExpiredFullHistoryCursor(ctx, ctx.page, message);
+    }
+    return retryOrPauseShopFailure(ctx, {
+      failureCode: "shop_upstream_rejected",
+      detail: message,
+      reason: "shop_rejected_retry",
+      cursorExpired: Boolean(ctx.page.cursor),
+    });
+  }
+
+  const bounded = shopWindowBounded(ctx.parsedInput.mode, ctx.page);
+  if (!bounded) {
+    if (ctx.parsedInput.mode === "tracking" && ctx.page.rejectedOnce) {
+      const completed = await completeShopSyncRun(
+        ctx.db,
+        ctx.row.id,
+        ctx.generation,
+        ctx.expectedStepSeq,
+        ctx.nextStepSeq,
+        {
+          skippedDays: [],
+          provenCoveredThrough: null,
+          shopSummary: ctx.priorSummary,
+          fullHistory: false,
+        },
+      );
+      return completed
+        ? { status: "terminal", runStatus: "completed" }
+        : { status: "skipped", detail: "checkpoint_advanced" };
+    }
+    if (!ctx.page.rejectedOnce) {
+      const saved = await saveShopCursorCas(
+        ctx.db,
+        ctx.row.id,
+        ctx.generation,
+        ctx.expectedStepSeq,
+        ctx.nextStepSeq,
+        { ...ctx.page, rejectedOnce: true },
+        ctx.priorSummary,
+      );
+      if (!saved) return { status: "skipped", detail: "checkpoint_advanced" };
+      const delaySeconds = Math.ceil(
+        SHOP_REJECTED_INCREMENTAL_RETRY_MS / 1_000,
+      );
+      await requeueRunStep(ctx.row.id, "shop_sync", {
+        delaySeconds,
+        reason: "shop_rejected_retry",
+      });
+      return { status: "waiting", delaySeconds, detail };
+    }
+    const saved = await saveShopCursorCas(
+      ctx.db,
+      ctx.row.id,
+      ctx.generation,
+      ctx.expectedStepSeq,
+      ctx.nextStepSeq,
+      { from: ctx.parsedInput.from!, to: ctx.parsedInput.to!, recent: true },
+      ctx.priorSummary,
+    );
+    if (!saved) return { status: "skipped", detail: "checkpoint_advanced" };
+    await requeueRunStep(ctx.row.id, "shop_sync", {
+      reason: "shop_fallback_recent",
+    });
+    return { status: "continued", detail: "fallback_recent" };
+  }
+
+  if (ctx.page.from < ctx.page.to) {
+    const mid = midpointPlainDate(ctx.page.from, ctx.page.to);
+    const saved = await saveShopCursorCas(
+      ctx.db,
+      ctx.row.id,
+      ctx.generation,
+      ctx.expectedStepSeq,
+      ctx.nextStepSeq,
+      {
+        ...ctx.page,
+        to: mid,
+        cursor: undefined,
+        counts: shopWindowCountsSchema.parse({}),
+        windowOrderIds: [],
+      },
+      ctx.priorSummary,
+    );
+    if (!saved) return { status: "skipped", detail: "checkpoint_advanced" };
+    await requeueRunStep(ctx.row.id, "shop_sync", {
+      reason: "shop_window_bisect",
+    });
+    return { status: "continued", detail: "window_bisect" };
+  }
+
+  const skippedDays = [
+    ...(ctx.page.skippedDays ?? []),
+    { day: ctx.page.from, detail: detail ?? null },
+  ];
+  const nextFrom = shiftPlainDate(ctx.page.to, 1);
+  if (nextFrom > ctx.parsedInput.to!) {
+    const completed = await completeShopSyncRun(
+      ctx.db,
+      ctx.row.id,
+      ctx.generation,
+      ctx.expectedStepSeq,
+      ctx.nextStepSeq,
+      {
+        skippedDays,
+        provenCoveredThrough: ctx.page.lastCoveredTo ?? null,
+        shopSummary: ctx.priorSummary,
+        fullHistory: false,
+      },
+    );
+    return completed
+      ? { status: "terminal", runStatus: "completed" }
+      : { status: "skipped", detail: "checkpoint_advanced" };
+  }
+  const saved = await saveShopCursorCas(
+    ctx.db,
+    ctx.row.id,
+    ctx.generation,
+    ctx.expectedStepSeq,
+    ctx.nextStepSeq,
+    {
+      from: nextFrom,
+      to: windowEndDate(ctx.parsedInput.mode, nextFrom, ctx.parsedInput.to!),
+      recent: ctx.page.recent,
+      skippedDays,
+      lastCoveredTo: ctx.page.lastCoveredTo,
+    },
+    ctx.priorSummary,
+  );
+  if (!saved) return { status: "skipped", detail: "checkpoint_advanced" };
+  await requeueRunStep(ctx.row.id, "shop_sync", { reason: "shop_day_skipped" });
+  return { status: "continued", detail: "day_skipped" };
+}
+
+async function handleShopRateLimited(
+  ctx: ShopStepContext,
+  request: ShopOrderSearch,
+  response: Extract<ShopRead<ShopOrders>, { code: "shop_rate_limited" }>,
+): Promise<ExecuteRunStepJobResult> {
+  const pacing =
+    response.source === "local_gate" && response.detail === SHOP_PACING_DETAIL;
+  const yieldExtra =
+    ctx.parsedInput.mode === "backfill" ? SHOP_BACKFILL_RATE_LIMIT_YIELD_MS : 0;
+  const rawReadyAt = Date.now() + response.retryAfterMs + yieldExtra;
+  const quietEnd = quietHoursEndAt(rawReadyAt);
+  const readyAt = quietEnd ? Math.max(rawReadyAt, quietEnd) : rawReadyAt;
+  const added429 = response.source === "local_gate" ? 0 : 1;
+  const addedDeferral = response.source === "local_gate" && !pacing ? 1 : 0;
+  const updatedCounts = {
+    ...ctx.priorCounts,
+    upstream429Count: ctx.priorCounts.upstream429Count + added429,
+    localDeferralCount: ctx.priorCounts.localDeferralCount + addedDeferral,
+  };
+  const updatedSummary: ShopBackfillSummary = {
+    ...ctx.priorSummary,
+    upstream429Count: ctx.priorSummary.upstream429Count + added429,
+    localDeferralCount: ctx.priorSummary.localDeferralCount + addedDeferral,
+  };
+  const backstopAt = readyAt + SHOP_PREFETCH_BACKSTOP_MS;
+  const saved = await saveShopCursorCas(
+    ctx.db,
+    ctx.row.id,
+    ctx.generation,
+    ctx.expectedStepSeq,
+    ctx.nextStepSeq,
+    { ...ctx.page, counts: updatedCounts },
+    updatedSummary,
+    {
+      failureCode: pacing ? null : "rate_limited",
+      waitingUntil: new Date(readyAt).toISOString(),
+      backstopAt: new Date(backstopAt).toISOString(),
+    },
+  );
+  if (!saved) return { status: "skipped", detail: "checkpoint_advanced" };
+  await retryDoCall(
+    () =>
+      ctx.account.schedulePendingFetch({
+        runId: ctx.row.id,
+        generation: ctx.generation,
+        mode: ctx.parsedInput.mode,
+        request,
+        readyAt,
+      }),
+    { maxAttempts: 2 },
+  );
+  const delaySeconds = secondsUntil(backstopAt, 5);
+  await requeueRunStep(ctx.row.id, "shop_sync", {
+    delaySeconds,
+    reason: "shop_rate_limited_backstop",
+  });
+  return {
+    status: "waiting",
+    delaySeconds,
+    detail: response.detail ?? "shop_rate_limited",
+  };
+}
+
+async function fetchShopPage(
+  ctx: ShopStepContext,
+  request: ShopOrderSearch,
+  backstopAtIso: string | undefined,
+): Promise<
+  | { kind: "response"; response: ShopRead<ShopOrders> }
+  | { kind: "result"; result: ExecuteRunStepJobResult }
+> {
+  const prefetch: ShopPrefetchState = await retryDoCall(
+    async (): Promise<ShopPrefetchState> =>
+      ctx.account.consumePrefetchedOrders(ctx.row.id, request, ctx.generation),
+    { maxAttempts: 2 },
+  ).catch((): ShopPrefetchState => ({ state: "none" }));
+  if (prefetch.state === "pending") {
+    if (prefetch.readyAt > Date.now() - SHOP_PREFETCH_STALL_MS) {
+      return {
+        kind: "result",
+        result: await awaitShopPrefetch(
+          ctx.db,
+          ctx.row,
+          ctx.generation,
+          ctx.expectedStepSeq,
+          prefetch.readyAt,
+          backstopAtIso ? Date.parse(backstopAtIso) : null,
+        ),
+      };
+    }
+    await cancelPendingShopFetch(ctx);
+  }
+  try {
+    const response =
+      (prefetch.state === "ready" ? prefetch.response : null) ??
+      (await retryDoCall(
+        async (): Promise<ShopRead<ShopOrders>> =>
+          ctx.account.searchOrders(request, {
+            paced: ctx.parsedInput.mode === "backfill",
+          }),
+        { maxAttempts: 2 },
+      ));
+    return { kind: "response", response };
+  } catch (error) {
+    const accountStatus = await ctx.account.status().catch(() => null);
+    if (accountStatus?.connected === false || isShopAuthError(error)) {
+      const paused = await pauseShopSyncRunCas(
+        ctx.db,
+        ctx.row.id,
+        ctx.generation,
+        ctx.expectedStepSeq,
+        {
+          status: "paused_auth",
+          failureCode: "shop_auth_required",
+          dispatchError:
+            accountStatus?.issue ??
+            getErrorMessage(error) ??
+            "Shop authorization expired. Reconnect Shop to resume.",
+          cursor: ctx.page,
+          summary: ctx.priorSummary,
+        },
+      );
+      if (!paused) {
+        return {
+          kind: "result",
+          result: { status: "skipped", detail: "checkpoint_advanced" },
+        };
+      }
+      await cancelPendingShopFetch(ctx);
+      return {
+        kind: "result",
+        result: { status: "paused", detail: "shop_auth_required" },
+      };
+    }
+    return {
+      kind: "result",
+      result: await retryOrPauseShopFailure(ctx, {
+        failureCode: "shop_sync_error",
+        detail: getErrorMessage(error),
+        reason: "shop_fetch_retry",
+      }),
+    };
+  }
+}
+
+async function commitShopSyncPage(
+  ctx: ShopStepContext,
+  input: {
+    mappedRecords: readonly MappedShopOrder[];
+    counts: ShopWindowCounts;
+    pageDelta: {
+      nativeOrders: number;
+      emailOrders: number;
+      standaloneShipments: number;
+    };
+    windowOrderIds: string[];
+    oldestPlacedAt: string | null;
+    pageNowIso: string;
+    nextCursor: ShopSyncCursor;
+    writeReceipt: boolean;
+    completeRun: boolean;
+    provenCoveredThrough: string | null;
+  },
+): Promise<{
+  committed: boolean;
+  thumbnailTasks: Array<{
+    purchaseId: PurchaseId;
+    lines: readonly ExtractedPurchaseLine[];
+  }>;
+}> {
+  const {
+    countLinkedShopPurchases,
+    intakeShopOrder,
+    isRecoverableShopOrderRefusal,
+    reintakeUnlinkedShopifyOrders,
+    retainUnresolvedShopOrder,
+  } =
+    // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- Only Shop needs its intake writers in the queue isolate (#5075).
+    await import("~/domains/shop/server/operations/order-intake");
+  const actor = buildActorContext(
+    userId.parse(ctx.row.actorUserId),
+    ctx.row.channel,
+    { runId: ctx.row.id },
+  );
+  const thumbnailTasks: Array<{
+    purchaseId: PurchaseId;
+    lines: readonly ExtractedPurchaseLine[];
+  }> = [];
+
+  const committed = await withDirectRunExecution(
+    ctx.db,
+    ctx.row.id,
+    ctx.generation,
+    () =>
+      withTransactionDatabase(ctx.db, async (tx) => {
+        const q = getDb(tx);
+        // Serialize concurrent duplicate wakes on this Run row before mutating
+        // orders or checkpoints so a stale wake can never rewind progress.
+        const [locked] = await q
+          .select({
+            id: runTable.id,
+            status: runTable.status,
+            deletedAt: runTable.deletedAt,
+            retiredAt: runTable.retiredAt,
+            progress: runTable.progress,
+          })
+          .from(runTable)
+          .where(eq(runTable.id, ctx.row.id))
+          .for("update");
+        if (
+          !locked ||
+          locked.deletedAt ||
+          locked.retiredAt ||
+          locked.status !== "running" ||
+          attemptFromProgress(locked.progress) !== ctx.generation ||
+          shopStepSeqOf(locked.progress) !== ctx.expectedStepSeq
+        ) {
+          return false;
+        }
+
+        const unresolvedAdditions: ShopBackfillUnresolvedSample[] = [];
+        for (const mapped of input.mappedRecords) {
+          try {
+            const result = await withTransactionDatabase(tx, (sp) =>
+              intakeShopOrder(
+                sp,
+                actor,
+                ctx.row.ledgerPartyId!,
+                ctx.row.id,
+                mapped,
+              ),
+            );
+            if (
+              result.purchaseId &&
+              mapped.candidate?.lines.some((line) => line.imageUrl)
+            ) {
+              thumbnailTasks.push({
+                purchaseId: result.purchaseId,
+                lines: mapped.candidate.lines,
+              });
+            }
+          } catch (error) {
+            if (
+              isWorkflowInterrupted(error) ||
+              isTransientShopInfraError(error) ||
+              !isRecoverableShopOrderRefusal(error)
+            ) {
+              throw error;
+            }
+            const reason = getErrorMessage(error);
+            const retained = await withTransactionDatabase(tx, (sp) =>
+              retainUnresolvedShopOrder(
+                sp,
+                actor,
+                ctx.row.ledgerPartyId!,
+                ctx.row.id,
+                mapped,
+              ),
+            );
+            unresolvedAdditions.push({
+              shopOrder: retained.shortcode,
+              sellerName: mapped.row.sellerName,
+              reason: reason.slice(0, 240),
+            });
+            log.warn("shop_sync_order_retained_unresolved", {
+              runId: ctx.row.id,
+              shopOrderId: mapped.row.shopOrderId,
+              shopOrder: retained.shortcode,
+              error: reason,
+            });
+          }
+        }
+        if (input.completeRun && ctx.parsedInput.mode !== "tracking") {
+          thumbnailTasks.push(
+            ...(await reintakeUnlinkedShopifyOrders(
+              tx,
+              actor,
+              ctx.row.ledgerPartyId!,
+              ctx.row.id,
+              new Set(
+                input.mappedRecords.map((mapped) => mapped.row.shopOrderId),
+              ),
+            )),
+          );
+        }
+
+        const nextSummary = buildNextShopSummary({
+          priorSummary: ctx.priorSummary,
+          fullHistory: ctx.fullHistory,
+          pageCounts: input.counts,
+          pageDelta: input.pageDelta,
+          oldestPlacedAt: input.oldestPlacedAt,
+          lastPageAt: input.pageNowIso,
+          unresolvedAdditions,
+        });
+
+        if (input.writeReceipt && ctx.page.scope !== "all") {
+          const linkedPurchases = await countLinkedShopPurchases(
+            tx,
+            ctx.row.ledgerPartyId!,
+            input.windowOrderIds,
+          );
+          await q
+            .insert(shopSyncWindowReceipt)
+            .values({
+              ...input.counts,
+              linkedPurchases,
+              runId: ctx.row.id,
+              ledgerPartyId: ctx.row.ledgerPartyId!,
+              mode: ctx.parsedInput.mode,
+              windowFrom: householdDateTime(ctx.page.from),
+              windowTo: householdDateTime(shiftPlainDate(ctx.page.to, 1)),
+            })
+            .onConflictDoNothing();
+        }
+
+        if (input.completeRun) {
+          return completeShopSyncRun(
+            tx,
+            ctx.row.id,
+            ctx.generation,
+            ctx.expectedStepSeq,
+            ctx.nextStepSeq,
+            {
+              skippedDays:
+                input.nextCursor.scope === "all"
+                  ? []
+                  : (input.nextCursor.skippedDays ?? []),
+              provenCoveredThrough: ctx.fullHistory
+                ? null
+                : input.provenCoveredThrough,
+              shopSummary: nextSummary,
+              fullHistory: ctx.fullHistory,
+            },
+          );
+        }
+        return saveShopCursorCas(
+          tx,
+          ctx.row.id,
+          ctx.generation,
+          ctx.expectedStepSeq,
+          ctx.nextStepSeq,
+          input.nextCursor,
+          nextSummary,
+        );
+      }),
+  );
+  return { committed, thumbnailTasks };
+}
+
+async function scheduleShopBackfillPace(
+  ctx: ShopStepContext,
+  nextCursor: ShopSyncCursor,
+): Promise<ExecuteRunStepJobResult> {
+  const rawReadyAt = Date.now() + SHOP_BACKFILL_PACE_MS;
+  const quietEnd = quietHoursEndAt(rawReadyAt);
+  const readyAt = quietEnd ? Math.max(rawReadyAt, quietEnd) : rawReadyAt;
+  const backstopAt = readyAt + SHOP_PREFETCH_BACKSTOP_MS;
+  const waitSaved = await saveShopWaitMetaCas(
+    ctx.db,
+    ctx.row.id,
+    ctx.generation,
+    ctx.nextStepSeq,
+    {
+      failureCode: null,
+      waitingUntil: new Date(readyAt).toISOString(),
+      backstopAt: new Date(backstopAt).toISOString(),
+    },
+  );
+  if (!waitSaved) {
+    return { status: "skipped", detail: "checkpoint_advanced" };
+  }
+  await retryDoCall(
+    () =>
+      ctx.account.schedulePendingFetch({
+        runId: ctx.row.id,
+        generation: ctx.generation,
+        mode: ctx.parsedInput.mode,
+        request: buildShopSearchRequest(ctx.parsedInput.mode, nextCursor),
+        readyAt,
+      }),
+    { maxAttempts: 2 },
+  );
+  const delaySeconds = secondsUntil(backstopAt, 5);
+  await requeueRunStep(ctx.row.id, "shop_sync", {
+    delaySeconds,
+    reason: "shop_backfill_pace",
+  });
+  return { status: "waiting", delaySeconds, detail: "shop_backfill_pace" };
+}
+
+async function resolveShopStepContext(
+  db: Database,
+  row: RunRow,
+  generation: number,
+): Promise<
+  | { kind: "ctx"; ctx: ShopStepContext; backstopAtIso: string | undefined }
+  | { kind: "skip"; result: ExecuteRunStepJobResult }
+> {
+  const parsedInput = shopSyncInput.safeParse(row.input).data;
+  if (!parsedInput || !row.ledgerPartyId || !row.actorUserId) {
+    return {
+      kind: "skip",
+      result: { status: "skipped", detail: "invalid_shop_sync_input" },
+    };
+  }
+  const account = externalAccountStub("shop", row.ledgerPartyId);
+  if (!account) {
+    return {
+      kind: "skip",
+      result: { status: "skipped", detail: "no_shop_account_binding" },
+    };
+  }
+  const parsedProgress = shopSyncProgressSchema.safeParse(row.progress).data;
+  const expectedStepSeq = parsedProgress?.shopStepSeq ?? 0;
+  const fullHistory = isFullHistoryShopBackfill(parsedInput);
+  const resolved = resolveShopSyncState(
+    parsedInput,
+    parsedProgress?.shopCursor,
+    parsedProgress?.shopSummary,
+  );
+  const priorCounts = shopWindowCountsSchema.parse(resolved.page.counts ?? {});
+  let priorSummary = resolved.priorSummary;
+  if (
+    parsedInput.mode === "backfill" &&
+    !fullHistory &&
+    !parsedProgress?.shopSummary
+  ) {
+    // Seed legacy in-flight dated Runs from completed window receipts plus
+    // current in-progress window counts (skipping counts if window is done).
+    const receipts = await sumShopSyncReceiptTotals(
+      db,
+      row.ledgerPartyId,
+      row.id,
+    );
+    const current = resolved.page.done ? null : priorCounts;
+    priorSummary = {
+      ...priorSummary,
+      pagesFetched: receipts.pagesFetched + (current?.pagesFetched ?? 0),
+      nativeOrders: receipts.nativeOrders + (current?.nativeOrders ?? 0),
+      emailOrders: receipts.emailOrders + (current?.emailOrders ?? 0),
+      standaloneShipments:
+        receipts.standaloneShipments + (current?.standaloneShipments ?? 0),
+      upstream429Count:
+        receipts.upstream429Count + (current?.upstream429Count ?? 0),
+      localDeferralCount:
+        receipts.localDeferralCount + (current?.localDeferralCount ?? 0),
+    };
+  }
+  return {
+    kind: "ctx",
+    backstopAtIso: parsedProgress?.shopBackstopAt,
+    ctx: {
+      db,
+      row,
+      generation,
+      expectedStepSeq,
+      nextStepSeq: expectedStepSeq + 1,
+      parsedInput,
+      fullHistory,
+      account,
+      page: resolved.page,
+      priorSummary,
+      priorCounts,
+    },
+  };
+}
+
+async function mapShopPageRecords(
+  ctx: ShopStepContext,
+  data: ShopOrders,
+): Promise<
+  | { kind: "mapped"; records: MappedShopOrder[] }
+  | { kind: "result"; result: ExecuteRunStepJobResult }
+> {
+  try {
+    const records = await Promise.all([
+      ...(data.orders ?? []).map((raw) => mapShopOrder(raw)),
+      ...(data.shipments ?? []).map((raw) => mapShopOrder(raw, true)),
+    ]);
+    return { kind: "mapped", records };
+  } catch (error) {
+    const paused = await pauseShopSyncRunCas(
+      ctx.db,
+      ctx.row.id,
+      ctx.generation,
+      ctx.expectedStepSeq,
+      {
+        status: "paused",
+        failureCode: "shop_record_error",
+        dispatchError: `Failed to parse Shop order payload: ${getErrorMessage(error)}`,
+        cursor: ctx.page,
+        summary: ctx.priorSummary,
+      },
+    );
+    if (!paused) {
+      return {
+        kind: "result",
+        result: { status: "skipped", detail: "checkpoint_advanced" },
+      };
+    }
+    await cancelPendingShopFetch(ctx);
+    return {
+      kind: "result",
+      result: { status: "paused", detail: "shop_record_error" },
+    };
+  }
 }
 
 async function executeShopSyncStep(
@@ -1158,351 +2052,135 @@ async function executeShopSyncStep(
   row: RunRow,
   generation: number,
 ): Promise<ExecuteRunStepJobResult> {
-  const parsedInput = shopSyncInput.safeParse(row.input).data;
-  if (!parsedInput || !row.ledgerPartyId || !row.actorUserId) {
-    return { status: "skipped", detail: "invalid_shop_sync_input" };
-  }
-  const account = externalAccountStub("shop", row.ledgerPartyId);
-  if (!account) {
-    return { status: "skipped", detail: "no_shop_account_binding" };
-  }
-  const parsedProgress = shopSyncProgressSchema.safeParse(row.progress).data;
-  const page = shopSyncCursorSchema.parse(
-    parsedProgress?.shopCursor ?? {
-      from: parsedInput.from,
-      to: windowEndDate(parsedInput.mode, parsedInput.from, parsedInput.to),
-      // Incremental Runs page the recent date window; in-progress orders are
-      // the separate `tracking` poll.
-      ...(parsedInput.mode === "incremental" && { recent: true }),
-      ...(parsedInput.mode === "tracking" && { recent: false }),
-    },
-  );
-  if (page.done) {
-    await account.cancelPendingFetch(row.id, generation).catch(() => {
-      // SILENT: Best-effort ShopAccountDO pending fetch cleanup on completion.
-    });
+  const setup = await resolveShopStepContext(db, row, generation);
+  if (setup.kind === "skip") return setup.result;
+  const { ctx, backstopAtIso } = setup;
+  if (ctx.page.done) {
+    await cancelPendingShopFetch(ctx);
     return { status: "terminal", runStatus: "completed" };
   }
 
-  const request = buildShopSearchRequest(parsedInput.mode, page);
-  const prefetch: ShopPrefetchState = await retryDoCall(
-    async (): Promise<ShopPrefetchState> =>
-      account.consumePrefetchedOrders(row.id, request, generation),
-    { maxAttempts: 2 },
-  ).catch((): ShopPrefetchState => ({ state: "none" }));
-  if (prefetch.state === "pending") {
-    if (prefetch.readyAt > Date.now() - SHOP_PREFETCH_STALL_MS)
-      return awaitShopPrefetch(
-        db,
-        row,
-        generation,
-        prefetch.readyAt,
-        parsedProgress?.shopBackstopAt
-          ? Date.parse(parsedProgress.shopBackstopAt)
-          : null,
-      );
-    // The account alarm never ran this fetch; take it over directly.
-    await account.cancelPendingFetch(row.id, generation).catch(() => {
-      // SILENT: a stale pending entry is fenced by generation and request key.
-    });
-  }
-  const response: ShopRead<ShopOrders> =
-    (prefetch.state === "ready" ? prefetch.response : null) ??
-    (await retryDoCall(
-      async (): Promise<ShopRead<ShopOrders>> =>
-        account.searchOrders(request, {
-          paced: parsedInput.mode === "backfill",
-        }),
-      { maxAttempts: 2 },
-    ));
-
-  const bounded = shopWindowBounded(parsedInput.mode, page);
-  const priorCounts = shopWindowCountsSchema.parse(page.counts ?? {});
-
+  const request = buildShopSearchRequest(ctx.parsedInput.mode, ctx.page);
+  const fetched = await fetchShopPage(ctx, request, backstopAtIso);
+  if (fetched.kind === "result") return fetched.result;
+  const { response } = fetched;
   if (!response.ok) {
-    if (response.code === "upstream_response_rejected") {
-      if (!bounded) {
-        if (parsedInput.mode === "tracking" && page.rejectedOnce) {
-          await completeShopSyncRun(db, row.id, generation, {
-            skippedDays: [],
-            provenCoveredThrough: null,
-          });
-          return { status: "terminal", runStatus: "completed" };
-        }
-        if (!page.rejectedOnce) {
-          const nextCursor: ShopSyncCursor = { ...page, rejectedOnce: true };
-          await saveShopCursor(db, row.id, generation, nextCursor);
-          const delaySeconds = Math.ceil(
-            SHOP_REJECTED_INCREMENTAL_RETRY_MS / 1_000,
-          );
-          await requeueRunStep(row.id, "shop_sync", {
-            delaySeconds,
-            reason: "shop_rejected_retry",
-          });
-          return { status: "waiting", delaySeconds, detail: response.detail };
-        }
-        const nextCursor: ShopSyncCursor = {
-          from: parsedInput.from,
-          to: parsedInput.to,
-          recent: true,
-        };
-        await saveShopCursor(db, row.id, generation, nextCursor);
-        await requeueRunStep(row.id, "shop_sync", {
-          reason: "shop_fallback_recent",
-        });
-        return { status: "continued", detail: "fallback_recent" };
-      }
+    return response.code === "upstream_response_rejected"
+      ? handleShopUpstreamRejected(ctx, response.detail)
+      : handleShopRateLimited(ctx, request, response);
+  }
 
-      if (page.from < page.to) {
-        const mid = midpointPlainDate(page.from, page.to);
-        const nextCursor: ShopSyncCursor = {
-          ...page,
-          to: mid,
-          cursor: undefined,
-          counts: shopWindowCountsSchema.parse({}),
-          windowOrderIds: [],
-        };
-        await saveShopCursor(db, row.id, generation, nextCursor);
-        await requeueRunStep(row.id, "shop_sync", {
-          reason: "shop_window_bisect",
-        });
-        return { status: "continued", detail: "window_bisect" };
-      }
-
-      const skippedDays = [
-        ...(page.skippedDays ?? []),
-        { day: page.from, detail: response.detail ?? null },
-      ];
-      const nextFrom = shiftPlainDate(page.to, 1);
-      if (nextFrom > parsedInput.to) {
-        await completeShopSyncRun(db, row.id, generation, {
-          skippedDays,
-          provenCoveredThrough: page.lastCoveredTo ?? null,
-        });
-        return { status: "terminal", runStatus: "completed" };
-      }
-      const nextCursor: ShopSyncCursor = {
-        from: nextFrom,
-        to: windowEndDate(parsedInput.mode, nextFrom, parsedInput.to),
-        recent: page.recent,
-        skippedDays,
-        lastCoveredTo: page.lastCoveredTo,
-      };
-      await saveShopCursor(db, row.id, generation, nextCursor);
-      await requeueRunStep(row.id, "shop_sync", { reason: "shop_day_skipped" });
-      return { status: "continued", detail: "day_skipped" };
+  let fullHistoryNextCursor: string | undefined;
+  let fullHistoryExhausted = false;
+  if (ctx.fullHistory) {
+    const pagination = parseFullHistoryPagination(
+      response.data.pagination,
+      ctx.page.cursor,
+    );
+    if (pagination.kind === "invalid") {
+      return retryOrPauseShopFailure(ctx, {
+        failureCode: "shop_pagination_invalid",
+        detail: pagination.detail,
+        reason: `shop_${pagination.reason}`,
+        cursorExpired: pagination.reason === "repeated_cursor",
+      });
     }
+    fullHistoryExhausted = pagination.kind === "exhausted";
+    if (pagination.kind === "next") fullHistoryNextCursor = pagination.cursor;
+  }
 
-    // Rate-limited: delegate prefetch to ShopAccountDO and schedule a backstop job.
-    // Admission pacing is only the short pace interval: it neither counts as
-    // a deferral nor marks the Run rate-limited.
-    const pacing =
-      response.source === "local_gate" &&
-      response.detail === SHOP_PACING_DETAIL;
-    const yieldExtra =
-      parsedInput.mode === "backfill" ? SHOP_BACKFILL_RATE_LIMIT_YIELD_MS : 0;
-    const rawReadyAt = Date.now() + response.retryAfterMs + yieldExtra;
-    const quietEnd = quietHoursEndAt(rawReadyAt);
-    const readyAt = quietEnd ? Math.max(rawReadyAt, quietEnd) : rawReadyAt;
-    const updatedCounts = {
-      ...priorCounts,
-      upstream429Count:
-        priorCounts.upstream429Count +
-        (response.source === "local_gate" ? 0 : 1),
-      localDeferralCount:
-        priorCounts.localDeferralCount +
-        (response.source === "local_gate" && !pacing ? 1 : 0),
-    };
-    const backstopAt = readyAt + SHOP_PREFETCH_BACKSTOP_MS;
-    await saveShopCursor(
+  const mapped = await mapShopPageRecords(ctx, response.data);
+  if (mapped.kind === "result") return mapped.result;
+  const mappedRecords = mapped.records;
+
+  const pageDelta = {
+    nativeOrders: mappedRecords.filter((r) => r.row.source === "shopify")
+      .length,
+    emailOrders: mappedRecords.filter((r) => r.row.source === "email").length,
+    standaloneShipments: mappedRecords.filter(
+      (r) => r.row.source === "shipment",
+    ).length,
+  };
+  const counts: ShopWindowCounts = {
+    ...ctx.priorCounts,
+    pagesFetched: ctx.priorCounts.pagesFetched + 1,
+    nativeOrders: ctx.priorCounts.nativeOrders + pageDelta.nativeOrders,
+    emailOrders: ctx.priorCounts.emailOrders + pageDelta.emailOrders,
+    standaloneShipments:
+      ctx.priorCounts.standaloneShipments + pageDelta.standaloneShipments,
+  };
+  const pageNowIso = new Date().toISOString();
+  const oldestPlacedAt = minPlacedAtIso(
+    ctx.page.scope === "all"
+      ? (ctx.page.oldestPlacedAt ?? ctx.priorSummary.oldestPlacedAt)
+      : ctx.priorSummary.oldestPlacedAt,
+    mappedRecords.map((r) => r.row.placedAt),
+  );
+  const windowOrderIds =
+    ctx.page.scope === "all"
+      ? []
+      : [
+          ...new Set([
+            ...(ctx.page.windowOrderIds ?? []),
+            ...mappedRecords.map((r) => r.row.shopOrderId),
+          ]),
+        ];
+  const transition = planNextShopCursor({
+    parsedInput: ctx.parsedInput,
+    page: ctx.page,
+    counts,
+    windowOrderIds,
+    oldestPlacedAt,
+    pageNowIso,
+    rawPagination: response.data.pagination,
+    fullHistoryExhausted,
+    fullHistoryNextCursor,
+  });
+
+  let txResult: Awaited<ReturnType<typeof commitShopSyncPage>>;
+  try {
+    txResult = await commitShopSyncPage(ctx, {
+      mappedRecords,
+      counts,
+      pageDelta,
+      windowOrderIds,
+      oldestPlacedAt,
+      pageNowIso,
+      ...transition,
+    });
+  } catch (error) {
+    if (isWorkflowInterrupted(error)) {
+      return { status: "skipped", detail: "interrupted" };
+    }
+    if (isTransientShopInfraError(error)) {
+      return retryOrPauseShopFailure(ctx, {
+        failureCode: "shop_sync_error",
+        detail: getErrorMessage(error),
+        reason: "shop_db_retry",
+      });
+    }
+    const paused = await pauseShopSyncRunCas(
       db,
       row.id,
       generation,
+      ctx.expectedStepSeq,
       {
-        ...page,
-        counts: updatedCounts,
-      },
-      {
-        failureCode: pacing ? null : "rate_limited",
-        waitingUntil: new Date(readyAt).toISOString(),
-        backstopAt: new Date(backstopAt).toISOString(),
+        status: "paused",
+        failureCode: "shop_record_error",
+        dispatchError: getErrorMessage(error),
+        cursor: ctx.page,
+        summary: ctx.priorSummary,
       },
     );
-    await retryDoCall(
-      () =>
-        account.schedulePendingFetch({
-          runId: row.id,
-          generation,
-          mode: parsedInput.mode,
-          request,
-          readyAt,
-        }),
-      { maxAttempts: 2 },
-    );
-    const delaySeconds = secondsUntil(backstopAt, 5);
-    await requeueRunStep(row.id, "shop_sync", {
-      delaySeconds,
-      reason: "shop_rate_limited_backstop",
-    });
-    return {
-      status: "waiting",
-      delaySeconds,
-      detail: response.detail ?? "shop_rate_limited",
-    };
+    if (!paused) return { status: "skipped", detail: "checkpoint_advanced" };
+    await cancelPendingShopFetch(ctx);
+    return { status: "paused", detail: "shop_record_error" };
   }
 
-  const orders = response.data.orders ?? [];
-  const shipments = response.data.shipments ?? [];
-  const mappedRecords = await Promise.all([
-    ...orders.map((raw) => mapShopOrder(raw)),
-    ...shipments.map((raw) => mapShopOrder(raw, true)),
-  ]);
-  const actor = buildActorContext(userId.parse(row.actorUserId), row.channel, {
-    runId: row.id,
-  });
-
-  const nextToken = nextShopCursorToken(response.data.pagination);
-  const counts = {
-    ...priorCounts,
-    pagesFetched: priorCounts.pagesFetched + 1,
-    nativeOrders:
-      priorCounts.nativeOrders +
-      mappedRecords.filter((r) => r.row.source === "shopify").length,
-    emailOrders:
-      priorCounts.emailOrders +
-      mappedRecords.filter((r) => r.row.source === "email").length,
-    standaloneShipments:
-      priorCounts.standaloneShipments +
-      mappedRecords.filter((r) => r.row.source === "shipment").length,
-  };
-  const windowOrderIds = [
-    ...new Set([
-      ...(page.windowOrderIds ?? []),
-      ...mappedRecords.map((r) => r.row.shopOrderId),
-    ]),
-  ];
-
-  let nextCursor: ShopSyncCursor;
-  let writeReceipt = false;
-  let completeRun = false;
-  let provenCoveredThrough: string | null | undefined;
-
-  if (nextToken) {
-    nextCursor = { ...page, cursor: nextToken, counts, windowOrderIds };
-  } else if (parsedInput.mode === "tracking") {
-    completeRun = true;
-    nextCursor = { ...page, done: true, cursor: undefined, counts };
-  } else if (!bounded) {
-    nextCursor = {
-      from: parsedInput.from,
-      to: parsedInput.to,
-      recent: true,
-      skippedDays: page.skippedDays,
-      lastCoveredTo: page.lastCoveredTo,
-    };
-  } else {
-    writeReceipt = true;
-    const nextFrom = shiftPlainDate(page.to, 1);
-    const covered = page.to;
-    if (nextFrom > parsedInput.to) {
-      completeRun = true;
-      provenCoveredThrough = covered;
-      nextCursor = {
-        ...page,
-        done: true,
-        cursor: undefined,
-        counts,
-        windowOrderIds,
-        lastCoveredTo: covered,
-      };
-    } else {
-      nextCursor = {
-        from: nextFrom,
-        to: windowEndDate(parsedInput.mode, nextFrom, parsedInput.to),
-        recent: page.recent,
-        skippedDays: page.skippedDays,
-        lastCoveredTo: covered,
-      };
-    }
+  if (!txResult.committed) {
+    return { status: "skipped", detail: "checkpoint_advanced" };
   }
-
-  const {
-    countLinkedShopPurchases,
-    intakeShopOrder,
-    reintakeUnlinkedShopifyOrders,
-  } =
-    // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- Only Shop needs its intake writers in the queue isolate (#5075).
-    await import("~/domains/shop/server/operations/order-intake");
-  const thumbnailTasks: Array<{
-    purchaseId: PurchaseId;
-    lines: readonly ExtractedPurchaseLine[];
-  }> = [];
-
-  await withDirectRunExecution(db, row.id, generation, () =>
-    withTransactionDatabase(db, async (tx) => {
-      for (const mapped of mappedRecords) {
-        const result = await intakeShopOrder(
-          tx,
-          actor,
-          row.ledgerPartyId!,
-          row.id,
-          mapped,
-        );
-        if (
-          result.purchaseId &&
-          mapped.candidate?.lines.some((line) => line.imageUrl)
-        ) {
-          thumbnailTasks.push({
-            purchaseId: result.purchaseId,
-            lines: mapped.candidate.lines,
-          });
-        }
-      }
-      if (completeRun && parsedInput.mode !== "tracking") {
-        thumbnailTasks.push(
-          ...(await reintakeUnlinkedShopifyOrders(
-            tx,
-            actor,
-            row.ledgerPartyId!,
-            row.id,
-            new Set(mappedRecords.map((mapped) => mapped.row.shopOrderId)),
-          )),
-        );
-      }
-
-      const q = getDb(tx);
-      if (writeReceipt) {
-        const linkedPurchases = await countLinkedShopPurchases(
-          tx,
-          row.ledgerPartyId!,
-          windowOrderIds,
-        );
-        await q
-          .insert(shopSyncWindowReceipt)
-          .values({
-            ...counts,
-            linkedPurchases,
-            runId: row.id,
-            ledgerPartyId: row.ledgerPartyId!,
-            mode: parsedInput.mode,
-            windowFrom: householdDateTime(page.from),
-            windowTo: householdDateTime(shiftPlainDate(page.to, 1)),
-          })
-          .onConflictDoNothing();
-      }
-
-      if (completeRun) {
-        await completeShopSyncRun(tx, row.id, generation, {
-          skippedDays: nextCursor.skippedDays ?? [],
-          provenCoveredThrough: provenCoveredThrough ?? null,
-        });
-      } else {
-        await saveShopCursor(tx, row.id, generation, nextCursor);
-      }
-    }),
-  );
-
-  for (const task of thumbnailTasks) {
+  for (const task of txResult.thumbnailTasks) {
     await attachShopOrderLineThumbnails(db, task).catch((error: unknown) => {
       log.warn("shop_sync_thumbnail_failed", {
         runId: row.id,
@@ -1511,43 +2189,13 @@ async function executeShopSyncStep(
       });
     });
   }
-
-  if (completeRun) {
-    await account.cancelPendingFetch(row.id, generation).catch(() => {
-      // SILENT: Best-effort ShopAccountDO pending fetch cleanup on completion.
-    });
+  if (transition.completeRun) {
+    await cancelPendingShopFetch(ctx);
     return { status: "terminal", runStatus: "completed" };
   }
-
-  if (parsedInput.mode === "backfill") {
-    const rawReadyAt = Date.now() + SHOP_BACKFILL_PACE_MS;
-    const quietEnd = quietHoursEndAt(rawReadyAt);
-    const readyAt = quietEnd ? Math.max(rawReadyAt, quietEnd) : rawReadyAt;
-    const backstopAt = readyAt + SHOP_PREFETCH_BACKSTOP_MS;
-    await saveShopCursor(db, row.id, generation, nextCursor, {
-      failureCode: null,
-      waitingUntil: new Date(readyAt).toISOString(),
-      backstopAt: new Date(backstopAt).toISOString(),
-    });
-    await retryDoCall(
-      () =>
-        account.schedulePendingFetch({
-          runId: row.id,
-          generation,
-          mode: parsedInput.mode,
-          request: buildShopSearchRequest(parsedInput.mode, nextCursor),
-          readyAt,
-        }),
-      { maxAttempts: 2 },
-    );
-    const delaySeconds = secondsUntil(backstopAt, 5);
-    await requeueRunStep(row.id, "shop_sync", {
-      delaySeconds,
-      reason: "shop_backfill_pace",
-    });
-    return { status: "waiting", delaySeconds, detail: "shop_backfill_pace" };
+  if (ctx.parsedInput.mode === "backfill") {
+    return scheduleShopBackfillPace(ctx, transition.nextCursor);
   }
-
   await requeueRunStep(row.id, "shop_sync", { reason: "next_page" });
   return { status: "continued", detail: "next_page" };
 }
@@ -1556,40 +2204,49 @@ async function completeShopSyncRun(
   db: Database,
   runId: RunId,
   generation: number,
+  expectedStepSeq: number,
+  nextStepSeq: number,
   meta: {
     skippedDays: Array<{ day: string; detail: string | null }>;
     provenCoveredThrough: string | null;
+    shopSummary: ShopBackfillSummary;
+    fullHistory: boolean;
   },
-): Promise<void> {
+): Promise<boolean> {
   const progressPatch = {
     attempt: generation,
+    shopStepSeq: nextStepSeq,
+    shopSummary: meta.shopSummary,
     partialCoverage: meta.skippedDays.length > 0,
     ...(meta.skippedDays.length > 0 ? { skippedDays: meta.skippedDays } : {}),
-    provenCoveredThrough: meta.provenCoveredThrough,
+    ...(meta.fullHistory
+      ? {}
+      : { provenCoveredThrough: meta.provenCoveredThrough }),
   };
   const [completed] = await getDb(db)
     .update(runTable)
     .set({
       status: "completed",
       failureCode: null,
+      dispatchError: null,
       endedAt: new Date(),
-      progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'shopCursor' - 'waitingUntil') || ${JSON.stringify(progressPatch)}::jsonb`,
+      progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'shopCursor' - 'waitingUntil' - 'shopBackstopAt') || ${JSON.stringify(progressPatch)}::jsonb`,
     })
-    .where(and(eq(runTable.id, runId), eq(runTable.status, "running")))
+    .where(shopRunCasWhere(runId, generation, expectedStepSeq))
     .returning({
       id: runTable.id,
       shortcode: runTable.shortcode,
       purpose: runTable.purpose,
       trigger: runTable.trigger,
     });
-  if (completed) {
-    await checkpointRunWorkProgress(db, completed.shortcode);
-    await recordChange(db, {
-      kind: "source",
-      categories: ["run"],
-      ringFromBackground: isMemberStartedRun(completed),
-    });
-  }
+  if (!completed) return false;
+  await checkpointRunWorkProgress(db, completed.shortcode);
+  await recordChange(db, {
+    kind: "source",
+    categories: ["run"],
+    ringFromBackground: isMemberStartedRun(completed),
+  });
+  return true;
 }
 
 /**
