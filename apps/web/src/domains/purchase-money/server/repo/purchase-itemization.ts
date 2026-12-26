@@ -933,6 +933,11 @@ const holdDigestOf = (extraction: ImportExtractionOutcome) =>
     ? digestValue(extraction.browserReviewHold)
     : null;
 
+const undoneHoldAliases = (extraction: ImportExtractionOutcome) => {
+  const key = normalizeOrderKey(extraction.candidate?.orderId ?? "");
+  return key ? [`order:${key}`] : [];
+};
+
 /** Hold the undone order's evidence, unless something else already does. */
 async function holdUndoneEvidence(
   tx: Database,
@@ -940,10 +945,9 @@ async function holdUndoneEvidence(
 ) {
   const { extraction } = observation;
   if (isBrowserReviewHeld(extraction)) return { observation, holdDigest: null };
-  const key = normalizeOrderKey(extraction.candidate?.orderId ?? "");
   const held = holdForReview(extraction, {
     detail: "Held because its itemization was undone.",
-    aliases: key ? [`order:${key}`] : [],
+    aliases: undoneHoldAliases(extraction),
   });
   const [updated] = await repositoryQueries(tx)
     .update(sourceOrderObservation)
@@ -1036,8 +1040,15 @@ export async function ownUndoneHolds(
     .where(inArray(sourceOrderObservation.id, [...digests.keys()]))
     .for("update");
   return rows.flatMap(({ id, extraction }) => {
-    const digest = holdDigestOf(extraction);
-    return digest && digests.get(id)?.has(digest) ? [id] : [];
+    const hold = extraction.browserReviewHold;
+    if (!hold) return [];
+    // A later visit adds the page's addresses to the hold it finds.
+    const { aliases: _found, ...rest } = hold;
+    const aliases = undoneHoldAliases(extraction);
+    const asHeld = aliases.length ? { ...rest, aliases } : rest;
+    return [hold, asHeld].some((one) => digests.get(id)?.has(digestValue(one)))
+      ? [id]
+      : [];
   });
 }
 

@@ -11,7 +11,10 @@ import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { and, inArray } from "drizzle-orm";
 
 import { createMealWithEntityId } from "~/domains/meal/server/repo/crud";
-import { readRecordedOrder } from "~/domains/message-intake/server/repo/receipt-booking";
+import {
+  readPurchaseTotal,
+  readRecordedOrder,
+} from "~/domains/message-intake/server/repo/receipt-booking";
 import { receiptsReferencing } from "~/domains/message-intake/server/repo/receipt-queries";
 import {
   extractToastReceiptUrl,
@@ -292,6 +295,12 @@ export async function importToastReceipt(
   const total = formatCurrency(conserved.totalCents / 100, 2, {
     fixedCents: true,
   });
+  const booked =
+    settled.status === "settled" &&
+    (await readPurchaseTotal(
+      db,
+      parseEntityId("purchase", settled.purchaseId),
+    )) === BigInt(conserved.totalCents);
   return {
     status: "recorded",
     parserStage,
@@ -300,10 +309,9 @@ export async function importToastReceipt(
       { entity: "purchase", id: purchaseCode },
       mealRef,
     ],
-    summary:
-      settled.status === "settled"
-        ? `${receipt.restaurantName} · ${total} booked as a Purchase and a ${mealKindFor(receipt.diningOption).replace("_", " ")} Meal.`
-        : `${receipt.restaurantName} · the receipt now says ${total}, but the Purchase keeps its earlier details until a matching bank charge posts.`,
+    summary: booked
+      ? `${receipt.restaurantName} · ${total} booked as a Purchase and a ${mealKindFor(receipt.diningOption).replace("_", " ")} Meal.`
+      : `${receipt.restaurantName} · this receipt says ${total}, but the Purchase it belongs to differs. Only a matching bank charge changes a booked total.`,
   };
 }
 
