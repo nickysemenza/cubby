@@ -1,14 +1,23 @@
 /** A charge meets an order whose mails print a number but no total. One order
  * must stay one Purchase, and a wrong join must be easy to take back for good. */
 import { financialBookingInput } from "@cubby/schemas/financial-booking";
-import type { PurchaseId } from "@cubby/schemas/identifiers";
+import {
+  parseShortcodeFor,
+  type PurchaseId,
+  type PurchaseShortcode,
+} from "@cubby/schemas/identifiers";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { statementDecisionInput } from "@cubby/schemas/statement-decision";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
+import { z } from "zod";
 
-import { publishEmailLinkDecision } from "~/domains/email/server/repo/email-link-write";
+import {
+  publishEmailLinkDecision,
+  retractAutomaticEmailLinks,
+} from "~/domains/email/server/repo/email-link-write";
+import { updateExpense } from "~/domains/expense/server/repo/crud";
 import { convergeFinanceDuplicatesPage } from "~/domains/financial-transaction/server/operations/converge-finance-duplicates";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
@@ -22,6 +31,7 @@ import {
   memberImportWorld,
   retainedMailFixture,
 } from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import { updatePurchase } from "~/domains/purchase/server/repo/purchase";
 import { receiptsToRead } from "~/domains/retailer-capture/server/repo/repair-admission";
 import { recordSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record";
 import { listSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record.fixtures";
@@ -30,7 +40,10 @@ import { acceptStatementHistory } from "~/domains/transaction-import/server/repo
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import {
+  email,
+  entityIdentity,
   expense,
+  expenseAttribution,
   financialAccount,
   financialTransaction,
   financialTransactionAllocation,
@@ -61,6 +74,11 @@ import {
 import { reconcilePurchaseOrder } from "./reconcile-purchase-order";
 
 const ORDERED = "2026-10-01";
+
+const pays = (amount: number, cardLastFour?: string) => ({
+  amount,
+  cardLastFour,
+});
 
 describe("a charge beside an order without a total", () => {
   const ctx = withTestDb();
@@ -691,7 +709,11 @@ describe("a charge beside an order without a total", () => {
     const read = (
       w: World,
       order: { id: PurchaseId },
-      printed: { total?: number; payments?: { amount: number }[] },
+      printed: {
+        total?: number;
+        payments?: { amount: number; cardLastFour?: string | undefined }[];
+        currency?: string;
+      },
     ) =>
       getDb(ctx.db)
         .insert(sourceOrderObservation)
@@ -700,7 +722,7 @@ describe("a charge beside an order without a total", () => {
           orderKey: order.id,
           purchaseId: order.id,
           sourceKind: "mail_message",
-          sourceExternalKey: `synthetic:${order.id}`,
+          sourceExternalKey: `synthetic:${crypto.randomUUID()}`,
           ledgerPartyId: w.party.id,
           checksum: "f".repeat(64),
           contentFingerprint: "f".repeat(64),
@@ -714,7 +736,7 @@ describe("a charge beside an order without a total", () => {
               orderId: "SYNTH-OPEN-1",
               orderedAt: ORDERED,
               merchant: w.vendor.name,
-              currency: "USD",
+              currency: printed.currency ?? "USD",
               printedGrandTotal: printed.total ?? null,
               lines: [],
               payments: printed.payments ?? [],
@@ -967,6 +989,325 @@ describe("a charge beside an order without a total", () => {
       else await read(w, order, { total: 4.2 });
       expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 0 });
       expect(await live()).toEqual([lump.id, order.id].toSorted());
+    });
+
+    const printOnBankLine = (
+      lump: { id: PurchaseId },
+      rawDescription: string,
+    ) =>
+      getDb(ctx.db)
+        .update(financialTransaction)
+        .set({ rawDescription })
+        .where(
+          inArray(
+            financialTransaction.id,
+            getDb(ctx.db)
+              .select({ id: financialTransactionAllocation.transactionId })
+              .from(financialTransactionAllocation)
+              .where(eq(financialTransactionAllocation.purchaseId, lump.id)),
+          ),
+        );
+    const undoJoin = async (order: { shortcode: PurchaseShortcode }) =>
+      undo(
+        order.shortcode,
+        (await readLiveDuplicateFold(ctx.db, order.shortcode))!,
+      );
+
+    it.each([
+      ["R700100200-1", "SYNTHETIC R700100200-2"],
+      ["SYNTH-OPEN-1", "SYNTHETIC ORDER #S900800700"],
+    ])(
+      "neither joins nor offers to %s a charge named %s",
+      async (orderId, line) => {
+        const w = await world();
+        const lump = await booked(w);
+        await printOnBankLine(lump, line);
+        const order = await w.order(orderId);
+        await read(w, order, { total: 4.2 });
+        expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 0 });
+        expect(await live()).toEqual([lump.id, order.id].toSorted());
+      },
+    );
+
+    it.each<[string, string, Parameters<typeof read>[2][]]>([
+      ["prints two payments", "", [{ payments: [pays(4.2), pays(4.2)] }]],
+      ["prints two totals", "R700100200", [{ total: 6 }, { total: 7.5 }]],
+      [
+        "prints two payments",
+        "R700100200",
+        [{ payments: [pays(2), pays(2.2)] }],
+      ],
+      ["prints euros", "R700100200", [{ total: 4.2, currency: "EUR" }]],
+      [
+        "prints another account's card",
+        "",
+        [{ payments: [pays(4.2, "1111")] }],
+      ],
+      [
+        "prints another account's card",
+        "R700100200",
+        [{ payments: [pays(4.2, "1111")] }],
+      ],
+    ])("asks when the mail %s, bank line %s", async (_name, line, readings) => {
+      const w = await world();
+      await getDb(ctx.db)
+        .update(financialAccount)
+        .set({
+          cardNumbers: [
+            {
+              last4: "1111",
+              kind: "primary",
+              validFrom: null,
+              validTo: null,
+              note: null,
+            },
+          ],
+        })
+        .where(eq(financialAccount.id, w.card.id));
+      const lump = await booked(w);
+      await printOnBankLine(lump, `SYNTHETIC ${line}`);
+      const order = await w.order("R700100200");
+      for (const printed of readings) await read(w, order, printed);
+      expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 1 });
+      expect(await live()).toEqual([lump.id, order.id].toSorted());
+    });
+
+    it("joins when no account has the card its mail prints", async () => {
+      const w = await world();
+      await booked(w);
+      const order = await w.order("SYNTH-OPEN-1");
+      await read(w, order, { payments: [pays(4.2, "9999")] });
+      expect(await sweep()).toMatchObject({ merged: 1, questionsOpened: 0 });
+    });
+
+    it.each(["read in the mail", "copied from the order and withdrawn"])(
+      "keeps a charge its member refused for a mail apart: number %s",
+      async (source) => {
+        const w = await world();
+        const lump = await booked(w);
+        const order = await w.order("SYNTH-OPEN-1");
+        const inMail = source === "read in the mail";
+        const mail = await retainedMailFixture(ctx.db, {
+          ledgerPartyId: w.party.id,
+          vendorId: w.vendor.id,
+          messageId: "synthetic-refused",
+          checksum: "b".repeat(64),
+          ...(inMail && { orderKeys: ["SYNTH-OPEN-1"] }),
+        });
+        const [event] = await getDb(ctx.db)
+          .insert(orderMailEvent)
+          .values({
+            orderMailId: mail.id,
+            event: "shipped",
+            orderId: inMail ? null : "SYNTH-OPEN-1",
+            sourceKey: "synthetic-refused-event",
+            payload: {},
+          })
+          .returning();
+        const decide = (
+          purchaseId: PurchaseId,
+          choice: "linked" | "distinct",
+          authority: "automatic" | "member",
+        ) =>
+          publishEmailLinkDecision(
+            ctx.db,
+            {
+              eventId: event!.id,
+              purchaseId,
+              decision: choice,
+              evidenceChecksum: mail.rawChecksum,
+              decidedByUserId: ctx.actor.userId,
+              proposedBy: authority === "member" ? "member" : "agent",
+            },
+            authority,
+          );
+        const [owner] = await getDb(ctx.db)
+          .select({ id: email.id })
+          .from(email)
+          .where(eq(email.orderMailId, mail.id));
+        const withdraw = async () => {
+          await decide(order.id, "linked", "automatic");
+          await retractAutomaticEmailLinks(ctx.db, {
+            emailId: owner!.id,
+            evidenceChecksum: mail.rawChecksum,
+            decidedByUserId: ctx.actor.userId,
+          });
+        };
+        await (inMail ? undefined : withdraw());
+        await decide(lump.id, "distinct", "member");
+        await read(w, order, { total: 4.2 });
+        expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 0 });
+        expect(await live()).toEqual([lump.id, order.id].toSorted());
+      },
+    );
+
+    it("asks when other charges add up to the order's total too", async () => {
+      const w = await world();
+      await booked(w, "2026-10-02", {}, 40);
+      await booked(w, "2026-10-03", {}, 15);
+      await booked(w, "2026-10-04", {}, 25);
+      const order = await w.order("SYNTH-OPEN-1");
+      await read(w, order, { total: 40 });
+      expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 1 });
+      const [card] = await openQuestions();
+      expect(card!.actions.map(({ label }) => label)).toEqual([
+        "Paid by $40.00 on 2026-10-02",
+        "None of these",
+      ]);
+    });
+
+    it.each(["another person", "another weight"])(
+      "keeps who the line is for when it became %s before Undo",
+      async (change) => {
+        const w = await world();
+        const lump = await booked(w);
+        const [line] = await getDb(ctx.db).select().from(expense);
+        const other = await insertFieldsFixture(ctx.db, "ledgerParty", {
+          name: "Synthetic other member",
+          kind: "member",
+        });
+        const isFor = (party: { shortcode: string }, weight: number) =>
+          updateExpense(
+            ctx.db,
+            parseShortcodeFor("expense", line!.shortcode),
+            {
+              beneficiaries: [
+                {
+                  partyId: parseShortcodeFor("ledgerParty", party.shortcode),
+                  weight,
+                },
+              ],
+            },
+            ctx.actor,
+          );
+        await isFor(w.party, 1);
+        const order = await w.order("SYNTH-OPEN-1");
+        await read(w, order, { total: 4.2 });
+        expect(await sweep()).toMatchObject({ merged: 1 });
+        const [party, weight] =
+          change === "another weight" ? [w.party, 3] : [other, 1];
+        await isFor(party, weight);
+        expect((await undoJoin(order)).isError).toBeFalsy();
+        expect(await liveExpenseCents(ctx.db, lump.id)).toEqual([420]);
+        expect(
+          await getDb(ctx.db)
+            .select({
+              party: expenseAttribution.ledgerPartyId,
+              weight: expenseAttribution.weight,
+            })
+            .from(expenseAttribution)
+            .where(isNull(expenseAttribution.deletedAt)),
+        ).toEqual([{ party: party.id, weight }]);
+      },
+    );
+
+    it("refuses Undo once a record it would give back went elsewhere", async () => {
+      const w = await world();
+      const lump = await booked(w);
+      const absorbed = await booked(w, "2026-08-01");
+      const pointTo = (id: PurchaseId) =>
+        getDb(ctx.db)
+          .update(entityIdentity)
+          .set({ mergedIntoId: id, deletedAt: new Date() })
+          .where(eq(entityIdentity.id, absorbed.id));
+      await pointTo(lump.id);
+      const order = await w.order("SYNTH-OPEN-1");
+      const elsewhere = await w.order("SYNTH-ELSEWHERE", {
+        date: "2026-08-01",
+      });
+      await read(w, order, { total: 4.2 });
+      expect(await sweep()).toMatchObject({ merged: 1 });
+      await pointTo(elsewhere.id);
+      expect((await undoJoin(order)).isError).toBe(true);
+      expect(await live()).toContain(order.id);
+      expect(await live()).not.toContain(lump.id);
+    });
+
+    it("gives each value the join wrote back by itself", async () => {
+      const w = await world();
+      const [own, other] = await Promise.all(
+        ["Synthetic shed", "Synthetic fence"].map((name) =>
+          insertFieldsFixture(ctx.db, "project", { name }),
+        ),
+      );
+      const lump = await booked(w, "2026-10-02", {
+        defaultProjectId: own!.id,
+        notes: "Synthetic note",
+      });
+      const order = await w.order("SYNTH-OPEN-1", {
+        defaultProjectId: other!.id,
+      });
+      await read(w, order, { total: 4.2 });
+      expect(await sweep()).toMatchObject({ merged: 1 });
+      const joinedLine = await getDb(ctx.db).select().from(expense);
+      expect(joinedLine).toMatchObject([{ projectId: own!.id }]);
+      await updatePurchase(
+        ctx.db,
+        order.shortcode,
+        { displayLabel: "Synthetic label" },
+        ctx.actor,
+      );
+      expect((await undoJoin(order)).isError).toBeFalsy();
+      expect(await getDb(ctx.db).select().from(expense)).toMatchObject([
+        { purchaseId: lump.id, projectId: null },
+      ]);
+      const [after] = await getDb(ctx.db)
+        .select()
+        .from(purchase)
+        .where(eq(purchase.id, order.id));
+      expect(after).toMatchObject({
+        notes: null,
+        displayLabel: "Synthetic label",
+        defaultProjectId: other!.id,
+      });
+    });
+
+    it("leaves proven pairs beyond the limit to the next run, unasked", async () => {
+      const w = await world();
+      for (const n of [1, 2, 3, 4, 5, 6, 7]) {
+        const amount = 40 + n;
+        await booked(w, "2026-10-02", {}, amount);
+        await read(w, await w.order(`SYNTH-OPEN-${n}`), { total: amount });
+      }
+      const first = await sweep();
+      expect(first).toMatchObject({
+        merged: 6,
+        questionsOpened: 0,
+        remaining: 1,
+      });
+      expect(
+        await convergeFinanceDuplicatesPage(ctx.db, { after: first.next }),
+      ).toMatchObject({ merged: 1, questionsOpened: 0, remaining: 0 });
+    });
+
+    it("refuses only the charges it shows, and tells equal ones apart", async () => {
+      const w = await world();
+      const lumps = [];
+      for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9])
+        lumps.push(await booked(w, "2026-10-02", {}, n < 3 ? 40 : 40 + n));
+      await w.order("SYNTH-OPEN-1");
+      expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 1 });
+      const [card] = await openQuestions();
+      const labels = card!.actions.map(({ label }) => label);
+      expect(labels).toHaveLength(9);
+      expect(new Set(labels).size).toBe(9);
+      const refusable = ({ actions }: { actions: { payload: object }[] }) =>
+        z
+          .object({ candidateIds: z.array(z.string()) })
+          .parse(actions.at(-1)!.payload).candidateIds;
+      const offered = card!.actions
+        .filter(({ kind }) => kind === "merge_same")
+        .map(
+          ({ payload }) =>
+            z.object({ secondaryId: z.string() }).parse(payload).secondaryId,
+        );
+      expect(new Set(refusable(card!))).toEqual(new Set(offered));
+      await answer(card!, "keep_distinct");
+      await sweep();
+      const [next] = await openQuestions();
+      expect(refusable(next!)).toEqual(
+        lumps.map(({ id }) => id).filter((id) => !offered.includes(id)),
+      );
     });
   });
 

@@ -38,7 +38,6 @@ import {
   shipmentTimeBasis,
 } from "@cubby/schemas/shipment-evidence";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
-import { feedbackAuthority } from "@cubby/schemas/suggestion";
 import { tradeSchema } from "@cubby/schemas/task-fields";
 import {
   allocateProportionalMinor,
@@ -67,13 +66,10 @@ import {
 } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { isEqual } from "es-toolkit";
+import { countBy, isEqual } from "es-toolkit";
 import { z } from "zod";
 
-import {
-  emailLinkDecisionsForEmailsSql,
-  emailLinkDecisionsForPurchasesSql,
-} from "~/domains/email/server/repo/email-decision-sql";
+import { emailLinkDecisionsForPurchasesSql } from "~/domains/email/server/repo/email-decision-sql";
 import { readExactOrderLinkCandidates } from "~/domains/email/server/repo/email-purchase-links";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { validateProductPolicy } from "~/domains/expense/server/repo/inheritance-validation";
@@ -238,6 +234,7 @@ import {
   joinedCharge,
   matchOpenOrder,
   recordOpenOrderJoin,
+  refusedPurchases,
 } from "~/domains/purchase-money/server/repo/open-order-charge";
 import {
   purchaseForOrderAliases,
@@ -1151,19 +1148,12 @@ async function keepRefusedChargesApart(
   { id, orderId }: Pick<typeof purchase.$inferSelect, "id" | "orderId">,
 ) {
   if (!orderId) return;
-  const mails = sql`ARRAY(SELECT e.id FROM "Email" e WHERE ${notDeleted("e")}
-    AND jsonb_typeof(e."orderKeys") = 'array' AND e."orderKeys" ? ${normalizeOrderKey(orderId)})`;
-  const { rows } = await repositoryQueries(tx).execute<{ id: string }>(sql`
-    SELECT DISTINCT refused."purchaseId" AS id
-    FROM ${emailLinkDecisionsForEmailsSql(mails)} refused
-    JOIN "Email" mail ON mail.id = refused."emailId" AND mail.checksum = refused."evidenceChecksum"
-    WHERE refused.active AND refused.authority = ${feedbackAuthority.enum.member}
-      AND refused.decision <> ${emailPurchaseLinkState.enum.linked}`);
+  const refused = await refusedPurchases(tx, [orderId]);
   await keepApart(
     tx,
     actor,
     id,
-    rows.map((row) => parseEntityId("purchase", row.id)),
+    [...refused.values()].flatMap((ids) => [...ids]),
   );
 }
 
@@ -4744,7 +4734,8 @@ export function buildGroupedDuplicateReviewActions(
       });
     }
   }
-  for (const lump of overflowLumps) {
+  // An empty order's member refuses only what the card shows.
+  for (const lump of group.isEmpty ? [] : overflowLumps) {
     if (uniqueLumps.has(lump.id)) continue;
     uniqueLumps.set(lump.id, {
       entity: "purchase",
@@ -4778,6 +4769,9 @@ export function buildGroupedDuplicateReviewActions(
   // candidates (`signedDeltaMinor === 0`). Non-zero USD deltas never fabricate
   // balancing adjustments and instead ask for final receipt retrieval or keep
   // distinct.
+  const paidBy = (candidate: (typeof item.candidates)[number]) =>
+    `Paid by ${formatCurrency(candidate.bankTotalMinor / 100, 2, { fixedCents: true })} on ${candidate.lumps[0]!.date}`;
+  const equals = countBy(item.candidates, paidBy);
   for (const candidate of item.candidates) {
     if (candidate.signedDeltaMinor !== 0) continue;
     const lumpUuids = candidate.bankPurchaseIds.flatMap((code) => {
@@ -4787,7 +4781,7 @@ export function buildGroupedDuplicateReviewActions(
     if (lumpUuids.length !== candidate.bankPurchaseIds.length) continue;
     const codes = candidate.bankPurchaseIds.join(" + ");
     const label = group.isEmpty
-      ? `Paid by ${formatCurrency(candidate.bankTotalMinor / 100, 2, { fixedCents: true })} on ${candidate.lumps[0]!.date}`
+      ? `${paidBy(candidate)}${equals[paidBy(candidate)]! > 1 ? ` (${codes})` : ""}`
       : candidate.requiresNonConfirmingMerchant
         ? `Link cross-vendor ${codes} (keep Vendors separate)`
         : candidate.isMultiLump
@@ -4885,6 +4879,11 @@ const foldedOrderHeaderSchema = z.object({
   pointsUsed: z.number().int().nullable().optional(),
 });
 
+const joinedLineSchema = z.object({
+  projectId: z.string().nullable(),
+  trade: tradeSchema.nullable(),
+});
+
 const groupedReconcileUndoReceiptSchema = z.object({
   reconcileId: z.uuid(),
   orderPurchaseId: z.uuid(),
@@ -4906,6 +4905,9 @@ const groupedReconcileUndoReceiptSchema = z.object({
    * nothing else, so Undo asks only whether it still holds exactly that. */
   joinedExpenseId: z.uuid().optional(),
   orderAfter: foldedOrderHeaderSchema.optional(),
+  /** What the fold may have written onto that spending, before and after. */
+  joinedLineBefore: joinedLineSchema.optional(),
+  joinedLineAfter: joinedLineSchema.optional(),
   donors: z.array(
     z.object({
       lumpId: z.uuid(),
@@ -4949,6 +4951,58 @@ const foldedOrderHeader = (
   pointsAccountId: row.pointsAccountId,
   pointsUsed: row.pointsUsed,
 });
+
+/** Fields that state one fact together. Every other one stands alone. */
+const HEADER_FACTS: readonly (readonly (keyof z.infer<
+  typeof foldedOrderHeaderSchema
+>)[])[] = [
+  ["spendingCategoryId", "spendingCategoryOrigin"],
+  [
+    "sourceCurrency",
+    "sourceStatedTotalMinor",
+    "fxStatus",
+    "fxRate",
+    "fxRateDate",
+  ],
+  ["pointsAccountId", "pointsUsed"],
+];
+
+/** Take back what a fold wrote, except a fact that somebody changed since. */
+function withoutFold<T extends object>(
+  now: T,
+  before: T,
+  after: T,
+  facts: readonly (readonly (keyof T)[])[] = [],
+): T {
+  const restored = { ...now };
+  for (const key of Object.keys(before) as (keyof T)[]) {
+    const fact = facts.find((fields) => fields.includes(key)) ?? [key];
+    if (fact.every((field) => isEqual(now[field], after[field])))
+      restored[key] = before[key];
+  }
+  return restored;
+}
+
+async function joinedLineWithoutFold(
+  tx: Database,
+  receipt: z.infer<typeof groupedReconcileUndoReceiptSchema>,
+) {
+  const { joinedExpenseId, joinedLineBefore, joinedLineAfter } = receipt;
+  if (!joinedExpenseId || !joinedLineBefore || !joinedLineAfter) return {};
+  const [now] = await repositoryQueries(tx)
+    .select({ projectId: expense.projectId, trade: expense.trade })
+    .from(expense)
+    .where(eq(expense.id, parseEntityId("expense", joinedExpenseId)));
+  const { projectId, trade } = withoutFold<z.infer<typeof joinedLineSchema>>(
+    now!,
+    joinedLineBefore,
+    joinedLineAfter,
+  );
+  return {
+    projectId: projectId ? parseEntityId("project", projectId) : null,
+    trade,
+  };
+}
 
 const groupedReconcileUndoneResultSchema = z.object({
   reconcileId: z.uuid(),
@@ -5078,6 +5132,75 @@ async function restorePreFoldSurvivorExpenses(
         sql`${expenseAttribution.id} = ANY(${columnArrayParam(retiredAttributionIds)})`,
       );
   }
+}
+
+/** The records that came along with a charge to an empty order, and that Undo
+ * gives back. Its spending and the order itself may change in between. */
+async function computeJoinUndoDigest(
+  tx: Database,
+  ids: {
+    orderId: PurchaseId;
+    lumpIds: readonly PurchaseId[];
+    emailLinkIds: readonly string[];
+    redirectedEntityIds: readonly string[];
+  },
+): Promise<string> {
+  const q = repositoryQueries(tx);
+  const lumpAttachments = await q
+    .select({
+      id: entityAttachment.id,
+      imageId: entityAttachment.imageId,
+      deletedAt: entityAttachment.deletedAt,
+    })
+    .from(entityAttachment)
+    .where(inArray(entityAttachment.entityId, [...ids.lumpIds]))
+    .orderBy(asc(entityAttachment.id));
+  const [orderAttachments, emailLinks, redirects] = await Promise.all([
+    q
+      .select({ id: entityAttachment.id })
+      .from(entityAttachment)
+      .where(
+        and(
+          eq(entityAttachment.entityId, ids.orderId),
+          inArray(
+            entityAttachment.imageId,
+            lumpAttachments.map(({ imageId }) => imageId),
+          ),
+          notDeleted(entityAttachment),
+        ),
+      )
+      .orderBy(asc(entityAttachment.id)),
+    q
+      .select({
+        id: emailPurchaseLink.id,
+        purchaseId: emailPurchaseLink.purchaseId,
+      })
+      .from(emailPurchaseLink)
+      .where(inArray(emailPurchaseLink.id, [...ids.emailLinkIds]))
+      .orderBy(asc(emailPurchaseLink.id)),
+    q
+      .select({
+        id: entityIdentity.id,
+        mergedIntoId: entityIdentity.mergedIntoId,
+      })
+      .from(entityIdentity)
+      .where(
+        inArray(entityIdentity.id, [
+          ...ids.lumpIds,
+          ...ids.redirectedEntityIds,
+        ]),
+      )
+      .orderBy(asc(entityIdentity.id)),
+  ]);
+  return sha256CanonicalJson({
+    lumpAttachments: lumpAttachments.map(({ deletedAt, ...row }) => ({
+      ...row,
+      isLive: deletedAt === null,
+    })),
+    orderAttachments,
+    emailLinks,
+    redirects,
+  });
 }
 
 async function computeGroupedReconcileUndoDigest(
@@ -6051,7 +6174,7 @@ export async function applyGroupedDuplicateSettlementReconcile(
           },
         });
 
-        const afterDigest = await computeGroupedReconcileUndoDigest(innerDb, {
+        const digestIds = {
           orderId,
           lumpIds,
           expenseIds: validatedDonors.map((donor) => donor.soleExpense.id),
@@ -6059,8 +6182,16 @@ export async function applyGroupedDuplicateSettlementReconcile(
           transactionIds: validatedDonors.map((donor) => donor.linkedTx.id),
           emailLinkIds: donorEmailLinks.map((row) => row.id),
           redirectedEntityIds: transitiveRedirects.map((row) => row.id),
-        });
+        };
+        const afterDigest = isEmptyOrder
+          ? await computeJoinUndoDigest(innerDb, digestIds)
+          : await computeGroupedReconcileUndoDigest(innerDb, digestIds);
         const [orderAfter] = await readPurchases(innerQ, [orderId]);
+        const joinedLine = validatedDonors[0]!.soleExpense;
+        const [joinedLineAfter] = await innerQ
+          .select({ projectId: expense.projectId, trade: expense.trade })
+          .from(expense)
+          .where(eq(expense.id, joinedLine.id));
         const receipt = groupedReconcileUndoReceiptSchema.parse({
           reconcileId,
           orderPurchaseId: orderId,
@@ -6069,7 +6200,9 @@ export async function applyGroupedDuplicateSettlementReconcile(
           orderBefore,
           ...(orderExpensesBefore.length > 0 ? { orderExpensesBefore } : {}),
           ...(isEmptyOrder && {
-            joinedExpenseId: validatedDonors[0]!.soleExpense.id,
+            joinedExpenseId: joinedLine.id,
+            joinedLineBefore: joinedLine,
+            joinedLineAfter,
             orderAfter: foldedOrderHeader(orderAfter!),
           }),
           survivorExistingImageIds: survivorAttachments.map(
@@ -6193,20 +6326,23 @@ export async function undoGroupedDuplicateSettlementReconcile(
 
       const joined =
         receipt.joinedExpenseId && (await joinedCharge(innerDb, orderId));
+      const digestIds = {
+        orderId,
+        lumpIds,
+        expenseIds,
+        allocationIds,
+        transactionIds,
+        emailLinkIds,
+        redirectedEntityIds,
+      };
       const unchanged = receipt.joinedExpenseId
         ? joined &&
           joined.joinedExpenseId === receipt.joinedExpenseId &&
-          transactionIds.includes(joined.joinedTransactionId)
+          transactionIds.includes(joined.joinedTransactionId) &&
+          receipt.afterDigest ===
+            (await computeJoinUndoDigest(innerDb, digestIds))
         : receipt.afterDigest ===
-          (await computeGroupedReconcileUndoDigest(innerDb, {
-            orderId,
-            lumpIds,
-            expenseIds,
-            allocationIds,
-            transactionIds,
-            emailLinkIds,
-            redirectedEntityIds,
-          }));
+          (await computeGroupedReconcileUndoDigest(innerDb, digestIds));
       if (!unchanged) {
         throw createAppError(
           "RECORD_WORK_STALE",
@@ -6258,17 +6394,22 @@ export async function undoGroupedDuplicateSettlementReconcile(
         );
       }
 
-      // 2. Restore retired donor bank-lump Expenses and their ExpenseAttribution children.
+      // 2. Restore retired donor bank-lump Expenses and their ExpenseAttribution
+      // children. A joined line was never retired: it goes back as it is now,
+      // with who it is for, less what the fold itself wrote.
       await innerQ
         .update(expense)
         .set({
           deletedAt: null,
           updatedAt: now,
-          ...(joined && { purchaseId: lumpIds[0]! }),
+          ...(joined && {
+            purchaseId: lumpIds[0]!,
+            ...(await joinedLineWithoutFold(innerDb, receipt)),
+          }),
         })
         .where(inArray(expense.id, expenseIds));
       await restoreEntityIdentities(innerTx, expenseIds);
-      if (expenseAttributionIds.length > 0) {
+      if (!joined && expenseAttributionIds.length > 0) {
         await innerQ
           .update(expenseAttribution)
           .set({ deletedAt: null, updatedAt: now })
@@ -6359,11 +6500,14 @@ export async function undoGroupedDuplicateSettlementReconcile(
       // 6. Restore survivor Purchase header metadata (including merged notes).
       // Facts that somebody changed on the order since stay as they are.
       const [orderNow] = await readPurchases(innerQ, [orderId]);
-      const orderBefore =
-        !receipt.orderAfter ||
-        isEqual(foldedOrderHeader(orderNow!), receipt.orderAfter)
-          ? receipt.orderBefore
-          : foldedOrderHeader(orderNow!);
+      const orderBefore = receipt.orderAfter
+        ? withoutFold(
+            foldedOrderHeader(orderNow!),
+            receipt.orderBefore,
+            receipt.orderAfter,
+            HEADER_FACTS,
+          )
+        : receipt.orderBefore;
       await innerQ
         .update(purchase)
         .set({

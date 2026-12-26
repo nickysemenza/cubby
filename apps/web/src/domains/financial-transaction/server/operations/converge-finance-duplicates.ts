@@ -554,6 +554,8 @@ export async function convergeFinanceDuplicatesPage(
   // What is not proven is asked below, with the other orders.
   const groups = await findUnsettledOrdersWithBankDuplicatesDetailed(db);
   const emptyOrders = await provenEmptyOrders(db, groups);
+  // A proven one that this run does not reach waits for the next, unasked.
+  const waiting = new Set(emptyOrders.map(({ orderUuid }) => orderUuid));
   const askedEmptyOrders = await existingNeedsYouDedupeKeys(
     db,
     emptyOrders.map(groupKey),
@@ -563,8 +565,9 @@ export async function convergeFinanceDuplicatesPage(
     (group) => "4:" + group.orderUuid,
     options.after,
   )) {
-    await page.attempt("empty_order", key, () =>
-      withMoneyLock(db, async (tx) => {
+    await page.attempt("empty_order", key, () => {
+      waiting.delete(item.orderUuid);
+      return withMoneyLock(db, async (tx) => {
         const group = (
           await provenEmptyOrders(
             tx,
@@ -578,8 +581,8 @@ export async function convergeFinanceDuplicatesPage(
           expectedReviewDigest: group.item.reviewDigest,
         });
         return true;
-      }),
-    );
+      });
+    });
   }
 
   const asked = await existingNeedsYouDedupeKeys(
@@ -608,6 +611,7 @@ export async function convergeFinanceDuplicatesPage(
     for (const group of groupedReviews) {
       if (questionsOpened >= maxQuestions) break;
       if (existingGroupedKeys.has(groupKey(group))) continue;
+      if (waiting.has(group.orderUuid)) continue;
       const opened = await openGroupedDuplicateSettlementReview(
         db,
         group.orderUuid,

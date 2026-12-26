@@ -14,26 +14,37 @@ import {
   compactStatementMerchantKey,
   MIN_COMPACT_MERCHANT_KEY_LENGTH,
 } from "@cubby/schemas/statement-answers";
+import { feedbackAuthority } from "@cubby/schemas/suggestion";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { eq, sql, type SQLWrapper } from "drizzle-orm";
 import { z } from "zod";
 
-import { emailLinkDecisionsForPurchasesSql } from "~/domains/email/server/repo/email-decision-sql";
+import {
+  emailLinkDecisionsForEmailsSql,
+  emailLinkDecisionsForPurchasesSql,
+} from "~/domains/email/server/repo/email-decision-sql";
 import { POSTING_WINDOW_DAYS } from "~/domains/financial-transaction/server/policy/settlement-window";
+import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import {
   arePurchasersCompatible,
   DEFAULT_MATCH_WINDOW_DAYS,
 } from "~/domains/purchase-money/server/policy/order-match";
-import { printsOrderNumber } from "~/domains/purchase-money/server/policy/partial-settlement";
+import { orderOnStatement } from "~/domains/purchase-money/server/policy/partial-settlement";
 import {
   decisionActor,
   DUPLICATE_FOLD_FIELD,
 } from "~/domains/purchase-money/server/repo/itemization-undo";
+import { normalizedOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
 import { shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { textArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { financialTransaction, purchase } from "~/server/db/schema";
+import {
+  financialAccount,
+  financialTransaction,
+  purchase,
+} from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import type { DuplicateSettlementOrderInput } from "~/server/generic/problems/repo/unsettled-order-duplicates";
 
@@ -138,33 +149,99 @@ const orderOwner = sql`coalesce(p."purchaserOverrideId", account."ledgerPartyId"
     AND link.decision = ${"linked" satisfies EmailPurchaseDecisionValue}))`;
 
 const mailedOrder = z.object({
-  currency: z.string(),
+  currency: z.string().nullish(),
   printedGrandTotal: z.number().nullish(),
   payments: z
     .array(
-      z.object({ amount: z.number().nullish(), tender: z.string().nullish() }),
+      z.object({
+        amount: z.number().nullish(),
+        cardLastFour: z.string().nullish(),
+        tender: z.string().nullish(),
+      }),
     )
-    .nullish(),
+    .nullish()
+    .transform((payments) => payments ?? []),
 });
 
-/** The one amount every reading of an order's mails gives as its total or its
- * card payment, else null. */
-function mailedTotalMinor(readings: readonly unknown[]) {
-  const orders = z.array(mailedOrder).safeParse(readings).data ?? [];
-  const payments = orders.flatMap((order) => order.payments ?? []);
-  const amounts = new Set(
-    [
-      ...orders.map((order) => order.printedGrandTotal),
-      ...payments.map((one) => one.amount),
-    ]
+/** What the readings of an order's mails say was paid. The total is the one
+ * amount they all give, as total or as the only payment. Several amounts or
+ * payments, stored value or another currency are mixed and give none. */
+function mailedPayment(readings: readonly unknown[]) {
+  const { data: orders } = z.array(mailedOrder).safeParse(readings);
+  if (!orders) return { totalMinor: null, isMixed: true, cards: [] };
+  const payments = orders.flatMap((order) => order.payments);
+  const amountsOf = (order: z.output<typeof mailedOrder>) =>
+    [order.printedGrandTotal, ...order.payments.map(({ amount }) => amount)]
       .filter((amount) => amount != null)
-      .map((amount) => Number(moneyToMinor(amount))),
-  );
-  return amounts.size === 1 &&
-    orders.every(({ currency }) => currency === "USD") &&
-    payments.every(({ tender }) => tender !== paymentTender.enum.stored_value)
-    ? [...amounts][0]!
-    : null;
+      .map((amount) => Number(moneyToMinor(amount)));
+  const amounts = new Set(orders.flatMap(amountsOf));
+  const isMixed =
+    amounts.size > 1 ||
+    orders.some(
+      (order) =>
+        order.payments.length > 1 ||
+        (order.currency
+          ? order.currency !== "USD"
+          : amountsOf(order).length > 0),
+    ) ||
+    payments.some(({ tender }) => tender === paymentTender.enum.stored_value);
+  return {
+    totalMinor: isMixed ? null : ([...amounts][0] ?? null),
+    isMixed,
+    cards: payments.flatMap(({ cardLastFour }) => cardLastFour ?? []),
+  };
+}
+
+/** The live accounts that have or had each card ending. */
+async function accountsByCard(db: Database) {
+  const accounts = await repositoryQueries(db)
+    .select({ id: financialAccount.id, cards: financialAccount.cardNumbers })
+    .from(financialAccount)
+    .where(notDeleted(financialAccount));
+  const holders = new Map<string, Set<string>>();
+  for (const { id, cards } of accounts)
+    for (const { last4 } of cards)
+      holders.set(last4, (holders.get(last4) ?? new Set()).add(id));
+  return holders;
+}
+
+/** The Purchases a member refused on an Email that carries each of these order
+ * numbers, in its text or on one of its events. A number that was withdrawn
+ * still says which mail the member refused. */
+export async function refusedPurchases(
+  db: Database,
+  orderIds: readonly string[],
+) {
+  const refused = new Map<string, Set<PurchaseId>>();
+  const keys = [...new Set(orderIds.map(normalizeOrderKey))];
+  if (!orderIds.length) return refused;
+  const eventKey = normalizedOrderIdSql(sql`event."orderId"`);
+  const { rows } = await repositoryQueries(db).execute<{
+    key: string;
+    id: string;
+  }>(sql`
+    WITH numbered AS MATERIALIZED (
+      SELECT mail.id, printed.key FROM "Email" mail
+      CROSS JOIN LATERAL jsonb_array_elements_text(
+        CASE WHEN jsonb_typeof(mail."orderKeys") = 'array' THEN mail."orderKeys" ELSE '[]' END) printed(key)
+      WHERE ${notDeleted("mail")} AND printed.key = ANY(${textArrayParam(keys)})
+      UNION
+      SELECT mail.id, ${eventKey} FROM "OrderMailEvent" event
+      JOIN "Email" mail ON mail."orderMailId" = event."orderMailId" AND ${notDeleted("mail")}
+      WHERE event."orderId" IS NOT NULL AND ${eventKey} = ANY(${textArrayParam(keys)})
+    )
+    SELECT DISTINCT numbered.key, refused."purchaseId" AS id
+    FROM ${emailLinkDecisionsForEmailsSql(sql`ARRAY(SELECT id FROM numbered)`)} refused
+    JOIN numbered ON numbered.id = refused."emailId"
+    JOIN "Email" mail ON mail.id = refused."emailId" AND mail.checksum = refused."evidenceChecksum"
+    WHERE refused.active AND refused.authority = ${feedbackAuthority.enum.member}
+      AND refused.decision <> ${"linked" satisfies EmailPurchaseDecisionValue}`);
+  for (const { key, id } of rows)
+    refused.set(
+      key,
+      (refused.get(key) ?? new Set()).add(parseEntityId("purchase", id)),
+    );
+  return refused;
 }
 
 const differ = (line: string | null, order: string | null) =>
@@ -194,23 +271,46 @@ export async function loadEmptyOrders(db: Database, purchaseId?: string) {
     WHERE ${notDeleted("p")} AND p.date IS NOT NULL AND ${isEmptyOrder}
       AND NOT ${nothingDueSql(sql`p.id`)}
       ${purchaseId ? sql`AND p.id = ${purchaseId}` : sql``}`);
-  return z
-    .array(emptyOrder)
-    .parse(rows)
-    .map(({ removed, readings, ...order }): DuplicateSettlementOrderInput => ({
-      ...order,
-      orderTotalMinor: mailedTotalMinor(readings),
-      settledMinor: 0,
-      empty: {
-        removedTransactionIds: removed,
-        chargedFrom: shiftPlainDate(order.date, -POSTING_WINDOW_DAYS),
-        isNamedBy: (statement: string | null) =>
-          printsOrderNumber(statement, order.orderId),
-        isContradictedBy: (line) =>
-          differ(line.projectId, order.defaultProjectId) ||
-          differ(line.spendingCategoryId, order.spendingCategoryId),
-      },
-    }));
+  const orders = z.array(emptyOrder).parse(rows);
+  if (!orders.length) return [];
+  const [refused, holders] = await Promise.all([
+    refusedPurchases(
+      db,
+      orders.map(({ orderId }) => orderId),
+    ),
+    accountsByCard(db),
+  ]);
+  return orders.map(
+    ({ removed, readings, ...order }): DuplicateSettlementOrderInput => {
+      const { totalMinor, isMixed, cards } = mailedPayment(readings);
+      const orderOn = (statement: string | null) =>
+        orderOnStatement(statement, order.orderId);
+      return {
+        ...order,
+        orderTotalMinor: totalMinor,
+        settledMinor: 0,
+        empty: {
+          removedTransactionIds: removed,
+          refusedPurchaseIds:
+            refused.get(normalizeOrderKey(order.orderId)) ?? new Set(),
+          chargedFrom: shiftPlainDate(order.date, -POSTING_WINDOW_DAYS),
+          hasMixedMail: isMixed,
+          orderOn,
+          isContradictedBy: ({ accountId, edited, statement }) =>
+            isMixed ||
+            orderOn(statement ?? null) === "unclear" ||
+            // A phone prints a number of its own, which no account has.
+            cards.some(
+              (card) =>
+                holders.has(card) && !holders.get(card)!.has(accountId ?? ""),
+            ) ||
+            (edited !== undefined &&
+              (differ(edited.projectId, order.defaultProjectId) ||
+                differ(edited.spendingCategoryId, order.spendingCategoryId))),
+        },
+      };
+    },
+  );
 }
 
 /**

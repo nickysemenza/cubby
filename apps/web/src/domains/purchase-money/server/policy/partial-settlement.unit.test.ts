@@ -3,7 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   paymentProofAnchor,
-  printsOrderNumber,
+  orderOnStatement,
   shipmentCharge,
   shipmentInvoiceDate,
 } from "~/domains/purchase-money/server/policy/partial-settlement";
@@ -239,13 +239,21 @@ describe("shipmentCharge delayed ship-date anchoring (Days 3, 4, 13, 14, 15, 16)
   });
 });
 
-describe("printsOrderNumber", () => {
+describe("orderOnStatement", () => {
   it.each([
-    ["SYNTHETIC INC700100200 SPRINGFIELD", "R700100200", true],
-    ["SYNTHETIC INC7001002009", "R700100200", false],
-    ["SYNTHETIC 1001", "1001", false],
-    [null, "R700100200", false],
-  ])("%s prints %s: %s", (line, orderId, printed) => {
-    expect(printsOrderNumber(line, orderId)).toBe(printed);
+    ["SYNTHETIC INC700100200 SPRINGFIELD", "R700100200", "this"],
+    ["SYNTHETIC R700100200-1", "R700100200-1", "this"],
+    ["SYNTHETIC 113-1234567-7654321", "113-1234567-7654321", "this"],
+    ["SYNTHETIC ORDER #SYN-1001", "SYN-1001", "this"],
+    ["SYNTHETIC R700100200-2", "R700100200-1", "another"],
+    ["SYNTHETIC ORDER #S900800700", "SYNTH-OPEN-1", "another"],
+    ["SYNTHETIC INC700100999", "R700100200", "unclear"],
+    ["SYNTHETIC R700100200", "R700100200-1", "unclear"],
+    ["R700100200-1 R700100200-2", "R700100200-1", "unclear"],
+    ["SYNTHETIC INC7001002009", "R700100200", null],
+    ["SYNTHETIC 1001", "1001", null],
+    [null, "R700100200", null],
+  ])("%s beside %s: %s", (line, orderId, whose) => {
+    expect(orderOnStatement(line, orderId)).toBe(whose);
   });
 });
