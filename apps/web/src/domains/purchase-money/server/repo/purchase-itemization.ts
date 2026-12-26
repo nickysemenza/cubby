@@ -255,7 +255,8 @@ export async function digestOtherPurchases(
   return result.rows[0]!.digest;
 }
 
-/** Per-party cents by role, whatever lines carry them. */
+/** Per-party cents by role, whatever lines carry them. Shares recorded on the
+ * lines count by party alone: rounding them per line can move a cent. */
 export async function partyCents(
   tx: Database,
   graph: ItemizationGraph,
@@ -267,7 +268,8 @@ export async function partyCents(
   const totals = new Map<string, bigint>();
   for (const row of rows) {
     const key = `${row.role}:${row.ledgerPartyId ?? ""}`;
-    totals.set(key, (totals.get(key) ?? 0n) + row.cents);
+    if (row.basis === "recorded") totals.set(`${key}:recorded`, 1n);
+    else totals.set(key, (totals.get(key) ?? 0n) + row.cents);
   }
   return digestValue(
     [...totals]

@@ -1167,6 +1167,32 @@ async function keepRefusedChargesApart(
 /** What a member may choose for a placeholder that its items can take over. */
 const CARRIED_CHOICES = ["spendingCategoryId", "projectId"] as const;
 
+/** What every line that replaces another keeps of it, whoever chose it. */
+const KEPT_FIELDS = ["outingId", "beneficiaries"] as const;
+
+/** Read before the line is deleted, which ends its shares too. */
+const loadKeptFields = async (
+  tx: Database,
+  line: typeof expense.$inferSelect | undefined,
+) => ({
+  outingId: line?.outingId ?? null,
+  shares: line
+    ? await repositoryQueries(tx)
+        .select({
+          role: expenseAttribution.role,
+          ledgerPartyId: expenseAttribution.ledgerPartyId,
+          weight: expenseAttribution.weight,
+        })
+        .from(expenseAttribution)
+        .where(
+          and(
+            eq(expenseAttribution.expenseId, line.id),
+            notDeleted(expenseAttribution),
+          ),
+        )
+    : [],
+});
+
 /** The category and project a member chose for one line, and who did. One that
  * is gone has no `shortcode`. */
 export const loadCarriedChoices = (tx: Database, expenseId: string) =>
@@ -1203,12 +1229,13 @@ export async function loadProtectedExpenseIds(
   if (expenseIds.length === 0) return new Set();
   const q = repositoryQueries(tx);
   const subjects = expenseIds.map((id) => `expense:${id}`);
-  // On the placeholder, a member's `choices` and a line kind sent as it already
-  // was are no edit. Each field sent left a decision.
+  // On the placeholder, a member's `choices`, the kept fields and a line kind
+  // sent as it already was are no edit. Each choice sent left a decision.
   const harmless = sql`(SELECT d.slot FROM ${decisionCurrentState} d
     WHERE d.channel = ${"assignment"} AND d.subject = ${`expense:${placeholderId}`} AND (
       (d.slot = ${"lineKind"} AND d.value #>> '{}' = ${"principal"})
-      OR (d.slot = ANY(${textArrayParam(choices)}) AND d.kind = ${"set"} AND d."actorKind" = ${"member"})))`;
+      OR (d.slot = ANY(${textArrayParam(choices)}) AND d.kind = ${"set"} AND d."actorKind" = ${"member"}))
+    UNION ALL SELECT unnest(${textArrayParam(KEPT_FIELDS)}))`;
   const [auditRows, decisionRows, claims] = await Promise.all([
     q
       .select({ entityId: auditLog.entityId })
@@ -7821,6 +7848,8 @@ async function insertItemizedOrderExpenses(
     observationId: string;
     receiptProducts?: ReceiptProductDefaults;
     lineChoices?: ReadonlyMap<string, OrderLineDecisionChoice>;
+    /** Of the line these replace. */
+    kept?: Awaited<ReturnType<typeof loadKeptFields>>;
     actor: ActorContext;
   },
 ): Promise<CreatedOrderExpenseEntry[]> {
@@ -7920,9 +7949,17 @@ async function insertItemizedOrderExpenses(
           productQuantity: validQuantity,
           url: line.productUrl ?? null,
           bookingTransactionCode: null,
+          outingId: input.kept?.outingId,
           future: false,
         },
       );
+      if (input.kept?.shares.length)
+        await innerTx.insert(expenseAttribution).values(
+          input.kept.shares.map((share) => ({
+            ...share,
+            expenseId: inserted.id,
+          })),
+        );
       createdPairs.push({
         row: inserted,
         lineIndex: line.lineIndex,
@@ -13547,6 +13584,7 @@ async function executeEnrichBankPurchase(
       .where(eq(purchase.id, bankPurchaseRow.id));
   }
 
+  const kept = await loadKeptFields(tx, lumpExpense);
   // Soft-delete ONLY the lump allocation Expense, preserving FinancialTransactionAllocation.
   await q
     .update(expense)
@@ -13564,6 +13602,7 @@ async function executeEnrichBankPurchase(
     eventKey,
     observationId: observation.id,
     lineChoices: scopeDecisions.lineChoices,
+    kept,
     actor,
   });
   if (isForeignEnrichment) {
@@ -15365,6 +15404,7 @@ async function tryHandleMultiSourceRefinement(
       });
     }
     const adjIdsToDelete = adjustmentPlan.removedIds;
+    const kept = await loadKeptFields(tx, existingItemLines[0]);
     if (adjIdsToDelete.length > 0) {
       await q
         .update(expense)
@@ -15382,6 +15422,7 @@ async function tryHandleMultiSourceRefinement(
         eventKey,
         observationId: observation.id,
         lineChoices: scopeDecisions.lineChoices,
+        kept,
         actor,
       });
       lineEntries.push(...createdAdjEntries);
