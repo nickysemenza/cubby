@@ -159,13 +159,21 @@ async function storeMails(
     householdDateTime(shiftPlainDate(target.date!, days));
   const [siblingIds, linkedRows] = await Promise.all([
     loadSiblingVendorIds(tx, target.vendorId),
-    repositoryQueries(tx).execute<{ emailId: string }>(
-      sql`SELECT DISTINCT source."emailId" FROM (${repairReceiptSourcesSql(sql`SELECT ${target.id}::uuid AS id`, member, "navigate")}) source`,
+    repositoryQueries(tx).execute<{
+      emailId: string;
+      shortcode: string;
+      sender: string | null;
+    }>(
+      sql`SELECT DISTINCT e.id AS "emailId", e.shortcode, e.sender FROM (${repairReceiptSourcesSql(sql`SELECT ${target.id}::uuid AS id`, member, "navigate")}) source JOIN "Email" e ON e.id = source."emailId"`,
     ),
   ]);
   const vendorIds = [target.vendorId, ...siblingIds];
   const linkedEmailIds = linkedRows.rows.map(({ emailId }) => emailId);
   const linkedIdSet = new Set(linkedEmailIds);
+  const citedSender = senderAddress(
+    linkedRows.rows.find(({ shortcode }) => shortcode === cited)?.sender ??
+      null,
+  );
   const own = and(
     eq(email.ledgerPartyId, member.ledgerPartyId),
     notDeleted(email),
@@ -203,7 +211,11 @@ async function storeMails(
             nearby.where(and(own, near, related)),
             storeSenderTest(tx, vendorIds),
           ]).then(([mails, couldBeStores]) =>
-            mails.filter(({ sender }) => couldBeStores(sender)),
+            mails.filter(
+              ({ sender }) =>
+                couldBeStores(sender) ||
+                (citedSender && senderAddress(sender) === citedSender),
+            ),
           );
     unboundCandidateIds = candidates
       .map(({ id }) => id)
@@ -271,9 +283,6 @@ async function storeMails(
   const senders = await senderProofVendors(
     tx,
     rows.map(({ sender }) => sender),
-  );
-  const citedSender = senderAddress(
-    rows.find((row) => row.linked && row.shortcode === cited)?.sender ?? null,
   );
   const sent: ((typeof rows)[number] & { isStores: boolean })[] = [];
   for (const row of rows) {

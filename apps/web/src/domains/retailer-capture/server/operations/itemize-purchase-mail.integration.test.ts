@@ -1843,13 +1843,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
 
       it("refuses when a free mail of that address prints the same total", async () => {
         const home = await household();
-        await q()
-          .update(vendorTable)
-          .set({
-            orderEmailSenders: [sender],
-            orderEmailSenderPolicies: { [sender]: "learned" },
-          })
-          .where(eq(vendorTable.id, home.vendor.id));
         const target = await bankPurchase(home);
         const mail = await receive(home, target, { sender });
         await receive(home, target, {

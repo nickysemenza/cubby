@@ -461,7 +461,7 @@ describe("member prepare and commit identity fences", () => {
       },
     );
 
-    it("learns distinct exact addresses on a shared domain, quarantines conflicts and preserves exclusions and booked money", async () => {
+    it("learns exact addresses but none on a shared domain, quarantines conflicts and preserves exclusions and booked money", async () => {
       const { party, vendor: alpha } = await memberImportWorld(
         ctx.db,
         ctx.actor,
@@ -474,8 +474,8 @@ describe("member prepare and commit identity fences", () => {
           website: "https://second-seller.example.test",
         },
       );
-      const first = "store+100001@t.shopifyemail.com";
-      const second = "store+200002@t.shopifyemail.com";
+      const first = "orders@synthetic-first.example";
+      const second = "orders@synthetic-second.example";
       const importReceipt = async (
         key: string,
         sender: string | null,
@@ -488,12 +488,12 @@ describe("member prepare and commit identity fences", () => {
           sender,
           orderKeys: [key.toUpperCase()],
         });
-        if (!sender?.includes("@")) {
+        if (!sender?.includes("@") || sender.endsWith("@gmail.com")) {
           const [row] = await getDb(ctx.db)
             .select({ id: emailTable.id, checksum: emailTable.checksum })
             .from(emailTable)
             .where(eq(emailTable.orderMailId, mail.id));
-          // The member answers the purchaser question for unsigned mail.
+          // The member answers the purchaser question for unsigned or forwarded mail.
           await appendDecisionFixtures(ctx.db, ctx.actor, [
             {
               channel: "assignment",
@@ -565,11 +565,38 @@ describe("member prepare and commit identity fences", () => {
         betaId,
       );
       expect(await senderWebsiteVendors(ctx.db, paymentSender)).toEqual([]);
-      const platformSender = "no-reply@toasttab.com";
-      await importReceipt("ordering-platform", platformSender, beta.id);
+      const shared = [
+        "noreply@toasttab.com",
+        "orders@order.online",
+        "receipts@messaging.squareup.com",
+        "store+100001@t.shopifyemail.com",
+        "synthetic.forwarder@gmail.com",
+      ];
+      for (const [index, sender] of shared.entries())
+        await importReceipt(`shared-${index}`, sender, beta.id);
+      const unlearned = await readSenderAttributions(ctx.db, shared);
+      expect(unlearned).toHaveLength(shared.length);
+      for (const row of unlearned)
+        expect(row).toMatchObject({
+          state: "unmapped",
+          vendors: [],
+          evidenceCount: 1,
+        });
       expect(
-        await readSenderAttributions(ctx.db, [platformSender]),
-      ).toMatchObject([{ state: "shared", vendors: [], evidenceCount: 1 }]);
+        await withTransaction(ctx.db, (tx) =>
+          learnAcceptedSenders(tx, ctx.actor, unlearned),
+        ),
+      ).toEqual([]);
+      // A member still can add one, and keeps it.
+      const [added] = shared;
+      await withTransaction(ctx.db, (tx) =>
+        setSenderAttribution(
+          tx,
+          { sender: added!, vendorId: beta.id, expectedVendorIds: [] },
+          ctx.actor,
+        ),
+      );
+      expect((await senderProofVendor(ctx.db, added!))?.vendor.id).toBe(betaId);
       const issuer = await insertWithShortcode(ctx.db, "vendor", {
         name: "Synthetic Payment Issuer",
         website: "https://synthetic-issuer.example",
