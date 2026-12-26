@@ -24,12 +24,12 @@ import {
   getVerifiedImageRendition,
 } from "~/domains/image/server/repo/image-identification";
 import { inspectImageFile } from "~/domains/image/server/repo/image-integrity";
-import { encodeBase64 } from "~/lib/base64";
 import { analysisImageUrl } from "~/lib/image-url";
 import {
   runDecisionChoice,
   runDecisionChoices,
 } from "~/server/ai/decision-model";
+import { mediaBase64 } from "~/server/ai/model-media";
 import {
   type DecisionChoicePrompt,
   type DecisionImage,
@@ -79,7 +79,7 @@ async function readImageIdentificationRendition(
     throw new Error("Visual identification requires a JPEG rendition");
   const media: DecisionImage = {
     content_type: "image/jpeg",
-    base64: encodeBase64(bytes),
+    base64: mediaBase64(bytes),
     width: inspected.width ?? undefined,
     height: inspected.height ?? undefined,
   };
@@ -89,6 +89,29 @@ async function readImageIdentificationRendition(
 const loadReferenceImage = async (url: string) =>
   (await readImageIdentificationRendition(url, MAX_REFERENCE_RENDITION_BYTES))
     .media;
+
+/**
+ * Read and store the subject's JPEG. The raw bytes end with this frame: the
+ * caller stays suspended across every comparison and needs only the base64.
+ */
+async function storeIdentificationInput(
+  key: string,
+  sourceKey: string,
+  normalizedKey: string | null,
+) {
+  // `cubby/analysis-inputs/` objects expire via R2 lifecycle; fall back to the
+  // original source via `env.IMAGES` if a cached AVIF rendition is gone.
+  const { bytes, inspected, media } = normalizedKey
+    ? await readImageIdentificationRendition(
+        getR2PublicUrl(normalizedKey),
+      ).catch((error) => {
+        if (!getImages()) throw error;
+        return readImageIdentificationRendition(getR2PublicUrl(sourceKey));
+      })
+    : await readImageIdentificationRendition(getR2PublicUrl(sourceKey));
+  await uploadToS3({ key, body: bytes, contentType: "image/jpeg" });
+  return { inspected, media };
+}
 
 /** No identity writes: immutable observations are adopted only by the fenced job completion. */
 export async function identifyOriginalImage(
@@ -117,21 +140,11 @@ export async function identifyOriginalImage(
     !getImages()
   )
     throw new Error("format_unsupported: AVIF has no verified JPEG rendition");
-  // `cubby/analysis-inputs/` objects expire via R2 lifecycle; fall back to the
-  // original source via `env.IMAGES` if a cached AVIF rendition is gone.
-  const original = normalizedRendition
-    ? await readImageIdentificationRendition(
-        getR2PublicUrl(normalizedRendition.key),
-      ).catch((error) => {
-        if (!getImages()) throw error;
-        return readImageIdentificationRendition(getR2PublicUrl(source.key));
-      })
-    : await readImageIdentificationRendition(getR2PublicUrl(source.key));
-  await uploadToS3({
+  const original = await storeIdentificationInput(
     key,
-    body: Buffer.from(original.bytes),
-    contentType: "image/jpeg",
-  });
+    source.key,
+    normalizedRendition?.key ?? null,
+  );
   if (!(await retainImageAnalysisInput(db, input.attemptId, key)))
     throw new Error("Image was removed during identification input upload");
   const fingerprint = JSON.stringify({
