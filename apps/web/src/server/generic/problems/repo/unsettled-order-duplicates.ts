@@ -87,6 +87,11 @@ type AllocationDigestEvidence = {
   transactionUpdatedAt: string | null;
 };
 
+type LumpLineFacts = {
+  projectId: string | null;
+  spendingCategoryId: string | null;
+};
+
 export type DuplicateSettlementOrderInput = {
   id: string;
   shortcode: string;
@@ -108,6 +113,8 @@ export type DuplicateSettlementOrderInput = {
     chargedFrom: string;
     /** Whether a bank line prints this order's number. */
     isNamedBy: (statement: string | null) => boolean;
+    /** Whether a line has a project or category other than this order's. */
+    isContradictedBy: (line: LumpLineFacts) => boolean;
   };
   lifecycleDisposition?: string;
   statedTotalMinor?: number | null;
@@ -137,8 +144,8 @@ export type DuplicateSettlementBankLumpInput = {
   /** The bank never gave this charge a status, so only an exact match at the
    * same Vendor is worth a question. */
   exactOnly?: boolean;
-  /** Somebody changed it, so only an empty order may take it, and must ask. */
-  isEdited?: boolean;
+  /** What somebody gave its line, which then only an empty order may take. */
+  edited?: LumpLineFacts;
   statement?: string | null;
   statedTotalMinor?: number | null;
   updatedAt?: string | null;
@@ -594,7 +601,7 @@ function collectEligibleLumpsForOrder(
           lump.transactionIds.some((id) =>
             order.empty!.removedTransactionIds.includes(id),
           )
-        : lump.isEdited
+        : lump.edited
     )
       continue;
     if (
@@ -822,9 +829,9 @@ function buildOrderGroupDescription(
   if (order.empty || remainingCapacityMinor === null)
     return `Which charge paid ${order.vendorName} order ${order.orderId ?? orderPurchaseId} of ${order.date}? ${
       order.orderTotalMinor === null
-        ? "Its mail states no total"
-        : `Its mail says ${formatDollars(order.orderTotalMinor)}`
-    }, and Cubby has no payment for it.`;
+        ? "Cubby found no total in its mail"
+        : `Cubby found ${formatDollars(order.orderTotalMinor)} in its mail`
+    } and has no payment for it.`;
   const isPartiallySettled = order.settledMinor > 0;
   const orderScope = isPartiallySettled
     ? `partially settled order ${orderPurchaseId} (${formatDollars(remainingCapacityMinor)} remaining of ${formatDollars(order.orderTotalMinor ?? 0)}, ${order.date})`
@@ -864,7 +871,7 @@ function provenPayment(
   return order.empty &&
     sole &&
     !others.length &&
-    !sole.isEdited &&
+    !(sole.edited && order.empty.isContradictedBy(sole.edited)) &&
     order.effectivePurchaserId !== null &&
     sole.effectivePurchaserId === order.effectivePurchaserId &&
     sole.date >= order.empty.chargedFrom &&
@@ -1175,6 +1182,7 @@ const LUMP_EXPENSE_FIELDS = {
   ...DUPLICATE_EXPENSE_FIELDS,
   productId: expense.productId,
   projectId: expense.projectId,
+  spendingCategoryId: expense.spendingCategoryId,
 };
 
 const DUPLICATE_ALLOCATION_FIELDS = {
@@ -1771,10 +1779,10 @@ async function loadEligibleBankLumps(
       accountId: linkedTx.accountId,
       accountCardLastFours: accountCards,
       exactOnly: linkedTx.status !== financialTransactionStatus.enum.posted,
-      isEdited: !hooks.isReplaceableBankLumpPurchase(
+      ...(!hooks.isReplaceableBankLumpPurchase(
         ownExpenses,
         protectedLumpExpenseIds,
-      ),
+      ) && { edited: soleExpense }),
       statement: linkedTx.rawDescription,
       statedTotalMinor:
         row.statedTotalMinor === null ? null : Number(row.statedTotalMinor),

@@ -35,6 +35,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { financialTransaction, purchase } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
+import type { DuplicateSettlementOrderInput } from "~/server/generic/problems/repo/unsettled-order-duplicates";
 
 const nearPurchase = z.object({
   id: z.uuid().transform((id) => parseEntityId("purchase", id)),
@@ -60,6 +61,8 @@ const emptyOrder = z.object({
   vendorName: z.string(),
   vendorAliases: z.array(z.string()),
   effectivePurchaserId: z.uuid().nullable(),
+  defaultProjectId: z.uuid().nullable(),
+  spendingCategoryId: z.uuid().nullable(),
   removed: z.array(z.string()),
   readings: z.array(z.unknown()),
 });
@@ -164,6 +167,9 @@ function mailedTotalMinor(readings: readonly unknown[]) {
     : null;
 }
 
+const differ = (line: string | null, order: string | null) =>
+  line !== null && order !== null && line !== order;
+
 /**
  * The orders that have a number but nothing else yet, for a charge that was
  * booked before them. One whose mail printed that nothing was left to pay is
@@ -176,7 +182,7 @@ export async function loadEmptyOrders(db: Database, purchaseId?: string) {
     SELECT p.id, p.shortcode, p.date::text AS date, p."orderId", p."updatedAt",
       p."vendorId", p."vendorAccountId", v.shortcode AS "vendorShortcode",
       v.name AS "vendorName", v.aliases AS "vendorAliases",
-      ${orderOwner} AS "effectivePurchaserId",
+      ${orderOwner} AS "effectivePurchaserId", p."defaultProjectId", p."spendingCategoryId",
       ARRAY(SELECT a."transactionId"::text FROM "FinancialTransactionAllocation" a
         WHERE a."purchaseId" = p.id) AS removed,
       coalesce((SELECT jsonb_agg(o.extraction->'candidate') FROM "SourceOrderObservation" o
@@ -191,7 +197,7 @@ export async function loadEmptyOrders(db: Database, purchaseId?: string) {
   return z
     .array(emptyOrder)
     .parse(rows)
-    .map(({ removed, readings, ...order }) => ({
+    .map(({ removed, readings, ...order }): DuplicateSettlementOrderInput => ({
       ...order,
       orderTotalMinor: mailedTotalMinor(readings),
       settledMinor: 0,
@@ -200,6 +206,9 @@ export async function loadEmptyOrders(db: Database, purchaseId?: string) {
         chargedFrom: shiftPlainDate(order.date, -POSTING_WINDOW_DAYS),
         isNamedBy: (statement: string | null) =>
           printsOrderNumber(statement, order.orderId),
+        isContradictedBy: (line) =>
+          differ(line.projectId, order.defaultProjectId) ||
+          differ(line.spendingCategoryId, order.spendingCategoryId),
       },
     }));
 }

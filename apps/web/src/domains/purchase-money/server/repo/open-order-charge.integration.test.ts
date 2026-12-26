@@ -801,6 +801,27 @@ describe("a charge beside an order without a total", () => {
       expect(await live()).toEqual([lump.id, order.id].toSorted());
     });
 
+    it("joins an edited line, and Undo gives it back as edited", async () => {
+      const w = await world();
+      const lump = await booked(w);
+      await editLine(lump.id);
+      const order = await w.order("SYNTH-OPEN-1");
+      await read(w, order, { total: 4.2 });
+      const lines = () => getDb(ctx.db).select().from(expense);
+      expect(await sweep()).toMatchObject({ merged: 1, questionsOpened: 0 });
+      expect(await lines()).toMatchObject([
+        { purchaseId: order.id, name: "Synthetic present", cost: 420n },
+      ]);
+      await undo(
+        order.shortcode,
+        (await readLiveDuplicateFold(ctx.db, order.shortcode))!,
+      );
+      expect(await lines()).toMatchObject([
+        { purchaseId: lump.id, name: "Synthetic present", cost: 420n },
+      ]);
+      expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 0 });
+    });
+
     it("joins by the order number on the bank line, without a total", async () => {
       const w = await world();
       const lump = await booked(w);
@@ -839,7 +860,22 @@ describe("a charge beside an order without a total", () => {
           1,
           (w) => w.charge({ amount: 420n }),
         ],
-        ["a member edited the charge's line", 1, (_w, lump) => editLine(lump)],
+        [
+          "an edit gave the charge's line another project than the order's",
+          1,
+          async (_w, lump) => {
+            const [own, other] = await Promise.all(
+              ["Synthetic shed", "Synthetic fence"].map((name) =>
+                insertFieldsFixture(ctx.db, "project", { name }),
+              ),
+            );
+            await getDb(ctx.db)
+              .update(purchase)
+              .set({ defaultProjectId: own!.id })
+              .where(eq(purchase.orderId, "SYNTH-OPEN-1"));
+            await changeExpenses(lump, { projectId: other!.id });
+          },
+        ],
       ],
     )("asks when %s", async (_name, cards, beside) => {
       const w = await world();
@@ -863,6 +899,7 @@ describe("a charge beside an order without a total", () => {
       expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 1 });
       const [card] = await openQuestions();
       expect(card!.prompt).toContain("SYNTH-OPEN-1");
+      expect(card!.prompt).toContain("Cubby found no total in its mail");
       expect(card!.actions.map(({ kind, label }) => [kind, label])).toEqual([
         ["merge_same", "Paid by $4.20 on 2026-10-02"],
         ["keep_distinct", "None of these"],
