@@ -1074,6 +1074,39 @@ Invented cases in the database tests cover each row. The bookings are undone exa
 the ones measured above, on linked mails. Live Runs must show whether Pi leaves out the mails
 of other orders.
 
+### Wallets, one decimal and invoices in a receipt mail · J1, G1
+
+25 December 2026 · Baseline `c222c46038`. Live Runs refused receipts whose total was the
+one final charge.
+
+| A receipt mail                                                        | Before  | Now                   |
+| --------------------------------------------------------------------- | ------- | --------------------- |
+| Linked, prints a card number that no account has                      | refused | booked                |
+| Linked, prints another account's card, no number on the Purchase      | refused | refused               |
+| Not linked, both readings say a wallet paid, number no account has    | refused | booked                |
+| Not linked, the bank's text says a wallet paid, number no account has | refused | booked                |
+| Not linked, a card number no account has, and no sign of a wallet     | refused | refused               |
+| One item, and the readings give it another count or unit              | refused | booked without either |
+| A gift card that was bought, paid by card                             | refused | booked                |
+| Prints its amounts with one decimal, "40.0"                           | refused | booked                |
+| Not linked, a second copy of the same mail beside it                  | refused | booked                |
+| Not linked, beside a mail that prints its order number                | refused | booked                |
+| Not linked, beside a refund notice that prints its order number       | refused | refused               |
+
+Pi gave a payment's ID as the order number, the second reader gave none, and the Run ended
+there. The refusal now says that only Pi's reading has one, and Pi may send the same order
+once more without it. The rules for a mail without a number then apply.
+
+The second reader got an attached PDF only when the mail alone did not print the claim. In
+one Run it saw a short payment notice, gave no item and answered no, while Pi had read the
+invoice. Both now always read the PDF. The first question also names a paid invoice, also for
+one billing period.
+
+Invented cases in the database tests cover each row and the PDF.
+
+**Proof gap.** No model has run on the changed question and order number text, or on a mail together with its
+invoice and its receipt as two PDFs. Live Runs must show both.
+
 ### No second wait for an absent browser · J1, G4
 
 23 December 2026 · Baseline `6c50a7ef2c`. A page request waits three minutes for

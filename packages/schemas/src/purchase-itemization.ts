@@ -39,7 +39,7 @@ const receiptAnswer = z.enum(["yes", "no", "unsure"]);
  * purchase. Unless both say yes to all three, nothing is booked. */
 export const receiptAnswers = z.strictObject({
   isReceipt: receiptAnswer.describe(
-    "Does this mail show one whole purchase, as a receipt, an order confirmation or a shipping notice can? Say no for an advert or a quote, for only a part of an order, and for several orders in one mail.",
+    "Does this mail show one whole purchase, as a receipt, an order confirmation, a shipping notice or a paid invoice can, also an invoice for one billing period? Say no for an advert or a quote, for only a part of an order, and for several orders in one mail.",
   ),
   stands: receiptAnswer.describe(
     "Does that purchase stand as printed: nothing in it cancelled, returned or refunded, and no part of it paid with a gift card, points, store credit or a balance bought before? A deduction in the mail's sum is judged by its name. 'Gift card -$5.00', points, store credit or a prepaid balance is such a payment: say no. A promotion, a coupon or the credits of the seller's own membership ('Acorn One credits -$1.00') is a price cut and no store credit: say yes, and give it as a discount charge and never as a payment. A mail need not say how it was paid. A store's general terms about returns do not count.",
@@ -58,7 +58,7 @@ const itemizedOrderClaim = z.strictObject({
     .max(100)
     .nullable()
     .describe(
-      "The printed order number. In a mail without one, the printed number that names this trip or receipt. Null when a mail prints neither, never a code of Cubby's own.",
+      "The printed order number. In a mail without one, the printed number that names this trip or receipt. Null when a mail prints neither. A payment, transaction or authorization ID is no order number, nor is a code of Cubby's own.",
     ),
   orderedAt: z.iso
     .date()

@@ -74,7 +74,7 @@ import { createLogger } from "~/server/observability/log";
 
 import type { RepairScope } from "../operations/repair-target";
 import { senderDoubt } from "../policy/mail-authentication";
-import { printsAmount, refuse } from "../policy/printed-order";
+import { isSameReceipt, printsAmount, refuse } from "../policy/printed-order";
 import { isUnattended } from "../policy/unattended-repair";
 import type { CaptureMember } from "./grants";
 import { memberOwnsPurchase } from "./purchase-scope";
@@ -723,16 +723,20 @@ export async function citedOrderMail(
     );
   const sameOrder = ({ orderKeys }: Pick<StoreMail, "orderKeys">) =>
     orderKeys?.includes(key);
+  const pages = current.map((entry) => mailPage(entry));
+  const page = pages[at]!;
+  const copies = current.filter(
+    (_, index) =>
+      index !== at && isSameReceipt(pages[index]!, page, order.orderId),
+  );
   // Another mail may say so of the order an unlinked one is of. A linked one
   // keeps its items, also when a part of them is refunded later.
-  const ofOrder = mail.linked ? [] : all.filter(sameOrder);
+  const ofOrder = mail.linked ? [] : [...all.filter(sameOrder), ...copies];
   if (await countUndone(tx, [mail, ...ofOrder]))
     refuse(
       "order_unclear",
       "This mail is about a cancellation or refund, not the order's receipt.",
     );
-  const pages = current.map((entry) => mailPage(entry));
-  const page = pages[at]!;
   if (!mail.receivedAt)
     refuse("page_unusable", "The stored mail does not say when it came.");
   // For a tied mail, a rival is mostly a second copy of the same receipt.
@@ -744,6 +748,7 @@ export async function citedOrderMail(
         (other, index) =>
           index !== at &&
           !sameOrder(other) &&
+          !copies.includes(other) &&
           (pages[index]!.truncated || printsAmount(pages[index]!, order.total)),
       ))
   )
@@ -779,10 +784,15 @@ export async function citedOrderMail(
       "account_conflict",
       "The purchase is on another member's store account.",
     );
+  // Pi read the attached PDFs too.
+  const { pdfText } = loaded[at]!;
+  const text = `${page.text}\n\nAttached PDF:\n${pdfText}`;
   return {
-    page,
+    page:
+      pdfText && text.length <= MAIL_READ_TEXT_MAX_BYTES
+        ? { ...page, text, truncated: false }
+        : page,
     isTied,
-    pdfText: loaded[at]!.pdfText,
     receivedOn,
     mail: {
       emailId: mail.emailId,

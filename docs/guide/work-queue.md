@@ -404,11 +404,15 @@ Purchase. It must come from the store's own address. Many shops send through one
 such as Square or Toast, and a mail from there counts when its sender or subject
 names the store or one of its aliases. One recorded as another store's is refused, and a
 sibling store's mail counts only by the order number. A card it prints must be the paying
-account's.
+account's. If both readings or the bank's text say that a wallet paid, a card number that no account has is
+the device's own and speaks against nothing. A mail linked to the Purchase may print
+such a number too, as cards get replaced. Without an order number on the Purchase, another
+account's card still refuses it.
 
 Without an order number on the Purchase, the mail is also refused beside any other that
 could be meant. That is another mail of the store that prints the same total or cannot be
-read, unless it is of the same order. A mail linked to the Purchase whose import is not done
+read, unless it is of the same order. A second copy of the mail is, and so is one that
+prints its order number, except a notice of a cancellation or refund. A mail linked to the Purchase whose import is not done
 counts as one that cannot be read. It is also another Purchase of the household at that store
 with the same amount, within two weeks. One with a number of its own counts only when the
 mail prints none. A mail with an order number is not offered when the Purchase's own mails
@@ -420,15 +424,19 @@ purchase, does that purchase stand, and does it list every item with a price of 
 own? A "no" or "unsure" from either books nothing, and the reason says which. No
 later reading replaces it. A mail for one service, such as a ride or a plan, may print
 only a total, which is then its price. A promotion or credit of the seller's own is a
-discount. Where the mail alone does not print the claim, both readings also get the text
-of its attached PDFs, also of one its sender gave no type but a `.pdf` name.
+discount. A paid invoice for one billing period is one whole purchase. Both readings also
+get the text of the attached PDFs, unless it is too long, also of one its sender gave no
+type but a `.pdf` name.
 
 The order must also add up to the charge, and the mail must print its number and every
 amount and word booked. A mail without a number is booked without one, if neither
-reading gives one and the Purchase has none. A page never is. Neither
-reading may name a gift card, points or a split payment. Both must have the same items,
+reading gives one and the Purchase has none. If only Pi gives one, such as a payment's ID,
+Pi may send the same order once more without it. A page is never booked without one. Neither
+reading may name a payment by gift card, points or a split one. A gift card with a price of
+its own is an item that was bought. Both must have the same items,
 each with the same count, unit and price, and the same charges. One item on either side
-is the same item, whatever the two readings call it. Where only the names of several
+is the same item if the price is, whatever the two readings call it. A count or unit on
+which they differ is left out. Where only the names of several
 items differ, even in one capital letter, one more model call gets the two lists of
 names, without prices, and says which item is which. Each item must get one of its own
 on the other list, and code then compares the price, count and unit of each pair.

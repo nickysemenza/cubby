@@ -595,9 +595,27 @@ function partAbout(page: BrowserCommandObservation, key: string) {
 const WEIGHED =
   /(?<![\d.,])(\d*\.?\d+)\s?(?:lbs?|pounds?|k?g|grams?|oz|ounces?)\b[^\d$]*\$\s?[\d.,]+\s?(?:\/|per)\s?(?:lb|pound|k?g|gram|oz|ounce)\b/gu;
 
-/** Whether the page prints this amount anywhere, also in its title. */
-export const printsAmount = (page: BrowserCommandObservation, amount: number) =>
-  printedAmounts(printedLines(page).join(" ")).has(toCents(amount));
+/** Every amount a mail prints, also one with one decimal, such as "40.0". */
+const mailAmounts = (text: string) =>
+  printedAmounts(
+    text.replace(/(?<![\d.,])\d[\d,]*\.\d(?![\d%]|[.,]\d)/gu, "$&0"),
+  );
+const printsNumber = (text: string, orderId: string) =>
+  prints(text, words(orderId).replace(/^#\s*/u, ""));
+/** Whether another mail is a copy of this receipt or prints its order number,
+ * which has to be long enough to stand for nothing else. */
+export const isSameReceipt = (
+  other: BrowserCommandObservation,
+  receipt: BrowserCommandObservation,
+  orderId: string | null,
+) =>
+  (!other.truncated && other.text === receipt.text) ||
+  (normalizeOrderKey(orderId ?? "").length > 3 &&
+    !UNDONE_TITLE.test(other.title) &&
+    printsNumber(printedLines(other).join(" "), orderId!));
+/** Whether a mail prints this amount anywhere, also in its title. */
+export const printsAmount = (mail: BrowserCommandObservation, amount: number) =>
+  mailAmounts(printedLines(mail).join(" ")).has(toCents(amount));
 
 const SUBTOTAL = /\bsub ?total\b/u;
 const SAVED = /\b(?:sav(?:ed?|ings?)|discounts?|promo\w*|coupons?)\b/u;
@@ -801,8 +819,7 @@ export function checkStoredPage(
   if (markup && jsonLdConflicts(markup, claimAsExtraction(order)).length)
     refuse("order_unclear", "The page's own order markup says otherwise.");
 
-  if (!prints(text, words(orderId).replace(/^#\s*/u, "")))
-    missing("orderId", "this order number");
+  if (!printsNumber(text, orderId)) missing("orderId", "this order number");
   checkOwnSums(order, lines);
   const amounts = printedAmounts(text);
   needsAmounts(amounts, "total", order.total);
@@ -912,13 +929,10 @@ export function checkReceiptMail(
   refuseCues(page, true);
   const lines = printedLines(page);
   const text = lines.join(" ");
-  if (
-    order.orderId !== null &&
-    !prints(text, words(order.orderId).replace(/^#\s*/u, ""))
-  )
+  if (order.orderId !== null && !printsNumber(text, order.orderId))
     missing("orderId", "this order number");
   checkOwnSums(order, lines, null);
-  const amounts = printedAmounts(text);
+  const amounts = mailAmounts(text);
   needsAmounts(amounts, "total", order.total);
   // A PDF's text can run two cells together: "PriceOak tray", "$8.00Pine mug".
   const cells = page.text.replace(/(?<=[\p{Ll}\d])(?=\p{Lu}\p{Ll})/gu, " ");
@@ -1133,9 +1147,10 @@ export const sharedUnit = (line: Line, others: readonly Line[]) =>
  * its count, unit and price. Names count as the same only to the letter, as
  * 1 mΩ is not 1 MΩ. Otherwise `pair` asks a model which item is which, and each
  * must have one of its own on the other side. The one item of both is the same
- * by its price and count, whatever its names. Returns the claimed items as they
- * are booked: with a unit only where both give it, and with the claim's name,
- * unless only the other reader's stands in the mail's text as one phrase.
+ * by its price, whatever its names, and has no count or unit if they differ.
+ * Returns the claimed items as they are booked: with a unit only where both give
+ * it, and with the claim's name, unless only the other reader's stands in the
+ * mail's text as one phrase.
  */
 export async function checkSameItems(
   claimed: Line[],
@@ -1159,8 +1174,10 @@ export async function checkSameItems(
       read,
       (own, other) => own.title === other.title && sameLine(own, other),
     ) ||
-      (sameEntries(claimed, read, sameLine) &&
-        (isOnly || ((pairs = await pair()), holds()))),
+      (isOnly
+        ? read.length === 1 && sameCents(claimed[0]!.amount, read[0]!.amount)
+        : sameEntries(claimed, read, sameLine) &&
+          ((pairs = await pair()), holds())),
     () => "the items and which has which price, count and unit",
   );
   const printed = plain(text);
@@ -1174,6 +1191,7 @@ export async function checkSameItems(
     );
     return {
       ...line,
+      ...(!sameLine(line, other) && { quantity: null, unitPrice: null }),
       title: title ?? line.title,
       unit: sharedUnit(line, [other]),
     };
@@ -1203,6 +1221,10 @@ export function checkSameMoney(
               (short.length >= 8 &&
                 normalizeOrderKey(claimed.orderId).startsWith(short) &&
                 prints(lines.join("\n"), words(short))))),
+    () =>
+      claimed.orderId !== null && !short
+        ? "the order number, as it finds none. If yours is no order's, send the same order again with a null orderId"
+        : "orderId",
   );
   agree("total", sameCents(claimed.total, read.total));
   agree(

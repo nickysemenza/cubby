@@ -6,7 +6,8 @@ export function isZeroAmountStatementRow(amountMinor: bigint): boolean {
 }
 
 /** Wallet markers a card prints before the merchant (`APLPAY BLUE CAFE`). */
-const WALLET_PREFIX = /^[ \t]*(APLPAY|APPLE PAY|GOOGLE PAY|GPAY)[ \t]+/iu;
+export const WALLET_PREFIX =
+  /^[ \t]*(APLPAY|APPLE PAY|GOOGLE PAY|GPAY)[ \t]+/iu;
 
 /**
  * One merchant key for a raw card descriptor and an aggregator's cleaned

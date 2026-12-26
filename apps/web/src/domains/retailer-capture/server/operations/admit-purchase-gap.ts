@@ -37,7 +37,7 @@ import { nextOrderSearch } from "./order-search";
 
 /** Raise it to let purchases that were already tried run once more, after a
  * fix to the reader. */
-const EVIDENCE_VERSION = 3;
+const EVIDENCE_VERSION = 4;
 const log = createLogger("retailer-capture.admission");
 const TURN_MS = 15 * 60_000;
 const RECEIPT_PREFIX = "receipt-gap:";

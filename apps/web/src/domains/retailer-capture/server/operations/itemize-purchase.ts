@@ -9,7 +9,6 @@ import {
   type RunId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
-import { MAIL_READ_TEXT_MAX_BYTES } from "@cubby/schemas/mailbox-research";
 import { isBrowserReviewHeld } from "@cubby/schemas/purchase-import";
 import type {
   ItemizationField,
@@ -595,7 +594,12 @@ type Plan =
     };
 
 const ORDER_CLAIM = "browser.order_claim";
-const orderClaim = z.object({ source: z.string(), correctable: z.boolean() });
+const orderClaim = z.object({
+  source: z.string(),
+  correctable: z.boolean(),
+  /** The same claim without its order number, which may follow it. */
+  numberless: z.string().optional(),
+});
 /** What a claim can get wrong without a doubt about which order it is, or how
  * it was paid. */
 const CORRECTABLE = new Set<string | undefined>([
@@ -611,8 +615,9 @@ const CORRECTABLE = new Set<string | undefined>([
  * A Run makes one claim about a purchase. It may correct that claim once, for
  * the same page or mail, when it was refused for what it says itself, before
  * the second reader was asked: so no answer to a correction can tell what that
- * reader said. The caller holds the Run's lock. The same order can be sent
- * again at any time, which only repeats its answer.
+ * reader said. The same claim may also follow without its order number, as only
+ * stricter rules then apply. The caller holds the Run's lock.
+ * The same order can be sent again at any time, which only repeats its answer.
  */
 async function checkClaim<T extends { replay?: unknown }>(
   tx: Database,
@@ -642,8 +647,15 @@ async function checkClaim<T extends { replay?: unknown }>(
         ne(runOperation.operationId, operationId),
       ),
     );
-  const [first, ...more] = others.map(({ result }) => orderClaim.parse(result));
-  if (more.length || (first && !(first.correctable && first.source === source)))
+  const earlier = others.map(({ result }) => orderClaim.parse(result));
+  const isFirst = !earlier.length;
+  const mayFollow = earlier.some(
+    (one) =>
+      one.source === source &&
+      (one.numberless === operationId ||
+        (one.correctable && earlier.length === 1)),
+  );
+  if (!isFirst && !mayFollow)
     return new ItemizationRefused(
       "already_answered",
       "Cubby already answered this Run about this purchase and takes no other claim. Report that answer.",
@@ -659,9 +671,10 @@ async function checkClaim<T extends { replay?: unknown }>(
       result: {
         source,
         correctable:
-          !first &&
+          isFirst &&
           (reason === "does_not_add_up" || reason === "not_printed") &&
           CORRECTABLE.has(field),
+        numberless: claims + digestValue({ ...order, orderId: null }),
       },
     },
     { ifAbsent: true },
@@ -755,7 +768,7 @@ async function checkRequest(
     ? null
     : await citedOrderMail(tx, scope, request, mails, writing);
   const read = pageRef ? await readRunPage(tx, scope, pageRef) : null;
-  let page = cited?.page ?? read!.page;
+  const page = cited?.page ?? read!.page;
   const { ledgerPartyId } = scope.loaded.member;
   const charge = await soleCharge(
     tx,
@@ -766,23 +779,8 @@ async function checkRequest(
       (target.purchaserOverrideId ?? target.vendorAccountId) !== null,
   );
   const paidWhole = charge?.amountMinor === moneyToMinor(order.total);
-  const checkMail = ({ pdfText }: NonNullable<typeof cited>) => {
-    try {
-      return checkReceiptMail(page, order);
-    } catch (error) {
-      if (!pdfText || !(error instanceof ItemizationRefused)) throw error;
-      // The mail alone does not print this order. Its invoice may.
-      const text = `${page.text}\n\nAttached PDF:\n${pdfText}`;
-      page = {
-        ...page,
-        text,
-        truncated: text.length > MAIL_READ_TEXT_MAX_BYTES,
-      };
-      return checkReceiptMail(page, order);
-    }
-  };
   const facts = cited
-    ? checkMail(cited)
+    ? checkReceiptMail(page, order)
     : checkStoredPage(page, order, read?.pages, paidWhole);
   if (cited && !paidWhole)
     refuse(
@@ -936,7 +934,12 @@ function asCharged(
     charged(reading),
   ];
   checkSameMoney(order, read, facts, isNumberKnown);
-  return { order, read, givenDays, tenderInferred: false };
+  const byWallet = [claim, reading].every(
+    ({ payments }) =>
+      payments.length > 0 &&
+      payments.every(({ tender }) => tender === "wallet"),
+  );
+  return { order, read, givenDays, byWallet, tenderInferred: false };
 }
 
 /** Both readings of a page. */
