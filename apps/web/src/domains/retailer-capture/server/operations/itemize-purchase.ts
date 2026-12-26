@@ -17,7 +17,6 @@ import type {
 import { captureProductResolution } from "@cubby/schemas/retailer-capture";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq, like, ne, sql } from "drizzle-orm";
-import { uniq } from "es-toolkit";
 import { z } from "zod";
 
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
@@ -760,11 +759,11 @@ async function checkRequest(
     mailedOn: cited?.receivedOn,
     mailLinked: cited?.linked,
     /** The day of the one final charge that vouches for the cited mail. A mail
-     * from long before or after it, such as a renewal's, keeps its own. */
+     * from long after it, such as a renewal's, keeps its own. */
     chargedOn: !cited?.vouched
       ? null
       : charge?.paidAt &&
-          Math.abs(plainDateDaysBetween(cited.receivedOn, charge.paidAt)) <=
+          plainDateDaysBetween(charge.paidAt, cited.receivedOn) <=
             ORDER_BANK_MATCH_WINDOW_DAYS
         ? charge.paidAt
         : cited.receivedOn,
@@ -826,9 +825,8 @@ const withMailFacts = (
 /**
  * Both readings of a linked mail whose whole order one final charge paid. The
  * bank says how much, in which currency and by what, so what the mail prints
- * of that is left out, and so is its subtotal. The order's day is the one the
- * readers found. Without one, or with two, it is the charge's, and the later of
- * two still has to fit the charge.
+ * of that is left out, and so is its subtotal. The order's day is the later one
+ * the readers found, which must fit the charge, and without one the charge's.
  */
 function asCharged(
   claim: ItemizePurchaseRequest["order"],
@@ -841,16 +839,15 @@ function asCharged(
   }: { chargedOn: string; mailedOn: string; isNumberKnown: boolean },
 ) {
   checkAnswers(reading.answers, "A second reading");
-  const [day = chargedOn, later] = uniq(
-    [claim.orderedAt, reading.orderedAt].flatMap(
-      (given) => foundDay(given, facts, mailedOn) ?? [],
-    ),
-  ).toSorted();
+  const day = [claim.orderedAt, reading.orderedAt]
+    .flatMap((given) => foundDay(given, facts, mailedOn) ?? [])
+    .toSorted()
+    .at(-1);
   const charged = (given: BrowserExtractedOrder) => ({
     ...withoutIncluded(
       withWholePayment({
         ...withoutWarning(withoutWarning(given, NO_NUMBER), NO_TOTAL),
-        orderedAt: later ? chargedOn : day,
+        orderedAt: day ?? chargedOn,
         currency: given.currency ?? "USD",
         total: given.total ?? claim.total,
         tender: paidOtherwise(given)
@@ -871,14 +868,11 @@ function asCharged(
     subtotal: null,
   });
   const [order, read] = [charged(claimAsExtraction(claim)), charged(reading)];
-  checkSameMoney(order, read, isNumberKnown);
+  checkSameMoney(order, read, facts, isNumberKnown);
   return {
     order,
     read,
-    latestDay: later ?? day,
-    lacksPayment: false,
     tenderInferred: false,
-    totalEstimated: false,
   };
 }
 
@@ -905,7 +899,6 @@ function asPrinted(
   return {
     order,
     read,
-    latestDay: claim.orderedAt,
     lacksPayment: checkReadingsAgree(order, read, facts, isMail),
     tenderInferred: [claim, reading].some(({ payments }) =>
       payments.some((payment) => payment.amount === null),
@@ -955,7 +948,7 @@ async function writeItemization(
   const { member } = loaded;
   if (digestValue(checked.bundle) !== reading.pageDigest)
     refuse("page_unusable", "The stored page changed while it was read.");
-  const { order, read, latestDay, ...left } = chargedOn
+  const { order, read, ...left } = chargedOn
     ? asCharged(request.order, reading.order, facts, {
         chargedOn,
         mailedOn: mailedOn!,
@@ -999,7 +992,7 @@ async function writeItemization(
             }
           : null,
       },
-      { orderedAt: latestDay, totalMinor },
+      { orderedAt: order.orderedAt!, totalMinor },
     ));
     // No card shows yet that the login is the member's alone.
     if (byMail) namesAccount = false;

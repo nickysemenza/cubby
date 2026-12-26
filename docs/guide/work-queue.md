@@ -402,8 +402,9 @@ The order must also add up to the charge, and the mail must print its number and
 every amount and word booked. Neither reading may name a gift card, points or a split
 payment. Both must have the same items, each with the same count, unit and price, and
 the same charges. An item's name may be worded otherwise if it still points to one item
-alone, and Pi's names are booked. The second reader may miss a number the Purchase has,
-but not give another. A day that either reader found must fit the charge. If neither
+alone, and Pi's names are booked. The second reader may miss a number the Purchase
+has, or give the first eight or more characters of it where the mail prints both, but
+not give another. The later day the readers found must fit the charge. If neither
 found one, the order gets the day of its charge, if the mail came within two weeks of
 it.
 

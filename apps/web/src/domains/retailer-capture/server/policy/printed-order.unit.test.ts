@@ -11,8 +11,10 @@ import {
   checkSameMoney,
   checkStoredPage,
   claimedDayIsInferred,
+  foundDay,
   provenCard,
   readingsGiveCard,
+  type PageFacts,
   statesTotal,
 } from "./printed-order";
 
@@ -944,7 +946,12 @@ describe("the items of a linked receipt, read twice", () => {
       }),
     );
   const compare = (claimed: Item[], read: Item[]) => () =>
-    checkSameMoney(order(claimed), order(read), true);
+    checkSameMoney(
+      order(claimed),
+      order(read),
+      fromPartial({ lines: [] }),
+      true,
+    );
   const sizes: Item[] = [
     ["Acme 12oz mug", 8],
     ["Acme 16oz mug", 12],
@@ -961,6 +968,28 @@ describe("the items of a linked receipt, read twice", () => {
       [
         ["Red mug", 14],
         ["Acme red mug lid", 6],
+      ],
+    ],
+    [
+      "a name that the claim gives shorter",
+      [
+        ["Red mug", 14],
+        ["Acme red mug lid", 6],
+      ],
+      [
+        ["Acme red mug", 14],
+        ["Acme red mug lid", 6],
+      ],
+    ],
+    [
+      "one name twice at one price, worded otherwise",
+      [
+        ["Red mug", 10],
+        ["Red mug", 10],
+      ],
+      [
+        ["Red mug, large", 10],
+        ["Red mug, small", 10],
       ],
     ],
     [
@@ -1063,8 +1092,29 @@ describe("the items of a linked receipt, read twice", () => {
         ["Tray of oak", 12],
       ],
     ],
+    [
+      "which of two worded otherwise has which price",
+      [
+        ["Red mug", 8],
+        ["Red mug", 12],
+      ],
+      [
+        ["Red mug, large", 8],
+        ["Red mug, small", 12],
+      ],
+    ],
     ["one item by an idle word", [["Set of mugs", 20]], [["Bag of rice", 20]]],
   ])("do not agree on %s", (_what, claimed, read) => {
-    expect(compare(claimed, read)).toThrow("which item has which price");
+    expect(compare(claimed, read)).toThrow("which has which price");
   });
+});
+
+it.each([
+  ["Feb 3rd, 2026", "2026-02-03"],
+  ["3 February", "2026-02-03"],
+  ["Order placed 2/3", "2026-02-03"],
+  ["Thank you", null],
+])("finds the day the mail came in %j: %s", (line, day) => {
+  const facts = fromPartial<PageFacts>({ lines: [line.toLowerCase()] });
+  expect(foundDay("2026-02-03", facts, "2026-02-03")).toBe(day);
 });

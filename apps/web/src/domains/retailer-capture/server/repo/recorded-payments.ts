@@ -194,11 +194,10 @@ export async function checkRecordedPayment(
     !(vouched && target.orderId !== null) &&
     payments.some(({ known, account, paidAt }) => {
       const cards = vouched
-        ? account.cardNumbers
-            .filter(
-              ({ validFrom }) => !validFrom || !paidAt || validFrom <= paidAt,
-            )
-            .map(({ last4 }) => last4)
+        ? cardLastFoursOn(
+            account.cardNumbers.map((card) => ({ ...card, validTo: null })),
+            paidAt,
+          )
         : known;
       return cards.length ? !paidByCard(cards) : target.orderId === null;
     })

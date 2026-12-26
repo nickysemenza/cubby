@@ -930,9 +930,10 @@ orders under one charge are only invented. Repeat it with
 
 An independent review then booked wrong orders with false readings: a second look that
 turned a "no" into a "yes", and items of equal price that stood for each other. Tests
-now hold both, and the other cases it found. A mail that shows a short form of its order
-number and the full one below it still refuses: the model gave the short one in 6 of 6
-readings of an invented copy.
+now hold both, and the other cases it found. A mail can show a short form of its order
+number and the full one below it. The model gave the short one in 6 of 6 readings of an
+invented copy, so the opening of the Purchase's own number counts as that number when
+the mail prints both.
 
 **Proof gap.** Pi's own answers are not measured, and no live Run has used the
 questions. Both readers can make the same mistake, and an item's name then has only the

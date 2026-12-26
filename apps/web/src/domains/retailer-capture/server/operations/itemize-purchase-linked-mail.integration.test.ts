@@ -192,7 +192,23 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
     ],
     ["gives another day", { orderedAt: "2026-02-04" }],
     ["gives no payment", { payments: [] }],
-    ["misses the number the purchase has", { orderId: null }],
+    [
+      "misses the number the purchase has",
+      {
+        orderId: null,
+        warnings: ["Order number is missing"],
+        confidence: "low",
+      },
+    ],
+    [
+      "names no total and no currency",
+      {
+        total: null,
+        currency: null,
+        warnings: ["Total not printed"],
+        confidence: "low",
+      },
+    ],
   ])(
     "books the claim's names when the second reader %s",
     async (_what, reading) => {
@@ -241,6 +257,35 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
     },
   );
 
+  const FULL = "58b1c904771200a1b2c3d4e5";
+  it.each([
+    ["applied", "the opening of its number", "58b1c904", "58b1c904"],
+    ["readings_disagree", "too short an opening", "58b1c90", "58b1c90"],
+    [
+      "readings_disagree",
+      "another number that opens alike",
+      "58b1c90f",
+      "58b1c90f",
+    ],
+    [
+      "readings_disagree",
+      "an opening the mail does not print",
+      "58b1c904",
+      "7001",
+    ],
+  ])(
+    "answers %s when the second reader gives %s",
+    async (answer, _what, given, printed) => {
+      const { result } = await send(
+        { text: `Your order #${printed}\n${pageText().replace(ORDER, FULL)}` },
+        { orderId: FULL },
+        { orderId: given },
+        { orderId: FULL },
+      );
+      expect(outcome(result)[0]).toBe(answer);
+    },
+  );
+
   const giftCard = {
     tender: "gift_card" as const,
     label: "Gift card",
@@ -259,6 +304,23 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
       "a gift card payment",
       { payments: readAs({ payments: [giftCard] }).payments },
     ],
+    [
+      "store credit under another name",
+      {
+        payments: readAs({
+          payments: [
+            { ...giftCard, tender: "store_credit", label: "Your account" },
+          ],
+        }).payments,
+      },
+    ],
+    [
+      "a card that is a gift card",
+      {
+        payments: readAs({ payments: [{ ...giftCard, tender: "card" }] })
+          .payments,
+      },
+    ],
     ["a split tender", { tender: "split_or_stored_value" }],
     ["a note of a gift card", { tenderNotes: ["Gift card applied"] }],
   ])("refuses %s that only the second reader sees", async (_what, reading) => {
@@ -275,6 +337,42 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
     const text = `Order number ${ORDER}\nPine mug $12.00\nShipping $8.00\nTotal $20.00`;
     const { result } = await send({ text }, order, readAs(order));
     expect(outcome(result)).toEqual(["not_printed", "charges"]);
+  });
+
+  it.each<[string, string, MailShape, Partial<Claim>]>([
+    [
+      "not_printed",
+      "has another order's number",
+      { text: pageText().replace(ORDER, "TEST-1002") },
+      {},
+    ],
+    [
+      "not_printed",
+      "prints no total",
+      { text: pageText().replaceAll("$20.00", "") },
+      {},
+    ],
+    [
+      "not_printed",
+      "names none of a claimed item's words",
+      {},
+      { lines: [{ ...claim.lines[0]!, title: "Cedar lamp" }, claim.lines[1]!] },
+    ],
+    [
+      "order_unclear",
+      "says it was cancelled",
+      { subject: "Your order has been cancelled" },
+      {},
+    ],
+    [
+      "page_unusable",
+      "is cut short",
+      { text: `${pageText()}\n${"More about us. ".repeat(20_000)}` },
+      {},
+    ],
+  ])("answers %s for a mail that %s", async (reason, _what, shape, order) => {
+    const { result } = await send(shape, order, readAs(order));
+    expect(outcome(result)[0]).toBe(reason);
   });
 
   const undated = pageText().replace("Order placed February 3, 2026\n", "");
@@ -295,6 +393,15 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
       expect(outcome(result)[0]).toBe("needs_member");
     },
   );
+
+  it("refuses an undated mail that came a month after the charge", async () => {
+    const { result } = await send(
+      { text: undated, receivedAt: new Date("2026-03-03T20:00:00Z") },
+      { orderedAt: "2026-03-03" },
+      { orderedAt: null },
+    );
+    expect(outcome(result)[0]).toBe("needs_member");
+  });
 
   it("dates the order by its charge when neither reader finds a day", async () => {
     const { target, result } = await send(
