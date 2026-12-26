@@ -10,6 +10,7 @@ import {
 } from "@cubby/schemas/retailer-capture";
 import { browserOrderKey } from "@cubby/schemas/values/browser-order";
 
+import { isMeasureUnit } from "~/domains/product/server/repo/product-identity-variant-guards";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { normalizeExtractedDate } from "~/lib/printed-date";
 import type {
@@ -1128,6 +1129,14 @@ const RECORD_ANSWERS = new Set(["ambiguous_tender", "extraction_warnings"]);
 export const isAnsweredByRecord = (reasons: readonly string[]): boolean =>
   reasons.length > 0 && reasons.every((reason) => RECORD_ANSWERS.has(reason));
 
+/** A line's unit, if that measures how much was bought. A month, a night or a
+ * room does not, and neither does a measure without its number. */
+export const measuredUnit = ({
+  unit,
+  quantity,
+}: Pick<BrowserExtractedOrder["lines"][number], "unit" | "quantity">) =>
+  unit && quantity !== null && isMeasureUnit(unit) ? unit : null;
+
 /**
  * The claim in the clip extraction's shape, for the shared receipt gates and
  * intake. Merchant, SKU and link fields stay empty: nothing proved them.
@@ -1141,6 +1150,7 @@ export const claimAsExtraction = (
     merchantName: null,
     lines: order.lines.map((line) => ({
       ...line,
+      unit: measuredUnit(line),
       title: line.title.replace(/\s+/gu, " "),
       sku: null,
       sourceBlockIds: [],

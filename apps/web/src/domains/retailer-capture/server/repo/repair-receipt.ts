@@ -263,7 +263,7 @@ const SHA256_HEX = /^[a-f0-9]{64}$/u;
 export const mailReceivedOn = (receivedAt: Date) =>
   householdLocalDate(receivedAt);
 
-type RepairReceiptPdfTarget = {
+export type RepairReceiptPdfTarget = {
   orderMailId: string;
   attachmentRef: string;
   expectedChecksum: string;
@@ -280,7 +280,7 @@ type RepairReceiptSource = {
   pdf?: RepairReceiptPdfTarget;
 };
 
-async function retainedOrderMailPdfs(
+export async function retainedOrderMailPdfs(
   db: Database,
   orderMailId: string,
 ): Promise<RepairReceiptPdfTarget[]> {

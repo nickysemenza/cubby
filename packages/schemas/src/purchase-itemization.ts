@@ -23,7 +23,7 @@ const dollars = z.number().finite().min(-1_000_000).max(1_000_000);
 
 /** Said to both readers of an order, so they give one quantity. */
 export const WEIGHED_ITEM_RULE =
-  "For a weighed or measured item (produce, deli, meat), such as '2 / 1.50 lb ($4.00/lb) / $6.00', set quantity to the printed weight/measure (1.5), unit to its printed unit (lb, kg, oz — never 'each') and unitPrice to the printed price per unit (4); amount is the final printed charge for that line (6). Leave out a count of pieces printed beside the weight (the 2). An estimated weight or charge is never the quantity or amount. A weight adjusted from an estimate is final and needs no warning.";
+  "For a weighed or measured item (produce, deli, meat), such as '2 / 1.50 lb ($4.00/lb) / $6.00', set quantity to the printed weight/measure (1.5), unit to its printed unit (lb, kg, oz — never 'each') and unitPrice to the printed price per unit (4); amount is the final printed charge for that line (6). Leave out a count of pieces printed beside the weight (the 2). An estimated weight or charge is never the quantity or amount. A weight adjusted from an estimate is final and needs no warning. Only a weight, a volume or a length is a unit: for a month, a night or a room it is null.";
 
 /** Said to both readers of a receipt mail, which need not date its order. A day
  * they give must fit the charge, and the day of the mail need not. */
@@ -42,10 +42,10 @@ export const receiptAnswers = z.strictObject({
     "Does this mail show one whole purchase, as a receipt, an order confirmation or a shipping notice can? Say no for an advert or a quote, for only a part of an order, and for several orders in one mail.",
   ),
   stands: receiptAnswer.describe(
-    "Does that purchase stand as printed: nothing in it cancelled, returned or refunded, and nothing paid with a gift card, points or store credit? A store's general terms about returns do not count.",
+    "Does that purchase stand as printed: nothing in it cancelled, returned or refunded, and no part of it paid with a gift card, points, store credit or a balance bought before? A deduction in the mail's sum is judged by its name. 'Gift card -$5.00', points, store credit or a prepaid balance is such a payment: say no. A promotion, a coupon or the credits of the seller's own membership ('Acorn One credits -$1.00') is a price cut and no store credit: say yes, and give it as a discount charge and never as a payment. A mail need not say how it was paid. A store's general terms about returns do not count.",
   ),
   listsEveryItem: receiptAnswer.describe(
-    "Does the mail list every item bought, each with its name and a price of its own? Say no when it only says how many more there are, or when the one price near an item is the total of the order, the shipment or the payment. A price may equal the total when both are printed, and free is a price. Suggested products are not items bought.",
+    "Does the mail list every item bought, each with its name and a price of its own? Say no when it only says how many more there are, or when the one price near an item is the total of the order, the shipment or the payment. The one exception is a mail for a single service, such as a ride, a stay or a plan, that prints its total and no other price: say yes, and give one item with the name the mail gives the service and that total as its amount, and no charge for a tax inside it. Suggested products are not items bought. Free is a price. An item's own price may equal the total: when the mail prints both, as in 'Price $9.00' and 'Order total $9.00', the item has its price and the answer is yes.",
   ),
 });
 export type ReceiptAnswers = z.output<typeof receiptAnswers>;

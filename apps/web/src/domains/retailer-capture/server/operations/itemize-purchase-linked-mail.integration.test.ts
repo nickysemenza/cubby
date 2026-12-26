@@ -5,6 +5,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   financialAccount,
   orderMail,
+  orderMailAttachment,
   purchase,
   runOperation,
 } from "~/server/db/schema";
@@ -160,6 +161,14 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
     expect(await stateOf(sent.target.id)).toEqual(sent.before);
   });
 
+  it("refuses a gift card that both readers take for a discount", async () => {
+    const { text, order } = WRONG_READINGS.find(({ name }) =>
+      name.includes("gift card"),
+    )!;
+    const { result } = await send({ text }, order, readAs(order));
+    expect(outcome(result)).toEqual(["order_unclear", undefined]);
+  });
+
   it("refuses a tax that both readers worked out", async () => {
     const order: Partial<Claim> = {
       lines: [{ ...claim.lines[0]!, quantity: 1, amount: 18 }],
@@ -264,6 +273,66 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
   );
 
   const FULL = "58b1c904771200a1b2c3d4e5";
+  it.each([
+    ["applied", "month", null],
+    ["applied", "room(s) x 1 night(s)", 1],
+    ["applied", "lb", null],
+    ["readings_disagree", "month", 2],
+    ["readings_disagree", "lb", 1],
+    ["readings_disagree", "ft.", 1],
+  ])("gives %s when only one reader has the unit %s, %s", async (...given) => {
+    const [status, unit, quantity] = given;
+    const order = {
+      lines: [{ ...claim.lines[0]!, quantity: 1 }, claim.lines[1]!],
+    };
+    const { result } = await send({}, order, {
+      lines: [{ ...mug, unit, quantity }, tray],
+    });
+    expect(outcome(result)[0]).toBe(status);
+  });
+
+  it("books no unit that measures nothing", async () => {
+    const plan = { ...claim.lines[0]!, unit: "month", quantity: 1 };
+    const order = { lines: [plan, claim.lines[1]!] };
+    const { target, result } = await send({}, order, readAs(order));
+    applied(result);
+    expect((await lines(target.id)).map(({ name }) => name)).toContain(
+      "Pine mug",
+    );
+  });
+
+  it.each([
+    [
+      "the claim's",
+      "Acme 70% pine\n  oil",
+      "Pine oil 70%",
+      "Acme 70% pine oil",
+    ],
+    [
+      "the second reader's, as the claim's has a word too many,",
+      "Acme 70% Is pine oil",
+      "Acme 70% pine oil",
+      "Acme 70% pine oil",
+    ],
+    [
+      "the claim's, as neither stands there,",
+      "Oil pine",
+      "70% oil",
+      "Oil pine",
+    ],
+  ])("books %s name", async (_what, own, other, booked) => {
+    const { target, result } = await send(
+      {
+        text: `Order number ${ORDER}\nThis is final.\nAcme 70%  pine\noil\n$20.00\nTotal $20.00`,
+      },
+      { lines: [{ ...claim.lines[0]!, title: own, quantity: 1, amount: 20 }] },
+      { lines: [{ ...mug, title: other, quantity: 1, amount: 20 }] },
+      { pairs: [{ a: 1, b: 1 }] },
+    );
+    applied(result);
+    expect((await lines(target.id)).map(({ name }) => name)).toEqual([booked]);
+  });
+
   it.each([
     ["applied", "the opening of its number", "58b1c904", "58b1c904"],
     ["readings_disagree", "too short an opening", "58b1c90", "58b1c90"],
@@ -648,6 +717,69 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
       expect(outcome(result)[0]).toBe(answer);
     },
   );
+
+  describe("when its items are only in an attached PDF", () => {
+    const BODY = "Synthetic store\nThank you. Your invoice is attached.";
+    const invoice = async (
+      shape: MailShape,
+      readPdf: () => Promise<{ markdown: string } | null>,
+      mimeType = "application/pdf",
+    ) => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const mail = await receive(home, target, shape);
+      await q()
+        .insert(orderMailAttachment)
+        .values({
+          orderMailId: mail.id,
+          providerAttachmentId: "synthetic-invoice",
+          filename: "invoice.pdf",
+          mimeType,
+          checksum: "c".repeat(64),
+          pendingObjectKey: "order-mail-attachment/synthetic-invoice",
+        });
+      const { itemize, reads } = await repairRun(home, target);
+      return { result: await itemize(mail.cite, {}, { readPdf }), reads };
+    };
+    const printed = async () => ({ markdown: pageText() });
+
+    it("gives both the checks and the second reader its text", async () => {
+      const { result, reads } = await invoice({ text: BODY }, printed);
+      expect(outcome(result)).toEqual(["applied"]);
+      expect(reads).toEqual([
+        expect.objectContaining({
+          compactText: expect.stringMatching(/Your invoice[^]*Pine mug/u),
+        }),
+      ]);
+    });
+
+    it("leaves it out where the mail itself prints the order", async () => {
+      const { result, reads } = await invoice({}, async () => ({
+        markdown: "Cedar lamp $99.00",
+      }));
+      expect(outcome(result)).toEqual(["applied"]);
+      expect(reads[0]!.compactText).not.toContain("Cedar lamp");
+    });
+
+    it.each<[string, () => Promise<null>, string?]>([
+      ["has no text", async () => null],
+      [
+        "cannot be loaded",
+        async () => {
+          throw new Error("Synthetic storage failure");
+        },
+      ],
+      ["is no PDF", async () => null, "image/png"],
+    ])("books nothing when the attachment %s", async (_, readPdf, type) => {
+      const { result } = await invoice({ text: BODY }, readPdf, type);
+      expect(outcome(result)[0]).toBe("not_printed");
+    });
+
+    it("reads no PDF of a mail that nothing links", async () => {
+      const { reads } = await invoice({ ...UNLINKED, text: BODY }, printed);
+      expect(reads).toEqual([]);
+    });
+  });
 
   it("books beside another mail of the store that cannot be read", async () => {
     const home = await household();

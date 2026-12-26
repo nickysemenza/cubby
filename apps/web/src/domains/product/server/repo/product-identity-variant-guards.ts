@@ -180,6 +180,14 @@ function resolveContinuousUnit(rawUnit: string): ContinuousUnit | null {
   );
 }
 
+const LENGTH_UNIT =
+  /^(?:[cm]?m|(?:centi|milli)?met(?:er|re)s?|in|inch(?:es)?|ft|foot|feet|yds?|yards?)$/u;
+/** Whether a unit is a weight, a volume or a length, and no count of things. */
+export function isMeasureUnit(unit: string): boolean {
+  const name = unit.trim().toLowerCase().replace(/\.$/u, "");
+  return LENGTH_UNIT.test(name) || resolveContinuousUnit(name) !== null;
+}
+
 class QuantityCollector {
   readonly values = new Map<QuantityDimension, number[]>();
 

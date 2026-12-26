@@ -9,6 +9,7 @@ import {
   type RunId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
+import { MAIL_READ_TEXT_MAX_BYTES } from "@cubby/schemas/mailbox-research";
 import { isBrowserReviewHeld } from "@cubby/schemas/purchase-import";
 import type {
   ItemizationField,
@@ -485,14 +486,14 @@ async function checkItems(
   claim: ItemizePurchaseRequest["order"],
   order: AnsweredOrder,
   pair: typeof pairNames,
-) {
-  if (!page.asks || !isAllYes(order.answers)) return;
+): Promise<string[]> {
+  if (!page.asks || !isAllYes(order.answers)) return [];
   const [own, other] = [claimAsExtraction(claim), order].map(
     (given) =>
       withWholePayment({ ...given, total: given.total ?? claim.total }).lines,
   ) as [typeof order.lines, typeof order.lines];
   const titles = (lines: typeof own) => lines.map(({ title }) => title);
-  await checkSameItems(own, other, () =>
+  return checkSameItems(own, other, page.compactText, () =>
     pair(titles(own), titles(other), { db, ...owner }).catch((error: unknown) =>
       unreadable(error, { runId: owner.runId, commandId }),
     ),
@@ -516,6 +517,7 @@ export async function itemizePurchase(
   deps: {
     read?: OrderReader;
     pair?: typeof pairNames;
+    readPdf?: Parameters<typeof loadOrderMails>[2];
     settle?: typeof settleOrderEvidence;
     wait?: (ms: number) => Promise<void>;
   } = {},
@@ -528,6 +530,7 @@ export async function itemizePurchase(
               work(tx, await lockTarget(tx, actor, dispatch, request)),
             ),
           request.emailShortcode,
+          deps.readPdf,
         )
       : [];
     const plan = await enter(db, async (tx, dispatch): Promise<Plan> => {
@@ -553,7 +556,7 @@ export async function itemizePurchase(
     if ("refusal" in plan) throw plan.refusal;
     if ("replay" in plan) return plan.replay;
     const reading = await readPageOnce(db, plan, deps.read ?? readClipOrder);
-    await checkItems(
+    const names = await checkItems(
       db,
       plan,
       request.order,
@@ -566,6 +569,7 @@ export async function itemizePurchase(
         enter(locked, (tx, dispatch) =>
           writeItemization(tx, actor, dispatch, request, {
             reading: { ...reading, pageDigest: digestValue(plan.page) },
+            names,
             mails,
             settle: deps.settle ?? settleOrderEvidence,
           }),
@@ -757,13 +761,28 @@ async function checkRequest(
         writing,
       );
   const read = pageRef ? await readRunPage(tx, scope, pageRef) : null;
-  const page = cited?.page ?? read!.page;
+  let page = cited?.page ?? read!.page;
   const { ledgerPartyId } = scope.loaded.member;
   const charge = cited
     ? cited.charge
     : await soleCharge(tx, target.id, ledgerPartyId);
+  const checkMail = ({ pdfText }: NonNullable<typeof cited>) => {
+    try {
+      return checkLinkedMail(page, order);
+    } catch (error) {
+      if (!pdfText || !(error instanceof ItemizationRefused)) throw error;
+      // The mail alone does not print this order. Its invoice may.
+      const text = `${page.text}\n\nAttached PDF:\n${pdfText}`;
+      page = {
+        ...page,
+        text,
+        truncated: text.length > MAIL_READ_TEXT_MAX_BYTES,
+      };
+      return checkLinkedMail(page, order);
+    }
+  };
   const facts = cited?.vouched
-    ? checkLinkedMail(page, order)
+    ? checkMail(cited)
     : checkStoredPage(
         page,
         order,
@@ -1014,10 +1033,12 @@ async function writeItemization(
   request: ItemizePurchaseRequest,
   {
     reading,
+    names,
     mails,
     settle,
   }: {
     reading: OrderReading & { pageDigest: string };
+    names: string[];
     mails: readonly LoadedMail[];
     settle: typeof settleOrderEvidence;
   },
@@ -1046,8 +1067,12 @@ async function writeItemization(
   const { member } = loaded;
   if (digestValue(checked.bundle) !== reading.pageDigest)
     refuse("page_unusable", "The stored page changed while it was read.");
+  const named = request.order.lines.map((line, at) => ({
+    ...line,
+    title: names[at] ?? line.title,
+  }));
   const { order, read, ...left } = chargedOn
-    ? asCharged(request.order, reading.order, facts, {
+    ? asCharged({ ...request.order, lines: named }, reading.order, facts, {
         chargedOn,
         isNumberKnown: target.orderId !== null,
       })
@@ -1175,7 +1200,7 @@ async function writeItemization(
       key,
       order.orderId!,
       externalKey,
-      true,
+      target.id,
     )
   )
     refuse(

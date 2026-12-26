@@ -263,14 +263,17 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
 
     describe("beside the mail's own earlier observation", () => {
       const observed = async (stored: {
-        number: string;
+        number: string | null;
         retired: boolean;
         otherMember?: boolean;
+        noMember?: boolean;
+        /** Which purchase it is on, if not this one. */
+        on?: "none" | "another";
       }) => {
         const home = await household();
         const target = await bankPurchase(home, { orderId: ORDER });
         const mail = await receive(home, target, {
-          linked: Boolean(stored.otherMember),
+          linked: Boolean(stored.otherMember) || stored.number === null,
         });
         const { observationId } = await importMail(home, target, mail, []);
         const retired = await insert(ctx.db, "vendor", {
@@ -282,14 +285,24 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           name: "Other synthetic member",
         });
         const vendorId = stored.retired ? retired.id : home.vendor.id;
+        const purchaseId =
+          stored.on === "another"
+            ? (await bankPurchase(home, { orderId: "TEST-2002" })).id
+            : null;
         await q()
           .update(sourceOrderObservation)
           .set({
             vendorId,
             orderKey: sourceOrderKey({ vendorId, orderId: stored.number }),
-            ledgerPartyId: stored.otherMember ? other.id : home.party.id,
+            ledgerPartyId: stored.noMember
+              ? null
+              : stored.otherMember
+                ? other.id
+                : home.party.id,
+            ...(stored.on && { purchaseId }),
           })
           .where(eq(sourceOrderObservation.id, observationId));
+        await reconcileEmail(ctx.db, mail.emailId);
         const { itemize } = await repairRun(home, target);
         return { target, itemize: () => itemize(mail.cite) };
       };
@@ -297,6 +310,11 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       it.each([
         ["in other letters", { number: ORDER.toLowerCase(), retired: false }],
         ["at a Vendor since merged away", { number: ORDER, retired: true }],
+        ["left out", { number: null, retired: false }],
+        [
+          "left out, on no purchase",
+          { number: null, retired: false, on: "none" as const },
+        ],
       ])("itemizes the same order number %s", async (_what, stored) => {
         const { target, itemize } = await observed(stored);
         const before = await stateOf(target.id);
@@ -318,6 +336,18 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         [
           "another order number at the retired Vendor",
           { number: "TEST-2002", retired: true },
+        ],
+        [
+          "no order number on another purchase",
+          { number: null, retired: false, on: "another" as const },
+        ],
+        [
+          "no order number of another member",
+          { number: null, retired: false, otherMember: true },
+        ],
+        [
+          "no order number and no member",
+          { number: null, retired: false, noMember: true },
         ],
       ])("refuses %s", async (_what, stored) => {
         const { itemize } = await observed(stored);
