@@ -2450,7 +2450,13 @@ const stagedInBedroom: NonNullable<PhotoGroupProposal["inventory"]> = {
 };
 
 /** An open receive for a Product that already has two in the hall closet. */
-function presentStockedShirt(inventory: PhotoGroupProposal["inventory"]) {
+function presentStockedShirt(
+  inventory: PhotoGroupProposal["inventory"],
+  answer?: (
+    operation: string,
+    proposal: PhotoGroupProposal,
+  ) => PhotoRunReview | undefined,
+) {
   const productId = productShortcode.parse("PRD-4K7M");
   const entryId = inventoryShortcode.parse("INV-4K7M");
   const hallCloset = locationShortcode.parse("LOC-4K7M");
@@ -2523,6 +2529,8 @@ function presentStockedShirt(inventory: PhotoGroupProposal["inventory"]) {
     current,
   );
   restoreDispatch = overrideOperationDispatch(async (operation, input) => {
+    const answered = answer?.(operation, proposal);
+    if (answered) return { ok: true, data: answered };
     if (operation === "photoImport.candidatesBatch")
       return { ok: true, data: { groups: [] } };
     if (operation === "photoImport.productEvidence")
@@ -2719,6 +2727,62 @@ it("holds approval in detail and on the Shelf until a started move has a destina
   await waitFor(() => expect(approvals).toEqual([["stocked-shirt"]]));
 });
 
+// Regression: discarding cleared the approval hold but left the move open, so
+// approval could apply the previous decision under it.
+it("closes an unfinished move when its unsaved edits are discarded after a conflict", async () => {
+  presentStockedShirt(
+    { ...stagedInBedroom, anotherCopy: true },
+    (operation, proposal) => {
+      if (operation === "photoImport.saveGroups")
+        throw new Error("Photo group review changed; reload before saving");
+      if (operation !== "photoImport.review") return undefined;
+      return harness.queryClient.setQueryData<PhotoRunReview>(
+        photoImport.review.queryKey({ runId: RUN_ID }),
+        (old) =>
+          old && {
+            ...old,
+            review: {
+              ...old.review,
+              proposals: [{ ...proposal, updatedAt: THIRD }],
+            },
+          },
+      );
+    },
+  );
+  render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+  await openCard("Blue oxford");
+  await screen.findByText("Stock already exists for this Product");
+  await userEvent.click(
+    screen.getByRole("button", { name: "Move whole stock" }),
+  );
+  await screen.findByText(/Choose a destination location to stage moving/);
+  await userEvent.click(
+    screen.getAllByRole("button", { name: /^Photo IMG-.* actions$/ })[0]!,
+  );
+  await userEvent.click(
+    screen.getByRole("menuitem", { name: "Set aside for later" }),
+  );
+  await userEvent.click(
+    within(await screen.findByRole("alertdialog")).getByRole("button", {
+      name: "Set aside for later",
+    }),
+  );
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Discard unsaved edits" }),
+  );
+  await waitFor(() =>
+    expect(
+      screen.queryByText("Saved review changed elsewhere"),
+    ).not.toBeInTheDocument(),
+  );
+  expect(
+    screen.queryByText(/Choose a destination location to stage moving/),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.getByRole("combobox", { name: "stock decision" }),
+  ).toHaveTextContent("Yes, add to inventory (another copy)");
+});
+
 it("sends the merge dialog's extra-views answer and refuses copies of a staged move", async () => {
   const revision = (groupKey: string, updatedAt: string) => ({
     groupKey,
@@ -2744,7 +2808,10 @@ it("sends the merge dialog's extra-views answer and refuses copies of a staged m
       stockIntent: "receive",
     },
   });
-  const present = (source: PhotoGroupProposal["inventory"]) => {
+  const present = (
+    source: PhotoGroupProposal["inventory"],
+    kept: PhotoGroupProposal["inventory"] = stagedInBedroom,
+  ) => {
     presentProposal();
     harness.queryClient.setQueryData(
       photoImport.review.queryKey({ runId: RUN_ID }),
@@ -2755,7 +2822,7 @@ it("sends the merge dialog's extra-views answer and refuses copies of a staged m
             ...old.review,
             proposals: [
               row(from, "Source shirt", "IMG-4K7M", source),
-              row(into, "Kept shirt", "IMG-4K7P", stagedInBedroom),
+              row(into, "Kept shirt", "IMG-4K7P", kept),
             ],
           },
         },
@@ -2795,6 +2862,18 @@ it("sends the merge dialog's extra-views answer and refuses copies of a staged m
     within(dialog).getByRole("radio", { name: "Additional copies" }),
   ).toBeDisabled();
   expect(within(dialog).getByText(/has a staged move/)).toBeVisible();
+
+  // With no location, a combined count has nowhere to be kept.
+  present(null, null);
+  expect(
+    await within(dialog).findByText(/Choose a location on one of these groups/),
+  ).toBeVisible();
+  expect(
+    within(dialog).getByRole("radio", { name: "Additional copies" }),
+  ).toBeDisabled();
+  expect(
+    within(dialog).getByRole("button", { name: "Confirm merge" }),
+  ).toBeDisabled();
 
   present(stagedInBedroom);
   await waitFor(() =>

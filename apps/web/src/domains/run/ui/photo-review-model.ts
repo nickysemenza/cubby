@@ -307,17 +307,22 @@ export function toGroupInput(
   };
 }
 
-const withoutImage = (
-  group: PhotoGroupProposalGroup,
+/** What a group keeps once a photo leaves. Skipped photos alone stage no stock. */
+function withoutImage(
+  source: PhotoGroupProposal,
   imageId: ImageId,
-): PhotoGroupProposalGroup => ({
-  ...group,
-  images: group.images.filter((image) => image.id !== imageId),
-  skip: (group.skip ?? []).filter((image) => image.id !== imageId),
-});
+): PhotoGroupProposal {
+  const images = source.images.filter((image) => image.id !== imageId);
+  return {
+    ...source,
+    images,
+    skip: source.skip.filter((image) => image.id !== imageId),
+    inventory: images.length ? source.inventory : null,
+  };
+}
 
-const isEmpty = (group: PhotoGroupProposalGroup) =>
-  group.images.length === 0 && (group.skip ?? []).length === 0;
+const isEmpty = (group: PhotoGroupProposal) =>
+  group.images.length === 0 && group.skip.length === 0;
 
 /** A groupKey no proposal in the run uses yet. */
 function freshGroupKey(taken: readonly string[], base: string): string {
@@ -354,9 +359,9 @@ export function moveImage(
   const groups: PhotoGroupProposalGroup[] = [];
   const removeGroupKeys: string[] = [];
   if (source) {
-    const trimmed = withoutImage(toGroupInput(source), imageId);
+    const trimmed = withoutImage(source, imageId);
     if (isEmpty(trimmed)) removeGroupKeys.push(source.groupKey);
-    else groups.push(trimmed);
+    else groups.push(toGroupInput(trimmed));
   }
   if (toGroupKey === null) {
     const base = source?.groupKey ?? "group";
@@ -392,10 +397,9 @@ export function moveImage(
   }
   const target = proposals.find((proposal) => proposal.groupKey === toGroupKey);
   if (!target) throw new Error(`Group ${toGroupKey} is not on this page`);
-  const targetInput = withoutImage(toGroupInput(target), imageId);
   groups.push({
-    ...targetInput,
-    images: [...targetInput.images, { id: imageId, purpose }],
+    ...toGroupInput(target),
+    images: [...target.images, { id: imageId, purpose }],
   });
   return { groups, removeGroupKeys };
 }
@@ -417,11 +421,11 @@ export function setAsideImage(
       ),
   );
   if (!source) throw new Error(`Photo ${imageId} is not in a proposed group`);
-  const trimmed = withoutImage(toGroupInput(source), imageId);
+  const trimmed = withoutImage(source, imageId);
   if (isEmpty(trimmed)) {
     return { groups: [], removeGroupKeys: [source.groupKey] };
   }
-  return { groups: [trimmed], removeGroupKeys: [] };
+  return { groups: [toGroupInput(trimmed)], removeGroupKeys: [] };
 }
 
 /** Both groups were matched to the same live Product, so its entries apply to both. */
@@ -431,19 +435,44 @@ const sameExistingProduct = (a: PhotoGroupProposal, b: PhotoGroupProposal) =>
   a.product.existing !== null &&
   a.product.existing.id === b.product.existing?.id;
 
+/** The reviewer or run decided this group changes no stock. */
+const declinesStock = (proposal: PhotoGroupProposal) =>
+  !proposal.inventory &&
+  Boolean(proposal.review && proposal.review.stockIntent !== "receive");
+
+/** Meant to be received, but no location was chosen to stage a count at. */
+const awaitsLocation = (proposal: PhotoGroupProposal) =>
+  !proposal.inventory &&
+  proposal.images.length > 0 &&
+  proposal.review?.stockIntent === "receive";
+
+const needsMergeStockChoice = (
+  from: PhotoGroupProposal,
+  into: PhotoGroupProposal,
+) =>
+  [from, into].some(
+    (group) => group.inventory !== null || awaitsLocation(group),
+  );
+
 /**
  * Why two groups cannot merge under one stock answer, or null. A staged move
  * relocates a whole counted entry, so its quantity is never copies to add.
+ * Without a location no combined count can be saved, so one would be lost.
  */
 function mergeStockBlock(
   from: PhotoGroupProposal,
   into: PhotoGroupProposal,
   stockMode: MergeStockMode,
 ): string | null {
-  if (stockMode === "additional_copies")
-    return from.inventory?.mode === "move" || into.inventory?.mode === "move"
-      ? "One group has a staged move, which adds no copies. Apply or cancel the move first."
+  if (stockMode === "additional_copies") {
+    if (from.inventory?.mode === "move" || into.inventory?.mode === "move")
+      return "One group has a staged move, which adds no copies. Apply or cancel the move first.";
+    return !from.inventory &&
+      !into.inventory &&
+      (awaitsLocation(from) || awaitsLocation(into))
+      ? "Choose a location on one of these groups first, so both counts can be combined."
       : null;
+  }
   return from.inventory?.mode === "move" &&
     !into.inventory &&
     !sameExistingProduct(from, into)
@@ -451,15 +480,36 @@ function mergeStockBlock(
     : null;
 }
 
-// With an explicit additional-copies choice, an uncounted group adds one.
-const combinedQuantity = (from: PhotoGroupProposal, into: PhotoGroupProposal) =>
-  (from.inventory?.quantity ?? 1) + (into.inventory?.quantity ?? 1);
+/** With an explicit additional-copies choice, an undecided group adds one. */
+const copiesAdded = (group: PhotoGroupProposal) =>
+  group.inventory?.quantity ??
+  (declinesStock(group) || !group.images.length ? 0 : 1);
+
+/** Whose staged entry the kept group ends with and its count, or null for none. */
+function mergedStock(
+  from: PhotoGroupProposal,
+  into: PhotoGroupProposal,
+  stockMode: MergeStockMode | undefined,
+) {
+  const copies = stockMode === "additional_copies";
+  // Extra views keep the destination's own decision, including no stock.
+  const group =
+    into.inventory || (declinesStock(into) && !copies) ? into : from;
+  if (!group.inventory) return null;
+  return {
+    group,
+    inventory: group.inventory,
+    quantity: copies
+      ? copiesAdded(from) + copiesAdded(into)
+      : group.inventory.quantity,
+  };
+}
 
 /**
  * Fold every photo of `fromGroupKey` into `intoGroupKey`, dropping the emptied
  * group. Explicit `stockMode` distinguishes extra views of the same physical
  * item from additional copies so counts are never silently summed or dropped;
- * it is required once either group stages stock.
+ * it is required once either group stages or intends to receive stock.
  */
 export function mergeGroups(
   proposals: readonly PhotoGroupProposal[],
@@ -473,7 +523,7 @@ export function mergeGroups(
   const target = toGroupInput(into);
   const source = toGroupInput(from);
   const { stockMode } = options;
-  if (!stockMode && (target.inventory || source.inventory))
+  if (!stockMode && needsMergeStockChoice(from, into))
     throw new Error(
       "Choose whether these photos are extra views or additional copies",
     );
@@ -483,18 +533,13 @@ export function mergeGroups(
   // only the target's own choice survives a merge.
   let inventory = target.inventory;
   let review = target.review;
-  if (target.inventory && stockMode === "additional_copies") {
-    inventory = {
-      ...target.inventory,
-      quantity: combinedQuantity(from, into),
-    };
-  } else if (!target.inventory && source.inventory) {
+  const staged = mergedStock(from, into, stockMode);
+  if (target.inventory && staged) {
+    inventory = { ...target.inventory, quantity: staged.quantity };
+  } else if (source.inventory && staged) {
     inventory = {
       ...source.inventory,
-      quantity:
-        stockMode === "additional_copies"
-          ? combinedQuantity(from, into)
-          : source.inventory.quantity,
+      quantity: staged.quantity,
       anotherCopy: undefined,
       ...(sameExistingProduct(from, into)
         ? {}
@@ -642,12 +687,15 @@ function matchSummary(proposal: PhotoGroupProposal): string {
   return "New Product draft";
 }
 
+const AWAITS_LOCATION = "Add to inventory once you choose a location";
+
 function stockSummary(proposal: PhotoGroupProposal): string {
   const inv = proposal.inventory;
   if (!inv?.locationId) {
     const intent = proposal.review?.stockIntent ?? "evidence";
     if (intent === "counted") return "Already counted (no stock change)";
     if (intent === "historical") return "Historical (no stock change)";
+    if (awaitsLocation(proposal)) return AWAITS_LOCATION;
     return "No stock change";
   }
   const place = inv.locationName ?? inv.locationId;
@@ -662,20 +710,30 @@ function mergedStockSummary(
   into: PhotoGroupProposal,
   stockMode: MergeStockMode,
 ): string {
-  const place =
-    into.inventory?.locationName ??
-    into.inventory?.locationId ??
-    from.inventory?.locationName ??
-    from.inventory?.locationId;
-  if (!place) return stockSummary(into);
-  if (stockMode === "additional_copies") {
-    const quantity = combinedQuantity(from, into);
+  const staged = mergedStock(from, into, stockMode);
+  if (!staged) return stockSummary(into);
+  const { group, inventory, quantity } = staged;
+  const place = inventory.locationName ?? inventory.locationId;
+  if (quantity !== inventory.quantity)
     return `Add ${quantity} (combined copies) at ${place}`;
-  }
-  if (into.inventory) return stockSummary(into);
-  return from.inventory?.mode === "move"
-    ? stockSummary(from)
-    : `Add ${from.inventory?.quantity} at ${place} (kept from the merged group)`;
+  return group === into || inventory.mode === "move"
+    ? stockSummary(group)
+    : `Add ${quantity} at ${place} (kept from the merged group)`;
+}
+
+/** What becomes of the emptied group's own count. */
+function mergeSourceStockSummary(
+  from: PhotoGroupProposal,
+  into: PhotoGroupProposal,
+  stockMode: MergeStockMode,
+): string {
+  if (stockMode === "additional_copies")
+    return copiesAdded(from)
+      ? "Count combined into destination"
+      : "No copies to add";
+  return mergedStock(from, into, stockMode)?.group === from
+    ? "Count kept on the combined group"
+    : "Treated as extra views (count not added)";
 }
 
 /** What the server stages for a new group once it applies the run's defaults. */
@@ -687,7 +745,7 @@ function newGroupStockSummary(
     return "No stock change";
   return defaults.locationId
     ? "Add 1 at this run's default location"
-    : "Add to inventory once you choose a location";
+    : AWAITS_LOCATION;
 }
 
 const NO_MERGE_BLOCKS = { extra_views: null, additional_copies: null };
@@ -720,15 +778,12 @@ export function buildRegroupPreview(
     if (!from || !into) throw new Error("Both groups must be on this page");
     const combinedImages = [...into.images, ...from.images];
     const combinedSkip = into.skip.length + from.skip.length;
-    const fromInv = from.inventory;
-    const intoInv = into.inventory;
-    const needsMergeStockChoice = Boolean(fromInv || intoInv);
     return {
       title: `Combine into ${proposalDisplayName(into)}?`,
       summary:
         "Review both drafts before combining. Confirming saves the updated draft for recheck and leaves approval separate.",
       movedLabelText: null,
-      needsMergeStockChoice,
+      needsMergeStockChoice: needsMergeStockChoice(from, into),
       mergeBlocks: {
         extra_views: mergeStockBlock(from, into, "extra_views"),
         additional_copies: mergeStockBlock(from, into, "additional_copies"),
@@ -745,12 +800,7 @@ export function buildRegroupPreview(
           matchBefore: matchSummary(from),
           matchAfter: "Merged into destination",
           stockBefore: stockSummary(from),
-          stockAfter:
-            mergeStockMode === "additional_copies"
-              ? "Count combined into destination"
-              : fromInv && !intoInv
-                ? "Count kept on the combined group"
-                : "Treated as extra views (count not added)",
+          stockAfter: mergeSourceStockSummary(from, into, mergeStockMode),
           removedAfter: true,
         },
         {
@@ -797,13 +847,8 @@ export function buildRegroupPreview(
         stockAfter: "No stock change",
       };
     }
-    const afterImages = source.images.filter(
-      (entry) => entry.id !== action.imageId,
-    );
-    const afterSkip = source.skip.filter(
-      (entry) => entry.id !== action.imageId,
-    );
-    const emptied = afterImages.length === 0 && afterSkip.length === 0;
+    const after = withoutImage(source, action.imageId);
+    const emptied = isEmpty(after);
     return {
       role: "source",
       groupKey: source.groupKey,
@@ -812,14 +857,14 @@ export function buildRegroupPreview(
       photosBefore: photoRosterLabel(source.images, source.skip.length),
       photosAfter: emptied
         ? "Group removed (no photos left)"
-        : photoRosterLabel(afterImages, afterSkip.length),
+        : photoRosterLabel(after.images, after.skip.length),
       riskyFacts: riskyFactsForProposal(source),
       matchBefore: matchSummary(source),
       matchAfter: emptied
         ? "Group removed"
         : `${matchSummary(source)} · rechecked without this ${isLabel ? "label" : "photo"}`,
       stockBefore: stockSummary(source),
-      stockAfter: emptied ? "Group removed" : stockSummary(source),
+      stockAfter: emptied ? "Group removed" : stockSummary(after),
       removedAfter: emptied,
     };
   };

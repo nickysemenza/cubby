@@ -2818,27 +2818,38 @@ function useAnotherCopyChoice(
 
 /**
  * The saved draft still holds the previous decision until a move has its
- * destination, so an unfinished one holds approval like any unsaved field.
+ * destination, so an unfinished one is a session draft that holds approval like
+ * any unsaved field. The draft's value is the entry to move; dropping it closes
+ * the move, so the controls and the hold cannot disagree.
  */
-function useUnfinishedMoveDraft(
-  proposal: PhotoGroupProposal,
-  stagingMove: boolean,
-  sourceEntry: ExistingStockEntry | null,
+function useMoveDraft(
+  { groupKey, inventory }: PhotoGroupProposal,
+  destination: string | null | undefined,
 ) {
-  const { session } = usePhotoDraft();
+  const { session, state } = usePhotoDraft();
   const draftId = useId();
-  const { groupKey, inventory } = proposal;
-  const staged =
-    inventory?.mode === "move" &&
-    inventory.locationId !== null &&
-    (!sourceEntry || sourceEntry.id === inventory.existingEntryId);
-  const unfinished = stagingMove && !staged;
-  useEffect(() => {
-    if (unfinished) session.edit(draftId, groupKey, "unfinished move", "");
-    else session.forget(draftId);
-  }, [session, draftId, unfinished, groupKey]);
-  useEffect(() => () => session.forget(draftId), [session, draftId]);
-  return draftId;
+  const stagedMove = inventory?.mode === "move";
+  const savedEntryId = stagedMove ? (inventory.existingEntryId ?? "") : "";
+  // A newly saved stock decision or Product replaces an unfinished move.
+  useEffect(
+    () => () => session.forget(draftId),
+    [
+      session,
+      draftId,
+      inventory?.mode,
+      inventory?.existingEntryId,
+      destination,
+    ],
+  );
+  const draft = state.drafts.get(draftId)?.value;
+  return {
+    draftId,
+    stagingMove: stagedMove || draft !== undefined,
+    entryId: draft ?? inventory?.existingEntryId,
+    start: (entryId: string) =>
+      session.edit(draftId, groupKey, entryId, savedEntryId),
+    close: () => session.forget(draftId),
+  };
 }
 
 function InventoryFields({
@@ -2890,20 +2901,8 @@ function InventoryFields({
     destination,
   );
   const stockUndecided = hasExistingStock && !anotherCopy;
-  const [stagingMove, setStagingMove] = useState(inventory?.mode === "move");
-  const [selectedMoveEntryId, setSelectedMoveEntryId] = useState<
-    NonNullable<PhotoGroupProposalGroup["inventory"]>["existingEntryId"] | null
-  >(inventory?.mode === "move" ? (inventory.existingEntryId ?? null) : null);
-
-  useEffect(() => {
-    if (inventory?.mode === "move") {
-      setStagingMove(true);
-      if (inventory.existingEntryId)
-        setSelectedMoveEntryId(inventory.existingEntryId);
-    } else {
-      setStagingMove(false);
-    }
-  }, [inventory?.mode, inventory?.existingEntryId, destination]);
+  const moveDraft = useMoveDraft(proposal, destination);
+  const { stagingMove } = moveDraft;
 
   useEffect(
     () => session.forget(entryErrorId),
@@ -2918,17 +2917,9 @@ function InventoryFields({
   const review = reviewDecision(proposal);
 
   const moveSourceEntry =
-    existingStockEntries.find((entry) => entry.id === selectedMoveEntryId) ??
-    existingStockEntries.find(
-      (entry) => entry.id === inventory?.existingEntryId,
-    ) ??
+    existingStockEntries.find((entry) => entry.id === moveDraft.entryId) ??
     existingStockEntries[0] ??
     null;
-  const moveDraftId = useUnfinishedMoveDraft(
-    proposal,
-    stagingMove,
-    moveSourceEntry,
-  );
   const moveSourceAmount = moveSourceEntry
     ? fieldValueOf(moveSourceEntry.fields.amount)
     : existingAmount;
@@ -2957,12 +2948,11 @@ function InventoryFields({
 
   const chooseStockDecision = (choice: StockChoiceValue) => {
     if (choice === "move") {
-      if (moveBlockedReason) return;
-      setStagingMove(true);
-      if (moveSourceEntry) setSelectedMoveEntryId(moveSourceEntry.id);
+      const entryId = moveSourceEntry?.id ?? inventory?.existingEntryId;
+      if (!moveBlockedReason && entryId) moveDraft.start(entryId);
       return;
     }
-    setStagingMove(false);
+    moveDraft.close();
     setCopyChosen(false);
     if (
       choice === "evidence" ||
@@ -3059,7 +3049,7 @@ function InventoryFields({
             },
           },
         ),
-      () => session.forget(moveDraftId),
+      moveDraft.close,
     );
   };
 
@@ -3156,7 +3146,7 @@ function InventoryFields({
       </div>
       {stagingMove ? (
         <StagedMoveControls
-          draftId={moveDraftId}
+          draftId={moveDraft.draftId}
           entries={existingStockEntries}
           moveSourceEntry={moveSourceEntry}
           inventory={inventory}
@@ -3165,7 +3155,7 @@ function InventoryFields({
           moveWholeQuantity={moveWholeQuantity}
           busy={busy}
           onPickSource={(entry) => {
-            setSelectedMoveEntryId(entry.id);
+            moveDraft.start(entry.id);
             if (
               inventory?.mode === "move" &&
               inventory.locationId &&

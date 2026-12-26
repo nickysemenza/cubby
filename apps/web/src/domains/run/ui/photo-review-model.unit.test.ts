@@ -319,6 +319,142 @@ describe("photo review edits", () => {
         /different Product/,
       );
     });
+
+    const intending = (
+      row: PhotoGroupProposal,
+      stockIntent: NonNullable<PhotoGroupProposal["review"]>["stockIntent"],
+    ): PhotoGroupProposal => ({
+      ...row,
+      review: { observedName: "Shirt", unresolvedReason: null, stockIntent },
+    });
+
+    it.each([
+      ["counted", "Already counted (no stock change)"],
+      ["historical", "Historical (no stock change)"],
+      ["evidence", "No stock change"],
+    ] as const)(
+      "adds nothing for a group explicitly marked %s",
+      (intent, unchanged) => {
+        const [into, from] = pair(null, stock());
+        const target = [intending(into!, intent), intending(from!, "receive")];
+        const kept = merge(target, "extra_views").groups[0];
+        expect(kept?.inventory).toBeUndefined();
+        expect(kept?.review?.stockIntent).toBe(intent);
+        const views = preview(target, "extra_views").sides;
+        expect(views[0]?.stockAfter).toContain("count not added");
+        expect(views[1]?.stockAfter).toBe(unchanged);
+
+        const added = merge(target, "additional_copies").groups[0];
+        expect(added).toMatchObject({
+          inventory: { quantity: 1 },
+          review: { stockIntent: "receive" },
+        });
+        expect(preview(target, "additional_copies").sides[1]?.stockAfter).toBe(
+          "Add 1 at Closet (kept from the merged group)",
+        );
+
+        const [counting, zero] = pair(stock(), null);
+        const source = [
+          intending(counting!, "receive"),
+          intending(zero!, intent),
+        ];
+        for (const mode of ["extra_views", "additional_copies"] as const) {
+          expect(merge(source, mode).groups[0]?.inventory?.quantity).toBe(1);
+          expect(preview(source, mode).sides[1]?.stockAfter).toBe(
+            "Add 1 at Closet",
+          );
+        }
+      },
+    );
+
+    it("counts a receive still waiting for its location as one copy", () => {
+      const [into, from] = pair(null, stock());
+      const rows = [intending(into!, "receive"), intending(from!, "receive")];
+      expect(
+        merge(rows, "additional_copies").groups[0]?.inventory?.quantity,
+      ).toBe(2);
+      expect(merge(rows, "extra_views").groups[0]?.inventory?.quantity).toBe(1);
+    });
+
+    it("refuses additional copies until a receiving group has a location to count at", () => {
+      const [into, from] = pair(null, null);
+      for (const rows of [
+        [intending(into!, "receive"), intending(from!, "receive")],
+        [intending(into!, "receive"), intending(from!, "counted")],
+        [intending(into!, "counted"), intending(from!, "receive")],
+      ]) {
+        const { mergeBlocks, needsMergeStockChoice } = preview(
+          rows,
+          "extra_views",
+        );
+        expect(needsMergeStockChoice).toBe(true);
+        expect(mergeBlocks.additional_copies).toContain("Choose a location");
+        expect(mergeBlocks.extra_views).toBeNull();
+        expect(() => merge(rows, "additional_copies")).toThrow(
+          "Choose a location",
+        );
+        expect(() => merge(rows)).toThrow("extra views or additional copies");
+      }
+    });
+
+    it("counts no copy for a group with only skipped photos", () => {
+      const [into, from] = pair(stock(), null);
+      const rows = [
+        intending(into!, "receive"),
+        {
+          ...intending(from!, "receive"),
+          images: [],
+          skip: [{ id: img("IMG-BBB2"), reason: "Blurry" }],
+        },
+      ];
+      expect(
+        merge(rows, "additional_copies").groups[0]?.inventory?.quantity,
+      ).toBe(1);
+    });
+  });
+
+  it("stages no stock for skipped photos left when the last attached photo leaves", () => {
+    const rows = [
+      proposal("a", ["IMG-AAA2"], "proposed", {
+        skip: [{ id: img("IMG-AAA3"), reason: "Blurry" }],
+        inventory: {
+          locationId: loc("LOC-4K7M"),
+          locationName: "Closet",
+          quantity: 2,
+          mode: "create",
+        },
+        review: {
+          observedName: "Item a",
+          unresolvedReason: null,
+          stockIntent: "receive",
+        },
+      }),
+      proposal("b", ["IMG-BBB2"]),
+    ];
+    const imageId = img("IMG-AAA2");
+    const from = { imageId, fromGroupKey: "a" };
+    for (const [edit, action] of [
+      [moveImage(rows, imageId, null), { kind: "split", ...from }],
+      [
+        moveImage(rows, imageId, "b"),
+        { kind: "move", toGroupKey: "b", ...from },
+      ],
+      [setAsideImage(rows, imageId), { kind: "set_aside", ...from }],
+    ] as const) {
+      const left = edit.groups.find((group) => group.groupKey === "a");
+      expect(left).toMatchObject({ images: [], skip: [{ reason: "Blurry" }] });
+      expect(left?.inventory).toBeUndefined();
+      expect(
+        buildRegroupPreview(rows, new Map(), action).sides[0],
+      ).toMatchObject({
+        stockBefore: "Add 2 at Closet",
+        stockAfter: "No stock change",
+      });
+    }
+    // A skipped photo leaving does not touch the attached photo's stock.
+    expect(
+      setAsideImage(rows, img("IMG-AAA3")).groups[0]?.inventory?.quantity,
+    ).toBe(2);
   });
 
   it("promises the run default's stock for a split item, never for a split label", () => {
