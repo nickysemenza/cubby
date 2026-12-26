@@ -347,6 +347,7 @@ export async function dispatchDueCloudImageJobs(
   let deferred = false;
   let progressed = false;
   let recheckAt = 0;
+  let recheck: Promise<unknown> | undefined;
   // A random start keeps the ratio even across drains too short to reach a
   // fixed turn.
   let turn = Math.floor(Math.random() * CLOUD_OLDEST_CLAIM_EVERY);
@@ -358,9 +359,10 @@ export async function dispatchDueCloudImageJobs(
    */
   const coverNextLease = async () => {
     const now = Date.now();
-    if (now + CLOUD_DRAIN_RECHECK_MS <= recheckAt) return;
+    if (now + CLOUD_DRAIN_RECHECK_MS <= recheckAt) return recheck;
     recheckAt = Math.ceil((now + CLOUD_DRAIN_RECHECK_MS) / 60_000) * 60_000;
-    await options.wake(Math.ceil((recheckAt - now) / 1_000));
+    recheck = options.wake(Math.ceil((recheckAt - now) / 1_000));
+    return recheck;
   };
 
   /** Once a provider answers, fill the other slots. */

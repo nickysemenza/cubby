@@ -207,6 +207,18 @@ describe("cloud image drain", () => {
     expect(Math.min(...wakes)).toBeGreaterThanOrEqual(95);
   });
 
+  it("takes no lease when the recovery wake cannot be queued", async () => {
+    await queue(3);
+    const { seen, describeImage } = provider(async () => {});
+    await expect(
+      drain(describeImage, () => {
+        throw new Error("Queue unavailable");
+      }),
+    ).rejects.toThrow("Queue unavailable");
+    expect(seen.calls).toHaveLength(0);
+    expect(await drain(describeImage)).toBe(3);
+  });
+
   it("leaves a wake that outlasts its leases when a drain dies before any answer", async () => {
     await queue(6);
     let release = () => {};
