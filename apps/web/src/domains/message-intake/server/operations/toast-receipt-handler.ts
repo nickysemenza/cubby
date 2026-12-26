@@ -2,6 +2,7 @@ import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
 import {
   parseEntityId,
   parseShortcodeFor,
+  type PurchaseId,
   type UserId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
@@ -11,7 +12,14 @@ import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { and, inArray } from "drizzle-orm";
 
 import { createMealWithEntityId } from "~/domains/meal/server/repo/crud";
-import { readReceiptOrderObservation } from "~/domains/message-intake/server/repo/receipt-booking";
+import {
+  earlierBookedItemsGone,
+  loadRuledOutTransactionIdsForPurchase,
+  purchaseMatchesReceipt,
+  readEarlierBoundOrderCopies,
+  readLiveAllocatedTransactionIds,
+  readRecordedOrder,
+} from "~/domains/message-intake/server/repo/receipt-booking";
 import { receiptsReferencing } from "~/domains/message-intake/server/repo/receipt-queries";
 import {
   extractToastReceiptUrl,
@@ -44,8 +52,9 @@ import { householdLocalDate } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
 import { fetchPageMarkdownWithBrowserFallback } from "~/server/clients/scraper";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { meal } from "~/server/db/schema";
 import { AppError } from "~/server/errors/app-error";
 import { lookupEntityReferences } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -200,7 +209,7 @@ export async function importToastReceipt(
   // SAFETY: the id is the member's LedgerParty row, resolved by imports.ingestMessage; parseEntityId checked its shape.
   const ledgerPartyId = parseEntityId("ledgerParty", source.ledgerPartyId);
   const orderLocator = link.token.slice(0, 128);
-  await ingestRetailerCapture(
+  const intake = await ingestRetailerCapture(
     db,
     actor,
     ledgerPartyId,
@@ -238,11 +247,11 @@ export async function importToastReceipt(
     }),
     { route: "message_receipt" },
   );
-  const observation = await readReceiptOrderObservation(db, {
-    ledgerPartyId,
-    vendorId,
-    orderLocator,
-  });
+  // The copy just recorded: a receipt sent again with a tip has an older one.
+  const observation = await readRecordedOrder(
+    db,
+    intake.items[0]!.observationId,
+  );
   if (!observation)
     return {
       status: "failed",
@@ -250,19 +259,22 @@ export async function importToastReceipt(
       error: "The receipt capture left no order observation.",
       summary: `${receipt.restaurantName} receipt was not retained.`,
     };
-  const [settled] = await settleOrderEvidence(db, [observation], { actor });
-  if (!settled?.purchaseId)
+  const settlement = await settleToastReceiptObservation(db, {
+    observation,
+    orderedAt,
+    actor,
+  });
+  if (settlement.kind === "failed")
     return {
       status: "failed",
       parserStage,
-      error:
-        settled?.error ??
-        `Purchase settlement is ${settled?.status ?? "missing"}.`,
+      error: settlement.error,
       summary: `${receipt.restaurantName} receipt did not book a Purchase.`,
     };
+  const purchaseId = settlement.purchaseId;
   const purchaseCode = (
-    await lookupEntityReferences(db, "purchase", [settled.purchaseId])
-  ).get(settled.purchaseId)?.id;
+    await lookupEntityReferences(db, "purchase", [purchaseId])
+  ).get(purchaseId)?.id;
   if (!purchaseCode)
     return {
       status: "failed",
@@ -289,6 +301,16 @@ export async function importToastReceipt(
     );
     mealRef = { entity: "meal", id: meal.output.id };
   }
+  const total = formatCurrency(conserved.totalCents / 100, 2, {
+    fixedCents: true,
+  });
+  const booked =
+    settlement.kind === "settled" &&
+    (await purchaseMatchesReceipt(db, {
+      purchaseId,
+      observationId: observation.id,
+      totalMinor: BigInt(conserved.totalCents),
+    }));
   return {
     status: "recorded",
     parserStage,
@@ -297,8 +319,118 @@ export async function importToastReceipt(
       { entity: "purchase", id: purchaseCode },
       mealRef,
     ],
-    summary: `${receipt.restaurantName} · ${formatCurrency(conserved.totalCents / 100, 2, { fixedCents: true })} booked as a Purchase and a ${mealKindFor(receipt.diningOption).replace("_", " ")} Meal.`,
+    summary: booked
+      ? `${receipt.restaurantName} · ${total} booked as a Purchase and a ${mealKindFor(receipt.diningOption).replace("_", " ")} Meal.`
+      : `${receipt.restaurantName} · this receipt says ${total}, but the Purchase it belongs to differs. Only a matching bank charge changes a booked total.`,
   };
+}
+
+class UnsettledToastRevision extends Error {
+  constructor(readonly purchaseId: PurchaseId) {
+    super("Unsettled Toast receipt revision");
+  }
+}
+
+/**
+ * Settle the newly recorded copy under the money lock. When an earlier copy of
+ * the same link is already bound to a Purchase:
+ * - Roll back a settled result if it newly allocated a charge a member ruled
+ *   out for that Purchase, or if items booked by earlier copies were already
+ *   removed or moved before this attempt.
+ * - Roll back an unproven attempt so the new copy stays unlinked for a later
+ *   charge — except when earlier items are already gone and the kernel gave
+ *   its own linked conflict result, which we keep so a later charge does not
+ *   recreate the removed items.
+ */
+async function settleToastReceiptObservation(
+  db: Database,
+  input: {
+    observation: NonNullable<Awaited<ReturnType<typeof readRecordedOrder>>>;
+    orderedAt: string;
+    actor: ActorContext;
+  },
+): Promise<
+  | { kind: "settled"; purchaseId: PurchaseId }
+  | { kind: "unsettled"; purchaseId: PurchaseId }
+  | { kind: "failed"; error: string }
+> {
+  const { observation, orderedAt, actor } = input;
+  try {
+    return await withMoneyLock(db, (locked) =>
+      withTransactionDatabase(locked, async (tx) => {
+        const earlier = await readEarlierBoundOrderCopies(tx, {
+          observationId: observation.id,
+          ledgerPartyId: observation.ledgerPartyId,
+          orderKey: observation.orderKey,
+        });
+        const [earlierItemsGone, priorAllocatedTxIds, ruledOutTxIds] = earlier
+          ? await Promise.all([
+              earlierBookedItemsGone(tx, earlier.activeObservationIds),
+              readLiveAllocatedTransactionIds(tx, earlier.purchaseId),
+              loadRuledOutTransactionIdsForPurchase(tx, {
+                purchaseId: earlier.purchaseId,
+                orderedAt,
+                purchaseDate: earlier.purchaseDate,
+              }),
+            ])
+          : [false, new Set<string>(), new Set<string>()];
+        const [settled] = await settleOrderEvidence(tx, [observation], {
+          actor,
+        });
+        if (settled?.status === "settled" && settled.purchaseId) {
+          const settledPurchaseId = parseEntityId(
+            "purchase",
+            settled.purchaseId,
+          );
+          if (earlier) {
+            const afterAllocatedTxIds = await readLiveAllocatedTransactionIds(
+              tx,
+              settledPurchaseId,
+            );
+            const allocatedRuledOutCharge = [...afterAllocatedTxIds].some(
+              (txId) =>
+                !priorAllocatedTxIds.has(txId) && ruledOutTxIds.has(txId),
+            );
+            if (earlierItemsGone || allocatedRuledOutCharge) {
+              throw new UnsettledToastRevision(earlier.purchaseId);
+            }
+          }
+          return {
+            kind: "settled" as const,
+            purchaseId: settledPurchaseId,
+          };
+        }
+        if (earlier) {
+          // Earlier items are already gone: keep the kernel's linked conflict
+          // result where it gives one so a later charge does not recreate them.
+          if (earlierItemsGone && settled?.purchaseId) {
+            return {
+              kind: "unsettled" as const,
+              purchaseId: parseEntityId("purchase", settled.purchaseId),
+            };
+          }
+          throw new UnsettledToastRevision(earlier.purchaseId);
+        }
+        if (settled?.purchaseId) {
+          return {
+            kind: "unsettled" as const,
+            purchaseId: parseEntityId("purchase", settled.purchaseId),
+          };
+        }
+        return {
+          kind: "failed" as const,
+          error:
+            settled?.error ??
+            `Purchase settlement is ${settled?.status ?? "missing"}.`,
+        };
+      }),
+    );
+  } catch (error) {
+    if (error instanceof UnsettledToastRevision) {
+      return { kind: "unsettled", purchaseId: error.purchaseId };
+    }
+    throw error;
+  }
 }
 
 /**

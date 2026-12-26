@@ -801,7 +801,7 @@ type BankBookingDecisions = {
   beneficiaries?: readonly { partyId: LedgerPartyId | null; weight: number }[];
 };
 
-async function resolveLiveEntityId(
+export async function resolveLiveEntityId(
   tx: Database,
   expectedKind: "purchase" | "spendingCategory" | "ledgerParty",
   codeOrId: string,
@@ -822,7 +822,7 @@ async function resolveLiveEntityId(
   return null;
 }
 
-async function loadBankBookingDecisions(
+export async function loadBankBookingDecisions(
   tx: Database,
   ftId: string,
 ): Promise<BankBookingDecisions> {
@@ -1016,7 +1016,7 @@ async function resolveTransactionVendor(
   return null;
 }
 
-async function loadPurchaseIdentityDecisions(
+export async function loadPurchaseIdentityDecisions(
   tx: Database,
   subjects: readonly string[],
 ): Promise<{
@@ -6569,7 +6569,7 @@ function bankTransactionSkipReason(
   return null;
 }
 
-async function applyPurchaseRejectionPrecedence(
+export async function applyPurchaseRejectionPrecedence(
   tx: Database,
   bookingDecisions: BankBookingDecisions,
   distinctAtById: ReadonlyMap<string, { at: Date; id: string }>,
