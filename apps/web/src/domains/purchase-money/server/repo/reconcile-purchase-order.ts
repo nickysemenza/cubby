@@ -15031,9 +15031,9 @@ async function tryHandleReviewedOrderSource(
   };
 }
 
-/** The caller asked to replace this placeholder, and the Purchase already has
- * the order's number and its one posted payment. Naming the Purchase for this
- * order then says nothing its number does not. A receipt may print no payment. */
+/** The caller asked to replace this placeholder, and the Purchase has one posted
+ * payment and no other order's number. Naming the Purchase for this order then
+ * only agrees with the caller. A receipt may print no payment. */
 const isOwnPlaceholder = async (
   tx: Database,
   {
@@ -15044,8 +15044,8 @@ const isOwnPlaceholder = async (
   }: ExistingOrderPurchaseInput,
 ) =>
   placeholderId !== undefined &&
-  orderId !== null &&
-  canonicalOrderId(orderId) === canonicalOrderId(candidate.orderId) &&
+  (orderId === null ||
+    canonicalOrderId(orderId) === canonicalOrderId(candidate.orderId)) &&
   candidate.payments.length <= 1 &&
   paid !== undefined &&
   !others.length &&

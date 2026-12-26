@@ -8,6 +8,7 @@ import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-c
 import { type Item, pairsHold } from "../operations/linked-mail.fixtures";
 import { claimAsExtraction } from "./ai-receipt-extraction";
 import {
+  checkSameItems,
   checkReadingsAgree,
   checkStoredPage,
   provenCard,
@@ -1012,5 +1013,85 @@ describe("the pairs a model made of two readings' names", () => {
     ],
   ])("do not hold when %s", async (_what, other, pairs) => {
     expect(await pairsHold(claimed, other, pairs)).toBe(false);
+  });
+});
+
+describe("items of one name and price in both readings of a mail", () => {
+  type Row = [title: string, quantity: number | null, unit?: string];
+  const rows = (...given: Row[]) =>
+    given.map(([title, quantity, unit = null]) =>
+      fromPartial<BrowserExtractedOrder["lines"][number]>({
+        title,
+        quantity,
+        unit,
+        unitPrice: quantity,
+        amount: 10,
+      }),
+    );
+  const never = () => Promise.reject(new Error("asked a model"));
+  it.each<[string, Row[], Row[], Row[]]>([
+    [
+      "keep a count both give",
+      [
+        ["Roast", 2],
+        ["Beans", 1],
+      ],
+      [
+        ["Beans", 1],
+        ["Roast", 2],
+      ],
+      [
+        ["Roast", 2],
+        ["Beans", 1],
+      ],
+    ],
+    [
+      "lose only the count that is a weight for the other",
+      [
+        ["Roast", 1],
+        ["Beans", 1],
+      ],
+      [
+        ["Roast", 2.25, "lb"],
+        ["Beans", 1],
+      ],
+      [
+        ["Roast", null],
+        ["Beans", 1],
+      ],
+    ],
+    [
+      "keep the counts of two alike in another order",
+      [
+        ["Roast", 1],
+        ["Roast", 2],
+      ],
+      [
+        ["Roast", 2],
+        ["Roast", 1],
+      ],
+      [
+        ["Roast", 1],
+        ["Roast", 2],
+      ],
+    ],
+    [
+      "lose the counts of two alike when one differs",
+      [
+        ["Roast", 1],
+        ["Roast", 1],
+      ],
+      [
+        ["Roast", 1],
+        ["Roast", 2],
+      ],
+      [
+        ["Roast", null],
+        ["Roast", null],
+      ],
+    ],
+  ])("%s", async (_what, own, other, booked) => {
+    const items = await checkSameItems(rows(...own), rows(...other), "", never);
+    expect(items).toEqual(rows(...booked));
   });
 });

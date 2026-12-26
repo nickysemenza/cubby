@@ -1146,8 +1146,9 @@ export const sharedUnit = (line: Line, others: readonly Line[]) =>
  * Refuse unless both readings of a mail have the same items, each with
  * its count, unit and price. Names count as the same only to the letter, as
  * 1 mΩ is not 1 MΩ. Otherwise `pair` asks a model which item is which, and each
- * must have one of its own on the other side. The one item of both is the same
- * by its price, whatever its names, and has no count or unit if they differ.
+ * must have one of its own on the other side. Items of one name and price are the
+ * same, and so is the one item of both by its price alone. Where their counts or
+ * units differ, it has none.
  * Returns the claimed items as they are booked: with a unit only where both give
  * it, and with the claim's name, unless only the other reader's stands in the
  * mail's text as one phrase.
@@ -1167,13 +1168,17 @@ export async function checkSameItems(
         claimed.every((_, at) => side.includes(at + 1)),
     ) &&
     pairs.every(({ a, b }) => sameLine(claimed[a - 1]!, read[Number(b) - 1]!));
+  const isNamed = (own: Line, other: Line) =>
+    own.title === other.title && sameCents(own.amount, other.amount);
+  const isSame = sameEntries(
+    claimed,
+    read,
+    (own, other) => isNamed(own, other) && sameLine(own, other),
+  );
   agree(
     "lines",
-    sameEntries(
-      claimed,
-      read,
-      (own, other) => own.title === other.title && sameLine(own, other),
-    ) ||
+    isSame ||
+      sameEntries(claimed, read, isNamed) ||
       (isOnly
         ? read.length === 1 && sameCents(claimed[0]!.amount, read[0]!.amount)
         : sameEntries(claimed, read, sameLine) &&
@@ -1183,9 +1188,11 @@ export async function checkSameItems(
   const printed = plain(text);
   return claimed.map((line, at) => {
     const pair = pairs.find(({ a }) => a === at + 1);
+    const named = read.filter((one) => isNamed(line, one));
+    // Which of two alike has the count in dispute is unknown, so neither has one.
     const other = pair
       ? read[Number(pair.b) - 1]!
-      : read.find((one) => one.title === line.title && sameLine(line, one))!;
+      : (named.find((one) => sameLine(line, one) === isSame) ?? named[0]!);
     const title = [line.title, other.title].find((name) =>
       prints(printed, plain(name)),
     );
@@ -1200,7 +1207,8 @@ export async function checkSameItems(
 
 /**
  * Refuse unless both readings of a mail are of one order with the same
- * total and charges. `checkSameItems` compares its items.
+ * total and charges. `checkSameItems` compares its items. A claim without an
+ * order number books none, whatever number the other reading has.
  */
 export function checkSameMoney(
   claimed: BrowserExtractedOrder,
@@ -1212,19 +1220,18 @@ export function checkSameMoney(
   const short = normalizeOrderKey(read.orderId ?? "");
   agree(
     "orderId",
-    claimed.orderId === null
-      ? !short
-      : sameOrderId(claimed.orderId, read.orderId) ||
-          (isNumberKnown &&
-            (!short ||
-              // A mail can print the full number and also its opening alone.
-              (short.length >= 8 &&
-                normalizeOrderKey(claimed.orderId).startsWith(short) &&
-                prints(lines.join("\n"), words(short))))),
+    claimed.orderId === null ||
+      sameOrderId(claimed.orderId, read.orderId) ||
+      (isNumberKnown &&
+        (!short ||
+          // A mail can print the full number and also its opening alone.
+          (short.length >= 8 &&
+            normalizeOrderKey(claimed.orderId).startsWith(short) &&
+            prints(lines.join("\n"), words(short))))),
     () =>
-      claimed.orderId !== null && !short
-        ? "the order number, as it finds none. If yours is no order's, send the same order again with a null orderId"
-        : "orderId",
+      isNumberKnown
+        ? "orderId"
+        : "the order number. If the mail does not name yours as the order's, send the same order again with a null orderId",
   );
   agree("total", sameCents(claimed.total, read.total));
   agree(

@@ -231,10 +231,12 @@ save what they prove and report the rest with citations.
       and d.
       A charge for a plan or subscription has no order. Send the claim of an
       invoice or receipt that prints its amount, with the plan it names as the
-      one item. Only without one, call \`fill_from_billing\` with the
-      \`savedPageRef\` of the store's billing history instead, also for a
-      \`vendor_account\` target, once per purchase with \`missing_items\`. Cubby
-      finds the row and links the Product itself, so skip b to d.
+      one item. When it prices several lines, each of them is an item instead,
+      also one at $0.00. Only without an invoice or receipt, call
+      \`fill_from_billing\` with the \`savedPageRef\` of the store's billing
+      history instead, also for a \`vendor_account\` target, once per purchase
+      with \`missing_items\`. Cubby finds the row and links the Product itself,
+      so skip b to d.
    b. Order page. When the order number or the order link is missing, call
       \`save_order_page\` with the printed \`orderId\`. Do this before linking: a
       purchase without a number cannot be linked. If

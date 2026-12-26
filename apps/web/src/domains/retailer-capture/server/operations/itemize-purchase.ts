@@ -90,6 +90,7 @@ import {
   captureInputFromExtraction,
   claimAsExtraction,
   conservationRefusal,
+  doubtsPayment,
   includedDiscount,
   isOnlyEstimated,
   lacksOnlyPaidAmount,
@@ -859,11 +860,14 @@ async function checkRequest(
 
 /** A reading without a warning the server settled itself. Warnings are all that
  * lowers this reader's confidence. */
-const withoutWarning = (read: BrowserExtractedOrder, settled: RegExp) => ({
+const withoutWarning = (
+  read: BrowserExtractedOrder,
+  isSettled: (warning: string) => boolean,
+) => ({
   ...read,
-  warnings: read.warnings.filter((warning) => !settled.test(warning)),
+  warnings: read.warnings.filter((warning) => !isSettled(warning)),
   confidence:
-    read.warnings.length && read.warnings.every((one) => settled.test(one))
+    read.warnings.length && read.warnings.every(isSettled)
       ? ("high" as const)
       : read.confidence,
 });
@@ -875,8 +879,10 @@ const NO_TOTAL =
 /**
  * Both readings of a mail whose whole order one final charge paid. The
  * bank says how much, in which currency and by what, so what the mail prints
- * of that is left out, and so is its subtotal. The order's day is the later one
- * the readers found, and each must fit the charge. Without one it is the charge's.
+ * of that is left out, and so is its subtotal. For the same reason the second
+ * reader's warnings count only if they are about the payment. The order's day is
+ * the later one the readers found, and each must fit the charge. Without one it is
+ * the charge's. A day after the mail is no order's, but a show's or a trip's.
  */
 function asCharged(
   claim: ItemizePurchaseRequest["order"],
@@ -885,10 +891,12 @@ function asCharged(
   {
     items,
     chargedOn,
+    mailedOn = chargedOn,
     isNumberKnown,
   }: {
     items: AnsweredOrder["lines"];
     chargedOn: string;
+    mailedOn: string | undefined;
     isNumberKnown: boolean;
   },
 ) {
@@ -908,8 +916,8 @@ function asCharged(
   const charged = (given: BrowserExtractedOrder) => ({
     ...withoutIncluded(
       withWholePayment({
-        ...withoutWarning(withoutWarning(given, NO_NUMBER), NO_TOTAL),
-        orderedAt: givenDays.at(-1) ?? chargedOn,
+        ...given,
+        orderedAt: givenDays.findLast((day) => day <= mailedOn) ?? chargedOn,
         currency: given.currency ?? "USD",
         total: given.total ?? claim.total,
         tender: paidOtherwise(given)
@@ -930,8 +938,13 @@ function asCharged(
     subtotal: null,
   });
   const [order, read] = [
-    charged({ ...claimAsExtraction(claim), lines: items }),
-    charged(reading),
+    charged(
+      withoutWarning(
+        { ...claimAsExtraction(claim), lines: items },
+        (warning) => NO_NUMBER.test(warning) || NO_TOTAL.test(warning),
+      ),
+    ),
+    charged(withoutWarning(reading, (warning) => !doubtsPayment(warning))),
   ];
   checkSameMoney(order, read, facts, isNumberKnown);
   const byWallet = [claim, reading].every(
@@ -970,19 +983,22 @@ function asPrinted(
   };
 }
 
-/** Only a mail's short number can differ from the claim's. */
-async function checkShortNumber(
+/** The second reader's number of a mail may differ from the claim's. It must be
+ * no other purchase's, and none that a member said is not this one's. */
+async function checkOtherNumber(
   tx: Database,
-  targetId: PurchaseId,
+  target: Parameters<typeof isOrderTakenBack>[1],
   vendorIds: VendorId[],
   [own, short]: (string | null)[],
 ) {
   const key = normalizeOrderKey(short ?? "");
   if (!key || key === normalizeOrderKey(own ?? "")) return;
+  if (await isOrderTakenBack(tx, target, short))
+    refuse("needs_member", TAKEN_BACK);
   const others = await repositoryQueries(tx).$count(
     purchase,
     and(
-      ne(purchase.id, targetId),
+      ne(purchase.id, target.id),
       inArray(purchase.vendorId, vendorIds),
       eq(purchaseOrderKey, key),
       notDeleted(purchase),
@@ -1042,10 +1058,11 @@ async function writeItemization(
     ? asCharged(request.order, reading.order, facts, {
         items,
         chargedOn,
+        mailedOn,
         isNumberKnown: target.orderId !== null,
       })
     : asPrinted(request.order, reading.order, facts);
-  await checkShortNumber(tx, target.id, vendor.vendorIds, [
+  await checkOtherNumber(tx, target, vendor.vendorIds, [
     order.orderId,
     read.orderId,
   ]);

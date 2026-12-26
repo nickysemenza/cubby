@@ -54,6 +54,7 @@ import { jsonSnapshot } from "~/server/lib/canonical-json";
 
 import { claimAsExtraction } from "../policy/ai-receipt-extraction";
 import { offeredMails } from "../repo/order-mail";
+import { orderMemoryKey } from "../repo/order-memory";
 import { readRepairReceipt, repairReceiptSource } from "../repo/repair-receipt";
 import { loadRepairRun } from "./browser-command-lifecycle";
 import { loadPurchaseRepairContext } from "./browser-repair";
@@ -706,14 +707,27 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         expect(await reviews()).toEqual([other]);
       });
 
+      it("itemizes one without a number, and undoes it", async () => {
+        const { home, target, mail } = await held({});
+        const before = [await stateOf(target.id), await reviews()];
+        const { itemize } = await repairRun(home, target);
+        const receipt = applied(await itemize(mail.cite));
+        expect(await lines(target.id)).toMatchObject(ITEMS);
+        expect(await reviews()).toEqual([]);
+        await undo(target.id, receipt.receiptRef);
+        expect([await stateOf(target.id), await reviews()]).toEqual(before);
+      });
+
       it.each<[string, Parameters<typeof bankPurchase>[1]]>([
-        ["has no order number", {}],
+        ["has another order's number", { orderId: "TEST-1002" }],
         ["is paid by a pending charge", { orderId: ORDER, status: "pending" }],
-      ])("still asks when the purchase %s", async (_what, options) => {
+      ])("still refuses when the purchase %s", async (_what, options) => {
         const { home, target, mail } = await held(options);
         const before = await evidence();
         const { itemize } = await repairRun(home, target);
-        expect(await refusal(() => itemize(mail.cite))).toBe("needs_member");
+        expect(await refusal(() => itemize(mail.cite))).toBe(
+          options?.status ? "needs_member" : "different_purchase",
+        );
         expect(await evidence()).toEqual(before);
       });
 
@@ -805,8 +819,8 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         numbered("Your receipt number:", ORDER),
       ],
       [
-        "order_unclear",
-        "one doubt more in the same words",
+        "applied",
+        "one doubt more that is not about the payment",
         numbered(`Invoice # ${ORDER}`),
         { warnings: ["Order number is missing and an item is cut off"] },
       ],
@@ -2413,6 +2427,73 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       applied(await again({ orderId: null }, "third"));
       expect(reads).toHaveLength(1);
     });
+
+    it.each<
+      [
+        string,
+        string,
+        (home: Household, target: { id: PurchaseId }) => Promise<unknown>,
+      ]
+    >([
+      ["applied", "nothing else", async () => {}],
+      [
+        "readings_disagree",
+        "another purchase of that number",
+        (home) => bankPurchase(home, { orderId: ORDER, amount: 21 }),
+      ],
+      [
+        "order_unclear",
+        "a mail that the order of that number was refunded",
+        async (home, target) => {
+          const notice = await receive(home, target, {
+            ...UNLINKED,
+            mark: "b",
+            text: "About your order",
+            stored: { ...UNLINKED.stored, mailKeysChecksum: "b".repeat(64) },
+          });
+          await q().insert(orderMailEvent).values({
+            orderMailId: notice.id,
+            event: "refunded",
+            orderId: null,
+            sourceKey: "synthetic-refunded",
+          });
+        },
+      ],
+      [
+        "needs_member",
+        "a member's word that the order is not this purchase",
+        (_home, target) =>
+          q()
+            .insert(decision)
+            .values({
+              channel: "assignment",
+              kind: "set",
+              subject: `repairLine:${target.id}`,
+              slot: "orderId",
+              field: "orderId",
+              value: { orderKey: orderMemoryKey(ORDER) },
+              actorKind: "member",
+            }),
+      ],
+    ])(
+      "answers %s to a claim without the number the second reader finds, beside %s",
+      async (answer, _what, prepare) => {
+        const home = await household();
+        const target = await bankPurchase(home);
+        await prepare(home, target);
+        const mail = await receive(
+          home,
+          target,
+          answer === "readings_disagree"
+            ? { ...UNLINKED, stored: { ...UNLINKED.stored, orderKeys: [] } }
+            : UNLINKED,
+        );
+        const { itemize } = await repairRun(home, target);
+        const order = { ...claim, orderId: null };
+        const result = await itemize({ ...mail.cite, order });
+        expect("reason" in result ? result.reason : result.status).toBe(answer);
+      },
+    );
 
     it("leaves two mails with the same total to the member", async () => {
       const home = await household();
