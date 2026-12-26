@@ -1147,9 +1147,10 @@ export const sharedUnit = (line: Line, others: readonly Line[]) =>
  * its count, unit and price. Names count as the same only to the letter, as
  * 1 mΩ is not 1 MΩ. Otherwise `pair` asks a model which item is which, and each
  * must have one of its own on the other side. The one item of both is the same
- * by its price and count, whatever its names. Returns the claimed items as they
- * are booked: with a unit only where both give it, and with the claim's name,
- * unless only the other reader's stands in the mail's text as one phrase.
+ * by its price, whatever its names, and has no count or unit if they differ.
+ * Returns the claimed items as they are booked: with a unit only where both give
+ * it, and with the claim's name, unless only the other reader's stands in the
+ * mail's text as one phrase.
  */
 export async function checkSameItems(
   claimed: Line[],
@@ -1173,8 +1174,10 @@ export async function checkSameItems(
       read,
       (own, other) => own.title === other.title && sameLine(own, other),
     ) ||
-      (sameEntries(claimed, read, sameLine) &&
-        (isOnly || ((pairs = await pair()), holds()))),
+      (isOnly
+        ? read.length === 1 && sameCents(claimed[0]!.amount, read[0]!.amount)
+        : sameEntries(claimed, read, sameLine) &&
+          ((pairs = await pair()), holds())),
     () => "the items and which has which price, count and unit",
   );
   const printed = plain(text);
@@ -1188,6 +1191,7 @@ export async function checkSameItems(
     );
     return {
       ...line,
+      ...(!sameLine(line, other) && { quantity: null, unitPrice: null }),
       title: title ?? line.title,
       unit: sharedUnit(line, [other]),
     };

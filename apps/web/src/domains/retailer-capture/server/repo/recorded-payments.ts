@@ -5,6 +5,7 @@ import type { LedgerPartyId, PurchaseId } from "@cubby/schemas/identifiers";
 import { and, eq, inArray } from "drizzle-orm";
 
 import { soleCardAccess } from "~/domains/financial-account/server/policy/purchaser";
+import { WALLET_PREFIX } from "~/domains/financial-transaction/server/policy/bipartite-dedup";
 import {
   countsAsPosted,
   POSTING_WINDOW_DAYS,
@@ -205,8 +206,17 @@ export async function checkRecordedPayment(
   const payments = await recordedPayments(tx, target.id);
   const paidByCard = (known: readonly string[], printed = cardEndings) =>
     printed.length > 0 && printed.every((lastFour) => known.includes(lastFour));
+  // Some banks write a phone's payment before the store's name.
+  const isDevice =
+    byWallet ||
+    (!!mailedOn &&
+      payments.every(({ transaction: { merchant, rawDescription } }) =>
+        [merchant, rawDescription].some((text) =>
+          WALLET_PREFIX.test(text ?? ""),
+        ),
+      ));
   const named =
-    isTied || byWallet ? await knownCards(tx, cardEndings) : cardEndings;
+    isTied || isDevice ? await knownCards(tx, cardEndings) : cardEndings;
   if (
     named.length &&
     !(isTied && target.orderId !== null) &&

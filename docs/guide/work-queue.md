@@ -404,7 +404,7 @@ Purchase. It must come from the store's own address. Many shops send through one
 such as Square or Toast, and a mail from there counts when its sender or subject
 names the store or one of its aliases. One recorded as another store's is refused, and a
 sibling store's mail counts only by the order number. A card it prints must be the paying
-account's. If both readings say that a wallet paid, a card number that no account has is
+account's. If both readings or the bank's text say that a wallet paid, a card number that no account has is
 the device's own and speaks against nothing. A mail linked to the Purchase may print
 such a number too, as cards get replaced. Without an order number on the Purchase, another
 account's card still refuses it.
@@ -432,9 +432,11 @@ The order must also add up to the charge, and the mail must print its number and
 amount and word booked. A mail without a number is booked without one, if neither
 reading gives one and the Purchase has none. If only Pi gives one, such as a payment's ID,
 Pi may send the same order once more without it. A page is never booked without one. Neither
-reading may name a gift card, points or a split payment. Both must have the same items,
+reading may name a payment by gift card, points or a split one. A gift card with a price of
+its own is an item that was bought. Both must have the same items,
 each with the same count, unit and price, and the same charges. One item on either side
-is the same item, whatever the two readings call it. Where only the names of several
+is the same item if the price is, whatever the two readings call it. A count or unit on
+which they differ is left out. Where only the names of several
 items differ, even in one capital letter, one more model call gets the two lists of
 names, without prices, and says which item is which. Each item must get one of its own
 on the other list, and code then compares the price, count and unit of each pair.

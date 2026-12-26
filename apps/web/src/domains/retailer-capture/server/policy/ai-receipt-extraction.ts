@@ -845,7 +845,8 @@ const NON_CARD_LABEL =
  * `single_payment` label with no printed payment, or a payment with no
  * amount, is not evidence: the order is not clean. Once the bank shows that
  * this payment was the whole total, a label that misses it and a note that
- * names no other money ("Bought with Shop") say nothing.
+ * names no other money ("Bought with Shop") say nothing, and a gift card with a
+ * price is one that was bought.
  */
 export function tenderClean(
   order: BrowserExtractedOrder,
@@ -878,7 +879,10 @@ export function tenderClean(
     ) &&
     !order.warnings.some((warning) => TENDER_PATTERN.test(warning)) &&
     !order.charges.some((charge) => TENDER_PATTERN.test(charge.label)) &&
-    !order.lines.some(isTenderLine)
+    !order.lines.some(
+      (line) =>
+        isTenderLine(line) && !(paidInFull && line.amount && line.amount > 0),
+    )
   );
 }
 

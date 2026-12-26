@@ -2071,7 +2071,25 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         },
       );
 
-      it.each<[string, string, string, MailShape, Tender, Tender]>([
+      it.each<[string, string, string, MailShape, Tender, Tender, string?]>([
+        [
+          "applied",
+          "an unknown card, and the bank says a phone paid,",
+          "9999",
+          UNLINKED,
+          "card",
+          "card",
+          "APLPAY SYNTHETIC STORE",
+        ],
+        [
+          "account_conflict",
+          "another account's card, and the bank says a phone paid,",
+          "7777",
+          UNLINKED,
+          "card",
+          "card",
+          "APLPAY SYNTHETIC STORE",
+        ],
         [
           "account_conflict",
           "an unknown card",
@@ -2107,7 +2125,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         ],
       ])(
         "answers %s for a numbered purchase's mail that names %s",
-        async (answer, _what, cardLastFour, shape, own, other) => {
+        async (answer, _what, cardLastFour, shape, own, other, merchant) => {
           const home = await household();
           const { card, party } = home;
           await insert(ctx.db, "financialAccount", {
@@ -2117,6 +2135,8 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             cardNumbers: [{ ...card.cardNumbers[0]!, last4: "7777" }],
           });
           const target = await bankPurchase(home, { orderId: ORDER });
+          if (merchant)
+            await q().update(financialTransaction).set({ merchant });
           const text = pageText().replace("4242", cardLastFour);
           const mail = await receive(home, target, { ...shape, text });
           const paidBy = (tender: Tender) => ({

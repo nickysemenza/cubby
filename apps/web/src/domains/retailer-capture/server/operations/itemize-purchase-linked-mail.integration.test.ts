@@ -682,27 +682,56 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
     expect(await lines(target.id)).toMatchObject([{ name: "Harbor X" }]);
   });
 
-  it.each<[string, Partial<Claim["lines"][number]>]>([
-    ["price", { amount: 20 }],
-    ["count", { quantity: 2 }],
-    ["measure", { quantity: 1, unit: "lb" }],
-  ])("refuses the one item of both for another %s", async (_what, other) => {
-    const one = { ...claim.lines[0]!, quantity: 1, amount: 18 };
+  it.each<[string, string, Partial<Claim["lines"][number]>]>([
+    ["refused", "price", { amount: 20 }],
+    ["applied", "count", { quantity: 2 }],
+    ["applied", "measure", { quantity: 1, unit: "lb" }],
+  ])(
+    "answers %s for another %s of the one item of both, and never books it",
+    async (status, _what, other) => {
+      const one = { ...claim.lines[0]!, quantity: 1, amount: 18 };
+      const order: Partial<Claim> = {
+        lines: [one],
+        charges: [{ kind: "shipping", label: "Shipping", amount: 2 }],
+      };
+      const { result, target } = await send(
+        {
+          text: `Order # ${ORDER}\nPine mug $18.00\nShipping $2.00\nTotal $20.00`,
+        },
+        order,
+        {
+          ...readAs(order),
+          ...readAs({ ...order, lines: [{ ...one, ...other }] }),
+        },
+      );
+      expect(result.status).toBe(status);
+      const booked = await lines(target.id);
+      expect(booked.map(({ quantity }) => quantity)).toEqual(
+        status === "applied" ? [null, null] : [null],
+      );
+    },
+  );
+
+  it("books a gift card that was bought", async () => {
     const order: Partial<Claim> = {
-      lines: [one],
-      charges: [{ kind: "shipping", label: "Shipping", amount: 2 }],
+      lines: [
+        {
+          ...claim.lines[0]!,
+          title: "Synthetic e-gift card",
+          quantity: 1,
+          amount: 20,
+        },
+      ],
     };
-    const { result } = await send(
-      {
-        text: `Order # ${ORDER}\nPine mug $18.00\nShipping $2.00\nTotal $20.00`,
-      },
+    const { result, target } = await send(
+      { text: `Order # ${ORDER}\nSynthetic e-gift card $20.00\nTotal $20.00` },
       order,
-      {
-        ...readAs(order),
-        ...readAs({ ...order, lines: [{ ...one, ...other }] }),
-      },
+      readAs(order),
     );
-    expect(outcome(result)).toEqual(["readings_disagree", "lines"]);
+    applied(result);
+    expect(await lines(target.id)).toMatchObject([
+      { name: "Synthetic e-gift card", cost: 2000n },
+    ]);
   });
 
   const loose = { quantity: null, unitPrice: 20, amount: null };

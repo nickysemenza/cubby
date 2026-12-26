@@ -1079,16 +1079,19 @@ of other orders.
 25 December 2026 · Baseline `c222c46038`. Live Runs refused receipts whose total was the
 one final charge.
 
-| A receipt mail                                                       | Before  | Now     |
-| -------------------------------------------------------------------- | ------- | ------- |
-| Linked, prints a card number that no account has                     | refused | booked  |
-| Linked, prints another account's card, no number on the Purchase     | refused | refused |
-| Not linked, both readings say a wallet paid, number no account has   | refused | booked  |
-| Not linked, a card number no account has, and no wallet in a reading | refused | refused |
-| Prints its amounts with one decimal, "40.0"                          | refused | booked  |
-| Not linked, a second copy of the same mail beside it                 | refused | booked  |
-| Not linked, beside a mail that prints its order number               | refused | booked  |
-| Not linked, beside a refund notice that prints its order number      | refused | refused |
+| A receipt mail                                                        | Before  | Now                   |
+| --------------------------------------------------------------------- | ------- | --------------------- |
+| Linked, prints a card number that no account has                      | refused | booked                |
+| Linked, prints another account's card, no number on the Purchase      | refused | refused               |
+| Not linked, both readings say a wallet paid, number no account has    | refused | booked                |
+| Not linked, the bank's text says a wallet paid, number no account has | refused | booked                |
+| Not linked, a card number no account has, and no sign of a wallet     | refused | refused               |
+| One item, and the readings give it another count or unit              | refused | booked without either |
+| A gift card that was bought, paid by card                             | refused | booked                |
+| Prints its amounts with one decimal, "40.0"                           | refused | booked                |
+| Not linked, a second copy of the same mail beside it                  | refused | booked                |
+| Not linked, beside a mail that prints its order number                | refused | booked                |
+| Not linked, beside a refund notice that prints its order number       | refused | refused               |
 
 Pi gave a payment's ID as the order number, the second reader gave none, and the Run ended
 there. The refusal now says that only Pi's reading has one, and Pi may send the same order
