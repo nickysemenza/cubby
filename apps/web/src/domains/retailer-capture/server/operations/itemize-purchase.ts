@@ -968,10 +968,20 @@ function asPrinted(
   claim: ItemizePurchaseRequest["order"],
   reading: BrowserExtractedOrder,
   facts: PageFacts,
+  isNumberKnown: boolean,
 ) {
   const order = withoutIncluded(claimAsExtraction(claim), facts.lines);
+  // The page prints the recorded number, maybe as a transaction's.
+  const isUnnamed = isNumberKnown && !reading.orderId;
   const read = withoutIncluded(
-    withWholePayment(reading),
+    withWholePayment(
+      isUnnamed
+        ? {
+            ...withoutWarning(reading, (warning) => NO_NUMBER.test(warning)),
+            orderId: order.orderId,
+          }
+        : reading,
+    ),
     facts.lines,
     order.subtotal,
   );
@@ -1069,7 +1079,7 @@ async function writeItemization(
         mailedOn,
         isNumberKnown: target.orderId !== null,
       })
-    : asPrinted(request.order, reading.order, facts);
+    : asPrinted(request.order, reading.order, facts, target.orderId !== null);
   await checkOtherNumber(tx, target, vendor.vendorIds, [
     order.orderId,
     read.orderId,

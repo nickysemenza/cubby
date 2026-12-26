@@ -65,6 +65,7 @@ import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { appSettings } from "~/server/db/retained-tables";
 import {
+  financialAccount,
   auditLog,
   decisionCurrentState,
   expense,
@@ -226,6 +227,91 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect((await claim()).command).toBeNull();
       expect((await expire(late.commandId)).errorCode).toBe("timeout");
       expect((await request()).answer.status).toBe("queued");
+    });
+  });
+
+  describe("on a page that calls the order's number a transaction's", () => {
+    const PHONE = "7788";
+    /** Bought in a store by phone the day before the bank has it. */
+    async function buy(
+      { orderId, printed = ORDER }: { orderId?: string; printed?: string },
+      reading: Reading,
+    ) {
+      const home = await household();
+      await q()
+        .update(financialAccount)
+        .set({
+          cardNumbers: ["4242", PHONE].map((last4) => ({
+            last4,
+            kind: last4 === PHONE ? "wallet_token" : "primary",
+            validFrom: null,
+            validTo: null,
+            note: null,
+          })),
+        })
+        .where(eq(financialAccount.id, home.card.id));
+      const target = await bankPurchase(home, {
+        ...(orderId && { orderId }),
+        date: "2026-02-04",
+      });
+      const paid = {
+        ...claim.payments[0]!,
+        label: `Visa **** ${PHONE}`,
+        cardLastFour: PHONE,
+      };
+      const { itemize } = await repairRun(home, target, {
+        page: {
+          kind: "page",
+          title: "Purchase details",
+          headings: ["Purchase details"],
+          text: pageText()
+            .replace(`Order # ${ORDER}`, `Transaction number\n${printed}`)
+            .replace("Order placed", "Purchase date")
+            .replace("Visa ending in 4242", `Visa **** ${PHONE}`),
+        },
+        reading: { payments: [paid], ...reading },
+      });
+      return (order: Partial<Claim> = {}) =>
+        itemize({
+          order: { ...claim, payments: [paid], ...order },
+        }).then((result) =>
+          result.status === "refused"
+            ? [result.reason, result.field]
+            : [result.status],
+        );
+    }
+    const unnumbered: Reading = {
+      orderId: null,
+      warnings: ["Order number is missing."],
+      confidence: "low",
+    };
+
+    it.each<[string, Reading]>([
+      ["gives it", {}],
+      ["finds no order number", unnumbered],
+    ])("books it by its recorded number when a reader %s", async (_, read) => {
+      const send = await buy({ orderId: ORDER }, read);
+      expect(await send()).toEqual(["applied"]);
+    });
+
+    it.each<[string, Parameters<typeof buy>[0], Reading, string]>([
+      ["the page prints another", { printed: "TEST-2002" }, {}, "not_printed"],
+      ["a reader gives another", {}, { orderId: "2002" }, "readings_disagree"],
+      [
+        "a reader has another doubt",
+        {},
+        { ...unnumbered, warnings: ["The total may not be final."] },
+        "order_unclear",
+      ],
+    ])("refuses it when %s", async (_, page, read, reason) => {
+      const send = await buy({ orderId: ORDER, ...page }, read);
+      expect((await send())[0]).toBe(reason);
+    });
+
+    it("needs both readings to give a number nobody recorded", async () => {
+      const send = await buy({}, unnumbered);
+      expect(await send()).toEqual(["readings_disagree", "orderId"]);
+      expect(await send({ orderId: null })).toEqual(["not_printed", "orderId"]);
     });
   });
 

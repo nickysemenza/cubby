@@ -18,6 +18,7 @@ import {
   parseEntityId,
   parseShortcodeFor,
   type LedgerPartyId,
+  type PurchaseId,
   type RunId,
 } from "@cubby/schemas/identifiers";
 import { importRunAgentIdentity } from "@cubby/schemas/import-run-agent";
@@ -33,6 +34,7 @@ import {
 import { browserOrderKey } from "@cubby/schemas/values/browser-order";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
+import { purchaseOrderUrl } from "@cubby/schemas/vendor";
 import {
   and,
   asc,
@@ -319,6 +321,7 @@ export const accountSiteColumns = {
   website: vendor.website,
   browserDomains: vendor.browserDomains,
   history: sql<string | null>`${vendor.agentHints}->>'ordersListUrl'`,
+  orderUrlTemplate: vendor.orderUrlTemplate,
 };
 
 export function historyBookmark(
@@ -345,6 +348,29 @@ export function startPages(
     isOriginAllowedForRun(page.hostname, vendorDomainsOf(site))
     ? [page.href, home.href]
     : [home.href];
+}
+
+/**
+ * Where a repair looks first: the page saved for its order, else the address
+ * the store's template gives its number, if that is on the store's own domains.
+ * A Run nobody asked for guesses none.
+ */
+export function orderStartPage(
+  saved: ReadonlyMap<PurchaseId, string>,
+  site:
+    | (Parameters<typeof vendorDomainsOf>[0] & {
+        orderUrlTemplate: string | null;
+      })
+    | undefined,
+  target: { id: PurchaseId; orderId: string | null },
+  options?: { scheduled?: object },
+) {
+  const page = parseVerifiedBrowserUrl(saved.get(target.id));
+  if (page || !site || options?.scheduled) return page;
+  const own = parseVerifiedBrowserUrl(purchaseOrderUrl({ ...site, ...target }));
+  return own && isOriginAllowedForRun(own.hostname, vendorDomainsOf(site))
+    ? own
+    : null;
 }
 
 export async function accountStartPage(

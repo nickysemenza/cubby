@@ -228,6 +228,7 @@ import {
   scopeObservationLinks,
   accountStartPage,
   accountSiteColumns,
+  orderStartPage,
   startPages,
   parseVerifiedBrowserUrl,
   commandStillAllowed,
@@ -824,12 +825,11 @@ export async function startPurchaseRepairRun(
     // A Run nobody asked for opens only the page it was given, if any.
     const known = options?.scheduled ? [] : [target.id];
     const pages = await repairOrderPages(db, member, known);
-    const saved = parseVerifiedBrowserUrl(pages.get(target.id));
+    const saved = orderStartPage(pages, vendorRow, target, options);
     const initialParsed = parseVerifiedBrowserUrl(input.url) ?? saved;
 
     const allowedOrigins = collectOrigins([
-      initialParsed?.hostname,
-      saved?.hostname,
+      ...[initialParsed, saved].map((page) => page?.hostname),
       ...startPages(vendorRow),
     ]);
 
