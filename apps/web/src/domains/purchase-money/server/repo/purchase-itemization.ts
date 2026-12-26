@@ -14,6 +14,7 @@ import {
   type RunId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
+import { contributionRole } from "@cubby/schemas/ledger-party-fields";
 import { emailStatus } from "@cubby/schemas/mailbox-research";
 import { purchaseSpendingCategoryOrigin } from "@cubby/schemas/purchase-fields";
 import {
@@ -42,7 +43,10 @@ import { offerPurchases } from "~/domains/email/server/repo/email-purchase-links
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import { restoreSettlementAllocations } from "~/domains/financial-transaction/server/repo/financial-transaction-allocations";
-import { loadExpenseAllocations } from "~/domains/household-contribution/server/repo/allocation";
+import {
+  loadExpenseAllocations,
+  type ExpenseAllocationRow,
+} from "~/domains/household-contribution/server/repo/allocation";
 import { reopenNeedsYouQuestion } from "~/domains/needs-you/server/repo/needs-you";
 import { outcomeDecision } from "~/domains/purchase-money/server/repo/mail-outcome";
 import { purchaseDigestJsonSql } from "~/domains/purchase/server/repo/purchase-digest-sql";
@@ -255,21 +259,20 @@ export async function digestOtherPurchases(
   return result.rows[0]!.digest;
 }
 
-/** Per-party cents by role, whatever lines carry them. Shares recorded on the
- * lines count by party alone: rounding them per line can move a cent. */
+/** Per-party cents by role, whatever lines carry them. */
 export async function partyCents(
   tx: Database,
   graph: ItemizationGraph,
+  counts: (row: ExpenseAllocationRow) => boolean = () => true,
 ): Promise<string> {
   const rows = await loadExpenseAllocations(tx, {
     expenseIds: graph.expenses.map((line) => parseEntityId("expense", line.id)),
     includeFuture: true,
   });
   const totals = new Map<string, bigint>();
-  for (const row of rows) {
+  for (const row of rows.filter(counts)) {
     const key = `${row.role}:${row.ledgerPartyId ?? ""}`;
-    if (row.basis === "recorded") totals.set(`${key}:recorded`, 1n);
-    else totals.set(key, (totals.get(key) ?? 0n) + row.cents);
+    totals.set(key, (totals.get(key) ?? 0n) + row.cents);
   }
   return digestValue(
     [...totals]
@@ -277,6 +280,33 @@ export async function partyCents(
       .map(([key, cents]) => `${key}=${cents}`)
       .toSorted(),
   );
+}
+
+/** `partyCents` for one charge that is split into lines. Rounding per line can
+ * move a cent between its recorded beneficiaries, so while all lines have the
+ * same ones with the same weights, these count instead of their cents. */
+export async function splitShares(
+  tx: Database,
+  graph: ItemizationGraph,
+): Promise<string> {
+  const { beneficiary } = contributionRole.enum;
+  const people = new Set(
+    graph.expenses.map(({ id }) =>
+      digestValue(
+        graph.attributions
+          .filter((row) => row.expenseId === id && row.role === beneficiary)
+          .map((row) => [row.ledgerPartyId, row.weight].join("="))
+          .toSorted(),
+      ),
+    ),
+  );
+  const cents = await partyCents(
+    tx,
+    graph,
+    ({ role, basis }) =>
+      people.size > 1 || role !== beneficiary || basis !== "recorded",
+  );
+  return digestValue([cents, ...[...people].toSorted()]);
 }
 
 /** The Purchase fields order enrichment may fill, and undo puts back. */

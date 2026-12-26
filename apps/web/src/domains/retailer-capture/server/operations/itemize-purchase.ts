@@ -39,6 +39,7 @@ import {
   partyCents,
   recordItemization,
   releaseUndoneItemization,
+  splitShares,
   type ItemizationGraph,
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import {
@@ -1017,7 +1018,7 @@ async function writeItemization(
   const closedQuestions = await watchNeedsYouQuestions(tx, [target.id]);
   let [others, parties] = await Promise.all([
     digestOtherPurchases(tx, target.id),
-    partyCents(tx, before),
+    splitShares(tx, before),
   ]);
   const capture = () =>
     recordCapture(tx, actor, member.ledgerPartyId, binding, order, {
@@ -1055,7 +1056,9 @@ async function writeItemization(
   });
   if (parts && "refused" in parts) return refuse(parts.refused, parts.detail);
   let placeholderId = editablePlaceholder(before)?.id;
+  let sharing = splitShares;
   if (parts) {
+    sharing = partyCents;
     ({ others, parties } = parts);
     ({ placeholderId } = parts.joined);
     await checkMoney(await loadItemizationGraph(tx, target.id, orderSubjects));
@@ -1091,7 +1094,7 @@ async function writeItemization(
   checkRecordedMoney(after, totalMinor);
   if (others !== (await digestOtherPurchases(tx, target.id, ...partIds)))
     refuse("different_purchase", "Booking this would change another purchase.");
-  if (before.expenses.length && parties !== (await partyCents(tx, after)))
+  if (before.expenses.length && parties !== (await sharing(tx, after)))
     refuse(
       "needs_member",
       "Booking this would change how the purchase is shared between people.",
