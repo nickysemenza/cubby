@@ -358,6 +358,7 @@ export function plotUnitDisplayFactor(unit: PlotUnit): number {
     case "ms":
     case "steps":
     case "percent":
+    case "bmi":
     case "kilowatt_hours":
     case "therms":
     case "gallons":

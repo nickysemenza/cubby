@@ -207,7 +207,12 @@ export function hasCurrentGapData(s: PlotSeriesOut): boolean {
 /** Units whose axis should hug the data rather than start at zero. */
 export function usesScaledYAxis(unit: PlotSeriesOut["unit"]): boolean {
   return (
-    unit === "pounds" || unit === "kilograms" || unit === "bpm" || unit === "ms"
+    unit === "pounds" ||
+    unit === "kilograms" ||
+    unit === "bpm" ||
+    unit === "ms" ||
+    unit === "bmi" ||
+    unit === "percent"
   );
 }
 

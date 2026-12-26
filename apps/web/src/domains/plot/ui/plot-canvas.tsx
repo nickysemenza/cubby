@@ -1714,6 +1714,7 @@ function PlotCanvasBody({
           onDrillSeries={canDrillAny ? drillSeries : undefined}
           onBucketClick={onBucketClick}
         />
+        {footer ? <div className="pt-1">{footer}</div> : null}
       </>
     );
   }

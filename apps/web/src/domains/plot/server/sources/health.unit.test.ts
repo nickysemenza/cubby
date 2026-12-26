@@ -1,16 +1,21 @@
+import type { LedgerPartyId } from "@cubby/schemas/identifiers";
 import {
   evaluatePlotFormula,
   PLOT_METRIC_BY_ID,
   type PlotFormulaRequest,
 } from "@cubby/schemas/plot";
-import { expect, it } from "vite-plus/test";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { describe, expect, it } from "vite-plus/test";
 
+import { readDailyHealthQuantity } from "~/domains/health/server/repo/archive";
+import { kgToLb } from "~/lib/body-weight";
 import { householdDateTime } from "~/lib/household-date";
+import { createDatabase } from "~/server/db/database-runtime";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 
 import { aggregateSleepByWakeDate } from "../sleep-aggregation";
 import { buildTimeSpine } from "../spine";
-import { runHealthPlotSource } from "./health";
+import { mergeLeanBodyMassDays, runHealthPlotSource } from "./health";
 
 it("retains prior-only stages and distinguishes a measured zero from a missing night", async () => {
   const queryCache = new Map<string, Promise<unknown>>();
@@ -177,4 +182,178 @@ it("emits aligned weekly dayMasks for sleep stages and duration so REM % total s
   expect(out.values).toEqual([12.5, 50]);
   expect(out.total).toBeCloseTo(25, 5);
   expect(out.formula.warnings).toEqual([]);
+});
+
+describe("mergeLeanBodyMassDays", () => {
+  it("converts direct HealthKit lean body mass from kg to lb and prefers direct over derived", () => {
+    const directKg = new Map([
+      ["2026-11-10", 61.5],
+      ["2026-12-16", 61.3],
+    ]);
+    const weightsKg = new Map([
+      ["2026-08-01", 74.0],
+      ["2026-12-16", 72.3],
+    ]);
+    const bodyFatPct = new Map([
+      ["2026-08-01", 16.0],
+      ["2026-12-16", 15.2],
+    ]);
+
+    const merged = mergeLeanBodyMassDays(directKg, weightsKg, bodyFatPct);
+
+    // Direct readings win on overlapping dates (61.3 kg, not 72.3 * 0.848 = 61.3104 kg).
+    expect(merged.get("2026-11-10")).toBeCloseTo(kgToLb(61.5), 6);
+    expect(merged.get("2026-12-16")).toBeCloseTo(kgToLb(61.3), 6);
+    // Missing direct reading derives fat-free mass from weight × (1 − body fat %).
+    expect(merged.get("2026-08-01")).toBeCloseTo(kgToLb(74.0 * 0.84), 6);
+  });
+
+  it("skips days with missing or out-of-range weight or body fat %", () => {
+    const directKg = new Map([["2026-11-01", 0]]);
+    const weightsKg = new Map([
+      ["2026-01-01", 75.0], // no body fat
+      ["2026-01-02", 0], // non-positive weight
+      ["2026-01-03", 75.0], // 0% body fat
+      ["2026-01-04", 75.0], // 100% body fat
+      ["2026-01-05", 75.0], // valid
+    ]);
+    const bodyFatPct = new Map([
+      ["2026-01-02", 18.0],
+      ["2026-01-03", 0],
+      ["2026-01-04", 100],
+      ["2026-01-05", 20.0],
+    ]);
+
+    const merged = mergeLeanBodyMassDays(directKg, weightsKg, bodyFatPct);
+
+    expect([...merged.keys()]).toEqual(["2026-01-05"]);
+    expect(merged.get("2026-01-05")).toBeCloseTo(kgToLb(60.0), 6);
+  });
+});
+
+describe("readDailyHealthQuantity body-composition rules", () => {
+  const memberId = "00000000-0000-4000-8000-000000000010" as LedgerPartyId;
+
+  function mockHealthDb(dayRows: Array<[string, Record<string, unknown>]>) {
+    const client = drizzle({
+      client: {
+        query: async (query: { text: string }) => {
+          if (query.text.includes('from "HealthStream"')) {
+            return { rows: [[42, true]], rowCount: 1 };
+          }
+          if (query.text.includes('from "HealthDay"')) {
+            return { rows: dayRows, rowCount: dayRows.length };
+          }
+          return { rows: [], rowCount: 0 };
+        },
+      } as never,
+    });
+    return createDatabase(() => ({
+      client,
+      withConnection: (fn) => fn(client),
+    }));
+  }
+
+  it("prefers InBody over competing sources on the same day for body fat %", async () => {
+    const db = mockHealthDb([
+      [
+        "2026-03-10",
+        {
+          bySourceUnit: [
+            // Another app appears first with a higher sum, but InBody must win.
+            { source: "com.sbs.diet", unit: "%", sum: 0.19, count: 1 },
+            {
+              source: "com.inbody.inbody2014",
+              unit: "%",
+              sum: 0.155,
+              count: 1,
+            },
+          ],
+        },
+      ],
+      [
+        "2026-03-11",
+        {
+          bySourceUnit: [
+            { source: "com.sbs.diet", unit: "%", sum: 0.18, count: 1 },
+          ],
+        },
+      ],
+    ]);
+
+    const { byDay, unit } = await readDailyHealthQuantity(
+      db,
+      memberId,
+      "HKQuantityTypeIdentifierBodyFatPercentage",
+      "2026-03-01",
+      "2026-03-31",
+    );
+
+    expect(unit).toBe("%");
+    expect(byDay.get("2026-03-10")).toBeCloseTo(15.5, 4);
+    expect(byDay.get("2026-03-11")).toBeCloseTo(18.0, 4);
+  });
+
+  it("normalizes LeanBodyMass from lb to kg and preserves BMI count readings", async () => {
+    const leanDb = mockHealthDb([
+      [
+        "2026-12-10",
+        {
+          bySourceUnit: [
+            {
+              source: "com.inbody.inbody2014",
+              unit: "kg",
+              sum: 61.3,
+              count: 1,
+            },
+          ],
+        },
+      ],
+      [
+        "2026-12-11",
+        {
+          bySourceUnit: [
+            { source: "com.other.scale", unit: "lb", sum: 132.277, count: 1 },
+          ],
+        },
+      ],
+    ]);
+
+    const lean = await readDailyHealthQuantity(
+      leanDb,
+      memberId,
+      "HKQuantityTypeIdentifierLeanBodyMass",
+      "2026-12-01",
+      "2026-12-31",
+    );
+    expect(lean.unit).toBe("kg");
+    expect(lean.byDay.get("2026-12-10")).toBeCloseTo(61.3, 4);
+    expect(lean.byDay.get("2026-12-11")).toBeCloseTo(60.0, 2);
+
+    const bmiDb = mockHealthDb([
+      [
+        "2026-12-10",
+        {
+          bySourceUnit: [
+            {
+              source: "com.inbody.inbody2014",
+              unit: "count",
+              sum: 23.1,
+              count: 1,
+            },
+          ],
+        },
+      ],
+    ]);
+
+    const bmi = await readDailyHealthQuantity(
+      bmiDb,
+      memberId,
+      "HKQuantityTypeIdentifierBodyMassIndex",
+      "2026-12-01",
+      "2026-12-31",
+    );
+    expect(bmi.unit).toBe("count");
+    expect(bmi.byDay.get("2026-12-10")).toBeCloseTo(23.1, 4);
+  });
 });

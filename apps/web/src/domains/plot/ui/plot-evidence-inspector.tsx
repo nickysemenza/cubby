@@ -890,7 +890,9 @@ const HEALTH_READINGS_FAILURE =
   "Could not load synced health readings. Verify health access for this member.";
 
 const noHealthReadings = (plan: PlanOf<"health_readings">) =>
-  `No synced ${plan.typeLabel.toLowerCase()} readings match this period.`;
+  plan.metric === "health.lean_body_mass"
+    ? "No direct lean body mass reading in this period — plotted values are derived from weight × (1 − body fat %)."
+    : `No synced ${plan.typeLabel.toLowerCase()} readings match this period.`;
 
 function formatSleepIntervalDuration(startIso: string, endIso: string): string {
   const startMs = Date.parse(startIso);

@@ -184,6 +184,8 @@ export const plotMetricIdSchema = z.enum([
   "health.hrv",
   "health.exercise_minutes",
   "health.body_fat",
+  "health.bmi",
+  "health.lean_body_mass",
   // Utilities (backed by daily meter readings)
   "utility.electricity",
   "utility.electricity_peak",
@@ -1049,11 +1051,32 @@ const RAW_PLOT_METRICS: readonly PlotMetricDescriptor[] = [
       id: "health.body_fat",
       label: "Body fat %",
       shortLabel: "Body fat",
-      description: "Body fat percentage from HealthKit (0–100%).",
+      description:
+        "Body fat percentage from HealthKit (0–100%, InBody preferred).",
       unit: "percent",
       defaultChart: "line",
       countNoun: ["reading", "readings"],
-      supportsCompare: false,
+    },
+    {
+      id: "health.bmi",
+      label: "Body mass index",
+      shortLabel: "BMI",
+      description: "Body mass index (kg/m²) from HealthKit (InBody preferred).",
+      unit: "bmi",
+      defaultChart: "line",
+      countNoun: ["reading", "readings"],
+    },
+    {
+      id: "health.lean_body_mass",
+      label: "Lean body mass",
+      shortLabel: "Lean mass",
+      description:
+        "Lean (fat-free) body mass from HealthKit (lb, InBody preferred), filled from weight × (1 − body fat %) on days without a direct sample.",
+      eligibility:
+        "Uses direct HealthKit lean body mass readings first (InBody preferred). On days with weight and body fat % but no direct lean body mass sample, derives fat-free mass as weight × (1 − body fat %).",
+      unit: "pounds",
+      defaultChart: "line",
+      countNoun: ["reading", "readings"],
     },
   ]),
   // Shipments provider (timing percentiles; shipment.count comes from ENTITY_PLOT_METRICS)
@@ -1270,6 +1293,23 @@ export const PLOT_PRESETS: readonly PlotPreset[] = [
     granularity: "day",
     layout: "lanes",
     series: [["health.resting_hr"], ["health.sleeping_hr"], ["health.hrv"]],
+  }),
+  preset({
+    id: "health-body-composition",
+    title: "Body composition (BMI, lean mass & body fat)",
+    subtitle:
+      "Weight, lean body mass, body fat %, and BMI from InBody / HealthKit",
+    domain: "health",
+    featured: true,
+    defaultDays: 365,
+    granularity: "week",
+    layout: "lanes",
+    series: [
+      ["coaching.scale_weight"],
+      ["health.lean_body_mass"],
+      ["health.body_fat"],
+      ["health.bmi"],
+    ],
   }),
   preset({
     id: "utility-usage",

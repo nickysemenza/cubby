@@ -102,6 +102,8 @@ const CONTINUOUS_GAP_BRIDGE_METRICS: ReadonlySet<PlotMetricId> = new Set([
   "health.sleeping_hr",
   "health.hrv",
   "health.body_fat",
+  "health.bmi",
+  "health.lean_body_mass",
 ]);
 
 function isContinuousGapBridgeMetric(metric: PlotMetricId): boolean {

@@ -29,6 +29,7 @@ export const plotUnitSchema = z.enum([
   "ms",
   "steps",
   "percent",
+  "bmi",
   "usd",
   "kilowatt_hours",
   "therms",

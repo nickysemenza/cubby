@@ -646,7 +646,10 @@ nonisolated enum HealthPresentation {
     static func measurementIcon(_ type: String) -> CubbyIcon {
         switch type {
         case "HKQuantityTypeIdentifierBodyMass": .weight
-        case "HKQuantityTypeIdentifierBodyFatPercentage": .bodyComposition
+        case "HKQuantityTypeIdentifierBodyFatPercentage",
+            "HKQuantityTypeIdentifierBodyMassIndex",
+            "HKQuantityTypeIdentifierLeanBodyMass":
+            .bodyComposition
         case "HKCategoryTypeIdentifierSleepAnalysis": .sleep
         case "HKQuantityTypeIdentifierStepCount": .steps
         case "HKQuantityTypeIdentifierActiveEnergyBurned": .activeEnergy
