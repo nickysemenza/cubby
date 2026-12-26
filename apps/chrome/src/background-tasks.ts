@@ -761,6 +761,7 @@ export type DirectCaptureResult =
       ok: true;
       opened?: true;
       shortcode?: string | null;
+      runShortcode?: string;
       stage?: string;
       summary?: string;
       reviewReasons?: string[];
@@ -1273,6 +1274,9 @@ export async function captureUrlInBackground(options: {
         return {
           ok: true,
           shortcode: clip.response.entity?.shortcode ?? null,
+          ...(clip.response.runShortcode && {
+            runShortcode: clip.response.runShortcode,
+          }),
           stage: clip.response.stage,
           summary: clip.response.preview.summary,
           ...(clip.response.reviewReasons.length

@@ -594,7 +594,7 @@ async function sendClip(
             ? { targetKind: "purchase" as const, targetShortcode }
             : {}),
           clipScope,
-          ...(payload.receiptFingerprint
+          ...(payload.trigger === "passive" && payload.receiptFingerprint
             ? { passiveFingerprint: payload.receiptFingerprint }
             : {}),
           startedAt: Date.now(),

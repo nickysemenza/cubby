@@ -796,6 +796,7 @@ test("a pending Pi order clip tracks Run status on its page without claiming sav
       runShortcode,
       runUrl: `/runs/${runShortcode}`,
     });
+    expect(activeRuns[0]).not.toHaveProperty("passiveFingerprint");
     expect(JSON.stringify(activeRuns[0])).not.toContain(manualOrderUrl);
     expect(JSON.stringify(activeRuns[0]?.["clipScope"])).not.toContain(
       "SYN-9012",
