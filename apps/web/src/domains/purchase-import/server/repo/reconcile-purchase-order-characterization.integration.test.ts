@@ -202,6 +202,70 @@ describe("purchase order reconciliation characterization", () => {
     expect(await ledger()).toEqual(held);
   });
 
+  describe("a second reading of the same order", () => {
+    const item = { title: "Synthetic lamp", amount: 15, quantity: 2 };
+    const lamp = { ...item, lineKind: "principal" as const };
+    const tip = { title: "Tip", amount: 5, lineKind: "tip" as const };
+    const bag = { title: "Bag fee", amount: 2, lineKind: "fee" as const };
+    const tax = { title: "Tax", amount: 3, lineKind: "tax" as const };
+    const free = {
+      title: "Delivery",
+      amount: 0,
+      lineKind: "shipping" as const,
+    };
+    const lines = [lamp, tax, free, tip, bag];
+    const order = { ...candidate, printedGrandTotal: 25, payments: [] };
+    const counted = [tip, bag, tax].map((line) => ({ ...line, quantity: 1 }));
+
+    const secondReading = async (second: ExtractedOrderCandidate["lines"]) => {
+      const { submit, ledger } = await world();
+      const receipt = (externalKey: string) => ({
+        kind: "receipt_photo" as const,
+        externalKey,
+      });
+      await submit(
+        "first",
+        "a".repeat(64),
+        { ...order, lines },
+        receipt("synthetic:first"),
+      );
+      const before = await ledger();
+      const { committed } = await submit(
+        "second",
+        "b".repeat(64),
+        { ...order, lines: second },
+        receipt("synthetic:second"),
+      );
+      const after = await ledger();
+      expect(after.purchases).toEqual(before.purchases);
+      expect(after.expenses).toEqual(before.expenses);
+      return committed.items[0]?.outcome;
+    };
+
+    it("agrees over line order, a zero line and the count of a tip, fee or tax", async () => {
+      expect(await secondReading([lamp, ...counted])).toBe("updated");
+    });
+
+    it.each([
+      [
+        "another item at the same price",
+        [{ ...lamp, title: "Synthetic vase" }, ...counted],
+      ],
+      ["another item quantity", [{ ...lamp, quantity: 3 }, ...counted]],
+      [
+        "a tip turned into a fee",
+        [
+          lamp,
+          ...counted.map((line) =>
+            line.title === "Tip" ? { ...line, lineKind: "fee" as const } : line,
+          ),
+        ],
+      ],
+    ])("still conflicts over %s", async (_difference, second) => {
+      expect(await secondReading(second)).toBe("conflict");
+    });
+  });
+
   // A same-bytes resubmission takes the reviewed-source path, whose attach
   // tail widens to fee and refund charges and lets a printed card number
   // stand in for merchant text; the bank-proof path does neither.

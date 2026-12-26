@@ -133,6 +133,7 @@ import {
 } from "~/domains/purchase-money/server/policy/accepted-source";
 import { hasCompleteCancellationOffsets } from "~/domains/purchase-money/server/policy/cancellation-offsets";
 import {
+  agreedOrderFacts,
   originalItemFacts,
   sameLineTitle,
 } from "~/domains/purchase-money/server/policy/import-lines";
@@ -15395,13 +15396,13 @@ async function tryHandleReplayOrCosmeticOrderSource(
   }
 
   if (!hasPendingNewProductChoice && priorOtherObs.length > 0) {
-    const incomingItemsJson = JSON.stringify(originalItemFacts(candidate));
+    const incomingFacts = agreedOrderFacts(candidate);
     const incomingPaySig = normalizedPaymentsSignature(candidate.payments);
     const cosmeticMatch = priorOtherObs.some((p) => {
       const pc = p.extraction.candidate;
       if (!pc || p.sourceKind !== observation.sourceKind) return false;
       return (
-        JSON.stringify(originalItemFacts(pc)) === incomingItemsJson &&
+        agreedOrderFacts(pc) === incomingFacts &&
         normalizedPaymentsSignature(pc.payments) === incomingPaySig
       );
     });

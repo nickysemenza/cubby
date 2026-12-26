@@ -97,6 +97,17 @@ export const originalItemFacts = (candidate: ExtractedOrderCandidate) => ({
   })),
 });
 
+/** Equal when two readings state the same order. Only items must agree on
+ * quantity; line order and a zero tip, fee or tax line do not matter. */
+export const agreedOrderFacts = (candidate: ExtractedOrderCandidate) => {
+  const { lines, ...order } = originalItemFacts(candidate);
+  const stated = lines.flatMap((line) => {
+    if (line.lineKind === "principal") return [JSON.stringify(line)];
+    return line.amount === 0 ? [] : [JSON.stringify({ ...line, quantity: 0 })];
+  });
+  return JSON.stringify([order, stated.sort()]);
+};
+
 export const importedLineMatchesExpense = (
   row: Pick<
     ExistingExpenseSnapshot,
