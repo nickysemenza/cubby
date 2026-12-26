@@ -78,6 +78,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  type SQL,
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
@@ -1118,6 +1119,19 @@ function flattenBulkEntryCandidates(
   return out;
 }
 
+/** Whether each Product has a photo that can be shown. */
+async function displayableImages(db: Database, shortcodes: string[]) {
+  if (!shortcodes.length) return new Map<string, boolean>();
+  const rows = await repositoryQueries(db)
+    .select({
+      shortcode: product.shortcode,
+      hasImage: productHasDisplayableImageSql(sql.raw('"Product"."id"')),
+    })
+    .from(product)
+    .where(and(inArray(product.shortcode, shortcodes), notDeleted(product)));
+  return new Map(rows.map((row) => [row.shortcode, Boolean(row.hasImage)]));
+}
+
 async function loadRelevantCatalogCandidates(
   db: Database,
   queries: Awaited<ReturnType<typeof repairPurchaseEvidence>>["unlinkedItems"],
@@ -1174,18 +1188,7 @@ async function loadRelevantCatalogCandidates(
     if (ordered.length >= 25) break;
   }
   if (ordered.length === 0) return [];
-  const imgRows = await repositoryQueries(db)
-    .select({
-      shortcode: product.shortcode,
-      hasImage: productHasDisplayableImageSql(sql.raw('"Product"."id"')),
-    })
-    .from(product)
-    .where(
-      and(inArray(product.shortcode, [...candidateCodes]), notDeleted(product)),
-    );
-  const hasImageMap = new Map(
-    imgRows.map((r) => [r.shortcode, Boolean(r.hasImage)]),
-  );
+  const hasImageMap = await displayableImages(db, [...candidateCodes]);
   return ordered.map((c) => ({
     shortcode: c.shortcode,
     name: c.name,
@@ -1238,18 +1241,13 @@ export async function searchRepairProductCandidates(
   }
   let vendorId: VendorId | null = null;
   let vendorSlug: string | null = null;
-  if (loaded.input.targetKind === "vendor_account") {
-    vendorId = parseEntityId("vendor", loaded.input.vendorId);
-    vendorSlug = vendorSourceSlug(loaded.input.vendorName);
-  } else if (loaded.input.targetKind === "product" && loaded.input.vendorId) {
-    vendorId = parseEntityId("vendor", loaded.input.vendorId);
-    const [v] = await repositoryQueries(db)
-      .select({ name: vendor.name })
-      .from(vendor)
-      .where(eq(vendor.id, vendorId))
-      .limit(1);
-    vendorSlug = vendorSourceSlug(v?.name);
-  } else if (loaded.input.targetKind !== "product") {
+  if (
+    loaded.input.targetKind === "vendor_account" ||
+    loaded.input.targetKind === "product"
+  ) {
+    if (loaded.input.vendorId)
+      vendorId = parseEntityId("vendor", loaded.input.vendorId);
+  } else {
     const [pRow] = await repositoryQueries(db)
       .select({ vendorId: purchase.vendorId })
       .from(purchase)
@@ -1257,15 +1255,17 @@ export async function searchRepairProductCandidates(
         eq(purchase.id, parseEntityId("purchase", loaded.input.purchaseId)),
       )
       .limit(1);
-    if (pRow?.vendorId) {
-      vendorId = pRow.vendorId;
-      const [v] = await repositoryQueries(db)
-        .select({ name: vendor.name })
-        .from(vendor)
-        .where(eq(vendor.id, pRow.vendorId))
-        .limit(1);
-      vendorSlug = vendorSourceSlug(v?.name);
-    }
+    vendorId = pRow?.vendorId ?? null;
+  }
+  if (loaded.input.targetKind === "vendor_account")
+    vendorSlug = vendorSourceSlug(loaded.input.vendorName);
+  else if (vendorId) {
+    const [v] = await repositoryQueries(db)
+      .select({ name: vendor.name })
+      .from(vendor)
+      .where(eq(vendor.id, vendorId))
+      .limit(1);
+    vendorSlug = vendorSourceSlug(v?.name);
   }
 
   const keys = input.items.some((item) => item.sku)
@@ -1292,22 +1292,7 @@ export async function searchRepairProductCandidates(
       flatByIndex.set(idx, flat);
     }
   }
-  const allShortcodes = [...allShortcodeSet];
-  const imgRows =
-    allShortcodes.length > 0
-      ? await repositoryQueries(db)
-          .select({
-            shortcode: product.shortcode,
-            hasImage: productHasDisplayableImageSql(sql.raw('"Product"."id"')),
-          })
-          .from(product)
-          .where(
-            and(inArray(product.shortcode, allShortcodes), notDeleted(product)),
-          )
-      : [];
-  const hasImageMap = new Map(
-    imgRows.map((r) => [r.shortcode, Boolean(r.hasImage)]),
-  );
+  const hasImageMap = await displayableImages(db, [...allShortcodeSet]);
 
   return {
     entries: input.items.map((item, idx) => {
@@ -2528,6 +2513,21 @@ export async function saveBrowserRepairProposal(
   });
 }
 
+/** The repair Run, when this member started it. */
+async function ownRepairRun(
+  db: Database,
+  actor: { userId: UserId },
+  party: CurrentParty,
+  runShortcode: string,
+) {
+  const scope = await findRunScopeByShortcode(db, runShortcode);
+  return scope?.public.purpose === "purchase_repair" &&
+    scope.actorUserId === actor.userId &&
+    scope.ledgerPartyId === party.id
+    ? scope
+    : null;
+}
+
 export async function respondBrowserIntervention(
   db: Database,
   actor: { userId: UserId },
@@ -2545,13 +2545,8 @@ export async function respondBrowserIntervention(
   if (!Number.isSafeInteger(numericTaskId) || numericTaskId <= 0) {
     throw createAppError("OPERATION_KIND_UNSUPPORTED", "Invalid taskId.");
   }
-  const scope = await findRunScopeByShortcode(db, runShortcodeValue);
-  if (
-    !scope ||
-    scope.public.purpose !== "purchase_repair" ||
-    scope.actorUserId !== actor.userId ||
-    scope.ledgerPartyId !== party.id
-  ) {
+  const scope = await ownRepairRun(db, actor, party, runShortcodeValue);
+  if (!scope) {
     throw createAppError(
       "FOREIGN_ORIGIN",
       "Only the initiating member can continue this browser investigation.",
@@ -2734,13 +2729,8 @@ export async function loadAuthorizedStagedImageBytes(
   body: ReadableStream<Uint8Array> | null;
   contentType: string;
 } | null> {
-  const scope = await findRunScopeByShortcode(db, runShortcodeValue);
-  if (
-    !scope ||
-    scope.public.purpose !== "purchase_repair" ||
-    scope.actorUserId !== actor.userId ||
-    scope.ledgerPartyId !== party.id
-  ) {
+  const scope = await ownRepairRun(db, actor, party, runShortcodeValue);
+  if (!scope) {
     return null;
   }
   const commands = await repositoryQueries(db)
@@ -2867,37 +2857,34 @@ async function validateMissingOrderFindings(
 
   const existingOrderKeys = await (async () => {
     const q = repositoryQueries(db);
-    const keys = new Set<string>();
-    if (runInput.targetKind === "vendor_account") {
-      const vendorAccountId = parseEntityId(
-        "vendorAccount",
-        runInput.vendorAccountId,
-      );
-      const vendorId = parseEntityId("vendor", runInput.vendorId);
+    const keysOf = async (...scope: SQL[]) => {
       const rows = await q
         .select({ orderId: purchase.orderId })
         .from(purchase)
         .where(
           and(
-            eq(purchase.vendorAccountId, vendorAccountId),
-            eq(purchase.vendorId, vendorId),
+            ...scope,
             memberOwnsPurchase(loaded.member),
             notDeleted(purchase),
-            isNotNull(purchase.orderId),
           ),
         );
-      for (const row of rows) {
-        const key = orderMemoryKey(row.orderId ?? "");
-        if (key) keys.add(key);
-      }
-      return keys;
-    }
+      return rows.flatMap((row) => orderMemoryKey(row.orderId ?? "") || []);
+    };
+    if (runInput.targetKind === "vendor_account")
+      return new Set(
+        await keysOf(
+          eq(
+            purchase.vendorAccountId,
+            parseEntityId("vendorAccount", runInput.vendorAccountId),
+          ),
+          eq(purchase.vendorId, parseEntityId("vendor", runInput.vendorId)),
+        ),
+      );
     const purchaseId = parseEntityId("purchase", runInput.purchaseId);
     const [target] = await q
       .select({
         vendorId: purchase.vendorId,
         vendorAccountId: purchase.vendorAccountId,
-        orderId: purchase.orderId,
       })
       .from(purchase)
       .where(
@@ -2908,45 +2895,17 @@ async function validateMissingOrderFindings(
         ),
       )
       .limit(1);
-    if (target?.orderId) {
-      const key = orderMemoryKey(target.orderId);
-      if (key) keys.add(key);
-    }
-    if (target?.vendorAccountId && target.vendorId) {
-      const rows = await q
-        .select({ orderId: purchase.orderId })
-        .from(purchase)
-        .where(
-          and(
-            eq(purchase.vendorAccountId, target.vendorAccountId),
-            eq(purchase.vendorId, target.vendorId),
-            memberOwnsPurchase(loaded.member),
-            notDeleted(purchase),
-            isNotNull(purchase.orderId),
-          ),
-        );
-      for (const row of rows) {
-        const key = orderMemoryKey(row.orderId ?? "");
-        if (key) keys.add(key);
-      }
-    } else if (target?.vendorId) {
-      const rows = await q
-        .select({ orderId: purchase.orderId })
-        .from(purchase)
-        .where(
-          and(
-            eq(purchase.vendorId, target.vendorId),
-            memberOwnsPurchase(loaded.member),
-            notDeleted(purchase),
-            isNotNull(purchase.orderId),
-          ),
-        );
-      for (const row of rows) {
-        const key = orderMemoryKey(row.orderId ?? "");
-        if (key) keys.add(key);
-      }
-    }
-    return keys;
+    // The target's own order is one of its vendor's, unless it has no vendor.
+    if (!target?.vendorId)
+      return new Set(await keysOf(eq(purchase.id, purchaseId)));
+    return new Set(
+      await keysOf(
+        eq(purchase.vendorId, target.vendorId),
+        ...(target.vendorAccountId
+          ? [eq(purchase.vendorAccountId, target.vendorAccountId)]
+          : []),
+      ),
+    );
   })();
 
   for (const finding of missingFindings) {
@@ -3663,13 +3622,8 @@ export async function undoBrowserRepairProposal(
   rawInput: BrowserUndoDecisionInput,
 ): Promise<BrowserRunUndoOut> {
   const input = browserUndoDecisionInput.parse(rawInput);
-  const scope = await findRunScopeByShortcode(db, runShortcodeValue);
-  if (
-    !scope ||
-    scope.public.purpose !== "purchase_repair" ||
-    scope.actorUserId !== actor.userId ||
-    scope.ledgerPartyId !== party.id
-  ) {
+  const scope = await ownRepairRun(db, actor, party, runShortcodeValue);
+  if (!scope) {
     throw createAppError(
       "FOREIGN_ORIGIN",
       "Only the initiating member can undo repairs from this Run.",
@@ -4004,44 +3958,22 @@ export async function startBrowserInvestigateFromGrant(
   grant: ActiveGrant,
   rawInput: BrowserInvestigateInput,
 ): Promise<BrowserInvestigateOut> {
-  const [partyRow] = await repositoryQueries(db)
-    .select({
-      id: ledgerParty.id,
-      shortcode: ledgerParty.shortcode,
-      name: ledgerParty.name,
-    })
-    .from(ledgerParty)
-    .where(
-      and(
-        eq(ledgerParty.id, grant.member.ledgerPartyId),
-        notDeleted(ledgerParty),
-      ),
-    )
-    .limit(1);
-  if (!partyRow) {
-    throw createAppError("FOREIGN_ORIGIN", "Member party is not available.");
-  }
-  const party: CurrentParty = {
-    id: partyRow.id,
-    shortcode: parseShortcodeFor("ledgerParty", partyRow.shortcode),
-    name: partyRow.name,
+  const party = await resolveGrantParty(db, grant);
+  const common = {
+    mode: rawInput.mode,
+    ...(rawInput.url ? { url: rawInput.url } : {}),
+    ...(rawInput.targetKind !== "product" && {
+      reconciliation: rawInput.reconciliation,
+      ...(rawInput.includedOnly && { includedOnly: true as const }),
+    }),
   };
   const startInput: StartPurchaseRepairInput =
     rawInput.targetKind === "purchase"
-      ? {
-          purchaseShortcode: rawInput.shortcode,
-          reconciliation: rawInput.reconciliation,
-          ...(rawInput.includedOnly && { includedOnly: true as const }),
-          mode: rawInput.mode,
-          ...(rawInput.url ? { url: rawInput.url } : {}),
-        }
+      ? { ...common, purchaseShortcode: rawInput.shortcode }
       : rawInput.targetKind === "vendor_account"
         ? {
+            ...common,
             vendorAccountShortcode: rawInput.shortcode,
-            reconciliation: rawInput.reconciliation,
-            ...(rawInput.includedOnly && { includedOnly: true as const }),
-            mode: rawInput.mode,
-            ...(rawInput.url ? { url: rawInput.url } : {}),
             ...(rawInput.focusOrderIds?.length
               ? { focusOrderNumbers: rawInput.focusOrderIds }
               : {}),
@@ -4049,16 +3981,12 @@ export async function startBrowserInvestigateFromGrant(
               ? { focusPurchaseShortcodes: rawInput.focusPurchaseShortcodes }
               : {}),
           }
-        : {
-            productShortcode: rawInput.shortcode,
-            mode: rawInput.mode,
-            ...(rawInput.url ? { url: rawInput.url } : {}),
-          };
+        : { ...common, productShortcode: rawInput.shortcode };
   const started = await startPurchaseRepairRun(
     db,
     {
       userId: grant.member.userId,
-      name: grant.memberName || partyRow.name,
+      name: grant.memberName || party.name,
       email: null,
     },
     party,

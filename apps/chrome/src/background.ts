@@ -33,6 +33,7 @@ import {
   captureUrlInBackground,
   recoverInterruptedWork,
   releaseFinishedRun,
+  relinquishTab,
   hasBusyEvidenceSlots,
   isEvidenceRunnerTab,
   lastCommandPollKey,
@@ -51,8 +52,16 @@ import {
   clipTab,
   readBundle,
   usableConnection,
+  type ClipResult,
   type ClipTargets,
 } from "./clip.ts";
+import {
+  hideReading,
+  isReadStopped,
+  READ_STOPPED,
+  showReading,
+  stopReading,
+} from "./page-overlay.ts";
 import {
   disconnectCommandDoorbell,
   isCommandDoorbellHealthy,
@@ -87,6 +96,7 @@ import {
   evidencePaused,
   effectiveTrackingOrigins,
   ensureDefaultConnection,
+  newConnection,
   isAllowedCaptureOrigin,
   markActiveRunTerminal,
   prepareStorage,
@@ -375,36 +385,30 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 chrome.contextMenus?.onClicked?.addListener((info, tab) => {
   const tabId = tab?.id;
   if (tabId === undefined || tab?.incognito || isUpdateActivating()) return;
-  void (async () => {
-    if (isUpdateActivating()) return;
-    activeManualClips++;
-    try {
-      if (info.menuItemId === MENU_SAVE_PAGE) {
-        const outcome = await clipTab({
-          tabId,
-          destination: "auto",
-          trigger: "manual",
-        });
-        await applyTabBadge(tabId, outcome.ok ? "known" : "problem");
-      } else if (info.menuItemId === MENU_SAVE_IMAGE && info.srcUrl) {
-        const outcome = await clipDirectMedia({
-          tabId,
-          mediaUrl: info.srcUrl,
-          mediaKind: "image",
-        });
-        await applyTabBadge(tabId, outcome.ok ? "known" : "problem");
-      } else if (info.menuItemId === MENU_SAVE_PDF && info.linkUrl) {
-        const outcome = await clipDirectMedia({
-          tabId,
-          mediaUrl: info.linkUrl,
-          mediaKind: "pdf",
-        });
-        await applyTabBadge(tabId, outcome.ok ? "known" : "problem");
-      }
-    } finally {
-      activeManualClips = Math.max(0, activeManualClips - 1);
-    }
-  })().catch(() => {});
+  const { menuItemId, srcUrl, linkUrl } = info;
+  void manualRead(tabId, async () => {
+    let outcome: ClipResult;
+    if (menuItemId === MENU_SAVE_PAGE)
+      outcome = await clipTab({
+        tabId,
+        destination: "auto",
+        trigger: "manual",
+      });
+    else if (menuItemId === MENU_SAVE_IMAGE && srcUrl)
+      outcome = await clipDirectMedia({
+        tabId,
+        mediaUrl: srcUrl,
+        mediaKind: "image",
+      });
+    else if (menuItemId === MENU_SAVE_PDF && linkUrl)
+      outcome = await clipDirectMedia({
+        tabId,
+        mediaUrl: linkUrl,
+        mediaKind: "pdf",
+      });
+    else return;
+    await applyTabBadge(tabId, outcome.ok ? "known" : "problem");
+  }).catch(() => {});
 });
 
 /**
@@ -466,6 +470,17 @@ async function applyTabBadge(
 /** Fingerprints in flight in this worker, so one receipt is sent once. */
 const passiveInFlight = new Set<string>();
 let activeManualClips = 0;
+/** A read the member asked for: the page shows it, and no update interrupts. */
+async function manualRead<T>(tabId: number, read: () => Promise<T>) {
+  activeManualClips++;
+  showReading(tabId);
+  try {
+    return await read();
+  } finally {
+    void hideReading(tabId);
+    activeManualClips = Math.max(0, activeManualClips - 1);
+  }
+}
 const isUpdaterBusy = () =>
   activeManualClips > 0 || passiveInFlight.size > 0 || hasBusyEvidenceSlots();
 
@@ -981,19 +996,7 @@ async function handleBridgeCommand(
   const runningVersion = runningExtensionVersion();
 
   switch (command) {
-    case "nudgeSync": {
-      const state = await readState();
-      if (
-        state.connection &&
-        !state.connection.refusedAt &&
-        (!senderOrigin || state.connection.origin === senderOrigin) &&
-        (state.connection.signedOut || !state.config)
-      ) {
-        await refreshConfig().catch(() => false);
-      }
-      return { ok: true, data: { synced: true } };
-    }
-
+    case "nudgeSync":
     case "ping": {
       let state = await readState();
       if (
@@ -1005,44 +1008,31 @@ async function handleBridgeCommand(
         await refreshConfig().catch(() => false);
         state = await readState();
       }
-      const config = state.config?.config ?? null;
-      const active = Boolean(
-        state.connection &&
-        !state.connection.refusedAt &&
-        !state.connection.signedOut &&
-        config,
-      );
-      const originMatches =
-        senderOrigin === null ||
-        !state.connection ||
-        state.connection.origin === senderOrigin;
-      if (!originMatches) {
-        return {
-          ok: true,
-          data: {
-            installed: true,
-            version: runningVersion,
-            connected: false,
-            origin: null,
-            grantId: null,
-            deviceLabel: null,
-            memberName: null,
-            paused: false,
-          },
-        };
-      }
+      if (command === "nudgeSync") return { ok: true, data: { synced: true } };
+      // Another Cubby learns only that Capture is installed.
+      const { connection } = state;
+      const seen =
+        !senderOrigin || !connection || connection.origin === senderOrigin
+          ? state
+          : null;
+      const config = seen?.config?.config;
       return {
         ok: true,
         data: {
           installed: true,
           version: runningVersion,
-          connected: active,
-          origin: state.connection?.origin ?? null,
+          connected: Boolean(
+            config &&
+            connection &&
+            !connection.refusedAt &&
+            !connection.signedOut,
+          ),
+          origin: seen?.connection?.origin ?? null,
           grantId: config?.grant.id ?? null,
           deviceLabel:
-            state.connection?.deviceLabel ?? config?.grant.deviceLabel ?? null,
+            seen?.connection?.deviceLabel ?? config?.grant.deviceLabel ?? null,
           memberName: config?.member.name ?? null,
-          paused: state.paused,
+          paused: seen?.paused ?? false,
         },
       };
     }
@@ -1242,6 +1232,10 @@ async function fillFromPages(
   try {
     for (;;) {
       const bundle = await readBundle(tabId).catch(() => null);
+      if (isReadStopped(tabId))
+        return last.ok
+          ? await stop("lost")
+          : { ok: false, message: READ_STOPPED };
       if (bundle?.pageUrl !== action.url)
         return await stop(bundle ? "address" : "lost");
       action.tables.push(...bundle.tables);
@@ -1290,15 +1284,21 @@ async function startPopupInvestigate(
     );
   // Seed Pi's first observation directly from the active tab when fresh & clean
   // so investigations avoid reopening the page the member is already viewing.
+  const { tabId } = request;
   const initialObservation =
-    !repeat && request.tabId !== undefined
-      ? await buildSeedObservationForTab(
-          connection,
-          request.tabId,
-          safeUrl,
-          initiatingGrantId,
-        ).catch(() => null)
+    !repeat && tabId !== undefined
+      ? await manualRead(tabId, async () => {
+          const page = await buildSeedObservationForTab(
+            connection,
+            tabId,
+            safeUrl,
+            initiatingGrantId,
+          ).catch(() => null);
+          return isReadStopped(tabId) ? READ_STOPPED : page;
+        })
       : null;
+  if (initialObservation === READ_STOPPED)
+    return { ok: false, message: READ_STOPPED };
   const body = {
     targetKind: request.targetKind,
     shortcode: request.shortcode,
@@ -1372,7 +1372,7 @@ async function handle(
   sender?: chrome.runtime.MessageSender,
 ): Promise<unknown> {
   switch (request.type) {
-    case "clip":
+    case "clip": {
       if (isUpdateActivating()) {
         return {
           ok: false,
@@ -1380,10 +1380,9 @@ async function handle(
             "Cubby Capture is reloading for an update; try again in a moment.",
         };
       }
-      activeManualClips++;
-      try {
-        const { type: _type, expectedTabUrl, ...clip } = request;
-        return await clipTab({
+      const { type: _type, expectedTabUrl, ...clip } = request;
+      return manualRead(clip.tabId, () =>
+        clipTab({
           ...clip,
           trigger: "manual",
           onStep: (step) => tellStep(clip.tabId, step),
@@ -1394,10 +1393,9 @@ async function handle(
               ? null
               : "The page changed before saving.";
           },
-        });
-      } finally {
-        activeManualClips = Math.max(0, activeManualClips - 1);
-      }
+        }),
+      );
+    }
     case "detect":
       return detect(request.tabId);
     case "set-tab-badge":
@@ -1430,7 +1428,9 @@ async function handle(
     case "quick-action": {
       const { action } = request;
       if (action.action === "fill_charges")
-        return fillFromPages(request.tabId, action, request.expectedGrantId);
+        return manualRead(request.tabId, () =>
+          fillFromPages(request.tabId, action, request.expectedGrantId),
+        );
       return popupPost<QuickActionResponse>(
         "quick-action",
         action,
@@ -1467,16 +1467,9 @@ async function handle(
       if (!isAllowedCaptureOrigin(request.origin)) return false;
       const current =
         (await readState()).connection ?? (await ensureDefaultConnection());
-      const installationId = current?.installationId ?? crypto.randomUUID();
-      await writeConnection({
-        origin: request.origin,
-        installationId,
-        deviceLabel: null,
-        memberName: null,
-        signedOut: false,
-        refusedAt: null,
-        refusal: null,
-      });
+      await writeConnection(
+        newConnection(request.origin, current?.installationId),
+      );
       return refreshConfig();
     }
     case "updater-status":
@@ -1526,6 +1519,12 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       () => reply({ ok: false, error: "Extension request failed." }),
     );
     return true;
+  }
+  // From the overlay Cubby drew. A tab can stop only the read of itself.
+  if (typed.type === "stop-reading" && sender.tab?.id !== undefined) {
+    stopReading(sender.tab.id);
+    relinquishTab(sender.tab.id);
+    return;
   }
   // All other messages come strictly from the extension's own pages.
   if (!sender.url?.startsWith(chrome.runtime.getURL(""))) return;

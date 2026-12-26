@@ -45,6 +45,7 @@ import {
 } from "./inspect.ts";
 import { captureWasm, type CaptureWasm } from "./wasm.ts";
 import { stageEachImage, stageImages, stagePdf } from "./media-upload.ts";
+import { isReadStopped, READ_STOPPED } from "./page-overlay.ts";
 import {
   activeGrantId,
   appendActivity,
@@ -200,7 +201,8 @@ const isOrderClip = (
   (destination === "auto" && inspection.kind === "order");
 
 /** A host without a leading `www.`, so `www.shop.example` is `shop.example`. */
-const bareHost = (host: string | null) => host?.replace(/^www\./u, "") ?? null;
+export const bareHost = (host: string | null | undefined) =>
+  host?.toLowerCase().replace(/^www\./u, "") ?? null;
 
 /**
  * The order part of a clip: the ranked order number, its opaque locator, the
@@ -585,7 +587,7 @@ function identityProblem(
   liveUrl: string | undefined,
 ): string | null {
   if (request.expectedHost) {
-    const expected = bareHost(request.expectedHost.toLowerCase());
+    const expected = bareHost(request.expectedHost);
     for (const url of [bundle.pageUrl, liveUrl])
       if (url !== undefined && bareHost(hostOf(url)) !== expected)
         return "The page is on another site.";
@@ -677,7 +679,9 @@ export async function clipBundle(
   const mismatch = identityProblem(request, bundle, inspection, live?.url);
   if (mismatch) return failure("identity_mismatch", mismatch);
   const guard = async () =>
-    request.stillValid ? request.stillValid(bundle.pageUrl) : null;
+    isReadStopped(tabId)
+      ? READ_STOPPED
+      : ((await request.stillValid?.(bundle.pageUrl)) ?? null);
   const strayed = await guard();
   if (strayed) return failure("navigated", strayed);
   const payload = await clipPayload(connection, bundle, inspection, request);

@@ -119,6 +119,20 @@ async function ensureInstallationId(): Promise<string> {
   });
 }
 
+/** A connection nobody has signed in to or refused yet. */
+export const newConnection = (
+  origin: string,
+  installationId: string = crypto.randomUUID(),
+): Connection => ({
+  origin,
+  installationId,
+  deviceLabel: null,
+  memberName: null,
+  signedOut: false,
+  refusedAt: null,
+  refusal: null,
+});
+
 /**
  * Ensures the extension points at the default configured Cubby origin with a
  * persistent installation UUID.
@@ -126,25 +140,11 @@ async function ensureInstallationId(): Promise<string> {
 export async function ensureDefaultConnection(): Promise<Connection | null> {
   const installationId = await ensureInstallationId();
   return writeInOrder(async () => {
-    const stored = await chrome.storage.local.get(["connection"]);
-    const raw = stored["connection"] as Partial<Connection> | undefined;
-    if (
-      raw?.origin &&
-      isAllowedCaptureOrigin(raw.origin) &&
-      isUuid(raw.installationId)
-    )
-      return raw as Connection;
+    const { connection } = await readState();
+    if (connection) return connection;
     const defaultOrigin = CAPTURE_ORIGINS[0] ?? null;
     if (!defaultOrigin || !isAllowedCaptureOrigin(defaultOrigin)) return null;
-    const created: Connection = {
-      origin: defaultOrigin,
-      installationId,
-      deviceLabel: null,
-      memberName: null,
-      signedOut: false,
-      refusedAt: null,
-      refusal: null,
-    };
+    const created = newConnection(defaultOrigin, installationId);
     await chrome.storage.local.set({ connection: created });
     return created;
   });
@@ -270,19 +270,12 @@ export function activeGrantId(
 
 export async function writeConnection(
   connection: Connection | null,
-  options: { onlyForOrigin?: string; onlyForGrantId?: string } = {},
+  options: { onlyForGrantId?: string } = {},
 ): Promise<boolean> {
   if (connection && !isAllowedCaptureOrigin(connection.origin))
     throw new Error("Cubby origin is not allowed by this build.");
   return writeInOrder(async () => {
     const current = await readState();
-    if (
-      options.onlyForOrigin &&
-      current.connection &&
-      !current.connection.refusedAt &&
-      current.connection.origin !== options.onlyForOrigin
-    )
-      return false;
     if (
       options.onlyForGrantId &&
       (current.config?.config.grant.id ?? null) !== options.onlyForGrantId
@@ -334,15 +327,7 @@ export async function rotateBrowserInstallation(
   const targetOrigin =
     origin ?? state.connection?.origin ?? CAPTURE_ORIGINS[0] ?? null;
   if (!targetOrigin || !isAllowedCaptureOrigin(targetOrigin)) return null;
-  const next: Connection = {
-    origin: targetOrigin,
-    installationId: crypto.randomUUID(),
-    deviceLabel: null,
-    memberName: null,
-    signedOut: false,
-    refusedAt: null,
-    refusal: null,
-  };
+  const next = newConnection(targetOrigin);
   await writeConnection(next);
   return next;
 }
