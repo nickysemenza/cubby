@@ -8,11 +8,11 @@ import {
 import {
   emailStatus,
   mailboxClassification,
+  MAIL_READ_TEXT_MAX_BYTES,
   mailEvent,
   type RetainedMailContent,
 } from "@cubby/schemas/mailbox-research";
 import type { ItemizePurchaseRequest } from "@cubby/schemas/purchase-itemization";
-import { BROWSER_COMMAND_MAX_TEXT_CHARS } from "@cubby/schemas/values/browser-capture";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import {
   and,
@@ -762,7 +762,8 @@ export async function citedOrderMail(
   };
 }
 
-/** A mail in a page's shape. Its links are left out: Cubby follows none. */
+/** A mail in a page's shape. Its links are left out: Cubby follows none. Its
+ * text is whole, so it may be as long as what one read shows Pi. */
 function mailPage(mail: LoadedMail): BrowserCommandObservation {
   const { text, truncated } = readCompleteMail(mail.content);
   const address = `email:${mail.shortcode}`;
@@ -781,7 +782,7 @@ function mailPage(mail: LoadedMail): BrowserCommandObservation {
     images: [],
     challenge: { detected: false },
     truncated:
-      truncated || !text.trim() || text.length > BROWSER_COMMAND_MAX_TEXT_CHARS,
+      truncated || !text.trim() || text.length > MAIL_READ_TEXT_MAX_BYTES,
     observedAt: `${received}T00:00:00.000Z`,
   };
 }

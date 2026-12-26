@@ -1526,30 +1526,38 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     expect(await refusal(() => itemize())).toBe("needs_member");
   });
 
-  it("refuses an invoice when the Run's other page of the order was cancelled", async () => {
-    const home = await household();
-    const target = await bankPurchase(home);
-    const { itemize, reads, run } = await repairRun(home, target);
-    const [read] = await q()
-      .select()
-      .from(browserAgentCommand)
-      .where(eq(browserAgentCommand.runId, run.id));
-    await q()
-      .insert(browserAgentCommand)
-      .values({
-        ...read!,
-        id: crypto.randomUUID(),
-        piTaskId: "details",
-        observation: {
-          ...read!.observation!,
-          text: `${pageText()}\nOrder cancelled`,
-        },
-      });
-    const before = await evidence();
-    expect(await refusal(() => itemize())).toBe("order_unclear");
-    expect(reads).toEqual([]);
-    expect(await evidence()).toEqual(before);
-  });
+  // One final charge of the whole total shows that all of it was bought.
+  it.each([
+    ["applied", "one final charge", {}],
+    ["order_unclear", "a pending charge", { status: "pending" as const }],
+  ])(
+    "answers %s for an invoice beside a cancelled page and %s",
+    async (answer, _what, bank) => {
+      const home = await household();
+      const target = await bankPurchase(home, bank);
+      const { itemize, run } = await repairRun(home, target);
+      const [read] = await q()
+        .select()
+        .from(browserAgentCommand)
+        .where(eq(browserAgentCommand.runId, run.id));
+      await q()
+        .insert(browserAgentCommand)
+        .values({
+          ...read!,
+          id: crypto.randomUUID(),
+          piTaskId: "details",
+          observation: {
+            ...read!.observation!,
+            text: `${pageText()}\nOrder cancelled`,
+          },
+        });
+      const result = await itemize();
+      expect("reason" in result ? result.reason : result.status).toBe(answer);
+      expect(await lines(target.id)).toMatchObject(
+        answer === "applied" ? ITEMS : [{}],
+      );
+    },
+  );
 
   it("refuses a value the stored page does not print without a second reading", async () => {
     const home = await household();
@@ -2999,7 +3007,7 @@ Visa ending in 4242 $61.39`;
         {
           text: page("Points -$3.00"),
           claimed: order([charge("Points", -3, "discount")]),
-          result: "order_unclear",
+          result: "does_not_add_up",
         },
       ],
       [

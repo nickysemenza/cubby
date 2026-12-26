@@ -349,7 +349,10 @@ either may give no payment.
 A struck-out price or "You're saving" is no charge. For a weighed item the
 quantity is the final weight, not a count of pieces beside it. When a page folds
 its items away, Pi itemizes from the page's own item list, invoice or print
-view. A refund or cancellation on any page of the order this Run read refuses.
+view. A refund or cancellation on any page of the order this Run read refuses,
+unless one final charge paid exactly the order's total. Then the words of a page or
+mail do not count, only its title or subject, a status in the page's own order markup,
+and what either reading gives as a refund or as other money.
 A placeholder a member only renamed or put in a category is replaced too, and
 the Purchase takes over that category. Any other edit by a member still refuses,
 as does either of these on a charge whose tip was charged apart.
