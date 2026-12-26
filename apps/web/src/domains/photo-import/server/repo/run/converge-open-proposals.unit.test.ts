@@ -64,6 +64,7 @@ const target = (
   color: "Navy",
   fit: null,
   materialComposition: null,
+  careInstructions: null,
   gtins: [ownedGtin],
   ...overrides,
 });

@@ -131,8 +131,27 @@ const photoGroupProductFields = z.object({
   color: z.string().trim().max(200).nullable().optional(),
   fit: z.string().trim().max(100).nullable().optional(),
   materialComposition: z.string().trim().max(500).nullable().optional(),
+  careInstructions: z
+    .string()
+    .trim()
+    .max(1_000)
+    .nullable()
+    .optional()
+    .describe(
+      "Washing, drying or care directions printed on the item's label.",
+    ),
   notes: z.string().trim().max(4_000).nullable().optional(),
   tags: z.array(z.string().trim().min(1)).max(50).optional(),
+});
+
+/** Structured apparel facts a member can correct on a draft. */
+export const photoGroupApparelFields = photoGroupProductFields.pick({
+  size: true,
+  sizeSystem: true,
+  color: true,
+  fit: true,
+  materialComposition: true,
+  careInstructions: true,
 });
 
 const onePhotoBrandChoice = (
@@ -166,6 +185,12 @@ export const photoGroupReview = z.object({
     .optional(),
   /** Exact evidence names the member declined; retained across regrouping. */
   rejectedBrandNames: z.array(z.string().trim().min(1)).optional(),
+  /**
+   * Server-owned: facts a member entered, changed or cleared, plus `product`
+   * for a chosen destination and `externalIds:<gtin>` per barcode. A photo
+   * move never drops these.
+   */
+  memberFields: z.array(z.string()).optional(),
   /** Server-owned revision of an explicit field selection; ordinary saves retain it. */
   fieldDecisionRevisions: z.record(z.string(), z.string()).optional(),
   /** Shared field Suggestions, published without applying Product changes. */
@@ -205,6 +230,8 @@ export const photoGroupReview = z.object({
         reply: z.string().nullable(),
         by: userId,
         at: z.iso.datetime(),
+        /** Set for a size conflict, which is settled for this group only. */
+        groupKey: z.string().optional(),
       }),
     )
     .optional(),
@@ -230,13 +257,27 @@ export const commitPhotoGroupProduct = z.discriminatedUnion("kind", [
  * case; `ownerPartyId: null` names household stock. Only a fully omitted
  * ownership selection defaults.
  */
-const commitPhotoGroupInventory = z.object({
+const photoGroupStockFields = z.object({
+  /** Copies to receive; for `move`, the whole count of the entry being moved. */
+  quantity: z.number().int().positive(),
+  mode: z
+    .enum(["create", "add", "move"])
+    .optional()
+    .describe(
+      "`move` relocates the whole existingEntryId to locationId at approval and leaves its count unchanged; quantity must equal that entry's current count.",
+    ),
+  existingEntryId: inventoryShortcode.optional(),
+  anotherCopy: z
+    .boolean()
+    .optional()
+    .describe(
+      "True only when these photos show a physical copy beyond the stock already counted for this Product anywhere. Required to create or add stock once any exists.",
+    ),
+});
+const commitPhotoGroupInventory = photoGroupStockFields.extend({
   locationId: locationShortcode,
   ownershipMode: inventoryOwnershipMode.optional(),
   ownerPartyId: ledgerPartyShortcode.nullable().optional(),
-  quantity: z.number().int().positive(),
-  mode: z.enum(["create", "add"]).optional(),
-  existingEntryId: inventoryShortcode.optional(),
 });
 type CommitPhotoGroupInventory = z.infer<typeof commitPhotoGroupInventory>;
 /**
@@ -478,6 +519,11 @@ export const photoGroupProposal = z.object({
     )
     .optional(),
   blockedReason: z.string().nullable(),
+  /**
+   * Printed size evidence contradicts the size approval would save. Fix the
+   * size, separate the photos, or settle it with `resolveConcern`.
+   */
+  sizeConflict: z.string().nullable().optional(),
   review: photoGroupReview.optional(),
   state: photoGroupProposalState,
   images: z.array(commitPhotoGroupImage),
@@ -493,17 +539,14 @@ export const photoGroupProposal = z.object({
   /** The Product the approved group attached to (existing or newly created). */
   committedProduct: proposalProductSummary.nullable(),
   committedInventoryId: inventoryShortcode.nullable().optional(),
-  inventory: z
-    .object({
+  inventory: photoGroupStockFields
+    .extend({
       /** Null only when the chosen Location was deleted after proposing. */
       locationId: locationShortcode.nullable(),
       /** Breadcrumb label, ancestors first ("Bedroom › Closet"). */
       locationName: z.string().nullable(),
       ownershipMode: inventoryOwnershipMode.optional(),
       ownerPartyId: ledgerPartyShortcode.nullable().optional(),
-      quantity: z.number().int().positive(),
-      mode: z.enum(["create", "add"]).optional(),
-      existingEntryId: inventoryShortcode.optional(),
     })
     .nullable(),
   evidence: z.string().nullable(),
@@ -556,6 +599,12 @@ export const listPhotoGroupProposalsInput = z.object({
   runId: runShortcode,
 });
 
+/** The `updatedAt` a reviewer last saw for each group. */
+export const photoGroupRevisions = z
+  .array(z.object({ groupKey: z.string().min(1), updatedAt: z.iso.datetime() }))
+  .max(400);
+export type PhotoGroupRevisions = z.infer<typeof photoGroupRevisions>;
+
 export const reviewPhotoGroupsAction = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("save"),
@@ -564,17 +613,17 @@ export const reviewPhotoGroupsAction = z.discriminatedUnion("action", [
       .array(z.string().trim().min(1).max(200))
       .max(200)
       .optional(),
+    /**
+     * One entry per saved or removed group that already exists; omit a group
+     * this save creates. Any mismatch refuses the whole save.
+     */
+    expectedRevisions: photoGroupRevisions.optional(),
   }),
   z.object({
     action: z.literal("approve"),
     /** Omit to approve every `proposed` group. */
     groupKeys: z.array(z.string().trim().min(1).max(200)).max(200).optional(),
-    expectedRevisions: z
-      .array(
-        z.object({ groupKey: z.string().min(1), updatedAt: z.iso.datetime() }),
-      )
-      .max(200)
-      .optional(),
+    expectedRevisions: photoGroupRevisions.optional(),
   }),
   z.object({
     action: z.literal("discard"),
@@ -775,6 +824,12 @@ const rawPhotoProductEvidence = photoProductCandidate
     identifiers: z.array(z.string()),
     notes: rawProductDetail.shape.notes,
     tags: rawProductDetail.shape.tags,
+    size: rawProductDetail.shape.size.optional(),
+    sizeSystem: rawProductDetail.shape.sizeSystem.optional(),
+    color: rawProductDetail.shape.color.optional(),
+    fit: rawProductDetail.shape.fit.optional(),
+    materialComposition: rawProductDetail.shape.materialComposition.optional(),
+    careInstructions: rawProductDetail.shape.careInstructions.optional(),
     category: rawProductDetail.shape.category,
     externalIds: rawProductDetail.shape.externalIds,
   });

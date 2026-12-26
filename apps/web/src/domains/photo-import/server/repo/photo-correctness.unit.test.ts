@@ -1,6 +1,10 @@
 import { expect, it } from "vite-plus/test";
 
-import { correctnessTokens, photoFieldCrossCheck } from "./photo-correctness";
+import {
+  correctnessTokens,
+  photoFieldCrossCheck,
+  photoSizeConflict,
+} from "./photo-correctness";
 
 // Retrieval intentionally drops these tokens; correctness must distinguish sizes and widths.
 it("keeps short, numeric, decimal and fractional identity tokens", () => {
@@ -318,4 +322,76 @@ it("does not treat an unclassified printed code as a model contradiction", () =>
   expect(
     marks.find((field) => field.field === "identifiers")?.suggestion,
   ).toBeNull();
+});
+
+const label = (text: string) => ({ purpose: "label" as const, text });
+
+it.each([
+  // [saved size, system, label text, conflict]
+  ["Medium", null, "M", null],
+  [
+    "L",
+    null,
+    "Machine wash 30°C, size M",
+    "Size L conflicts with the label (M)",
+  ],
+  ["32", null, "Machine wash 30\n98% cotton 2% elastane\nStyle 40", null],
+  ["8", "US", "M", null],
+  ["42", "EU", "US 9 / EU 42 / UK 8.5", null],
+  [
+    "43",
+    "EU",
+    "US 9 / EU 42",
+    "Size EU 43 conflicts with the label (EU 42, US 9)",
+  ],
+  ["32", null, "W32 L30", null],
+  ["34x30", null, "32x30", "Size 34x30 conflicts with the label (32x30)"],
+  ["L", null, "MEN'S\nMADE IN PERU", null],
+])(
+  "compares saved size %s (%s) with a label",
+  (size, sizeSystem, text, want) => {
+    expect(
+      photoSizeConflict({ name: "Synthetic shirt M", size, sizeSystem }, [
+        label(text),
+      ]),
+    ).toBe(want);
+  },
+);
+
+it("compares photos separately and allows an unknown size", () => {
+  const unknown = { name: "Synthetic shirt" };
+  expect(photoSizeConflict(unknown, [label("Size M")])).toBeNull();
+  expect(photoSizeConflict(unknown, [label("Size M"), label("L")])).toBe(
+    "Labels show different sizes (L, M)",
+  );
+  expect(
+    photoSizeConflict({ ...unknown, size: "M" }, [label("M"), label("L")]),
+  ).toBe("Size M conflicts with the label (L)");
+  // A lone letter on the garment itself is a graphic, not its size.
+  expect(
+    photoSizeConflict({ ...unknown, size: "M" }, [
+      { purpose: "item", text: "L" },
+    ]),
+  ).toBeNull();
+});
+
+it("cross-checks the structured size and color, not the name", () => {
+  const marks = photoFieldCrossCheck(
+    {
+      name: "Synthetic shirt M White",
+      size: "L",
+      color: "Navy",
+      identifiers: [],
+    },
+    ["Size M\nNavy"],
+  );
+  expect(marks.find((field) => field.field === "size")).toMatchObject({
+    mark: "disagree-or-missing",
+    labelValue: "M",
+    productValue: "L",
+  });
+  expect(marks.find((field) => field.field === "color")).toMatchObject({
+    mark: "agree",
+    productValue: "Navy",
+  });
 });

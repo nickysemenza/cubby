@@ -37,6 +37,7 @@ import {
   type PhotoGroupProposalGroup,
   type PhotoGroupProposalOrigin,
   type PhotoGroupReview,
+  type PhotoGroupStoredInventory,
 } from "@cubby/schemas/photo-import-run";
 import { and, asc, eq, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
 
@@ -358,6 +359,7 @@ const OBSERVED_FIELDS = [
   "color",
   "fit",
   "materialComposition",
+  "careInstructions",
   "notes",
   "tags",
   "externalIds",
@@ -399,6 +401,7 @@ export type LiveProductIdentity = {
   color: string | null;
   fit: string | null;
   materialComposition: string | null;
+  careInstructions: string | null;
   gtins: readonly string[];
 };
 
@@ -414,6 +417,7 @@ const MISSING_ONLY_FIELDS = [
   "color",
   "fit",
   "materialComposition",
+  "careInstructions",
 ] as const;
 
 /**
@@ -500,6 +504,7 @@ async function loadLiveProductIdentity(
       color: product.color,
       fit: product.fit,
       materialComposition: product.materialComposition,
+      careInstructions: product.careInstructions,
     })
     .from(product)
     .where(and(eq(product.id, id), notDeleted(product)));
@@ -516,6 +521,7 @@ const STAGED_PRODUCT_FIELDS = [
   "color",
   "fit",
   "materialComposition",
+  "careInstructions",
   "externalIds",
 ] as const;
 
@@ -653,13 +659,77 @@ export async function preBindProvenPhotoGroup(
       ? binding.productChanges
       : undefined,
   };
-  if (group.inventory?.mode === "add")
-    group.inventory = {
-      ...group.inventory,
-      mode: "create",
-      existingEntryId: undefined,
-    };
+  if (group.inventory) group.inventory = withoutStockChoice(group.inventory);
   return true;
+}
+
+/** Stock decisions name one Product's entries, so they end when it changes. */
+export function withoutStockChoice<T extends PhotoGroupStoredInventory>(
+  inventory: T,
+): T {
+  return inventory.existingEntryId || inventory.anotherCopy
+    ? {
+        ...inventory,
+        mode: "create" as const,
+        existingEntryId: undefined,
+        anotherCopy: undefined,
+      }
+    : inventory;
+}
+
+/**
+ * Re-proves a pre-bound group after its photos changed, from the observed
+ * facts that still have support. False when the proof is gone: the group is
+ * then a new-Product draft again, keeping the member's own corrections.
+ */
+export async function reproveBoundPhotoGroup(
+  txDb: Database,
+  group: PhotoGroupProposalGroup,
+  vetoedProductIds: readonly string[],
+): Promise<boolean> {
+  const review = group.review;
+  if (group.product.kind !== "existing" || !review?.provenMatch) return true;
+  const observed = review.observedIdentity ?? {};
+  const binding = await findProvenPhotoBinding(txDb, {
+    observed,
+    brandId: observed.brandId
+      ? await resolveLiveShortcode(txDb, observed.brandId, "vendor")
+      : null,
+    categoryId: observed.categoryId
+      ? await resolveLiveShortcode(txDb, observed.categoryId, "productCategory")
+      : null,
+    vetoedProductIds,
+    previous: review.provenMatch,
+  });
+  if (binding?.provenMatch.productId === group.product.existingId) {
+    review.provenMatch = binding.provenMatch;
+    return true;
+  }
+  const held = new Set(review.memberFields);
+  const corrections = Object.fromEntries(
+    Object.entries(review.productChanges ?? {}).filter(([field]) =>
+      field === "externalIds"
+        ? review.memberFields?.some((name) => name.startsWith("externalIds:"))
+        : held.has(field),
+    ),
+  );
+  const { brandId, brandCreate, ...rest } = observed;
+  group.product = {
+    kind: "create",
+    create: storedCreate.parse({
+      ...rest,
+      ...("brandId" in corrections || "brandCreate" in corrections
+        ? {}
+        : { brandId, brandCreate }),
+      name: observed.name ?? review.observedName,
+      ...corrections,
+    }),
+  };
+  review.provenMatch = null;
+  review.observedIdentity = undefined;
+  review.productChanges = undefined;
+  if (group.inventory) group.inventory = withoutStockChoice(group.inventory);
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -864,12 +934,8 @@ async function writeBinding(
   const { stored, changed } = await prepareBindingReview(txDb, ctx, row, plan);
   if (!changed) return "skipped";
   const inventory =
-    row.productKind === "create" && row.inventory?.mode === "add"
-      ? {
-          ...row.inventory,
-          mode: "create" as const,
-          existingEntryId: undefined,
-        }
+    row.productId !== binding.winner.productId && row.inventory
+      ? withoutStockChoice(row.inventory)
       : row.inventory;
   await getDb(txDb)
     .update(photoGroupProposal)
@@ -921,14 +987,7 @@ async function writeRevert(
     observedIdentity: _observed,
     ...kept
   } = review;
-  const inventory =
-    row.inventory?.mode === "add"
-      ? {
-          ...row.inventory,
-          mode: "create" as const,
-          existingEntryId: undefined,
-        }
-      : row.inventory;
+  const inventory = row.inventory && withoutStockChoice(row.inventory);
   await getDb(txDb)
     .update(photoGroupProposal)
     .set({

@@ -307,6 +307,7 @@ export const photoImportHandlers = implementOperationDomain(
         "member",
         undefined,
         context.actorContext,
+        input.expectedRevisions,
       );
       return { ...saved, results: [] };
     },
