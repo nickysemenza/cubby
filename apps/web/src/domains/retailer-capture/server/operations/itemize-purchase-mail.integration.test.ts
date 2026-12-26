@@ -773,6 +773,75 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       });
     });
 
+    const [visa] = claim.payments;
+    it.each<[string, string, string, string | null]>([
+      ["applied", "an item's masked number", "Item no. XXXXXX1357", "4242"],
+      ["applied", "a masked member number", "Miles number *****7777", "4242"],
+      ["account_conflict", "a second card", "Mastercard ****1357", "4242"],
+      [
+        "account_conflict",
+        "a masked number that one reader takes for the card",
+        "Item no. XXXXXX1357",
+        "1357",
+      ],
+      [
+        "account_conflict",
+        "a masked number, and one reader gives no card",
+        "Item no. XXXXXX1357",
+        null,
+      ],
+    ])(
+      "answers %s for a receipt that also prints %s",
+      async (answer, _what, row, cardLastFour) => {
+        const home = await household();
+        await insert(ctx.db, "financialAccount", {
+          name: "Other synthetic card",
+          identity: { kind: "cash" },
+          ledgerPartyId: home.party.id,
+          cardNumbers: [
+            {
+              last4: "7777",
+              kind: "primary",
+              validFrom: null,
+              validTo: null,
+              note: null,
+            },
+          ],
+        });
+        const target = await bankPurchase(home);
+        const mail = await receive(home, target, {
+          ...UNLINKED,
+          text: pageText().replace("Grand total", `${row}\nGrand total`),
+        });
+        const { itemize } = await repairRun(home, target, {
+          reading: { payments: [{ ...visa!, label: "Visa", cardLastFour }] },
+        });
+        const result = await itemize(mail.cite).catch((error) => error);
+        expect(result.status === "applied" ? "applied" : result.reason).toBe(
+          answer,
+        );
+      },
+    );
+
+    it.each(["Pine mug @@size@@", "Pine mug {size}", "{{ item_name }}"])(
+      "refuses a template code in an item's name: %s",
+      async (title) => {
+        const home = await household();
+        const target = await bankPurchase(home);
+        const mail = await receive(home, target, {
+          text: pageText().replace("Pine mug", title),
+        });
+        const { itemize } = await repairRun(home, target);
+        const order = {
+          ...claim,
+          lines: [{ ...claim.lines[0]!, title }, claim.lines[1]!],
+        };
+        expect(await refusal(() => itemize({ ...mail.cite, order }))).toBe(
+          "order_unclear",
+        );
+      },
+    );
+
     const SALE = pageText()
       .replace("Qty: 2\n$12.00", "2 7.50 12.00\n20% off Purchase (3.00)")
       .replace("Grand total", "Subtotal $20.00\nGrand total");

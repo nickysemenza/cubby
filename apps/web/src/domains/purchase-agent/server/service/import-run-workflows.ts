@@ -13,6 +13,7 @@ import {
   PURCHASE_REPAIR_WRITE_TOOL,
 } from "@cubby/schemas/import-run-agent";
 import {
+  CUT_NAME_RULE,
   SUBSCRIPTION_TITLE_RULE,
   WEIGHED_ITEM_RULE,
 } from "@cubby/schemas/purchase-itemization";
@@ -213,8 +214,9 @@ save what they prove and report the rest with citations.
       When a receipt prints no day for the order, \`orderedAt\` is null, never the
       \`receivedOn\` that comes with its text. That does not lower \`confidence\`.
       A total or quantity the receipt does not print does not lower
-      \`confidence\`. A name that is cut off, or a value you had to guess or
-      choose between, does. Send the claim even when the amounts do not add up.
+      \`confidence\`. ${CUT_NAME_RULE}
+      A name that an order page cuts off, or a value you had to guess or choose
+      between, does lower it. Send the claim even when the amounts do not add up.
       Cubby checks them and refuses, not you.
       When no order page is known, read the receipts in \`emails\` and send the
       claim of one that prints the whole order before you open any page, also

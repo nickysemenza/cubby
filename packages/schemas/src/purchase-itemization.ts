@@ -30,6 +30,10 @@ export const WEIGHED_ITEM_RULE =
 export const MAIL_DATE_RULE =
   "Only for a mail: when it prints no day for the order, give null as its date, never the day the mail came. That is not a warning.";
 
+/** Said to both readers of a receipt mail: a clumsy name is still a name. */
+export const CUT_NAME_RULE =
+  "Only for a mail: give an item's name that the mail itself cuts off as printed. That is not a warning and does not lower confidence. A template code in a name, such as '@@plan@@', is a warning and does.";
+
 /** Said to both readers of an order, so a title says what was bought. */
 export const SUBSCRIPTION_TITLE_RULE =
   "When a subscription, app or membership prints its name and its plan or term on separate lines above one price, the title is the first printed line of the name, then the plan: 'Acorn - Day Planner', 'Acorn', 'Plus (Yearly)' is 'Acorn - Day Planner Plus (Yearly)'. Never give only the plan or term. Every other title is the item's own name line: never add a color, size, seller or heading line to it.";

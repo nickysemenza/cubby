@@ -105,17 +105,21 @@ export const FOREIGN_CURRENCY =
   /[\u20AC\u00A3\u00A5\u20B9]|\b(?:cad|aud|nzd|sgd|hkd|mxn|eur|gbp|jpy)\b|(?:\bca|\bau|\bnz|\bhk|\bmx|(?<![\p{L}])[cas])\$/u;
 const OTHER_ORDER =
   /(?<!purchase )\border\s*(?:(?:number|no\.?|num|id)\b\s*[:#]*|[:#]+)\s*([\p{L}\p{N}][-\p{L}\p{N}_/.]{2,})/gu;
-/** Four digits a payment prints: after "ending in", a card's name or a mask. */
-const CARD_ENDINGS = [
+/** Four digits that the words before them call a card's. */
+const NAMED_ENDINGS = [
   /\b(?:ending|ends|last (?:four|4)(?: digits)?)(?: (?:in|with|are|is))?[\s:#([*x\u2022\u00B7.-]*(\d{4})(?!\d)/gu,
   /\b(?:visa|master ?card|amex|american express|discover|debit|credit|card)(?: card)?(?: (?:number|no\.?))?[\s:#([*x\u2022\u00B7.-]*(?<!\d)(\d{4})(?!\d|[-/.,]\d)/gu,
   // A page can glue the name to the words: "Visaending in 4242".
   /\b(?:visa|master ?card|amex|american express|discover|debit|credit|card)ending in (\d{4})(?![\p{L}\p{N}]|[-/.,]\d)/gu,
+];
+/** Four digits a payment prints: named so, or after a mask alone. */
+const CARD_ENDINGS = [
+  ...NAMED_ENDINGS,
   /(?:[*\u2022\u00B7]{2,}|(?<![\p{L}\p{N}])x{3,}|\.{3})[\s-]*(\d{4})(?!\d)/gu,
 ];
 
-export const cardEndingsIn = (text: string) =>
-  CARD_ENDINGS.flatMap((pattern) =>
+export const cardEndingsIn = (text: string, patterns = CARD_ENDINGS) =>
+  patterns.flatMap((pattern) =>
     [...text.matchAll(pattern)].map((match) => match[1]!),
   );
 /** What a page prints above, or before, the card that paid. */
@@ -912,6 +916,9 @@ export function checkAnswers(
       );
 }
 
+/** What a store's mail prints when it did not fill in a name. */
+const TEMPLATE_CODE = /@@\w+@@|\{\s*\w+\s*\}/u;
+
 /**
  * What to check in a mail's text, as one final charge of the claim's total has
  * to vouch for the rest and no other purchase may have the mail. Money: the
@@ -943,6 +950,8 @@ export function checkReceiptMail(
       .every((word) => printed.has(word)) ||
     missing(field, "every word of one of the stated names");
   for (const { title, amount, unitPrice } of order.lines) {
+    if (TEMPLATE_CODE.test(title))
+      refuse("order_unclear", "An item's name has a template code.", "lines");
     needsAmounts(amounts, "lines", amount, unitPrice);
     needsWords("lines", title);
   }
@@ -1089,7 +1098,7 @@ const endingsOf = ({ label, cardLastFour }: Payment) => [
 /** Whether every payment of each reading gives this card, and no other. */
 export const readingsGiveCard = (
   card: string,
-  readings: readonly BrowserExtractedOrder[],
+  readings: readonly Pick<BrowserExtractedOrder, "payments">[],
 ) =>
   readings.every(
     ({ payments }) =>
@@ -1099,6 +1108,19 @@ export const readingsGiveCard = (
         return given.length > 0 && given.every((ending) => ending === card);
       }),
   );
+
+/** Masked numbers of something else, such as an item or a member: no words call
+ * them a card's, and both readings give one other card that is printed. */
+export function otherMasks(
+  { lines, cardEndings }: PageFacts,
+  readings: Parameters<typeof readingsGiveCard>[1],
+) {
+  const card = cardEndings.find((ending) => readingsGiveCard(ending, readings));
+  const named = cardEndingsIn(lines.join(" "), NAMED_ENDINGS);
+  return card
+    ? cardEndings.filter((ending) => ending !== card && !named.includes(ending))
+    : [];
+}
 
 const agree = (
   field: ItemizationField,

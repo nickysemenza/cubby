@@ -1,4 +1,5 @@
 import {
+  CUT_NAME_RULE,
   MAIL_DATE_RULE,
   receiptAnswers,
   type ReceiptAnswers,
@@ -184,6 +185,8 @@ const orderExtractionRules = ({ mail = false }) =>
     ...(mail
       ? [
           `This page is a receipt mail. ${MAIL_DATE_RULE} Nor is its greeting, such as "We're getting your order ready to be shipped", which is neither an item nor a payment.`,
+          CUT_NAME_RULE,
+          "cardLastFour is the payment's own number, never a masked item, member or account number.",
           "Answer each question in `answers` from this mail alone. Say unsure when it leaves a doubt.",
         ]
       : []),

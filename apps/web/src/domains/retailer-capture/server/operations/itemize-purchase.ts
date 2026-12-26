@@ -114,6 +114,7 @@ import {
   readingsGiveCard,
   refuse,
   sharedUnit,
+  otherMasks,
   withoutIncluded,
 } from "../policy/printed-order";
 import { isUnattended } from "../policy/unattended-repair";
@@ -952,7 +953,14 @@ function asCharged(
       payments.length > 0 &&
       payments.every(({ tender }) => tender === "wallet"),
   );
-  return { order, read, givenDays, byWallet, tenderInferred: false };
+  return {
+    order,
+    read,
+    givenDays,
+    byWallet,
+    otherMasks: otherMasks(facts, [claim, reading]),
+    tenderInferred: false,
+  };
 }
 
 /** Both readings of a page. */
