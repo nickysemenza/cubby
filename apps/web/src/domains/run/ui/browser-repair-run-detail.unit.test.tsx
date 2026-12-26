@@ -547,6 +547,7 @@ describe("bound order import via Chrome", () => {
 
     const capturePayloads: unknown[] = [];
     const successSpy = vi.spyOn(toast, "success").mockImplementation(() => "");
+    const infoSpy = vi.spyOn(toast, "info").mockImplementation(() => "");
     const warningSpy = vi.spyOn(toast, "warning").mockImplementation(() => "");
     const errorSpy = vi.spyOn(toast, "error").mockImplementation(() => "");
     const channel = vi
@@ -640,6 +641,7 @@ describe("bound order import via Chrome", () => {
       await waitFor(() =>
         expect(
           successSpy.mock.calls.length +
+            infoSpy.mock.calls.length +
             warningSpy.mock.calls.length +
             errorSpy.mock.calls.length,
         ).toBe(1),
@@ -648,6 +650,10 @@ describe("bound order import via Chrome", () => {
       return {
         capturePayloads,
         successCalls: successSpy.mock.calls.map((call) => call[0]),
+        infoCalls: infoSpy.mock.calls.map((call) => ({
+          message: call[0],
+          options: call[1],
+        })),
         warningCalls: warningSpy.mock.calls.map((call) => call[0]),
         errorCalls: errorSpy.mock.calls.map((call) => call[0]),
         purchaseInvalidated: Boolean(
@@ -658,6 +664,7 @@ describe("bound order import via Chrome", () => {
       unmount?.();
       channel.mockRestore();
       successSpy.mockRestore();
+      infoSpy.mockRestore();
       warningSpy.mockRestore();
       errorSpy.mockRestore();
       delete document.documentElement.dataset["cubbyCaptureVersion"];
@@ -687,11 +694,48 @@ describe("bound order import via Chrome", () => {
       expect(result.successCalls).toEqual([
         `Imported order #${ORDER_ID} via Chrome.`,
       ]);
+      expect(result.infoCalls).toEqual([]);
       expect(result.warningCalls).toEqual([]);
       expect(result.errorCalls).toEqual([]);
       expect(result.purchaseInvalidated).toBe(true);
     },
   );
+
+  it("acknowledges queued captured run with Run link without invalidating purchase cache", async () => {
+    const result = await triggerBoundOrderImport({
+      ok: true,
+      data: {
+        ok: true,
+        stage: "captured",
+        shortcode: null,
+        runShortcode: "RUN-4K7MN",
+        summary: "Evidence saved; Cubby is working on this order.",
+      },
+    });
+    expect(result.capturePayloads).toEqual([
+      {
+        url: ORDER_URL,
+        destination: "order",
+        expectedOrderId: ORDER_ID,
+      },
+    ]);
+    expect(result.successCalls).toEqual([]);
+    expect(result.warningCalls).toEqual([]);
+    expect(result.errorCalls).toEqual([]);
+    expect(result.purchaseInvalidated).toBe(false);
+    expect(result.infoCalls).toHaveLength(1);
+    expect(result.infoCalls[0]?.message).toBe(
+      `Cubby is working on order #${ORDER_ID}.`,
+    );
+    const { container, unmount } = render(
+      <>{result.infoCalls[0]?.options?.description}</>,
+    );
+    try {
+      expect(container.textContent).toBe("run RUN-4K7MN");
+    } finally {
+      unmount();
+    }
+  });
 
   it.each<[string, Record<string, unknown>, string]>([
     [
@@ -741,11 +785,25 @@ describe("bound order import via Chrome", () => {
       },
       "extraction warnings",
     ],
+    [
+      "captured stage with runShortcode and reviewReasons",
+      {
+        ok: true,
+        stage: "captured",
+        shortcode: null,
+        runShortcode: "RUN-4K7MN",
+        summary: "Synthetic Shop · 2 items",
+        reviewReasons: ["extraction_warnings"],
+        attachedMediaCount: 0,
+      },
+      "extraction warnings",
+    ],
   ])(
     "warns without succeeding on held or review result (%s)",
     async (_label, data, expectedDetail) => {
       const result = await triggerBoundOrderImport({ ok: true, data });
       expect(result.successCalls).toEqual([]);
+      expect(result.infoCalls).toEqual([]);
       expect(result.errorCalls).toEqual([]);
       expect(result.warningCalls).toHaveLength(1);
       expect(result.warningCalls[0]).toContain(ORDER_ID);
@@ -776,12 +834,34 @@ describe("bound order import via Chrome", () => {
         data: { ok: true, stage: "settled", reviewReasons: "sum_mismatch" },
       },
     ],
+    [
+      "malformed runShortcode",
+      {
+        ok: true,
+        data: { ok: true, stage: "captured", runShortcode: "not-a-run" },
+      },
+    ],
+    [
+      "non-run shortcode as runShortcode",
+      {
+        ok: true,
+        data: { ok: true, stage: "captured", runShortcode: "PUR-4K7MN" },
+      },
+    ],
+    [
+      "null runShortcode",
+      {
+        ok: true,
+        data: { ok: true, stage: "captured", runShortcode: null },
+      },
+    ],
     ["legacy outcome-only payload", { ok: true, data: { outcome: "saved" } }],
   ])(
     "toasts error without succeeding on invalid capture result (%s)",
     async (_label, reply) => {
       const result = await triggerBoundOrderImport(reply);
       expect(result.successCalls).toEqual([]);
+      expect(result.infoCalls).toEqual([]);
       expect(result.warningCalls).toEqual([]);
       expect(result.errorCalls).toEqual([
         `Chrome capture returned an invalid result for order #${ORDER_ID} — check Cubby Capture.`,
@@ -820,6 +900,7 @@ describe("bound order import via Chrome", () => {
     async (_label, reply, expectedMessage) => {
       const result = await triggerBoundOrderImport(reply);
       expect(result.successCalls).toEqual([]);
+      expect(result.infoCalls).toEqual([]);
       expect(result.warningCalls).toEqual([]);
       expect(result.errorCalls).toEqual([expectedMessage]);
       expect(result.purchaseInvalidated).toBe(false);
