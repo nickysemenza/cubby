@@ -88,7 +88,7 @@ export function runStalledSql({
     AND (${automaticHadTime} OR NOT ${outer(run.routine)})
     AND coalesce(${outer(run.heartbeatAt)}, ${outer(run.updatedAt)}) <= ${cutoff.toISOString()}::timestamp
     AND NOT ${hasActiveNonStuckAsk}
-    AND NOT ${recentDescriptionWork(cutoff)})`;
+    AND NOT (${outer(run.purpose)} = ${runPurpose.enum.photo_inventory} AND ${recentDescriptionWork(cutoff)}))`;
 
   return sql<boolean>`(${run.purpose} <> ${runPurpose.enum.agent_work} AND NOT ${parkedMailDiscoveryPredicate({ purpose: outer(run.purpose), status: outer(run.status), failureCode: outer(run.failureCode) })} AND (${hasStuckAsk} OR ${staleRunning}))`;
 }

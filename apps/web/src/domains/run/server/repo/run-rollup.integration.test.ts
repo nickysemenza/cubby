@@ -14,9 +14,15 @@ const ctx = withTestDb();
 
 it("treats live or just-finished description jobs as Run activity", async () => {
   const client = getDb(ctx.db);
+  await insertWithShortcode(ctx.db, "ledgerParty", {
+    name: "Synthetic Reviewer",
+    kind: "member" as const,
+    userId: ctx.actor.userId,
+  });
   const id = await ensureRun(ctx.db, ctx.actor, {
-    purpose: "ai_suggest",
+    purpose: "photo_inventory",
     trigger: "manual",
+    execution: false,
   });
   const now = new Date();
   const old = new Date(now.getTime() - 60 * 60_000);
