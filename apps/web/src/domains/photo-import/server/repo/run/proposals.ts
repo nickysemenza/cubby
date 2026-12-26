@@ -2185,6 +2185,12 @@ export async function proposePhotoGroups(
           quantity: 1,
           mode: "create",
         };
+      // No attached photo, nothing to receive: drop a choice left behind when
+      // the last item was split off or set aside.
+      if (!group.images.length) {
+        group.inventory = undefined;
+        group.review.stockIntent = "evidence";
+      }
       const lineageImageIds = [...lineage].flatMap(
         (code) => runImages.byCode.get(code)?.imageId ?? [],
       );
@@ -2557,7 +2563,8 @@ async function commitInputFor(
     };
   }
   let inventory: CommitPhotoGroupInput["inventory"];
-  if (row.inventory) {
+  // Rows saved before skip-only groups dropped stock can still hold a choice.
+  if (row.inventory && roster.images.length) {
     if (!row.inventoryLocationId)
       throw new Error(
         `Group ${row.groupKey}'s inventory Location was deleted; pick another Location before approving`,
@@ -2613,6 +2620,8 @@ async function persistSettled(
   productId: ProductId | null,
 ) {
   const now = new Date();
+  // A group committed with no attached photo received nothing.
+  const received = roster.images.length > 0;
   const values = {
     state,
     images: roster.images,
@@ -2622,11 +2631,14 @@ async function persistSettled(
     productCreate: row.productCreate,
     productCreateCategoryId: row.productCreateCategoryId,
     productCreateBrandId: row.productCreateBrandId,
-    inventoryLocationId: row.inventoryLocationId,
-    inventory: row.inventory,
-    inventoryOwnerPartyId: row.inventoryOwnerPartyId,
+    inventoryLocationId: received ? row.inventoryLocationId : null,
+    inventory: received ? row.inventory : null,
+    inventoryOwnerPartyId: received ? row.inventoryOwnerPartyId : null,
     evidence: row.evidence,
-    review: row.review,
+    review:
+      received || !row.review
+        ? row.review
+        : { ...row.review, stockIntent: "evidence" as const },
     conflictProductIds: null,
     lastError: null,
     committedAt: now,

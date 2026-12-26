@@ -59,6 +59,7 @@ import {
   discardPhotoGroupProposal,
   listPhotoGroupProposals,
   proposePhotoGroups,
+  setPhotoRunDefaults,
 } from "./proposals";
 import { commitPhotoGroup } from "./writer";
 
@@ -669,6 +670,114 @@ describe("photo group proposals", () => {
     );
     expect(skipped.runStatus).toBe("completed");
     expect(skipped.productId).toBeUndefined();
+  });
+
+  /** A receive group of one item and one skipped photo, with a run Location. */
+  const seedReceiveWithSkip = async () => {
+    const { run, codes } = await seedRun(2);
+    const closet = await createLocationFixture(
+      ctx.db,
+      makeLocationInput({ name: "Closet", parentId: TEST_HOME_SHORTCODE }),
+      ctx.actor,
+    );
+    const locationId = parseShortcodeFor("location", closet.id);
+    await setPhotoRunDefaults(ctx.db, run.shortcode, {
+      stockIntent: "receive",
+      locationId,
+    });
+    const name = `Synthetic Leftover ${crypto.randomUUID()}`;
+    const skip = {
+      id: parseShortcodeFor("image", codes[1]!),
+      reason: "Synthetic unrelated photo",
+    };
+    const group = {
+      ...createGroup("leftover", [codes[0]!], name, "receive"),
+      skip: [skip],
+      inventory: { locationId, quantity: 1 },
+    };
+    await proposePhotoGroups(ctx.db, buildCrudServices, {
+      runId: run.shortcode,
+      groups: [group],
+    });
+    return { run, codes, name, skip, group };
+  };
+
+  const expectApprovalSkipsOnly = async ({
+    run,
+    codes,
+    name,
+    skip,
+  }: Awaited<ReturnType<typeof seedReceiveWithSkip>>) => {
+    const approved = await approvePhotoGroupProposals(
+      ctx.db,
+      buildCrudServices,
+      { runId: run.shortcode, groupKeys: ["leftover"] },
+      ctx.actor,
+    );
+    expect(approved.results).toEqual([
+      { groupKey: "leftover", outcome: "committed" },
+    ]);
+    expect(
+      await getDb(ctx.db)
+        .select({ id: product.id })
+        .from(product)
+        .where(eq(product.name, name)),
+    ).toHaveLength(0);
+    expect(await getDb(ctx.db).select().from(inventoryEntry)).toHaveLength(0);
+    expect(await readRow(run.id, "leftover")).toMatchObject({
+      state: "committed",
+      productId: null,
+      inventory: null,
+      inventoryLocationId: null,
+      review: { stockIntent: "evidence" },
+    });
+    const [skipped] = await getDb(ctx.db)
+      .select({ state: photoRunImage.state, reason: photoRunImage.skipReason })
+      .from(photoRunImage)
+      .innerJoin(image, eq(image.id, photoRunImage.imageId))
+      .where(eq(image.shortcode, codes[1]!));
+    expect(skipped).toEqual({ state: "skipped", reason: skip.reason });
+  };
+
+  // A leftover or older skip-only group kept its receive decision, so approval
+  // created a Product and stock that no photo supports.
+  it("drops stock when a save leaves a group only skipped photos", async () => {
+    const seeded = await seedReceiveWithSkip();
+    const { run, codes, group } = seeded;
+    // The last item splits off; the client keeps the leftover's stock.
+    await proposePhotoGroups(ctx.db, buildCrudServices, {
+      runId: run.shortcode,
+      groups: [{ ...group, images: [] }, createGroup("split", [codes[0]!])],
+    });
+    expect(await readRow(run.id, "leftover")).toMatchObject({
+      inventory: null,
+      inventoryLocationId: null,
+      review: { stockIntent: "evidence" },
+    });
+    await expectApprovalSkipsOnly(seeded);
+  });
+
+  it("writes no stock for a skip-only group already stored with it", async () => {
+    const seeded = await seedReceiveWithSkip();
+    const { run, group } = seeded;
+    await getDb(ctx.db)
+      .update(photoGroupProposal)
+      .set({ images: [] })
+      .where(
+        and(
+          eq(photoGroupProposal.runId, run.id),
+          eq(photoGroupProposal.groupKey, "leftover"),
+        ),
+      );
+    await expect(
+      commitPhotoGroup(
+        ctx.db,
+        buildCrudServices,
+        { ...group, images: [], runId: run.shortcode },
+        ctx.actor,
+      ),
+    ).rejects.toThrow("no attached photo");
+    await expectApprovalSkipsOnly(seeded);
   });
 
   // Legacy prose-only ambiguity and failed field edits must not commit stock

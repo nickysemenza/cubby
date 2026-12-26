@@ -1062,7 +1062,7 @@ async function doCommit(
 }
 
 const groupTouchesProduct = (input: CommitPhotoGroupInput): boolean =>
-  input.images.length > 0 || input.inventory !== undefined;
+  input.images.length > 0;
 
 export async function commitPhotoGroup(
   db: Database,
@@ -1076,6 +1076,8 @@ export async function commitPhotoGroup(
   settle?: (txDb: Database, result: CommitPhotoGroupOutput) => Promise<void>,
 ): Promise<CommitPhotoGroupOutput> {
   const input = commitPhotoGroupInput.parse(rawInput);
+  if (!groupTouchesProduct(input) && input.inventory)
+    throw new Error("A group with no attached photo cannot receive Inventory");
   if (groupTouchesProduct(input)) assertPhotoGroupReviewIntent(input);
   const concern = effectivePhotoGroupConcern(input.review?.unresolvedReason);
   if (groupTouchesProduct(input) && concern) throw new Error(concern);
