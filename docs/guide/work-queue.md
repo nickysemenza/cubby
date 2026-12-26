@@ -389,23 +389,29 @@ the order's date, and each bank charge keeps its own.
 
 Pi can cite a receipt mail instead of a page. Its total must be the Purchase's one final
 charge, so a mail waits while the charge is pending or in parts, and it may not be linked to
-another Purchase. Whoever sent it, it counts when it is linked to this Purchase.
+another Purchase. No mail of the store with the claimed number may say that the order was
+cancelled or refunded. Whoever sent it, it counts when it is linked to this Purchase.
 
 Often only the shipping mail belongs to the Purchase, and the store's confirmation lies
 beside it unlinked. While the Purchase has no order number, such a confirmation counts as
 linked if all the Purchase's own mails that name an order name this one. Mails its parcel
-came from are its own too. The claim must give that number, and no mail of the order may say
-it was cancelled or refunded. A Run that Cubby started by itself may take this one unlinked
+came from are its own too. The claim must give that number. A Run that Cubby started by itself may take this one unlinked
 mail and no other.
 
 A member's Run may also take a mail that nothing links, from within two weeks of the
 Purchase. It must come from the store's own address. Many shops send through one platform,
 such as Square or Toast, and a mail from there counts when its sender or subject
-names the store or one of its aliases. Without an order number on the Purchase, the mail is
-refused beside any other that could be meant: another mail of the store that prints the same
-total or cannot be read, unless it is of the same order, and another Purchase of the
-household at that store with the same amount and no number of its own, within two weeks. A
-mail with an order number is not offered when the Purchase's own mails name another.
+names the store or one of its aliases. One recorded as another store's is refused, and a
+sibling store's mail counts only by the order number. A card it prints must be the paying
+account's.
+
+Without an order number on the Purchase, the mail is also refused beside any other that
+could be meant. That is another mail of the store that prints the same total or cannot be
+read, unless it is of the same order. A mail linked to the Purchase whose import is not done
+counts as one that cannot be read. It is also another Purchase of the household at that store
+with the same amount, within two weeks. One with a number of its own counts only when the
+mail prints none. A mail with an order number is not offered when the Purchase's own mails
+name another.
 
 The bank says what was paid and with what. Pi and
 the second reader each answer three questions about the mail: does it show one whole

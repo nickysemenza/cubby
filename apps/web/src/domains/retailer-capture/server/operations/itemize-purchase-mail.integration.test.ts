@@ -1932,6 +1932,170 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       },
     );
 
+    describe("that nothing links, beside what speaks against it", () => {
+      const answerOf = async (
+        home: Household,
+        target: Awaited<ReturnType<typeof bankPurchase>>,
+        shape: MailShape = {},
+        orderId: string | null = ORDER,
+      ) => {
+        const mail = await receive(home, target, { ...UNLINKED, ...shape });
+        const reading = { orderId };
+        const { itemize } = await repairRun(home, target, { reading });
+        const result = await itemize({
+          ...mail.cite,
+          order: { ...claim, ...reading },
+        });
+        return "reason" in result ? result.reason : result.status;
+      };
+      const NUMBERLESS = {
+        text: pageText().replace(`Order # ${ORDER}\n`, ""),
+        stored: { ...UNLINKED.stored, orderKeys: [] },
+      } satisfies MailShape;
+
+      it.each([
+        ["applied", "of another amount", { orderId: "TEST-1002", amount: 21 }],
+        ["several_matches", "with its own number", { orderId: "TEST-1002" }],
+      ])(
+        "answers %s without a number beside a purchase %s",
+        async (answer, _what, options) => {
+          const home = await household();
+          const target = await bankPurchase(home);
+          await bankPurchase(home, options);
+          expect(await answerOf(home, target, NUMBERLESS, null)).toBe(answer);
+        },
+      );
+
+      it("refuses the receipt of a purchase whose page is booked already", async () => {
+        const home = await household();
+        const first = await bankPurchase(home, { orderId: ORDER });
+        const target = await bankPurchase(home);
+        const { itemize } = await repairRun(home, first);
+        applied(await itemize());
+        expect(await answerOf(home, target, NUMBERLESS, null)).toBe(
+          "several_matches",
+        );
+      });
+
+      it.each([
+        ["order_unclear", "an unlinked mail", undefined, UNLINKED, ORDER],
+        ["order_unclear", "a numbered purchase", ORDER, UNLINKED, ORDER],
+        [
+          "order_unclear",
+          "a linked mail",
+          undefined,
+          { ...UNLINKED, linked: true },
+          ORDER,
+        ],
+        ["applied", "another order", undefined, UNLINKED, "TEST-1002"],
+      ])(
+        "answers %s when another mail cancels the order: %s",
+        async (answer, _what, orderId, shape, cancelledKey) => {
+          const home = await household();
+          const target = await bankPurchase(home, { orderId });
+          const cancelled = await receive(home, target, {
+            linked: false,
+            mark: "b",
+            text: "Your order was cancelled",
+            stored: {
+              orderKeys: [cancelledKey],
+              mailKeysChecksum: "b".repeat(64),
+            },
+          });
+          await q().insert(orderMailEvent).values({
+            orderMailId: cancelled.id,
+            event: "cancelled",
+            orderId: null,
+            sourceKey: "synthetic-cancelled",
+          });
+          expect(await answerOf(home, target, shape)).toBe(answer);
+        },
+      );
+
+      it.each([
+        ["its sender", "Synthetic store <orders@mail.store.example>"],
+        ["the name on a platform", `Synthetic ceramics <${PLATFORM}>`],
+      ])(
+        "refuses a mail recorded as another store's, whatever %s says",
+        async (_what, sender) => {
+          const home = await household();
+          const target = await bankPurchase(home);
+          const other = await insert(ctx.db, "vendor", {
+            name: "Synthetic ceramics studio",
+          });
+          const mail = await receive(home, target, { ...UNLINKED, sender });
+          await q()
+            .update(orderMail)
+            .set({ vendorId: other.id })
+            .where(eq(orderMail.id, mail.id));
+          const { itemize } = await repairRun(home, target);
+          expect(await refusal(() => itemize(mail.cite))).toBe("wrong_store");
+        },
+      );
+
+      it.each([
+        ["wrong_store", "without the number", undefined],
+        ["applied", "with it", ORDER],
+      ])(
+        "answers %s for a sister store's mail on a purchase %s",
+        async (answer, _what, orderId) => {
+          const home = await household();
+          await atSisterStore(home);
+          await q().update(purchase).set({ deletedAt: new Date() });
+          const target = await bankPurchase(home, { orderId });
+          const sender = "orders@wholefoodsmarket.com";
+          expect(await answerOf(home, target, { sender })).toBe(answer);
+        },
+      );
+
+      it.each([
+        ["account_conflict", "that nothing links", UNLINKED],
+        ["applied", "that is linked", {}],
+      ])(
+        "answers %s for a numbered purchase's mail %s that names another card",
+        async (answer, _what, shape) => {
+          const home = await household();
+          const target = await bankPurchase(home, { orderId: ORDER });
+          const text = pageText().replace("4242", "9999");
+          const mail = await receive(home, target, { ...shape, text });
+          const payments = [
+            {
+              ...claim.payments[0]!,
+              label: "Visa ending in 9999",
+              cardLastFour: "9999",
+            },
+          ];
+          const reading = claimAsExtraction({ ...claim, payments });
+          const { itemize } = await repairRun(home, target, { reading });
+          const result = await itemize({
+            ...mail.cite,
+            order: { ...claim, payments },
+          });
+          expect("reason" in result ? result.reason : result.status).toBe(
+            answer,
+          );
+        },
+      );
+
+      it.each([
+        ["several_matches", "pending"],
+        ["several_matches", "researching"],
+        ["applied", "completed"],
+      ] as const)(
+        "answers %s beside the purchase's own mail that is %s",
+        async (answer, status) => {
+          const home = await household();
+          const target = await bankPurchase(home);
+          await receive(home, target, {
+            mark: "b",
+            text: "Your parcel is on its way.",
+            stored: { status },
+          });
+          expect(await answerOf(home, target)).toBe(answer);
+        },
+      );
+    });
+
     describe("from another address beside a final charge", () => {
       const sender = "orders@forged.example";
 

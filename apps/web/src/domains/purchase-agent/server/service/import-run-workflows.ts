@@ -229,9 +229,9 @@ save what they prove and report the rest with citations.
       When it is refused and step 6 allows no correction, that is the result:
       skip b unless this purchase already has its order number, and still do c
       and d.
-      A charge for a plan or subscription has no order. Send the claim of a
-      linked invoice or receipt that prints its amount, with the plan it names
-      as the one item. Only without one, call \`fill_from_billing\` with the
+      A charge for a plan or subscription has no order. Send the claim of an
+      invoice or receipt that prints its amount, with the plan it names as the
+      one item. Only without one, call \`fill_from_billing\` with the
       \`savedPageRef\` of the store's billing history instead, also for a
       \`vendor_account\` target, once per purchase with \`missing_items\`. Cubby
       finds the row and links the Product itself, so skip b to d.

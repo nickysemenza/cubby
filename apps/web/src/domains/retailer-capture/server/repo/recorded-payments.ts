@@ -160,6 +160,7 @@ export async function checkRecordedPayment(
     cardEndings,
     yearInferred,
     mailedOn,
+    isTied = false,
     givenDays = [],
     tenderInferred,
     lacksPayment = false,
@@ -169,9 +170,12 @@ export async function checkRecordedPayment(
     cardEndings: string[];
     yearInferred: boolean;
     /** The day the mail came, when a mail is the evidence. The one final charge
-     * is its total. A recorded order number then says the rest, and without one
-     * a card the account had by then does, also one it gave up before. */
+     * is its total. A card on it is one the account had by then, also one it gave
+     * up before. */
     mailedOn?: string | undefined;
+    /** Whether that mail is the purchase's own. A recorded order number then says
+     * the rest, whatever card it prints. */
+    isTied?: boolean | undefined;
     /** The days its readers gave the order. None may be long before a payment. */
     givenDays?: string[];
     tenderInferred: boolean;
@@ -188,7 +192,7 @@ export async function checkRecordedPayment(
     cardEndings.every((lastFour) => known.includes(lastFour));
   if (
     cardEndings.length &&
-    !(mailedOn && target.orderId !== null) &&
+    !(isTied && target.orderId !== null) &&
     payments.some(({ known, account, paidAt }) => {
       const cards = mailedOn
         ? cardLastFoursOn(

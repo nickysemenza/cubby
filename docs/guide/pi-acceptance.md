@@ -1061,6 +1061,12 @@ was paid. Pages are checked as before.
 | A pending charge, or one in parts, for a linked mail too               | booked  | refused |
 | Same store and amount within two weeks, also another member's purchase | booked  | refused |
 | Another mail of the store with that total, or one that is unreadable   | refused | refused |
+| No number, beside a numbered Purchase of the same amount               | refused | refused |
+| Another mail says that order was cancelled or refunded                 | booked  | refused |
+| Recorded as another store's                                            | booked  | refused |
+| A sibling store's, without the order's number                          | refused | refused |
+| Prints a card that did not pay, though the Purchase has a number       | refused | refused |
+| The Purchase's own mail is still being imported                        | booked  | refused |
 
 Invented cases in the database tests cover each row. The bookings are undone exactly.
 

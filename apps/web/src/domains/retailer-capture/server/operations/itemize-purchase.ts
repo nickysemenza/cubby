@@ -843,6 +843,7 @@ async function checkRequest(
     route: read?.route ?? null,
     mail: cited?.mail ?? null,
     mailedOn: cited?.receivedOn,
+    isTied: cited?.isTied,
     /** The day of the one final charge that vouches for the cited mail. A mail
      * from long after it, such as a renewal's, keeps its own. */
     chargedOn: !cited
@@ -1025,6 +1026,7 @@ async function writeItemization(
     route,
     mail,
     mailedOn,
+    isTied,
     chargedOn,
     facts,
     account,
@@ -1078,6 +1080,7 @@ async function writeItemization(
         cardEndings: facts.cardEndings,
         yearInferred: facts.yearInferred,
         mailedOn,
+        isTied,
         ...left,
         tenderInferred: !byMail && left.tenderInferred,
         proof: card
