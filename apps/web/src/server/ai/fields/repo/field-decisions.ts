@@ -73,17 +73,35 @@ export async function enqueueFieldFillAfterCommit(
   });
 }
 
+type AssignmentsByField = Map<string, { kind: DecisionKind; value: unknown }>;
+
 /** The newest assignment kind in force per field of one record. */
 export async function assignmentsInForce(
   db: Database,
   entity: ShortcodeEntity,
   recordId: string,
   fields: readonly string[],
-): Promise<Map<string, { kind: DecisionKind; value: unknown }>> {
-  if (!fields.length) return new Map();
+): Promise<AssignmentsByField> {
+  const held = await assignmentsInForceByRecord(db, entity, [recordId], fields);
+  return held.get(recordId) ?? new Map();
+}
+
+/** {@link assignmentsInForce} for many records in one read. Records without one are absent. */
+export async function assignmentsInForceByRecord(
+  db: Database,
+  entity: ShortcodeEntity,
+  recordIds: readonly string[],
+  fields: readonly string[],
+): Promise<Map<string, AssignmentsByField>> {
+  const held = new Map<string, AssignmentsByField>();
+  if (!recordIds.length || !fields.length) return held;
+  const idBySubject = new Map(
+    recordIds.map((id) => [recordScopeKey(entity, id), id]),
+  );
   const rows = z
     .array(
       z.object({
+        subject: z.string(),
         slot: z.string(),
         kind: decisionKind,
         value: z.unknown(),
@@ -92,18 +110,21 @@ export async function assignmentsInForce(
     .parse(
       (
         await repositoryQueries(db).execute<FieldsRow>(sql`
-          SELECT DISTINCT ON (d.slot) d.slot, d.kind, d.value FROM "Decision" d
+          SELECT DISTINCT ON (d.subject, d.slot) d.subject, d.slot, d.kind, d.value
+          FROM "Decision" d
           WHERE d.channel = ${"assignment"}
-            AND d.subject = ${recordScopeKey(entity, recordId)}
+            AND d.subject = ANY(${textArrayParam([...idBySubject.keys()])})
             AND d.slot = ANY(${textArrayParam(fields)})
-          ORDER BY d.slot, d.at DESC, d.id DESC`)
+          ORDER BY d.subject, d.slot, d.at DESC, d.id DESC`)
       ).rows,
     );
-  return new Map(
-    rows
-      .filter((row) => assignmentKind(entity, row.slot, row.kind) !== "release")
-      .map((row) => [row.slot, { kind: row.kind, value: row.value }]),
-  );
+  for (const { subject, slot, kind, value } of rows) {
+    if (assignmentKind(entity, slot, kind) === "release") continue;
+    const id = idBySubject.get(subject)!;
+    const byField: AssignmentsByField = held.get(id) ?? new Map();
+    held.set(id, byField.set(slot, { kind, value }));
+  }
+  return held;
 }
 
 async function recordFieldEdits(

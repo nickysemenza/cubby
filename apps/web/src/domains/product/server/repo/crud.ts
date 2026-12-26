@@ -129,7 +129,7 @@ import {
   type DirectDecision,
 } from "~/server/ai/fields/repo/append-decisions";
 import {
-  assignmentsInForce,
+  assignmentsInForceByRecord,
   enqueueFieldFillAfterCommit,
   holdFieldsValues,
 } from "~/server/ai/fields/repo/field-decisions";
@@ -1976,25 +1976,32 @@ async function recordFactClears(
   }[],
 ) {
   const db = databaseForTransaction(tx);
+  const entered = edits.flatMap(({ id, patch, facts }) =>
+    facts.flatMap((field) =>
+      isBlankFact(patch[field]) ? [] : [{ id, field }],
+    ),
+  );
+  const held = await assignmentsInForceByRecord(
+    db,
+    "product",
+    entered.map(({ id }) => id),
+    [...new Set(entered.map(({ field }) => field))],
+  );
   const decisions: DirectDecision[] = [];
   for (const { id, patch, facts } of edits) {
     const subject = recordScopeKey("product", id);
-    const entered: ClearableFact[] = [];
+    // One batch can clear a fact and enter it again, so track its own clears.
+    const inForce = held.get(id) ?? new Map();
+    held.set(id, inForce);
     for (const field of facts) {
-      if (isBlankFact(patch[field]))
-        decisions.push({ channel: "assignment", kind: "none", subject, field });
-      else entered.push(field);
+      const blank = isBlankFact(patch[field]);
+      if (!blank && inForce.get(field)?.kind !== "none") continue;
+      const entry = blank
+        ? { kind: "none" as const, value: null }
+        : { kind: "set" as const, value: z.string().parse(patch[field]) };
+      inForce.set(field, entry);
+      decisions.push({ channel: "assignment", subject, field, ...entry });
     }
-    const held = await assignmentsInForce(db, "product", id, entered);
-    for (const field of entered)
-      if (held.get(field)?.kind === "none")
-        decisions.push({
-          channel: "assignment",
-          kind: "set",
-          subject,
-          field,
-          value: z.string().parse(patch[field]),
-        });
   }
   await appendDecisions(db, actor, decisions);
 }
