@@ -37,6 +37,11 @@ p {
   margin: 0;
 }
 
+/* Without the button, the pill is as wide on both sides of its words. */
+p:only-child {
+  margin: 2px 10px 2px 0;
+}
+
 button {
   position: relative;
   flex: none;

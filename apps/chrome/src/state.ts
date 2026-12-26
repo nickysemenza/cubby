@@ -219,7 +219,9 @@ export async function prepareStorage() {
 
 /** Starts the session key of a tab left at a site's sign-in page. */
 export const SIGN_IN_TAB = "signInTab:";
-const SESSION_RUN_KEYS = ["activeRuns"] as const;
+/** The Runs that wait for the member, see member-wait.ts. */
+export const MEMBER_WAITS = "memberWaits";
+const SESSION_RUN_KEYS = ["activeRuns", MEMBER_WAITS] as const;
 
 const SESSION_MEMBER_KEYS = [
   "evidenceHandoff",
@@ -406,21 +408,33 @@ function writeInOrder<T>(write: () => Promise<T>) {
   return navigator.locks.request("capture-state", write);
 }
 
+/** Writes for `grantId` while this browser still has it. False when not. */
+const writeFor = (
+  grantId: string | null | undefined,
+  write: (state: ExtensionState) => Promise<unknown>,
+  source: Connection | null = null,
+): Promise<boolean> =>
+  writeInOrder(async () => {
+    const state = await readState();
+    if (!isActiveGrant(state, source, grantId)) return false;
+    await write(state);
+    return true;
+  });
+
 export function appendActivity(
   source: Connection,
   record: ActivityRecord,
   expectedGrantId?: string | null,
 ) {
-  return writeInOrder(async () => {
-    const state = await readState();
-    if (!isActiveGrant(state, source, expectedGrantId)) return;
+  const write = async (state: ExtensionState) => {
     await chrome.storage.local.set({
       activity: [
         record,
         ...state.activity.filter((existing) => existing.key !== record.key),
       ].slice(0, MAX_ACTIVITY),
     });
-  });
+  };
+  return writeFor(expectedGrantId, write, source);
 }
 
 /** Revalidate after MV3 suspension without storing page content or URLs. */
@@ -484,16 +498,12 @@ export function writeRunnerSession(
   runner: RunnerTab | null,
   expectedGrantId?: string | null,
 ): Promise<boolean> {
-  return writeInOrder(async () => {
-    if (runner === null) {
-      await chrome.storage.session.remove("runner");
-      return true;
-    }
-    const state = await readState();
-    if (!isActiveGrant(state, null, expectedGrantId)) return false;
-    await chrome.storage.session.set({ runner });
-    return true;
-  });
+  return runner
+    ? writeFor(expectedGrantId, () => chrome.storage.session.set({ runner }))
+    : writeInOrder(async () => {
+        await chrome.storage.session.remove("runner");
+        return true;
+      });
 }
 
 export function recordPassiveFingerprint(
@@ -502,9 +512,7 @@ export function recordPassiveFingerprint(
   dedupeMs: number,
   maxEntries: number,
 ): Promise<boolean> {
-  return writeInOrder(async () => {
-    const state = await readState();
-    if (!isActiveGrant(state, null, expectedGrantId)) return false;
+  return writeFor(expectedGrantId, async () => {
     const now = Date.now();
     const sent = (await readSession()).passiveSent ?? {};
     const kept = Object.entries(sent)
@@ -517,17 +525,14 @@ export function recordPassiveFingerprint(
         [fingerprint]: now,
       },
     });
-    return true;
   });
 }
 
 export function upsertActiveRun(
   run: ActiveRun,
   expectedGrantId?: string | null,
-): Promise<void> {
-  return writeInOrder(async () => {
-    const state = await readState();
-    if (!isActiveGrant(state, null, expectedGrantId)) return;
+) {
+  return writeFor(expectedGrantId, async () => {
     const session = await readSession();
     const same = (r: ActiveRun) => r.runShortcode === run.runShortcode;
     if (run.claimed && session.activeRuns.some((r) => same(r) && !r.terminal))
@@ -546,10 +551,8 @@ export function upsertActiveRun(
 export function markActiveRunTerminal(
   runShortcode: string,
   expectedGrantId?: string | null,
-): Promise<void> {
-  return writeInOrder(async () => {
-    const state = await readState();
-    if (!isActiveGrant(state, null, expectedGrantId)) return;
+) {
+  return writeFor(expectedGrantId, async () => {
     const { activeRuns } = await readSession();
     const run = activeRuns.find((r) => r.runShortcode === runShortcode);
     if (!run || run.terminal) return;
@@ -655,10 +658,9 @@ export function setParcelChecksPaused(grantId: string, paused: boolean) {
   // Submit the stop immediately, even if the popup closes on the next tick.
   // Resuming requires the same grant to still be active.
   if (paused) return chrome.storage.local.set({ [PACKAGES_PAUSED_KEY]: true });
-  return writeInOrder(async () => {
-    if (isActiveGrant(await readState(), null, grantId))
-      await chrome.storage.local.set({ [PACKAGES_PAUSED_KEY]: false });
-  });
+  return writeFor(grantId, () =>
+    chrome.storage.local.set({ [PACKAGES_PAUSED_KEY]: false }),
+  );
 }
 export async function effectiveTrackingOrigins(
   automaticOrigins?: readonly string[],
@@ -717,8 +719,7 @@ export function rememberVerificationTab(
   url: string,
   scope?: string,
 ) {
-  return writeInOrder(async () => {
-    if (!isActiveGrant(await readState(), null, grantId)) return;
+  return writeFor(grantId, async () => {
     const origin = new URL(url).origin;
     if (scope && !(await evidencePaused(grantId, scope))) return;
     const entries = await verificationTabs(grantId);
@@ -763,16 +764,14 @@ async function clearVerificationScope(grantId: string, scope: string) {
 }
 
 export function resumeCarrierChecks(grantId: string, origin: string) {
-  return writeInOrder(async () => {
-    if (!isActiveGrant(await readState(), null, grantId)) return;
+  return writeFor(grantId, async () => {
     await clearVerificationScope(grantId, origin);
     await chrome.storage.local.remove(evidencePauseKey(grantId, origin));
   });
 }
 
 export function consumeVerificationTab(target: VerificationTab) {
-  return writeInOrder(async () => {
-    if (!isActiveGrant(await readState(), null, target.grantId)) return;
+  return writeFor(target.grantId, async () => {
     const live = await verificationTabs(target.grantId);
     await chrome.storage.session.set({
       evidenceHandoff: live.filter(

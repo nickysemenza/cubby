@@ -90,6 +90,8 @@ export async function launch(
     updater?: boolean;
     nativeProbe?: boolean;
     extensionVersion?: string;
+    /** Stands in for the member turning notices on in the settings. */
+    notices?: boolean;
   } = {},
 ): Promise<Harness> {
   const scratch = await mkdtemp(join(tmpdir(), "cubby-capture-test-"));
@@ -99,7 +101,8 @@ export async function launch(
     options.activeTab ||
     options.updater ||
     options.nativeProbe ||
-    options.extensionVersion
+    options.extensionVersion ||
+    options.notices
   ) {
     extensionDir = join(scratch, "extension");
     await cp(dist, extensionDir, { recursive: true });
@@ -114,6 +117,10 @@ export async function launch(
       delete manifest["host_permissions"];
     } else if (options.activeTab) {
       manifest["host_permissions"] = [...hosts, "<all_urls>"];
+    }
+    if (options.notices) {
+      (manifest["permissions"] as string[]).push("notifications");
+      delete manifest["optional_permissions"];
     }
     if (options.updater) {
       // Exercise activation guards without giving the test access to a native host.
