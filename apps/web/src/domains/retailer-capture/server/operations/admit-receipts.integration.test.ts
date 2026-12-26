@@ -725,4 +725,82 @@ describe("a repair Run that Cubby starts for a receipt", () => {
     });
     expect(await lines(target.id)).toHaveLength(1);
   });
+
+  it("scopes the locked recheck to the chosen purchase", async () => {
+    const home = await household();
+    const { target } = await charged(home);
+    const readSpy = vi.spyOn(admission, "receiptsToRead");
+    const active = await admitted();
+    expect(active.input.purchaseId).toBe(target.id);
+    expect(readSpy).toHaveBeenCalledTimes(2);
+    expect(readSpy.mock.calls[0]?.[2]).toBeUndefined();
+    expect(readSpy.mock.calls[1]?.[2]).toEqual({ purchaseId: target.id });
+  });
+
+  it.each<
+    [string, (home: Household, target: { id: PurchaseId }) => Promise<unknown>]
+  >([
+    [
+      "a new receipt arrives (changes clientKey)",
+      (home, target) => receive(home, target, { mark: "b" }),
+    ],
+    [
+      "an undo of a billing fill is recorded",
+      (_, target) =>
+        q()
+          .insert(decision)
+          .values({
+            channel: "assignment",
+            kind: "none",
+            subject: `repairWrite:${crypto.randomUUID()}`,
+            slot: "synthetic",
+            field: "repairWrite",
+            value: { kind: "fill_from_billing", purchaseId: target.id },
+            actorKind: "member",
+          }),
+    ],
+    [
+      "ownership moves to another member",
+      async (home, target) => {
+        const { party } = await partner(home);
+        await change(target, { purchaserOverrideId: party.id });
+      },
+    ],
+    [
+      "a second allocation splits the payment into parts",
+      async (home, target) => {
+        const extra = await insert(ctx.db, "financialTransaction", {
+          accountId: home.card.id,
+          kind: "purchase",
+          status: "posted",
+          amount: 500n,
+          postedDate: "2026-01-01",
+        });
+        await q().insert(financialTransactionAllocation).values({
+          transactionId: extra.id,
+          purchaseId: target.id,
+          amountMinor: 500n,
+        });
+      },
+    ],
+  ])(
+    "does not admit when %s between choice and locked recheck",
+    async (_, mutate) => {
+      const home = await household();
+      const { target } = await charged(home);
+      const original = admission.receiptsToRead;
+      let mutated = false;
+      vi.spyOn(admission, "receiptsToRead").mockImplementation(
+        async (db, member, scope) => {
+          const rows = await original(db, member, scope);
+          if (!scope && !mutated) {
+            mutated = true;
+            await mutate(home, target);
+          }
+          return rows;
+        },
+      );
+      expect(await admit()).toBeNull();
+    },
+  );
 });

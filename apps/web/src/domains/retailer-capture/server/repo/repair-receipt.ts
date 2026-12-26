@@ -137,7 +137,7 @@ export const repairReceiptSourcesSql = (
   requested: SQL,
   member: CaptureMember,
   purpose: "read" | "navigate" = "read",
-) => sql` SELECT source."purchaseId",source."emailId",m.id AS "orderMailId","Email".shortcode,"Email".checksum,m."contentObjectKey"
+) => sql` SELECT source."purchaseId",source."emailId",m.id AS "orderMailId","Email".shortcode,"Email".checksum,m."contentObjectKey","Email"."createdAt" AS "emailCreatedAt"
  FROM (${purchaseEmailSourcesSql(requested, { currentEvidenceOnly: true })}
  ${purpose === "read" ? sql`UNION ${parcelReceipts(requested, member)}` : sql``}) source
  JOIN "Email" ON "Email".id=source."emailId"

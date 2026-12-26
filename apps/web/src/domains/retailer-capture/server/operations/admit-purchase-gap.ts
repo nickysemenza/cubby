@@ -1,5 +1,6 @@
 import {
   parseShortcodeFor,
+  type PurchaseId,
   type RunShortcode,
 } from "@cubby/schemas/identifiers";
 import { runStatus } from "@cubby/schemas/run-fields";
@@ -54,6 +55,8 @@ type Candidate = {
   target: Parameters<typeof startPurchaseRepairRun>[3];
   scheduled: NonNullable<Start["scheduled"]>;
 };
+
+type ReceiptCandidate = Candidate & { purchaseId: PurchaseId };
 
 class RepairNotAdmitted extends Error {}
 
@@ -124,7 +127,12 @@ async function startReceipts(db: Database, afterFailure: boolean) {
     if (receipt)
       await start(db, { member, memberName }, receipt, async (tx) =>
         (await unattendedEnabled(tx, ledgerPartyId))
-          ? nextReceipt(tx, member, { only: receipt.scheduled.clientKey })
+          ? nextReceipt(tx, member, {
+              only: {
+                clientKey: receipt.scheduled.clientKey,
+                purchaseId: receipt.purchaseId,
+              },
+            })
           : null,
       );
   }
@@ -181,8 +189,14 @@ const FAILED_LOOKUPS = 3;
 async function nextReceipt(
   db: Database,
   member: ActiveGrant["member"],
-  { only, afterFailure }: { only?: string; afterFailure?: boolean },
-): Promise<Candidate | null> {
+  {
+    only,
+    afterFailure,
+  }: {
+    only?: { clientKey: string; purchaseId: PurchaseId };
+    afterFailure?: boolean;
+  },
+): Promise<ReceiptCandidate | null> {
   // A purchase can change hands, and its key stays spent for everyone.
   const runs = await repositoryQueries(db)
     .select({
@@ -204,11 +218,15 @@ async function nextReceipt(
   if (afterFailure && failed.length === 2) return null;
   // Every lookup takes several reads, so one that found nothing waits a day.
   const snapshot = `receipt-lookups:${member.ledgerPartyId}`;
-  const [stored] = await repositoryQueries(db)
-    .select({ payload: observabilitySnapshot.payload })
-    .from(observabilitySnapshot)
-    .where(eq(observabilitySnapshot.key, snapshot));
   const day = householdLocalDate();
+  const stored = only
+    ? undefined
+    : (
+        await repositoryQueries(db)
+          .select({ payload: observabilitySnapshot.payload })
+          .from(observabilitySnapshot)
+          .where(eq(observabilitySnapshot.key, snapshot))
+      )[0];
   const before = lookedUp.safeParse(stored?.payload).data;
   const without = new Set(before?.day === day ? before.keys : []);
   let unsaved = 0;
@@ -222,13 +240,18 @@ async function nextReceipt(
   };
   let failures = 0;
   const senderProofs = only ? undefined : createSenderProofCache();
-  let next: Candidate | null = null;
-  for (const row of await receiptsToRead(db, member)) {
+  let next: ReceiptCandidate | null = null;
+  const rows = await receiptsToRead(
+    db,
+    member,
+    only ? { purchaseId: only.purchaseId } : undefined,
+  );
+  for (const row of rows) {
     if (row.taken || !row.paid) continue;
     const evidence = [EVIDENCE_VERSION, row.id, row.mails, row.paid];
     const clientKey =
       RECEIPT_PREFIX + (await sha256Hex(JSON.stringify(evidence)));
-    if (only && clientKey !== only) continue;
+    if (only && clientKey !== only.clientKey) continue;
     if (spent.has(clientKey) || (!only && without.has(clientKey))) continue;
     let isReadable = false;
     try {
@@ -253,6 +276,7 @@ async function nextReceipt(
     }
     const purchaseShortcode = parseShortcodeFor("purchase", row.shortcode);
     next = {
+      purchaseId: row.id,
       target: { purchaseShortcode, mode: "repair", includedOnly: true },
       scheduled: { clientKey },
     };
