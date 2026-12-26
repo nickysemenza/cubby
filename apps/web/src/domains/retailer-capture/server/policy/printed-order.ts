@@ -606,6 +606,11 @@ const mailAmounts = (text: string) =>
   );
 const printsNumber = (text: string, orderId: string) =>
   prints(text, words(orderId).replace(/^#\s*/u, ""));
+/** Whether a page's text prints this number whole, whatever it is called. */
+export const textPrintsNumber = (
+  page: BrowserCommandObservation,
+  orderId: string,
+) => printsNumber(words(page.text), orderId);
 /** Whether another mail is a copy of this receipt or prints its order number,
  * which has to be long enough to stand for nothing else. */
 export const isSameReceipt = (

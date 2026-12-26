@@ -47,6 +47,7 @@ import {
   itemizePurchaseFixture,
   ORDER,
   productLinkFixture,
+  transactionPage,
 } from "./itemize-purchase.fixtures";
 
 // Every member, store, order, item and amount here is synthetic.
@@ -170,6 +171,53 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         ]);
         return { ...item, asked, listedMug, namesake, mug: mug!, tray: tray! };
       }
+
+      it.each<[string, string, string[]]>([
+        [
+          "a new Product",
+          "Add it as a new Product",
+          ["Pine mug", "Pine mug tall"],
+        ],
+        ["one it has", "Use Pine mug tall", ["Pine mug tall"]],
+      ])(
+        "asks for an item that a transaction page does not link, then saves %s",
+        async (_, label, names) => {
+          const item = await itemized(["Pine mug"], {
+            page: transactionPage(),
+          });
+          const existing = await stocked(item.home, "Pine mug tall");
+          const products = async () =>
+            (await q().select({ name: product.name }).from(product))
+              .map(({ name }) => name)
+              .toSorted();
+          // Neither a new Product nor a likely one is taken without an answer.
+          for (const choice of [newMug, { existing }]) {
+            const asked = await item.link(
+              [{ expenseShortcode: item.code, choices: [choice] }],
+              JSON.stringify(choice).slice(0, 20),
+            );
+            expect(asked).toMatchObject({
+              lines: [
+                {
+                  reason: "needs_choice",
+                  detail: expect.stringContaining("links no listing"),
+                },
+              ],
+            });
+          }
+          expect(await linkOf(item.code)).toBeNull();
+          expect(await products()).toEqual(["Pine mug tall"]);
+
+          await over(item);
+          const [question] = await questions(item.home);
+          await answer(item.home, question!.id, [
+            choiceOf(question, "Pine mug", label),
+          ]);
+          expect(await linkOf(item.code)).not.toBeNull();
+          expect(await products()).toEqual(names);
+          expect(await q().$count(browserProductEvidence)).toBe(0);
+        },
+      );
 
       it("asks once for several items, and saves the answers together", async () => {
         const item = await unsure();

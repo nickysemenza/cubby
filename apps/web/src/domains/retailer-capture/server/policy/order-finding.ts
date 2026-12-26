@@ -109,6 +109,7 @@ export function documentOrder(page: BrowserCommandObservation) {
       proof.orderId && !proof.conflictingOrderIds
         ? browserOrderKey(proof.orderId)
         : null,
+    isNumbered: proof.strongOrderIds?.length !== 0,
     dates,
     total: proof.total,
   };
@@ -203,13 +204,15 @@ type OrderLead = {
 
 // A history row binds an ID to a particular link on that page. A scoped
 // date needs independent evidence on the matching order detail itself.
+// A page that names no order at all counts only where `isOwn` vouches for it.
 export function supportsOrderFinding(
   pages: readonly BrowserCommandObservation[],
   source: string,
   finding: { orderId: string; orderDate?: string },
   proof: "history_or_detail" | "complete_detail" = "history_or_detail",
+  isOwn?: (page: BrowserCommandObservation) => boolean,
 ) {
-  return matchesOrder(pages, source, finding, proof, documentOrder);
+  return matchesOrder(pages, source, finding, proof, documentOrder, isOwn);
 }
 
 function matchesOrder(
@@ -218,6 +221,7 @@ function matchesOrder(
   finding: { orderId: string; orderDate?: string },
   proof: "history_or_detail" | "complete_detail",
   readOrder: typeof documentOrder,
+  isOwn?: (page: BrowserCommandObservation) => boolean,
 ) {
   // An equal number is the whole proof here, so a label has to be equal too.
   const expected = browserOrderKey(finding.orderId);
@@ -250,11 +254,16 @@ function matchesOrder(
         return false;
       continue;
     }
-    if (page.kind !== "order") return false;
+    if (page.kind !== "order" && page.kind !== "page") return false;
     const evidence = readOrder(page);
     if (!evidence) return false;
-    const { key, dates } = evidence;
-    if (key !== expected) return false;
+    const { key, dates, isNumbered } = evidence;
+    if (
+      page.kind === "order"
+        ? key !== expected
+        : isNumbered || page.visibleOrders?.length || !isOwn?.(page)
+    )
+      return false;
     if (
       finding.orderDate &&
       (!z.iso.date().safeParse(finding.orderDate).success ||

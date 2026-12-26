@@ -47,6 +47,7 @@ import {
   ORDER,
   pageText,
   readingOf,
+  transactionPage,
 } from "./itemize-purchase.fixtures";
 import { storeOlderRepair } from "./older-repair.fixtures";
 import { saveOrderPage } from "./save-order-page";
@@ -300,6 +301,92 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         expect(await everything()).toEqual(before);
       },
     );
+
+    it.each([
+      ["path", `/purchases/${ORDER}`],
+      ["query", `/purchase?id=${ORDER}`],
+    ])(
+      "saves a page that prints the recorded number as a transaction's at its own %s",
+      async (_, path) => {
+        const home = await household();
+        const target = await bankPurchase(home, { orderId: ORDER });
+        const page = transactionPage(path);
+        const { savePage } = await repairRun(home, target, { page });
+        expect(await savePage({ orderId: undefined })).toMatchObject({
+          status: "applied",
+          orderId: ORDER,
+          orderUrl: page.finalUrl,
+        });
+      },
+    );
+
+    const OTHER = "TEST-2002";
+    const printing = (text: string) => ({
+      text: `${transactionPage().text}\n${text}`,
+    });
+    it.each<[string, Partial<BrowserCommandObservation>]>([
+      ["of kind order", { kind: "order" }],
+      ["of kind order_list", { kind: "order_list" }],
+      ["of kind product", { kind: "product" }],
+      ["of kind pdf", { kind: "pdf" }],
+      ["of kind recipe", { kind: "recipe" }],
+      ["at the list of purchases", transactionPage("/purchases")],
+      ["at another purchase's address", transactionPage(`/purchases/${OTHER}`)],
+      [
+        "at a longer number's address",
+        transactionPage(`/purchases/${ORDER}-2`),
+      ],
+      ["that prints another number", transactionPage(undefined, OTHER)],
+      ["that prints a longer number", transactionPage(undefined, `${ORDER}-2`)],
+      [
+        "that prints the number only in its title",
+        { ...transactionPage(undefined, OTHER), title: `Purchase ${ORDER}` },
+      ],
+      ["that also names another order", printing(`Order # ${OTHER}`)],
+      ["that names two orders", printing(`Order # ${ORDER}\nOrder # ${OTHER}`)],
+      [
+        "with a list of orders",
+        { visibleOrders: [{ orderId: ORDER, linkRef: "l1" }] },
+      ],
+      ["that is cut short", { truncated: true }],
+      [
+        "that is still loading",
+        {
+          incomplete: {
+            reason: "loading",
+            textChars: 9,
+            linkCount: 0,
+            retryable: true,
+          },
+        },
+      ],
+      ["behind a sign-in check", { challenge: { detected: true } }],
+    ])("refuses a transaction page %s", async (_, change) => {
+      const home = await household();
+      const target = await bankPurchase(home, { orderId: ORDER });
+      const page = { ...transactionPage(), ...change };
+      const { savePage } = await repairRun(home, target, { page });
+      const before = await everything();
+      expect(await savePage()).toMatchObject({
+        status: "refused",
+        reason: "page_unusable",
+      });
+      expect(await everything()).toEqual(before);
+    });
+
+    it("refuses a transaction number that only Pi gives", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const page = transactionPage();
+      await saveLink(home, target.id, { detailUrl: page.finalUrl });
+      const { savePage } = await repairRun(home, target, { page });
+      const before = await everything();
+      expect(await savePage({ orderId: ORDER })).toMatchObject({
+        status: "refused",
+        reason: "page_unusable",
+      });
+      expect(await everything()).toEqual(before);
+    });
 
     it("refuses the wrong member, dispatch, purchase and mode", async () => {
       const home = await household();

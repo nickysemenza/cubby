@@ -89,6 +89,21 @@ Grand total $${total}
 Payment method
 Visa ending in 4242 $${total}`;
 
+/** A page that calls the order's number a transaction's, as Chrome keeps it. */
+export const transactionPage = (
+  path = `/purchases/${ORDER}`,
+  printed = ORDER,
+) => ({
+  kind: "page" as const,
+  url: `https://${HOST}${path}`,
+  finalUrl: `https://${HOST}${path}`,
+  title: "Purchase details",
+  headings: ["Purchase details"],
+  text: pageText()
+    .replace(`Order # ${ORDER}`, `Transaction number\n${printed}`)
+    .replace("Order placed", "Purchase date"),
+});
+
 /** A model's answer on which item of one reading is which of the other. */
 export type ItemPairs = Awaited<
   ReturnType<Parameters<typeof checkSameItems>[3]>

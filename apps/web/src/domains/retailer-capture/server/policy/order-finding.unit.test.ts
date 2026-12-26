@@ -62,6 +62,20 @@ it("requires the exact order at the final URL or a unique observed row binding",
     ),
   ).toBe(false);
 });
+it("counts a page that names no order only where the caller vouches for it", () => {
+  const unnamed = {
+    ...detail,
+    kind: "page" as const,
+    text: "Transaction number\nSYN-12345",
+  };
+  const proves = (
+    ...rest: [proof?: "complete_detail", isOwn?: () => boolean]
+  ) => supportsOrderFinding([unnamed], source, order, ...rest);
+  expect(proves()).toBe(false);
+  expect(proves("complete_detail")).toBe(false);
+  expect(proves("complete_detail", () => false)).toBe(false);
+  expect(proves("complete_detail", () => true)).toBe(true);
+});
 it("requires a complete detail for automatic repair even with an exact history row", () => {
   const accepts = (...pages: BrowserCommandObservation[]) =>
     supportsOrderFinding(pages, source, order, "complete_detail");
