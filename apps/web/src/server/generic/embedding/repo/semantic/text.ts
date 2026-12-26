@@ -41,6 +41,12 @@ const productSearchTextInputSchema = z.object({
   model: nullableText,
   /** Preserved in lexical SearchDocument keywords, deliberately not semantic text. */
   gtins: nullableTextList,
+  size: nullableText,
+  sizeSystem: nullableText,
+  color: nullableText,
+  fit: nullableText,
+  materialComposition: nullableText,
+  careInstructions: nullableText,
   /** Household context can distinguish otherwise-identical products. */
   notes: nullableText,
   aliases: nullableTextList,
@@ -55,6 +61,12 @@ export function buildProductEmbeddingText(product: ProductSearchTextInput) {
     field("category", parsed.category),
     field("model", parsed.model),
     listField("aliases", parsed.aliases),
+    field("size", parsed.size),
+    field("size system", parsed.sizeSystem),
+    field("color", parsed.color),
+    field("fit", parsed.fit),
+    field("material", parsed.materialComposition),
+    field("care", parsed.careInstructions),
     field("notes", parsed.notes),
   ]);
 }

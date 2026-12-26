@@ -25,9 +25,11 @@ keeps each Run to one owner and a short list of locations.
 ## 1. Take the photos
 
 - One person's clothes per session. A Run belongs to exactly one owner.
-- For each garment, take a full shot, then its size and care tags **right
-  after it**. The agent groups photos in the order they were taken, so a tag
-  must be shot right after its garment.
+- Normal phone photos work, in any order, with no camera mode or per-item tap.
+- Tip: shooting front, back, then size and care tags for one garment before the
+  next makes grouping easier and review shorter.
+- Exact model, size, fabric and care come from a readable tag or a proven
+  catalog match. Without one, the value stays empty.
 - Extra angles are fine; they attach to the same garment. Two identical
   garments in the same size and color become one Product with quantity 2.
 - A pair of shoes is one item. Skip videos; they are not imported.
@@ -38,7 +40,8 @@ keeps each Run to one owner and a short list of locations.
 In the iOS or macOS app, open **Photos**, select the photos, choose **Add to…**
 then **Add to import run…**.
 
-- **Owner**: whose clothes these are. It defaults to you.
+- **Owner**: whose clothes these are. It defaults to you; importing your own
+  wardrobe needs no change.
 - **Add a note**: write where the clothes were, by time window, plus anything
   the agent should know. For example: "9:15–9:40 Closet; 9:40–10:00 Dresser —
   top drawer. The three gray tees are the same shirt."
@@ -83,25 +86,30 @@ Either:
   If the Run asks you to connect the Cubby agent, grouping starts automatically
   once it can use that connection.
 
-The agent reads the photos in the order they were taken, checks each garment against existing
+The agent groups photos by what they show, using capture order as a hint, checks each garment against existing
 Products (including ones from past orders), and proposes one group per garment:
 a name such as `Brand Model — Color, Size`, legible structured fields (`brandId`,
-`model`, `color`, `size`, `sizeSystem`, `fit`, `materialComposition`) and verified
-barcodes, the tag text copied verbatim into notes, the owner, and a Location from your note. Unclear sizes or other
+`model`, `color`, `size`, `sizeSystem`, `fit`, `materialComposition`, `careInstructions`) and verified
+barcodes, editable notes with visible features and the tag text copied verbatim, the owner, and a Location from your note. Unclear sizes or other
 identity details are called out in the proposal for you to resolve during review.
-Where the owner or location is unclear it leaves inventory out and says why. Then it stops.
+Where the owner or location is unclear it leaves inventory out and says why. A tag it cannot place with
+confidence is held as its own unresolved group. Check held tags yourself: the
+hosted agent does not reliably connect a tag to a garment photographed much
+earlier. Then it stops.
 
 ## 4. Review and approve
 
-Open the Run's page. For each proposed group you can move, split or merge
+Open the Run's page on your phone or desktop. The Shelf view lists **Needs attention** first,
+then **Ready to approve**. For each proposed group you can move, split or merge
 photos, switch a photo between item and label, pick a different existing
 Product, or fix the name. Approve groups one at a time or as a batch, or
 discard them. The Run completes when every photo is approved or discarded.
 
 Choose **Receive** to record stock at the selected Location for the Run's owner
-or another selected person. If that shelf already counts the Product, mark it
-counted or explicitly add copies to its existing entry. An already-stocked
-one-of-a-kind Product can stay counted or be moved with an inventory action.
+or another selected person. If the Product is already stocked, say whether this
+item is already counted, was moved, or is another copy. Only another copy adds
+stock. A move is staged for the whole existing entry and happens when you
+approve.
 Evidence-only approval adds Product and photo evidence without changing stock.
 
 The first choice in each group is its outcome: **Create this Product** or

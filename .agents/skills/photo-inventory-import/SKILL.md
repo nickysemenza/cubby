@@ -52,11 +52,22 @@ so a later order line can match the Product exactly. See
 
 ## Group and identify
 
-Group adjacent images into one physical item using capture order, OCR text,
-and description together — a run of photos with consistent OCR
-(a size tag, a care label) or matching description is one item; a jump in
-subject is a new item. Every close-up of a size tag, care label, box, or
-other identifying label is `purpose: "label"`, never `item`. Distinguish
+Expect ordinary phone uploads in no particular order. Group images into one
+physical item from what they show: description, OCR text and visible features,
+with capture order and adjacency as hints. Front, back, then labels is a helpful
+sequence, never a requirement. Every close-up of a size tag, care label, box, or
+other identifying label is `purpose: "label"`, never `item`.
+
+Attach a label to a garment only when the photos support that pairing. Hold a
+label-only or ambiguous photo instead of guessing: propose it as its own group
+with an `unresolvedReason`, `stockIntent: "evidence"`, no `inventory`, and no
+facts copied onto another garment. Do not skip it. Lookalikes with an
+unclear boundary stay separate and unresolved.
+
+A scan has limits. A session that pages the whole Run may match a distant label
+when the evidence proves it. The hosted agent can extend only the previous
+page's boundary group, so hold a label it cannot place. Never report that every
+late label was reconciled. Distinguish
 `dupefile` (the same shot again), `additionalview` (another angle of the same
 physical thing), and `physicalcopy` (a distinct owned instance) — only
 `physicalcopy` changes inventory quantity; `dupefile` and `additionalview`
@@ -73,7 +84,9 @@ group, or type; report unlisted types as gaps):
 - **Clothes**: Tops, Shirts, Pants, Shorts, Jackets, Skirts, Sweaters, Dresses, Vests, Activewear, Underwear, Socks, Sleepwear, Swimwear, Hoodies & sweatshirts.
 - **Accessories**: Bags, Jewelry, Scarves, Sunglasses, Belts, Hats.
 
-Populate structured fields on `product.create` (`brandId`, `model`, `color`, `size`, `sizeSystem`, `fit`, `materialComposition`) from legible tags/labels alongside verified `gtin_14` `externalIds` so zero-LLM convergence matches purchase lines in either order. Transcribe legible tag text verbatim into `notes`, separate from the name (`Brand Model — Color, Size`, or `Gray crew-neck t-shirt — M` when the tag is illegible). One Product per exact variant; identical copies share one Product with quantity >= 2.
+Populate structured fields on `product.create` (`brandId`, `model`, `color`, `size`, `sizeSystem`, `fit`, `materialComposition`, `careInstructions`) from legible tags/labels alongside verified `gtin_14` `externalIds` so zero-LLM convergence matches purchase lines in either order. Exact model, size, fabric and care need evidence in a label or a proven catalog match; leave unreadable or unsupported values empty. Appearance alone never proves them.
+
+In `notes`, describe visible features such as pattern, neckline and sleeve length in plain words the member can edit, then transcribe legible tag text verbatim. Keep both out of the name (`Brand Model — Color, Size`, or `Gray crew-neck t-shirt — M` when the tag shows only a size). Product notes apply to every copy, so never put one copy's condition there; Inventory has no notes field. One Product per exact variant; identical copies share one Product with quantity >= 2.
 
 ## Propose the groups
 
@@ -123,6 +136,10 @@ does not record a sale. If ownership is genuinely ambiguous, retain an explicit 
 Use `counted` if these photos show the
 already-recorded item, and leave an explicit concern when that distinction
 cannot be resolved. Stock is added only for a proposed new physical item.
+When the Product is already stocked, the member says whether this item is
+already counted, moved, or another copy. Add to stock only on an explicit
+another copy. A move is staged for the whole existing entry and takes effect on
+approval; never split it or receive the same copy again.
 Never downgrade an intended receive to `evidence` because an `inventory`
 payload was refused: the run page then defaults to reference-only and hides the
 destination. Member ownership needs no ownership fields, so drop
