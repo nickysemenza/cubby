@@ -34,17 +34,19 @@ import { createLogger } from "~/server/observability/log";
 
 import {
   AGENT_CONNECTION_REQUIRED,
-  DESCRIPTION_MISSING,
   EXCLUDED_FAILED_DESCRIPTION_REASON,
   advancePhotoRunProgressWithRepair,
   advancePhotoRunQuietlyWithRepair,
   advancePhotoRunWithRepair,
   advancePhotoRunsForImageWithRepair,
+} from "./photo-run-advance";
+import { startPhotoInventoryCoordinator } from "./photo-run-coordinator";
+import {
+  DESCRIPTION_MISSING,
   awaitingDescription,
   derivePhotoRunProgress,
   readPhotoRunProgress,
-} from "./photo-run-advance";
-import { startPhotoInventoryCoordinator } from "./photo-run-coordinator";
+} from "./photo-run-progress";
 import { schedulePhotoRunImageProcessing } from "./photo-run-schedule";
 
 export { EXCLUDED_FAILED_DESCRIPTION_REASON, readPhotoRunProgress };
