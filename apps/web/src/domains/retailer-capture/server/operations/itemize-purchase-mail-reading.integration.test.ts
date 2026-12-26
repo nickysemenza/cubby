@@ -922,6 +922,8 @@ Manage your subscription in your account settings.`,
         kind?: "fee";
         postedDate?: string;
       };
+      const POLICY =
+        "If you paid by gift card, its balance is credited back.\nRenews every month unless canceled.\nView the Refund Policy";
       const idle = { tenderNotes: ["Bought with Shop", "You saved $3.00"] };
       const unlabelled = { tender: "not_printed" as const };
       const unpriced = { payments: [{ ...claim.payments[0]!, amount: null }] };
@@ -942,7 +944,9 @@ Manage your subscription in your account settings.`,
           },
         ],
       };
-      it.each<[string, string, Partial<Claim>, Reading, Bank?, string?]>([
+      it.each<
+        [string, string, Partial<Claim>, Reading, Bank?, string?, string?]
+      >([
         ["applied", "no payment in the claim", none, {}],
         ["applied", "no payment in the reading", {}, unread],
         ["applied", "no payment in either", none, unread],
@@ -1078,15 +1082,108 @@ Manage your subscription in your account settings.`,
           {},
           pageText().replace(" ending in 4242", ""),
         ],
-        [
-          "order_unclear",
-          "a printed gift card",
-          idle,
-          {},
-          {},
-          `${pageText()}\nGift card applied`,
-        ],
+        ...(
+          [
+            ["applied", "one final charge", {}, {}],
+            ["order_unclear", "a pending charge", { status: "pending" }, {}],
+            ["order_unclear", "two charges", { paid: 12, second: 8 }, {}],
+            ["order_unclear", "part of a larger charge", { charge: 30 }, {}],
+            [
+              "order_unclear",
+              "one final charge and a refund only the reader gives",
+              {},
+              { refunds: [{ label: "Refund", amount: 5 }] },
+            ],
+            [
+              "order_unclear",
+              "one final charge and a gift card only the reader notes",
+              {},
+              { tenderNotes: ["Gift card applied"] },
+            ],
+          ] as const
+        ).map(
+          ([answer, what, bank, reading]): [
+            string,
+            string,
+            Partial<Claim>,
+            Reading,
+            Bank,
+            string,
+          ] => [
+            answer,
+            `the words of a policy and ${what}`,
+            {},
+            reading as Reading,
+            bank,
+            `${pageText()}\n${POLICY}`,
+          ],
+        ),
         ["total_differs", "a charge below the total", idle, {}, { paid: 15 }],
+        [
+          "applied",
+          "a mail longer than a saved page",
+          {},
+          {},
+          {},
+          `${pageText()}\n${"More to read. ".repeat(2_000)}`,
+        ],
+        [
+          "page_unusable",
+          "a mail longer than one read shows",
+          {},
+          {},
+          {},
+          `${pageText()}\n${"More to read. ".repeat(9_000)}`,
+        ],
+        // Each lists the items and prints the total its one charge paid.
+        ...[
+          "Your refund of $20.00",
+          "Refund issued",
+          "Order cancelled",
+          "Your cancellation is confirmed",
+          "Your return is complete",
+          "We received your returned items",
+          "We had to cancel your order",
+          "Canceling your order",
+          "Cancelling your order",
+          "We're refunding your order",
+          "Your returns are complete",
+          "Returning your order",
+          "Credit memo for your order",
+          "Credit issued for your order",
+          "GiftCard123 applied to your order",
+          "Store credit for your order",
+        ].map(
+          (
+            subject,
+          ): [
+            string,
+            string,
+            Partial<Claim>,
+            Reading,
+            Bank,
+            string,
+            string,
+          ] => [
+            "order_unclear",
+            `a mail named "${subject}"`,
+            {},
+            {},
+            {},
+            pageText(),
+            subject,
+          ],
+        ),
+        // Before the charge is final, that check of the subject says nothing.
+        [
+          "applied",
+          "an item with such a name and a pending charge",
+          {},
+          {},
+          { status: "pending" },
+          pageText(),
+          "Your order of The Return of the King",
+        ],
       ])(
         "answers %s for %s",
         async (
@@ -1096,6 +1193,7 @@ Manage your subscription in your account settings.`,
           reading,
           bank = {},
           text = pageText(),
+          subject,
         ) => {
           const home = await household();
           const target = await bankPurchase(home, {
@@ -1150,7 +1248,7 @@ Manage your subscription in your account settings.`,
                   note: null,
                 })),
               });
-          const mail = await receive(home, target, { text });
+          const mail = await receive(home, target, { text, subject });
           const before = await stateOf(target.id);
           const { itemize } = await repairRun(home, target, { reading });
           const result = await itemize({

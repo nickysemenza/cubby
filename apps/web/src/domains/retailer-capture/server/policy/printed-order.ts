@@ -504,9 +504,20 @@ const MENU_ENTRY =
 const REFUND_BUTTON = /^request (?:an? )?(?:item )?refund$/u;
 const REFUND_STATE =
   /\d|\b(?:requested|submitted|received|pending|processing|progress|review|approved|accepted|denied|declined|sent|completed?|done)\b/u;
+/** What a mail or page about an order taken back, or paid otherwise, is named. */
+const UNDONE_TITLE =
+  /\b(?:cancel|refund|return)|\bcredit (?:memo|issued)\b|store\s?credit|gift\s?card/iu;
 /** Refuse a page that says more than a plain paid order, menu entries aside:
- * a link, or a line with nothing under it. Capture drops some links. */
-function refuseCues(page: BrowserCommandObservation) {
+ * a link, or a line with nothing under it. Capture drops some links. Once one
+ * final charge paid the whole order, only its title and markup count: a mail
+ * about a refund can print that same total. `tenderClean` still refuses what
+ * either reading takes for a refund or for other money. */
+function refuseCues(page: BrowserCommandObservation, paidWhole: boolean) {
+  const jsonLd = documents(page.jsonLdSummary);
+  const { title } = page;
+  const isUndone = paidWhole && UNDONE_TITLE.test(title);
+  if (paidWhole && !isUndone && !pageConflictCues({ title, jsonLd }).length)
+    return;
   const isMenu = (line: string, next?: string, afterNext = "") => {
     const own = page.links.filter(({ label }) => words(label) === words(line));
     const isLast = next === undefined ? !page.truncated : next.trim() === "---";
@@ -534,10 +545,14 @@ function refuseCues(page: BrowserCommandObservation) {
   const cues = pageConflictCues({
     compactText: withoutRefundPolicy(printed),
     tables: page.tables,
-    jsonLd: documents(page.jsonLdSummary),
+    jsonLd,
   });
   // The shared cues need a word's end. A page can glue the card's code to it.
-  if (cues.length || /\bgift\s?card(?!s)|\bstore\s?credit/iu.test(printed))
+  if (
+    isUndone ||
+    cues.length ||
+    /\bgift\s?card(?!s)|\bstore\s?credit/iu.test(printed)
+  )
     refuse(
       "order_unclear",
       "A page of this order mentions a refund, cancellation, stored value or split payment.",
@@ -785,6 +800,8 @@ export function checkStoredPage(
   pages: readonly BrowserCommandObservation[] = [],
   /** The day a mail was received, which dates an order that prints no day. */
   receivedOn: string | null = null,
+  /** Whether one final charge is all that was paid, and is this total. */
+  paidWhole = false,
 ): PageFacts {
   if (
     page.challenge.detected ||
@@ -798,10 +815,10 @@ export function checkStoredPage(
     );
   const jsonLd = documents(page.jsonLdSummary);
   const key = normalizeOrderKey(order.orderId);
-  refuseCues(page);
+  refuseCues(page, paidWhole);
   for (const other of pages) {
     const part = partAbout(other, key);
-    if (part) refuseCues(part);
+    if (part) refuseCues(part, paidWhole);
   }
   const lines = printedLines(page);
   const text = lines.join(" ");
