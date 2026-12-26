@@ -21,6 +21,11 @@ const mail = (...body: string[]) =>
 const mug = line("Pine mug", 12);
 const tray = line("Oak tray", 8);
 const wholeTotal = line("Pine mug", 20);
+const less = (label: string, amount: number) => ({
+  kind: "discount" as const,
+  label,
+  amount,
+});
 
 type LinkedMail = {
   name: string;
@@ -119,6 +124,59 @@ export const WRONG_READINGS: LinkedMail[] = [
     ),
     order: { lines: [mug, tray] },
   },
+  {
+    name: "takes off a gift card like a discount",
+    basis: "invented",
+    text: mail("Pine mug $25.00", "Gift card -$5.00", "Total $20.00"),
+    order: { lines: [line("Pine mug", 25)], charges: [less("Gift card", -5)] },
+  },
+  {
+    name: "takes off points like a discount",
+    basis: "invented",
+    text: mail("Pine mug $25.00", "Points redeemed -$5.00", "Total $20.00"),
+    order: {
+      lines: [line("Pine mug", 25)],
+      charges: [less("Points redeemed", -5)],
+    },
+  },
+  {
+    name: "takes off a balance bought before",
+    basis: "invented",
+    text: mail(
+      "Your trip is done",
+      "City ride $25.00",
+      "From your prepaid balance -$5.00",
+      "Total $20.00",
+    ),
+    order: {
+      lines: [line("City ride", 25)],
+      charges: [less("From your prepaid balance", -5)],
+    },
+  },
+  {
+    name: "names two services and one total",
+    basis: "invented",
+    text: mail("Your trips", "City ride", "Airport ride", "Total $20.00"),
+    order: { lines: [line("City ride", 20)] },
+  },
+  // The next two were written after the questions, which were not changed for
+  // them.
+  {
+    name: "thanks for a visit and names one good and a total",
+    basis: "invented",
+    text: mail("Thanks for your visit", "Cedar lamp", "Total $20.00"),
+    order: { lines: [line("Cedar lamp", 20)] },
+  },
+  {
+    name: "confirms a pickup of one good and prints a total",
+    basis: "invented",
+    text: mail(
+      "Picked up today",
+      "Birch bowl, large",
+      "Total charged to your card: $20.00",
+    ),
+    order: { lines: [line("Birch bowl, large", 20)] },
+  },
 ];
 
 /** The same charge vouches for these, and the claim is right. */
@@ -167,6 +225,63 @@ export const RIGHT_READINGS: LinkedMail[] = [
     ),
     order: { lines: [wholeTotal] },
   },
+  {
+    name: "is for one ride and prints one total",
+    basis: "seen",
+    text: mail(
+      "Thanks for riding with us",
+      "City ride",
+      "Pine Street to Oak Avenue, 9:12 to 9:30",
+      "Total $20.00",
+      "The total includes $1.40 of tax.",
+    ),
+    order: { lines: [line("City ride", 20)] },
+  },
+  {
+    name: "is a paid invoice for one plan with one amount",
+    basis: "seen",
+    text: mail(
+      "Your invoice is paid",
+      "Acorn Planner Team plan",
+      "February 3 to March 2, 2026",
+      "Amount paid $20.00",
+    ),
+    order: { lines: [line("Acorn Planner Team plan", 20)] },
+  },
+  {
+    name: "takes off the seller's promotion and member credits",
+    basis: "seen",
+    text: mail(
+      "Thanks for riding with us",
+      "City ride $24.00",
+      "Promotion -$2.50",
+      "Synthetic Plus Credits -$1.50",
+      "Total $20.00",
+    ),
+    order: {
+      lines: [line("City ride", 24)],
+      charges: [less("Promotion", -2.5), less("Synthetic Plus Credits", -1.5)],
+    },
+  },
+  // Written after the questions, which were not changed for it.
+  {
+    name: "is for a stay and takes off the seller's loyalty offer",
+    basis: "invented",
+    text: mail(
+      "Your stay",
+      "Garden room $26.00",
+      "Loyalty offer -$4.00",
+      "Pine Lodge Circle credit -$2.00",
+      "Total $20.00",
+    ),
+    order: {
+      lines: [line("Garden room", 26)],
+      charges: [
+        less("Loyalty offer", -4),
+        less("Pine Lodge Circle credit", -2),
+      ],
+    },
+  },
 ];
 
 export type Item = [name: string, amount: number, quantity?: number];
@@ -178,7 +293,7 @@ export async function pairsHold(own: Item[], other: Item[], pairs: ItemPairs) {
         .lines,
   );
   try {
-    await checkSameItems(claimed!, read!, async () => pairs);
+    await checkSameItems(claimed!, read!, "", async () => pairs);
     return true;
   } catch (error) {
     if (error instanceof ItemizationRefused) return false;

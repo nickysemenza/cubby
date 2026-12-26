@@ -396,7 +396,10 @@ For a mail of the first kind, the bank says what was paid and with what. Pi and
 the second reader each answer three questions about it: does it show one whole
 purchase, does that purchase stand, and does it list every item with a price of its
 own? A "no" or "unsure" from either books nothing, and the reason says which. No
-later reading replaces it.
+later reading replaces it. A mail for one service, such as a ride or a plan, may print
+only a total, which is then its price. A promotion or credit of the seller's own is a
+discount. Where the mail alone does not print the claim, both readings also get the text
+of its attached PDFs.
 
 The order must also add up to the charge, and the mail must print its number and
 every amount and word booked. Neither reading may name a gift card, points or a split
@@ -404,8 +407,10 @@ payment. Both must have the same items, each with the same count, unit and price
 the same charges. Where only the names of the items differ, even in one capital letter,
 one more model call gets the two lists of names, without prices, and says which item is
 which. Each item must get one of its own on the other list, and code then compares the
-price, count and unit of each pair. Without an answer nothing is booked. Pi's names are
-booked, and the mail must print every word of them.
+price, count and unit of each pair. Without an answer nothing is booked. Units may differ,
+unless one is a weight, a volume or a length with a number. Only one that both give is
+booked. The mail must print every word of Pi's names. Pi's name is booked, unless the mail
+prints only the second reader's as one phrase.
 
 The second reader may miss a number the Purchase has. It may also give the first eight
 or more characters of it where the mail prints both, unless another Purchase of the

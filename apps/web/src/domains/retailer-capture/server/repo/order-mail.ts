@@ -78,7 +78,9 @@ import {
 import {
   freeReceipt,
   mailReceivedOn,
+  type RepairReceiptPdfTarget,
   repairReceiptSourcesSql,
+  retainedOrderMailPdfs,
   settledReceipt,
 } from "./repair-receipt";
 
@@ -309,7 +311,11 @@ async function storeMails(
   };
 }
 type StoreMail = Awaited<ReturnType<typeof storeMails>>["mails"][number];
-export type LoadedMail = StoreMail & { content: RetainedMailContent };
+export type LoadedMail = StoreMail & {
+  content: RetainedMailContent;
+  /** What the PDFs attached to a cited linked mail say. */
+  pdfText?: string;
+};
 
 /** The mails a Run may read and cite though nothing links them to its
  * purchase. */
@@ -452,11 +458,36 @@ async function checkUnasked(
 export async function loadOrderMails(
   enter: <T>(work: (tx: Database, scope: Scope) => Promise<T>) => Promise<T>,
   cited: ItemizePurchaseRequest["emailShortcode"],
+  readPdf: (
+    pdf: RepairReceiptPdfTarget,
+  ) => Promise<{ markdown: string } | null> = async () => null,
 ): Promise<LoadedMail[]> {
-  const mails = await enter(async (tx, scope) =>
-    comparedMails((await storeMails(tx, scope, cited)).mails, scope, cited),
+  const { mails, pdfs } = await enter(async (tx, scope) => {
+    const mails = comparedMails(
+      (await storeMails(tx, scope, cited)).mails,
+      scope,
+      cited,
+    );
+    const own = mails.find(
+      ({ shortcode, linked }) => linked && shortcode === cited,
+    );
+    return { mails, pdfs: own ? await retainedOrderMailPdfs(tx, own.id) : [] };
+  });
+  const [loaded, texts] = await Promise.all([
+    hydrateRetainedMailRows(mails.slice(0, MAX_MAILS + 1)),
+    Promise.all(
+      pdfs.map((pdf) =>
+        readPdf(pdf).catch((error: unknown) => {
+          log.warn("attached PDF unreadable", { ...pdf, error });
+          return null;
+        }),
+      ),
+    ),
+  ]);
+  const pdfText = texts.flatMap((read) => read?.markdown ?? []).join("\n\n");
+  return loaded.map((mail) =>
+    mail.shortcode === cited ? { ...mail, pdfText } : mail,
   );
-  return hydrateRetainedMailRows(mails.slice(0, MAX_MAILS + 1));
 }
 
 /** Whether the store itself sent this mail. A stored copy never
@@ -723,6 +754,7 @@ export async function citedOrderMail(
   await checkUnasked(tx, scope, ties);
   return {
     page,
+    pdfText: loaded[at]!.pdfText,
     receivedOn,
     linked: mail.linked,
     vouched: ties.vouched,

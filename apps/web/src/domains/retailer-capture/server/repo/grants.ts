@@ -3,6 +3,7 @@ import {
   parseEntityId,
   parseShortcodeFor,
   type LedgerPartyId,
+  type PurchaseId,
   type UserId,
   type VendorAccountId,
   type VendorAccountShortcode,
@@ -543,8 +544,10 @@ export async function orderAccountConflict(
   orderKey: string,
   orderId: string,
   captureKey: string,
-  /** A repair Run: another member's hold neither stops it nor shows in it. */
-  isRepair = false,
+  /** The Purchase of a repair Run: another member's hold neither stops it nor
+   * shows in it. An observation of the same capture that found no order number
+   * is no conflict there, on this Purchase or none. */
+  repairs?: PurchaseId,
 ): Promise<boolean> {
   const q = repositoryQueries(db);
   const siblingVendorIds = await loadSiblingVendorIds(db, binding.vendorId);
@@ -591,7 +594,7 @@ export async function orderAccountConflict(
             inArray(sourceOrderObservation.orderKey, orderKeys),
             eq(sourceOrderObservation.sourceExternalKey, captureKey),
           ),
-          isRepair ? notPrivateToOthersSql([binding.ledgerPartyId]) : undefined,
+          repairs ? notPrivateToOthersSql([binding.ledgerPartyId]) : undefined,
           or(
             // One capture key never changes merchant, even for its member,
             // except between the sibling retailers of one order, or from a
@@ -601,7 +604,15 @@ export async function orderAccountConflict(
               eq(sourceOrderObservation.sourceExternalKey, captureKey),
               not(
                 and(
-                  observedOrderIdsSql([orderId]),
+                  or(
+                    observedOrderIdsSql([orderId]),
+                    repairs &&
+                      and(
+                        sql`position('/order/' in ${sourceOrderObservation.orderKey}) = 0`,
+                        sql`${sourceOrderObservation.ledgerPartyId} is not distinct from ${binding.ledgerPartyId}`,
+                        sql`coalesce(${sourceOrderObservation.purchaseId}, ${repairs}) = ${repairs}`,
+                      ),
+                  ),
                   or(
                     inArray(sourceOrderObservation.vendorId, allowedVendorIds),
                     and(

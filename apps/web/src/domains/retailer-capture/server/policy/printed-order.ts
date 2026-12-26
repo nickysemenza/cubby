@@ -10,6 +10,7 @@ import {
 } from "@cubby/schemas/purchase-itemization";
 import { escapeRegExp, groupBy, uniq } from "es-toolkit";
 
+import { isMeasureUnit } from "~/domains/product/server/repo/product-identity-variant-guards";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { shiftPlainDate } from "~/lib/household-date";
 import { formatDecimal } from "~/lib/number-format";
@@ -58,7 +59,7 @@ const missing = (field: ItemizationField, what: string) =>
   refuse("not_printed", `The stored page does not print ${what}.`, field);
 
 const toCents = (value: number) => Math.round(value * 100);
-const words = (value: string) =>
+const plain = (value: string) =>
   value
     .normalize("NFKC")
     .replace(/[\u2018\u2019]/gu, "'")
@@ -66,9 +67,9 @@ const words = (value: string) =>
     .replace(/[\u2010-\u2015\u2212]/gu, "-")
     // Prints nothing. Shop builders' mails have it after a price.
     .replaceAll("\u2060", "")
-    .toLowerCase()
     .replace(/\s+/gu, " ")
     .trim();
+const words = (value: string) => plain(value).toLowerCase();
 const tokens = (value: string) =>
   words(value)
     .split(/[^\p{L}\p{N}]+/u)
@@ -896,7 +897,7 @@ export function checkStoredPage(
       )
     )
       missing("lines", "that title alone. The item's name stands above it");
-    if (line.unit && line.quantity === null)
+    if (line.unit && line.quantity === null && isMeasureUnit(line.unit))
       missing("lines", "how much of a measured item was bought");
     const weights = rows.flatMap((row, at) =>
       words(rows[at - 1] ?? "") === title
@@ -1302,28 +1303,46 @@ const sameOrderId = (left: string | null, right: string | null) => {
   return key !== "" && key === normalizeOrderKey(right ?? "");
 };
 const unitOf = ({ unit }: Line) => unit?.trim().toLowerCase() || null;
-/** An unprinted count is one. An unprinted weight is unknown. */
-const countOf = (line: Line) => line.quantity ?? (unitOf(line) ? null : 1);
+/** Whether its unit says how much was bought. A month, a night or a room does
+ * not, and neither does a measure without its number. */
+const isMeasured = ({ unit, quantity }: Line) =>
+  !!unit && quantity !== null && isMeasureUnit(unit);
+const sameUnit = (left: Line, right: Line) =>
+  unitOf(left) === unitOf(right) || !(isMeasured(left) || isMeasured(right));
+/** An unprinted count is one. */
+const countOf = ({ quantity }: Line) => quantity ?? 1;
 const charged = ({ charges }: BrowserExtractedOrder) =>
   charges.filter((charge) => toCents(charge.amount) !== 0);
 
 const sameLine = (left: Line, right: Line) =>
   countOf(left) === countOf(right) &&
-  unitOf(left) === unitOf(right) &&
+  sameUnit(left, right) &&
   sameCents(left.amount, right.amount);
+
+/** The unit to book: the claim's, if another reading gives it too. */
+export const sharedUnit = (line: Line, others: readonly Line[]) =>
+  others.some(
+    (other) => sameLine(line, other) && unitOf(line) === unitOf(other),
+  )
+    ? line.unit
+    : null;
 
 /**
  * Refuse unless both readings of a linked mail have the same items, each with
  * its count, unit and price. Names count as the same only to the letter, as
  * 1 mΩ is not 1 MΩ. Otherwise `pair` asks a model which item is which, and each
- * must have one of its own on the other side.
+ * must have one of its own on the other side. Returns the claimed items as they
+ * are booked: with a unit only where both give it, and with the claim's name,
+ * unless only the other reader's stands in the mail's text as one phrase.
  */
 export async function checkSameItems(
   claimed: Line[],
   read: Line[],
+  text: string,
   pair: () => Promise<ItemPairs>,
-) {
-  const holds = (pairs: ItemPairs) =>
+): Promise<Line[]> {
+  let pairs: ItemPairs = [];
+  const holds = () =>
     [pairs.map(({ a }) => a), pairs.map(({ b }) => b)].every(
       (side) =>
         side.length === claimed.length &&
@@ -1337,9 +1356,25 @@ export async function checkSameItems(
       read,
       (own, other) => own.title === other.title && sameLine(own, other),
     ) ||
-      (sameEntries(claimed, read, sameLine) && holds(await pair())),
+      (sameEntries(claimed, read, sameLine) &&
+        ((pairs = await pair()), holds())),
     () => "the items and which has which price, count and unit",
   );
+  const printed = plain(text);
+  return claimed.map((line, at) => {
+    const pair = pairs.find(({ a }) => a === at + 1);
+    const other = pair
+      ? read[Number(pair.b) - 1]!
+      : read.find((one) => one.title === line.title && sameLine(line, one))!;
+    const title = [line.title, other.title].find((name) =>
+      prints(printed, plain(name)),
+    );
+    return {
+      ...line,
+      title: title ?? line.title,
+      unit: sharedUnit(line, [other]),
+    };
+  });
 }
 
 /**
@@ -1434,7 +1469,7 @@ export function checkReadingsAgree(
           !(hasTwin(left, claimed) || hasTwin(right, read))),
     ],
     ["count", (left, right) => countOf(left) === countOf(right)],
-    ["unit", (left, right) => unitOf(left) === unitOf(right)],
+    ["unit", sameUnit],
     ["price", (left, right) => sameCents(left.amount, right.amount)],
   ];
   // Names the part, never the other reading's value.

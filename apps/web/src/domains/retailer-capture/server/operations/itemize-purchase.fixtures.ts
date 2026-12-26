@@ -91,7 +91,7 @@ Visa ending in 4242 $${total}`;
 
 /** A model's answer on which item of one reading is which of the other. */
 export type ItemPairs = Awaited<
-  ReturnType<Parameters<typeof checkSameItems>[2]>
+  ReturnType<Parameters<typeof checkSameItems>[3]>
 >;
 export type BankStatus = typeof financialTransaction.$inferInsert.status;
 export type Claim = ItemizePurchaseRequest["order"];

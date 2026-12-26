@@ -963,7 +963,37 @@ copy, so it counts when the mail prints both and no other Purchase of the store 
 
 **Proof gap.** Pi's own answers are not measured, and no live Run has used the
 questions. Both readers can make the same mistake, and an item's name then has only the
-mail's own words behind it. A linked mail with its items in an attachment still refuses.
+mail's own words behind it.
+
+### One total, a seller's credit and a PDF on a linked receipt · J1, G1
+
+25 December 2026 · Baseline `e3f0049ac0`. The first live Runs on linked receipts booked no
+wrong amount, but refused right orders for reasons that say nothing about the order.
+
+| Linked mail, one whole charge                                           | Before  | Now     |
+| ----------------------------------------------------------------------- | ------- | ------- |
+| An earlier import of this mail, by this member, without an order number | refused | booked  |
+| One reader gives a unit without a number, or a month, night or room     | refused | booked  |
+| Items and total only in an attached PDF                                 | refused | booked  |
+| One service with one total                                              | refused | booked  |
+| The seller's own promotion or credit taken off                          | refused | booked  |
+| Gift card or points that both readers take for a discount               | refused | refused |
+
+The second reader's model answered for 22 invented mails, three times each. Of the 14 that
+must not be booked, it refused 12 in 36 of 36 readings. It took the 8 right ones in 22 of 24. One of the two misses was a seller's credit, the other an item whose price it read as
+the price of one.
+
+The other 2 of the 14 name one good and print only a total, once after a thank-you for a
+visit and once as a pickup. The model took that total for the good's price in 3 of 3 and 1
+of 3 readings, and in 2 of 4 and 0 of 4 with the earlier wording. Five more wordings did
+not end it without losing right orders. The amount booked is then right, but a tax inside it
+goes unseen.
+
+The model also said yes to some mails that take off a gift card like a discount. Code
+already refused those by the name of the deduction, and they count as refused above.
+
+**Proof gap.** Pi's own answers are not measured. Whether a real PDF reads well enough is
+only known from the text Pi was given, and a scan without text still refuses.
 
 ### No second wait for an absent browser · J1, G4
 

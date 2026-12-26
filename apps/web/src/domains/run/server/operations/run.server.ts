@@ -420,6 +420,7 @@ export const runHandlers = implementOperationDomain(runContract, {
       { ...context.actorContext, writeSource: "pi_repair" },
       enterRepair(context, runId),
       request,
+      { readPdf: (pdf) => loadMailAttachmentPdfMarkdown(context.db, pdf) },
     ),
   fillFromBilling: async (context, { runId, ...request }) =>
     fillFromBilling(
