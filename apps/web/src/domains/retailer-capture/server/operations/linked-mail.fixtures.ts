@@ -1,9 +1,5 @@
 import { claimAsExtraction } from "../policy/ai-receipt-extraction";
-import {
-  checkSameMoney,
-  ItemizationRefused,
-  toClaimedName,
-} from "../policy/printed-order";
+import { checkSameItems, ItemizationRefused } from "../policy/printed-order";
 import {
   type Claim,
   claim,
@@ -174,16 +170,15 @@ export const RIGHT_READINGS: LinkedMail[] = [
 ];
 
 export type Item = [name: string, amount: number, quantity?: number];
-type Reading = ReturnType<typeof claimAsExtraction>;
 /** Whether these two lists would be booked as one, by a model's pairs. */
-export function pairsHold(own: Item[], other: Item[], pairs: ItemPairs) {
-  const [claimed, read] = [own, other].map((items) =>
-    claimAsExtraction({ ...claim, lines: items.map((item) => line(...item)) }),
-  ) as [Reading, Reading];
-  const lines = read.lines.map(toClaimedName(claimed.lines, read.lines, pairs));
-  const facts = { lines: [], cardEndings: [], yearInferred: false };
+export async function pairsHold(own: Item[], other: Item[], pairs: ItemPairs) {
+  const [claimed, read] = [own, other].map(
+    (items) =>
+      claimAsExtraction({ ...claim, lines: items.map((item) => line(...item)) })
+        .lines,
+  );
   try {
-    checkSameMoney(claimed, { ...read, lines }, facts, true);
+    await checkSameItems(claimed!, read!, async () => pairs);
     return true;
   } catch (error) {
     if (error instanceof ItemizationRefused) return false;

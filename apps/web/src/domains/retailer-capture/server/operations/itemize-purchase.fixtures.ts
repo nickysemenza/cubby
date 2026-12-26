@@ -64,7 +64,7 @@ import { liveAliasSql } from "~/server/lib/live-row";
 
 import { captureInputFromExtraction } from "../policy/ai-receipt-extraction";
 import { claimAsExtraction } from "../policy/ai-receipt-extraction";
-import type { toClaimedName } from "../policy/printed-order";
+import type { checkSameItems } from "../policy/printed-order";
 import { resolveBrowserInstance } from "../repo/grants";
 import * as writesSwitch from "../repo/itemization-switch";
 import { fillFromBilling } from "./fill-from-billing";
@@ -90,7 +90,9 @@ Payment method
 Visa ending in 4242 $${total}`;
 
 /** A model's answer on which item of one reading is which of the other. */
-export type ItemPairs = Parameters<typeof toClaimedName>[2];
+export type ItemPairs = Awaited<
+  ReturnType<Parameters<typeof checkSameItems>[2]>
+>;
 export type BankStatus = typeof financialTransaction.$inferInsert.status;
 export type Claim = ItemizePurchaseRequest["order"];
 export const claim: Claim = {

@@ -416,6 +416,25 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
     },
   );
 
+  it.each<[string, string, string]>([
+    ["the claim", "2026-01-03", "2026-02-03"],
+    ["the second reader", "2026-02-03", "2026-01-03"],
+    ["both readers", "2026-01-03", "2026-01-03"],
+  ])(
+    "refuses a receipt that %s dates a month before the charge",
+    async (_who, own, other) => {
+      const { target, result, before } = await send(
+        {
+          text: `${pageText().replace("February 3", "January 3")}\nRenews February 3, 2026`,
+        },
+        { orderedAt: own },
+        { orderedAt: other },
+      );
+      expect(outcome(result)).toEqual(["needs_member", "orderedAt"]);
+      expect(await stateOf(target.id)).toEqual(before);
+    },
+  );
+
   const noDay = { orderedAt: null };
   it("refuses an undated mail that came a month after the charge", async () => {
     const { result } = await send(
@@ -505,6 +524,22 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
         { a: 2, b: 2 },
       ],
     ],
+    ...[
+      ["Resistor 1 MΩ", "Resistor 1 mΩ"] as const,
+      ["Cable 100 Mb/s", "Cable 100 MB/s"] as const,
+    ].map(
+      ([one, two]) =>
+        [
+          `${one} at the price of ${two}`,
+          `${one} $12.00\n${two} $8.00`,
+          priced([one, 8], [two, 12]),
+          priced([one, 12], [two, 8]),
+          [
+            { a: 1, b: 1 },
+            { a: 2, b: 2 },
+          ],
+        ] satisfies [string, string, Reading, Reading, ItemPairs],
+    ),
     [
       "two adapters worded otherwise at each other's price",
       "VGA to HDMI adapter $12.00\nHDMI to VGA adapter $8.00",
@@ -525,6 +560,23 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
     );
     expect(outcome(result)).toEqual(["readings_disagree", "lines"]);
     expect(await stateOf(target.id)).toEqual(before);
+  });
+
+  it("books names that differ only in case as they are printed", async () => {
+    const order = priced(["Resistor 1 MΩ", 12], ["Resistor 1 mΩ", 8]);
+    const text = `Order # ${ORDER}\nOrder placed February 3, 2026\nResistor 1 MΩ $12.00\nResistor 1 mΩ $8.00\nGrand total $20.00`;
+    const { target, result, askedPairs } = await send({ text }, order, {
+      lines: order.lines.toReversed(),
+    });
+    applied(result);
+    expect(askedPairs).toEqual([]);
+    const booked = await lines(target.id);
+    expect(new Map(booked.map(({ name, cost }) => [name, cost]))).toEqual(
+      new Map([
+        ["Resistor 1 MΩ", 1200n],
+        ["Resistor 1 mΩ", 800n],
+      ]),
+    );
   });
 
   it("books nothing while no model can be asked about the names", async () => {

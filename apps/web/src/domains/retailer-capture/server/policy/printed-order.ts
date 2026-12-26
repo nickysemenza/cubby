@@ -1311,39 +1311,40 @@ const sameLine = (left: Line, right: Line) =>
   countOf(left) === countOf(right) &&
   unitOf(left) === unitOf(right) &&
   sameCents(left.amount, right.amount);
-const sameItem = (left: Line, right: Line) =>
-  words(left.title) === words(right.title) && sameLine(left, right);
 
-/** Whether two readings have the same counts, units and prices, but not under
- * the same names. */
-export const differInNames = (claimed: Line[], read: Line[]) =>
-  sameEntries(claimed, read, sameLine) && !sameEntries(claimed, read, sameItem);
-
-/** Gives a line of the second reading its claimed name, by the `pairs` a model
- * made. It keeps its own unless every item has one of its own on both sides. */
-export function toClaimedName(claimed: Line[], read: Line[], pairs: ItemPairs) {
-  const isWhole = [pairs.map(({ a }) => a), pairs.map(({ b }) => b)].every(
-    (side) =>
-      side.length === claimed.length &&
-      claimed.every((_, at) => side.includes(at + 1)),
+/**
+ * Refuse unless both readings of a linked mail have the same items, each with
+ * its count, unit and price. Names count as the same only to the letter, as
+ * 1 mΩ is not 1 MΩ. Otherwise `pair` asks a model which item is which, and each
+ * must have one of its own on the other side.
+ */
+export async function checkSameItems(
+  claimed: Line[],
+  read: Line[],
+  pair: () => Promise<ItemPairs>,
+) {
+  const holds = (pairs: ItemPairs) =>
+    [pairs.map(({ a }) => a), pairs.map(({ b }) => b)].every(
+      (side) =>
+        side.length === claimed.length &&
+        claimed.every((_, at) => side.includes(at + 1)),
+    ) &&
+    pairs.every(({ a, b }) => sameLine(claimed[a - 1]!, read[Number(b) - 1]!));
+  agree(
+    "lines",
+    sameEntries(
+      claimed,
+      read,
+      (own, other) => own.title === other.title && sameLine(own, other),
+    ) ||
+      (sameEntries(claimed, read, sameLine) && holds(await pair())),
+    () => "the items and which has which price, count and unit",
   );
-  const names = new Map(
-    isWhole
-      ? pairs.map(({ a, b }) => [
-          read[Number(b) - 1]!.title,
-          claimed[a - 1]!.title,
-        ])
-      : [],
-  );
-  return (line: Line) => ({
-    ...line,
-    title: names.get(line.title) ?? line.title,
-  });
 }
 
 /**
- * Refuse unless both readings of a linked mail book the same money: the same
- * items, each with its name, count, unit and price, and the same charges.
+ * Refuse unless both readings of a linked mail are of one order with the same
+ * total and charges. `checkSameItems` compares its items.
  */
 export function checkSameMoney(
   claimed: BrowserExtractedOrder,
@@ -1364,11 +1365,6 @@ export function checkSameMoney(
             prints(lines.join("\n"), words(short))))),
   );
   agree("total", sameCents(claimed.total, read.total));
-  agree(
-    "lines",
-    sameEntries(claimed.lines, read.lines, sameItem),
-    () => "the items and which has which price, count and unit",
-  );
   agree(
     "charges",
     sameEntries(

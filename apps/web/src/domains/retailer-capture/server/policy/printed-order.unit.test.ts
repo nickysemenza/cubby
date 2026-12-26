@@ -925,31 +925,27 @@ describe("the pairs a model made of two readings' names", () => {
   const items = (...of: Item[]) => of;
   const claimed = items(["Acme pine mug", 12], ["Acme oak tray", 8]);
   const read = items(["Tray, oak", 8], ["Mug, pine", 12]);
-  const twice = items(["Pine mug", 8], ["Pine mug", 12]);
-  const apart = items(["Mug, small", 12], ["Mug, large", 8]);
   type Pairs = Parameters<typeof pairsHold>[2];
 
-  it.each<[string, Item[], Item[], Pairs]>([
-    [
-      "each item has its own",
-      claimed,
-      read,
-      [
-        { a: 1, b: 2 },
-        { a: 2, b: 1 },
-      ],
-    ],
-    [
-      "items of one name fit the other way round",
-      twice,
-      apart,
-      [
-        { a: 1, b: 1 },
-        { a: 2, b: 2 },
-      ],
-    ],
-  ])("hold when %s", (_what, own, other, pairs) => {
-    expect(pairsHold(own, other, pairs)).toBe(true);
+  it("hold when each item has its own", async () => {
+    const pairs: Pairs = [
+      { a: 1, b: 2 },
+      { a: 2, b: 1 },
+    ];
+    expect(await pairsHold(claimed, read, pairs)).toBe(true);
+  });
+
+  it.each([
+    ["1 MΩ", "1 mΩ"],
+    ["100 Mb/s", "100 MB/s"],
+  ])("tell %s from %s", async (one, two) => {
+    const own = items([one, 12], [two, 8]);
+    const pairs: Pairs = [
+      { a: 1, b: 1 },
+      { a: 2, b: 2 },
+    ];
+    expect(await pairsHold(own, items([one, 8], [two, 12]), pairs)).toBe(false);
+    expect(await pairsHold(own, items([two, 8], [one, 12]), [])).toBe(true);
   });
 
   it.each<[string, Item[], Pairs]>([
@@ -1002,7 +998,7 @@ describe("the pairs a model made of two readings' names", () => {
         { a: 2, b: 3 },
       ],
     ],
-  ])("do not hold when %s", (_what, other, pairs) => {
-    expect(pairsHold(claimed, other, pairs)).toBe(false);
+  ])("do not hold when %s", async (_what, other, pairs) => {
+    expect(await pairsHold(claimed, other, pairs)).toBe(false);
   });
 });

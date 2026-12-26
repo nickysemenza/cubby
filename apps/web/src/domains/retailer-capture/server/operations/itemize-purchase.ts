@@ -102,9 +102,9 @@ import {
   checkAnswers,
   checkLinkedMail,
   checkReadingsAgree,
+  checkSameItems,
   checkSameMoney,
   checkStoredPage,
-  differInNames,
   isAllYes,
   ItemizationRefused,
   type PageFacts,
@@ -115,7 +115,6 @@ import {
   provesTotal,
   readingsGiveCard,
   refuse,
-  toClaimedName,
   withoutIncluded,
 } from "../policy/printed-order";
 import { isUnattended } from "../policy/unattended-repair";
@@ -478,28 +477,26 @@ async function readPageOnce(
   }
 }
 
-/** The second reading of a linked mail, its items under the claim's names where
- * only the names differ and a model says which item is which. */
-async function withClaimedNames(
+/** Compare the items of both readings of a linked mail before the write, as it
+ * can take a model. The write refuses a doubt, and compares any other page. */
+async function checkItems(
   db: Database,
-  { page: _page, commandId, ...owner }: Extract<Plan, { page: unknown }>,
+  { page, commandId, ...owner }: Extract<Plan, { page: unknown }>,
   claim: ItemizePurchaseRequest["order"],
-  { order, model }: OrderReading,
+  order: AnsweredOrder,
   pair: typeof pairNames,
-): Promise<OrderReading> {
-  const { lines: own } = claimAsExtraction(claim);
-  const { lines: other } = withWholePayment({
-    ...order,
-    total: order.total ?? claim.total,
-  });
-  if (!isAllYes(order.answers) || !differInNames(own, other))
-    return { order, model };
+) {
+  if (!page.asks || !isAllYes(order.answers)) return;
+  const [own, other] = [claimAsExtraction(claim), order].map(
+    (given) =>
+      withWholePayment({ ...given, total: given.total ?? claim.total }).lines,
+  ) as [typeof order.lines, typeof order.lines];
   const titles = (lines: typeof own) => lines.map(({ title }) => title);
-  const pairs = await pair(titles(own), titles(other), { db, ...owner }).catch(
-    (error: unknown) => unreadable(error, { runId: owner.runId, commandId }),
+  await checkSameItems(own, other, () =>
+    pair(titles(own), titles(other), { db, ...owner }).catch((error: unknown) =>
+      unreadable(error, { runId: owner.runId, commandId }),
+    ),
   );
-  const lines = order.lines.map(toClaimedName(own, other, pairs));
-  return { order: { ...order, lines }, model };
 }
 
 /**
@@ -555,11 +552,12 @@ export async function itemizePurchase(
     });
     if ("refusal" in plan) throw plan.refusal;
     if ("replay" in plan) return plan.replay;
-    const reading = await withClaimedNames(
+    const reading = await readPageOnce(db, plan, deps.read ?? readClipOrder);
+    await checkItems(
       db,
       plan,
       request.order,
-      await readPageOnce(db, plan, deps.read ?? readClipOrder),
+      reading.order,
       deps.pair ?? pairNames,
     );
     return await withRetriedMoneyLock(
@@ -896,7 +894,7 @@ const withMailFacts = (
  * Both readings of a linked mail whose whole order one final charge paid. The
  * bank says how much, in which currency and by what, so what the mail prints
  * of that is left out, and so is its subtotal. The order's day is the later one
- * the readers found, which must fit the charge, and without one the charge's.
+ * the readers found, and each must fit the charge. Without one it is the charge's.
  */
 function asCharged(
   claim: ItemizePurchaseRequest["order"],
@@ -905,7 +903,7 @@ function asCharged(
   { chargedOn, isNumberKnown }: { chargedOn: string; isNumberKnown: boolean },
 ) {
   checkAnswers(reading.answers, "A second reading");
-  const day = [claim.orderedAt, reading.orderedAt]
+  const givenDays = [claim.orderedAt, reading.orderedAt]
     .flatMap((given) =>
       given
         ? (normalizeExtractedDate(given)?.slice(0, 10) ??
@@ -916,13 +914,12 @@ function asCharged(
           ))
         : [],
     )
-    .toSorted()
-    .at(-1);
+    .toSorted();
   const charged = (given: BrowserExtractedOrder) => ({
     ...withoutIncluded(
       withWholePayment({
         ...withoutWarning(withoutWarning(given, NO_NUMBER), NO_TOTAL),
-        orderedAt: day ?? chargedOn,
+        orderedAt: givenDays.at(-1) ?? chargedOn,
         currency: given.currency ?? "USD",
         total: given.total ?? claim.total,
         tender: paidOtherwise(given)
@@ -944,11 +941,7 @@ function asCharged(
   });
   const [order, read] = [charged(claimAsExtraction(claim)), charged(reading)];
   checkSameMoney(order, read, facts, isNumberKnown);
-  return {
-    order,
-    read,
-    tenderInferred: false,
-  };
+  return { order, read, givenDays, tenderInferred: false };
 }
 
 /** Both readings of a page, or of a mail that nothing vouches for. */

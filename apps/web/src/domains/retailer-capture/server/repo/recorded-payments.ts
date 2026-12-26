@@ -162,6 +162,7 @@ export async function checkRecordedPayment(
     mailedOn,
     mailLinked,
     vouched = false,
+    givenDays = [],
     tenderInferred,
     lacksPayment = false,
     totalEstimated = false,
@@ -177,6 +178,8 @@ export async function checkRecordedPayment(
      * is its total. A recorded order number then says the rest, and without one
      * a card the account had by then does, also one it gave up before. */
     vouched?: boolean;
+    /** The days its readers gave the order. None may be long before a payment. */
+    givenDays?: string[];
     tenderInferred: boolean;
     /** Whether a reading gives no payment at all. */
     lacksPayment?: boolean;
@@ -240,6 +243,18 @@ export async function checkRecordedPayment(
       "needs_member",
       "Nothing but this page shows whose login the browser has, and its total, date and card do not all match the recorded payment.",
       "payments",
+    );
+  const isLongBefore = (day: string) =>
+    payments.some(
+      ({ paidAt }) =>
+        !paidAt ||
+        plainDateDaysBetween(day, paidAt) > ORDER_BANK_MATCH_WINDOW_DAYS,
+    );
+  if (givenDays.some(isLongBefore))
+    refuse(
+      "needs_member",
+      "A reading dates the order too long before its charge.",
+      "orderedAt",
     );
   // Anyone can write a mail, and a stated total may come from this very one.
   // One well before the payment only announces a charge. One of an order placed

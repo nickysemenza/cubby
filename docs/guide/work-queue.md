@@ -401,18 +401,18 @@ later reading replaces it.
 The order must also add up to the charge, and the mail must print its number and
 every amount and word booked. Neither reading may name a gift card, points or a split
 payment. Both must have the same items, each with the same count, unit and price, and
-the same charges. Where only the names of the items differ, one more model call gets the
-two lists of names, without prices, and says which item is which. Each item must get
-one of its own on the other list, and code then compares their prices, counts and
-units. Without an answer nothing is booked. Pi's names are booked, and the mail must
-print every word of them.
+the same charges. Where only the names of the items differ, even in one capital letter,
+one more model call gets the two lists of names, without prices, and says which item is
+which. Each item must get one of its own on the other list, and code then compares the
+price, count and unit of each pair. Without an answer nothing is booked. Pi's names are
+booked, and the mail must print every word of them.
 
 The second reader may miss a number the Purchase has. It may also give the first eight
 or more characters of it where the mail prints both, unless another Purchase of the
 store has exactly that number. When a mail prints no day for the order, both readers
-give none, and never the day the mail came. The later day they give must fit the
-charge. If neither gives one, the order gets the day of its charge, if the mail came
-within two weeks of it.
+give none, and never the day the mail came. Each day they give must be within two
+weeks before the charge or three days after it, and the later one is booked. If neither
+gives one, the order gets the day of its charge, if the mail came within two weeks of it.
 
 Such bookings are the Runs with a `browser.order_reading` operation whose
 `result.order.answers` is set.

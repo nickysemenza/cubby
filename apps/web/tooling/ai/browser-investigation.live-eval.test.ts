@@ -1174,7 +1174,7 @@ it.runIf(subscription)(
           String(request.messages[0]?.content ?? ""),
         ].join("\n\n"),
       });
-      const passes = pairsHold(listA, listB, value.pairs);
+      const passes = await pairsHold(listA, listB, value.pairs);
       const row = { name, isSame, passes };
       console.log(JSON.stringify({ ...row, pairs: value.pairs }));
       return row;
