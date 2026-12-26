@@ -375,19 +375,65 @@ describe("a repair Run that Cubby starts for a receipt", () => {
       });
     const look = mailOffers.offeredMails;
     const looks = vi.spyOn(mailOffers, "offeredMails");
-    let left = 11;
+    let saved: (typeof observabilitySnapshot.$inferSelect)[] = [];
     looks.mockImplementation(async (...given) => {
-      if (!left--) throw new Error("synthetic cut");
+      if (looks.mock.calls.length === 12)
+        saved = await q().select().from(observabilitySnapshot);
       return look(...given);
     });
     expect(await admit()).toBeNull();
     expect(looks).toHaveBeenCalledTimes(12);
+    // Back to what a cut at the last one leaves.
+    await q().delete(observabilitySnapshot);
+    if (saved.length) await q().insert(observabilitySnapshot).values(saved);
     looks.mockClear();
     expect(await admit()).toBeNull();
     expect(looks).toHaveBeenCalledTimes(2);
     looks.mockClear();
     expect(await admit()).toBeNull();
     expect(looks).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["one lookup fails", 1, 1],
+    ["three in a row fail", 3, 0],
+  ])(
+    "when %s, starts the next purchase or stops",
+    async (_what, bad, count) => {
+      const home = await household();
+      const { target } = await charged(home, {}, unlinked());
+      for (let at = 0; at < bad; at++)
+        await change(await bankPurchase(home, { date: "2026-05-04" }), {
+          itemizationExpectation: "required",
+        });
+      const looks = vi.spyOn(mailOffers, "offeredMails");
+      for (let at = 0; at < bad; at++)
+        looks.mockRejectedValueOnce(new Error("synthetic failure"));
+      const first = await admit();
+      expect(first ? 1 : 0).toBe(count);
+      // The ones that failed wait a day, so they never hold up the rest.
+      const next = first ?? (await admitted());
+      expect(next.input.purchaseId).toBe(target.id);
+      await end(next);
+      looks.mockClear();
+      expect(await admit()).toBeNull();
+      expect(looks).not.toHaveBeenCalled();
+    },
+  );
+
+  it("goes on past a purchase that was tried before it changed hands", async () => {
+    const home = await household();
+    const other = await partner(home);
+    const older = await charged(home, {}, { mark: "a" });
+    const moved = await charged(home, { date: "2026-05-04" }, { mark: "b" });
+    const first = await admitted();
+    expect(first.input.purchaseId).toBe(moved.target.id);
+    await end(first);
+    await q()
+      .update(run)
+      .set({ ledgerPartyId: other.party.id })
+      .where(eq(run.id, first.id));
+    expect((await admitted()).input.purchaseId).toBe(older.target.id);
   });
 
   it.each([

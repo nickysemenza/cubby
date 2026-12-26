@@ -168,10 +168,12 @@ async function start(
   }
 }
 
-/** The purchases for which a member's mailbox had no unlinked receipt today. */
-const lookedUp = z.object({ day: z.string(), purchases: z.array(z.string()) });
+/** What a member's mail gave no receipt for today, by the key of its Run. */
+const lookedUp = z.object({ day: z.string(), keys: z.array(z.string()) });
 /** So a step that is cut off goes on from there and not from the start. */
 const LOOKUPS_PER_SAVE = 10;
+/** So many in a row are no fault of the purchases. */
+const FAILED_LOOKUPS = 3;
 
 /** The newest purchase a member's mail may itemize, or the `only` one asked for,
  * unless such a Run of theirs is under way. */
@@ -180,21 +182,22 @@ async function nextReceipt(
   member: ActiveGrant["member"],
   { only, afterFailure }: { only?: string; afterFailure?: boolean },
 ): Promise<Candidate | null> {
-  const past = await repositoryQueries(db)
+  // A purchase can change hands, and its key stays spent for everyone.
+  const runs = await repositoryQueries(db)
     .select({
       key: run.clientKey,
+      ledgerPartyId: run.ledgerPartyId,
       active: sql<boolean>`${inArray(run.status, [...ACTIVE_RUN_STATUSES])}
         AND ${notDeleted(run)} AND ${isNull(run.retiredAt)}`,
       status: run.status,
     })
     .from(run)
-    .where(
-      and(
-        eq(run.ledgerPartyId, member.ledgerPartyId),
-        sql`starts_with(${run.clientKey}, ${RECEIPT_PREFIX})`,
-      ),
-    )
+    .where(sql`starts_with(${run.clientKey}, ${RECEIPT_PREFIX})`)
     .orderBy(desc(run.createdAt));
+  const spent = new Set(runs.map(({ key }) => key));
+  const past = runs.filter(
+    ({ ledgerPartyId }) => ledgerPartyId === member.ledgerPartyId,
+  );
   if (past.some(({ active }) => active)) return null;
   const failed = past.slice(0, 2).filter(({ status }) => status === "failed");
   if (afterFailure && failed.length === 2) return null;
@@ -206,16 +209,17 @@ async function nextReceipt(
     .where(eq(observabilitySnapshot.key, snapshot));
   const day = householdLocalDate();
   const before = lookedUp.safeParse(stored?.payload).data;
-  const without = new Set(before?.day === day ? before.purchases : []);
+  const without = new Set(before?.day === day ? before.keys : []);
   let unsaved = 0;
   const save = async () => {
-    const set = { payload: { day, purchases: [...without] } };
+    const set = { payload: { day, keys: [...without] } };
     await repositoryQueries(db)
       .insert(observabilitySnapshot)
       .values({ key: snapshot, ...set })
       .onConflictDoUpdate({ target: observabilitySnapshot.key, set });
     unsaved = 0;
   };
+  let failures = 0;
   let next: Candidate | null = null;
   for (const row of await receiptsToRead(db, member)) {
     if (row.taken || !row.paid) continue;
@@ -223,16 +227,25 @@ async function nextReceipt(
     const clientKey =
       RECEIPT_PREFIX + (await sha256Hex(JSON.stringify(evidence)));
     if (only && clientKey !== only) continue;
-    if (past.some(({ key }) => key === clientKey)) continue;
-    if (!row.mails && !only && without.has(row.id)) continue;
-    const charge = await soleCharge(db, row.id, member.ledgerPartyId);
-    if (
-      `${charge?.transactionId}:${charge?.amountMinor}` !== row.paid ||
-      (!row.mails && !(await offeredMails(db, { member }, row.id)).length)
-    ) {
-      if (row.mails || only) continue;
-      without.add(row.id);
+    if (spent.has(clientKey) || (!only && without.has(clientKey))) continue;
+    let isReadable = false;
+    try {
+      const charge = await soleCharge(db, row.id, member.ledgerPartyId);
+      isReadable =
+        `${charge?.transactionId}:${charge?.amountMinor}` === row.paid &&
+        (!!row.mails ||
+          (await offeredMails(db, { member }, row.id)).length > 0);
+      failures = 0;
+    } catch (error) {
+      if (only) throw error;
+      failures++;
+      log.warn("receipt lookup failed", { purchaseId: row.id, error });
+    }
+    if (!isReadable) {
+      if (only) continue;
+      without.add(clientKey);
       if (++unsaved === LOOKUPS_PER_SAVE) await save();
+      if (failures === FAILED_LOOKUPS) break;
       continue;
     }
     const purchaseShortcode = parseShortcodeFor("purchase", row.shortcode);
