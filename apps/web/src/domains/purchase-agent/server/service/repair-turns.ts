@@ -2,6 +2,7 @@ import {
   PURCHASE_REPAIR_READ_TOOL,
   PURCHASE_REPAIR_WRITE_TOOL,
 } from "@cubby/schemas/import-run-agent";
+import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import {
   hook,
   LiveDoc,
@@ -12,7 +13,8 @@ import { z } from "zod";
 
 import { CUBBY_MCP_TOOL_PREFIX } from "./tool-protocol";
 
-const WRITE_TOOL = CUBBY_MCP_TOOL_PREFIX + PURCHASE_REPAIR_WRITE_TOOL;
+export const REPAIR_WRITE_TOOL =
+  CUBBY_MCP_TOOL_PREFIX + PURCHASE_REPAIR_WRITE_TOOL;
 const READ_TOOL = CUBBY_MCP_TOOL_PREFIX + PURCHASE_REPAIR_READ_TOOL;
 
 /** Each needs the results of everything before it, so it never shares a turn. */
@@ -45,16 +47,23 @@ const unreadPage = z.union([
   z.object({ challenge: z.object({ detected: z.literal(true) }) }),
 ]);
 
-/** Whether the next call of the turn may rely on this one. */
-function succeeded(name: string, text: string): boolean {
-  let value: unknown;
+/** What a call answered, or nothing when it is no whole JSON. */
+export function resultJson({ content }: ToolResultMessage): unknown {
+  const part = content.find((item) => item.type === "text");
   try {
-    value = JSON.parse(text);
+    return JSON.parse(part?.type === "text" ? part.text : "");
   } catch {
     // SILENT: a shortened read still ran. An unreadable write proves nothing.
-    return name !== WRITE_TOOL;
+    return undefined;
   }
-  if (name === WRITE_TOOL) return savedWrite.safeParse(value).success;
+}
+
+/** Whether a call did what it was for, so that the next one may rely on it. */
+export function callSucceeded(result: ToolResultMessage): boolean {
+  if (result.isError) return false;
+  const name = result.toolName;
+  const value = resultJson(result);
+  if (name === REPAIR_WRITE_TOOL) return savedWrite.safeParse(value).success;
   return name === READ_TOOL || !unreadPage.safeParse(value).success;
 }
 
@@ -83,13 +92,7 @@ export function repairTurnHook() {
         ? await api.entry(ToolResultEntry, before.entry, context)
         : undefined;
       const message = result?.model?.find((part) => part.role === "toolResult");
-      const text = message?.content.find((part) => part.type === "text");
-      if (
-        message &&
-        !message.isError &&
-        succeeded(before.name, text?.type === "text" ? text.text : "")
-      )
-        return;
+      if (message?.role === "toolResult" && callSucceeded(message)) return;
       return {
         block: `Not run: ${before.name} before it in this turn was refused, failed or not run. Read that result first, then send only what still applies.`,
       };

@@ -113,6 +113,8 @@ export type BrowserInvestigationDocState = {
   targetLabel?: string;
   accountScan?: AccountScan;
   initialRead?: { generation: string; json: string };
+  /** Set for a Purchase alone: whether it has an order page to read. */
+  orderPageKnown?: boolean;
   stage:
     | "inspecting_cubby"
     | "waiting_for_chrome"
@@ -1051,6 +1053,12 @@ function recordInspection(
   doc.vendorAccountShortcode = data.vendorAccount?.shortcode ?? "";
   doc.productShortcode = data.product?.shortcode ?? "";
   doc.targetLabel = label;
+  if (data.targetKind === "purchase")
+    doc.orderPageKnown = Boolean(
+      data.initialUrl ??
+      data.purchase?.orderUrl ??
+      data.purchase?.locatorDetailUrl,
+    );
   doc.stage = "analyzing";
   doc.stageLabel = `Loaded ${label}`;
   if (

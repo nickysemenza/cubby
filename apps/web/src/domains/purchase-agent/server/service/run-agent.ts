@@ -121,6 +121,7 @@ import {
 } from "./mail-attempts";
 import { readPiModelUsage } from "./model-usage";
 import { readCodeExtension } from "./read-code";
+import { receiptEndExtension } from "./receipt-end";
 import { RunSettlement, SETTLEMENT_POLL_MS } from "./run-settlement";
 import {
   identifyCubbyTool,
@@ -1395,6 +1396,7 @@ export class PurchaseImportRunAgent
         this.installed = runId;
         return;
       }
+      this.registry.install(receiptEndExtension);
       this.registry.install(
         browserRepairExtension({
           ...options,

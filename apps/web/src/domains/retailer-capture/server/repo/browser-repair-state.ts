@@ -184,7 +184,7 @@ export async function overlayLiveBrowserRepairState(
     // The proposal that ends the Run holds what is left, not what was done.
     ...(changed &&
       restState.stage === "completed" &&
-      latestProposal?.status === "findings_only" && {
+      (latestProposal?.status ?? "findings_only") === "findings_only" && {
         stageLabel: changed,
       }),
     browserCommands: await Promise.all(
