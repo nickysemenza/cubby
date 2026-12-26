@@ -354,6 +354,15 @@ function photoStageItems({
   };
 }
 
+export function usesPhotoLifecycle(
+  owner: Pick<typeof run.$inferSelect, "input"> & { purpose: string },
+) {
+  return (
+    owner.purpose === runPurpose.enum.photo_inventory &&
+    Boolean(storedPhotoRunInput.safeParse(owner.input).data?.processor)
+  );
+}
+
 /**
  * A chosen-processor photo Run's current stage; null for other Runs. Its
  * lifecycle never waits on device analysis, so those reports don't apply.
@@ -363,11 +372,7 @@ async function readPhotoStage(
   owner: Pick<typeof run.$inferSelect, "input"> & { purpose: string },
   shortcode: string,
 ) {
-  if (
-    owner.purpose !== runPurpose.enum.photo_inventory ||
-    !storedPhotoRunInput.safeParse(owner.input).data?.processor
-  )
-    return null;
+  if (!usesPhotoLifecycle(owner)) return null;
   return photoStageItems(await readPhotoRunProgress(db, shortcode));
 }
 

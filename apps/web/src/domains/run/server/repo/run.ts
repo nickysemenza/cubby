@@ -88,7 +88,11 @@ import {
   listRunTargetOutcomes,
   readMailRunOutcomeCounts,
 } from "./run-target";
-import { readRunStepWorkProgress, usesStepWorkProgress } from "./work-progress";
+import {
+  readRunStepWorkProgress,
+  usesPhotoLifecycle,
+  usesStepWorkProgress,
+} from "./work-progress";
 
 /**
  * The manifest read side of an import run. Writes stay in
@@ -768,7 +772,12 @@ const runWallTime = (row: Pick<RunRow, "startedAt" | "endedAt">) =>
       )
     : "In progress";
 
-/** The step ledger's phases, else the live work samples, else none. */
+/**
+ * The step ledger's phases, else the live work samples, else none. A
+ * chosen-processor photo Run's stage comes from its photo lifecycle, which
+ * this batched read does not load, so its saved samples can name an old stage
+ * and are not reported.
+ */
 function runWorkProgressOf(
   row: RunRow,
   byRun: ReadonlyMap<string, Awaited<ReturnType<typeof readRunStepsForRuns>>>,
@@ -777,7 +786,10 @@ function runWorkProgressOf(
 ) {
   const hold = waitingOn ?? runPauseHold(row);
   const runSteps = byRun.get(row.id) ?? [];
-  const samples = runWorkSamples.safeParse(row.liveProgress?.work).data;
+  const samples =
+    !row.endedAt && usesPhotoLifecycle(row)
+      ? undefined
+      : runWorkSamples.safeParse(row.liveProgress?.work).data;
   return (
     readRunStepWorkProgress(runSteps, row.status, row.startedAt, now, hold) ??
     (samples

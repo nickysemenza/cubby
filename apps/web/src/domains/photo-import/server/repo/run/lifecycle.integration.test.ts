@@ -31,8 +31,12 @@ import {
   PURCHASE_AGENT_OAUTH_CLIENT_ID,
 } from "~/domains/run/server/repo/agent-auth";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
+import { readRun as readRunRecord } from "~/domains/run/server/repo/run";
 import { controlRun } from "~/domains/run/server/repo/run-control";
-import { getRunWorkProgress } from "~/domains/run/server/repo/work-progress";
+import {
+  getRunWorkProgress,
+  sampleRunWork,
+} from "~/domains/run/server/repo/work-progress";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import {
   getDb,
@@ -542,6 +546,56 @@ describe("photo run lifecycle", () => {
       label: "Reviewing images",
       processed: 0,
       total: 2,
+    });
+  });
+
+  // Regression: lists and the record kept showing a saved review stage after
+  // the live lifecycle had moved back to grouping.
+  it("does not report a chosen-processor Run's saved samples on its record", async () => {
+    const { run } = await seedRun({ processor: "cubby", generation: true });
+    const saved = sampleRunWork(
+      undefined,
+      {
+        phase: "review_images",
+        label: "Reviewing images",
+        unit: "images",
+        processed: 0,
+        total: 2,
+        failures: 0,
+      },
+      { startedAt: run.startedAt, sampledAt: run.startedAt, finished: false },
+    );
+    await getDb(ctx.db)
+      .update(runTable)
+      .set({
+        liveProgress: {
+          generation: run.dispatchEventId!,
+          sequence: 0,
+          eventId: "synthetic:saved-work",
+          phase: "synthetic-progress",
+          currentItem: null,
+          awaitingApproval: false,
+          detail: null,
+          createdAt: run.startedAt.toISOString(),
+          work: saved,
+        },
+      })
+      .where(eq(runTable.id, run.id));
+
+    expect(await readRunRecord(ctx.db, run.shortcode)).toMatchObject({
+      workProgress: null,
+      progressMeter: null,
+      outcomeLine: "Nothing changed yet",
+    });
+
+    // A Run without a processor choice still has only its saved samples.
+    await getDb(ctx.db)
+      .update(runTable)
+      .set({ input: null })
+      .where(eq(runTable.id, run.id));
+    expect(await readRunRecord(ctx.db, run.shortcode)).toMatchObject({
+      workProgress: { current: { phase: "review_images" } },
+      progressMeter: { done: 0, total: 2, unit: "images" },
     });
   });
 
