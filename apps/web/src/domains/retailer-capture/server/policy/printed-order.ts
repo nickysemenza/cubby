@@ -1416,9 +1416,23 @@ export function checkReadingsAgree(
     isAlike(own, line) &&
     ownTitles.filter((other) => isAlike(other, line)).length === 1 &&
     readTitles.filter((other) => isAlike(own, other)).length === 1;
+  // Of 1 MΩ and 1 mΩ at two prices, each needs its very name on the other side.
+  const hasTwin = (line: Line, { lines: own }: BrowserExtractedOrder) =>
+    own.some(
+      (other) =>
+        other.title !== line.title &&
+        tokens(other.title) === tokens(line.title) &&
+        !sameLine(line, other),
+    );
   // In the order a refusal names them. The title alone finds the other line.
   const parts: [string, (left: Line, right: Line) => boolean][] = [
-    ["title", (left, right) => isSame(left, right) || isOnlyMatch(left, right)],
+    [
+      "title",
+      (left, right) =>
+        (isSame(left, right) || isOnlyMatch(left, right)) &&
+        (left.title === right.title ||
+          !(hasTwin(left, claimed) || hasTwin(right, read))),
+    ],
     ["count", (left, right) => countOf(left) === countOf(right)],
     ["unit", (left, right) => unitOf(left) === unitOf(right)],
     ["price", (left, right) => sameCents(left.amount, right.amount)],
