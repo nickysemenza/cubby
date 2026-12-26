@@ -1,5 +1,3 @@
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { expect, it } from "vite-plus/test";
@@ -88,27 +86,6 @@ it("reads a store's orders once, not for every mail near the purchase", async ()
   for (let at = 0; at < OTHER_MAILS; at++)
     await receive(`elsewhere-${at}`, [], { sender: "news@other.example" });
 
-  const run = await insert(db, "run", {
-    purpose: "purchase_repair",
-    coordinatorModel: coordinatorModelFor("purchase_repair"),
-    status: "running",
-    trigger: "manual",
-    actorName: party.name,
-    actorEmail: "member@example.test",
-    actorLedgerPartyShortcode: party.shortcode,
-    actorLedgerPartyName: party.name,
-    actorLedgerPartyKind: party.kind,
-    actorUserId: actor.userId,
-    ledgerPartyId: party.id,
-    input: {
-      kind: "purchase_repair",
-      mode: "repair",
-      purchaseId: target.id,
-      purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
-      initialUrl: "https://store.example/orders",
-      allowedOrigins: ["store.example"],
-    },
-  });
   const member = { userId: actor.userId, ledgerPartyId: party.id };
 
   // Postgres's own count of the rows and index entries read, whatever the plan.
@@ -128,7 +105,7 @@ it("reads a store's orders once, not for every mail near the purchase", async ()
       // So that only a whole read of the store's orders counts as one.
       await repositoryQueries(tx).execute(sql`SET LOCAL enable_seqscan = off`);
       const before = await purchasesRead();
-      const mails = await offeredMails(tx, { member, run }, target.id);
+      const mails = await offeredMails(tx, { member }, target.id);
       return { offered: mails, read: (await purchasesRead()) - before };
     },
   );
@@ -149,5 +126,5 @@ it("reads a store's orders once, not for every mail near the purchase", async ()
     name: "Synthetic lookalike",
     website: "https://store\u3002example",
   });
-  expect(await offeredMails(db, { member, run }, target.id)).toEqual([]);
+  expect(await offeredMails(db, { member }, target.id)).toEqual([]);
 });

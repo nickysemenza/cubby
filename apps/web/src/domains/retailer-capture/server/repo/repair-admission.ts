@@ -198,10 +198,12 @@ export function purchasesToRepair(
 }
 
 /**
- * The purchases a receipt linked in the member's own mailbox may itemize without
- * a browser, newest first. The write checks that mail and the money. One is
- * `taken` while a repair of it is open, or once its member had it repaired after
- * the same mails and payment were there.
+ * The purchases a receipt in the member's own mailbox may itemize without a
+ * browser, newest first. Nothing links a mail to one with null `mails`, which
+ * is then the member's for certain, and `offeredMails` says if the store sent
+ * any. The write checks the mail and the money. One is `taken` while a repair of
+ * it is open, or once its member had it repaired after the same mails and
+ * payment were there.
  */
 export function receiptsToRead(
   db: Database,
@@ -209,19 +211,20 @@ export function receiptsToRead(
   own?: { runId: RunId; purchaseId: PurchaseId },
 ) {
   const id = outer(purchase.id);
-  const lacking = sql`SELECT ${id} AS id FROM ${purchase} WHERE ${and(
+  const lacks = and(
     own && eq(purchase.id, own.purchaseId),
     purchaseMissesItems(own && itemizedByRun(purchase.id, own.runId)),
     isNull(purchase.sourceCurrency),
     paid,
     itemizationNeverUndone(purchase.id),
     billingFillNeverUndone,
-  )}`;
+  );
+  const lacking = sql`SELECT ${id} AS id FROM ${purchase} WHERE ${lacks}`;
   return repositoryQueries(db)
     .select({
       id: purchase.id,
       shortcode: purchase.shortcode,
-      mails: sql<string[]>`receipt.checksums`,
+      mails: sql<string[] | null>`receipt.checksums`,
       /** Its charge and the cents, or null when it was paid in parts. */
       paid: sql<
         string | null
@@ -253,12 +256,20 @@ export function receiptsToRead(
       )}`,
     })
     .from(purchase)
-    .innerJoin(
+    .leftJoin(
       sql`(SELECT source."purchaseId", array_agg(source.checksum ORDER BY source.checksum) AS checksums, max(mail."createdAt") AS "cameAt"
         FROM (${repairReceiptSourcesSql(lacking, member, "navigate")}) source JOIN "Email" mail ON mail.id = source."emailId" GROUP BY 1) receipt`,
       sql`receipt."purchaseId" = ${id}`,
     )
-    .where(ownedByReceipt(member))
+    .where(
+      and(
+        lacks,
+        or(
+          memberOwnsPurchase(member),
+          and(sql`receipt."purchaseId" IS NOT NULL`, ownedByReceipt(member)),
+        ),
+      ),
+    )
     .orderBy(sql`${purchase.date} DESC NULLS LAST`, asc(purchase.id));
 }
 

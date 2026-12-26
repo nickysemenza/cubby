@@ -231,6 +231,28 @@ Run `pnpm build`, then `pnpm --dir apps/web exec node tooling/dev-services/test-
 
 ## Evidence history
 
+### Repairs that start from an unlinked receipt · J1, G2
+
+26 December 2026 · Baseline `b29a263bb2`. Cubby started a repair by itself only for a
+Purchase with a linked receipt, and offered such a Run no unlinked mail unless the
+Purchase's own mails named its order. A member had to start every other one by hand.
+
+| Purchase with one final charge and a store mail that nothing links | Before                             | Now                                      |
+| ------------------------------------------------------------------ | ---------------------------------- | ---------------------------------------- |
+| Its member is recorded                                             | Starts nothing                     | Starts a Run that reads the mail         |
+| Nothing says whose it is                                           | Starts nothing                     | Starts nothing                           |
+| Tried before on the same payment                                   |                                    | Starts nothing                           |
+| Next one after a failed Run                                        | Waits for an import or the morning | Starts, unless the Run before failed too |
+
+The mails come from the query that lists them for a member's Run, and the write has the same
+checks for both. [Postgres tests](../../apps/web/src/domains/retailer-capture/server/operations/admit-receipts.integration.test.ts)
+with synthetic mail cover these rows, the refused store page, the undo and the next day's
+second look.
+
+**Proof gap.** No model ran. A member started the live Runs on unlinked mails so far. Runs that
+Cubby starts must show how many end with correct items, and how long the daily look for
+mails takes on the household's own data.
+
 ### Repairs that start from a linked receipt · J1, G2
 
 25 December 2026 · Baseline `d221091b1e`. A Purchase with its receipt linked and

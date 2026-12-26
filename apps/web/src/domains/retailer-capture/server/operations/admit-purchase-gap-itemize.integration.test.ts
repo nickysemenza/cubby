@@ -632,28 +632,23 @@ describe("a repair Run that Cubby starts by itself", () => {
         expect(await save()).toMatchObject({ status: "applied" });
       });
 
-      it("does not take a receipt mail as proof of whose login it is", async () => {
-        const ready = await readyToItemize();
-        const { home, target, text, itemize } = ready;
-        const cited = await receiptMail(home, target.id, text);
-        expect(await itemize("first", undefined, cited)).toMatchObject({
-          status: "applied",
-        });
-        await expect(saveFrom(ready)).rejects.toThrow(
-          /Itemize this purchase first/,
-        );
-      });
-
-      it("takes no receipt mail that nothing links, though it carries the number", async () => {
-        const ready = await readyToItemize();
-        const { home, target, text, itemize } = ready;
-        const cited = await receiptMail(home, target.id, text, false);
-        const asked = () => itemize("first", undefined, cited);
-        expect(await asked()).toMatchObject({ reason: "wrong_store" });
-        // The same mail serves a Run the member started.
-        await q().update(run).set({ trigger: "manual" });
-        expect(await asked()).toMatchObject({ status: "applied" });
-      });
+      it.each([
+        ["linked", true],
+        ["unlinked", false],
+      ])(
+        "does not take a receipt mail as proof of whose login it is: %s",
+        async (_what, linked) => {
+          const ready = await readyToItemize();
+          const { home, target, text, itemize } = ready;
+          const cited = await receiptMail(home, target.id, text, linked);
+          expect(await itemize("first", undefined, cited)).toMatchObject({
+            status: "applied",
+          });
+          await expect(saveFrom(ready)).rejects.toThrow(
+            /Itemize this purchase first/,
+          );
+        },
+      );
 
       it.each([
         ["no printed card", { ending: "" }],

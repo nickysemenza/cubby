@@ -1696,16 +1696,16 @@ export async function executeRunStepJob(
       (await hasEmailReadyForMailImport(db))
     )
       await wakePurchaseDiscovery("mail_import_settled");
-    // A completed Run may have linked a receipt or left room to read the next. A
-    // failed one starts none, so a spent allowance does not use up every purchase.
+    // An import may have linked a receipt, and a repair that ended leaves room to
+    // read the next.
     if (
-      completed &&
-      (purpose === "mail_import" || purpose === "purchase_repair")
+      (completed && purpose === "mail_import") ||
+      (outcome.status === "terminal" && purpose === "purchase_repair")
     ) {
       const { admitReceipts } =
         // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- isolates that finish no such Run skip the browser repair graph (#5075).
         await import("~/domains/retailer-capture/server/operations/admit-purchase-gap");
-      await admitReceipts(db);
+      await admitReceipts(db, !completed);
     }
     return outcome;
   });
