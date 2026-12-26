@@ -35,6 +35,7 @@ import { executeRunStepJob } from "~/server/workflows/runs/run-step-executor";
 
 import * as writesSwitch from "../repo/itemization-switch";
 import { memberCharges } from "../repo/open-charges";
+import * as mailOffers from "../repo/order-mail";
 import * as admission from "../repo/repair-admission";
 import { readUndoableWrites } from "../repo/repair-writes";
 import { admitReceipts } from "./admit-purchase-gap";
@@ -364,6 +365,29 @@ describe("a repair Run that Cubby starts for a receipt", () => {
         payload: sql`${observabilitySnapshot.payload} || '{"day":"2026-05-05"}'`,
       });
     expect((await admitted()).input.purchaseId).toBe(newer.id);
+  });
+
+  it("goes on where a look that was cut off had come to", async () => {
+    const home = await household();
+    for (let at = 0; at < 12; at++)
+      await change(await bankPurchase(home), {
+        itemizationExpectation: "required",
+      });
+    const look = mailOffers.offeredMails;
+    const looks = vi.spyOn(mailOffers, "offeredMails");
+    let left = 11;
+    looks.mockImplementation(async (...given) => {
+      if (!left--) throw new Error("synthetic cut");
+      return look(...given);
+    });
+    expect(await admit()).toBeNull();
+    expect(looks).toHaveBeenCalledTimes(12);
+    looks.mockClear();
+    expect(await admit()).toBeNull();
+    expect(looks).toHaveBeenCalledTimes(2);
+    looks.mockClear();
+    expect(await admit()).toBeNull();
+    expect(looks).not.toHaveBeenCalled();
   });
 
   it.each([

@@ -170,6 +170,8 @@ async function start(
 
 /** The purchases for which a member's mailbox had no unlinked receipt today. */
 const lookedUp = z.object({ day: z.string(), purchases: z.array(z.string()) });
+/** So a step that is cut off goes on from there and not from the start. */
+const LOOKUPS_PER_SAVE = 10;
 
 /** The newest purchase a member's mail may itemize, or the `only` one asked for,
  * unless such a Run of theirs is under way. */
@@ -205,7 +207,15 @@ async function nextReceipt(
   const day = householdLocalDate();
   const before = lookedUp.safeParse(stored?.payload).data;
   const without = new Set(before?.day === day ? before.purchases : []);
-  const known = without.size;
+  let unsaved = 0;
+  const save = async () => {
+    const set = { payload: { day, purchases: [...without] } };
+    await repositoryQueries(db)
+      .insert(observabilitySnapshot)
+      .values({ key: snapshot, ...set })
+      .onConflictDoUpdate({ target: observabilitySnapshot.key, set });
+    unsaved = 0;
+  };
   let next: Candidate | null = null;
   for (const row of await receiptsToRead(db, member)) {
     if (row.taken || !row.paid) continue;
@@ -220,7 +230,9 @@ async function nextReceipt(
       `${charge?.transactionId}:${charge?.amountMinor}` !== row.paid ||
       (!row.mails && !(await offeredMails(db, { member }, row.id)).length)
     ) {
-      if (!row.mails) without.add(row.id);
+      if (row.mails || only) continue;
+      without.add(row.id);
+      if (++unsaved === LOOKUPS_PER_SAVE) await save();
       continue;
     }
     const purchaseShortcode = parseShortcodeFor("purchase", row.shortcode);
@@ -230,13 +242,7 @@ async function nextReceipt(
     };
     break;
   }
-  if (!only && without.size > known) {
-    const set = { payload: { day, purchases: [...without] } };
-    await repositoryQueries(db)
-      .insert(observabilitySnapshot)
-      .values({ key: snapshot, ...set })
-      .onConflictDoUpdate({ target: observabilitySnapshot.key, set });
-  }
+  if (unsaved) await save();
   return next;
 }
 
