@@ -2209,6 +2209,21 @@ to the store's page and reported.
 Pi's notes about the receipt, such as another card, and its comparison with Shop
 parcels are lost. Live Runs have to show the time saved.
 
+### The order link after a refused claim · J1, J3
+
+25 December 2026 · Baseline `e97c9dc865`. When Cubby refused a Purchase's items, Pi was told
+to skip saving the order page too, because without an order number that leaves the member
+a question. A Purchase that has its number raises no such question, yet lost its link the
+same way. Pi now skips the page only when the Purchase has no order number yet.
+
+| Real model, items refused      | Before       | After        |
+| ------------------------------ | ------------ | ------------ |
+| Order page, number recorded    | not saved, 2 | saved, 3     |
+| Receipt, then the order page   | not saved, 2 | saved, 3     |
+| Order page, no number recorded | not saved, 2 | not saved, 3 |
+
+**Proof gap.** The writes were stubs. A live Run has to show the saved link.
+
 ### A short search from the store's homepage · J3, G4
 
 25 December 2026 · Baseline `e3f0049ac0`. A repair of a Purchase without a known order
