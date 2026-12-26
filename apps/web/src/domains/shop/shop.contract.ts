@@ -21,6 +21,25 @@ const shopStatus = z.object({
 });
 export type ShopStatus = z.infer<typeof shopStatus>;
 
+const shopSyncWindowSummary = z.object({
+  windowFrom: z.iso.datetime(),
+  windowTo: z.iso.datetime(),
+  completedAt: z.iso.datetime(),
+});
+export type ShopSyncWindowSummary = z.infer<typeof shopSyncWindowSummary>;
+
+const shopSyncHealth = z.object({
+  upstream429Count: z.int().nonnegative(),
+  localDeferralCount: z.int().nonnegative(),
+  latestIncremental: shopSyncWindowSummary.nullable(),
+  latestBackfill: shopSyncWindowSummary.nullable(),
+});
+
+const shopConnectionStatus = shopStatus.extend({
+  syncHealth: shopSyncHealth.nullable(),
+});
+export type ShopConnectionStatus = z.infer<typeof shopConnectionStatus>;
+
 const liveRead = {
   exposure: "capability",
   openWorld: true,
@@ -36,7 +55,7 @@ const liveRead = {
   ]),
 } as const;
 const change = (note: string) =>
-  mutation({ input: z.undefined(), output: shopStatus, note });
+  mutation({ input: z.undefined(), output: shopConnectionStatus, note });
 export const shopContract = defineContract(
   "shop",
   {
@@ -108,9 +127,9 @@ export const shopContract = defineContract(
     status: query({
       exposure: "capability",
       description:
-        "Read the calling member's Shop connection state: connected, account email, current issue, and rate-limit retryAfterMs.",
+        "Read the calling member's Shop connection state and member-scoped sync health: connected, account email, current issue, rate-limit retryAfterMs, rate-limit counters, and latest incremental and backfill windows.",
       input: z.undefined(),
-      output: shopStatus,
+      output: shopConnectionStatus,
       cache: { profile: "live-status" },
     }),
     syncNow: mutation({

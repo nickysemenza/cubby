@@ -7,7 +7,10 @@ import { implementOperationDomain } from "~/server/operation-runtime/operation-d
 import type { ShopRead, ShopOrders } from "../policy/read";
 import { scrubRecord } from "../policy/scrub";
 import { readShopOrderRawPayload } from "../repo/shop-order-read";
-import { memberShopAccount } from "./member-account";
+import {
+  memberShopAccount,
+  memberShopConnectionStatus,
+} from "./member-account";
 import { linkShopOrderPurchase } from "./order-intake";
 import { startShopSync } from "./sync";
 
@@ -25,21 +28,23 @@ async function liveResult(read: Promise<ShopRead<ShopOrders>>) {
 }
 
 export const shopHandlers = implementOperationDomain(shopContract, {
-  searchLiveOrders: async (context, { pageSize, cursor, ...search }) =>
-    liveResult(
-      (await memberShopAccount(context)).searchOrders({
+  searchLiveOrders: async (context, { pageSize, cursor, ...search }) => {
+    const { account } = await memberShopAccount(context);
+    return liveResult(
+      account.searchOrders({
         ...search,
         pagination: { limit: pageSize, cursor },
       }),
-    ),
-  getLiveOrder: async (context, { id }) =>
-    liveResult((await memberShopAccount(context)).getOrder(id)),
+    );
+  },
+  getLiveOrder: async (context, { id }) => {
+    const { account } = await memberShopAccount(context);
+    return liveResult(account.getOrder(id));
+  },
   syncNow: async (context, input) => {
-    const account = await memberShopAccount(context);
+    const { party, account } = await memberShopAccount(context);
     if (!(await account.status()).connected)
       throw new Error("Connect Shop before starting a sync.");
-    const party = await context.currentParty();
-    if (!party) throw new Error("Shop sync requires a household member.");
     const id = await startShopSync(
       context.db,
       context.actorContext,
@@ -56,19 +61,19 @@ export const shopHandlers = implementOperationDomain(shopContract, {
     linkShopOrderPurchase(context.db, id, purchaseId),
   orderPayload: async (context, { id }) =>
     readShopOrderRawPayload(context.db, id),
-  status: async (context) => (await memberShopAccount(context)).status(),
-  clearRateLimit: async (context) => {
-    const account = await memberShopAccount(context);
-    await account.clearRateLimit();
-    return account.status();
-  },
-  startDevice: async (context) =>
-    (await memberShopAccount(context)).startDevice(),
-  pollDevice: async (context) =>
-    (await memberShopAccount(context)).pollDevice(),
-  disconnect: async (context) => {
-    const account = await memberShopAccount(context);
-    await account.disconnect();
-    return account.status();
-  },
+  status: (context) => memberShopConnectionStatus(context),
+  clearRateLimit: (context) =>
+    memberShopConnectionStatus(context, async (account) => {
+      await account.clearRateLimit();
+      return account.status();
+    }),
+  startDevice: (context) =>
+    memberShopConnectionStatus(context, (account) => account.startDevice()),
+  pollDevice: (context) =>
+    memberShopConnectionStatus(context, (account) => account.pollDevice()),
+  disconnect: (context) =>
+    memberShopConnectionStatus(context, async (account) => {
+      await account.disconnect();
+      return account.status();
+    }),
 });
