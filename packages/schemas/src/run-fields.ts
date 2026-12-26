@@ -668,7 +668,7 @@ export type RunInput =
   | PurchaseRepairRunInput
   | BrowserEvidenceRunInput;
 export type ShopSyncRunProgress = {
-  attempt?: number;
+  attempt: number;
   shopStepSeq?: number;
   waitingUntil?: string;
   shopBackstopAt?: string;
