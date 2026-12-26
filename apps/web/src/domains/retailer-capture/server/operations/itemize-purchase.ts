@@ -1246,16 +1246,16 @@ async function writeItemization(
     vendorIds: [...vendor.vendorIds, target.vendorId],
     ledgerPartyId: member.ledgerPartyId,
     candidate: { orderId },
-    purchaseIds: [target.id],
   };
+  const booking = { totalMinor, date: order.orderedAt };
   // A member may ask again for what they took back. Cubby alone never does.
   if (
     isUnattended(loaded.run) &&
     (await matchUndoneOrder(tx, {
       ...undoneScope,
-      booking: { totalMinor, date: order.orderedAt },
+      booking,
       hasMemberTarget: false,
-      linkedPurchaseId: null,
+      linkedPurchaseId: target.id,
     }))
   )
     refuse(
@@ -1266,7 +1266,10 @@ async function writeItemization(
 
   // This explicit request answers the member's earlier undo of this order.
   if (undone) await releaseUndoneItemization(tx, actor, undone.receipt);
-  await releaseUndoneOrder(tx, actor, undoneScope);
+  await releaseUndoneOrder(tx, actor, undoneScope, undefined, {
+    ...booking,
+    linkedPurchaseId: target.id,
+  });
 
   const closedQuestions = await watchNeedsYouQuestions(tx, [target.id]);
   let [others, parties] = await Promise.all([
@@ -1324,6 +1327,7 @@ async function writeItemization(
   const [outcome] = await settle(tx, [observation], {
     actor,
     placeholderId,
+    askedPurchaseId: target.id,
   });
   const createdExpenseIds = settledLines(
     outcome,

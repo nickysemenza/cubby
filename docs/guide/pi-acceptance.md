@@ -1031,7 +1031,8 @@ amount. These right orders were still refused.
 An invented case in the database tests covers each row but the fifth and sixth, and fails
 without the change. Pi also could not read the purchase again while such a named
 confirmation lay beside it. Now it can. An undone order without a number is now remembered
-as one with a number was: no other copy of it is booked again by itself.
+on its Purchase, so no other copy without a number is booked by itself. It stops neither
+another Purchase of the same store and total nor an order a member names as another.
 
 One item on either side needs no model call. When a mail prints the bought item and an
 advert at the same price, and one reader takes the advert, its name can be the one booked.

@@ -608,6 +608,8 @@ export type ReconcilePurchaseOrderOptions = {
    * renamed it or chose its category or project. The caller carries those over
    * or refuses them. */
   placeholderId?: string;
+  /** The Purchase a member asked to itemize from this order. */
+  askedPurchaseId?: PurchaseId;
   /** Purchases a reviewer named as other orders than this one. */
   distinctFrom?: readonly PurchaseId[];
 };
@@ -17129,6 +17131,7 @@ const orderNumberReused = (observationId: string) => ({
 async function loadObservationReconcileContext(
   tx: Database,
   observation: typeof sourceOrderObservation.$inferSelect,
+  { askedPurchaseId, distinctFrom }: ReviewedOrderOptions = {},
 ) {
   const q = repositoryQueries(tx);
   const effectiveVendorId = parseEntityId(
@@ -17286,7 +17289,8 @@ async function loadObservationReconcileContext(
           hasMemberTarget:
             scopeDecisions.explicitPurchaseId !== null ||
             scopeDecisions.explicitPurchaseNone,
-          linkedPurchaseId: observation.purchaseId,
+          linkedPurchaseId: observation.purchaseId ?? askedPurchaseId ?? null,
+          distinctFrom,
         });
   if (undone === "reused") return orderNumberReused(observation.id);
   if (undone === "undone")
@@ -17546,7 +17550,7 @@ async function reconcileShipmentInvoice(
 
 type ReviewedOrderOptions = Pick<
   ReconcilePurchaseOrderOptions,
-  "placeholderId" | "distinctFrom"
+  "placeholderId" | "askedPurchaseId" | "distinctFrom"
 >;
 
 async function reconcileOrderObservationTarget(
@@ -17562,7 +17566,7 @@ async function reconcileOrderObservationTarget(
   if (loaded.kind === "noop") return loaded;
   const { observation } = loaded;
 
-  const ctx = await loadObservationReconcileContext(tx, observation);
+  const ctx = await loadObservationReconcileContext(tx, observation, options);
   if (ctx.kind !== "ready") return ctx;
   const invoice =
     observation.extraction.status === "ready"

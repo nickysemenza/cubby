@@ -1,8 +1,15 @@
-import { eq, sql } from "drizzle-orm";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { and, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  mailSource,
+  memberImport,
+  retainedMailFixture,
+} from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import {
+  decisionCurrentState,
   financialAccount,
   orderMail,
   orderMailAttachment,
@@ -746,7 +753,7 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
       const { purchases, expenses } = await stateOf(target.id);
       expect(purchases).toEqual(before.purchases);
       const undone = await booked();
-      for (const copy of [none, {}]) await importOrder(home, copy);
+      await importOrder(home, none);
       expect(await booked()).toEqual(undone);
       // Another order of the same total, weeks later, is no part of the undo.
       const later = { orderId: "TEST-2002", orderedAt: "2026-04-20" };
@@ -756,6 +763,128 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
       applied(await itemize({ ...cite, requestKey: "again" }));
       expect(await lines(target.id)).toMatchObject(ITEMS);
     });
+
+    const SECOND = "TEST-2002";
+    /** A purchase of the same store and total two days after that one. */
+    const TWO_DAYS_LATER = "2026-02-05";
+    /** Itemize from a mail of its own, by the Run of a member. */
+    const fill = async (
+      home: Household,
+      target: Awaited<ReturnType<typeof bankPurchase>>,
+      mark: string,
+      orderId: string | null,
+      orderedAt = "2026-02-03",
+    ) => {
+      const printed = pageText()
+        .replace(`Order # ${ORDER}\n`, orderId ? `Order # ${orderId}\n` : "")
+        .replace("February 3", `February ${Number(orderedAt.slice(-2))}`);
+      const mail = await receive(home, target, {
+        text: printed,
+        mark,
+        receivedAt: new Date(`${orderedAt}T20:00:00Z`),
+      });
+      const reading = { orderId, orderedAt };
+      const { itemize } = await repairRun(home, target, { reading });
+      return applied(
+        await itemize({ ...mail.cite, order: { ...claim, ...reading } }),
+      );
+    };
+
+    it.each([
+      ["with a number", SECOND],
+      ["without one", null],
+    ])("fills another purchase like the undone one, %s", async (_, orderId) => {
+      const home = await household();
+      const first = await bankPurchase(home);
+      const { receiptRef } = await fill(home, first, "a", null);
+      await undo(first.id, receiptRef);
+      const other = await bankPurchase(home, { date: TWO_DAYS_LATER });
+      await fill(home, other, "b", orderId, TWO_DAYS_LATER);
+      expect(await lines(other.id)).toMatchObject(ITEMS);
+      // The undo still stands on its own purchase.
+      const before = await booked();
+      await importOrder(home, none);
+      expect(await booked()).toEqual(before);
+      expect(await lines(first.id)).toHaveLength(1);
+    });
+
+    it.each([
+      ["with a number, then without one", ORDER, null],
+      ["without a number, then with one", null, ORDER],
+    ])("fills one purchase again: %s", async (_what, undone, again) => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const { receiptRef } = await fill(home, target, "a", undone);
+      await undo(target.id, receiptRef);
+      await fill(home, target, "b", again);
+      expect(await lines(target.id)).toMatchObject(ITEMS);
+      const live = await q()
+        .select({ subject: decisionCurrentState.subject })
+        .from(decisionCurrentState)
+        .where(
+          and(
+            eq(decisionCurrentState.subjectType, "itemizationUndo"),
+            eq(decisionCurrentState.kind, "set"),
+          ),
+        );
+      expect(live).toEqual([]);
+    });
+
+    it.each([
+      ["with a number", SECOND],
+      ["without one", null],
+    ])(
+      "keeps the undo when a member imports another order, %s",
+      async (_what, orderId) => {
+        const home = await household();
+        const first = await bankPurchase(home);
+        const { receiptRef } = await fill(home, first, "a", null);
+        await undo(first.id, receiptRef);
+        const mail = await retainedMailFixture(ctx.db, {
+          ledgerPartyId: home.party.id,
+          vendorId: home.vendor.id,
+          messageId: "synthetic-other",
+          checksum: "b".repeat(64),
+          sender: "orders@mail.store.example",
+          receivedAt: new Date(`${TWO_DAYS_LATER}T20:00:00Z`),
+        });
+        const { committed } = await memberImport(ctx.db, ctx.actor, {
+          key: "another-order",
+          defaultTrade: "other",
+          orders: [
+            {
+              stableOrderId: "another-order",
+              vendorId: parseShortcodeFor("vendor", home.vendor.shortcode),
+              source: mailSource(mail),
+              distinctFromPurchases: [
+                parseShortcodeFor("purchase", first.shortcode),
+              ],
+              extraction: {
+                status: "ready",
+                candidate: {
+                  orderId,
+                  orderedAt: `${TWO_DAYS_LATER}T12:00:00Z`,
+                  merchant: home.vendor.name,
+                  currency: "USD",
+                  printedGrandTotal: 20,
+                  lines: [
+                    { title: "Cedar lamp", amount: 20, lineKind: "principal" },
+                  ],
+                  payments: [],
+                },
+              },
+            },
+          ],
+        });
+        const added = committed.items[0]!.purchaseId;
+        expect(added).toBeTruthy();
+        expect(added).not.toBe(first.shortcode);
+        const before = await booked();
+        await importOrder(home, none);
+        expect(await booked()).toEqual(before);
+        expect(await lines(first.id)).toHaveLength(1);
+      },
+    );
 
     it.each<[string, string, string, Partial<Claim>, Reading, string | null]>([
       [

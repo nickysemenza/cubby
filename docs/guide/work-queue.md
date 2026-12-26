@@ -644,7 +644,11 @@ Undoing an itemization restores the placeholder and its links
 exactly, along with any Purchase that was joined into this one, and refuses if anything on the Purchase or its items changed
 afterwards. It also marks that member's order at that store as undone. A
 released receipt or a new email or import of the same order then waits
-instead of booking it. Only a new itemize request lifts the mark. A member
+instead of booking it. Only a new itemize request lifts the mark. An order undone without
+a number marks its Purchase. Any other email or import without a number, of the same store
+and total and within two weeks, then waits too, unless a member names it as another order. A
+request to itemize one Purchase meets only what was undone on that one, or an order with
+its own number. A member
 can stop all these changes for the whole household with `run.set_repair_writes`.
 Replays and undo keep working while it is off.
 

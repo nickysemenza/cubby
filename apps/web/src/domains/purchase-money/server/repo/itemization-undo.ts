@@ -46,8 +46,6 @@ type OrderScope = {
   vendorIds: readonly string[];
   ledgerPartyId: string | null;
   candidate: Candidate;
-  /** Also names what was undone there without a number of its own. */
-  purchaseIds?: readonly string[];
 };
 
 const subjectsOf = (candidate: Candidate) =>
@@ -58,13 +56,13 @@ const unnumberedAt = (purchaseId: string) =>
 const slotOf = (order: UndoneOrder) =>
   `${order.vendorId}:${order.ledgerPartyId ?? "household"}`;
 
-type Unnumbered = {
+type Evidence = {
   totalMinor: bigint | null;
   date: string | null;
-  /** The Purchase this evidence already belongs to. */
+  /** The Purchase this evidence already belongs to, or is asked for. */
   linkedPurchaseId: string | null;
 };
-const isAlike = (order: UndoneOrder, evidence: Unnumbered) =>
+const isAlike = (order: UndoneOrder, evidence: Evidence) =>
   (evidence.linkedPurchaseId === null ||
     evidence.linkedPurchaseId === order.purchaseId) &&
   (!order.date ||
@@ -77,14 +75,19 @@ const isFarFrom = (order: UndoneOrder, date: string | null) =>
   order.date !== null &&
   Math.abs(plainDateDaysBetween(order.date, date)) > ORDER_ID_REUSE_DAYS;
 
-/** The live undo decisions of this order, or of its look-alike without one. */
+/** The live undo decisions of this order, of the unnumbered one on its Purchase,
+ * or, without a number, of its look-alike. */
 async function undoneOrders(
   tx: Database,
-  { vendorIds, ledgerPartyId, candidate, purchaseIds = [] }: OrderScope,
-  unnumbered?: Unnumbered,
+  { vendorIds, ledgerPartyId, candidate }: OrderScope,
+  evidence?: Evidence,
 ) {
-  const subjects = [...subjectsOf(candidate), ...purchaseIds.map(unnumberedAt)];
-  const isNumbered = !!normalizeOrderKey(candidate?.orderId ?? "");
+  const subjects = subjectsOf(candidate);
+  if (evidence?.linkedPurchaseId)
+    subjects.push(unnumberedAt(evidence.linkedPurchaseId));
+  const unnumbered = normalizeOrderKey(candidate?.orderId ?? "")
+    ? undefined
+    : evidence;
   const named = subjects.length
     ? inArray(decisionCurrentState.subject, subjects)
     : undefined;
@@ -116,10 +119,7 @@ async function undoneOrders(
       const isNamed = subjects.includes(row.subject);
       return (
         arePurchasersCompatible(order.ledgerPartyId, ledgerPartyId) &&
-        (isNamed ||
-          (unnumbered &&
-            (!isNumbered || row.subject === unnumberedAt(order.purchaseId)) &&
-            isAlike(order, unnumbered))) &&
+        (isNamed || (unnumbered && isAlike(order, unnumbered))) &&
         (vendorIds.includes(order.vendorId) ||
           vendorIds.includes(
             await resolveCanonicalEntityId(tx, order.vendorId),
@@ -131,9 +131,9 @@ async function undoneOrders(
 }
 
 /**
- * Whether this evidence is for an order the household undid. When either has
- * no order number, it counts when its store, total and day are that order's,
- * unless a member already said which Purchase it belongs to. The
+ * Whether this evidence is for an order the household undid. Evidence that
+ * prints no order number counts when its store, total and day are that
+ * order's, unless a member already said which Purchase it belongs to. The
  * same number on a day far from that order's is `reused`: a store may number
  * another order alike, so a member tells the two apart.
  */
@@ -143,19 +143,26 @@ export async function matchUndoneOrder(
     booking: { totalMinor: bigint | null; date: string | null };
     hasMemberTarget: boolean;
     linkedPurchaseId: string | null;
+    /** The Purchases a member named as other orders. */
+    distinctFrom?: readonly string[];
   },
 ): Promise<"undone" | "reused" | null> {
   const numbered = normalizeOrderKey(scope.candidate?.orderId ?? "") !== "";
-  const found = await undoneOrders(
-    tx,
-    scope,
-    scope.hasMemberTarget
-      ? undefined
-      : {
-          totalMinor: scope.booking.totalMinor,
-          date: scope.booking.date,
-          linkedPurchaseId: scope.linkedPurchaseId,
-        },
+  const found = (
+    await undoneOrders(
+      tx,
+      scope,
+      scope.hasMemberTarget
+        ? undefined
+        : {
+            totalMinor: scope.booking.totalMinor,
+            date: scope.booking.date,
+            linkedPurchaseId: scope.linkedPurchaseId,
+          },
+    )
+  ).filter(
+    ({ value }) =>
+      !scope.distinctFrom?.includes(undoneOrder.parse(value).purchaseId),
   );
   if (!found.length) return null;
   const { date } = scope.booking;
@@ -221,8 +228,10 @@ export async function releaseUndoneOrder(
   actor: ActorContext,
   scope: OrderScope,
   purchaseIds?: readonly string[],
+  /** What a member asked to itemize again, and where. */
+  asked?: Evidence,
 ): Promise<void> {
-  const found = (await undoneOrders(tx, { purchaseIds, ...scope })).filter(
+  const found = (await undoneOrders(tx, scope, asked)).filter(
     ({ value }) =>
       !purchaseIds || purchaseIds.includes(undoneOrder.parse(value).purchaseId),
   );
