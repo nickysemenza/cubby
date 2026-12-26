@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   paymentProofAnchor,
+  printsOrderNumber,
   shipmentCharge,
   shipmentInvoiceDate,
 } from "~/domains/purchase-money/server/policy/partial-settlement";
@@ -235,5 +236,16 @@ describe("shipmentCharge delayed ship-date anchoring (Days 3, 4, 13, 14, 15, 16)
     expect(matchesPaymentCharge(day0!.payment, chargeOn("2026-09-05"))).toBe(
       false,
     ); // Day 4
+  });
+});
+
+describe("printsOrderNumber", () => {
+  it.each([
+    ["SYNTHETIC INC700100200 SPRINGFIELD", "R700100200", true],
+    ["SYNTHETIC INC7001002009", "R700100200", false],
+    ["SYNTHETIC 1001", "1001", false],
+    [null, "R700100200", false],
+  ])("%s prints %s: %s", (line, orderId, printed) => {
+    expect(printsOrderNumber(line, orderId)).toBe(printed);
   });
 });

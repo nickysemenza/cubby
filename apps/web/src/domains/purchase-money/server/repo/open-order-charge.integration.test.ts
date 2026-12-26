@@ -1,9 +1,10 @@
 /** A charge meets an order whose mails print a number but no total. One order
  * must stay one Purchase, and a wrong join must be easy to take back for good. */
 import { financialBookingInput } from "@cubby/schemas/financial-booking";
+import type { PurchaseId } from "@cubby/schemas/identifiers";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { statementDecisionInput } from "@cubby/schemas/statement-decision";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -14,12 +15,14 @@ import { createPurchaseEventRecords } from "~/domains/financial-transaction/serv
 import { reconcileBankTransaction } from "~/domains/financial-transaction/server/repo/reconcile-bank-transaction";
 import { answerNeedsYouQuestion } from "~/domains/needs-you/server/repo/answer-needs-you";
 import {
+  bookedChargeFixture,
   liveExpenseCents,
   mailSource,
   memberImport,
   memberImportWorld,
   retainedMailFixture,
 } from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import { receiptsToRead } from "~/domains/retailer-capture/server/repo/repair-admission";
 import { recordSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record";
 import { listSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record.fixtures";
 import { decideStatement } from "~/domains/transaction-import/server/repo/statement-decisions";
@@ -34,9 +37,11 @@ import {
   needsYouQuestion,
   orderMailEvent,
   purchase,
+  sourceOrderObservation,
   sourceTransactionRecord,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
+import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { requireActor } from "~/server/http/request-context";
 import { createMcpServer } from "~/server/mcp/server";
 import { callMcpTool } from "~/server/testing/mcp-test-utils";
@@ -362,14 +367,12 @@ describe("a charge beside an order without a total", () => {
     expect(await liveExpenseCents(ctx.db, order.id)).toEqual([]);
   });
 
-  it("knows the order's member from its mail, and asks when nothing names one", async () => {
-    const w = await world();
-    const order = await w.order("SYNTH-OPEN-1", { purchaserOverrideId: null });
-    const paid = await w.charge();
-    await w.reconcile(paid);
-    expect((await w.books(paid)).held).toEqual([]);
-    expect(await openQuestions()).toHaveLength(1);
-
+  /** A notice of this order, linked to it. */
+  const linkMail = async (
+    w: World,
+    order: { id: PurchaseId },
+    payload: object = {},
+  ) => {
     const mail = await retainedMailFixture(ctx.db, {
       ledgerPartyId: w.party.id,
       vendorId: w.vendor.id,
@@ -383,6 +386,7 @@ describe("a charge beside an order without a total", () => {
         event: "shipped",
         orderId: "SYNTH-OPEN-1",
         sourceKey: "synthetic-shipped-event",
+        payload,
       })
       .returning();
     await publishEmailLinkDecision(
@@ -397,6 +401,17 @@ describe("a charge beside an order without a total", () => {
       },
       "automatic",
     );
+  };
+
+  it("knows the order's member from its mail, and asks when nothing names one", async () => {
+    const w = await world();
+    const order = await w.order("SYNTH-OPEN-1", { purchaserOverrideId: null });
+    const paid = await w.charge();
+    await w.reconcile(paid);
+    expect((await w.books(paid)).held).toEqual([]);
+    expect(await openQuestions()).toHaveLength(1);
+
+    await linkMail(w, order);
     await w.reconcile(paid);
     expect((await w.books(paid)).held).toEqual([
       { purchaseId: order.id, cents: 4200n },
@@ -657,6 +672,266 @@ describe("a charge beside an order without a total", () => {
       expect(await w.books(paid)).toEqual(apart);
     },
   );
+
+  describe("booked before its order's mail came", () => {
+    const booked = (
+      w: World,
+      date = "2026-10-02",
+      own: Partial<typeof purchase.$inferInsert> = {},
+      amount = 4.2,
+    ) =>
+      bookedChargeFixture(ctx.db, ctx.actor, {
+        party: w.party,
+        vendor: w.vendor,
+        amount,
+        date,
+        own,
+      });
+    /** What Cubby read in the order's own mail. */
+    const read = (
+      w: World,
+      order: { id: PurchaseId },
+      printed: { total?: number; payments?: { amount: number }[] },
+    ) =>
+      getDb(ctx.db)
+        .insert(sourceOrderObservation)
+        .values({
+          vendorId: w.vendor.id,
+          orderKey: order.id,
+          purchaseId: order.id,
+          sourceKind: "mail_message",
+          sourceExternalKey: `synthetic:${order.id}`,
+          ledgerPartyId: w.party.id,
+          checksum: "f".repeat(64),
+          contentFingerprint: "f".repeat(64),
+          productBindings: [],
+          factKeys: [],
+          extraction: {
+            status: "needs_review",
+            reason: "missing_total",
+            detail: "Synthetic mail without a labelled total.",
+            candidate: {
+              orderId: "SYNTH-OPEN-1",
+              orderedAt: ORDERED,
+              merchant: w.vendor.name,
+              currency: "USD",
+              printedGrandTotal: printed.total ?? null,
+              lines: [],
+              payments: printed.payments ?? [],
+            },
+          },
+        });
+    const sweep = () => convergeFinanceDuplicatesPage(ctx.db);
+    const live = async () =>
+      (
+        await getDb(ctx.db)
+          .select({ id: purchase.id })
+          .from(purchase)
+          .where(isNull(purchase.deletedAt))
+      )
+        .map(({ id }) => id)
+        .toSorted();
+    /** Every cent spent, whichever Purchase holds it. */
+    const spent = async () =>
+      (
+        await getDb(ctx.db)
+          .select({ cost: expense.cost })
+          .from(expense)
+          .where(isNull(expense.deletedAt))
+      ).map(({ cost }) => cost);
+    const editLine = (purchaseId: PurchaseId) =>
+      changeExpenses(purchaseId, { name: "Synthetic present" });
+    const changeExpenses = async (
+      purchaseId: PurchaseId,
+      values: Partial<typeof expense.$inferInsert>,
+    ) => {
+      const [line] = await getDb(ctx.db)
+        .update(expense)
+        .set(values)
+        .where(eq(expense.purchaseId, purchaseId))
+        .returning();
+      await logAuditEntry(ctx.db, ctx.actor, {
+        entityKind: "expense",
+        entityId: line!.id,
+        action: "update",
+        changes: { name: { from: "Synthetic", to: "Synthetic present" } },
+      });
+    };
+
+    it.each([
+      ["the total its mail prints", { total: 4.2 }],
+      ["the one payment its mail prints", { payments: [{ amount: 4.2 }] }],
+    ])("joins by %s, and stays apart after Undo", async (_name, printed) => {
+      const w = await world();
+      const lump = await booked(w);
+      const order = await w.order("SYNTH-OPEN-1", {
+        itemizationExpectation: "required",
+      });
+      await read(w, order, printed);
+      const member = {
+        userId: ctx.actor.userId,
+        ledgerPartyId: w.party.id,
+      };
+      const toRead = async () =>
+        (await receiptsToRead(ctx.db, member)).map(({ id }) => id);
+      expect(await toRead()).not.toContain(order.id);
+
+      expect(await sweep()).toMatchObject({ merged: 1, questionsOpened: 0 });
+      expect(await live()).toEqual([order.id]);
+      expect(await liveExpenseCents(ctx.db, order.id)).toEqual([420]);
+      expect(await spent()).toEqual([420n]);
+      expect(await toRead()).toContain(order.id);
+
+      // Items that came and went again leave the same charge, newly dated.
+      await getDb(ctx.db)
+        .update(expense)
+        .set({ updatedAt: new Date("2030-01-01T00:00:00Z") });
+      const receipt = (await readLiveDuplicateFold(ctx.db, order.shortcode))!;
+      const undone = await undo(order.shortcode, receipt);
+      expect(undone.structuredContent).toMatchObject({
+        restoredPurchaseIds: [lump.shortcode],
+        replayed: false,
+      });
+      expect(await live()).toEqual([lump.id, order.id].toSorted());
+      expect(await liveExpenseCents(ctx.db, order.id)).toEqual([]);
+      expect(await liveExpenseCents(ctx.db, lump.id)).toEqual([420]);
+      expect(await readLiveDuplicateFold(ctx.db, order.shortcode)).toBeNull();
+
+      expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 0 });
+      expect(await live()).toEqual([lump.id, order.id].toSorted());
+    });
+
+    it("joins by the order number on the bank line, without a total", async () => {
+      const w = await world();
+      const lump = await booked(w);
+      await booked(w, "2026-10-03");
+      const order = await w.order("R700100200");
+      await getDb(ctx.db)
+        .update(financialTransaction)
+        .set({ rawDescription: "SYNTHETIC INC700100200 SPRINGFIELD" })
+        .where(
+          inArray(
+            financialTransaction.id,
+            getDb(ctx.db)
+              .select({ id: financialTransactionAllocation.transactionId })
+              .from(financialTransactionAllocation)
+              .where(eq(financialTransactionAllocation.purchaseId, lump.id)),
+          ),
+        );
+      expect(await sweep()).toMatchObject({ merged: 1, questionsOpened: 0 });
+      expect(await live()).not.toContain(lump.id);
+      expect(await liveExpenseCents(ctx.db, order.id)).toEqual([420]);
+    });
+
+    it.each<[string, number, (w: World, lump: PurchaseId) => Promise<unknown>]>(
+      [
+        ["two charges fit", 1, (w) => booked(w, "2026-10-05")],
+        [
+          "two orders fit",
+          2,
+          async (w) =>
+            read(w, await w.order("SYNTH-OPEN-2"), {
+              payments: [{ amount: 4.2 }],
+            }),
+        ],
+        [
+          "an equal charge is not booked yet",
+          1,
+          (w) => w.charge({ amount: 420n }),
+        ],
+        ["a member edited the charge's line", 1, (_w, lump) => editLine(lump)],
+      ],
+    )("asks when %s", async (_name, cards, beside) => {
+      const w = await world();
+      const lump = await booked(w);
+      const order = await w.order("SYNTH-OPEN-1");
+      await read(w, order, { total: 4.2 });
+      await beside(w, lump.id);
+      const before = await live();
+      expect(await sweep()).toMatchObject({ merged: 0 });
+      expect(await live()).toEqual(before);
+      const questions = await openQuestions();
+      expect(questions).toHaveLength(cards);
+      expect(questions[0]).toMatchObject({ urgency: "alert" });
+    });
+
+    it("asks when no total is known, joins by one press and takes it back", async () => {
+      const w = await world();
+      const lump = await booked(w);
+      await editLine(lump.id);
+      const order = await w.order("SYNTH-OPEN-1");
+      expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 1 });
+      const [card] = await openQuestions();
+      expect(card!.prompt).toContain("SYNTH-OPEN-1");
+      expect(card!.actions.map(({ kind, label }) => [kind, label])).toEqual([
+        ["merge_same", "Paid by $4.20 on 2026-10-02"],
+        ["keep_distinct", "None of these"],
+      ]);
+      await answer(card!, "merge_same");
+      expect(await openQuestions()).toEqual([]);
+      expect(await live()).toEqual([order.id]);
+      expect(await spent()).toEqual([420n]);
+
+      await undo(
+        order.shortcode,
+        (await readLiveDuplicateFold(ctx.db, order.shortcode))!,
+      );
+      expect(await live()).toEqual([lump.id, order.id].toSorted());
+      const lines = await getDb(ctx.db).select().from(expense);
+      expect(lines).toMatchObject([
+        { purchaseId: lump.id, name: "Synthetic present", cost: 420n },
+      ]);
+      expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 0 });
+    });
+
+    it("never asks again after None of these", async () => {
+      const w = await world();
+      const lump = await booked(w);
+      const order = await w.order("SYNTH-OPEN-1");
+      await sweep();
+      const [card] = await openQuestions();
+      await answer(card!, "keep_distinct");
+      await read(w, order, { total: 4.2 });
+      expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 0 });
+      expect(await live()).toEqual([lump.id, order.id].toSorted());
+      expect(await openQuestions()).toEqual([]);
+    });
+
+    it.each<
+      [
+        string,
+        (w: World) => Promise<Partial<typeof purchase.$inferInsert>>,
+        boolean,
+      ]
+    >([
+      ["its mail says nothing was left to pay", async () => ({}), true],
+      [
+        "the charge is another member's",
+        async () => ({
+          purchaserOverrideId: (
+            await insertFieldsFixture(ctx.db, "ledgerParty", {
+              name: "Synthetic other member",
+              kind: "member",
+            })
+          ).id,
+        }),
+        false,
+      ],
+      [
+        "the charge is another order's",
+        async () => ({ orderId: "S-2" }),
+        false,
+      ],
+    ])("neither joins nor asks when %s", async (_name, own, nothingDue) => {
+      const w = await world();
+      const lump = await booked(w, "2026-10-02", await own(w));
+      const order = await w.order("SYNTH-OPEN-1");
+      if (nothingDue) await linkMail(w, order, { nothingDue: true });
+      else await read(w, order, { total: 4.2 });
+      expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 0 });
+      expect(await live()).toEqual([lump.id, order.id].toSorted());
+    });
+  });
 
   it("imports nothing from a mail that prints another currency", async () => {
     const w = await world();

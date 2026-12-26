@@ -44,7 +44,9 @@ import {
 import { isReplaceableBankLumpPurchase } from "~/domains/purchase-money/server/policy/order-enrichment";
 import { arePurchasersCompatible } from "~/domains/purchase-money/server/policy/order-match";
 import { bookFinancialTransaction } from "~/domains/purchase-money/server/repo/financial-booking";
+import { hasEqualRival } from "~/domains/purchase-money/server/repo/open-order-charge";
 import {
+  applyGroupedDuplicateSettlementReconcile,
   dismissStaleGroupedDuplicateSettlementReviews,
   groupedDuplicateDedupeKey,
   loadProtectedExpenseIds,
@@ -64,7 +66,10 @@ import { expense, financialTransaction, purchase } from "~/server/db/schema";
 import { sqlEnumConstant, sqlEnumList } from "~/server/db/sql-enum";
 import { financialTransactionAllocation } from "~/server/db/tables/finance";
 import type { NeedsYouQuestionAction } from "~/server/db/tables/needs-you";
-import { findUnsettledOrdersWithBankDuplicatesDetailed } from "~/server/generic/problems/repo/unsettled-order-duplicates";
+import {
+  findUnsettledOrdersWithBankDuplicatesDetailed,
+  type GroupedDuplicateSettlementResult,
+} from "~/server/generic/problems/repo/unsettled-order-duplicates";
 import { createLogger } from "~/server/observability/log";
 import type { DirectPageClaim } from "~/server/workflows/background-tasks/direct-page";
 
@@ -355,6 +360,26 @@ function pendingPairs<T>(
     .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 }
 
+const groupKey = (group: GroupedDuplicateSettlementResult) =>
+  groupedDuplicateDedupeKey(group.orderUuid, group.item.reviewDigest);
+
+/** The orders that have only their number, each with the one booked charge that
+ * is proven to pay it. */
+async function provenEmptyOrders(
+  db: Database,
+  groups: readonly GroupedDuplicateSettlementResult[],
+) {
+  const proven: GroupedDuplicateSettlementResult[] = [];
+  for (const group of groups)
+    if (
+      group.proven &&
+      (group.proven.isNamed ||
+        !(await hasEqualRival(db, group.proven.transactionId, group.orderUuid)))
+    )
+      proven.push(group);
+  return proven;
+}
+
 /**
  * Bounded catch-up pass over money duplicates. Pass A folds twin
  * FinancialTransactions: an unallocated cross-snapshot copy merges
@@ -362,6 +387,8 @@ function pendingPairs<T>(
  * Purchases (same normalized order id, or a unique un-edited bank lump paired
  * with an itemized order) through `sameOrder` booking-fold conservation, and
  * asks about every other pair (or any pair whose fold reports a conflict).
+ * Pass C gives an order that has only its number the one booked charge that is
+ * proven to pay it, with an Undo.
  * Each run opens only questions never asked before, so repeated sweeps are
  * idempotent and later sweeps reach the rest. `remaining` counts merges left
  * for the next page; `questionsLeft` says the question cap was reached, so a
@@ -524,6 +551,37 @@ export async function convergeFinanceDuplicatesPage(
     });
   }
 
+  // What is not proven is asked below, with the other orders.
+  const groups = await findUnsettledOrdersWithBankDuplicatesDetailed(db);
+  const emptyOrders = await provenEmptyOrders(db, groups);
+  const askedEmptyOrders = await existingNeedsYouDedupeKeys(
+    db,
+    emptyOrders.map(groupKey),
+  );
+  for (const { item, key } of pendingPairs(
+    emptyOrders.filter((group) => !askedEmptyOrders.has(groupKey(group))),
+    (group) => "4:" + group.orderUuid,
+    options.after,
+  )) {
+    await page.attempt("empty_order", key, () =>
+      withMoneyLock(db, async (tx) => {
+        const group = (
+          await provenEmptyOrders(
+            tx,
+            await findUnsettledOrdersWithBankDuplicatesDetailed(tx),
+          )
+        ).find(({ orderUuid }) => orderUuid === item.orderUuid);
+        if (!group) return false;
+        await applyGroupedDuplicateSettlementReconcile(tx, actor, {
+          orderPurchaseId: group.orderUuid,
+          candidateKey: group.item.candidates[0]!.candidateKey,
+          expectedReviewDigest: group.item.reviewDigest,
+        });
+        return true;
+      }),
+    );
+  }
+
   const asked = await existingNeedsYouDedupeKeys(
     db,
     questions.map((question) => question.dedupeKey),
@@ -540,21 +598,16 @@ export async function convergeFinanceDuplicatesPage(
   // signed USD deltas, delayed forward-window charges, compact-name and
   // corroborated cross-Vendor candidates, or subset-search overflow).
   if (questionsOpened < maxQuestions) {
-    const groupedReviews =
-      await findUnsettledOrdersWithBankDuplicatesDetailed(db);
+    const groupedReviews = emptyOrders.length
+      ? await findUnsettledOrdersWithBankDuplicatesDetailed(db)
+      : groups;
     const existingGroupedKeys = await existingNeedsYouDedupeKeys(
       db,
-      groupedReviews.map((group) =>
-        groupedDuplicateDedupeKey(group.orderUuid, group.item.reviewDigest),
-      ),
+      groupedReviews.map(groupKey),
     );
     for (const group of groupedReviews) {
       if (questionsOpened >= maxQuestions) break;
-      const dedupeKey = groupedDuplicateDedupeKey(
-        group.orderUuid,
-        group.item.reviewDigest,
-      );
-      if (existingGroupedKeys.has(dedupeKey)) continue;
+      if (existingGroupedKeys.has(groupKey(group))) continue;
       const opened = await openGroupedDuplicateSettlementReview(
         db,
         group.orderUuid,

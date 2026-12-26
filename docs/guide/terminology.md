@@ -710,7 +710,7 @@ An order whose source prints its total and item names but no item prices. It boo
 _Avoid_: partial import, missing prices
 
 **Waiting for order details**:
-An empty Purchase that a confirmation without a total, or a shipping or delivery notice, created from the Vendor order number it prints. It carries no money and puts nothing in the Work queue; it exists so the mail and its Shipment have a record to attach to, and later order details itemize this same Purchase. Once deleted, no later notice creates it again.
+An empty Purchase that a confirmation without a total, or a shipping or delivery notice, created from the Vendor order number it prints. It carries no money and puts nothing in the Work queue; it exists so the mail and its Shipment have a record to attach to, and later order details itemize this same Purchase. Once deleted, no later notice creates it again. A charge at the same Vendor and purchaser joins it: a new one while it books, one booked earlier in the finance catch-up. The earlier one joins by itself only when exactly one charge and one order fit within 14 days, nobody changed the charge's line, and its amount is the total or the one payment in the order's own mail, or its bank line prints the order number. Otherwise Needs you asks once per order, whatever the amount, with one button per charge and "None of these". Each join has an Undo, and an undone or refused pair never joins again. A mail that says nothing was left to pay keeps every charge away.
 _Avoid_: placeholder purchase, provisional order
 
 **Contribution position**:

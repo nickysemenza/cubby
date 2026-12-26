@@ -19,6 +19,17 @@ export function statementOrderReference(description: string | null) {
   return refs.size === 1 ? [...refs][0]! : null;
 }
 
+/** Whether a bank line prints the long number of an order, also when the
+ * store's name or a letter is glued to it. */
+export function printsOrderNumber(description: string | null, orderId: string) {
+  const [digits = ""] =
+    orderId.match(/\d+/gu)?.toSorted((a, b) => b.length - a.length) ?? [];
+  return (
+    digits.length >= 8 &&
+    (description?.match(/\d+/gu)?.includes(digits) ?? false)
+  );
+}
+
 /**
  * Proved shipment invoice date from `vendor_shipped` observations with an
  * explicitly stated event date (`timeBasis === "stated_event"`) when all
