@@ -256,7 +256,7 @@ export async function importToastReceipt(
       summary: `${receipt.restaurantName} receipt was not retained.`,
     };
   const totalMinor = BigInt(conserved.totalCents);
-  const settled = await settleToastReceipt(db, observation, totalMinor, actor);
+  const settled = await settleToastReceipt(db, observation, actor);
   if (!settled?.purchaseId)
     return {
       status: "failed",
@@ -313,27 +313,22 @@ export async function importToastReceipt(
     ],
     summary: booked
       ? `${receipt.restaurantName} · ${total} booked as a Purchase and a ${mealKindFor(receipt.diningOption).replace("_", " ")} Meal.`
-      : `${receipt.restaurantName} · this receipt says ${total}, but the Purchase it belongs to differs. A matching bank charge updates it when it posts; one that already posted may have its own Purchase.`,
+      : `${receipt.restaurantName} · this receipt says ${total}, but the Purchase it belongs to differs. A matching bank charge can update it; one that already posted may have its own Purchase.`,
   };
 }
 
 /**
- * Settle the copy just recorded. A link sent again with another total stays
- * unlinked instead: the kernel applies it once a later bank charge proves it.
+ * Settle the first copy of a link. A later copy books nothing by itself: it
+ * could undo member edits, so it waits for the bank-charge path to prove it.
  */
 async function settleToastReceipt(
   db: Database,
   observation: typeof sourceOrderObservation.$inferSelect,
-  totalMinor: bigint,
   actor: ActorContext,
 ) {
   return withMoneyLock(db, async (tx) => {
     const earlier = await readEarlierBoundPurchase(tx, observation);
-    if (
-      earlier &&
-      earlier.statedTotal !== null &&
-      earlier.statedTotal !== totalMinor
-    )
+    if (earlier)
       return { purchaseId: earlier.id, status: "waiting", error: null };
     const [settled] = await settleOrderEvidence(tx, [observation], { actor });
     return settled;

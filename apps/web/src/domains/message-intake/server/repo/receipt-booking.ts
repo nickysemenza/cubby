@@ -23,7 +23,7 @@ export async function readEarlierBoundPurchase(
   copy: typeof sourceOrderObservation.$inferSelect,
 ) {
   const [row] = await getDb(db)
-    .select({ id: purchase.id, statedTotal: purchase.statedTotal })
+    .select({ id: purchase.id })
     .from(purchase)
     .where(
       and(

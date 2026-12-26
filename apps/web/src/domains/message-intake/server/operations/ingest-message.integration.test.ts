@@ -808,12 +808,12 @@ describe("imports.ingestMessage", () => {
           ),
           deps({ fetchPage: fetchPage(page) }),
         );
-      const post = () =>
+      const post = (amount = 4_126n) =>
         seedBankTransaction(ctx.db, {
           accountId: card.id,
           kind: "purchase",
           status: "posted",
-          amount: 4_126n,
+          amount,
           postedDate: "2026-07-16",
           merchant: "SYNTHETIC NOODLE HOUSE",
         });
@@ -958,6 +958,28 @@ describe("imports.ingestMessage", () => {
       await t.settle(await t.post());
       expect((await t.send(TIPPED)).summary).toContain("differs");
       expect(await t.linesOf()).toEqual(kept);
+    });
+
+    it("changes no money when a copy at the same total arrives", async () => {
+      const t = await home();
+      const [removed] = await t.linesOf();
+      await getDb(ctx.db)
+        .update(expense)
+        .set({ deletedAt: new Date() })
+        .where(eq(expense.id, removed!.id));
+      const kept = await t.linesOf();
+      const charge = await t.post(3_826n);
+      await t.decideIdentity("distinct", charge, t.first.id);
+      await t.send(TOAST_PAGE.replace("Noodle Bowl", "Eggplant"));
+      await t.send(
+        TOAST_PAGE.replace("Noodle Bowl", "Rice").replace(
+          "7/15/2026",
+          "11/15/2026",
+        ),
+      );
+      expect(await t.linesOf()).toEqual(kept);
+      expect(await t.allocationsFor(t.first.id)).toEqual([]);
+      expect(await t.purchases()).toEqual([{ id: t.first.id, total: 3_826n }]);
     });
 
     it("does not claim booked when the original is re-sent after an item's cost is edited", async () => {
