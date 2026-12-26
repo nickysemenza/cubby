@@ -13,6 +13,7 @@ import {
   normalizeOrderKey,
   RECEIPT_DAYS,
   resolvePurchaseOwner,
+  withoutStoreName,
   type PurchaseOwnerRequest,
 } from "~/domains/purchase-money/server/policy/order-identity";
 import { normalizedOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
@@ -56,6 +57,34 @@ export const observedOrderIdsSql = (orderIds: readonly string[]) => {
   const at = sql`position('/order/' in ${orderKey})`;
   return sql<boolean>`(${at} > 0 AND ${vendorOrderIdsSql(sql`substring(${orderKey} from ${at} + 7)`, orderIds)})`;
 };
+
+/**
+ * The keys of these order numbers, each as this Vendor's one order has it when
+ * the two differ only by the store's own name. `beside`: more held numbers.
+ */
+export async function heldOrderKeys(
+  db: Database | DrizzleTransaction,
+  vendorId: VendorId,
+  orderIds: readonly string[],
+  beside: readonly string[] = [],
+) {
+  if (!orderIds.length) return [];
+  const ends = orderIds.map((id) => id.trim().slice(-5));
+  const { rows } = await unwrapDb(db).execute<{ store: string; held: string }>(
+    sql`SELECT v.name AS store, coalesce(p."orderId", '') AS held FROM "Vendor" v
+      LEFT JOIN "Purchase" p ON p."vendorId" = v.id AND ${notDeleted("p")}
+        AND right(p."orderId", 5) = ANY(${textArrayParam(ends)})
+      WHERE v.id = ${vendorId}`,
+  );
+  const bare = (id: string) => withoutStoreName(id, rows[0]?.store ?? "");
+  const held = [...beside, ...rows.map((row) => row.held)];
+  const keys = orderIds.map((id) => {
+    const forms = held.filter((form) => bare(form) === bare(id));
+    const [form = id, ...others] = new Set(forms.map(normalizeOrderKey));
+    return normalizeOrderKey(others.length ? id : form);
+  });
+  return [...new Set(keys)];
+}
 
 export type VendorOrderOwner =
   | { kind: "none" }

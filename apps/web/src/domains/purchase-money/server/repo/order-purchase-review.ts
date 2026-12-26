@@ -36,6 +36,7 @@ import {
   notExists,
   or,
   sql,
+  type SQLWrapper,
 } from "drizzle-orm";
 import { alias, type SelectedFields } from "drizzle-orm/pg-core";
 import type { z } from "zod";
@@ -69,6 +70,7 @@ import { purchaseForOrderAliases } from "~/domains/purchase-money/server/repo/or
 import {
   canonicalOrderId,
   findVendorOrderOwner,
+  heldOrderKeys,
   normalizeOrderKey,
   purchaseOwnerFor,
   vendorOrderIdsSql,
@@ -354,12 +356,19 @@ export async function readOrderReviewCandidates(
     .select({ total: sql`coalesce(sum(${line.cost}), 0)` })
     .from(line)
     .where(incurredLines)})`;
+  // A store's name before a number, without its spaces and punctuation.
+  const compact = (text: SQLWrapper) =>
+    sql`regexp_replace(lower(${text}), '[^[:alnum:]]', '', 'g')`;
   const sameTotals = receipt
     ? await candidates({
         ...fields,
         vendorId: purchase.vendorId,
         cited: sql<boolean>`coalesce((SELECT bool_and(o."emailId" IS NOT NULL AND ${purchase.orderId} IS NOT NULL
-            AND (e."mailKeysChecksum" = e.checksum AND e."orderKeys" ? ${normalizedOrderIdSql(purchase.orderId)}) IS NOT TRUE)
+            AND (e."mailKeysChecksum" = e.checksum AND EXISTS (SELECT FROM "Vendor" v,
+              jsonb_array_elements_text(CASE WHEN jsonb_typeof(e."orderKeys") = 'array' THEN e."orderKeys" END) AS key
+              WHERE v.id = ${purchase.vendorId} AND ${notDeleted("v")} AND (key = ${normalizedOrderIdSql(purchase.orderId)}
+                OR ${compact(sql`key`)} = ${compact(sql`v.name || ${purchase.orderId}`)}
+                OR ${compact(sql`v.name || key`)} = ${compact(purchase.orderId)}))) IS NOT TRUE)
           FROM ${acceptedOrdersBoundToSql((id) => sql`${id} = ${purchase.id}`)} o LEFT JOIN ${emailTable} e ON e.id = o."emailId"), false)`,
         statedTotal: purchase.statedTotal,
         spent,
@@ -655,7 +664,10 @@ async function assertExistingOrdersReviewed(
   if (!mail || (chosen && !input.fillsBooked)) return null;
   const orderId = canonicalOrderId(order.orderId);
   const cited =
-    orderId !== null && !mail.orderKeys?.includes(normalizeOrderKey(orderId));
+    orderId !== null &&
+    !(
+      await heldOrderKeys(db, input.vendorId, mail.orderKeys ?? [], [orderId])
+    ).includes(normalizeOrderKey(orderId));
   const total = order.currency === "USD" ? order.printedGrandTotal : null;
   const receiptDate = order.orderedAt
     ? printedOrderDate(order.orderedAt)
@@ -1616,7 +1628,7 @@ export async function bookUnconfirmedOrder(
   await lockPartySettlement(tx, input.ledgerPartyId);
   const owner = await purchaseOwnerFor(tx, {
     vendorId: input.vendorId,
-    orderId: input.orderKey,
+    orderId: (await heldOrderKeys(tx, input.vendorId, [input.orderKey]))[0]!,
     date: input.day,
     partyId: input.ledgerPartyId,
   });

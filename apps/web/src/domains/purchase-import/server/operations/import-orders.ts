@@ -131,7 +131,10 @@ import {
   appendOrderEvidence,
   orderEventKey,
 } from "~/domains/purchase-money/server/repo/order-evidence";
-import { normalizeOrderKey } from "~/domains/purchase-money/server/repo/order-identity";
+import {
+  heldOrderKeys,
+  normalizeOrderKey,
+} from "~/domains/purchase-money/server/repo/order-identity";
 import {
   reviewOrderTarget,
   type OrderBatch,
@@ -1649,6 +1652,8 @@ async function prepareInRun(
         const sourceOrders = new Set<string>();
         /** Orders whose Vendor this preparation created. */
         const createdVendors = new Set<string>();
+        /** Per Vendor, the order numbers of this preparation's mails. */
+        const numbers = new Map<VendorId, string[]>();
         const memberChosen = new Set<string>();
         const distinctNamed = new Map<string, readonly string[]>();
         for (const order of input.orders) {
@@ -1661,6 +1666,23 @@ async function prepareInRun(
               actor,
             );
           if (createdVendor) createdVendors.add(order.stableOrderId);
+          const printed = order.extraction.candidate;
+          if (printed?.orderId && retainedMail.get(order)) {
+            const { orderId } = printed;
+            const beside = numbers.get(vendorId) ?? [];
+            const [held] = await heldOrderKeys(
+              transactionDb,
+              vendorId,
+              [orderId],
+              beside,
+            );
+            numbers.set(vendorId, [...beside, held!]);
+            if (held !== normalizeOrderKey(orderId))
+              order.extraction = {
+                ...order.extraction,
+                candidate: { ...printed, orderId: held! },
+              };
+          }
           claimDistinctSourceOrder(sourceOrders, order, vendorId);
           const primaryDocumentImageId = order.primaryDocumentImageId
             ? await resolveOrThrow(
@@ -2499,6 +2521,17 @@ async function commitInRun(
             });
             if (evidenceFingerprint !== order.evidenceFingerprint)
               throw new Error(
+                "Prepared target or evidence changed before commit",
+              );
+            const { orderId: number } = extraction.candidate;
+            if (
+              mail &&
+              number &&
+              (await heldOrderKeys(database, vendorId, [number]))[0] !==
+                normalizeOrderKey(number)
+            )
+              throw createAppError(
+                "PURCHASE_IMPORT_PREPARATION_STALE",
                 "Prepared target or evidence changed before commit",
               );
             const distinctFrom = await distinctPurchases(
