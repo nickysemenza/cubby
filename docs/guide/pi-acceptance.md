@@ -2120,6 +2120,30 @@ The one-call result leaves out the order's own operation ID, which Pi once sent
 to commit in place of the preparation's. A unit test checks the result. Only
 live Runs can show that these refusals stop.
 
+### The end of a Run that a receipt filled · J1, G4
+
+26 December 2026 · Baseline `4d7c447d08`. After a receipt mail had filled a
+purchase, the Run still searched the store's site for the order page. In every
+such production Run so far no order page was known. Most opened the store's
+homepage, and none of those then saved an order page, a Product link or a photo.
+The same query does find such saves in Runs that started from an order page. The
+search took most of the Run's time, and it could end at a bot check.
+
+The Run now ends in the turn a receipt fills its purchase. Its own code decides
+this from the calls and results of that turn, so the prompt has no new rule. A
+refused, undone or replayed fill does not end it, nor does a fill from an order
+page, or any fill in an account or Product Run. A Run that ends so has no report.
+Its page and the Chrome side panel show what it saved instead. Unit tests check
+each case with a scripted model.
+
+Three local Terra runs on invented receipts, one each: both that filled the
+purchase ended there and opened no page. The one whose fill was refused went on
+to the store's page and reported.
+
+**Proof gap.** One store dominates the sample. Without a report,
+Pi's notes about the receipt, such as another card, and its comparison with Shop
+parcels are lost. Live Runs have to show the time saved.
+
 ### Mail source from the claim · J1
 
 25 December 2026 · Baseline `79a6137c4a`. Pi had to copy the claimed Email's IDs

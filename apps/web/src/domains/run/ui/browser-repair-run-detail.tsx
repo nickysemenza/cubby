@@ -137,9 +137,12 @@ function derivedRunBadge(
         variant: "warning",
         working: false,
       };
-    return done && !proposal
-      ? { label: `${done} \u00B7 No summary`, variant, working: false }
-      : { label: "Completed", variant: "positive", working: false };
+    if (!done)
+      return { label: "Completed", variant: "positive", working: false };
+    // A Run that a receipt finished needs no summary.
+    const missing =
+      browserState.stage === "completed" ? "" : " \u00B7 No summary";
+    return { label: done + missing, variant, working: false };
   }
   if (browserState.stage === "waiting_for_chrome") {
     return { label: "Reading page", variant: "info", working: true };

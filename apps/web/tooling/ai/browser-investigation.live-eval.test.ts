@@ -6,6 +6,7 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { runSubscriptionStructured } from "tooling/e2e/subscription-replay";
 import { z } from "zod";
 import { cubbyMcpExtension } from "~/domains/purchase-agent/server/service/cubby-mcp";
+import { receiptEndExtension } from "~/domains/purchase-agent/server/service/receipt-end";
 import { ORDER_REREAD_FEATURE } from "~/domains/retailer-capture/server/operations/itemize-purchase";
 import {
   conservationRefusal,
@@ -695,15 +696,13 @@ function receiptRefusal(text: string, order: unknown) {
 it
   .runIf(subscription)
   .each([
-    { when: "without an order history link" },
-    { when: "with an order history link", history: true },
+    { when: "and ends there" },
     { when: "and the items are refused", refused: true },
     { when: "whose subtotal is from before a discount", early: true },
   ])(
   "repairs an order from its receipt $when",
-  async ({ when, history = false, refused = false, early = false }) => {
+  async ({ when, refused = false, early = false }) => {
     const origin = "https://store.example";
-    const detailUrl = `${origin}/account/orders/TEST-812`;
     const title = "Fern Reader Annual plan";
     const total = early ? 29.5 : 24;
     const receipt = [
@@ -715,7 +714,6 @@ it
     ].join("\n");
     const claims: unknown[] = [];
     let itemized = false;
-    let paged = false;
     const load = async () =>
       purchaseRepairContextMcpResult.parse({
         targetKind: "purchase",
@@ -733,16 +731,13 @@ it
           vendorAccountShortcode: null,
           vendorWebsite: `${origin}/store`,
           orderId: "TEST-812",
-          orderUrl: paged ? detailUrl : null,
+          orderUrl: null,
           locatorDetailUrl: null,
           purchaseDate: "2026-01-02",
           statedTotal: total,
           currency: "USD",
           notes: null,
-          gaps: [
-            ...(itemized ? [] : ["missing_items"]),
-            ...(paged ? [] : ["missing_order_url"]),
-          ],
+          gaps: [...(itemized ? [] : ["missing_items"]), "missing_order_url"],
           expenses: itemized
             ? [
                 {
@@ -803,7 +798,6 @@ it
           ...shelves.map((shelf, i) =>
             link(shelf, `/shelf/${i + 1}`, "product"),
           ),
-          ...(history ? [link("Your Orders", "/account/orders")] : []),
         ],
       },
       {
@@ -824,33 +818,10 @@ it
         text: `Help with ${topic}. The Order Listing page shows your recent orders. Plans are billed on their renewal date.`,
         links: [help],
       })),
-      ...(history
-        ? [
-            {
-              url: `${origin}/account/orders`,
-              title: "Your Orders",
-              kind: "order_list" as const,
-              text: "Your Orders\nJanuary 2, 2026\nOrder TEST-812\nTotal $24.00\nOrder details TEST-812",
-              links: [
-                link(
-                  "Order details TEST-812",
-                  "/account/orders/TEST-812",
-                  "order",
-                ),
-              ],
-            },
-            {
-              url: detailUrl,
-              title: "Order TEST-812",
-              kind: "order" as const,
-              text: `Order TEST-812\nOrder date January 2, 2026\n${title}\n$24.00\nTotal $24.00\nPaid with card ending 0000: $24.00`,
-              links: [],
-            },
-          ]
-        : []),
     ];
     const saved = {
       status: "applied",
+      purchaseShortcode: "PUR-TEST2",
       receiptRef: "synthetic",
       replayed: false,
       undone: false,
@@ -866,7 +837,6 @@ it
         claims.push({ order, unread });
         itemized = !refused && !unread;
       }
-      if (action === "save_order_page") paged = true;
       const structuredContent =
         action === "repair_receipt"
           ? {
@@ -925,7 +895,8 @@ it
       {
         codeMode: false,
         pages,
-        install: (registry) =>
+        install: (registry) => {
+          registry.install(receiptEndExtension);
           registry.install(
             cubbyMcpExtension(
               purchaseAgentToolCatalog("purchase_repair"),
@@ -933,7 +904,8 @@ it
               async () => "fixture",
               "RUN-TEST1",
             ),
-          ),
+          );
+        },
       },
     );
     console.log(JSON.stringify({ ran, requests, claims }));
@@ -941,9 +913,11 @@ it
       claimed: ran.includes("itemize_purchase"),
       // One correction, never a third claim.
       corrected: early && itemized && claims.length === 2,
-      savedPage: ran.includes("save_order_page"),
-      // Help pages lead to no order, so Pi has nothing to do there.
-      helpPages: requests.filter((url) => url.includes("/help")),
+      // A receipt that fills the purchase ends the Run.
+      // Help pages lead to no order, so Pi has nothing to do there either.
+      needlessPages: requests.filter(
+        (url) => itemized || url.includes("/help"),
+      ),
       reportsMissingPage: /order (page|link|url|detail)/iu.test(
         findings.join("\n"),
       ),
@@ -951,9 +925,8 @@ it
     }).toEqual({
       claimed: true,
       corrected: early,
-      savedPage: history,
-      helpPages: [],
-      reportsMissingPage: !history,
+      needlessPages: [],
+      reportsMissingPage: refused,
       reportsRefusal: refused,
     });
   },

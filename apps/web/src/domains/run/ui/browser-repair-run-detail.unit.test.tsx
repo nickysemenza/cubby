@@ -137,11 +137,39 @@ it.each([
     [LINK, { ...LINK, receiptRef: "store", pageOnly: true as const }],
     "Linked 1 item \u00B7 Added 1 store page \u00B7 No summary",
   ],
+  // A receipt finished this Run, so no summary is missing.
+  [
+    "completed",
+    false,
+    0,
+    [LINK],
+    "Linked 1 item",
+    undefined,
+    "completed" as const,
+  ],
+  [
+    "completed",
+    false,
+    0,
+    [{ ...LINK, undone: true }],
+    "Changes undone",
+    undefined,
+    "completed" as const,
+  ],
+  ["failed", false, 0, [LINK], "Failed", undefined, "completed" as const],
   ["failed", true, 1, [LINK], "Failed"],
   ["cancelled", true, 1, [LINK, PAGE], "Cancelled"],
 ])(
   "lists what a %s Run saved and asked",
-  (status, summed, asked, writes, badge, error?: string) => {
+  (
+    status,
+    summed,
+    asked,
+    writes,
+    badge,
+    error?: string,
+    stage?: "completed",
+  ) => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <BrowserRepairRunView
@@ -152,6 +180,7 @@ it.each([
             endedAt: "2026-11-01T00:00:03Z",
           })}
           browserState={fromPartial({
+            stage,
             visitedPages: [],
             repairWrites: writes,
             repairAsked: Array.from({ length: asked }, (_, item) => ({

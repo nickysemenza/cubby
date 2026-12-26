@@ -217,7 +217,7 @@ import {
   observedReceiptSources,
   receiptStart,
 } from "../repo/repair-receipt";
-import { repairLeftWork } from "../repo/repair-writes";
+import { repairLeftWork, repairSummary } from "../repo/repair-writes";
 import {
   unassignedOrders,
   unassignedBookings,
@@ -4155,7 +4155,7 @@ export async function readBrowserRunStatusForGrant(
     stage,
     summary: stoppedEarly(row)
       ? "Pi stopped before it finished. What it saved is kept."
-      : (latestProposal?.proposal.summary ?? row.notes ?? null),
+      : (latestProposal?.proposal.summary ?? (await repairSummary(db, row))),
     steps: commands,
     pendingIntervention: pendingIntervention
       ? {

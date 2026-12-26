@@ -316,6 +316,42 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         },
       );
 
+      it("says what a Run without a summary saved, until it is undone", async () => {
+        const {
+          home,
+          target,
+          run: ended,
+          link,
+          code,
+        } = await itemized(["Pine mug"]);
+        await link([{ expenseShortcode: code, choices: [newMug] }]);
+        await reconcileSettledRun(ctx.db, {
+          runId: ended.id,
+          operationId: "settled",
+          generation: ended.dispatchEventId,
+        });
+        const summary = async () => {
+          const chrome = await readBrowserRunStatusForGrant(
+            ctx.db,
+            fromPartial({
+              member: {
+                userId: ctx.actor.userId,
+                ledgerPartyId: ended.ledgerPartyId!,
+              },
+            }),
+            ended.shortcode,
+          );
+          return chrome?.summary;
+        };
+        expect(await summary()).toBe("Linked 1 item");
+        for (const { receiptRef } of await readRunRepairWrites(
+          ctx.db,
+          ended.id,
+        ))
+          await undoWrite(home, target.id, receiptRef);
+        expect(await summary()).toBe(ended.notes);
+      });
+
       it("completes a Run that asked something but gave no summary", async () => {
         const settle = (active: Item["run"], detail?: string) =>
           reconcileSettledRun(ctx.db, {
