@@ -125,9 +125,15 @@ import { resolveProductBrand } from "~/domains/vendor/server/repo/product-brand"
 import { productRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.product.gen";
 import { referenceName } from "~/lib/produce-reference";
 import {
+  appendDecisions,
+  type DirectDecision,
+} from "~/server/ai/fields/repo/append-decisions";
+import {
+  assignmentsInForce,
   enqueueFieldFillAfterCommit,
   holdFieldsValues,
 } from "~/server/ai/fields/repo/field-decisions";
+import { recordScopeKey } from "~/server/ai/fields/repo/provenance-keys";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import {
@@ -1938,7 +1944,61 @@ export const productAuditFields = [
   "externalIds",
 ] as const;
 
-/** What an identity or photo-relevant edit schedules, for one save or a whole batch. */
+/**
+ * Apparel facts photo import stages and a merge carries into blanks. Cubby
+ * never suggests them, so `holdFieldsValues` records no assignment for them.
+ */
+const APPAREL_FACTS = [
+  "size",
+  "sizeSystem",
+  "color",
+  "fit",
+  "materialComposition",
+  "careInstructions",
+] as const;
+type ApparelFact = (typeof APPAREL_FACTS)[number];
+
+const isBlankFact = (value: unknown) =>
+  value == null || (typeof value === "string" && !value.trim());
+
+/**
+ * Record an emptied apparel fact as `none`, so a merge or photo import does not
+ * refill it. A value entered later supersedes that `none`.
+ */
+async function recordApparelClears(
+  tx: DrizzleTransaction,
+  actor: ActorContext,
+  edits: readonly {
+    id: ProductId;
+    patch: Readonly<Record<string, unknown>>;
+    facts: readonly ApparelFact[];
+  }[],
+) {
+  const db = databaseForTransaction(tx);
+  const decisions: DirectDecision[] = [];
+  for (const { id, patch, facts } of edits) {
+    const subject = recordScopeKey("product", id);
+    const entered: ApparelFact[] = [];
+    for (const field of facts) {
+      if (isBlankFact(patch[field]))
+        decisions.push({ channel: "assignment", kind: "none", subject, field });
+      else entered.push(field);
+    }
+    const held = await assignmentsInForce(db, "product", id, entered);
+    for (const field of entered)
+      if (held.get(field)?.kind === "none")
+        decisions.push({
+          channel: "assignment",
+          kind: "set",
+          subject,
+          field,
+          value: z.string().parse(patch[field]),
+        });
+  }
+  await appendDecisions(db, actor, decisions);
+}
+
+/** What an identity or photo-relevant edit records and schedules, for one save or a whole batch. */
 export async function followUpProductUpdates(
   tx: DrizzleTransaction,
   actor: ActorContext,
@@ -1946,10 +2006,23 @@ export async function followUpProductUpdates(
     id: ProductId;
     patch: Readonly<Record<string, unknown>>;
     changed: boolean;
+    /** Defaults to every apparel fact the patch of a changed row names. */
+    changedApparel?: readonly ApparelFact[];
     identifiersRequested?: boolean;
     addedExternalId?: boolean;
   }[],
 ) {
+  await recordApparelClears(
+    tx,
+    actor,
+    edits.map(({ id, patch, changed, changedApparel }) => ({
+      id,
+      patch,
+      facts:
+        changedApparel ??
+        APPAREL_FACTS.filter((key) => changed && patch[key] !== undefined),
+    })),
+  );
   const lookup = new Set<ProductId>();
   const reconsider = new Set<ProductId>();
   const converge = new Set<ProductId>();
@@ -1983,6 +2056,7 @@ export async function followUpProductUpdates(
       identity ||
       identifiersRequested ||
       patch.materialComposition !== undefined ||
+      patch.careInstructions !== undefined ||
       patch.categoryId !== undefined
     )
       converge.add(id);
@@ -2022,7 +2096,10 @@ export function updateProduct<TOutput>(
     row: typeof product.$inferSelect,
   ) => Promise<TOutput>,
   options?: {
-    /** Skip per-row post-commit convergence sweeps during bulk maintenance batches. */
+    /**
+     * Skip per-row follow-ups during bulk maintenance batches. Only for writers
+     * that fill blanks: an emptied apparel fact would go unrecorded.
+     */
     deferConvergence?: boolean;
   },
 ): Promise<{ product: TOutput; detachedImageKeys: string[] }>;
@@ -2337,6 +2414,11 @@ export async function updateProduct<TOutput>(
             id: updated.id,
             patch: data,
             changed: !!changes,
+            changedApparel: APPAREL_FACTS.filter(
+              (key) =>
+                updated[key] !== beforeProduct[key] &&
+                !(isBlankFact(updated[key]) && isBlankFact(beforeProduct[key])),
+            ),
             identifiersRequested,
             addedExternalId,
           },

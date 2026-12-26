@@ -22,6 +22,7 @@ import {
 } from "~/domains/product/server/repo/product-components";
 import { kernelCtx } from "~/domains/run/server/service/suggestion-sweep.fixtures";
 import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
+import { assignmentsInForce } from "~/server/ai/fields/repo/field-decisions";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
@@ -480,6 +481,112 @@ describe("mergeProducts", () => {
     expect(await careAfterMerge(null, "Line dry")).toBe("Line dry");
     expect(await careAfterMerge("Hand wash", null)).toBe("Hand wash");
     expect(await careAfterMerge("Hand wash", "Line dry")).toBe("Hand wash");
+  });
+
+  const apparelFacts = {
+    size: "M",
+    sizeSystem: "Alpha",
+    color: "Slate",
+    fit: "Regular",
+    materialComposition: "100% Cotton",
+    careInstructions: "Line dry",
+  };
+  const clearedApparel = {
+    size: null,
+    sizeSystem: null,
+    color: null,
+    fit: null,
+    materialComposition: null,
+    careInstructions: null,
+  };
+  const apparelOf = async (id: ProductId) =>
+    (
+      await getDb(ctx.db)
+        .select({
+          size: product.size,
+          sizeSystem: product.sizeSystem,
+          color: product.color,
+          fit: product.fit,
+          materialComposition: product.materialComposition,
+          careInstructions: product.careInstructions,
+        })
+        .from(product)
+        .where(eq(product.id, id))
+        .limit(1)
+    )[0];
+
+  it.each(["update", "bulkUpdate"] as const)(
+    "leaves apparel facts a member emptied through %s empty after a merge",
+    async (action) => {
+      const keeper = await seedProduct("Synthetic cleared garment", {
+        ...apparelFacts,
+        careInstructions: "Hand wash",
+      });
+      const donor = await seedProduct("Synthetic garment donor", apparelFacts);
+      await executeEntity(
+        kernelCtx(ctx),
+        action === "update"
+          ? {
+              action,
+              entity: "product",
+              id: keeper.shortcode,
+              data: clearedApparel,
+            }
+          : {
+              action,
+              entity: "product",
+              ids: [keeper.shortcode],
+              data: clearedApparel,
+            },
+      );
+
+      const summary = await mergeProducts(
+        ctx.db,
+        { keepId: keeper.shortcode, mergeIds: [donor.shortcode] },
+        TEST_ACTOR,
+      );
+
+      expect(summary.carriedFields).toEqual([]);
+      expect(await apparelOf(keeper.id)).toEqual(clearedApparel);
+    },
+  );
+
+  it("fills a blank the member never emptied and keeps a value entered after a clear", async () => {
+    const keeper = await seedProduct("Synthetic corrected garment", {
+      careInstructions: "Hand wash",
+    });
+    const donor = await seedProduct("Synthetic garment donor", apparelFacts);
+    const save = (data: {
+      careInstructions: string | null;
+      materialComposition?: null;
+    }) =>
+      executeEntity(kernelCtx(ctx), {
+        action: "update",
+        entity: "product",
+        id: keeper.shortcode,
+        data,
+      });
+    // A form can send back a field that was already blank; that is no clear.
+    await save({ careInstructions: null, materialComposition: null });
+    await save({ careInstructions: "Dry clean" });
+
+    const held = await assignmentsInForce(ctx.db, "product", keeper.id, [
+      "careInstructions",
+      "materialComposition",
+    ]);
+    expect(Object.fromEntries(held)).toEqual({
+      careInstructions: { kind: "set", value: "Dry clean" },
+    });
+
+    await mergeProducts(
+      ctx.db,
+      { keepId: keeper.shortcode, mergeIds: [donor.shortcode] },
+      TEST_ACTOR,
+    );
+    expect(await apparelOf(keeper.id)).toEqual({
+      ...apparelFacts,
+      careInstructions: "Dry clean",
+    });
   });
 
   it("fills a purchase-created survivor's empty brandName from the photo-created loser", async () => {
