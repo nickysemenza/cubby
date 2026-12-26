@@ -122,7 +122,8 @@ read the destination to gather product evidence.
 While Cubby reads a page it opened, or one you save, the page carries a green
 frame and a **Stop reading** button. After a stop nothing more from the page is
 sent, and the tab stays open. The Run goes on; cancel it on its page in Cubby.
-A page Cubby may not read never carries the frame.
+A page Cubby may not read never carries the frame, apart from the note on a tab
+that waits for your sign-in.
 
 Commands have no general click, typing, form submission or arbitrary script
 action. Sign-in and challenges require the member.
@@ -199,8 +200,14 @@ repeated failures it tries again every 15 minutes, including overnight.
 
 When a store asks a Run for a sign-in or a check, Capture leaves that page open
 in the background, one per site, and stops using the tab. **Open the site**
-shows it. Sign in there, then choose **Continue**. Once the tab moves to another
-page, **Open the site** opens a new one.
+shows it, with a note that says what Cubby needs. Once the tab is past the
+sign-in or check, the Run goes on by itself. **Continue** still works if it
+doesn't. A store that answers with its homepage shows no sign-in to wait for, so
+sign in there and choose **Continue**.
+
+In Chrome, turn on **Notify me when a site needs me** in Settings to get one
+desktop notification per Run and store. Chrome asks for the permission then. Safari has
+no notifications for extensions.
 
 ## Diagnostics and recovery
 

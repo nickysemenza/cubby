@@ -66,10 +66,15 @@ async function overlay(page: Page) {
   }
 }
 
+// An overlay that goes away while it is measured is an error: look again.
 const shown = (page: Page) =>
-  expect.poll(async () => Boolean(await overlay(page))).toBe(true);
+  expect
+    .poll(async () => Boolean(await overlay(page).catch(() => null)))
+    .toBe(true);
 const gone = (page: Page, timeout = 5_000) =>
-  expect.poll(async () => await overlay(page), { timeout }).toBeNull();
+  expect
+    .poll(() => overlay(page).catch(() => "moving"), { timeout })
+    .toBeNull();
 
 const tabIdOf = (options: Page, url: string) =>
   options.evaluate(

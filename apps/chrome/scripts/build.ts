@@ -259,6 +259,7 @@ if (isSafari) {
   for (const key of [
     "key",
     "minimum_chrome_version",
+    "optional_permissions",
     "side_panel",
     "incognito",
   ])

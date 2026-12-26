@@ -5,6 +5,7 @@ import { supportsBrowserEvidence } from "./background-evidence.ts";
 import {
   ALLOW_LOCAL_ORIGINS,
   BROWSER_NAME,
+  BROWSER_TARGET,
   UPDATER_ENABLED,
 } from "./capture-origins.ts";
 import {
@@ -380,6 +381,25 @@ function wireAccess() {
   });
 }
 
+const NOTICES = { permissions: ["notifications"] };
+
+/** One notice when a site needs the member. Safari cannot show any. */
+function wireNotices() {
+  if (BROWSER_TARGET === "safari") return;
+  byId("notices-row").hidden = false;
+  const allow = byId<HTMLInputElement>("notices");
+  const show = async () => {
+    allow.checked = await chrome.permissions.contains(NOTICES);
+  };
+  allow.addEventListener("change", () => {
+    const set = allow.checked ? "request" : "remove";
+    void chrome.permissions[set](NOTICES)
+      .catch(() => false)
+      .then(show);
+  });
+  void show();
+}
+
 /** The account named beside the Disable button. */
 let shownGrantId: string | null = null;
 
@@ -474,6 +494,7 @@ async function disconnect() {
 export function initSettings(settingsHost: SettingsHost) {
   host = settingsHost;
   wireAccess();
+  wireNotices();
   wireUpdater();
   const pause = byId<HTMLInputElement>("pause");
   pause.addEventListener("change", () => void changePause(pause.checked));

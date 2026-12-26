@@ -53,7 +53,6 @@ import {
   isHttpsUrl,
   type ClipDestination,
   type ClipIntent,
-  type RunStatusResponse,
 } from "./api.ts";
 import { BROWSER_NAME, BROWSER_TARGET } from "./capture-origins.ts";
 import { bareHost, clipTab, readBundle, type ClipTargets } from "./clip.ts";
@@ -75,7 +74,7 @@ import {
   hostOf,
   isSharedCommercePage,
   safeOrderDetailUrl,
-  storeSite,
+  siteOf,
   verificationDestination,
 } from "./deny-list.ts";
 import {
@@ -86,6 +85,13 @@ import {
   reviewKind,
 } from "./inspect.ts";
 import { stageEachImage } from "./media-upload.ts";
+import {
+  checkWaits,
+  mayWait,
+  moveWaits,
+  readRun,
+  waitingTab,
+} from "./member-wait.ts";
 import { PageRead, READ_STOPPED } from "./page-overlay.ts";
 import { isQuietHoursNow } from "./quiet-hours.ts";
 import {
@@ -130,7 +136,7 @@ const COMMAND_ID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 /** URLs that mean the site wants a person: sign-in, CAPTCHA, challenge. */
-function humanUrl(
+export function humanUrl(
   rawUrl: string | undefined,
 ): "captcha" | "login_required" | null {
   if (!rawUrl) return null;
@@ -401,11 +407,7 @@ async function checkIdleRun(page: RunPage) {
     !isDenied(page.url, state) &&
     (await hasHostPermission(page.url))
   ) {
-    const result = await cubby<RunStatusResponse>(
-      connection,
-      `runs/${encodeURIComponent(page.run)}`,
-      { expectedGrantId: page.grantId },
-    ).catch(() => null);
+    const result = await readRun(connection, page.run, page.grantId);
     if (runPage !== page) return;
     if (
       result?.ok &&
@@ -487,11 +489,7 @@ async function keepAgentTab(
   scheduleRunCheck(runPage);
 }
 
-function signInKey(site: string) {
-  const store = isSharedCommercePage(site) ? site.split(/[/?#]/u)[3] : "";
-  const domain = displayDomain(site);
-  return `${SIGN_IN_TAB}${storeSite(domain) ?? domain}/${store}`;
-}
+const signInKey = (site: string) => SIGN_IN_TAB + siteOf(site);
 
 /** The tab left at a site's sign-in page. `landed` hands over the agent tab. */
 async function signInTab(site: string, landed?: string) {
@@ -504,9 +502,11 @@ async function signInTab(site: string, landed?: string) {
   if (at && (await hash(at)) === page) return id;
   if (!landed || !agentTab) return;
   if (isCubbyOrigin(landed, (await readState()).connection)) return;
-  await chrome.storage.session.set({ [key]: [agentTab, await hash(landed)] });
+  const left = agentTab;
+  await chrome.storage.session.set({ [key]: [left, await hash(landed)] });
   agentTab = undefined;
   await writeRunnerSession(null);
+  return left;
 }
 
 /** A site whose sign-in page waits in a tab the member is not looking at. */
@@ -524,10 +524,13 @@ export async function waitingSite(except: string | null) {
 
 /** Shows the member the tab waiting at this site, or opens the page. */
 export async function openForMember(url: string) {
-  const id = await signInTab(url);
+  const id = (await waitingTab(url)) ?? (await signInTab(url));
   const tab =
     id && (await chrome.tabs.update(id, { active: true }).catch(() => null));
-  if (!tab) return chrome.tabs.create({ url, active: true });
+  if (!tab) {
+    const opened = await chrome.tabs.create({ url, active: true });
+    return moveWaits(url, opened.id!);
+  }
   const focused = { focused: true } as const;
   await chrome.windows?.update(tab.windowId!, focused).catch(() => null);
 }
@@ -683,16 +686,12 @@ async function recoverRunner(
   ) {
     const commandId = runner.taskId.slice("agent:".length);
     if (COMMAND_ID.test(commandId)) {
-      await reportAgentCommandResult(
+      await reportAgentFailure(
         connection,
-        commandId,
-        {
-          outcome: "failed",
-          claimToken: runner.claimToken,
-          errorCode: "tab_closed",
-          errorMessage: `${BROWSER_NAME} extension restarted during observation.`,
-        },
+        { id: commandId, claimToken: runner.claimToken },
         runner.grantId ?? options.currentGrantId ?? undefined,
+        "tab_closed",
+        `${BROWSER_NAME} extension restarted during observation.`,
       );
     }
   }
@@ -778,11 +777,7 @@ const TRACKING_QUERY_KEY =
  * as a homepage redirect).
  */
 function isPlainHomepageUrl(parsed: URL): boolean {
-  if (pagePath(parsed) !== "/") return false;
-  for (const key of parsed.searchParams.keys()) {
-    if (!TRACKING_QUERY_KEY.test(key)) return false;
-  }
-  return true;
+  return pagePath(parsed) === "/" && meaningfulQueryKey(parsed) === "[]";
 }
 
 /** Normalized non-tracking query signature for comparing two live tab URLs. */
@@ -814,6 +809,13 @@ function snapshotQueryMatches(snapshotUrl: URL, settled: URL): boolean {
   return true;
 }
 
+type TabRefusal<Kind> = {
+  ok: false;
+  tabId?: number;
+  kind: Kind;
+  url?: string;
+  reason?: "captcha" | "login_required";
+};
 type GuardedTabOutcome =
   | {
       ok: true;
@@ -826,29 +828,15 @@ type GuardedTabOutcome =
       documentId?: string;
       settledParsed: URL;
     }
-  | {
-      ok: false;
-      tabId?: number;
-      kind:
-        | "open_failed"
-        | "timeout"
-        | "tab_closed"
-        | "denied"
-        | "host_mismatch"
-        | "root_redirect"
-        | "human";
-      url?: string;
-      reason?: "captcha" | "login_required";
-    };
-
-type PostReadCheck =
-  | { ok: true }
-  | {
-      ok: false;
-      kind: "denied" | "navigated" | "human";
-      url?: string;
-      reason?: "captcha" | "login_required";
-    };
+  | TabRefusal<
+      | "open_failed"
+      | "timeout"
+      | "tab_closed"
+      | "denied"
+      | "host_mismatch"
+      | "root_redirect"
+      | "human"
+    >;
 
 export async function waitForTabDom(
   tabId: number,
@@ -903,55 +891,41 @@ async function openGuardedBackgroundTab(options: {
   ): Promise<
     { ok: true; parsed: URL } | Extract<GuardedTabOutcome, { ok: false }>
   > => {
-    const human = humanUrl(candidateUrl);
-    if (human) {
-      return {
+    const no = (
+      kind: Extract<GuardedTabOutcome, { ok: false }>["kind"],
+      reason?: "captcha" | "login_required",
+    ) =>
+      ({
         ok: false,
         tabId,
-        kind: "human",
-        reason: human,
+        kind,
+        ...(reason && { reason }),
         url: candidateUrl,
-      };
-    }
-    const liveState = await readState();
-    if (isDenied(candidateUrl, liveState)) {
-      return { ok: false, tabId, kind: "denied", url: candidateUrl };
-    }
+      }) as const;
+    const human = humanUrl(candidateUrl);
+    if (human) return no("human", human);
+    if (isDenied(candidateUrl, await readState())) return no("denied");
     const parsed = URL.canParse(candidateUrl) ? new URL(candidateUrl) : null;
     if (
-      !parsed ||
-      parsed.protocol !== "https:" ||
+      parsed?.protocol !== "https:" ||
       (bareHost(parsed.hostname) !== bareHost(expectedHost) &&
         !(
           storeDomain && browserHostMatchesDomain(parsed.hostname, storeDomain)
         ))
-    ) {
-      return {
-        ok: false,
-        tabId,
-        kind: "host_mismatch",
-        url: candidateUrl,
-      };
-    }
+    )
+      return no("host_mismatch");
     if (
       !options.allowRootRedirect &&
       !requestedIsRoot &&
       isPlainHomepageUrl(parsed)
-    ) {
-      return {
-        ok: false,
-        tabId,
-        kind: "root_redirect",
-        url: candidateUrl,
-      };
-    }
+    )
+      return no("root_redirect");
     if (
       (options.requireSamePath &&
         pagePath(parsed) !== pagePath(requestedUrl)) ||
       (options.exactUrl && !options.exactUrl(candidateUrl))
-    ) {
-      return { ok: false, tabId, kind: "host_mismatch", url: candidateUrl };
-    }
+    )
+      return no("host_mismatch");
     return { ok: true, parsed };
   };
 
@@ -1130,21 +1104,15 @@ async function verifyPostReadDocument(options: {
   expectedHost: string;
   settledParsed: URL;
   snapshotUrl?: string;
-}): Promise<PostReadCheck> {
+}): Promise<{ ok: true } | TabRefusal<"denied" | "navigated" | "human">> {
   const after = await chrome.tabs.get(options.tabId).catch(() => null);
   const postUrls = [after?.url, after?.pendingUrl, options.snapshotUrl].filter(
     (candidate): candidate is string => Boolean(candidate),
   );
   for (const candidate of postUrls) {
     const postHuman = humanUrl(candidate);
-    if (postHuman) {
-      return {
-        ok: false,
-        kind: "human",
-        reason: postHuman,
-        url: candidate,
-      };
-    }
+    if (postHuman)
+      return { ok: false, kind: "human", reason: postHuman, url: candidate };
   }
   const postState = await readState();
   if (postUrls.some((candidate) => isDenied(candidate, postState))) {
@@ -1239,35 +1207,27 @@ export async function captureUrlInBackground(options: {
         });
         if (read.stopped) return { ok: false, message: READ_STOPPED };
         if (!guarded.ok) {
-          if (guarded.kind === "human") {
-            return {
-              ok: false,
-              needsHuman: true,
-              message:
-                guarded.reason === "captcha"
-                  ? `The site showed a challenge. Open the page in ${BROWSER_NAME} first.`
-                  : `Sign in to the site in ${BROWSER_NAME} first.`,
-            };
-          }
-          if (guarded.kind === "root_redirect") {
-            return {
-              ok: false,
-              needsHuman: true,
-              message: `The site redirected to its homepage. Open it in ${BROWSER_NAME} to sign in first.`,
-            };
-          }
+          const { kind, reason } = guarded;
+          const needsHuman = kind === "human" || kind === "root_redirect";
           return {
             ok: false,
+            ...(needsHuman && { needsHuman }),
             message:
-              guarded.kind === "timeout"
-                ? "The page took too long to load."
-                : guarded.kind === "denied"
-                  ? "Redirected to a denied domain."
-                  : guarded.kind === "host_mismatch"
-                    ? "Redirected away from the expected page; capture aborted."
-                    : guarded.kind === "tab_closed"
-                      ? "The page navigated away before capture."
-                      : "Couldn’t open background tab.",
+              kind === "human"
+                ? reason === "captcha"
+                  ? `The site showed a challenge. Open the page in ${BROWSER_NAME} first.`
+                  : `Sign in to the site in ${BROWSER_NAME} first.`
+                : kind === "root_redirect"
+                  ? `The site redirected to its homepage. Open it in ${BROWSER_NAME} to sign in first.`
+                  : kind === "timeout"
+                    ? "The page took too long to load."
+                    : kind === "denied"
+                      ? "Redirected to a denied domain."
+                      : kind === "host_mismatch"
+                        ? "Redirected away from the expected page; capture aborted."
+                        : kind === "tab_closed"
+                          ? "The page navigated away before capture."
+                          : "Couldn’t open background tab.",
           };
         }
         const targetTabId = guarded.tabId;
@@ -1635,47 +1595,60 @@ function buildObservedImages(
     .filter((img): img is NonNullable<typeof img> => img !== null);
 }
 
+type AgentErrorCode = Extract<
+  BrowserAgentCommandReport,
+  { outcome: "failed" }
+>["errorCode"];
+
+function reportAgentFailure(
+  connection: Connection,
+  { id, claimToken }: Pick<ClaimedAgentCommand, "id" | "claimToken">,
+  grantId: string | undefined,
+  errorCode: AgentErrorCode,
+  errorMessage: string,
+  url?: string,
+) {
+  const observedUrl = sanitizeObservedUrl(url);
+  return reportAgentCommandResult(
+    connection,
+    id,
+    {
+      outcome: "failed",
+      claimToken,
+      errorCode,
+      errorMessage,
+      ...(observedUrl && { observedUrl }),
+    },
+    grantId,
+  );
+}
+
 async function executeClaimedAgentCommand(
   connection: Connection,
   command: ClaimedAgentCommand,
   initiatingGrantId: string,
 ): Promise<boolean> {
-  const claimToken = command.claimToken;
   const initialState = await readState();
   if (activeGrantId(connection, initialState) !== initiatingGrantId) {
     return false;
   }
+  const fail = (code: AgentErrorCode, message: string) =>
+    reportAgentFailure(connection, command, initiatingGrantId, code, message);
   if (
     !verifiedPageUrl(command.url) ||
     hostOf(command.url) !== command.expectedHost ||
     isCubbyOrigin(command.url, connection) ||
     isDenied(command.url, initialState)
-  ) {
-    return reportAgentCommandResult(
-      connection,
-      command.id,
-      {
-        outcome: "failed",
-        claimToken,
-        errorCode: "denied_domain",
-        errorMessage: "Page is outside the approved read-only scope.",
-      },
-      initiatingGrantId,
+  )
+    return fail(
+      "denied_domain",
+      "Page is outside the approved read-only scope.",
     );
-  }
-  if (!(await hasHostPermission(command.url))) {
-    return reportAgentCommandResult(
-      connection,
-      command.id,
-      {
-        outcome: "failed",
-        claimToken,
-        errorCode: "origin_not_approved",
-        errorMessage: `${BROWSER_NAME} does not have host permission for ${displayDomain(command.url)}.`,
-      },
-      initiatingGrantId,
+  if (!(await hasHostPermission(command.url)))
+    return fail(
+      "origin_not_approved",
+      `${BROWSER_NAME} does not have host permission for ${displayDomain(command.url)}.`,
     );
-  }
 
   return observeAgentPage(connection, command, initiatingGrantId);
 }
@@ -1732,20 +1705,20 @@ async function observeAgentPage(
   const fail = async (kind: keyof typeof pageFailures, url?: string) => {
     const [errorCode, errorMessage] =
       pageFailures[read.stopped ? "stopped" : kind];
-    if (errorCode === "captcha" || errorCode === "login_required")
-      await signInTab(command.url, url);
-    const observedUrl = sanitizeObservedUrl(url);
-    return reportAgentCommandResult(
+    if (errorCode === "captcha" || errorCode === "login_required") {
+      const tabId = await signInTab(command.url, url);
+      const { runShortcode: run, url: page } = command;
+      // A homepage asks for nothing, so nothing there tells when it is over.
+      if (tabId && kind !== "root_redirect")
+        await mayWait({ run, grantId: initiatingGrantId, url: page, tabId });
+    }
+    return reportAgentFailure(
       connection,
-      command.id,
-      {
-        outcome: "failed",
-        claimToken,
-        errorCode,
-        errorMessage,
-        ...(observedUrl && { observedUrl }),
-      },
+      command,
       initiatingGrantId,
+      errorCode,
+      errorMessage,
+      url,
     );
   };
   const stillBound = (url: string) =>
@@ -1816,12 +1789,16 @@ async function observeAgentPage(
     if (agentTab !== guarded.tabId) return await fail("tab_closed");
     if (!bundle) return await fail("unreadable");
 
-    const post = await verifyPostReadDocument({
-      tabId: guarded.tabId,
-      expectedHost: guarded.expectedHost,
-      settledParsed: guarded.settledParsed,
-      snapshotUrl: bundle.pageUrl,
-    });
+    const { tabId, expectedHost, settledParsed } = guarded;
+    const snapshotUrl = bundle.pageUrl;
+    const stillThere = () =>
+      verifyPostReadDocument({
+        tabId,
+        expectedHost,
+        settledParsed,
+        snapshotUrl,
+      });
+    const post = await stillThere();
     if (!post.ok)
       return await (post.kind === "human"
         ? fail(post.reason ?? "login_required", post.url)
@@ -1858,12 +1835,7 @@ async function observeAgentPage(
     });
 
     if (!(await stillBound(bundle.pageUrl))) return false;
-    const postStage = await verifyPostReadDocument({
-      tabId: guarded.tabId,
-      expectedHost: guarded.expectedHost,
-      settledParsed: guarded.settledParsed,
-      snapshotUrl: bundle.pageUrl,
-    });
+    const postStage = await stillThere();
     if (!postStage.ok) return await fail(postStage.kind);
 
     const images = buildObservedImages(bundle, rawImages, stagedKeys);
@@ -1937,19 +1909,14 @@ async function observeAgentPage(
     return ok;
   } catch (error) {
     if (!(await stillBound(command.url))) return false;
-    return await reportAgentCommandResult(
+    return await reportAgentFailure(
       connection,
-      command.id,
-      {
-        outcome: "failed",
-        claimToken,
-        errorCode: "other",
-        errorMessage:
-          error instanceof Error
-            ? error.message.slice(0, 500)
-            : `Unexpected ${BROWSER_NAME} observation error.`,
-      },
+      command,
       initiatingGrantId,
+      "other",
+      error instanceof Error
+        ? error.message.slice(0, 500)
+        : `Unexpected ${BROWSER_NAME} observation error.`,
     );
   } finally {
     void read.end();
@@ -2692,6 +2659,7 @@ function scheduleAgentBurst(
     burstTimer = null;
     if (Date.now() < burstUntil)
       burstTimer = setTimeout(() => void tick(), 2_500);
+    void checkWaits().catch(() => {});
     const ran = await runAgentCommands(
       BROWSER_TARGET === "safari" ? 1 : 3,
       undefined,

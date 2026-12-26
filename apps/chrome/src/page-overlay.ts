@@ -1,4 +1,4 @@
-/** Shows on a page that Cubby is reading it, with a way to stop the read. */
+/** Shows on a page that Cubby is reading it, or what it waits for there. */
 import { mayRead } from "./config-sync.ts";
 import { readState } from "./state.ts";
 
@@ -17,7 +17,15 @@ const loadStyles = () =>
     // The brand's shared tokens hang on `:root`, which a shadow tree lacks.
   ).then((sheets) => sheets.join("\n").replaceAll(":root,", ":host,")));
 
-type World = { cubbyOverlay?: { keep(): void; end(): void } };
+type Note = {
+  says: string;
+  ttlMs: number;
+  silent?: boolean;
+  stoppable?: boolean;
+};
+type World = {
+  cubbyOverlay?: { says: string; keep(): void; end(): void };
+};
 
 /**
  * Draws the overlay on the page at `url`, or keeps the one already there.
@@ -25,12 +33,19 @@ type World = { cubbyOverlay?: { keep(): void; end(): void } };
  * settling check or text comparison can meet it. Self-contained, to be
  * injected. True when the page has it.
  */
-function drawOverlay(css: string, url: string, ttlMs: number, speak: boolean) {
+function drawOverlay(
+  css: string,
+  url: string,
+  { says, ttlMs, silent, stoppable }: Note,
+) {
   const bare = (href: string) => href.split("#")[0];
   if (bare(location.href) !== bare(url) || !document.body) return false;
   const world = globalThis as World;
-  world.cubbyOverlay?.keep();
-  if (world.cubbyOverlay) return true;
+  if (world.cubbyOverlay?.says === says) {
+    world.cubbyOverlay.keep();
+    return true;
+  }
+  world.cubbyOverlay?.end();
   const host = document.createElement("cubby-reading");
   const root = host.attachShadow({ mode: "closed" });
   const sheet = new CSSStyleSheet();
@@ -49,8 +64,6 @@ function drawOverlay(css: string, url: string, ttlMs: number, speak: boolean) {
   frame.dir = "ltr";
   const pill = add(frame, "div", "pill");
   const text = add(pill, "p");
-  const stop = add(pill, "button");
-  stop.textContent = "Stop reading";
   let timer: ReturnType<typeof setTimeout>;
   const end = () => {
     clearTimeout(timer);
@@ -63,20 +76,48 @@ function drawOverlay(css: string, url: string, ttlMs: number, speak: boolean) {
     // A page that replaces its document takes the overlay with it.
     if (!host.isConnected) document.documentElement.append(host);
   };
-  for (const type of ["pointerdown", "mousedown", "keydown", "keyup", "click"])
-    stop.addEventListener(type, (event) => event.stopPropagation());
-  stop.addEventListener("click", (event) => {
-    if (!event.isTrusted) return;
-    end();
-    chrome.runtime?.sendMessage({ type: "stop-reading" })?.catch(() => {});
-  });
-  world.cubbyOverlay = { keep, end };
+  if (stoppable) {
+    const stop = add(pill, "button");
+    stop.textContent = "Stop reading";
+    for (const type of ["pointerdown", "mousedown", "keydown", "keyup"])
+      stop.addEventListener(type, (event) => event.stopPropagation());
+    stop.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (!event.isTrusted) return;
+      end();
+      chrome.runtime?.sendMessage({ type: "stop-reading" })?.catch(() => {});
+    });
+  }
+  world.cubbyOverlay = { says, keep, end };
   keep();
   // A live region speaks only what changes after it is there.
-  if (speak) text.role = "status";
-  setTimeout(() => (text.textContent = "Cubby is reading this page"));
+  if (!silent) text.role = "status";
+  setTimeout(() => (text.textContent = says));
   return true;
 }
+
+async function draw(tabId: number, url: string, note: Note) {
+  const css = await loadStyles();
+  const [frame] = await chrome.scripting
+    .executeScript({
+      target: { tabId },
+      injectImmediately: true,
+      func: drawOverlay,
+      args: [css, url, note],
+    })
+    // Not every page takes scripts: the blank one a tab starts on does not.
+    .catch(() => []);
+  return frame?.result ? frame : null;
+}
+
+export const erase = (tabId: number, documentId?: string) =>
+  chrome.scripting
+    .executeScript({
+      target: { tabId, ...(documentId && { documentIds: [documentId] }) },
+      injectImmediately: true,
+      func: () => (globalThis as World).cubbyOverlay?.end(),
+    })
+    .catch(() => []);
 
 /** The address in `tabId` when Cubby may read it, so also draw on it. */
 async function readableUrl(tabId: number) {
@@ -88,6 +129,10 @@ const reads = new Set<PageRead>();
 const wanted = (tabId: number) =>
   [...reads].some((read) => read.tabId === tabId && !read.stopped);
 
+/** Leaves a note on the page at `url` in `tabId`, unless Cubby reads there. */
+export const leaveNote = async (tabId: number, url: string, note: Note) =>
+  wanted(tabId) ? null : draw(tabId, url, note);
+
 /** The document each tab's overlay is in, so removing it meets no later one. */
 const drawnIn = new Map<number, string | undefined>();
 
@@ -97,13 +142,7 @@ async function remove(tabId: number) {
   drawnIn.delete(tabId);
   // Without a name for its document, one on a forbidden page ends by itself.
   if (!documentId && !(await readableUrl(tabId))) return;
-  await chrome.scripting
-    .executeScript({
-      target: { tabId, ...(documentId && { documentIds: [documentId] }) },
-      injectImmediately: true,
-      func: () => (globalThis as World).cubbyOverlay?.end(),
-    })
-    .catch(() => []);
+  await erase(tabId, documentId);
 }
 
 /**
@@ -129,20 +168,17 @@ export class PageRead {
   }
 
   async #draw(tabId: number) {
-    const css = await loadStyles();
+    await loadStyles();
     const url = await readableUrl(tabId);
     if (!wanted(tabId)) return;
     if (!url) return await remove(tabId);
-    const [frame] = await chrome.scripting
-      .executeScript({
-        target: { tabId },
-        injectImmediately: true,
-        func: drawOverlay,
-        args: [css, url, OVERLAY_TTL_MS, !this.#spoken],
-      })
-      // Not every page takes scripts: the blank one a tab starts on does not.
-      .catch(() => []);
-    if (!frame?.result) return;
+    const frame = await draw(tabId, url, {
+      says: "Cubby is reading this page",
+      ttlMs: OVERLAY_TTL_MS,
+      silent: this.#spoken,
+      stoppable: true,
+    });
+    if (!frame) return;
     this.#spoken = true;
     drawnIn.set(tabId, frame.documentId);
     if (!wanted(tabId)) await remove(tabId);

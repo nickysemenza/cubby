@@ -108,6 +108,23 @@ declare namespace chrome {
     };
   }
 
+  /** There once the member turned notices on. Safari has none. */
+  const notifications:
+    | {
+        create(
+          id: string,
+          options: {
+            type: "basic";
+            iconUrl: string;
+            title: string;
+            message: string;
+          },
+        ): Promise<string>;
+        clear(id: string): Promise<boolean>;
+        onClicked: { addListener(callback: (id: string) => void): void };
+      }
+    | undefined;
+
   namespace windows {
     function getCurrent(): Promise<{ id?: number }>;
     function update(id: number, options: { focused: true }): Promise<unknown>;

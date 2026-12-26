@@ -56,6 +56,8 @@ test("the manifest asks for the companion's permissions and capture stays generi
     "nativeMessaging",
     "sidePanel",
   ]);
+  // Optional, so neither an install nor an update warns about it.
+  expect(manifest["optional_permissions"]).toEqual(["notifications"]);
   expect(manifest["host_permissions"]).toEqual(["https://*/*"]);
   expect(manifest["content_scripts"]).toBeUndefined();
   expect(manifest["optional_host_permissions"]).toBeUndefined();

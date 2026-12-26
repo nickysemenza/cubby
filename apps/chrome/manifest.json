@@ -16,6 +16,7 @@
     "nativeMessaging",
     "sidePanel"
   ],
+  "optional_permissions": ["notifications"],
   "host_permissions": ["https://*/*"],
   "commands": {
     "_execute_action": {

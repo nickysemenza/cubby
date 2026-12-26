@@ -35,6 +35,7 @@ import {
   releaseFinishedRun,
   relinquishTab,
   hasBusyEvidenceSlots,
+  humanUrl,
   isEvidenceRunnerTab,
   lastCommandPollKey,
   openForMember,
@@ -55,6 +56,16 @@ import {
   type ClipResult,
   type ClipTargets,
 } from "./clip.ts";
+import {
+  checkWaits,
+  endWait,
+  onWaitsChanged,
+  passWaits,
+  pressedNotice,
+  readRun,
+  showWait,
+  type MemberWait,
+} from "./member-wait.ts";
 import { PageRead, READ_STOPPED, stopReading } from "./page-overlay.ts";
 import {
   disconnectCommandDoorbell,
@@ -93,6 +104,7 @@ import {
   isActiveGrant,
   newConnection,
   isAllowedCaptureOrigin,
+  MEMBER_WAITS,
   markActiveRunTerminal,
   prepareStorage,
   readSession,
@@ -131,6 +143,16 @@ const MAX_PASSIVE_SENT = 200;
 const MENU_SAVE_PAGE = "cubby-save-page";
 const MENU_SAVE_IMAGE = "cubby-save-image";
 const MENU_SAVE_PDF = "cubby-save-pdf";
+const MENUS: chrome.contextMenus.CreateProperties[] = [
+  { id: MENU_SAVE_PAGE, title: "Save page to Cubby", contexts: ["page"] },
+  { id: MENU_SAVE_IMAGE, title: "Save image to Cubby", contexts: ["image"] },
+  {
+    id: MENU_SAVE_PDF,
+    title: "Save PDF to Cubby",
+    contexts: ["link"],
+    targetUrlPatterns: ["*://*/*.pdf", "*://*/*.pdf?*"],
+  },
+];
 const NATIVE_HOST_NAME = "com.cubby.capture";
 
 function setupContextMenus() {
@@ -142,34 +164,9 @@ function setupContextMenus() {
   try {
     chrome.contextMenus.removeAll(() => {
       if (chrome.runtime.lastError) return;
-      const ignore = () => {
-        if (chrome.runtime.lastError) return;
-      };
-      chrome.contextMenus.create?.(
-        {
-          id: MENU_SAVE_PAGE,
-          title: "Save page to Cubby",
-          contexts: ["page"],
-        },
-        ignore,
-      );
-      chrome.contextMenus.create?.(
-        {
-          id: MENU_SAVE_IMAGE,
-          title: "Save image to Cubby",
-          contexts: ["image"],
-        },
-        ignore,
-      );
-      chrome.contextMenus.create?.(
-        {
-          id: MENU_SAVE_PDF,
-          title: "Save PDF to Cubby",
-          contexts: ["link"],
-          targetUrlPatterns: ["*://*/*.pdf", "*://*/*.pdf?*"],
-        },
-        ignore,
-      );
+      // Reading the error is what keeps Chrome from logging it.
+      for (const menu of MENUS)
+        chrome.contextMenus.create?.(menu, () => chrome.runtime.lastError);
     });
   } catch {
     // Context menus unavailable in this environment.
@@ -348,6 +345,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     if (alarm.name === TASKS_ALARM) {
       await runnerReady;
       void syncCommandDoorbell().catch(() => {});
+      followWaits();
       try {
         const current = await readState();
         const grantId = current.connection
@@ -475,7 +473,7 @@ async function manualRead<T>(
   try {
     return await run(read);
   } finally {
-    void read.end();
+    void read.end().then(() => showWait(tabId));
     activeManualClips = Math.max(0, activeManualClips - 1);
   }
 }
@@ -591,6 +589,7 @@ async function onPageSettled(
   if (expectedUrl !== undefined && url !== expectedUrl) return null;
   const { runner } = await readSession();
   if (runner?.tabId === tabId || isEvidenceRunnerTab(tabId)) return null;
+  await showWait(tabId);
 
   const isKnown = await refreshOfflineBadge(tabId, url);
   let cached = await readState();
@@ -613,6 +612,8 @@ async function onPageSettled(
 
   const probe = await readBundle(tabId, "probe").catch(() => null);
   if (!probe) return null;
+  if (!probe.challenge && probe.readiness?.ready !== false && !humanUrl(url))
+    followWaits(passWaits(tabId, url));
   const probeInspection = await inspectBundle(probe);
   const decision = probeInspection.passiveDecision;
 
@@ -773,6 +774,12 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
+  const waits = area === "session" && changes[MEMBER_WAITS];
+  if (waits)
+    void onWaitsChanged(
+      waits.oldValue as MemberWait[],
+      waits.newValue as MemberWait[],
+    ).catch(() => {});
   if (area !== "local") return;
   // The ETag names the config's content, its index included.
   const etagOf = (value: unknown) => (value as CachedConfig | undefined)?.etag;
@@ -797,7 +804,20 @@ chrome.storage.onChanged.addListener((changes, area) => {
   })();
 });
 
+/** Fetches what a Run asks for next once its wait is over. */
+const followWaits = (answered = checkWaits()) =>
+  void answered
+    .then((goesOn) => goesOn && wakeAgentCommandsBurst(90_000))
+    .catch(() => {});
+
+const openNotice = (notice: string) =>
+  void pressedNotice(notice)
+    .then((url) => (url ? openForMember(url) : undefined))
+    .catch(() => {});
+chrome.notifications?.onClicked.addListener(openNotice);
 chrome.permissions.onAdded.addListener(() => {
+  // Chrome adds the interface only now that the member turned notices on.
+  chrome.notifications?.onClicked.addListener(openNotice);
   void refreshConfig().catch(() => {});
 });
 chrome.permissions.onRemoved.addListener(() => {
@@ -1100,24 +1120,13 @@ function connectNativeHost() {
         typeof msg?.["command"] === "string" ? msg["command"] : null;
       if (!id || !command) return;
       void handleBridgeCommand(command, msg?.["payload"], null)
-        .then((res) => {
-          try {
-            port.postMessage({ id, ...res });
-          } catch {
-            // Port closed while processing.
-          }
-        })
-        .catch((error: unknown) => {
-          try {
-            port.postMessage({
-              id,
-              ok: false,
-              error: error instanceof Error ? error.message : "Host error.",
-            });
-          } catch {
-            // Port closed.
-          }
-        });
+        .catch((error: unknown) => ({
+          ok: false,
+          error: error instanceof Error ? error.message : "Host error.",
+        }))
+        .then((res) => port.postMessage({ id, ...res }))
+        // The port closed meanwhile.
+        .catch(() => {});
     });
     port.onDisconnect.addListener(() => {
       const reason = chrome.runtime.lastError?.message ?? "";
@@ -1342,11 +1351,8 @@ async function readPopupRunStatus(
   const state = await readState();
   const { connection, paused } = state;
   if (!connection || !isActiveGrant(state, null, expectedGrantId)) return null;
-  const res = await cubby<RunStatusResponse>(
-    connection,
-    `runs/${encodeURIComponent(runShortcode)}`,
-    { expectedGrantId },
-  ).catch(() => null);
+  followWaits();
+  const res = await readRun(connection, runShortcode, expectedGrantId);
   if (!res?.ok) return null;
   if (res.body.status === "running" && !paused) {
     wakeAgentCommandsBurst(30_000);
@@ -1406,7 +1412,10 @@ async function handle(
         request.expectedGrantId,
         "Couldn’t send your answer. Try again.",
       );
-      if (res.ok) wakeAgentCommandsBurst(90_000);
+      if (res.ok) {
+        await endWait(request.runShortcode);
+        wakeAgentCommandsBurst(90_000);
+      }
       return res;
     }
     case "search":
