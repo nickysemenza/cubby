@@ -385,13 +385,10 @@ by itself joins nothing. The Purchase that joins the other may already have
 this order's number, unless another live Purchase has it too. The items take
 the order's date, and each bank charge keeps its own.
 
-Pi can cite a receipt mail instead of a page. The store itself must have sent
-it, proven by the member's mail provider, and a forwarded copy never counts.
-Two ordering platforms may vouch for a restaurant, `order.online` and Toast.
-Adding another needs the member's approval. The mail must come from the platform's own domain, in
-the restaurant's exact name or an accepted one, and print that name. The Purchase
-needs an order number, and it must match. Exactly one settled charge must equal
-the total, and no other charge, order or Purchase within 14 days may have it.
+Pi can cite a receipt mail instead of a page. Whoever sent it, it counts when it
+is linked to this Purchase alone and its total is the Purchase's one final
+charge. Otherwise the store itself must have sent it, proven by the member's mail
+provider, and a forwarded copy never counts.
 
 A printed discount can already be in the printed prices: the order adds up
 without it and not with it. Cubby works that out from the sums, for the claim

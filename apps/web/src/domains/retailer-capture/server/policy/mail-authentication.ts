@@ -54,7 +54,7 @@ export function senderDoubt(
     "sender" | "subject" | "content" | "contentObjectKey"
   >,
   text: string,
-  mayBePlatform = false,
+  mayBeShared = false,
 ): [reason: "sender_unproven" | "wrong_store", detail: string] | null {
   // Only the full stored copy keeps the provider's result.
   const headers = mail.contentObjectKey ? (mail.content.headers ?? {}) : {};
@@ -69,7 +69,7 @@ export function senderDoubt(
   )
     return ["sender_unproven", "This mail is a forwarded copy."];
   const address = senderAddress(mail.sender);
-  if (!address || !(mayBePlatform || distinctSenderDomain(address)))
+  if (!address || !(mayBeShared || distinctSenderDomain(address)))
     return [
       "sender_unproven",
       "The mail came through a service that many senders share.",
