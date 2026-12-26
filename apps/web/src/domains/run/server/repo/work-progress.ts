@@ -1,10 +1,6 @@
 import { aiUsageStatus } from "@cubby/schemas/ai";
 import { mailReclassificationCheckpoint } from "@cubby/schemas/email-actions";
-import { runShortcode, type RunId } from "@cubby/schemas/identifiers";
-import {
-  imageProcessingJobKind,
-  imageProcessingJobState,
-} from "@cubby/schemas/image-processing";
+import { runShortcode } from "@cubby/schemas/identifiers";
 import {
   runTargetDeviceWorkState,
   storedPhotoRunInput,
@@ -38,7 +34,7 @@ import {
   type RunWorkSamples,
   type RunWorkProgress,
 } from "@cubby/schemas/run-work-progress";
-import { and, eq, inArray, isNull, max, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { readPhotoRunProgress } from "~/domains/photo-import/server/repo/run/photo-run-progress";
@@ -49,12 +45,7 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
-import {
-  image,
-  imageProcessingJob,
-  photoRunImage,
-  run,
-} from "~/server/db/schema";
+import { run } from "~/server/db/schema";
 
 import { readRunSteps, isTerminalStep, type RunStepRow } from "./run-step";
 
@@ -354,7 +345,7 @@ function photoStageItems({
   }
   return {
     phase: "review_images",
-    label: "Reviewing images",
+    label: "Member review",
     processed: images.filter((entry) =>
       processedTargetStates.includes(entry.state),
     ).length,
@@ -364,85 +355,20 @@ function photoStageItems({
 }
 
 /**
- * When the roster's current descriptions last settled, and how many had
- * before the Run started: reused ones are progress but not this Run's pace.
- */
-async function readDescriptionTiming(
-  db: Database,
-  runId: RunId,
-  startedAt: Date,
-) {
-  const [timing] = await getDb(db)
-    .select({
-      at: max(imageProcessingJob.completedAt),
-      reused: sql<number>`(count(DISTINCT ${photoRunImage.imageId}) FILTER (WHERE ${imageProcessingJob.completedAt} < ${startedAt.toISOString()}::timestamp))::int`,
-    })
-    .from(photoRunImage)
-    .innerJoin(image, eq(image.id, photoRunImage.imageId))
-    .innerJoin(
-      imageProcessingJob,
-      and(
-        eq(imageProcessingJob.imageId, image.id),
-        eq(imageProcessingJob.sourceContentHash, image.sha256),
-      ),
-    )
-    .where(
-      and(
-        eq(photoRunImage.runId, runId),
-        eq(imageProcessingJob.kind, imageProcessingJobKind.enum.describe_image),
-        inArray(imageProcessingJob.state, [
-          imageProcessingJobState.enum.ready,
-          imageProcessingJobState.enum.failed,
-          imageProcessingJobState.enum.skipped,
-        ]),
-        isNull(imageProcessingJob.supersededAt),
-        notDeleted(imageProcessingJob),
-      ),
-    );
-  return timing;
-}
-
-/**
- * A chosen-processor photo Run's current stage, and for descriptions the
- * sample inputs. Null for legacy Runs and device work, which keep row counts.
+ * A chosen-processor photo Run's current stage; null for other Runs. Its
+ * lifecycle never waits on device analysis, so those reports don't apply.
  */
 async function readPhotoStage(
   db: Database,
-  owner: Pick<typeof run.$inferSelect, "id" | "input" | "startedAt"> & {
-    purpose: string;
-  },
+  owner: Pick<typeof run.$inferSelect, "input"> & { purpose: string },
   shortcode: string,
-  preparing: boolean,
 ) {
   if (
     owner.purpose !== runPurpose.enum.photo_inventory ||
-    preparing ||
     !storedPhotoRunInput.safeParse(owner.input).data?.processor
   )
     return null;
-  const items = photoStageItems(await readPhotoRunProgress(db, shortcode));
-  if (items.phase !== "describe_images") return { items };
-  const timing = await readDescriptionTiming(db, owner.id, owner.startedAt);
-  return {
-    items,
-    sampledAt: new Date(
-      Math.max(timing?.at?.getTime() ?? 0, owner.startedAt.getTime()),
-    ),
-    baselineProcessed: Math.min(timing?.reused ?? 0, items.processed),
-  };
-}
-
-/** When the counted rows last changed; checkpoints and records use the Run's. */
-function recordedSampleTime(
-  source: ReturnType<typeof countSourceOf>,
-  at: string | null,
-  owner: Pick<typeof run.$inferSelect, "endedAt" | "updatedAt">,
-) {
-  if (source === "checkpoint" || source === "records" || !at)
-    return owner.endedAt ?? owner.updatedAt;
-  return new Date(
-    at.endsWith("Z") || /[+-]\d\d:\d\d$/u.test(at) ? at : `${at}Z`,
-  );
+  return photoStageItems(await readPhotoRunProgress(db, shortcode));
 }
 
 /** Step receipts use one calculation in detail snapshots and batched list reads. */
@@ -568,6 +494,25 @@ export async function getRunWorkProgress(
     hold,
   );
   if (stepProgress) return stepProgress;
+  const stage = await readPhotoStage(db, owner, shortcode);
+  // Nothing times these stages, so they report counts without a pace or ETA.
+  // Earlier stages count the same roster, so none are kept as completed.
+  if (stage)
+    return {
+      current: readRunWorkPhase(
+        {
+          ...stage,
+          unit: "images",
+          ratePerSecond: null,
+          sampledAt: (owner.endedAt ?? owner.updatedAt).toISOString(),
+          finished: runStatusEnded(status) && !hold,
+        },
+        status,
+        now,
+        hold,
+      ),
+      completed: [],
+    };
   const photos = photoCounts.parse(owner.photos);
   const source = countSourceOf(purpose);
   const missingMailRoster = purpose === "mail_import" && owner.input === null;
@@ -608,8 +553,6 @@ export async function getRunWorkProgress(
       total: photos.total,
       processed: photos.preparing ? photos.processed : photos.settled,
     };
-  const stage = await readPhotoStage(db, owner, shortcode, photos.preparing);
-  items = { ...items, ...stage?.items };
   if (
     source === "records" &&
     previous &&
@@ -639,7 +582,13 @@ export async function getRunWorkProgress(
     };
   items = checkpointWorkItems(owner, purpose, items, previous);
   const sampledAt =
-    stage?.sampledAt ?? recordedSampleTime(source, counts.at, owner);
+    source !== "checkpoint" && source !== "records" && counts.at
+      ? new Date(
+          counts.at.endsWith("Z") || /[+-]\d\d:\d\d$/u.test(counts.at)
+            ? counts.at
+            : `${counts.at}Z`,
+        )
+      : (owner.endedAt ?? owner.updatedAt);
   const pageStart = runPageStartedAt();
   const samples = sampleRunWork(previous, items, {
     activeMs:
@@ -655,17 +604,12 @@ export async function getRunWorkProgress(
         : owner.startedAt,
     sampledAt,
     finished: runStatusEnded(status) && !hold,
-    baselineProcessed: stage?.baselineProcessed,
   });
   return {
     current: readRunWorkPhase(samples.current, status, now, hold),
-    // Each photo stage counts the same roster; keeping earlier ones would add
-    // every photo to the Run's totals again.
-    completed: stage
-      ? []
-      : samples.completed.map((sample) =>
-          readRunWorkPhase(sample, "completed", now),
-        ),
+    completed: samples.completed.map((sample) =>
+      readRunWorkPhase(sample, "completed", now),
+    ),
   };
 }
 
