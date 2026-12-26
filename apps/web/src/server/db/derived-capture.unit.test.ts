@@ -123,11 +123,12 @@ describe("derived capture", () => {
         { canonicalClaimId: "id" },
       ]);
       for (const input of claimInputs) {
-        expect(input.path?.length).toBe(4);
         expect(input.path?.map((step) => step.table)).toEqual([
           "ImportSourceClaim",
           "ImportSourceClaim",
           "ImportSourceOrder",
+          "Entity",
+          "Entity",
           "Expense",
         ]);
       }
@@ -141,6 +142,28 @@ describe("derived capture", () => {
           match: { purchaseId: "id" },
           columns: ["purchaseId", "emailId", "ledgerPartyId"],
         }),
+        expect.objectContaining({
+          table: "SourceOrderObservation",
+          match: { id: "id" },
+          columns: ["purchaseId", "emailId", "ledgerPartyId"],
+          path: expect.arrayContaining([
+            expect.objectContaining({
+              table: "Decision",
+              fromJsonKey: "observationId",
+              jsonKey: "purchaseId",
+            }),
+          ]),
+        }),
+      ]);
+
+      const decisionInputs = declaration!.inputs.filter(
+        (input) => input.table === "Decision",
+      );
+      expect(decisionInputs).toHaveLength(1);
+      expect(decisionInputs[0]!.path?.map((step) => step.table)).toEqual([
+        "Entity",
+        "Entity",
+        "Expense",
       ]);
 
       const accountInputs = declaration!.inputs.filter(
@@ -162,6 +185,37 @@ describe("derived capture", () => {
       expect(accountInputs[0]!.columns).not.toContain("notes");
     }
 
+    // Contributions also declare effective-project dependencies shared with expense.shares.
+    const contributions = byTarget.get("expense.contributions")!;
+    expect(
+      contributions.inputs.find((input) => input.table === "Product"),
+    ).toEqual(
+      expect.objectContaining({
+        table: "Product",
+        match: { id: "productId" },
+        columns: ["categoryId", "deletedAt"],
+      }),
+    );
+    expect(
+      contributions.inputs.find((input) => input.table === "ProductCategory"),
+    ).toEqual(
+      expect.objectContaining({
+        table: "ProductCategory",
+        match: { id: "id" },
+        columns: ["parentId", "feature", "deletedAt"],
+      }),
+    );
+    expect(
+      contributions.inputs.find((input) => input.table === "Project"),
+    ).toEqual(
+      expect.objectContaining({
+        table: "Project",
+        match: { id: "id" },
+        targetWhere: { deletedAt: null },
+        columns: ["deletedAt"],
+      }),
+    );
+
     // Trigger arguments must stay unchanged (no DDL required).
     const tables = derivedCaptureTables();
     expect(tables.get("ImportSourceClaim")).toEqual({
@@ -178,6 +232,41 @@ describe("derived capture", () => {
       watched: null,
       ignored: [],
       previous: ["emailId", "purchaseId"],
+    });
+    expect(tables.get("Decision")).toEqual({
+      watched: null,
+      ignored: [],
+      previous: [
+        "value.emailId",
+        "value.eventId",
+        "value.originalId",
+        "value.purchaseId",
+      ],
+    });
+    expect(tables.get("Project")).toEqual({
+      watched: null,
+      ignored: [],
+      previous: ["parentProjectId"],
+    });
+    expect(tables.get("Product")).toEqual({
+      watched: null,
+      ignored: [],
+      previous: ["brandId", "categoryId", "growsPlantId", "ingredientId"],
+    });
+    expect(tables.get("ProductCategory")).toEqual({
+      watched: null,
+      ignored: [],
+      previous: [],
+    });
+    expect(tables.get("Purchase")).toEqual({
+      watched: null,
+      ignored: [],
+      previous: ["defaultProjectId", "vendorId"],
+    });
+    expect(tables.get("ImportSourceOrder")).toEqual({
+      watched: null,
+      ignored: [],
+      previous: ["purchaseId"],
     });
   });
 });

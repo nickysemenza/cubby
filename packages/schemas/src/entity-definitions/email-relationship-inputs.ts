@@ -137,7 +137,7 @@ export const EMAIL_RELATIONSHIP_INPUTS: DerivedStoredInput[] = [
   },
 ];
 
-const REIMPORT = {
+export const REIMPORT = {
   channel: "assignment",
   field: "reimport-purchase",
   kind: "set",
