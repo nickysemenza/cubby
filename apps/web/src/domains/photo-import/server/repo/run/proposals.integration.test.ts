@@ -758,9 +758,14 @@ describe("photo group proposals", () => {
   });
 
   // The forced no-stock choice made a restored item Ready with nothing received.
-  it.each(["receive", "evidence"] as const)(
-    "asks about stock when a skip-only group regains its item in a %s run",
-    async (stockIntent) => {
+  it.each([
+    ["receive", false],
+    ["receive", true],
+    ["evidence", false],
+    ["evidence", true],
+  ] as const)(
+    "asks about stock when a skip-only group gets an item photo in a %s run (label first: %s)",
+    async (stockIntent, labelFirst) => {
       const { run, codes, group } = await seedReceiveWithSkip();
       await setPhotoRunDefaults(ctx.db, run.shortcode, {
         stockIntent,
@@ -776,10 +781,27 @@ describe("photo group proposals", () => {
         runId: run.shortcode,
         groups: [leftover, createGroup("split", [codes[0]!])],
       });
+      let labelReason = "";
+      if (labelFirst) {
+        const labelled = await proposePhotoGroups(ctx.db, buildCrudServices, {
+          runId: run.shortcode,
+          groups: [
+            {
+              ...leftover,
+              images: [{ ...group.images[0]!, purpose: "label" }],
+            },
+          ],
+          removeGroupKeys: ["split"],
+        });
+        labelReason =
+          labelled.proposals.find((item) => item.groupKey === "leftover")!
+            .blockedReason ?? "";
+      }
+      expect(labelReason).not.toContain("confirm no stock change");
       const saved = await proposePhotoGroups(ctx.db, buildCrudServices, {
         runId: run.shortcode,
         groups: [{ ...leftover, images: group.images }],
-        removeGroupKeys: ["split"],
+        removeGroupKeys: labelFirst ? [] : ["split"],
       });
       const restored = saved.proposals.find(
         (item) => item.groupKey === "leftover",

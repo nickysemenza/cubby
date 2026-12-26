@@ -1907,10 +1907,10 @@ async function recheckRegroupedPhotos(
 }
 
 /**
- * A skip-only group was forced to no stock change, so an item photo returning
- * to it in a receive Run would otherwise be ready to approve with no stock.
+ * A label-only or skip-only group carries no stock change, so its first item
+ * photo in a receive Run would otherwise be ready to approve with no stock.
  */
-function flagStockAfterSkipOnly(
+function flagStockOnFirstItemPhoto(
   run: LoadedRun,
   group: PhotoGroupProposalGroup,
   previous: ProposalRow | undefined,
@@ -1919,8 +1919,7 @@ function flagStockAfterSkipOnly(
   if (
     run.input?.defaults?.stockIntent !== "receive" ||
     previous?.state !== "proposed" ||
-    previous.images.length ||
-    !previous.skip.length ||
+    previous.images.some((entry) => entry.purpose === "item") ||
     !group.images.some((entry) => entry.purpose === "item") ||
     review.stockIntent !== "evidence" ||
     group.inventory
@@ -1929,7 +1928,7 @@ function flagStockAfterSkipOnly(
   review.unresolvedReason = [
     ...new Set([
       ...(review.unresolvedReason?.split("\n") ?? []),
-      "This group has an item photo again but no stock; set its stock, or confirm no stock change",
+      "This group has an item photo but no stock; set its stock, or confirm no stock change",
     ]),
   ].join("\n");
 }
@@ -2261,7 +2260,7 @@ export async function proposePhotoGroups(
         vetoedProductIds,
         origin,
       });
-      flagStockAfterSkipOnly(run, group, existingByKey.get(group.groupKey));
+      flagStockOnFirstItemPhoto(run, group, existingByKey.get(group.groupKey));
       if (origin === "member") {
         await releaseProvenMatch(
           txDb,
