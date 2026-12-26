@@ -60,7 +60,7 @@ import { brandNameKey } from "@cubby/schemas/vendor";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { imageExecutionReceipts } from "~/domains/image-processing/server/repo/execution-receipts";
+import { imageExecutionReceiptsForJobs } from "~/domains/image-processing/server/repo/execution-receipts";
 import { imageJobDisplayStateSql } from "~/domains/image-processing/server/repo/image-job-state";
 import { loadImageRepresentations } from "~/domains/image-processing/server/repo/image-processing";
 import { IMAGE_DESCRIPTION_PROCESSOR_REVISION } from "~/domains/image-processing/server/repo/processor-policy";
@@ -3133,15 +3133,15 @@ async function loadPhotoRunImages(
         job.processorRevision === IMAGE_DESCRIPTION_PROCESSOR_REVISION,
     )
     .map((job) => job.id);
+  const receipts = imageExecutionReceiptsForJobs(descriptionJobIds);
   const descriptionAttempts = descriptionJobIds.length
     ? await getDb(db)
         .select({
-          jobId: imageExecutionReceipts.jobId,
-          startedAt: imageExecutionReceipts.startedAt,
-          completedAt: imageExecutionReceipts.completedAt,
+          jobId: receipts.jobId,
+          startedAt: receipts.startedAt,
+          completedAt: receipts.completedAt,
         })
-        .from(imageExecutionReceipts)
-        .where(inArray(imageExecutionReceipts.jobId, descriptionJobIds))
+        .from(receipts)
     : [];
   const locallyAnalyzed = new Set(localAnalyses.map((entry) => entry.imageId));
   const hashById = new Map(rows.map((row) => [row.imageId, row.sha256]));

@@ -87,7 +87,7 @@ import {
   QueryBuilder,
 } from "drizzle-orm/pg-core";
 
-import { imageExecutionReceipts } from "~/domains/image-processing/server/repo/execution-receipts";
+import { imageExecutionReceiptsForJobs } from "~/domains/image-processing/server/repo/execution-receipts";
 import { loadImageRepresentations } from "~/domains/image-processing/server/repo/image-processing";
 import {
   imageProcessingIssueExpression,
@@ -2062,14 +2062,10 @@ const deleteImagesTx = async (
       )
       .onConflictDoNothing();
   }
-  const inputs = await tx
-    .select({ key: imageExecutionReceipts.inputKey })
-    .from(imageExecutionReceipts)
-    .innerJoin(
-      imageProcessingJob,
-      eq(imageProcessingJob.id, imageExecutionReceipts.jobId),
-    )
-    .where(inArray(imageProcessingJob.imageId, ids));
+  const receipts = imageExecutionReceiptsForJobs(
+    sql`ARRAY(SELECT ${imageProcessingJob.id} FROM ${imageProcessingJob} WHERE ${inArray(imageProcessingJob.imageId, ids)})`,
+  );
+  const inputs = await tx.select({ key: receipts.inputKey }).from(receipts);
   const inputKeys = inputs.flatMap((input) => (input.key ? [input.key] : []));
   if (inputKeys.length)
     await tx

@@ -25,7 +25,7 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 
-import { imageExecutionReceipts } from "~/domains/image-processing/server/repo/execution-receipts";
+import { imageExecutionReceiptsForJobs } from "~/domains/image-processing/server/repo/execution-receipts";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import {
   type ImageReadScope,
@@ -288,33 +288,31 @@ export async function getVerifiedImageRendition(
   db: Database,
   source: ImageId | { sourceKey: string; sourceHash: string },
 ): Promise<{ key: string; sha256: string } | null> {
+  const describesSource = and(
+    typeof source === "string"
+      ? eq(image.id, source)
+      : and(
+          eq(image.key, source.sourceKey),
+          eq(image.sha256, source.sourceHash),
+        ),
+    notDeleted(image),
+    eq(image.status, "UPLOADED"),
+    eq(imageProcessingJob.kind, "describe_image"),
+    eq(imageProcessingJob.sourceContentHash, image.sha256),
+  );
+  const receipts = imageExecutionReceiptsForJobs(
+    sql`ARRAY(SELECT ${imageProcessingJob.id} FROM ${imageProcessingJob} JOIN ${image} ON ${eq(image.id, imageProcessingJob.imageId)} WHERE ${describesSource})`,
+  );
   const attempts = await getDb(db)
     .select({
-      key: imageExecutionReceipts.inputKey,
-      diagnostics: imageExecutionReceipts.diagnostics,
+      key: receipts.inputKey,
+      diagnostics: receipts.diagnostics,
       hash: image.sha256,
     })
-    .from(imageExecutionReceipts)
-    .innerJoin(
-      imageProcessingJob,
-      eq(imageProcessingJob.id, imageExecutionReceipts.jobId),
-    )
+    .from(receipts)
+    .innerJoin(imageProcessingJob, eq(imageProcessingJob.id, receipts.jobId))
     .innerJoin(image, eq(image.id, imageProcessingJob.imageId))
-    .where(
-      and(
-        typeof source === "string"
-          ? eq(image.id, source)
-          : and(
-              eq(image.key, source.sourceKey),
-              eq(image.sha256, source.sourceHash),
-            ),
-        notDeleted(image),
-        eq(image.status, "UPLOADED"),
-        eq(imageProcessingJob.kind, "describe_image"),
-        eq(imageProcessingJob.sourceContentHash, image.sha256),
-      ),
-    )
-    .orderBy(desc(imageExecutionReceipts.startedAt));
+    .orderBy(desc(receipts.startedAt));
   for (const attempt of attempts) {
     const parsed = retainedRendition.safeParse(attempt.diagnostics);
     if (
