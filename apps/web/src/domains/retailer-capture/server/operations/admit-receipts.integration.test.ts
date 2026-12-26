@@ -50,6 +50,7 @@ import {
   type MailShape,
   readingOf,
   receiptMailFixture,
+  YES,
 } from "./itemize-purchase.fixtures";
 
 // Every member, store, order and amount here is synthetic.
@@ -184,9 +185,9 @@ describe("a repair Run that Cubby starts for a linked receipt", () => {
         ...cite,
         requestKey: "first",
         purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
-        order: claim,
+        order: { ...claim, answers: YES },
       },
-      { read: async () => readingOf() },
+      { read: async () => readingOf({ answers: YES }) },
     );
 
   it("fills an old purchase without an order number, opens no page and leaves an undo alone", async () => {

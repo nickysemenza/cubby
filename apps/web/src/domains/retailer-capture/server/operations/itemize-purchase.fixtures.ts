@@ -123,11 +123,20 @@ export const claim: Claim = {
 };
 
 /** The clip extraction of an honest reader, which may leave fields null. */
-export type Reading = Partial<ReturnType<typeof claimAsExtraction>>;
+export type Reading = Partial<
+  ReturnType<typeof claimAsExtraction> & Pick<Claim, "answers">
+>;
 export const readingOf = (change: Reading = {}) => ({
   order: { ...claimAsExtraction(claim), ...change },
   model: "synthetic-reader",
 });
+
+/** What an honest reader answers about a whole receipt mail. */
+export const YES = {
+  isReceipt: "yes",
+  stands: "yes",
+  listsEveryItem: "yes",
+} as const;
 
 type TestContext = ReturnType<typeof withTestDb>;
 
@@ -421,11 +430,22 @@ export function itemizePurchaseFixture(ctx: TestContext) {
               generation: override.generation ?? generation,
             }),
           ),
-        { ...request, ...change },
+        {
+          ...request,
+          ...change,
+          order: {
+            ...(change.emailShortcode && { answers: YES }),
+            ...(change.order ?? request.order),
+          },
+        },
         {
           read: async (page) => {
             reads.push(page);
-            return readingOf(options.reading);
+            const { order, model } = readingOf(options.reading);
+            return {
+              order: { ...(page.asks && { answers: YES }), ...order },
+              model,
+            };
           },
           ...deps,
         },
@@ -700,6 +720,11 @@ export type MailShape = {
   mark?: string;
   receivedAt?: Date | null;
 };
+/** A mail nothing links, so what it prints has to prove it. */
+export const UNLINKED = {
+  linked: false,
+  stored: { orderKeys: [ORDER], mailKeysChecksum: "a".repeat(64) },
+} satisfies MailShape;
 
 /** Shared by the files that split "from its receipt mail". */
 export function receiptMailFixture(ctx: TestContext) {

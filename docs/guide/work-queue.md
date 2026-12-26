@@ -392,6 +392,18 @@ is linked to this Purchase alone and its total is the Purchase's one final
 charge. Otherwise the store itself must have sent it, proven by the member's mail
 provider, and a forwarded copy never counts.
 
+For a mail of the first kind, the bank says what was paid, when and with what. Pi and
+the second reader each answer three questions about it: does it show one whole
+purchase, does that purchase stand, and does it list every item with a price of its
+own? A "no" or "unsure" from either books nothing, and the reason says which. Beyond
+that, the order must add up to the charge, the mail must print the order number and
+every amount and word booked, and both readings must have the same counts, prices and
+charges. Names may differ, and Pi's are booked. Without a common day, the order gets
+the day of its charge if the mail came within two weeks of it.
+
+Such bookings are the Runs with a `browser.order_reading` operation whose
+`result.order.answers` is set.
+
 A printed discount can already be in the printed prices: the order adds up
 without it and not with it. Cubby works that out from the sums, for the claim
 and the second reading alike. It books the prices as printed and keeps the
@@ -711,7 +723,7 @@ A Purchase with neither a purchaser nor a store account can be repaired from a r
 mail linked to it came to one member's own mailboxes. That member's Run may then read it, save its
 items from the mail and undo that. Nothing else treats the Purchase as theirs.
 
-The receipt has to pass every check that a receipt mail cited in any other repair passes. It must also be linked to
+The receipt has to pass every check that a linked receipt mail cited in any other repair passes. It must also be linked to
 that Purchase alone, and one final charge must have paid the whole order and
 nothing else, with a card that no other member alone uses. The Run saves items only. Their
 Products stay open.

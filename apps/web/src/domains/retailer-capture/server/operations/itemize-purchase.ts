@@ -1,6 +1,7 @@
 import { normalizeBrowserDomain } from "@cubby/schemas/browser-companion";
 import type { ActorContext } from "@cubby/schemas/context";
 import type { EvidenceRoute } from "@cubby/schemas/data-sources";
+import { ORDER_BANK_MATCH_WINDOW_DAYS } from "@cubby/schemas/financial-transaction";
 import {
   parseShortcodeFor,
   type LedgerPartyId,
@@ -51,11 +52,15 @@ import { updatePurchase } from "~/domains/purchase/server/repo/purchase";
 import { closeOrderSourceReviews } from "~/domains/run/server/repo/import-review-gaps";
 import { executeLeasedOperation } from "~/domains/run/server/repo/operation";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
+import { plainDateDaysBetween } from "~/lib/household-date";
+import { normalizeExtractedDate } from "~/lib/printed-date";
 import { MODEL_FOR_TIER } from "~/server/ai/policy/feature-identity";
 import { BROWSER_ORDER_EXTRACTION_FEATURE } from "~/server/ai/policy/features";
-import type {
-  BrowserClipBundle,
-  BrowserExtractedOrder,
+import {
+  linkedReceiptSchema,
+  type AnsweredOrder,
+  type BrowserClipBundle,
+  type BrowserExtractedOrder,
 } from "~/server/ai/policy/prompts/browser-clip";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import type { Database } from "~/server/db";
@@ -85,7 +90,10 @@ import {
   withWholePayment,
 } from "../policy/ai-receipt-extraction";
 import {
+  checkAnswers,
+  checkLinkedMail,
   checkReadingsAgree,
+  checkSameMoney,
   checkStoredPage,
   ItemizationRefused,
   type PageFacts,
@@ -143,7 +151,7 @@ import {
 } from "./repair-target";
 
 const log = createLogger("itemize-purchase");
-type OrderReading = { order: BrowserExtractedOrder; model: string };
+type OrderReading = { order: AnsweredOrder; model: string };
 /** Reads the order on a page. It is given the page and nothing of the claim. */
 export type OrderReader = (
   page: BrowserClipBundle,
@@ -346,8 +354,8 @@ const readClipOrder: OrderReader = async (
     await assertCoordinatorSend(owner.db, owner.runId, route);
     await beforeSend();
   };
-  const order = await runStructuredFeature(
-    feature,
+  const order = await runStructuredFeature<AnsweredOrder>(
+    page.asks ? { ...feature, schema: linkedReceiptSchema } : feature,
     BROWSER_ORDER_EXTRACTION_FEATURE.request(page),
     {
       ...owner,
@@ -520,6 +528,7 @@ const CORRECTABLE = new Set<string | undefined>([
   "subtotal",
   "lines",
   "charges",
+  "answers",
 ] satisfies ItemizationField[]);
 
 /**
@@ -680,13 +689,15 @@ async function checkRequest(
   const page = cited?.page ?? read!.page;
   const { ledgerPartyId } = scope.loaded.member;
   const charge = await soleCharge(tx, target.id, ledgerPartyId);
-  const facts = checkStoredPage(
-    page,
-    order,
-    read?.pages,
-    cited?.receivedOn,
-    charge?.amountMinor === moneyToMinor(order.total),
-  );
+  const facts = cited?.vouched
+    ? checkLinkedMail(page, order)
+    : checkStoredPage(
+        page,
+        order,
+        read?.pages,
+        cited?.receivedOn,
+        charge?.amountMinor === moneyToMinor(order.total),
+      );
   if (
     target.orderId &&
     normalizeOrderKey(target.orderId) !==
@@ -734,6 +745,7 @@ async function checkRequest(
       }),
       readOn: page.observedAt.slice(0, 10),
       ...(cited && { mail: true as const }),
+      ...(cited?.vouched && { asks: true as const }),
     },
     grantId: read?.grantId ?? null,
     commandId: read?.commandId ?? null,
@@ -741,6 +753,15 @@ async function checkRequest(
     mail: cited?.mail ?? null,
     mailedOn: cited?.receivedOn,
     mailLinked: cited?.linked,
+    /** The day of the one final charge that vouches for the cited mail. A mail
+     * from long before or after it, such as a renewal's, keeps its own. */
+    chargedOn: !cited?.vouched
+      ? null
+      : charge?.paidAt &&
+          Math.abs(plainDateDaysBetween(cited.receivedOn, charge.paidAt)) <=
+            ORDER_BANK_MATCH_WINDOW_DAYS
+        ? charge.paidAt
+        : cited.receivedOn,
     facts,
     account,
     vendor,
@@ -796,6 +817,88 @@ const withMailFacts = (
   orderedAt: read.orderedAt ?? known.orderedAt,
 });
 
+/**
+ * Both readings of a linked mail whose whole order one final charge paid. The
+ * bank says how much, in which currency and by what, so what the mail prints
+ * of that is left out, and so is its subtotal. Its day counts when both read
+ * the same one, else the charge's does.
+ */
+function asCharged(
+  claim: ItemizePurchaseRequest["order"],
+  reading: AnsweredOrder,
+  facts: PageFacts,
+  { chargedOn, isNumberKnown }: { chargedOn: string; isNumberKnown: boolean },
+) {
+  checkAnswers(reading.answers, "A second reading");
+  const isSameDay =
+    normalizeExtractedDate(reading.orderedAt)?.slice(0, 10) === claim.orderedAt;
+  const charged = (given: BrowserExtractedOrder) => ({
+    ...withoutIncluded(
+      withWholePayment({
+        ...withoutWarning(withoutWarning(given, NO_NUMBER), NO_TOTAL),
+        orderedAt: isSameDay ? claim.orderedAt : chargedOn,
+        currency: given.currency ?? "USD",
+        total: given.total ?? claim.total,
+        tender: "single_payment",
+        tenderNotes: [],
+        payments: [
+          {
+            tender: "card",
+            label: "The linked charge",
+            cardLastFour: null,
+            amount: claim.total,
+          },
+        ],
+      }),
+      facts.lines,
+      claim.subtotal,
+    ),
+    subtotal: null,
+  });
+  const [order, read] = [charged(claimAsExtraction(claim)), charged(reading)];
+  checkSameMoney(order, read, isNumberKnown);
+  return {
+    order,
+    read,
+    lacksPayment: false,
+    tenderInferred: false,
+    totalEstimated: false,
+  };
+}
+
+/** Both readings of a page, or of a mail that nothing vouches for. */
+function asPrinted(
+  claim: ItemizePurchaseRequest["order"],
+  reading: BrowserExtractedOrder,
+  facts: PageFacts,
+  { isMail, orderId }: { isMail: boolean; orderId: string | null },
+) {
+  const order = withoutIncluded(claimAsExtraction(claim), facts.lines);
+  const stated = isMail
+    ? withMailFacts(
+        withPaidTotal(reading, facts),
+        { orderId, orderedAt: facts.yearInferred ? order.orderedAt : null },
+        facts,
+      )
+    : reading;
+  const read = withoutIncluded(
+    withWholePayment(stated),
+    facts.lines,
+    order.subtotal,
+  );
+  return {
+    order,
+    read,
+    lacksPayment: checkReadingsAgree(order, read, facts, isMail),
+    tenderInferred: [claim, reading].some(({ payments }) =>
+      payments.some((payment) => payment.amount === null),
+    ),
+    totalEstimated:
+      (isMail && !printsTotal(facts, reading.total)) ||
+      [claim, stated].some(isOnlyEstimated),
+  };
+}
+
 async function writeItemization(
   tx: Database,
   actor: ActorContext,
@@ -827,6 +930,7 @@ async function writeItemization(
     mail,
     mailedOn,
     mailLinked,
+    chargedOn,
     facts,
     account,
     vendor,
@@ -834,23 +938,15 @@ async function writeItemization(
   const { member } = loaded;
   if (digestValue(checked.bundle) !== reading.pageDigest)
     refuse("page_unusable", "The stored page changed while it was read.");
-  const order = withoutIncluded(claimAsExtraction(request.order), facts.lines);
-  const stated = mail
-    ? withMailFacts(
-        withPaidTotal(reading.order, facts),
-        {
-          orderId: target.orderId,
-          orderedAt: facts.yearInferred ? order.orderedAt : null,
-        },
-        facts,
-      )
-    : reading.order;
-  const read = withoutIncluded(
-    withWholePayment(stated),
-    facts.lines,
-    order.subtotal,
-  );
-  const lacksPayment = checkReadingsAgree(order, read, facts, mail !== null);
+  const { order, read, ...left } = chargedOn
+    ? asCharged(request.order, reading.order, facts, {
+        chargedOn,
+        isNumberKnown: target.orderId !== null,
+      })
+    : asPrinted(request.order, reading.order, facts, {
+        isMail: mail !== null,
+        orderId: target.orderId,
+      });
 
   const orderSubjects = [
     ...new Set([...vendor.vendorIds, target.vendorId]),
@@ -875,15 +971,9 @@ async function writeItemization(
         yearInferred: facts.yearInferred,
         mailedOn,
         mailLinked,
-        tenderInferred:
-          !byMail &&
-          [request.order, reading.order].some(({ payments }) =>
-            payments.some((payment) => payment.amount === null),
-          ),
-        lacksPayment,
-        totalEstimated:
-          (mail !== null && !printsTotal(facts, reading.order.total)) ||
-          [request.order, stated].some(isOnlyEstimated),
+        vouched: chargedOn !== null,
+        ...left,
+        tenderInferred: !byMail && left.tenderInferred,
         proof: card
           ? {
               cardAgreed: readingsGiveCard(card, [order, read]),
@@ -891,7 +981,7 @@ async function writeItemization(
             }
           : null,
       },
-      { orderedAt: request.order.orderedAt, totalMinor },
+      { orderedAt: order.orderedAt!, totalMinor },
     ));
     // No card shows yet that the login is the member's alone.
     if (byMail) namesAccount = false;
@@ -917,9 +1007,11 @@ async function writeItemization(
       conservation: conservationRefusal(candidate),
       vendor: "resolved",
       // One final charge of the whole total stands for a payment not given.
-      tenderClean: candidate.payments.length
-        ? tenderClean(candidate, paidInFull)
-        : lacksOnlyPaidAmount(candidate),
+      tenderClean:
+        chargedOn !== null ||
+        (candidate.payments.length
+          ? tenderClean(candidate, paidInFull)
+          : lacksOnlyPaidAmount(candidate)),
       corroboratedByLedger: corroborated,
       confidence: candidate.confidence,
       warnings: candidate.warnings,

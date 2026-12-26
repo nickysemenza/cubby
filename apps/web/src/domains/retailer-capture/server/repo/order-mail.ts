@@ -674,7 +674,10 @@ export async function citedOrderMail(
     refuse("page_unusable", "The stored mail does not say when it came.");
   const sameOrder = ({ orderKeys }: Pick<StoreMail, "orderKeys">) =>
     orderKeys?.includes(normalizeOrderKey(order.orderId));
+  // The charge and the link already say which purchase a vouched mail is of. A
+  // rival is mostly a second copy of the same receipt.
   if (
+    !ties.vouched &&
     target.orderId === null &&
     (unread.some((other) => !sameOrder(other)) ||
       current.some(
@@ -721,6 +724,7 @@ export async function citedOrderMail(
     page,
     receivedOn,
     linked: mail.linked,
+    vouched: ties.vouched,
     mail: {
       emailId: mail.emailId,
       checksum: mail.rawChecksum,

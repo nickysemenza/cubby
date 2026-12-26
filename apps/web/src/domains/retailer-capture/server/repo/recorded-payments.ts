@@ -74,6 +74,7 @@ const soleChargeOf = ([payment, ...more]: Payments) =>
     ? {
         transactionId: payment.transaction.id,
         amountMinor: payment.amountMinor,
+        paidAt: payment.paidAt,
       }
     : null;
 
@@ -160,6 +161,7 @@ export async function checkRecordedPayment(
     yearInferred,
     mailedOn,
     mailLinked,
+    vouched = false,
     tenderInferred,
     lacksPayment = false,
     totalEstimated = false,
@@ -171,6 +173,10 @@ export async function checkRecordedPayment(
     mailedOn?: string | undefined;
     /** Whether the member or the import tied that mail to this purchase. */
     mailLinked?: boolean | undefined;
+    /** Whether that mail is tied to this purchase alone, whose one final charge
+     * is its total. A recorded order number then says the rest, and without one
+     * a card the account had at any time does. */
+    vouched?: boolean;
     tenderInferred: boolean;
     /** Whether a reading gives no payment at all. */
     lacksPayment?: boolean;
@@ -185,9 +191,13 @@ export async function checkRecordedPayment(
     cardEndings.every((lastFour) => known.includes(lastFour));
   if (
     cardEndings.length &&
-    payments.some(({ known }) =>
-      known.length ? !paidByCard(known) : target.orderId === null,
-    )
+    !(vouched && target.orderId !== null) &&
+    payments.some(({ known, account }) => {
+      const cards = vouched
+        ? account.cardNumbers.map(({ last4 }) => last4)
+        : known;
+      return cards.length ? !paidByCard(cards) : target.orderId === null;
+    })
   )
     refuse(
       "account_conflict",

@@ -69,6 +69,8 @@ import {
   pageText,
   readingOf,
   receiptMailFixture,
+  UNLINKED,
+  YES,
 } from "./itemize-purchase.fixtures";
 
 // Every member, store, order, item and amount here is synthetic.
@@ -835,7 +837,11 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           orderId: orderId ?? undefined,
           status,
         });
-        const mail = await receive(home, target, shape);
+        const mail = await receive(home, target, {
+          ...UNLINKED,
+          stored: { ...UNLINKED.stored, orderKeys: [orderId ?? ORDER] },
+          ...shape,
+        });
         const { itemize } = await repairRun(home, target, {
           reading: { orderId: null, confidence: "low", warnings },
         });
@@ -1595,7 +1601,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           .update(email)
           .set({ status: "completed" })
           .where(eq(email.id, mail.emailId));
-        return readingOf();
+        return readingOf({ answers: YES });
       };
       const receipt = applied(await itemize(mail.cite, {}, { read }));
       const chosen = () =>
@@ -1615,7 +1621,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     it("trusts a rival's order number only from its current text", async () => {
       const home = await household();
       const target = await bankPurchase(home);
-      const mail = await receive(home, target);
+      const mail = await receive(home, target, UNLINKED);
       await receive(home, target, {
         ...GIVEN_UP,
         mark: "b",
@@ -1666,6 +1672,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         "not_printed",
         "a day the mail prints under another name",
         {
+          ...UNLINKED,
           text: pageText().replace(
             "Order placed February 3, 2026",
             "Purchase date: February 1, 2026",
@@ -1860,7 +1867,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         expect(await refusal(() => itemize(mail.cite))).toBe("wrong_store");
       });
 
-      it("refuses when a free mail of that address prints the same total", async () => {
+      it("books beside a free mail of that address with the same total", async () => {
         const home = await household();
         const target = await bankPurchase(home);
         const mail = await receive(home, target, { sender });
@@ -1871,7 +1878,8 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           text: pageText().replaceAll(ORDER, "TEST-1002"),
         });
         const { itemize } = await repairRun(home, target);
-        expect(await refusal(() => itemize(mail.cite))).toBe("several_matches");
+        applied(await itemize(mail.cite));
+        expect(await lines(target.id)).toMatchObject(ITEMS);
       });
 
       it("refuses a total that two charges paid together", async () => {
@@ -1970,7 +1978,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     ])("leaves a rival mail %s to the member", async (_what, cleared) => {
       const home = await household();
       const target = await bankPurchase(home);
-      const mail = await receive(home, target);
+      const mail = await receive(home, target, UNLINKED);
       const rival = await receive(home, target, { mark: "b", linked: false });
       if (cleared)
         await q()
@@ -1989,7 +1997,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     it("leaves two mails with the same total to the member", async () => {
       const home = await household();
       const target = await bankPurchase(home);
-      const mail = await receive(home, target);
+      const mail = await receive(home, target, UNLINKED);
       await receive(home, target, {
         mark: "b",
         linked: false,

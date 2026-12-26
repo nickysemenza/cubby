@@ -19,11 +19,14 @@ import {
   claim,
   type Claim,
   DAY,
+  type Household,
   itemizePurchaseFixture,
+  type MailShape,
   ORDER,
   pageText,
   type Reading,
   receiptMailFixture,
+  UNLINKED,
 } from "./itemize-purchase.fixtures";
 
 // Every member, store, order, item and amount here is synthetic.
@@ -42,7 +45,17 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
   } = itemizePurchaseFixture(ctx);
 
   describe("from its receipt mail", () => {
-    const { receive } = receiptMailFixture(ctx);
+    const { receive: receiveMail } = receiptMailFixture(ctx);
+    const receive = (
+      home: Household,
+      target: Parameters<typeof receiveMail>[1],
+      shape: MailShape = {},
+    ) =>
+      receiveMail(home, target, {
+        ...UNLINKED,
+        ...shape,
+        stored: { ...UNLINKED.stored, ...shape.stored },
+      });
 
     const line = (title: string, amount: number | null, rest = {}) => ({
       ...claim.lines[0]!,

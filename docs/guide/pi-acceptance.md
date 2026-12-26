@@ -900,6 +900,36 @@ mail is not read. No confirmation in a sample over many stores had any, and the 
 its other markup could refuse a right order. A mail that says so only there refuses once
 the import has recorded its cancellation or refund.
 
+### Three questions about a linked receipt · J1, G1
+
+25 December 2026 · Baseline `54e484433e`. A receipt linked to one Purchase, whose one
+final charge is its total, still met about a dozen rules on its wording. In stored
+second readings of booked orders, those rules had stopped no wrong amount. The sums
+stopped most of them, and the other reader stopped a total taken for an item's
+price. So for such a mail the rules are gone, and both readers answer the questions in the
+[work queue guide](work-queue.md) instead. Pages, and mails without that link and
+charge, are checked as before.
+
+| Linked mail, one whole charge                                        | Before  | Now     |
+| -------------------------------------------------------------------- | ------- | ------- |
+| Names worded otherwise by the second reader                          | refused | booked  |
+| Second number, no dollar sign, no payment, subtotal after savings    | refused | booked  |
+| No printed day, mail within two weeks of the charge                  | refused | booked  |
+| Another mail of the store with that total, or one that is unreadable | refused | booked  |
+| Card that the paying account had only earlier                        | refused | booked  |
+| Either reader says no or unsure to a question                        | booked  | refused |
+| Another count, price or charge, or an amount the mail does not print | refused | refused |
+
+The second reader's model answered for 12 invented mails, three times each. It said no
+to all 8 that must not be booked and yes to the 4 others, in 36 of 36 readings. Six of
+the 8 have the shape of a mail that exists. A refund under a neutral subject and two
+orders under one charge are only invented. Repeat it with
+`pnpm --dir apps/web test:pi-browser:subscription -t "questions about a linked receipt"`.
+
+**Proof gap.** Pi's own answers are not measured, and no live Run has used the
+questions. Both readers can make the same mistake, and an item's name then has only the
+mail's own words behind it. A linked mail with its items in an attachment still refuses.
+
 ### No second wait for an absent browser · J1, G4
 
 23 December 2026 · Baseline `6c50a7ef2c`. A page request waits three minutes for
