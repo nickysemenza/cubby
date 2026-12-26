@@ -1,13 +1,8 @@
 import { userId, type UserId } from "@cubby/schemas/identifiers";
-import {
-  imageProcessingJobKind,
-  imageProcessingJobState,
-} from "@cubby/schemas/image-processing";
 import type { PhotoInventoryRunInput } from "@cubby/schemas/photo-import-run";
 import { runShortcode, runTargetState } from "@cubby/schemas/purchase-import";
-import { and, eq, isNull, sql, type SQL, type SQLWrapper } from "drizzle-orm";
+import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
 
-import { IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION } from "~/domains/image-processing/server/repo/processor-policy";
 import {
   loadRunScopeByShortcode,
   scheduleCoordinatorExecution,
@@ -21,20 +16,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { photoRunImage, run as runTable } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 
-/** A current Apple or cloud result can release the description barrier. */
-export const photoDescriptionReadySql = (
-  imageExpr: SQLWrapper,
-  sourceExpr: SQLWrapper,
-) => sql<boolean>`EXISTS (
-  SELECT 1 FROM "ImageProcessingJob" job
-  WHERE job."imageId" = ${imageExpr} AND ${notDeleted("job")}
-    AND job."kind" = ${imageProcessingJobKind.enum.describe_image}
-    AND (job."supersededAt" IS NULL
-      OR (job."processorRevision" = ${IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION}
-        AND nullif(btrim(job."result"->'description'->>'description'), '') IS NOT NULL))
-    AND job."sourceContentHash" = ${sourceExpr}
-    AND job."state" = ${imageProcessingJobState.enum.ready}
-)`;
+import { photoDescriptionReadySql } from "./photo-run-progress";
 
 /** Arm a photo run only after upload has produced pending targets. */
 export async function startPhotoInventoryCoordinator(

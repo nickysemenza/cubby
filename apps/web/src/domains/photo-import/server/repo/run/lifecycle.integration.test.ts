@@ -32,6 +32,7 @@ import {
 } from "~/domains/run/server/repo/agent-auth";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { controlRun } from "~/domains/run/server/repo/run-control";
+import { getRunWorkProgress } from "~/domains/run/server/repo/work-progress";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import {
   getDb,
@@ -394,6 +395,121 @@ describe("photo run lifecycle", () => {
     expect(
       snapshot.images.find((photo) => photo.id === codes[1])?.describe,
     ).toBe("pending");
+  });
+
+  // Regression: the Overview read "Reviewing images 0 of N, 0 failed" while the
+  // Run was still waiting on descriptions, some of them reused from earlier.
+  it("reports a chosen-processor Run's descriptions, grouping coverage, then review", async () => {
+    const { run, codes } = await seedRun({
+      processor: "cubby",
+      images: 3,
+      describe: "pending",
+    });
+    const progress = async () =>
+      (await getRunWorkProgress(ctx.db, run.shortcode))!;
+    const settle = async (
+      code: string,
+      state: "ready" | "failed",
+      completedAt: Date,
+    ) => {
+      const [source] = await getDb(ctx.db)
+        .select({ id: image.id })
+        .from(image)
+        .where(eq(image.shortcode, parseShortcodeFor("image", code)));
+      await getDb(ctx.db)
+        .update(imageProcessingJob)
+        .set({ state, completedAt, runId: null })
+        .where(eq(imageProcessingJob.imageId, source!.id));
+    };
+    await settle(
+      codes[0]!,
+      "ready",
+      new Date(run.startedAt.getTime() - 60_000),
+    );
+    await settle(
+      codes[1]!,
+      "failed",
+      new Date(run.startedAt.getTime() + 1_000),
+    );
+
+    expect((await progress()).current).toMatchObject({
+      phase: "describe_images",
+      label: "Describing photos",
+      processed: 2,
+      total: 3,
+      failures: 1,
+      // One description settled in this Run's first second; the reused one
+      // is not part of its pace.
+      ratePerSecond: 1,
+    });
+
+    await settle(codes[2]!, "ready", new Date(run.startedAt.getTime() + 2_000));
+    expect((await progress()).current).toMatchObject({
+      label: "Photo descriptions need attention",
+      processed: 3,
+      failures: 1,
+    });
+
+    await settle(codes[1]!, "ready", new Date(run.startedAt.getTime() + 3_000));
+    const propose = (groupKey: string, ids: typeof codes) =>
+      proposePhotoGroups(
+        ctx.db,
+        buildCrudServices,
+        {
+          runId: run.shortcode,
+          groups: [
+            {
+              groupKey,
+              images: ids.map((id) => ({ id, purpose: "item" as const })),
+              product: {
+                kind: "create" as const,
+                create: { name: `Synthetic ${groupKey}` },
+              },
+            },
+          ],
+        },
+        "member",
+      );
+    await propose("first", [codes[0]!]);
+    expect(await progress()).toMatchObject({
+      current: {
+        phase: "group_images",
+        label: "Grouping photos",
+        processed: 1,
+        total: 3,
+        failures: 0,
+      },
+      completed: [],
+    });
+
+    await propose("second", [codes[1]!, codes[2]!]);
+    expect(await progress()).toMatchObject({
+      current: { phase: "review_images", processed: 0, total: 3 },
+      completed: [],
+    });
+  });
+
+  it("reports upload before descriptions and leaves a legacy Run's review counts", async () => {
+    const { run } = await seedRun({
+      processor: "cubby",
+      open: true,
+      describe: "pending",
+    });
+    expect(
+      (await getRunWorkProgress(ctx.db, run.shortcode))!.current,
+    ).toMatchObject({ phase: "upload_images", processed: 2, total: 2 });
+    await getDb(ctx.db)
+      .update(runTable)
+      .set({ input: null })
+      .where(eq(runTable.id, run.id));
+    expect(
+      (await getRunWorkProgress(ctx.db, run.shortcode))!.current,
+    ).toMatchObject({
+      phase: "review_images",
+      label: "Reviewing images",
+      processed: 0,
+      total: 2,
+    });
   });
 
   it("replays an admission without inflating the plan or moving positions", async () => {
