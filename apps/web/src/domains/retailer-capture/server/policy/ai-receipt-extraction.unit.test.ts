@@ -201,6 +201,27 @@ describe("date normalization for capture ingestion", () => {
   });
 });
 
+describe("a line's SKU in the captured receipt", () => {
+  it.each([
+    ["the one its row proved", "SYN-ROW", "SYN-ROW"],
+    ["none on the reader's word alone", undefined, undefined],
+  ])("is %s", (_, proven, kept) => {
+    const extracted = orderFromJsonLd([order("Visa")])!;
+    const [line] = extracted.lines;
+    const { orders } = captureInputFromExtraction(
+      { ...extracted, lines: [{ ...line!, sku: "SYN-READER" }] },
+      {
+        vendorShortcode: "VEN-2222" as never,
+        vendorName: "Synthetic Shop",
+        vendorAccountShortcode: undefined,
+        externalKey: "clip:shop.example:SYN-5001",
+        lineLinks: new Map(proven ? [[0, { sku: proven }]] : []),
+      },
+    );
+    expect(orders[0]?.lines[0]?.sku).toBe(kept);
+  });
+});
+
 describe("counted line amount normalization", () => {
   it("computes integer-cent line totals when only integer count and whole-cent unitPrice are printed", () => {
     const base = orderFromJsonLd([order("Visa")])!;

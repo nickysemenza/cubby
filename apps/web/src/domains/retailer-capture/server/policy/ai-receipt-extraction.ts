@@ -905,8 +905,12 @@ export function settlementDoubts(
   ];
 }
 
-/** Literal per-line links the browser read from the same order row. */
-export type LineLinks = { productUrl?: string; imageUrl?: string };
+/** What the browser read of a line from its own order row, all of it literal. */
+export type LineLinks = {
+  productUrl?: string;
+  imageUrl?: string;
+  sku?: string;
+};
 
 const STORED_VALUE_TENDERS = new Set(["gift_card", "store_credit", "points"]);
 
@@ -940,7 +944,8 @@ export function bookedLineTitle(line: {
  * order with lines and a stated currency (see {@link conservationRefusal}).
  * Printed payments (gift cards as stored value) and stored-value refunds with
  * a printed reference are kept on the observation for settlement and review;
- * Product links come only from `lineLinks`, literal browser evidence.
+ * Product links and SKUs come only from `lineLinks`, literal browser evidence.
+ * A SKU that a reader gives a line without it is dropped, as it is unproven.
  */
 export function captureInputFromExtraction(
   order: BrowserExtractedOrder,
@@ -1008,14 +1013,13 @@ export function captureInputFromExtraction(
           ...order.lines.map((line, index) => {
             const links = target.lineLinks?.get(index);
             const title = bookedLineTitle(line);
-            const sku = line.sku?.trim().slice(0, 200) || undefined;
             return {
               title,
               amount: line.amount,
               lineKind: "principal" as const,
               quantity:
                 line.quantity !== null && line.quantity > 0 ? line.quantity : 1,
-              ...(sku ? { sku } : {}),
+              ...(links?.sku ? { sku: links.sku } : {}),
               ...(links?.productUrl ? { productUrl: links.productUrl } : {}),
               ...(links?.imageUrl ? { imageUrl: links.imageUrl } : {}),
             };

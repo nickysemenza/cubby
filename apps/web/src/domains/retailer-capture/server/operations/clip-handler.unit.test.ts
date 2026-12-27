@@ -1138,7 +1138,7 @@ describe("round 2 containment", () => {
         links: [],
         images: [],
       };
-      const { boundLines } = resolveEvidenceBindings(
+      const { lineLinks, boundLines } = resolveEvidenceBindings(
         {
           ...extracted,
           lines: [
@@ -1161,6 +1161,48 @@ describe("round 2 containment", () => {
       );
       expect(boundLines[0]?.sku).toBe("AB-123");
       expect(boundLines[1]?.sku).toBeUndefined();
+      // The receipt keeps what was bound, and never the reader's own word.
+      expect([...lineLinks]).toEqual([[0, { sku: "AB-123" }]]);
+    });
+
+    it.each([
+      ["its count", "2", undefined],
+      ["its price", "1012", undefined],
+      ["its price as printed", "$1,012.00", undefined],
+      ["a part of its price", "50", undefined],
+      ["its own number", "204518", "204518"],
+      ["a short code", "407", "407"],
+    ])("binds a bare number that is %s as SKU %s: %s", (_, sku, bound) => {
+      const { lineLinks, boundLines } = resolveEvidenceBindings(
+        {
+          ...extracted,
+          lines: [
+            {
+              ...extracted.lines[0]!,
+              title: "Synthetic mug",
+              quantity: 2,
+              unitPrice: 5.5,
+              amount: 1012,
+              sku,
+              sourceBlockIds: ["b1"],
+            },
+          ],
+        },
+        {
+          blocks: [
+            {
+              id: "b1",
+              text: "Synthetic mug 204518 407 Qty: 2 $5.50 $1012.00 or $1,012.00",
+              groupId: "g1",
+            },
+          ],
+          links: [],
+          images: [],
+        },
+        "shop.example.test",
+      );
+      expect(boundLines[0]?.sku).toBe(bound);
+      expect(lineLinks.get(0)?.sku).toBe(bound);
     });
 
     it("uses bookedLineTitle so weighed short titles match booked Expenses", () => {

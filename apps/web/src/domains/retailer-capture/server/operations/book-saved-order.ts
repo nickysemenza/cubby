@@ -483,34 +483,36 @@ export async function matchSavedOrder(
       vendor,
       lines,
     };
+    const enrich = (): MatchedOrder => ({
+      ...ofExisting,
+      kind: "enrich",
+      memory: memory(ofExisting.purchaseId),
+    });
+    if (enrichOnly) return enrich();
+    const isFirstVisit = canFirstVisitEnrich({
+      authority,
+      recordedFingerprint: known.fingerprint,
+      existing,
+      extracted: order,
+      doubts: open,
+      conservation,
+      hasEnrichmentData: hasBoundAssets(lines),
+    });
     if (
-      enrichOnly ||
-      canFirstVisitEnrich({
-        authority,
-        recordedFingerprint: known.fingerprint,
-        existing,
-        extracted: order,
-        doubts: open,
-        conservation,
-        hasEnrichmentData: hasBoundAssets(lines),
-      })
-    )
-      return {
-        ...ofExisting,
-        kind: "enrich",
-        memory: memory(ofExisting.purchaseId),
-      };
-    if (
-      addsNothingTo(
-        existing,
-        order,
-        doubts,
-        opened.holds.length > 0 || !!known.fingerprint,
-      ) &&
-      (await isRecordedInFull(tx, existing, order))
+      existing &&
+      (isFirstVisit ||
+        (addsNothingTo(
+          existing,
+          order,
+          doubts,
+          opened.holds.length > 0 || !!known.fingerprint,
+        ) &&
+          (await isRecordedInFull(tx, existing, order))))
     ) {
+      // One total can hide other lines or charges, whichever route asks.
       const purchaseId = parseEntityId("purchase", existing.id);
       if (await printsRecordedLines(tx, purchaseId, order)) {
+        if (isFirstVisit) return enrich();
         await recordOrderMemory(tx, member, memory(purchaseId));
         return { ...ofExisting, kind: "repeated" };
       }

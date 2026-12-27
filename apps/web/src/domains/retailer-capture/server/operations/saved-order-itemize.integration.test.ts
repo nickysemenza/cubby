@@ -5,22 +5,26 @@ import {
   type PurchaseShortcode,
 } from "@cubby/schemas/identifiers";
 import type { ItemizePurchaseRequest } from "@cubby/schemas/purchase-itemization";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
+import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { productionImageStoragePorts } from "~/domains/image/server/repo/image-storage";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import * as runFeature from "~/server/ai/run-feature";
 import {
   browserCompanionGrant,
   browserOrderLocator,
+  browserProductEvidence,
 } from "~/server/db/browser-companion-schema";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   entityAttachment,
+  expense,
   financialAccount,
   financialTransaction,
   financialTransactionAllocation,
@@ -762,12 +766,40 @@ describe("itemizing a saved order page that names no purchase", () => {
   });
 
   it.each([
-    ["its own row's link", [1, 2], ["pine-mug", "oak-tray"]],
-    ["no link the reader took from another row", [2, 1], [null, null]],
-  ])("books each of two items of one price with %s", async (_, cited, kept) => {
+    [
+      "its own row's link and SKU",
+      [1, 2],
+      [1, 2],
+      [
+        ["pine-mug", "MUG-RED"],
+        ["oak-tray", "TRAY-OAK"],
+      ],
+    ],
+    [
+      "its own link, but no SKU of another row",
+      [1, 2],
+      [2, 1],
+      [
+        ["pine-mug", null],
+        ["oak-tray", null],
+      ],
+    ],
+    [
+      "nothing the reader took from another row",
+      [2, 1],
+      [2, 1],
+      [
+        [null, null],
+        [null, null],
+      ],
+    ],
+  ])("books two items of one price with %s", async (...row) => {
+    const [, cited, coded, kept] = row;
     const home = await household();
     await bankPurchase(home, { orderId: ORDER });
-    const text = pageText().replace("$12.00", "$10.00").replace("$8", "$10");
+    const text = pageText()
+      .replace("$12.00", "$10.00\nSKU MUG-RED")
+      .replace("$8.00", "$10.00\nSKU TRAY-OAK");
     const { order } = readingOf();
     const { itemize } = await saved(home, {
       page: {
@@ -789,6 +821,7 @@ describe("itemizing a saved order page that names no purchase", () => {
           amount: 10,
           sourceBlockIds: [`b${cited[at]}`],
           productLinkId: `L${cited[at]}`,
+          sku: coded[at] === 1 ? "MUG-RED" : "TRAY-OAK",
         })),
       },
     });
@@ -802,9 +835,10 @@ describe("itemizing a saved order page that names no purchase", () => {
     );
     const [filed] = await q().select().from(sourceOrderObservation);
     expect(
-      filed?.extraction.candidate?.lines.map(
-        ({ productUrl }) => productUrl?.split("/p/")[1] ?? null,
-      ),
+      filed?.extraction.candidate?.lines.map(({ productUrl, sku }) => [
+        productUrl?.split("/p/")[1] ?? null,
+        sku ?? null,
+      ]),
     ).toEqual(kept);
   });
 
@@ -965,11 +999,12 @@ describe("itemizing a saved order page that names no purchase", () => {
       mark: string,
       order: Claim,
       page: Partial<BrowserCommandObservation>,
+      reading: Reading = claimAsExtraction(order),
     ) => {
       const { itemize, finish } = await saved(home, {
         fingerprint: mark.repeat(64),
         page,
-        reading: claimAsExtraction(order),
+        reading,
       });
       const result = await itemize({ order });
       await finish();
@@ -1044,6 +1079,93 @@ describe("itemizing a saved order page that names no purchase", () => {
       expect(await holds()).toEqual([
         expect.stringContaining("settlement_conflict"),
       ]);
+    });
+
+    // Its lines came from elsewhere, so no saved page was ever compared.
+    it.each<[string, Partial<Claim>, string, boolean]>([
+      ["adds the link of a page that prints its lines", {}, TAXED, true],
+      [
+        "adds nothing of a page with another count",
+        { lines: [{ ...claim.lines[0]!, quantity: 3 }, claim.lines[1]!] },
+        TAXED.replace("Qty: 2", "Qty: 3"),
+        false,
+      ],
+      [
+        "adds nothing of a page with shipping instead of tax",
+        { charges: [{ kind: "shipping", label: "Shipping", amount: 2 }] },
+        TAXED.replace("Sales tax", "Shipping"),
+        false,
+      ],
+    ])("first %s", async (_, change, text, isSame) => {
+      const home = await household();
+      const known = await bankPurchase(home, { orderId: ORDER, amount: 22 });
+      const mug = await insert(ctx.db, "product", { name: "Pine mug" });
+      await q()
+        .update(expense)
+        .set({ deletedAt: new Date() })
+        .where(eq(expense.purchaseId, known.id));
+      await createPurchaseEventRecords(
+        ctx.db,
+        "expense",
+        [
+          ...taxed.lines.map(({ title, quantity, amount }, at) => ({
+            name: title,
+            cost: moneyToMinor(amount!),
+            lineKind: "principal" as const,
+            // An item without a Product keeps no count.
+            ...(at === 0 && { productId: mug.id, productQuantity: quantity }),
+          })),
+          { name: "Sales tax", cost: 200n, lineKind: "tax" as const },
+        ].map((line) => ({
+          ...line,
+          purchaseId: known.id,
+          date: DAY,
+          lineBasis: "item_line" as const,
+          costType: "materials" as const,
+          trade: "other" as const,
+        })),
+        ctx.actor,
+      );
+      const before = await money();
+      const order = { ...taxed, ...change };
+      const { lines: read } = claimAsExtraction(order);
+      const listing = `https://${HOST}/p/pine-mug`;
+      const result = await visit(
+        home,
+        "a",
+        order,
+        {
+          text,
+          links: [listing, `https://${HOST}/p/oak-tray`].map((href, at) => ({
+            ref: `L${at + 1}.g${at + 1}`,
+            href,
+            label: claim.lines[at]!.title,
+            kind: "other" as const,
+          })),
+          positions: claim.lines.map(({ title }, at) => ({
+            ref: `L${at + 1}.g${at + 1}`,
+            offset: text.indexOf(title),
+          })),
+        },
+        {
+          ...claimAsExtraction(order),
+          lines: read.map((line, at) =>
+            at
+              ? line
+              : { ...line, sourceBlockIds: ["b1"], productLinkId: "L1" },
+          ),
+        },
+      );
+      expect(result).toMatchObject({ status: "refused" });
+      expect(await money()).toEqual(before);
+      expect(
+        await q()
+          .select({
+            productId: browserProductEvidence.productId,
+            url: browserProductEvidence.url,
+          })
+          .from(browserProductEvidence),
+      ).toEqual(isSame ? [{ productId: mug.id, url: listing }] : []);
     });
   });
 

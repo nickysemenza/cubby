@@ -130,9 +130,10 @@ const centsOf = (value: number) => Math.round(value * 100);
 /**
  * Whether a first passive visit (no v3 `recordedFingerprint`) to an already
  * itemized Purchase needing enrichment may enrich directly after a verified
- * reading, without ingesting or settling it again.
+ * reading, without ingesting or settling it again. The page must also print the
+ * recorded lines and charges, which {@link printsSameLines} decides.
  *
- * Every financial-equivalence and conflict check must pass: matching grand
+ * Every other financial and conflict check must pass here: matching grand
  * total in minor units, zero open doubts, zero refunds, zero warnings, clean
  * conservation, non-split tender, and at least one verified enrichment asset.
  */

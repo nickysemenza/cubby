@@ -241,8 +241,9 @@ type StoreBinding = Pick<
 > &
   Partial<Pick<CaptureBinding, "vendorAccountShortcode">>;
 
-/** The link and photo the page has for each line of the claim. Only the second
- * reader cites them, so a line gets those of the one line it can be there. */
+/** The link, photo and SKU the page has for each line of the claim. Only the
+ * second reader cites them, so a line gets those of the one line it can be
+ * there. */
 function citedLinks(
   { lines }: ReturnType<typeof claimAsExtraction>,
   read: BrowserExtractedOrder,

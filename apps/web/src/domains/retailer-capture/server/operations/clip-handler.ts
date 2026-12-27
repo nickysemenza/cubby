@@ -555,7 +555,8 @@ function isRowOf(
  * - A cited `productLinkId` or `imageId` must belong to that row (never across
  *   groups or invented).
  * - `line.sku` is kept only when the trimmed SKU string appears literally
- *   (case-insensitive) in a cited block of that row.
+ *   (case-insensitive) in a cited block of that row, and is no bare number
+ *   that may be the line's count or price.
  * - Every `productUrl` must pass `safeStoreUrl` (same-store HTTPS).
  * - Every `imageUrl` must pass `safeImageUrl` (public HTTPS), and
  *   `stagedMediaKey` is kept only beside a verified `imageUrl` and assigned to
@@ -677,15 +678,27 @@ export function resolveEvidenceBindings(
           "iu",
         )
       : null;
+    const isCountOrPrice = [
+      line.quantity,
+      line.unitPrice,
+      line.amount,
+    ].includes(Number(rawSku?.replace(/[$,]/gu, "")));
     const verifiedSku =
       rawSku &&
       skuPattern &&
-      rowBlocks.some((block) => skuPattern.test(block.text))
+      !isCountOrPrice &&
+      rowBlocks.some(({ text }) =>
+        skuPattern.test(
+          // A decimal or thousands separator is not a boundary inside a price.
+          /^\d+$/u.test(rawSku) ? text.replace(/\d+(?:[.,]\d+)+/gu, " ") : text,
+        ),
+      )
         ? rawSku
         : undefined;
 
-    if (productUrl || imageUrl) {
+    if (productUrl || imageUrl || verifiedSku) {
       lineLinks.set(lineIndex, {
+        ...(verifiedSku ? { sku: verifiedSku } : {}),
         ...(productUrl ? { productUrl } : {}),
         ...(imageUrl ? { imageUrl } : {}),
       });
