@@ -2561,14 +2561,23 @@ export function compactPageBundle(
     if (
       !element.matches("button, summary, a, [role='button']") ||
       element.closest(UNREAD_NON_BUTTON) ||
+      element.closest("[inert]") ||
       element.closest(COLLAPSED_CHROME) ||
       insideRecommendationSection(element)
     )
       return false;
     if (typeof element.checkVisibility === "function")
-      return element.checkVisibility();
+      return element.checkVisibility({
+        opacityProperty: true,
+        visibilityProperty: true,
+      });
     const style = getComputedStyle(element);
-    return style.display !== "none" && style.visibility !== "hidden";
+    return (
+      style.display !== "none" &&
+      style.visibility !== "hidden" &&
+      style.visibility !== "collapse" &&
+      parseFloat(style.opacity) !== 0
+    );
   };
 
   const collectControlledDisclosures = (): Element[] => {
@@ -2587,6 +2596,7 @@ export function compactPageBundle(
         if (
           target &&
           !target.closest(UNREAD) &&
+          !target.closest("[inert]") &&
           !target.closest(COLLAPSED_CHROME) &&
           !roots.includes(target)
         )
@@ -3441,76 +3451,119 @@ export function compactPageBundle(
 
   // Mounted accessible disclosures (<details> and aria-controls panels) for Pi,
   // read structurally without item/title/currency heuristics.
+  const DISCLOSURE_EXCLUDED = `${UNREAD},[inert],label,fieldset,legend,datalist,optgroup,output,summary,[role='banner'],[role='complementary'],${COLLAPSED_CHROME}`;
+  const collapsedReadable = (
+    element: Element,
+    disclosureRoot: Element,
+  ): boolean => {
+    if (
+      element.closest(DISCLOSURE_EXCLUDED) ||
+      isInSupportLinkCluster(element) ||
+      insideRecommendationSection(element, true)
+    )
+      return false;
+    const rootStyle =
+      typeof getComputedStyle === "function"
+        ? getComputedStyle(disclosureRoot)
+        : null;
+    const rootVisible = !rootStyle || rootStyle.visibility === "visible";
+    let node: Element | null = element;
+    for (; node && node !== disclosureRoot; node = node.parentElement) {
+      if (node.matches("form, details:not([open])")) return false;
+      if (typeof getComputedStyle === "function") {
+        const style = getComputedStyle(node);
+        if (
+          style.display === "none" ||
+          style.contentVisibility === "hidden" ||
+          parseFloat(style.opacity) === 0
+        )
+          return false;
+        if (
+          rootVisible
+            ? style.visibility === "hidden" || style.visibility === "collapse"
+            : (node as HTMLElement).style?.visibility === "hidden" ||
+              (node as HTMLElement).style?.visibility === "collapse"
+        )
+          return false;
+      }
+    }
+    return node === disclosureRoot && !disclosureRoot.matches("form");
+  };
+
   const readDisclosures = () => {
     const root = document.querySelector("main") ?? document.body;
     const items: string[] = [];
     const photos: { imageSrc: string; alt: string }[] = [];
     if (!root) return { items, photos };
-    const blocked = (el: Element) =>
-      Boolean(
-        el.closest(UNREAD) ||
-        el.closest(COLLAPSED_CHROME) ||
-        isInSupportLinkCluster(el) ||
-        insideRecommendationSection(el, true),
-      );
-    const hidden = (el: Element) => visible(el) || blocked(el);
-    const textOf = (el: Element) => clean(walkText(el, true));
-    const rows: Element[] = [];
-    const collectRows = (panel: Element) => {
-      if (hidden(panel)) return;
+    const rowRoots = new Map<Element, Element>();
+    const addRow = (el: Element, disclosureRoot: Element) => {
+      if (!rowRoots.has(el)) rowRoots.set(el, disclosureRoot);
+    };
+    const collectRows = (panel: Element, disclosureRoot: Element) => {
+      const readable = (el: Element) => collapsedReadable(el, disclosureRoot);
+      const excluded = (el: Element) => visible(el) || !readable(el);
+      const textOf = (el: Element) => clean(walkText(el, true, readable));
+      if (excluded(panel)) return;
       const structured = [
         ...panel.querySelectorAll("tr, li, article, [role='row']"),
-      ].filter((el) => !hidden(el) && textOf(el));
-      if (structured.length) return void rows.push(...innermost(structured));
+      ].filter((el) => !excluded(el) && textOf(el));
+      if (structured.length) {
+        for (const el of innermost(structured)) addRow(el, disclosureRoot);
+        return;
+      }
       let node = panel;
       for (let depth = 0; depth < 3; depth++) {
-        if (node.querySelector(":scope > img, :scope > a > img")) break;
+        if (
+          [...node.querySelectorAll(":scope > img, :scope > a > img")].some(
+            readable,
+          )
+        )
+          break;
         const kids = [...node.children].filter(
-          (el) => !hidden(el) && textOf(el),
+          (el) => !excluded(el) && textOf(el),
         );
         if (
           kids.length >= 2 &&
           kids.every((el) => el.matches("div, section, p, dt, dd"))
-        )
-          return void rows.push(...kids);
+        ) {
+          for (const el of kids) addRow(el, disclosureRoot);
+          return;
+        }
         if (kids.length === 1 && kids[0]!.matches("div, section"))
           node = kids[0]!;
         else break;
       }
-      rows.push(node);
+      addRow(node, disclosureRoot);
     };
     const seen = new Set<Element>();
     for (const details of root.querySelectorAll("details:not([open])")) {
-      if (!visible(details) || blocked(details)) continue;
+      if (
+        !visible(details) ||
+        !rendered(details) ||
+        !collapsedReadable(details, details)
+      )
+        continue;
       seen.add(details);
       const summary = [...details.children].find(
         (c) => c.tagName === "SUMMARY",
       );
       const body = [...details.children].filter((c) => c !== summary);
-      if (body.length) body.forEach(collectRows);
-      else rows.push(details);
+      if (body.length) body.forEach((child) => collectRows(child, details));
+      else addRow(details, details);
     }
     for (const panel of collectControlledDisclosures())
-      if (root.contains(panel) && !seen.has(panel)) collectRows(panel);
-    for (const row of innermost(rows)) {
+      if (root.contains(panel) && !seen.has(panel)) collectRows(panel, panel);
+    for (const row of innermost([...rowRoots.keys()])) {
       if (items.length >= 100 || row.querySelector("select")) continue;
-      const raw = textOf(row);
-      const summary =
-        row.tagName === "DETAILS"
-          ? [...row.children].find((c) => c.tagName === "SUMMARY")
-          : undefined;
-      const head = summary ? clean(walkText(summary, false)) : "";
-      const text = sliceSafe(
-        head && raw.startsWith(head) ? raw.slice(head.length).trim() : raw,
-        600,
-      );
+      const disclosureRoot = rowRoots.get(row)!;
+      const readable = (el: Element) => collapsedReadable(el, disclosureRoot);
+      const text = sliceSafe(clean(walkText(row, true, readable)), 600);
       if (!text) continue;
       items.push(text);
       const imgs = [...row.querySelectorAll("img")].flatMap((img) => {
         const src =
-          readableImage(img, true) &&
+          readable(img) &&
           !img.closest(AD_OR_CHROME_IMAGE) &&
-          !insideRecommendationSection(img, true) &&
           thumbnailSize(img, 32)
             ? thumbnailUrl(img)
             : undefined;

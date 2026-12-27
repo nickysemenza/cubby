@@ -3470,26 +3470,64 @@ test("investigation reads structural disclosures and order-detail proximity on u
           <summary>Packed separately</summary>
           <div class="folded-card">
             <img width="80" height="80" alt="Matcha Bowl" src="https://cdn.shop.example/assets/bowl.png">
-            <div><a href="/catalog/bowl-1">Matcha Bowl</a> · ¥2,400</div>
+            <img style="visibility:hidden" width="80" height="80" alt="Private card photo" src="https://cdn.shop.example/assets/private-card.png">
+            <div><a href="/catalog/bowl-1">Matcha Bowl</a> · ¥2,400<span style="display:none">PRIVATE_DETAILS_INLINE_DISPLAY</span></div>
+            <aside><span>PRIVATE_CARD_CHROME_SECRET</span></aside>
           </div>
           <div class="folded-card">
             <img width="80" height="80" alt="Whisk A" src="https://cdn.shop.example/assets/whisk-a.png">
             <img width="80" height="80" alt="Whisk B" src="https://cdn.shop.example/assets/whisk-b.png">
             <div>Bamboo Whisk · Included</div>
           </div>
+          <div style="display:none">
+            <img width="80" height="80" alt="Private display photo" src="https://cdn.shop.example/assets/private-display.png">
+            <span>PRIVATE_DETAILS_DISPLAY_SECRET</span>
+          </div>
+          <div style="visibility:hidden">
+            <img width="80" height="80" alt="Private visibility photo" src="https://cdn.shop.example/assets/private-visibility.png">
+            <span>PRIVATE_DETAILS_VISIBILITY_SECRET</span>
+          </div>
+          <section inert>
+            <img width="80" height="80" alt="Private inert photo" src="https://cdn.shop.example/assets/private-inert.png">
+            <div>PRIVATE_DETAILS_INERT_SECRET</div>
+          </section>
           <div aria-hidden="true">
             <img width="80" height="80" alt="Private photo" src="https://cdn.shop.example/assets/private.png">
             <span>PRIVATE_ARIA_SECRET</span>
           </div>
           <span hidden>PRIVATE_HIDDEN_SECRET</span>
-          <input value="PRIVATE_INPUT_SECRET">
+          <label for="note-in">PRIVATE_LABEL_SECRET</label>
+          <input id="note-in" value="PRIVATE_INPUT_SECRET">
+          <form><p>PRIVATE_FORM_SECRET</p></form>
+          <aside><span>PRIVATE_CHROME_SECRET</span></aside>
         </details>
         <button aria-expanded="false" aria-controls="more-panel">More details</button>
         <div id="more-panel" style="display:none">
           <ul>
-            <li>Wooden Tray · CHF 9.00</li>
-            <li>Linen Cloth · Free</li>
+            <li>
+              <img width="80" height="80" alt="Wooden Tray" src="https://cdn.shop.example/assets/tray.png">
+              <img style="display:none" width="80" height="80" alt="Panel display photo" src="https://cdn.shop.example/assets/panel-display.png">
+              Wooden Tray · CHF 9.00<span style="display:none">PRIVATE_PANEL_INLINE_DISPLAY</span>
+            </li>
+            <li>
+              <img style="visibility:hidden" width="80" height="80" alt="Panel visibility photo" src="https://cdn.shop.example/assets/panel-visibility.png">
+              Linen Cloth · Free<span style="visibility:hidden">PRIVATE_PANEL_INLINE_VISIBILITY</span>
+            </li>
+            <li style="display:none">
+              <img width="80" height="80" alt="Panel row display photo" src="https://cdn.shop.example/assets/panel-row-display.png">
+              PRIVATE_PANEL_DISPLAY_SECRET
+            </li>
+            <li style="visibility:hidden">
+              <img width="80" height="80" alt="Panel row visibility photo" src="https://cdn.shop.example/assets/panel-row-visibility.png">
+              PRIVATE_PANEL_VISIBILITY_SECRET
+            </li>
           </ul>
+          <section inert>
+            <img width="80" height="80" alt="Panel inert photo" src="https://cdn.shop.example/assets/panel-inert.png">
+            <ul><li>PRIVATE_PANEL_INERT_SECRET</li></ul>
+          </section>
+          <form><label>PRIVATE_PANEL_LABEL_SECRET</label><p>PRIVATE_PANEL_FORM_SECRET</p></form>
+          <footer><span>PRIVATE_PANEL_CHROME_SECRET</span></footer>
         </div>
         <div id="uncontrolled-secret" style="display:none">PRIVATE_UNCONTROLLED_SECRET</div>
         <aside>
@@ -3518,7 +3556,32 @@ test("investigation reads structural disclosures and order-detail proximity on u
       "PRIVATE_HIDDEN_SECRET",
       "PRIVATE_INPUT_SECRET",
       "PRIVATE_UNCONTROLLED_SECRET",
+      "PRIVATE_DETAILS_INLINE_DISPLAY",
+      "PRIVATE_DETAILS_DISPLAY_SECRET",
+      "PRIVATE_DETAILS_VISIBILITY_SECRET",
+      "PRIVATE_DETAILS_INERT_SECRET",
+      "PRIVATE_LABEL_SECRET",
+      "PRIVATE_FORM_SECRET",
+      "PRIVATE_CHROME_SECRET",
+      "PRIVATE_CARD_CHROME_SECRET",
+      "PRIVATE_PANEL_INLINE_DISPLAY",
+      "PRIVATE_PANEL_INLINE_VISIBILITY",
+      "PRIVATE_PANEL_DISPLAY_SECRET",
+      "PRIVATE_PANEL_VISIBILITY_SECRET",
+      "PRIVATE_PANEL_INERT_SECRET",
+      "PRIVATE_PANEL_LABEL_SECRET",
+      "PRIVATE_PANEL_FORM_SECRET",
+      "PRIVATE_PANEL_CHROME_SECRET",
       "private.png",
+      "private-card.png",
+      "private-display.png",
+      "private-visibility.png",
+      "private-inert.png",
+      "panel-display.png",
+      "panel-visibility.png",
+      "panel-row-display.png",
+      "panel-row-visibility.png",
+      "panel-inert.png",
       "hidden.png",
       "badge.png",
       "promo.png",
@@ -3531,7 +3594,7 @@ test("investigation reads structural disclosures and order-detail proximity on u
     expect(obs.links.map((l) => l.href)).toEqual([
       "https://store.example/catalog/tea-42",
     ]);
-    // Visible unlinked/linked compact thumbnails, query variants, and single folded photo are retained.
+    // Visible unlinked/linked compact thumbnails, query variants, and single folded photos are retained.
     expect(obs.images.map(({ src, alt }) => [src, alt])).toEqual([
       ["https://cdn.shop.example/assets/og-banner.png", ""],
       ["https://cdn.shop.example/assets/kettle.png", ""],
@@ -3540,6 +3603,7 @@ test("investigation reads structural disclosures and order-detail proximity on u
       ["https://cdn.shop.example/assets/cup.png", "Red Cup"],
       ["https://cdn.shop.example/assets/cup.png", "Blue Cup"],
       ["https://cdn.shop.example/assets/bowl.png", "Matcha Bowl"],
+      ["https://cdn.shop.example/assets/tray.png", "Wooden Tray"],
     ]);
     expect(obs.images.every((img) => Boolean(img.stagedMediaKey))).toBe(true);
     // Duplicate shared photo is uploaded once, while both query variants stay distinct.
@@ -3571,12 +3635,15 @@ test("investigation reads structural disclosures and order-detail proximity on u
     expect(positions.filter((p) => p.ref === sharedRef)).toHaveLength(2);
     expect(positions.filter((p) => p.ref === redRef)).toHaveLength(1);
     expect(positions.filter((p) => p.ref === blueRef)).toHaveLength(1);
-    // Non-DOM og:image and collapsed photo stay out of visible text positions.
+    // Non-DOM og:image and collapsed photos stay out of visible text positions.
     const ogRef = obs.images[0]!.ref;
     const bowlRef = obs.images.find((i) => i.src.endsWith("/bowl.png"))!.ref;
-    expect(positions.some((p) => p.ref === ogRef || p.ref === bowlRef)).toBe(
-      false,
-    );
+    const trayRef = obs.images.find((i) => i.src.endsWith("/tray.png"))!.ref;
+    expect(
+      positions.some(
+        (p) => p.ref === ogRef || p.ref === bowlRef || p.ref === trayRef,
+      ),
+    ).toBe(false);
   } finally {
     await harness.cleanup();
   }
