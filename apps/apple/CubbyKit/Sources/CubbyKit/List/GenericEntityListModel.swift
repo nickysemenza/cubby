@@ -201,11 +201,9 @@ public final class GenericEntityListModel {
         return meta.hasNextPage
     }
 
-    /// Metadata is only presented as current while its last refresh succeeded.
-    public var summaryMeta: ListPageMeta? {
-        guard activity == .idle, refreshError == nil else { return nil }
-        return meta
-    }
+    /// The last loaded totals, held through a reload of the same query so the summary row never
+    /// drops out and shifts the list. A changed query or a failed refresh clears them.
+    public var summaryMeta: ListPageMeta? { refreshError == nil ? meta : nil }
 
     public var views: [ListView] { descriptor.presentation.listViews }
 
@@ -328,6 +326,7 @@ public final class GenericEntityListModel {
         let leaders = Array(expandedFoldedGroupIDs)
         guard !leaders.isEmpty else { return }
         for leaderID in leaders {
+            if case .loaded = foldedGroupMembers[leaderID] { continue }
             foldedGroupMembers[leaderID] = .loading
         }
         let foldGen = foldedGroupGeneration
@@ -955,35 +954,44 @@ public final class GenericEntityListModel {
         requestGeneration += 1
         let generation = requestGeneration
         let loadPage = source?.loadPage ?? declaredListLoader()
+        // Reloading the same query rereads every page on screen, so a scrolled list keeps its place.
+        // A changed query cleared `meta` and starts again from page 1.
+        let lastPage = requestedActivity == .refreshing && meta != nil ? max(page, 1) : requestedPage
         let task = Task {
             do {
                 try Task.checkCancellation()
-                let result = try await loadPage(requestedPage)
-                guard generation == requestGeneration else { return }
+                let pages = try await ListPage.range(
+                    from: requestedPage, through: lastPage, fetch: loadPage)
+                guard generation == requestGeneration, let first = pages.first, let last = pages.last
+                else { return }
                 let replacing = requestedActivity != .loadingNextPage
                 if replacing {
-                    coreRows = result.items
+                    coreRows = pages.uniqueRows
                     hasLoaded = true
                 } else {
                     var ids = Set(rows.map(\.id))
-                    coreRows.append(contentsOf: result.items.filter { ids.insert($0.id).inserted })
+                    coreRows.append(contentsOf: first.items.filter { ids.insert($0.id).inserted })
                 }
-                page = requestedPage
+                page = requestedPage + pages.count - 1
                 if replacing {
                     memberships = []
-                    rootBatches = result.meta.batches ?? []
+                    rootBatches = first.meta.batches ?? []
                     if foldsProductGroups {
                         foldedGroupGeneration += 1
                         let currentFoldedIDs = Set(coreRows.filter { $0.groupFold != nil }.map(\.id))
                         expandedFoldedGroupIDs.formIntersection(currentFoldedIDs)
-                        foldedGroupMembers = [:]
+                        // Expanded members stay on screen until their own reload answers.
+                        foldedGroupMembers = foldedGroupMembers.filter {
+                            expandedFoldedGroupIDs.contains($0.key)
+                        }
                     } else if !expandedFoldedGroupIDs.isEmpty || !foldedGroupMembers.isEmpty {
                         resetFoldedGroups()
                     }
                 }
                 memberships.append(
-                    contentsOf: (result.meta.memberships ?? []).map { (id: $0.id, path: $0.path) })
-                meta = result.meta
+                    contentsOf: pages.flatMap { $0.meta.memberships ?? [] }
+                        .map { (id: $0.id, path: $0.path) })
+                meta = last.meta
                 phase = .loaded
             } catch is CancellationError {
                 // A refresh or newer request owns the state now.

@@ -73,8 +73,7 @@ struct EntityFilterChipBar: View {
     private func countKey(_ chips: [EntityFilterDraft.Chip]) -> CountKey {
         CountKey(
             filters: filters, query: query, counted: empty && chips.count > 1,
-            revision: appModel.entityMutationKeys.contains(descriptor.key)
-                ? appModel.entityMutationRevision : 0)
+            revision: appModel.entityRevision(of: [descriptor.key]))
     }
 
     @ViewBuilder

@@ -8,6 +8,7 @@ import type {
   StatementKindVotes,
 } from "@cubby/schemas/statement-answers";
 
+import { paymentAppVendorName } from "~/domains/financial-transaction/server/policy/p2p-stored-value";
 import {
   statementEffectiveMovement,
   type StatementEffectiveMovement,
@@ -537,4 +538,45 @@ export function ownAccountNamed(
       account.ledgerPartyId !== null &&
       only!.ledgerPartyId !== account.ledgerPartyId,
   };
+}
+
+/**
+ * Whether a charge books the same under either of two descriptions: one kind
+ * from the same rule. A movement between accounts, or a row a person can be on
+ * the other side of, never qualifies, because its description can name them.
+ */
+export function statementWordingsBookAlike(
+  charge: Omit<
+    Parameters<typeof statementTransactionKind>[0],
+    "rawDescription" | "accountKind"
+  > & { accountKind: FinancialAccountIdentity["kind"] },
+  before: string,
+  after: string,
+): boolean {
+  const read = (rawDescription: string) => {
+    const merchant = charge.merchant ?? null;
+    const { kind, kindSource } = statementTransactionKind({
+      ...charge,
+      rawDescription,
+    });
+    return {
+      kind,
+      kindSource,
+      namesOtherSide:
+        isMoneyMoveKind(kind) ||
+        statementMayNameOwnAccount(`${rawDescription} ${merchant ?? ""}`) ||
+        statementP2PRail(
+          { rawDescription, merchant },
+          { storedValue: charge.accountKind === "stored_value" },
+        ) ||
+        paymentAppVendorName([rawDescription, merchant]) !== null,
+    };
+  };
+  const [was, is] = [read(before), read(after)];
+  return (
+    !was.namesOtherSide &&
+    !is.namesOtherSide &&
+    was.kind === is.kind &&
+    was.kindSource === is.kindSource
+  );
 }

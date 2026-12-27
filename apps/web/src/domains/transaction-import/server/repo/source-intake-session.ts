@@ -15,22 +15,31 @@ import { sql } from "drizzle-orm";
 
 import { verifyMemberSessionRun } from "~/domains/run/server/repo/member-session";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
+import type { PreparedRow } from "~/domains/transaction-import/server/policy/source-intake-plan";
 import type { Database } from "~/server/db";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
-/** A session can refresh an already-owned bank event, without naming a new owner. */
+/**
+ * A session can refresh an already-owned bank event, without naming a new
+ * owner. It proves the facts intake will store; the description a caller
+ * submitted counts only for the collection already retained under it.
+ */
 export async function verifySessionStatement(
   db: Database,
   actor: ActorContext,
   input: RecordSourceTransactionRecordsInput,
+  prepared: readonly PreparedRow[],
 ) {
   if (!input.memberSession) return null;
-  const [row] = input.rows;
+  const [incoming] = prepared;
+  const row = incoming?.row;
   if (
-    input.rows.length !== 1 ||
+    !incoming ||
+    prepared.length !== 1 ||
     !row?.providerTransactionId ||
     !row.providerAccountId ||
     (row.providerStatus !== "posted" && row.providerStatus !== "pending") ||
@@ -71,7 +80,12 @@ export async function verifySessionStatement(
       AND r."providerAmountMinor"=${moneyToMinor(row.providerAmount)} AND r."amountMinor"=f."amountMinor"
       AND r."accountDescriptor"=${row.accountDescriptor}
       AND r.merchant IS NOT DISTINCT FROM ${row.merchant}
-      AND r."rawDescription"=${row.rawDescription}
+      AND (r."rawDescription"=${row.rawDescription} OR (
+        r."factFingerprint"=ANY(${textArrayParam(incoming.submitted.map((facts) => facts.factFingerprint))})
+        AND EXISTS (
+          SELECT 1 FROM "TransactionImportRecord" membership
+          JOIN "TransactionImport" retained ON retained.id=membership."importId" AND ${notDeleted("retained")}
+          WHERE membership."statementRowId"=r.id AND retained.source=${source} AND retained.fingerprint=${input.import.fingerprint})))
       AND r."sourceCategory" IS NOT DISTINCT FROM ${row.sourceCategory}
       AND r."providerNotes" IS NOT DISTINCT FROM ${row.providerNotes}
       AND (o."accountId"=a.id OR (o."accountId" IS NULL AND EXISTS (
@@ -110,7 +124,7 @@ export async function retainSessionStatementReceipt(
   ).rows;
   if (!head)
     throw new Error(
-      "The refresh did not retain the current statement observation.",
+      "The refresh did not retain the current statement observation. A changed row needs an import.observedAt later than the retained one.",
     );
   const fingerprint = await sha256Hex(
     JSON.stringify([session.target, session.occurrenceId, head.id]),
