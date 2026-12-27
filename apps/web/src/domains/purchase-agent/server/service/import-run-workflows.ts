@@ -88,7 +88,10 @@ page. The \`repair_\` reads are actions of \`mcp__cubby__${PURCHASE_REPAIR_READ_
 - Without a known order page, itemize from a receipt in \`emails\` that shows the
   whole order. savedEvidence.receipts are complete. Read others with
   \`${PURCHASE_REPAIR_RECEIPT_ACTION}\`. An unlinked mail must print this purchase's order number or
-  the total that was paid.
+  the total that was paid. When a store splits one order's items across several
+  partial shipment or delivery emails, cite those emails together via
+  \`emailShortcodes\` (deduplicating shipped and delivered notices for the same
+  parcel, and counting repeated order-level tax, shipping or fees once).
 - For a plan, claim an invoice or receipt that prints its amount, with each
   priced line as an item, also at $0.00.
 - ${CUT_NAME_RULE}

@@ -526,7 +526,7 @@ export type PageFacts = {
   lines: string[];
 };
 
-const printedLines = (page: BrowserCommandObservation) =>
+export const printedLines = (page: BrowserCommandObservation) =>
   [
     page.title,
     ...page.headings,
@@ -688,7 +688,7 @@ const mailAmounts = (text: string) =>
   printedAmounts(
     text.replace(/(?<![\d.,])\d[\d,]*\.\d(?![\d%]|[.,]\d)/gu, "$&0"),
   );
-const printsNumber = (text: string, orderId: string) =>
+export const printsNumber = (text: string, orderId: string) =>
   prints(text, words(orderId).replace(/^#\s*/u, ""));
 /** Whether a page's text prints this number whole, whatever it is called. */
 export const textPrintsNumber = (

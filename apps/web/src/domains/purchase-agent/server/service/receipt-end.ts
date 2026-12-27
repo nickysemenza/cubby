@@ -21,7 +21,10 @@ const receiptFill = z.object({
   name: z.literal(CUBBY_MCP_TOOL_PREFIX + PURCHASE_REPAIR_WRITE_TOOL),
   arguments: z.object({
     action: z.literal("itemize_purchase"),
-    input: z.object({ emailShortcode: z.string() }),
+    input: z.union([
+      z.object({ emailShortcode: z.string() }),
+      z.object({ emailShortcodes: z.array(z.string()).min(2) }),
+    ]),
   }),
 });
 

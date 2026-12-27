@@ -39,6 +39,7 @@ import {
 } from "~/domains/needs-you/server/repo/needs-you";
 import { mergeProducts } from "~/domains/product/server/repo/merge";
 import { reconcileSiblingSettlementReviews } from "~/domains/purchase-money/server/repo/duplicate-fold";
+import { recordExplicitLumpReplacement } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import {
   applyGroupedDuplicateSettlementReconcile,
   openGroupedDuplicateSettlementReview,
@@ -640,7 +641,10 @@ async function applyPairAction(
         other: other!,
       });
     }
-    const result = await reconcilePurchaseOrder(tx, order, { actor });
+    const result = await reconcilePurchaseOrder(tx, order, {
+      actor,
+      recordLumpReplacement: recordExplicitLumpReplacement,
+    });
     if (
       result.kind === "ambiguous" ||
       result.kind === "conflict" ||

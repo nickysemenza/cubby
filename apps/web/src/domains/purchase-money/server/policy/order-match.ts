@@ -361,6 +361,12 @@ export type OrderPurchaseMatchCandidate = {
   purchaserId: string | null;
   hasItemizedLines: boolean;
   isReplaceableLump: boolean;
+  /**
+   * Stricter than `isReplaceableLump`: false when the lump has member edits
+   * even on `KEPT_FIELDS` (`beneficiaries`, `outingId`), so folding a bank
+   * duplicate onto an already-itemized order never drops them.
+   */
+  isRetirableBankLump?: boolean;
   lumpCostMinor: bigint | null;
   itemizedTotalMinor: bigint | null;
   settledMinor: bigint;
@@ -770,6 +776,8 @@ export function matchOrderToExistingPurchases(
         anchoredOrder,
       );
       if (
+        (bankDuplicate.isRetirableBankLump ??
+          bankDuplicate.isReplaceableLump) &&
         mergeViolations.length === 0 &&
         hasCompatibleMergeAllocations(
           anchoredOrder,

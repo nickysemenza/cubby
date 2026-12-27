@@ -50,7 +50,10 @@ import {
   spendingCategoryShortcode,
 } from "./identifiers";
 import { ledgerAttributionInput } from "./ledger-party-fields";
-import { expenseLineKindSchema } from "./expense-line-kind";
+import {
+  expenseLineBasisSchema,
+  expenseLineKindSchema,
+} from "./expense-line-kind";
 import {
   createPaginatedResponseSchema,
   oneOrMany,
@@ -539,6 +542,14 @@ export const splitExpenseInput = z.object({
    */
   attributionPolicy: z.enum(["inherit", "clear"]).optional(),
   /**
+   * Itemization basis for every replacement part. Defaults to the original's
+   * `lineBasis`. Pass `"item_line"` when splitting an `"allocation"` lump into
+   * itemized receipt lines so Purchase itemization coverage updates and
+   * `finance.undo_split` stays intact. Downgrading `"item_line"` to
+   * `"allocation"` is refused.
+   */
+  lineBasis: expenseLineBasisSchema.optional(),
+  /**
    * The currency the parts were stated in when the original was a foreign
    * purchase (or is being itemized from a foreign invoice). Each part then
    * carries its `sourceCostMinor`; `cost` stays the pro-rated USD.
@@ -632,6 +643,8 @@ export const splitPartDraft = z.object({
   trade: tradeSchema.nullable(),
   projectId: z.string(),
   keepProduct: z.boolean(),
+  /** Optional explicit product shortcode when splitting into itemized receipt lines. */
+  productId: z.string().optional(),
   productQuantity: z.string(),
 });
 export type SplitPartDraft = z.infer<typeof splitPartDraft>;
@@ -646,6 +659,8 @@ export const purchaseSplitStartOut = z.object({
   /** The sentence an explicit confirmation shows before the write. */
   confirm: z.string(),
   originalCost: z.number().nullable(),
+  /** True when the original is an unitemized lump (`lineBasis: "allocation"`). */
+  unitemized: z.boolean(),
   /** The source currency parts are entered in; null for an ordinary USD split. */
   sourceCurrency: foreignCurrencyCode.nullable().optional(),
   /** The original's cost in source-currency minor units, when it carries one. */
@@ -664,6 +679,8 @@ export const splitAttributionPolicy = z.enum(["inherit", "clear"]);
 export const purchaseSplitCheckInput = z.object({
   expenseId: expenseShortcode,
   attributionPolicy: splitAttributionPolicy.optional(),
+  /** Itemization basis for the replacement parts; defaults to the original's basis. */
+  lineBasis: expenseLineBasisSchema.optional(),
   /**
    * Enter the parts in this currency: each part's `sourceCost` (or `cost`
    * when `sourceCost` is absent) is a source amount, and the original's USD
@@ -675,6 +692,8 @@ export const purchaseSplitCheckInput = z.object({
 export const purchaseSplitCheckOut = z.object({
   /** The exact body to send to `purchase.split`; null while the parts cannot be saved. */
   split: splitExpenseInput.nullable(),
+  /** Resolved itemization basis the replacement parts will carry. */
+  lineBasis: expenseLineBasisSchema,
   /** Dollars the parts add up to, in whole cents. */
   partsTotal: z.number(),
   originalCost: z.number().nullable(),

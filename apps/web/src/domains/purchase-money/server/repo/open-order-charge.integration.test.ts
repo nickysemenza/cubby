@@ -12,6 +12,7 @@ import {
   type PurchaseShortcode,
   type VendorId,
 } from "@cubby/schemas/identifiers";
+import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { statementDecisionInput } from "@cubby/schemas/statement-decision";
 import { feedbackAuthority } from "@cubby/schemas/suggestion";
@@ -32,6 +33,7 @@ import { seedBankTransaction } from "~/domains/financial-transaction/server/repo
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { reconcileBankTransaction } from "~/domains/financial-transaction/server/repo/reconcile-bank-transaction";
 import { answerNeedsYouQuestion } from "~/domains/needs-you/server/repo/answer-needs-you";
+import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
 import {
   bookedChargeFixture,
   liveExpenseCents,
@@ -100,9 +102,14 @@ import { refusedPurchases } from "./open-order-charge";
 import { mailFitsVendorSql, normalizedOrderIdSql } from "./order-identity-sql";
 import { bookUnconfirmedOrder } from "./order-purchase-review";
 import {
+  readItemizations,
+  undoPurchaseItemization,
+} from "./purchase-itemization";
+import {
   openGroupedDuplicateSettlementReview,
   reconcilePurchaseOrder,
 } from "./reconcile-purchase-order";
+import { settleOrderEvidence } from "./settle-order-evidence";
 
 const ORDERED = "2026-10-01";
 
@@ -1264,6 +1271,541 @@ describe("a charge beside an order without a total", () => {
       ).rejects.toThrow(/no longer offered/i);
       expect(await openQuestions()).toHaveLength(1);
       expect(await live()).toEqual([shown.id, blocked.id, order.id].toSorted());
+    });
+
+    it("itemizes a folded empty-order bank lump whose only edit is beneficiaries, copies attribution, suppresses stale fold undo, and records reversible itemization undo", async () => {
+      const w = await world();
+      const donor = await booked(w, "2026-10-03", {}, 42.5);
+      const order = await w.order("SYNTH-FOLD-ATTR-1");
+      await linkOrderKeyMail(w, donor, "SYNTH-FOLD-ATTR-1", "attr-fold");
+
+      // Member set household attribution (`beneficiaries`) on the bank lump.
+      const [donorExpense] = await getDb(ctx.db)
+        .select()
+        .from(expense)
+        .where(and(eq(expense.purchaseId, donor.id), notDeleted(expense)));
+      expect(donorExpense).toBeDefined();
+      await getDb(ctx.db).insert(expenseAttribution).values({
+        expenseId: donorExpense!.id,
+        role: "beneficiary",
+        ledgerPartyId: w.party.id,
+        weight: 1,
+      });
+      await logAuditEntry(ctx.db, ctx.actor, {
+        entityKind: "expense",
+        entityId: donorExpense!.id,
+        action: "update",
+        changes: {
+          beneficiaries: {
+            from: [],
+            to: [{ partyId: w.party.shortcode, weight: 1 }],
+          },
+        },
+      });
+
+      // Fold the attributed bank lump into the empty order via grouped settlement.
+      expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 1 });
+      await press();
+      expect(
+        await readLiveDuplicateFold(ctx.db, order.shortcode),
+      ).not.toBeNull();
+
+      // A balanced receipt for the same order replaces the folded lump, copies
+      // beneficiaries onto every created line, suppresses stale fold undo, and
+      // records a dependency-tested itemization undo receipt.
+      const ingested = await ingestRetailerCapture(
+        ctx.db,
+        ctx.actor,
+        w.party.id,
+        ingestRetailerCaptureInput.parse({
+          orders: [
+            {
+              vendorId: w.vendor.shortcode,
+              targetPurchaseId: order.shortcode,
+              source: { externalKey: "synthetic:fold-attr:1" },
+              orderId: "SYNTH-FOLD-ATTR-1",
+              orderedAt: ORDERED,
+              merchant: w.vendor.name,
+              currency: "USD",
+              printedGrandTotal: 42.5,
+              lines: [
+                {
+                  title: "Synthetic Wrench",
+                  quantity: 1,
+                  costType: "tools",
+                  lineKind: "principal",
+                  amount: 39,
+                },
+                {
+                  title: "Sales tax",
+                  quantity: 1,
+                  costType: "tools",
+                  lineKind: "tax",
+                  amount: 3.5,
+                },
+              ],
+              payments: [],
+            },
+          ],
+        }),
+      );
+      const [ingestedObs] = await getDb(ctx.db)
+        .select()
+        .from(sourceOrderObservation)
+        .where(eq(sourceOrderObservation.id, ingested.items[0]!.observationId));
+      const [settled] = await settleOrderEvidence(ctx.db, [ingestedObs!], {
+        actor: ctx.actor,
+      });
+      expect(settled).toMatchObject({
+        status: "settled",
+        purchaseId: order.id,
+        result: { kind: "enriched_bank_purchase" },
+      });
+      expect(await liveExpenseCents(ctx.db, order.id)).toEqual([350, 3900]);
+
+      const itemizedRows = await getDb(ctx.db)
+        .select()
+        .from(expense)
+        .where(and(eq(expense.purchaseId, order.id), notDeleted(expense)));
+      expect(itemizedRows.every((row) => row.lineBasis === "item_line")).toBe(
+        true,
+      );
+      const copiedShares = await getDb(ctx.db)
+        .select()
+        .from(expenseAttribution)
+        .where(
+          and(
+            inArray(
+              expenseAttribution.expenseId,
+              itemizedRows.map((row) => row.id),
+            ),
+            notDeleted(expenseAttribution),
+          ),
+        );
+      expect(copiedShares).toHaveLength(2);
+      expect(
+        copiedShares.every((share) => share.ledgerPartyId === w.party.id),
+      ).toBe(true);
+
+      // Stale grouped-fold undo must be hidden; itemization undo must exist and work.
+      expect(await readLiveDuplicateFold(ctx.db, order.shortcode)).toBeNull();
+      const itemizations = await readItemizations(ctx.db, order.id);
+      expect(itemizations).toHaveLength(1);
+      await undoPurchaseItemization(ctx.db, ctx.actor, {
+        purchaseId: order.id,
+        receiptRef: itemizations[0]!.receipt.receiptRef,
+      });
+      expect(await liveExpenseCents(ctx.db, order.id)).toEqual([4250]);
+      // Tombstoned itemization children invalidate the earlier grouped fold digest,
+      // so stale grouped-fold undo remains hidden after itemization undo.
+      expect(await readLiveDuplicateFold(ctx.db, order.shortcode)).toBeNull();
+
+      // A real non-KEPT_FIELDS member edit (renaming the lump) still blocks replacement.
+      const order2 = await w.order("SYNTH-FOLD-EDIT-2");
+      const donor2 = await booked(w, "2026-10-04", {}, 29.0);
+      await linkOrderKeyMail(w, donor2, "SYNTH-FOLD-EDIT-2", "edit-fold");
+      const [donor2Expense] = await getDb(ctx.db)
+        .select()
+        .from(expense)
+        .where(and(eq(expense.purchaseId, donor2.id), notDeleted(expense)));
+      await logAuditEntry(ctx.db, ctx.actor, {
+        entityKind: "expense",
+        entityId: donor2Expense!.id,
+        action: "update",
+        changes: { name: { from: "Synthetic", to: "Synthetic present" } },
+      });
+      expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 1 });
+      await press();
+      const blocked = await ingestRetailerCapture(
+        ctx.db,
+        ctx.actor,
+        w.party.id,
+        ingestRetailerCaptureInput.parse({
+          orders: [
+            {
+              vendorId: w.vendor.shortcode,
+              targetPurchaseId: order2.shortcode,
+              source: { externalKey: "synthetic:fold-edit:2" },
+              orderId: "SYNTH-FOLD-EDIT-2",
+              orderedAt: ORDERED,
+              merchant: w.vendor.name,
+              currency: "USD",
+              printedGrandTotal: 29,
+              lines: [
+                {
+                  title: "Synthetic Socket",
+                  quantity: 1,
+                  costType: "tools",
+                  lineKind: "principal",
+                  amount: 29,
+                },
+              ],
+              payments: [],
+            },
+          ],
+        }),
+      );
+      const [blockedObs] = await getDb(ctx.db)
+        .select()
+        .from(sourceOrderObservation)
+        .where(eq(sourceOrderObservation.id, blocked.items[0]!.observationId));
+      const [blockedOutcome] = await settleOrderEvidence(
+        ctx.db,
+        [blockedObs!],
+        { actor: ctx.actor },
+      );
+      expect(blockedOutcome).toMatchObject({
+        status: "conflict",
+        result: { kind: "conflict" },
+      });
+
+      // Direct reconcilePurchaseOrder without a lump-replacement undo recorder
+      // must fail closed on a joined charge instead of replacing without undo.
+      const order3 = await w.order("SYNTH-NO-RECORDER-3");
+      const donor3 = await booked(w, "2026-10-05", {}, 19.0);
+      await linkOrderKeyMail(w, donor3, "SYNTH-NO-RECORDER-3", "no-rec");
+      expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 1 });
+      await press();
+      const noRecIngested = await ingestRetailerCapture(
+        ctx.db,
+        ctx.actor,
+        w.party.id,
+        ingestRetailerCaptureInput.parse({
+          orders: [
+            {
+              vendorId: w.vendor.shortcode,
+              targetPurchaseId: order3.shortcode,
+              source: { externalKey: "synthetic:no-rec:3" },
+              orderId: "SYNTH-NO-RECORDER-3",
+              orderedAt: ORDERED,
+              merchant: w.vendor.name,
+              currency: "USD",
+              printedGrandTotal: 19,
+              lines: [
+                {
+                  title: "Synthetic Bolt",
+                  quantity: 1,
+                  costType: "tools",
+                  lineKind: "principal",
+                  amount: 19,
+                },
+              ],
+              payments: [],
+            },
+          ],
+        }),
+      );
+      const directOutcome = await reconcilePurchaseOrder(
+        ctx.db,
+        { kind: "order", observationId: noRecIngested.items[0]!.observationId },
+        { actor: ctx.actor },
+      );
+      expect(directOutcome).toMatchObject({ kind: "conflict" });
+      expect(await liveExpenseCents(ctx.db, order3.id)).toEqual([1900]);
+
+      // Preexisting tombstones on an empty order before the fold must not hide
+      // a valid grouped fold undo button.
+      const order4 = await w.order("SYNTH-PRE-TOMB-4");
+      const [oldTomb] = await createPurchaseEventRecords(
+        ctx.db,
+        "expense",
+        [
+          {
+            purchaseId: order4.id,
+            name: "Earlier tombstoned line",
+            cost: 1200n,
+            date: ORDERED,
+            lineBasis: "item_line",
+            lineKind: "principal",
+            costType: "materials",
+            economicRole: "vendor",
+          },
+        ],
+        ctx.actor,
+      );
+      await getDb(ctx.db)
+        .update(expense)
+        .set({ deletedAt: new Date(Date.now() - 60_000) })
+        .where(eq(expense.id, oldTomb!.id));
+      const donor4 = await booked(w, "2026-10-06", {}, 15.0);
+      await linkOrderKeyMail(w, donor4, "SYNTH-PRE-TOMB-4", "pre-tomb");
+      expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 1 });
+      await press();
+      expect(
+        await readLiveDuplicateFold(ctx.db, order4.shortcode),
+      ).not.toBeNull();
+
+      // Bank-first purchase without an order number whose only member edit is
+      // beneficiaries: direct reconcilePurchaseOrder without a recorder must
+      // fail closed, while settleOrderEvidence replaces it with a recorded
+      // itemization undo receipt.
+      const bankFirst = await booked(w, "2026-10-07", {}, 24.0);
+      const [bankFirstExpense] = await getDb(ctx.db)
+        .select()
+        .from(expense)
+        .where(and(eq(expense.purchaseId, bankFirst.id), notDeleted(expense)));
+      await getDb(ctx.db).insert(expenseAttribution).values({
+        expenseId: bankFirstExpense!.id,
+        role: "beneficiary",
+        ledgerPartyId: w.party.id,
+        weight: 1,
+      });
+      await logAuditEntry(ctx.db, ctx.actor, {
+        entityKind: "expense",
+        entityId: bankFirstExpense!.id,
+        action: "update",
+        changes: {
+          beneficiaries: {
+            from: [],
+            to: [{ partyId: w.party.shortcode, weight: 1 }],
+          },
+        },
+      });
+      const bankFirstIngested = await ingestRetailerCapture(
+        ctx.db,
+        ctx.actor,
+        w.party.id,
+        ingestRetailerCaptureInput.parse({
+          orders: [
+            {
+              vendorId: w.vendor.shortcode,
+              source: { externalKey: "synthetic:bank-first-attr:1" },
+              orderId: "SYNTH-BANK-FIRST-1",
+              orderedAt: "2026-10-07",
+              merchant: w.vendor.name,
+              currency: "USD",
+              printedGrandTotal: 24,
+              lines: [
+                {
+                  title: "Synthetic Clamp",
+                  quantity: 1,
+                  costType: "tools",
+                  lineKind: "principal",
+                  amount: 24,
+                },
+              ],
+              payments: [],
+            },
+          ],
+        }),
+      );
+      const bankFirstNoRec = await reconcilePurchaseOrder(
+        ctx.db,
+        {
+          kind: "order",
+          observationId: bankFirstIngested.items[0]!.observationId,
+        },
+        { actor: ctx.actor },
+      );
+      expect(bankFirstNoRec).toMatchObject({ kind: "conflict" });
+      expect(await liveExpenseCents(ctx.db, bankFirst.id)).toEqual([2400]);
+
+      // Retrying the exact same linked observation without a recorder routes
+      // through existing_order and must still fail closed.
+      const bankFirstRetryNoRec = await reconcilePurchaseOrder(
+        ctx.db,
+        {
+          kind: "order",
+          observationId: bankFirstIngested.items[0]!.observationId,
+        },
+        { actor: ctx.actor },
+      );
+      expect(bankFirstRetryNoRec).toMatchObject({ kind: "conflict" });
+      expect(await liveExpenseCents(ctx.db, bankFirst.id)).toEqual([2400]);
+
+      // Settling that same linked observation with the undo recorder succeeds
+      // and records a reversible itemization undo receipt.
+      const [bankFirstRetryObs] = await getDb(ctx.db)
+        .select()
+        .from(sourceOrderObservation)
+        .where(
+          eq(
+            sourceOrderObservation.id,
+            bankFirstIngested.items[0]!.observationId,
+          ),
+        );
+      const [bankFirstRetrySettled] = await settleOrderEvidence(
+        ctx.db,
+        [bankFirstRetryObs!],
+        { actor: ctx.actor },
+      );
+      expect(bankFirstRetrySettled).toMatchObject({
+        status: "settled",
+        purchaseId: bankFirst.id,
+        result: { kind: "enriched_bank_purchase" },
+      });
+      expect(await readItemizations(ctx.db, bankFirst.id)).toHaveLength(1);
+
+      const bankFirst2 = await booked(w, "2026-10-12", {}, 26.0);
+      const [bankFirst2Expense] = await getDb(ctx.db)
+        .select()
+        .from(expense)
+        .where(and(eq(expense.purchaseId, bankFirst2.id), notDeleted(expense)));
+      await getDb(ctx.db).insert(expenseAttribution).values({
+        expenseId: bankFirst2Expense!.id,
+        role: "beneficiary",
+        ledgerPartyId: w.party.id,
+        weight: 1,
+      });
+      await logAuditEntry(ctx.db, ctx.actor, {
+        entityKind: "expense",
+        entityId: bankFirst2Expense!.id,
+        action: "update",
+        changes: {
+          beneficiaries: {
+            from: [],
+            to: [{ partyId: w.party.shortcode, weight: 1 }],
+          },
+        },
+      });
+      const bankFirst2Ingested = await ingestRetailerCapture(
+        ctx.db,
+        ctx.actor,
+        w.party.id,
+        ingestRetailerCaptureInput.parse({
+          orders: [
+            {
+              vendorId: w.vendor.shortcode,
+              source: { externalKey: "synthetic:bank-first-attr:2" },
+              orderId: "SYNTH-BANK-FIRST-2",
+              orderedAt: "2026-10-12",
+              merchant: w.vendor.name,
+              currency: "USD",
+              printedGrandTotal: 26,
+              lines: [
+                {
+                  title: "Synthetic Vise",
+                  quantity: 1,
+                  costType: "tools",
+                  lineKind: "principal",
+                  amount: 26,
+                },
+              ],
+              payments: [],
+            },
+          ],
+        }),
+      );
+      const [bankFirst2Obs] = await getDb(ctx.db)
+        .select()
+        .from(sourceOrderObservation)
+        .where(
+          eq(
+            sourceOrderObservation.id,
+            bankFirst2Ingested.items[0]!.observationId,
+          ),
+        );
+      const [bankFirstSettled] = await settleOrderEvidence(
+        ctx.db,
+        [bankFirst2Obs!],
+        { actor: ctx.actor },
+      );
+      expect(bankFirstSettled).toMatchObject({
+        status: "settled",
+        purchaseId: bankFirst2.id,
+        result: { kind: "enriched_bank_purchase" },
+      });
+      expect(await readItemizations(ctx.db, bankFirst2.id)).toHaveLength(1);
+
+      // A bank duplicate with creation-time beneficiaries (no update audit) must
+      // NOT be retired onto an already-itemized order, because merge_bank_into_itemized
+      // would drop its attribution.
+      const dupInitialIngested = await ingestRetailerCapture(
+        ctx.db,
+        ctx.actor,
+        w.party.id,
+        ingestRetailerCaptureInput.parse({
+          orders: [
+            {
+              vendorId: w.vendor.shortcode,
+              source: { externalKey: "synthetic:retire-attr:1" },
+              orderId: "SYNTH-RETIRE-ATTR-1",
+              orderedAt: "2026-10-16",
+              merchant: w.vendor.name,
+              currency: "USD",
+              printedGrandTotal: 33,
+              lines: [
+                {
+                  title: "Synthetic Mallet",
+                  quantity: 1,
+                  costType: "tools",
+                  lineKind: "principal",
+                  amount: 33,
+                },
+              ],
+              payments: [],
+            },
+          ],
+        }),
+      );
+      const [dupInitialObs] = await getDb(ctx.db)
+        .select()
+        .from(sourceOrderObservation)
+        .where(
+          eq(
+            sourceOrderObservation.id,
+            dupInitialIngested.items[0]!.observationId,
+          ),
+        );
+      const [dupInitialSettled] = await settleOrderEvidence(
+        ctx.db,
+        [dupInitialObs!],
+        { actor: ctx.actor },
+      );
+      expect(dupInitialSettled?.status).toBe("settled");
+
+      const dupBank = await booked(w, "2026-10-16", {}, 33.0);
+      const [dupBankExpense] = await getDb(ctx.db)
+        .select()
+        .from(expense)
+        .where(and(eq(expense.purchaseId, dupBank.id), notDeleted(expense)));
+      await getDb(ctx.db).insert(expenseAttribution).values({
+        expenseId: dupBankExpense!.id,
+        role: "beneficiary",
+        ledgerPartyId: w.party.id,
+        weight: 1,
+      });
+      const dupReIngested = await ingestRetailerCapture(
+        ctx.db,
+        ctx.actor,
+        w.party.id,
+        ingestRetailerCaptureInput.parse({
+          orders: [
+            {
+              vendorId: w.vendor.shortcode,
+              source: { externalKey: "synthetic:retire-attr:2" },
+              orderId: "SYNTH-RETIRE-ATTR-1",
+              orderedAt: "2026-10-16",
+              merchant: w.vendor.name,
+              currency: "USD",
+              printedGrandTotal: 33,
+              lines: [
+                {
+                  title: "Synthetic Mallet",
+                  quantity: 1,
+                  costType: "tools",
+                  lineKind: "principal",
+                  amount: 33,
+                },
+              ],
+              payments: [],
+            },
+          ],
+        }),
+      );
+      const [dupReObs] = await getDb(ctx.db)
+        .select()
+        .from(sourceOrderObservation)
+        .where(
+          eq(sourceOrderObservation.id, dupReIngested.items[0]!.observationId),
+        );
+      const [dupReSettled] = await settleOrderEvidence(ctx.db, [dupReObs!], {
+        actor: ctx.actor,
+      });
+      // Because the bank duplicate has live attribution, it must not be retired
+      // into the itemized order; the bank purchase stays live with its expense.
+      expect(dupReSettled?.purchaseId).toBe(dupInitialSettled?.purchaseId);
+      expect(await liveExpenseCents(ctx.db, dupBank.id)).toEqual([3300]);
     });
 
     it.each<

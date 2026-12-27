@@ -2,7 +2,11 @@ import { shortcode } from "@cubby/schemas/identifiers";
 import type { SplitPartDraft } from "@cubby/schemas/purchase";
 import { describe, expect, it } from "vite-plus/test";
 
-import { checkSplitDraft, type SplitOriginal } from "./purchase-split-draft";
+import {
+  checkSplitDraft,
+  startSplitDraft,
+  type SplitOriginal,
+} from "./purchase-split-draft";
 
 const original = (overrides: Partial<SplitOriginal> = {}): SplitOriginal => ({
   name: "Sample combo kit",
@@ -339,5 +343,79 @@ describe("checkSplitDraft in a source currency", () => {
     });
     expect(result.split).toBeNull();
     expect(result.reason).toMatch(/positive/);
+  });
+});
+
+describe("lineBasis promotion and per-part product linking", () => {
+  it("exposes unitemized on startSplitDraft and promotes allocation to item_line", () => {
+    const lump = original({
+      cost: 100,
+      unitemized: true,
+      productId: null,
+      productName: null,
+    });
+    expect(startSplitDraft(lump).unitemized).toBe(true);
+    expect(startSplitDraft(original({ unitemized: false })).unitemized).toBe(
+      false,
+    );
+
+    const stayAllocation = checkSplitDraft(lump, {
+      expenseId: shortcode("EXP-4K7M"),
+      parts: [
+        part({ name: "Share A", cost: "60" }),
+        part({ name: "Share B", cost: "40" }),
+      ],
+    });
+    expect(stayAllocation.lineBasis).toBe("allocation");
+    expect(stayAllocation.split?.lineBasis).toBeUndefined();
+
+    const promoted = checkSplitDraft(lump, {
+      expenseId: shortcode("EXP-4K7M"),
+      lineBasis: "item_line",
+      parts: [
+        part({
+          name: "Bolt pack",
+          cost: "60",
+          productId: "PRD-4K7M",
+          productQuantity: "2",
+        }),
+        part({ name: "Sales tax", cost: "40", lineKind: "tax" }),
+      ],
+    });
+    expect(promoted.reason).toBeNull();
+    expect(promoted.lineBasis).toBe("item_line");
+    expect(promoted.split?.lineBasis).toBe("item_line");
+    expect(promoted.split?.parts[0]?.productId).toBe("PRD-4K7M");
+    expect(promoted.split?.parts[0]?.productQuantity).toBe(2);
+    expect(promoted.split?.parts[1]?.productId).toBeNull();
+  });
+
+  it("refuses per-part products on allocations and downgrading item_line to allocation", () => {
+    const lump = original({
+      unitemized: true,
+      productId: null,
+      productName: null,
+    });
+    const productOnAllocation = checkSplitDraft(lump, {
+      expenseId: shortcode("EXP-4K7M"),
+      parts: [
+        part({ name: "Bolt pack", cost: "60", productId: "PRD-4K7M" }),
+        part({ name: "Sales tax", cost: "40" }),
+      ],
+    });
+    expect(productOnAllocation.split).toBeNull();
+    expect(productOnAllocation.reason).toMatch(/Receipt lines/i);
+
+    const itemized = original({ unitemized: false });
+    const downgraded = checkSplitDraft(itemized, {
+      expenseId: shortcode("EXP-4K7M"),
+      lineBasis: "allocation",
+      parts: [
+        part({ name: "Part A", cost: "60" }),
+        part({ name: "Part B", cost: "40" }),
+      ],
+    });
+    expect(downgraded.split).toBeNull();
+    expect(downgraded.reason).toMatch(/cannot be downgraded/i);
   });
 });

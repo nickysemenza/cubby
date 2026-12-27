@@ -149,6 +149,8 @@ export type BrowserClipBundle = {
   readOn?: string;
   /** The text is a receipt mail, which need not print the order's day. */
   mail?: true;
+  /** The text combines several receipt or partial-fulfillment emails of one order. */
+  multiMail?: true;
   /** Also ask `receiptAnswers`, as of every receipt mail. */
   questions?: true;
   /** What other pages say of this same order, such as that it was refunded. */
@@ -178,6 +180,7 @@ const bundleMessage = (bundle: BrowserClipBundle) =>
 
 const orderExtractionRules = ({
   mail,
+  multiMail,
   questions = mail,
   otherPages = [],
 }: Partial<BrowserClipBundle>) =>
@@ -206,6 +209,14 @@ const orderExtractionRules = ({
           `This page is a receipt mail. ${MAIL_DATE_RULE} Nor is its greeting, such as "We're getting your order ready to be shipped", which is neither an item nor a payment.`,
           CUT_NAME_RULE,
           "cardLastFour is the payment's own number, never a masked item, member or account number.",
+        ]
+      : []),
+    ...(multiMail
+      ? [
+          "This bundle combines multiple emails from the SAME order (such as an order confirmation and partial shipment or delivery notices), sorted chronologically and separated by `--- Email i of N (...) ---` headers.",
+          "Deduplicate identical parcels or items repeated across both a shipped email and a delivered email (same item/price for the same shipment) while keeping genuine distinct items or repeated purchases across separate shipments.",
+          "Partial shipment and delivery emails often repeat the full order subtotal, tax, shipping, fees, or grand total on every message. Count order-level charges (tax, shipping, fees, discounts) and the order grand total ONCE for the whole order, never multiplied by the number of emails.",
+          "Extract ONLY items actually printed in these emails. Never invent missing items or adjust prices to make the sum match the grand total.",
         ]
       : []),
     ...(questions

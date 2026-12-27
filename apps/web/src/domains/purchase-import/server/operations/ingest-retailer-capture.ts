@@ -242,8 +242,9 @@ export async function ingestRetailerCapture(
     requestLineEnrichment?: typeof requestOrderLineEnrichment;
     /** Park nothing on a held observation: the caller answers for its hold. */
     parkNothing?: boolean;
-    /** The retained Email the orders were read from, instead of a capture. */
-    mail?: { emailId: string; checksum: string };
+    /** The retained Email the orders were read from, instead of a capture.
+     * `emailId` is null when the observation aggregates several emails. */
+    mail?: { emailId: string | null; checksum: string };
     /**
      * Hold every order for review with this detail instead of letting it
      * settle (Browser Companion clips that failed a gate). The hold is
@@ -506,7 +507,7 @@ export async function ingestRetailerCapture(
       tx,
       prepared.map((item) => ({
         orderKey: item.orderKey,
-        emailId: deps?.mail?.emailId,
+        emailId: deps?.mail?.emailId ?? undefined,
         route: deps?.route,
         heldExtraction: waiting.get(item),
         input: {
