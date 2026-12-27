@@ -48,6 +48,7 @@ import {
 import { captureWasm, type CaptureWasm } from "./wasm.ts";
 import {
   going,
+  MAX_FILES,
   stageEachImage,
   stageImages,
   stagePdf,
@@ -63,8 +64,8 @@ import {
   type Connection,
 } from "./state.ts";
 
-/** Distinct order-line thumbnails staged per clip (one media-upload call). */
-const MAX_LINE_IMAGES = 10;
+/** Order images tried per clip: two media-upload calls. */
+const MAX_ORDER_IMAGES = MAX_FILES * 2;
 
 export type ClipTargets = {
   targetProductId?: string;
@@ -222,10 +223,12 @@ export function clipRunScope(
   return sha256Hex(JSON.stringify(parts));
 }
 
+type EvidenceImage = NonNullable<ClipPayload["evidenceDoc"]>["images"][number];
+
 /**
  * The order part of a clip: the ranked order number, its opaque locator, the
- * receipt fingerprint and structured `evidenceDoc`, staging priced-group
- * thumbnails first across up to two `MAX_LINE_IMAGES` batches.
+ * receipt fingerprint and structured `evidenceDoc`, staging up to
+ * `MAX_ORDER_IMAGES` of its images.
  */
 async function orderFields(
   connection: Connection,
@@ -233,25 +236,8 @@ async function orderFields(
   inspection: PageInspection,
   { expectedGrantId, read }: Omit<ClipRequest, "tabId">,
 ) {
-  const images = new Set<string>();
-  const stageSources = async (
-    sources: readonly (string | null)[],
-  ): Promise<(string | null)[]> => {
-    for (const src of sources) if (src) images.add(src);
-    return sources.some(Boolean)
-      ? stageEachImage(
-          connection,
-          sources,
-          bundle.pageUrl,
-          MAX_LINE_IMAGES,
-          going(read),
-          expectedGrantId,
-        )
-      : sources.map(() => null);
-  };
-  // Stage structured-evidence images in one pass, prioritizing one image per
-  // priced item group first so store logos or card icons never exhaust the
-  // per-clip budget before real item photos.
+  // Every source tried here, staged or not, so the page never stages it again.
+  const lineImages = new Set<string>();
   let evidenceDoc: ClipPayload["evidenceDoc"] | undefined;
   if (bundle.evidenceDoc?.blocks.length) {
     const rawDoc = bundle.evidenceDoc;
@@ -260,62 +246,51 @@ async function orderFields(
       .filter((link) => isHttpsUrl(link.href))
       .slice(0, 120);
     const validLinkIds = new Set(validLinks.map((link) => link.id));
-    const pricedGroups = new Set(
-      rawDoc.blocks
-        .filter((block) => block.priced && block.groupId)
-        .map((block) => block.groupId!),
-    );
-    const preparedImages = rawDoc.images
-      .map((image) => {
-        const safe = bareUrl(image.url);
-        if (!safe) return null;
-        const fullSrc = rawSources[image.id] ?? safe;
-        return { image, safe, fullSrc };
+    const images = rawDoc.images
+      .flatMap(({ id, url: rawUrl, alt, groupId }) => {
+        const url = bareUrl(rawUrl);
+        if (!url) return [];
+        const image: EvidenceImage = {
+          id,
+          url,
+          ...(alt ? { alt } : {}),
+          ...(groupId ? { groupId } : {}),
+        };
+        // The full source is only fetched; the clip carries the bare URL.
+        return [{ src: rawSources[id] ?? url, image }];
       })
-      .filter((entry) => entry !== null)
       .slice(0, 60);
-    // Order staging slots: first image of each priced item group first, then the rest.
-    const seenPricedGroup = new Set<string>();
-    const priorityIndices: number[] = [];
-    const restIndices: number[] = [];
-    preparedImages.forEach((entry, index) => {
-      const gid = entry.image.groupId;
-      if (gid && pricedGroups.has(gid) && !seenPricedGroup.has(gid)) {
-        seenPricedGroup.add(gid);
-        priorityIndices.push(index);
-      } else {
-        restIndices.push(index);
-      }
-    });
-    const orderedIndices = [...priorityIndices, ...restIndices];
-    const stagedByIndex = new Map<number, string | null>();
-    // Preserve up to 20 staged covers per clip (two batches of MAX_LINE_IMAGES),
-    // prioritizing one image per priced group first so logos never crowd items out.
-    const maxStaged = MAX_LINE_IMAGES * 2;
-    for (
-      let offset = 0;
-      offset < Math.min(orderedIndices.length, maxStaged);
-      offset += MAX_LINE_IMAGES
-    ) {
-      const batch = orderedIndices.slice(offset, offset + MAX_LINE_IMAGES);
-      const stagedBatch = await stageSources(
-        batch.map((index) => preparedImages[index]!.fullSrc),
+    // Try the first image of each priced item group before any other, so store
+    // logos or card icons never use up the budget before real item photos.
+    const pricedGroups = new Set(
+      rawDoc.blocks.flatMap((block) =>
+        block.priced && block.groupId ? [block.groupId] : [],
+      ),
+    );
+    const first: typeof images = [];
+    const rest: typeof images = [];
+    for (const entry of images) {
+      const { groupId } = entry.image;
+      (groupId && pricedGroups.delete(groupId) ? first : rest).push(entry);
+    }
+    const queue = [...first, ...rest].slice(0, MAX_ORDER_IMAGES);
+    for (let offset = 0; offset < queue.length; offset += MAX_FILES) {
+      const batch = queue.slice(offset, offset + MAX_FILES);
+      const keys = await stageEachImage(
+        connection,
+        batch.map(({ src }) => src),
+        bundle.pageUrl,
+        MAX_FILES,
+        going(read),
+        expectedGrantId,
       );
-      batch.forEach((index, slot) => {
-        stagedByIndex.set(index, stagedBatch[slot] ?? null);
+      batch.forEach(({ src, image }, slot) => {
+        lineImages.add(src);
+        const stagedMediaKey = keys[slot];
+        if (stagedMediaKey) image.stagedMediaKey = stagedMediaKey;
       });
     }
-    const validImages = preparedImages.map((entry, index) => {
-      const stagedMediaKey = stagedByIndex.get(index) ?? null;
-      return {
-        id: entry.image.id,
-        url: entry.safe,
-        ...(entry.image.alt ? { alt: entry.image.alt } : {}),
-        ...(entry.image.groupId ? { groupId: entry.image.groupId } : {}),
-        ...(stagedMediaKey ? { stagedMediaKey } : {}),
-      };
-    });
-    const validImageIds = new Set(validImages.map((img) => img.id));
+    const validImageIds = new Set(images.map(({ image }) => image.id));
     evidenceDoc = {
       blocks: rawDoc.blocks.slice(0, 160).map((block) => {
         const linkIds = block.linkIds?.filter((id) => validLinkIds.has(id));
@@ -330,12 +305,12 @@ async function orderFields(
         };
       }),
       links: validLinks,
-      images: validImages,
+      images: images.map(({ image }) => image),
     };
   }
   const fingerprint = await receiptFingerprint(bundle, inspection);
   return {
-    lineImages: images,
+    lineImages,
     fields: {
       ...(inspection.orderId
         ? { orderId: inspection.orderId.slice(0, 64) }

@@ -35,7 +35,7 @@ import {
 const MAX_IMAGE_EDGE = 1600;
 const MAX_RAW_IMAGE_BYTES = 4 * 1024 * 1024;
 /** `browserMediaUploadInput`: at most 10 files of at most 25 MiB each. */
-const MAX_FILES = 10;
+export const MAX_FILES = 10;
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const FETCH_TIMEOUT = 12_000;
 const MAX_HERO_FETCHES_IN_FLIGHT = 3;
