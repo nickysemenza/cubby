@@ -7,9 +7,10 @@ import { z } from "zod";
 import { productRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.product.gen";
 import { productCategoryRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.productCategory.gen";
 import { taskRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.task.gen";
+import { vendorRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.vendor.gen";
 import type { Database } from "~/server/db";
 import { createDatabase } from "~/server/db/database-runtime";
-import { product, productCategory, task } from "~/server/db/schema";
+import { product, productCategory, task, vendor } from "~/server/db/schema";
 import { loadKernelScaffoldLookup } from "~/server/entity-kernel/scaffold-loader";
 import { SEARCH_KEYWORDS } from "~/server/generated/search-keywords.gen";
 import { renderWhereSql } from "~/server/testing/mock-db";
@@ -390,6 +391,67 @@ describe("listScaffold", () => {
       expect(page.data).toEqual([
         { id: "CAT-4K7M", parentName: null, childCount: 4 },
       ]);
+    });
+
+    it("skips totalSummary unless includeTotals is true and uses set-based rollup joins when requested", async () => {
+      const syntheticVendorReadSchema = {
+        ...vendorRepositoryReadSchema,
+        schema: vendorRepositoryReadSchema.schema.pick({
+          id: true,
+          name: true,
+        }),
+        listKeys: new Set(["id", "name"]),
+        listEnvelopeKeys: [],
+        omittable: new Set<string>(),
+      };
+      const vendorReadScaffold = listScaffold("vendor", vendor, {
+        derived: {
+          role: sql`NULL`,
+          brandCategoryCount: sql`0`,
+          purchasedBrandProductCount: sql`0`,
+          brandSpend: sql`0`,
+          documentedPurchaseCount: sql`0`,
+          missingItemizationCount: sql`0`,
+          latestPurchaseDate: sql`NULL`,
+          mailSearch: sql`NULL`,
+          needsClassification: sql`false`,
+          hasLogo: sql`false`,
+        },
+        readSchema: syntheticVendorReadSchema,
+      });
+
+      const defaultRead = createDispatchDb(() => []);
+      const defaultPage = await vendorReadScaffold.read(defaultRead.db, {
+        filters: {},
+        sorts: [],
+        pagination: { pageIndex: 0, pageSize: 10 },
+        includeCount: false,
+      });
+      expect(defaultRead.queries).toHaveLength(1);
+      expect(defaultRead.queries[0]!.text).not.toContain("total_rollup_");
+      expect("sums" in defaultPage).toBe(false);
+
+      const totalsRead = createDispatchDb((sqlText) =>
+        sqlText.includes("total_rollup_") ? [[12.5, 3]] : [],
+      );
+      const totalsPage = await vendorReadScaffold.read(totalsRead.db, {
+        filters: {},
+        sorts: [],
+        pagination: { pageIndex: 0, pageSize: 10 },
+        includeCount: false,
+        includeTotals: true,
+      });
+      expect(totalsRead.queries).toHaveLength(2);
+      const totalsSql = totalsRead.queries[1]!.text;
+      expect(totalsSql).toContain(
+        'left join (SELECT ru1."vendorId" AS "ownerId"',
+      );
+      expect(totalsSql).toContain('GROUP BY ru1."vendorId") "total_rollup_0"');
+      expect(totalsSql).toContain('GROUP BY ru1."vendorId") "total_rollup_1"');
+      expect(totalsSql).not.toContain('ru1."vendorId" = "Vendor"."id"');
+      expect(totalsPage).toMatchObject({
+        sums: { spend: 12.5, purchaseCount: 3 },
+      });
     });
   });
 });

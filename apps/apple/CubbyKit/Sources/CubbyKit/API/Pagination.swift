@@ -51,6 +51,32 @@ public struct ListPage<T: Sendable>: Sendable {
     }
 }
 
+extension ListPageMeta {
+    /// Carries whole-set totals from an earlier page (typically page 1) when a later page was
+    /// fetched with `includeTotals: false`.
+    func preservingTotals(from source: ListPageMeta?) -> ListPageMeta {
+        guard sums == nil, totalLabels == nil, incompleteSums == nil, let source,
+            source.sums != nil || source.totalLabels != nil || source.incompleteSums != nil
+        else { return self }
+        return ListPageMeta(
+            pageIndex: pageIndex,
+            pageSize: pageSize,
+            totalCount: totalCount,
+            hasNextPage: hasNextPage,
+            unresolvedCount: unresolvedCount,
+            incompleteSums: source.incompleteSums,
+            sums: source.sums,
+            totalLabels: source.totalLabels,
+            groups: groups,
+            margins: margins,
+            metrics: metrics,
+            memberships: memberships,
+            membershipCount: membershipCount,
+            batches: batches
+        )
+    }
+}
+
 extension [ListPage<EntityRow>] {
     /// The rows in order. A row that moved between two page reads appears once.
     var uniqueRows: [EntityRow] {

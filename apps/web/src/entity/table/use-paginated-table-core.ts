@@ -59,6 +59,7 @@ export type ListQueryOptionsFn<
   foldGroupLeaderId?: string;
   resultMembership?: ListResultMembership;
   includeCount?: boolean;
+  includeTotals?: boolean;
   fields?: string[];
 }) => ListQueryPlan<TData, TPage>;
 

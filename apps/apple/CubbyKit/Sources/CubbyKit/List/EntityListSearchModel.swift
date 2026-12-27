@@ -205,7 +205,7 @@ public final class EntityListSearchModel {
             try Task.checkCancellation()
             guard generation == requestGeneration else { return }
             coreRows = pages.uniqueRows
-            meta = pages.last?.meta
+            meta = pages.last?.meta.preservingTotals(from: pages.first?.meta)
             page = pages.count
             phase = .loaded
         } catch is CancellationError {
@@ -240,7 +240,7 @@ public final class EntityListSearchModel {
             var ids = Set(rows.map(\.id))
             coreRows.append(contentsOf: result.items.filter { ids.insert($0.id).inserted })
             page = nextPage
-            meta = result.meta
+            meta = result.meta.preservingTotals(from: meta)
             phase = .loaded
         } catch is CancellationError {
             guard generation == requestGeneration else { return }

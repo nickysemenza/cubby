@@ -106,6 +106,7 @@ describe("assignment and stored projection precedence", () => {
       filters: { ids: [first.id, second.id] },
       sort: [{ orderBy: "price", direction: "asc" }],
       pagination: { pageIndex: 0, pageSize: 10 },
+      includeTotals: true,
     });
     expect(sorted.items.map((row) => row.id)).toEqual([first.id, second.id]);
     expect(sorted.meta.sums).toMatchObject({ price: 9 });
@@ -139,6 +140,7 @@ describe("assignment and stored projection precedence", () => {
       entity: "product",
       filters: { ids: [first.id, second.id] },
       pagination: { pageIndex: 0, pageSize: 10 },
+      includeTotals: true,
     });
     expect(resetTotals.meta).toMatchObject({
       incompleteSums: ["price"],

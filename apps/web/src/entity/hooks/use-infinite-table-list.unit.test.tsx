@@ -220,4 +220,93 @@ describe("useInfiniteTableList", () => {
       expect(result.current.data).toEqual([{ id: "wide-0" }]),
     );
   });
+
+  it("requests totals only on page 0, keeps them across later pages, and refreshes them on reload", async () => {
+    let generation = 0;
+    const requests: Array<{
+      pageIndex: number;
+      includeTotals: boolean | undefined;
+    }> = [];
+    const queryOptions = vi.fn(
+      ({
+        pagination,
+        includeTotals,
+      }: {
+        filters: TestFilters;
+        pagination: { pageIndex: number };
+        includeTotals?: boolean;
+      }) => ({
+        queryKey: ["table-totals", pagination.pageIndex, includeTotals],
+        execute: async () => {
+          requests.push({ pageIndex: pagination.pageIndex, includeTotals });
+          if (pagination.pageIndex === 0) {
+            generation += 1;
+            return {
+              ...page(`row-0-v${generation}`, 0, 2),
+              meta: {
+                pageIndex: 0,
+                pageSize: 1,
+                totalCount: 2,
+                hasNextPage: true,
+                sums: { spend: generation * 100 },
+                totalLabels: { spend: `$${generation * 100}` },
+              },
+            };
+          }
+          // Page 1 omits totals because includeTotals is false.
+          return {
+            ...page(`row-1-v${generation}`, 1, 2),
+            meta: {
+              pageIndex: 1,
+              pageSize: 1,
+              totalCount: 2,
+              hasNextPage: false,
+            },
+          };
+        },
+      }),
+    );
+
+    const { result } = renderHook(
+      () =>
+        useInfiniteTableList<TestFilters, TestRow>({
+          queryOptions,
+          buildFilters: () => ({ scope: "same" }),
+          tableState,
+        }),
+      { wrapper: createWrapper() },
+    );
+
+    await waitFor(() =>
+      expect(result.current.data).toEqual([{ id: "row-0-v1" }]),
+    );
+    expect(result.current.sums).toEqual({ spend: 100 });
+    expect(result.current.totalLabels).toEqual({ spend: "$100" });
+    expect(requests).toEqual([{ pageIndex: 0, includeTotals: true }]);
+
+    act(() => result.current.infiniteScroll.fetchNextPage());
+    await waitFor(() =>
+      expect(result.current.data).toEqual([
+        { id: "row-0-v1" },
+        { id: "row-1-v1" },
+      ]),
+    );
+    expect(requests).toEqual([
+      { pageIndex: 0, includeTotals: true },
+      { pageIndex: 1, includeTotals: false },
+    ]);
+    // Scrolling to page 2 preserves page 0 totals instead of blanking the footer.
+    expect(result.current.sums).toEqual({ spend: 100 });
+    expect(result.current.totalLabels).toEqual({ spend: "$100" });
+
+    await act(async () => {
+      await result.current.refreshControls.onRefresh();
+    });
+    await waitFor(() => expect(result.current.sums).toEqual({ spend: 200 }));
+    expect(result.current.totalLabels).toEqual({ spend: "$200" });
+    expect(requests.slice(-2)).toEqual([
+      { pageIndex: 0, includeTotals: true },
+      { pageIndex: 1, includeTotals: false },
+    ]);
+  });
 });

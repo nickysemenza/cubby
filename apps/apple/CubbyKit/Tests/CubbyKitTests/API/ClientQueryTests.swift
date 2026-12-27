@@ -326,6 +326,7 @@ struct ClientQueryTests {
         #expect(body["includeCount"] == false)
         #expect(body["includeActions"] == false)
         #expect(body["includeSummaries"] == false)
+        #expect(body["includeTotals"] == false)
         #expect(
             body["fields"] == [
                 "brandId", "brandName", "category", "categoryId", "displayCover", "id", "name",

@@ -1080,7 +1080,7 @@ public final class GenericEntityListModel {
                 memberships.append(
                     contentsOf: pages.flatMap { $0.meta.memberships ?? [] }
                         .map { (id: $0.id, path: $0.path) })
-                meta = last.meta
+                meta = last.meta.preservingTotals(from: replacing ? first.meta : meta)
                 phase = .loaded
             } catch is CancellationError {
                 // A refresh or newer request owns the state now.
@@ -1134,7 +1134,7 @@ public final class GenericEntityListModel {
             return try await client.list(
                 descriptor, page: page, pageSize: pageSize, sort: sort, filters: filters,
                 groupBy: dimensions, resultMembership: resultMembership, nesting: nesting,
-                foldGroups: foldGroups)
+                foldGroups: foldGroups, includeTotals: page == 1)
         }
     }
 
@@ -1177,7 +1177,7 @@ public final class GenericEntityListModel {
             scopedFilters.set([query], for: primarySearch.key)
             return try await client.list(
                 descriptor, page: page, pageSize: pageSize, sort: sort, filters: scopedFilters,
-                resultMembership: resultMembership)
+                resultMembership: resultMembership, includeTotals: page == 1)
         }
     }
 }

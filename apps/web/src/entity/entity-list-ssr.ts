@@ -187,6 +187,7 @@ export async function ensureEntityListSsr<E extends ListEntity>(options: {
       defaultSort,
       fields,
       includeCount,
+      includeTotals: true,
       nesting:
         options.nested && projection.nesting !== "flat"
           ? listRootsScope(options.queryClient, options.entity, groupBy)

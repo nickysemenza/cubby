@@ -49,7 +49,7 @@ extension Entity {
                 let context = try CLIContext.make(from: global)
                 let result = try await context.client.list(
                     descriptor, page: page, pageSize: pageSize, sort: sort, filters: filterState,
-                    fields: fieldKeys)
+                    fields: fieldKeys, includeTotals: fieldKeys == nil && (!global.json || withMeta))
 
                 if global.json {
                     let items = JSONValue.array(result.items.map(\.raw))

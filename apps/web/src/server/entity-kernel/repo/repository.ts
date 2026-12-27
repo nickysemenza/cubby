@@ -822,26 +822,18 @@ export function defineRepository<
     sorts,
     pagination,
     projection,
-    includeCount = true,
-    includeSummaries = true,
-  ) => {
-    // The page already runs rows and count in parallel. Starting totals
-    // alongside them queues a third checkout on a two-connection Worker pool.
-    const page = await scaffold.read(ctx.db, {
+    options,
+  ) =>
+    scaffold.read(ctx.db, {
       filters,
       sorts,
       pagination,
       projection,
-      includeCount,
-      includeMetrics: includeSummaries,
+      includeCount: options?.includeCount ?? true,
+      includeMetrics: options?.includeMetrics ?? true,
+      includeTotals: options?.includeTotals ?? false,
       reader: readerOf(ctx),
     });
-    const summary =
-      projection !== undefined && includeSummaries
-        ? await scaffold.totalSummary(ctx.db, filters)
-        : undefined;
-    return summary === undefined ? page : { ...page, ...summary };
-  };
   const read: EntityRepository<E, SchemasFor<E>>["read"] = (
     ctx,
     ids,

@@ -86,8 +86,14 @@ function decodeCursor(cursor: string): Position | null {
   }
 }
 
-/** Inputs a cursor does not pin: paging itself and the row selection. */
-const UNPINNED_KEYS = new Set(["cursor", "pageSize", "fields", "resultDetail"]);
+/** Inputs a cursor does not pin: paging itself, row selection, and opt-in totals. */
+const UNPINNED_KEYS = new Set([
+  "cursor",
+  "pageSize",
+  "fields",
+  "resultDetail",
+  "includeTotals",
+]);
 
 /** A short digest of a read's filters, sort and scope, as parsed. */
 function queryOf(input: unknown): string {
@@ -886,7 +892,10 @@ export function pagedRead(
     detailCap: number,
     selection: ReadSelection | null,
     query: string | undefined,
-    callMember: (call: ReturnType<typeof memberRequest>) => Promise<unknown>,
+    callMember: (
+      call: ReturnType<typeof memberRequest>,
+      chunk?: number,
+    ) => Promise<unknown>,
   ) => {
     const chunkCap = Math.min(size.max, detailCap);
     const cursorWidth = (count: number) =>
@@ -910,7 +919,7 @@ export function pagedRead(
         Math.min(remaining, windowSize),
         chunkCap,
       );
-      const result = await callMember(call);
+      const result = await callMember(call, chunk);
       const parsed = outputObject.safeParse(result);
       const all = parsed.data?.[items];
       if (!parsed.data || !Array.isArray(all)) return result;
@@ -1059,12 +1068,17 @@ export function pagedRead(
         (Array.isArray(ids)
           ? Math.min(size.max, Math.max(size.fallback ?? 0, ids.length))
           : size.fallback);
-      const callMember = (call: ReturnType<typeof memberRequest>) =>
+      const callMember = (call: ReturnType<typeof memberRequest>, chunk = 0) =>
         fetch(
           Object.fromEntries(
-            Object.entries({ ...member, ...call.args }).filter(
-              ([, value]) => value !== undefined,
-            ),
+            Object.entries({
+              ...member,
+              ...call.args,
+              // Chunked reads only capture envelope totals from chunk 0; skip on later chunks.
+              ...(chunk > 0 && "includeTotals" in member
+                ? { includeTotals: false }
+                : {}),
+            }).filter(([, value]) => value !== undefined),
           ),
         );
 

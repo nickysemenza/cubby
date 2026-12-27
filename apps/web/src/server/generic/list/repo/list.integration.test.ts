@@ -9,8 +9,10 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { emailScaffold } from "~/domains/email/server/repo/email";
 import { projectScaffold } from "~/domains/project/server/repo/lookup";
+import { purchaseScaffold } from "~/domains/purchase/server/repo/purchase";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { taskScaffold } from "~/domains/task/server/repo/lookup";
+import { vendorScaffold } from "~/domains/vendor/server/repo/vendor";
 import { taskRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.task.gen";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
@@ -35,7 +37,12 @@ import {
 } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
-import { groupSql, ListContext, loadDeclaredRollups } from "./field-compiler";
+import {
+  declaredRollup,
+  groupSql,
+  ListContext,
+  loadDeclaredRollups,
+} from "./field-compiler";
 import { readGroupedQuery } from "./grouped-query";
 import { listScaffold } from "./list";
 
@@ -406,6 +413,224 @@ describe("declared rollups", () => {
         ["spend", 7.3],
       ]),
     );
+  });
+
+  it("matches the previous correlated rollup SQL for set-based whole-set totals across edge cases and filters", async () => {
+    const sellerA = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Rollup Seller A",
+    });
+    const sellerEmpty = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Rollup Seller Empty",
+    });
+    const sellerFutureOnly = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Rollup Seller Future Only",
+    });
+    const sellerDeleted = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Rollup Seller Deleted",
+    });
+    const order = (vendorId: string, orderId: string) =>
+      createRepoEntity(ctx, "purchase", {
+        vendorId,
+        orderId,
+        defaultProjectId: null,
+      });
+    const line = (
+      purchaseId: string,
+      opts: { cost?: number | null; future?: boolean; name: string },
+    ) =>
+      createRepoEntity(ctx, "expense", {
+        name: opts.name,
+        lineKind: "principal",
+        trade: "other",
+        cost: opts.cost,
+        future: opts.future ?? false,
+        purchaseId,
+        projectId: null,
+      });
+
+    const aOrder1 = await order(sellerA.output.id, "SYNTH-TOTAL-A1");
+    const aOrder2 = await order(sellerA.output.id, "SYNTH-TOTAL-A2");
+    const aOrderDeleted = await order(sellerA.output.id, "SYNTH-TOTAL-A-DEL");
+    const cOrderLive = await order(
+      sellerFutureOnly.output.id,
+      "SYNTH-TOTAL-C1",
+    );
+    const cOrderDeleted = await order(
+      sellerFutureOnly.output.id,
+      "SYNTH-TOTAL-C-DEL",
+    );
+    const dOrder = await order(sellerDeleted.output.id, "SYNTH-TOTAL-D1");
+
+    await line(aOrder1.output.id, { cost: 0.1, name: "Synthetic A tenth" });
+    await line(aOrder1.output.id, { cost: 0.2, name: "Synthetic A fifth" });
+    await line(aOrder1.output.id, {
+      cost: null,
+      name: "Synthetic A null cost",
+    });
+    await line(aOrder1.output.id, {
+      cost: 99,
+      future: true,
+      name: "Synthetic A future",
+    });
+    const aRemovedLine = await line(aOrder1.output.id, {
+      cost: 50,
+      name: "Synthetic A removed line",
+    });
+    await line(aOrder2.output.id, {
+      cost: 7,
+      name: "Synthetic A second order",
+    });
+    await line(aOrderDeleted.output.id, {
+      cost: 200,
+      name: "Synthetic A deleted purchase line",
+    });
+    await line(cOrderLive.output.id, {
+      cost: 80,
+      future: true,
+      name: "Synthetic C future only",
+    });
+    await line(cOrderLive.output.id, {
+      cost: null,
+      name: "Synthetic C null cost",
+    });
+    await line(cOrderDeleted.output.id, {
+      cost: 40,
+      name: "Synthetic C deleted purchase line",
+    });
+    await line(dOrder.output.id, {
+      cost: 500,
+      name: "Synthetic D deleted vendor line",
+    });
+
+    await getDb(ctx.db)
+      .update(expense)
+      .set({ deletedAt: new Date() })
+      .where(eq(expense.id, aRemovedLine.entityId));
+    await getDb(ctx.db)
+      .update(purchase)
+      .set({ deletedAt: new Date() })
+      .where(
+        inArray(purchase.id, [aOrderDeleted.entityId, cOrderDeleted.entityId]),
+      );
+    await getDb(ctx.db)
+      .update(vendor)
+      .set({ deletedAt: new Date() })
+      .where(eq(vendor.id, sellerDeleted.entityId));
+
+    // Reference implementation: previous correlated scalar subqueries summed over matching rows.
+    const correlatedVendorTotals = async (filters: Record<string, unknown>) => {
+      const where = vendorScaffold.where(filters);
+      const [row] = await getDb(ctx.db)
+        .select({
+          spend: sql<number>`COALESCE(sum((${declaredRollup("vendor", "spend", vendor)})::numeric), 0)::double precision`,
+          purchaseCount: sql<number>`COALESCE(sum((${declaredRollup("vendor", "purchaseCount", vendor)})::numeric), 0)::double precision`,
+        })
+        .from(vendor)
+        .where(where);
+      return {
+        spend: Number(row?.spend ?? 0),
+        purchaseCount: Number(row?.purchaseCount ?? 0),
+      };
+    };
+
+    const vendorFilterCases = [
+      {},
+      { ids: [sellerA.output.id, sellerEmpty.output.id] },
+      { ids: [sellerEmpty.output.id] },
+      { ids: [sellerFutureOnly.output.id] },
+      {
+        ids: [
+          sellerA.output.id,
+          sellerFutureOnly.output.id,
+          sellerDeleted.output.id,
+        ],
+      },
+    ];
+    for (const filters of vendorFilterCases) {
+      const expected = await correlatedVendorTotals(filters);
+      const actual = await vendorScaffold.totalSummary(ctx.db, filters);
+      expect(actual?.sums).toEqual(expected);
+      expect(actual?.incompleteSums).toEqual([]);
+    }
+
+    // Verify exact expected numbers for the synthetic filtered set.
+    const combined = await vendorScaffold.totalSummary(ctx.db, {
+      ids: [
+        sellerA.output.id,
+        sellerEmpty.output.id,
+        sellerFutureOnly.output.id,
+        sellerDeleted.output.id,
+      ],
+    });
+    expect(combined?.sums).toEqual({ spend: 7.3, purchaseCount: 3 });
+
+    // Row-level rollups stay unchanged on ordinary reads without totals.
+    const page = await vendorScaffold.read(ctx.db, {
+      filters: {
+        ids: [
+          sellerA.output.id,
+          sellerEmpty.output.id,
+          sellerFutureOnly.output.id,
+        ],
+      },
+      sorts: [{ orderBy: "name", direction: "asc" }],
+      pagination: { pageIndex: 0, pageSize: 10 },
+    });
+    expect("sums" in page).toBe(false);
+    const byId = new Map(page.data.map((row) => [row.id, row]));
+    expect(byId.get(sellerA.output.id)).toMatchObject({
+      spend: 7.3,
+      purchaseCount: 2,
+    });
+    expect(byId.get(sellerEmpty.output.id)).toMatchObject({
+      spend: 0,
+      purchaseCount: 0,
+    });
+    expect(byId.get(sellerFutureOnly.output.id)).toMatchObject({
+      spend: 0,
+      purchaseCount: 1,
+    });
+
+    // Purchase expenseCount (another declared rollup in list.totals) also matches correlated SQL.
+    const purchaseFilters = {
+      ids: [
+        aOrder1.output.id,
+        aOrder2.output.id,
+        aOrderDeleted.output.id,
+        cOrderLive.output.id,
+      ],
+    };
+    const [expectedPurchase] = await getDb(ctx.db)
+      .select({
+        expenseCount: sql<number>`COALESCE(sum((${declaredRollup("purchase", "expenseCount", purchase)})::numeric), 0)::double precision`,
+      })
+      .from(purchase)
+      .where(purchaseScaffold.where(purchaseFilters));
+    const actualPurchase = await purchaseScaffold.totalSummary(
+      ctx.db,
+      purchaseFilters,
+    );
+    expect(actualPurchase?.sums.expenseCount).toBe(
+      Number(expectedPurchase?.expenseCount ?? 0),
+    );
+    expect(actualPurchase?.sums.expenseCount).toBe(7);
+
+    // groupBy metrics survive when totals are omitted.
+    const grouped = await executeEntity(
+      entityKernelContextSchema.parse(createTestRequestContext(ctx.db)),
+      {
+        action: "list",
+        entity: "expense",
+        filters: { purchaseId: [aOrder1.output.id, aOrder2.output.id] },
+        groupBy: [{ key: "trade" }],
+        pagination: { pageIndex: 0, pageSize: 10 },
+      },
+    );
+    if (grouped.action !== "list") throw new Error("expected list");
+    expect(grouped.meta.sums).toBeUndefined();
+    expect(grouped.meta.totalLabels).toBeUndefined();
+    expect(grouped.meta.metrics?.cost?.sum).toBeCloseTo(106.3, 5);
+    expect(grouped.meta.groups?.[0]?.metrics?.cost?.sum).toBeCloseTo(106.3, 5);
   });
 
   it("keeps fieldReads opt-in, defaults batch get to stored quality, and chunks large batches", async () => {

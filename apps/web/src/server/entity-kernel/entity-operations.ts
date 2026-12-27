@@ -120,6 +120,8 @@ type EntityListInput<TFilters = unknown> = {
   foldGroupLeaderId?: string;
   resultMembership?: ListResultMembership;
   includeCount?: boolean;
+  includeTotals?: boolean;
+  includeSummaries?: boolean;
 };
 
 const DEFAULT_PAGINATION: PaginationParams = {
@@ -886,7 +888,11 @@ const buildEntityOperations = <
         sorts,
         pagination,
         undefined,
-        input.includeCount,
+        {
+          includeCount: input.includeCount,
+          includeMetrics: input.includeSummaries,
+          includeTotals: input.includeTotals,
+        },
       );
       const page = {
         ...rawPage,
