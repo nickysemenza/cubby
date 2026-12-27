@@ -77,6 +77,13 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     const home = await household();
     const target = await bankPurchase(home);
     const href = `https://${HOST}/products/mug`;
+    const activeCodes = () =>
+      q()
+        .select({ code: entityExternalId.externalId })
+        .from(entityExternalId)
+        .where(notDeleted(entityExternalId))
+        .orderBy(asc(entityExternalId.id));
+    const original = await activeCodes();
     const { itemize, reads } = await repairRun(home, target, {
       page: {
         links: [{ ref: "l1", label: "Pine mug", kind: "product", href }],
@@ -116,7 +123,9 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     expect(stored?.extraction).not.toHaveProperty(
       "candidate.lines.1.productUrl",
     );
+    expect(await activeCodes()).toContainEqual({ code: "PINE-102" });
     await undoWrite(home, target.id, result.receiptRef);
+    expect(await activeCodes()).toEqual(original);
     expect((await stateOf(target.id)).purchases).toMatchObject([
       { orderId: null },
     ]);
