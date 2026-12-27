@@ -2,6 +2,7 @@ import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { homePinnedViews } from "@cubby/schemas/entity-roster";
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { Suspense } from "react";
 
 import { EntityIcon, isBrowserRoutedEntity } from "~/entity/entities";
 import { compileEntityListInput, entityListFor } from "~/entity/entity-list";
@@ -77,6 +78,12 @@ function PinnedViewRow({ entity, view }: PinnedView) {
     ),
   );
   const total = data.meta.totalCount;
+  const pinLinks = view.pin && "links" in view.pin ? view.pin.links : undefined;
+  const links = pinLinks?.flatMap((link) =>
+    isListEntity(link.entity) && isBrowserRoutedEntity(link.entity)
+      ? [{ ...link, entity: link.entity }]
+      : [],
+  );
   return (
     <HomeLedgerLine
       name={
@@ -95,7 +102,45 @@ function PinnedViewRow({ entity, view }: PinnedView) {
           </Link>
         </>
       }
+      digest={
+        links?.length ? (
+          <span className="flex flex-wrap gap-x-2">
+            {links.map((link) => (
+              <Suspense
+                key={`${link.entity}:${link.view}`}
+                fallback={<Skeleton className="h-4 w-24" />}
+              >
+                <PinnedViewLink {...link} />
+              </Suspense>
+            ))}
+          </span>
+        ) : undefined
+      }
       figure={total === undefined ? "—" : formatCount(total)}
     />
+  );
+}
+
+function PinnedViewLink({
+  entity,
+  view,
+  label,
+}: {
+  entity: PinnedView["entity"];
+  view: string;
+  label: string;
+}) {
+  const queryClient = useQueryClient();
+  const { summary } = useEntityMetadata(entity);
+  const target = summary.list.savedViews.find(({ id }) => id === view);
+  if (!target) return null;
+  return (
+    <Link
+      to={entityListHref(queryClient, entity, toViewDefinition(target))}
+      aria-label={target.label}
+      className="inline-flex items-center rounded-sm whitespace-normal outline-none hover:text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset max-md:min-h-11"
+    >
+      {label}
+    </Link>
   );
 }

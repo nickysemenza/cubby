@@ -275,6 +275,7 @@ export const productPresentation = defineEntityPresentation({
           { id: "ownerLedgerPartyId", value: [CURRENT_MEMBER_FILTER] },
           { id: "categoryFeature", value: ["apparel"] },
           { id: "image", value: "none" },
+          { id: "excludeFullyExited", value: "true" },
         ],
         layout: {
           columnVisibility: { categoryFeature: true, image: true },

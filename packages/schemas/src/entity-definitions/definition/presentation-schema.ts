@@ -590,6 +590,15 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
                 z.strictObject({
                   surface: z.literal("home"),
                   order: z.number().int().nonnegative(),
+                  links: z
+                    .array(
+                      z.strictObject({
+                        entity: nonEmptyString(),
+                        view: nonEmptyString(),
+                        label: nonEmptyString(),
+                      }),
+                    )
+                    .optional(),
                 }),
               ),
               /** Columns the view reveals (or hides) when applied. */
