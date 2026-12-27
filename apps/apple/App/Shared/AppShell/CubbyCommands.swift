@@ -13,8 +13,8 @@ import SwiftUI
 /// View › Refresh ⌘R; Edit › Find ⌘F (the visible list's filter, else global Search) and Search
 /// Everything ⌥⌘F; Edit › Edit Record ⌘E and Delete Record… ⌘⌫ (confirmed) for the open record;
 /// an Actions menu of that record's placed verbs, unavailable ones dimmed with the server's
-/// reason; and a Go menu numbering the sidebar's sections under the sidebar's names. Settings…
-/// (⌘,) is the `Settings` scene's own app-menu item, not a command here. On iOS: ⌘1…⌘N select the
+/// reason; and a Go menu numbering the sidebar's roots, with a submenu of each root's links.
+/// Settings… (⌘,) is the `Settings` scene's own app-menu item, not a command here. On iOS: ⌘1…⌘N select the
 /// tabs, ⌘F jumps to Search, and ⌘0 opens Dev, which is off the tab bar there.
 ///
 /// `Commands` runs outside any window's view hierarchy, so it cannot read `@Environment(AppModel
@@ -76,16 +76,12 @@ struct CubbyCommands: Commands {
                     .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
                 }
                 Divider()
-                ForEach(SidebarManifest.shortcuts) { shortcut in
-                    if let native = shortcut.nativeDestination {
-                        Button(shortcut.label) {
-                            AppModel.active?.navigator.macDestination = native
-                        }
-                    } else {
-                        Button(shortcut.label) {
-                            if let model = AppModel.active {
-                                NSWorkspace.shared.open(model.webHandoff.url(shortcut.webTarget))
-                            }
+                // Every root's links, whichever is open, so menu positions never move. The
+                // sidebar's arrow keys skip web links; this is their keyboard path.
+                ForEach(SidebarManifest.Root.allCases) { root in
+                    if !root.links.isEmpty {
+                        Menu("More in \(root.label)") {
+                            ForEach(root.links) { goButton($0) }
                         }
                     }
                 }
@@ -151,6 +147,20 @@ struct CubbyCommands: Commands {
     }
 
     #if os(macOS)
+        private func goButton(_ destination: SidebarManifest.Destination) -> some View {
+            Button(
+                destination.nativeDestination == nil
+                    ? "Open \(destination.label) on Web" : destination.label
+            ) {
+                guard let model = AppModel.active else { return }
+                if let native = destination.nativeDestination {
+                    model.navigator.macDestination = native
+                } else {
+                    NSWorkspace.shared.open(model.webHandoff.url(destination.webTarget))
+                }
+            }
+        }
+
         private var focusedURL: URL? {
             guard let target = scene?.target, let model = AppModel.active else { return nil }
             return model.webHandoff.url(target.webTarget)

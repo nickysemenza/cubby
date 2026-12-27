@@ -38,7 +38,7 @@ struct NavigationTests {
             if let entity = destination.entity {
                 #expect(EntityCatalog.all.contains { $0.key == entity })
                 if EntityCatalog.browsable.contains(where: { $0.key == entity }),
-                    entity.nativeActions.contains(.list)
+                    entity.nativeActions.contains(.list), destination.query.isEmpty
                 {
                     #expect(destination.nativeDestination == .entity(entity))
                     continue
@@ -69,14 +69,75 @@ struct NavigationTests {
         #expect(
             WebHandoff(baseURL: server).url(SidebarManifest.destination(.garden).webTarget).absoluteString
                 == "https://cubby.example.com:8443/garden?mode=plan")
+        // Maintenance is one view of Tasks, so it must not open the plain native Task list.
+        let maintenance = SidebarManifest.destination(.maintenance)
+        #expect(maintenance.route == SidebarManifest.destination(.tasks).route)
+        #expect(maintenance.nativeDestination == nil)
     }
 
-    @Test func sharedRootsAndSevenDesktopShortcutsMatchManifestOrder() {
+    /// Mac screens drop their own copies of these links, so the sidebar has to carry all of them.
+    @Test func sidebarLinksCoverEveryRootDestinationTheMacScreensDrop() {
+        for root in [SidebarManifest.Root.work, .plan, .explore] {
+            let owned = SidebarManifest.destinations(in: root).filter {
+                $0.nativeDestination != .section(root.section)
+            }
+            #expect(Set(root.links.map(\.id)) == Set(owned.map(\.id)))
+        }
+        #expect(SidebarManifest.Root.today.links.isEmpty)
+    }
+
+    /// Two rows with one selection value would both highlight, and a list can select only one.
+    @Test func sidebarRowsNeverShareASelection() {
+        let navigator = Navigator()
+        for root in SidebarManifest.Root.allCases {
+            navigator.macDestination = .section(root.section)
+            var rows: [SidebarDestination] = [
+                .section(.capture), .section(.photos), .section(.search),
+            ]
+            for listed in SidebarManifest.Root.allCases {
+                rows.append(.section(listed.section))
+                rows += navigator.sidebarLinks(in: listed).compactMap(\.nativeDestination)
+            }
+            #expect(Set(rows).count == rows.count)
+        }
+    }
+
+    @Test func sidebarShowsEveryRootsVisibleLinksAndTheOpenRootsRest() {
+        let navigator = Navigator()
+        for root in SidebarManifest.Root.allCases {
+            navigator.macDestination = .section(root.section)
+            #expect(navigator.sidebarRoot == root)
+            for other in SidebarManifest.Root.allCases {
+                #expect(
+                    navigator.sidebarLinks(in: other) == (other == root ? other.links : other.visibleLinks))
+            }
+            #expect(Array(root.links.prefix(root.visibleLinks.count)) == root.visibleLinks)
+        }
+    }
+
+    @Test func sidebarRootFollowsTheOpenListAndStaysForDeviceTools() {
+        let navigator = Navigator()
+        navigator.macDestination = .entity(.task)
+        #expect(navigator.section == .browse)
+        #expect(navigator.sidebarRoot == .plan)
+
+        for section in [AppSection.search, .photos, .capture] {
+            navigator.section = section
+            #expect(navigator.sidebarRoot == .plan)
+        }
+
+        // A list with no link of its own is added under its root while it is open.
+        #expect(!SidebarManifest.Root.records.links.contains { $0.id == .locations })
+        navigator.macDestination = .entity(.location)
+        #expect(navigator.sidebarRoot == .records)
+        #expect(navigator.sidebarLinks(in: .records).last?.id == .locations)
+        navigator.macDestination = .section(.browse)
+        #expect(navigator.sidebarLinks(in: .records) == SidebarManifest.Root.records.links)
+    }
+
+    @Test func sharedRootsMatchManifestOrder() {
         #expect(SidebarManifest.Root.allCases == [.today, .work, .plan, .records, .explore])
         #expect(AppSection.tabs == [.today, .activity, .calendar, .browse, .explore])
-        #expect(
-            SidebarManifest.shortcuts.map(\.id)
-                == [.inventory, .transactions, .sources, .cookbooks, .tasks, .accounts, .recipes])
         #expect(SidebarManifest.destination(.inventory).nativeDestination == .entity(.inventory))
         #expect(SidebarManifest.destination(.sources).nativeDestination == nil)
         #expect(SidebarManifest.destination(.sources).webTarget == .route(path: "/system/sources"))
@@ -91,12 +152,13 @@ struct NavigationTests {
         for destination in SidebarManifest.sections.flatMap(\.destinations) {
             guard let entity = destination.entity else { continue }
             let native =
-                EntityCatalog.browsable.contains { $0.key == entity } && entity.nativeActions.contains(.list)
+                EntityCatalog.browsable.contains { $0.key == entity }
+                && entity.nativeActions.contains(.list) && destination.query.isEmpty
             if native {
                 #expect(destination.nativeDestination == .entity(entity))
             } else {
                 #expect(destination.nativeDestination == nil)
-                #expect(destination.webTarget == .route(path: destination.route))
+                #expect(destination.webTarget == .route(path: destination.route, query: destination.query))
             }
         }
     }

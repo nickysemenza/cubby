@@ -3,15 +3,16 @@ import { describe, expect, it } from "vite-plus/test";
 import { resolveMobileRoute } from "./mobile-route-descriptor";
 import {
   completeNavLeaves,
-  currentRailItem,
+  currentSidebarItem,
+  hubRowVisibility,
   navRootForPath,
   navRoots,
-  navShortcuts,
+  navSections,
   recordTopics,
 } from "./nav-items";
 
-describe("roots and shortcuts", () => {
-  it("offers five roots and seven shortcuts", () => {
+describe("roots and their sections", () => {
+  it("offers five roots", () => {
     expect(navRoots.map(({ label, to }) => [label, to])).toEqual([
       ["Today", "/"],
       ["Work", "/work"],
@@ -19,15 +20,35 @@ describe("roots and shortcuts", () => {
       ["Records", "/records"],
       ["Explore", "/explore"],
     ]);
-    expect(navShortcuts.map((item) => item.label)).toEqual([
-      "Inventory",
-      "Transactions",
-      "Sources",
-      "Cookbooks",
-      "Tasks",
-      "Accounts",
-      "Recipes",
-    ]);
+  });
+
+  it("lists every page of Work, Plan and Explore in an open section", () => {
+    for (const { root, visible, more } of navSections) {
+      if (root.root === "records") continue;
+      const listed = [root, ...visible, ...more].map((item) => item.to);
+      const owned = completeNavLeaves
+        .filter((item) => item.root === root.root)
+        // A list's views stay in that list's own tab row.
+        .filter((item) => hubRowVisibility(String(item.to)) !== "always")
+        .map((item) => item.to);
+      expect(listed).toEqual(expect.arrayContaining(owned));
+    }
+  });
+
+  it("drops the tab row only where the open section lists every tab", () => {
+    for (const path of ["/tasks", "/work/handled", "/finance/points", "/meals"])
+      expect(hubRowVisibility(path)).toBe("unlabelled");
+    for (const path of [
+      "/inventory",
+      "/projects",
+      "/garden",
+      "/shipments/insights",
+      "/settings/access",
+      "/system/runs",
+    ])
+      expect(hubRowVisibility(path)).toBe("always");
+    for (const path of ["/", "/products", "/tasks/TSK-1234"])
+      expect(hubRowVisibility(path)).toBe("never");
   });
 
   it.each([
@@ -48,13 +69,33 @@ describe("roots and shortcuts", () => {
     expect(navRootForPath(path)).toBe(root);
   });
 
-  it("marks one current row: the shortcut, else the root", () => {
-    expect(currentRailItem("/inventory/insights")?.label).toBe("Inventory");
-    expect(currentRailItem("/system/sources")?.label).toBe("Sources");
-    expect(currentRailItem("/products/PRD-1234")?.label).toBe("Records");
-    expect(currentRailItem("/projects")?.label).toBe("Plan");
-    expect(currentRailItem("/settings/access")?.label).toBe("Settings");
-    expect(currentRailItem("/system/runs")).toBeUndefined();
+  it.each([
+    ["/inventory/insights", "Inventory"],
+    ["/system/sources", "Sources"],
+    ["/work", "Work"],
+    ["/work/handled", "Changes"],
+    ["/calendar", "Calendar"],
+    ["/tasks/TSK-1234", "Tasks"],
+    ["/vendors/VND-1234", "Records"],
+    // Garden sits in Plan, but Plantings belongs to Records.
+    ["/garden/plantings", "Records"],
+    ["/settings/access", "Settings"],
+    ["/system/runs", undefined],
+  ])("%s marks %s", (path, label) => {
+    expect(currentSidebarItem(path)?.label).toBe(label);
+  });
+
+  it("tells Maintenance from Tasks by search", () => {
+    const maintenance = {
+      maintenanceProjectSearch: "maintenance",
+      view: "maintenance",
+    };
+    expect(currentSidebarItem("/tasks", maintenance)?.label).toBe(
+      "Maintenance",
+    );
+    expect(currentSidebarItem("/tasks", { status: "todo" })?.label).toBe(
+      "Tasks",
+    );
   });
 });
 

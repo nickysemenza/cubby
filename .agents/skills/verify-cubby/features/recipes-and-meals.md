@@ -10,7 +10,7 @@ Recipes link structured ingredients to stocked products for live cost and weight
 
 ## How to get to it (user POV)
 
-- Choose `Recipes` in the sidebar shortcuts (`/recipes`), or open `/recipes/new` to create one.
+- Choose `Recipes` under `Records` in the desktop sidebar (`/recipes`), or open `/recipes/new` to create one.
 - Choose `Plan`, then the `Meals` tab (`/meals`), or click `Log meal` from the Today header (`/`).
 - Open any seeded recipe such as `Oatmeal for two mornings` or seeded meal (`Lunch on the patio`) from `/recipes`, `/meals`, or `/search`.
 

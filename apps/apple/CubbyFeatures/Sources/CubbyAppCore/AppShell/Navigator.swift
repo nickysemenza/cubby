@@ -10,10 +10,14 @@ import SwiftUI
 /// relaunch does not re-navigate.
 @Observable
 package final class Navigator {
-    package var section: AppSection = .today
+    package var section: AppSection = .today { didSet { followSidebarRoot() } }
+    /// The root whose links the Mac sidebar shows in full. It follows the open destination; a
+    /// device tool (Photos, Search) belongs to no root and leaves the last one open, so rows do
+    /// not move.
+    package private(set) var sidebarRoot: SidebarManifest.Root = .today
     package var paths: [AppSection: [Route]] = [:]
     package var selectedActivity: ActivitySelection?
-    package var browseKey: EntityKey?
+    package var browseKey: EntityKey? { didSet { followSidebarRoot() } }
     package var selectedRecords: [AppSection: RecordSelection] = [:]
     /// Global Search sheet presentation on iOS (on Mac, `.search` is its own split-view section).
     package var showsSearch = false
@@ -168,6 +172,25 @@ package final class Navigator {
                 browseKey = key
             }
         }
+    }
+
+    private func followSidebarRoot() {
+        guard let root = macDestination.manifestRoot, root != sidebarRoot else { return }
+        sidebarRoot = root
+    }
+
+    /// The links the Mac sidebar nests under `root`: its always-visible ones, plus the rest while
+    /// it is the open root. An open list without a link of its own (Locations) joins them last, so
+    /// the sidebar always marks the list on screen.
+    package func sidebarLinks(in root: SidebarManifest.Root) -> [SidebarManifest.Destination] {
+        guard root == sidebarRoot else { return root.visibleLinks }
+        let links = root.links
+        let open = macDestination
+        guard case .entity = open, !links.contains(where: { $0.nativeDestination == open }),
+            let current = SidebarManifest.sections.lazy.flatMap(\.destinations)
+                .first(where: { $0.nativeDestination == open })
+        else { return links }
+        return links + [current]
     }
 
     package func selectRecord(_ record: RecordSelection?, in section: AppSection) {
@@ -619,11 +642,41 @@ package struct RecordSelection: Hashable, Codable {
 package enum SidebarDestination: Hashable {
     case section(AppSection)
     case entity(EntityKey)
+
+    /// The root that owns this destination, or nil for a device tool. A list no root claims (Runs)
+    /// belongs to Records, whose chooser names every list.
+    package var manifestRoot: SidebarManifest.Root? {
+        switch self {
+        case .section(let section): section.manifestRoot
+        case .entity(let key):
+            SidebarManifest.sections.lazy.flatMap(\.destinations).first { $0.entity == key }?.root
+                ?? .records
+        }
+    }
+}
+
+package extension SidebarManifest.Root {
+    /// Every link this root nests on desktop, its always-visible ones first. The link that opens
+    /// the root itself (Plan's Calendar) is left out: two rows would share one selection.
+    var links: [SidebarManifest.Destination] {
+        SidebarManifest.context(in: self).filter { !opensWith($0) }
+    }
+
+    /// The links the sidebar shows whichever root is open.
+    var visibleLinks: [SidebarManifest.Destination] {
+        SidebarManifest.visible(in: self).filter { !opensWith($0) }
+    }
+
+    private func opensWith(_ destination: SidebarManifest.Destination) -> Bool {
+        destination.nativeDestination == .section(section)
+    }
 }
 
 // Shared rows without a native screen remain browser actions, outside List selection.
 package extension SidebarManifest.Destination {
     var nativeDestination: SidebarDestination? {
+        // A route with a query opens one view of its page, which the plain native screen is not.
+        guard query.isEmpty else { return nil }
         if let entity, EntityCatalog.browsable.contains(where: { $0.key == entity }),
             entity.nativeActions.contains(.list)
         {
