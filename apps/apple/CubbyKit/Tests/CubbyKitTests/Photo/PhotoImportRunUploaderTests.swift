@@ -353,7 +353,8 @@ struct PhotoImportRunUploaderTests {
         script.failNextSealCall()
         await #expect(throws: CubbyAPIError.self) { try await uploader.continueWithoutFailedUploads() }
         let pending = try PhotoImportRunCheckpoint.pending(in: directory)
-        #expect(pending.map { $0.resolvingSymlinksInPath().path } == [checkpoint.resolvingSymlinksInPath().path])
+        let paths = pending.map { $0.resolvingSymlinksInPath().path }
+        #expect(paths == [checkpoint.resolvingSymlinksInPath().path])
 
         let recovered = PhotoImportRunUploader(client: try makeClient(), checkpointURL: checkpoint)
         #expect(try await recovered.recover() == "RUN-TEST")

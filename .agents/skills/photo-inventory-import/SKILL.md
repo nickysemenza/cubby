@@ -159,15 +159,9 @@ with `conflict` hit an exact case-insensitive name/alias collision (re-propose
 with that `existingId` or a distinctly different name); `lastError` is a
 failed approval to fix and re-propose.
 
-For a label-only group with a member-selected listing photo, keep the label
-as evidence. After approval, use the committed Product ID and the
-[catalog attachment workflow](../product-enrichment/references/writes-and-images.md).
-Verify the exact variant, read the gallery, then attach the listing once via
-`image.attach_file` with catalog provenance and the current `expectedImageCount`.
-Use it as cover only when there is no own item photo. Verify both images survived.
-If attachment fails, retry only the gallery step. Never create another Product
-or receive more stock for a cover. Follow [cover order](../product-enrichment/references/product-identity.md)
-when an own item photo exists.
+Keep label photos as evidence. For a member-selected listing cover, follow
+[Listing covers](references/run-workflow.md#listing-covers) after approval.
+Retry only gallery attachment if it fails.
 
 ## Finish
 
@@ -180,25 +174,8 @@ inventory received, and every open question (ownership, location, `conflict`). T
 `dataGap: product_unpurchased` — a photo-created Product left there is a
 handoff to purchase-import, not a task this run repeats.
 
-Never infer prices, receipts, purchases,
-vendors, or purchase relationships from a photo. A later receipt is handled
-by `purchase-import`, which matches the same Product on itemized order and
-exact-variant evidence, handles settlement separately and creates no new
-inventory.
-
-## Joining later evidence
-
-This run is the photo side of the [product identity
-journey](../../../docs/guide/product-identity-journey.md). An agent may later find an
-itemized retailer order (Gmail or a retailer account) and a posted charge
-(statement import). Only the order line can establish a
-Purchase-to-Product relationship; the statement can settle that Purchase but
-cannot identify the garment. Record uncertain Product matches with label,
-color, size and source-image evidence under [open work](../../../docs/guide/work-queue.md#open-work).
-
-Unique `proven` unbound order lines auto-bind on photo commit/update (and link
-`sourceExpenseId`). For inferred matches, use `acceptedSourceLines`
-(`sourceOrderId`, `lineIndex`) owned by the member to prepare and commit an
-`attach_only` reconciliation (changing Product attribution without altering
-Expenses or Inventory; empty means historical extraction is unknown). Follow
-[purchase-import](../purchase-import/SKILL.md).
+Never infer purchases or prices from photos. Use [purchase-import](../purchase-import/SKILL.md)
+for later receipts. Only an itemized order can prove a Product match.
+Statements can settle Purchases. Never receive stock again.
+See [Joining later evidence](references/run-workflow.md#joining-later-evidence)
+for automatic bindings and member-approved reconciliation.

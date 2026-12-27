@@ -17,7 +17,8 @@ import {
 } from "@cubby/schemas/retailer-capture";
 import { testShortcode, testUserId } from "@cubby/schemas/testing";
 import { fromAny } from "@total-typescript/shoehorn";
-import { getTableName } from "drizzle-orm";
+import { getTableName, type SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { lookupBulkProductCandidates } from "~/domains/product/server/repo/bulk-candidates";
@@ -209,7 +210,26 @@ function createInstrumentedDb(state: SyntheticFixtureState) {
         return makeChain(tableName);
       },
     }),
-    execute: async () => {
+    execute: async (query: SQL) => {
+      if (new PgDialect().sqlToQuery(query).sql.includes('"liveCostMinor"')) {
+        queries.push({ kind: "execute", table: "BookedLinesSql" });
+        return {
+          rows: state.observations.map((observation) => {
+            const purchase = state.purchases.find(
+              (row) => row.id === observation.purchaseId,
+            )!;
+            return {
+              observationId: observation.id,
+              purchaseId: purchase.id,
+              live: purchase.expenseCount,
+              gone: 0,
+              itemIndices:
+                purchase.lifecycleDisposition === "cancelled" ? [0] : [0, 1, 2],
+              liveCostMinor: purchase.netSpendMinor,
+            };
+          }),
+        };
+      }
       queries.push({ kind: "execute", table: "PurchasePreviewSql" });
       return {
         rows: state.purchases.map((row) => ({
