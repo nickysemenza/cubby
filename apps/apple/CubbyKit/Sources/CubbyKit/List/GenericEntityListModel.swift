@@ -514,6 +514,11 @@ public final class GenericEntityListModel {
     /// state have advanced. A caller's cancellation never cancels a still-wanted page.
     private var requestTask: Task<Void, Never>?
     @ObservationIgnored private let baseChanges = RowChangeRereader()
+    /// Rereads of expanded branches and groups after new roots. Old rows stay up meanwhile, so
+    /// their load state alone does not show that a read is in flight.
+    @ObservationIgnored private var expansionRereads = 0 {
+        didSet { baseChanges.settle() }
+    }
     private var hasLoaded = false
     private var timelineGeneration = 0
 
@@ -589,7 +594,7 @@ public final class GenericEntityListModel {
     }
 
     private var isBaseReadyForChanges: Bool {
-        hasLoaded && activity == .idle && !isSearching
+        hasLoaded && activity == .idle && expansionRereads == 0 && !isSearching
             && !branches.values.contains { $0.loading || $0.rereading }
             && !foldedGroupMembers.values.contains(.loading)
     }
@@ -921,7 +926,14 @@ public final class GenericEntityListModel {
                     descriptor: descriptor, client: client, filters: filters,
                     pageSize: pageSize, sort: sort, resultMembership: resultMembership))
         }
-        await refresh()
+        // Folding, grouping and nesting are off while searching, so a list read now would come back
+        // flat. It is read for the new query once the search is cleared.
+        if isSearching, hasLoaded {
+            cancelRequest()
+            baseChanges.receive(.all)
+        } else {
+            await refresh()
+        }
     }
 
     /// Updates the optional rich-search adapter. The base list remains intact while searching;
@@ -1083,8 +1095,12 @@ public final class GenericEntityListModel {
                     phase = .loaded
                 }
             }
+            let rereadsExpansions =
+                requestedActivity != .loadingNextPage && generation == requestGeneration
+            if rereadsExpansions { expansionRereads += 1 }
+            defer { if rereadsExpansions { expansionRereads -= 1 } }
             finishRequest(generation)
-            if requestedActivity != .loadingNextPage, generation == requestGeneration {
+            if rereadsExpansions {
                 if nests, !expandedNodes.isEmpty {
                     if !sameQuery { branches = [:] }
                     await reloadExpandedBranches()

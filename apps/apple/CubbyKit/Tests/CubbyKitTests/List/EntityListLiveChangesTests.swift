@@ -1216,4 +1216,119 @@ struct EntityListLiveChangesTests {
         #expect(groupCalls.withLock { $0 } == 3)
         #expect(model.expandedMembers(for: "PRD-2R01").first?.raw["cutout"] == .string("fresh"))
     }
+
+    @Test("A change during a refresh of an expanded group's visible members is judged on the new ones")
+    func changeDuringVisibleGroupReread() async throws {
+        defer { LiveStub.handler.withLock { $0 = nil } }
+        let gate = Gate()
+        defer { gate.open() }
+        let groupCalls = Mutex(0)
+        LiveStub.handler.withLock { handler in
+            handler = { request in
+                guard Self.requestInput(request)["foldGroupLeaderId"] == "PRD-2S01" else {
+                    return (
+                        200,
+                        Self.encodePage(
+                            items: [Self.productItem("PRD-2S01", name: "Clamp", foldCount: 2)], page: 1)
+                    )
+                }
+                let call = groupCalls.withLock { value -> Int in
+                    value += 1
+                    return value
+                }
+                if call == 2 { gate.holdBlocking() }
+                return (
+                    200,
+                    Self.encodePage(
+                        items: [
+                            Self.productItem(
+                                "PRD-2S01", name: "Clamp", imageID: call == 1 ? nil : "IMG-2S99",
+                                cutout: call < 3 ? "stale" : "fresh")
+                        ], page: 1)
+                )
+            }
+        }
+        let model = GenericEntityListModel(
+            descriptor: EntityCatalog[.product], client: try makeClient(), pageSize: 1, view: .table)
+        await model.loadInitial()
+        await model.toggleFoldedGroup(leaderID: "PRD-2S01")
+        let refresh = Task { await model.refresh() }
+        await gate.arrivals(1)
+        // The members on screen do not name the image yet; the ones being read do.
+        model.receiveChange(Self.rawImageChange(["IMG-2S99"]))
+        gate.open()
+        await refresh.value
+        await model.rereadsSettled()
+        #expect(groupCalls.withLock { $0 } == 3)
+        #expect(model.expandedMembers(for: "PRD-2S01").first?.raw["cutout"] == .string("fresh"))
+    }
+
+    @Test("Sorting during a search leaves the list for when the search is cleared, folded")
+    func sortDuringSearch() async throws {
+        defer { LiveStub.handler.withLock { $0 = nil } }
+        let model = GenericEntityListModel(
+            descriptor: EntityCatalog[.product], client: try makeClient(), pageSize: 1, view: .table)
+        LiveStub.handler.withLock { handler in
+            handler = { _ in
+                (
+                    200,
+                    Self.encodePage(
+                        items: [Self.productItem("PRD-2T01", name: "Clamp", foldCount: 2)], page: 1)
+                )
+            }
+        }
+        await model.loadInitial()
+        model.setSearchQuery("clamp")
+        await model.searchModel?.settled()
+
+        let requests = Mutex<[JSONValue]>([])
+        LiveStub.handler.withLock { handler in
+            handler = { request in
+                let input = Self.requestInput(request)
+                requests.withLock { $0.append(input) }
+                return (
+                    200,
+                    Self.encodePage(
+                        items: [Self.productItem("PRD-2T01", name: "Clamp", foldCount: 2)], page: 1)
+                )
+            }
+        }
+        await model.apply(sort: "-name")
+        await model.searchModel?.settled()
+        let searching = requests.withLock { $0.count }
+        #expect(searching == 1)
+        model.clearSearch()
+        await model.rereadsSettled()
+        let last = requests.withLock { $0 }
+        #expect(last.count == 2)
+        #expect(last.last != last.first)
+        #expect(model.rows.first?.groupFold != nil)
+    }
+
+    @Test("A failed search replay keeps its rows and still takes changes")
+    func failedReplayTakesChanges() async {
+        struct Failure: Error {}
+        let search = EntityListSearchModel(debounceNanoseconds: 0) { _, _ in
+            ListPage(
+                items: [EntityRow(id: "IMG-2U01", title: "old", subtitle: nil, imageURL: nil, raw: .null)],
+                meta: .init(pageIndex: 0, pageSize: 1, totalCount: 1, hasNextPage: false))
+        }
+        search.setQuery("bolt")
+        await search.settled()
+        let calls = Mutex(0)
+        search.setLoader { _, _ in
+            let call = calls.withLock { value -> Int in
+                value += 1
+                return value
+            }
+            if call == 1 { throw Failure() }
+            return ListPage(
+                items: [EntityRow(id: "IMG-2U01", title: "new", subtitle: nil, imageURL: nil, raw: .null)],
+                meta: .init(pageIndex: 0, pageSize: 1, totalCount: 1, hasNextPage: false))
+        }
+        search.receiveChange(Self.idChange(["IMG-2U01"]))
+        await search.settled()
+        #expect(calls.withLock { $0 } == 2)
+        #expect(search.rows.map(\.title) == ["new"])
+    }
 }

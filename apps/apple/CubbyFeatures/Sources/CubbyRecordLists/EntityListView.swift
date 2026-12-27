@@ -339,9 +339,7 @@ package struct EntityListView: View {
             if priceRevision > 0 { prices.invalidate() }
         }
         .reloadsForEntityChanges(of: [key], catchUp: model?.catchUp) { [model] in
-            if let model, model.phase == .loaded || model.activity != .idle {
-                await model.refreshVisible()
-            }
+            model?.receiveChange(.all)
         }
         .reloadsForImageChanges(catchUp: model?.catchUp) { [model] change in
             guard let model else { return }

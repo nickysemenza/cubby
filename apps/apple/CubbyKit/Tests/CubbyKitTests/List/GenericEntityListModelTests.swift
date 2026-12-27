@@ -40,6 +40,9 @@ struct GenericEntityListModelTests {
         await searchModel.settled()
         #expect(model.resultMembership == .unresolved)
         #expect(model.filters == filters)
+        // The list behind the search is read in its new scope once the search is cleared.
+        model.clearSearch()
+        await model.rereadsSettled()
         let scoped = requests.withLock { $0.filter { $0["resultMembership"] == .string("unresolved") } }
         #expect(scoped.contains { $0["filters"]?[search.key] == .string("synthetic") })
         #expect(scoped.contains { $0["filters"]?[search.key] == nil })

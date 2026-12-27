@@ -273,6 +273,12 @@ public final class EntityListSearchModel {
 
     private func failInitial(_ error: Error, generation: Int) {
         guard generation == requestGeneration else { return }
+        guard rows.isEmpty else {
+            // A replay kept the previous rows, so they stay usable beside the error.
+            refreshError = error.userMessage
+            phase = .loaded
+            return
+        }
         phase = .failed(error.userMessage)
     }
 }
