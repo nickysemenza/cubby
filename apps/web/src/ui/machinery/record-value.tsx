@@ -18,11 +18,14 @@ export function FieldRecordValue({
   record,
   field,
   resolution,
+  editor,
   children,
 }: {
   record: unknown;
   field: string;
   resolution?: ReadableFieldEnvelope | null;
+  /** `children` hold the field's editor; see `FieldValueMark`. */
+  editor?: boolean;
   children: ReactNode;
 }) {
   const scope = useContext(ValueChangeScope);
@@ -50,5 +53,9 @@ export function FieldRecordValue({
       </TrackedValue>
     );
   }
-  return <FieldValueMark envelope={envelope}>{value}</FieldValueMark>;
+  return (
+    <FieldValueMark envelope={envelope} editor={editor}>
+      {value}
+    </FieldValueMark>
+  );
 }

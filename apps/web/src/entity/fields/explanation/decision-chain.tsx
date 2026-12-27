@@ -49,6 +49,7 @@ import {
   allocationSummaryOf,
   type AllocationSummary,
 } from "./resolution-evidence";
+import { SetFieldValue } from "./set-field-value";
 
 export function DecisionValue({
   entity,
@@ -255,7 +256,6 @@ export function FieldDecisionSummary({
   envelope,
   data,
   pending,
-  onSet,
   readOnly,
   previewingReset = false,
   onToggleResetPreview,
@@ -266,7 +266,6 @@ export function FieldDecisionSummary({
   envelope: ReadableFieldEnvelope;
   data?: FieldExplanationOutput;
   pending?: ReactNode;
-  onSet?: () => void;
   readOnly?: boolean;
   previewingReset?: boolean;
   onToggleResetPreview?: () => void;
@@ -287,10 +286,8 @@ export function FieldDecisionSummary({
     : envelope;
 
   const setButton =
-    !readOnly && onSet && controls.kind === "editable" ? (
-      <Button variant="link" size="xs" onClick={onSet}>
-        Set value…
-      </Button>
+    !readOnly && controls.kind === "editable" ? (
+      <SetFieldValue entity={entity} id={id} field={field} />
     ) : null;
   return (
     <section
@@ -466,7 +463,6 @@ function OwnLevel({
   envelope,
   data,
   deciding,
-  onSet,
   readOnly,
 }: {
   entity: Entity;
@@ -475,7 +471,6 @@ function OwnLevel({
   envelope: ReadableFieldEnvelope;
   data?: FieldExplanationOutput;
   deciding: boolean;
-  onSet?: () => void;
   readOnly?: boolean;
 }) {
   const queryClient = useQueryClient();
@@ -518,10 +513,8 @@ function OwnLevel({
       ) : null}
       {!readOnly && (
         <div className="flex flex-wrap gap-2">
-          {onSet && controls.kind === "editable" ? (
-            <Button variant="link" size="xs" onClick={onSet}>
-              Set value…
-            </Button>
+          {controls.kind === "editable" ? (
+            <SetFieldValue entity={entity} id={id} field={field} />
           ) : null}
           <FieldResolutionEntityActions
             entity={entity}
@@ -559,7 +552,6 @@ export function FieldChain({
   envelope,
   data,
   pending,
-  onSet,
   readOnly,
 }: {
   entity: Entity;
@@ -570,7 +562,6 @@ export function FieldChain({
   /** The loaded explanation; absent while it loads or after it fails. */
   data?: FieldExplanationOutput;
   pending?: ReactNode;
-  onSet?: () => void;
   readOnly?: boolean;
 }) {
   const session = authClient.useSession();
@@ -608,7 +599,6 @@ export function FieldChain({
           data={data}
           deciding={deciding === "own"}
           readOnly={readOnly}
-          onSet={onSet}
         />
       ) : null,
     },

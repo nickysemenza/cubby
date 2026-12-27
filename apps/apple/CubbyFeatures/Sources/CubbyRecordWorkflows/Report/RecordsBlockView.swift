@@ -739,7 +739,7 @@ struct RecordsBlockView: View {
             .disabled(verb.disabledReason != nil || productID == nil)
             .accessibilityIdentifier("receive.open.\(host?.row.id ?? "")")
         // Handed off to web (`native-coverage.ts`): `verbs` draws their web rows instead.
-        case .matchStatement, .splitExpense, .linkExpenses, .linkProducts:
+        case .matchStatement, .splitExpense, .assignLinePerson, .linkExpenses, .linkProducts:
             EmptyView()
         }
     }

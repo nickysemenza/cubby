@@ -5,19 +5,24 @@ import type { FieldEnvelopeProjector } from "~/server/generic/derived/repo/envel
 import { currentReadFacts } from "~/server/generic/derived/repo/read-context";
 
 /**
- * Projects `sourcePurchaseId` from the shared `ownership` snapshot without
- * inheriting `ownerLedgerPartyId`'s unrelated decision provenance (e.g. an
- * explicit owner must not mask an inferred acquisition purchase, nor attribute
- * the purchase to a vendor/payment account owner default).
+ * Projects `ownerLedgerPartyId` and `sourcePurchaseId` from the one shared
+ * `ownership` snapshot. Each keeps its own provenance: an explicit owner must
+ * not mask an inferred acquisition purchase, nor attribute the purchase to a
+ * vendor/payment account owner default. Intent saved on the entry is already
+ * live and decisive, so only inherited answers come from the snapshot.
  */
 export function projectInventoryFieldEnvelopes({
   stored,
   built,
 }: Parameters<FieldEnvelopeProjector>[0]): ReturnType<FieldEnvelopeProjector> {
+  const owner = fieldEnvelopeFor(built, "ownerLedgerPartyId");
   const sourcePurchase = fieldEnvelopeFor(built, "sourcePurchaseId");
-  if (!sourcePurchase) return built;
-  // An explicitly stored link on InventoryEntry is already live and decisive.
-  if (sourcePurchase.current.assignment?.kind === "value") return built;
+  const inheritsOwner = owner?.current.assignment?.kind === "inherit";
+  const infersPurchase =
+    sourcePurchase !== null &&
+    sourcePurchase !== undefined &&
+    sourcePurchase.current.assignment?.kind !== "value";
+  if (!inheritsOwner && !infersPurchase) return built;
 
   const ownershipRead = stored?.get("ownership");
   const parsed = ownershipRead?.resultExists
@@ -28,6 +33,35 @@ export function projectInventoryFieldEnvelopes({
     : null;
 
   const fields = currentReadFacts.parse(built.fields);
+  if (owner && inheritsOwner) {
+    const inherited = parsed?.success
+      ? parsed.data.ownership.inheritedOwner
+      : null;
+    const source = parsed?.success ? parsed.data.fallbackSource : null;
+    fields.ownerLedgerPartyId = {
+      current: owner.current,
+      result:
+        !ownershipRead?.computedAt || !parsed?.success
+          ? { kind: "missing" }
+          : {
+              kind: "cached",
+              computedAt: ownershipRead.computedAt,
+              freshness: ownershipRead.stale ? "stale" : "fresh",
+              decision: inherited
+                ? {
+                    outcome: { kind: "value", value: inherited.id },
+                    provenance: source
+                      ? { kind: "inherited", source }
+                      : { kind: "computed" },
+                  }
+                : {
+                    outcome: { kind: "empty", reason: "unset" },
+                    provenance: null,
+                  },
+            },
+    };
+  }
+  if (!infersPurchase) return { ...built, fields };
   fields.sourcePurchaseId = {
     current: sourcePurchase.current,
     result:

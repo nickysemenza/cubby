@@ -26,6 +26,12 @@ export const productPresentation = defineEntityPresentation({
       },
       {
         kind: "fields",
+        id: "owner",
+        title: "Owner",
+        fields: ["owners"],
+      },
+      {
+        kind: "fields",
         id: "unit-price",
         title: "Unit price",
         fields: ["unitPrice"],
@@ -47,12 +53,6 @@ export const productPresentation = defineEntityPresentation({
         id: "bought-from",
         title: "Bought from",
         slot: "product.sellers",
-      },
-      {
-        kind: "records",
-        id: "purchases",
-        title: "Purchases",
-        viewKey: "relation:purchases",
       },
     ],
 

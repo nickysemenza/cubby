@@ -23,7 +23,13 @@ import {
 import {
   confirmInventoryOwnershipInput,
   inventoryOwnershipMutationOut,
+  productOwnerPlanInput,
+  productOwnerPlanOut,
+  productOwnerUndo,
   setInventoryOwnershipInput,
+  setProductOwnerInput,
+  setProductOwnerOut,
+  undoProductOwnerOut,
 } from "@cubby/schemas/inventory-ownership";
 import {
   resolveScanStraysInput,
@@ -166,6 +172,32 @@ export const inventoryContract = defineContract(
       output: inventoryLocationSnapshotOut.extend({
         items: inventoryItemsRead,
       }),
+    }),
+    productOwnerPlan: query({
+      native: true,
+      description:
+        "Where a Product's owner can be recorded: the one purchase line it was bought on (or why none can), its stock entries, and the fingerprint setProductOwner needs.",
+      input: productOwnerPlanInput,
+      output: productOwnerPlanOut,
+      cache: { tags: [["inventory"], ["expense"], ["purchase"]] },
+    }),
+    setProductOwner: mutation({
+      native: true,
+      description:
+        "Record whose a Product is. writeTo purchaseLine counts the purchase toward that person and stock inherits it; stock marks the entries and leaves spending alone. Never overwrites a recorded beneficiary. Returns an undo for undoProductOwner.",
+      command: { label: "Set owner", confirmation: null },
+      input: setProductOwnerInput,
+      output: setProductOwnerOut,
+      invalidates: ["inventory", "product", "expense", "purchase"],
+    }),
+    undoProductOwner: mutation({
+      native: true,
+      description:
+        "Undo setProductOwner with the undo it returned. Refuses if the stock or its purchase line changed since.",
+      command: { label: "Undo owner", confirmation: null },
+      input: productOwnerUndo,
+      output: undoProductOwnerOut,
+      invalidates: ["inventory", "product", "expense", "purchase"],
     }),
     setOwnership: mutation({
       exposure: "view",

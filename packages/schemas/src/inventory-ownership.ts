@@ -9,6 +9,8 @@ import {
   expenseShortcode,
   inventoryShortcode,
   ledgerPartyShortcode,
+  locationShortcode,
+  productShortcode,
   purchaseShortcode,
 } from "./identifier-fields";
 import {
@@ -134,6 +136,86 @@ export const confirmInventoryOwnershipInput = z.object({
 export const inventoryOwnershipMutationOut = z.object({
   entries: z.array(inventoryShortcode),
 });
+
+export const productOwnerPlanInput = z.object({ productId: productShortcode });
+
+const productOwnerPerson = z.object({
+  id: ledgerPartyShortcode,
+  name: z.string(),
+});
+
+/** Where a Product's Owner can be recorded, and what each choice would touch. */
+export const productOwnerPlanOut = z.object({
+  /** The one purchase line stock inherits from; `null` with a `reason` when it cannot take the owner. */
+  purchaseLine: z
+    .object({
+      expenseId: expenseShortcode,
+      name: z.string(),
+      cost: z.number().nullable(),
+      /** Who the line already counts toward. */
+      beneficiary: productOwnerPerson.nullable(),
+    })
+    .nullable(),
+  purchaseLineReason: z.string().nullable(),
+  entries: z.array(
+    z.object({
+      id: inventoryShortcode,
+      locationId: locationShortcode,
+      locationName: z.string(),
+      amount: z.object({ value: z.number(), unit: z.string() }),
+      mode: inventoryOwnershipMode,
+      owner: productOwnerPerson.nullable(),
+    }),
+  ),
+  /** Pass back unchanged; a write refuses when anything above has moved on. */
+  fingerprint: z.string(),
+});
+export type ProductOwnerPlan = z.infer<typeof productOwnerPlanOut>;
+
+export const setProductOwnerInput = z.object({
+  productId: productShortcode,
+  /** A member or guest; null is Household, which only stock can hold. */
+  ownerId: ledgerPartyShortcode.nullable(),
+  /**
+   * `purchaseLine` records who the purchase was for, so spending follows and
+   * stock inherits it. `stock` marks the entries themselves and leaves
+   * spending alone, for something that changed hands.
+   */
+  writeTo: z.enum(["purchaseLine", "stock"]),
+  /** Stock entries to mark; every live entry when omitted. */
+  entryIds: z.array(inventoryShortcode).min(1).optional(),
+  fingerprint: z.string().min(1),
+});
+export type SetProductOwnerInput = z.infer<typeof setProductOwnerInput>;
+
+/** What a set changed; undo restores it only while nothing has touched it since. */
+export const productOwnerUndo = z.object({
+  productId: productShortcode,
+  purchaseLine: z
+    .object({
+      expenseId: expenseShortcode,
+      /** The shares the line held before, unattributed ones included. */
+      beneficiaries: z.array(ledgerAttributionInput),
+    })
+    .nullable(),
+  entries: z.array(
+    z.object({
+      id: inventoryShortcode,
+      mode: inventoryOwnershipMode,
+      ownerId: ledgerPartyShortcode.nullable(),
+    }),
+  ),
+  fingerprint: z.string().min(1),
+});
+export type ProductOwnerUndo = z.infer<typeof productOwnerUndo>;
+
+export const setProductOwnerOut = z.object({
+  message: z.string(),
+  /** Null when the record already said so. */
+  undo: productOwnerUndo.nullable(),
+});
+
+export const undoProductOwnerOut = z.object({ message: z.string() });
 
 export const expenseInventoryOwnershipContextInput = z.object({
   inventoryEntryId: inventoryShortcode,

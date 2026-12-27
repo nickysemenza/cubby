@@ -2,16 +2,15 @@ import type { ConnectedRecordsOutput } from "@cubby/schemas/connected-records";
 import { emailOut } from "@cubby/schemas/entities/email";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import type { ReportBlock } from "@cubby/schemas/entity-report";
-import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { ProductId } from "@cubby/schemas/identifiers";
-import { productPrimaryPlacement } from "@cubby/schemas/product";
 import {
   isServiceProductFeature,
   productCategoryFeature,
 } from "@cubby/schemas/product-category-fields";
 import { productPricingOut } from "@cubby/schemas/product-fields";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { and, eq, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { emailRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.email.gen";
@@ -21,7 +20,6 @@ import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
-import { location as locationTable } from "~/server/db/schema";
 import {
   loadEntityReportDomainHooks,
   loadEntityScaffold,
@@ -115,11 +113,7 @@ function connectedBlock(
   };
 }
 
-const PRODUCT_STOCK_FIELDS = [
-  "onHandUnits",
-  "categoryFeature",
-  "primaryPlacement",
-] as const;
+const PRODUCT_STOCK_FIELDS = ["onHandUnits", "categoryFeature"] as const;
 const PRODUCT_PRICING_FIELDS = [
   "purchaseDate",
   "unitPriceLabel",
@@ -129,7 +123,6 @@ const PRODUCT_PRICING_FIELDS = [
 
 const productSummaryRowSchema = z.object({
   onHandUnits: z.number().nullable().optional(),
-  primaryPlacement: productPrimaryPlacement.nullable().optional(),
   categoryFeature: productCategoryFeature.nullable().optional(),
   purchaseDate: z.string().nullable().optional(),
   unitPriceLabel: z.string().nullish(),
@@ -161,54 +154,58 @@ export async function readProductSummaryRow(
   return productSummaryRowSchema.parse(result.data[0]);
 }
 
-const UUID_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const LOCATION_SHORTCODE_PATTERN = /^LOC-/i;
+const stockedLocationRow = z.object({
+  id: z.string(),
+  name: z.string(),
+  within: z.string().nullable(),
+  locationCount: z.coerce.number(),
+});
+export type StockedLocation = z.infer<typeof stockedLocationRow>;
+
+/** The places holding live stock of a Product, fullest first, each with the path above it. */
+async function readStockedLocations(
+  db: Database,
+  productId: ProductId,
+): Promise<StockedLocation[]> {
+  const result = await unwrapDb(db).execute(
+    sql`
+    WITH RECURSIVE stocked AS (
+      SELECT l."id", l."shortcode", l."name", l."parentId",
+        max(i."amountValue") AS held, count(*) OVER ()::int AS "locationCount"
+      FROM "InventoryEntry" i
+      JOIN "Location" l ON l."id" = i."locationId" AND ${notDeleted("l")}
+      WHERE i."productId" = ${productId} AND ${notDeleted("i")}
+      GROUP BY l."id"
+      ORDER BY held DESC NULLS LAST, l."shortcode"
+      LIMIT 3
+    ), above AS (
+      SELECT s."id" AS "rootId", p."id", p."parentId", p."name", 1 AS depth
+      FROM stocked s JOIN "Location" p ON p."id" = s."parentId" AND ${notDeleted("p")}
+      UNION ALL
+      SELECT a."rootId", p."id", p."parentId", p."name", a.depth + 1
+      FROM above a JOIN "Location" p ON p."id" = a."parentId" AND ${notDeleted("p")}
+      WHERE a.depth < 20
+    )
+    SELECT s."shortcode" AS id, s."name", s."locationCount",
+      (SELECT string_agg(a."name", ' › ' ORDER BY a.depth DESC) FROM above a WHERE a."rootId" = s."id") AS within
+    FROM stocked s
+    ORDER BY s.held DESC NULLS LAST, s."shortcode"
+  `,
+    "objects",
+  );
+  return z.array(stockedLocationRow).parse(result);
+}
 
 export function buildProductStockSummaryBlocks({
   code,
   onHandUnits,
-  primaryPlacement,
-  primaryLocationShortcode,
   locations,
 }: {
   code: string;
   onHandUnits: number | null;
-  primaryPlacement: z.infer<typeof productPrimaryPlacement> | null;
-  primaryLocationShortcode?: string | null;
-  locations: ConnectedRecordsOutput;
+  locations: readonly StockedLocation[];
 }): ReportBlock[] {
-  // Do not repeat the standalone primary placement note when the connected
-  // Stocked locations block already displays that exact single location.
-  const primaryLocationKey =
-    primaryLocationShortcode ?? primaryPlacement?.locationId ?? null;
-  const primaryHasShortcode =
-    primaryLocationKey !== null &&
-    LOCATION_SHORTCODE_PATTERN.test(primaryLocationKey);
-  const primaryLeafLabel =
-    primaryPlacement?.path.split("›").at(-1)?.trim() ?? "";
-  const primaryShownAsSingleLocation =
-    primaryPlacement !== null &&
-    locations.totalCount === 1 &&
-    locations.items.some((item) => {
-      if (item.target.entityKind !== "location") return false;
-      if (
-        primaryLocationKey !== null &&
-        item.target.entityId === primaryLocationKey
-      )
-        return true;
-      const itemLabel = item.target.label.trim();
-      if (itemLabel === primaryPlacement.path.trim()) return true;
-      return (
-        !primaryHasShortcode &&
-        primaryLeafLabel.length > 0 &&
-        itemLabel === primaryLeafLabel
-      );
-    });
   return [
-    ...(primaryPlacement && !primaryShownAsSingleLocation
-      ? [{ kind: "note" as const, text: primaryPlacement.path }]
-      : []),
     {
       kind: "stats",
       figures: [
@@ -220,12 +217,22 @@ export function buildProductStockSummaryBlocks({
         },
       ],
     },
-    connectedBlock(
-      "Stocked locations",
-      locations,
-      { entityKind: "product", entityId: code },
-      "relation:locations",
-    ),
+    {
+      kind: "records",
+      title: "Stocked locations",
+      rows: locations.map((location) => ({
+        entity: "location",
+        id: location.id,
+        title: location.name,
+        trailing: null,
+        ...(location.within
+          ? { lines: [{ text: location.within, tone: "muted" as const }] }
+          : {}),
+      })),
+      totalCount: locations[0]?.locationCount ?? 0,
+      listLink: { entity: "inventory", filters: { productId: code } },
+      empty: "Not stocked anywhere yet.",
+    },
     {
       kind: "note",
       text: "Inventory is approximate; unknown quantities remain unknown.",
@@ -239,11 +246,10 @@ export async function productStockSummary(
   resolvedId?: ProductId,
   row?: ProductSummaryRow,
 ): Promise<ReportBlock[]> {
-  if (!resolvedId) await resolveOrThrow(db, "product", code);
+  const productId = resolvedId ?? (await resolveOrThrow(db, "product", code));
   const product = z
     .object({
       onHandUnits: z.number().nullable(),
-      primaryPlacement: productPrimaryPlacement.nullable(),
       categoryFeature: productCategoryFeature.nullable(),
     })
     .parse(
@@ -256,36 +262,10 @@ export async function productStockSummary(
         text: "Stock is not applicable: this Product is a service, so charges do not represent physical inventory.",
       },
     ];
-  const [locations, resolvedPrimaryLocation] = await Promise.all([
-    getConnectedRecords(db, {
-      source: { entityKind: "product", entityId: code },
-      viewKey: "relation:locations",
-      limit: 3,
-    }),
-    product.primaryPlacement &&
-    UUID_PATTERN.test(product.primaryPlacement.locationId)
-      ? unwrapDb(db)
-          .select({ shortcode: locationTable.shortcode })
-          .from(locationTable)
-          .where(
-            and(
-              eq(
-                locationTable.id,
-                parseEntityId("location", product.primaryPlacement.locationId),
-              ),
-              notDeleted(locationTable),
-            ),
-          )
-          .limit(1)
-          .then((rows) => rows[0]?.shortcode ?? null)
-      : Promise.resolve(null),
-  ]);
   return buildProductStockSummaryBlocks({
     code,
     onHandUnits: product.onHandUnits,
-    primaryPlacement: product.primaryPlacement,
-    primaryLocationShortcode: resolvedPrimaryLocation,
-    locations,
+    locations: await readStockedLocations(db, productId),
   });
 }
 

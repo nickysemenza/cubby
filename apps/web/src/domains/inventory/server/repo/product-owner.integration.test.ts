@@ -1,0 +1,221 @@
+import {
+  type LedgerPartyShortcode,
+  parseEntityId,
+  parseShortcodeFor,
+} from "@cubby/schemas/identifiers";
+import { buildEntity } from "tooling/factories/build";
+import { TEST_ACTOR, withTestDb } from "tooling/test/test-setup";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  createExpense,
+  readExpenseById,
+  updateExpenses,
+} from "~/domains/expense/server/repo/crud";
+import { createInventoryEntry } from "~/domains/inventory/server/repo/crud";
+import { computeProductOwners } from "~/domains/inventory/server/repo/ownership";
+import { createLedgerParty } from "~/domains/ledger-party/server/repo/ledger-party";
+import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
+import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import {
+  createLocationFixture,
+  createProductFixture,
+  makeExpenseInput,
+  makeLocationInput,
+  makeProductInput,
+} from "~/server/testing/repo.fixtures";
+
+import {
+  readProductOwnerPlan,
+  setProductOwner,
+  undoProductOwner,
+} from "./product-owner";
+
+describe("a product's owner", () => {
+  const ctx = withTestDb();
+
+  const person = async (name: string) =>
+    (
+      await createLedgerParty(
+        ctx.db,
+        { name, kind: "member", notes: null },
+        TEST_ACTOR,
+      )
+    ).output.id;
+
+  /** One product bought on one line and shelved in `places` places. */
+  const bought = async (
+    label: string,
+    beneficiary: LedgerPartyShortcode | null,
+    places = 1,
+  ) => {
+    const product = await createProductFixture(
+      ctx.db,
+      makeProductInput({ name: `${label} product` }),
+      TEST_ACTOR,
+    );
+    const purchase = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: await findOrCreateVendor(ctx.db, `${label} vendor`),
+      date: "2026-09-01",
+      displayLabel: label,
+    });
+    const line = await createExpense(
+      ctx.db,
+      buildEntity(
+        "expense",
+        makeExpenseInput({
+          name: `${label} line`,
+          purchaseId: parseShortcodeFor("purchase", purchase.shortcode),
+          productId: product.id,
+          cost: 100,
+          beneficiaries: [{ partyId: beneficiary, weight: 1 }],
+        }),
+      ),
+      TEST_ACTOR,
+    );
+    for (let index = 0; index < places; index += 1) {
+      const location = await createLocationFixture(
+        ctx.db,
+        makeLocationInput({ name: `${label} shelf ${index}` }),
+        TEST_ACTOR,
+      );
+      await createInventoryEntry(
+        ctx.db,
+        {
+          productId: product.entityId,
+          locationId: location.entityId,
+          amount: { value: 1, unit: "each" },
+        },
+        TEST_ACTOR,
+      );
+    }
+    const productId = parseEntityId("product", product.entityId);
+    return {
+      productId,
+      code: product.id,
+      line,
+      plan: () => readProductOwnerPlan(ctx.db, productId),
+      owners: async () =>
+        (await computeProductOwners(ctx.db, [productId]))
+          .get(productId)
+          ?.map(({ label }) => label),
+      beneficiaries: async () =>
+        (await readExpenseById(ctx.db, line.entityId)).beneficiaries,
+    };
+  };
+
+  it("records the owner on the purchase line, and undo restores the exact shares", async () => {
+    const ownerId = await person("Synthetic owner");
+    const subject = await bought("Plain", null, 2);
+    const before = await subject.beneficiaries();
+    const plan = await subject.plan();
+    expect(plan.purchaseLine?.expenseId).toBe(subject.line.output.id);
+    const { undo } = await setProductOwner(
+      ctx.db,
+      subject.productId,
+      {
+        productId: subject.code,
+        ownerId,
+        writeTo: "purchaseLine",
+        fingerprint: plan.fingerprint,
+      },
+      TEST_ACTOR,
+    );
+    expect(await subject.owners()).toEqual(["Synthetic owner"]);
+    expect(await subject.beneficiaries()).toMatchObject([
+      { partyId: ownerId, weight: 1 },
+    ]);
+    if (!undo) throw new Error("Expected an undo");
+    await undoProductOwner(ctx.db, subject.productId, undo, TEST_ACTOR);
+    expect(await subject.beneficiaries()).toEqual(before);
+    expect(await subject.owners()).toEqual(["Unknown"]);
+  });
+
+  it("refuses an undo once someone saved the same line again", async () => {
+    const ownerId = await person("Synthetic owner");
+    const subject = await bought("Resaved", null);
+    const { undo } = await setProductOwner(
+      ctx.db,
+      subject.productId,
+      {
+        productId: subject.code,
+        ownerId,
+        writeTo: "purchaseLine",
+        fingerprint: (await subject.plan()).fingerprint,
+      },
+      TEST_ACTOR,
+    );
+    await updateExpenses(
+      ctx.db,
+      [
+        {
+          id: subject.line.output.id,
+          data: { beneficiaries: [{ partyId: ownerId, weight: 2 }] },
+        },
+      ],
+      TEST_ACTOR,
+    );
+    if (!undo) throw new Error("Expected an undo");
+    await expect(
+      undoProductOwner(ctx.db, subject.productId, undo, TEST_ACTOR),
+    ).rejects.toThrow(/changed since/);
+    expect(await subject.owners()).toEqual(["Synthetic owner"]);
+  });
+
+  it("never replaces a beneficiary somebody recorded", async () => {
+    const recorded = await person("Synthetic recorded");
+    const other = await person("Synthetic other");
+    const subject = await bought("Recorded", recorded);
+    await expect(
+      setProductOwner(
+        ctx.db,
+        subject.productId,
+        {
+          productId: subject.code,
+          ownerId: other,
+          writeTo: "purchaseLine",
+          fingerprint: (await subject.plan()).fingerprint,
+        },
+        TEST_ACTOR,
+      ),
+    ).rejects.toThrow(/already counts toward/);
+    expect(await subject.owners()).toEqual(["Synthetic recorded"]);
+  });
+
+  it("marks chosen stock without touching spending, and undo returns it to inheriting", async () => {
+    const recorded = await person("Synthetic buyer");
+    const next = await person("Synthetic next");
+    const subject = await bought("Handed on", recorded, 2);
+    const plan = await subject.plan();
+    const [entry] = plan.entries;
+    if (!entry) throw new Error("Expected stock");
+    const { undo } = await setProductOwner(
+      ctx.db,
+      subject.productId,
+      {
+        productId: subject.code,
+        ownerId: next,
+        writeTo: "stock",
+        entryIds: [entry.id],
+        fingerprint: plan.fingerprint,
+      },
+      TEST_ACTOR,
+    );
+    expect(await subject.owners()).toEqual([
+      "Synthetic buyer",
+      "Synthetic next",
+    ]);
+    expect(await subject.beneficiaries()).toMatchObject([
+      { partyId: recorded },
+    ]);
+    // Mixed stock can no longer be settled by the purchase line.
+    expect((await subject.plan()).purchaseLine).toBeNull();
+    if (!undo) throw new Error("Expected an undo");
+    await undoProductOwner(ctx.db, subject.productId, undo, TEST_ACTOR);
+    expect(await subject.owners()).toEqual(["Synthetic buyer"]);
+    expect((await subject.plan()).entries.map(({ mode }) => mode)).toEqual([
+      "inherit",
+      "inherit",
+    ]);
+  });
+});

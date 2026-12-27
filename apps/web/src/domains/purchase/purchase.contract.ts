@@ -5,6 +5,9 @@ import { purchaseFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/
 import {
   linkExpensesToPurchaseInput,
   purchaseAttachProductsInput,
+  purchaseLinePeopleInput,
+  purchaseLinePeopleOut,
+  purchaseLinePeopleUndo,
   purchaseLinkExpensesCandidatesInput,
   purchaseLinkExpensesCandidatesOut,
   purchaseLinkExpensesCheckInput,
@@ -23,7 +26,10 @@ import {
   purchaseSplitStartInput,
   purchaseSplitStartOut,
   reclassifyPurchaseDocumentInput,
+  setPurchaseLinePersonInput,
+  setPurchaseLinePersonOut,
   splitExpenseInput,
+  undoPurchaseLinePersonOut,
 } from "@cubby/schemas/purchase";
 import { z } from "zod";
 
@@ -165,6 +171,32 @@ export const purchaseContract = defineContract(
       input: purchaseAttachProductsInput,
       output: relationMutationOut,
       invalidates: ["purchaseProduct"],
+    }),
+    linePeople: query({
+      exposure: "capability",
+      description:
+        "Who each line of a Purchase is for, which lines name nobody yet, and the fingerprint setLinePerson needs.",
+      input: purchaseLinePeopleInput,
+      output: purchaseLinePeopleOut,
+      cache: { tags: [["expense"], ["purchase"]] },
+    }),
+    setLinePerson: mutation({
+      exposure: "capability",
+      description:
+        "Record that the given open lines of a Purchase were for one member or guest; each line's cost counts toward them and stock inherits it. Refuses a line that already names someone. Returns an undo for undoLinePerson.",
+      command: { label: "Set who it is for", confirmation: null },
+      input: setPurchaseLinePersonInput,
+      output: setPurchaseLinePersonOut,
+      invalidates: ["inventory", "product", "expense", "purchase"],
+    }),
+    undoLinePerson: mutation({
+      exposure: "capability",
+      description:
+        "Undo setLinePerson with the undo it returned. Refuses if a line changed since.",
+      command: { label: "Undo who it is for", confirmation: null },
+      input: purchaseLinePeopleUndo,
+      output: undoPurchaseLinePersonOut,
+      invalidates: ["inventory", "product", "expense", "purchase"],
     }),
     // Agent-facing (MCP `expenses`, `purchase_import`).
     /** `split` plus the conservation check an agent confirms before moving on. */

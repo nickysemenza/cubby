@@ -137,6 +137,8 @@ export interface CubbyColumnMeta<TData = CellData> {
   filterConfig?: FilterConfig;
   /** Deferred values must render their state without invoking data accessors. */
   valueUnavailable?: (row: TData) => boolean;
+  /** The cell holds the field's editor, kept while its value is still waiting. */
+  editsValue?: boolean;
   /** Public refs rendered by this column, collected once at the table owner. */
   entityRefs?: (row: TData) => readonly EntityRef[];
   /**

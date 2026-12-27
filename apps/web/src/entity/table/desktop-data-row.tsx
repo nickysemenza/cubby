@@ -156,6 +156,7 @@ function entityColumn(column: CachedColumnRenderMeta): EntityColumn {
 function markedValue(
   envelope: ReadableFieldEnvelope | undefined,
   children: ReactNode,
+  editor: boolean,
 ): ReactNode {
   const provenance = envelope
     ? fieldDecisionOf(envelope)?.provenance
@@ -163,7 +164,7 @@ function markedValue(
   const inherited = provenance?.kind === "inherited";
   const stale =
     envelope?.result.kind === "cached" && envelope.result.freshness === "stale";
-  const missing = envelope?.result.kind === "missing";
+  const missing = envelope?.result.kind === "missing" && !editor;
   if (!inherited && !stale && !missing) return children;
 
   return (
@@ -272,7 +273,11 @@ function renderDesktopCell<TItem extends RowData>(
     );
     // Every rail overlays the active row; a derived value reads muted, and an
     // inherited one keeps its marker visible without hovering.
-    const value = markedValue(resolution ?? undefined, content);
+    const value = markedValue(
+      resolution ?? undefined,
+      content,
+      column.editsValue,
+    );
     // The image column's cover already opens the display-image chain; a second
     // ⓘ rail over a row-height thumbnail covered it and the hover preview.
     // A quality score already owns its explanation trigger.
