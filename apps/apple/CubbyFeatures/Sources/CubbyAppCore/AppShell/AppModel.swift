@@ -281,6 +281,13 @@ package final class AppModel {
     /// `entityMutationKeys` refreshes on the next revision (`.task(id:)` on the views).
     package private(set) var entityMutationRevision = 0
     package private(set) var entityMutationKeys: Set<EntityKey> = []
+    private var entityRevisions: [EntityKey: Int] = [:]
+    /// Moves only when one of `keys` is written, so back-to-back writes cannot hide each other the
+    /// way the single `entityMutationKeys` can.
+    package func entityRevision(of keys: Set<EntityKey>) -> Int {
+        keys.reduce(0) { $0 + (entityRevisions[$1] ?? 0) }
+    }
+    @ObservationIgnored private var imageWorkRefresh: Task<Void, Never>?
 
     /// Locally captured photos currently uploading, keyed for optimistic tile rendering.
     package private(set) var pendingLocalPhotos: [PendingLocalPhoto] = []
@@ -829,6 +836,7 @@ package final class AppModel {
     ) {
         entityMutationKeys = keys
         entityMutationRevision += 1
+        for key in keys { entityRevisions[key, default: 0] += 1 }
         nativeWorkspaces.entitiesChanged(keys, from: origin)
         Task { await browseCounts.load(client: client, host: host, force: true) }
     }
@@ -1012,9 +1020,7 @@ package final class AppModel {
                             || (previous.processingCount > activity.processingCount)
                         // Image work changes Images and the display image of the records they
                         // attach to; every other screen stays put.
-                        if finishedWork {
-                            self.recordEntityMutation(keys: Self.imageWorkKeys)
-                        }
+                        if finishedWork { self.scheduleImageWorkRefresh() }
                     }
                 })
         } catch {
@@ -1025,6 +1031,18 @@ package final class AppModel {
             Task { await worker.setSystemAsleep(true) }
         }
         if let previous { Task { await previous.stop() } }
+    }
+
+    /// One refresh for every image job finished in the window, so a busy queue does not reload the
+    /// open screens after each job.
+    private func scheduleImageWorkRefresh() {
+        guard imageWorkRefresh == nil else { return }
+        imageWorkRefresh = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard let self else { return }
+            self.imageWorkRefresh = nil
+            self.recordEntityMutation(keys: Self.imageWorkKeys)
+        }
     }
 
     /// What finished image work can change: Image rows and every record that shows one.

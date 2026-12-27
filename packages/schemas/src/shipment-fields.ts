@@ -93,10 +93,6 @@ export const ONTRAC_TRACKING_NUMBER_PATTERN = new RegExp(
   `^${SHIPMENT_TRACKING_GRAMMAR.ontrac}$`,
   "u",
 );
-export const USPS_ROUTING_PREFIX_PATTERN = new RegExp(
-  `^${SHIPMENT_TRACKING_GRAMMAR.usps.routingPrefix}$`,
-  "u",
-);
 
 export const normalizeShipmentTrackingNumber = (value: string) =>
   value.replaceAll(/\s/gu, "").toUpperCase();

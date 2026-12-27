@@ -87,7 +87,6 @@ import {
 } from "~/server/testing/entity-kernel";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 
-import { orderFromJsonLd } from "../policy/ai-receipt-extraction";
 import {
   fenceGrant,
   GrantFenceError,
@@ -113,6 +112,7 @@ import { bookingCaptureHandlers } from "./clip-booking.fixtures";
 import { replayAliases } from "./clip-handler";
 import { ledgerCorroborates } from "./clip-vendor";
 import { matchProduct } from "./context-lookup";
+import { printedReceipt } from "./printed-receipt.fixtures";
 import { addRecipeCover } from "./recipe-cover";
 
 const ORIGIN = "https://cubby.example.test";
@@ -432,22 +432,9 @@ describe("Browser Companion guards", () => {
     const override = extractedOverrides.get(bundle.pageUrl);
     if (override) return override;
     const order = printedReceipts.get(bundle.pageUrl);
-    if (!order) return null;
-    const read = orderFromJsonLd([jsonLdOrder(order)]);
-    if (!read || order.paid === false || read.total === null) return read;
-    return {
-      ...read,
-      tender: "single_payment" as const,
-      tenderNotes: [],
-      payments: [
-        {
-          tender: "card" as const,
-          label: "https://schema.org/CreditCard",
-          amount: read.total,
-          cardLastFour: null,
-        },
-      ],
-    };
+    return order
+      ? printedReceipt(jsonLdOrder(order), order.paid !== false)
+      : null;
   }
 
   /** Clip an order page that prints its receipt as text, read by the model. */

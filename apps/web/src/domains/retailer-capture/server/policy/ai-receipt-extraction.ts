@@ -11,7 +11,6 @@ import {
 } from "@cubby/schemas/retailer-capture";
 import { browserOrderKey } from "@cubby/schemas/values/browser-order";
 
-import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { normalizeExtractedDate } from "~/lib/printed-date";
 import type {
   BrowserExtractedOrder,
@@ -19,10 +18,10 @@ import type {
 } from "~/server/ai/policy/prompts/browser-clip";
 
 /**
- * The Browser Companion's receipt gates. An extracted order (tier 1 from the
- * page's own schema.org JSON-LD, tier 2 from the AI) is only a proposal: it
- * settles only when every gate below passes, and otherwise waits for review
- * before any ledger money moves.
+ * The Browser Companion's receipt gates. An extracted order is only a
+ * proposal: it settles only when every gate below passes, and otherwise waits
+ * for review before any ledger money moves. A page's own schema.org JSON-LD is
+ * never such an order. It can only route, preview or contradict one.
  */
 
 type JsonObject = Record<string, unknown>;
@@ -122,31 +121,19 @@ const CLEAN_PAYMENT_METHODS = new Set([
 const PAYMENT_METHOD_VOCABULARY =
   /^(?:https?:\/\/schema\.org\/|https?:\/\/purl\.org\/goodrelations\/v1#)/iu;
 
-/** Every `paymentMethod` name spelled on a JSON-LD value, normalized. */
-const paymentMethodNames = (method: unknown): string[] => {
-  const rawValues = texts(method);
-  return rawValues
-    .map((raw) => {
-      const cleaned = raw
-        .replace(PAYMENT_METHOD_VOCABULARY, "")
-        .trim()
-        .toLowerCase();
-      if (!cleaned) return null;
-      if (!/^[a-z]+(?:[\s-]+[a-z]+)*$/u.test(cleaned)) return cleaned;
-      return cleaned.replace(/[\s-]+/gu, "");
-    })
-    .filter((name): name is string => name !== null);
-};
-
 /**
- * Whether one `paymentMethod` names a clean single tender, on an exact match
- * of the allowlist: "Visa gift card", "GiftCard" or a contradictory object
- * (`{"@id": ".../Visa", "name": "GiftCard"}`) never passes as Visa.
+ * Whether one printed payment method names a clean single tender, on an exact
+ * match of the allowlist: "Visa gift card" never passes as Visa.
  */
-export const isCleanPaymentMethod = (method: unknown): boolean => {
-  const names = paymentMethodNames(method);
+export const isCleanPaymentMethod = (method: string): boolean => {
+  const name = method
+    .trim()
+    .replace(PAYMENT_METHOD_VOCABULARY, "")
+    .trim()
+    .toLowerCase();
   return (
-    names.length > 0 && names.every((name) => CLEAN_PAYMENT_METHODS.has(name))
+    /^[a-z]+(?:[\s-]+[a-z]+)*$/u.test(name) &&
+    CLEAN_PAYMENT_METHODS.has(name.replace(/[\s-]+/gu, ""))
   );
 };
 
@@ -211,133 +198,54 @@ export function jsonLdOrderIds(documents: readonly unknown[]): string[] {
   ];
 }
 
-/** Tier 1: a schema.org `Order` the page itself publishes. */
+/** What a page's own `Order` markup states of its order. It never says what was
+ * paid or whether the order stands, so it is never a receipt to book. */
+export type MarkupOrder = Pick<
+  BrowserExtractedOrder,
+  "orderId" | "orderedAt" | "merchantName" | "currency" | "total"
+> & {
+  lines: Pick<
+    BrowserExtractedOrder["lines"][number],
+    "title" | "quantity" | "amount"
+  >[];
+};
+
+/** The schema.org `Order` the page itself publishes. */
 export function orderFromJsonLd(
   documents: readonly unknown[],
-): BrowserExtractedOrder | null {
+): MarkupOrder | null {
   const orders = jsonLdOrders(documents);
   // Prefer an explicit schema.org Order (e.g. nested under Invoice.referencesOrder)
   // over a bare enclosing Invoice that only carries orderNumber.
   const order = orders.find((node) => typeIs(node, "Order")) ?? orders[0];
   if (!order) return null;
-  const items = [
-    ...asArray(order.acceptedOffer),
-    ...asArray(order.orderedItem),
-  ].filter(isObject);
-  const lines = items.map((item) => {
-    const offered = isObject(item.itemOffered)
-      ? item.itemOffered
-      : isObject(item.orderedItem)
-        ? item.orderedItem
-        : item;
-    const quantity = dollars(item.orderQuantity ?? item.eligibleQuantity) ?? 1;
-    const unit = dollars(item.price ?? item.priceSpecification);
-    return {
-      title: text(offered.name) ?? text(item.name) ?? "Item",
-      quantity,
-      unit: null,
-      unitPrice: unit,
-      amount: unit === null ? null : Math.round(unit * quantity * 100) / 100,
-      sku: text(offered.sku ?? offered.gtin ?? offered.mpn),
-      sourceBlockIds: [],
-      productLinkId: null,
-      imageId: null,
-    };
-  });
-  const total = dollars(
-    order.totalPaymentDue ?? order.price ?? order.priceSpecification,
-  );
+  const due = order.totalPaymentDue;
   const currency =
-    text(
-      isObject(order.totalPaymentDue)
-        ? (order.totalPaymentDue.priceCurrency ??
-            order.totalPaymentDue.currency)
-        : null,
-    ) ??
-    text(order.priceCurrency ?? order.currency) ??
-    null;
-  const orderId =
-    texts(order.orderNumber)[0] ?? texts(order.confirmationNumber)[0] ?? null;
-  const orderedAt = isoDay(order.orderDate);
-  // The page's own markup names its tender only through `paymentMethod`,
-  // which never states an amount: it is a note for review, never a payment.
-  // Nothing here manufactures a payment of the total from a method's name,
-  // so a Tier 1 read is never tender-clean on its own.
-  const paymentMethods = orders
-    .flatMap((node) => asArray(node.paymentMethod))
-    .filter(
-      (method) => method !== null && method !== undefined && method !== "",
-    );
-  // Every Order node's lifecycle counts, and every status each one prints.
-  const lifecycleWarnings = lifecycleCues(orders);
-  const identityWarnings =
-    distinctOrderKeys(jsonLdOrderIds(documents)) > 1
-      ? ["order_identity_conflict"]
-      : [];
-  const warnings = [...lifecycleWarnings, ...identityWarnings];
-  const complete =
-    !!orderId &&
-    !!orderedAt &&
-    total !== null &&
-    lines.length > 0 &&
-    lines.every((line) => line.amount !== null);
+    text(isObject(due) ? (due.priceCurrency ?? due.currency) : null) ??
+    text(order.priceCurrency ?? order.currency);
   return {
-    orderId,
-    orderedAt,
+    orderId:
+      texts(order.orderNumber)[0] ?? texts(order.confirmationNumber)[0] ?? null,
+    orderedAt: isoDay(order.orderDate),
     merchantName: text(order.seller ?? order.merchant),
-    // Never assumed: a page that does not state its currency is held.
+    // Never assumed: a page may not state its currency.
     currency: currency?.toUpperCase() ?? null,
-    total,
-    subtotal: null,
-    lines,
-    charges: [],
-    // No printed payment amount: a `paymentMethod` alone (even "Visa") is
-    // not evidence that it paid the whole total, and "Cash" is never a card.
-    payments: [],
-    refunds: [],
-    tenderNotes: paymentMethods.flatMap((method) => texts(method)).slice(0, 5),
-    tender:
-      paymentMethods.length > 1 ||
-      paymentMethods.some((method) => !isCleanPaymentMethod(method))
-        ? "split_or_stored_value"
-        : "not_printed",
-    // A cancelled, returned, refunded or problem order, or markup naming two
-    // orders, is never read as a clean receipt: it is no longer high
-    // confidence and carries a warning.
-    confidence: complete && !warnings.length ? "high" : "medium",
-    warnings,
+    total: dollars(due ?? order.price ?? order.priceSpecification),
+    lines: [...asArray(order.acceptedOffer), ...asArray(order.orderedItem)]
+      .filter(isObject)
+      .map((item) => {
+        const offered = [item.itemOffered, item.orderedItem].find(isObject);
+        const quantity =
+          dollars(item.orderQuantity ?? item.eligibleQuantity) ?? 1;
+        const price = dollars(item.price ?? item.priceSpecification);
+        return {
+          title: text(offered?.name) ?? text(item.name) ?? "Item",
+          quantity,
+          amount:
+            price === null ? null : Math.round(price * quantity * 100) / 100,
+        };
+      }),
   };
-}
-
-/** Where a page's complete order markup contradicts a reading of its text. */
-export function jsonLdConflicts(
-  markup: BrowserExtractedOrder,
-  read: BrowserExtractedOrder,
-): string[] {
-  if (markup.confidence !== "high") return [];
-  const differ = <T>(
-    left: T | null,
-    right: T | null,
-    key: (value: T) => unknown,
-  ) => left !== null && right !== null && key(left) !== key(right);
-  return [
-    ...(differ(markup.currency || null, read.currency || null, (code) =>
-      code.toUpperCase(),
-    )
-      ? ["jsonld_currency_conflict"]
-      : []),
-    ...(differ(markup.total, read.total, cents)
-      ? ["jsonld_total_conflict"]
-      : []),
-    ...(differ(markup.orderId || null, read.orderId || null, normalizeOrderKey)
-      ? ["jsonld_order_id_conflict"]
-      : []),
-    ...(markup.lines.length > 0 &&
-    read.lines.length > 0 &&
-    markup.lines.length !== read.lines.length
-      ? ["jsonld_line_count_conflict"]
-      : []),
-  ];
 }
 
 /**
@@ -347,21 +255,6 @@ export function jsonLdConflicts(
  */
 const distinctOrderKeys = (ids: readonly string[]) =>
   new Set(ids.map(browserOrderKey).filter(Boolean)).size;
-
-/** The lifecycle cue of every unsettled status any Order node prints. */
-function lifecycleCues(orders: readonly JsonObject[]): string[] {
-  return [
-    ...new Set(
-      orders.flatMap((node) =>
-        orderStatusNames(node.orderStatus).flatMap((status) =>
-          SETTLED_ORDER_STATUSES.has(status)
-            ? []
-            : [`order_status_${status.toLowerCase()}`],
-        ),
-      ),
-    ),
-  ];
-}
 
 /**
  * schema.org `OrderStatus` values of an order that went through as placed.
@@ -445,7 +338,11 @@ export function pageConflictCues({
   jsonLd?: readonly unknown[] | undefined;
 }): string[] {
   const orders = jsonLdOrders(jsonLd);
-  const cues = lifecycleCues(orders);
+  // Every Order node's lifecycle counts, and every status each one prints.
+  const cues = orders
+    .flatMap(({ orderStatus }) => orderStatusNames(orderStatus))
+    .filter((status) => !SETTLED_ORDER_STATUSES.has(status))
+    .map((status) => `order_status_${status.toLowerCase()}`);
   for (const { orderItemStatus, paymentStatus } of jsonLdNodes(jsonLd))
     for (const status of orderStatusNames([orderItemStatus, paymentStatus]))
       if (UNDONE_STATUS.test(status))

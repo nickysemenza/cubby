@@ -22,8 +22,8 @@ import {
   claimAsExtraction,
   conservationRefusal,
   includedDiscount,
-  jsonLdConflicts,
   jsonLdOrderIds,
+  type MarkupOrder,
   orderFromJsonLd,
   pageConflictCues,
 } from "./ai-receipt-extraction";
@@ -499,7 +499,7 @@ export function provenCard(
 /** Words just before a date that make it the order's day, or another day. */
 const ORDER_DAY = /\b(?:order(?:ed)?|placed|purchased|confirmed)\b/u;
 const OTHER_DAY =
-  /\b(?:deliver|ship|dispatch|arriv|return|refund|estimat|expect|due\b|expir|pick(?:ed)?[ -]?up|collect|appointment)/u;
+  /\b(?:charged\b|deliver|ship|dispatch|arriv|return|refund|estimat|expect|due\b|expir|pick(?:ed)?[ -]?up|collect|appointment)/u;
 
 /** The page's order markup, empty when it has none. */
 function documents(summary: string | undefined): unknown[] {
@@ -891,6 +891,28 @@ export function checkStoredPage(
   return checkPrintedOrder(page, order, pages);
 }
 
+/** Whether a page's complete order markup states another currency, total or
+ * count of items than a claim. Markup that leaves any part out proves nothing
+ * here. Its order numbers and statuses are refused before, complete or not. */
+function contradictsMarkup(
+  markup: MarkupOrder | null,
+  { currency, total, lines }: BrowserExtractedOrder,
+) {
+  if (
+    !markup?.orderId ||
+    !markup.orderedAt ||
+    markup.total === null ||
+    !markup.lines.length ||
+    markup.lines.some(({ amount }) => amount === null)
+  )
+    return false;
+  return (
+    (!!markup.currency && !!currency && markup.currency !== currency) ||
+    (total !== null && toCents(markup.total) !== toCents(total)) ||
+    (lines.length > 0 && markup.lines.length !== lines.length)
+  );
+}
+
 /** A refused claim can be kept for review only if the page prints it. One
  * without an order number can be only if the page names no order either. */
 export function checkPrintedOrder(
@@ -916,8 +938,7 @@ export function checkPrintedOrder(
   ];
   if (named.some((id) => normalizeOrderKey(id) !== key))
     refuse("order_unclear", "The page names more than one order.", "orderId");
-  const markup = orderFromJsonLd(jsonLd);
-  if (markup && jsonLdConflicts(markup, claimAsExtraction(order)).length)
+  if (contradictsMarkup(orderFromJsonLd(jsonLd), claimAsExtraction(order)))
     refuse("order_unclear", "The page's own order markup says otherwise.");
 
   if (orderId !== null && !printsNumber(text, orderId))
@@ -999,7 +1020,7 @@ export function checkPrintedOrder(
 }
 
 const QUESTIONS = {
-  isReceipt: "whether this shows one whole purchase",
+  isReceipt: "whether this shows one whole purchase and the day it was made",
   stands: "whether nothing was cancelled, refunded or paid otherwise",
   listsEveryItem: "whether it lists every item with a price of its own",
 } satisfies Record<keyof ReceiptAnswers, string>;
@@ -1069,6 +1090,10 @@ export function checkReceiptMail(
 }
 
 /**
+ * Refuse a day that the page prints only as another event's, such as a shipment.
+ * No charge can settle that, as it proves an amount and not when an order was
+ * placed. What a day without such a label means, both readers answer.
+ *
  * True when the page prints the claimed day as the order's, without a year.
  * The claim is then the latest such day before the page was read, and needs
  * the bank's support. A printed order year always wins.
@@ -1082,23 +1107,28 @@ export function claimedDayIsInferred(
   const plain = text.replace(/(\d)(?:st|nd|rd|th)\b/gu, "$1");
   const days = (pattern: RegExp, year = "") =>
     [...plain.matchAll(pattern)].map((match) => {
-      // The nearest line that names a day, so a heading above says nothing.
+      // A preceding amount or quantity may belong to the same label.
+      // A new labelled field starts its own event, even on a flattened row.
       const label =
         plain
           .slice(Math.max(0, match.index - 40), match.index)
-          .split(/\d/u)
+          .split(FULL_DATE)
           .at(-1)!
-          .split("\n")
+          .split(MONTH_DAY)
+          .at(-1)!
+          .split(/[\n|]|(?=\border (?:placed|date)\b)/u)
           .findLast((line) => ORDER_DAY.test(line) || OTHER_DAY.test(line)) ??
         "";
       const day = normalizeExtractedDate(`${match[0]}${year}`) ?? "";
       return {
         day,
         isOrderDay: ORDER_DAY.test(label) && !OTHER_DAY.test(label),
+        isOtherDay: OTHER_DAY.test(label),
       };
     });
   const dated = days(FULL_DATE);
-  if (dated.some(({ day }) => day === orderedAt)) return false;
+  if (dated.some(({ day, isOtherDay }) => day === orderedAt && !isOtherDay))
+    return false;
   const yearless = days(MONTH_DAY, " 2000");
   const [year = "", ...monthDay] = orderedAt.split("-");
   const readOn = page.observedAt.slice(0, 10);
@@ -1106,7 +1136,8 @@ export function claimedDayIsInferred(
   if (
     dated.some(
       ({ day, isOrderDay }) =>
-        isOrderDay || day?.slice(5) === monthDay.join("-"),
+        isOrderDay ||
+        (day !== orderedAt && day?.slice(5) === monthDay.join("-")),
     ) ||
     !yearless.some(
       ({ day, isOrderDay }) =>
@@ -1115,7 +1146,7 @@ export function claimedDayIsInferred(
     orderedAt > readOn ||
     `${Number(year) + 1}-${monthDay.join("-")}` <= readOn
   )
-    missing("orderedAt", "this order date");
+    missing("orderedAt", "this day as the one the order was placed");
   return true;
 }
 

@@ -79,7 +79,6 @@ const NO_MEMORY: ClipOrderMemory = {
   locatedOrderId: null,
   purchase: null,
   ambiguous: false,
-  held: false,
   fingerprint: null,
 };
 
@@ -315,6 +314,50 @@ describe("order clips", () => {
     },
   );
 
+  it("shows what the markup of a held order prints", async () => {
+    const p = ports({ findHold: vi.fn(async () => true) });
+    const out = await run(
+      input({
+        destination: "auto",
+        jsonLd: [
+          {
+            "@type": "Order",
+            orderNumber: "SYN-1001",
+            orderDate: "2026-02-01T10:00:00Z",
+            seller: { name: "Synthetic shop" },
+            totalPaymentDue: { price: "12.50", priceCurrency: "USD" },
+            acceptedOffer: [
+              {
+                price: "5.00",
+                eligibleQuantity: 2,
+                itemOffered: { name: "x" },
+              },
+              { itemOffered: { name: "Unpriced" } },
+            ],
+          },
+        ],
+      }),
+      p,
+    );
+    expect(p.findHold).toHaveBeenCalledWith(
+      expect.objectContaining({ orderId: "SYN-1001", orderedAt: "2026-02-01" }),
+    );
+    expect(out).toMatchObject({
+      destination: "order",
+      reviewReasons: ["existing_browser_hold"],
+      preview: {
+        summary: expect.stringMatching(
+          /^Synthetic shop #SYN-1001 · \$12\.50\. /u,
+        ),
+        lines: [
+          { title: "x", quantity: 2, amount: 10 },
+          { title: "Unpriced", quantity: 1, amount: null },
+        ],
+        total: 12.5,
+      },
+    });
+  });
+
   it("holds a recorded address that now shows another order", async () => {
     const p = ports(known({ locatedOrderId: "SYN-2002" }));
     expect(await run(input({ orderId: "SYN-1001" }), p)).toMatchObject({
@@ -391,20 +434,36 @@ describe("order clips", () => {
       expect(p.startOrderRun).not.toHaveBeenCalled();
     });
 
-    it("stays held by order memory alone, and unchanged visits say so", async () => {
+    it("dedupes an unchanged passive visit to a held receipt, and manual revisits stay held", async () => {
       const clip = input({ trigger: "passive", orderId: "SYN-1001" });
-      const p = ports(
-        known({ held: true, purchase: null, ...(await visited(clip)) }),
-      );
+      const findHold = vi.fn(async () => true);
+      const visit = await visited(clip);
+      const p = ports({
+        ...known({ purchase: null, ...visit }),
+        findHold,
+      });
       expect(await run(clip, p)).toMatchObject({
+        stage: "needs_review",
+        entity: null,
         deduped: true,
         reviewReasons: ["existing_browser_hold"],
       });
       expect(await run({ ...clip, trigger: "manual" }, p)).toMatchObject({
+        stage: "needs_review",
+        entity: null,
         deduped: false,
         reviewReasons: ["existing_browser_hold"],
       });
+      const withPurchase = ports({ ...known(visit), findHold });
+      expect(await run(clip, withPurchase)).toMatchObject({
+        stage: "needs_review",
+        entity: { kind: "purchase", shortcode: PURCHASE },
+        deduped: true,
+        reviewReasons: ["existing_browser_hold"],
+      });
+      expect(findHold).toHaveBeenCalledTimes(3);
       expect(p.startOrderRun).not.toHaveBeenCalled();
+      expect(withPurchase.startOrderRun).not.toHaveBeenCalled();
     });
 
     it.each([

@@ -550,6 +550,96 @@ async function convergeUnlinkedShipments(
 }
 
 /**
+ * Joins the packages this Email's own evidence recorded to the Purchase the
+ * Email just started, through the one authoritative linker and inside the
+ * transaction that creates it. Throws, so the caller rolls that Purchase back,
+ * when a printed package was not recorded, or when a package is on another
+ * Purchase, was reviewed by a member, or has sources that name another order.
+ * A delivery Email's link may already have joined its package to this Purchase.
+ */
+export async function joinStartedOrderPackages(
+  tdb: Database,
+  input: {
+    emailId: EmailId;
+    checksum: string;
+    purchaseId: PurchaseId;
+    trackingNumbers: readonly string[];
+  },
+): Promise<void> {
+  await lockShipmentWrites(tdb);
+  const packages = await getDb(tdb)
+    .select({
+      id: shipment.id,
+      purchaseId: shipment.purchaseId,
+      trackingNumber: shipment.trackingNumber,
+      extraTrackingNumbers: shipment.extraTrackingNumbers,
+    })
+    .from(shipment)
+    .where(
+      and(
+        notDeleted(shipment),
+        inArray(
+          shipment.id,
+          getDb(tdb)
+            .select({ id: shipmentObservation.shipmentId })
+            .from(shipmentObservation)
+            .innerJoin(
+              shipmentObservationCapture,
+              eq(
+                shipmentObservationCapture.observationId,
+                shipmentObservation.id,
+              ),
+            )
+            .innerJoin(
+              shipmentSourceCapture,
+              eq(
+                shipmentSourceCapture.id,
+                shipmentObservationCapture.captureId,
+              ),
+            )
+            .where(
+              and(
+                eq(shipmentSourceCapture.emailId, input.emailId),
+                eq(shipmentSourceCapture.checksum, input.checksum),
+                isNull(shipmentObservation.supersededById),
+              ),
+            ),
+        ),
+      ),
+    );
+  const recorded = new Set(
+    packages.flatMap((row) =>
+      [
+        row.trackingNumber,
+        ...(row.extraTrackingNumbers ?? []).map(
+          (extra) => extra.trackingNumber,
+        ),
+      ].flatMap((number) => (number ? [trackingIdentityNumber(number)] : [])),
+    ),
+  );
+  if (
+    input.trackingNumbers.some(
+      (number) => !recorded.has(trackingIdentityNumber(number)),
+    )
+  )
+    constraintViolation(
+      "This Email prints a package that its Shipment evidence does not hold.",
+    );
+  const apart = packages.filter((row) => row.purchaseId !== input.purchaseId);
+  const joined = await convergeUnlinkedShipments(
+    tdb,
+    apart.map((row) => row.id),
+  );
+  if (
+    joined.length !== apart.length ||
+    joined.some((purchaseId) => purchaseId !== input.purchaseId)
+  )
+    constraintViolation(
+      "A package of this Email belongs to another Purchase or needs review.",
+    );
+}
+
+/**
  * Records every pending `delivered` order Email of these Purchases on the one
  * open Shipment its order reaches (`deliveredOrderMailEvidence`), whichever of
  * the Email and the Shipment arrived or linked first. Idempotent: an Email

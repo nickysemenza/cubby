@@ -6,7 +6,10 @@ import {
   completeMailClaim,
   mailMessageRef,
 } from "@cubby/schemas/mailbox-research";
-import { mailAttemptInput } from "@cubby/schemas/purchase-agent-services";
+import {
+  mailAttemptInput,
+  mailCommitDecisions,
+} from "@cubby/schemas/purchase-agent-services";
 import {
   commitPurchaseImportOut,
   importExtractionOutcome,
@@ -109,10 +112,10 @@ function mailOrders(call: MailCall) {
 }
 
 /**
- * What one prepare call submits. A single quoted order keeps its proposal, so a
- * later claim can replay it. A free-text `detail` never changes the identity:
- * hashing it made every reworded replay a changed extraction, which a pending
- * attempt blocks forever (2026-11-11).
+ * What one prepare call submits. Its orders stay with the attempt in order, so
+ * a later claim can replay all of them. A free-text `detail` never changes the
+ * identity: hashing it made every reworded replay a changed extraction, which a
+ * pending attempt blocks forever (2026-11-11).
  */
 export async function mailExtraction(
   call: Pick<ToolCall, "id" | "name" | "arguments">,
@@ -125,37 +128,33 @@ export async function mailExtraction(
 > {
   const source = { kind: "mail", mailboxId, messageId, checksum };
   const orders = mailOrders(call);
+  // Repeated malformed submissions consume distinct slots.
+  if (!orders.length || orders.some((order) => !order.extraction))
+    return { identity: call.id, publicationPossible: false };
   const [order, ...others] = orders;
   // The commit decides each Product, so the proposal leaves them open.
-  const proposal = others.length
+  const single = others.length
     ? undefined
     : extractedOrderInput.safeParse({
         source,
         ...order,
         products: order?.extraction?.candidate?.lines.map(() => null) ?? [],
       }).data;
-  if (proposal) {
-    const wire = parseJsonAs(
-      z.record(z.string(), z.json()),
-      JSON.stringify(proposal),
-    );
-    if (!wire) throw new Error("Invalid mail proposal");
-    return {
-      identity: await extractionProposalIdentity(proposal),
-      publicationPossible: true,
-      proposal: wire,
-    };
-  }
-  // Repeated malformed submissions consume distinct slots.
-  if (!orders.length || orders.some((order) => !order.extraction))
-    return { identity: call.id, publicationPossible: false };
-  const facts = orders.map(({ extraction, ...order }) => ({
-    ...order,
+  const proposal = parseJsonAs(
+    z.record(z.string(), z.json()),
+    JSON.stringify(single ?? { source, orders }),
+  );
+  if (!proposal) throw new Error("Invalid mail proposal");
+  const facts = orders.map(({ extraction, ...fields }) => ({
+    ...fields,
     extraction: { ...extraction, detail: undefined },
   }));
   return {
-    identity: await sha256Hex(JSON.stringify([source, facts])),
+    identity: single
+      ? await extractionProposalIdentity(single)
+      : await sha256Hex(JSON.stringify([source, facts])),
     publicationPossible: true,
+    proposal,
   };
 }
 
@@ -226,7 +225,93 @@ const uncertainKey = ({
 }: MailAttemptEvidence) =>
   `mail-commit-uncertain:${mailboxId}:${messageId}:${checksum}`;
 const preparedKey = (operationId: string) => `mail-prepared:${operationId}`;
-const preparation = z.object({ operationId: z.string() });
+const preparedOrders = z
+  .array(
+    z.object({
+      stableOrderId: z.string(),
+      lines: z.array(z.object({ stableLineId: z.string() })),
+    }),
+  )
+  .default([]);
+type PreparedOrders = z.infer<typeof preparedOrders>;
+const preparation = z.object({
+  operationId: z.string(),
+  orders: preparedOrders,
+});
+/** An attempt with the order and line IDs its preparation returned. */
+const preparedAttempt = mailAttemptInput.extend({ orders: preparedOrders });
+
+const commitChoices = z.looseObject({
+  resolutions: z.array(
+    z.object({
+      stableOrderId: z.string().optional(),
+      stableLineId: z.string(),
+      resolution: z.json(),
+    }),
+  ),
+});
+/** A commit's decisions by position, or undefined when the writer refuses its form. */
+function commitDecisions(
+  { prepareOperationId: _operation, ...input }: MailCommit["input"],
+  orders: PreparedOrders,
+) {
+  const choices = commitChoices.safeParse(input).data;
+  if (!choices) return undefined;
+  const { resolutions, ...defaults } = choices;
+  const rows = resolutions.map(
+    ({ stableOrderId, stableLineId, resolution }) => {
+      // Only a single prepared order may be left unnamed.
+      const at =
+        stableOrderId === undefined
+          ? 0
+          : orders.findIndex((row) => row.stableOrderId === stableOrderId);
+      const line = orders[at]?.lines.findIndex(
+        (row) => row.stableLineId === stableLineId,
+      );
+      return {
+        order: at < 0 ? (stableOrderId ?? "") : at + 1,
+        line: line === undefined || line < 0 ? stableLineId : line + 1,
+        resolution,
+      };
+    },
+  );
+  const place = (row: (typeof rows)[number]) =>
+    JSON.stringify([row.order, row.line]);
+  return parseJsonAs(
+    mailCommitDecisions,
+    JSON.stringify({
+      defaults,
+      resolutions: rows.toSorted((a, b) => place(a).localeCompare(place(b))),
+    }),
+  );
+}
+/** The commit that repeats those decisions for this Run's own preparation. */
+function commitWith(
+  { defaults, resolutions }: z.infer<typeof mailCommitDecisions>,
+  prepareOperationId: string,
+  orders: PreparedOrders,
+) {
+  return {
+    action: "commit",
+    input: {
+      prepareOperationId,
+      ...defaults,
+      resolutions: resolutions.map(({ order, line, resolution }) => {
+        const prepared =
+          typeof order === "number" ? orders[order - 1] : undefined;
+        const row =
+          typeof line === "number" ? prepared?.lines[line - 1] : undefined;
+        return {
+          ...(orders.length > 1 && {
+            stableOrderId: prepared?.stableOrderId ?? order,
+          }),
+          stableLineId: row?.stableLineId ?? line,
+          resolution,
+        };
+      }),
+    },
+  };
+}
 
 /** An unreadable success is as unknown as a lost response. */
 function commitOutcome(response: McpCallResult) {
@@ -333,10 +418,13 @@ export function mailAttempts(store: EscalationStore) {
         typeof output === "string"
           ? parseJsonAs(preparation, output)
           : preparation.safeParse(output).data;
-      // Only a retained proposal can be replayed, so only it fences a commit.
-      if (!result.isError && made && attempt.proposal)
-        store.write(preparedKey(made.operationId), saved);
+      if (!result.isError && made)
+        store.write(
+          preparedKey(made.operationId),
+          JSON.stringify({ ...attempt, orders: made.orders }),
+        );
       // Preparing the same facts again does not settle their unknown commit.
+      // The ledger holds that for a commit an earlier Run left unknown.
       if (store.read(uncertainKey(attempt.source))) return;
       await recordAttempt({
         ...attempt,
@@ -345,9 +433,10 @@ export function mailAttempts(store: EscalationStore) {
       });
     },
     /**
-     * Publish one commit. Its attempt is pending before the writer starts, so
-     * a lost outcome fences changed facts, in this Run and its successor, until
-     * the identical commit reports what happened.
+     * Publish one commit. Its attempt is pending with its decisions before the
+     * writer starts, so a lost outcome fences changed facts and changed
+     * decisions, in this Run and its successor, until the same commit reports
+     * what happened.
      */
     async publish(
       commit: MailCommit,
@@ -355,11 +444,21 @@ export function mailAttempts(store: EscalationStore) {
       recordAttempt: RecordAttempt,
     ): Promise<McpCallResult> {
       const saved = store.read(preparedKey(commit.input.prepareOperationId));
-      if (!saved) return write();
-      const attempt = mailAttemptInput.parse(JSON.parse(saved));
+      if (!saved)
+        throw new Error(
+          "No recorded preparation. Call prepare again for this Email before committing.",
+        );
+      const { orders, ...attempt } = preparedAttempt.parse(JSON.parse(saved));
+      const decisions = commitDecisions(commit.input, orders);
+      if (!decisions) return write();
       const { generation, operationId } = commit._runExecution;
       const settle = (action: MailAttempt["action"]) =>
-        recordAttempt({ ...attempt, generation, action });
+        recordAttempt({
+          ...attempt,
+          generation,
+          action,
+          commit: { operationId, decisions },
+        });
       const key = uncertainKey(attempt.source);
       const made = JSON.stringify({
         action: "commit",
@@ -371,7 +470,19 @@ export function mailAttempts(store: EscalationStore) {
         throw new Error(
           `An earlier commit's outcome is unknown. This call wrote nothing. Replay the earlier commit exactly before changing a decision: ${unknown}`,
         );
-      await settle("pending");
+      const admitted = await settle("pending");
+      if (admitted.kind !== "admitted") {
+        const earlier =
+          admitted.decisions &&
+          commitWith(
+            admitted.decisions,
+            commit.input.prepareOperationId,
+            orders,
+          );
+        throw new Error(
+          `An earlier commit of this Email has an unknown outcome. This call wrote nothing. Repeat its decisions before changing one: ${JSON.stringify(earlier)}`,
+        );
+      }
       store.write(key, made);
       // SILENT: a lost response is replayed once, and a second loss is thrown.
       let response = await write().catch(() => undefined);

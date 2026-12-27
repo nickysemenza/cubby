@@ -1595,10 +1595,9 @@ export async function searchRepairProductCandidates(
 ): Promise<z.infer<typeof searchRepairProductCandidatesResult>> {
   const input = searchRepairProductCandidatesInput.parse(rawInput);
   const loaded = await requireRepairRun(db, runId);
-  if (
-    loaded.input.targetKind === "saved_page" ||
-    loaded.input.targetKind === "investigation"
-  )
+  if (loaded.input.targetKind === "saved_page")
+    throw refused("A Run on a saved page links no Products.");
+  if (loaded.input.targetKind === "investigation")
     throw refused("A Purchase target is required to look up its Products.");
   let vendorId: VendorId | null = null;
   let vendorSlug: string | null = null;

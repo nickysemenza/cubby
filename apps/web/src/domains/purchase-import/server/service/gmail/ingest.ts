@@ -652,10 +652,8 @@ type GmailAcquisitionOutcome =
       orderMailId: string;
       checksum?: string;
       classification?: MailboxClassification;
-      classified?: {
-        checksum: string;
-        literalOrderIds: string[];
-      };
+      /** The isolated classifier decided it, so no candidate preview runs. */
+      isolated?: true;
     }
   | { kind: "restored"; orderMailId: string }
   | { kind: "kept"; reason: ReclassifyKeptReason }
@@ -869,8 +867,8 @@ function isolateClassificationFor(
 }
 
 /**
- * Settles a saved Email deterministically: a classified order-id link first,
- * then the discovery fast path; related mail also registers tracking pages.
+ * Settles a saved carrier notice deterministically; every other related Email
+ * waits for its Mail import Run. Related mail also registers tracking pages.
  */
 async function settleSavedMail(
   db: Database,
@@ -880,30 +878,16 @@ async function settleSavedMail(
   serialize: ReturnType<typeof serializeGmailPublication>,
 ): Promise<boolean> {
   if (executionPolicy !== "import") return false;
-  const { classified, checksum, orderMailId } = result;
-  const {
-    runId,
-    settleClassifiedLink: settle,
-    settleFastPath: fastPath,
-  } = input;
+  const { checksum, orderMailId } = result;
+  const { runId, settleCarrierNotice: settle } = input;
   const owner = ledgerPartyId.parse(input.ledgerPartyId);
   const related = result.classification === "related";
   const settled =
-    (classified && runId && settle
+    related && checksum && runId && settle
       ? await serialize(() =>
-          settle(db, {
-            ...classified,
-            runId,
-            ledgerPartyId: owner,
-            orderMailId,
-          }),
+          settle(db, { runId, ledgerPartyId: owner, orderMailId, checksum }),
         )
-      : false) ||
-    (related && checksum && runId && fastPath
-      ? await serialize(() =>
-          fastPath(db, { runId, ledgerPartyId: owner, orderMailId, checksum }),
-        )
-      : false);
+      : false;
   if (related && input.registerTrackingLinks)
     await input.registerTrackingLinks(db, {
       ledgerPartyId: owner,
@@ -1067,7 +1051,6 @@ async function acquireEligible(
     else if (call.operation === "mailbox-relevance") relevanceCall = call;
   });
   const transientAttachments = new Map<string, string>();
-  const literalOrderIds: string[] = [];
   const routed =
     !unchanged && !input.reclassify && !input.refreshStage && !input.searchActor
       ? await input.classifyUncertain?.({
@@ -1099,16 +1082,13 @@ async function acquireEligible(
             : routed
               ? async () => routed
               : classifyOriginal
-                ? async () => {
-                    const isolated = await classifyIsolatedGmail(
+                ? () =>
+                    classifyIsolatedGmail(
                       message,
                       normalized,
                       { messageId: identity.messageId, checksum },
                       classifyOriginal,
-                    );
-                    literalOrderIds.push(...isolated.literalOrderIds);
-                    return isolated.decision;
-                  }
+                    )
                 : async () =>
                     (
                       await routeGmailMessage(
@@ -1403,12 +1383,7 @@ async function acquireEligible(
             orderMailId,
             checksum,
             classification: decision.classification,
-            ...(classifyOriginal && {
-              classified: {
-                checksum,
-                literalOrderIds,
-              },
-            }),
+            ...(classifyOriginal && { isolated: true as const }),
           };
         },
       );
@@ -1643,21 +1618,11 @@ export async function ingestGmailMessages(
     }) => Promise<MailboxClassificationDecision | null>;
     relevance?: MailRelevance;
     candidateChoice?: EmailCandidateChoice;
-    settleClassifiedLink?: (
-      db: Database,
-      input: {
-        runId: RunId;
-        ledgerPartyId: z.output<typeof ledgerPartyId>;
-        orderMailId: string;
-        checksum: string;
-        literalOrderIds: readonly string[];
-      },
-    ) => Promise<boolean>;
     /**
-     * Discovery-time deterministic settlement of a related Email no order id
-     * settled: a carrier feed notice or tracking an own Purchase holds.
+     * Discovery-time settlement of a carrier's own notice. Every other related
+     * Email stays pending for its Mail import Run.
      */
-    settleFastPath?: (
+    settleCarrierNotice?: (
       db: Database,
       input: {
         runId: RunId;
@@ -1905,7 +1870,7 @@ export async function ingestGmailMessages(
           serialize,
         );
         const preview =
-          input.sessionClassification || result.classified || settled
+          input.sessionClassification || result.isolated || settled
             ? null
             : await relatedEmailPreview(
                 db,

@@ -15,6 +15,7 @@ import {
   readEmailPurchaseEvidence,
   readEmailPurchaseLinks,
 } from "~/domains/email/server/repo/email-purchase-links";
+import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { updateExpense } from "~/domains/expense/server/repo/crud";
 import { convergeFinanceDuplicatesPage } from "~/domains/financial-transaction/server/operations/converge-finance-duplicates";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
@@ -43,7 +44,6 @@ import {
   shipment,
 } from "~/server/db/schema";
 
-import { claimMailImportWork } from "./mail-import-claim";
 import { resolveMail } from "./mail-tool";
 import {
   bookedChargeFixture,
@@ -192,6 +192,8 @@ describe("a mail that names an order without its total", () => {
       );
       return {
         purchaseIds: out.purchaseIds,
+        /** What the resolve decided, before the Email's own status. */
+        resolved: out.status,
         status: row!.status,
         links: links.map(({ kind }) => kind),
         suggested: links.flatMap(({ kind, purchaseId }) =>
@@ -247,19 +249,7 @@ describe("a mail that names an order without its total", () => {
       });
       return committed.items[0];
     };
-    /** The claim rule settles this mail before Pi reads it. */
-    const claim = async (subject: string, bodyText: string) => {
-      const key = `synthetic-${++sent}`;
-      const mail = await retainedMailFixture(ctx.db, {
-        ledgerPartyId: party.id,
-        messageId: key,
-        subject,
-        checksum: await sha256Hex(key),
-        bodyText,
-      });
-      return claimMailImportWork(ctx.db, await admit(mail));
-    };
-    return { party, vendor, admit, arrive, claim, confirm };
+    return { party, vendor, admit, arrive, confirm };
   }
 
   const purchases = () =>
@@ -346,20 +336,147 @@ describe("a mail that names an order without its total", () => {
     );
   };
 
-  it("gives the order the package its mail already recorded", async () => {
+  const TRACKED =
+    "Order #SYN-7001 is on its way via UPS. Tracking number: 1Z999AA10123456791";
+  const parcelOn = async () =>
+    (
+      await getDb(ctx.db).select({ on: shipment.purchaseId }).from(shipment)
+    ).map((row) => row.on);
+
+  it("starts the order together with its package, and its confirmation fills that order", async () => {
     const w = await world();
-    await w.arrive(
+    const notice = await w.arrive(
       "Your order SYN-7001 has shipped",
-      "Order #SYN-7001 is on its way.",
+      TRACKED,
       PROVED,
       recordPackage,
     );
-    await convergeShipmentsPage(ctx.db, null);
-    const [order] = await purchases();
-    expect(
-      await getDb(ctx.db).select({ on: shipment.purchaseId }).from(shipment),
-    ).toEqual([{ on: order!.id }]);
+    const [order, ...others] = await purchases();
+    expect(others).toEqual([]);
+    expect(notice).toMatchObject({
+      purchaseIds: [order!.shortcode],
+      status: "completed",
+      links: ["linked"],
+    });
+    // The same commit, without waiting for the Shipment catch-up.
+    expect(await parcelOn()).toEqual([order!.id]);
+
+    expect(await w.confirm()).toMatchObject({
+      outcome: "updated",
+      purchaseId: order!.shortcode,
+    });
+    expect((await purchases()).map(({ id }) => id)).toEqual([order!.id]);
+    expect(await parcelOn()).toEqual([order!.id]);
+    expect(await getDb(ctx.db).select().from(expense)).toMatchObject([
+      { cost: 4200n },
+    ]);
   });
+
+  it("starts nothing while a package the mail prints is not recorded", async () => {
+    const w = await world();
+    const notice = await w.arrive("Your order SYN-7001 has shipped", TRACKED);
+    expect(notice).toMatchObject({
+      purchaseIds: [],
+      status: "unsettled",
+      links: [],
+    });
+    expect(await purchases()).toEqual([]);
+  });
+
+  it.each([
+    "Your order SYN-7001 has shipped",
+    "Your order SYN-7001 was delivered",
+  ])(
+    "starts nothing when the package is already on another order: %s",
+    async (subject) => {
+      const w = await world();
+      const [held] = await createPurchaseEventRecords(ctx.db, "purchase", [
+        {
+          vendorId: w.vendor.id,
+          date: "2026-09-19",
+          orderId: "SYN-6001",
+          purchaserOverrideId: w.party.id,
+        },
+      ]);
+      const { shipmentIds } = await recordShipmentEvidence(
+        ctx.db,
+        {
+          source: {
+            kind: "tracking_page",
+            url: "https://tracking.example/parcel",
+            capturedAt: "2026-09-20T12:00:00Z",
+            content: "1Z999AA10123456791",
+            externalKey: "synthetic-held-parcel",
+          },
+          purchaseId: parseShortcodeFor("purchase", held!.shortcode),
+          shipments: [
+            {
+              shipmentId: null,
+              sourceShipmentKey: "1Z999AA10123456791",
+              distinctPackageEvidence: null,
+              carrierId: null,
+              carrierName: "UPS",
+              trackingNumber: "1Z999AA10123456791",
+              extraTrackingNumbers: [],
+              purpose: "incoming",
+              observations: [
+                {
+                  sourceEventKey: null,
+                  kind: "carrier_possession",
+                  time: { kind: "date", value: "2026-09-20" },
+                  timeBasis: "stated_event",
+                  rawStatus: "In transit",
+                  location: null,
+                  carrierId: null,
+                  carrierName: "UPS",
+                  trackingNumber: "1Z999AA10123456791",
+                },
+              ],
+            },
+          ],
+        },
+        ctx.actor,
+      );
+      expect(shipmentIds).toHaveLength(1);
+
+      const notice = await w.arrive(subject, TRACKED, PROVED, recordPackage);
+      // Pi's answer stays open and links nothing itself.
+      expect(notice).toMatchObject({
+        purchaseIds: [],
+        resolved: "unsettled",
+        links: [],
+      });
+      expect((await purchases()).map(({ id }) => id)).toEqual([held!.id]);
+      expect(await parcelOn()).toEqual([held!.id]);
+
+      // The store's mail names another order than the package's, so the package
+      // neither links nor settles the Email, also when it is read again.
+      const stored = async () => {
+        const [row] = await getDb(ctx.db)
+          .select()
+          .from(emailTable)
+          .where(eq(emailTable.shortcode, notice.shortcode));
+        return {
+          id: row!.id,
+          status: row!.status,
+          linked: row!.funnelLinked,
+          linkState: row!.linkState,
+          evidence: await readEmailPurchaseEvidence(ctx.db, [row!.id], null),
+        };
+      };
+      const open = {
+        status: "unsettled",
+        linked: false,
+        linkState: "none",
+        evidence: [],
+      };
+      const settled = await stored();
+      expect(settled).toMatchObject(open);
+      await reconcileEmail(ctx.db, settled.id);
+      expect(await stored()).toMatchObject(open);
+      expect(await parcelOn()).toEqual([held!.id]);
+    },
+  );
 
   const shipped = "Your order SYN-7001 has shipped";
   it.each([
@@ -766,10 +883,6 @@ describe("a mail that names an order without its total", () => {
     );
   };
 
-  const parcelOn = async () =>
-    (
-      await getDb(ctx.db).select({ on: shipment.purchaseId }).from(shipment)
-    ).map((row) => row.on);
   /** A booked charge its member linked to the order's shipping mail. */
   const numbered = async (links = false) => {
     const w = await world();
@@ -961,15 +1074,15 @@ describe("a mail that names an order without its total", () => {
   });
 
   it.each([
-    ["distinct", "the answered mail"],
-    ["dismissed", "the answered mail"],
+    ["distinct", "no other notice"],
+    ["dismissed", "no other notice"],
     ["distinct", "another notice before the answer"],
     ["dismissed", "another notice before the answer"],
     ["distinct", "another notice after the answer"],
     ["dismissed", "another notice after the answer"],
   ] as const)(
-    "keeps the order apart from a charge its member marked %s, started by %s",
-    async (decision, starter) => {
+    "keeps the order apart from a charge its member marked %s, with %s",
+    async (decision, other) => {
       const w = await world();
       const charge = await bookedChargeFixture(ctx.db, ctx.actor, {
         party: w.party,
@@ -978,16 +1091,26 @@ describe("a mail that names an order without its total", () => {
         date: "2026-09-19",
       });
       const asked = await w.arrive(shipped, "Order #SYN-7001");
-      const anotherNotice = async () =>
-        expect(
-          await w.claim(
-            "Your order SYN-7001 was delivered",
-            "Order #SYN-7001. Tracking number: 1Z999AA10123456791",
-          ),
-        ).toEqual({ kind: "none" });
-      if (starter === "another notice before the answer") await anotherNotice();
+      const anotherNotice = () =>
+        w.arrive(
+          "Your order SYN-7001 was delivered",
+          TRACKED,
+          PROVED,
+          recordPackage,
+        );
+      // The answer is about one mail, so any other still has the charge to ask
+      // about and starts nothing.
+      const notices = [];
+      if (other === "another notice before the answer")
+        notices.push(await anotherNotice());
       await answer(asked, decision);
-      if (starter === "another notice after the answer") await anotherNotice();
+      if (other === "another notice after the answer")
+        notices.push(await anotherNotice());
+      expect(notices).toMatchObject(
+        other === "no other notice"
+          ? []
+          : [{ purchaseIds: [], links: ["suggested"] }],
+      );
       await asked.reread();
       const started = (await purchases()).filter(({ orderId }) => orderId);
       expect(started).toHaveLength(1);

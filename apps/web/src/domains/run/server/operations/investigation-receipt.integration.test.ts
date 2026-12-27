@@ -841,7 +841,6 @@ describe("one-off investigation receipts", () => {
         expect(
           await readMailAttemptRecovery(ctx.db, {
             ledgerPartyId: mailboxOwner.ledgerPartyId,
-            orderMailId: mailRow!.orderMailId!,
             runId: child!.id,
             source: attempt.source,
           }),

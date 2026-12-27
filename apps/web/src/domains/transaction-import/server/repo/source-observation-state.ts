@@ -64,7 +64,13 @@ const assignmentChoices = (
   ) ${name} ON ${name}.subject = ${prefix}::text || ${owner}`;
 };
 
-/** Read projection only. Observation facts never inherit another observation's decisions. */
+/**
+ * Read projection only. Observation facts never inherit another observation's
+ * decisions. The occurrence row alone says which observation is current and
+ * whether it needs review: a member's choice writes both there, and intake
+ * moves them past that choice when new evidence arrives. Account and
+ * disposition choices keep overriding the row.
+ */
 const observationFacts = (
   scope: "point" | "population",
   recordIds?: SQL,
@@ -79,19 +85,20 @@ const observationFacts = (
     o."currentObservationId", o."supersededByEventId", o."replacementObservationId", o.version, o."identityProof", o."retiredAt",
     own.value AS "externalId", legacy.value AS "legacyExternalId", reference.value AS "legacyReference",
     o.shortcode AS "chargeKey",
-    COALESCE(coalesce((judgments.values->>'currentObservationId')::uuid,o."currentObservationId") = r.id, false) AS current,
+    COALESCE(o."currentObservationId" = r.id, false) AS current,
     CASE WHEN judgments.values ? 'accountId' THEN coalesce(account_choice."mergedIntoId",account_choice.id) ELSE o."accountId" END AS "accountId",
     coalesce(judgments.values->>'disposition',o.disposition) AS disposition,
     CASE WHEN judgments.values ? 'dispositionReason' THEN (judgments.values->>'dispositionReason') ELSE o."dispositionReason" END AS "dispositionReason",
     CASE WHEN judgments.values ? 'dispositionNote' THEN (judgments.values->>'dispositionNote') ELSE o."dispositionNote" END AS "dispositionNote",
     CASE WHEN judgments.values->>'supersededByRowId' IS NOT NULL THEN (judgments.values->>'supersededByRowId')::uuid WHEN NOT coalesce(judgments.values ? 'supersededByRowId',false) AND o."replacementObservationId" IS NOT NULL THEN o."replacementObservationId"
-      WHEN r.id <> coalesce((judgments.values->>'currentObservationId')::uuid,o."currentObservationId") AND a."supersededByObservationId" = coalesce((judgments.values->>'currentObservationId')::uuid,o."currentObservationId") THEN a."supersededByObservationId"
+      -- A replaced observation stays replaced when its successor is itself revised.
+      WHEN r.id <> o."currentObservationId" AND a."supersededByObservationId" IS NOT NULL THEN o."currentObservationId"
       ELSE NULL END AS "supersededByRowId",
     o."withdrawnAt" AS "withdrawnAt",
     o."withdrawalImportId" AS "withdrawalImportId",
     o."lastObservedAt" AS "lastObservedAt",
     greatest(a."updatedAt", judgments."updatedAt", o."updatedAt") AS "updatedAt",
-    a.notes, CASE WHEN o."reviewState" IN (${sqlEnumConstant(sourceOccurrenceReviewState, sourceOccurrenceReviewState.enum.identity_conflict)},${sqlEnumConstant(sourceOccurrenceReviewState, sourceOccurrenceReviewState.enum.ownership_conflict)}) THEN o."reviewState" ELSE coalesce(judgments.values->>'reviewState',o."reviewState") END AS "storedReviewState", o.version AS "occurrenceVersion", o."acceptedTransactionId",
+    a.notes, o."reviewState" AS "storedReviewState", o.version AS "occurrenceVersion", o."acceptedTransactionId",
     ft.shortcode AS "transactionShortcode"
   FROM "SourceTransactionRecord" r
   JOIN "SourceTransactionRecord" o ON o.id = r."eventId"
@@ -260,7 +267,7 @@ export const sourceObservationField = (
       FROM ${sourceObservationFacts} facts WHERE facts.id=${id})`;
   }
   if (key === "reviewState") {
-    // Same effective state as the projection: a bank judgment applies before the fence.
+    // Same effective state as the projection: the event row's state, then the fence.
     return sql`(SELECT CASE WHEN facts."storedReviewState"=${sqlEnumConstant(sourceOccurrenceReviewState, sourceOccurrenceReviewState.enum.ready)}
       AND ${sourceOccurrenceHasUnresolvedHistory(sql`facts."eventId"`, sql`facts."acceptedTransactionId"`)}
       THEN ${sqlEnumConstant(sourceOccurrenceReviewState, sourceOccurrenceReviewState.enum.ownership_conflict)} ELSE facts."storedReviewState" END

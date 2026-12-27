@@ -48,6 +48,7 @@ import {
   shipmentObservation,
   sourceOrderObservation,
   purchase as purchaseTable,
+  vendor as vendorTable,
   orderMailEvent,
   financialTransactionAllocation,
   expense,
@@ -874,6 +875,50 @@ describe("Email Purchase link decisions", () => {
       expect(await facts(f.mail.id)).toMatchObject({ linked: false });
       await decide(wrong, "linked");
       expect(await states()).toEqual([[wrong.shortcode, "linked"]]);
+    },
+  );
+  it.each([
+    ["the order's number", ["SYNTHETIC-ORDER"], "Synthetic store", true],
+    ["a part of the order", ["SYNTHETIC-ORDER-2"], "Synthetic store", true],
+    ["no order number", [], "Synthetic store", true],
+    [
+      "both orders' numbers",
+      ["SYNTHETIC-OTHER", "SYNTHETIC-ORDER"],
+      "Synthetic store",
+      true,
+    ],
+    ["another number from a carrier", ["SYNTHETIC-OTHER"], "UPS", true],
+    ["only another order", ["SYNTHETIC-OTHER"], "Synthetic store", false],
+    ["only an invoice number", ["INV-20931"], "Synthetic store", true],
+  ])(
+    "reads a parcel's link for a mail that prints %s",
+    async (_case, orderKeys, name, links) => {
+      const f = await fixture();
+      const q = getDb(ctx.db);
+      await q
+        .update(vendorTable)
+        .set({ name })
+        .where(eq(vendorTable.id, f.vendor.id));
+      await q
+        .update(email)
+        .set({ orderKeys, mailKeysChecksum: f.checksum })
+        .where(eq(email.id, f.mail.id));
+      if (_case === "only another order")
+        await q
+          .update(orderMailEvent)
+          .set({ orderId: null })
+          .where(eq(orderMailEvent.id, f.event.id));
+      const parcel = await insert(ctx.db, "shipment", {
+        name: "Synthetic shared parcel",
+        purpose: "incoming",
+        purchaseId: f.purchase.id,
+      });
+      await recordParcel(f.mail, parcel.id);
+      expect(await facts(f.mail.id)).toMatchObject({ linked: links });
+
+      // The member's own link holds whatever the mail prints.
+      await decideEmailPurchase(ctx.db, await command(f, "linked"), ctx.actor);
+      expect(await facts(f.mail.id)).toMatchObject({ linked: true });
     },
   );
   // The two corrections a member can make, in either order, and their undo.

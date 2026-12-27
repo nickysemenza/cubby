@@ -2,7 +2,10 @@ import {
   extractedOrderInput,
   extractionProposalIdentity,
 } from "@cubby/schemas/extracted-order";
-import type { mailAttemptInput } from "@cubby/schemas/purchase-agent-services";
+import type {
+  mailAttemptInput,
+  mailAttemptResult,
+} from "@cubby/schemas/purchase-agent-services";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import type { ToolCall } from "@earendil-works/pi-ai";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -426,12 +429,16 @@ describe("what one preparation submits", () => {
     );
   });
 
-  it("identifies several orders together and keeps no replay for them", async () => {
+  it("identifies several orders together and keeps them in order for replay", async () => {
     const other = ready({ ...candidate, orderId: "SYN-101" });
     const both = [ready(candidate), other];
     const made = await mailExtraction(prepare(both), evidence);
     expect(made.publicationPossible).toBe(true);
-    expect(made.proposal).toBeUndefined();
+    const { mailboxId, messageId } = evidence;
+    expect(made.proposal).toEqual({
+      source: { kind: "mail", mailboxId, messageId, checksum },
+      orders: [ready(stored), ready({ ...stored, orderId: "SYN-101" })],
+    });
     expect(await identity(both, "call-2")).toBe(made.identity);
     expect(await identity([other, other])).not.toBe(made.identity);
   });
@@ -583,22 +590,33 @@ describe("publishing a prepared order", () => {
     isError: true,
     _meta: { "cubby/error": { message: "Synthetic refusal", reason } },
   });
-  /** One admitted and prepared order, with its later ledger actions. */
-  async function setup() {
+  const preparedOrder = (stableOrderId: string) => ({
+    stableOrderId,
+    lines: [{ stableLineId: "line-1" }],
+  });
+  /** One admitted preparation, with its later ledger actions. */
+  async function setup(
+    submitted = [ready(candidate)],
+    orders = [preparedOrder("order-1")],
+  ) {
     const attempts = claimedAttempts();
     const actions: string[] = [];
-    const record = vi.fn(async (attempt: z.input<typeof mailAttemptInput>) => {
-      actions.push(attempt.action);
-      return { kind: "admitted" as const };
-    });
+    const record = vi.fn(
+      async (
+        attempt: z.input<typeof mailAttemptInput>,
+      ): Promise<z.infer<typeof mailAttemptResult>> => {
+        actions.push(attempt.action);
+        return { kind: "admitted" };
+      },
+    );
     const settlePreparation = (id: string, operationId = "prepare-1") =>
       attempts.settlePreparation(
         { id },
-        { isError: false, structuredOutput: { operationId } },
+        { isError: false, structuredOutput: { operationId, orders } },
         "gen1",
         record,
       );
-    const call = prepare([ready(candidate)]);
+    const call = prepare(submitted);
     const attempt = {
       source: evidence,
       generation: "gen1",
@@ -631,7 +649,91 @@ describe("publishing a prepared order", () => {
       ...attempt,
       generation: "gen2",
       action: "complete",
+      commit: {
+        operationId: "commit-PRD-2222",
+        decisions: {
+          defaults: {},
+          resolutions: [
+            {
+              order: 1,
+              line: 1,
+              resolution: { kind: "existing", productId: "PRD-2222" },
+            },
+          ],
+        },
+      },
     });
+  });
+
+  it("names an earlier Run's unknown decisions by this preparation's IDs", async () => {
+    const { attempts, record } = await setup();
+    const resolution = { kind: "existing", productId: "PRD-2222" };
+    record.mockResolvedValueOnce({
+      kind: "pending",
+      decisions: {
+        defaults: { defaultTrade: "crafts" },
+        resolutions: [{ order: 1, line: 1, resolution }],
+      },
+    });
+    const write = vi.fn(async () => published);
+    const repeat = JSON.stringify({
+      action: "commit",
+      input: {
+        prepareOperationId: "prepare-1",
+        defaultTrade: "crafts",
+        resolutions: [{ stableLineId: "line-1", resolution }],
+      },
+    });
+    await expect(
+      attempts.publish(commitOf("PRD-3333"), write, record),
+    ).rejects.toThrow(repeat);
+    expect(write).not.toHaveBeenCalled();
+    // The refusal fenced nothing here, so the earlier decisions can run.
+    expect(await attempts.publish(commitOf(), write, record)).toBe(published);
+  });
+
+  it("fences a commit of several orders by order and line", async () => {
+    const { attempts, actions, record } = await setup(
+      [ready(candidate), ready({ ...candidate, orderId: "SYN-101" })],
+      [preparedOrder("order-a"), preparedOrder("order-b")],
+    );
+    const several = (first: string): MailCommit => ({
+      ...commitOf(),
+      input: {
+        prepareOperationId: "prepare-1",
+        resolutions: [
+          ["order-b", "PRD-3333"],
+          ["order-a", first],
+        ].map(([stableOrderId, productId]) => ({
+          stableOrderId,
+          stableLineId: "line-1",
+          resolution: { kind: "existing", productId },
+        })),
+      },
+    });
+    const lost = async (): Promise<McpCallResult> => {
+      expect(actions).toEqual(["pending"]);
+      throw Error("Synthetic outage");
+    };
+    await expect(
+      attempts.publish(several("PRD-2222"), lost, record),
+    ).rejects.toThrow("Synthetic outage");
+    expect(record.mock.lastCall?.[0]).toMatchObject({
+      proposal: { orders: [{}, {}] },
+      commit: {
+        decisions: {
+          resolutions: [
+            { order: 1, line: 1, resolution: { productId: "PRD-2222" } },
+            { order: 2, line: 1, resolution: { productId: "PRD-3333" } },
+          ],
+        },
+      },
+    });
+    const write = vi.fn(async () => published);
+    await expect(
+      attempts.publish(several("PRD-4444"), write, record),
+    ).rejects.toThrow("outcome is unknown");
+    expect(write).not.toHaveBeenCalled();
   });
 
   it("replays one lost response with the same write", async () => {
@@ -704,13 +806,15 @@ describe("publishing a prepared order", () => {
     expect(actions).toEqual(["complete", "pending", "complete"]);
   });
 
-  it("writes a preparation without a retained proposal unfenced", async () => {
+  it("requires a recorded preparation before publishing a mail commitment", async () => {
     const { attempts, record } = await setup();
-    const several = commitOf();
-    several.input.prepareOperationId = "several-orders";
+    const unprepared = commitOf();
+    unprepared.input.prepareOperationId = "never-prepared";
     const write = vi.fn(async () => published);
-    await attempts.publish(several, write, record);
-    expect(write).toHaveBeenCalledOnce();
+    await expect(attempts.publish(unprepared, write, record)).rejects.toThrow(
+      "prepare",
+    );
+    expect(write).not.toHaveBeenCalled();
     expect(record).not.toHaveBeenCalled();
   });
 

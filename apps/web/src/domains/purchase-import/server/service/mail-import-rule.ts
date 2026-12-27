@@ -1,8 +1,7 @@
 import type { VendorId } from "@cubby/schemas/identifiers";
 /** Confident unrelated outcomes and exact carrier notices bypass the coordinator.
- * Other related originals need package extraction even when their order
- * already exists; the claim's exact linker (`mail-import-claim.ts`) records
- * that package evidence itself before linking.
+ * Every other related original is the coordinator's, also when its order
+ * already exists.
  */
 import type {
   MailboxClassification,
@@ -15,7 +14,7 @@ import type { MailRuleCandidate } from "~/domains/purchase-money/server/repo/ord
 import { normalizeExtractedDate } from "~/lib/printed-date";
 import { senderAddress } from "~/lib/vendor/domains";
 
-export const MAIL_IMPORT_RULE_REVISION = "mail-import-rule-2026-12-09.1";
+export const MAIL_IMPORT_RULE_REVISION = "mail-import-rule-2026-12-26.1";
 
 type RuleLifecycleEvent = Extract<
   MailEvent,
@@ -322,10 +321,7 @@ export function decideMailByRule(evidence: MailRuleEvidence): MailRuleDecision {
     delay ? /\bdelay\w*\b/gu : /$^/u,
     "",
   );
-  if (
-    EXCLUDED_SUBJECT.test(subject) ||
-    BODY_REVERSAL.test(normalized(evidence.text))
-  )
+  if (mailHasReversal(subject, evidence.text))
     return {
       kind: "coordinator",
       reason: "A reversal or lifecycle exception needs a decision.",

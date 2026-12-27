@@ -49,6 +49,28 @@ private struct EntityListSearchModifier: ViewModifier {
     }
 }
 
+#if os(iOS)
+    /// iOS closes an open submenu whenever its menu is rebuilt. The list's body runs on every reload
+    /// and hands its children a new refresh action and edit mode each time, so this view owns the
+    /// bar's items: it runs again only for these inputs, or for model state `items` reads.
+    private struct ListToolbarHost<Items: ToolbarContent>: View, Equatable {
+        let key: EntityKey
+        let model: GenericEntityListModel?
+        let offersNativeTable: Bool
+        let hasSearchText: Bool
+        @ToolbarContentBuilder let items: () -> Items
+
+        nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.key == rhs.key && lhs.model === rhs.model
+                && lhs.offersNativeTable == rhs.offersNativeTable && lhs.hasSearchText == rhs.hasSearchText
+        }
+
+        var body: some View {
+            Color.clear.accessibilityHidden(true).toolbar { items() }
+        }
+    }
+#endif
+
 /// The generic Browse list for one entity: the catalog's declared views (table, shelf, timeline),
 /// its filters as a sheet, and `+` when the generated client can create the entity. A declared
 /// slot view has no native fill, so the picker offers only the views this file renders.
@@ -81,6 +103,9 @@ package struct EntityListView: View {
             }
             return [row.id]
         }
+    }
+    private var priceRevision: Int {
+        key == .product ? appModel.entityRevision(of: [.expense, .purchase, .product]) : 0
     }
     @State private var showingFilters = false
     @State private var creating = false
@@ -288,7 +313,9 @@ package struct EntityListView: View {
             )
         )
         .onChange(of: searchText) { _, value in applySearchText(value) }
-        .toolbar { toolbarContent }
+        #if os(macOS)
+            .toolbar { toolbarContent }
+        #endif
         .task(id: prices.request(priceIDs)) {
             await prices.load(priceIDs, client: appModel.client)
         }
@@ -306,16 +333,11 @@ package struct EntityListView: View {
             }
             await model?.loadInitial()
         }
-        .task(id: appModel.entityMutationRevision) {
-            if key == .product, appModel.entityMutationRevision > 0,
-                !appModel.entityMutationKeys.isDisjoint(with: [.expense, .purchase, .product])
-            {
-                prices.invalidate()
-            }
-            guard appModel.entityMutationRevision > 0,
-                appModel.entityMutationKeys.contains(key),
-                model?.phase == .loaded
-            else { return }
+        .task(id: priceRevision) {
+            if priceRevision > 0 { prices.invalidate() }
+        }
+        .task(id: appModel.entityRevision(of: [key])) {
+            guard appModel.entityRevision(of: [key]) > 0, model?.phase == .loaded else { return }
             if let model { await refreshVisible(model) }
         }
         .refreshControl { [model] in
@@ -353,6 +375,16 @@ package struct EntityListView: View {
             }
             .environment(appModel)
         }
+        #if os(iOS)
+            // Outermost, so no environment value the list sets reaches the menu; see the type.
+            .background {
+                ListToolbarHost(
+                    key: key, model: model, offersNativeTable: offersNativeTable,
+                    hasSearchText: !searchText.isEmpty
+                ) { toolbarContent }
+                .equatable()
+            }
+        #endif
     }
 
     @ToolbarContentBuilder

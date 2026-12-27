@@ -320,7 +320,7 @@ describe("AI receipt gates", () => {
     ).toEqual(["extraction_warnings"]);
   });
 
-  it("reads a schema.org Order before any model call", () => {
+  it("reads what a schema.org Order states", () => {
     const tier1 = orderFromJsonLd([
       {
         "@context": "https://schema.org",
@@ -347,35 +347,34 @@ describe("AI receipt gates", () => {
         ],
       },
     ]);
-    expect(tier1).toMatchObject({
+    expect(tier1).toEqual({
       orderId: "SYN-2002",
       orderedAt: "2026-02-01",
+      merchantName: "Synthetic shop",
       total: 20,
       currency: "USD",
-      // No paymentMethod printed: the markup never proves one plain tender.
-      tender: "not_printed",
-      confidence: "high",
-      lines: [
-        { title: "Synthetic gadget", quantity: 2, amount: 20, sku: "G-1" },
-      ],
+      lines: [{ title: "Synthetic gadget", quantity: 2, amount: 20 }],
     });
     expect(orderFromJsonLd([{ "@type": "Product", name: "x" }])).toBeNull();
-    const unstated = orderFromJsonLd([
-      {
-        "@type": "Order",
-        orderNumber: "SYN-2003",
-        paymentMethod: "https://schema.org/CreditCard",
-        totalPaymentDue: { price: "10.00" },
-        acceptedOffer: [{ price: "10.00", itemOffered: { name: "x" } }],
-      },
-    ]);
-    expect(unstated).toMatchObject({
+    // A currency or day the markup does not state is never assumed.
+    expect(
+      orderFromJsonLd([
+        {
+          "@type": "Order",
+          orderNumber: "SYN-2003",
+          paymentMethod: "https://schema.org/CreditCard",
+          totalPaymentDue: { price: "10.00" },
+          acceptedOffer: [{ itemOffered: { name: "x" } }],
+        },
+      ]),
+    ).toEqual({
+      orderId: "SYN-2003",
+      orderedAt: null,
+      merchantName: null,
       currency: null,
-      // A named method is a note, never a payment of the total.
-      tender: "not_printed",
-      payments: [],
+      total: 10,
+      lines: [{ title: "x", quantity: 1, amount: null }],
     });
-    expect(conservationRefusal(unstated!)).toBe("missing_currency");
   });
 });
 
@@ -416,30 +415,18 @@ describe("Tier 1 lifecycle and markup cues", () => {
     ).toEqual(cues);
   });
 
-  it("never trusts a cancelled, returned or problem Order as high confidence", () => {
-    for (const status of [
-      "https://schema.org/OrderCancelled",
-      "OrderReturned",
-      { "@id": "https://schema.org/OrderProblem" },
-    ]) {
-      const tier1 = orderFromJsonLd([
-        {
-          "@type": "Order",
-          orderNumber: "SYN-3003",
-          orderDate: "2026-02-01",
-          orderStatus: status,
-          totalPaymentDue: { price: "10.00", priceCurrency: "USD" },
-          acceptedOffer: [{ price: "10.00", itemOffered: { name: "x" } }],
-        },
-      ])!;
-      expect(tier1.confidence).toBe("medium");
-      expect(tier1.warnings).toHaveLength(1);
-    }
-    expect(
-      pageConflictCues({
-        jsonLd: [{ "@type": "Order", orderStatus: "OrderCancelled" }],
-      }),
-    ).toEqual(["order_status_ordercancelled"]);
+  it("holds a cancelled, returned or problem Order, or two of them", () => {
+    for (const [orderStatus, cue] of [
+      ["https://schema.org/OrderCancelled", "order_status_ordercancelled"],
+      ["OrderReturned", "order_status_orderreturned"],
+      [
+        { "@id": "https://schema.org/OrderProblem" },
+        "order_status_orderproblem",
+      ],
+    ])
+      expect(
+        pageConflictCues({ jsonLd: [{ "@type": "Order", orderStatus }] }),
+      ).toEqual([cue]);
     // Order matching drops a printed label; counting a page's orders must not.
     expect(
       pageConflictCues({

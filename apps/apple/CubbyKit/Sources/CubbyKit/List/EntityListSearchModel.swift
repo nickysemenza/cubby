@@ -37,10 +37,11 @@ public final class EntityListSearchModel {
         return meta.hasNextPage
     }
 
-    /// Metadata is only presented as current while its last refresh succeeded.
+    /// The last loaded totals, held through a reload of the same query; see
+    /// `GenericEntityListModel.summaryMeta`.
     public var summaryMeta: ListPageMeta? {
-        guard phase == .loaded, refreshError == nil else { return nil }
-        return meta
+        if case .failed = phase { return nil }
+        return refreshError == nil ? meta : nil
     }
 
     private let debounceNanoseconds: UInt64
@@ -167,11 +168,14 @@ public final class EntityListSearchModel {
         nextPageError = nil
         phase = .loading
         do {
-            let result = try await loader(query, 1)
+            // Every page on screen is reread, so a scrolled list keeps its place.
+            let pages = try await ListPage.range(from: 1, through: page) { [loader, query] page in
+                try await loader(query, page)
+            }
             guard generation == requestGeneration, !Task.isCancelled else { return }
-            coreRows = result.items
-            meta = result.meta
-            page = 1
+            coreRows = pages.uniqueRows
+            meta = pages.last?.meta
+            page = pages.count
             phase = .loaded
         } catch is CancellationError {
             guard generation == requestGeneration else { return }

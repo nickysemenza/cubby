@@ -1,16 +1,24 @@
-import type { RecordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import type {
+  RecordSourceTransactionRecordsInput,
+  SourceTransactionRecordConflict,
+} from "@cubby/schemas/source-transaction-record";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { z } from "zod";
 
-import { isAuthorizationHold } from "~/domains/financial-transaction/server/policy/bank-status";
+import type { BankAccountCandidate } from "~/domains/financial-transaction/server/policy/bank-identity";
 import {
-  matchStatementAccount,
-  type StatementAccountCandidate,
-} from "~/domains/financial-transaction/server/policy/statement-account";
+  bankDecisionSubjects,
+  resolveBankAccountWithDecisions,
+  type BankDecisionRecord,
+} from "~/domains/financial-transaction/server/policy/bank-reconciliation";
+import { isAuthorizationHold } from "~/domains/financial-transaction/server/policy/bank-status";
+import { matchStatementAccount } from "~/domains/financial-transaction/server/policy/statement-account";
 import {
   providerIdentityClaims,
   statementProviderAccountId,
 } from "~/domains/transaction-import/server/policy/source-transaction-record-identity";
+import { statementWordingsBookAlike } from "~/domains/transaction-import/server/policy/statement-transaction-kind";
 import type {
   sourceTransactionRecord,
   transactionImport,
@@ -35,6 +43,7 @@ const rawDescriptionPayload = z.object({
     .catch(undefined),
   transaction: z
     .object({
+      id: optionalString,
       cleansed_description: optionalString,
       original_description: optionalString,
       originalStatement: optionalString,
@@ -89,6 +98,34 @@ export function resolveRawDescription({
 }
 
 /**
+ * The description Monarch's own payload gives an ID-backed row, which outranks
+ * the caller's copy of it. Null unless the payload is the very transaction the
+ * row names, on an account that does not contradict it.
+ */
+export function monarchPayloadDescription(
+  source: string,
+  row: Pick<
+    RecordSourceTransactionRecordsInput["rows"][number],
+    "providerTransactionId" | "providerAccountId" | "providerData"
+  >,
+): string | null {
+  const id = row.providerTransactionId;
+  if (source !== "monarch" || !id) return null;
+  const payload = rawDescriptionPayload.safeParse(row.providerData);
+  if (!payload.success || payload.data.transaction?.id !== id) return null;
+  const claims = providerIdentityClaims(row.providerData);
+  const accounts = new Set(claims.accounts);
+  if (row.providerAccountId) accounts.add(row.providerAccountId);
+  if (
+    claims.malformed ||
+    accounts.size > 1 ||
+    claims.providerIds.some((claimed) => claimed !== id)
+  )
+    return null;
+  return nonEmptyText(payload.data.transaction.cleansed_description);
+}
+
+/**
  * Source intake is two steps: `planSourceIntake` turns the locked rows and the
  * request into this closed list of writes, and `applySourceIntake` executes it
  * and reads nothing else. Rows the database has not minted yet are named by
@@ -111,17 +148,26 @@ export type Identity = {
   position: number | null;
 };
 
-export type PreparedRow = {
+/** One version of a row's facts and the references derived from them. */
+export type FrozenFacts = {
   row: Row;
-  identity: Identity | null;
-  key: string;
   factFingerprint: string;
   requestFingerprint: string;
   externalId: string;
   legacyExternalId: string;
 };
 
-type IntakeAccountCandidate = Omit<StatementAccountCandidate, "id"> & {
+export type PreparedRow = FrozenFacts & {
+  identity: Identity | null;
+  key: string;
+  /**
+   * The same row before intake took the payload's description. A collection
+   * retained under those facts still replays exactly.
+   */
+  submitted: FrozenFacts[];
+};
+
+type IntakeAccountCandidate = Omit<BankAccountCandidate, "id"> & {
   id: NonNullable<Owner["accountId"]>;
 };
 
@@ -133,6 +179,11 @@ export type SourceIntakeLoaded = {
   byKey: Map<string, Owner>;
   locked: Owner[];
   retained: Observation[];
+  /** Retained observations a member explicitly replaced within their event. */
+  supersededIds: ReadonlySet<Observation["id"]>;
+  /** What outranks an event's own `accountId`, as booking reads it, newest first. */
+  accountDecisions: readonly BankDecisionRecord[];
+  acceptedAccountIds: ReadonlyMap<string, string>;
   accounts?: readonly IntakeAccountCandidate[];
 };
 
@@ -141,9 +192,10 @@ export type OwnerRef =
   | { id: Owner["id"]; shortcode: string }
   | { minted: string };
 /** A stored observation, or one this plan mints for an owner and fact set. */
-export type ObservationRef =
-  | { id: Observation["id"] }
-  | { minted: { owner: OwnerRef; factFingerprint: string } };
+export type MintedObservationRef = {
+  minted: { owner: OwnerRef; factFingerprint: string };
+};
+export type ObservationRef = { id: Observation["id"] } | MintedObservationRef;
 
 type BatchValues = Omit<
   RecordSourceTransactionRecordsInput["import"],
@@ -235,6 +287,16 @@ type SourceIntakeReceipt = {
   withdrawn: number;
   occurrenceCodes: string[];
   signWarning: string | null;
+  conflicts: SourceTransactionRecordConflict[];
+};
+
+/** A conflict whose event or observation may not be minted yet. */
+type PlannedConflict = Omit<
+  SourceTransactionRecordConflict,
+  "eventId" | "observationId"
+> & {
+  event: OwnerRef;
+  observation: { shortcode: string } | MintedObservationRef | null;
 };
 
 export type SourceIntakePlan = {
@@ -249,15 +311,41 @@ export type SourceIntakePlan = {
     withdrawn: number;
     chosenOwners: OwnerRef[];
     withdrawalCodes: string[];
+    conflicts: PlannedConflict[];
   };
 };
 
 type ChosenRow = {
   incoming: PreparedRow;
   owner: Owner | undefined;
+  /**
+   * The stored version this row repeats. Its fingerprint differs only when it
+   * was retained before intake read descriptions from the payload.
+   */
   observation: Observation | undefined;
   member: Member | undefined;
 };
+
+/**
+ * Whether a collection member was retained from exactly this submission. The
+ * request fingerprint covers the facts, and says so even for a member that
+ * joined an earlier reading of the same payload.
+ */
+const memberRepeats = (
+  { observation, membership }: Member,
+  facts: FrozenFacts,
+): boolean =>
+  membership.requestFingerprint === null
+    ? observation.factFingerprint === facts.factFingerprint
+    : membership.requestFingerprint === facts.requestFingerprint;
+
+/** A collection retained before intake took the payload's description replays under its own facts. */
+function retainedSubmission(row: PreparedRow, members: Member[]): PreparedRow {
+  const retains = (facts: FrozenFacts) =>
+    members.some((member) => memberRepeats(member, facts));
+  const submitted = retains(row) ? undefined : row.submitted.find(retains);
+  return submitted ? { ...row, ...submitted } : row;
+}
 
 const reexportedPosition = (
   identity: PreparedRow["identity"],
@@ -266,7 +354,7 @@ const reexportedPosition = (
 
 function chooseRows(
   prepared: PreparedRow[],
-  { members, byKey, retained, existingBatch }: SourceIntakeLoaded,
+  { source, members, byKey, retained, existingBatch }: SourceIntakeLoaded,
 ): ChosenRow[] {
   const chosen = prepared.map((incoming): ChosenRow => {
     // A parser-supplied ordinal cannot retroactively attest an old collection.
@@ -284,12 +372,8 @@ function chooseRows(
         "A retained collection has unpositioned evidence; replay cannot attest a new physical position. Retain the original observation and its decisions.",
       );
     if (incoming.identity === null) {
-      const retainedMembers = members.filter(
-        (member) =>
-          member.observation.factFingerprint === incoming.factFingerprint &&
-          (member.membership.requestFingerprint === null ||
-            member.membership.requestFingerprint ===
-              incoming.requestFingerprint),
+      const retainedMembers = members.filter((member) =>
+        memberRepeats(member, incoming),
       );
       if (retainedMembers.length !== 1)
         constraintViolation(
@@ -325,10 +409,7 @@ function chooseRows(
     const member = positionMember ?? providerMember;
     if (
       member &&
-      (member.observation.factFingerprint !== incoming.factFingerprint ||
-        (member.membership.requestFingerprint !== null &&
-          member.membership.requestFingerprint !==
-            incoming.requestFingerprint) ||
+      (!memberRepeats(member, incoming) ||
         member.observation.eventId !== (owner?.id ?? null) ||
         !owner ||
         (member.membership.rowPosition !== null &&
@@ -348,29 +429,28 @@ function chooseRows(
       constraintViolation(
         "New collection evidence cannot revive a replaced source occurrence.",
       );
-    const current = owner
-      ? retained.find(
-          (saved) =>
-            saved.id === owner.currentObservationId &&
-            saved.factFingerprint === incoming.factFingerprint &&
-            saved.deletedAt === null,
-        )
-      : undefined;
+    // The current version first, then the others in arrival order.
+    const versions = owner
+      ? retained
+          .filter(
+            (saved) => saved.eventId === owner.id && saved.deletedAt === null,
+          )
+          .sort(
+            (a, b) =>
+              Number(b.id === owner.currentObservationId) -
+              Number(a.id === owner.currentObservationId),
+          )
+      : [];
     const reexport =
       incoming.identity.kind === "positioned" &&
       owner &&
       owner.identityScope !== incoming.identity.scope;
     const observation = reexport
       ? undefined
-      : (current ??
-        (owner
-          ? retained.find(
-              (saved) =>
-                saved.eventId === owner.id &&
-                saved.factFingerprint === incoming.factFingerprint &&
-                saved.deletedAt === null,
-            )
-          : undefined));
+      : (versions.find(
+          (saved) => saved.factFingerprint === incoming.factFingerprint,
+        ) ??
+        versions.find((saved) => restatesObservation(source, saved, incoming)));
     if (
       owner?.identityKind === "positioned" &&
       owner.identityScope === incoming.identity.scope &&
@@ -421,6 +501,17 @@ const observationRefKey = (ref: ObservationRef) =>
     ? ref.id
     : `minted:${ownerRefKey(ref.minted.owner)}|${ref.minted.factFingerprint}`;
 
+const intakeStatementRow = (source: string, row: Row) => ({
+  source,
+  descriptor: row.accountDescriptor,
+  providerAccountId: statementProviderAccountId(
+    source,
+    row.providerAccountId,
+    row.providerData,
+  ),
+  date: row.statementDate,
+});
+
 function resolveIntakeAccountId(
   source: string,
   row: Row,
@@ -428,16 +519,7 @@ function resolveIntakeAccountId(
 ): Owner["accountId"] {
   if (!accounts?.length) return null;
   const match = matchStatementAccount(
-    {
-      source,
-      descriptor: row.accountDescriptor,
-      providerAccountId: statementProviderAccountId(
-        source,
-        row.providerAccountId,
-        row.providerData,
-      ),
-      date: row.statementDate,
-    },
+    intakeStatementRow(source, row),
     accounts,
   );
   return match.kind === "matched" ? match.account.id : null;
@@ -456,17 +538,160 @@ type HeadState = Pick<
   | "version"
 > & { id: string };
 
+/**
+ * Whether an incoming row says exactly what a stored observation says once the
+ * stored row's description is also read from its payload. Observations retained
+ * before intake did so keep the caller's text, and a different fingerprint.
+ */
+function restatesObservation(
+  source: string,
+  saved: Observation,
+  { row, factFingerprint }: PreparedRow,
+): boolean {
+  if (saved.factFingerprint === factFingerprint) return true;
+  return (
+    saved.providerTransactionId === (row.providerTransactionId ?? null) &&
+    saved.providerAccountId === (row.providerAccountId ?? null) &&
+    saved.accountDescriptor === row.accountDescriptor &&
+    saved.statementDate === row.statementDate &&
+    saved.providerAmount === moneyToMinor(row.providerAmount) &&
+    saved.merchant === row.merchant &&
+    saved.sourceCategory === row.sourceCategory &&
+    saved.providerStatus === row.providerStatus &&
+    saved.providerNotes === row.providerNotes &&
+    monarchPayloadDescription(source, {
+      ...saved,
+      providerData: z.json().parse(saved.providerData),
+    }) === row.rawDescription
+  );
+}
+
+type RevisionFacts = Pick<
+  Observation,
+  | "accountDescriptor"
+  | "statementDate"
+  | "merchant"
+  | "rawDescription"
+  | "sourceCategory"
+  | "providerStatus"
+  | "providerNotes"
+> & {
+  amount: bigint;
+  providerAccountId?: string | null;
+  providerData?: unknown;
+};
+
+/**
+ * The account booking would use for this event while `recordId` is its current
+ * observation, or none when it is unproven.
+ */
+function effectiveAccount(
+  {
+    source,
+    accounts,
+    accountDecisions,
+    acceptedAccountIds,
+  }: SourceIntakeLoaded,
+  owner: Pick<Owner, "accountId" | "acceptedTransactionId"> & { id: string },
+  recordId: string | null,
+  row: Row,
+): IntakeAccountCandidate | undefined {
+  const subjects = bankDecisionSubjects({
+    ownerId: owner.id,
+    recordId,
+    acceptedTransactionId: owner.acceptedTransactionId,
+  });
+  const resolution = resolveBankAccountWithDecisions({
+    decisions: accountDecisions.filter((choice) =>
+      subjects.includes(choice.subject),
+    ),
+    existingTransactionAccountId:
+      acceptedAccountIds.get(owner.acceptedTransactionId ?? "") ?? null,
+    ownerAccountId: owner.accountId,
+    statementRow: intakeStatementRow(source, row),
+    accounts: accounts ?? [],
+  });
+  return resolution.kind === "resolved" ? resolution.account : undefined;
+}
+
+/**
+ * Whether two versions of one provider event differ only in how Monarch words
+ * the description, and the wording cannot change how the charge books. The
+ * status may stay or settle from unknown to posted, never regress. Without a
+ * proven account no wording is known to be harmless, and a loan reads its
+ * movement from the wording.
+ */
+function rewordsDescription(
+  source: string,
+  from: RevisionFacts,
+  to: RevisionFacts,
+  account: IntakeAccountCandidate | undefined,
+): boolean {
+  if (
+    from.amount !== to.amount ||
+    from.statementDate !== to.statementDate ||
+    from.accountDescriptor !== to.accountDescriptor ||
+    from.merchant !== to.merchant ||
+    from.sourceCategory !== to.sourceCategory ||
+    from.providerNotes !== to.providerNotes ||
+    (from.providerStatus !== to.providerStatus &&
+      !(from.providerStatus === null && to.providerStatus === "posted")) ||
+    statementProviderAccountId(
+      source,
+      from.providerAccountId,
+      from.providerData,
+    ) !==
+      statementProviderAccountId(source, to.providerAccountId, to.providerData)
+  )
+    return false;
+  const before = resolveRawDescription(from);
+  const after = resolveRawDescription(to);
+  if (isAuthorizationHold(before) || isAuthorizationHold(after)) return false;
+  // A blank stored description already books under its payload's text.
+  if (before === after) return true;
+  if (!account || account.identity.kind === "loan") return false;
+  return statementWordingsBookAlike(
+    {
+      sourceCategory: from.sourceCategory,
+      merchant: from.merchant,
+      amountMinor: from.amount,
+      accountKind: account.identity.kind,
+    },
+    before,
+    after,
+  );
+}
+
+type RowOutcome = {
+  /** Without its `observation` when the row must be stored as a new version. */
+  row: ChosenRow;
+  /** The stored occurrence, found even for a replay that proves no identity. */
+  stored: Owner | undefined;
+  /** The occurrence's stored review state once this row is applied. */
+  reviewState: Owner["reviewState"];
+  change: HeadChange | null;
+};
+
 function planHeads(
   chosen: ChosenRow[],
-  retained: Observation[],
-  observedAt: Date,
-  source: string,
-  accounts: readonly IntakeAccountCandidate[] | undefined,
-): HeadChange[] {
+  loaded: SourceIntakeLoaded,
+  explicitlyObserved: boolean,
+): RowOutcome[] {
+  const { retained, observedAt, source, accounts, supersededIds, locked } =
+    loaded;
   // oxlint-disable-next-line complexity -- Head selection combines evidence, ordering, withdrawal and conflict fences.
-  return chosen.flatMap((row) => {
+  return chosen.map((row): RowOutcome => {
     const ownerRef = ownerRefOf(row);
-    if (!ownerRef || row.member) return [];
+    const stored =
+      row.owner ??
+      locked.find((owner) => owner.id === row.observation?.eventId);
+    if (!ownerRef || row.member)
+      return {
+        row,
+        stored,
+        reviewState: stored?.reviewState ?? "ready",
+        change: null,
+      };
     const resolvedAccountId = resolveIntakeAccountId(
       source,
       row.incoming.row,
@@ -488,16 +713,15 @@ function planHeads(
       row.owner !== undefined &&
       row.owner.accountId === null &&
       accountId !== null;
-    const observation = observationRefOf(row);
-    const observationId = "id" in observation ? observation.id : undefined;
-    const differentFacts =
-      owner.currentObservationId !== null &&
-      owner.currentObservationId !== observationId &&
-      retained.find((saved) => saved.id === owner.currentObservationId)
-        ?.factFingerprint !== row.incoming.factFingerprint;
     const current = retained.find(
       (saved) => saved.id === owner.currentObservationId,
     );
+    const differentFacts =
+      owner.currentObservationId !== null &&
+      current?.factFingerprint !== row.incoming.factFingerprint;
+    // A collection that states no time proves no order against stored evidence.
+    const observedLater =
+      explicitlyObserved && observedAt > owner.lastObservedAt;
     const claims = providerIdentityClaims(row.incoming.row.providerData);
     const account =
       row.incoming.row.providerAccountId ?? claims.accounts[0] ?? null;
@@ -548,7 +772,7 @@ function planHeads(
       (incomingHold ||
         (current.providerStatus === "posted" &&
           row.incoming.row.providerStatus === "pending")) &&
-      (observedAt < owner.lastObservedAt ||
+      ((explicitlyObserved && observedAt < owner.lastObservedAt) ||
         // A hold seen again is current news, unless a charge replaced it.
         (!(currentHold && incomingHold) &&
           (row.observation !== undefined || Boolean(sameFinancialFacts)))) &&
@@ -561,16 +785,83 @@ function planHeads(
         account == null ||
         current.providerAccountId === account);
     const annotationsOnly = Boolean(sameFinancialFacts) && !stalePendingReplay;
+    const incomingFacts: RevisionFacts = {
+      ...row.incoming.row,
+      amount: moneyToMinor(-row.incoming.row.providerAmount),
+    };
+    const orderable =
+      differentFacts &&
+      current !== undefined &&
+      row.incoming.identity?.kind === "provider" &&
+      !identityConflict &&
+      owner.reviewState === "ready";
+    const accountWhileCurrent = (recordId: string | null) =>
+      effectiveAccount(
+        loaded,
+        { ...owner, accountId },
+        recordId,
+        row.incoming.row,
+      );
+    const bookedAccount = orderable
+      ? accountWhileCurrent(owner.currentObservationId)
+      : undefined;
+    // An account chosen on one observation is not read for the next, so the
+    // head cannot leave it when that would book to another account.
+    const keepsAccount = () =>
+      accountWhileCurrent(owner.currentObservationId)?.id ===
+      accountWhileCurrent(
+        row.observation?.factFingerprint === row.incoming.factFingerprint
+          ? row.observation.id
+          : null,
+      )?.id;
+    // Only this reading of the description is new, not what Monarch said.
+    const restated =
+      !identityConflict &&
+      current !== undefined &&
+      restatesObservation(source, current, row.incoming);
+    // Evidence this event already settled: a version a member replaced, or an
+    // earlier wording of the head. Seeing it again orders nothing.
+    const settledReplay =
+      differentFacts &&
+      !identityConflict &&
+      (retained.some(
+        (saved) =>
+          saved.eventId === owner.id &&
+          supersededIds.has(saved.id) &&
+          restatesObservation(source, saved, row.incoming),
+      ) ||
+        (orderable &&
+          row.observation !== undefined &&
+          !restated &&
+          rewordsDescription(source, incomingFacts, current, bookedAccount)));
+    const harmless =
+      orderable &&
+      rewordsDescription(source, current, incomingFacts, bookedAccount);
+    const reworded =
+      harmless &&
+      !settledReplay &&
+      (row.observation === undefined || restated) &&
+      owner.withdrawnAt === null &&
+      observedLater &&
+      // Only a description this payload gives can replace a stored one.
+      monarchPayloadDescription(source, row.incoming.row) !== null;
+    // A row that lost its status never takes the head back from one that had it.
+    const statusRegression =
+      (current?.providerStatus === "posted" &&
+        row.incoming.row.providerStatus !== "posted") ||
+      (current?.providerStatus === "pending" &&
+        row.incoming.row.providerStatus === null);
     // Any later row follows a hold: a new hold, or the charge that settles it.
+    // A hold that only lost its status is neither.
     const pendingToPosted =
       !stalePendingReplay &&
       row.incoming.identity?.kind === "provider" &&
       !identityConflict &&
       owner.reviewState === "ready" &&
       owner.withdrawnAt === null &&
-      observedAt > owner.lastObservedAt &&
+      observedLater &&
       current &&
-      (currentHold ||
+      ((currentHold && !(incomingHold && statusRegression)) ||
         (current.providerStatus === "pending" &&
           row.incoming.row.providerStatus === "posted")) &&
       (owner.acceptedTransactionId === null || sameAmount) &&
@@ -578,23 +869,39 @@ function planHeads(
       (current.providerAccountId == null ||
         account == null ||
         current.providerAccountId === account);
-    const orderedRevision =
+    const follows =
       differentFacts &&
-      ((annotationsOnly && observedAt > owner.lastObservedAt) ||
-        pendingToPosted);
+      !settledReplay &&
+      ((annotationsOnly && !statusRegression && observedLater) ||
+        pendingToPosted ||
+        reworded);
+    const orderedRevision = follows && keepsAccount();
+    const disputed =
+      differentFacts &&
+      !settledReplay &&
+      !orderedRevision &&
+      (follows ||
+        (!annotationsOnly &&
+          !stalePendingReplay &&
+          // An unordered reading that books alike is not a question.
+          !(restated && harmless))) &&
+      owner.reviewState === "ready";
+    // Joining an earlier reading would lose the one that must now be chosen.
+    const stands =
+      (reworded || disputed) &&
+      row.observation?.factFingerprint !== row.incoming.factFingerprint
+        ? { ...row, observation: undefined }
+        : row;
+    const observation = observationRefOf(stands);
     const head: ObservationRef | null = !row.owner
       ? observation
       : orderedRevision ||
           (reexportedPosition(row.incoming.identity, owner) &&
             !differentFacts &&
-            observedAt > owner.lastObservedAt)
+            observedLater &&
+            keepsAccount())
         ? observation
-        : differentFacts &&
-            !annotationsOnly &&
-            !pendingToPosted &&
-            !stalePendingReplay &&
-            owner.withdrawnAt === null &&
-            owner.reviewState === "ready"
+        : disputed && owner.withdrawnAt === null
           ? null
           : owner.currentObservationId === null
             ? null
@@ -605,13 +912,11 @@ function planHeads(
         ? owner.reviewState
         : identityConflict
           ? "identity_conflict"
-          : owner.withdrawnAt !== null && observedAt > owner.withdrawnAt
+          : owner.withdrawnAt !== null &&
+              explicitlyObserved &&
+              observedAt > owner.withdrawnAt
             ? "reappeared"
-            : differentFacts &&
-                !annotationsOnly &&
-                !pendingToPosted &&
-                !stalePendingReplay &&
-                owner.reviewState === "ready"
+            : disputed
               ? "revision_order_unknown"
               : owner.reviewState;
     const headId = head === null ? null : "id" in head ? head.id : undefined;
@@ -620,7 +925,10 @@ function planHeads(
       (headId !== owner.currentObservationId ||
         reviewState !== owner.reviewState);
     const lastObservedAt =
-      stalePendingReplay || owner.lastObservedAt >= observedAt
+      !observedLater ||
+      stalePendingReplay ||
+      (annotationsOnly && statusRegression && !orderedRevision) ||
+      (settledReplay && owner.withdrawnAt === null)
         ? owner.lastObservedAt
         : observedAt;
     if (
@@ -629,9 +937,12 @@ function planHeads(
       !accountFilled &&
       lastObservedAt.getTime() === owner.lastObservedAt.getTime()
     )
-      return [];
-    return [
-      {
+      return { row: stands, stored, reviewState, change: null };
+    return {
+      row: stands,
+      stored,
+      reviewState,
+      change: {
         owner: ownerRef,
         head,
         accountId,
@@ -639,9 +950,87 @@ function planHeads(
         lastObservedAt,
         version: owner.version + (semantic ? 1 : 0),
       },
-    ];
+    };
   });
 }
+
+/** The provider events of this source a request confirms as removed. */
+const withdrawalOwners = (
+  confirmedWithdrawals: readonly string[],
+  { source, locked }: SourceIntakeLoaded,
+): Owner[] =>
+  locked.filter(
+    (owner) =>
+      owner.source === source &&
+      owner.identityKind === "provider" &&
+      confirmedWithdrawals.includes(owner.providerIdentity!),
+  );
+
+/** Every event this request names whose stored review state is, or becomes, a hold. */
+function planConflicts(
+  outcomes: RowOutcome[],
+  confirmedWithdrawals: readonly string[],
+  loaded: SourceIntakeLoaded,
+): PlannedConflict[] {
+  const conflicts = new Map<string, PlannedConflict>();
+  for (const { row, stored, reviewState } of outcomes) {
+    if (reviewState === "ready") continue;
+    const event = stored
+      ? { id: stored.id, shortcode: stored.shortcode }
+      : requiredOwner(row);
+    const observation = observationRefOf(row);
+    conflicts.set(ownerRefKey(event)!, {
+      event,
+      observation:
+        "minted" in observation
+          ? observation
+          : { shortcode: row.observation!.shortcode },
+      providerTransactionId:
+        stored?.providerIdentity ??
+        row.incoming.row.providerTransactionId ??
+        null,
+      reason: reviewState,
+      status: stored?.reviewState === reviewState ? "existing" : "new",
+    });
+  }
+  for (const owner of withdrawalOwners(confirmedWithdrawals, loaded)) {
+    if (owner.reviewState === "ready" || conflicts.has(owner.id)) continue;
+    const head = loaded.retained.find(
+      (row) => row.id === owner.currentObservationId,
+    );
+    conflicts.set(owner.id, {
+      event: { id: owner.id, shortcode: owner.shortcode },
+      observation: head ? { shortcode: head.shortcode } : null,
+      providerTransactionId: owner.providerIdentity,
+      reason: owner.reviewState,
+      status: "existing",
+    });
+  }
+  return [...conflicts.values()];
+}
+
+/** Name each conflict's records, given the shortcodes of whatever this run minted. */
+export const conflictReceipts = (
+  conflicts: readonly PlannedConflict[],
+  minted: {
+    event: (ref: Extract<OwnerRef, { minted: unknown }>) => string | null;
+    observation: (ref: MintedObservationRef) => string | null;
+  },
+): SourceTransactionRecordConflict[] => {
+  const code = (shortcode: string | null) =>
+    shortcode === null
+      ? null
+      : parseShortcodeFor("sourceTransactionRecord", shortcode);
+  return conflicts.map(({ event, observation, ...conflict }) => ({
+    eventId: code("minted" in event ? minted.event(event) : event.shortcode),
+    observationId: code(
+      observation && "minted" in observation
+        ? minted.observation(observation)
+        : (observation?.shortcode ?? null),
+    ),
+    ...conflict,
+  }));
+};
 
 function statementSignWarning(
   rows: ReadonlyArray<{ providerAmount: number }>,
@@ -654,7 +1043,7 @@ function statementSignWarning(
 
 function planWithdrawals(
   input: RecordSourceTransactionRecordsInput,
-  { source, locked, retained, observedAt }: SourceIntakeLoaded,
+  loaded: SourceIntakeLoaded,
   chosen: ChosenRow[],
   completed: boolean,
   rowCountStored: number,
@@ -671,12 +1060,8 @@ function planWithdrawals(
       refusal:
         "Withdrawals require a completed, exhaustive rechecked account window.",
     };
-  const withdrawals = locked.filter(
-    (owner) =>
-      owner.source === source &&
-      owner.identityKind === "provider" &&
-      input.confirmedWithdrawals.includes(owner.providerIdentity!),
-  );
+  const { retained, observedAt } = loaded;
+  const withdrawals = withdrawalOwners(input.confirmedWithdrawals, loaded);
   if (withdrawals.length !== input.confirmedWithdrawals.length)
     return {
       refusal:
@@ -699,17 +1084,30 @@ function planWithdrawals(
           "The confirmed removal is observed, newer, unresolved, or outside the collection scope.",
       };
   }
-  return { owners: withdrawals.filter((owner) => owner.withdrawnAt === null) };
+  const owners = withdrawals.filter((owner) => owner.withdrawnAt === null);
+  if (owners.length && !input.import.observedAt)
+    return {
+      refusal:
+        "Withdrawals require import.observedAt; a collection without a stated time cannot follow the retained occurrence.",
+    };
+  return { owners };
 }
 
 /** Intake changes evidence/head state only. Unknown revision order never changes accepted money. */
 export function planSourceIntake(
   input: RecordSourceTransactionRecordsInput,
-  prepared: PreparedRow[],
+  rows: PreparedRow[],
   loaded: SourceIntakeLoaded,
 ): SourceIntakePlan {
   const { source, existingBatch, observedAt, members, byKey, locked } = loaded;
-  const chosen = chooseRows(prepared, loaded);
+  const explicitlyObserved = input.import.observedAt !== undefined;
+  const prepared = rows.map((row) => retainedSubmission(row, members));
+  const rowOutcomes = planHeads(
+    chooseRows(prepared, loaded),
+    loaded,
+    explicitlyObserved,
+  );
+  const chosen = rowOutcomes.map(({ row }) => row);
   const novel = chosen.filter((row) => !row.observation);
   const revised = chosen.filter(
     (row) =>
@@ -719,9 +1117,15 @@ export function planSourceIntake(
   );
   const refreshed = chosen.filter(
     (row) =>
+      explicitlyObserved &&
       row.owner &&
       row.observation?.id === row.owner.currentObservationId &&
       row.owner.lastObservedAt < observedAt,
+  );
+  const conflicts = planConflicts(
+    rowOutcomes,
+    input.confirmedWithdrawals,
+    loaded,
   );
   const receipt: SourceIntakeReceipt = {
     batchId: existingBatch?.id ?? null,
@@ -741,6 +1145,11 @@ export function planSourceIntake(
     withdrawn: 0,
     occurrenceCodes: [],
     signWarning: statementSignWarning(input.rows),
+    // Nothing is minted yet, so a dry run leaves those references null.
+    conflicts: conflictReceipts(conflicts, {
+      event: () => null,
+      observation: () => null,
+    }),
   };
 
   /** The occurrence a prepared row lands on, whether stored or minted by this plan. */
@@ -836,12 +1245,8 @@ export function planSourceIntake(
         };
       }),
     });
-  const headChanges = planHeads(
-    chosen,
-    loaded.retained,
-    observedAt,
-    source,
-    loaded.accounts,
+  const headChanges = rowOutcomes.flatMap(({ change }) =>
+    change ? [change] : [],
   );
   if (headChanges.length)
     writes.push({ kind: "update_heads", changes: headChanges });
@@ -868,11 +1273,10 @@ export function planSourceIntake(
     const owner = ownerRefOf(row);
     return owner ? [owner] : [];
   });
-  const withdrawalCodes = locked
-    .filter((owner) =>
-      input.confirmedWithdrawals.includes(owner.providerIdentity ?? ""),
-    )
-    .map((owner) => owner.shortcode);
+  const withdrawalCodes = withdrawalOwners(
+    input.confirmedWithdrawals,
+    loaded,
+  ).map((owner) => owner.shortcode);
   const outcome = {
     batchCreated: !existingBatch,
     rowCountStored,
@@ -881,6 +1285,7 @@ export function planSourceIntake(
     withdrawn: 0,
     chosenOwners,
     withdrawalCodes,
+    conflicts,
   };
   const plan = { writes, receipt, outcome };
   if (input.complete && !outcome.completed) {

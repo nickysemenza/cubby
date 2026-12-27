@@ -1560,11 +1560,15 @@ baseline attempt lacked the Worker bundle and failed before inference. We
 built it and ran the entire set. The two runs differed from their expected
 results only in the reason field on seven cases.
 
-| Sol peer | Turns | Input tokens | Output tokens | CLI time p50 | CLI time p95 |
-| -------- | ----: | -----------: | ------------: | -----------: | -----------: |
-| Before   |    27 |    1,156,904 |         6,791 |       9.45 s |      40.35 s |
-| After    |    24 |      721,986 |         5,433 |       9.52 s |      27.41 s |
+| Sol peer  | Turns | Input tokens | Output tokens | CLI time p50 | CLI time p95 |
+| --------- | ----: | -----------: | ------------: | -----------: | -----------: |
+| Before    |    27 |    1,156,904 |         6,791 |       9.45 s |      40.35 s |
+| After     |    24 |      721,986 |         5,433 |       9.52 s |      27.41 s |
+| Shared Pi |    29 |      888,050 |         6,551 |      15.59 s |      43.46 s |
 
+The shared workflow at `6bde47d8bb` passed the same 14 semantic checks.
+Seven cases differed only in the reason. It used fewer input tokens than the
+baseline but took longer at both percentiles. Subscription billing was unavailable.
 Times sum the CLI calls per case, using nearest ranks. Host load differed.
 The candidate's Luna replay passed 8 of 14. Five Runs failed at the model
 interface. One imported the right total but left both catalog items unlinked

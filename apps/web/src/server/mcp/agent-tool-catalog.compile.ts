@@ -74,8 +74,8 @@ const mailResolution = [
       .extract(["missing_evidence", "invalid_extraction", "identity_ambiguity"])
       .options.join(", ") +
     ".",
-  "For missing_evidence include waitingOn unless the Email identifies one order. Never name this Email itself.",
-  "For identity_ambiguity, when known.orderIds is empty and the Email prints an order number, include waitingOn {kind:'order', orderId, vendorId:null}. Copy the number as printed. Never use a tracking number.",
+  "For missing_evidence include waitingOn. Never name this Email itself.",
+  "For identity_ambiguity, if the Email identifies one order, include waitingOn {kind:'order', orderId, vendorId:null} even when indexed. Copy the printed order number. Never substitute an invoice or tracking number.",
   "Only for a confirmed false positive with nothing to record, use disposition {kind:'dismissed_non_actionable', category, reason}. Categories: " +
     mailDismissalCategory.options.join(", ") +
     ". Never dismiss orders, payments, shipments, cancellations, returns, refunds or ambiguous evidence.",

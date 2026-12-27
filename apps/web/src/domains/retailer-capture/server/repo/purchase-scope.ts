@@ -2,7 +2,8 @@ import type {
   AccountReconciliationRequest,
   PurchaseRepairRunInput,
 } from "@cubby/schemas/browser-repair";
-import { and, sql, type SQL } from "drizzle-orm";
+import { parseEntityId } from "@cubby/schemas/identifiers";
+import { and, eq, sql, type SQL } from "drizzle-orm";
 
 import { purchaseMailPartiesSql } from "~/domains/email/server/repo/email-sql";
 import { normalizedOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
@@ -82,6 +83,43 @@ export function purchaseWindow(request?: AccountReconciliationRequest) {
     request?.from ? sql`${purchase.date} >= ${request.from}::date` : undefined,
     request?.to ? sql`${purchase.date} <= ${request.to}::date` : undefined,
   );
+}
+
+/**
+ * The one Purchase this Run may change under that shortcode, or null. A
+ * Vendor Account Run reaches each Purchase of that account in its window,
+ * and only for a write that says so.
+ */
+export function targetPurchase(
+  input: PurchaseRepairRunInput,
+  purchaseShortcode: string,
+  ofAccount: boolean,
+): SQL | null {
+  if (input.targetKind === "product" || input.targetKind === "investigation")
+    return null;
+  if (input.targetKind === "saved_page") {
+    const own = input.targets.find(
+      (target) => target.purchaseShortcode === purchaseShortcode,
+    );
+    return own
+      ? eq(purchase.id, parseEntityId("purchase", own.purchaseId))
+      : null;
+  }
+  if (input.targetKind === "vendor_account")
+    return ofAccount
+      ? and(
+          eq(purchase.shortcode, purchaseShortcode),
+          eq(
+            purchase.vendorAccountId,
+            parseEntityId("vendorAccount", input.vendorAccountId),
+          ),
+          eq(purchase.vendorId, parseEntityId("vendor", input.vendorId)),
+          purchaseWindow(input.reconciliation),
+        )!
+      : null;
+  return input.purchaseShortcode === purchaseShortcode
+    ? eq(purchase.id, parseEntityId("purchase", input.purchaseId))
+    : null;
 }
 
 // Run inputs describe the requested target. They cannot carry ownership
