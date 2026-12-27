@@ -394,7 +394,6 @@ export const browserRepairProposal = pgTable(
   {
     id: pkUuid(),
     runId: uuid("runId").notNull().$type<RunId>(),
-    // All three are null for a saved page of a store without an account.
     purchaseId: uuid("purchaseId").$type<PurchaseId>(),
     vendorAccountId: uuid("vendorAccountId").$type<VendorAccountId>(),
     productId: uuid("productId").$type<ProductId>(),
@@ -459,6 +458,10 @@ export const browserRepairProposal = pgTable(
     ),
     index("BrowserRepairProposal_productId_idx").on(table.productId),
     index("BrowserRepairProposal_ledgerPartyId_idx").on(table.ledgerPartyId),
+    check(
+      "BrowserRepairProposal_target_check",
+      sql`${table.purchaseId} IS NOT NULL OR ${table.vendorAccountId} IS NOT NULL OR ${table.productId} IS NOT NULL`,
+    ),
     check(
       "BrowserRepairProposal_status_check",
       sql`${table.status} IN (${sqlEnumList(browserRepairProposalStatus)})`,

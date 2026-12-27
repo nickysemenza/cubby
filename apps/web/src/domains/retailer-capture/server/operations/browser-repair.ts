@@ -8,6 +8,7 @@ import type {
 } from "@cubby/schemas/browser-companion";
 import {
   browserInterventionKind,
+  browserRepairProposalPayload,
   savedOrderProgress,
   BROWSER_COMMAND_TTL_MS,
   browserInterventionDecisionInput,
@@ -104,6 +105,7 @@ import {
   normalizeOrderKey,
   vendorOrderIdsSql,
 } from "~/domains/purchase-money/server/repo/order-identity";
+import { readItemizations } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import {
   emptyPurchaseFinancialAggregate,
   loadPurchaseFinancialAggregates,
@@ -116,6 +118,7 @@ import {
   findRunScopeByShortcode,
   scheduleCoordinatorExecution,
 } from "~/domains/run/server/repo/run-control";
+import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { encodeBase64 } from "~/lib/base64";
 import { runDecisionChoice } from "~/server/ai/decision-model";
 import { EMBEDDED_IMAGE_MAX_BYTES } from "~/server/ai/policy/decision-choice";
@@ -157,6 +160,7 @@ import {
   product,
   purchase,
   run as runTable,
+  runOperation,
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
@@ -280,13 +284,15 @@ async function requireRepairRun(db: Database, runId: RunId) {
   );
 }
 
-/** What a Run was opened on, in the columns its report is filed under. */
+/** What a Run was opened on, in the columns its report is filed under. Null for
+ * a saved page that names neither one Purchase nor an account: that report is
+ * filed under the Run itself. */
 function reportTarget(
   input: PurchaseRepairRunInput,
 ): Pick<
   typeof browserRepairProposal.$inferInsert,
   "purchaseId" | "vendorAccountId" | "productId"
-> {
+> | null {
   const none = { purchaseId: null, vendorAccountId: null, productId: null };
   if (input.targetKind === "vendor_account")
     return {
@@ -295,18 +301,54 @@ function reportTarget(
     };
   if (input.targetKind === "product")
     return { ...none, productId: parseEntityId("product", input.productId) };
-  if (input.targetKind === "saved_page")
+  if (input.targetKind === "saved_page") {
+    const named = input.page === "order" ? input.targets[0] : undefined;
+    if (!named && !input.vendorAccountId) return null;
     return {
       ...none,
-      purchaseId:
-        input.page === "order" && input.targets[0]
-          ? parseEntityId("purchase", input.targets[0].purchaseId)
-          : null,
+      purchaseId: named ? parseEntityId("purchase", named.purchaseId) : null,
       vendorAccountId: input.vendorAccountId
         ? parseEntityId("vendorAccount", input.vendorAccountId)
         : null,
     };
+  }
   return { ...none, purchaseId: parseEntityId("purchase", input.purchaseId) };
+}
+
+/** A report without a target, as a completed operation of its Run. */
+const RUN_REPORT = "repair_report";
+const runReport = z.object({
+  generation: z.string(),
+  piTaskId: z.string(),
+  proposal: browserRepairProposalPayload,
+});
+const runReportId = (proposalId: string) => `${RUN_REPORT}:${proposalId}`;
+
+/** The last report filed under the Run itself: any, that very one, or one of
+ * this dispatch. */
+async function readRunReport(
+  db: Database,
+  runId: RunId,
+  { proposalId, generation }: { proposalId?: string; generation?: string } = {},
+) {
+  const [row] = await repositoryQueries(db)
+    .select({ result: runOperation.result })
+    .from(runOperation)
+    .where(
+      and(
+        eq(runOperation.runId, runId),
+        eq(runOperation.kind, RUN_REPORT),
+        proposalId
+          ? eq(runOperation.operationId, runReportId(proposalId))
+          : undefined,
+        generation
+          ? sql`${runOperation.result}->>'generation' = ${generation}`
+          : undefined,
+      ),
+    )
+    .orderBy(desc(runOperation.completedAt), desc(runOperation.id))
+    .limit(1);
+  return row ? runReport.parse(row.result) : null;
 }
 
 /** Every photo a page of this Run left staged. */
@@ -1141,12 +1183,19 @@ export async function startSavedPageRun(
     )
       throw refused("These purchases can't be changed from this page.");
 
-    // Capture's own save never repeats a page, also one a member saved or whose
-    // Run was stopped. A member may try again after a Run that did not finish.
+    // One page joins the Run of the same authority and the same Purchases while
+    // that Run works and once it finished. A Run that did not finish holds back
+    // nobody: Capture offers its page again.
     const isMember = authority === "member";
     const { targets } = input.data;
+    const sameTargets = sql`${JSON.stringify(targets)}::jsonb`;
     const [prior] = await tx
-      .select({ id: runTable.id, shortcode: runTable.shortcode })
+      .select({
+        id: runTable.id,
+        shortcode: runTable.shortcode,
+        status: runTable.status,
+        startedAt: runTable.startedAt,
+      })
       .from(runTable)
       .where(
         and(
@@ -1157,23 +1206,38 @@ export async function startSavedPageRun(
           sql`${runTable.input} @> ${JSON.stringify({
             targetKind: "saved_page",
             page,
+            authority,
             fingerprint,
             targetGrantId: grantId,
-            targets,
-            ...(isMember && { authority }),
           })}::jsonb`,
-          isMember
-            ? notInArray(runTable.status, [
-                "failed",
-                "cancelled",
-                "dispatch_failed",
-              ])
-            : undefined,
+          // Containment one way would let no targets match any.
+          sql`${runTable.input}->'targets' @> ${sameTargets}
+            AND ${runTable.input}->'targets' <@ ${sameTargets}`,
+          notInArray(runTable.status, [
+            "failed",
+            "cancelled",
+            "dispatch_failed",
+          ]),
+          // `stoppedEarly`, which Capture reads as failed.
+          sql`NOT (${runTable.status} = ${"completed"} AND coalesce(${runTable.dispatchError}, '') <> '')`,
         ),
       )
       .orderBy(desc(runTable.startedAt))
       .limit(1);
-    if (prior)
+    // A member who took the items back since and asks again means it. Capture
+    // never does, and an undone billing fill was refused above.
+    const takenBack =
+      isMember &&
+      page === "order" &&
+      prior?.status === "completed" &&
+      (
+        await Promise.all(purchases.map(({ id }) => readItemizations(inTx, id)))
+      ).some((written) =>
+        written.some(
+          ({ undoneAt }) => undoneAt !== null && undoneAt >= prior.startedAt,
+        ),
+      );
+    if (prior && !takenBack)
       return {
         runId: prior.id,
         runShortcode: parseShortcodeFor("run", prior.shortcode),
@@ -2578,9 +2642,14 @@ export async function saveBrowserRepairProposal(
     throw refused("Run generation is stale.");
   }
 
+  const target = reportTarget(loaded.input);
   // A replay returns the saved report without checking its pages again.
-  const proposalStatus = (q: Database) =>
-    repositoryQueries(q)
+  const proposalStatus = async (q: Database) => {
+    if (!target)
+      return (await readRunReport(q, runId, { proposalId: input.proposalId }))
+        ? [{ status: "findings_only" as const }]
+        : [];
+    return repositoryQueries(q)
       .select({ status: browserRepairProposal.status })
       .from(browserRepairProposal)
       .where(
@@ -2590,6 +2659,7 @@ export async function saveBrowserRepairProposal(
         ),
       )
       .limit(1);
+  };
   const [saved] = await proposalStatus(db);
   if (saved) return { proposalId: input.proposalId, status: saved.status };
 
@@ -2708,20 +2778,34 @@ export async function saveBrowserRepairProposal(
     if (listing)
       await stageListingReview(txDb, listing.shortcode, listing.label);
     const now = new Date();
-    await tx.insert(browserRepairProposal).values({
-      id: input.proposalId,
-      runId,
-      ...reportTarget(loaded.input),
-      ledgerPartyId: loaded.member.ledgerPartyId,
-      userId: loaded.member.userId,
-      generation: input.generation,
-      piTaskId: input.piTaskId,
-      status: "findings_only",
-      proposal,
-      proposalHash,
-      createdAt: now,
-      updatedAt: now,
-    });
+    if (target)
+      await tx.insert(browserRepairProposal).values({
+        id: input.proposalId,
+        runId,
+        ...target,
+        ledgerPartyId: loaded.member.ledgerPartyId,
+        userId: loaded.member.userId,
+        generation: input.generation,
+        piTaskId: input.piTaskId,
+        status: "findings_only",
+        proposal,
+        proposalHash,
+        createdAt: now,
+        updatedAt: now,
+      });
+    else
+      await insertOperation(tx, {
+        runId,
+        operationId: runReportId(input.proposalId),
+        kind: RUN_REPORT,
+        inputFingerprint: proposalHash,
+        state: "completed",
+        result: {
+          generation: input.generation,
+          piTaskId: input.piTaskId,
+          proposal,
+        } satisfies z.input<typeof runReport>,
+      });
     await releaseUnusedRunStagedMedia(txDb, runId, loaded.member, now);
     return { proposalId: input.proposalId, status: "findings_only" as const };
   });
@@ -3950,7 +4034,8 @@ export async function repairRunFinished(
     )
     .limit(1);
   return (
-    Boolean(row) || (!stopped && (await repairLeftWork(db, runId, generation)))
+    Boolean(row ?? (await readRunReport(db, runId, { generation }))) ||
+    (!stopped && (await repairLeftWork(db, runId, generation)))
   );
 }
 
@@ -4141,19 +4226,21 @@ export async function readBrowserRunStatusForGrant(
         desc(browserRepairProposal.id),
       )
       .limit(1)
-      .then(async ([saved]) =>
-        saved
-          ? {
-              ...saved,
-              proposal: await reviewedProposal(
-                db,
-                row.id,
-                saved.generation,
-                saved.proposal,
-              ),
-            }
-          : null,
-      ),
+      .then(async ([saved]) => {
+        if (saved)
+          return {
+            ...saved,
+            proposal: await reviewedProposal(
+              db,
+              row.id,
+              saved.generation,
+              saved.proposal,
+            ),
+          };
+        if (parsedInput.data?.targetKind !== "saved_page") return null;
+        const report = await readRunReport(db, row.id);
+        return report && { ...report, status: "findings_only" as const };
+      }),
     q
       .select({
         id: browserAgentCommand.id,

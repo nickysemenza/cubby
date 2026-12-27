@@ -19,7 +19,8 @@ import { expense, purchase, run } from "~/server/db/schema";
 
 import { enqueueBrowserCommand } from "./browser-command-lifecycle";
 import { fillFromBilling } from "./fill-from-billing";
-import { claim, ORDER } from "./itemize-purchase.fixtures";
+import { itemizePurchase } from "./itemize-purchase";
+import { claim, ORDER, readingOf } from "./itemize-purchase.fixtures";
 import { lockRepairTarget } from "./repair-target";
 import { savedPageFixture } from "./saved-page.fixtures";
 
@@ -256,6 +257,68 @@ describe("what a Run on a saved page may do", () => {
     await expect(enter(asked.runId, named!, true)).rejects.toThrow(
       "does not allow this change",
     );
+  });
+
+  it("reads the same page again for a member who took its items back", async () => {
+    const home = await household();
+    const grant = await grantOf(home);
+    const charge = await bankPurchase(home);
+    const purchaseShortcode = parseShortcodeFor("purchase", charge.shortcode);
+    const input = {
+      authority: "member" as const,
+      purchaseShortcodes: [purchaseShortcode],
+    };
+    const itemize = async (runId: string) => {
+      const { pageRef, generation } = await agentOf(runId);
+      const result = await itemizePurchase(
+        ctx.db,
+        { ...ctx.actor, writeSource: "pi_repair" },
+        (db, work) =>
+          withTransactionDatabase(db, (tx) =>
+            work(tx, { runId: parseEntityId("run", runId), generation }),
+          ),
+        { requestKey: "items", purchaseShortcode, pageRef, order: claim },
+        {
+          read: async () => readingOf(),
+          pair: async (claimed) =>
+            claimed.map((_, at) => ({ a: at + 1, b: at + 1 })),
+        },
+      );
+      if (result.status !== "applied") throw new Error(JSON.stringify(result));
+      await q()
+        .update(run)
+        .set({ status: "completed" })
+        .where(eq(run.id, parseEntityId("run", runId)));
+      return result;
+    };
+    const first = await save(grant, input);
+    const passive = await save(grant);
+    await q()
+      .update(run)
+      .set({ status: "completed" })
+      .where(eq(run.id, parseEntityId("run", passive.runId)));
+    const { receiptRef } = await itemize(first.runId);
+    const joins = (runId: string) =>
+      expect(save(grant, input)).resolves.toMatchObject({
+        runId,
+        created: false,
+      });
+    await joins(first.runId);
+
+    await undoWrite(home, charge.id, receiptRef);
+    // Capture alone never comes back on an undo.
+    expect(await save(grant)).toMatchObject({
+      runId: passive.runId,
+      created: false,
+    });
+    const second = await save(grant, input);
+    expect(second.created).toBe(true);
+    await joins(second.runId);
+    // The old undo is no reason for a third Run, a new one is.
+    const again = await itemize(second.runId);
+    await joins(second.runId);
+    await undoWrite(home, charge.id, again.receiptRef);
+    expect((await save(grant, input)).created).toBe(true);
   });
 
   it("stops with its browser, its Run and its member", async () => {
