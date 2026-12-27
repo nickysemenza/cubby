@@ -1,5 +1,6 @@
 import type { ConnectedRecordsOutput } from "@cubby/schemas/connected-records";
 import { emailOut } from "@cubby/schemas/entities/email";
+import { entityRefKey } from "@cubby/schemas/entity";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import type { ReportBlock } from "@cubby/schemas/entity-report";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
@@ -24,6 +25,7 @@ import {
   loadEntityReportDomainHooks,
   loadEntityScaffold,
 } from "~/server/entity-kernel/plugins";
+import { resolvePublicEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
 import { getConnectedRecords } from "~/server/generic/entity-links/repo/connected-records";
 import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -36,6 +38,23 @@ const sellerRow = z.object({
   lastPurchase: z.string().nullable(),
   sellerCodes: z.array(z.string()),
 });
+
+/** Reports can be the only read on native. Resolve the same covers used by web pills. */
+async function withCovers<Row extends { id: string }>(
+  db: Database,
+  entityKind: "location" | "vendor",
+  rows: Row[],
+) {
+  if (!rows.length) return [];
+  const covers = await resolvePublicEntityDisplayImages(
+    db,
+    rows.map(({ id }) => ({ entityKind, entityId: id })),
+  );
+  return rows.map((row) => ({
+    ...row,
+    imageUrl: covers.get(entityRefKey(entityKind, row.id))?.url,
+  }));
+}
 
 /** Count purchases once even when several actual lines name the same Product. */
 export async function productSellersReport(
@@ -58,13 +77,14 @@ export async function productSellersReport(
   `,
     "objects",
   );
-  const rows = z.array(sellerRow).parse(result);
+  const rows = await withCovers(db, "vendor", z.array(sellerRow).parse(result));
   return [
     {
       kind: "records",
       rows: rows.map((row) => ({
         entity: "vendor",
         id: row.id,
+        imageUrl: row.imageUrl,
         title: row.name,
         trailing: countLabel(row.count, "purchase"),
         time: row.lastPurchase
@@ -160,7 +180,9 @@ const stockedLocationRow = z.object({
   within: z.string().nullable(),
   locationCount: z.coerce.number(),
 });
-export type StockedLocation = z.infer<typeof stockedLocationRow>;
+export type StockedLocation = z.infer<typeof stockedLocationRow> & {
+  imageUrl?: string;
+};
 
 /** The places holding live stock of a Product, fullest first, each with the path above it. */
 async function readStockedLocations(
@@ -193,7 +215,7 @@ async function readStockedLocations(
   `,
     "objects",
   );
-  return z.array(stockedLocationRow).parse(result);
+  return withCovers(db, "location", z.array(stockedLocationRow).parse(result));
 }
 
 export function buildProductStockSummaryBlocks({
@@ -223,6 +245,7 @@ export function buildProductStockSummaryBlocks({
       rows: locations.map((location) => ({
         entity: "location",
         id: location.id,
+        imageUrl: location.imageUrl,
         title: location.name,
         trailing: null,
         ...(location.within

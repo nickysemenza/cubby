@@ -355,12 +355,6 @@ export function RecordTitleBar({
         </div>
       ) : null}
       <div className="record-identity-main flex min-w-0 flex-wrap items-start gap-x-3 gap-y-2">
-        {showBreadcrumb ? (
-          <ChevronRightIcon
-            aria-hidden="true"
-            className="record-identity-desktop size-3 shrink-0 text-muted-foreground"
-          />
-        ) : null}
         {heroNo && (cover || heroDisplayImage) ? (
           <ImageChainPopover entity={entity} id={heroNo}>
             <EntityCover
@@ -373,7 +367,7 @@ export function RecordTitleBar({
               }
               entity={entity}
               alt=""
-              size={56}
+              size={80}
               className="record-identity-cover"
             />
           </ImageChainPopover>

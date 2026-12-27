@@ -55,6 +55,7 @@ import { SummarySlotBody } from "./detail-summary";
 import { fieldRecorded, publishedValue } from "./entity-record-fields";
 import { QualityIssueLink, useQualityAssessment } from "./record-quality";
 import { connectionsPreviewOptions } from "./record-relations";
+import { ReportTimeDisplay } from "./records-ledger";
 
 type Field = EntityFieldModel["fields"][number];
 type SlotOf<Kind extends DetailSummarySlot["kind"]> = Extract<
@@ -158,6 +159,13 @@ function cellAnchor<E extends GenericDetailEntity>(
   const sections = webSections(queryClient, entity);
   switch (slot.kind) {
     case "fields":
+      if (entity === "product" && slot.fields.includes("owners"))
+        return "ownership";
+      if (entity === "product" && slot.fields.includes("unitPrice"))
+        return sections.find(
+          (section) =>
+            section.kind === "relation" && section.relation === "purchases",
+        )?.id;
       return (
         sections.find(
           (section) =>
@@ -179,6 +187,7 @@ function cellAnchor<E extends GenericDetailEntity>(
     case "chart":
       return "relations";
     case "report": {
+      if (slot.slot === "product.stock-summary") return "stocked-at";
       const section = sections.find(
         (candidate) =>
           candidate.kind === "slot" &&
@@ -233,14 +242,42 @@ function ReportFigure({
   const query = useGlanceReport(id, slots);
   const entry = query.data?.reports.find((entry) => entry.slot === slot.slot);
   const report = entry?.report;
+  if (slot.slot === "product.sellers" && report && part === "context") {
+    const block = report.blocks.find((item) => item.kind === "records");
+    const seller = block?.rows[0];
+    if (seller?.id)
+      return (
+        <span className="inline-flex flex-wrap items-center gap-x-1.5">
+          <EntityRefLink
+            entity="vendor"
+            id={seller.id}
+            name={seller.title}
+            displayImage={
+              seller.imageUrl ? { url: seller.imageUrl } : undefined
+            }
+          />
+          {seller.time ? (
+            <span>
+              Last bought <ReportTimeDisplay time={seller.time} />
+            </span>
+          ) : null}
+        </span>
+      );
+  }
   if (slot.slot === "product.stock-summary" && report) {
     const stock = readProductStockSummary(report.blocks);
     const place = stock.place?.id ? (
       <span className="inline-flex flex-wrap items-baseline gap-x-1.5">
+        {stock.place.lines?.[0]?.text ? (
+          <span>{stock.place.lines[0].text} ›</span>
+        ) : null}
         <EntityRefLink
           entity="location"
           id={stock.place.id}
           name={stock.place.title}
+          displayImage={
+            stock.place.imageUrl ? { url: stock.place.imageUrl } : undefined
+          }
         />
         {stock.placeCount > 1 ? `+${stock.placeCount - 1} more` : null}
       </span>
@@ -605,16 +642,16 @@ export function RecordGlance<E extends GenericDetailEntity>({
             : field
               ? renderDetailFieldValue(queryClient, entity, record, field)
               : null;
-          if (drawn == null || drawn === "" || drawn === "Not recorded") {
-            return [];
-          }
+          const empty =
+            drawn == null || drawn === "" || drawn === "Not recorded";
           const Editor = field
             ? getEntityWebPlugin(entity)?.fieldEditors?.[field.key]
             : undefined;
+          if (empty && !Editor) return [];
           const value =
             field && Editor ? (
               <Editor id={record.id} current={publishedValue(record, field)}>
-                {drawn}
+                {empty ? (field.display.emptyLabel ?? "Not recorded") : drawn}
               </Editor>
             ) : (
               drawn
@@ -739,12 +776,13 @@ export function RecordGlance<E extends GenericDetailEntity>({
     },
   );
   if (items.length === 0) return null;
-  const lead = items.slice(0, GLANCE_LEAD);
+  const leadCount = entity === "product" ? 4 : GLANCE_LEAD;
+  const lead = items.slice(0, leadCount);
   // A row of counts has no primary metric. Keep example names in the expanded view.
   const countsOnly = slots
     .slice(0, GLANCE_LEAD)
     .every((slot) => slot.kind === "records");
-  const more = countsOnly ? items : items.slice(GLANCE_LEAD);
+  const more = countsOnly ? items : items.slice(leadCount);
   return (
     <section
       aria-label="Key figures"

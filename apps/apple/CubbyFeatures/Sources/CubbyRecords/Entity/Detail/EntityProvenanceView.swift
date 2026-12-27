@@ -26,17 +26,10 @@ struct EntityProvenanceSection: View {
                     LoadingIndicator(label: "Loading provenance")
                 }
             } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Fact provenance & ownership layers")
-                        .font(.subheadline.weight(.medium))
-                    Text("Concentric Influence Rings & Layer-Peel X-Ray")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                Text("How Cubby knows this")
             }
             .accessibilityIdentifier("detail.provenance.disclosure")
-        } header: {
-            Text("Fact provenance").detailContentsHeader()
+
         }
         .onChange(of: isExpanded) { _, expanded in
             guard expanded else { return }
@@ -53,8 +46,6 @@ struct EntityProvenanceSection: View {
     }
 }
 
-/// Option A (Concentric Influence Rings hero) + Option C (Layer-Peel X-Ray) inspector,
-/// integrated with `SourceStackView`, `WhyThisValueView`, and `DisplayImageChainView`.
 struct EntityProvenanceView: View {
     let descriptor: EntityDescriptor
     @Bindable var model: EntityProvenanceModel
@@ -71,7 +62,7 @@ struct EntityProvenanceView: View {
             } else if let error = model.errorMessage, model.graph == nil {
                 InlineLoadFailure(message: error) { await model.reload() }
             } else if let graph = model.graph {
-                ConcentricRingsHeroCard(
+                SourceFilters(
                     graph: graph,
                     selectedTier: model.selectedTier,
                     onSelectTier: { model.toggleTier($0) },
@@ -139,7 +130,7 @@ struct EntityProvenanceView: View {
     private func layerPeelControls(graph: EntityProvenanceGraphOutput) -> some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             HStack {
-                Text("Layer-Peel X-Ray")
+                Text("Compare sources")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
                 if !model.peeledLayers.isEmpty {
@@ -149,7 +140,7 @@ struct EntityProvenanceView: View {
                         .foregroundStyle(.tint)
                 }
             }
-            Text("Tap a layer chip to peel overrides and inspect fallback precedence.")
+            Text("Hide a source to see which values would change. Your records stay the same.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             ScrollView(.horizontal, showsIndicators: false) {
@@ -220,22 +211,18 @@ struct EntityProvenanceView: View {
     }
 }
 
-// MARK: - Option A: Concentric Influence Rings Hero
+// MARK: - Source filters
 
-private struct ConcentricRingsHeroCard: View {
+private struct SourceFilters: View {
     let graph: EntityProvenanceGraphOutput
     let selectedTier: ProvenanceLayerTier?
     let onSelectTier: (ProvenanceLayerTier) -> Void
     let onClearTier: () -> Void
 
-    private var segments: [ProvenanceRingSegment] {
-        EntityProvenanceModel.ringSegments(for: graph.summary.tiers)
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             HStack {
-                Text("Influence rings")
+                Text("Filter by source")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
                 if selectedTier != nil {
@@ -246,55 +233,50 @@ private struct ConcentricRingsHeroCard: View {
                 }
             }
 
-            HStack(alignment: .center, spacing: CubbyTokens.Space.md) {
-                ringsGraphic
-                    .frame(width: 136, height: 136)
-
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(graph.summary.tiers, id: \.tier) { ring in
-                        let isSelected = selectedTier == ring.tier
-                        Button {
-                            onSelectTier(ring.tier)
-                        } label: {
-                            HStack(spacing: 6) {
-                                Circle()
-                                    .fill(ProvenancePalette.color(for: ring.tier))
-                                    .frame(width: 8, height: 8)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(ring.label)
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.primary)
-                                    Text("\(ring.winningCount) won · \(ring.sourceCount) src")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer(minLength: 4)
-                                Text("\(Int((ring.weight * 100).rounded()))%")
-                                    .font(.caption2.monospacedDigit())
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(graph.summary.tiers, id: \.tier) { ring in
+                    let isSelected = selectedTier == ring.tier
+                    Button {
+                        onSelectTier(ring.tier)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(ProvenancePalette.color(for: ring.tier))
+                                .frame(width: 8, height: 8)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(ring.label)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Text("\(ring.winningCount) won · \(ring.sourceCount) src")
+                                    .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(
-                                        isSelected
-                                            ? Color.accentColor.opacity(0.12)
-                                            : Color.secondary.opacity(0.06))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .strokeBorder(
-                                        isSelected ? Color.accentColor : Color.clear,
-                                        lineWidth: 1)
-                            )
+                            Spacer(minLength: 4)
+                            Text("\(Int((ring.weight * 100).rounded()))%")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("provenance.ring.\(ring.tier.rawValue)")
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(
+                                    isSelected
+                                        ? Color.accentColor.opacity(0.12)
+                                        : Color.secondary.opacity(0.06))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(
+                                    isSelected ? Color.accentColor : Color.clear,
+                                    lineWidth: 1)
+                        )
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("provenance.ring.\(ring.tier.rawValue)")
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             if graph.summary.redactedSources > 0 {
                 Text(
@@ -311,50 +293,6 @@ private struct ConcentricRingsHeroCard: View {
         )
     }
 
-    private var ringsGraphic: some View {
-        ZStack {
-            if segments.isEmpty {
-                Circle()
-                    .stroke(
-                        Color.secondary.opacity(0.25),
-                        style: StrokeStyle(lineWidth: 12, dash: [4, 4])
-                    )
-                    .padding(10)
-            } else {
-                ForEach(segments) { segment in
-                    let inset: CGFloat = segment.ringIndex == 0 ? 8 : segment.ringIndex == 1 ? 23 : 36
-                    let width: CGFloat = segment.ringIndex == 0 ? 11 : segment.ringIndex == 1 ? 9 : 7
-                    let dimmed = selectedTier != nil && selectedTier != segment.tier
-                    let baseOpacity = segment.ringIndex == 0 ? 0.92 : segment.ringIndex == 1 ? 0.65 : 0.42
-                    Circle()
-                        .trim(from: segment.startFraction, to: segment.endFraction)
-                        .stroke(
-                            ProvenancePalette.color(for: segment.tier),
-                            style: StrokeStyle(lineWidth: width, lineCap: .butt)
-                        )
-                        .rotationEffect(.degrees(-90))
-                        .padding(inset)
-                        .opacity(dimmed ? 0.2 : baseOpacity)
-                        .onTapGesture { onSelectTier(segment.tier) }
-                }
-            }
-
-            VStack(spacing: 1) {
-                Text(graph.subject.id)
-                    .font(.caption2.monospaced().weight(.bold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                Text("\(graph.summary.resolvedFacts)/\(graph.summary.totalFacts)")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-            .frame(width: 52)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(
-            "Influence rings for \(graph.subject.id), \(graph.summary.resolvedFacts) of \(graph.summary.totalFacts) facts live"
-        )
-    }
 }
 
 // MARK: - People & Ownership Attribution Strip

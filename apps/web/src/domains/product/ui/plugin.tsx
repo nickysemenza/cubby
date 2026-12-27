@@ -286,11 +286,16 @@ function useDiscardProductAction(): EntityActionHandles {
   };
 }
 
+function hasFoodDetails(product: z.infer<typeof productDetailOut>) {
+  return (
+    fieldValueOf(product.fields.categoryFeature) === "food" ||
+    !!product.ingredient ||
+    !!product.labelNutrition ||
+    !!fieldValueOf(product.fields.food)
+  );
+}
+
 export const plugin = defineEntityWebPlugin("product")({
-  detailSummary: lazy(() =>
-    named(import("./product-group-table"), "ProductGroupSlot"),
-  ),
-  detailSummaryAppended: true,
   detailSlots: {
     "product-group": detailSlot(() =>
       named(import("./product-group-table"), "ProductGroupSlot"),
@@ -298,9 +303,13 @@ export const plugin = defineEntityWebPlugin("product")({
     ownership: detailSlot(() =>
       named(import("./product-runs"), "ProductOwnershipEvidence"),
     ),
-    nutrition: detailSlot(() => named(import("./slots"), "ProductNutrition")),
-    "unit-mappings": detailSlot(() =>
-      named(import("./slots"), "ProductUnitMappings"),
+    nutrition: detailSlot(
+      () => named(import("./slots"), "ProductNutrition"),
+      hasFoodDetails,
+    ),
+    "unit-mappings": detailSlot(
+      () => named(import("./slots"), "ProductUnitMappings"),
+      (product) => product.unitMappings.length > 0 || hasFoodDetails(product),
     ),
     cookbooks: detailSlot(
       () => named(import("./slots"), "ProductCookbooks"),
@@ -310,7 +319,10 @@ export const plugin = defineEntityWebPlugin("product")({
       () => named(import("./slots"), "ProductRecipeAppearances"),
       (product) => product.ingredient !== null,
     ),
-    labels: detailSlot(() => named(import("./slots"), "ProductLabels")),
+    labels: detailSlot(
+      () => named(import("./slots"), "ProductLabels"),
+      (product) => product.labelImages.length > 0,
+    ),
     runs: detailSlot(() => named(import("./product-runs"), "ProductRuns")),
   },
   listSlots: {

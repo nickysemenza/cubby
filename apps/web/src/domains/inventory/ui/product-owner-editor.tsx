@@ -304,8 +304,8 @@ export function ProductOwnerEditor({
         <PopoverTrigger
           render={
             row ? (
-              <Button variant="ghost" size="icon-xs" aria-label="Edit Owner">
-                <EditIcon />
+              <Button variant="link" size="xs" aria-label="Edit Owner">
+                <EditIcon /> Set owner
               </Button>
             ) : (
               <Button variant="link" size="xs">

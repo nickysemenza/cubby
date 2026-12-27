@@ -604,17 +604,17 @@ export function RecordMachineryColumn<E extends GenericDetailEntity>({
       className="flex min-w-0 flex-col divide-y divide-hairline-soft *:py-4 *:first:pt-0 *:last:pb-0"
     >
       {includeNeeds ? <RailNeeds entity={entity} record={record} /> : null}
-      <RailState entity={entity} record={record} />
       <RecordGapsSection />
       <RecordConnectedPills entity={entity} recordId={record.id} />
       <div data-record-machinery-disclosure className="min-w-0">
         <Disclosure
           defaultOpen={alert}
           summary={
-            <span className="text-xs font-semibold">Record machinery</span>
+            <span className="text-xs font-semibold">How Cubby knows this</span>
           }
         >
           <div className="grid min-w-0 gap-4 pt-2">
+            <RailState entity={entity} record={record} />
             <QualityBreakdown />
             <RecordProvenance entity={entity} record={record} />
             <RecordTraceStrip

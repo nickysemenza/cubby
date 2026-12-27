@@ -623,22 +623,6 @@ package struct WhyThisValueView: View {
                 }
             }
         }
-        if let evidence {
-            Divider()
-            FieldResolutionLedgerView(
-                evidence: evidence,
-                subjectKey: subject.entity.rawValue,
-                nextSource: nextSource,
-                referenceName: { [appModel] entity, id in
-                    appModel.referenceTitles.name(for: entity, id: id)
-                }
-            )
-            .accessibilityIdentifier("field.explanation.chain")
-            .task(id: explanation.evaluatedAt) {
-                requestLedgerTitles(in: evidence)
-            }
-        }
-
         let filteredSources = Self.visibleSources(explanation.sources, envelope: envelope)
         let allocationShares = Self.allocationShares(in: filteredSources)
         let showsAllocationSummary =

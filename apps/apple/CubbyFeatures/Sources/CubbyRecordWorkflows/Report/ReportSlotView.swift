@@ -134,6 +134,23 @@ private struct ReportSlotContent: View {
                 if glance != nil {
                     if let figure = presentation.glance {
                         GlanceFigure(figure: figure.figure, context: figure.context)
+                        if host?.entity == .product,
+                            glance?.cellID == "stock" || glance?.cellID == "bought-from"
+                        {
+                            ForEach(Array(presentation.blocks.enumerated()), id: \.offset) { _, block in
+                                if case .records(let records) = block {
+                                    ForEach(records.rows) { row in
+                                        if let entity = row.entity, let id = row.recordID {
+                                            RecordReferenceLink(
+                                                ref: RecordReference(
+                                                    entity: entity, id: id, title: row.title,
+                                                    imageURL: row.imageURL),
+                                                style: .chip)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     } else if presentation.summaryIsEmpty {
                         GlanceFigure(figure: "None", muted: true)
                     } else {

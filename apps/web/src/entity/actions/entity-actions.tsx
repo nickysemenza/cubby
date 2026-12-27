@@ -277,7 +277,6 @@ function EntityActionButtonsContent({
         <PanelActionButtons
           visible={rest}
           record={record}
-          hasLeadAction={quick.length > 0}
           additionalActions={additionalActions}
         />
       ) : (
@@ -335,25 +334,16 @@ function splitRecordActions(visible: readonly VisibleAction[]) {
 function PanelActionButtons({
   visible,
   record,
-  hasLeadAction,
   additionalActions,
 }: {
   visible: readonly VisibleAction[];
   record: EntityActionRow;
-  hasLeadAction: boolean;
   additionalActions?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
-  const { primary, menuOverflow } = splitRecordActions(visible);
+  const menuOverflow = visible;
   return (
     <>
-      {primary && (
-        <VerbButton
-          verb={primary.action.verb}
-          variant={hasLeadAction ? "outline" : "default"}
-          onClick={() => primary.action.run(record)}
-        />
-      )}
       {(menuOverflow.length > 0 || additionalActions !== undefined) && (
         <Popover open={open} onOpenChange={setOpen}>
           <PopoverTrigger

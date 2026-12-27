@@ -294,6 +294,7 @@ function tabForHash(
 ): string | null {
   const id = hash.replace(/^#/u, "");
   if (!id) return null;
+  if (id === OVERVIEW) return OVERVIEW;
   if (id === ACTIVITY) return ACTIVITY;
   const tabMatch = tabbed.find(
     (section) => section.id === id || section.anchor === id,
@@ -338,29 +339,23 @@ function dossierTabs(
     { id: OVERVIEW, label: "Overview", secondary: !!primary },
     ...others.map(tabFor),
     ...(hasActivity ? [{ id: ACTIVITY, label: "Activity" }] : []),
-    { id: ALL, label: desktop ? "Full Record" : "All" },
+    { id: ALL, label: desktop ? "All sections" : "All" },
   ];
 }
 
-/** Tabs that always keep their place in the strip, whatever their count. */
-const LEADING_TABS = 2;
-
-/**
- * Secondary tabs and empty bands past the first two
- * fold into More, except for the open tab, so a fragment or a programmatic
- * switch to an empty band still shows where the reader is. All stays last.
- */
+/** Reserve space for Overview, the selected section and All at every width. */
 function foldTabs(tabs: readonly DossierTab[], active: string) {
   const strip: DossierTab[] = [];
   const folded: DossierTab[] = [];
-  tabs.forEach((tab, index) => {
-    if (
-      (tab.secondary || (index >= LEADING_TABS && tab.count === 0)) &&
-      tab.id !== active
-    )
-      folded.push(tab);
-    else strip.push(tab);
-  });
+  const pinned = new Set([OVERVIEW, active, ALL]);
+  let room = 5 - pinned.size;
+  for (const tab of tabs) {
+    if (pinned.has(tab.id)) strip.push(tab);
+    else if (!tab.secondary && tab.count !== 0 && room > 0) {
+      strip.push(tab);
+      room--;
+    } else folded.push(tab);
+  }
   const all = strip.at(-1)?.id === ALL ? strip.pop() : undefined;
   return { strip, folded, all };
 }
@@ -512,7 +507,6 @@ function DossierTabs({
  */
 export function RecordWorkspace({
   primarySection,
-  onOpenSummary,
   title,
   compact,
   figures,
@@ -528,7 +522,6 @@ export function RecordWorkspace({
   footer,
 }: {
   primarySection?: string;
-  onOpenSummary?: () => void;
   /** The identity row: breadcrumb, cover, title, badges and commands. */
   title?: ReactNode;
   /** The record's cover, title and state on the sticky line. */
@@ -583,15 +576,24 @@ export function RecordWorkspace({
     ...facts,
     ...sections.filter((section) => section.bare || section.overview),
   ];
-  const bandKey = bands
-    .map((section) => `${section.id}:${section.anchor ?? ""}`)
+  const bandKey = [...overviewBands, ...tabbed]
+    .map(
+      (section) =>
+        `${section.id}:${section.anchor ?? ""}:${section.overview ? "overview" : "tab"}`,
+    )
     .join(",");
   const primary =
     fine && tabs
       ? tabbed.find((section) => section.id === primarySection)
       : undefined;
   const [selectedTab, setTab] = useState<string | null>(null);
-  const tab = selectedTab ?? primary?.id ?? OVERVIEW;
+  const tab =
+    selectedTab &&
+    (selectedTab === ALL ||
+      selectedTab === ACTIVITY ||
+      tabbed.some(({ id }) => id === selectedTab))
+      ? selectedTab
+      : (primary?.id ?? OVERVIEW);
   useEffect(() => {
     if (!tabs) return;
     const sync = () => {
@@ -609,9 +611,13 @@ export function RecordWorkspace({
     if (!tabs) return;
     const id = window.location.hash.replace(/^#/u, "");
     if (!id) return;
+    if (id === OVERVIEW) {
+      titleRef.current?.scrollIntoView({ block: "start" });
+      return;
+    }
     const frame = requestAnimationFrame(() => focusTarget(id));
     return () => cancelAnimationFrame(frame);
-  }, [tabs, tab, focusTarget]);
+  }, [tabs, tab, focusTarget, bandKey]);
   const tabList = tabs
     ? dossierTabs(tabbed, primary, sectionStates, activity != null, fine)
     : [];
@@ -675,17 +681,6 @@ export function RecordWorkspace({
             {tabs ? (
               <div className="record-tabs-slot">
                 <DossierTabs tabs={tabList} active={tab} onSelect={setTab} />
-                {fine && onOpenSummary ? (
-                  <button
-                    type="button"
-                    className="record-tab"
-                    aria-keyshortcuts="V"
-                    title="Open summary (V)"
-                    onClick={onOpenSummary}
-                  >
-                    Summary
-                  </button>
-                ) : null}
               </div>
             ) : null}
             {figures != null && overviewShown ? (

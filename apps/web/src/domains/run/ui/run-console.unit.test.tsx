@@ -20,6 +20,7 @@ import {
   it,
   vi,
 } from "vite-plus/test";
+import { z } from "zod";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { registerFeaturePluginLoader } from "~/domains/plugin-loader";
@@ -290,7 +291,8 @@ beforeEach(() => {
         ok: true,
         data: {
           items: [],
-          selectedFields: [],
+          selectedFields: z.object({ fields: z.array(z.string()) }).parse(input)
+            .fields,
           meta: {
             hasNextPage: false,
             pageIndex: 0,
@@ -357,20 +359,17 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("renders the run console inside the shared Summary and opens telemetry inside Full Record", async () => {
+it("opens telemetry from the run overview in one record workspace", async () => {
   registerFeaturePluginLoader();
   await preloadEntityWebPlugin("run");
   const view = render(<GenericEntityDetail entity="run" record={runRecord} />, {
     wrapper: harness.wrapper,
   });
   const consoleBody = await screen.findByTestId("run-console");
-  const summary = consoleBody.closest("article[data-summary-layout]");
-  expect(summary).toBeTruthy();
-  expect(summary?.querySelectorAll(":scope > footer")).toHaveLength(1);
-  expect(summary?.querySelector(":scope > header")).toBeTruthy();
-  fireEvent.click(screen.getByText("Jump to section"));
+  expect(consoleBody.closest("[data-record-workspace]")).toBeTruthy();
+  expect(screen.queryByRole("group", { name: "Record lens" })).toBeNull();
   fireEvent.click(
-    within(summary!.querySelector("footer")!).getByText("Telemetry"),
+    within(consoleBody).getByRole("button", { name: "Open Telemetry" }),
   );
   await waitFor(() =>
     expect(harness.router.state.location.hash).toBe("telemetry"),

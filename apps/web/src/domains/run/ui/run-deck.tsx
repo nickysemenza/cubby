@@ -167,7 +167,7 @@ export function AnnunciatorStrip({
 }
 
 /**
- * Integrated Run controls & timing strip rendered inside `GenericEntitySummary`
+ * Integrated Run controls & timing strip on the record overview
  * (top identity, headline summary figures, and the In Full Record footer are
  * owned by the parent):
  * - Row 1: First-out alert pills, funding/nudge context, inline 2-step armed

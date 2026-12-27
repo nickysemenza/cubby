@@ -74,7 +74,7 @@ import {
   rowDisplayImages,
 } from "~/entity/model/row-display-cover";
 import type { DetailHeroActions } from "~/entity/page/entity-page-header";
-import { Page, usePageDetailContext } from "~/entity/page/page";
+import { Page } from "~/entity/page/page";
 import { getPreloadedDetailSummary } from "~/entity/plugin-loader-core";
 import { getEntityWebPlugin } from "~/entity/plugin-registry";
 import { readPathValue } from "~/entity/read-path";
@@ -91,7 +91,6 @@ import { DocumentViewerList } from "~/ui/domain/document-viewer-list";
 import { FactsAddProvider } from "~/ui/domain/facts";
 import { IconTile } from "~/ui/domain/icon-tile";
 import { KindTag, OptionGlyph } from "~/ui/domain/option-glyph";
-import { Picker } from "~/ui/forms/picker";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Disclosure } from "~/ui/surfaces/disclosure";
@@ -113,7 +112,6 @@ import {
 import { DetailActionProvider, DetailActionTarget } from "./detail-action-bar";
 import { DetailActivity } from "./detail-activity";
 import { detailEditOverrideFor } from "./detail-edit-overrides";
-import { useDetailLens } from "./detail-lens";
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
 import { detailSlotsFor } from "./detail-slots";
 import { detailSectionFields, railFieldKeys } from "./detail-summary";
@@ -124,11 +122,7 @@ import {
   planRelationSection,
   RelationSectionActions,
 } from "./entity-relation-table";
-import {
-  detailFiles,
-  GenericEntitySummary,
-  RecordStatus,
-} from "./generic-entity-summary";
+import { detailFiles, RecordStatus } from "./generic-entity-summary";
 import { OperatorSection } from "./operator-section";
 import { factBandIds, factBands } from "./record-facts";
 import {
@@ -150,12 +144,7 @@ import type {
   EntitySummaryComponent,
   FullRecordBridgeItem,
 } from "./summary-contract";
-import {
-  entitySummaryAction,
-  entitySummaryHasCover,
-  entitySummaryIsAppended,
-  resolveEntitySummaryComponent,
-} from "./summary-registry";
+import { resolveEntitySummaryComponent } from "./summary-registry";
 
 /** What every detail read carries that the generic page reads by name. */
 const detailRecordSchema = z.looseObject({
@@ -642,6 +631,9 @@ function useRecordSections<E extends GenericDetailEntity>(
     const count = relation && relationCounts.count(relation);
     return {
       ...section,
+      overview:
+        section.overview ||
+        (typeof count === "number" && count > 0 && count <= 5),
       knownCount: typeof count === "number" ? count : section.knownCount,
       pending:
         relation !== undefined &&
@@ -879,8 +871,7 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
         visibleFields={renderedFields}
       >
         <DetailSections
-          primarySection={detail.primarySection}
-          onOpenSummary={onOpenSummary}
+          primarySection={page ? undefined : detail.primarySection}
           leadingSections={leadingSections}
           facts={factBands(queryClient, entity, record)}
           sections={bodySections}
@@ -888,6 +879,22 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
           compact={compact}
           figures={
             <>
+              {page && getEntityWebPlugin(entity)?.detailSummary ? (
+                <div className="min-w-0 basis-full">
+                  <DomainSummary
+                    entity={entity}
+                    record={record}
+                    operations={operations}
+                    onOpenFullRecord={(sectionId) =>
+                      void navigate({
+                        to: ".",
+                        search: true,
+                        hash: sectionId ?? "overview",
+                      })
+                    }
+                  />
+                </div>
+              ) : null}
               {summary ? (
                 <div className="basis-full">
                   <RecordAiSummary
@@ -1018,12 +1025,8 @@ function useFullRecordLinks<E extends GenericDetailEntity>(
   return [...links.slice(0, BRIDGE_LINKS - tail.length), ...tail];
 }
 
-/**
- * The Summary lens body: the page's identity row on the canvas, then the
- * shared Summary with any domain content on the record sheet,
- * matching where Full Record draws the same identity and sheet.
- */
-function RecordSummaryLens<E extends GenericDetailEntity>({
+/** Keep domain tools on the same page as their supporting records. */
+function DomainSummary<E extends GenericDetailEntity>({
   entity,
   record,
   operations,
@@ -1035,7 +1038,6 @@ function RecordSummaryLens<E extends GenericDetailEntity>({
   onOpenFullRecord: (sectionId?: string) => void;
 }) {
   const queryClient = useQueryClient();
-  const identity = usePageDetailContext()?.identity;
   const { detail } = presentationOf(queryClient, entity);
   const fullRecordLinks = useFullRecordLinks(entity, record, operations);
   const preloadedSummary = getPreloadedDetailSummary(entity);
@@ -1050,31 +1052,13 @@ function RecordSummaryLens<E extends GenericDetailEntity>({
     onOpenFullRecord,
     fullRecordLinks,
   };
-  return (
-    <div className="record-workspace" data-detail-lens="summary">
-      {identity != null ? <div className="record-title">{identity}</div> : null}
-      <div className="record-sheet">
-        <GenericEntitySummary
-          {...props}
-          ownCover={entitySummaryHasCover(entity)}
-          appended={entitySummaryIsAppended(entity)}
-        >
-          {Specialized ? (
-            <Suspense fallback={<BandPending />}>
-              {/* oxlint-disable-next-line react/static-components -- resolves a stable component from a module-level registry */}
-              <Specialized {...props} />
-            </Suspense>
-          ) : null}
-        </GenericEntitySummary>
-      </div>
-    </div>
-  );
+  return Specialized ? (
+    <Suspense fallback={<BandPending />}>
+      {/* oxlint-disable-next-line react/static-components -- stable component from the registry */}
+      <Specialized {...props} />
+    </Suspense>
+  ) : null;
 }
-
-const LENS_OPTIONS = [
-  { value: "summary", label: "Summary" },
-  { value: "record", label: "Full Record" },
-] as const;
 
 /**
  * Leading identity badge for a record header: explicit emoji wins, people
@@ -1176,11 +1160,7 @@ function FullEntityDetail<E extends GenericDetailEntity>({
   const queryClient = useQueryClient();
   useEntityMetadata(entity);
   const { detail, titleField, singular } = presentationOf(queryClient, entity);
-  const primarySection = detail.primarySection;
-  const { lens, setLens } = useDetailLens(
-    entity,
-    primarySection ? "record" : detail.defaultLens,
-  );
+  const navigate = useNavigate();
   const bag = detailRecordSchema.parse(record);
   const title =
     readRecordField(record, titleField, z.string().catch("")) || bag.id;
@@ -1188,13 +1168,11 @@ function FullEntityDetail<E extends GenericDetailEntity>({
   // A hosted native workspace confines navigation to this record; list links
   // in the trail would be dead there, and native evidence hosts expect the
   // declared RecordDetailBody bands directly rather than web lenses.
-  // A hosted record keeps the web lenses, but native owns the way back.
   const nativeWorkspace = useSearch({
     from: "__root__",
     select: (search) => search.nativeWorkspace,
   });
   const hosted = nativeWorkspace !== undefined && nativeWorkspace !== "records";
-  const effectiveLens = hosted ? "record" : lens;
   // An absorbed code opens its survivor (ADR 0029 section 9); say so.
   const requested = useLocation({
     select: (location) =>
@@ -1234,43 +1212,11 @@ function FullEntityDetail<E extends GenericDetailEntity>({
   // SAFETY: `detailEditOverrideFor` hands back this entity's own override,
   // typed against the record this page received.
   const overrideRecord = record as never;
-  const lensToggle = (
-    <span
-      className="inline-flex"
-      title="Switch Summary / Full Record (V)"
-      aria-keyshortcuts="V"
-    >
-      <Picker
-        mode="segmented"
-        label="Record lens"
-        options={LENS_OPTIONS}
-        value={lens}
-        onValueChange={(next) => {
-          if (next === "summary" || next === "record") setLens(next);
-        }}
-      />
-    </span>
-  );
-  const summaryAction = entitySummaryAction(entity);
   const plateActions: DetailHeroActions = {
     // Visible text stays "Edit"; the name carries the entity so the
     // control reads "Edit Ingredient" to assistive tech and tests.
     primary: (
       <span className="inline-flex items-center gap-2">
-        {hosted ? null : effectiveLens === "summary" ? (
-          lensToggle
-        ) : (
-          <span className="record-mobile-lens">{lensToggle}</span>
-        )}
-        {summaryAction && !hosted && effectiveLens === "record" ? (
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setLens("summary")}
-          >
-            {summaryAction}
-          </Button>
-        ) : null}
         {editable ? (
           <Button
             variant="outline"
@@ -1339,14 +1285,10 @@ function FullEntityDetail<E extends GenericDetailEntity>({
           heroDisplayImage={heroDisplayImage}
           heroNo={bag.id}
           status={
-            effectiveLens === "record" ? (
-              <>
-                {status}
-                <RecordStatus entity={entity} record={record} />
-              </>
-            ) : (
-              status
-            )
+            <>
+              {status}
+              <RecordStatus entity={entity} record={record} />
+            </>
           }
           summary={
             <>
@@ -1361,57 +1303,53 @@ function FullEntityDetail<E extends GenericDetailEntity>({
           }
           heroActions={plateActions}
         >
-          {effectiveLens === "summary" ? (
-            <RecordSummaryLens
-              entity={entity}
-              record={record}
-              operations={operations}
-              onOpenFullRecord={(sectionId) => setLens("record", sectionId)}
-            />
-          ) : (
-            <RecordDetailBody
-              onOpenSummary={hosted ? undefined : () => setLens("summary")}
-              entity={entity}
-              record={record}
-              operations={operations}
-              onEdit={editable ? () => setEditing(true) : null}
-              compact={
-                <>
-                  {emoji ? (
-                    <RecordEmoji
-                      entity={entity}
-                      record={record}
-                      emoji={emoji}
-                      size={16}
-                    />
-                  ) : heroImages?.length || heroDisplayImage ? (
-                    <EntityCover
-                      images={
-                        heroImages?.length
-                          ? heroImages
-                          : heroDisplayImage
-                            ? [heroDisplayImage]
-                            : []
-                      }
-                      entity={entity}
-                      alt=""
-                      size={20}
-                    />
-                  ) : (
-                    <DetailIdentityMark
-                      entity={entity}
-                      record={record}
-                      id={bag.id}
-                      title={title}
-                      emoji={null}
-                      compact
-                    />
-                  )}
-                  <span className="min-w-0 truncate">{title}</span>
-                </>
-              }
-            />
-          )}
+          <RecordDetailBody
+            onOpenSummary={
+              hosted
+                ? undefined
+                : () =>
+                    void navigate({ to: ".", search: true, hash: "overview" })
+            }
+            entity={entity}
+            record={record}
+            operations={operations}
+            onEdit={editable ? () => setEditing(true) : null}
+            compact={
+              <>
+                {emoji ? (
+                  <RecordEmoji
+                    entity={entity}
+                    record={record}
+                    emoji={emoji}
+                    size={16}
+                  />
+                ) : heroImages?.length || heroDisplayImage ? (
+                  <EntityCover
+                    images={
+                      heroImages?.length
+                        ? heroImages
+                        : heroDisplayImage
+                          ? [heroDisplayImage]
+                          : []
+                    }
+                    entity={entity}
+                    alt=""
+                    size={20}
+                  />
+                ) : (
+                  <DetailIdentityMark
+                    entity={entity}
+                    record={record}
+                    id={bag.id}
+                    title={title}
+                    emoji={null}
+                    compact
+                  />
+                )}
+                <span className="min-w-0 truncate">{title}</span>
+              </>
+            }
+          />
           {editable && editing ? (
             EditOverride ? (
               <Suspense fallback={null}>
