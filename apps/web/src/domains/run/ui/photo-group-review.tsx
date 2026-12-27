@@ -4255,7 +4255,16 @@ export function PhotoGroupReview({
       ? openGroupKey
       : null;
 
+  // A hidden virtual table can lose its scroll offset and unmount the
+  // return target. Restore the viewport before trying to focus its row.
+  const tableReturn = useRef<{ pane: HTMLElement; top: number } | null>(null);
   const openGroup = (groupKey: string) => {
+    if (layout === "table" && activeKey === null) {
+      const pane = document
+        .getElementById(`photo-item-${groupKey}`)
+        ?.closest<HTMLElement>("[data-scroll-top]");
+      tableReturn.current = pane ? { pane, top: pane.scrollTop } : null;
+    }
     lastOpenedRef.current = groupKey;
     setOpenGroupKey(groupKey);
     revealAfterCommit("photo-review-detail-top", "nearest");
@@ -4264,6 +4273,15 @@ export function PhotoGroupReview({
   const backToShelf = () => {
     const returnKey = openGroupKey ?? lastOpenedRef.current;
     setOpenGroupKey(null);
+    const saved = tableReturn.current;
+    tableReturn.current = null;
+    if (layout === "table" && saved && returnKey) {
+      requestAnimationFrame(() => {
+        saved.pane.scrollTop = saved.top;
+        revealAfterCommit(`photo-item-${returnKey}`, "nearest", true);
+      });
+      return;
+    }
     if (returnKey)
       revealAfterCommit(`photo-item-${returnKey}`, "nearest", true);
   };

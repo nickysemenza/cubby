@@ -3340,7 +3340,13 @@ it("keeps 232 proposals in one selectable table and stops after a later approval
   await userEvent.click(
     await screen.findByRole("button", { name: "Approve 232 selected items" }),
   );
-  await screen.findByText("Saved review changed elsewhere");
+  // Wait for the first 200 rows to settle before checking the next batch.
+  await waitFor(() => expect(writes).toHaveLength(2), { timeout: 5000 });
+  await screen.findByText(
+    "Saved review changed elsewhere",
+    {},
+    { timeout: 5000 },
+  );
   expect(writes).toHaveLength(2);
   expect(writes[0]?.input).toMatchObject({
     groupKeys: Array.from({ length: 200 }, (_, index) => `shirt-${index}`),
