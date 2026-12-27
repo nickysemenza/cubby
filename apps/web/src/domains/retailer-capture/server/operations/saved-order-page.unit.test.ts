@@ -360,6 +360,36 @@ describe("an order clip as a stored page", () => {
       },
     );
 
+    it("keeps only the bought tee's color evidence when a cheaper tee repeats its photo", async () => {
+      const black = "Crew tee\nBlack\n$20.00";
+      const navy = "Crew tee\nNavy\n$10.00";
+      const text = [black, navy].join("\n");
+      const doc = savedOrderEvidence(
+        await pageOf({
+          text,
+          images: [photo("i1")],
+          positions: [
+            { ref: "i1", offset: 0, end: black.length },
+            { ref: "i1", offset: black.length + 1, end: text.length },
+          ],
+        }),
+        true,
+      );
+      const row = (block: string) =>
+        resolveEvidenceBindings(
+          {
+            ...order,
+            lines: [
+              { ...line([block], "", "i1"), title: "Crew tee", amount: 20 },
+            ],
+          },
+          doc,
+          HOST,
+        ).rowTexts.get(0);
+      expect(row("b1")).toBe(black);
+      expect(row("b2")).toBeUndefined();
+    });
+
     it("takes a start on the line break before the item", async () => {
       const page = await pageOf({
         positions: [RED_ROW, { ...BLUE_ROW, offset: blue - 1 }],

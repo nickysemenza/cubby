@@ -1170,6 +1170,17 @@ describe("round 2 containment", () => {
         ).toEqual([none, none]);
       });
 
+      it("rejects the cheaper namesake even when only one tee was bought", () => {
+        const blocks = [
+          row(1, "Crew tee Black $20.00 SKU-1"),
+          row(2, "Crew tee Navy $10.00 SKU-2"),
+        ];
+        const tee = (at: number) => [item("Crew tee", at, 20)];
+        expect(boundRows(blocks, tee(1))).toEqual([all("1")]);
+        expect(bind(blocks, tee(2)).rowTexts.size).toBe(0);
+        expect(boundRows(blocks, tee(2))).toEqual([none]);
+      });
+
       it("tells two lines of one title by their prices", () => {
         const blocks = [
           row(1, "Synthetic mug Red $10.00 SKU-1"),

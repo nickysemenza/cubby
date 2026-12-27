@@ -47,6 +47,7 @@ import { registrableDomain, sameStoreOrigin } from "../policy/domain-scope";
 import { heldSentence } from "../policy/held-sentence";
 import { sameOrder } from "../policy/order-clip-route";
 import { foldTitle, itemsNamed } from "../policy/order-item-evidence";
+import { printedAmounts } from "../policy/printed-order";
 import { receiptFingerprint } from "../policy/receipt-fingerprint";
 import type { PurchaseState } from "../repo/purchase-state";
 import type { BrowserClipPageClass } from "./clip-ai";
@@ -504,13 +505,8 @@ export function titlesMatch(left: string, right: string): boolean {
   return short.length >= 16 && long.startsWith(short);
 }
 
-const AMOUNT = /\d[\d,]*(?:\.\d+)?/gu;
-
-/**
- * Whether a printed row is this line's and no other's, so that a reader can
- * not give one item the row of another. It names this item alone. Lines that
- * share a title but not a price also need their own price printed there.
- */
+/** A price can rule out a namesake even if only one was bought. When two
+ * order lines share a title, the row must distinguish them by line amount. */
 function isRowOf(
   text: string,
   line: BrowserExtractedOrder["lines"][number],
@@ -525,13 +521,12 @@ function isRowOf(
   const rivals = lines.filter(
     (one) => one.amount !== line.amount && foldTitle(one.title) === title,
   );
-  if (!rivals.length) return true;
-  const printed = new Set(
-    (text.match(AMOUNT) ?? []).map((one) => Number(one.replaceAll(",", ""))),
-  );
-  const prints = ({ amount }: { amount: number | null }) =>
-    amount !== null && printed.has(amount);
-  return prints(line) && !rivals.some(prints);
+  const amounts = printedAmounts(text);
+  const prints = (price: number | null) =>
+    price !== null && amounts.has(Math.round(price * 100));
+  if (!rivals.length)
+    return !amounts.size || prints(line.amount) || prints(line.unitPrice);
+  return prints(line.amount) && !rivals.some((other) => prints(other.amount));
 }
 
 /**
