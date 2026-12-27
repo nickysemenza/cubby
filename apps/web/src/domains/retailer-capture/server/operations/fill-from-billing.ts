@@ -34,7 +34,11 @@ import {
 } from "../policy/billing-row";
 import { ItemizationRefused } from "../policy/printed-order";
 import { repairWritesEnabled } from "../repo/itemization-switch";
-import { BILLING_READING, openCharges } from "../repo/open-charges";
+import {
+  BILLING_READING,
+  BILLING_READING_PREFIX,
+  openCharges,
+} from "../repo/open-charges";
 import { checkRecordedPayment } from "../repo/recorded-payments";
 import { mayContinue } from "../repo/repair-admission";
 import {
@@ -136,7 +140,7 @@ async function readOnce(
       db,
       {
         runId,
-        operationId: `billing-reading:${purchaseShortcode}`,
+        operationId: BILLING_READING_PREFIX + purchaseShortcode,
         kind: BILLING_READING,
         payload: { questions: row.questions, cited },
       },

@@ -36,6 +36,10 @@ import {
 } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { readItemizations } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { pageRouteOf } from "~/domains/retailer-capture/server/policy/browser-policy";
+import {
+  BILLING_READING,
+  BILLING_READING_PREFIX,
+} from "~/domains/retailer-capture/server/repo/open-charges";
 import { readRepairWriteHistory } from "~/domains/retailer-capture/server/repo/repair-writes";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -688,8 +692,8 @@ async function readReceiptEvents(
           THEN adm.shortcode END AS "admissionEmailShortcode",
         c."piTaskId", em.shortcode AS "mailShortcode", au.name AS "actorName", uu.name AS "undoActorName",
         EXISTS (SELECT 1 FROM "RunOperation" reading
-          WHERE reading."runId" = x."runId" AND reading.kind = ${"browser.billing_reading"}
-            AND reading."operationId" = ${"billing-reading:"} || x."purchaseShortcode") AS "hasBillingReading"
+          WHERE reading."runId" = x."runId" AND reading.kind = ${BILLING_READING}
+            AND reading."operationId" = ${BILLING_READING_PREFIX} || x."purchaseShortcode") AS "hasBillingReading"
       FROM jsonb_to_recordset(${JSON.stringify(
         receipts.map((item) => ({
           receiptRef: item.receiptRef,

@@ -540,7 +540,7 @@ export async function readRunItemizations(
 ): Promise<RunRepairWrite[]> {
   // Only receipts since the Run began are opened.
   const booked = await repositoryQueries(db)
-    .selectDistinct({ id: purchase.id, shortcode: purchase.shortcode })
+    .select({ id: purchase.id, shortcode: purchase.shortcode })
     .from(run)
     .innerJoin(
       decisionCurrentState,
@@ -552,21 +552,10 @@ export async function readRunItemizations(
       ),
     )
     .innerJoin(
-      decision,
-      and(
-        eq(decision.subject, decisionCurrentState.subject),
-        eq(decision.channel, decisionCurrentState.channel),
-        eq(decision.slot, decisionCurrentState.slot),
-        gte(decision.at, run.createdAt),
-        eq(decision.kind, decisionKind.enum.set),
-        sql`${decision.value}->>'runId' = ${runId}`,
-      ),
-    )
-    .innerJoin(
       purchase,
       sql`${purchase.id} = ${decisionCurrentState.subjectKey}::uuid`,
     )
-    .where(eq(run.id, runId));
+    .where(and(eq(run.id, runId), itemizedByRun(purchase.id, runId)));
   const entries = await Promise.all(
     booked.map(async ({ id, shortcode }) =>
       (await readItemizations(db, id)).map((entry) => ({ shortcode, entry })),

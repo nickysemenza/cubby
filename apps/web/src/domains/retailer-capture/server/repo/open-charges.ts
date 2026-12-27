@@ -49,6 +49,7 @@ export const coveredBillingTargets = (requested: SQL) =>
   )`;
 
 export const BILLING_READING = "browser.billing_reading";
+export const BILLING_READING_PREFIX = "billing-reading:";
 
 export const billingFillNeverUndone = sql`NOT EXISTS (SELECT 1 ${fillsOf("none")})`;
 

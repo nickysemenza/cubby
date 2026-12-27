@@ -159,6 +159,7 @@ import {
   product,
   purchase,
   run as runTable,
+  runOperation,
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
