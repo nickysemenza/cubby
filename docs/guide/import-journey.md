@@ -320,12 +320,20 @@ sequenceDiagram
   participant API as Cubby Worker
   participant Pi as Hosted Pi
 
-  Note over Store,Pi: Save a receipt directly
+  Note over Store,Pi: Save one receipt
   Ext->>Store: Read order details
   Store-->>Ext: Items, totals and photos
   Ext->>API: Send clip and staged photo keys
-  API->>API: Match seller and order, reuse prior evidence
-  API-->>Ext: Return status and record link
+  API->>API: Check permission, order identity and prior decisions
+  alt Order needs a reading
+    API-->>Ext: Return the new or matching Run
+    API->>Pi: Supply the saved page
+    Pi->>API: Cite that page and submit the items
+    API->>API: Check an independent reading and reconcile money
+    Ext->>API: Read the Run outcome
+  else Existing result
+    API-->>Ext: Return the record or hold
+  end
 
   Note over Store,Pi: Investigate a missing product photo
   API->>Pi: Start Run with existing evidence
@@ -357,11 +365,17 @@ sequenceDiagram
 ```
 
 **Save a receipt.** The popup, passive capture on approved stores and order
-sync all use `/api/capture/clip`. Capture uses shared Rust/WASM
-(`crates/cubby-capture`) to classify and fingerprint the receipt, then stages
-thumbnails in R2. Cubby records a `SourceOrderObservation` and reconciles it
-with mail and payment evidence [below](#evidence-intake). This path works
-without a Pi investigation. Product clips enrich photos, titles and
+sync all use `/api/capture/clip`. Capture checks eligibility locally and
+stages thumbnails in R2. When the order needs a reading, Cubby starts or
+reuses a private Run. Its first reply identifies the Run. Check the Run
+outcome to see what Cubby saved.
+
+Pi can cite only the supplied page. It cannot open another page or ask the
+member a question. Cubby checks the claim against an independent reading
+and the [payment evidence](#evidence-intake). A member can retry after undo
+or a failed reading. Passive visits respect the undo.
+
+Product clips enrich photos, titles and
 identifiers. Recipe and PDF clips go to recipes and documents.
 
 **Investigate a Purchase.** When Pi queues a command, the server signals
@@ -402,8 +416,8 @@ flowchart TD
   MailRun --> Order["SourceOrderObservation"] --> PurchaseEvent["Direct purchase reconciliation"]
   MailRun --> Payment["PurchasePaymentEvidence"] --> PurchaseEvent
   MailRun --> Catalog["Vendor and Product resolution"] --> PurchaseEvent
-  Chrome["Cubby Capture (Chrome MV3)"] --> Order
-  Chrome --> Catalog
+  Chrome["Cubby Capture (Chrome MV3)"] -->|Receipt| Saved["Saved page Run"] --> Order
+  Chrome -->|Product| Catalog
   Monarch["Monarch MCP"] --> Agent["Claude Code or Codex"]
   CSV["Statement export"] --> Agent
   Agent -->|finance.record| SourceRecord["SourceTransactionRecord"] --> Occurrence["SourceOccurrence"]
