@@ -205,7 +205,11 @@ import { coverRevision } from "../repo/cover-receipt";
 import { verifyCoverOnce } from "../repo/cover-verification";
 import { type CaptureMember, fenceGrant, withGrantFence } from "../repo/grants";
 import { provenLeads, searchInput } from "../repo/history-walk";
-import { BILLING_READING, billingFillNeverUndone } from "../repo/open-charges";
+import {
+  BILLING_READING,
+  billingFillNeverUndone,
+  coveredBillingTargets,
+} from "../repo/open-charges";
 import { offeredMails } from "../repo/order-mail";
 import { orderMemoryKey } from "../repo/order-memory";
 import { refuseUnderLaterReceipt } from "../repo/order-number-guard";
@@ -1211,8 +1215,10 @@ export async function startSavedPageRun(
             targetGrantId: grantId,
           })}::jsonb`,
           // Containment one way would let no targets match any.
-          sql`${runTable.input}->'targets' @> ${sameTargets}
-            AND ${runTable.input}->'targets' <@ ${sameTargets}`,
+          sql`${runTable.input}->'targets' @> ${sameTargets}`,
+          page === "billing"
+            ? coveredBillingTargets(sameTargets)
+            : sql`${runTable.input}->'targets' <@ ${sameTargets}`,
           notInArray(runTable.status, [
             "failed",
             "cancelled",

@@ -21,17 +21,32 @@ import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { decisionCurrentState, expense, purchase } from "~/server/db/schema";
+import {
+  decisionCurrentState,
+  expense,
+  purchase,
+  run,
+} from "~/server/db/schema";
 
 import type { CaptureMember } from "./grants";
 import { memberOwnsPurchase } from "./purchase-scope";
 
 /** A Purchase's receipts of a fill from a billing history. */
-const fillsOf = (kind: "set" | "none") =>
+const fillsOf = (kind: "set" | "none", id = sql`${outer(purchase.id)}::text`) =>
   sql`FROM ${decisionCurrentState} fill
     WHERE fill."subjectType" = 'repairWrite' AND fill.kind = ${decisionKind.enum[kind]}
       AND fill.value->>'kind' = 'fill_from_billing'
-      AND fill.value->>'purchaseId' = ${outer(purchase.id)}::text`;
+      AND fill.value->>'purchaseId' = ${id}`;
+
+/** Charges disappear from the button as this Run fills them. Only its own
+ * current receipts explain a smaller set on the next press. */
+export const coveredBillingTargets = (requested: SQL) =>
+  sql`NOT EXISTS (
+    SELECT 1 FROM jsonb_array_elements(${run.input}->'targets') AS saved(target)
+    WHERE NOT (${requested} @> jsonb_build_array(saved.target))
+      AND NOT EXISTS (SELECT 1 ${fillsOf("set", sql`saved.target->>'purchaseId'`)}
+        AND fill."subjectKey" = ${outer(run.id)}::text)
+  )`;
 
 export const BILLING_READING = "browser.billing_reading";
 
