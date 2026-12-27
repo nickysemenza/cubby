@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import CubbyKit
@@ -169,6 +170,41 @@ struct EntityListSearchModelTests {
         #expect(model.refreshError == "failed")
         #expect(model.rows.map(\.title) == ["old"])
         #expect(model.summaryMeta == nil)
+    }
+
+    @Test func searchKeepsFirstPageTotalsAcrossLaterPagesAndRefreshesThem() async {
+        let generation = Mutex(0)
+        let model = EntityListSearchModel(
+            debounceNanoseconds: 1,
+            sleeper: { _ in },
+            loader: { _, page in
+                if page == 1 {
+                    let count = generation.withLock { value in
+                        value += 1
+                        return value
+                    }
+                    return ListPage(
+                        items: [Self.row("first")],
+                        meta: ListPageMeta(
+                            pageIndex: 0, pageSize: 1, totalCount: 2, hasNextPage: true,
+                            sums: ["price": Double(count * 10)]))
+                }
+                return ListPage(
+                    items: [Self.row("second")],
+                    meta: ListPageMeta(
+                        pageIndex: 1, pageSize: 1, totalCount: 2, hasNextPage: false))
+            })
+
+        model.setQuery("sample")
+        await model.settled()
+        #expect(model.meta?.sums?["price"] == 10)
+
+        await model.loadNextPage()
+        #expect(model.rows.map(\.title) == ["first", "second"])
+        #expect(model.meta?.sums?["price"] == 10)
+
+        await model.refresh()
+        #expect(model.meta?.sums?["price"] == 20)
     }
 
     private nonisolated static func row(_ title: String) -> EntityRow {

@@ -119,7 +119,8 @@ public actor CubbyClient {
         filters: EntityFilterState = EntityFilterState(),
         groupBy: [ListGroupDimension] = [], resultMembership: ListResultMembership = .known,
         nesting: ListNestingRequest? = nil, fields: [String]? = nil,
-        foldGroups: Bool = false, foldGroupLeaderId: String? = nil
+        foldGroups: Bool = false, foldGroupLeaderId: String? = nil,
+        includeTotals: Bool = false
     ) async throws -> ListPage<EntityRow> {
         switch descriptor.key.nativeReadKind {
         case .usdaFood:
@@ -129,7 +130,8 @@ public actor CubbyClient {
             let result = try await descriptor.listPage(
                 client: self, page: page, pageSize: pageSize, sort: sort, filters: filters,
                 groupBy: groupBy, resultMembership: resultMembership, nesting: nesting, fields: fields,
-                foldGroups: foldGroups, foldGroupLeaderId: foldGroupLeaderId)
+                foldGroups: foldGroups, foldGroupLeaderId: foldGroupLeaderId,
+                includeTotals: includeTotals)
             return ListPage(
                 items: result.items.compactMap(descriptor.row(from:)), meta: result.meta,
                 rawMeta: result.rawMeta)

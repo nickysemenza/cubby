@@ -6,6 +6,7 @@ import {
   createKernelMcpActions,
   type KernelUnitRunner,
   type McpEntityExecutor,
+  type McpEntityGetsExecutor,
   type McpEntityUpdatesExecutor,
 } from "./kernel-actions";
 
@@ -210,5 +211,177 @@ describe("entity.commands set-based updates", () => {
     await test.run({ commands: updates, resultDetail: "summary" });
     expect(test.sets).toEqual([]);
     expect(test.singles.map((call) => call.id)).toEqual(ids);
+  });
+});
+
+describe("entity_read.get set-based batches", () => {
+  const getResult = (entity: string, id: string) => ({
+    action: "get" as const,
+    entity,
+    item: { id, name: `Synthetic ${entity} ${id}` },
+  });
+
+  function getHarness(options: { gets?: McpEntityGetsExecutor | null } = {}) {
+    const singles: Array<{
+      entity: string;
+      id: string;
+      detail: string | undefined;
+    }> = [];
+    const groups: Array<{
+      entity: string;
+      ids: string[];
+      detail: string;
+      selectionKind: string | null;
+    }> = [];
+
+    const execute: McpEntityExecutor = async (_context, command, detail) => {
+      const id = "id" in command ? String(command.id) : "";
+      singles.push({ entity: command.entity, id, detail });
+      return getResult(command.entity, id);
+    };
+
+    const executeGets: McpEntityGetsExecutor = async (_context, group) => {
+      groups.push({
+        entity: group.entity,
+        ids: group.items.map((item) => item.id),
+        detail: group.detail,
+        selectionKind: group.selection?.kind ?? null,
+      });
+      return group.items.map((item) =>
+        item.id === "PRD-MISS"
+          ? { ok: false as const, error: new Error("Synthetic missing") }
+          : { ok: true as const, result: getResult(group.entity, item.id) },
+      );
+    };
+
+    const actions = createKernelMcpActions(
+      execute,
+      undefined,
+      options.gets === null ? undefined : (options.gets ?? executeGets),
+    );
+    const run = (raw: unknown, principal = mcpTestPrincipal({})) =>
+      actions.get.run(raw, principal, "entity_read.get");
+
+    return { run, singles, groups };
+  }
+
+  it("groups same-entity gets with matching fields/detail into one set while keeping mixed items on per-item fallback", async () => {
+    const test = getHarness();
+    const output = (await test.run({
+      items: [
+        { entity: "product", id: "PRD-2AAA", resultDetail: "summary" },
+        { entity: "vendor", id: "VEN-2AAA", resultDetail: "summary" },
+        { entity: "product", id: "PRD-MISS", resultDetail: "summary" },
+        { entity: "product", id: "PRD-2AAA", resultDetail: "summary" },
+        { entity: "product", id: "PRD-2BBB", fields: ["name"] },
+      ],
+      resultDetail: "full",
+    })) as {
+      summary: { requested: number; succeeded: number; failed: number };
+      results: Array<{
+        index: number;
+        status: string;
+        reference?: string;
+        item?: unknown;
+      }>;
+    };
+
+    expect(test.groups).toEqual([
+      {
+        entity: "product",
+        ids: ["PRD-2AAA", "PRD-MISS", "PRD-2AAA"],
+        detail: "summary",
+        selectionKind: null,
+      },
+    ]);
+    expect(test.singles).toEqual([
+      { entity: "vendor", id: "VEN-2AAA", detail: "summary" },
+      { entity: "product", id: "PRD-2BBB", detail: "summary" },
+    ]);
+    expect(output.summary).toEqual({ requested: 5, succeeded: 4, failed: 1 });
+    expect(output.results.map((r) => [r.index, r.status, r.reference])).toEqual(
+      [
+        [0, "succeeded", "PRD-2AAA"],
+        [1, "succeeded", "VEN-2AAA"],
+        [2, "failed", undefined],
+        [3, "succeeded", "PRD-2AAA"],
+        [4, "succeeded", "PRD-2BBB"],
+      ],
+    );
+  });
+
+  it("isolates an invalid requested field to its own index", async () => {
+    const test = getHarness();
+    const output = (await test.run({
+      items: [
+        { entity: "product", id: "PRD-2AAA", fields: ["name"] },
+        { entity: "product", id: "PRD-2BBB", fields: ["noSuchField"] },
+        { entity: "product", id: "PRD-2CCC", fields: ["name"] },
+      ],
+      resultDetail: "full",
+    })) as {
+      summary: { requested: number; succeeded: number; failed: number };
+      results: Array<{ index: number; status: string; reference?: string }>;
+    };
+
+    expect(test.groups).toEqual([
+      {
+        entity: "product",
+        ids: ["PRD-2AAA", "PRD-2CCC"],
+        detail: "summary",
+        selectionKind: "fields",
+      },
+    ]);
+    expect(output.summary).toEqual({ requested: 3, succeeded: 2, failed: 1 });
+    expect(output.results.map((r) => [r.index, r.status, r.reference])).toEqual(
+      [
+        [0, "succeeded", "PRD-2AAA"],
+        [1, "failed", undefined],
+        [2, "succeeded", "PRD-2CCC"],
+      ],
+    );
+  });
+
+  it("falls back to per-item execution for delegated principals", async () => {
+    const test = getHarness();
+    const delegated = {
+      ...mcpTestPrincipal({}),
+      delegation: {
+        grantId: "grant-1",
+        runId: "00000000-0000-0000-0000-000000000001",
+      },
+    };
+    await test.run(
+      {
+        items: [
+          { entity: "product", id: "PRD-2AAA" },
+          { entity: "product", id: "PRD-2BBB" },
+        ],
+        resultDetail: "full",
+      },
+      delegated,
+    );
+    expect(test.groups).toEqual([]);
+    expect(test.singles.map((s) => s.id)).toEqual(["PRD-2AAA", "PRD-2BBB"]);
+  });
+
+  it.each<[string, McpEntityGetsExecutor]>([
+    ["declines", async () => null],
+    [
+      "fails on one record",
+      async () => {
+        throw new Error("Synthetic unreadable record");
+      },
+    ],
+  ])("reads each item on its own when the set %s", async (_case, gets) => {
+    const test = getHarness({ gets });
+    await test.run({
+      items: [
+        { entity: "product", id: "PRD-2AAA" },
+        { entity: "product", id: "PRD-2BBB" },
+      ],
+      resultDetail: "full",
+    });
+    expect(test.singles.map((s) => s.id)).toEqual(["PRD-2AAA", "PRD-2BBB"]);
   });
 });

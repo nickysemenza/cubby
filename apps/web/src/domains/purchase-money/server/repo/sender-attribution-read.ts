@@ -18,7 +18,8 @@ import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.bou
 import { vendor } from "~/server/db/retained-tables";
 type Db = Database | DrizzleTransaction;
 export const SENDER_EVIDENCE_PREVIEW_LIMIT = 20;
-const SCOPED_EMAIL_INDEX_THRESHOLD = 50;
+/** Above this many senders, reading their mail costs more than every order email. */
+const OBSERVED_EMAILS_FIRST_ABOVE = 25;
 
 const senderEvidencePreviewRowSchema = z.object({
   emailId: z.string(),
@@ -195,23 +196,30 @@ const REIMPORT_FILTER_SQL = sql`reimport.channel = ${sql.raw("'assignment'")}
  * Materialized CTEs for `distinct_evidence` (each accepted receipt's sender,
  * Email, live Purchase and Vendor).
  *
- * - Small batches (<=50 senders): materialize `scoped_emails` via
- *   `Email_sender_address_idx`, then probe `SourceOrderObservation_email_idx`
- *   with `= ANY(ARRAY(SELECT id FROM scoped_emails))` so Postgres never flips
- *   to scanning every observation and probing `Email` row by row.
- * - Large/unscoped reads: materialize merged `Entity` rows via
+ * - Scoped reads collect the senders' Emails first, then their observations.
+ *   A few senders start from `Email_sender_address_idx`. A large batch also
+ *   narrows to Emails with an observation: a fixed cost that beats fetching
+ *   every newsletter from every busy sender, but not a single sender's mail.
+ * - Unscoped reads (`requested` omitted): materialize merged `Entity` rows via
  *   `Entity_mergedIntoId_idx`, join observations to `Purchase`/`VendorAccount`/
- *   `Vendor` with hash joins before probing only the observed `Email` PKs
- *   (avoiding full `Email` and `Entity` seq scans and nested loops).
+ *   `Vendor` with hash joins before probing only the observed `Email` PKs.
  */
 function distinctEvidenceCtesSql(requested?: readonly string[]) {
-  if (requested && requested.length <= SCOPED_EMAIL_INDEX_THRESHOLD) {
+  if (requested) {
+    const observedOnly =
+      requested.length > OBSERVED_EMAILS_FIRST_ABOVE
+        ? sql`AND e.id = ANY(ARRAY(
+            SELECT DISTINCT "emailId" FROM "SourceOrderObservation"
+            WHERE "emailId" IS NOT NULL
+          ))`
+        : sql``;
     return sql`
       scoped_emails AS MATERIALIZED (
         SELECT e.id, e."ledgerPartyId", e.shortcode, e.checksum, e."orderMailId",
           ${senderAddressSql(sql`e.sender`)} AS sender
         FROM "Email" e
         WHERE ${notDeleted("e")}
+          ${observedOnly}
           AND ${senderAddressSql(sql`e.sender`)} = ANY(${textArrayParam(requested)})
       ),
       distinct_evidence AS (
@@ -294,11 +302,7 @@ function distinctEvidenceCtesSql(requested?: readonly string[]) {
       FROM "Email" e
       WHERE e.id = ANY(ARRAY(SELECT DISTINCT "emailId" FROM obs))
         AND ${notDeleted("e")}
-        AND ${
-          requested
-            ? sql`${senderAddressSql(sql`e.sender`)} = ANY(${textArrayParam(requested)})`
-            : sql`${senderAddressSql(sql`e.sender`)} IS NOT NULL`
-        }
+        AND ${senderAddressSql(sql`e.sender`)} IS NOT NULL
     ),
     distinct_evidence AS (
       SELECT DISTINCT e.sender,
@@ -313,6 +317,38 @@ function distinctEvidenceCtesSql(requested?: readonly string[]) {
         AND (accepted."accountPartyId" IS NULL OR accepted."accountPartyId" = e."ledgerPartyId")
         AND ${currentMailSourceSql(sql`accepted`, sql`e`)}
     )`;
+}
+
+/** SQL query for summarized sender evidence; exported for plan/equivalence tests. */
+export function senderEvidenceSummaryQuerySql(requested?: readonly string[]) {
+  return sql`
+    WITH ${distinctEvidenceCtesSql(requested)},
+    numbered_evidence AS (
+      SELECT sender, "emailId", "purchaseId", "vendorId", "vendorName",
+        row_number() OVER (
+          PARTITION BY sender
+          ORDER BY "emailId", "purchaseId", "vendorId", "vendorName"
+        ) AS rn
+      FROM distinct_evidence
+    )
+    SELECT sender,
+      count(*)::int AS "evidenceCount",
+      array_agg(DISTINCT "vendorId") AS "vendorIds",
+      coalesce(
+        jsonb_agg(
+          jsonb_build_object(
+            'emailId', "emailId",
+            'purchaseId', "purchaseId",
+            'vendorId', "vendorId",
+            'vendorName', "vendorName"
+          )
+          ORDER BY rn
+        ) FILTER (WHERE rn <= ${sql.raw(String(SENDER_EVIDENCE_PREVIEW_LIMIT))}),
+        '[]'::jsonb
+      ) AS preview
+    FROM numbered_evidence
+    GROUP BY sender
+  `;
 }
 
 /** Each accepted receipt's sender, Email, live Purchase and Vendor. */
@@ -372,34 +408,7 @@ export async function readSenderAttributions(
   // preview. The window sort key matches the 5-column DISTINCT key so Postgres
   // can satisfy DISTINCT, row_number(), and GROUP BY without extra passes.
   const rows = await client.execute(
-    sql`
-      WITH ${distinctEvidenceCtesSql(requested)},
-      numbered_evidence AS (
-        SELECT sender, "emailId", "purchaseId", "vendorId", "vendorName",
-          row_number() OVER (
-            PARTITION BY sender
-            ORDER BY "emailId", "purchaseId", "vendorId", "vendorName"
-          ) AS rn
-        FROM distinct_evidence
-      )
-      SELECT sender,
-        count(*)::int AS "evidenceCount",
-        array_agg(DISTINCT "vendorId") AS "vendorIds",
-        coalesce(
-          jsonb_agg(
-            jsonb_build_object(
-              'emailId', "emailId",
-              'purchaseId', "purchaseId",
-              'vendorId', "vendorId",
-              'vendorName', "vendorName"
-            )
-            ORDER BY rn
-          ) FILTER (WHERE rn <= ${sql.raw(String(SENDER_EVIDENCE_PREVIEW_LIMIT))}),
-          '[]'::jsonb
-        ) AS preview
-      FROM numbered_evidence
-      GROUP BY sender
-    `,
+    senderEvidenceSummaryQuerySql(requested),
     "objects",
   );
   const evidence = z.array(senderEvidenceSummaryRowSchema).parse(rows);

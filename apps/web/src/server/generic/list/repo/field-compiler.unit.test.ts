@@ -26,6 +26,7 @@ import {
   type ListPrepare,
   type DerivedSqlArg,
   declaredRollup,
+  declaredRollupTotalJoin,
   derivedSelectSql,
   listPrepare,
   sharedListPrepare,
@@ -207,6 +208,55 @@ describe("list field compiler", () => {
     expect(renderWhereSql(declaredRollup("vendor", "spend", vendor))).toMatch(
       /^\(SELECT \(COALESCE\(sum\(ru\d\."costMinor"\), 0\) \/ 100\.0\)::double precision FROM /i,
     );
+  });
+
+  it("compiles set-based per-owner rollup joins for whole-set totals and leaves non-rollups null", () => {
+    const spend = declaredRollupTotalJoin("vendor", "spend", vendor, "tr0");
+    expect(spend).not.toBeNull();
+    expect(renderWhereSql(spend!.relation)).toContain(
+      'SELECT ru1."vendorId" AS "ownerId"',
+    );
+    expect(renderWhereSql(spend!.relation)).toContain(
+      'GROUP BY ru1."vendorId"',
+    );
+    expect(renderWhereSql(spend!.relation)).toContain('NOT ru2."future"');
+    expect(renderWhereSql(spend!.relation)).toContain(
+      'ru1."deletedAt" is null',
+    );
+    expect(renderWhereSql(spend!.relation)).toContain(
+      'ru2."deletedAt" IS NULL',
+    );
+    expect(renderWhereSql(spend!.on)).toBe('"tr0"."ownerId" = "Vendor"."id"');
+    expect(renderWhereSql(spend!.value)).toBe('COALESCE("tr0"."value", 0)');
+
+    const purchaseCount = declaredRollupTotalJoin(
+      "vendor",
+      "purchaseCount",
+      vendor,
+      "tr1",
+    );
+    expect(purchaseCount).not.toBeNull();
+    expect(renderWhereSql(purchaseCount!.relation)).toContain(
+      'GROUP BY ru1."vendorId"',
+    );
+    expect(renderWhereSql(purchaseCount!.value)).toBe(
+      'COALESCE("tr1"."value", 0)',
+    );
+
+    const firstPurchase = declaredRollupTotalJoin(
+      "vendor",
+      "firstPurchaseDate",
+      vendor,
+      "tr2",
+    );
+    expect(firstPurchase).not.toBeNull();
+    // min/max keeps NULL rather than coalescing to 0.
+    expect(renderWhereSql(firstPurchase!.value)).toBe('"tr2"."value"');
+
+    // Non-rollup derived fields return null so totals keep their existing expression.
+    expect(
+      declaredRollupTotalJoin("purchase", "expenseTotal", purchase, "tr3"),
+    ).toBeNull();
   });
 
   it("expands a stored filter over a hierarchical reference unless its toggle is off", () => {

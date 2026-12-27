@@ -149,8 +149,10 @@ import {
   derivedPrepare,
   derivedValueMatch,
   declaredRollup,
+  declaredRollupTotalJoin,
   declaredInheritanceSources,
   declaredRollups,
+  type RollupTotalJoin,
   declaredResultProjections,
   derivedSelectSql,
   derivedProjectedByBinding,
@@ -238,6 +240,8 @@ interface ListRequest<Filters extends object> {
   includeCount?: boolean;
   /** Internal narrow readers can omit list-level contributor summaries. */
   includeMetrics?: boolean;
+  /** Whole-filtered-set totals (`totalSummary`); opt-in, defaults to false. */
+  includeTotals?: boolean;
   readIntent?: ListReadIntent;
   projection?: ListProjection;
   /** Who reads and the clients loaders may call (`context.reader`). */
@@ -247,6 +251,7 @@ interface ListRequest<Filters extends object> {
 /** What a list request reads, so `scaffold.context` prepares only that. */
 export interface ListContextRequest<Filters extends object> {
   includeMetrics?: boolean;
+  includeTotals?: boolean;
   preparation?: ListPreparationScope;
   filters: Filters;
   sorts?: readonly SortParams[];
@@ -1391,9 +1396,18 @@ export function listScaffold<
         ),
       );
       const counting = request.readIntent === "count";
+      const totalKeys =
+        request.includeTotals === true
+          ? new Set(
+              (entitySummary[entity]?.list.totals ?? []).flatMap(
+                (total) => total.keys,
+              ),
+            )
+          : undefined;
       const requested = Object.keys(derivedFields).filter(
         (key) =>
           filtered.has(key) ||
+          totalKeys?.has(key) === true ||
           (!counting &&
             (request.sorts?.some((sort) => sort.orderBy === key) === true ||
               listGroupByFromFilters(request.filters).some(
@@ -2064,35 +2078,34 @@ export function listScaffold<
       const context = (
         override.context ?? (await scaffold.context(db, scoped))
       ).withReader(request.reader);
-      const totals =
-        request.readIntent !== "count" && request.projection === undefined
-          ? scaffold.totalSummary(db, request.filters, context)
+      // The page already runs rows and count in parallel. Run opt-in totals
+      // afterward so a two-connection Worker pool never queues a third checkout.
+      const page = await scaffold.list(db, scoped, {
+        orderBy: readDeclaration.orderBy?.(
+          listFilterValues.parse(request.filters),
+        ),
+        ...override,
+        context,
+        tieBreaker: readDeclaration.tieBreaker,
+        ...(request.readIntent === "count"
+          ? {}
+          : readRows(db, context, projection, "list")),
+        // Complete list envelopes may include fields with detail-only value bindings.
+        // Fetch their facts with the page without admitting those bindings.
+        envelopeFields:
+          request.projection === undefined
+            ? [...projection, ...options.readSchema.listEnvelopeKeys]
+            : projection,
+        storedKeys: plan.storedKeys(projection),
+        hydrate: (rows, selected, hydration, prefetched) =>
+          plan.read(db, rows, selected, hydration, "stored", prefetched),
+        prefetch: (ids, selected, stored) =>
+          plan.prefetch(db, ids, selected, "list", context, stored),
+      });
+      const summary =
+        request.readIntent !== "count" && request.includeTotals === true
+          ? await scaffold.totalSummary(db, request.filters, context)
           : undefined;
-      const [page, summary] = await Promise.all([
-        scaffold.list(db, scoped, {
-          orderBy: readDeclaration.orderBy?.(
-            listFilterValues.parse(request.filters),
-          ),
-          ...override,
-          context,
-          tieBreaker: readDeclaration.tieBreaker,
-          ...(request.readIntent === "count"
-            ? {}
-            : readRows(db, context, projection, "list")),
-          // Complete list envelopes may include fields with detail-only value bindings.
-          // Fetch their facts with the page without admitting those bindings.
-          envelopeFields:
-            request.projection === undefined
-              ? [...projection, ...options.readSchema.listEnvelopeKeys]
-              : projection,
-          storedKeys: plan.storedKeys(projection),
-          hydrate: (rows, selected, hydration, prefetched) =>
-            plan.read(db, rows, selected, hydration, "stored", prefetched),
-          prefetch: (ids, selected, stored) =>
-            plan.prefetch(db, ids, selected, "list", context, stored),
-        }),
-        totals,
-      ]);
       return summary === undefined ? page : { ...page, ...summary };
     },
 
@@ -2355,6 +2368,7 @@ export function listScaffold<
         (await scaffold.context(db, {
           filters,
           readIntent: "count",
+          includeTotals: true,
           projection: keys,
         }));
       const hasUnresolved = scaffold.hasResultFilters(filters);
@@ -2377,6 +2391,22 @@ export function listScaffold<
       const matchingOnly = hasUnresolved
         ? sql` FILTER (WHERE ${contributes})`
         : sql``;
+      // Aggregate declared related-record rollups once per owner and LEFT JOIN
+      // instead of running a correlated subquery per matched root row.
+      const rollupJoins: RollupTotalJoin[] = [];
+      const rollupValues = new Map<string, SQL>();
+      for (const key of keys) {
+        const join = declaredRollupTotalJoin(
+          entity,
+          key,
+          table,
+          `total_rollup_${rollupJoins.length}`,
+        );
+        if (join !== null) {
+          rollupJoins.push(join);
+          rollupValues.set(key, join.value);
+        }
+      }
       const currentValues = new Map<string, SQL>();
       const sharedValues: SQL[] = [];
       for (const key of keys) {
@@ -2388,7 +2418,9 @@ export function listScaffold<
         )
           continue;
         const name = sql.identifier(`v${sharedValues.length}`);
-        const value = derivedValueSql(entity, derivedSql, key, prepared);
+        const value =
+          rollupValues.get(key) ??
+          derivedValueSql(entity, derivedSql, key, prepared);
         sharedValues.push(
           sql`${hasUnresolved ? sql`CASE WHEN ${contributes} THEN ${value} END` : value} AS ${name}`,
         );
@@ -2402,7 +2434,7 @@ export function listScaffold<
             ? sql<string>`COALESCE(sum(${storedFieldValueSql(entity, `"${getTableName(table)}"`, stored.column, "stored")})${matchingOnly}, 0)::text`.mapWith(
                 (value) => minorToMoney(BigInt(value)),
               )
-            : sql<number>`COALESCE(sum((${currentValues.get(key) ?? listMetricSql(entity, key, derivedSql, table, prepared)})::numeric)${matchingOnly}, 0)::double precision`;
+            : sql<number>`COALESCE(sum((${currentValues.get(key) ?? rollupValues.get(key) ?? listMetricSql(entity, key, derivedSql, table, prepared)})::numeric)${matchingOnly}, 0)::double precision`;
       }
       if (hasUnresolved)
         selections.unresolved = sql<boolean>`COALESCE(bool_or(${unresolved}), false)`;
@@ -2413,6 +2445,7 @@ export function listScaffold<
           const currentValue =
             field?.shape === "value" && field.type === "number"
               ? (currentValues.get(key) ??
+                rollupValues.get(key) ??
                 derivedValueSql(entity, derivedSql, key, prepared))
               : undefined;
           const available = storedFieldAvailableSql(entity, key, table.id, {
@@ -2429,6 +2462,7 @@ export function listScaffold<
           return field?.shape === "value" && field.type === "number"
             ? [
                 currentValues.get(key) ??
+                  rollupValues.get(key) ??
                   derivedValueSql(entity, derivedSql, key, prepared),
               ]
             : [];
@@ -2443,7 +2477,10 @@ export function listScaffold<
         selections[`incomplete_${index}`] =
           sql<boolean>`COALESCE(bool_or((${ready}) IS NOT TRUE)${matchingOnly}, false)`;
       }
-      const rootQuery = unwrapDb(db).select(selections).from(listTable);
+      let query = unwrapDb(db).select(selections).from(listTable).$dynamic();
+      for (const join of rollupJoins) {
+        query = query.leftJoin(join.relation, join.on);
+      }
       // Apply lexical admission once before the known and possible membership
       // checks. Admitted rows outside certain membership establish completeness.
       const possible = hasUnresolved
@@ -2453,22 +2490,22 @@ export function listScaffold<
             includeSearch: false,
           }).where
         : undefined;
-      const query = hasUnresolved
-        ? rootQuery.innerJoinLateral(
-            sql`(SELECT ${certain ?? sql`true`} AS certain OFFSET 0) total_membership`,
-            unresolvedOnly
-              ? sql`${unresolved} AND (${possible ?? sql`true`})`
-              : sql`${matched} OR (${possible ?? sql`true`})`,
-          )
-        : rootQuery;
+      if (hasUnresolved) {
+        query = query.innerJoinLateral(
+          sql`(SELECT ${certain ?? sql`true`} AS certain OFFSET 0) total_membership`,
+          unresolvedOnly
+            ? sql`${unresolved} AND (${possible ?? sql`true`})`
+            : sql`${matched} OR (${possible ?? sql`true`})`,
+        );
+      }
       // OFFSET 0 keeps sums and completeness from rerunning the same row scalar.
-      const summary = sharedValues.length
-        ? query.leftJoinLateral(
-            sql`(SELECT ${sql.join(sharedValues, sql`, `)} OFFSET 0) total_values`,
-            sql`true`,
-          )
-        : query;
-      const [row] = await summary.where(
+      if (sharedValues.length) {
+        query = query.leftJoinLateral(
+          sql`(SELECT ${sql.join(sharedValues, sql`, `)} OFFSET 0) total_values`,
+          sql`true`,
+        );
+      }
+      const [row] = await query.where(
         hasUnresolved ? searchCondition(filters) : certain,
       );
       const flags = totalFlagsSchema.parse(row);

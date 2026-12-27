@@ -487,6 +487,48 @@ struct GenericEntityListModelTests {
         #expect(model.meta == nil)
     }
 
+    @Test func requestsTotalsOnlyOnFirstPageAndKeepsThemAcrossLaterPages() async throws {
+        defer { ListStub.handler.withLock { $0 = nil } }
+        let recorded = Mutex<[(page: Int, includeTotals: Bool?)]>([])
+        let pageOne = try productPage(
+            id: "PRD-2345", name: "First", page: 1, total: 2, sums: ["price": 25])
+        let pageTwo = try productPage(
+            id: "PRD-3456", name: "Second", page: 2, total: 2)
+        let refreshedOne = try productPage(
+            id: "PRD-2345", name: "First", page: 1, total: 2, sums: ["price": 40])
+        let pageOneCalls = Mutex(0)
+        ListStub.handler.withLock { handler in
+            handler = { request in
+                let body = Self.body(of: request)
+                let page = Self.page(of: body)
+                let flag = body["includeTotals"]?.boolValue
+                recorded.withLock { $0.append((page, flag)) }
+                if page == 2 { return (200, pageTwo) }
+                let call = pageOneCalls.withLock { count in
+                    count += 1
+                    return count
+                }
+                return (200, call == 1 ? pageOne : refreshedOne)
+            }
+        }
+        let model = GenericEntityListModel(
+            descriptor: EntityCatalog[.product], client: try makeClient(), pageSize: 1)
+
+        await model.loadInitial()
+        #expect(model.meta?.sums?["price"] == 25)
+
+        await model.loadNextPage()
+        #expect(model.rows.map(\.id) == ["PRD-2345", "PRD-3456"])
+        #expect(model.meta?.sums?["price"] == 25)
+
+        await model.refresh()
+        #expect(model.meta?.sums?["price"] == 40)
+
+        let flags = recorded.withLock { $0 }
+        #expect(flags.map(\.page) == [1, 2, 1, 2])
+        #expect(flags.map(\.includeTotals) == [true, false, true, false])
+    }
+
     @Test func refreshSupersedesALateNextPageResponse() async throws {
         defer { ListStub.handler.withLock { $0 = nil } }
         let pageOneCalls = Mutex(0)

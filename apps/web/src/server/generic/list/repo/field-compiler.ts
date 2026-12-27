@@ -58,6 +58,7 @@ import {
 } from "~/server/generic/list/repo/hierarchy";
 import {
   compileTraversal,
+  plainIncomingEdge,
   referenceColumn,
   renderJoins,
   tableFacts,
@@ -692,6 +693,28 @@ const relatedColumnSql = (
 
 type Rollup = NonNullable<Extract<DerivedField, { shape: "value" }>["rollup"]>;
 
+const rollupAggregateSql = (
+  rollup: Rollup,
+  leaf: (column: string) => SQL,
+): SQL => {
+  const value = rollup.column === null ? null : leaf(rollup.column);
+  // Minor-unit money aggregates integer cents, then reads back as dollars.
+  const minor =
+    entityFieldModels[rollup.target].storage.find(
+      (field) => field.column === rollup.column,
+    )?.specialized === "minor-unit-money";
+  return rollup.aggregate === "count"
+    ? sql`count(*)::int`
+    : rollup.aggregate === "sum"
+      ? minor
+        ? sql`(COALESCE(sum(${value}), 0) / 100.0)::double precision`
+        : // Accumulate exactly; summing double precision drifts by cents.
+          sql`COALESCE(sum(${value}::numeric), 0)::double precision`
+      : minor
+        ? sql`(${sql.raw(rollup.aggregate)}(${value}) / 100.0)::double precision`
+        : sql`${sql.raw(rollup.aggregate)}(${value})`;
+};
+
 /**
  * A declared `rollup`: the aggregate of the live rows a relation path leads
  * to from the outer row of `table`. Each hop is live, like every `via`.
@@ -706,23 +729,7 @@ const rollupSql = (entity: Entity, rollup: Rollup, table: PgTable): SQL => {
     throw new Error(`${entity} rollup ${rollup.path} has no relation step`);
   const leaf = (column: string) =>
     sql`${sql.raw(traversal.leafAlias)}.${sql.identifier(column)}`;
-  const value = rollup.column === null ? null : leaf(rollup.column);
-  // Minor-unit money aggregates integer cents, then reads back as dollars.
-  const minor =
-    entityFieldModels[rollup.target].storage.find(
-      (field) => field.column === rollup.column,
-    )?.specialized === "minor-unit-money";
-  const aggregate =
-    rollup.aggregate === "count"
-      ? sql`count(*)::int`
-      : rollup.aggregate === "sum"
-        ? minor
-          ? sql`(COALESCE(sum(${value}), 0) / 100.0)::double precision`
-          : // Accumulate exactly; summing double precision drifts by cents.
-            sql`COALESCE(sum(${value}::numeric), 0)::double precision`
-        : minor
-          ? sql`(${sql.raw(rollup.aggregate)}(${value}) / 100.0)::double precision`
-          : sql`${sql.raw(rollup.aggregate)}(${value})`;
+  const aggregate = rollupAggregateSql(rollup, leaf);
   const firstAlias = sql.raw(first.alias);
   const conditions = [
     sql`(${first.condition})`,
@@ -734,6 +741,71 @@ const rollupSql = (entity: Entity, rollup: Rollup, table: PgTable): SQL => {
   ];
   const joins = rest.length ? sql` ${renderJoins({ hops: rest })}` : sql``;
   return sql`(SELECT ${aggregate} FROM ${sql.identifier(first.relation ?? first.table)} ${firstAlias}${joins} WHERE ${sql.join(conditions, sql` AND `)})`;
+};
+
+export interface RollupTotalJoin {
+  /** Subquery relation `(...) AS "alias"` to LEFT JOIN onto the root table. */
+  readonly relation: SQL;
+  /** ON predicate joining the grouped rollup to `table.id`. */
+  readonly on: SQL;
+  /** Per-row expression matching the correlated rollup's value and nullability. */
+  readonly value: SQL;
+}
+
+/**
+ * Set-based whole-set form of a declared rollup: aggregates the related rows
+ * once grouped by the owner id, then LEFT JOINs onto `table`. Returns `null`
+ * when the rollup's traversal cannot be safely un-correlated so the caller
+ * falls back to the correlated `rollupSql`.
+ */
+export const declaredRollupTotalJoin = (
+  entity: Entity,
+  key: string,
+  table: PgTable & { id: AnyColumn },
+  alias: string,
+): RollupTotalJoin | null => {
+  const field = derivedFieldsOf(entity)[key];
+  if (field?.shape !== "value" || !field.rollup) return null;
+  const rollup = field.rollup;
+  const firstEdge = plainIncomingEdge(rollup.steps[0]);
+  if (firstEdge === null) return null;
+  const traversal = compileTraversal(entity, rollup.steps, "ru", {
+    to: rollup.target,
+    root: `"${getTableName(table)}"`,
+  });
+  const [first, ...rest] = traversal.hops;
+  if (first === undefined) return null;
+  if (traversal.hops.some((hop) => hop.candidate || hop.relation)) return null;
+  const leaf = (column: string) =>
+    sql`${sql.raw(traversal.leafAlias)}.${sql.identifier(column)}`;
+  const aggregate = rollupAggregateSql(rollup, leaf);
+  const firstAlias = sql.raw(first.alias);
+  const ownerColumn = sql`${firstAlias}.${sql.identifier(firstEdge.sourceColumn)}`;
+  const conditions = [
+    sql`${ownerColumn} IS NOT NULL`,
+    ...(firstEdge.scope
+      ? [
+          sql`${firstAlias}.${sql.identifier(firstEdge.scope.column)} = ${firstEdge.scope.value}`,
+        ]
+      : []),
+    ...(first.softDelete
+      ? [sql`${isNull(sql`${firstAlias}."deletedAt"`)}`]
+      : []),
+    ...rollup.absent.map((column) => sql`${leaf(column)} IS NULL`),
+    ...rollup.unset.map((column) => sql`NOT ${leaf(column)}`),
+  ];
+  const joins = rest.length ? sql` ${renderJoins({ hops: rest })}` : sql``;
+  const aliasId = sql.identifier(alias);
+  const subquery = sql`SELECT ${ownerColumn} AS "ownerId", ${aggregate} AS "value" FROM ${sql.identifier(first.table)} ${firstAlias}${joins} WHERE ${sql.join(conditions, sql` AND `)} GROUP BY ${ownerColumn}`;
+  const joined = sql`${aliasId}."value"`;
+  return {
+    relation: sql`(${subquery}) ${aliasId}`,
+    on: sql`${aliasId}."ownerId" = ${table.id}`,
+    value:
+      rollup.aggregate === "count" || rollup.aggregate === "sum"
+        ? sql`COALESCE(${joined}, 0)`
+        : joined,
+  };
 };
 
 /** One declared rollup, for a repository column that shows the same value. */

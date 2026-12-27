@@ -62,6 +62,7 @@ const inputSchema = z.object({
   foldGroupLeaderId: z.string().min(1).optional(),
   resultMembership: listResultMembership.optional(),
   includeCount: z.boolean().optional(),
+  includeTotals: z.boolean().optional(),
   includeSummaries: z.boolean().optional(),
 });
 
@@ -162,8 +163,11 @@ export function defineListOperations<
             parseSorts(binding, input.sort, Boolean(input.filters.searchQuery)),
             pagination,
             projection,
-            input.includeCount,
-            input.includeSummaries,
+            {
+              includeCount: input.includeCount,
+              includeMetrics: input.includeSummaries,
+              includeTotals: input.includeTotals,
+            },
           ),
       );
       const sums = result.sums;

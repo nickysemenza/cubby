@@ -99,6 +99,13 @@ const listFields = {
   groupBy: listGroupByDimensionsSchema.optional(),
   resultMembership: listResultMembership.optional(),
   includeCount: z.boolean().optional(),
+  includeTotals: z
+    .boolean()
+    .optional()
+    .describe(
+      "Set true only when you need whole-filtered-set totals (`meta.sums`, `meta.totalLabels`); omitted/false skips the full-set aggregate scan.",
+    ),
+  includeSummaries: z.boolean().optional(),
   nesting: listNestingSchema
     .optional()
     .describe(
@@ -137,6 +144,7 @@ const mcpListCommandCases = generatedMcpEntityActionEntities.list.map(
       groupBy: listFields.groupBy,
       nesting: listFields.nesting,
       resultMembership: listFields.resultMembership,
+      includeTotals: listFields.includeTotals,
       ...mcpReadSelectionFields,
     });
   },

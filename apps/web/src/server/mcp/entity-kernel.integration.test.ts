@@ -7,6 +7,8 @@ import {
 import { testUserId } from "@cubby/schemas/testing";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { asc } from "drizzle-orm";
+import { drizzle, type NodePgClient } from "drizzle-orm/node-postgres";
+import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
@@ -23,6 +25,10 @@ import { recordSourceTransactionRecords } from "~/domains/transaction-import/ser
 import { mock } from "~/lib/test/mock-schema";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import type { USDAClient } from "~/server/clients/usda";
+import {
+  createDatabase,
+  resolveDatabaseRuntime,
+} from "~/server/db/database-runtime";
 import { getDb } from "~/server/db/helpers/core";
 import { sourceTransactionRecord } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
@@ -1113,6 +1119,150 @@ describe("MCP entity kernel boundary", () => {
       expect(
         await recipeLineCoverage(entityKernel, summary.item.id),
       ).toHaveLength(2);
+    });
+
+    it("omits whole-set totals on default MCP lists, computes them only when requested, and keeps groupBy metrics", async () => {
+      const executedSql: string[] = [];
+      const logger = {
+        logQuery(query: string) {
+          executedSql.push(query);
+        },
+      };
+      const baseRuntime = resolveDatabaseRuntime(ctx.db);
+      const pgClientOf = (client: typeof baseRuntime.client) =>
+        // SAFETY: `withTestDb` backs `DatabaseRuntime` with `drizzle-orm/node-postgres`.
+        (client as unknown as { $client: NodePgClient }).$client;
+      const loggedClient = drizzle({
+        client: pgClientOf(baseRuntime.client),
+        logger,
+      });
+      const loggedDb = createDatabase(() => ({
+        client: loggedClient,
+        withConnection: (fn) =>
+          baseRuntime.withConnection((conn) =>
+            fn(drizzle({ client: pgClientOf(conn), logger })),
+          ),
+      }));
+      const entityKernel = entityKernelContextSchema.parse(
+        createTestRequestContext(loggedDb, {
+          auth: { userId: ctx.actor.userId },
+        }),
+      );
+      const seller = await insertFieldsFixture(ctx.db, "vendor", {
+        name: "Synthetic MCP Totals Vendor",
+      });
+      const order = await insertFieldsFixture(ctx.db, "purchase", {
+        vendorId: seller.id,
+        orderId: "SYNTH-MCP-TOTALS-1",
+      });
+      await createRepoEntity(ctx, "expense", {
+        name: "Synthetic MCP Totals Line",
+        lineKind: "principal",
+        trade: "other",
+        cost: 12.5,
+        future: false,
+        purchaseId: order.shortcode,
+        projectId: null,
+      });
+
+      const totalsQueries = () =>
+        executedSql.filter((text) => text.includes("total_rollup_"));
+
+      executedSql.length = 0;
+      const defaultRes = await callKernel(
+        {
+          action: "list",
+          entity: "vendor",
+          filters: { ids: [seller.shortcode] },
+        },
+        entityKernel,
+      );
+      expect(totalsQueries()).toHaveLength(0);
+      expect(defaultRes.isError).not.toBe(true);
+      const defaultPayload = z
+        .object({
+          items: z.array(z.object({ id: z.string() }).passthrough()),
+          meta: z
+            .object({
+              sums: z.record(z.string(), z.number()).optional(),
+              totalLabels: z.record(z.string(), z.string()).optional(),
+              incompleteSums: z.array(z.string()).optional(),
+            })
+            .optional(),
+        })
+        .parse(defaultRes.structuredContent);
+      expect(defaultPayload.items).toHaveLength(1);
+      expect(defaultPayload.meta?.sums).toBeUndefined();
+      expect(defaultPayload.meta?.totalLabels).toBeUndefined();
+      expect(defaultPayload.meta?.incompleteSums).toBeUndefined();
+
+      executedSql.length = 0;
+      const withTotalsRes = await callKernel(
+        {
+          action: "list",
+          entity: "vendor",
+          filters: { ids: [seller.shortcode] },
+          includeTotals: true,
+        },
+        entityKernel,
+      );
+      expect(totalsQueries()).toHaveLength(1);
+      expect(totalsQueries()[0]).toContain("total_rollup_0");
+      expect(withTotalsRes.isError).not.toBe(true);
+      const withTotalsPayload = z
+        .object({
+          meta: z.object({
+            sums: z.record(z.string(), z.number()),
+            totalLabels: z.record(z.string(), z.string()),
+          }),
+        })
+        .parse(withTotalsRes.structuredContent);
+      expect(withTotalsPayload.meta.sums).toEqual({
+        spend: 12.5,
+        purchaseCount: 1,
+      });
+      expect(withTotalsPayload.meta.totalLabels).toEqual({
+        spend: "$12.50",
+        purchaseCount: "1",
+      });
+
+      // groupBy metrics survive without includeTotals.
+      const groupedRes = await callKernel(
+        {
+          action: "list",
+          entity: "expense",
+          filters: { purchaseId: [order.shortcode] },
+          groupBy: [{ key: "trade" }],
+        },
+        entityKernel,
+      );
+      expect(groupedRes.isError).not.toBe(true);
+      const groupedPayload = z
+        .object({
+          meta: z.object({
+            sums: z.record(z.string(), z.number()).optional(),
+            metrics: z.record(
+              z.string(),
+              z.object({ sum: z.number() }).passthrough(),
+            ),
+            groups: z.array(
+              z
+                .object({
+                  metrics: z
+                    .record(
+                      z.string(),
+                      z.object({ sum: z.number() }).passthrough(),
+                    )
+                    .optional(),
+                })
+                .passthrough(),
+            ),
+          }),
+        })
+        .parse(groupedRes.structuredContent);
+      expect(groupedPayload.meta.sums).toBeUndefined();
+      expect(groupedPayload.meta.metrics.cost?.sum).toBe(12.5);
+      expect(groupedPayload.meta.groups[0]?.metrics?.cost?.sum).toBe(12.5);
     });
   });
 });

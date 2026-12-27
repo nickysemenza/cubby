@@ -129,7 +129,19 @@ export const entityListHandlers = implementOperationDomain(entityListContract, {
       const { executeEntityAs } =
         // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- keeps selected-field lists off the kernel's cross-repository graph.
         await import("~/server/entity-kernel/execute");
-      const result = await executeEntityAs(context, "list", resolved);
+      // Already-installed Apple builds call `entity.list` without `fields` or
+      // `includeTotals`, and overwrite `meta` on every page. Current Web and
+      // Apple builds always send `includeTotals` explicitly, so an omitted flag
+      // on a full-row HTTP read preserves legacy totals across pages.
+      const resolvedWithLegacyTotals =
+        input.includeTotals === undefined && input.includeSummaries !== false
+          ? { ...resolved, includeTotals: true }
+          : resolved;
+      const result = await executeEntityAs(
+        context,
+        "list",
+        resolvedWithLegacyTotals,
+      );
       // SAFETY: as above, the kernel list returns validated public envelopes.
       return {
         items: withEntityActionStates(input.entity, [...result.items]),

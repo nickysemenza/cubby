@@ -247,7 +247,7 @@ describe("MCP tool JSON Schema — toWire parity", () => {
       expect(json).toContain('"const":"financialTransaction"');
       expect(json).not.toContain('"const":"recipe"');
       const variants = z.object({ anyOf: z.array(z.unknown()) }).parse(output);
-      expect(variants.anyOf).toHaveLength(3);
+      expect(variants.anyOf).toHaveLength(action === "get" ? 4 : 3);
       if (!output) throw Error("Missing output schema");
       const validate = new AjvJsonSchemaValidator().getValidator(output);
       const other = {

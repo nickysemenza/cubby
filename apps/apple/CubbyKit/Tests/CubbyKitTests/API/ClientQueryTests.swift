@@ -278,7 +278,7 @@ struct ClientQueryTests {
         #expect(
             body == [
                 "entity": "product", "filters": [:], "pagination": ["pageIndex": 0, "pageSize": 20],
-                "sort": [["orderBy": "name", "direction": "desc"]],
+                "sort": [["orderBy": "name", "direction": "desc"]], "includeTotals": false,
             ])
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer tok")
     }
@@ -326,6 +326,7 @@ struct ClientQueryTests {
         #expect(body["includeCount"] == false)
         #expect(body["includeActions"] == false)
         #expect(body["includeSummaries"] == false)
+        #expect(body["includeTotals"] == false)
         #expect(
             body["fields"] == [
                 "brandId", "brandName", "category", "categoryId", "displayCover", "id", "name",

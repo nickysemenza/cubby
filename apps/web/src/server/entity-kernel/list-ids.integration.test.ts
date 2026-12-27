@@ -92,6 +92,7 @@ describe("kernel list restricted to ids", () => {
         filters: { ids: wanted.map((row) => row.id.toLowerCase()) },
         sort: [{ orderBy: "name", direction: "asc" }],
         pagination: { pageIndex, pageSize: 1 },
+        includeTotals: true,
       });
       if (result.action !== "list") throw new Error("expected list");
       expect(result.items).toHaveLength(1);
@@ -146,6 +147,7 @@ describe("kernel list restricted to ids", () => {
         },
         sort: [{ orderBy: "amount", direction: "asc" }],
         pagination: { pageIndex, pageSize: 1 },
+        includeTotals: true,
       });
       if (result.action !== "list") throw new Error("expected list");
       expect(result.items).toHaveLength(1);

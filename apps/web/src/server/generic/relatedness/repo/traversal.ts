@@ -221,6 +221,29 @@ const inheritedEdge = (
   return entity === undefined || field === null ? null : { entity, field };
 };
 
+export interface PlainIncomingEdge {
+  readonly sourceColumn: string;
+  readonly scope?: { readonly column: string; readonly value: string };
+}
+
+/**
+ * Direct FK column (and optional static scope predicate) when `step` is a
+ * plain incoming edge (`source."sourceColumn" = target."id"`), or `null` when
+ * the edge uses effective inheritance, project allocation, or a dynamic
+ * Relationship query.
+ */
+export const plainIncomingEdge = (
+  step: RelationshipPathStep | undefined,
+): PlainIncomingEdge | null => {
+  if (!step || step.direction !== "incoming") return null;
+  if (step.edge.startsWith("Relationship.")) return null;
+  const edge = EDGES.get(step.edge);
+  if (!edge) return null;
+  if (inheritedEdge(edge) !== null) return null;
+  if (edge.edgeKey === "Expense.projectId") return null;
+  return { sourceColumn: edge.sourceColumn, scope: edge.scope };
+};
+
 /**
  * Relationship discovery follows effective values: an inherited reference
  * (`resolution.inherit`) joins on its effective value, and shared charges on

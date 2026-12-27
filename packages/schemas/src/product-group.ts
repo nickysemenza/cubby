@@ -143,6 +143,17 @@ export const productGroupOut = z.object({
 });
 export type ProductGroupOut = z.infer<typeof productGroupOut>;
 
+/** One Product (`{ id }`) or a set of Products (`{ ids }`, up to 200). */
+export const productGroupInput = z.union([
+  z.object({ id: productShortcode }),
+  z.object({ ids: z.array(productShortcode).min(1).max(200) }),
+]);
+
+/** One group result per requested Product id in request order, including ungrouped Products (`members: []`). */
+export const productGroupsOut = z.object({
+  results: z.array(productGroupOut),
+});
+
 const productVersion = productGroupMember.omit({ facts: true }).extend({
   /** What sets it apart in its group, such as "Blue · Medium"; null when unstated. */
   label: z.string().nullable(),

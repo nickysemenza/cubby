@@ -64,6 +64,11 @@ export const TELEMETRY_DATASET = "cubby_telemetry";
  *    - `double1`: lagMs (the batch's oldest captured write → its refresh published)
  *    - `double2`: rows (captured statements in the batch)
  *    - `double3`: refreshed (record values recomputed)
+ *
+ * 4. `index1 = "expensive_query"` — one statement `flagExpensiveQueries` flagged:
+ *    - `blob1`: queryId, `blob2`: role, `blob3`: start of the normalized SQL
+ *    - `double1`: calls, `double2`: pagesPerCall, `double3`: totalPages
+ *    - `double4`: share (0–1 of all shared pages), `double5`: meanMs
  */
 export const TELEMETRY_EVENT_INDEX = {
   mcpToolCall: "mcp_tool_call",
@@ -73,6 +78,7 @@ export const TELEMETRY_EVENT_INDEX = {
   wake: "wake",
   gateContention: "gate_contention",
   derivedDrain: "derived_drain",
+  expensiveQuery: "expensive_query",
 } as const;
 
 export interface AnalyticsEngineWriter {
@@ -137,7 +143,8 @@ type ExecutionEvent =
   | "askCall"
   | "wake"
   | "gateContention"
-  | "derivedDrain";
+  | "derivedDrain"
+  | "expensiveQuery";
 function writeExecutionMetric(
   kind: ExecutionEvent,
   blobs: string[],
@@ -221,6 +228,33 @@ export function recordGateContentionMetric(
   dataset: AnalyticsEngineWriter | undefined = getTelemetryDataset(),
 ) {
   writeExecutionMetric("gateContention", [lane], [], dataset);
+}
+
+export function recordExpensiveQueryMetric(
+  input: {
+    queryId: string;
+    role: string;
+    query: string;
+    calls: number;
+    pagesPerCall: number;
+    totalPages: number;
+    share: number;
+    meanMs: number;
+  },
+  dataset: AnalyticsEngineWriter | undefined = getTelemetryDataset(),
+) {
+  writeExecutionMetric(
+    "expensiveQuery",
+    [input.queryId, input.role, input.query],
+    [
+      input.calls,
+      input.pagesPerCall,
+      input.totalPages,
+      input.share,
+      input.meanMs,
+    ],
+    dataset,
+  );
 }
 
 export interface DbOpMetricInput {
