@@ -22,7 +22,6 @@ import { bookSavedOrder, enrichSavedOrder } from "./book-saved-order";
 import { createCaptureHandlers, type ActiveGrant } from "./capture-endpoint";
 import { captureDepsForDatabase } from "./capture-routes";
 import { ClipRefusal } from "./clip-handler";
-import { savedOrderPage } from "./saved-order-page";
 
 const STATUS = { grant_revoked: 401, not_found: 404 } as const;
 
@@ -47,8 +46,8 @@ export function bookingCaptureHandlers(
   );
   const q = repositoryQueries(db);
 
-  /** The page the Run's agent would read, with what an unattended save drops. */
-  async function savedBy(runShortcode: string, clip: BrowserClipInput) {
+  /** Read only the evidence that survived admission. */
+  async function savedBy(runShortcode: string) {
     const [started] = await q
       .select({ id: run.id, input: run.input, userId: run.actorUserId })
       .from(run)
@@ -60,24 +59,13 @@ export function bookingCaptureHandlers(
     const input = started!.input as {
       authority: "member" | "passive";
       fingerprint: string;
+      enrichOnly?: true;
       targetGrantId: string;
     };
-    const stored = seed!.observation as BrowserCommandObservation;
-    const { identifiers, links, images, positions } =
-      await savedOrderPage(clip);
     return {
       ...input,
       userId: started!.userId,
-      page:
-        input.authority === "member"
-          ? stored
-          : {
-              ...stored,
-              identifiers,
-              links,
-              images,
-              ...(positions && { positions }),
-            },
+      page: seed!.observation as BrowserCommandObservation,
     };
   }
 
@@ -85,7 +73,7 @@ export function bookingCaptureHandlers(
     clip: BrowserClipInput,
     out: BrowserClipOut,
   ): Promise<BrowserClipOut> {
-    const saved = await savedBy(out.runShortcode!, clip);
+    const saved = await savedBy(out.runShortcode!);
     const { page, authority, fingerprint } = saved;
     const [row] = await q
       .select()
@@ -112,7 +100,7 @@ export function bookingCaptureHandlers(
         compactText: page.text,
         tables: page.tables,
       }),
-      enrichOnly: clip.intent === "enrich",
+      enrichOnly: saved.enrichOnly === true,
     });
     const enriched = await enrichSavedOrder(db, actor, grant, booked, {
       pageUrl: page.finalUrl,

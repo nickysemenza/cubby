@@ -189,6 +189,7 @@ function clipPorts(
       const { runShortcode, photos } = await startSavedPageRun(db, grant, {
         page: "order",
         ...saved,
+        ...(clip.intent === "enrich" && { enrichOnly: true as const }),
         observation: await savedOrderPage(clip),
       });
       for (const photo of photos) handedOver.add(photo);

@@ -20,8 +20,8 @@ const refuse = (errorCode: string, errorMessage: string): KeptPage => ({
 /**
  * What a Run keeps of a page its member's browser saved, or why it cannot work
  * from it. A billing page keeps its lists of charges alone. An order page that
- * Capture saved by itself has to be one order's own, and keeps what an
- * unattended Run would.
+ * Capture saved by itself has to be one order's own. Its positioned product
+ * links and photos are evidence for that order, never navigation authority.
  */
 export function keptSavedPage(
   page: BrowserCommandObservation,
@@ -47,9 +47,35 @@ export function keptSavedPage(
         truncated: page.truncated,
       },
     };
-  } else if (authority === "passive")
+  } else if (authority === "passive") {
     kept = unattendedPage(page, address, documentOrder(page)?.key ?? "");
-  else if (!page.text.trim() && !page.tables.length)
+    if (!kept.page) return kept;
+    // savedOrderPage binds each row reference to a place in the visible text.
+    // Keep no loose uploads, order links, or unrelated page identifiers.
+    const placed = new Set(page.positions?.map(({ ref }) => ref));
+    const inRow = ({ ref }: { ref: string }) =>
+      placed.has(ref) && ref.includes(".");
+    const links = page.links.filter(
+      (link) => link.kind === "other" && inRow(link),
+    );
+    const images = page.images.filter(inRow);
+    const refs = new Set([...links, ...images].map(({ ref }) => ref));
+    const positions = page.positions?.filter(({ ref }) => refs.has(ref));
+    const identifiers = Object.fromEntries(
+      Object.entries(page.identifiers).filter(([key]) =>
+        ["orderId", "pageKey", "aliases", "conflicts"].includes(key),
+      ),
+    );
+    kept = {
+      page: {
+        ...kept.page,
+        identifiers,
+        links,
+        images,
+        ...(positions?.length && { positions }),
+      },
+    };
+  } else if (!page.text.trim() && !page.tables.length)
     return refuse("unusable", "The page is empty.");
   if (
     kept.page &&

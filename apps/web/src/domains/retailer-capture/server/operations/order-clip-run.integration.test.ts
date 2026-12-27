@@ -268,9 +268,7 @@ describe("an order page Capture sends", () => {
       expect(await q().$count(run)).toBe(0);
     });
 
-    // `startSavedPageRun` compares the page's host without "www." against the
-    // address with it. Drop `.fails` once it allows the store's own spelling.
-    it.fails("starts from a www address", async () => {
+    it("starts from a www address", async () => {
       const { send } = await browser();
       expect(
         await send({ pageUrl: `https://www.${HOST}/orders/1001` }),
@@ -308,13 +306,24 @@ describe("an order page Capture sends", () => {
       expect(await q().$count(run)).toBe(0);
     });
 
-    it("releases what an unattended Run does not keep", async () => {
+    it("keeps the passive order's positioned row and releases loose uploads", async () => {
       const { send, photo } = await browser();
-      const key = await photo();
-      expect(await send({ trigger: "passive", ...rowWith(key) })).toMatchObject(
-        { status: 200 },
-      );
-      expect(await released(key)).toEqual([key]);
+      const [key, loose] = [await photo(), await photo()];
+      expect(
+        await send({
+          trigger: "passive",
+          ...rowWith(key),
+          stagedMediaKeys: [loose],
+        }),
+      ).toMatchObject({ status: 200 });
+      const [seed] = await q().select().from(browserAgentCommand);
+      expect(seed!.observation).toMatchObject({
+        identifiers: { pageKey: expect.any(String) },
+        links: [{ ref: "L1.g1" }],
+        images: [{ ref: "I1.g1", stagedMediaKey: key }],
+        positions: [{ ref: "L1.g1" }, { ref: "I1.g1" }],
+      });
+      expect(await released(key, loose)).toEqual([loose]);
     });
   });
 

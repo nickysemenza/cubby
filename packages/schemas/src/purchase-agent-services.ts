@@ -546,6 +546,7 @@ const purchaseRepairContextResult = z.object({
   savedPage: z
     .object({
       page: z.enum(["order", "billing"]),
+      enrichOnly: z.literal(true).optional(),
       vendorName: z.string(),
       /** The only Purchases it may change. An order page may have none yet. */
       purchases: z.array(

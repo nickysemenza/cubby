@@ -722,6 +722,8 @@ const savedPageRunInput = z
     /** `passive`: Capture saved the page by itself. It never overrides an undo
      * or a hold, and is no unattended Run either: nothing was navigated. */
     authority: z.enum(["member", "passive"]),
+    /** Only links and photos of an already itemized order may change. */
+    enrichOnly: z.literal(true).optional(),
     /** What was saved. A second delivery of it joins the same Run. */
     fingerprint: z.hash("sha256"),
     vendorId: z.uuid(),
@@ -737,9 +739,9 @@ const savedPageRunInput = z
     allowedOrigins: z.array(z.string().min(1).max(255)).length(1),
     targetGrantId: z.uuid(),
   })
-  .refine(({ page, authority, targets }) =>
+  .refine(({ page, authority, targets, enrichOnly }) =>
     page === "billing"
-      ? targets.length > 0
+      ? !enrichOnly && targets.length > 0
       : targets.length <= (authority === "member" ? 1 : 0),
   );
 export type SavedPageRunInput = z.infer<typeof savedPageRunInput>;

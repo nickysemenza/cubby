@@ -1095,7 +1095,10 @@ async function withHeldPhotos(
 export async function startSavedPageRun(
   db: Database,
   grant: ActiveGrant,
-  saved: Pick<SavedPageRunInput, "page" | "authority" | "fingerprint"> & {
+  saved: Pick<
+    SavedPageRunInput,
+    "page" | "authority" | "fingerprint" | "enrichOnly"
+  > & {
     observation: BrowserCommandObservation;
     purchaseShortcodes: readonly PurchaseShortcode[];
   },
@@ -1146,7 +1149,8 @@ export async function startSavedPageRun(
         purchaseShortcode: parseShortcodeFor("purchase", shortcode),
       })),
       initialUrl: url.href,
-      allowedOrigins: [url.hostname],
+      allowedOrigins: [normalizeBrowserDomain(url.hostname) ?? url.hostname],
+      ...(saved.enrichOnly && { enrichOnly: true as const }),
       targetGrantId: grantId,
     } satisfies SavedPageRunInput);
     if (
@@ -1183,6 +1187,7 @@ export async function startSavedPageRun(
             fingerprint,
             targetGrantId: grantId,
           })}::jsonb`,
+          sql`(${runTable.input} ? 'enrichOnly') = ${!!saved.enrichOnly}`,
           // Containment one way would let no targets match any.
           sql`${runTable.input}->'targets' @> ${sameTargets}`,
           page === "billing"
@@ -2093,6 +2098,7 @@ export async function loadPurchaseRepairContext(
       product: null,
       savedPage: {
         page: input.page,
+        ...(input.enrichOnly && { enrichOnly: true as const }),
         vendorName: input.vendorName,
         purchases: await savedPagePurchases(db, member, input),
       },

@@ -445,6 +445,14 @@ describe("starting a repair Run on a page the browser saved", () => {
     // Every array contains the empty one, and a passive page names no Purchase.
     const unnamed = await save(grant, order);
     const passive = await save(grant);
+    const enrichment = await save(grant, { ...order, enrichOnly: true });
+    expect(enrichment.created).toBe(true);
+    expect((await runRow(enrichment.runId)).input).toMatchObject({
+      enrichOnly: true,
+    });
+    expect((await save(grant, { ...order, enrichOnly: true })).runId).toBe(
+      enrichment.runId,
+    );
     const other = await save(grant, { ...order, purchaseShortcodes: [two!] });
     expect(
       [named, unnamed, passive, other].map(({ created }) => created),

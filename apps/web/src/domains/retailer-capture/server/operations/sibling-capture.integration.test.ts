@@ -108,7 +108,7 @@ describe("Sibling retailer captures and observed Products", () => {
       charges?: BrowserExtractedOrder["charges"];
       merchant?: string;
     }) => {
-      const host = order.host ?? "amazon.com";
+      const host = order.host ?? "www.amazon.com";
       const lines = order.lines ?? [
         { title: "Synthetic produce", quantity: 1, amount: 10 },
       ];
@@ -287,7 +287,7 @@ describe("Sibling retailer captures and observed Products", () => {
     };
   }
 
-  const GROCER_HOST = "wholefoodsmarket.com";
+  const GROCER_HOST = "www.wholefoodsmarket.com";
 
   it("moves an order booked under one sibling store to the other when that store's page is clipped", async () => {
     const s = await setup();
@@ -543,7 +543,7 @@ describe("Sibling retailer captures and observed Products", () => {
     const held = await s.clipPage(
       {
         destination: "order",
-        pageUrl: "https://amazon.com/orders/view?id=5552001",
+        pageUrl: "https://www.amazon.com/orders/view?id=5552001",
         canonicalUrl: shared,
         title: "Your order",
         compactText: "Your order Synthetic produce $10.00",
