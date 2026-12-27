@@ -85,10 +85,11 @@ for order and receipt itemization.
 - Keep the provider account descriptor and full mask, raw description, merchant,
   category and notes. When bank-original description is unavailable, use an
   empty `rawDescription`; the cleansed text stays in `providerData` under its
-  original field name. Never copy `rawDescription` from a prior observation,
-  even for the same Monarch ID. Cubby fills a blank from the incoming payload.
-  If a replay proposes a revision, compare the submitted description with
-  that row's provider data before recording it.
+  original field name. For Monarch, fetch each row with `include_details: true`
+  before recording it. Derive every fact from that response. Never copy a
+  pending description onto a posted row. Cubby fills a blank from the incoming
+  payload. Dry-run overlaps and investigate unexpected inserts or revisions.
+  Read back each revised event to verify the intended observation is current.
 - Cubby resolves the account itself from a unique alias,
   provider account id, a last four backed by a card in force on the row's
   date, its card network and its issuer named in the descriptor, or an
