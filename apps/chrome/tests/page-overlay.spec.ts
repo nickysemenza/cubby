@@ -140,6 +140,7 @@ test("the overlay changes nothing Cubby reads and nothing on the page", async ()
         return {
           bundles,
           fingerprint: await receiptFingerprint(
+            bundles[2]!,
             await inspectBundle(bundles[2]!),
           ),
         };

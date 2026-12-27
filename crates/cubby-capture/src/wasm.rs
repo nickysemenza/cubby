@@ -2,7 +2,7 @@
 //! (maps become objects, `None` becomes `null`), so the Chrome service worker
 //! and the Cubby server read the same shapes the TypeScript types describe.
 
-use crate::classify::{PageBundle, PageInspection, SettlementCues};
+use crate::classify::{PageBundle, SettlementCues};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -21,16 +21,6 @@ fn to_js<T: Serialize>(value: &T) -> Result<JsValue, JsError> {
     value
         .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
         .map_err(|error| JsError::new(&error.to_string()))
-}
-
-/// The receipt fingerprint of a page inspection, or `undefined` without an
-/// order id.
-#[wasm_bindgen(js_name = receipt_fingerprint)]
-pub fn receipt_fingerprint_js(
-    #[wasm_bindgen(unchecked_param_type = "PageInspection")] inspection: JsValue,
-) -> Result<Option<String>, JsError> {
-    let inspection: PageInspection = from_js(inspection)?;
-    Ok(crate::receipt_fingerprint(&inspection))
 }
 
 /// The settlement cues of page text and its JSON-LD.

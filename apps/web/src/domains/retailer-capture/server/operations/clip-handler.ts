@@ -851,22 +851,6 @@ const heldBody = (
   reviewReasons: reasons,
 });
 
-/**
- * Names this receipt for its Run and for later visits. Without a printed number
- * two orders for the same things look alike, so the page's address tells them
- * apart. So does it when the page prints no receipt facts at all.
- */
-async function visitFingerprint(
-  input: BrowserClipInput,
-  orderId: string | null,
-  pageKey: string,
-): Promise<string> {
-  const receipt = await receiptFingerprint(input, orderId);
-  if (receipt && orderId) return receipt;
-  const facts = receipt ?? input.receiptFingerprint ?? input.compactText ?? "";
-  return `v3:${await sha256Hex(JSON.stringify([pageKey, facts]))}`;
-}
-
 /** The store of an order page, and the Purchase its member picked there. */
 async function orderStoreAndTarget(
   ports: ClipPorts,
@@ -949,7 +933,11 @@ async function clipOrder(
       "This page shows a different order than the one requested.",
     );
 
-  const fingerprint = await visitFingerprint(input, identity.orderId, pageKey);
+  const fingerprint = await receiptFingerprint(
+    input,
+    identity.orderId,
+    pageKey,
+  );
   const isUnchanged = memory.fingerprint === fingerprint;
   // A held receipt answers first, so it is never enriched, read or booked.
   const foundHold =

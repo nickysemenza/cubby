@@ -22,6 +22,7 @@
  * live DOM reading in `compact-bundle.ts` stays in page-world JavaScript.
  */
 import { browserOrderKey } from "@cubby/schemas/values/browser-order";
+import { receiptDigest } from "@cubby/schemas/values/receipt-digest";
 import type { ProductIdentifier } from "./api.ts";
 import type { BundleOrderRow, PageBundle } from "./compact-bundle.ts";
 import { captureWasm } from "./wasm.ts";
@@ -33,12 +34,6 @@ export type PageKind =
   | "order_list"
   | "product"
   | "page";
-
-type ItemGroupFact = {
-  text: string;
-  links: string[];
-  images: string[];
-};
 
 export type PassiveDecision =
   | { action: "capture"; orderId: string; basis: string }
@@ -60,24 +55,12 @@ export type PageInspection = {
   identifiers: ProductIdentifier[];
   /** Whether the page contains at least one priced order-item row. */
   hasItemRow: boolean;
-  /** Normalized priced-group facts (order pages only) for receipt fingerprinting. */
-  itemFacts: ItemGroupFact[];
   /** Same-row order numbers and detail links of an order list. */
   visibleOrders: BundleOrderRow[];
   /** The order's printed total, when the page states one. */
   total: number | null;
   /** The page's store host, without a leading `www.`. */
   storeHost: string | null;
-  /**
-   * Refund, return, cancellation, adjustment and status lines the page
-   * prints, normalized; part of the receipt fingerprint.
-   */
-  statusCues: string[];
-  /**
-   * Every JSON-LD Order's and Invoice's facts (status, payment, prices,
-   * items); part of the receipt fingerprint.
-   */
-  orderFacts: unknown[];
   /** The page reads as a finished receipt: lines, an Order, or a total. */
   receiptSignals: boolean;
   /** Deterministic passive-browsing decision computed in Rust. */
@@ -124,21 +107,18 @@ export function showsOrder(inspection: PageInspection, expected: string) {
 }
 
 /**
- * A deterministic SHA-256 hex digest of the receipt facts: the store host,
- * normalized order number, each line's title, quantity, amount, product link
- * and photo (origin and path), the total, every refund, return,
- * cancellation, adjustment or status line, and every JSON-LD Order's status,
- * payment and price facts. The same receipt read twice gives the same
- * fingerprint; another store, a changed line or photo, a new refund or a new
- * status (printed or only in JSON-LD) does not. Computed by `cubby-capture`
- * (`receipt_fingerprint`) over the same text the extension's JavaScript
- * digested before, so a receipt seen by an older version keeps its
- * fingerprint.
+ * The shared digest of a receipt page, told apart by store. Null when the page
+ * names no single order, so nothing is deduplicated on a guess.
  */
 export async function receiptFingerprint(
+  bundle: PageBundle,
   inspection: PageInspection,
 ): Promise<string | null> {
   if (!inspection.orderId) return null;
   const wasm = await captureWasm();
-  return wasm.receipt_fingerprint(inspection) ?? null;
+  const { conflict } = wasm.detect_settlement_cues(bundle.compactText, []);
+  return receiptDigest(bundle, orderKey(inspection.orderId), [
+    inspection.storeHost,
+    conflict,
+  ]);
 }

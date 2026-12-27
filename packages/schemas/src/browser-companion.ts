@@ -333,8 +333,8 @@ export const browserClipInput = z
      */
     orderLocatorUrl: httpsUrl.optional(),
     /**
-     * Optional client fingerprint of the receipt facts; the server computes its
-     * own and uses this only as a hint for passive revisits.
+     * The extension's own `receiptDigest`, which it uses to send a receipt
+     * once. Cubby computes its own from the clip and never reads this one.
      */
     receiptFingerprint: z
       .string()

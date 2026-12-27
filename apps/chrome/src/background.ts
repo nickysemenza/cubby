@@ -708,7 +708,7 @@ async function onPageSettled(
     return null;
   }
 
-  const fingerprint = await receiptFingerprint(inspection);
+  const fingerprint = await receiptFingerprint(bundle, inspection);
   if (!fingerprint || !(await claimFingerprint(fingerprint))) return null;
   const orderId = inspection.orderId;
   try {

@@ -333,7 +333,7 @@ async function orderFields(
       images: validImages,
     };
   }
-  const fingerprint = await receiptFingerprint(inspection);
+  const fingerprint = await receiptFingerprint(bundle, inspection);
   return {
     lineImages: images,
     fields: {

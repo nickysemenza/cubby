@@ -146,7 +146,7 @@ describe("order clips", () => {
     })),
   });
   const visited = async (clip: BrowserClipInput) => ({
-    fingerprint: await receiptFingerprint(clip, "SYN-1001"),
+    fingerprint: await receiptFingerprint(clip, "SYN-1001", ""),
   });
 
   it.each([
@@ -170,7 +170,7 @@ describe("order clips", () => {
         clip: expect.objectContaining({ pageUrl: clip.pageUrl }),
         authority,
         // The Run and order memory name one visit alike.
-        fingerprint: (await receiptFingerprint(clip, "SYN-1001"))!.slice(3),
+        fingerprint: (await receiptFingerprint(clip, "SYN-1001", "")).slice(3),
         purchaseShortcodes: [],
       });
       expect(p.extractProduct).not.toHaveBeenCalled();
@@ -227,6 +227,12 @@ describe("order clips", () => {
       entity: { kind: "purchase", shortcode: PURCHASE },
     });
     expect(p.startOrderRun).not.toHaveBeenCalled();
+
+    // The browser's own hash is never what decides.
+    const hash = "a".repeat(64);
+    expect(await run({ ...clip, receiptFingerprint: hash }, p)).toMatchObject({
+      deduped: true,
+    });
 
     // The member asked again, or the page says something new.
     await run({ ...clip, trigger: "manual" }, p);
@@ -630,34 +636,6 @@ describe("line links", () => {
 
 describe("round 2 containment", () => {
   const STAGED = parseShortcodeFor("image", "IMG-DDDD");
-  const evidenceDoc: BrowserEvidenceDocument = {
-    blocks: [
-      {
-        id: "b1",
-        text: "Synthetic widget $10.00",
-        groupId: "g1",
-        linkIds: ["L1"],
-        imageIds: ["I1"],
-      },
-    ],
-    links: [
-      {
-        id: "L1",
-        href: "https://shop.example.test/products/synthetic-widget",
-        text: "Synthetic widget",
-        groupId: "g1",
-      },
-    ],
-    images: [
-      {
-        id: "I1",
-        url: "https://shop.example.test/img/widget.jpg",
-        groupId: "g1",
-        stagedMediaKey: STAGED,
-      },
-    ],
-  };
-
   describe("durable sibling-wide holds", () => {
     it("names one receipt by the same aliases from any spelling of its URLs", async () => {
       const held = await replayAliases(
@@ -673,118 +651,6 @@ describe("round 2 containment", () => {
       );
       expect(held.filter((alias) => later.includes(alias))).toHaveLength(1);
       expect(later).toContain("order:SYN-1001");
-    });
-  });
-
-  describe("fingerprint and order before enrichment", () => {
-    it("computes a v3: fingerprint that changes on cancellation, same-price swaps, and price reallocations, but not ID renumbering", async () => {
-      const before = input({ orderId: "SYN-1001", evidenceDoc });
-      const beforeFp = await receiptFingerprint(before, "SYN-1001");
-      expect(beforeFp).toMatch(/^v3:[a-f0-9]{64}$/u);
-
-      const after = input({
-        orderId: "SYN-1001",
-        evidenceDoc,
-        compactText: `${before.compactText} Cancellation`,
-      });
-      expect(await receiptFingerprint(after, "SYN-1001")).not.toBe(beforeFp);
-
-      const status = (orderStatus: string) =>
-        receiptFingerprint(
-          input({
-            jsonLd: [
-              { "@type": "Order", orderNumber: "SYN-1001", orderStatus },
-            ],
-          }),
-          "SYN-1001",
-        );
-      expect(await status("OrderCancelled")).not.toBe(
-        await status("OrderDelivered"),
-      );
-
-      const renumberedDoc: BrowserEvidenceDocument = {
-        blocks: [
-          {
-            id: "b99",
-            text: "Order header banner",
-          },
-          {
-            id: "b42",
-            text: "Synthetic widget $10.00",
-            groupId: "g77",
-            linkIds: ["L55"],
-            imageIds: ["I88"],
-          },
-        ],
-        links: [
-          {
-            id: "L55",
-            href: "https://shop.example.test/products/different-rule-url",
-            text: "Synthetic widget",
-            groupId: "g77",
-          },
-        ],
-        images: [
-          {
-            id: "I88",
-            url: "https://shop.example.test/img/widget-v2.jpg",
-            groupId: "g77",
-          },
-        ],
-      };
-      expect(
-        await receiptFingerprint(
-          input({ orderId: "SYN-1001", evidenceDoc: renumberedDoc }),
-          "SYN-1001",
-        ),
-      ).toBe(beforeFp);
-
-      const swappedDoc: BrowserEvidenceDocument = {
-        ...evidenceDoc,
-        blocks: [
-          {
-            ...evidenceDoc.blocks[0]!,
-            text: "Synthetic sprocket $10.00",
-          },
-        ],
-      };
-      expect(
-        await receiptFingerprint(
-          input({ orderId: "SYN-1001", evidenceDoc: swappedDoc }),
-          "SYN-1001",
-        ),
-      ).not.toBe(beforeFp);
-
-      const reallocatedDoc = (
-        a: string,
-        b: string,
-      ): BrowserEvidenceDocument => ({
-        blocks: [
-          { id: "b1", text: `Synthetic alpha ${a}`, groupId: "g1" },
-          { id: "b2", text: `Synthetic beta ${b}`, groupId: "g2" },
-        ],
-        links: [],
-        images: [],
-      });
-      expect(
-        await receiptFingerprint(
-          input({
-            orderId: "SYN-1001",
-            compactText: "Order SYN-1001 Total $30.00",
-            evidenceDoc: reallocatedDoc("$15.00", "$15.00"),
-          }),
-          "SYN-1001",
-        ),
-      ).not.toBe(
-        await receiptFingerprint(
-          input({
-            orderId: "SYN-1001",
-            compactText: "Order SYN-1001 Total $30.00",
-            evidenceDoc: reallocatedDoc("$10.00", "$20.00"),
-          }),
-          "SYN-1001",
-        ),
-      );
     });
   });
 
@@ -1847,29 +1713,6 @@ describe("round 2 containment", () => {
         recipeShortcode: "RCP-FUZZ",
         url: "https://blogs.example.test/mirror-sourdough",
       });
-    });
-
-    it("keeps server v3 receiptFingerprint stable across relative-time chrome updates", async () => {
-      const make = (ago: string) =>
-        input({
-          orderId: "SYN-1001",
-          compactText: "Order #SYN-1001 Total $21.25",
-          evidenceDoc: {
-            blocks: [
-              {
-                id: "b1",
-                groupId: "g1",
-                text: `Synthetic Mug $21.25 Delivered ${ago}`,
-              },
-            ],
-            links: [],
-            images: [],
-          },
-        });
-      const first = await receiptFingerprint(make("2 hours ago"), "SYN-1001");
-      const second = await receiptFingerprint(make("5 hours ago"), "SYN-1001");
-      expect(first).toMatch(/^v3:[a-f0-9]{64}$/u);
-      expect(second).toBe(first);
     });
 
     it("enforces token boundaries on SKU verification and keeps ungrouped block text ahead of ungrouped links", () => {
