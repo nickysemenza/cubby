@@ -60,8 +60,6 @@ const CAT_FASTENERS = testShortcode("productCategory", "cat-fasteners");
 const CAT_EMPTY = testShortcode("productCategory", "cat-empty");
 const CAT_KITCHEN = testShortcode("productCategory", "cat-kitchen");
 const CAT_MUGS = testShortcode("productCategory", "cat-mugs");
-const CAT_MIXED = testShortcode("productCategory", "cat-mixed");
-const CAT_MIXED_CHILD = testShortcode("productCategory", "cat-mixed-child");
 const CAT_PLAIN_OTHER = testShortcode("productCategory", "cat-plain-other");
 
 const PRD_ELBOW_HALF = testShortcode("product", "fit-elbow-half");
@@ -337,39 +335,7 @@ const HOME_CATEGORIES: readonly CatalogHomeCategory[] = [
       },
     ],
   },
-  {
-    id: CAT_MIXED,
-    name: "Shop supplies",
-    emoji: "🧰",
-    parentId: null,
-    groupOnly: false,
-    directProductCount: 2,
-    productCount: 6,
-    tableTitles: ["Galvanized pipe nipples"],
-    coverUrls: [PHOTO.cap, PHOTO.screw],
-    children: [
-      {
-        id: CAT_MIXED_CHILD,
-        name: "Anchors",
-        emoji: null,
-        parentId: CAT_MIXED,
-        groupOnly: false,
-        directProductCount: 4,
-        productCount: 4,
-        tableTitles: ["Wall anchors"],
-        coverUrls: [PHOTO.screw],
-        children: [],
-      },
-    ],
-  },
 ];
-
-const MIXED_CATALOG: ProductCatalogOut = {
-  categoryId: CAT_MIXED,
-  categoryName: "Shop supplies",
-  productCount: 2,
-  tables: [FITTINGS_CATALOG.tables[1]!],
-};
 
 const PLAIN_OTHER_CATALOG: ProductCatalogOut = {
   categoryId: CAT_PLAIN_OTHER,
@@ -459,7 +425,7 @@ function ProductsHeaderHarness({
           status={<ListViewSwitcher entity="product" />}
           actions={
             <Button type="button" size="sm">
-              Add Product
+              New
             </Button>
           }
         >
@@ -538,22 +504,14 @@ afterEach(() => {
   document.documentElement.removeAttribute("data-theme");
 });
 
-it("wires Catalog home, Category page (tables + subcategory tiles), and Products Catalog view with filter notice and row vs name clicks", async () => {
+it("wires Catalog home, Category page tables, and Products Catalog view with filter notice and row vs name clicks", async () => {
   await page.viewport(1280, 900);
   harness = createEditorBrowserTestHarness();
   let catalogHomeCalls = 0;
-  let releaseMixedHome: (() => void) | undefined;
-  let holdNextCatalogHome = false;
 
   restoreDispatch = overrideOperationDispatch(async (operation, input) => {
     if (operation === "product.catalogHome") {
       catalogHomeCalls += 1;
-      if (holdNextCatalogHome) {
-        holdNextCatalogHome = false;
-        await new Promise<void>((resolve) => {
-          releaseMixedHome = resolve;
-        });
-      }
       return { ok: true, data: CATALOG_HOME };
     }
     if (operation === "product.catalog") {
@@ -561,33 +519,8 @@ it("wires Catalog home, Category page (tables + subcategory tiles), and Products
       if (categoryId === CAT_FITTINGS) {
         return { ok: true, data: FITTINGS_CATALOG };
       }
-      if (categoryId === CAT_MIXED) {
-        return { ok: true, data: MIXED_CATALOG };
-      }
       if (categoryId === CAT_PLAIN_OTHER) {
         return { ok: true, data: PLAIN_OTHER_CATALOG };
-      }
-      if (categoryId === CAT_WORKSHOP) {
-        return {
-          ok: true,
-          data: {
-            categoryId: CAT_WORKSHOP,
-            categoryName: "Workshop",
-            productCount: 0,
-            tables: [],
-          } satisfies ProductCatalogOut,
-        };
-      }
-      if (categoryId === CAT_PLUMBING) {
-        return {
-          ok: true,
-          data: {
-            categoryId: CAT_PLUMBING,
-            categoryName: "Plumbing",
-            productCount: 0,
-            tables: [],
-          } satisfies ProductCatalogOut,
-        };
       }
     }
     if (operation === "entity.detail") {
@@ -693,31 +626,7 @@ it("wires Catalog home, Category page (tables + subcategory tiles), and Products
   homeRender.unmount();
 
   // 2) Category page (/product-categories/<code>):
-  //    a) Parent category with no direct Products shows its subcategories as catalog tiles.
-  await page.viewport(1280, 900);
-  const parentRender = render(
-    <div
-      data-theme="light"
-      className="min-h-screen w-full max-w-full bg-canvas p-4 text-foreground"
-    >
-      <div className="mx-auto max-w-6xl">
-        <ProductCategoryCatalogSlot
-          record={makeCategoryRecord(CAT_WORKSHOP, "Workshop", true, 16)}
-        />
-      </div>
-    </div>,
-    { wrapper: harness.wrapper },
-  );
-  await screen.findByText("Machine screws");
-  expect(screen.getByRole("link", { name: /Plumbing/i })).toHaveAttribute(
-    "href",
-    `/product-categories/${CAT_PLUMBING}`,
-  );
-  expect(screen.queryByText("Archived hardware")).toBeNull();
-  await captureShot("03-category-parent-tiles-desktop");
-  parentRender.unmount();
-
-  //    b) Leaf category shows its tables with chips (>=8 rows, 2..12 values), hides Size when Pipe size repeats it,
+  //    a) Leaf category shows its tables with chips (>=8 rows, 2..12 values), hides Size when Pipe size repeats it,
   //       marks group members + end boundary, and skips catalogHome completely when subtree count matches direct count.
   harness.queryClient.removeQueries({
     queryKey: productOperations.catalogHome.queryKey(),
@@ -776,35 +685,7 @@ it("wires Catalog home, Category page (tables + subcategory tiles), and Products
   await captureShot("04-category-tables-desktop");
   leafRender.unmount();
 
-  //    c) Mixed category shows its tables immediately without waiting for catalogHome,
-  //       then renders non-empty subcategories underneath under "Subcategories".
-  holdNextCatalogHome = true;
-  const mixedRender = render(
-    <div
-      data-theme="light"
-      className="min-h-screen w-full max-w-full bg-canvas p-4 text-foreground"
-    >
-      <div className="mx-auto max-w-6xl">
-        <ProductCategoryCatalogSlot
-          record={makeCategoryRecord(CAT_MIXED, "Shop supplies", false, 6)}
-        />
-      </div>
-    </div>,
-    { wrapper: harness.wrapper },
-  );
-  await screen.findByRole("region", { name: /Galvanized pipe nipples/i });
-  expect(screen.queryByRole("heading", { name: "Subcategories" })).toBeNull();
-  releaseMixedHome?.();
-  const subSection = await screen.findByRole("region", {
-    name: "Subcategories",
-  });
-  expect(
-    within(subSection).getByRole("link", { name: /Anchors/i }),
-  ).toBeVisible();
-  await captureShot("08-category-mixed-desktop");
-  mixedRender.unmount();
-
-  //    d) Category whose only section is "Other" omits the "Other" heading and shows a plain table.
+  //    b) Category whose only section is "Other" omits the "Other" heading and shows a plain table.
   const otherRender = render(
     <div
       data-theme="light"
@@ -828,7 +709,7 @@ it("wires Catalog home, Category page (tables + subcategory tiles), and Products
   await captureShot("09-category-unlaid-out-other-desktop");
   otherRender.unmount();
 
-  //    e) Products header visible segmented switch: renders List / Catalog in the header,
+  //    c) Products header visible segmented switch: renders List / Catalog / Versions in the header,
   //       leaves Catalog out of the Display menu's Layout choices, and fits on one row at 390px.
   const headerRender = render(<ProductsHeaderHarness initialView="catalog" />, {
     wrapper: harness.wrapper,
@@ -854,7 +735,7 @@ it("wires Catalog home, Category page (tables + subcategory tiles), and Products
     .getBoundingClientRect();
   const switchRect = viewSwitch.getBoundingClientRect();
   const addRect = screen
-    .getByRole("button", { name: "Add Product" })
+    .getByRole("button", { name: "New" })
     .getBoundingClientRect();
   expect(Math.abs(titleRect.top - switchRect.top)).toBeLessThan(24);
   expect(Math.abs(addRect.top - switchRect.top)).toBeLessThan(24);

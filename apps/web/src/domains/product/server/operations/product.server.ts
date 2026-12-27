@@ -64,7 +64,10 @@ import {
   listKitMembership,
   listProductComponents,
 } from "~/domains/product/server/repo/product-components";
-import { readProductGroup } from "~/domains/product/server/repo/product-group-read";
+import {
+  readProductGroup,
+  readProductVersions,
+} from "~/domains/product/server/repo/product-group-read";
 import { correctProductGroup } from "~/domains/product/server/repo/product-groups";
 import {
   fetchProductPageMarkdownForProduct,
@@ -536,6 +539,7 @@ export const productHandlers = implementOperationDomain(productContract, {
       context.db,
       await productShortcodes.one(context.db, input.id),
     ),
+  versions: async (context) => readProductVersions(context.db),
   catalog: async (context, input) =>
     readProductCatalog(
       context.db,

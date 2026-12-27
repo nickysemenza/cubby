@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import {
+  productCategoryShortcode,
   productShortcode,
   runShortcode,
   vendorShortcode,
@@ -141,6 +142,32 @@ export const productGroupOut = z.object({
   members: z.array(productGroupMember),
 });
 export type ProductGroupOut = z.infer<typeof productGroupOut>;
+
+const productVersion = productGroupMember.omit({ facts: true }).extend({
+  /** What sets it apart in its group, such as "Blue · Medium"; null when unstated. */
+  label: z.string().nullable(),
+  /** Labels of facts another member states and this one does not. */
+  missing: z.array(z.string()),
+});
+export type ProductVersion = z.infer<typeof productVersion>;
+
+const productVersionGroup = z.object({
+  /** The first version's code: a stable key while the group keeps it. */
+  id: productShortcode,
+  title: z.string(),
+  brand: z.object({ id: vendorShortcode, name: z.string() }),
+  category: z
+    .object({ id: productCategoryShortcode, name: z.string() })
+    .nullable(),
+  versions: z.array(productVersion),
+});
+export type ProductVersionGroup = z.infer<typeof productVersionGroup>;
+
+/** Every group, ordered by category name (none last) and then title. */
+export const productVersionsOut = z.object({
+  groups: z.array(productVersionGroup),
+});
+export type ProductVersionsOut = z.infer<typeof productVersionsOut>;
 
 const productGroupCorrection = z.discriminatedUnion("kind", [
   z.object({

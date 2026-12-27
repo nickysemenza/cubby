@@ -235,7 +235,16 @@ export const productPresentation = defineEntityPresentation({
     ],
   },
   list: {
-    views: ["table", { kind: "slot", id: "catalog", label: "Catalog" }],
+    views: [
+      "table",
+      { kind: "slot", id: "catalog", label: "Catalog" },
+      {
+        kind: "slot",
+        id: "versions",
+        label: "Versions",
+        searchKeys: ["versions"],
+      },
+    ],
     viewSwitcher: true,
     rail: [
       { field: "onHandUnits" },

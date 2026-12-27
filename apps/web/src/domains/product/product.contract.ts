@@ -25,6 +25,7 @@ import {
 import {
   productGroupCorrectionInput,
   productGroupOut,
+  productVersionsOut,
 } from "@cubby/schemas/product-group";
 import {
   productBackfillUpcImagesEvent,
@@ -323,6 +324,16 @@ export const productContract = defineContract(
       input: z.object({ id: productShortcode }),
       output: productGroupOut,
       cache: { tags: [["product"], ["inventory"], ["expense"]] },
+    }),
+    versions: query({
+      exposure: "capability",
+      description:
+        "Every group of a maker's same item in different versions, across all Products: title, brand, category and each version's photo, distinguishing label, facts it does not state (missing), on-hand units, last paid price and comparable unit price. Use group for one Product's own group.",
+      input: z.undefined(),
+      output: productVersionsOut,
+      cache: {
+        tags: [["product"], ["productCategory"], ["inventory"], ["expense"]],
+      },
     }),
     catalog: query({
       native: { method: "productCatalog" },
