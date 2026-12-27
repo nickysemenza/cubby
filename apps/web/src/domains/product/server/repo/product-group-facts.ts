@@ -110,6 +110,42 @@ export function verifiedFacts(
 const COUNTS =
   /\d|\b(?:single|pair|half|dozen|two|three|four|five|six|eight|ten|twelve)\b/iu;
 
+/** A number with its unit, such as "1.75mm" or "6 pack": the same words anywhere. */
+const MEASURE_KEYS = ["amount", "count", "size"] as const;
+const MEASURED = /\d[\s-]*[\p{L}"”″'’′]/u;
+
+/**
+ * One group's facts, each measure a member states filled in for every other
+ * member whose own columns state the same words. The model reads each Product
+ * separately and may leave out of one what it copied from the next. Only
+ * measures carry over: "Fig" in "Fig & Honey" is not that Product's flavor.
+ */
+export function sharedMeasures<T extends FactColumns>(
+  members: readonly { product: T; facts: ProductGroupFacts }[],
+): ProductGroupFacts[] {
+  return members.map(({ product, facts }) => {
+    const own = new Set(
+      Object.values(facts).map((fact) => statedValue(fact.value)),
+    );
+    const filled = { ...facts };
+    for (const key of MEASURE_KEYS) {
+      if (facts[key]) continue;
+      const stated = new Map<string, VerifiedValue>();
+      for (const { facts: theirs } of members) {
+        const value = theirs[key]?.value;
+        if (!value || !MEASURED.test(value)) continue;
+        const verified = verifyProductValue(product, value);
+        if (verified) stated.set(statedValue(value), verified);
+      }
+      const [only, ...others] = stated;
+      if (!only || others.length || own.has(only[0])) continue;
+      own.add(only[0]);
+      filled[key] = only[1];
+    }
+    return filled;
+  });
+}
+
 /** Notation aside, what one stated value says: "16 oz" is "16 Ounce". */
 function statedValue(value: string): string {
   const { quantities } = declaredSize({
