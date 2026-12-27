@@ -4400,20 +4400,28 @@ export function PhotoGroupReview({
     revealAfterCommit("photo-review-detail-top", "nearest");
   };
 
+  // The kept-mounted dialog can still be hidden on the first frame after
+  // Back. Restore the offset once its scroll pane has a viewport again.
+  useEffect(() => {
+    const position = tableReturn.current;
+    if (activeKey || !position || layout !== "table") return;
+    const { pane, top } = position;
+    const observer = new ResizeObserver(() => {
+      if (!pane.clientHeight) return;
+      observer.disconnect();
+      tableReturn.current = null;
+      pane.scrollTop = top;
+      const key = lastOpenedRef.current;
+      if (key) revealAfterCommit(`photo-item-${key}`, "nearest", true);
+    });
+    observer.observe(pane);
+    return () => observer.disconnect();
+  }, [activeKey, layout]);
+
   const backToShelf = () => {
     const returnKey = openGroupKey ?? lastOpenedRef.current;
     setOpenGroupKey(null);
-    const position = tableReturn.current;
-    tableReturn.current = null;
-    if (position && layout === "table") {
-      // Mount the virtual rows at the saved offset before focusing the item.
-      requestAnimationFrame(() => {
-        position.pane.scrollTop = position.top;
-        if (returnKey)
-          revealAfterCommit(`photo-item-${returnKey}`, "nearest", true);
-      });
-      return;
-    }
+    if (layout === "table" && tableReturn.current) return;
     if (returnKey)
       revealAfterCommit(`photo-item-${returnKey}`, "nearest", true);
   };

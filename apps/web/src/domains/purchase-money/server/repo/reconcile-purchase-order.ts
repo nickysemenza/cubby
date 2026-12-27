@@ -630,8 +630,14 @@ export type ReconcilePurchaseOrderOptions = {
 };
 
 /** The conflict of an order with one recorded sum its items cannot replace. */
-export const AGGREGATE_TRANSFER =
+const AGGREGATE_TRANSFER =
   "how recorded aggregate spending transfers to the priced order lines";
+
+export const AGGREGATE_TRANSFER_CAUSE =
+  "purchaseEvent.order.how-recorded-aggregate-spending-transfers-pr";
+
+export const UNPRICED_TOTAL_MISMATCH =
+  "purchaseEvent.order.unpriced-total-mismatch";
 
 /** The `noop` reason of an observation a member has not released yet. */
 export const BROWSER_REVIEW_HOLD =
@@ -15520,13 +15526,7 @@ async function handleAggregateLumpExistingOrderPurchase(
         purchaseShortcode: existingRow.shortcode,
         observationId: observation.id,
         disagreements: ["new source total contradicts recorded spending"],
-        gaps: [
-          makeGap(
-            "decision",
-            msg,
-            "purchaseEvent.order.unpriced-total-mismatch",
-          ),
-        ],
+        gaps: [makeGap("decision", msg, UNPRICED_TOTAL_MISMATCH)],
       };
     }
     await applyPurchaseEnrichment(tx, existingRow, enrichment, actor, {
@@ -15617,13 +15617,7 @@ async function handleAggregateLumpExistingOrderPurchase(
       purchaseId: existingRow.id,
       purchaseShortcode: existingRow.shortcode,
       observationId: observation.id,
-      gaps: [
-        makeGap(
-          "decision",
-          conflict,
-          "purchaseEvent.order.how-recorded-aggregate-spending-transfers-pr",
-        ),
-      ],
+      gaps: [makeGap("decision", conflict, AGGREGATE_TRANSFER_CAUSE)],
     };
   }
 
