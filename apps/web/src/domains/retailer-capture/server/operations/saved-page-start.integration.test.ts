@@ -453,6 +453,13 @@ describe("starting a repair Run on a page the browser saved", () => {
     expect((await save(grant, { ...order, enrichOnly: true })).runId).toBe(
       enrichment.runId,
     );
+    const agent = await agentOf(enrichment.runId);
+    const { value } = await agent.call("run_read", "repair_context", {
+      includeInitialPage: true,
+    });
+    expect(value).toMatchObject({
+      savedPage: { page: "order", enrichOnly: true, purchases: [] },
+    });
     const other = await save(grant, { ...order, purchaseShortcodes: [two!] });
     expect(
       [named, unnamed, passive, other].map(({ created }) => created),

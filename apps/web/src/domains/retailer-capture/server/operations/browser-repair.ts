@@ -104,7 +104,7 @@ import {
   normalizeOrderKey,
   vendorOrderIdsSql,
 } from "~/domains/purchase-money/server/repo/order-identity";
-import { readItemizations } from "~/domains/purchase-money/server/repo/purchase-itemization";
+import { readRunItemizations } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import {
   emptyPurchaseFinancialAggregate,
   loadPurchaseFinancialAggregates,
@@ -1171,7 +1171,6 @@ export async function startSavedPageRun(
         id: runTable.id,
         shortcode: runTable.shortcode,
         status: runTable.status,
-        startedAt: runTable.startedAt,
       })
       .from(runTable)
       .where(
@@ -1210,13 +1209,7 @@ export async function startSavedPageRun(
       isMember &&
       page === "order" &&
       prior?.status === "completed" &&
-      (
-        await Promise.all(purchases.map(({ id }) => readItemizations(inTx, id)))
-      ).some((written) =>
-        written.some(
-          ({ undoneAt }) => undoneAt !== null && undoneAt >= prior.startedAt,
-        ),
-      );
+      (await readRunItemizations(inTx, prior.id)).some((write) => write.undone);
     // Pi can finish with a report after the independent reader failed.
     // A member can retry that failure, never a completed disagreement.
     const retryReading =

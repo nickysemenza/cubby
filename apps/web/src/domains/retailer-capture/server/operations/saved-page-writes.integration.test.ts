@@ -400,6 +400,8 @@ describe("what a Run on a saved page may do", () => {
       writes: [[again.receiptRef, true]],
       ...left,
     });
+    expect((await save(grant, { authority: "member" })).created).toBe(true);
+    expect((await save(grant)).runId).toBe(passive.runId);
     expect(
       await readRunRepairWrites(
         ctx.db,
