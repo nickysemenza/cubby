@@ -3461,15 +3461,29 @@ it("keeps the last row of a 232-item virtual table in view after closing detail"
     name: "Fixture shirt 232",
   });
   await userEvent.click(lastRow);
+  await waitFor(() => expect(pane.clientHeight).toBe(0));
   await userEvent.click(
     await screen.findByRole("button", { name: "All items" }),
   );
-  await waitFor(() => {
-    expect(
-      within(pane).getByRole("button", { name: "Fixture shirt 232" }),
-    ).toBeVisible();
-    expect(pane.scrollTop).toBeGreaterThan(200 * 112);
-  });
+  // Let the dialog reopen and restore its offset before querying the
+  // virtual rows. A role scan on every mutation can stall the next frame.
+  await waitFor(
+    () => {
+      expect(pane.scrollTop).toBeGreaterThan(200 * 112);
+      const restored = within(pane).getByRole("button", {
+        name: "Fixture shirt 232",
+      });
+      expect(restored).toBeVisible();
+      const row = restored.getBoundingClientRect();
+      expect(row.top).toBeGreaterThanOrEqual(
+        heading.getBoundingClientRect().bottom,
+      );
+      expect(row.bottom).toBeLessThanOrEqual(
+        pane.getBoundingClientRect().bottom + 1,
+      );
+    },
+    { container: pane, timeout: 10_000 },
+  );
 });
 
 it("keeps 232 proposals in one table and resumes only the interrupted approval slice", async () => {
