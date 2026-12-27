@@ -1148,8 +1148,8 @@ describe("AI suggestion as the last Expense category source", () => {
       }),
     ]);
     const evidence = JSON.stringify(explained.resolutionEvidence);
-    expect(evidence).toContain("$6; positive allocation basis; Suggested");
-    expect(evidence).toContain('$4; positive allocation basis"');
+    expect(evidence).toContain("$6 share · $60 item cost · Suggested");
+    expect(evidence).toContain('$4 share · $40 item cost"');
 
     // Confirming the line leaves nothing to label.
     await updatePurchaseEventRecords(
