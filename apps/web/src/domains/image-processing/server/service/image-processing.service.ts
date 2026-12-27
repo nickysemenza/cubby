@@ -17,10 +17,11 @@ import type { CompanionWorkKind } from "~/domains/image-processing/server/operat
 import { callCompanionDoorbell } from "~/domains/image-processing/server/repo/companion-doorbell";
 import {
   claimImageProcessingJob,
-  failImageProcessingJob,
   finalizeCompanionImageLeases,
   lockDevicePulls,
+  readClaimedImageRequester,
   releaseImageProcessingLease,
+  retireCancelledImageProcessingJobs,
   retireObsoleteImageProcessingJobs,
   SERVER_FAILURE_RETRYABLE,
   retryImageProcessingNow,
@@ -48,7 +49,6 @@ import { prepareCompanionImageCommand } from "~/domains/image-processing/server/
 import { safeImageProcessingError } from "~/domains/image-processing/server/service/safe-error";
 import { inspectImageFile } from "~/domains/image/server/repo/image-integrity";
 import { hasMeaningfulPngTransparency } from "~/domains/image/server/service/image-transparency";
-import { readImageWorkRequester } from "~/domains/run/server/repo/execution-context";
 import { deleteS3Object, getS3Object } from "~/server/clients/s3";
 import type { Database } from "~/server/db";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -496,6 +496,7 @@ export async function claimCompanionImageCommands(
   if (!kinds.length) return { commands: [], drained: true };
   const batch = await withImageProcessingTransaction(db, async (tx) => {
     await lockDevicePulls(tx);
+    await retireCancelledImageProcessingJobs(tx, { lane: "device" });
     const claimBatch: DeviceImageClaimBatch = {
       handedOffIds: [],
       refusedIds: [],
@@ -544,16 +545,14 @@ export async function claimCompanionImageCommands(
           event: "dispatch.released",
         });
       try {
-        const command = await prepareCompanionImageCommand(claimed);
-        if ((await readImageWorkRequester(tx, claimed.runId)).cancelled) {
-          await failImageProcessingJob(
-            tx,
-            claimed.id,
-            "requester_cancelled",
-            claimed.attemptId,
-          );
+        if ((await readClaimedImageRequester(tx, claimed)).cancelled) {
+          await retireCancelledImageProcessingJobs(tx, {
+            jobId: claimed.id,
+            attemptId: claimed.attemptId,
+          });
           continue;
         }
+        const command = await prepareCompanionImageCommand(claimed);
         // Keep the savepoint: failed output reservation must undo the assignment.
         const assigned = await withImageProcessingTransaction(
           tx,

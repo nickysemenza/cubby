@@ -28,17 +28,21 @@ import type {
   ImageProcessingTerminalResult as ImageProcessingResult,
 } from "@cubby/schemas/image-processing";
 import type { ImageRepresentations } from "@cubby/schemas/image-summary";
+import { runTargetState } from "@cubby/schemas/purchase-import";
 import { runStatus, VISIBLE_RUN_PURPOSES } from "@cubby/schemas/run-fields";
+import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import {
   and,
   asc,
   desc,
   eq,
+  exists,
   inArray,
   isNotNull,
   isNull,
   lte,
   ne,
+  notExists,
   notInArray,
   or,
   sql,
@@ -71,6 +75,7 @@ import {
 import { readConfirmedDescription } from "~/domains/image/server/repo/image-description-read";
 import { MAIL_UPLOAD_REASONS } from "~/domains/mail/server/repo/mail-attachment-uploads";
 import { advancePhotoRunsForImageWithRepair } from "~/domains/photo-import/server/repo/run/photo-run-advance";
+import { readImageWorkRequester } from "~/domains/run/server/repo/execution-context";
 import {
   generateImageKey,
   PRESIGNED_URL_DEFAULT_EXPIRY_SECONDS,
@@ -103,7 +108,7 @@ import {
   repositoryAfterCommit,
   repositoryParentDatabase,
 } from "~/server/db/repository-access.boundary";
-import { aiAnalysis, image } from "~/server/db/schema";
+import { aiAnalysis, image, photoRunImage, run } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import { findPgError } from "~/server/errors/db-errors";
 import { WorkSupersededError } from "~/server/errors/work-errors";
@@ -219,6 +224,66 @@ type JobIdentity = {
   /** The Run that requested this job, when the caller has one. */
   runId?: RunId | null;
 };
+
+const REQUESTER_CANCELLED = "requester_cancelled";
+
+const runCancelled = () =>
+  or(
+    eq(run.status, "cancelled"),
+    inArray(run.failureCode, ["user_cancelled", "dispatch_aborted"]),
+  );
+
+const cancelledImageJob = () =>
+  and(
+    inArray(imageProcessingJob.state, ["failed", "skipped"]),
+    eq(imageProcessingJob.lastError, REQUESTER_CANCELLED),
+  );
+
+function otherActivePhotoRequester(
+  db: DrizzleClient | DrizzleTransaction,
+  imageId: ImageId | typeof imageProcessingJob.imageId,
+  requesterId: RunId | typeof imageProcessingJob.runId,
+) {
+  return db
+    .select({ id: run.id })
+    .from(photoRunImage)
+    .innerJoin(run, eq(run.id, photoRunImage.runId))
+    .where(
+      and(
+        eq(photoRunImage.imageId, imageId),
+        ne(run.id, requesterId),
+        eq(photoRunImage.state, runTargetState.enum.pending),
+        notDeleted(photoRunImage),
+        notDeleted(run),
+        isNull(run.retiredAt),
+        inArray(run.status, ACTIVE_RUN_STATUSES),
+        sql`NOT coalesce(${runCancelled()}, false)`,
+      ),
+    )
+    .orderBy(desc(eq(run.status, runStatus.enum.running)), asc(run.id))
+    .limit(1);
+}
+
+/** Share the existing job and its lease with another live photo Run. */
+export async function readClaimedImageRequester(
+  db: Database,
+  job: Pick<ClaimedImageProcessingJob, "id" | "imageId" | "runId">,
+) {
+  const owner = await readImageWorkRequester(db, job.runId);
+  if (!owner.cancelled || !job.runId) return owner;
+  const [current] = await getDb(db)
+    .select({ runId: imageProcessingJob.runId })
+    .from(imageProcessingJob)
+    .where(eq(imageProcessingJob.id, job.id));
+  if (current && current.runId !== job.runId)
+    return readImageWorkRequester(db, current.runId);
+  const [other] = await otherActivePhotoRequester(
+    getDb(db),
+    job.imageId,
+    job.runId,
+  );
+  return other ? readImageWorkRequester(db, other.id) : owner;
+}
 
 export type ClaimedImageProcessingJob = {
   id: ImageJobId;
@@ -526,6 +591,7 @@ export async function createImageProcessingJobs(
           sourceContentHash: imageProcessingJob.sourceContentHash,
           state: imageProcessingJob.state,
           lane: imageProcessingJob.lane,
+          lastError: imageProcessingJob.lastError,
         })
         .from(imageProcessingJob)
         .where(
@@ -534,7 +600,9 @@ export async function createImageProcessingJobs(
             isNull(imageProcessingJob.supersededAt),
             notDeleted(imageProcessingJob),
           ),
-        );
+        )
+        .orderBy(asc(imageProcessingJob.id))
+        .for("update");
       const identity = (row: {
         imageId: string;
         kind: string;
@@ -577,10 +645,36 @@ export async function createImageProcessingJobs(
         }),
         ...created,
       ];
+      await retainIndependentDemand(
+        tx,
+        batched.flatMap((input) => {
+          const row = found.get(identity(input));
+          return !input.runId && row?.state === "pending" ? [row.id] : [];
+        }),
+      );
+      const cancelledByRequester = new Map<RunId | null, ImageJobId[]>();
+      for (const input of batched) {
+        const row = found.get(identity(input));
+        if (row?.lastError !== REQUESTER_CANCELLED) continue;
+        const requesterId = input.runId ?? null;
+        const ids = cancelledByRequester.get(requesterId) ?? [];
+        ids.push(row.id);
+        cancelledByRequester.set(requesterId, ids);
+      }
+      const reopened = new Set<string>();
+      for (const [requesterId, ids] of cancelledByRequester)
+        for (const id of await reopenCancelledImageJobs(tx, ids, requesterId))
+          reopened.add(id);
       jobIds.push(
         ...rows.map((row) => parseEntityId("imageJob", String(row.id))),
       );
-      if (rows.some((row) => row.state === "pending" && row.lane === "device"))
+      if (
+        rows.some(
+          (row) =>
+            row.lane === "device" &&
+            (row.state === "pending" || reopened.has(row.id)),
+        )
+      )
         await ringImageProcessingCompanionsAfterCommit(tx);
     }
     for (const input of current.filter(isComparison)) {
@@ -618,6 +712,7 @@ async function ensureImageProcessingJob(
           AND "supersededAt" IS NULL AND "sourceContentHash" <> ${values.sourceContentHash}`);
     const id = parseEntityId("imageJob", crypto.randomUUID());
     const { row } = await findOrCreateWithShortcode(tx, "imageJob", {
+      lock: true,
       where: and(
         eq(imageProcessingJob.imageId, values.imageId),
         eq(imageProcessingJob.kind, values.kind),
@@ -635,10 +730,78 @@ async function ensureImageProcessingJob(
         state: "pending" as const,
       }),
     });
-    if (row.state === "pending" && row.lane === "device")
+    if (!values.runId && row.runId && row.state === "pending")
+      await retainIndependentDemand(tx, [row.id]);
+    const reopened =
+      row.lastError === REQUESTER_CANCELLED
+        ? await reopenCancelledImageJobs(tx, [row.id], values.runId)
+        : null;
+    if (
+      row.lane === "device" &&
+      (row.state === "pending" || reopened?.has(row.id))
+    )
       await ringImageProcessingCompanionsAfterCommit(tx);
     return row;
   });
+}
+
+// A catalog request survives cancellation of the Run that first requested the job.
+async function retainIndependentDemand(
+  tx: DrizzleTransaction,
+  ids: ImageJobId[],
+) {
+  if (!ids.length) return;
+  await tx
+    .update(imageProcessingJob)
+    .set({ runId: null })
+    .where(
+      and(
+        inArray(imageProcessingJob.id, ids),
+        isNotNull(imageProcessingJob.runId),
+        eq(imageProcessingJob.state, "pending"),
+      ),
+    );
+}
+
+/** New demand can reuse the job identity after the previous requester stopped. */
+async function reopenCancelledImageJobs(
+  tx: DrizzleTransaction,
+  ids: readonly ImageJobId[],
+  requesterId: RunId | null,
+) {
+  if (!ids.length) return new Set<string>();
+  const reopened = await tx
+    .update(imageProcessingJob)
+    .set({
+      state: "pending",
+      completedAt: null,
+      attemptId: null,
+      leaseUntil: null,
+      runAt: sql`clock_timestamp()`,
+      failures: 0,
+      waitReason: null,
+      lastError: null,
+      result: null,
+      runId: requesterId,
+    })
+    .where(
+      and(
+        inArray(imageProcessingJob.id, [...ids]),
+        cancelledImageJob(),
+        requesterId
+          ? notExists(
+              tx
+                .select({ id: run.id })
+                .from(run)
+                .where(
+                  and(eq(run.id, requesterId), notDeleted(run), runCancelled()),
+                ),
+            )
+          : undefined,
+      ),
+    )
+    .returning({ id: imageProcessingJob.id });
+  return new Set<string>(reopened.map((row) => row.id));
 }
 
 export async function createTransparentDerivativeAndJob(
@@ -705,6 +868,133 @@ export async function createTransparentDerivativeAndJob(
       runId: input.runId ?? null,
     });
     return { derivativeId: derivative.id, jobId: job.id };
+  });
+}
+
+/**
+ * Stop a cancelled Run's exclusive work in one batch. The drain also uses
+ * this for jobs left behind by older cancels and uploads racing cancellation.
+ */
+export async function retireCancelledImageProcessingJobs(
+  db: Database | DrizzleTransaction,
+  scope:
+    | { runId: RunId }
+    | { lane: "cloud" | "device" }
+    | { jobId: ImageJobId; attemptId: string },
+): Promise<number> {
+  return withTransactionOn(db, async (tx) => {
+    const exclusive = and(
+      // After send, the original lease owns settlement even if its Run stops.
+      sql`NOT EXISTS (SELECT 1 FROM "ImageProcessingEvent" sent
+        WHERE sent."jobId" = ${imageProcessingJob.id}
+          AND sent."eventKey" = ${imageProcessingJob.attemptId} || ${cloudImageProviderRequestedKey("")}
+          AND sent.event = ${CLOUD_IMAGE_PROVIDER_REQUESTED_EVENT})`,
+      eq(imageProcessingJob.state, "pending"),
+      notDeleted(imageProcessingJob),
+      "runId" in scope
+        ? or(
+            eq(imageProcessingJob.runId, scope.runId),
+            exists(
+              tx
+                .select({ id: photoRunImage.id })
+                .from(photoRunImage)
+                .where(
+                  and(
+                    eq(photoRunImage.runId, scope.runId),
+                    eq(photoRunImage.imageId, imageProcessingJob.imageId),
+                    eq(photoRunImage.state, runTargetState.enum.pending),
+                    notDeleted(photoRunImage),
+                  ),
+                ),
+            ),
+          )
+        : undefined,
+      "lane" in scope ? eq(imageProcessingJob.lane, scope.lane) : undefined,
+      "jobId" in scope
+        ? and(
+            imageJobReference(scope.jobId),
+            eq(imageProcessingJob.attemptId, scope.attemptId),
+          )
+        : undefined,
+      exists(
+        tx
+          .select({ id: run.id })
+          .from(run)
+          .where(
+            and(
+              eq(run.id, imageProcessingJob.runId),
+              notDeleted(run),
+              runCancelled(),
+              "lane" in scope ? eq(run.purpose, "photo_inventory") : undefined,
+            ),
+          ),
+      ),
+      notExists(
+        otherActivePhotoRequester(
+          tx,
+          imageProcessingJob.imageId,
+          imageProcessingJob.runId,
+        ),
+      ),
+    );
+    const candidates = await tx
+      .select({ id: imageProcessingJob.id })
+      .from(imageProcessingJob)
+      .where(exclusive)
+      .orderBy(asc(imageProcessingJob.id))
+      .for("update", "lane" in scope ? { skipLocked: true } : {});
+    if (!candidates.length) return 0;
+    // Recheck demand after waiting for scheduling transactions that locked a job.
+    const jobs = await tx
+      .update(imageProcessingJob)
+      .set({
+        state: "skipped",
+        completedAt: new Date(),
+        leaseUntil: null,
+        waitReason: null,
+        lastError: REQUESTER_CANCELLED,
+        result: null,
+      })
+      .where(
+        and(
+          exclusive,
+          sql`${imageProcessingJob.id} = ANY(${uuidArrayParam(candidates.map(({ id }) => id))})`,
+        ),
+      )
+      .returning({
+        id: imageProcessingJob.id,
+        imageId: imageProcessingJob.imageId,
+      });
+    if (!jobs.length) return 0;
+    const ids = jobs.map(({ id }) => id);
+    await tx
+      .update(imageDerivative)
+      .set({ status: "skipped", failureReason: REQUESTER_CANCELLED })
+      .from(imageProcessingJob)
+      .where(
+        and(
+          sql`${imageProcessingJob.id} = ANY(${uuidArrayParam(ids)})`,
+          eq(imageDerivative.id, imageProcessingJob.derivativeId),
+          eq(
+            imageDerivative.sourceContentHash,
+            imageProcessingJob.sourceContentHash,
+          ),
+          eq(
+            imageDerivative.processorRevision,
+            imageProcessingJob.processorRevision,
+          ),
+          eq(imageDerivative.status, "pending"),
+        ),
+      );
+    await recordChange(tx, {
+      kind: "projection",
+      categories: ["image", "imageJob"],
+      ringFromBackground: true,
+      changes: await imageProcessingRecordChanges(tx, ids, [
+        ...new Set(jobs.map(({ imageId }) => imageId)),
+      ]),
+    });
+    return jobs.length;
   });
 }
 
@@ -838,8 +1128,9 @@ const imageRunOwned = () =>
 export async function assertImageLeaseHeld(
   db: Database,
   claim: { id: ImageJobId; attemptId: string },
+  lockForSend = false,
 ) {
-  const [held] = await getDb(db)
+  const lease = getDb(db)
     .select({ id: imageProcessingJob.id })
     .from(imageProcessingJob)
     .where(
@@ -850,6 +1141,7 @@ export async function assertImageLeaseHeld(
         sql`${imageProcessingJob.leaseUntil} > clock_timestamp()`,
       ),
     );
+  const [held] = await (lockForSend ? lease.for("update") : lease);
   if (!held) throw new WorkSupersededError();
 }
 
@@ -1437,65 +1729,6 @@ export async function releaseImageProcessingLease(
   });
 }
 
-/** End a job's current pending work with a terminal outcome. */
-export async function failImageProcessingJob(
-  db: Database,
-  jobId: ImageJobId,
-  reason:
-    | "attempts_exhausted"
-    | "provider_outcome_unknown"
-    | "requester_cancelled"
-    | "source_obsolete",
-  /** Only this attempt's lease may be failed. */
-  attemptId?: string,
-): Promise<void> {
-  const run = () =>
-    withTransactionDatabase(db, async (tx) => {
-      const q = getDb(tx);
-      const jobs = await q
-        .update(imageProcessingJob)
-        .set({
-          state: "failed",
-          completedAt: new Date(),
-          leaseUntil: null,
-          waitReason: null,
-          lastError: reason,
-          ...(reason === "provider_outcome_unknown" && {
-            result: sql`jsonb_build_object('kind', ${imageProcessingJob.kind},
-            'status', ${"failed"}::text, 'reason', ${reason}::text, 'retryable', false)`,
-          }),
-        })
-        .where(
-          and(
-            imageJobReference(jobId),
-            eq(imageProcessingJob.state, "pending"),
-            attemptId ? eq(imageProcessingJob.attemptId, attemptId) : undefined,
-          ),
-        )
-        .returning({
-          id: imageProcessingJob.id,
-          imageId: imageProcessingJob.imageId,
-          derivativeId: imageProcessingJob.derivativeId,
-          sourceContentHash: imageProcessingJob.sourceContentHash,
-          processorRevision: imageProcessingJob.processorRevision,
-        });
-      for (const job of jobs) {
-        await failPendingImageDerivative(q, job, reason);
-        await recordChange(tx, {
-          kind: "projection",
-          categories: ["image", "imageJob"],
-          ringFromBackground: true,
-          changes: await imageProcessingRecordChanges(
-            tx,
-            [job.id],
-            [job.imageId],
-          ),
-        });
-      }
-    });
-  await retryImageGate(db, run);
-}
-
 /**
  * Retry now: an image's open jobs become due immediately, backoff cleared and
  * prior errors kept. Deterministic failures reopen only on this explicit retry.
@@ -1526,7 +1759,7 @@ export async function retryImageProcessingNow(
       )
       .where(
         and(
-          eq(imageProcessingJob.state, "failed"),
+          or(eq(imageProcessingJob.state, "failed"), cancelledImageJob()),
           isNull(imageProcessingJob.leaseUntil),
           options.imageIds
             ? inArray(imageProcessingJob.imageId, [...options.imageIds])
@@ -1552,7 +1785,7 @@ export async function retryImageProcessingNow(
         runAt: sql`clock_timestamp()`,
         waitReason: null,
         failures: 0,
-        runId: sql`CASE WHEN ${imageProcessingJob.lastError} = ${"requester_cancelled"} THEN NULL ELSE ${imageProcessingJob.runId} END`,
+        runId: sql`CASE WHEN ${imageProcessingJob.lastError} = ${REQUESTER_CANCELLED} THEN NULL ELSE ${imageProcessingJob.runId} END`,
         ...(options.submissionId ? { submissionId: options.submissionId } : {}),
       })
       .where(inArray(imageProcessingJob.id, ids));

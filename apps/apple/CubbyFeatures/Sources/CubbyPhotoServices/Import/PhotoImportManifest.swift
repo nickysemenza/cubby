@@ -594,11 +594,20 @@ package final class PhotoImportManifest {
             }
             analysisRevision += 1
             analysisState = .running("Checking for duplicates…")
+            let queries = preparedHashQueries
+            // A recent run can have added images since this store was last loaded. A failed
+            // refresh still lets the existing matcher use the index already on this device.
+            if matches.hasIndex {
+                analysisState = .running("Refreshing Cubby photos…")
+                await matches.refresh(
+                    client: client, priorityIDs: Set(items.map(\.id)), scheduleRepair: false)
+                guard analysisGeneration == generation, !Task.isCancelled else { throw CancellationError() }
+            }
             do {
                 try await matches.check(
                     items,
                     client: client,
-                    preparedQueries: preparedHashQueries,
+                    preparedQueries: queries,
                     refreshIndex: false
                 ) { [weak self] status in
                     guard let self, self.analysisGeneration == generation else { return }
@@ -607,8 +616,8 @@ package final class PhotoImportManifest {
                 guard analysisGeneration == generation, !Task.isCancelled else { throw CancellationError() }
                 for item in items {
                     let candidates = Self.uniqueCandidates(matches.storedCandidates(for: item.id))
+                    duplicateCandidates[item.id] = candidates.isEmpty ? nil : candidates
                     if !candidates.isEmpty {
-                        duplicateCandidates[item.id] = candidates
                         let duplicateDescription =
                             "\(candidates.count) existing image match"
                             + (candidates.count == 1 ? "" : "es")
@@ -1152,8 +1161,9 @@ package final class PhotoImportManifest {
         let session = stagingSession(client: client)
         eagerStagingTask = Task { [weak self] in
             defer { self?.eagerStagingTask = nil }
+            guard let self else { return }
+            let generation = self.analysisGeneration
             do {
-                guard let self else { return }
                 try await self.prepareIfNeeded()
                 let pending = self.items.compactMap { item -> PhotoStagingSession.Item? in
                     guard !self.isLocked(item.id), let (file, analysis) = self.prepared[item.id] else {
@@ -1168,6 +1178,24 @@ package final class PhotoImportManifest {
                 return
             } catch {
                 Diagnostics.report(error, context: "photos.manifest.eagerStaging")
+            }
+            // The index can be ready before the PUTs finish. Check staged matches here,
+            // including any photos that uploaded before a partial staging failure.
+            let staged = await session.stagedImages
+            let matches = await Self.stagedDuplicateCandidates(
+                queries: self.preparedHashQueries, staged: staged,
+                dimensions: self.prepared.mapValues { ($0.0.width, $0.0.height) })
+            guard self.analysisGeneration == generation, !Task.isCancelled else { return }
+            for item in self.items {
+                let indexed = Set(self.duplicateCandidates[item.id, default: []].map(\.id))
+                let extra = matches[item.id, default: []].subtracting(indexed)
+                if !extra.isEmpty {
+                    self.appendAnalysisLog(
+                        "Possible duplicate for \(self.photoLabel(item.id))",
+                        detail: extra.count == 1
+                            ? "Matches 1 staged image" : "Matches \(extra.count) staged images",
+                        photoID: item.id, kind: .decision)
+                }
             }
         }
     }
@@ -1545,6 +1573,31 @@ package final class PhotoImportManifest {
     private static func uniqueCandidates(_ candidates: [DedupCandidate]) -> [DedupCandidate] {
         var seen = Set<ImageCode>()
         return candidates.filter { seen.insert($0.id).inserted }
+    }
+
+    /// A staged upload can still need finalization, so these matches are review evidence only.
+    @concurrent
+    package nonisolated static func stagedDuplicateCandidates(
+        queries: [String: HashQuery], staged: [String: PhotoStagedImage], dimensions: [String: (Int, Int)]
+    ) async -> [String: Set<ImageCode>] {
+        let entries = staged.compactMap { id, image -> ImageHashEntry? in
+            guard !image.reusedExisting, let query = queries[id], let (width, height) = dimensions[id]
+            else { return nil }
+            return ImageHashEntry(
+                id: image.imageID, perceptualHash: query.perceptualHash,
+                sourceFingerprint: query.sourceFingerprint,
+                width: width, height: height)
+        }
+        guard !entries.isEmpty, !Task.isCancelled, let index = try? HashIndex(entries: entries) else {
+            return [:]
+        }
+        let rows = Array(queries)
+        return Dictionary(
+            uniqueKeysWithValues: zip(rows, index.candidatesBatch(for: rows.map(\.value))).map {
+                row, candidates in
+                let ownImage = staged[row.key]?.imageID
+                return (row.key, Set(candidates.lazy.map(\.id).filter { $0 != ownImage }))
+            })
     }
 
     /// The deterministic type suggestion: the grid's category bar (exact label, confidence ≥ 0.3)

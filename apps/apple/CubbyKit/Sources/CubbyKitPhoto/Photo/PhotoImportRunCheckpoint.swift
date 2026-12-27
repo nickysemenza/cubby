@@ -52,7 +52,7 @@ public struct PhotoImportRunCheckpoint: Codable, Sendable {
     }
     public var shouldResume: Bool {
         !cancelled
-            && (finalized.count + excluded.count < photos.count
+            && (!sealed || finalized.count + excluded.count < photos.count
                 || !finalized.subtracting(analyzed).subtracting(analysisExcluded).isEmpty)
     }
 

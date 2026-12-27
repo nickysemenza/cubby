@@ -47,7 +47,10 @@ import {
   loadExpenseAllocations,
   type ExpenseAllocationRow,
 } from "~/domains/household-contribution/server/repo/allocation";
-import { reopenNeedsYouQuestion } from "~/domains/needs-you/server/repo/needs-you";
+import {
+  reopenNeedsYouQuestion,
+  watchNeedsYouQuestions,
+} from "~/domains/needs-you/server/repo/needs-you";
 import { outcomeDecision } from "~/domains/purchase-money/server/repo/mail-outcome";
 import { purchaseDigestJsonSql } from "~/domains/purchase/server/repo/purchase-digest-sql";
 import { updatePurchaseRowWithOrderIdentity } from "~/domains/purchase/server/repo/purchase-order-identity";
@@ -64,7 +67,10 @@ import {
   type IncomingEdge,
 } from "~/server/db/entity-incoming-edges";
 import { textArrayParam } from "~/server/db/helpers/array-param";
-import { withTransaction } from "~/server/db/helpers/core";
+import {
+  withTransaction,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { withMoneyLock } from "~/server/db/money-lock";
@@ -92,6 +98,7 @@ import {
   restoreFoldedPurchases,
   softDeleteEntityRows,
   syncObservationFactKeys,
+  type ReconcilePurchaseOrderOptions,
 } from "./reconcile-purchase-order";
 
 /**
@@ -325,7 +332,7 @@ const ENRICHED_FIELDS = new Set(Object.keys(purchaseBefore.shape));
 
 const receiptSchema = z.object({
   receiptRef: z.string(),
-  runId: z.string(),
+  runId: z.string().nullable(),
   requestKey: z.string(),
   requestDigest: z.string(),
   expenseShortcodes: z.array(z.string()),
@@ -355,7 +362,7 @@ const receiptSchema = z.object({
   /** The model behind the claim, the one behind the blind reading, and that
    * reading's digest. */
   claimModel: z.string().nullable(),
-  readerModel: z.string(),
+  readerModel: z.string().nullable(),
   readingDigest: z.string(),
   /** A printed discount the booked prices already contain, so not booked. */
   includedDiscount: z
@@ -934,6 +941,68 @@ export async function recordItemization(
   });
   return receipt;
 }
+
+/** Reserve a savepoint for explicit receipt reconciliation and its inverse. */
+export const recordExplicitLumpReplacement: NonNullable<
+  ReconcilePurchaseOrderOptions["recordLumpReplacement"]
+> = async (
+  tx,
+  { observation, purchaseId, effectiveVendorId, eventKey, actor },
+  apply,
+) => {
+  const orderSubjects = [
+    eventKey,
+    `purchaseEvent:${eventKey}`,
+    `purchase:${purchaseId}`,
+  ];
+  const cannotUndo = new Error("Itemization could not be recorded");
+  try {
+    return await withTransactionDatabase(tx, async (savepoint) => {
+      const read = () =>
+        loadItemizationGraph(savepoint, purchaseId, orderSubjects);
+      const before = await read();
+      const shares = await splitShares(savepoint, before);
+      const closedQuestions = await watchNeedsYouQuestions(savepoint, [
+        purchaseId,
+        ...before.expenses.map(({ id }) => id),
+      ]);
+      const result = await apply(savepoint);
+      if (result.kind === "conservation_mismatch") return result;
+      if (result.kind !== "enriched_bank_purchase") throw cannotUndo;
+      const after = await read();
+      if (shares !== (await splitShares(savepoint, after))) throw cannotUndo;
+      const recorded = await recordItemization(savepoint, actor, {
+        runId: observation.runId,
+        requestKey: observation.id,
+        requestDigest: observation.contentFingerprint,
+        pageRef: null,
+        commandId: null,
+        mail: null,
+        claimModel: null,
+        readerModel: null,
+        readingDigest: observation.checksum,
+        includedDiscount: null,
+        generation: observation.id,
+        observationId: observation.id,
+        effectiveVendorId,
+        createdExpenseIds: result.createdExpenseIds,
+        closedQuestions: await closedQuestions(),
+        closedReviews: [],
+        joined: null,
+        purchaseId,
+        heldCopies: [],
+        orderSubjects,
+        before,
+        after,
+      });
+      if (!recorded) throw cannotUndo;
+      return result;
+    });
+  } catch (error) {
+    if (error !== cannotUndo) throw error;
+    return null;
+  }
+};
 
 /**
  * An explicit new request may itemize again after an undo: lift the undo's

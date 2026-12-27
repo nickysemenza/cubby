@@ -10,6 +10,7 @@ import {
 import type { photoRunContextImage } from "@cubby/schemas/photo-import-run";
 import type { z } from "zod";
 
+import { extractImageMetadata } from "~/domains/image/server/service/image-metadata";
 import { photoImportContract } from "~/domains/photo-import/photo-import.contract";
 import {
   linkablePhotoGroupExpenses,
@@ -27,11 +28,14 @@ import {
   startPhotoGroupingForActor,
   excludeFailedPhotoRunImages,
   readPhotoRunSnapshot,
+  requirePhotoUploadMember,
   sealPhotoRunBatch,
   setPhotoRunProcessor,
 } from "~/domains/photo-import/server/repo/run/lifecycle";
 import {
   finalizePhotoRun,
+  finalizePhotoRunUpload,
+  stagePhotoRunUpload,
   startPhotoInventoryRun,
 } from "~/domains/photo-import/server/repo/run/photo-run";
 import {
@@ -44,6 +48,7 @@ import {
   chooseExistingProductForPhotoGroup,
   discardPhotoGroupProposal,
   listPhotoGroupProposals,
+  PhotoGroupSaveConflictError,
   readPhotoRunReview,
   proposePhotoGroups,
   updatePhotoGroupProductDraft,
@@ -301,17 +306,28 @@ export const photoImportHandlers = implementOperationDomain(
         context.actorContext,
         input.runId,
       );
-      const saved = await proposePhotoGroups(
-        context.db,
-        buildCrudServices,
-        input,
-        "member",
-        undefined,
-        context.actorContext,
-        input.expectedRevisions,
-        input.extraViewMerges,
-      );
-      return { ...saved, results: [] };
+      try {
+        const saved = await proposePhotoGroups(
+          context.db,
+          buildCrudServices,
+          input,
+          "member",
+          undefined,
+          context.actorContext,
+          input.expectedRevisions,
+          input.extraViewMerges,
+        );
+        return { ...saved, results: [] };
+      } catch (error) {
+        if (!(error instanceof PhotoGroupSaveConflictError)) throw error;
+        const review = await listPhotoGroupProposals(context.db, input.runId);
+        return {
+          ...review,
+          results: [],
+          frozenGroupKeys: [],
+          saveConflicts: error.conflicts,
+        };
+      }
     },
     stage: (context, input) => stagePhotoImport(context.db, input),
     commit: (context, input) =>
@@ -328,6 +344,9 @@ export const photoImportHandlers = implementOperationDomain(
       return { review, images, lifecycle, defaults };
     },
     createRun: async (context, input) => {
+      const memberUpload = context.actorContext.channel === "mcp";
+      if (memberUpload)
+        await requirePhotoUploadMember(context.db, context.actorContext);
       if (input.defaults?.locationId)
         await resolveOrThrow(context.db, "location", input.defaults.locationId);
       const ledgerPartyId = input.ledgerPartyId
@@ -343,11 +362,14 @@ export const photoImportHandlers = implementOperationDomain(
           clientBatchId: input.clientBatchId,
           imageCount: input.imageCount,
         },
-        deviceId: context.actorContext.deviceInstallId,
+        deviceId: memberUpload ? null : context.actorContext.deviceInstallId,
+        memberUpload,
       });
       return { runId: run.publicId };
     },
     admitBatch: async (context, input) => {
+      if (context.actorContext.channel === "mcp")
+        return admitPhotoRunBatch(context.db, input, context.actorContext);
       await assertPhotoRunReviewer(
         context.db,
         context.actorContext,
@@ -356,6 +378,8 @@ export const photoImportHandlers = implementOperationDomain(
       return admitPhotoRunBatch(context.db, input);
     },
     sealBatch: async (context, input) => {
+      if (context.actorContext.channel === "mcp")
+        return sealPhotoRunBatch(context.db, input, context.actorContext);
       await assertPhotoRunReviewer(
         context.db,
         context.actorContext,
@@ -389,6 +413,23 @@ export const photoImportHandlers = implementOperationDomain(
       endPhotoRunNotification(context.db, context.actorContext, input),
     finalize: (context, input) =>
       finalizePhotoRun(context.db, input, context.actorContext),
+    stageUpload: (context, input) =>
+      stagePhotoRunUpload(context.db, input, context.actorContext),
+    finalizeUpload: (context, input) =>
+      finalizePhotoRunUpload(
+        context.db,
+        input,
+        context.actorContext,
+        (bytes, contentType) => {
+          const capture = extractImageMetadata(bytes, contentType);
+          return (
+            capture && {
+              ...capture,
+              capturedAt: capture.capturedAt?.toISOString() ?? null,
+            }
+          );
+        },
+      ),
     reconcile: (context, input) => reconcilePhotoImport(context.db, input),
     runContext: async (context, input) => {
       const cursor = input.cursor ?? 0;
@@ -525,7 +566,7 @@ export const photoImportHandlers = implementOperationDomain(
       };
     },
     proposals: (context, input) =>
-      listPhotoGroupProposals(context.db, input.runId),
+      listPhotoGroupProposals(context.db, input.runId, input),
     // A run-bound coordinator's envelope carries its signed dispatch
     // generation (`tool-registration` drops any unsigned value); any other
     // MCP caller is an external Claude/Codex session.
