@@ -7,9 +7,10 @@ import {
 import type { ItemizePurchaseRequest } from "@cubby/schemas/purchase-itemization";
 import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
+import { productionImageStoragePorts } from "~/domains/image/server/repo/image-storage";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import * as runFeature from "~/server/ai/run-feature";
 import {
@@ -19,16 +20,20 @@ import {
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
+  entityAttachment,
   financialAccount,
   financialTransaction,
   financialTransactionAllocation,
   purchase,
   run,
   sourceOrderObservation,
+  utilityBill,
+  vendorAccount,
 } from "~/server/db/schema";
 
+import { coverReceipt } from "../repo/cover-receipt";
 import * as orderMemory from "../repo/order-memory";
-import { readUndoableWrites } from "../repo/repair-writes";
+import { readUndoableWrites, recordRepairWrite } from "../repo/repair-writes";
 import { itemizePurchase, type OrderReader } from "./itemize-purchase";
 import {
   claim,
@@ -466,6 +471,160 @@ describe("itemizing a saved order page that names no purchase", () => {
       expect(await holds()).toEqual([
         "Held because its itemization was undone.",
       ]);
+    });
+
+    describe("with something else saved on it since", () => {
+      afterEach(() => void vi.restoreAllMocks());
+
+      /** The charge booked on a purchase that its undo removes, or takes from
+       * the member when it was there before. */
+      async function bookedCharge(isKnown = false) {
+        vi.spyOn(
+          productionImageStoragePorts.objectStorage,
+          "deleteObject",
+        ).mockResolvedValue(undefined);
+        const home = await household();
+        if (isKnown) await emptyPurchase(home);
+        await freeCharge(home);
+        const { itemize, finish } = await saved(home);
+        const { row, receiptRef } = await appliedTo(await itemize());
+        await finish();
+        const undo = (ref = receiptRef) => undoWrite(home, row.id, ref);
+        const refusesNaming = async (named: string) => {
+          const before = [await evidence(), await links(), await charges()];
+          await expect(undo()).rejects.toThrow(named);
+          expect([await evidence(), await links(), await charges()]).toEqual(
+            before,
+          );
+        };
+        const isUndone = async () => {
+          expect(await undo()).toEqual({ replayed: false });
+          expect(await livePurchases()).toBe(isKnown ? 1 : 0);
+          expect((await stateOf(row.id)).expenses).toEqual([]);
+        };
+        /** What a later Run saved on the Product of an item, and no line. */
+        const saveLater = async (
+          kind: "save_product_cover" | "link_products",
+          booking?: string,
+        ) => {
+          const { runId } = await saved(home, { fingerprint: "b".repeat(64) });
+          const item = await insert(ctx.db, "product", { name: "Pine mug" });
+          const photo = await insert(ctx.db, "image", {
+            key: "synthetic/pine-mug.jpg",
+            filename: "pine-mug.jpg",
+            contentType: "image/jpeg",
+            size: 1,
+            sha256: "a".repeat(64),
+            status: "UPLOADED",
+          });
+          await q()
+            .insert(entityAttachment)
+            .values({
+              entityKind: "product",
+              entityId: item.id,
+              imageId: parseEntityId("image", photo.id),
+              purpose: "item",
+            });
+          const isCover = kind === "save_product_cover";
+          const receipt = await recordRepairWrite(ctx.db, ctx.actor, {
+            kind,
+            runId,
+            requestKey: "later",
+            requestDigest: "synthetic",
+            generation: "synthetic",
+            pageRef: "synthetic",
+            commandId: "synthetic",
+            model: null,
+            purchaseId: row.id,
+            ...(booking && { booking }),
+            undo: {
+              reversible: true,
+              kind: isCover ? "attach_product_cover" : "link_expense_product",
+              purchaseShortcode: row.shortcode,
+              productShortcode: item.shortcode,
+              ...(isCover
+                ? await coverReceipt(ctx.db, item.shortcode, photo.shortcode)
+                : { before: { productShortcode: item.shortcode } }),
+            },
+          });
+          const changeCover = () =>
+            q()
+              .update(entityAttachment)
+              .set({ sortOrder: 7 })
+              .where(eq(entityAttachment.entityId, item.id));
+          return { ref: receipt.receiptRef, changeCover };
+        };
+        return {
+          row,
+          home,
+          receiptRef,
+          undo,
+          refusesNaming,
+          isUndone,
+          saveLater,
+        };
+      }
+
+      it.each([
+        ["removes the purchase", false],
+        ["leaves the purchase without an owner", true],
+      ])(
+        "undoes a later Run's cover first when the undo %s",
+        async (_, isKnown) => {
+          expect.hasAssertions();
+          const { undo, refusesNaming, isUndone, saveLater } =
+            await bookedCharge(isKnown);
+          const { ref } = await saveLater("save_product_cover");
+          await refusesNaming(`Undo ${ref} first`);
+          await undo(ref);
+          await isUndone();
+        },
+      );
+
+      it("names a later Run's listing", async () => {
+        expect.hasAssertions();
+        const { refusesNaming, saveLater } = await bookedCharge();
+        const { ref } = await saveLater("link_products");
+        await refusesNaming(`Undo ${ref} first`);
+      });
+
+      it("keeps the purchase for a later cover that was changed", async () => {
+        const { undo, refusesNaming, saveLater } = await bookedCharge();
+        const { ref, changeCover } = await saveLater("save_product_cover");
+        await changeCover();
+        await expect(undo(ref)).rejects.toThrow("cover changed");
+        await refusesNaming(`Undo ${ref} first`);
+      });
+
+      it("leaves a changed cover of its own booking behind", async () => {
+        expect.hasAssertions();
+        const { receiptRef, isUndone, saveLater } = await bookedCharge();
+        const { changeCover } = await saveLater(
+          "save_product_cover",
+          receiptRef,
+        );
+        await changeCover();
+        await isUndone();
+      });
+
+      it("keeps a purchase that pays a utility bill until it is unlinked", async () => {
+        expect.hasAssertions();
+        const { row, home, refusesNaming, isUndone } = await bookedCharge();
+        const [account] = await q()
+          .select({ id: vendorAccount.id })
+          .from(vendorAccount)
+          .where(eq(vendorAccount.vendorId, home.vendor.id));
+        await q().insert(utilityBill).values({
+          vendorAccountId: account!.id,
+          purchaseId: row.id,
+          statementDate: DAY,
+          amountMinor: 2000n,
+          lines: [],
+        });
+        await refusesNaming("A utility bill");
+        await q().update(utilityBill).set({ purchaseId: null });
+        await isUndone();
+      });
     });
 
     it("undoes nothing once the charge was taken off", async () => {

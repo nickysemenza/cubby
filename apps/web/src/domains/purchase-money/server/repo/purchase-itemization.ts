@@ -106,6 +106,7 @@ import { normalizeOrderKey } from "../policy/order-identity";
 import { isMoreSpecificSiblingVendor } from "../policy/sibling-retailers";
 import { decisionActor, recordUndoneOrder } from "./itemization-undo";
 import {
+  hasUnsupportedDonorDependencies,
   joinOrderParts,
   loadProtectedExpenseIds,
   planOrderParts,
@@ -1341,7 +1342,8 @@ const unpaid = (graph: ItemizationGraph): ItemizationGraph => ({
  * exactly what was itemized: it changed none of that, and stays. Afterwards the order itself is marked
  * undone for this member and store, its evidence held and the placeholder
  * protected: no replay, release or new evidence books it again by itself. A
- * Purchase made for the order goes with it, unless a payment has joined it.
+ * Purchase made for the order goes with it, unless a payment has joined it or
+ * another record names it.
  */
 export async function undoPurchaseItemization(
   db: Database,
@@ -1560,6 +1562,11 @@ export async function undoPurchaseItemization(
       );
 
     if (receipt.createdPurchase) {
+      // The graph above covers what hangs on its lines, but not all of these.
+      if (await hasUnsupportedDonorDependencies(tx, [purchaseId], []))
+        return constraintViolation(
+          "A utility bill, shipment, stock, or another record is linked to this purchase. Unlink it first, then undo.",
+        );
       await dismissNeedsYouForRecord(tx, "purchase", purchaseId);
       await softDeletePurchasesWithOrderIdentity(tx, [purchaseId], now);
       await softDeleteEntityRows(tx, "purchase", [purchaseId], now);

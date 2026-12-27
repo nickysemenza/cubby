@@ -5284,7 +5284,8 @@ async function computeGroupedReconcileUndoDigest(
   );
 }
 
-async function hasUnsupportedDonorDependencies(
+/** Whether records that no undo here could put back name these Purchases. */
+export async function hasUnsupportedDonorDependencies(
   tx: Database,
   lumpIds: readonly PurchaseId[],
   lumpExpenseIds: readonly ExpenseId[],

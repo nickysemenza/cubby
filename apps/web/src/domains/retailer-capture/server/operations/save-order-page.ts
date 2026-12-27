@@ -378,16 +378,18 @@ export async function undoRepairWrite(
 ): Promise<{ replayed: boolean }> {
   const { receiptRef } = input;
   return withMoneyLock(db, async (locked) => {
-    const [target] = await repositoryQueries(locked)
-      .select({
-        id: purchase.id,
-        orderId: purchase.orderId,
-        vendorId: purchase.vendorId,
-        owned: sql<boolean>`${notDeleted(purchase)} AND ${ownedByReceipt({ ledgerPartyId: sql`${ledgerPartyId}` })}`,
-      })
-      .from(purchase)
-      .where(eq(purchase.shortcode, input.purchaseShortcode))
-      .for("no key update");
+    const readTarget = () =>
+      repositoryQueries(locked)
+        .select({
+          id: purchase.id,
+          orderId: purchase.orderId,
+          vendorId: purchase.vendorId,
+          owned: sql<boolean>`${notDeleted(purchase)} AND ${ownedByReceipt({ ledgerPartyId: sql`${ledgerPartyId}` })}`,
+        })
+        .from(purchase)
+        .where(eq(purchase.shortcode, input.purchaseShortcode))
+        .for("no key update");
+    const [target] = await readTarget();
     const isItemization = itemizationRef.safeParse(receiptRef).success;
     const itemization =
       target && isItemization
@@ -443,6 +445,18 @@ export async function undoRepairWrite(
         purchaseId,
         receiptRef,
       });
+      // Without the purchase its member could never undo another write on it.
+      // What this booking brought and somebody changed since may stay behind.
+      const [left] = await readTarget();
+      const stranded = left?.owned
+        ? undefined
+        : (await findRepairWrites(locked, { purchaseId })).find(
+            (write) => !write.undone && write.receipt.booking !== receiptRef,
+          );
+      if (stranded)
+        constraintViolation(
+          `Another change was saved on this purchase, which this undo would take from you. Undo ${stranded.receipt.receiptRef} first.`,
+        );
       const made = itemization?.receipt.madeProducts;
       if (made)
         await withTransaction(locked, (tx) =>

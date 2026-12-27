@@ -31,7 +31,6 @@ import { captureDepsForDatabase } from "./capture-routes";
 import { ClipRefusal } from "./clip-handler";
 import { itemizePurchase } from "./itemize-purchase";
 import { YES } from "./itemize-purchase.fixtures";
-import * as orderEnrichment from "./order-enrichment";
 
 const dollars = (amount: number) =>
   formatCurrency(amount, 2, { fixedCents: true });
@@ -162,7 +161,7 @@ export function bookingCaptureHandlers(
 
     // Only watched: the tool's answer has neither the reasons nor the counts.
     const matching = vi.spyOn(matcher, "matchSavedOrder");
-    const enriching = vi.spyOn(orderEnrichment, "enrichOrderLines");
+    const enriching = vi.spyOn(matcher, "enrichSavedOrder");
     try {
       const result = await itemizePurchase(
         db,
@@ -210,10 +209,11 @@ export function bookingCaptureHandlers(
           (result.status === "applied" && result.replayed),
         entity: { kind: "purchase", shortcode, title: null },
         reviewReasons: [],
-        ...(enriched?.type === "fulfilled" && {
-          enrichment: enriched.value,
-          attachedMedia: enriched.value.attachedMedia,
-        }),
+        ...(enriched?.type === "fulfilled" &&
+          enriched.value && {
+            enrichment: enriched.value,
+            attachedMedia: enriched.value.attachedMedia,
+          }),
       };
     } finally {
       matching.mockRestore();

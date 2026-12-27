@@ -19,6 +19,7 @@ import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixture
 import * as mediaStore from "~/server/clients/s3";
 import {
   browserAgentCommand,
+  browserCompanionGrant,
   browserMediaReservation,
   browserProductEvidence,
 } from "~/server/db/browser-companion-schema";
@@ -69,7 +70,7 @@ describe("adding the links and photos of a booked order's page", () => {
   });
 
   /** One booked item, and the page of its order in a Run. */
-  async function ordered() {
+  async function ordered(beforeCommit?: () => Promise<void>) {
     const item = await itemized();
     const { home, target, run: active } = item;
     const [read] = await q()
@@ -123,12 +124,14 @@ describe("adding the links and photos of a booked order's page", () => {
         },
         {
           enter: (db, work) =>
-            withTransactionDatabase(db, (tx) =>
-              work(tx, {
+            withTransactionDatabase(db, async (tx) => {
+              const result = await work(tx, {
                 runId: active.id,
                 generation: active.dispatchEventId,
-              }),
-            ),
+              });
+              await beforeCommit?.();
+              return result;
+            }),
           requestKey: "items",
           pageRef: await browserPageReference(read!.id),
           commandId: read!.id,
@@ -156,7 +159,15 @@ describe("adding the links and photos of a booked order's page", () => {
         .where(eq(expense.shortcode, item.code));
       return row!;
     };
-    return { ...item, enrich, photo, linkedTo, offered, line };
+    return {
+      ...item,
+      grantId: read!.targetGrantId!,
+      enrich,
+      photo,
+      linkedTo,
+      offered,
+      line,
+    };
   }
   const listings = async () =>
     (
@@ -171,6 +182,44 @@ describe("adding the links and photos of a booked order's page", () => {
       .innerJoin(image, eq(image.id, entityAttachment.imageId))
       .innerJoin(product, eq(product.id, entityAttachment.entityId))
       .where(and(eq(product.shortcode, code), notDeleted(entityAttachment)));
+
+  it.each([true, false])(
+    "keeps the browser grant locked through a listing write (linked %s)",
+    async (linked) => {
+      const available = async () =>
+        q()
+          .select({ id: browserCompanionGrant.id })
+          .from(browserCompanionGrant)
+          .where(eq(browserCompanionGrant.id, saved.grantId))
+          .for("no key update", { skipLocked: true });
+      let checked = false;
+      const saved = await ordered(async () => {
+        // A different connection cannot update revokedAt until this write commits.
+        expect(await available()).toEqual([]);
+        checked = true;
+      });
+      if (linked) await saved.linkedTo();
+      expect(await available()).toHaveLength(1);
+      await saved.enrich({ productUrl: LISTING }, true);
+      expect(checked).toBe(true);
+      expect(await listings()).toEqual([LISTING]);
+      expect(await available()).toHaveLength(1);
+    },
+  );
+
+  it("cannot link an item after its browser grant is revoked", async () => {
+    const saved = await ordered();
+    await q()
+      .update(browserCompanionGrant)
+      .set({ revokedAt: new Date() })
+      .where(eq(browserCompanionGrant.id, saved.grantId));
+    await expect(saved.enrich({ productUrl: LISTING }, true)).rejects.toThrow(
+      "revoked",
+    );
+    expect((await saved.line()).productId).toBeNull();
+    expect(await listings()).toEqual([]);
+    expect(await saved.offered()).toEqual([]);
+  });
 
   it("gives each its own receipt, and never adds what a member took back", async () => {
     const { home, target, enrich, photo, linkedTo, offered, line } =
