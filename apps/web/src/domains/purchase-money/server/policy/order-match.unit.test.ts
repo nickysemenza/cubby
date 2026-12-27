@@ -1902,4 +1902,67 @@ describe("stored_value + card-residual bank-lump matching", () => {
       ).kind,
     ).toBe("existing_order");
   });
+
+  it("refuses merge_bank_into_itemized when isRetirableBankLump is false, while still allowing enrich_bank_purchase", () => {
+    const attributedLump: OrderPurchaseMatchCandidate = {
+      id: "pur-attr-lump",
+      shortcode: "PUR-ATRLMP",
+      vendorId: VENDOR_ID,
+      vendorAccountId: null,
+      orderId: null,
+      date: "2026-09-10",
+      statedTotal: null,
+      purchaserId: MEMBER_A,
+      hasItemizedLines: false,
+      isReplaceableLump: true,
+      isRetirableBankLump: false,
+      lumpCostMinor: 4_250n,
+      itemizedTotalMinor: null,
+      settledMinor: 4_250n,
+      allocationTransactionIds: ["tx-attr-1"],
+      allocationAccounts: [
+        { accountId: "acct-1", storedValue: false, amountMinor: 4_250n },
+      ],
+    };
+    const itemizedOrder: OrderPurchaseMatchCandidate = {
+      id: "pur-itemized-surv",
+      shortcode: "PUR-ITMSRV",
+      vendorId: VENDOR_ID,
+      vendorAccountId: VENDOR_ACCOUNT_A,
+      orderId: "SYN-ATTR-90",
+      date: "2026-09-10",
+      statedTotal: 4_250n,
+      purchaserId: MEMBER_A,
+      hasItemizedLines: true,
+      isReplaceableLump: false,
+      lumpCostMinor: null,
+      itemizedTotalMinor: 4_250n,
+      settledMinor: 0n,
+      allocationTransactionIds: [],
+      allocationAccounts: [],
+    };
+    const input: OrderMatchInput = {
+      vendorId: VENDOR_ID,
+      canonicalOrderId: "SYN-ATTR-90",
+      date: "2026-09-10",
+      totalMinor: 4_250n,
+      purchaserId: MEMBER_A,
+      linkedPurchaseId: null,
+      distinctPurchaseIds: new Set(),
+    };
+    // Folding onto an already-itemized order would drop beneficiaries -> requires review.
+    expect(
+      matchOrderToExistingPurchases(input, [itemizedOrder, attributedLump]),
+    ).toMatchObject({
+      kind: "ambiguous",
+      reason: "bank_duplicate_requires_review",
+    });
+    // Enriching the bank lump directly preserves beneficiaries -> allowed.
+    expect(
+      matchOrderToExistingPurchases(input, [attributedLump]),
+    ).toMatchObject({
+      kind: "enrich_bank_purchase",
+      purchase: { id: attributedLump.id },
+    });
+  });
 });

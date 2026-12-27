@@ -37,6 +37,13 @@ export async function readLiveDuplicateFold(
   purchaseId: PurchaseShortcode,
 ): Promise<string | null> {
   const orderId = await resolveOrThrow(db, "purchase", purchaseId);
+  // includes-deleted: grouped undo digest includes post-fold tombstoned itemization expenses,
+  // while tombstones that already existed before the fold are already in the saved digest.
+  const noOtherOrderExpenses = sql`NOT EXISTS (
+    SELECT 1 FROM "Expense" x
+    WHERE x."purchaseId" = ${orderId}
+      AND x.id <> (${decisionCurrentState.value}->'donors'->0->>'expenseId')::uuid
+      AND (${notDeleted("x")} OR x."createdAt" >= ${decisionCurrentState.at}))`;
   const [fold] = await getDb(db)
     .select({
       reconcileId: sql<string>`${decisionCurrentState.value}->>'reconcileId'`,
@@ -48,11 +55,24 @@ export async function readLiveDuplicateFold(
         eq(decisionCurrentState.subject, `purchase:${orderId}`),
         eq(decisionCurrentState.field, DUPLICATE_FOLD_FIELD),
         eq(decisionCurrentState.kind, "set"),
-        // Items that replaced a joined charge leave nothing to take off.
-        sql`(${decisionCurrentState.value}->>'joinedExpenseId' IS NULL OR EXISTS (
-          SELECT 1 FROM "Expense" e
-          WHERE e.id = (${decisionCurrentState.value}->>'joinedExpenseId')::uuid
-            AND e."lineBasis" = ${"allocation"} AND ${notDeleted("e")}))`,
+        // Items that replaced a joined or folded charge leave nothing to take off.
+        sql`(${decisionCurrentState.value}->>'joinedExpenseId' IS NULL OR (
+          EXISTS (
+            SELECT 1 FROM "Expense" e
+            WHERE e.id = (${decisionCurrentState.value}->>'joinedExpenseId')::uuid
+              AND e."lineBasis" = ${"allocation"} AND ${notDeleted("e")})
+          AND NOT EXISTS (
+            SELECT 1 FROM "DecisionCurrentState" d
+            WHERE d.channel = ${"assignment"}
+              AND d.subject = 'expense:' || (${decisionCurrentState.value}->>'joinedExpenseId')
+              AND d.slot = ${"itemization"}
+              AND d.kind <> ${"release"})))`,
+        sql`(NOT (${decisionCurrentState.value} ? 'joinedLineBefore') OR (
+          EXISTS (
+            SELECT 1 FROM "Expense" e
+            WHERE e.id = (${decisionCurrentState.value}->'donors'->0->>'expenseId')::uuid
+              AND e."lineBasis" = ${"allocation"} AND ${notDeleted("e")})
+          AND ${noOtherOrderExpenses}))`,
       ),
     )
     .orderBy(desc(decisionCurrentState.at))

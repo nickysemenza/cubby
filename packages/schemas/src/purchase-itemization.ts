@@ -170,6 +170,8 @@ const itemizedOrderClaim = z.strictObject({
 });
 export type ItemizedOrderClaim = z.output<typeof itemizedOrderClaim>;
 
+export const MAX_CITED_ORDER_MAILS = 12;
+
 export const itemizePurchaseRequest = z
   .strictObject({
     requestKey: repairRequestKey,
@@ -186,16 +188,31 @@ export const itemizePurchaseRequest = z
       .describe(
         "Instead of pageRef: a receipt mail listed for this purchase that prints the whole order.",
       ),
+    emailShortcodes: z
+      .array(emailShortcode)
+      .min(2)
+      .max(MAX_CITED_ORDER_MAILS)
+      .optional()
+      .describe(
+        "Instead of pageRef or emailShortcode: 2–12 receipt or partial-fulfillment emails of this same order whose parcel lists together cover the complete order.",
+      ),
     order: itemizedOrderClaim,
   })
   .refine(
-    ({ pageRef, emailShortcode }) => !pageRef !== !emailShortcode,
-    "Give either pageRef or emailShortcode.",
+    ({ pageRef, emailShortcode, emailShortcodes }) =>
+      [pageRef, emailShortcode, emailShortcodes].filter(Boolean).length === 1,
+    "Give exactly one of pageRef, emailShortcode, or emailShortcodes.",
   )
   .refine(
-    ({ purchaseShortcode: target, emailShortcode }) =>
-      target !== undefined || !emailShortcode,
+    ({ purchaseShortcode: target, emailShortcode, emailShortcodes }) =>
+      target !== undefined || (!emailShortcode && !emailShortcodes),
     "Name the purchase a receipt mail belongs to.",
+  )
+  .refine(
+    ({ emailShortcodes }) =>
+      !emailShortcodes ||
+      new Set(emailShortcodes).size === emailShortcodes.length,
+    "Each shortcode in emailShortcodes must be unique.",
   );
 export type ItemizePurchaseRequest = z.output<typeof itemizePurchaseRequest>;
 

@@ -2835,3 +2835,29 @@ the single context read target.
 In the Chrome fixture, animate a header and footer while the page is ready.
 Check that busy indicators and changes to the primary content still delay
 capture. A synthetic animation alone cannot explain a slow live visit.
+
+### Multi-parcel partial-fulfillment mail · J2
+
+When a store omits items from its order confirmation and splits them across
+partial shipment and delivery emails, Pi can cite 2–12 emails together via
+`emailShortcodes` on `itemize_purchase`. Cubby authenticates every cited email
+individually, checks that each email identifies the same order number, checks
+order-level cancellation and refund events, combines the messages
+chronologically with `multiMail: true` deduplication and single-counted
+order-charge rules for the blind second reader, keeps composite observation
+identity separate from individual email checksums, and reconciles and undoes
+across every cited email. `receiptEndExtension` also ends the Run after an
+applied multi-mail fill.
+
+Local proof: PostgreSQL integration tests exercise a four-email synthetic
+confirmation + shipped + delivered set with a deterministic mock second reader
+(bundling, permutation-stable replay, full multi-mail undo, sender-auth
+refusal, missing order-number refusal, mismatched order-number refusal, and
+cancellation/refund refusal) and unit tests cover schema bounds and
+`receiptEndExtension`.
+
+Open proof gaps: live model blind-second-reader deduplication accuracy across
+real shipped/delivered email pairs, single-counting of repeated order-level
+tax/shipping/fees without inventing missing parcels, and end-to-end Pi turns,
+tokens, latency, and cost on real multi-parcel fulfillment threads remain
+unmeasured.

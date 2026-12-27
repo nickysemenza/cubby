@@ -12,10 +12,14 @@ import {
   mailEvent,
   type RetainedMailContent,
 } from "@cubby/schemas/mailbox-research";
-import type { ItemizePurchaseRequest } from "@cubby/schemas/purchase-itemization";
+import {
+  MAX_CITED_ORDER_MAILS,
+  type ItemizePurchaseRequest,
+} from "@cubby/schemas/purchase-itemization";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import {
   and,
+  asc,
   desc,
   eq,
   getTableColumns,
@@ -77,7 +81,13 @@ import { createLogger } from "~/server/observability/log";
 
 import type { RepairScope } from "../operations/repair-target";
 import { senderDoubt } from "../policy/mail-authentication";
-import { isSameReceipt, printsAmount, refuse } from "../policy/printed-order";
+import {
+  isSameReceipt,
+  printedLines,
+  printsAmount,
+  printsNumber,
+  refuse,
+} from "../policy/printed-order";
 import type { CaptureMember } from "./grants";
 import {
   investigationReceiptOriginals,
@@ -105,7 +115,15 @@ type Scope = Pick<RepairScope, "target"> & {
 };
 
 /** More mails than this near a purchase are too many to tell apart. */
-const MAX_MAILS = 12;
+const MAX_MAILS = MAX_CITED_ORDER_MAILS;
+
+/** Normalize single or multi-email citations from an itemization request. */
+export function citedMailShortcodes(
+  request: Pick<ItemizePurchaseRequest, "emailShortcode" | "emailShortcodes">,
+): readonly string[] {
+  if (request.emailShortcodes?.length) return request.emailShortcodes;
+  return request.emailShortcode ? [request.emailShortcode] : [];
+}
 
 /**
  * The mails read to tell which is the cited purchase's receipt. An order number
@@ -115,11 +133,13 @@ const MAX_MAILS = 12;
 const comparedMails = <T extends { shortcode: string }>(
   mails: readonly T[],
   { target }: Scope,
-  cited: ItemizePurchaseRequest["emailShortcode"],
-) =>
-  target.orderId === null
+  cited: readonly string[],
+) => {
+  const citedSet = new Set(cited);
+  return target.orderId === null
     ? mails
-    : mails.filter(({ shortcode }) => shortcode === cited);
+    : mails.filter(({ shortcode }) => citedSet.has(shortcode));
+};
 
 type MailHead = { sender: string | null; subject: string | null };
 
@@ -213,7 +233,7 @@ async function storeMails(
       "id" | "shortcode" | "date" | "vendorId" | "orderId"
     >;
   },
-  cited?: ItemizePurchaseRequest["emailShortcode"],
+  cited: readonly string[] = [],
   senderProofs?: SenderProofCache,
   writing = false,
 ) {
@@ -372,9 +392,11 @@ async function storeMails(
     .leftJoin(orderMail, retainedMailJoin)
     .where(
       and(
-        or(acquiredOnly ? undefined : own, selected),
         sql`${email.id} = ANY(${uuidArrayParam(allCandidateIds)})`,
-        or(and(linked, isNotNull(orderMail.contentObjectKey)), unbound),
+        or(
+          and(own, linked, isNotNull(orderMail.contentObjectKey)),
+          and(acquiredOnly ? selected : or(own, selected), unbound),
+        ),
       ),
     )
     .orderBy(email.id);
@@ -390,12 +412,13 @@ async function storeMails(
      * purchase's own mails. */
     named: string[];
   })[] = [];
+  const citedSet = new Set(cited);
   for (const row of rows) {
     const address = senderAddress(row.sender) ?? "";
     const proven = senders.get(address);
     const isStores =
       (!!proven && vendorIds.includes(proven.id)) || namesStore(row);
-    if (!isStores && !(row.linked && row.shortcode === cited)) continue;
+    if (!isStores && !(row.linked && citedSet.has(row.shortcode))) continue;
     // A parcel can make it another purchase's, as `reconcileEmail` links them.
     const shipped = row.linked
       ? []
@@ -549,41 +572,83 @@ async function nearerPurchase(
   return rows.length > 0;
 }
 
+/** Whether the member owns this purchase only through linked mail, so unlinked
+ * candidates must come from exact acquisitions authorized by the active Run. */
+async function isAcquiredOnlyPurchase(
+  tx: Database,
+  member: CaptureMember,
+  purchaseId: string,
+): Promise<boolean> {
+  const [row] = await repositoryQueries(tx)
+    .select({
+      acquiredOnly: sql<boolean>`${memberOwnsPurchase(member)} IS NOT TRUE`,
+    })
+    .from(purchase)
+    .where(
+      and(
+        eq(purchase.id, parseEntityId("purchase", purchaseId)),
+        notDeleted(purchase),
+      ),
+    );
+  return row?.acquiredOnly === true;
+}
+
 /** Read the mails a request needs. Runs outside every transaction and lock. */
 export async function loadOrderMails(
   enter: <T>(work: (tx: Database, scope: Scope) => Promise<T>) => Promise<T>,
-  cited: ItemizePurchaseRequest["emailShortcode"],
+  cited: readonly string[],
   readPdf: (
     pdf: RepairReceiptPdfTarget,
   ) => Promise<{ markdown: string } | null> = async () => null,
 ): Promise<LoadedMail[]> {
-  const { mails, pdfs } = await enter(async (tx, scope) => {
+  const citedSet = new Set(cited);
+  const { mails, pdfsByShortcode } = await enter(async (tx, scope) => {
+    const acquiredOnly = await isAcquiredOnlyPurchase(
+      tx,
+      scope.loaded.member,
+      scope.target.id,
+    );
     const mails = comparedMails(
-      (await storeMails(tx, scope, cited)).mails,
+      (await storeMails(tx, { ...scope, acquiredOnly }, cited)).mails,
       scope,
       cited,
     );
-    const own = mails.find(
+    const ownMails = mails.filter(
       ({ shortcode, linked, offered }) =>
-        (linked || offered) && shortcode === cited,
+        (linked || offered) && citedSet.has(shortcode),
     );
-    return { mails, pdfs: own ? await retainedOrderMailPdfs(tx, own.id) : [] };
+    const entries = await Promise.all(
+      ownMails.map(
+        async (own) =>
+          [own.shortcode, await retainedOrderMailPdfs(tx, own.id)] as const,
+      ),
+    );
+    return { mails, pdfsByShortcode: new Map(entries) };
   });
-  const [loaded, texts] = await Promise.all([
+  const [loaded, pdfTextEntries] = await Promise.all([
     hydrateRetainedMailRows(mails.slice(0, MAX_MAILS + 1)),
     Promise.all(
-      pdfs.map((pdf) =>
-        readPdf(pdf).catch((error: unknown) => {
-          log.warn("attached PDF unreadable", { ...pdf, error });
-          return null;
-        }),
-      ),
+      [...pdfsByShortcode.entries()].map(async ([shortcode, pdfs]) => {
+        const texts = await Promise.all(
+          pdfs.map((pdf) =>
+            readPdf(pdf).catch((error: unknown) => {
+              log.warn("attached PDF unreadable", { ...pdf, error });
+              return null;
+            }),
+          ),
+        );
+        return [
+          shortcode,
+          texts.flatMap((read) => read?.markdown ?? []).join("\n\n"),
+        ] as const;
+      }),
     ),
   ]);
-  const pdfText = texts.flatMap((read) => read?.markdown ?? []).join("\n\n");
-  return loaded.map((mail) =>
-    mail.shortcode === cited ? { ...mail, pdfText } : mail,
-  );
+  const pdfTextByShortcode = new Map(pdfTextEntries);
+  return loaded.map((mail) => {
+    const pdfText = pdfTextByShortcode.get(mail.shortcode);
+    return pdfText !== undefined ? { ...mail, pdfText } : mail;
+  });
 }
 
 /** Whether the store itself sent this mail. A stored copy never
@@ -605,20 +670,50 @@ export type OrderConfirmation = NonNullable<
 
 /** How often these mails are known to say that an order was taken back. */
 const countUndone = (tx: Database, mails: readonly Pick<StoreMail, "id">[]) =>
-  repositoryQueries(tx).$count(
-    orderMailEvent,
-    and(
-      inArray(
-        orderMailEvent.orderMailId,
-        mails.map(({ id }) => id),
-      ),
-      inArray(orderMailEvent.event, [
-        mailEvent.enum.cancelled,
-        mailEvent.enum.refunded,
-      ]),
-      isNull(orderMailEvent.supersededAt),
-    ),
-  );
+  mails.length === 0
+    ? Promise.resolve(0)
+    : repositoryQueries(tx).$count(
+        orderMailEvent,
+        and(
+          inArray(
+            orderMailEvent.orderMailId,
+            mails.map(({ id }) => id),
+          ),
+          inArray(orderMailEvent.event, [
+            mailEvent.enum.cancelled,
+            mailEvent.enum.refunded,
+          ]),
+          isNull(orderMailEvent.supersededAt),
+        ),
+      );
+
+/** Whether any active cancellation or refund event names this order number on
+ * the purchase's linked mail or another mail from the same store/member — even
+ * when `Email.orderKeys` is stale or empty. */
+async function hasOrderNumberUndoneEvent(
+  tx: Database,
+  scope: Scope,
+  vendorIds: readonly VendorId[],
+  key: string,
+): Promise<boolean> {
+  if (!key) return false;
+  const { rows } = await repositoryQueries(tx).execute<{ hit: number }>(sql`
+    SELECT 1 AS hit
+    FROM "OrderMailEvent" ev
+    JOIN "OrderMail" om ON om.id = ev."orderMailId"
+    JOIN "Email" e ON e."orderMailId" = om.id AND ${notDeleted("e")}
+    WHERE ev."supersededAt" IS NULL
+      AND ev.event IN (${mailEvent.enum.cancelled}, ${mailEvent.enum.refunded})
+      AND ev."orderId" IS NOT NULL
+      AND ${normalizedOrderIdSql(sql`ev."orderId"`)} = ${key}
+      AND (
+        e.id IN (SELECT source."emailId" FROM (${purchaseEmailSourcesSql(sql`SELECT ${scope.target.id}::uuid AS id`)}) source)
+        OR (e."ledgerPartyId" = ${scope.loaded.member.ledgerPartyId}::uuid
+            AND (om."vendorId" IS NULL OR om."vendorId" = ANY(${uuidArrayParam(vendorIds)})))
+      )
+    LIMIT 1`);
+  return rows.length > 0;
+}
 
 /**
  * The one mail in the member's own mailbox that confirms this order as Cubby
@@ -739,28 +834,101 @@ export async function orderConfirmation(
  * The cited mail as a page, once it is unchanged, from the purchase's own
  * store and, for a purchase without an order number, the only one that fits.
  */
+function resolveCitedIndices(
+  citedCodes: readonly string[],
+  current: readonly (StoreMail & { pdfText?: string })[],
+  key: string,
+  multiMail: boolean,
+): number[] {
+  const indices: number[] = [];
+  for (const code of citedCodes) {
+    const at = current.findIndex(
+      ({ shortcode, linked, offered }) =>
+        (linked || offered) && shortcode === code,
+    );
+    const entry = at >= 0 ? current[at] : undefined;
+    const entryTied = !!entry && (entry.linked || entry.named.includes(key));
+    if (
+      !entry ||
+      (entry.named.length && !entryTied) ||
+      (multiMail && !entry.isStores)
+    )
+      return refuse(
+        "wrong_store",
+        "This is not a receipt mail of this purchase and does not come from its store.",
+      );
+    if (multiMail && entry.orderKeys?.length && !entry.orderKeys.includes(key))
+      return refuse(
+        "different_purchase",
+        "One of the cited emails belongs to a different order number.",
+        "orderId",
+      );
+    indices.push(at);
+  }
+  return indices;
+}
+
+function assertMultiMailCitations(
+  citedIndices: readonly number[],
+  current: readonly LoadedMail[],
+  pages: readonly BrowserCommandObservation[],
+  key: string,
+  rawOrderId: string,
+): void {
+  for (const at of citedIndices) {
+    const entry = current[at]!;
+    const page = pages[at]!;
+    const doubt = senderDoubt(entry, page.text);
+    if (doubt) refuse(doubt[0], doubt[1]);
+    const identifiesOrder =
+      (entry.orderKeys?.includes(key) ?? false) ||
+      printsNumber(printedLines(page).join(" "), rawOrderId);
+    if (!identifiesOrder)
+      refuse(
+        "order_unclear",
+        "Every cited email must identify the same order number.",
+        "orderId",
+      );
+  }
+}
+
 export async function citedOrderMail(
   tx: Database,
   scope: Scope,
-  { emailShortcode, order }: ItemizePurchaseRequest,
+  request: ItemizePurchaseRequest,
   loaded: readonly LoadedMail[],
   writing: boolean,
 ) {
+  const { order } = request;
+  const citedCodes = citedMailShortcodes(request);
+  const multiMail = citedCodes.length > 1;
   const { target } = scope;
-  // Email before OrderMail, as mail import and disposal lock them.
-  if (writing)
+  // Lock Email before OrderMail in deterministic ID order, matching mail import.
+  if (writing && citedCodes.length > 0)
     await repositoryQueries(tx)
       .select({ id: email.id })
       .from(email)
       .innerJoin(orderMail, retainedMailJoin)
-      .where(eq(email.shortcode, emailShortcode!))
+      .where(inArray(email.shortcode, [...citedCodes]))
+      .orderBy(asc(email.id))
       .for("update");
+  const acquiredOnly = await isAcquiredOnlyPurchase(
+    tx,
+    scope.loaded.member,
+    target.id,
+  );
   const {
     mails: all,
     unread,
     vendorIds,
-  } = await storeMails(tx, scope, emailShortcode, undefined, writing);
-  const mails = comparedMails(all, scope, emailShortcode);
+  } = await storeMails(
+    tx,
+    { ...scope, acquiredOnly },
+    citedCodes,
+    undefined,
+    writing,
+  );
+  const mails = comparedMails(all, scope, citedCodes);
   if (mails.length > MAX_MAILS)
     refuse(
       "several_matches",
@@ -775,57 +943,95 @@ export async function citedOrderMail(
   const current = mails.map((row, index) => ({
     ...row,
     content: loaded[index]!.content,
+    pdfText: loaded[index]!.pdfText,
   }));
-  const at = current.findIndex(
-    ({ shortcode, linked, offered }) =>
-      (linked || offered) && shortcode === emailShortcode,
-  );
-  const mail = current[at];
-  const key = normalizeOrderKey(order.orderId ?? "");
-  // Linked, or of the order its own mails name.
-  const isTied = !!mail && (mail.linked || mail.named.includes(key));
-  if (!mail || (mail.named.length && !isTied))
-    return refuse(
-      "wrong_store",
-      "This is not a receipt mail of this purchase and does not come from its store.",
+  const key = normalizeOrderKey(order.orderId ?? target.orderId ?? "");
+  if (multiMail && !key)
+    refuse(
+      "order_unclear",
+      "Combining several emails requires an order number printed on the emails.",
+      "orderId",
     );
+
+  const citedIndices = resolveCitedIndices(citedCodes, current, key, multiMail);
+
+  const citedEmailIds = citedIndices.map((at) => current[at]!.emailId);
   const { rows: others } = await repositoryQueries(tx).execute<
     Record<string, unknown>
   >(sql`
     SELECT 1 FROM "Email", LATERAL (${emailPurchaseAssociationsSql(false, "ignore")}) held
-    WHERE "Email".id = ${mail.emailId} AND held."purchaseId" <> ${target.id} LIMIT 1`);
+    WHERE "Email".id = ANY(${uuidArrayParam(citedEmailIds)}) AND held."purchaseId" <> ${target.id} LIMIT 1`);
   if (others.length)
     refuse(
       "several_matches",
       "This mail is linked to another purchase too, so a member must choose.",
     );
+
+  const pages = current.map((entry) => mailPage(entry));
+  const citedSetIndices = new Set(citedIndices);
+  if (multiMail) {
+    assertMultiMailCitations(
+      citedIndices,
+      current,
+      pages,
+      key,
+      order.orderId ?? target.orderId ?? "",
+    );
+  }
   const sameOrder = ({ orderKeys }: Pick<StoreMail, "orderKeys">) =>
     orderKeys?.includes(key);
-  const pages = current.map((entry) => mailPage(entry));
-  const page = pages[at]!;
-  const copies = current.filter(
-    (_, index) =>
-      index !== at && isSameReceipt(pages[index]!, page, order.orderId),
-  );
-  // Another mail may say so of the order an unlinked one is of, by any number of
-  // that mail if the claim has none. A linked one keeps its items, also when a
-  // part of them is refunded later.
-  const numbers = key ? [key] : (mail.orderKeys ?? []);
-  const ofOrder = mail.linked
-    ? []
-    : [
-        ...all.filter(({ orderKeys }) =>
-          numbers.some((number) => orderKeys?.includes(number)),
-        ),
-        ...copies,
-      ];
-  if (await countUndone(tx, [mail, ...ofOrder]))
+  const isTied = citedIndices.every((at) => {
+    const entry = current[at]!;
+    return entry.linked || entry.named.includes(key);
+  });
+
+  const copies = new Set<StoreMail>();
+  for (const at of citedIndices) {
+    const page = pages[at]!;
+    for (let index = 0; index < current.length; index++) {
+      if (citedSetIndices.has(index)) continue;
+      if (isSameReceipt(pages[index]!, page, order.orderId)) {
+        copies.add(current[index]!);
+      }
+    }
+  }
+  // Check cancellations/refunds on every cited email and any sibling mail of the order.
+  const numbers = key
+    ? [key]
+    : [...new Set(citedIndices.flatMap((at) => current[at]!.orderKeys ?? []))];
+  const anyUnlinked = citedIndices.some((at) => !current[at]!.linked);
+  const ofOrder =
+    multiMail || anyUnlinked
+      ? [
+          ...all.filter(({ orderKeys }) =>
+            numbers.some((number) => orderKeys?.includes(number)),
+          ),
+          ...copies,
+        ]
+      : [];
+  const undoCheckMails = [
+    ...new Map(
+      [...citedIndices.map((at) => current[at]!), ...ofOrder].map((row) => [
+        row.id,
+        row,
+      ]),
+    ).values(),
+  ];
+  if (
+    (await countUndone(tx, undoCheckMails)) ||
+    ((multiMail || anyUnlinked) &&
+      (await hasOrderNumberUndoneEvent(tx, scope, vendorIds, key)))
+  )
     refuse(
       "order_unclear",
       "This mail is about a cancellation or refund, not the order's receipt.",
     );
-  if (!mail.receivedAt)
-    refuse("page_unusable", "The stored mail does not say when it came.");
+
+  for (const at of citedIndices) {
+    if (!current[at]!.receivedAt)
+      refuse("page_unusable", "The stored mail does not say when it came.");
+  }
+
   // For a tied mail, a rival is mostly a second copy of the same receipt.
   if (
     !isTied &&
@@ -833,9 +1039,9 @@ export async function citedOrderMail(
     (unread.some((other) => !sameOrder(other)) ||
       current.some(
         (other, index) =>
-          index !== at &&
+          !citedSetIndices.has(index) &&
           !sameOrder(other) &&
-          !copies.includes(other) &&
+          !copies.has(other) &&
           (pages[index]!.truncated || printsAmount(pages[index]!, order.total)),
       ))
   )
@@ -843,7 +1049,18 @@ export async function citedOrderMail(
       "several_matches",
       "Another mail from this store near that day prints the same total or cannot be read, so a member must choose.",
     );
-  const receivedOn = page.observedAt.slice(0, 10);
+
+  // Order cited entries deterministically by receivedAt ASC, then emailId ASC.
+  const orderedCited = citedIndices
+    .map((at) => ({ entry: current[at]!, page: pages[at]! }))
+    .toSorted((left, right) => {
+      const timeDiff =
+        left.entry.receivedAt!.getTime() - right.entry.receivedAt!.getTime();
+      return timeDiff !== 0
+        ? timeDiff
+        : left.entry.emailId.localeCompare(right.entry.emailId);
+    });
+  const receivedOn = orderedCited[0]!.page.observedAt.slice(0, 10);
   if (await nearerPurchase(tx, scope, vendorIds, order, receivedOn, isTied))
     refuse(
       "several_matches",
@@ -871,28 +1088,91 @@ export async function citedOrderMail(
       "account_conflict",
       "The purchase is on another member's store account.",
     );
-  // Pi read the attached PDFs too.
-  const { pdfText } = loaded[at]!;
-  const text = `${page.text}\n\nAttached PDF:\n${pdfText}`;
+
+  const mailRecords = orderedCited.map(({ entry }) => ({
+    emailId: entry.emailId,
+    orderMailId: entry.id,
+    checksum: entry.rawChecksum,
+    status: entry.status,
+    externalKey: `${entry.provider}:${entry.mailboxId}:${entry.messageId}`,
+  }));
+  const [primaryMail, ...extraMails] = mailRecords;
+  const page = multiMail
+    ? combinedMailPage(orderedCited)
+    : withAttachedPdf(orderedCited[0]!.page, orderedCited[0]!.entry.pdfText);
+  const sourceExternalKey = multiMail
+    ? `multi:${digestValue(mailRecords.map((m) => m.externalKey).toSorted())}`
+    : primaryMail!.externalKey;
+  const sourceChecksum = multiMail
+    ? digestValue(
+        mailRecords
+          .map(({ emailId, checksum }) => ({ emailId, checksum }))
+          .toSorted((a, b) => a.emailId.localeCompare(b.emailId)),
+      )
+    : primaryMail!.checksum;
+
   return {
-    page:
-      pdfText && text.length <= MAIL_READ_TEXT_MAX_BYTES
-        ? { ...page, text, truncated: false }
-        : page,
+    page,
+    multiMail,
     isTied,
     receivedOn,
-    mail: {
-      emailId: mail.emailId,
-      checksum: mail.rawChecksum,
-      status: mail.status,
-      externalKey: `${mail.provider}:${mail.mailboxId}:${mail.messageId}`,
-    },
+    mail: primaryMail!,
+    extraMails,
+    sourceExternalKey,
+    sourceChecksum,
     vendor: {
       vendorId: target.vendorId,
       vendorShortcode: parseShortcodeFor("vendor", store.vendorShortcode),
       vendorName: store.name,
       vendorIds,
     },
+  };
+}
+
+function withAttachedPdf(
+  page: BrowserCommandObservation,
+  pdfText: string | undefined,
+): BrowserCommandObservation {
+  if (!pdfText) return page;
+  const text = `${page.text}\n\nAttached PDF:\n${pdfText}`;
+  return text.length <= MAIL_READ_TEXT_MAX_BYTES
+    ? { ...page, text, truncated: false }
+    : page;
+}
+
+/** Combine multiple chronological emails of the same order into one deterministic observation. */
+function combinedMailPage(
+  entries: readonly {
+    entry: StoreMail & { pdfText?: string };
+    page: BrowserCommandObservation;
+  }[],
+): BrowserCommandObservation {
+  const total = entries.length;
+  const parts = entries.map(({ entry, page }, index) => {
+    const withPdf = withAttachedPdf(page, entry.pdfText);
+    const day = page.observedAt.slice(0, 10);
+    const subject = entry.subject?.trim() || "(no subject)";
+    return `--- Email ${index + 1} of ${total} (${entry.shortcode} · ${day} · Subject: ${subject}) ---\n${withPdf.text}`;
+  });
+  const text = parts.join("\n\n");
+  const address = `email:${entries.map(({ entry }) => entry.shortcode).join("+")}`;
+  const anyTruncated = entries.some(({ page }) => page.truncated);
+  return {
+    url: address,
+    finalUrl: address,
+    origin: address,
+    title: entries[0]?.entry.subject ?? "",
+    kind: "order",
+    headings: [],
+    text,
+    tables: [],
+    identifiers: {},
+    links: [],
+    images: [],
+    challenge: { detected: false },
+    truncated:
+      anyTruncated || !text.trim() || text.length > MAIL_READ_TEXT_MAX_BYTES,
+    observedAt: entries[0]!.page.observedAt,
   };
 }
 

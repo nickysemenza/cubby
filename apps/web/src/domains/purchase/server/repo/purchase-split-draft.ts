@@ -1,6 +1,10 @@
-import type { ExpenseLineKind } from "@cubby/schemas/expense-line-kind";
+import type {
+  ExpenseLineBasis,
+  ExpenseLineKind,
+} from "@cubby/schemas/expense-line-kind";
 import {
   type ProductShortcode,
+  productShortcode,
   type ProjectShortcode,
   projectShortcode,
   type PurchaseShortcode,
@@ -152,6 +156,7 @@ export function startSplitDraft(original: SplitOriginal): StartOut {
       "The parts below are filed under the same Purchase and this Expense is deleted — a split replaces the row, it doesn't add to it. Each part carries its own trade and cost type, which is what makes a combo kit's saw half tools and its blade half materials.",
     confirm: SPLIT_CONFIRM,
     originalCost: original.cost,
+    unitemized: original.unitemized,
     ...(sourceCurrency !== null
       ? {
           sourceCurrency,
@@ -212,6 +217,16 @@ export function checkSplitDraft(
     reason ??= message;
   };
   const label = (index: number) => `Part ${index + 1}`;
+  const originalLineBasis: ExpenseLineBasis = original.unitemized
+    ? "allocation"
+    : "item_line";
+  const targetLineBasis: ExpenseLineBasis =
+    input.lineBasis ?? originalLineBasis;
+  if (originalLineBasis === "item_line" && targetLineBasis === "allocation") {
+    refuse(
+      "Itemized receipt lines cannot be downgraded to unitemized allocations when splitting.",
+    );
+  }
 
   const sourceCurrency =
     input.sourceCurrency === undefined
@@ -276,14 +291,35 @@ export function checkSplitDraft(
         );
       project = parsed.data;
     }
+    let product: ProductShortcode | null = null;
     let quantity: number | null = null;
+    const explicitProductText = part.productId?.trim() ?? "";
+    if (part.keepProduct && explicitProductText !== "") {
+      return refuse(
+        `${label(index)}: choose either the original product or a different product, not both.`,
+      );
+    }
     if (part.keepProduct) {
       if (!original.productId)
         return refuse(`${label(index)}: the original has no product to keep.`);
-      if (original.unitemized)
+      if (targetLineBasis === "allocation")
         return refuse(
-          "Unitemized allocations cannot link a Product. Review actual itemization through the receipt replacement workflow.",
+          "Unitemized allocations cannot link a Product. Switch to Receipt lines or review actual itemization through the receipt replacement workflow.",
         );
+      product = original.productId;
+    } else if (explicitProductText !== "") {
+      if (targetLineBasis === "allocation")
+        return refuse(
+          "Unitemized allocations cannot link a Product. Switch to Receipt lines to link products.",
+        );
+      const parsedProduct = productShortcode.safeParse(explicitProductText);
+      if (!parsedProduct.success)
+        return refuse(
+          `${label(index)}: product must be a code such as PRD-4K7M, or blank.`,
+        );
+      product = parsedProduct.data;
+    }
+    if (product !== null) {
       const text = part.productQuantity.trim();
       if (text !== "") {
         if (!NUMBER.test(text))
@@ -305,7 +341,7 @@ export function checkSplitDraft(
       costType: part.costType,
       trade: part.trade,
       projectId: project,
-      productId: part.keepProduct ? original.productId : null,
+      productId: product,
       productQuantity: quantity,
       ...(source && sourceCurrency !== null
         ? {
@@ -330,6 +366,7 @@ export function checkSplitDraft(
   if (reason === null) {
     split = {
       expenseId: input.expenseId,
+      ...(input.lineBasis !== undefined ? { lineBasis: targetLineBasis } : {}),
       ...(source && sourceCurrency !== null ? { sourceCurrency } : {}),
       parts: body,
     };
@@ -339,6 +376,7 @@ export function checkSplitDraft(
   }
   return {
     split,
+    lineBasis: targetLineBasis,
     partsTotal: total,
     originalCost: original.cost,
     delta: delta === null ? null : dollars(delta),
