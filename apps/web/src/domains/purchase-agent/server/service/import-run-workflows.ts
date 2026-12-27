@@ -94,9 +94,9 @@ page. The \`repair_\` reads are actions of \`mcp__cubby__${PURCHASE_REPAIR_READ_
 - ${CUT_NAME_RULE}
 - \`save_order_page\` comes before links. Add no new order number when
   the items were refused or the page cannot prove this is the purchase.
-- Look up unlinked items together in \`${PURCHASE_REPAIR_PRODUCTS_ACTION}\`, then \`link_products\`. Also
-  send each linked item whose Product shows no \`listing\`, with that Product as
-  its one choice. \`already_linked\` needs no report.
+- Batch all unlinked items, including new ones, in \`${PURCHASE_REPAIR_PRODUCTS_ACTION}\`, then
+  \`link_products\`. Cubby can ask about missing listings. For linked
+  items missing a listing, offer only their Product. Ignore \`already_linked\`.
 - Give each Product without a cover, also a new one, a \`save_product_cover\`.
 - Never override a recorded decision to close a gap. A null gap list means it
   could not be evaluated. Report conflicting package sizes and change neither.
