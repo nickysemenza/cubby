@@ -38,6 +38,25 @@ public struct ListPage<T: Sendable>: Sendable {
         }
         return Array(items.prefix(limit))
     }
+
+    /// Pages `first` through `last`, stopping early when the list has become shorter.
+    static func range(
+        from first: Int, through last: Int, fetch: @Sendable (_ page: Int) async throws -> ListPage<T>
+    ) async throws -> [ListPage<T>] {
+        var pages = [try await fetch(first)]
+        while first + pages.count <= last, pages[pages.count - 1].meta.hasNextPage {
+            pages.append(try await fetch(first + pages.count))
+        }
+        return pages
+    }
+}
+
+extension [ListPage<EntityRow>] {
+    /// The rows in order. A row that moved between two page reads appears once.
+    var uniqueRows: [EntityRow] {
+        var ids: Set<String> = []
+        return flatMap(\.items).filter { ids.insert($0.id).inserted }
+    }
 }
 
 extension CubbyClient {
