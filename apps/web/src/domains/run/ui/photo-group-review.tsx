@@ -37,6 +37,7 @@ import {
 } from "@tanstack/react-query";
 import {
   createContext,
+  useCallback,
   useContext,
   useSyncExternalStore,
   useEffect,
@@ -70,6 +71,7 @@ import { Picker } from "~/entity/picker/picker";
 import { referenceEntitySearch } from "~/entity/picker/reference-entity-search";
 import { useSelectedPickerItems } from "~/entity/picker/selected-items";
 import { CategoryLabel } from "~/entity/presentation/category-label";
+import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { photoImport } from "~/integrations/tanstack-query/generated/domains/photoImport.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
@@ -117,6 +119,7 @@ import {
   FieldCrossChecks,
   FieldMark,
   GroupEvidence,
+  LabelPhotoText,
   PurchaseLineRow,
   SelectedProductEvidence,
 } from "./photo-review-evidence";
@@ -700,7 +703,7 @@ function GroupPhotos({
     <div className="min-w-0 space-y-2">
       <PhotoGrid
         imageUrl={(image) => image.url}
-        className="grid-cols-2 sm:grid-cols-3 md:grid-cols-3 [&>div:first-child]:col-span-2"
+        className="grid-cols-2 [&>div:only-child]:col-span-2"
         images={tiles}
         tileClassName="max-sm:max-h-48"
         fit="contain"
@@ -814,6 +817,57 @@ function GroupPhotos({
   );
 }
 
+const HoldFoldOpen = createContext<
+  ((inputId: string, held: boolean) => void) | null
+>(null);
+
+/**
+ * Optional corrections, folded until wanted. An unsaved edit inside holds the
+ * fold open: a rejected save must stay visible, and approval focuses the field.
+ */
+function CorrectionFold({
+  summary,
+  meta,
+  defaultOpen = false,
+  children,
+}: {
+  summary: string;
+  meta?: ReactNode;
+  defaultOpen?: boolean;
+  children: ReactNode;
+}) {
+  const [chosen, setChosen] = useState<boolean | null>(null);
+  // Latched, so settling the reason it opened never closes it mid-edit.
+  if (defaultOpen && chosen === null) setChosen(true);
+  const [held, setHeld] = useState<ReadonlySet<string>>(() => new Set());
+  const holdParent = useContext(HoldFoldOpen);
+  const hold = useCallback(
+    (inputId: string, next: boolean) => {
+      holdParent?.(inputId, next);
+      setHeld((current) => {
+        if (current.has(inputId) === next) return current;
+        const updated = new Set(current);
+        if (next) updated.add(inputId);
+        else updated.delete(inputId);
+        return updated;
+      });
+    },
+    [holdParent],
+  );
+  return (
+    <Disclosure
+      summary={summary}
+      meta={meta}
+      open={held.size > 0 || chosen === true}
+      onOpenChange={setChosen}
+      keepFolded
+      keepMounted
+    >
+      <HoldFoldOpen value={hold}>{children}</HoldFoldOpen>
+    </Disclosure>
+  );
+}
+
 /** A text field that saves when it loses focus (or on Enter) and only when changed. */
 function CommitInput({
   label,
@@ -850,6 +904,11 @@ function CommitInput({
     [session, inputId, value],
   );
   useEffect(() => () => session.forget(inputId), [session, inputId]);
+  const holdFoldOpen = useContext(HoldFoldOpen);
+  useEffect(() => {
+    holdFoldOpen?.(inputId, hasDraft);
+    return () => holdFoldOpen?.(inputId, false);
+  }, [holdFoldOpen, inputId, hasDraft]);
   // Someone else saved this group since the edit started. Leaving the field must
   // not write over what the reviewer has not seen; they choose below.
   const savedChangedUnderDraft =
@@ -858,6 +917,10 @@ function CommitInput({
       groupKey,
       updatedAt: entry.revision,
     }) !== revision;
+  const comparison =
+    crossCheck && (crossCheck.labelValue || crossCheck.mark !== "unknown")
+      ? crossCheck
+      : null;
   const commit = () => {
     if (
       (type === "number" && !/^[1-9]\d*$/.test(draft.trim())) ||
@@ -873,14 +936,14 @@ function CommitInput({
   return (
     <div
       data-photo-field
-      className={`min-w-0 gap-1 text-xs ${crossCheck ? "grid grid-cols-1 sm:grid-cols-[6rem_minmax(0,1fr)] sm:gap-2" : "flex flex-col"} ${className ?? ""}`}
+      className={`min-w-0 gap-1 text-xs ${comparison ? "grid grid-cols-1 sm:grid-cols-[6rem_minmax(0,1fr)] sm:gap-2" : "flex flex-col"} ${className ?? ""}`}
     >
       <label htmlFor={inputId} className="text-muted-foreground">
         {label}
       </label>
       <div
         className={
-          crossCheck
+          comparison
             ? "grid grid-cols-1 items-center gap-2 sm:grid-cols-2"
             : undefined
         }
@@ -907,18 +970,15 @@ function CommitInput({
             if (event.key === "Enter") event.currentTarget.blur();
           }}
         />
-        {crossCheck &&
-        (crossCheck.labelValue || crossCheck.mark !== "unknown") ? (
+        {comparison ? (
           <div className="min-w-0 space-y-1">
             <p className="text-muted-foreground">
-              <FieldMark check={crossCheck} />{" "}
-              {crossCheck.mark === "agree"
+              <FieldMark check={comparison} />{" "}
+              {comparison.mark === "agree"
                 ? "Matches label"
-                : crossCheck.labelValue
-                  ? `Label: ${crossCheck.labelValue}`
-                  : crossCheck.mark === "unknown"
-                    ? "Not shown on label"
-                    : "Label differs"}
+                : comparison.labelValue
+                  ? `Label: ${comparison.labelValue}`
+                  : "Label differs"}
             </p>
             {actions ? (
               <Row gap="xs" wrap>
@@ -1026,8 +1086,16 @@ function IdentityDecision({
           Size conflict: {sizeConflict}
         </p>
       ) : null}
-      {concern ? <p className="text-xs">Agent's concern: {concern}</p> : null}
-      <label htmlFor={replyId} className="flex flex-col gap-1 text-xs">
+      {concern ? (
+        <p className="text-sm">
+          <span className="font-medium">Agent's concern:</span>{" "}
+          <ShortcodeProse>{concern}</ShortcodeProse>
+        </p>
+      ) : null}
+      <label
+        htmlFor={replyId}
+        className="flex flex-col gap-1 text-xs text-muted-foreground"
+      >
         Reply (optional)
         <Input
           id={replyId}
@@ -1042,6 +1110,7 @@ function IdentityDecision({
       <Button
         size="sm"
         variant="outline"
+        className="min-h-11 self-start sm:min-h-0"
         disabled={busy || resolve.isPending}
         onClick={() =>
           resolve.mutate({
@@ -1194,14 +1263,7 @@ function ExistingProductChanges({
   const product = current.data;
   const categoryChanged = Object.hasOwn(changes, "categoryId");
   return (
-    <section
-      aria-label="Proposed Product changes"
-      className="border-t border-border pt-2 text-xs"
-    >
-      <h4 className="mb-2 font-medium">
-        Product changes ·{" "}
-        {countLabel(photoProductChangeCount(changes), "selected field")}
-      </h4>
+    <section aria-label="Proposed Product changes" className="text-xs">
       <Description className="mb-2">
         Only selected fields change when you attach the photos. Added text is
         green; removed text is red and struck through.
@@ -1558,6 +1620,7 @@ function PhotoBrandEvidence({
             </Row>
             {choice && matching.length > 1 ? (
               <Disclosure
+                keepFolded
                 summary={`Use ${item.name} for ${matching.length} matching items`}
               >
                 <Description className="mb-2">
@@ -1638,7 +1701,7 @@ function PhotoBrandControl({
           />
         )}
       </WithBrandSearch>
-      <Disclosure summary="Brand not listed?" keepMounted>
+      <CorrectionFold summary="Brand not listed?">
         <CommitInput
           label="New brand name"
           value={chosen?.brandCreate?.name ?? ""}
@@ -1658,7 +1721,7 @@ function PhotoBrandControl({
           Propose a brand now; create it only when you approve this item. An
           exact existing name is reused.
         </Description>
-      </Disclosure>
+      </CorrectionFold>
     </Stack>
   );
 }
@@ -1711,32 +1774,44 @@ function ProductChoiceControl({
   busy: boolean;
 }) {
   const product = proposal.product;
+  // Choosing "Existing" only asks which one; nothing saves until a pick.
+  const [choosing, setChoosing] = useState(false);
+  const existing = product.kind === "existing" || choosing;
   return (
     <Stack gap="sm">
       <Picker
         mode="segmented"
         label="Product choice"
-        value={product.kind}
+        value={existing ? "existing" : "create"}
         disabled={busy}
         options={[
           { value: "existing", label: "Existing" },
           { value: "create", label: "New" },
         ]}
         onValueChange={(kind) => {
+          setChoosing(kind === "existing" && product.kind !== "existing");
           if (kind === "create" && product.kind !== "create")
             void saveProduct(observedCreateDraft(proposal));
         }}
       />
-      <EntityReferencePicker
-        entity="product"
-        label="existing product"
-        value={null}
-        setValue={(item) => {
-          if (item) void saveProduct({ kind: "existing", existingId: item.id });
-        }}
-        disabled={busy}
-        placeholder="Choose an existing product"
-      />
+      {existing ? (
+        <EntityReferencePicker
+          entity="product"
+          label="existing product"
+          value={null}
+          setValue={(item) => {
+            if (item)
+              void saveProduct({
+                kind: "existing",
+                existingId: item.id,
+              }).then((saved) => {
+                if (saved) setChoosing(false);
+              });
+          }}
+          disabled={busy}
+          placeholder="Choose an existing product"
+        />
+      ) : null}
     </Stack>
   );
 }
@@ -1749,6 +1824,7 @@ function ProductPanel({
   saveProduct,
   busy,
   labelText,
+  match,
   onShowEvidence,
 }: {
   runId: string;
@@ -1758,6 +1834,8 @@ function ProductPanel({
   saveProduct: SaveProduct;
   busy: boolean;
   labelText: string;
+  /** A match question worth answering before the draft's own fields. */
+  match: ReactNode;
   onShowEvidence?: () => void;
 }) {
   const saveGroup = groupSaver(save);
@@ -1825,11 +1903,9 @@ function ProductPanel({
             : undefined
         }
         className={
-          field === "model"
-            ? "flex-1"
-            : field === "materialComposition" || field === "careInstructions"
-              ? "sm:col-span-2"
-              : undefined
+          field === "materialComposition" || field === "careInstructions"
+            ? "sm:col-span-2"
+            : undefined
         }
         disabled={busy}
         onCommit={(next, onSaved) =>
@@ -1847,9 +1923,28 @@ function ProductPanel({
       />
     );
   };
-  const observedFacts = useMemo(() => {
+  const selectedChangeCount = photoProductChangeCount(
+    proposal.review?.productChanges,
+  );
+  const draftDetails = createFields
+    ? [
+        createFields.model,
+        ...PHOTO_APPAREL_FIELDS.map((key) => createFields[key]),
+        createFields.notes,
+        ...(createFields.tags ?? []),
+      ].flatMap((value) => value?.trim() || [])
+    : [];
+  const labelDisagrees = checks.some(
+    (check) =>
+      check.mark === "disagree-or-missing" &&
+      (check.field === "model" ||
+        check.field === "size" ||
+        check.field === "color"),
+  );
+  const observedFacts = (() => {
     const observed = proposal.review?.observedIdentity;
-    if (!observed) return [];
+    // Without the Product there is nothing to compare against yet.
+    if (!observed || currentProduct.isPending) return [];
     const entries: {
       key: PhotoApparelFieldKey;
       label: string;
@@ -1857,7 +1952,12 @@ function ProductPanel({
     }[] = [];
     for (const key of PHOTO_APPAREL_FIELDS) {
       const value = observed[key];
-      if (typeof value === "string" && value.trim()) {
+      if (
+        typeof value === "string" &&
+        value.trim() &&
+        value.trim().toLowerCase() !==
+          (currentApparel[key] ?? "").trim().toLowerCase()
+      ) {
         entries.push({
           key,
           label: APPAREL_FIELD_FALLBACK_LABEL[key],
@@ -1866,7 +1966,7 @@ function ProductPanel({
       }
     }
     return entries;
-  }, [proposal.review]);
+  })();
   const productIdentifiers = currentProduct.data ? (
     currentProduct.data.externalIds.length ? (
       <ProductExternalIds identifiers={currentProduct.data.externalIds} />
@@ -1892,6 +1992,7 @@ function ProductPanel({
   return (
     <Stack gap="sm" className="min-w-0">
       <IdentityDecision runId={runId} proposal={proposal} busy={busy} />
+      {match}
       <PhotoBrandEvidence
         proposal={proposal}
         save={save}
@@ -1971,28 +2072,30 @@ function ProductPanel({
                 }
               />
             </div>
-            <Stack gap="sm" className="min-w-0">
-              {renderCreateField("brandId")}
-              {renderCreateField("model")}
-            </Stack>
-            <fieldset className="grid min-w-0 grid-cols-1 gap-2 border-t border-border pt-2 sm:grid-cols-2">
-              <legend className="text-xs font-medium text-muted-foreground">
-                Size, color, material & care
-              </legend>
-              {renderCreateField("color")}
+            {renderCreateField("brandId")}
+          </Stack>
+          <CorrectionFold
+            summary="More details"
+            // Approval saves these values, so the fold still names them.
+            meta={
+              <span className="line-clamp-2">
+                {draftDetails.join(" · ") || "Size, color, material, notes"}
+              </span>
+            }
+            defaultOpen={Boolean(proposal.sizeConflict) || labelDisagrees}
+          >
+            <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
               {renderCreateField("size")}
+              {renderCreateField("color")}
+              {renderCreateField("model")}
               {renderCreateField("sizeSystem")}
               {renderCreateField("fit")}
               {renderCreateField("materialComposition")}
               {renderCreateField("careInstructions")}
-            </fieldset>
-          </Stack>
-          <Disclosure summary="Notes and tags" className="text-xs" keepMounted>
-            <Stack gap="xs">
               {renderCreateField("notes")}
               {renderCreateField("tags")}
-            </Stack>
-          </Disclosure>
+            </div>
+          </CorrectionFold>
         </>
       ) : (
         <>
@@ -2025,19 +2128,12 @@ function ProductPanel({
               <p className="font-medium text-foreground">
                 Observed from photos
               </p>
-              <Description size="2xs">
-                Photo observations stay separate from the existing Product
-                unless you select a field under Product changes.
-              </Description>
               <div className="space-y-1">
                 {observedFacts.map((fact) => {
                   const currentChanges = proposal.review?.productChanges ?? {};
                   const alreadyProposed =
                     Object.hasOwn(currentChanges, fact.key) &&
                     currentChanges[fact.key] === fact.value;
-                  const matchesCurrent =
-                    (currentApparel[fact.key] ?? "").trim().toLowerCase() ===
-                    fact.value.toLowerCase();
                   return (
                     <Row
                       key={fact.key}
@@ -2052,7 +2148,7 @@ function ProductPanel({
                         </span>
                         <span>{fact.value}</span>
                       </span>
-                      {!matchesCurrent && !alreadyProposed ? (
+                      {!alreadyProposed ? (
                         <Button
                           size="sm"
                           variant="ghost"
@@ -2118,26 +2214,33 @@ function ProductPanel({
             >
               Not this one…
             </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={batch.isFetching}
-              onClick={() => void batch.refetch(proposal.groupKey)}
-            >
-              {batch.isFetching ? "Refreshing…" : "Refresh"}
-            </Button>
           </Row>
-          <ExistingProductChanges
-            proposal={proposal}
-            current={currentProduct}
-            currentApparel={currentApparel}
-            save={saveGroup}
-            busy={busy}
-          />
+          <CorrectionFold
+            summary="Product changes"
+            meta={
+              selectedChangeCount
+                ? countLabel(selectedChangeCount, "selected field")
+                : null
+            }
+            // Selected changes apply on approval, so they start in view.
+            defaultOpen={selectedChangeCount > 0}
+          >
+            <ExistingProductChanges
+              proposal={proposal}
+              current={currentProduct}
+              currentApparel={currentApparel}
+              save={saveGroup}
+              busy={busy}
+            />
+          </CorrectionFold>
         </>
       )}
       {proposal.evidence ? (
-        <Disclosure summary="Why the agent proposed this" className="text-xs">
+        <Disclosure
+          summary="Why the agent proposed this"
+          className="text-xs"
+          keepFolded
+        >
           <p className="leading-relaxed whitespace-pre-wrap text-muted-foreground">
             {proposal.evidence}
           </p>
@@ -2166,44 +2269,104 @@ function SettledPhotoProductSuggestions({
   );
 }
 
+function usePhotoMatch(proposal: PhotoGroupProposal) {
+  const suggestions = usePhotoCandidates();
+  const group = suggestions.data.groups.find(
+    (item) => item.groupKey === proposal.groupKey,
+  );
+  const closest = group?.candidates[0];
+  return {
+    suggestions,
+    group,
+    closest,
+    failed: suggestions.isError || group?.status === "failed",
+    strongDuplicate:
+      proposal.product.kind === "create" &&
+      closest?.duplicateStrength === "strong",
+  };
+}
+
+/**
+ * Only a likely duplicate or a failed check interrupts the draft. Each save
+ * rechecks matches, so the notice keeps its place until the new answer lands.
+ */
+function useMatchNeedsAnswer(proposal: PhotoGroupProposal) {
+  const { failed, group, strongDuplicate } = usePhotoMatch(proposal);
+  const [needsAnswer, setNeedsAnswer] = useState(false);
+  const next = failed || strongDuplicate;
+  if ((failed || group) && next !== needsAnswer) setNeedsAnswer(next);
+  return needsAnswer;
+}
+
+/** Every way to change the match, in one place, with the check's outcome. */
+function ProductMatchFold({
+  proposal,
+  saveProduct,
+  busy,
+  children,
+}: {
+  proposal: PhotoGroupProposal;
+  saveProduct: SaveProduct;
+  busy: boolean;
+  children: ReactNode;
+}) {
+  const { failed, group } = usePhotoMatch(proposal);
+  const outcome = !group
+    ? "Checking…"
+    : group.candidates.length
+      ? `${group.candidates.length} to compare`
+      : "No matches found";
+  return (
+    <Disclosure
+      summary="Choose a different Product"
+      meta={failed ? null : outcome}
+      keepFolded
+    >
+      <Stack gap="sm">
+        <ProductChoiceControl
+          proposal={proposal}
+          saveProduct={saveProduct}
+          busy={busy}
+        />
+        {children}
+      </Stack>
+    </Disclosure>
+  );
+}
+
 function PhotoProductSuggestions({
   proposal,
   onPick,
   busy,
   settled = false,
+  listed = false,
 }: {
   proposal: PhotoGroupProposal;
   onPick?: (id: ProductShortcode) => void;
   busy?: boolean;
   settled?: boolean;
+  /** Already inside an opened fold: show the list without a second toggle. */
+  listed?: boolean;
 }) {
-  const suggestions = usePhotoCandidates();
-  const group = suggestions.data?.groups.find(
-    (item) => item.groupKey === proposal.groupKey,
-  );
-  const closest = group?.candidates[0];
-  const strongDuplicate =
-    proposal.product.kind === "create" &&
-    closest?.duplicateStrength === "strong";
-  const [open, setOpen] = useState(false);
-  if (suggestions.isError || group?.status === "failed")
+  const { suggestions, group, closest, failed, strongDuplicate } =
+    usePhotoMatch(proposal);
+  const [comparing, setOpen] = useState(false);
+  const open = listed || comparing;
+  // The stored error is a server diagnostic (it can carry SQL); only Retry helps.
+  if (failed)
     return (
-      <Stack gap="xs">
-        <Row gap="xs">
-          <span className="text-xs">Couldn't check ·</span>
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={suggestions.isFetching}
-            onClick={() => void suggestions.refetch(proposal.groupKey)}
-          >
-            Retry
-          </Button>
-        </Row>
-        <StatusText tone="destructive">
-          {group?.error ?? suggestions.error?.message}
-        </StatusText>
-      </Stack>
+      <Row gap="xs" align="center" wrap className="text-xs">
+        <output>Couldn't check for matching Products.</output>
+        <Button
+          size="sm"
+          variant="outline"
+          className="min-h-11 sm:min-h-0"
+          disabled={suggestions.isFetching}
+          onClick={() => void suggestions.refetch(proposal.groupKey)}
+        >
+          {suggestions.isFetching ? "Checking…" : "Retry"}
+        </Button>
+      </Row>
     );
   const selectedClosest =
     proposal.product.kind === "existing" &&
@@ -2228,7 +2391,7 @@ function PhotoProductSuggestions({
             {open ? "Hide" : "Compare"}
           </Button>
         </Panel>
-      ) : closest ? (
+      ) : closest && listed ? null : closest ? (
         // Weak lexical neighbours are not evidence; offer the list without naming one.
         <Button
           size="sm"
@@ -3229,6 +3392,7 @@ function ProposalCard({
   discard: (proposal: PhotoGroupProposal) => void;
 }) {
   const [evidenceOpen, setEvidenceOpen] = useState(false);
+  const matchNeedsAnswer = useMatchNeedsAnswer(proposal);
   const currentProduct = useSelectedPhotoProduct(runId, proposal.product);
   const stockAlreadyCounted =
     currentProduct.data?.stockReceiptAllowed === false;
@@ -3253,6 +3417,16 @@ function ProposalCard({
   const saveProduct: SaveProduct = (next, onSaved) =>
     saveGroup(() => selectPhotoProduct(proposal, next), onSaved);
   const changeCount = photoProductChangeCount(proposal.review?.productChanges);
+  const suggestions = (listed = false) => (
+    <PhotoProductSuggestions
+      proposal={proposal}
+      busy={busy}
+      listed={listed}
+      onPick={(existingId) =>
+        void saveProduct({ kind: "existing", existingId })
+      }
+    />
+  );
   const inventoryView = proposal.inventory;
   const isStagedMove = inventoryView?.mode === "move";
   return (
@@ -3355,14 +3529,7 @@ function ProposalCard({
       }}
     >
       <div className="@container/photo-editor">
-        <PhotoProductSuggestions
-          proposal={proposal}
-          busy={busy}
-          onPick={(existingId) =>
-            void saveProduct({ kind: "existing", existingId })
-          }
-        />
-        <div className="grid min-w-0 gap-4 @xl/photo-editor:grid-cols-[minmax(0,14rem)_minmax(0,1fr)]">
+        <div className="grid min-w-0 gap-4 @xl/photo-editor:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
           <div className="min-w-0 space-y-3">
             <GroupPhotos
               proposal={proposal}
@@ -3373,25 +3540,19 @@ function ProposalCard({
               editable
               busy={busy}
             />
+            <LabelPhotoText proposal={proposal} imagesById={imagesById} />
             <div id={`photo-evidence-${proposal.groupKey}`}>
               <Disclosure
-                summary="Photo evidence and label text"
+                keepFolded
+                summary="Photo evidence"
                 open={evidenceOpen}
                 onOpenChange={setEvidenceOpen}
-                keepMounted
               >
                 <GroupEvidence proposal={proposal} imagesById={imagesById} />
               </Disclosure>
             </div>
           </div>
           <div className="min-w-0 space-y-4">
-            <Disclosure summary="Choose a different Product" keepMounted>
-              <ProductChoiceControl
-                proposal={proposal}
-                saveProduct={saveProduct}
-                busy={busy}
-              />
-            </Disclosure>
             <section aria-label="Product details" className="min-w-0">
               <ProductPanel
                 runId={runId}
@@ -3400,6 +3561,7 @@ function ProposalCard({
                 save={save}
                 saveProduct={saveProduct}
                 busy={busy}
+                match={matchNeedsAnswer ? suggestions() : null}
                 onShowEvidence={() => {
                   setEvidenceOpen(true);
                   revealAfterCommit(
@@ -3413,10 +3575,14 @@ function ProposalCard({
                   .join("\n")}
               />
             </section>
-            <section
-              aria-label="Inventory decision"
-              className="border-t border-border pt-3"
+            <ProductMatchFold
+              proposal={proposal}
+              saveProduct={saveProduct}
+              busy={busy}
             >
+              {matchNeedsAnswer ? null : suggestions(true)}
+            </ProductMatchFold>
+            <section aria-label="Inventory decision">
               <InventoryFields
                 proposal={proposal}
                 currentProduct={currentProduct}

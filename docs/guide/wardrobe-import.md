@@ -139,7 +139,7 @@ Product or Inventory entry.
 saves verified label barcodes with either Product choice. A barcode owned by
 another Product requires a new identity choice before approval.
 **Attach photos** appends photos while preserving Product fields, gallery order,
-and cover. Select **Optional Product changes** to update specific name,
+and cover. Open **Product changes** to update specific name,
 category, Brand reference, model, notes, or tags in the same transaction; the
 review shows the old and proposed values. Review optional field changes on web;
 the native client blocks applying hidden field edits. Labels stay labels and never become
@@ -149,7 +149,8 @@ reconciliation remains a separate reviewed operation in the
 [product identity journey](product-identity-journey.md).
 
 Existing-Product duplicate candidates for a photo group are computed when the
-member opens that group in the review; **Refresh** recomputes them on demand.
+member opens that group in the review; **Refresh** under
+**Choose a different Product** recomputes them on demand.
 While a Run is open, Cubby also pre-binds an unapproved group to an existing
 Product when its observed identity _proves_ that Product: a shared verified
 barcode, an exact variant identifier, or the same Brand with the same model,
