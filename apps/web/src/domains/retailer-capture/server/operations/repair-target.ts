@@ -257,7 +257,12 @@ export async function lockRepairRun(
     );
   const saved = loaded.input.targetKind === "saved_page" ? loaded.input : null;
   // Nor may it cite a mail, which `byReceipt` says.
-  if (saved && (byReceipt || SAVED_PAGE_WRITE[saved.page] !== capability))
+  if (
+    saved &&
+    (byReceipt ||
+      SAVED_PAGE_WRITE[saved.page] !== capability ||
+      (saved.enrichOnly && saved.targets.length > 0))
+  )
     throw repairUnauthorized("A saved page does not allow this change.");
   return { loaded, generation, confirmed, shared };
 }

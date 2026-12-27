@@ -314,8 +314,10 @@ other read and change.
 
 - \`billing\`: do Billing history for each of \`savedPage.purchases\` that has a row
   of its date and amount.
-- \`order\`: do Items, only for a purchase in \`savedPage.purchases\`. With none
-  there, change nothing.`;
+- \`order\`: call \`itemize_purchase\` with \`initialPage.pageRef\`. Use the purchase
+  in \`savedPage.purchases\` if present. Otherwise omit \`purchaseShortcode\` so
+  Cubby can identify the order. With \`savedPage.enrichOnly\`, only links and
+  photos on an existing order may change.`;
 
 const REPAIR_SCRIPT = `To project selected fields from saved context, use \`codemode\` and call \`mcp__cubby__${PURCHASE_REPAIR_READ_TOOL}\` with \`{ action: "${PURCHASE_REPAIR_CONTEXT_ACTION}", input: {} }\` inside the script. Finish a page's nextEvidence before advancing afterPurchase, and project just the relevant gaps per page. Browser actions, saves and the final report use their dedicated tools.`;
 

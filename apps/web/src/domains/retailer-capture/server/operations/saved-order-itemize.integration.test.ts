@@ -95,6 +95,7 @@ describe("itemizing a saved order page that names no purchase", () => {
   }
 
   type Options = {
+    enrichOnly?: true;
     authority?: "member" | "passive";
     fingerprint?: string;
     page?: Partial<BrowserCommandObservation>;
@@ -106,6 +107,7 @@ describe("itemizing a saved order page that names no purchase", () => {
   async function saved(home: Household, options: Options = {}) {
     const { runId } = await save(await grantOf(home), {
       authority: options.authority ?? "passive",
+      ...(options.enrichOnly && { enrichOnly: true }),
       purchaseShortcodes: options.purchaseShortcodes ?? [],
       ...(options.fingerprint && { fingerprint: options.fingerprint }),
       observation: orderPage(options.page),
@@ -331,6 +333,23 @@ describe("itemizing a saved order page that names no purchase", () => {
         .select({ fingerprint: browserOrderLocator.receiptFingerprint })
         .from(browserOrderLocator),
     ).toEqual([{ fingerprint: `v3:${"a".repeat(64)}` }]);
+  });
+
+  it("never replaces a named purchase's items on an enrichment request", async () => {
+    const home = await household();
+    const named = await bankPurchase(home, { orderId: ORDER });
+    const purchaseShortcode = parseShortcodeFor("purchase", named.shortcode);
+    const agent = await saved(home, {
+      authority: "member",
+      enrichOnly: true,
+      purchaseShortcodes: [purchaseShortcode],
+    });
+    const before = await evidence();
+    await expect(agent.itemize({ purchaseShortcode })).rejects.toThrow(
+      "A saved page does not allow",
+    );
+    expect(agent.read).not.toHaveBeenCalled();
+    expect(await evidence()).toEqual(before);
   });
 
   it("lets each Run change only what its member named", async () => {
