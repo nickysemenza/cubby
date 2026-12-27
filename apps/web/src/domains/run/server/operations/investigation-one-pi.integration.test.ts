@@ -10,7 +10,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonObject } from "@earendil-works/pi-ai";
 import type { ToolExecutionApi } from "@earendil-works/pi-durable";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
@@ -86,6 +86,7 @@ import {
   syntheticGmail,
 } from "./investigation.fixtures";
 
+const SECOND_RECEIPT_TITLE = "Synthetic Desk Calendar";
 const WRAPPED_RECEIPT_TITLE = "Pre-Order: A Long Journal’s Spring 28 Edition";
 const WRAPPED_ITEM_QUOTE =
   "Pre-Order: A Long Journal’s Spring\r\n28 Edition × 1\r\n\r\n$12.00";
@@ -122,6 +123,7 @@ describe("one Pi receipt investigation", () => {
       householdTarget,
       wrappedReceipt,
       wrongCard,
+      twoGoods,
     }: {
       householdRepair: boolean;
       reuse: boolean;
@@ -132,6 +134,7 @@ describe("one Pi receipt investigation", () => {
       householdTarget?: "purchase" | "expense";
       wrappedReceipt: boolean;
       wrongCard: boolean;
+      twoGoods: boolean;
     },
   ) {
     const extraction = receiptCandidate(home.vendor.name);
@@ -212,12 +215,25 @@ describe("one Pi receipt investigation", () => {
         lineKind: "principal",
         costType: "materials",
       };
+      if (twoGoods)
+        extraction.lines[1] = {
+          title: SECOND_RECEIPT_TITLE,
+          amount: 8,
+          quantity: 1,
+          lineKind: "principal",
+          costType: "materials",
+        };
       extraction.payments = [
         { amount: 20, tender: "card", cardLastFour: "1234" },
       ];
       Object.assign(extraction.sourceReferences!, {
         orderedAt: null,
-        lines: [WRAPPED_ITEM_QUOTE, "Shipping\r\n\r\n$8.00"],
+        lines: [
+          WRAPPED_ITEM_QUOTE,
+          twoGoods
+            ? `${SECOND_RECEIPT_TITLE} × 1\r\n\r\n$8.00`
+            : "Shipping\r\n\r\n$8.00",
+        ],
         payments: [SHOPIFY_PAYMENT_QUOTE],
         printedGrandTotal: "Total\r\n\r\n$20.00 USD",
       });
@@ -316,6 +332,18 @@ describe("one Pi receipt investigation", () => {
           },
           quantity: { total: wrappedReceipt ? 1 : 2 },
         },
+        ...(twoGoods
+          ? [
+              {
+                item: {
+                  id: "gid://shopify/ProductVariant/30005",
+                  price: 800,
+                  title: SECOND_RECEIPT_TITLE,
+                },
+                quantity: { total: 1 },
+              },
+            ]
+          : []),
       ],
     });
     const target = await insertWithShortcode(ctx.db, "shopOrder", {
@@ -414,8 +442,11 @@ describe("one Pi receipt investigation", () => {
       userId: Parameters<typeof fixture.memberMcp>[0];
       share: (enabled: boolean) => Promise<unknown>;
     },
+    activeCall?: Awaited<ReturnType<typeof startProductInvestigation>>["call"],
+    ownershipChange = false,
   ) {
-    const { call } = await startProductInvestigation(seeded, home);
+    const call =
+      activeCall ?? (await startProductInvestigation(seeded, home)).call;
     const [order] = await q()
       .select()
       .from(purchase)
@@ -432,7 +463,7 @@ describe("one Pi receipt investigation", () => {
         })
         .from(expense)
         .where(and(eq(expense.purchaseId, linked), isNull(expense.deletedAt)))
-        .orderBy(expense.lineKind);
+        .orderBy(expense.lineKind, desc(expense.cost));
     const finances = () =>
       Promise.all([
         q()
@@ -462,8 +493,9 @@ describe("one Pi receipt investigation", () => {
       productId: null,
       cost: 1200n,
     });
+    const twoGoods = seeded.extraction.lines[1]?.lineKind === "principal";
     expect(shipping).toMatchObject({
-      lineKind: "shipping",
+      lineKind: seeded.extraction.lines[1]!.lineKind,
       productId: null,
       cost: 800n,
     });
@@ -495,13 +527,23 @@ describe("one Pi receipt investigation", () => {
         }),
       })
       .parse(context.structuredOutput);
-    expect(receiptProductRepair).toEqual({
-      purchaseShortcode: order!.shortcode,
-      lines: [
-        { expenseShortcode: item!.shortcode, title: WRAPPED_RECEIPT_TITLE },
-      ],
-    });
-    const link = (requestKey: string) =>
+    const exposed = receiptProductRepair.lines;
+    expect(receiptProductRepair.purchaseShortcode).toBe(order!.shortcode);
+    const expectedLines = [
+      { expenseShortcode: item!.shortcode, title: WRAPPED_RECEIPT_TITLE },
+      ...(twoGoods
+        ? [
+            {
+              expenseShortcode: shipping!.shortcode,
+              title: SECOND_RECEIPT_TITLE,
+            },
+          ]
+        : []),
+    ];
+    expect(exposed.toSorted((a, b) => a.title.localeCompare(b.title))).toEqual(
+      expectedLines.toSorted((a, b) => a.title.localeCompare(b.title)),
+    );
+    const link = (requestKey: string, title = WRAPPED_RECEIPT_TITLE) =>
       call(
         "run",
         "link_products",
@@ -511,7 +553,8 @@ describe("one Pi receipt investigation", () => {
           requestKey,
           lines: [
             {
-              expenseShortcode: receiptProductRepair.lines[0]!.expenseShortcode,
+              expenseShortcode: exposed.find((line) => line.title === title)!
+                .expenseShortcode,
               choices: [{ create: {} }],
             },
           ],
@@ -538,17 +581,17 @@ describe("one Pi receipt investigation", () => {
     const linkedProduct = await link("product-create");
     if (linkedProduct.isError)
       throw new Error(JSON.stringify(linkedProduct.output));
-    const result = z
-      .object({
-        lines: z.array(
-          z.object({
-            status: z.literal("applied"),
-            receiptRef: z.string(),
-            created: z.literal(true),
-          }),
-        ),
-      })
-      .parse(linkedProduct.structuredOutput);
+    const linkReceipt = z.object({
+      lines: z.array(
+        z.object({
+          status: z.literal("applied"),
+          receiptRef: z.string(),
+          created: z.literal(true),
+        }),
+      ),
+    });
+    const firstRef = linkReceipt.parse(linkedProduct.structuredOutput).lines[0]!
+      .receiptRef;
     expect((await link("product-create")).structuredOutput).toMatchObject({
       lines: [{ replayed: true }],
     });
@@ -565,12 +608,12 @@ describe("one Pi receipt investigation", () => {
       await q().select().from(purchase).where(eq(purchase.id, linked)),
     ).toEqual([{ ...order, updatedAt: expect.any(Date) }]);
     expect(await finances()).toEqual(bookedFacts);
-    const undo = (memberCall = fixture.memberMcp()) =>
+    const undo = (memberCall = fixture.memberMcp(), ref = firstRef) =>
       memberCall("run", {
         action: "undo_repair_write",
         input: {
           purchaseShortcode: receiptProductRepair.purchaseShortcode,
-          receiptRef: result.lines[0]!.receiptRef,
+          receiptRef: ref,
         },
       });
     const verifySharedUndoScope = async () => {
@@ -579,6 +622,37 @@ describe("one Pi receipt investigation", () => {
         isError: true,
       });
     };
+    const verifySecondLink = async () => {
+      const second = await link("second-good", SECOND_RECEIPT_TITLE);
+      const secondRef = linkReceipt.parse(second.structuredOutput).lines[0]!
+        .receiptRef;
+      expect((await liveItems()).map(({ productId }) => productId)).toEqual([
+        expect.any(String),
+        expect.any(String),
+      ]);
+      expect(
+        (await undo(fixture.memberMcp(), secondRef)).structuredContent,
+      ).toMatchObject({ replayed: false });
+    };
+    if (twoGoods) await verifySecondLink();
+    const verifyOwnershipChange = async () => {
+      await q()
+        .update(purchase)
+        .set({ purchaserOverrideId: home.party.id })
+        .where(eq(purchase.id, linked));
+      expect(await undo()).toMatchObject({
+        isError: true,
+        content: expect.arrayContaining([
+          expect.objectContaining({
+            text: expect.stringContaining("The recorded purchaser changed"),
+          }),
+        ]),
+      });
+      expect((await liveItems())[0]).toMatchObject({
+        productId: expect.any(String),
+      });
+    };
+    if (ownershipChange) return verifyOwnershipChange();
     if (shared) await verifySharedUndoScope();
     expect((await undo()).structuredContent).toMatchObject({ replayed: false });
     expect((await undo()).structuredContent).toMatchObject({ replayed: true });
@@ -674,6 +748,7 @@ describe("one Pi receipt investigation", () => {
     runId: string,
     id: NonNullable<Awaited<ReturnType<typeof seeded.linked>>>,
     shared: boolean,
+    unrelatedEdit = false,
   ) {
     const [saved] = await q()
       .select()
@@ -695,13 +770,14 @@ describe("one Pi receipt investigation", () => {
       action: "work_snapshot",
       input: { runId: (await runRow(runId)).shortcode },
     });
-    const {
-      repairWrites: [change],
-    } = z
+    const { repairWrites: changes } = z
       .object({
-        repairWrites: z.array(z.object({ receiptRef: z.string() })),
+        repairWrites: z.array(
+          z.object({ receiptRef: z.string(), kind: z.string() }),
+        ),
       })
       .parse(snapshot.structuredContent);
+    const change = changes.find(({ kind }) => kind === "itemize_purchase");
     const undo = (member = invoke) =>
       member("run", {
         action: "undo_repair_write",
@@ -727,6 +803,24 @@ describe("one Pi receipt investigation", () => {
         ],
       });
     };
+    const verifyUnrelatedEditBlocksUndo = async () => {
+      await q()
+        .update(expense)
+        .set({ notes: "Synthetic later edit" })
+        .where(
+          and(eq(expense.purchaseId, id), eq(expense.lineKind, "principal")),
+        );
+      expect(await undo()).toMatchObject({
+        isError: true,
+        content: expect.arrayContaining([
+          expect.objectContaining({
+            text: expect.stringContaining("This import has changed"),
+          }),
+        ]),
+      });
+      expect(await seeded.linked()).toBe(id);
+    };
+    if (unrelatedEdit) return verifyUnrelatedEditBlocksUndo();
     if (shared) await verifySharedOwnership();
     expect((await undo()).structuredContent).toMatchObject({ replayed: false });
     expect((await undo()).structuredContent).toMatchObject({ replayed: true });
@@ -811,7 +905,8 @@ describe("one Pi receipt investigation", () => {
     const wrongCard = outcome.endsWith("wrong card");
     const wrongDay = outcome.endsWith("wrong day");
     const itemized = outcome.includes("already itemized");
-    const ownReceipt = outcome.endsWith("on own receipt");
+    const twoGoods = outcome.includes("with two goods");
+    const ownReceipt = outcome.includes("on own receipt");
     const productCase = outcome.includes("with Product") && !itemized;
     const rivalProduct = outcome.endsWith("with Product rival");
     const preserveProduct = outcome.endsWith("with Product edited");
@@ -860,6 +955,7 @@ describe("one Pi receipt investigation", () => {
       wrongDay,
       itemized,
       ownReceipt,
+      twoGoods,
       productCase,
       rivalProduct,
       preserveProduct,
@@ -882,7 +978,11 @@ describe("one Pi receipt investigation", () => {
     "book household receipt from a retained Shopify wrapped receipt with Product into posted charge",
     "book household receipt from a retained Shopify wrapped receipt with Product into a new Purchase",
     "book household receipt from a retained Shopify wrapped receipt with Product already itemized on own receipt",
+    "book household receipt from a retained Shopify wrapped receipt with Product already itemized on own receipt in the same run",
+    "book household receipt from a retained Shopify wrapped receipt with Product already itemized with two goods on own receipt",
+    "book household receipt from a retained Shopify wrapped receipt with Product already itemized with two goods on own receipt and an unrelated later edit",
     "book household receipt from a retained Shopify wrapped receipt with Product already itemized",
+    "book household receipt from a retained Shopify wrapped receipt with Product already itemized and a changed purchaser",
     "book household receipt from a retained Shopify wrapped receipt with Product into a new Purchase on own receipt",
     "book household receipt from a retained Shopify wrapped receipt with Product rival",
     "book household receipt from a retained Shopify wrapped receipt with Product edited",
@@ -954,16 +1054,18 @@ describe("one Pi receipt investigation", () => {
       const wrongDomain =
         outcome ===
         "book household receipt from a Shopify link on a different domain";
+      const wrappedText = () =>
+        [
+          "Order details",
+          `Order # ${ORDER}`,
+          WRAPPED_ITEM_QUOTE,
+          ...(options.twoGoods ? [] : ["Subtotal\r\n\r\n$12.00"]),
+          seeded.extraction.sourceReferences!.lines[1]!,
+          "Total\r\n\r\n$20.00 USD",
+          SHOPIFY_PAYMENT_QUOTE,
+        ].join("\r\n\r\n");
       const receiptText = wrappedReceipt
-        ? [
-            "Order details",
-            `Order # ${ORDER}`,
-            WRAPPED_ITEM_QUOTE,
-            "Subtotal\r\n\r\n$12.00",
-            "Shipping\r\n\r\n$8.00",
-            "Total\r\n\r\n$20.00 USD",
-            SHOPIFY_PAYMENT_QUOTE,
-          ].join("\r\n\r\n")
+        ? wrappedText()
         : householdRepair
           ? text
               .replace("Oak tray\nQty: 1\n$8.00", "Shipping $8.00")
@@ -1858,14 +1960,46 @@ describe("one Pi receipt investigation", () => {
               ),
           ).toEqual([{ productId: seeded.product?.id }]);
         if (seeded.product) await verifyProductLink();
-        if (itemized)
-          return verifyAcceptedProductRepair(
+        const originalReceipt = async () =>
+          (
+            await q()
+              .select({ result: runOperation.result })
+              .from(runOperation)
+              .where(
+                and(
+                  eq(runOperation.runId, child!.id),
+                  eq(runOperation.operationId, "commit-once"),
+                ),
+              )
+          )[0];
+        const verifyReceiptUndoAfterProduct = async () => {
+          const prior = await originalReceipt();
+          const ownershipChange = outcome.endsWith("a changed purchaser");
+          await verifyAcceptedProductRepair(
             seeded,
             home,
             linked!,
             shared ? { userId, share } : undefined,
+            outcome.endsWith("in the same run")
+              ? (name, action, input, operationId) =>
+                  call(name, action, input, operationId)
+              : undefined,
+            ownershipChange,
           );
-        await verifyHouseholdUndo(seeded, party, runId, linked!, shared);
+          expect(await originalReceipt()).toEqual(prior);
+          return ownershipChange;
+        };
+        if (itemized && (await verifyReceiptUndoAfterProduct())) return;
+        const unrelatedEdit = outcome.endsWith("an unrelated later edit");
+        await verifyHouseholdUndo(
+          seeded,
+          party,
+          runId,
+          linked!,
+          shared,
+          unrelatedEdit,
+        );
+        if (unrelatedEdit) return;
         const verifyProductUndo = async () => {
           const deletedTimestamp = expect.any(Date);
           const expectedProduct = preserveProduct

@@ -1,6 +1,7 @@
 import { itemizationRef } from "@cubby/schemas/browser-repair";
 import type { ActorContext } from "@cubby/schemas/context";
 import {
+  parseEntityId,
   parseShortcodeFor,
   type LedgerPartyId,
 } from "@cubby/schemas/identifiers";
@@ -37,6 +38,7 @@ import { purchase, sourceOrderObservation } from "~/server/db/schema";
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { AppError, constraintViolation } from "~/server/errors/app-error";
+import { withAuditReceipts } from "~/server/generic/audit-log/repo/audit-receipts";
 import { buildCrudServices } from "~/server/http/request-context";
 
 import { repairWritesEnabled } from "../repo/itemization-switch";
@@ -53,6 +55,7 @@ import { ownedByReceipt } from "../repo/purchase-scope";
 import {
   findRepairWrites,
   recordRepairUndo,
+  readProductBookingTimes,
   recordRepairWrite,
   type RepairWrite,
 } from "../repo/repair-writes";
@@ -329,7 +332,35 @@ const undoRepairReceipt = (
 ) =>
   withTransaction(db, async (tx) => {
     const txDb = databaseForTransaction(tx);
-    const { kind, line, undo } = receipt;
+    const { kind, line, undo, receiptProductBooking: booking } = receipt;
+    if (line && booking) {
+      const purchaseId = parseEntityId("purchase", receipt.purchaseId);
+      const before = await readProductBookingTimes(
+        txDb,
+        purchaseId,
+        line.expenseId,
+      );
+      const { result: decisionIds, auditIds } = await withAuditReceipts(() =>
+        undoProductLink(txDb, actor, receipt, line),
+      );
+      await recordRepairUndo(txDb, actor, {
+        ...receipt,
+        receiptProductBooking: {
+          ...booking,
+          undo: {
+            before,
+            after: await readProductBookingTimes(
+              txDb,
+              purchaseId,
+              line.expenseId,
+            ),
+            decisionIds,
+            auditIds,
+          },
+        },
+      });
+      return;
+    }
     const kernel = {
       ...buildCrudServices(txDb),
       db: txDb,
@@ -443,9 +474,11 @@ export async function undoRepairWrite(
         : [];
     const custody = direct?.receipt.sharedReceiptProduct;
     if (target && direct?.receipt.kind === "link_products" && custody) {
+      if (!direct.receipt.line || custody.starter !== actor.userId)
+        throw repairUnauthorized(
+          "Only the member who started this receipt's Product repair can undo it.",
+        );
       if (
-        !direct.receipt.line ||
-        custody.starter !== actor.userId ||
         !(await repositoryQueries(locked).$count(
           purchase,
           and(
@@ -456,7 +489,7 @@ export async function undoRepairWrite(
         ))
       )
         throw repairUnauthorized(
-          "Only the member who started this receipt's Product repair can undo it.",
+          "The recorded purchaser changed since this receipt's Product repair.",
         );
       if (!direct.undone) {
         await refuseUnderLaterReceipt(

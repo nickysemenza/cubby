@@ -45,6 +45,7 @@ import {
   type OrderLineStructuredIdentity,
   type SellerVendorRef,
 } from "~/domains/product/server/repo/proven-identity";
+import { isReceiptProductLine } from "~/domains/purchase-import/server/policy/receipt-product";
 import { planLineMatch } from "~/domains/purchase-money/server/policy/accepted-source";
 import { type ExistingExpenseSnapshot } from "~/domains/purchase-money/server/policy/import-lines";
 import { importLineWritePolicy } from "~/domains/purchase-money/server/policy/import-plan";
@@ -988,10 +989,7 @@ function assertReceiptProductChoice(
   { resolution, line, automatic }: PreparedProductChoice,
   canCreate: boolean,
 ) {
-  if (
-    resolution.kind === "existing" &&
-    (line.lineKind !== "principal" || line.costType === "services")
-  )
+  if (resolution.kind === "existing" && !isReceiptProductLine(line, "existing"))
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
       "Only goods lines can be linked to Products.",
@@ -1000,9 +998,7 @@ function assertReceiptProductChoice(
   if (
     !canCreate ||
     automatic ||
-    line.lineKind !== "principal" ||
-    (line.costType !== "materials" && line.costType !== "tools") ||
-    (line.amount ?? 0) <= 0 ||
+    !isReceiptProductLine(line) ||
     resolution.distinctFrom?.length
   )
     throw createAppError(

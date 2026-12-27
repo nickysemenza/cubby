@@ -13,6 +13,7 @@ import {
   memberHoldsProductLink,
   repairLinkTakenBack,
 } from "~/domains/expense/server/repo/product-link-hold";
+import { isReceiptProductLine } from "~/domains/purchase-import/server/policy/receipt-product";
 import { sameLineTitle } from "~/domains/purchase-money/server/policy/import-lines";
 import { acceptedOrderLinesBoundToSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { receiptUndoneSql } from "~/domains/purchase-money/server/repo/purchase-itemization";
@@ -75,6 +76,7 @@ async function readReceiptProductLines(
   );
   const { rows } = await getDb(db).execute<{
     observationId: string;
+    importReceiptRef: string;
     lineIndex: number;
     extraction: unknown;
     candidate: unknown;
@@ -85,6 +87,7 @@ async function readReceiptProductLines(
   }>(sql`
     SELECT DISTINCT line."sourceOrderId" AS "observationId",
       line."lineIndex", line.extraction, claim.result AS candidate,
+      operation.result #>> '{repairUndo,receiptRef}' AS "importReceiptRef",
       ${expense.id} AS "expenseId", ${expense.shortcode}, ${expense.name}, ${expense.cost}::text AS cost
     FROM ${accepted} line
     JOIN ${expense} ON ${expense.id} = line."expenseId"
@@ -134,7 +137,8 @@ async function readReceiptProductLines(
       row.lineIndex
     ];
     if (
-      line?.lineKind !== "principal" ||
+      !line ||
+      !isReceiptProductLine(line) ||
       line.amount === null ||
       row.cost === null ||
       moneyToMinor(line.amount) !== BigInt(row.cost) ||
@@ -161,6 +165,7 @@ async function readReceiptProductLines(
       shortcode: row.shortcode,
       line,
       observationId: row.observationId,
+      importReceiptRef: row.importReceiptRef,
     });
   }
   return items;

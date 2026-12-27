@@ -50,6 +50,7 @@ import { decision } from "~/server/db/tables/field-provenance";
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { AppError, constraintViolation } from "~/server/errors/app-error";
+import { withAuditReceipts } from "~/server/generic/audit-log/repo/audit-receipts";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { buildCrudServices } from "~/server/http/request-context";
 
@@ -81,6 +82,7 @@ import {
   findRepairWrites,
   linkedLine,
   recordRepairWrite,
+  readProductBookingTimes,
   type RepairWrite,
 } from "../repo/repair-writes";
 import { resolveStoreVendor } from "../repo/store-resolver";
@@ -308,7 +310,7 @@ async function linkAcceptedReceiptLine(
     item,
     resolution.kind === "new" ? productForLine : await productForLine(),
     null,
-    accepted.line.quantity,
+    { quantity: accepted.line.quantity, importRef: accepted.importReceiptRef },
   );
 }
 
@@ -455,11 +457,13 @@ export async function saveLink(
   /** The Product, or how to make it. */
   choice: string | (() => Promise<string>),
   listing: { vendorId: VendorId; url: string; sku: string | null } | null,
-  receiptQuantity?: number,
+  acceptedReceipt?: { quantity?: number; importRef: string },
 ): Promise<RepairWrite> {
   const { shortcode: expenseShortcode } = item;
   const decisionsBefore = await lineDecisions(tx, item.id);
   const before = await booksWithout(tx, target.id, item.id);
+  const bookingBefore =
+    acceptedReceipt && (await readProductBookingTimes(tx, target.id, item.id));
   const isNew = typeof choice !== "string";
   const productShortcode = isNew ? await choice() : choice;
   const isTaught =
@@ -473,14 +477,16 @@ export async function saveLink(
     }));
   const rows =
     isNew || isTaught ? await productRows(tx, [productShortcode]) : [];
-  if (!item.linked) {
+  const linkExpense = async () => {
+    if (item.linked) return;
     const isDecided = decisionsBefore.some(
       ({ slot, kind }) =>
         slot === "productQuantity" && kind !== null && kind !== "release",
     );
     const count = isDecided
       ? undefined
-      : (receiptQuantity ?? (await printedCounts(tx, [item.id])).get(item.id));
+      : (acceptedReceipt?.quantity ??
+        (await printedCounts(tx, [item.id])).get(item.id));
     await executeEntity(
       { ...buildCrudServices(tx), db: tx, actorContext: actor },
       entityBrowserMutationCommandSchema.parse({
@@ -494,7 +500,10 @@ export async function saveLink(
         },
       }),
     );
-  }
+  };
+  const auditIds = bookingBefore
+    ? (await withAuditReceipts(linkExpense)).auditIds
+    : (await linkExpense(), []);
   const [linked] = await repositoryQueries(tx)
     .select({
       productId: product.id,
@@ -509,9 +518,26 @@ export async function saveLink(
     return constraintViolation(
       "Linking this item would change more than its Product, so it was left as it was.",
     );
+  const decisionsAfter = await decisionRevisions(tx, item.id);
   return recordRepairWrite(tx, actor, {
     ...identity,
     kind: "link_products",
+    ...(acceptedReceipt &&
+      bookingBefore && {
+        receiptProductBooking: {
+          importRef: acceptedReceipt.importRef,
+          link: {
+            before: bookingBefore,
+            after: await readProductBookingTimes(tx, target.id, item.id),
+            auditIds,
+            decisionIds: decisionsAfter.filter(
+              (id): id is string =>
+                id !== null &&
+                !decisionsBefore.some(({ decisionId }) => decisionId === id),
+            ),
+          },
+        },
+      }),
     undo: {
       reversible: true,
       kind: "link_expense_product",
@@ -529,7 +555,7 @@ export async function saveLink(
     line: {
       expenseId: item.id,
       decisionsBefore,
-      decisionsAfter: await decisionRevisions(tx, item.id),
+      decisionsAfter,
       createdRows: isNew
         ? rows
         : rows.filter(
@@ -1172,6 +1198,7 @@ export async function undoProductLink(
     changed.length ? { ...undo, createdProductShortcode: undefined } : undo,
     line.createdRows.map(({ id }) => id),
   );
+  const inverseDecisions = await decisionRevisions(tx, line.expenseId);
   await q.delete(browserProductEvidence).where(
     inArray(
       browserProductEvidence.id,
@@ -1186,19 +1213,28 @@ export async function undoProductLink(
   };
   // One that was never made is released. Each has to be the current decision
   // of its slot, also right after the one this undo just replaced.
-  await q.insert(decision).values(
-    [...line.decisionsBefore, hold].map((state) => ({
-      ...decisionActor(actor),
-      ...state,
-      channel: "assignment" as const,
-      field: state.slot,
-      kind: state.kind ?? ("release" as const),
-      at: sql`greatest(now()::timestamp, (
+  const restored = await q
+    .insert(decision)
+    .values(
+      [...line.decisionsBefore, hold].map((state) => ({
+        ...decisionActor(actor),
+        ...state,
+        channel: "assignment" as const,
+        field: state.slot,
+        kind: state.kind ?? ("release" as const),
+        at: sql`greatest(now()::timestamp, (
         SELECT ${decisionCurrentState.at} + interval '1 microsecond'
         FROM ${decisionCurrentState}
         WHERE ${decisionCurrentState.subject} = ${state.subject}
           AND ${decisionCurrentState.channel} = ${"assignment"}
           AND ${decisionCurrentState.slot} = ${state.slot}))`,
-    })),
-  );
+      })),
+    )
+    .returning({ id: decision.id });
+  return [
+    ...inverseDecisions.filter(
+      (id): id is string => id !== null && !line.decisionsAfter.includes(id),
+    ),
+    ...restored.map(({ id }) => id),
+  ];
 }

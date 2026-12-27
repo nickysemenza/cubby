@@ -263,6 +263,7 @@ export async function lockRepairTarget(
   });
   const { loaded, generation, confirmed } = run;
   let receiptPurchaser: LedgerPartyId | undefined;
+  let pinnedReceiptPurchase = false;
   if ("investigation" in loaded.input && loaded.input.investigation) {
     const current = await readInvestigationTarget(
       tx,
@@ -277,9 +278,11 @@ export async function lockRepairTarget(
         );
       receiptPurchaser = household.purchaserPartyId;
     }
+    pinnedReceiptPurchase =
+      acceptedReceiptProducts && loaded.input.targetKind === "investigation";
   }
   const isMatched = matched !== undefined && namesNoPurchase(loaded.input);
-  const scope = receiptPurchaser
+  const scope = pinnedReceiptPurchase
     ? eq(purchase.shortcode, purchaseShortcode)
     : isMatched
       ? eq(purchase.id, matched)

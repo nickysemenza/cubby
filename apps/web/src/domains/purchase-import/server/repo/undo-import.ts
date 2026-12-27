@@ -18,6 +18,7 @@ import {
   eq,
   inArray,
   isNull,
+  notInArray,
   sql,
   type AnyColumn,
 } from "drizzle-orm";
@@ -86,6 +87,16 @@ const changed = () =>
     "This import has changed. Review the purchase and its linked records instead.",
   );
 
+const bookingDigest = (
+  record: typeof purchase.$inferSelect,
+  lines: readonly (typeof expense.$inferSelect)[],
+) =>
+  sha256Hex(
+    JSON.stringify([purchaseDigestRow(record), lines], (_, v: unknown) =>
+      typeof v === "bigint" ? String(v) : v,
+    ),
+  );
+
 // Fingerprint the booking's rows before any subsequent work can touch them.
 async function bookingRows(
   db: Database,
@@ -114,15 +125,11 @@ async function bookingRows(
     active.some(({ cost }) => cost === null)
   )
     return null;
-  const digest = await sha256Hex(
-    JSON.stringify([purchaseDigestRow(record), lines], (_, v: unknown) =>
-      typeof v === "bigint" ? String(v) : v,
-    ),
-  );
   return {
     record,
     lines: active,
-    digest,
+    allLines: lines,
+    digest: await bookingDigest(record, lines),
     hasRetiredLines: lines.length !== active.length,
   };
 }
@@ -431,6 +438,151 @@ function isRepairUpdate(
   return standing.safeParse(row).success;
 }
 
+/**
+ * Traverse only exact clock transitions recorded by completed Product-link
+ * inverses on this import. A gap means some other write touched the row.
+ * Every other value must still match the original stored booking digest.
+ */
+async function restoredReceiptBooking(
+  db: Database,
+  rows: NonNullable<Awaited<ReturnType<typeof bookingRows>>>,
+  repair: ReceiptRepairUndo,
+  originalDigest: string,
+) {
+  const clocks = new Map<string, Map<string, string>>();
+  const auditIds: string[] = [];
+  const decisionIds: string[] = [];
+  for (const { receipt, undone } of await findRepairWrites(db, {
+    purchaseId: rows.record.id,
+  })) {
+    const booking = receipt.receiptProductBooking;
+    if (
+      !undone ||
+      receipt.kind !== "link_products" ||
+      !receipt.line ||
+      !booking?.undo ||
+      booking.importRef !== repair.receiptRef
+    )
+      continue;
+    for (const step of [booking.link, booking.undo]) {
+      auditIds.push(...step.auditIds);
+      decisionIds.push(...step.decisionIds);
+      for (const [id, before, after] of [
+        [rows.record.id, step.before.purchase, step.after.purchase],
+        [receipt.line.expenseId, step.before.expense, step.after.expense],
+      ] as const) {
+        if (before === after) continue;
+        const previous = clocks.get(id) ?? new Map<string, string>();
+        if (previous.has(after)) return null;
+        previous.set(after, before);
+        clocks.set(id, previous);
+      }
+    }
+  }
+  if (!auditIds.length) return null;
+  const rewind = <T extends { id: string; updatedAt: Date }>(row: T) => {
+    const transitions = clocks.get(row.id);
+    if (!transitions) return row;
+    let time = row.updatedAt.toISOString();
+    while (transitions.size) {
+      const before = transitions.get(time);
+      if (!before) return null;
+      transitions.delete(time);
+      time = before;
+    }
+    return { ...row, updatedAt: new Date(time) };
+  };
+  const record = rewind(rows.record);
+  const lines = rows.allLines.map(rewind);
+  if (
+    !record ||
+    !lines.every((line) => line !== null) ||
+    [...clocks.values()].some(({ size }) => size > 0)
+  )
+    return null;
+  return (await bookingDigest(record, lines)) === originalDigest
+    ? { auditIds, decisionIds }
+    : null;
+}
+
+async function unchangedBookingHistory(
+  db: Database,
+  { record, lines }: NonNullable<Awaited<ReturnType<typeof bookingRows>>>,
+  {
+    sourceId,
+    auditIds,
+    repairUndo,
+    originalRunId,
+    restored,
+  }: {
+    sourceId: string;
+    auditIds: string[];
+    repairUndo?: ReceiptRepairUndo;
+    originalRunId: RunId;
+    restored: Awaited<ReturnType<typeof restoredReceiptBooking>>;
+  },
+) {
+  const q = getDb(db);
+  const ids = [record.id, ...lines.map((l) => l.id)];
+  const evidence = z.object({
+    kind: z.literal("evidence"),
+    fact: z.object({
+      kind: z.literal("orderObservation"),
+      id: z.literal(sourceId),
+    }),
+  });
+  const [edited] = await q
+    .select({ id: decision.id })
+    .from(decision)
+    .where(
+      and(
+        eq(decision.actorKind, "member"),
+        restored?.decisionIds.length
+          ? notInArray(decision.id, restored.decisionIds)
+          : undefined,
+        inArray(decision.subject, [
+          `purchase:${record.id}`,
+          ...lines.map((l) => `expense:${l.id}`),
+        ]),
+      ),
+    )
+    .limit(1);
+  if (edited) return false;
+  const audits = await q
+    .select()
+    .from(auditLog)
+    .where(
+      and(
+        inArray(auditLog.entityId, ids),
+        restored?.auditIds.length
+          ? notInArray(auditLog.id, restored.auditIds)
+          : undefined,
+      ),
+    )
+    .limit(ids.length + (repairUndo ? auditIds.length : 0) + 1);
+  const created = audits.filter((row) => row.action === "create");
+  if (
+    created.length !== ids.length ||
+    new Set(created.map((row) => row.entityId)).size !== ids.length ||
+    audits.some(
+      (row) =>
+        !auditIds.includes(row.id) ||
+        (row.action !== "create" &&
+          !(
+            repairUndo && isRepairUpdate(row, record, repairUndo, originalRunId)
+          )),
+    ) ||
+    created.some(
+      (row) =>
+        !row.provenance?.inputs.some(
+          (item) => evidence.safeParse(item).success,
+        ),
+    )
+  )
+    return false;
+  return true;
+}
+
 async function eligible(
   db: Database,
   actor: ActorContext,
@@ -476,7 +628,6 @@ async function eligible(
   if (
     (!repairUndo && commits.length !== 1) ||
     (rows.hasRetiredLines && !repairUndo?.reused) ||
-    undoDigest !== digest ||
     runId !== commit.code ||
     operationId !== commit.operationId ||
     items.length !== 1 ||
@@ -489,6 +640,10 @@ async function eligible(
     !(await stillOwns(db, record, repairUndo.purchaserPartyId ?? partyId, lock))
   )
     return null;
+  const restored = repairUndo
+    ? await restoredReceiptBooking(db, rows, repairUndo, undoDigest)
+    : null;
+  if (undoDigest !== digest && !restored) return null;
   const graph = repairUndo
     ? await unchangedRepairGraph(db, record.id, repairUndo, lock)
     : undefined;
@@ -514,28 +669,16 @@ async function eligible(
     source?.party !== (repairUndo?.purchaserPartyId ?? partyId)
   )
     return null;
-  const ids = [record.id, ...lines.map((l) => l.id)];
-  const evidence = z.object({
-    kind: z.literal("evidence"),
-    fact: z.object({
-      kind: z.literal("orderObservation"),
-      id: z.literal(source.id),
-    }),
-  });
-  const [edited] = await q
-    .select({ id: decision.id })
-    .from(decision)
-    .where(
-      and(
-        eq(decision.actorKind, "member"),
-        inArray(decision.subject, [
-          `purchase:${record.id}`,
-          ...lines.map((l) => `expense:${l.id}`),
-        ]),
-      ),
-    )
-    .limit(1);
-  if (edited) return null;
+  if (
+    !(await unchangedBookingHistory(db, rows, {
+      sourceId: source.id,
+      auditIds,
+      repairUndo,
+      originalRunId: commit.id,
+      restored,
+    }))
+  )
+    return null;
   // A member can also pin this purchase from the Email side.
   const [linked] = await q
     .select({ id: sql<string>`link.id` })
@@ -547,29 +690,6 @@ async function eligible(
     )
     .limit(1);
   if (linked) return null;
-  const audits = await q
-    .select()
-    .from(auditLog)
-    .where(inArray(auditLog.entityId, ids))
-    .limit(ids.length + (repairUndo ? auditIds.length : 0) + 1);
-  const created = audits.filter((row) => row.action === "create");
-  if (
-    created.length !== ids.length ||
-    new Set(created.map((row) => row.entityId)).size !== ids.length ||
-    audits.some(
-      (row) =>
-        !auditIds.includes(row.id) ||
-        (row.action !== "create" &&
-          !(repairUndo && isRepairUpdate(row, record, repairUndo, commit.id))),
-    ) ||
-    created.some(
-      (row) =>
-        !row.provenance?.inputs.some(
-          (item) => evidence.safeParse(item).success,
-        ),
-    )
-  )
-    return null;
   if (!repairUndo) {
     const [allocated] = await q
       .select({ id: financialTransactionAllocation.id })
