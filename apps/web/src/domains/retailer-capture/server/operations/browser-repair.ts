@@ -8,7 +8,6 @@ import type {
 } from "@cubby/schemas/browser-companion";
 import {
   browserInterventionKind,
-  browserRepairProposalPayload,
   savedOrderProgress,
   BROWSER_COMMAND_TTL_MS,
   browserInterventionDecisionInput,
@@ -160,7 +159,6 @@ import {
   product,
   purchase,
   run as runTable,
-  runOperation,
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
@@ -199,7 +197,13 @@ import {
 } from "../policy/repair-title-proof";
 import { keptSavedPage } from "../policy/saved-page";
 import { stagedImageEvidence } from "../policy/staged-image-evidence";
-import { reviewedProposal } from "../repo/browser-repair-state";
+import {
+  readRunReport,
+  reviewedProposal,
+  RUN_REPORT,
+  type RunReport,
+  runReportId,
+} from "../repo/browser-repair-state";
 import { stageListingReview } from "../repo/captured-label";
 import { coverRevision } from "../repo/cover-receipt";
 import { verifyCoverOnce } from "../repo/cover-verification";
@@ -317,42 +321,6 @@ function reportTarget(
     };
   }
   return { ...none, purchaseId: parseEntityId("purchase", input.purchaseId) };
-}
-
-/** A report without a target, as a completed operation of its Run. */
-const RUN_REPORT = "repair_report";
-const runReport = z.object({
-  generation: z.string(),
-  piTaskId: z.string(),
-  proposal: browserRepairProposalPayload,
-});
-const runReportId = (proposalId: string) => `${RUN_REPORT}:${proposalId}`;
-
-/** The last report filed under the Run itself: any, that very one, or one of
- * this dispatch. */
-async function readRunReport(
-  db: Database,
-  runId: RunId,
-  { proposalId, generation }: { proposalId?: string; generation?: string } = {},
-) {
-  const [row] = await repositoryQueries(db)
-    .select({ result: runOperation.result })
-    .from(runOperation)
-    .where(
-      and(
-        eq(runOperation.runId, runId),
-        eq(runOperation.kind, RUN_REPORT),
-        proposalId
-          ? eq(runOperation.operationId, runReportId(proposalId))
-          : undefined,
-        generation
-          ? sql`${runOperation.result}->>'generation' = ${generation}`
-          : undefined,
-      ),
-    )
-    .orderBy(desc(runOperation.completedAt), desc(runOperation.id))
-    .limit(1);
-  return row ? runReport.parse(row.result) : null;
 }
 
 /** Every photo a page of this Run left staged. */
@@ -2824,7 +2792,7 @@ export async function saveBrowserRepairProposal(
           generation: input.generation,
           piTaskId: input.piTaskId,
           proposal,
-        } satisfies z.input<typeof runReport>,
+        } satisfies RunReport,
       });
     await releaseUnusedRunStagedMedia(txDb, runId, loaded.member, now);
     return { proposalId: input.proposalId, status: "findings_only" as const };

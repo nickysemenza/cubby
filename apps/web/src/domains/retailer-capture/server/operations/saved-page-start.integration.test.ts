@@ -1,4 +1,8 @@
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  userId,
+} from "@cubby/schemas/identifiers";
 import { eq, isNotNull } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
@@ -18,6 +22,7 @@ import {
   vendorAccount,
 } from "~/server/db/schema";
 
+import { readRepairFindings } from "../repo/browser-repair-state";
 import {
   readBrowserRunStatusForGrant,
   repairRunFinished,
@@ -166,6 +171,34 @@ describe("starting a repair Run on a page the browser saved", () => {
           },
         }),
       ]);
+      const findings = (over: Partial<ActiveGrant["member"]> = {}) =>
+        readRepairFindings(ctx.db, row.id, { ...grant.member, ...over });
+      // The whole answer: no task, page or note of the Run comes along.
+      expect(await findings()).toEqual({
+        status: "findings_only",
+        summary: "Nothing was changed.",
+        findings: [
+          {
+            severity: "info",
+            title: "No purchase was named",
+            detail: "The page names no purchase to change.",
+          },
+        ],
+      });
+      expect(
+        await findings({ userId: userId.parse("someone-else") }),
+      ).toBeUndefined();
+      expect(
+        await findings({
+          ledgerPartyId: parseEntityId("ledgerParty", crypto.randomUUID()),
+        }),
+      ).toBeUndefined();
+      // A later dispatch has not reported yet.
+      const dispatched = (dispatchEventId: string) =>
+        q().update(run).set({ dispatchEventId }).where(eq(run.id, row.id));
+      await dispatched(crypto.randomUUID());
+      expect(await findings()).toBeUndefined();
+      await dispatched(agent.generation);
       expect(await finished()).toBe(true);
       expect(await finished(crypto.randomUUID())).toBe(false);
       expect(

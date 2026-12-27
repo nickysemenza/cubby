@@ -30,6 +30,7 @@ import {
   eq,
   getColumnTable,
   getTableColumns,
+  gte,
   inArray,
   notInArray,
   sql,
@@ -78,7 +79,10 @@ import {
   run,
   sourceOrderObservation,
 } from "~/server/db/schema";
-import { decision } from "~/server/db/tables/field-provenance";
+import {
+  decision,
+  decisionCurrentState,
+} from "~/server/db/tables/field-provenance";
 import { constraintViolation } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
@@ -413,7 +417,8 @@ const receiptSchema = z.object({
 type ItemizationReceipt = z.output<typeof receiptSchema>;
 
 const FIELD = "itemization";
-const subjectOf = (purchaseId: string) => `purchaseItemization:${purchaseId}`;
+const SUBJECT = "purchaseItemization";
+const subjectOf = (purchaseId: string) => `${SUBJECT}:${purchaseId}`;
 
 /** Whether the items of this Purchase were taken back at that time or later. */
 export const undoneSinceSql = (
@@ -526,28 +531,56 @@ export async function readItemizations(
   });
 }
 
-/** Every itemization a repair Run, or one dispatch of it, booked on its
- * target, newest first. */
+/** Every itemization a repair Run, or one dispatch of it, booked, newest first.
+ * The receipts name the Run: its input may name no Purchase, or several. */
 export async function readRunItemizations(
   db: Database,
   runId: RunId,
   generation?: string,
 ): Promise<RunRepairWrite[]> {
-  const [target] = await repositoryQueries(db)
-    .select({ id: purchase.id, shortcode: purchase.shortcode })
+  // Only receipts since the Run began are opened.
+  const booked = await repositoryQueries(db)
+    .selectDistinct({ id: purchase.id, shortcode: purchase.shortcode })
     .from(run)
     .innerJoin(
+      decisionCurrentState,
+      and(
+        eq(decisionCurrentState.subjectType, SUBJECT),
+        eq(decisionCurrentState.channel, decisionChannel.enum.assignment),
+        eq(decisionCurrentState.slot, FIELD),
+        gte(decisionCurrentState.at, run.createdAt),
+      ),
+    )
+    .innerJoin(
+      decision,
+      and(
+        eq(decision.subject, decisionCurrentState.subject),
+        eq(decision.channel, decisionCurrentState.channel),
+        eq(decision.slot, decisionCurrentState.slot),
+        gte(decision.at, run.createdAt),
+        eq(decision.kind, decisionKind.enum.set),
+        sql`${decision.value}->>'runId' = ${runId}`,
+      ),
+    )
+    .innerJoin(
       purchase,
-      sql`${purchase.id}::text = ${run.input}->>'purchaseId'`,
+      sql`${purchase.id} = ${decisionCurrentState.subjectKey}::uuid`,
     )
     .where(eq(run.id, runId));
-  if (!target) return [];
-  return (await readItemizations(db, target.id)).flatMap((entry) =>
-    entry.receipt.runId === runId &&
-    (!generation || entry.receipt.generation === generation)
-      ? [itemizationWrite(target.shortcode, entry)]
-      : [],
+  const entries = await Promise.all(
+    booked.map(async ({ id, shortcode }) =>
+      (await readItemizations(db, id)).map((entry) => ({ shortcode, entry })),
+    ),
   );
+  return entries
+    .flat()
+    .filter(
+      ({ entry: { receipt } }) =>
+        receipt.runId === runId &&
+        (!generation || receipt.generation === generation),
+    )
+    .toSorted((a, b) => b.entry.at.getTime() - a.entry.at.getTime())
+    .map(({ shortcode, entry }) => itemizationWrite(shortcode, entry));
 }
 
 /** An itemization as its member sees it. */

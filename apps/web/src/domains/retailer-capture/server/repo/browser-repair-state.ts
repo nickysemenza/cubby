@@ -1,6 +1,7 @@
 import {
   browserCaptureMs,
   browserPageReference,
+  browserRepairProposalPayload,
   purchaseRepairRunInput,
   repairWritesLabel,
   type BrowserLiveState,
@@ -8,6 +9,7 @@ import {
 } from "@cubby/schemas/browser-repair";
 import type { RunId } from "@cubby/schemas/identifiers";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { z } from "zod";
 
 import type { Database } from "~/server/db";
 import {
@@ -18,7 +20,7 @@ import {
 } from "~/server/db/browser-companion-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { image as imageTable, run } from "~/server/db/schema";
+import { image as imageTable, run, runOperation } from "~/server/db/schema";
 
 import { browserDisplayLabel, isMemberCommand } from "../policy/browser-policy";
 import type { CaptureMember } from "./grants";
@@ -286,6 +288,44 @@ export async function reviewedProposal(
   );
 }
 
+/** A report without a target, as a completed operation of its Run. */
+export const RUN_REPORT = "repair_report";
+const runReport = z.object({
+  generation: z.string(),
+  piTaskId: z.string(),
+  proposal: browserRepairProposalPayload,
+});
+export type RunReport = z.input<typeof runReport>;
+export const runReportId = (proposalId: string) =>
+  `${RUN_REPORT}:${proposalId}`;
+
+/** The last report filed under the Run itself: any, that very one, or one of
+ * this dispatch. */
+export async function readRunReport(
+  db: Database,
+  runId: RunId,
+  { proposalId, generation }: { proposalId?: string; generation?: string } = {},
+) {
+  const [row] = await repositoryQueries(db)
+    .select({ result: runOperation.result })
+    .from(runOperation)
+    .where(
+      and(
+        eq(runOperation.runId, runId),
+        eq(runOperation.kind, RUN_REPORT),
+        proposalId
+          ? eq(runOperation.operationId, runReportId(proposalId))
+          : undefined,
+        generation
+          ? sql`${runOperation.result}->>'generation' = ${generation}`
+          : undefined,
+      ),
+    )
+    .orderBy(desc(runOperation.completedAt), desc(runOperation.id))
+    .limit(1);
+  return row ? runReport.parse(row.result) : null;
+}
+
 // Snapshot reads need only the current owner's findings. Keep action payloads,
 // page URLs, quotes and media in the review surface.
 export async function readRepairFindings(
@@ -295,12 +335,12 @@ export async function readRepairFindings(
 ) {
   const [saved] = await repositoryQueries(db)
     .select({
-      generation: browserRepairProposal.generation,
+      generation: run.dispatchEventId,
       status: browserRepairProposal.status,
       proposal: browserRepairProposal.proposal,
     })
     .from(run)
-    .innerJoin(
+    .leftJoin(
       browserRepairProposal,
       and(
         eq(browserRepairProposal.runId, run.id),
@@ -325,15 +365,20 @@ export async function readRepairFindings(
       desc(browserRepairProposal.id),
     )
     .limit(1);
-  if (!saved) return undefined;
+  if (!saved?.generation) return undefined;
+  const { generation } = saved;
+  const proposal =
+    saved.proposal ??
+    (await readRunReport(db, runId, { generation }))?.proposal;
+  if (!proposal) return undefined;
   const { summary, findings } = await reviewedProposal(
     db,
     runId,
-    saved.generation,
-    saved.proposal,
+    generation,
+    proposal,
   );
   return {
-    status: saved.status,
+    status: saved.status ?? ("findings_only" as const),
     summary,
     findings: findings.map(({ severity, title, detail }) => ({
       severity,

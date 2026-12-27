@@ -1,9 +1,14 @@
 import { browserPageReference } from "@cubby/schemas/browser-repair";
-import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { and, eq } from "drizzle-orm";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  userId,
+} from "@cubby/schemas/identifiers";
+import { and, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { readRecordHops } from "~/domains/observability/server/repo/record-trace-hops";
 import {
   canDispatchRunCoordinator,
   controlRun,
@@ -18,6 +23,7 @@ import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { expense, purchase, run } from "~/server/db/schema";
 
+import { readRunRepairWrites, repairLeftWork } from "../repo/repair-writes";
 import { enqueueBrowserCommand } from "./browser-command-lifecycle";
 import { fillFromBilling } from "./fill-from-billing";
 import { itemizePurchase } from "./itemize-purchase";
@@ -142,6 +148,20 @@ describe("what a Run on a saved page may do", () => {
     expect(await nameOf(charges[2]!.id)).toBe(home.vendor.name);
     expect(await fill(agent, codes[0]!)).toMatchObject({
       value: { status: "applied", replayed: true },
+    });
+
+    // Pi cited the row, on a page that Capture had saved.
+    const { hops } = await readRecordHops(
+      ctx.db,
+      { entity: "purchase", id: charges[0]!.id, shortcode: codes[0]! },
+      home.party.id,
+    );
+    expect(
+      hops.find(({ label }) => label === "Billing history fill"),
+    ).toMatchObject({
+      actor: "Pi",
+      route: "browser_capture",
+      run: { shortcode: started.runShortcode },
     });
 
     // An undo sticks: in this Run, and for the page saved again.
@@ -312,6 +332,27 @@ describe("what a Run on a saved page may do", () => {
       .set({ status: "completed" })
       .where(eq(run.id, parseEntityId("run", passive.runId)));
     const { receiptRef } = await itemize(first.runId);
+    /** What the Run shows its member, and whether a dispatch saved something. */
+    const shown = async (runId: string) => {
+      const { id, dispatchEventId } = await runRow(runId);
+      return {
+        writes: (await readRunRepairWrites(ctx.db, id, ctx.actor.userId)).map(
+          (write) => [write.receiptRef, write.undone],
+        ),
+        left: await repairLeftWork(ctx.db, id, dispatchEventId!),
+        stale: await repairLeftWork(ctx.db, id, crypto.randomUUID()),
+      };
+    };
+    const left = { left: true, stale: false };
+    expect(await shown(first.runId)).toEqual({
+      writes: [[receiptRef, false]],
+      ...left,
+    });
+    expect(await shown(passive.runId)).toEqual({
+      writes: [],
+      left: false,
+      stale: false,
+    });
     const joins = (runId: string) =>
       expect(save(grant, input)).resolves.toMatchObject({
         runId,
@@ -332,6 +373,30 @@ describe("what a Run on a saved page may do", () => {
     const again = await itemize(second.runId);
     await joins(second.runId);
     await undoWrite(home, charge.id, again.receiptRef);
+    // The receipt names its Run, also when the Run's input names no Purchase.
+    await q()
+      .update(run)
+      .set({ input: sql`jsonb_set(${run.input}, '{targets}', '[]')` })
+      .where(eq(run.id, parseEntityId("run", second.runId)));
+    expect(await shown(first.runId)).toEqual({
+      writes: [[receiptRef, true]],
+      ...left,
+    });
+    expect(await shown(second.runId)).toEqual({
+      writes: [[again.receiptRef, true]],
+      ...left,
+    });
+    expect(
+      await readRunRepairWrites(
+        ctx.db,
+        parseEntityId("run", second.runId),
+        userId.parse("someone-else"),
+      ),
+    ).toEqual([]);
+    await q()
+      .update(run)
+      .set({ input: (await runRow(first.runId)).input })
+      .where(eq(run.id, parseEntityId("run", second.runId)));
     expect((await save(grant, input)).created).toBe(true);
   });
 
