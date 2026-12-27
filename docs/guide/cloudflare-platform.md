@@ -150,12 +150,13 @@ flowchart TD
 
 See [Investigate a Worker or Durable Object memory reset](../runbooks/worker-memory.md) for checkpoint fields, Cloudflare queries and local heap profiling.
 
-Request-level DB operation telemetry (`db_op`) and MCP tool invocations (`mcp_tool_call`) emit fire-and-forget data points to Workers Analytics Engine (`cubby_telemetry`), keeping analytics writes off Neon. Hosted Pi (`PurchaseImportRunAgent` via `agents/observability/pi`) and single-shot `pi-ai` completions (`tracePiCompletion` via `env.OTLP`) export full-content OpenTelemetry GenAI spans through the native `env.OTLP` binding to Cloudflare Agent Tracing (`cf o11y agents traces`), decoupled from the 5% Workers Traces sampling rate.
+Request-level DB operation telemetry (`db_op`), periodic `pg_stat_statements` expensive-query flags (`expensive_query`, piggybacking on daytime `tracking-link-poll` runs so Neon is never woken extra), and MCP tool invocations (`mcp_tool_call`) emit fire-and-forget data points to Workers Analytics Engine (`cubby_telemetry`), keeping analytics writes off Neon. Hosted Pi (`PurchaseImportRunAgent` via `agents/observability/pi`) and single-shot `pi-ai` completions (`tracePiCompletion` via `env.OTLP`) export full-content OpenTelemetry GenAI spans through the native `env.OTLP` binding to Cloudflare Agent Tracing (`cf o11y agents traces`), decoupled from the 5% Workers Traces sampling rate.
 
 ```mermaid
 flowchart LR
   MCP["POST /api/mcp<br/>tool dispatch"] -- "writeDataPoint<br/>index1 = mcp_tool_call" --> AE[("Workers Analytics Engine<br/>cubby_telemetry")]
   Ops["HTTP / Queue / Cron<br/>DB operations"] -- "writeDataPoint<br/>index1 = db_op" --> AE
+  Pgss["Daytime tracking-link-poll<br/>pg_stat_statements check"] -- "writeDataPoint<br/>index1 = expensive_query" --> AE
   Ops -- "logs + 5% traces" --> O11y[("Workers Observability<br/>+ Grafana sink")]
   Pi["Hosted Pi +<br/>single-shot pi-ai"] -- "env.OTLP<br/>GenAI spans" --> AgentO11y[("Cloudflare Agent Tracing<br/>cf o11y agents traces")]
   AE -- "Analytics Engine SQL API<br/>(AI_GATEWAY_API_KEY)" --> Usage["mcp.usageDashboard<br/>mcp.usageActivity"]
