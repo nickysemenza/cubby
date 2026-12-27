@@ -124,7 +124,7 @@ export async function retainSessionStatementReceipt(
   ).rows;
   if (!head)
     throw new Error(
-      "The refresh did not retain the current statement observation.",
+      "The refresh did not retain the current statement observation. A changed row needs an import.observedAt later than the retained one.",
     );
   const fingerprint = await sha256Hex(
     JSON.stringify([session.target, session.occurrenceId, head.id]),

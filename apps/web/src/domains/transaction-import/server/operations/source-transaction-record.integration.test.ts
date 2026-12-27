@@ -91,7 +91,11 @@ describe("finance.record evidence admission", () => {
     };
     await recordSourceTransactionRecords(
       ctx.db,
-      { ...raw, rows: [{ ...row, providerStatus: "pending" }] },
+      {
+        ...raw,
+        import: { ...raw.import, observedAt: "2026-05-05T00:00:00Z" },
+        rows: [{ ...row, providerStatus: "pending" }],
+      },
       ctx.actor,
     );
     await getDb(ctx.db).execute(
@@ -103,7 +107,11 @@ describe("finance.record evidence admission", () => {
     ]);
     const input = recordSourceTransactionRecordsInput.parse({
       ...raw,
-      import: { ...raw.import, fingerprint: "synthetic-posted" },
+      import: {
+        ...raw.import,
+        fingerprint: "synthetic-posted",
+        observedAt: "2026-05-06T00:00:00Z",
+      },
       rows: [{ ...row, providerStatus: "posted" }],
       memberSession: { run: session.run, target: charge.output.id },
     });

@@ -9,10 +9,10 @@ import { z } from "zod";
 
 import {
   conflictReceipts,
-  describeRow,
   monarchPayloadDescription,
   type FrozenFacts,
   type Identity,
+  resolveRawDescription,
   type MintedObservationRef,
   type ObservationRef,
   type OwnerRef,
@@ -36,6 +36,7 @@ import {
   transactionImport,
   transactionImportRecord,
   financialEvidenceAlias,
+  financialTransaction,
 } from "~/server/db/schema";
 import { decisionCurrentState } from "~/server/db/tables/field-provenance";
 import {
@@ -165,19 +166,19 @@ export async function prepareRows(
     );
   const rows = await Promise.all(
     input.rows.map(async (rawRow) => {
-      const described = describeRow(rawRow);
+      const described = resolveRawDescription(rawRow);
       const payloadDescription = monarchPayloadDescription(source, rawRow);
       const identity = provenIdentity(source, fingerprint, rawRow);
       const freeze = (rawDescription: string) =>
         freezeFacts(source, { ...rawRow, rawDescription }, identity);
-      const frozen = await freeze(payloadDescription ?? described.text);
+      const frozen = await freeze(payloadDescription ?? described);
       // The verbatim row, then the row with only a blank description filled:
       // both have been stored for the collections retained before this rule.
       const submitted =
         payloadDescription === null
           ? []
           : await Promise.all(
-              [...new Set([rawRow.rawDescription, described.text])]
+              [...new Set([rawRow.rawDescription, described])]
                 .filter((text) => text !== payloadDescription)
                 .map(freeze),
             );
@@ -187,8 +188,6 @@ export async function prepareRows(
         key: identity
           ? identityKey(identity)
           : JSON.stringify(["retained", frozen.factFingerprint]),
-        describedByMerchant:
-          payloadDescription === null && described.fromMerchant,
         submitted,
       };
     }),
@@ -483,23 +482,54 @@ export async function lockAndLoadSourceIntake(
         .where(inArray(sourceTransactionRecord.eventId, ownerIds))
         .orderBy(sourceTransactionRecord.createdAt, sourceTransactionRecord.id)
     : [];
-  const supersessions = retained.length
+  // The member choices that outrank these rows: a replaced observation, and an
+  // event's account.
+  const choices = retained.length
     ? await query
-        .select({ subject: decisionCurrentState.subject })
+        .select()
         .from(decisionCurrentState)
         .where(
           and(
-            inArray(
-              decisionCurrentState.subject,
-              retained.map((row) => `sourceObservation:${row.id}`),
-            ),
             eq(decisionCurrentState.channel, "assignment"),
-            eq(decisionCurrentState.slot, "supersededByObservationId"),
-            eq(decisionCurrentState.kind, "set"),
+            or(
+              and(
+                inArray(
+                  decisionCurrentState.subject,
+                  retained.map((row) => `sourceObservation:${row.id}`),
+                ),
+                eq(decisionCurrentState.slot, "supersededByObservationId"),
+                eq(decisionCurrentState.kind, "set"),
+              ),
+              and(
+                inArray(
+                  decisionCurrentState.subject,
+                  ownerIds.map((id) => `bank:${id}`),
+                ),
+                eq(decisionCurrentState.slot, "accountId"),
+              ),
+            ),
           ),
         )
     : [];
-  const superseded = new Set(supersessions.map((row) => row.subject));
+  const superseded = new Set(
+    choices
+      .filter((choice) => choice.slot === "supersededByObservationId")
+      .map((choice) => choice.subject),
+  );
+  const accepted = targetIds.length
+    ? await query
+        .select({
+          id: financialTransaction.id,
+          accountId: financialTransaction.accountId,
+        })
+        .from(financialTransaction)
+        .where(
+          and(
+            inArray(financialTransaction.id, targetIds),
+            notDeleted(financialTransaction),
+          ),
+        )
+    : [];
   return {
     source,
     existingBatch,
@@ -512,6 +542,10 @@ export async function lockAndLoadSourceIntake(
       retained
         .filter((row) => superseded.has(`sourceObservation:${row.id}`))
         .map((row) => row.id),
+    ),
+    accountDecisions: choices.filter((choice) => choice.slot === "accountId"),
+    acceptedAccountIds: new Map(
+      accepted.map((charge) => [charge.id, charge.accountId]),
     ),
   };
 }

@@ -538,3 +538,44 @@ export function ownAccountNamed(
       only!.ledgerPartyId !== account.ledgerPartyId,
   };
 }
+
+/**
+ * Whether a charge books the same under either of two descriptions: one kind
+ * from the same rule, on the same person-to-person rail. A movement between
+ * accounts never qualifies, because its description can name the other side.
+ */
+export function statementWordingsBookAlike(
+  charge: Omit<
+    Parameters<typeof statementTransactionKind>[0],
+    "rawDescription" | "accountKind"
+  > & { accountKind: FinancialAccountIdentity["kind"] },
+  before: string,
+  after: string,
+): boolean {
+  const read = (rawDescription: string) => {
+    const merchant = charge.merchant ?? null;
+    const { kind, kindSource } = statementTransactionKind({
+      ...charge,
+      rawDescription,
+    });
+    return {
+      kind,
+      kindSource,
+      rail: statementP2PRail(
+        { rawDescription, merchant },
+        { storedValue: charge.accountKind === "stored_value" },
+      ),
+      moves:
+        isMoneyMoveKind(kind) ||
+        statementMayNameOwnAccount(`${rawDescription} ${merchant ?? ""}`),
+    };
+  };
+  const [was, is] = [read(before), read(after)];
+  return (
+    !was.moves &&
+    !is.moves &&
+    was.kind === is.kind &&
+    was.kindSource === is.kindSource &&
+    was.rail === is.rail
+  );
+}

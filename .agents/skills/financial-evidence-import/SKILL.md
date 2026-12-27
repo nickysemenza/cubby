@@ -81,7 +81,9 @@ for order and receipt itemization.
   original field name. For Monarch, fetch each row with `include_details: true`
   before recording it. Derive every fact from that response. Never copy a
   pending description onto a posted row. Cubby fills a blank from the incoming
-  payload. Supply the actual collection time in `import.observedAt`.
+  payload. Repeat the actual collection time in `import.observedAt` on every
+  chunk, including resumes. Without it, intake cannot order revisions or
+  confirm new withdrawals. Never substitute the time of replay.
   Inspect `conflicts` on both dry run and commit, even for unchanged rows.
   Read each disputed event before choosing a successor. Verify the current
   observation afterward.

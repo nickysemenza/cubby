@@ -2,6 +2,10 @@ import { createHash } from "node:crypto";
 
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import {
+  sourceOccurrenceIdentityKind,
+  sourceOccurrenceReviewState,
+} from "@cubby/schemas/source-occurrence-fields";
+import {
   recordSourceTransactionRecordsInput,
   type SourceTransactionRecordInput,
   type TransactionImportInput,
@@ -20,6 +24,7 @@ import {
   financialTransaction,
   sourceTransactionRecord,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { canonicalJson } from "~/server/lib/canonical-json";
 
 import {
@@ -170,6 +175,66 @@ describe("statement revisions", () => {
     return { party, account };
   };
 
+  const digest = (value: string) =>
+    createHash("sha256").update(value).digest("hex");
+  /** Restore the row intake stored before it read the payload, under one caller description. */
+  const retainAsSubmitted = async (
+    id: string,
+    description: string,
+    overrides: RowOverrides = {},
+  ) => {
+    const input = collection(
+      id,
+      [
+        row({
+          ...overrides,
+          providerTransactionId: id,
+          rawDescription: description,
+        }),
+      ],
+      at(1),
+    );
+    const [sent] = input.rows;
+    await recordSourceTransactionRecords(ctx.db, input, ctx.actor);
+    const fact = digest(
+      JSON.stringify([
+        "monarch",
+        id,
+        sent!.providerAccountId,
+        sent!.accountDescriptor,
+        sent!.statementDate,
+        String(moneyToMinor(sent!.providerAmount)),
+        String(moneyToMinor(-sent!.providerAmount)),
+        sent!.merchant,
+        description,
+        sent!.sourceCategory,
+        sent!.providerStatus,
+        null,
+      ]),
+    );
+    const request = digest(
+      canonicalJson({
+        factFingerprint: fact,
+        providerData: sent!.providerData ?? null,
+      }),
+    );
+    const { id: rootId } = await owner(id);
+    await historicalEvidenceFixture(ctx.db, async (historical) => {
+      await historical.execute(
+        sql`UPDATE "SourceTransactionRecord" SET "rawDescription"=${description}, "factFingerprint"=${fact} WHERE id=${rootId}`,
+      );
+      await historical.execute(
+        sql`UPDATE "TransactionImportRecord" SET "requestFingerprint"=${request} WHERE "statementRowId"=${rootId}`,
+      );
+    });
+    const stored = await owner(id);
+    expect(stored).toMatchObject({
+      rawDescription: description,
+      factFingerprint: fact,
+    });
+    return { input, sent: sent!, stored };
+  };
+
   it("reopens review for a new amount after a member chose the current version", async () => {
     const { party, account } = await seedAccount();
     await record(collection("first", [row()], at(1)));
@@ -280,6 +345,7 @@ describe("statement revisions", () => {
   });
 
   it("moves the head past a member's choice and keeps the replaced version replaced", async () => {
+    await seedAccount();
     await record(collection("first", [row()], at(1)));
     await record(collection("second", [row({ providerAmount: -44 })], at(2)));
     const versions = await observations();
@@ -416,55 +482,7 @@ describe("statement revisions", () => {
   });
 
   it("replays collections retained under the caller's own description", async () => {
-    const digest = (value: string) =>
-      createHash("sha256").update(value).digest("hex");
-    /** Restore the row intake stored before it read the payload, under one caller description. */
-    const retainAsSubmitted = async (id: string, description: string) => {
-      const input = collection(
-        id,
-        [row({ providerTransactionId: id, rawDescription: description })],
-        at(1),
-      );
-      const [sent] = input.rows;
-      await recordSourceTransactionRecords(ctx.db, input, ctx.actor);
-      const fact = digest(
-        JSON.stringify([
-          "monarch",
-          id,
-          ACCOUNT,
-          sent!.accountDescriptor,
-          sent!.statementDate,
-          "-4000",
-          "4000",
-          sent!.merchant,
-          description,
-          sent!.sourceCategory,
-          sent!.providerStatus,
-          null,
-        ]),
-      );
-      const request = digest(
-        canonicalJson({
-          factFingerprint: fact,
-          providerData: sent!.providerData ?? null,
-        }),
-      );
-      const { id: rootId } = await owner(id);
-      await historicalEvidenceFixture(ctx.db, async (historical) => {
-        await historical.execute(
-          sql`UPDATE "SourceTransactionRecord" SET "rawDescription"=${description}, "factFingerprint"=${fact} WHERE id=${rootId}`,
-        );
-        await historical.execute(
-          sql`UPDATE "TransactionImportRecord" SET "requestFingerprint"=${request} WHERE "statementRowId"=${rootId}`,
-        );
-      });
-      const stored = await owner(id);
-      expect(stored).toMatchObject({
-        rawDescription: description,
-        factFingerprint: fact,
-      });
-      return { input, sent: sent!, stored };
-    };
+    await seedAccount();
     for (const [id, description] of [
       ["legacy-blank", ""],
       ["legacy-copied", "COPIED BY THE CALLER"],
@@ -525,29 +543,27 @@ describe("statement revisions", () => {
   it("orders only harmless rewordings from a demonstrably later collection", async () => {
     await seedAccount();
     await seedAccount({ kind: "loan" }, "synthetic-loan");
-    const label = { accountDescriptor: "Unmapped label" };
-    const unmapped = (id: string, cleansed: string) => ({
-      ...label,
-      providerAccountId: "unmapped",
-      providerData: {
-        transaction: {
-          id,
-          account_id: "unmapped",
-          cleansed_description: cleansed,
+    await seedAccount(
+      { kind: "bank_account", accountType: "checking" },
+      "synthetic-bank",
+    );
+    const on =
+      (accountDescriptor: string, account: string) =>
+      (id: string, cleansed: string) => ({
+        accountDescriptor,
+        providerAccountId: account,
+        providerData: {
+          transaction: {
+            id,
+            account_id: account,
+            cleansed_description: cleansed,
+          },
         },
-      },
-    });
-    const loan = (id: string, cleansed: string) => ({
-      accountDescriptor: "Synthetic loan",
-      providerAccountId: "synthetic-loan",
-      providerData: {
-        transaction: {
-          id,
-          account_id: "synthetic-loan",
-          cleansed_description: cleansed,
-        },
-      },
-    });
+        rawDescription: cleansed,
+      });
+    const unmapped = on("Unmapped label", "unmapped");
+    const loan = on("Synthetic loan", "synthetic-loan");
+    const bank = on("Synthetic bank", "synthetic-bank");
     const hold = "UBER *PENDING";
     const cases: {
       id: string;
@@ -584,20 +600,65 @@ describe("statement revisions", () => {
         to: { providerAmount: 40, cleansed: "PAYMENT THANK YOU" },
         moves: false,
       },
-      // On the resolved card this wording is still a purchase...
-      { id: "card", to: { cleansed: "TRANSFER TO CHECKING" }, moves: true },
-      // ...but an unresolved account might be the bank side of a transfer.
+      // Wording that can name an own account may be one side of a transfer.
       {
-        id: "unresolved-kind",
-        from: unmapped("unresolved-kind", "FIRST WORDING"),
-        to: unmapped("unresolved-kind", "TRANSFER TO CHECKING"),
+        id: "movement",
+        to: { cleansed: "TRANSFER TO CHECKING" },
+        moves: false,
+      },
+      // An unresolved account can be anything, a loan or a wallet included.
+      {
+        id: "unresolved",
+        from: unmapped("unresolved", "FIRST WORDING"),
+        to: unmapped("unresolved", "SECOND WORDING"),
         moves: false,
       },
       {
-        id: "unresolved-safe",
-        from: unmapped("unresolved-safe", "FIRST WORDING"),
-        to: unmapped("unresolved-safe", "SECOND WORDING"),
-        moves: true,
+        id: "unresolved-escrow",
+        from: unmapped("unresolved-escrow", "PAYMENT"),
+        to: unmapped("unresolved-escrow", "PROPERTY TAX DISBURSEMENT"),
+        moves: false,
+      },
+      {
+        id: "unresolved-wallet",
+        from: unmapped("unresolved-wallet", "VENMO"),
+        to: unmapped("unresolved-wallet", "CASH OUT"),
+        moves: false,
+      },
+      ...(
+        [
+          ["bank-safe", "FIRST WORDING", "SECOND WORDING", true],
+          ["bank-rail", "FIRST WORDING", "VENMO SECOND WORDING", false],
+          ["bank-own-account", "VENMO", "TRANSFER TO VENMO", false],
+        ] as const
+      ).map(([id, before, after, moves]) => ({
+        id,
+        from: bank(id, before),
+        to: bank(id, after),
+        moves,
+      })),
+      {
+        id: "bank-transfer-rail",
+        from: {
+          ...bank("bank-transfer-rail", "ONLINE PAYMENT"),
+          sourceCategory: "Transfer",
+        },
+        to: {
+          ...bank("bank-transfer-rail", "VENMO PAYMENT"),
+          sourceCategory: "Transfer",
+        },
+        moves: false,
+      },
+      // Only this payload's own description may replace a stored one.
+      {
+        id: "blank-detail",
+        to: { cleansed: null, rawDescription: "Synthetic merchant" },
+        moves: false,
+      },
+      {
+        id: "blank-detail-merchant",
+        to: { cleansed: " ", rawDescription: "" },
+        moves: false,
       },
       {
         id: "loan",
@@ -618,26 +679,30 @@ describe("statement revisions", () => {
         at(1),
       ),
     );
-    for (const { id, to, later = at(2), moves } of cases) {
+    const outcomes: unknown[] = [];
+    for (const { id, to, later = at(2) } of cases) {
       const before = await owner(id);
       const receipt = await record(
         collection(`later-${id}`, [version(id, "SECOND WORDING", to)], later),
       );
       const after = await owner(id);
-      expect({
+      outcomes.push({
         id,
         moved:
           after.currentObservationId !== null &&
           after.currentObservationId !== before.currentObservationId,
         reviewState: after.reviewState,
         conflicts: receipt.conflicts.length,
-      }).toEqual({
+      });
+    }
+    expect(outcomes).toEqual(
+      cases.map(({ id, moves }) => ({
         id,
         moved: moves,
         reviewState: moves ? "ready" : "revision_order_unknown",
         conflicts: moves ? 0 : 1,
-      });
-    }
+      })),
+    );
   });
 
   it("keeps a posted head when a later version loses its status", async () => {
@@ -744,5 +809,429 @@ describe("statement revisions", () => {
       eventId: parseEntityId("sourceTransactionRecord", (await owner()).id),
       amount: moneyToMinor(44),
     });
+  });
+
+  it("reads the account a decision or the accepted charge names, not the stored one", async () => {
+    const { account: card } = await seedAccount();
+    const { account: loan } = await seedAccount(
+      { kind: "loan" },
+      "synthetic-loan",
+    );
+    const version = (id: string, cleansed: string) =>
+      row({ providerTransactionId: id, cleansed });
+    const ids = ["decided-loan", "cleared", "accepted-loan", "decided-card"];
+    await record(
+      collection(
+        "first",
+        ids.map((id) => version(id, "FIRST WORDING")),
+        at(1),
+      ),
+    );
+    const decide = async (id: string, value: string | null) =>
+      getDb(ctx.db)
+        .insert(decision)
+        .values({
+          channel: "assignment",
+          kind: value === null ? "none" : "set",
+          subject: `bank:${(await owner(id)).id}`,
+          slot: "accountId",
+          field: "accountId",
+          value,
+          other: null,
+          actorKind: "system",
+        });
+    await decide("decided-loan", loan.id);
+    await decide("cleared", null);
+    const charge = await seedBankTransaction(ctx.db, {
+      accountId: loan.id,
+      kind: "purchase",
+      status: "posted",
+      amount: moneyToMinor(40),
+      postedDate: "2026-05-04",
+      transactionDate: "2026-05-04",
+    });
+    await getDb(ctx.db)
+      .update(sourceTransactionRecord)
+      .set({ acceptedTransactionId: charge.id })
+      .where(eq(sourceTransactionRecord.id, (await owner("accepted-loan")).id));
+    await getDb(ctx.db)
+      .update(sourceTransactionRecord)
+      .set({ accountId: loan.id })
+      .where(eq(sourceTransactionRecord.id, (await owner("decided-card")).id));
+    await decide("decided-card", card.id);
+    await record(
+      collection(
+        "second",
+        ids.map((id) => version(id, "SECOND WORDING")),
+        at(2),
+      ),
+    );
+    expect(
+      Object.fromEntries(
+        await Promise.all(
+          ids.map(async (id) => [id, (await owner(id)).reviewState] as const),
+        ),
+      ),
+    ).toEqual({
+      "decided-loan": "revision_order_unknown",
+      cleared: "revision_order_unknown",
+      "accepted-loan": "revision_order_unknown",
+      "decided-card": "ready",
+    });
+  });
+
+  it("keeps one version of a retained row until a later collection corrects its wording", async () => {
+    await seedAccount();
+    await seedAccount({ kind: "loan" }, "synthetic-loan");
+    const id = "legacy";
+    const { input, stored } = await retainAsSubmitted(id, "COPIED", {
+      cleansed: "CAFE",
+    });
+    const undated = collection("undated", input.rows);
+    const older = collection("older", input.rows, {
+      observedAt: "2026-05-30T00:00:00Z",
+    });
+    for (const request of [undated, older]) {
+      expect(await record(request)).toMatchObject({
+        inserted: 0,
+        alreadyInAnotherBatch: 1,
+        conflicts: [],
+      });
+      // The membership holds the request as submitted, so it alone replays.
+      expect(await record(request)).toMatchObject({
+        inserted: 0,
+        alreadyInThisBatch: 1,
+        rowCountStored: 1,
+      });
+      await expect(
+        recordSourceTransactionRecords(
+          ctx.db,
+          {
+            ...request,
+            rows: [
+              row({
+                providerTransactionId: id,
+                rawDescription: "COPIED",
+                cleansed: "CAFE 12",
+              }),
+            ],
+          },
+          ctx.actor,
+        ),
+      ).rejects.toThrow("retained collection");
+    }
+    expect(await owner(id)).toEqual(stored);
+    expect(await observations(id)).toHaveLength(1);
+
+    const corrected = collection("corrected", input.rows, at(2));
+    expect(await record(corrected)).toMatchObject({
+      inserted: 1,
+      conflicts: [],
+    });
+    const settled = await owner(id);
+    expect(await head(id)).toMatchObject({
+      rawDescription: "CAFE",
+      reviewState: "ready",
+    });
+    // Every earlier collection still replays its own version.
+    for (const request of [input, undated, older, corrected])
+      expect(await record(request)).toMatchObject({
+        inserted: 0,
+        alreadyInThisBatch: 1,
+        conflicts: [],
+      });
+    expect(await owner(id)).toEqual(settled);
+
+    // A blank description already books under its payload, so filling it in
+    // changes nothing even where another wording would need review.
+    const blank = await retainAsSubmitted("legacy-blank", "", {
+      accountDescriptor: "Unmapped label",
+      providerAccountId: "unmapped",
+      providerData: {
+        transaction: {
+          id: "legacy-blank",
+          account_id: "unmapped",
+          cleansed_description: "TRANSFER TO CHECKING",
+        },
+      },
+    });
+    expect(
+      (await record(collection("filled", blank.input.rows, at(2)))).conflicts,
+    ).toEqual([]);
+    expect(await head("legacy-blank")).toMatchObject({
+      rawDescription: "TRANSFER TO CHECKING",
+    });
+
+    // A reading that books differently is a question, whenever it arrives.
+    for (const [held, description, overrides] of [
+      [
+        "legacy-kind",
+        "COPIED",
+        { providerAmount: 40, cleansed: "PAYMENT THANK YOU" },
+      ],
+      [
+        "legacy-loan",
+        "PAYMENT",
+        {
+          accountDescriptor: "Synthetic loan",
+          providerAccountId: "synthetic-loan",
+          providerData: {
+            transaction: {
+              id: "legacy-loan",
+              account_id: "synthetic-loan",
+              cleansed_description: "PROPERTY TAX DISBURSEMENT",
+            },
+          },
+        },
+      ],
+    ] as const) {
+      const legacy = await retainAsSubmitted(held, description, overrides);
+      expect(
+        await record(
+          collection(
+            `${held}-again`,
+            legacy.input.rows,
+            held === "legacy-loan" ? at(2) : {},
+          ),
+        ),
+      ).toMatchObject({
+        inserted: 1,
+        conflicts: [{ reason: "revision_order_unknown", status: "new" }],
+      });
+    }
+  });
+
+  it("joins a re-import of a replaced retained row to that row", async () => {
+    await seedAccount();
+    const id = "legacy";
+    const { input, stored } = await retainAsSubmitted(id, "COPIED", {
+      cleansed: "CAFE",
+    });
+    await record(
+      collection(
+        "revised",
+        [{ ...input.rows[0]!, providerAmount: -41 }],
+        at(2),
+      ),
+    );
+    const versions = await observations(id);
+    await choose(
+      versions.find((entry) => entry.amount === 40)!,
+      versions.find((entry) => entry.amount === 41)!,
+    );
+    const chosen = await owner(id);
+    const again = collection("again", input.rows, at(3));
+    for (let replay = 0; replay < 2; replay += 1)
+      expect(await record(again)).toMatchObject({ inserted: 0, conflicts: [] });
+    expect(await owner(id)).toEqual(chosen);
+    const after = await observations(id);
+    expect(after).toHaveLength(2);
+    expect(after.find((entry) => entry.id === stored.shortcode)).toMatchObject({
+      matchState: "superseded",
+    });
+  });
+
+  it("orders nothing by a collection that gives no observation time", async () => {
+    await seedAccount();
+    const pending = row({ providerStatus: "pending" });
+    const cases: Record<
+      string,
+      { from?: RowOverrides; to?: RowOverrides; reviewState: string }
+    > = {
+      same: { reviewState: "ready" },
+      annotated: { to: { providerNotes: "note" }, reviewState: "ready" },
+      settles: {
+        from: { providerStatus: "pending" },
+        to: { providerAmount: -44 },
+        reviewState: "revision_order_unknown",
+      },
+    };
+    for (const [id, { from, to, reviewState }] of Object.entries(cases)) {
+      const named = { providerTransactionId: id };
+      await record(collection(`${id}-1`, [row({ ...named, ...from })], at(1)));
+      const before = await owner(id);
+      const undated = collection(`${id}-undated`, [row({ ...named, ...to })]);
+      const receipt = await record(undated);
+      expect(receipt.refreshed).toBe(0);
+      const after = await owner(id);
+      expect({
+        id,
+        reviewState: after.reviewState,
+        lastObservedAt: after.lastObservedAt,
+      }).toEqual({ id, reviewState, lastObservedAt: before.lastObservedAt });
+      // Resuming with or without a time replays; only the exact time may be named.
+      await record(undated);
+      expect(await owner(id)).toEqual(after);
+    }
+    // The same evidence at a stated time still orders.
+    await record(
+      collection(
+        "annotated-later",
+        [row({ providerTransactionId: "annotated", providerNotes: "note" })],
+        at(2),
+      ),
+    );
+    expect(await head("annotated")).toMatchObject({ providerNotes: "note" });
+
+    await record(collection("present", [pending], at(1)));
+    const coverage = {
+      account: ACCOUNT,
+      from: "2026-05-01",
+      to: "2026-05-31",
+      visibility: "all" as const,
+    };
+    const absent = (
+      fingerprint: string,
+      overrides: Partial<TransactionImportInput>,
+    ) =>
+      collection(
+        fingerprint,
+        [],
+        { rowCountDeclared: 0, coverage, ...overrides },
+        { complete: true, confirmedWithdrawals: [EVENT] },
+      );
+    await expect(
+      recordSourceTransactionRecords(
+        ctx.db,
+        absent("absent-undated", {}),
+        ctx.actor,
+      ),
+    ).rejects.toThrow("observedAt");
+    const stated = absent("absent", at(2));
+    await record(stated);
+    const withdrawn = await owner();
+    expect(withdrawn.withdrawnAt).not.toBeNull();
+    const { observedAt: _stated, ...unstated } = stated.import;
+    expect(await record({ ...stated, import: unstated })).toMatchObject({
+      withdrawn: 0,
+      completed: true,
+    });
+    await record(collection("returned-undated", [pending]));
+    expect(await owner()).toEqual(withdrawn);
+    expect(
+      (await record(collection("returned", [pending], at(3)))).conflicts,
+    ).toMatchObject([{ reason: "reappeared" }]);
+  });
+
+  it("lets a tip post after a pending charge arrives without a status", async () => {
+    await record(
+      collection("pending", [row({ providerStatus: "pending" })], at(1)),
+    );
+    const pending = await owner();
+    await record(collection("unknown", [row({ providerStatus: null })], at(5)));
+    expect(await owner()).toEqual(pending);
+    expect(
+      (
+        await record(
+          collection("tipped", [row({ providerAmount: -48 })], at(4)),
+        )
+      ).conflicts,
+    ).toEqual([]);
+    expect(await head()).toMatchObject({
+      amount: 48,
+      providerStatus: "posted",
+      reviewState: "ready",
+    });
+  });
+
+  it("forgets an old replacement once a member picks or releases that version", async () => {
+    const amounts = { A: -40, B: -44, C: -50, D: -60 };
+    type Name = keyof typeof amounts;
+    const arrive = (name: Name, day: number) =>
+      record(
+        collection(
+          `${name}-${day}`,
+          [row({ providerAmount: amounts[name] })],
+          at(day),
+        ),
+      );
+    const version = async (name: Name) =>
+      (await observations()).find((entry) => entry.amount === -amounts[name])!;
+    const replace = async (from: Name, to: Name) =>
+      choose(await version(from), await version(to));
+    await arrive("A", 1);
+    await arrive("B", 2);
+    await replace("A", "B");
+    // B now stands for A, so A cannot in turn stand for B.
+    await expect(replace("B", "A")).rejects.toThrow("cycle");
+    await arrive("C", 3);
+    await replace("C", "A");
+    await arrive("D", 4);
+    await replace("B", "D");
+    // Nobody replaced A since choosing it, so it reads as open evidence.
+    expect(await version("A")).toMatchObject({ supersededByRowId: null });
+    expect(await version("C")).toMatchObject({ matchState: "superseded" });
+    expect((await arrive("A", 5)).conflicts).toMatchObject([
+      { reason: "revision_order_unknown", status: "new" },
+    ]);
+    await replace("A", "D");
+    expect((await arrive("A", 6)).conflicts).toEqual([]);
+
+    // Releasing a version undoes its replacement and lets it be chosen again.
+    const released = await version("A");
+    await updateSourceTransactionRecords(
+      ctx.db,
+      {
+        selector: {
+          source: released.source,
+          externalIds: [released.externalId],
+        },
+        data: { supersededByExternalId: null },
+      },
+      ctx.actor,
+    );
+    expect(await version("A")).toMatchObject({ supersededByRowId: null });
+    await replace("D", "A");
+    expect(await head()).toMatchObject({ amount: 40, reviewState: "ready" });
+  });
+
+  it("reports only this source's provider events for a confirmed withdrawal", async () => {
+    await record(collection("present", [row()], at(1)));
+    const charge = await seedBankTransaction(ctx.db, {
+      accountId: (await seedAccount()).account.id,
+      kind: "purchase",
+      status: "posted",
+      amount: moneyToMinor(40),
+      postedDate: "2026-05-04",
+      transactionDate: "2026-05-04",
+    });
+    // Another source's held copy of the same charge, under the same provider id.
+    await record(
+      collection("copy", [row({ rowPosition: 1 })], {
+        ...at(1),
+        source: "copilot",
+      }),
+    );
+    const root = await owner();
+    await getDb(ctx.db)
+      .update(sourceTransactionRecord)
+      .set({ acceptedTransactionId: charge.id })
+      .where(eq(sourceTransactionRecord.id, root.id));
+    await historicalEvidenceFixture(ctx.db, (historical) =>
+      historical.execute(
+        sql`UPDATE "SourceTransactionRecord" SET "acceptedTransactionId"=${charge.id}, "identityKind"=${sourceOccurrenceIdentityKind.enum.provider}, "identityScope"='provider:copilot',
+          "providerIdentity"=${EVENT}, "physicalImportId"=NULL, "physicalPosition"=NULL, "reviewState"=${sourceOccurrenceReviewState.enum.revision_order_unknown}
+          WHERE source='copilot' AND "identityKind" IS NOT NULL`,
+      ),
+    );
+    expect(
+      await record(
+        collection(
+          "absent",
+          [],
+          {
+            ...at(2),
+            rowCountDeclared: 0,
+            coverage: {
+              account: ACCOUNT,
+              from: "2026-05-01",
+              to: "2026-05-31",
+              visibility: "all",
+            },
+          },
+          { complete: true, confirmedWithdrawals: [EVENT] },
+        ),
+      ),
+    ).toMatchObject({ withdrawn: 1, conflicts: [] });
   });
 });
