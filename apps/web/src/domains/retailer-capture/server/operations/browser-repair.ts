@@ -205,7 +205,7 @@ import { coverRevision } from "../repo/cover-receipt";
 import { verifyCoverOnce } from "../repo/cover-verification";
 import { type CaptureMember, fenceGrant, withGrantFence } from "../repo/grants";
 import { provenLeads, searchInput } from "../repo/history-walk";
-import { billingFillNeverUndone } from "../repo/open-charges";
+import { BILLING_READING, billingFillNeverUndone } from "../repo/open-charges";
 import { offeredMails } from "../repo/order-mail";
 import { orderMemoryKey } from "../repo/order-memory";
 import { refuseUnderLaterReceipt } from "../repo/order-number-guard";
@@ -1237,7 +1237,21 @@ export async function startSavedPageRun(
           ({ undoneAt }) => undoneAt !== null && undoneAt >= prior.startedAt,
         ),
       );
-    if (prior && !takenBack)
+    // Pi can finish with a report after the independent reader failed.
+    // A member can retry that failure, never a completed disagreement.
+    const retryReading =
+      isMember &&
+      page === "billing" &&
+      prior?.status === "completed" &&
+      (await tx.$count(
+        runOperation,
+        and(
+          eq(runOperation.runId, prior.id),
+          eq(runOperation.kind, BILLING_READING),
+          eq(runOperation.state, "failed"),
+        ),
+      )) > 0;
+    if (prior && !takenBack && !retryReading)
       return {
         runId: prior.id,
         runShortcode: parseShortcodeFor("run", prior.shortcode),

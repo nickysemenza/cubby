@@ -451,6 +451,41 @@ describe("starting a repair Run on a page the browser saved", () => {
       expect(await save(grant, input)).toMatchObject({ runId, created: false });
   });
 
+  it("retries an unavailable billing reader only after the Run finishes", async () => {
+    const home = await household();
+    const grant = await grantOf(home);
+    const charge = await bankPurchase(home, { amount: 20 });
+    const again = () =>
+      save(grant, {
+        page: "billing",
+        authority: "member",
+        observation: billingPage("February 3, 2026"),
+        purchaseShortcodes: [parseShortcodeFor("purchase", charge.shortcode)],
+      });
+    const first = await again();
+    await q()
+      .insert(runOperation)
+      .values({
+        runId: (await runRow(first.runId)).id,
+        operationId: "billing-reading:" + charge.shortcode,
+        kind: "browser.billing_reading",
+        state: "failed",
+        inputFingerprint: "a".repeat(64),
+      });
+    expect((await again()).runId).toBe(first.runId);
+    await q()
+      .update(run)
+      .set({ status: "completed" })
+      .where(eq(run.shortcode, first.runShortcode));
+    const retry = await again();
+    expect(retry.runId).not.toBe(first.runId);
+    await q()
+      .update(run)
+      .set({ status: "completed" })
+      .where(eq(run.shortcode, retry.runShortcode));
+    expect((await again()).runId).toBe(retry.runId);
+  });
+
   it("owns the photos this browser holds until the Run ends", async () => {
     const grant = await grantOf(await household());
     const [held, foreign] = [await photo(grant), await photo(grant, false)];

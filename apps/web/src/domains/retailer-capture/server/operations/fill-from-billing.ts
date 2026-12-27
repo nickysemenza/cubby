@@ -34,7 +34,7 @@ import {
 } from "../policy/billing-row";
 import { ItemizationRefused } from "../policy/printed-order";
 import { repairWritesEnabled } from "../repo/itemization-switch";
-import { openCharges } from "../repo/open-charges";
+import { BILLING_READING, openCharges } from "../repo/open-charges";
 import { checkRecordedPayment } from "../repo/recorded-payments";
 import { mayContinue } from "../repo/repair-admission";
 import {
@@ -137,7 +137,7 @@ async function readOnce(
       {
         runId,
         operationId: `billing-reading:${purchaseShortcode}`,
-        kind: "browser.billing_reading",
+        kind: BILLING_READING,
         payload: { questions: row.questions, cited },
       },
       () =>

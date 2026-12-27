@@ -67,7 +67,6 @@ import { claimAsExtraction } from "../policy/ai-receipt-extraction";
 import type { checkSameItems } from "../policy/printed-order";
 import { resolveBrowserInstance } from "../repo/grants";
 import * as writesSwitch from "../repo/itemization-switch";
-import { fillFromBilling } from "./fill-from-billing";
 import { itemizePurchase, type OrderReader } from "./itemize-purchase";
 import { linkProducts } from "./link-products";
 import { saveOrderPage, undoRepairWrite } from "./save-order-page";
@@ -510,21 +509,7 @@ export function itemizePurchaseFixture(ctx: TestContext) {
           lines,
         },
       );
-    const fill = (requestKey = "fill") =>
-      fillFromBilling(
-        ctx.db,
-        { ...ctx.actor, writeSource: "pi_repair" },
-        (db, work) =>
-          withTransactionDatabase(db, (tx) =>
-            work(tx, { runId: active.id, generation }),
-          ),
-        {
-          requestKey,
-          purchaseShortcode: request.purchaseShortcode,
-          pageRef: request.pageRef,
-        },
-      );
-    return { run: active, itemize, reads, askedPairs, savePage, link, fill };
+    return { run: active, itemize, reads, askedPairs, savePage, link };
   }
 
   /** Everything the write may touch, without bookkeeping timestamps. */

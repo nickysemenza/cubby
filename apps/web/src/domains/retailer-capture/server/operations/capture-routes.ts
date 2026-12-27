@@ -1554,7 +1554,7 @@ export function captureDepsForDatabase(
       const actor = actorFor(grant.member, request);
       if (input.action === "fill_charges") {
         const timing = phaseLog("fill charges");
-        const work = fillCharges(db, grant, actor, input, timing).finally(() =>
+        const work = fillCharges(db, grant, input, timing).finally(() =>
           timing.done({
             page: String(input.after?.page ?? 1),
             ...(input.stopped && { stopped: input.stopped }),

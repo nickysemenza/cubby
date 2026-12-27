@@ -2,6 +2,7 @@ import {
   browserCommandObservation,
   type BrowserCommandObservation,
 } from "@cubby/schemas/browser-repair";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -345,7 +346,7 @@ describe("summarizeObservationForModel order-detail positions", () => {
           alt: "",
           width: 0,
           height: 0,
-          stagedMediaKey: "IMG-AAAAA",
+          stagedMediaKey: parseShortcodeFor("image", "IMG-AAAAA"),
         },
         {
           ref: "i2",
@@ -353,7 +354,7 @@ describe("summarizeObservationForModel order-detail positions", () => {
           alt: "",
           width: 120,
           height: 120,
-          stagedMediaKey: "IMG-BBBBB",
+          stagedMediaKey: parseShortcodeFor("image", "IMG-BBBBB"),
         },
         {
           ref: "i3",
@@ -361,7 +362,7 @@ describe("summarizeObservationForModel order-detail positions", () => {
           alt: "Shared Pack",
           width: 120,
           height: 120,
-          stagedMediaKey: "IMG-CCCCC",
+          stagedMediaKey: parseShortcodeFor("image", "IMG-CCCCC"),
         },
       ],
       positions,

@@ -33,6 +33,8 @@ const fillsOf = (kind: "set" | "none") =>
       AND fill.value->>'kind' = 'fill_from_billing'
       AND fill.value->>'purchaseId' = ${outer(purchase.id)}::text`;
 
+export const BILLING_READING = "browser.billing_reading";
+
 export const billingFillNeverUndone = sql`NOT EXISTS (SELECT 1 ${fillsOf("none")})`;
 
 /** The lines of Purchases that are one charge in US dollars, paid at once and
@@ -170,7 +172,7 @@ export async function chargesNotice(
       open.length === 1
         ? "1 charge here needs details"
         : `${open.length} charges here need details`,
-    detail: `${recent}${open.length > 3 ? "" : `${open.map(chargeLabel).join("; ")}. `}Open this store’s billing history to fill them in, and keep Capture open until it is done.`,
+    detail: `${recent}${open.length > 3 ? "" : `${open.map(chargeLabel).join("; ")}. `}Open this store’s billing history to fill them in, and keep Capture open while it reads the pages.`,
     button: "Fill in from this page",
   };
 }

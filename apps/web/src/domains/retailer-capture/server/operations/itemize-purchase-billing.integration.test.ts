@@ -746,7 +746,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         return results;
       };
 
-      it("starts one Run for every charge that fits, and saves nothing itself", async () => {
+      it("starts one Run covering all charges that fit, and saves nothing itself", async () => {
         const home = await household();
         await noAccounts();
         const { look, press } = capture();
@@ -776,7 +776,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         expect((await look()).charges).toEqual({
           title: "4 charges here need details",
           detail:
-            "Open this store’s billing history to fill them in, and keep Capture open until it is done.",
+            "Open this store’s billing history to fill them in, and keep Capture open while it reads the pages.",
           button: "Fill in from this page",
         });
         for (const record of [{ orderId: "SYN-1001" }, { snippet: "A pot" }])

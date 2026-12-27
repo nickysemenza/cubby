@@ -8,7 +8,6 @@ import {
   SAVED_PAGE_TARGET_LIMIT,
   type BrowserCommandObservation,
 } from "@cubby/schemas/browser-repair";
-import type { ActorContext } from "@cubby/schemas/context";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { and, inArray } from "drizzle-orm";
 
@@ -44,7 +43,6 @@ const STOPPED: Record<BillingStop, string> = {
 export async function fillCharges(
   db: Database,
   grant: ActiveGrant,
-  _actor: ActorContext,
   {
     url,
     tables,
