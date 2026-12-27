@@ -22,7 +22,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { GlobalCommandMenu } from "~/domains/command-menu/ui/command-menu";
@@ -160,6 +160,23 @@ const searchParams = z.object({
   selected: z.string().optional(),
 });
 
+const scrolled = vi.fn();
+beforeEach(() => {
+  const original = Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    "scrollIntoView",
+  );
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+    configurable: true,
+    value: scrolled,
+  });
+  return () => {
+    if (original)
+      Object.defineProperty(HTMLElement.prototype, "scrollIntoView", original);
+    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+  };
+});
+
 function renderApp(path: string) {
   window.history.replaceState(null, "", path);
   const history = createBrowserHistory();
@@ -211,8 +228,6 @@ afterEach(() => {
 
 it("lands on a folded sibling and returns to it after opening a record", async () => {
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
-  const scrolled = vi.fn();
-  Element.prototype.scrollIntoView = scrolled;
   renderApp("/search?q=sample&selected=PRD-3333");
 
   const link = await screen.findByRole("link", { name: /Sample sibling/ });
@@ -221,7 +236,7 @@ it("lands on a folded sibling and returns to it after opening a record", async (
     screen.getByRole("complementary", { name: "Sample sibling preview" }),
   ).toBeVisible();
   // Scrolling runs in a passive effect after the selected link renders.
-  await waitFor(() => expect(scrolled).toHaveBeenCalled());
+  await waitFor(() => expect(scrolled.mock.contexts).toContain(link));
   // The related lane found the same sibling; it is not listed twice.
   expect(screen.queryByText(/Related by meaning/)).toBeNull();
 
@@ -236,7 +251,6 @@ it("lands on a folded sibling and returns to it after opening a record", async (
 
 it("clears a handed-off selection when the search text changes", async () => {
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
-  Element.prototype.scrollIntoView = vi.fn();
   renderApp("/search?q=sample&selected=PRD-3333");
   await screen.findByRole("complementary", { name: "Sample sibling preview" });
   const input = screen.getByLabelText("Search Cubby");
@@ -249,7 +263,6 @@ it("clears a handed-off selection when the search text changes", async () => {
 
 it("adopts a new query and result while Search is already open", async () => {
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
-  Element.prototype.scrollIntoView = vi.fn();
   const router = renderApp("/search?q=other");
   const input = await screen.findByLabelText("Search Cubby");
   await act(() =>
@@ -265,7 +278,6 @@ it("adopts a new query and result while Search is already open", async () => {
 
 it("closes the family of a selected sibling onto its leader", async () => {
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
-  Element.prototype.scrollIntoView = vi.fn();
   renderApp("/search?q=sample&selected=PRD-3333");
   await screen.findByRole("link", { name: /Sample sibling/ });
   fireEvent.click(screen.getByRole("button", { name: "2 sizes" }));
@@ -277,7 +289,6 @@ it("closes the family of a selected sibling onto its leader", async () => {
 
 it("hands the highlighted sibling from the command menu to Search", async () => {
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
-  Element.prototype.scrollIntoView = vi.fn();
   vi.stubGlobal(
     "ResizeObserver",
     class {
