@@ -17,18 +17,26 @@ import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 
 import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
+import {
+  householdShopRepair,
+  householdShopVendorProof,
+} from "~/domains/purchase-import/server/repo/receipt-repair-seller";
 import { printedOrderDate } from "~/domains/purchase-money/server/policy/order-booking";
 import { completeAssignment } from "~/domains/purchase-money/server/policy/payment-match";
 import { orderEventKey } from "~/domains/purchase-money/server/repo/order-evidence";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/repo/order-identity";
 import { normalizedOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
-import { readOrderReviewCandidates } from "~/domains/purchase-money/server/repo/order-purchase-review";
+import {
+  fittingCharge,
+  readOrderReviewCandidates,
+} from "~/domains/purchase-money/server/repo/order-purchase-review";
 import type { readOrderSettlement } from "~/domains/purchase-money/server/repo/order-purchase-settlement";
 import {
   loadItemizationGraph,
   newItemizationRef,
   recordItemization,
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
+import { isUneditedBankLump } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { mailProofVendor } from "~/domains/purchase-money/server/repo/sender-vendors";
 import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
 import { printedOrderIds } from "~/domains/retailer-capture/server/policy/printed-order";
@@ -293,7 +301,10 @@ export async function numberlessReceiptPurchase(
     throw receiptRepairRefused(
       "An order without a number needs a printed date and final total.",
     );
-  if ((await mailProofVendor(db, mail))?.vendor.id !== vendorId)
+  const seller = householdShopRepair(repair)
+    ? await householdShopVendorProof(db, repair, mail)
+    : await mailProofVendor(db, mail);
+  if (seller?.vendor.id !== vendorId)
     throw receiptRepairRefused(
       "The original must verify the seller of an order without a number.",
     );
@@ -332,6 +343,25 @@ export async function numberlessReceiptPurchase(
   const [code, rival] = codes;
   if (!code || rival || (requested && code !== requested)) throw ambiguous();
 
+  if (
+    householdShopRepair(repair) &&
+    leads.some(({ basis }) => basis === "statement_lump")
+  ) {
+    const booking = await fittingCharge(db, {
+      mail,
+      vendorId,
+      code,
+      date,
+      totalMinor,
+      orderId: null,
+      memberChose: false,
+      provenReceiptVendorId: vendorId,
+    });
+    if (!booking || !(await isUneditedBankLump(db, booking, false)))
+      throw ambiguous();
+    return code;
+  }
+
   const q = getDb(db);
   const [target] = await q
     .select({ id: purchase.id })
@@ -342,7 +372,10 @@ export async function numberlessReceiptPurchase(
         eq(purchase.vendorId, vendorId),
         eq(purchase.date, date),
         notDeleted(purchase),
-        ownedByReceipt(repair.member),
+        ownedByReceipt({
+          ...repair.member,
+          ledgerPartyId: repair.purchaserPartyId,
+        }),
       ),
     );
   if (!target) throw ambiguous();
@@ -430,10 +463,11 @@ async function linkReceiptRepairTarget(
         id: shipment.id,
         orderId: shipment.orderId,
         purpose: shipment.purpose,
+        purchaseId: shipment.purchaseId,
       })
       .from(shipment)
       .where(and(eq(shipment.shortcode, target.id), notDeleted(shipment)));
-    if (row) {
+    if (row && !row.purchaseId) {
       before = { shipment: row };
       // A contextual email hit says nothing about this parcel's merchant
       // order number. Follow only links independently proved by fulfillment.
@@ -445,16 +479,20 @@ async function linkReceiptRepairTarget(
     }
   } else if (target.entity === "shopOrder") {
     const [row] = await q
-      .select({ id: shopOrder.id, vendorId: shopOrder.vendorId })
+      .select({
+        id: shopOrder.id,
+        vendorId: shopOrder.vendorId,
+        purchaseId: shopOrder.linkedPurchaseId,
+      })
       .from(shopOrder)
       .where(
         and(
           eq(shopOrder.shortcode, target.id),
-          eq(shopOrder.ledgerPartyId, repair.member.ledgerPartyId),
+          eq(shopOrder.ledgerPartyId, repair.purchaserPartyId),
           notDeleted(shopOrder),
         ),
       );
-    if (row) {
+    if (row && !row.purchaseId) {
       before = { shopOrder: row };
       if (repair.orderKey)
         await relinkUnlinkedShopOrder(db, row.id, purchaseId);
@@ -517,16 +555,16 @@ export async function receiptRepairForImport(
 }
 
 export function assertReceiptRepairPurchaser(
-  { member }: ReceiptRepairHandoff,
+  { purchaserPartyId }: ReceiptRepairHandoff,
   proof: PurchaserProof | null,
 ) {
   if (!proof || !("basis" in proof))
     throw receiptRepairRefused(
-      "The original must establish the initiating member as this order's purchaser.",
+      "The original must establish the order’s purchaser.",
     );
-  if (proof.partyId !== member.ledgerPartyId)
+  if (proof.partyId !== purchaserPartyId)
     throw receiptRepairRefused(
-      "The evidence names another purchaser. Their existing authorized Mail import can handle their order if enabled.",
+      "The evidence names a different purchaser from the initiating record.",
     );
 }
 
@@ -557,6 +595,11 @@ export async function recordReceiptRepair(
     purchases: readonly { id: PurchaseId; shortcode: string }[];
     observations: readonly Observation[];
     reuse: Awaited<ReturnType<typeof readReceiptRepairReuse>>;
+    bookedFill?: {
+      purchaseId: PurchaseId;
+      receiptRef: ReceiptRepairUndo["receiptRef"];
+      itemCount: number;
+    };
     createdProductCount: number;
     extractionRevision?: string;
     operationId: string;
@@ -564,7 +607,7 @@ export async function recordReceiptRepair(
   },
 ) {
   if (!repair) return undefined;
-  const { items, reuse, operationId, runId } = input;
+  const { items, reuse, bookedFill, operationId, runId } = input;
   const { candidate, original } = repair;
   const [item] = items;
   const created = item?.outcome === "created";
@@ -582,7 +625,7 @@ export async function recordReceiptRepair(
     input.createdProductCount ||
     !(
       created ||
-      (reuse?.id === reached.id &&
+      ((reuse?.id === reached.id || bookedFill?.purchaseId === reached.id) &&
         ["updated", "replayed"].includes(item.outcome))
     )
   )
@@ -590,7 +633,13 @@ export async function recordReceiptRepair(
       "The order conflicts with an existing booking or needs changes outside this repair's undo.",
     );
   let booked: Pick<ReceiptRepairUndo, "receiptRef" | "reused" | "itemCount">;
-  if (created || !reuse)
+  if (bookedFill)
+    booked = {
+      receiptRef: bookedFill.receiptRef,
+      reused: true,
+      itemCount: bookedFill.itemCount,
+    };
+  else if (created || !reuse)
     booked = {
       receiptRef: newItemizationRef(),
       reused: false,
@@ -655,6 +704,9 @@ export async function recordReceiptRepair(
     emailId: original.emailId,
     observationId: observation.id,
     checksum: candidate.checksum,
+    ...(repair.scope.householdReceipt && {
+      purchaserPartyId: repair.purchaserPartyId,
+    }),
     ...booked,
   };
 }

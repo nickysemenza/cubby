@@ -67,7 +67,11 @@ import {
   loadReceiptRepairHandoff,
   type ReceiptRepairHandoff,
 } from "~/domains/purchase-import/server/repo/receipt-repair-handoff";
-import { readNewReceiptSeller } from "~/domains/purchase-import/server/repo/receipt-repair-seller";
+import {
+  householdShopRepair,
+  householdShopVendorProof,
+  readNewReceiptSeller,
+} from "~/domains/purchase-import/server/repo/receipt-repair-seller";
 import { otherMemberPurchaseSql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import {
   heldOrderKeys,
@@ -519,7 +523,11 @@ async function settleByRule(
   const orderKeysPromise = Promise.all([keysPromise, printedPromise]).then(
     ([{ orderKeys }, printed]) => (printed ? [printed] : orderKeys),
   );
-  const proofPromise = mailProofVendor(db, mail).then(
+  const proofPromise = (
+    repair && householdShopRepair(repair)
+      ? householdShopVendorProof(db, repair, mail)
+      : mailProofVendor(db, mail)
+  ).then(
     async (proof) =>
       proof ??
       (repair
@@ -535,7 +543,7 @@ async function settleByRule(
     ([proof, orderKeys]) =>
       proof && orderKeys.length
         ? readKeyedOrderTargets(db, {
-            ledgerPartyId: repair?.member.ledgerPartyId ?? mail.ledgerPartyId,
+            ledgerPartyId: repair?.purchaserPartyId ?? mail.ledgerPartyId,
             vendorId: proof.vendor.id,
             orderKeys,
           })
@@ -681,7 +689,7 @@ async function settleByRule(
             purchaseIds,
           }),
       readMailProductCandidates(db, {
-        ledgerPartyId: repair?.member.ledgerPartyId ?? mail.ledgerPartyId,
+        ledgerPartyId: repair?.purchaserPartyId ?? mail.ledgerPartyId,
         vendorId: proof?.vendor.id ?? null,
         purchaseIds,
         links: content.links,

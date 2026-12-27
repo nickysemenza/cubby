@@ -2147,14 +2147,22 @@ async function repairInvestigationContext(
 ) {
   const investigation = "investigation" in input && input.investigation;
   if (!investigation) return undefined;
-  const { anchors, purchases, clues, purchaseLeads } =
+  const { anchors, purchases, clues, purchaseLeads, householdReceipt } =
     await readInvestigationTarget(
       db,
       member,
       investigation.target,
       "purchaseShortcode" in input ? input.purchaseShortcode : undefined,
     );
-  return { ...investigation, anchors, purchases, clues, purchaseLeads };
+  return {
+    ...investigation,
+    anchors,
+    purchases,
+    clues,
+    purchaseLeads,
+    ...(input.mode === "repair" &&
+      householdReceipt && { householdReceiptRepair: true as const }),
+  };
 }
 
 export async function loadPurchaseRepairContext(

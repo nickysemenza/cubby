@@ -22,6 +22,7 @@ import { z } from "zod";
 import { emailLinkDecisionsForEmailSql } from "~/domains/email/server/repo/email-decision-sql";
 import { retainedMailJoin } from "~/domains/mail/server/repo/retained-mail";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/repo/order-identity";
+import { purchaseProductShortcodeWhere } from "~/domains/purchase/server/repo/purchase-products";
 import { liveSettlementAllocationWhere } from "~/domains/purchase/server/repo/settlement-predicates";
 import { storedInvestigationCandidate } from "~/domains/retailer-capture/server/repo/investigation-receipt";
 import { readInvestigationTarget } from "~/domains/retailer-capture/server/repo/investigation-target";
@@ -159,7 +160,6 @@ export async function authorizeReceiptRepairSource(
     operation.state !== "completed" ||
     !candidate ||
     !original?.targetRevision ||
-    original.purchaseShortcode !== null ||
     original.actorUserId !== actor ||
     candidate.generation !== seal.generation ||
     candidate.anchor.kind === "merchant" ||
@@ -188,17 +188,8 @@ export async function authorizeReceiptRepairSource(
   const member = { userId: auth.actorUserId, ledgerPartyId: party };
   const { target } = input.investigation;
   const scope = await readInvestigationTarget(db, member, target);
-  const { clues, purchaseLeads: _purchaseLeads, ...legacyScope } = scope;
-  if (
-    scope.purchaseCount ||
-    clues.readOnly ||
-    ((await sha256Hex(JSON.stringify(scope))) !== original.targetRevision &&
-      (await sha256Hex(JSON.stringify(legacyScope))) !==
-        original.targetRevision)
-  )
-    throw receiptRepairRefused(
-      "The initiating target changed. Start a fresh repair.",
-    );
+  await assertReceiptRepairTarget(scope, original);
+  const { householdReceipt } = scope;
   const { ledgerPartyId } = await currentInvestigationConnection(
     { db, userId: actor },
     candidate,
@@ -227,7 +218,11 @@ export async function authorizeReceiptRepairSource(
       ),
     );
   const [current] = lock ? await mail.for("share") : await mail;
-  if (!current || original.ledgerPartyId !== ledgerPartyId)
+  if (
+    !current ||
+    original.ledgerPartyId !== ledgerPartyId ||
+    (householdReceipt && householdReceipt.purchaserPartyId !== ledgerPartyId)
+  )
     throw receiptRepairRefused("The acquired Gmail original changed.");
   return {
     target,
@@ -235,9 +230,36 @@ export async function authorizeReceiptRepairSource(
     candidate,
     original: { ...original, emailId: current.emailId, ledgerPartyId },
     orderKey,
+    purchaserPartyId: householdReceipt?.purchaserPartyId ?? party,
     member,
     parentRunId,
   };
+}
+
+async function assertReceiptRepairTarget(
+  scope: Awaited<ReturnType<typeof readInvestigationTarget>>,
+  original: NonNullable<
+    z.output<typeof storedInvestigationCandidate>["acquired"]
+  >,
+) {
+  const {
+    clues,
+    householdReceipt,
+    purchaseLeads: _purchaseLeads,
+    ...legacyScope
+  } = scope;
+  if (
+    (scope.purchaseCount && !householdReceipt?.purchase) ||
+    (clues.readOnly && !householdReceipt) ||
+    original.purchaseShortcode !== (householdReceipt?.purchase ?? null) ||
+    ((await sha256Hex(JSON.stringify(scope))) !== original.targetRevision &&
+      (householdReceipt ||
+        (await sha256Hex(JSON.stringify(legacyScope))) !==
+          original.targetRevision))
+  )
+    throw receiptRepairRefused(
+      "The initiating target changed. Start a fresh repair.",
+    );
 }
 
 export type ReceiptRepairHandoff = NonNullable<
@@ -306,8 +328,35 @@ export async function targetHasPurchase(
         );
       return settled.length > 0;
     }
-    default:
-      return false;
+    case "purchase":
+    case "product":
+      return (
+        (await q.$count(
+          purchase,
+          and(
+            eq(purchase.id, purchaseId),
+            eq(
+              purchase.shortcode,
+              target.entity === "product" ? target.purchaseId : target.id,
+            ),
+            notDeleted(purchase),
+            target.entity === "product"
+              ? purchaseProductShortcodeWhere(target.id)
+              : undefined,
+          ),
+        )) > 0
+      );
+    case "expense":
+      return (
+        (await q.$count(
+          expense,
+          and(
+            eq(expense.shortcode, target.id),
+            eq(expense.purchaseId, purchaseId),
+            notDeleted(expense),
+          ),
+        )) > 0
+      );
   }
 }
 
@@ -359,7 +408,10 @@ export async function readReceiptRepairResult(
           ),
           notDeleted(purchase),
           eq(sourceOrderObservation.id, repairUndo.observationId),
-          eq(sourceOrderObservation.ledgerPartyId, child.ledgerPartyId),
+          eq(
+            sourceOrderObservation.ledgerPartyId,
+            repairUndo.purchaserPartyId ?? child.ledgerPartyId,
+          ),
           eq(sourceOrderObservation.checksum, repairUndo.checksum),
           eq(email.id, parseEntityId("email", repairUndo.emailId)),
           eq(email.shortcode, emailId),

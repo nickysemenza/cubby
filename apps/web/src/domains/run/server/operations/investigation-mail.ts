@@ -256,6 +256,16 @@ export async function retainInvestigationMail(
   if (importOrder && statusOnly && !candidate.acquired?.targetRevision)
     throw refused("Acquire the exact original before checking the import.");
   const ctx = { db, userId: run.member.userId };
+  const householdPurchaser =
+    importOrder && run.scope.householdReceipt?.purchaserPartyId;
+  if (householdPurchaser) {
+    const connection = await currentInvestigationConnection(ctx, candidate);
+    if (connection.ledgerPartyId !== householdPurchaser)
+      throw refused(
+        "Select the verified original from the recorded purchaser's mailbox.",
+      );
+  }
+
   const assertCurrent = async (tx: Database) => {
     const current = await loadCurrent(tx);
     if (
@@ -264,7 +274,10 @@ export async function retainInvestigationMail(
       current.grantId !== run.grantId ||
       current.member.userId !== run.member.userId ||
       current.member.ledgerPartyId !== run.member.ledgerPartyId ||
-      current.scope.clues.readOnly ||
+      current.scope.householdReceipt?.purchaserPartyId !==
+        run.scope.householdReceipt?.purchaserPartyId ||
+      (current.scope.clues.readOnly &&
+        !(importOrder && current.scope.householdReceipt)) ||
       current.scope.purchase !== run.scope.purchase ||
       (importOrder &&
         current.scope.sourceRevision?.updatedAt.getTime() !==
@@ -277,8 +290,10 @@ export async function retainInvestigationMail(
       );
     return current;
   };
-  if (run.scope.clues.readOnly)
-    throw refused("This household record is available for investigation only.");
+  if (run.scope.clues.readOnly && !(importOrder && run.scope.householdReceipt))
+    throw refused(
+      "This household record can only be repaired through its verified receipt.",
+    );
   if (importOrder && candidate.reversal)
     throw refused(
       "Select a complete order receipt. This message describes a reversal or exception.",
@@ -333,7 +348,10 @@ export async function retainInvestigationMail(
           throw refused("The acquired original changed.");
         return readReceiptRepairResult(tx, child, emailId);
       }
-      if (current.scope.purchaseCount)
+      if (
+        current.scope.purchaseCount &&
+        !current.scope.householdReceipt?.purchase
+      )
         throw refused(
           "The target gained a Purchase link. Start a fresh repair.",
         );
@@ -411,7 +429,10 @@ export async function retainInvestigationMail(
       contentObjectKey: original.contentObjectKey,
       ledgerPartyId: connection.ledgerPartyId,
       actorUserId: current.member.userId,
-      purchaseShortcode: current.scope.purchase ?? null,
+      purchaseShortcode:
+        current.scope.purchase ??
+        current.scope.householdReceipt?.purchase ??
+        null,
       senderDomain: current.scope.senderDomain,
       ...(importOrder && {
         targetRevision: await sha256Hex(JSON.stringify(current.scope)),

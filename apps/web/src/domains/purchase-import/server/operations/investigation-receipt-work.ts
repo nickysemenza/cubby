@@ -22,6 +22,7 @@ import { readOperation } from "~/domains/run/server/repo/run-operation";
 import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { AppError } from "~/server/errors/app-error";
 import type { Principal } from "~/server/http/authenticate";
 import { callReceiptImport } from "~/server/mcp/private-repair-read";
 
@@ -75,7 +76,22 @@ export async function investigationReceiptWork(
   if (input.kind === "claim") {
     if (child.status !== "running")
       return readReceiptRepairResult(db, child, emailId);
-    return services(child.id).claimNextWork({ operationId: CLAIM_OPERATION });
+    try {
+      return await services(child.id).claimNextWork({
+        operationId: CLAIM_OPERATION,
+      });
+    } catch (error) {
+      if (
+        !(error instanceof AppError) ||
+        error.reason !== "MAIL_REQUEST_REFUSED"
+      )
+        throw error;
+      return {
+        emailId,
+        status: "import_unresolved" as const,
+        reason: error.message,
+      };
+    }
   }
   const claim = await readOperation(getDb(db), {
     runId: child.id,

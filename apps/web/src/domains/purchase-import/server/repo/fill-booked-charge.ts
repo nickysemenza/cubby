@@ -378,12 +378,19 @@ export async function beginMailSettlement(
   orders: readonly ReviewedMailOrder[],
   observations: readonly Observation[],
   distinctFrom: Awaited<ReturnType<typeof namedDistinct>>,
+  keepExistingChoices = true,
 ) {
   const fills: Awaited<ReturnType<typeof beginBookedFill>>[] = [];
   for (const { bookedChargeId, ...order } of orders)
     if (bookedChargeId)
       fills.push(
-        await beginBookedFill(tx, order, bookedChargeId, observations),
+        await beginBookedFill(
+          tx,
+          order,
+          bookedChargeId,
+          observations,
+          keepExistingChoices,
+        ),
       );
   const bare = await bareCharges(
     tx,
@@ -392,7 +399,8 @@ export async function beginMailSettlement(
   const settleMailOrders = async (
     ...settled: Parameters<(typeof fills)[number]["record"]>
   ) => {
-    for (const { record } of fills) await record(...settled);
+    const bookedFills = [];
+    for (const { record } of fills) bookedFills.push(await record(...settled));
     for (const { at, targetPurchaseId, bookedChargeId } of orders) {
       const result = settled[2].find(
         (row) => row.observationId === observations[at]!.id,
@@ -445,6 +453,7 @@ export async function beginMailSettlement(
       if (await keepApart(tx, settled[0], holder.id, named))
         await openGroupedDuplicateSettlementReview(tx, holder.id);
     }
+    return bookedFills;
   };
   return { settleMailOrders, placeholderId: fills[0]?.placeholderId };
 }
@@ -493,6 +502,7 @@ async function beginBookedFill(
   fill: Omit<ReviewedMailOrder, "bookedChargeId">,
   purchaseId: PurchaseId,
   observations: readonly Observation[],
+  keepExistingChoices: boolean,
 ) {
   const { mail } = fill;
   const observation = observations[fill.at]!;
@@ -516,6 +526,10 @@ async function beginBookedFill(
   const before = await read();
   const placeholderId = before.graph.expenses[0]!.id;
   const choices = await loadCarriedChoices(tx, placeholderId);
+  if (choices.length && !keepExistingChoices)
+    throw asks(
+      "The booked charge has existing choices. Ask its purchaser to repair it.",
+    );
   const closedQuestions = await watchNeedsYouQuestions(tx, [
     purchaseId,
     ...[...before.graph.expenses, ...before.graph.transactions].map(
@@ -578,6 +592,11 @@ async function beginBookedFill(
       throw asks(
         "A booked charge fits this order, but Cubby could not fill it in a way it can undo.",
       );
+    return {
+      purchaseId,
+      receiptRef: receipt.receiptRef,
+      itemCount: receipt.createdExpenseIds.length,
+    };
   };
   return { record, placeholderId };
 }

@@ -1,5 +1,9 @@
 import { itemizationRef } from "@cubby/schemas/browser-repair";
-import type { RunId } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  type PurchaseId,
+  type RunId,
+} from "@cubby/schemas/identifiers";
 import { commitPurchaseImportOut } from "@cubby/schemas/purchase-import";
 import { runPurpose } from "@cubby/schemas/run-fields";
 import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
@@ -16,6 +20,10 @@ export const receiptRepairUndo = z.object({
   emailId: z.uuid(),
   observationId: z.uuid(),
   checksum: z.string(),
+  purchaserPartyId: z
+    .uuid()
+    .transform((id) => parseEntityId("ledgerParty", id))
+    .optional(),
   /** Names the whole repair for its member's undo. */
   receiptRef: itemizationRef,
   /** The order joined an existing Purchase, and this is the kernel's receipt. */
@@ -50,7 +58,10 @@ export const recordedReceiptRepair = commitPurchaseImportOut.extend({
  * cannot read has no undo here, so it is left out. */
 export async function readReceiptRepairs(
   db: Database,
-  by: { parentRunId: RunId } | { receiptRef: string },
+  by:
+    | { parentRunId: RunId }
+    | { receiptRef: string }
+    | { purchaseId: PurchaseId },
 ) {
   const ref = sql`${runOperation.result}#>>'{repairUndo,receiptRef}'`;
   const rows = await getDb(db)
@@ -74,7 +85,9 @@ export async function readReceiptRepairs(
         eq(runOperation.state, "completed"),
         "parentRunId" in by
           ? eq(run.parentRunId, by.parentRunId)
-          : sql`${ref} = ${by.receiptRef}`,
+          : "purchaseId" in by
+            ? eq(purchase.id, by.purchaseId)
+            : sql`${ref} = ${by.receiptRef}`,
       ),
     )
     .orderBy(desc(runOperation.completedAt), desc(runOperation.id));

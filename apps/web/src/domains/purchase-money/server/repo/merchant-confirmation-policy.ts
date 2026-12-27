@@ -15,7 +15,7 @@ function merchantNameTokens(value: string): string {
   return value.match(/[\p{L}\p{N}]+/gu)?.join(" ") ?? "";
 }
 
-function merchantTextNamesVendor(
+export function merchantTextNamesVendor(
   txMerchant: string | null | undefined,
   txRawDescription: string | null | undefined,
   names: readonly (string | null | undefined)[],

@@ -6,11 +6,12 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonObject } from "@earendil-works/pi-ai";
 import type { ToolExecutionApi } from "@earendil-works/pi-durable";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
+import { resolveVendorProductIdentifierSource } from "~/domains/product/server/repo/product-identifier-source";
 import {
   cubbyMcpExtension,
   cubbyToolResult,
@@ -25,9 +26,11 @@ import * as gmail from "~/domains/purchase-import/server/repo/gmail/provider";
 import { setHouseholdReceiptLookup } from "~/domains/purchase-import/server/repo/mail-import-settings";
 import { authorizePurchaseAgent } from "~/domains/purchase-import/server/repo/purchase-agent-workerd.fixtures";
 import {
+  DAY,
   ORDER,
   pageText,
 } from "~/domains/retailer-capture/server/operations/itemize-purchase.fixtures";
+import { readUndoableWrites } from "~/domains/retailer-capture/server/repo/repair-writes";
 import { readRunById } from "~/domains/run/server/repo/run";
 import {
   canDispatchRunCoordinator,
@@ -36,12 +39,22 @@ import {
   resumeAuthorizedRuns,
 } from "~/domains/run/server/repo/run-control";
 import { loadRunDetail } from "~/domains/run/server/repo/run-detail";
+import { mapShopOrder } from "~/domains/shop/server/policy/order";
+import { shopOrderFixture } from "~/domains/shop/server/policy/order.fixtures";
 import { pollUntil } from "~/lib/retry";
 import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { withMoneyLock } from "~/server/db/money-lock";
 import {
   email,
+  vendor,
+  entityExternalId,
+  expense,
+  financialTransaction,
+  financialTransactionAllocation,
+  purchase,
+  shopOrder,
+  vendorAccount,
   run,
   runOperation,
   shipment,
@@ -77,9 +90,276 @@ describe("one Pi receipt investigation", () => {
 
   afterEach(() => vi.restoreAllMocks());
 
+  async function seedTarget(
+    home: Awaited<ReturnType<typeof household>>,
+    purchaser: typeof home.party,
+    {
+      householdRepair,
+      reuse,
+      numberless,
+      attributedSender,
+      keepShopLink,
+      sellerConflict,
+    }: {
+      householdRepair: boolean;
+      reuse: boolean;
+      numberless: boolean;
+      attributedSender: boolean;
+      keepShopLink: boolean;
+      sellerConflict: boolean;
+    },
+  ) {
+    const extraction = receiptCandidate(home.vendor.name);
+    if (!householdRepair) {
+      const target = await insertWithShortcode(ctx.db, "shipment", {
+        name: "Synthetic shipment",
+        purpose: "incoming",
+        orderId: ORDER,
+        resolvedSellerVendorId: home.vendor.id,
+      });
+      return {
+        target: { entity: "shipment" as const, id: target.shortcode },
+        linked: async () =>
+          (
+            await q().select().from(shipment).where(eq(shipment.id, target.id))
+          )[0]?.purchaseId,
+        extraction,
+        bank: null,
+        product: null,
+        startingLink: null,
+      };
+    }
+    const fixtureShop = shopOrderFixture(2000);
+    await q()
+      .update(vendor)
+      .set({
+        name: "Synthetic Press and Editions",
+        ...(reuse && {
+          website: null,
+          aliases: [],
+          orderEmailSenders: attributedSender
+            ? [`store+${fixtureShop.shopify_shop_id}@t.shopifyemail.com`]
+            : [],
+          browserDomains: [],
+        }),
+      })
+      .where(eq(vendor.id, home.vendor.id));
+    home.vendor.name = "Synthetic Press and Editions";
+    extraction.merchant = "Synthetic Press";
+    if (numberless) {
+      extraction.orderId = null;
+      extraction.sourceReferences!.orderId = null;
+    }
+    const knownProduct = reuse
+      ? await insertWithShortcode(ctx.db, "product", { name: "Pine mug" })
+      : null;
+    if (knownProduct) {
+      const sku = "SYNTH-PINE";
+      const source = await resolveVendorProductIdentifierSource(ctx.db, {
+        vendorId: home.vendor.id,
+        urls: [],
+      });
+      await q().insert(entityExternalId).values({
+        entityId: knownProduct.id,
+        entityKind: "product",
+        source,
+        kind: "retailer_sku",
+        externalId: sku,
+        isPrimary: true,
+      });
+      Object.assign(extraction.lines[0]!, { sku, costType: "materials" });
+    }
+    const mapped = await mapShopOrder({
+      ...fixtureShop,
+      label: "Synthetic preorder",
+      placed_at: RECEIPT_TIME,
+      seller: {
+        ...fixtureShop.seller,
+        name: "Synthetic Press",
+        domain: "store.example",
+      },
+      line_items: [
+        {
+          item: {
+            id: "gid://shopify/ProductVariant/30004",
+            price: 600,
+            title: "Pine mug",
+          },
+          quantity: { total: 2 },
+        },
+      ],
+    });
+    const target = await insertWithShortcode(ctx.db, "shopOrder", {
+      ...mapped.row,
+      ledgerPartyId: purchaser.id,
+      vendorId: null,
+    });
+    extraction.lines[1] = {
+      title: "Shipping",
+      amount: 8,
+      lineKind: "shipping",
+    };
+    extraction.sourceReferences!.lines[1] = "Shipping $8.00";
+    const bank = await (async () => {
+      if (!reuse) return null;
+      const card = await insertWithShortcode(ctx.db, "financialAccount", {
+        name: "Synthetic purchaser card",
+        identity: { kind: "credit_card", network: "visa" },
+        ledgerPartyId: purchaser.id,
+      });
+      const booking = await fixture.bankPurchase(
+        { ...home, party: purchaser, card },
+        { date: DAY },
+      );
+      await q()
+        .update(purchase)
+        .set({ statedTotal: null, purchaserOverrideId: null })
+        .where(eq(purchase.id, booking.id));
+      const allocations = () =>
+        q()
+          .select({
+            transactionId: financialTransactionAllocation.transactionId,
+            amount: financialTransactionAllocation.amountMinor,
+          })
+          .from(financialTransactionAllocation)
+          .where(eq(financialTransactionAllocation.purchaseId, booking.id));
+      const prior = await allocations();
+      await q()
+        .update(financialTransaction)
+        .set({
+          rawDescription: sellerConflict
+            ? "SP UNRELATED CRAFT TOWN GBR"
+            : "SP SYNTHETIC PRESS ED TOWN GBR",
+          merchant: null,
+        })
+        .where(eq(financialTransaction.id, prior[0]!.transactionId));
+      return { id: booking.id, allocations, prior };
+    })();
+    const startingLink = keepShopLink ? bank!.id : null;
+    if (startingLink)
+      await q()
+        .update(shopOrder)
+        .set({ linkedPurchaseId: startingLink })
+        .where(eq(shopOrder.id, target.id));
+    return {
+      target: { entity: "shopOrder" as const, id: target.shortcode },
+      linked: async () =>
+        (
+          await q().select().from(shopOrder).where(eq(shopOrder.id, target.id))
+        )[0]?.linkedPurchaseId,
+      extraction,
+      bank,
+      product: knownProduct,
+      startingLink,
+    };
+  }
+
+  async function verifyHouseholdUndo(
+    seeded: Awaited<ReturnType<typeof seedTarget>>,
+    purchaser: Awaited<ReturnType<typeof household>>["party"],
+    runId: string,
+    id: NonNullable<Awaited<ReturnType<typeof seeded.linked>>>,
+  ) {
+    const [saved] = await q()
+      .select()
+      .from(purchase)
+      .where(eq(purchase.id, id));
+    const [vendorBinding] = await q()
+      .select()
+      .from(vendorAccount)
+      .where(eq(vendorAccount.id, saved!.vendorAccountId!));
+    expect(vendorBinding?.ledgerPartyId).toBe(purchaser.id);
+    expect(saved).toMatchObject({
+      orderId: seeded.extraction.orderId,
+      statedTotal: 2000n,
+    });
+    expect(await fixture.livePurchases(saved!.vendorId)).toHaveLength(1);
+    if (seeded.bank) await verifyPreservedCharge(seeded.bank, id);
+    const invoke = fixture.memberMcp();
+    const snapshot = await invoke("run_read", {
+      action: "work_snapshot",
+      input: { runId: (await runRow(runId)).shortcode },
+    });
+    const {
+      repairWrites: [change],
+    } = z
+      .object({
+        repairWrites: z.array(z.object({ receiptRef: z.string() })),
+      })
+      .parse(snapshot.structuredContent);
+    const undo = (member = invoke) =>
+      member("run", {
+        action: "undo_repair_write",
+        input: {
+          purchaseShortcode: saved!.shortcode,
+          receiptRef: change!.receiptRef,
+        },
+      });
+    expect(
+      await readUndoableWrites(
+        ctx.db,
+        purchaser.id,
+        parseShortcodeFor("purchase", saved!.shortcode),
+      ),
+    ).toEqual([]);
+    expect(await undo(fixture.memberMcp(purchaser.userId!))).toMatchObject({
+      isError: true,
+      content: [
+        expect.objectContaining({
+          text: expect.stringContaining("Only the member who started"),
+        }),
+      ],
+    });
+    expect((await undo()).structuredContent).toMatchObject({ replayed: false });
+    expect((await undo()).structuredContent).toMatchObject({ replayed: true });
+    expect(await seeded.linked()).toBe(seeded.startingLink);
+    if (seeded.bank) await verifyRestoredCharge(seeded.bank);
+    expect(await fixture.livePurchases(saved!.vendorId)).toHaveLength(
+      seeded.bank ? 1 : 0,
+    );
+  }
+  type BankBooking = NonNullable<
+    Awaited<ReturnType<typeof seedTarget>>["bank"]
+  >;
+  async function verifyPreservedCharge(
+    bank: BankBooking,
+    purchaseId: BankBooking["id"],
+  ) {
+    expect(purchaseId).toBe(bank.id);
+    expect(await bank.allocations()).toEqual(bank.prior);
+    expect(
+      await q()
+        .select({ kind: expense.lineKind })
+        .from(expense)
+        .where(and(eq(expense.purchaseId, bank.id), isNull(expense.deletedAt))),
+    ).toEqual(
+      expect.arrayContaining([{ kind: "principal" }, { kind: "shipping" }]),
+    );
+  }
+  async function verifyRestoredCharge(bank: BankBooking) {
+    expect(
+      await q().select().from(purchase).where(eq(purchase.id, bank.id)),
+    ).toMatchObject([
+      {
+        orderId: null,
+        statedTotal: null,
+        vendorAccountId: null,
+        purchaserOverrideId: null,
+      },
+    ]);
+    expect(await bank.allocations()).toEqual(bank.prior);
+  }
+
   it.each([
     "book",
     "book shared",
+    "book household receipt",
+    "book household receipt into posted charge",
+    "book household receipt with no number into posted charge",
+    "book household receipt through a verified Shopify sender",
+    "book household receipt through a linked Shop",
+    "book household receipt with an unconfirmed statement seller",
+    "book household receipt from wrong Shopify shop",
     "cancel during prepare",
     "cancel during commit",
   ] as const)(
@@ -88,7 +368,8 @@ describe("one Pi receipt investigation", () => {
       const home = await household();
       const member = await actorRow();
       const mailboxId = "synthetic-one-pi-receipt";
-      const shared = outcome === "book shared";
+      const householdRepair = outcome.startsWith("book household");
+      const shared = outcome === "book shared" || householdRepair;
       const mailboxEmail = shared
         ? "synthetic-one-pi-owner@example.test"
         : member.email;
@@ -103,21 +384,85 @@ describe("one Pi receipt investigation", () => {
       const share = (enabled: boolean) =>
         setHouseholdReceiptLookup(ctx.db, { mailboxId, enabled }, mailboxOwner);
       if (shared) await share(true);
+      const numberless =
+        outcome === "book household receipt with no number into posted charge";
+      const attributedSender =
+        outcome === "book household receipt through a verified Shopify sender";
+      const keepShopLink =
+        outcome === "book household receipt through a linked Shop";
+      const sellerConflict =
+        outcome ===
+        "book household receipt with an unconfirmed statement seller";
+      const seeded = await seedTarget(home, party, {
+        householdRepair,
+        reuse:
+          outcome.endsWith("into posted charge") ||
+          attributedSender ||
+          keepShopLink ||
+          sellerConflict,
+        numberless,
+        attributedSender,
+        keepShopLink,
+        sellerConflict,
+      });
+      const originalText = pageText().split("\nPayment method\n")[0]!;
+      const text = numberless
+        ? originalText.replace(`Order # ${ORDER}\n`, "")
+        : originalText;
+      const platformSender =
+        householdRepair && outcome !== "book household receipt";
+      const wrongShop =
+        outcome === "book household receipt from wrong Shopify shop";
+      const receiptText = householdRepair
+        ? text
+            .replace("Oak tray\nQty: 1\n$8.00", "Shipping $8.00")
+            .replace(
+              "Shipping $8.00",
+              seeded.product
+                ? "SKU: SYNTH-PINE\nShipping $8.00"
+                : "Shipping $8.00",
+            )
+        : text;
+      const payload = platformSender
+        ? {
+            mimeType: "multipart/alternative",
+            parts: [
+              plainMailPart(receiptText),
+              {
+                mimeType: "text/html",
+                body: {
+                  data: Buffer.from(
+                    `${receiptText
+                      .split("\n")
+                      .map((line) => `<p>${line}</p>`)
+                      .join(
+                        "",
+                      )}<p><a href="https://store.example/${wrongShop ? "909090" : shopOrderFixture().shopify_shop_id}/orders/synthetic-order">View order</a></p>`,
+                  ).toString("base64url"),
+                },
+              },
+            ],
+          }
+        : plainMailPart(receiptText);
       const original = {
         id: "exact-receipt",
         internalDate: String(Date.parse(RECEIPT_TIME)),
         payload: {
-          ...plainMailPart(pageText().split("\nPayment method\n")[0]!),
+          ...payload,
           headers: [
             {
               name: "From",
-              value: `${home.vendor.name} <orders@mail.store.example>`,
+              value: platformSender
+                ? `Synthetic Press <store+${shopOrderFixture().shopify_shop_id}@t.shopifyemail.com>`
+                : `${home.vendor.name} <orders@mail.store.example>`,
             },
             { name: "To", value: mailboxEmail },
             { name: "Subject", value: "Your order receipt" },
             {
               name: "Authentication-Results",
-              value: "mx.google.com; dmarc=pass header.from=store.example",
+              value: platformSender
+                ? "mx.google.com; dmarc=pass header.from=shopifyemail.com"
+                : "mx.google.com; dmarc=pass header.from=store.example",
             },
           ],
         },
@@ -128,12 +473,6 @@ describe("one Pi receipt investigation", () => {
         mailboxEmail,
       );
       vi.spyOn(gmail, "gmailProviderForUser").mockResolvedValue(provider);
-      const target = await insertWithShortcode(ctx.db, "shipment", {
-        name: "Synthetic shipment",
-        purpose: "incoming",
-        orderId: ORDER,
-        resolvedSellerVendorId: home.vendor.id,
-      });
       const dispatched = () =>
         queued.mock.calls
           .map(([message]) => message)
@@ -146,10 +485,7 @@ describe("one Pi receipt investigation", () => {
       const { runId } = await startInvestigation(
         home.party,
         {
-          target: {
-            entity: "shipment",
-            id: parseShortcodeFor("shipment", target.shortcode),
-          },
+          target: seeded.target,
           intent: "find_purchase",
           mode: "repair",
         },
@@ -205,7 +541,8 @@ describe("one Pi receipt investigation", () => {
             if (
               input.kind === "call" &&
               input.args.action === "commit" &&
-              loseCommitAnswer
+              loseCommitAnswer &&
+              !cubbyToolResult(response).isError
             ) {
               loseCommitAnswer = false;
               throw new Error("Synthetic lost commit acknowledgement");
@@ -220,8 +557,10 @@ describe("one Pi receipt investigation", () => {
           return attempts.source() !== undefined;
         },
       );
+      const agentScope = await services.loadScope();
+      expect(agentScope).toMatchObject({ investigation: "repair" });
       const tool = cubbyMcpExtension(
-        purchaseAgentToolCatalog("purchase_repair", "repair"),
+        purchaseAgentToolCatalog("purchase_repair", agentScope.investigation),
         invoke,
         async () => generation,
         runId,
@@ -253,6 +592,7 @@ describe("one Pi receipt investigation", () => {
           getTask: async () => undefined,
           now: () => 0,
           details: async () => {},
+          commit: async () => {},
           ...(wake && {
             wake: fromPartial({}),
             checkpoint: { recheck: 0, status: "classification_pending" },
@@ -269,8 +609,19 @@ describe("one Pi receipt investigation", () => {
           ({ name }) => name,
         ),
       ).toEqual(["run_read"]);
+      const verifyRepairContext = async () => {
+        const context = await call("run_read", "repair_context", {});
+        expect(context.structuredOutput).toMatchObject({
+          mode: "repair",
+          targetKind: "investigation",
+          investigation: { householdReceiptRepair: true },
+        });
+      };
+      if (householdRepair) await verifyRepairContext();
       const search = await call("run_read", "investigation_mail_search", {
-        anchor: { kind: "order", value: ORDER },
+        anchor: householdRepair
+          ? { kind: "receipt", terms: ["Pine mug"] }
+          : { kind: "order", value: ORDER },
       });
       const {
         candidates: [lead],
@@ -288,7 +639,7 @@ describe("one Pi receipt investigation", () => {
         mailboxId,
         messageId: original.id,
       });
-      if (shared) {
+      if (outcome === "book shared") {
         const [retained] = await q()
           .select()
           .from(email)
@@ -306,13 +657,33 @@ describe("one Pi receipt investigation", () => {
             actorId: ctx.actor.userId,
           });
       }
-      const acquired = await call(
-        "run",
-        "investigation_mail_acquire",
-        selection,
-        undefined,
-        true,
-      );
+      const acquire = () =>
+        call("run", "investigation_mail_acquire", selection, undefined, true);
+      const verifyWrongShop = async () => {
+        const result = await acquire();
+        expect(result.structuredOutput).toMatchObject({
+          status: "import_unresolved",
+          reason: expect.stringContaining(
+            "sender and merchant order link must name the same Shop",
+          ),
+        });
+        expect(await seeded.linked()).toBeNull();
+        expect(await fixture.livePurchases(home.vendor.id)).toEqual([]);
+      };
+      const verifyConflictingSeller = async () => {
+        expect((await acquire()).structuredOutput).toMatchObject({
+          status: "import_unresolved",
+          reason: expect.stringContaining(
+            "does not independently connect its Vendor",
+          ),
+        });
+        expect(await seeded.linked()).toBeNull();
+        await verifyRestoredCharge(seeded.bank!);
+        expect(await fixture.livePurchases(home.vendor.id)).toHaveLength(1);
+      };
+      if (sellerConflict) return verifyConflictingSeller();
+      if (wrongShop) return verifyWrongShop();
+      const acquired = await acquire();
       expect(acquired).toMatchObject({
         structuredOutput: {
           status: "import_claimed",
@@ -327,6 +698,14 @@ describe("one Pi receipt investigation", () => {
         .select()
         .from(run)
         .where(eq(run.parentRunId, parentId));
+      expect(child).toMatchObject({
+        actorUserId: ctx.actor.userId,
+        ledgerPartyId: home.party.id,
+      });
+      expect(await runRow(runId)).toMatchObject({
+        actorUserId: ctx.actor.userId,
+        ledgerPartyId: home.party.id,
+      });
       expect(await loadRunDetail(ctx.db, child!.shortcode)).toMatchObject({
         dispatch: { state: "managed_by_parent", eventId: null },
         restartInputs: null,
@@ -508,7 +887,7 @@ describe("one Pi receipt investigation", () => {
               lineIds: ["mug", "tray"],
               extraction: {
                 status: "ready",
-                candidate: receiptCandidate(home.vendor.name),
+                candidate: seeded.extraction,
               },
             },
           ],
@@ -545,6 +924,7 @@ describe("one Pi receipt investigation", () => {
       if (outcome === "cancel during prepare")
         return verifyCancellation(prepare, extractionCall.id);
       const prep = await prepare();
+      if (prep.isError) throw new Error(JSON.stringify(prep.output));
       const prepared = preparePurchaseImportOut.parse(prep.structuredOutput);
       await attempts.settlePreparation(
         extractionCall,
@@ -558,6 +938,14 @@ describe("one Pi receipt investigation", () => {
         prepared,
         "Synthetic receipt identifies no Product variant",
       );
+      const checkProductResolution = () =>
+        expect(prepared.orders[0]?.lines[0]).toMatchObject({
+          requiresProductResolution: false,
+          candidates: expect.arrayContaining([
+            expect.objectContaining({ productId: seeded.product?.shortcode }),
+          ]),
+        });
+      if (seeded.product) checkProductResolution();
       const compact = {
         ...commit,
         resolutions: commit.resolutions.map(({ stableLineId, resolution }) => ({
@@ -589,6 +977,7 @@ describe("one Pi receipt investigation", () => {
         compact,
         "commit-once",
       );
+      if (result.isError) throw new Error(JSON.stringify(result.output));
       expect(loseCommitAnswer).toBe(false);
       expect(result.structuredOutput).toMatchObject({
         receiptRepair: { status: "import_verified", runId: child!.shortcode },
@@ -613,11 +1002,8 @@ describe("one Pi receipt investigation", () => {
         status: "completed",
         coordinatorStartedAt: null,
       });
-      const [linked] = await q()
-        .select()
-        .from(shipment)
-        .where(eq(shipment.id, target.id));
-      expect(linked?.purchaseId).toBeTruthy();
+      const linked = await seeded.linked();
+      expect(linked).toBeTruthy();
       const [retained] = await q()
         .select()
         .from(email)
@@ -632,7 +1018,9 @@ describe("one Pi receipt investigation", () => {
           .select()
           .from(sourceOrderObservation)
           .where(eq(sourceOrderObservation.emailId, retained!.id)),
-      ).toMatchObject([{ ledgerPartyId: home.party.id }]);
+      ).toMatchObject([
+        { ledgerPartyId: householdRepair ? party.id : home.party.id },
+      ]);
       expect(dispatched()).toEqual([runId]);
       const verifyRevocation = async () => {
         await share(false);
@@ -645,6 +1033,29 @@ describe("one Pi receipt investigation", () => {
         ).rejects.toThrow(/original is unavailable/);
       };
       if (shared) await verifyRevocation();
+      const verifyHouseholdResult = async () => {
+        const verifyProductLink = async () =>
+          expect(
+            await q()
+              .select({ productId: expense.productId })
+              .from(expense)
+              .where(
+                and(
+                  eq(expense.purchaseId, linked!),
+                  isNull(expense.deletedAt),
+                  eq(expense.lineKind, "principal"),
+                ),
+              ),
+          ).toEqual([{ productId: seeded.product?.id }]);
+        if (seeded.product) await verifyProductLink();
+        await verifyHouseholdUndo(seeded, party, runId, linked!);
+        expect(
+          await q().select().from(email).where(eq(email.id, retained!.id)),
+        ).toMatchObject([
+          { status: "unsettled", checksum: retained!.checksum },
+        ]);
+      };
+      if (householdRepair) await verifyHouseholdResult();
     },
   );
 });
