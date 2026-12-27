@@ -83,6 +83,7 @@ import {
   titleNamesBrand,
   type PackageFields,
 } from "~/domains/product/server/repo/separate-package";
+import { canBindProvenGoods } from "~/domains/purchase-import/server/policy/receipt-product";
 import {
   beginMailSettlement,
   mailFillsBooked,
@@ -1223,18 +1224,6 @@ function stableMerchandiseIdentity(line: ExtractedPurchaseLine) {
   return lineExternalIdentity(line, "");
 }
 
-/** A goods line without a stable merchandise key: it binds only on unique proof. */
-function provableMerchandiseLine(line: ExtractedPurchaseLine) {
-  return (
-    line.lineKind === "principal" &&
-    (line.amount === null || line.amount >= 0) &&
-    (line.costType === "materials" ||
-      line.costType === "tools" ||
-      (line.costType === undefined &&
-        Boolean(line.sku || line.productUrl || line.imageUrl)))
-  );
-}
-
 /**
  * The resolution Cubby may take without a member. Only a unique `proven`
  * candidate binds (weaker inferred/candidate rivals do not block it). A
@@ -1260,7 +1249,7 @@ function automaticProductChoice(
         }
       : null;
   const identity = stableMerchandiseIdentity(line);
-  if (!identity) return provableMerchandiseLine(line) ? provenChoice : null;
+  if (!identity) return canBindProvenGoods(line) ? provenChoice : null;
   const title = line.title.toLowerCase();
   // Repeated lines can share a binding only when both their item key and
   // their description agree. Same title with different keys needs review.
@@ -2103,12 +2092,7 @@ async function prepareInRun(
               preparedCandidateLines,
               Boolean(repair),
             ),
-            orderKey &&
-            preparedCandidateLines.some(
-              (line) =>
-                stableMerchandiseIdentity(line) ||
-                provableMerchandiseLine(line),
-            )
+            orderKey && preparedCandidateLines.some(canBindProvenGoods)
               ? priorOrderCaptures(
                   transactionDb,
                   repair?.purchaserPartyId ?? scope.ledgerPartyId,
@@ -3253,8 +3237,7 @@ async function commitInRun(
                     omitted.flatMap(({ line }) => {
                       const key = stableMerchandiseIdentity(line);
                       // A SKU-less goods line resolves only on unique live proof.
-                      if (!key)
-                        return provableMerchandiseLine(line) ? [line] : [];
+                      if (!key) return canBindProvenGoods(line) ? [line] : [];
                       return reviewedKeys.has(key) ? [] : [line];
                     }),
                     Boolean(repair),

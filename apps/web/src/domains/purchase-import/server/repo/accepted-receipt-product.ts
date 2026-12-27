@@ -10,14 +10,18 @@ import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq, sql } from "drizzle-orm";
 
 import {
-  memberHoldsProductLink,
+  memberClearedProductLink,
   repairLinkTakenBack,
 } from "~/domains/expense/server/repo/product-link-hold";
-import { isReceiptProductLine } from "~/domains/purchase-import/server/policy/receipt-product";
+import {
+  canBindProvenGoods,
+  canCreateReceiptProduct,
+} from "~/domains/purchase-import/server/policy/receipt-product";
 import { sameLineTitle } from "~/domains/purchase-money/server/policy/import-lines";
 import { acceptedOrderLinesBoundToSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { receiptUndoneSql } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { storedInvestigationCandidate } from "~/domains/retailer-capture/server/repo/investigation-receipt";
+import { captureProductExpectedSql } from "~/domains/retailer-capture/server/repo/product-link-policy";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -61,6 +65,7 @@ export async function readAcceptedReceiptProductWork(
         lines: items.map(({ shortcode, line }) => ({
           expenseShortcode: parseShortcodeFor("expense", shortcode),
           title: line.title,
+          ...(!canCreateReceiptProduct(line) && { reuseOnly: true as const }),
         })),
       }
     : undefined;
@@ -107,7 +112,7 @@ async function readReceiptProductLines(
     WHERE ${
       expenseId
         ? sql`line."expenseId" = ${expenseId}::uuid`
-        : sql`${expense.productId} IS NULL AND NOT ${memberHoldsProductLink} AND NOT ${repairLinkTakenBack}`
+        : sql`${expense.productId} IS NULL AND ${captureProductExpectedSql(memberClearedProductLink)} AND NOT ${repairLinkTakenBack}`
     }
       AND operation.kind = ${"commit_purchase_import"}
       AND operation.state = ${"completed"}
@@ -138,8 +143,9 @@ async function readReceiptProductLines(
     ];
     if (
       !line ||
-      !isReceiptProductLine(line) ||
+      !canBindProvenGoods(line) ||
       line.amount === null ||
+      line.amount <= 0 ||
       row.cost === null ||
       moneyToMinor(line.amount) !== BigInt(row.cost) ||
       !sameLineTitle(line.title, row.name)

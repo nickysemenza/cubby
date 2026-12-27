@@ -745,7 +745,13 @@ export const purchaseInvestigationContext = purchaseInvestigation.extend({
   receiptProductRepair: z
     .object({
       purchaseShortcode,
-      lines: z.array(z.object({ expenseShortcode, title: z.string() })),
+      lines: z.array(
+        z.object({
+          expenseShortcode,
+          title: z.string(),
+          reuseOnly: z.literal(true).optional(),
+        }),
+      ),
     })
     .optional(),
 });

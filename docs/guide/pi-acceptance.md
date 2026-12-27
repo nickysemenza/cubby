@@ -1894,6 +1894,13 @@ no order number. Verify creation and reuse separately, followed by undo.
 Add a competing booking and check that the report names both candidates,
 asks one question and leaves the target unlinked.
 
+Replay a receipt with a paid item and a free item whose SKU proves an
+existing Product. Verify that the empty choice for the free item binds
+that Product. Creating a Product requires a positive price. For an already
+booked untyped principal with a verified SKU, check that repair context
+marks the line for reuse only. Link the proven existing Product, undo the
+link, then undo the booking. The Product should still exist after both undos.
+
 The scripted tests do not measure model choices or live Gmail and Chrome
 coverage. Compare coordinator count, latency and cost with the prior flow
 during the installed Pi replay.

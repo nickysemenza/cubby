@@ -45,7 +45,11 @@ import {
   type OrderLineStructuredIdentity,
   type SellerVendorRef,
 } from "~/domains/product/server/repo/proven-identity";
-import { isReceiptProductLine } from "~/domains/purchase-import/server/policy/receipt-product";
+import {
+  canBindReceiptProduct,
+  canCreateReceiptProduct,
+  hasGoodsEvidence,
+} from "~/domains/purchase-import/server/policy/receipt-product";
 import { planLineMatch } from "~/domains/purchase-money/server/policy/accepted-source";
 import { type ExistingExpenseSnapshot } from "~/domains/purchase-money/server/policy/import-lines";
 import { importLineWritePolicy } from "~/domains/purchase-money/server/policy/import-plan";
@@ -950,12 +954,6 @@ export function lineProductResolver(
   };
 }
 
-function hasGoodsEvidence(line: ExtractedPurchaseLine) {
-  if (line.lineKind !== "principal") return false;
-  if (line.costType) return line.costType !== "services";
-  return Boolean(line.sku || line.productUrl || line.imageUrl);
-}
-
 async function resolveReusedOriginalProduct(
   tx: DrizzleTransaction,
   originalId: string | null | undefined,
@@ -989,7 +987,7 @@ function assertReceiptProductChoice(
   { resolution, line, automatic }: PreparedProductChoice,
   canCreate: boolean,
 ) {
-  if (resolution.kind === "existing" && !isReceiptProductLine(line, "existing"))
+  if (resolution.kind === "existing" && !canBindReceiptProduct(line, automatic))
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
       "Only goods lines can be linked to Products.",
@@ -998,7 +996,7 @@ function assertReceiptProductChoice(
   if (
     !canCreate ||
     automatic ||
-    !isReceiptProductLine(line) ||
+    !canCreateReceiptProduct(line) ||
     resolution.distinctFrom?.length
   )
     throw createAppError(

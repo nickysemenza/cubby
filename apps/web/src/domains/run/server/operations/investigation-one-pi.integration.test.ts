@@ -6,6 +6,7 @@ import {
   preparePurchaseImportOut,
 } from "@cubby/schemas/purchase-import";
 import { testUserId } from "@cubby/schemas/testing";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonObject } from "@earendil-works/pi-ai";
 import type { ToolExecutionApi } from "@earendil-works/pi-durable";
@@ -87,6 +88,12 @@ import {
 } from "./investigation.fixtures";
 
 const SECOND_RECEIPT_TITLE = "Synthetic Desk Calendar";
+const ZERO_GOODS_SKU = "SYN-FREE-CALENDAR";
+const UNTYPED_GOODS_TITLE = "A Long Journal Spring Edition";
+const UNTYPED_GOODS_SKU = "SYN-SPRING-JOURNAL";
+
+const addSkuToQuote = (quote: string, sku: string) =>
+  quote.replace(/\r\n\r\n(?=\$)/u, `\r\nSKU: ${sku}\r\n\r\n`);
 const WRAPPED_RECEIPT_TITLE = "Pre-Order: A Long Journal’s Spring 28 Edition";
 const WRAPPED_ITEM_QUOTE =
   "Pre-Order: A Long Journal’s Spring\r\n28 Edition × 1\r\n\r\n$12.00";
@@ -124,6 +131,8 @@ describe("one Pi receipt investigation", () => {
       wrappedReceipt,
       wrongCard,
       twoGoods,
+      zeroCostGoods,
+      untypedBookedGoods,
     }: {
       householdRepair: boolean;
       reuse: boolean;
@@ -135,6 +144,8 @@ describe("one Pi receipt investigation", () => {
       wrappedReceipt: boolean;
       wrongCard: boolean;
       twoGoods: boolean;
+      zeroCostGoods: boolean;
+      untypedBookedGoods: boolean;
     },
   ) {
     const extraction = receiptCandidate(home.vendor.name);
@@ -179,26 +190,20 @@ describe("one Pi receipt investigation", () => {
       extraction.orderId = null;
       extraction.sourceReferences!.orderId = null;
     }
-    const knownProduct =
-      reuse && !wrappedReceipt
-        ? await insertWithShortcode(ctx.db, "product", { name: "Pine mug" })
+    const knownProduct = zeroCostGoods
+      ? await seedReceiptCatalogProduct(
+          home,
+          SECOND_RECEIPT_TITLE,
+          ZERO_GOODS_SKU,
+        )
+      : reuse && !wrappedReceipt
+        ? await seedReceiptCatalogProduct(home, "Pine mug", "SYNTH-PINE")
         : null;
-    if (knownProduct) {
-      const sku = "SYNTH-PINE";
-      const source = await resolveVendorProductIdentifierSource(ctx.db, {
-        vendorId: home.vendor.id,
-        urls: [],
+    if (knownProduct && !wrappedReceipt)
+      Object.assign(extraction.lines[0]!, {
+        sku: "SYNTH-PINE",
+        costType: "materials",
       });
-      await q().insert(entityExternalId).values({
-        entityId: knownProduct.id,
-        entityKind: "product",
-        source,
-        kind: "retailer_sku",
-        externalId: sku,
-        isPrimary: true,
-      });
-      Object.assign(extraction.lines[0]!, { sku, costType: "materials" });
-    }
     extraction.lines[1] = {
       title: "Shipping",
       amount: 8,
@@ -209,30 +214,43 @@ describe("one Pi receipt investigation", () => {
     if (wrappedReceipt) {
       extraction.orderedAt = null;
       extraction.lines[0] = {
-        title: WRAPPED_RECEIPT_TITLE,
-        amount: 12,
+        title: untypedBookedGoods ? UNTYPED_GOODS_TITLE : WRAPPED_RECEIPT_TITLE,
+        amount: zeroCostGoods ? 20 : 12,
         quantity: 1,
         lineKind: "principal",
-        costType: "materials",
+        ...(untypedBookedGoods
+          ? { sku: UNTYPED_GOODS_SKU }
+          : { costType: "materials" }),
       };
       if (twoGoods)
         extraction.lines[1] = {
           title: SECOND_RECEIPT_TITLE,
-          amount: 8,
+          amount: zeroCostGoods ? 0 : 8,
           quantity: 1,
           lineKind: "principal",
           costType: "materials",
+          ...(zeroCostGoods && { sku: ZERO_GOODS_SKU }),
         };
+      const paidQuote = untypedBookedGoods
+        ? `${UNTYPED_GOODS_TITLE} × 1\r\n\r\n$12.00`
+        : zeroCostGoods
+          ? WRAPPED_ITEM_QUOTE.replace("$12.00", "$20.00")
+          : WRAPPED_ITEM_QUOTE;
+      const secondQuote = twoGoods
+        ? `${SECOND_RECEIPT_TITLE} × 1\r\n\r\n$${zeroCostGoods ? "0" : "8"}.00`
+        : "Shipping\r\n\r\n$8.00";
       extraction.payments = [
         { amount: 20, tender: "card", cardLastFour: "1234" },
       ];
       Object.assign(extraction.sourceReferences!, {
         orderedAt: null,
         lines: [
-          WRAPPED_ITEM_QUOTE,
-          twoGoods
-            ? `${SECOND_RECEIPT_TITLE} × 1\r\n\r\n$8.00`
-            : "Shipping\r\n\r\n$8.00",
+          untypedBookedGoods
+            ? addSkuToQuote(paidQuote, UNTYPED_GOODS_SKU)
+            : paidQuote,
+          zeroCostGoods
+            ? addSkuToQuote(secondQuote, ZERO_GOODS_SKU)
+            : secondQuote,
         ],
         payments: [SHOPIFY_PAYMENT_QUOTE],
         printedGrandTotal: "Total\r\n\r\n$20.00 USD",
@@ -327,8 +345,8 @@ describe("one Pi receipt investigation", () => {
         {
           item: {
             id: "gid://shopify/ProductVariant/30004",
-            price: wrappedReceipt ? 1200 : 600,
-            title: wrappedReceipt ? WRAPPED_RECEIPT_TITLE : "Pine mug",
+            price: wrappedReceipt ? (zeroCostGoods ? 2000 : 1200) : 600,
+            title: extraction.lines[0]!.title,
           },
           quantity: { total: wrappedReceipt ? 1 : 2 },
         },
@@ -337,7 +355,7 @@ describe("one Pi receipt investigation", () => {
               {
                 item: {
                   id: "gid://shopify/ProductVariant/30005",
-                  price: 800,
+                  price: zeroCostGoods ? 0 : 800,
                   title: SECOND_RECEIPT_TITLE,
                 },
                 quantity: { total: 1 },
@@ -434,6 +452,27 @@ describe("one Pi receipt investigation", () => {
     return { started, call };
   }
 
+  async function seedReceiptCatalogProduct(
+    home: Awaited<ReturnType<typeof household>>,
+    name: string,
+    sku: string,
+  ) {
+    const item = await insertWithShortcode(ctx.db, "product", { name });
+    const source = await resolveVendorProductIdentifierSource(ctx.db, {
+      vendorId: home.vendor.id,
+      urls: [],
+    });
+    await q().insert(entityExternalId).values({
+      entityId: item.id,
+      entityKind: "product",
+      source,
+      kind: "retailer_sku",
+      externalId: sku,
+      isPrimary: true,
+    });
+    return item;
+  }
+
   async function verifyAcceptedProductRepair(
     seeded: Awaited<ReturnType<typeof seedTarget>>,
     home: Awaited<ReturnType<typeof household>>,
@@ -445,6 +484,12 @@ describe("one Pi receipt investigation", () => {
     activeCall?: Awaited<ReturnType<typeof startProductInvestigation>>["call"],
     ownershipChange = false,
   ) {
+    const principalTitle = seeded.extraction.lines[0]!.title;
+    const reuseOnly = seeded.extraction.lines[0]?.sku === UNTYPED_GOODS_SKU;
+    // The initial import took place before this Product was available.
+    const catalog = reuseOnly
+      ? await seedReceiptCatalogProduct(home, principalTitle, UNTYPED_GOODS_SKU)
+      : null;
     const call =
       activeCall ?? (await startProductInvestigation(seeded, home)).call;
     const [order] = await q()
@@ -521,7 +566,11 @@ describe("one Pi receipt investigation", () => {
           receiptProductRepair: z.object({
             purchaseShortcode: z.string(),
             lines: z.array(
-              z.object({ expenseShortcode: z.string(), title: z.string() }),
+              z.object({
+                expenseShortcode: z.string(),
+                title: z.string(),
+                reuseOnly: z.literal(true).optional(),
+              }),
             ),
           }),
         }),
@@ -530,7 +579,11 @@ describe("one Pi receipt investigation", () => {
     const exposed = receiptProductRepair.lines;
     expect(receiptProductRepair.purchaseShortcode).toBe(order!.shortcode);
     const expectedLines = [
-      { expenseShortcode: item!.shortcode, title: WRAPPED_RECEIPT_TITLE },
+      {
+        expenseShortcode: item!.shortcode,
+        title: principalTitle,
+        ...(reuseOnly && { reuseOnly: true }),
+      },
       ...(twoGoods
         ? [
             {
@@ -543,7 +596,14 @@ describe("one Pi receipt investigation", () => {
     expect(exposed.toSorted((a, b) => a.title.localeCompare(b.title))).toEqual(
       expectedLines.toSorted((a, b) => a.title.localeCompare(b.title)),
     );
-    const link = (requestKey: string, title = WRAPPED_RECEIPT_TITLE) =>
+    const choices = catalog
+      ? [{ existing: catalog.shortcode }]
+      : [{ create: {} }];
+    const link = (
+      requestKey: string,
+      title = principalTitle,
+      requestedChoices = choices,
+    ) =>
       call(
         "run",
         "link_products",
@@ -555,7 +615,7 @@ describe("one Pi receipt investigation", () => {
             {
               expenseShortcode: exposed.find((line) => line.title === title)!
                 .expenseShortcode,
-              choices: [{ create: {} }],
+              choices: requestedChoices,
             },
           ],
         },
@@ -578,6 +638,18 @@ describe("one Pi receipt investigation", () => {
       await shared!.share(true);
     };
     if (shared) await verifyRevoked();
+    const verifyReuseOnly = async () => {
+      const result = await link("refuse-untyped-creation", principalTitle, [
+        { create: {} },
+      ]);
+      expect(
+        JSON.stringify(result.structuredOutput ?? result.output),
+      ).toContain(
+        "A new Product needs an explicit choice for a verified goods line",
+      );
+      expect(await liveItems()).toEqual(before);
+    };
+    if (reuseOnly) await verifyReuseOnly();
     const linkedProduct = await link("product-create");
     if (linkedProduct.isError)
       throw new Error(JSON.stringify(linkedProduct.output));
@@ -586,7 +658,7 @@ describe("one Pi receipt investigation", () => {
         z.object({
           status: z.literal("applied"),
           receiptRef: z.string(),
-          created: z.literal(true),
+          created: z.literal(!reuseOnly),
         }),
       ),
     });
@@ -599,9 +671,10 @@ describe("one Pi receipt investigation", () => {
       lines: [{ status: "refused", reason: "already_linked" }],
     });
     const [published] = await liveItems();
+    const createdId = expect.any(String);
     expect(published).toMatchObject({
       ...item,
-      productId: expect.any(String),
+      productId: catalog?.id ?? createdId,
       productQuantity: 1,
     });
     expect(
@@ -662,6 +735,12 @@ describe("one Pi receipt investigation", () => {
     expect((await link("product-held")).structuredOutput).toMatchObject({
       lines: [{ status: "refused" }],
     });
+    const verifyHeld = async () =>
+      expect(
+        (await call("run_read", "repair_context", {}, "held-context"))
+          .structuredOutput,
+      ).not.toHaveProperty("investigation.receiptProductRepair");
+    if (reuseOnly) await verifyHeld();
     expect(await seeded.linked()).toBe(linked);
   }
 
@@ -905,7 +984,9 @@ describe("one Pi receipt investigation", () => {
     const wrongCard = outcome.endsWith("wrong card");
     const wrongDay = outcome.endsWith("wrong day");
     const itemized = outcome.includes("already itemized");
-    const twoGoods = outcome.includes("with two goods");
+    const zeroCostGoods = outcome.includes("with a zero-price good");
+    const untypedBookedGoods = outcome.includes("reusing an untyped good");
+    const twoGoods = outcome.includes("with two goods") || zeroCostGoods;
     const ownReceipt = outcome.includes("on own receipt");
     const productCase = outcome.includes("with Product") && !itemized;
     const rivalProduct = outcome.endsWith("with Product rival");
@@ -956,6 +1037,8 @@ describe("one Pi receipt investigation", () => {
       itemized,
       ownReceipt,
       twoGoods,
+      zeroCostGoods,
+      untypedBookedGoods,
       productCase,
       rivalProduct,
       preserveProduct,
@@ -978,6 +1061,8 @@ describe("one Pi receipt investigation", () => {
     "book household receipt from a retained Shopify wrapped receipt with Product into posted charge",
     "book household receipt from a retained Shopify wrapped receipt with Product into a new Purchase",
     "book household receipt from a retained Shopify wrapped receipt with Product already itemized on own receipt",
+    "book household receipt from a retained Shopify wrapped receipt with Product already itemized on own receipt reusing an untyped good",
+    "book household receipt from a retained Shopify wrapped receipt into a new Purchase on own receipt with a zero-price good",
     "book household receipt from a retained Shopify wrapped receipt with Product already itemized on own receipt in the same run",
     "book household receipt from a retained Shopify wrapped receipt with Product already itemized with two goods on own receipt",
     "book household receipt from a retained Shopify wrapped receipt with Product already itemized with two goods on own receipt and an unrelated later edit",
@@ -1058,7 +1143,7 @@ describe("one Pi receipt investigation", () => {
         [
           "Order details",
           `Order # ${ORDER}`,
-          WRAPPED_ITEM_QUOTE,
+          seeded.extraction.sourceReferences!.lines[0]!,
           ...(options.twoGoods ? [] : ["Subtotal\r\n\r\n$12.00"]),
           seeded.extraction.sourceReferences!.lines[1]!,
           "Total\r\n\r\n$20.00 USD",
@@ -1719,13 +1804,22 @@ describe("one Pi receipt investigation", () => {
       const introduceRival = () =>
         insertWithShortcode(ctx.db, "product", { name: WRAPPED_RECEIPT_TITLE });
       const rival = rivalProduct ? await introduceRival() : null;
-      const checkProductResolution = () =>
-        expect(prepared.orders[0]?.lines[0]).toMatchObject({
+      const checkProductResolution = () => {
+        const knownLine = seeded.extraction.lines.find(
+          (line) => line.title === seeded.product!.name,
+        )!;
+        expect(
+          prepared.orders[0]?.lines.find(
+            (line) => line.title === knownLine.title,
+          ),
+        ).toMatchObject({
+          amount: knownLine.amount,
           requiresProductResolution: false,
           candidates: expect.arrayContaining([
-            expect.objectContaining({ productId: seeded.product?.shortcode }),
+            expect.objectContaining({ productId: seeded.product!.shortcode }),
           ]),
         });
+      };
       if (seeded.product) checkProductResolution();
       const compact = {
         ...commit,
@@ -1946,19 +2040,29 @@ describe("one Pi receipt investigation", () => {
             lineKind: "principal",
             costType: "materials",
           });
-        const verifyProductLink = async () =>
+        const verifyProductLink = async () => {
+          const knownLine = seeded.extraction.lines.find(
+            (line) => line.title === seeded.product!.name,
+          )!;
           expect(
             await q()
-              .select({ productId: expense.productId })
+              .select({ cost: expense.cost, productId: expense.productId })
               .from(expense)
               .where(
                 and(
                   eq(expense.purchaseId, linked!),
+                  eq(expense.name, knownLine.title),
                   isNull(expense.deletedAt),
                   eq(expense.lineKind, "principal"),
                 ),
               ),
-          ).toEqual([{ productId: seeded.product?.id }]);
+          ).toEqual([
+            {
+              cost: moneyToMinor(knownLine.amount!),
+              productId: seeded.product!.id,
+            },
+          ]);
+        };
         if (seeded.product) await verifyProductLink();
         const originalReceipt = async () =>
           (
@@ -2012,6 +2116,14 @@ describe("one Pi receipt investigation", () => {
               .where(eq(product.id, createdProduct!.id)),
           ).toMatchObject([expectedProduct]);
         };
+        const verifyRetainedProduct = async () =>
+          expect(
+            await q()
+              .select({ deletedAt: product.deletedAt })
+              .from(product)
+              .where(eq(product.name, UNTYPED_GOODS_TITLE)),
+          ).toEqual([{ deletedAt: null }]);
+        if (options.untypedBookedGoods) await verifyRetainedProduct();
         if (createdProduct) await verifyProductUndo();
         expect(
           await q().select().from(email).where(eq(email.id, retained!.id)),
