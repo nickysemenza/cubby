@@ -109,7 +109,6 @@ export async function attachStagedMedia(
     uploadId: ImageShortcode;
     sourcePageUrl: string;
   },
-  afterLink?: (tx: Database, imageId: ImageShortcode) => Promise<void>,
 ): Promise<ImageShortcode> {
   const notYours = () =>
     new ClipRefusal(
@@ -158,15 +157,13 @@ export async function attachStagedMedia(
           "not_found",
           `No ${input.entityKind} of yours has that id.`,
         );
-      const result = await linkBoundImageUpload(tx, bound, target, {
+      return linkBoundImageUpload(tx, bound, target, {
         ...(input.entityKind === "purchase"
           ? { documentKind: "receipt" as const }
           : {}),
         actor,
         sourcePageUrl: input.sourcePageUrl,
       });
-      await afterLink?.(tx, result.imageId);
-      return result;
     });
   } catch (error) {
     await releaseBoundImageUpload(db, bound, "failed");

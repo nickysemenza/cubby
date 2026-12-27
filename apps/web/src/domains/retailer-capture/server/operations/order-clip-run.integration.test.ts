@@ -527,9 +527,21 @@ describe("an order page Capture sends", () => {
       // Remembered with the links, so a failure in between tries again.
       expect(await q().$count(browserOrderLocator)).toBe(0);
       expect(
-        await enrichSavedOrder(ctx.db, ctx.actor, grant, match, {
-          pageUrl: saved.page.finalUrl,
-        }),
+        await enrichSavedOrder(
+          ctx.db,
+          ctx.actor,
+          grant,
+          match,
+          {
+            enter: async () => {
+              throw new Error("No item has a Product to write to.");
+            },
+            requestKey: "items",
+            pageRef: "page_synthetic",
+            commandId: "synthetic-command",
+          },
+          { pageUrl: saved.page.finalUrl },
+        ),
       ).toMatchObject({ linkedProductsCount: 0 });
       expect(await q().$count(browserOrderLocator)).toBe(1);
       expect(await written()).toEqual(before);

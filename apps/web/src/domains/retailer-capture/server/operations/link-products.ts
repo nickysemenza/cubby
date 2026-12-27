@@ -1,11 +1,10 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { externalIdKind } from "@cubby/schemas/external-id";
-import { productShortcode } from "@cubby/schemas/identifier-fields";
 import {
   parseEntityId,
   parseShortcodeFor,
-  type LedgerPartyId,
   type PurchaseId,
+  type VendorId,
 } from "@cubby/schemas/identifiers";
 import type {
   LinkProductsRequest,
@@ -13,7 +12,6 @@ import type {
 } from "@cubby/schemas/repair-writes";
 import { untrackedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { and, eq, inArray, ne, sql, type SQL } from "drizzle-orm";
-import { z } from "zod";
 
 import {
   memberClearedProductLink,
@@ -108,6 +106,7 @@ import {
   type RepairDispatch,
   type RepairScope,
 } from "./repair-target";
+import { kernelCreate } from "./staged-media";
 
 type Line = LinkProductsRequest["lines"][number];
 type LineResult = LinkProductsResult["lines"][number];
@@ -319,29 +318,60 @@ async function linkLine(
     );
   }
 
+  // The member's choice teaches the listing, so the next purchase links.
+  return saveLink(
+    tx,
+    actor,
+    scope,
+    { ...identity, commandId: cited.commandId },
+    item,
+    "create" in choice
+      ? () =>
+          createProduct(
+            tx,
+            actor,
+            evidence.own.join("\n"),
+            item.name,
+            choice.create.brand,
+          )
+      : choice.existing,
+    listing
+      ? { vendorId: cited.vendor.vendorId, url: listing, sku: null }
+      : null,
+  );
+}
+
+/**
+ * Give an open line this Product, or only give the Product it has a listing it
+ * lacks, and keep the receipt that takes back exactly that. Refused when it
+ * would change anything else about the purchase.
+ */
+export async function saveLink(
+  tx: Database,
+  actor: ActorContext,
+  { target, loaded: { member } }: Pick<RepairScope, "target" | "loaded">,
+  identity: Omit<RepairWrite, "receiptRef" | "kind" | "undo" | "line">,
+  item: Awaited<ReturnType<typeof openLine>>,
+  /** The Product, or how to make it. */
+  choice: string | (() => Promise<string>),
+  listing: { vendorId: VendorId; url: string; sku: string | null } | null,
+): Promise<RepairWrite> {
+  const { shortcode: expenseShortcode } = item;
   const decisionsBefore = await lineDecisions(tx, item.id);
   const before = await booksWithout(tx, target.id, item.id);
-  const kernel = { ...buildCrudServices(tx), db: tx, actorContext: actor };
-  const created =
-    "create" in choice
-      ? await createProduct(
-          tx,
-          kernel,
-          member,
-          cited,
-          { listing, own: evidence.own.join("\n") },
-          item.name,
-          choice.create.brand,
-        )
-      : null;
-  const productShortcode = "create" in choice ? created! : choice.existing;
-  // The member's choice teaches the listing, so the next purchase links.
-  const taught =
-    !created &&
+  const isNew = typeof choice !== "string";
+  const productShortcode = isNew ? await choice() : choice;
+  const isTaught =
     listing !== null &&
-    (await saveListing(tx, member, cited, productShortcode, listing));
+    (await recordProductEvidence(tx, member, {
+      ...listing,
+      productId: parseEntityId(
+        "product",
+        await resolveOrThrow(tx, "product", productShortcode),
+      ),
+    }));
   const rows =
-    created || taught ? await productRows(tx, [productShortcode]) : [];
+    isNew || isTaught ? await productRows(tx, [productShortcode]) : [];
   if (!item.linked) {
     const isDecided = decisionsBefore.some(
       ({ slot, kind }) =>
@@ -351,7 +381,7 @@ async function linkLine(
       ? undefined
       : (await printedCounts(tx, [item.id])).get(item.id);
     await executeEntity(
-      kernel,
+      { ...buildCrudServices(tx), db: tx, actorContext: actor },
       entityBrowserMutationCommandSchema.parse({
         action: "update",
         entity: "expense",
@@ -380,14 +410,14 @@ async function linkLine(
     );
   return recordRepairWrite(tx, actor, {
     ...identity,
-    commandId: cited.commandId,
+    kind: "link_products",
     undo: {
       reversible: true,
       kind: "link_expense_product",
       purchaseShortcode: target.shortcode,
       expenseShortcode,
       productShortcode,
-      ...(created && { createdProductShortcode: productShortcode }),
+      ...(isNew && { createdProductShortcode: productShortcode }),
       before: {
         productId: item.productId,
         productShortcode: item.linked,
@@ -399,11 +429,12 @@ async function linkLine(
       expenseId: item.id,
       decisionsBefore,
       decisionsAfter: await decisionRevisions(tx, item.id),
-      createdRows: created
+      createdRows: isNew
         ? rows
         : rows.filter(
             ({ row }) =>
-              row.url === listing && row.ledgerPartyId === member.ledgerPartyId,
+              row.url === listing?.url &&
+              row.ledgerPartyId === member.ledgerPartyId,
           ),
     },
   });
@@ -451,13 +482,12 @@ async function offeredChoices(
   return { choices: offers, products: await productRows(tx, offeredCodes) };
 }
 
-/** Create the item under its own title, with the one listing it links. */
+/** Create the item under its own title. */
 async function createProduct(
   tx: Database,
-  kernel: Parameters<typeof executeEntity>[0],
-  member: CaptureMember,
-  cited: Cited,
-  { listing, own }: { listing: string | null; own: string },
+  actor: ActorContext,
+  /** The lines that print it. */
+  own: string,
   name: string,
   brand: string | undefined,
 ) {
@@ -468,37 +498,11 @@ async function createProduct(
     !(await needsProductBrandReview(tx, brand))
       ? await resolveProductBrandName(tx, brand, { existingOnly: true })
       : null;
-  const { item } = z.object({ item: z.object({ id: productShortcode }) }).parse(
-    await executeEntity(
-      kernel,
-      entityBrowserMutationCommandSchema.parse({
-        action: "create",
-        entity: "product",
-        data: { name, ...(brandId && { brandId }) },
-      }),
-    ),
-  );
-  if (listing) await saveListing(tx, member, cited, item.id, listing);
-  return item.id;
-}
-
-/** Keep the page's listing on its Product. */
-const saveListing = async (
-  tx: Database,
-  member: CaptureMember,
-  { vendor: { vendorId } }: Cited,
-  shortcode: string,
-  url: string,
-) =>
-  recordProductEvidence(tx, member, {
-    vendorId,
-    productId: parseEntityId(
-      "product",
-      await resolveOrThrow(tx, "product", shortcode),
-    ),
-    url,
-    sku: null,
+  return kernelCreate(tx, actor, "product", {
+    name,
+    ...(brandId && { brandId }),
   });
+}
 
 /** Products with their codes and listings, all locked, without the times that
  * linking another purchase to one touches. */
@@ -541,7 +545,7 @@ type MadeProducts = NonNullable<ItemizationReceipt["madeProducts"]>;
 export async function readMadeProducts(
   tx: Database,
   auditIds: string[],
-): Promise<MadeProducts["products"]> {
+): Promise<MadeProducts> {
   if (!auditIds.length) return [];
   const made = await repositoryQueries(tx)
     .select({ id: product.id, shortcode: product.shortcode })
@@ -556,7 +560,7 @@ export async function readMadeProducts(
       ),
     )
     .orderBy(product.id);
-  const products: MadeProducts["products"] = [];
+  const products: MadeProducts = [];
   for (const { id, shortcode } of made)
     products.push({
       id,
@@ -567,15 +571,14 @@ export async function readMadeProducts(
 }
 
 /**
- * Remove the Products an itemization made, once its items are gone. One that
- * was edited or is used elsewhere stays. The listing and cover its own page
- * gave it are neither.
+ * Remove the Products an itemization made, once its items and what its page
+ * added are gone. One that was edited, is used elsewhere, or has a photo or
+ * listing since stays.
  */
 export async function removeMadeProducts(
   tx: Database,
   actor: ActorContext,
-  ledgerPartyId: LedgerPartyId,
-  { uploads, listings, products }: MadeProducts,
+  products: MadeProducts,
 ) {
   const q = repositoryQueries(tx);
   for (const { shortcode, rows, ...made } of products) {
@@ -584,19 +587,7 @@ export async function removeMadeProducts(
       (await productRows(tx, [shortcode], true)).map(digestValue),
     );
     if (!rows.every((row) => now.has(digestValue(row)))) continue;
-    const seen = listings.length
-      ? await q
-          .select({ id: browserProductEvidence.id })
-          .from(browserProductEvidence)
-          .where(
-            and(
-              eq(browserProductEvidence.productId, id),
-              eq(browserProductEvidence.ledgerPartyId, ledgerPartyId),
-              inArray(browserProductEvidence.url, listings),
-            ),
-          )
-      : [];
-    const [other] = await q
+    const [photo] = await q
       .select({ id: entityAttachment.id })
       .from(entityAttachment)
       .innerJoin(image, eq(image.id, entityAttachment.imageId))
@@ -605,7 +596,6 @@ export async function removeMadeProducts(
           eq(entityAttachment.entityId, id),
           notDeleted(entityAttachment),
           notDeleted(image),
-          sql`${image.shortcode} <> ALL(${textArrayParam(uploads)})`,
         ),
       )
       .limit(1);
@@ -613,12 +603,12 @@ export async function removeMadeProducts(
       SELECT 1 AS named FROM ${originalProductReferencesSql} original
       WHERE original."productId" = ${id} LIMIT 1`);
     if (
-      other ||
+      photo ||
       named.length ||
       (await hasRepairProductDependencies(
         tx,
         id,
-        [...rows, ...seen].map((row) => row.id),
+        rows.map((row) => row.id),
       ))
     )
       continue;
@@ -635,11 +625,16 @@ export async function removeMadeProducts(
 
 /** The line, locked, when it still waits for a Product, and why a member has
  * to choose that one. */
-async function openLine(tx: Database, purchaseId: PurchaseId, line: Line) {
+export async function openLine(
+  tx: Database,
+  purchaseId: PurchaseId,
+  line: Line,
+) {
   const q = repositoryQueries(tx);
   const [row] = await q
     .select({
       id: expense.id,
+      shortcode: expense.shortcode,
       name: expense.name,
       row: sql<object>`to_jsonb(${expense}) - '{createdAt,updatedAt}'::text[]`,
       productId: expense.productId,

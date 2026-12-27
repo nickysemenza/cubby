@@ -45,6 +45,7 @@ import { ClipRefusal } from "../policy/clip-refusal";
 import { registrableDomain, sameStoreOrigin } from "../policy/domain-scope";
 import { heldSentence } from "../policy/held-sentence";
 import { sameOrder } from "../policy/order-clip-route";
+import { foldTitle, itemsNamed } from "../policy/order-item-evidence";
 import { receiptFingerprint } from "../policy/receipt-fingerprint";
 import type { PurchaseState } from "../repo/purchase-state";
 import type { BrowserClipPageClass } from "./clip-ai";
@@ -507,6 +508,36 @@ export function titlesMatch(left: string, right: string): boolean {
   return short.length >= 16 && long.startsWith(short);
 }
 
+const AMOUNT = /\d[\d,]*(?:\.\d+)?/gu;
+
+/**
+ * Whether a printed row is this line's and no other's, so that a reader can
+ * not give one item the row of another. It names this item alone. Lines that
+ * share a title but not a price also need their own price printed there.
+ */
+function isRowOf(
+  text: string,
+  line: BrowserExtractedOrder["lines"][number],
+  lines: BrowserExtractedOrder["lines"],
+) {
+  const title = foldTitle(line.title);
+  const named = itemsNamed(
+    text,
+    lines.map((one) => foldTitle(one.title)),
+  );
+  if (named.length !== 1 || named[0] !== title) return false;
+  const rivals = lines.filter(
+    (one) => one.amount !== line.amount && foldTitle(one.title) === title,
+  );
+  if (!rivals.length) return true;
+  const printed = new Set(
+    (text.match(AMOUNT) ?? []).map((one) => Number(one.replaceAll(",", ""))),
+  );
+  const prints = ({ amount }: { amount: number | null }) =>
+    amount !== null && printed.has(amount);
+  return prints(line) && !rivals.some(prints);
+}
+
 /**
  * Deterministically resolve and verify LLM-cited `sourceBlockIds`,
  * `productLinkId`, `imageId`, and `sku` against `evidenceDoc`.
@@ -518,11 +549,13 @@ export function titlesMatch(left: string, right: string): boolean {
  * Security & provenance invariants:
  * - A line's links, image, and SKU are kept only when it cites at least one
  *   valid block in `evidenceDoc.blocks` spanning at most one `groupId`.
- * - A cited `productLinkId` or `imageId` must appear directly in one of the
- *   line's cited blocks OR belong to the line's single cited `groupId` (never
- *   across groups or invented).
+ * - The cited row must print this line's item and no other of the order (see
+ *   {@link isRowOf}). The row is the line's single cited group, or, where that
+ *   holds several items, a cited block by itself.
+ * - A cited `productLinkId` or `imageId` must belong to that row (never across
+ *   groups or invented).
  * - `line.sku` is kept only when the trimmed SKU string appears literally
- *   (case-insensitive) in at least one cited block's text.
+ *   (case-insensitive) in a cited block of that row.
  * - Every `productUrl` must pass `safeStoreUrl` (same-store HTTPS).
  * - Every `imageUrl` must pass `safeImageUrl` (public HTTPS), and
  *   `stagedMediaKey` is kept only beside a verified `imageUrl` and assigned to
@@ -572,21 +605,34 @@ export function resolveEvidenceBindings(
       return;
     }
 
-    const directLinkIds = new Set<string>();
-    const directImageIds = new Set<string>();
-    const citedGroups = new Set<string>();
-    for (const block of citedBlocks) {
-      if (block.groupId) citedGroups.add(block.groupId);
-      for (const id of block.linkIds ?? []) directLinkIds.add(id);
-      for (const id of block.imageIds ?? []) directImageIds.add(id);
-    }
+    const citedGroups = new Set(
+      citedBlocks.flatMap(({ groupId }) => groupId ?? []),
+    );
     // Never combine assets across blocks belonging to two distinct item groups.
     if (citedGroups.size > 1) {
       boundLines.push(baseRow);
       return;
     }
-    const singleGroup =
-      citedGroups.size === 1 ? [...citedGroups][0]! : undefined;
+    const isRow = (blocks: BrowserEvidenceDocument["blocks"]) =>
+      isRowOf(blocks.map(({ text }) => text).join("\n"), line, order.lines);
+    const [citedGroup] = citedGroups;
+    // A group that prints several items is no row, so it vouches for nothing.
+    const rowGroup =
+      citedGroup !== undefined &&
+      isRow(evidenceDoc!.blocks.filter((one) => one.groupId === citedGroup))
+        ? citedGroup
+        : undefined;
+    const rowBlocks = citedBlocks.filter(
+      (block) =>
+        (rowGroup !== undefined && block.groupId === rowGroup) ||
+        isRow([block]),
+    );
+    const directLinkIds = new Set(
+      rowBlocks.flatMap((one) => one.linkIds ?? []),
+    );
+    const directImageIds = new Set(
+      rowBlocks.flatMap((one) => one.imageIds ?? []),
+    );
 
     let productUrl: string | undefined;
     if (line.productLinkId) {
@@ -594,7 +640,7 @@ export function resolveEvidenceBindings(
       const authorized =
         candidate !== undefined &&
         (directLinkIds.has(candidate.id) ||
-          (singleGroup !== undefined && candidate.groupId === singleGroup));
+          (rowGroup !== undefined && candidate.groupId === rowGroup));
       if (authorized) {
         const verified = safeStoreUrl(candidate.href, pageHost);
         if (verified) productUrl = verified;
@@ -608,7 +654,7 @@ export function resolveEvidenceBindings(
       const authorized =
         candidate !== undefined &&
         (directImageIds.has(candidate.id) ||
-          (singleGroup !== undefined && candidate.groupId === singleGroup));
+          (rowGroup !== undefined && candidate.groupId === rowGroup));
       if (authorized) {
         const verified = safeImageUrl(candidate.url);
         if (verified) {
@@ -634,7 +680,7 @@ export function resolveEvidenceBindings(
     const verifiedSku =
       rawSku &&
       skuPattern &&
-      citedBlocks.some((block) => skuPattern.test(block.text))
+      rowBlocks.some((block) => skuPattern.test(block.text))
         ? rawSku
         : undefined;
 

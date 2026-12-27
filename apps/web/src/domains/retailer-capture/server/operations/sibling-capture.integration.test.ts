@@ -1,14 +1,22 @@
 import type { BrowserClipOut } from "@cubby/schemas/browser-companion";
-import type { PurchaseId } from "@cubby/schemas/identifiers";
+import type { ProductId, PurchaseId } from "@cubby/schemas/identifiers";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
+import { createPendingImageRecord } from "~/domains/image/server/repo/image";
+import { productionImageStoragePorts } from "~/domains/image/server/repo/image-storage";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
+import * as mediaStore from "~/server/clients/s3";
+import {
+  browserCompanionGrant,
+  browserMediaReservation,
+  browserProductEvidence,
+} from "~/server/db/browser-companion-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
@@ -44,11 +52,13 @@ type Line = {
   sku?: string;
   productUrl?: string;
   imageUrl?: string;
+  stagedMediaKey?: string;
 };
 
 // Every member, Vendor, order number, item and amount here is synthetic.
 describe("Sibling retailer captures and observed Products", () => {
   const ctx = withTestDb();
+  afterEach(() => void vi.restoreAllMocks());
 
   async function setup() {
     const { db, actor } = ctx;
@@ -168,6 +178,9 @@ describe("Sibling retailer captures and observed Products", () => {
                   id: `I${index + 1}`,
                   url: line.imageUrl,
                   groupId: `g${index + 1}`,
+                  ...(line.stagedMediaKey && {
+                    stagedMediaKey: line.stagedMediaKey,
+                  }),
                 },
               ]
             : [],
@@ -240,7 +253,60 @@ describe("Sibling retailer captures and observed Products", () => {
         })
         .from(purchase)
         .where(and(eq(purchase.orderId, orderId), notDeleted(purchase)));
-    /** Take back the one change the member is offered on this order. */
+    /** A row's photo, staged by the browser that clips the page. */
+    const stagePhoto = async () => {
+      const png = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGMIAAAAUgBR9yHZtwAAAABJRU5ErkJggg==",
+        "base64",
+      );
+      const stored = new Map<string, Buffer>();
+      const storage = productionImageStoragePorts.objectStorage;
+      const get = async (key: string) =>
+        new Response(new Uint8Array(stored.get(key) ?? png));
+      vi.spyOn(mediaStore, "getS3ObjectRange").mockImplementation(get);
+      vi.spyOn(storage, "getObject").mockImplementation(get);
+      vi.spyOn(storage, "upload").mockImplementation(async (file) => {
+        stored.set(file.key, Buffer.from(file.body as Uint8Array));
+      });
+      vi.spyOn(storage, "deleteObject").mockResolvedValue(undefined);
+      const [grant] = await repositoryQueries(db)
+        .select({ id: browserCompanionGrant.id })
+        .from(browserCompanionGrant);
+      const staged = await createPendingImageRecord(db, {
+        key: crypto.randomUUID(),
+        filename: "photo.png",
+        size: png.length,
+        contentType: "image/png",
+      });
+      await repositoryQueries(db).insert(browserMediaReservation).values({
+        imageId: staged.id,
+        grantId: grant!.id,
+        userId: member.userId,
+        ledgerPartyId: party.id,
+        contentType: "image/png",
+        byteLength: png.length,
+      });
+      return {
+        imageUrl: "https://m.media-amazon.com/images/I/synthetic-photo.png",
+        stagedMediaKey: parseShortcodeFor("image", staged.shortcode),
+      };
+    };
+    const listingsOf = (productId: ProductId) =>
+      repositoryQueries(db)
+        .select({ url: browserProductEvidence.url })
+        .from(browserProductEvidence)
+        .where(eq(browserProductEvidence.productId, productId));
+    const photosOf = (productId: ProductId) =>
+      repositoryQueries(db)
+        .select({ id: entityAttachment.id })
+        .from(entityAttachment)
+        .where(
+          and(
+            eq(entityAttachment.entityId, productId),
+            notDeleted(entityAttachment),
+          ),
+        );
+    /** Take back the booking of this order. */
     const undo = async (orderId: string) => {
       const [booked] = await repositoryQueries(db)
         .select({ shortcode: purchase.shortcode })
@@ -251,10 +317,13 @@ describe("Sibling retailer captures and observed Products", () => {
         booked!.shortcode,
       );
       const writes = await readUndoableWrites(db, party.id, purchaseShortcode);
-      expect(writes).toMatchObject([{ kind: "itemize_purchase" }]);
+      const [booking, ...more] = writes.filter(
+        ({ kind }) => kind === "itemize_purchase",
+      );
+      expect(more).toEqual([]);
       await undoRepairWrite(db, actor, party.id, {
         purchaseShortcode,
-        receiptRef: writes[0]!.receiptRef,
+        receiptRef: booking!.receiptRef,
       });
     };
     const linesOf = (purchaseId: PurchaseId) =>
@@ -316,6 +385,9 @@ describe("Sibling retailer captures and observed Products", () => {
       amazonAccount,
       groceryAccount,
       submit,
+      stagePhoto,
+      listingsOf,
+      photosOf,
       undo,
       purchasesOf,
       linesOf,
@@ -538,15 +610,18 @@ describe("Sibling retailer captures and observed Products", () => {
   });
 
   it.each([
-    ["when still unused", "unused", false],
-    ["unless a later photo cites the same page", "page", true],
-    ["unless it was renamed since", "name", true],
-    ["unless it got a photo from elsewhere", "photo", true],
+    ["with its cover when still unused", "unused", false, 0],
+    ["unless a later photo cites the same page", "page", true, 1],
+    ["unless it was renamed since", "name", true, 0],
+    ["unless it got a photo from elsewhere", "photo", true, 1],
+    ["unless its cover was edited since", "cover", true, 1],
+    ["unless its listing was saved again since", "listing", true, 0],
   ] as const)(
     "removes the Product an undone order made, %s",
-    async (_, change, isKept) => {
+    async (_, change, isKept, photosLeft) => {
       const s = await setup();
       const orderId = "111-0000000-0000109";
+      const productUrl = "https://www.amazon.com/dp/B0SYNTH004";
       expect(
         (
           await s.submit({
@@ -556,7 +631,8 @@ describe("Sibling retailer captures and observed Products", () => {
                 title: "Synthetic Teapot",
                 quantity: 1,
                 amount: 10,
-                productUrl: "https://www.amazon.com/dp/B0SYNTH004",
+                productUrl,
+                ...(await s.stagePhoto()),
               },
             ],
           })
@@ -565,7 +641,20 @@ describe("Sibling retailer captures and observed Products", () => {
       const [made] = await s.productsWithAsin("B0SYNTH004");
       const productId = parseEntityId("product", made!.productId);
       const q = repositoryQueries(s.db);
-      if (change === "name")
+      expect(await s.photosOf(productId)).toHaveLength(1);
+      if (change === "cover")
+        await q
+          .update(entityAttachment)
+          .set({ sortOrder: 7 })
+          .where(eq(entityAttachment.entityId, productId));
+      else if (change === "listing")
+        await recordProductEvidence(s.db, s.member, {
+          vendorId: parseEntityId("vendor", s.amazon.id),
+          productId,
+          url: productUrl,
+          sku: null,
+        });
+      else if (change === "name")
         await q
           .update(product)
           .set({ name: "Synthetic renamed teapot" })
@@ -601,6 +690,59 @@ describe("Sibling retailer captures and observed Products", () => {
       expect(await s.productsWithAsin("B0SYNTH004")).toHaveLength(
         isKept ? 1 : 0,
       );
+      expect(await s.photosOf(productId)).toHaveLength(photosLeft);
+      expect(await s.listingsOf(productId)).toHaveLength(
+        change === "listing" ? 1 : 0,
+      );
+    },
+  );
+
+  it.each([
+    ["the listing and cover", null, 0, 0],
+    ["the listing, but no edited cover", "cover", 0, 1],
+    ["the cover, but no edited listing", "listing", 1, 0],
+  ] as const)(
+    "takes %s of an undone order off a Product it did not make",
+    async (_, change, listingsLeft, photosLeft) => {
+      const s = await setup();
+      const q = repositoryQueries(s.db);
+      const teapot = {
+        title: "Synthetic Teapot",
+        amount: 10,
+        productUrl: "https://www.amazon.com/dp/B0SYNTH005",
+      };
+      await s.submit({ orderId: "111-0000000-0000110", lines: [teapot] });
+      const [known] = await s.productsWithAsin("B0SYNTH005");
+      const productId = parseEntityId("product", known!.productId);
+      // Its code alone still finds it, so the next page can add the listing.
+      await q
+        .update(entityExternalId)
+        .set({ url: null })
+        .where(eq(entityExternalId.entityId, productId));
+
+      const orderId = "111-0000000-0000111";
+      const photo = await s.stagePhoto();
+      await s.submit({ orderId, lines: [{ ...teapot, ...photo }] });
+      expect(await s.listingsOf(productId)).toEqual([
+        { url: teapot.productUrl },
+      ]);
+      expect(await s.photosOf(productId)).toHaveLength(1);
+      if (change === "cover")
+        await q
+          .update(entityAttachment)
+          .set({ sortOrder: 7 })
+          .where(eq(entityAttachment.entityId, productId));
+      if (change === "listing")
+        await q
+          .update(browserProductEvidence)
+          .set({ sku: "SYN-LATER" })
+          .where(eq(browserProductEvidence.productId, productId));
+
+      await s.undo(orderId);
+      expect(await s.purchasesOf(orderId)).toEqual([]);
+      expect(await s.listingsOf(productId)).toHaveLength(listingsLeft);
+      expect(await s.photosOf(productId)).toHaveLength(photosLeft);
+      expect(await s.productsWithAsin("B0SYNTH005")).toEqual([known]);
     },
   );
 

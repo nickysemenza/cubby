@@ -642,7 +642,7 @@ export async function itemizePurchase(
           ),
         deps,
       );
-      return await addSavedLinks(db, actor, written, plan);
+      return await addSavedLinks(db, actor, enter, request, written, plan);
     }
     return await withRetriedMoneyLock(
       db,
@@ -1191,21 +1191,34 @@ async function holdSavedOrder(
 }
 
 /** Give a booked order the links and photos of its page. The receipt stands
- * whatever becomes of them, and the member can ask for them again. */
+ * whatever becomes of them, and the member can ask for them again. What it adds
+ * to an order booked just now goes when that booking is undone. */
 async function addSavedLinks(
   db: Database,
   actor: ActorContext,
+  enter: EnterRepair,
+  { requestKey, pageRef }: ItemizePurchaseRequest,
   { result, links }: SavedWrite,
   { runId, commandId, beforeSend }: Extract<Plan, { page: unknown }>,
 ): Promise<ItemizePurchaseResult> {
-  if (!links) return result;
+  if (!links || !pageRef || !commandId) return result;
   const { booked, browser, pageUrl, isAsked } = links;
   try {
     await beforeSend();
-    const added = await enrichSavedOrder(db, actor, browser, booked, {
-      pageUrl,
-      linkUnlinkedProducts: isAsked,
-    });
+    const added = await enrichSavedOrder(
+      db,
+      actor,
+      browser,
+      booked,
+      {
+        enter,
+        requestKey,
+        pageRef,
+        commandId,
+        ...(result.status === "applied" && { booking: result.receiptRef }),
+      },
+      { pageUrl, linkUnlinkedProducts: isAsked },
+    );
     return isAsked &&
       added &&
       added.linkedProductsCount + added.enrichedProductsCount > 0
@@ -1416,23 +1429,11 @@ function bookingReceipt(
     Parameters<typeof recordItemization>[2]["closedQuestions"]
   >,
   captured: ReturnType<typeof toBinding> | null | undefined,
-  page: Parameters<typeof savedOrderEvidence>[0],
-  lineLinks: ReadonlyMap<number, LineLinks>,
-  products: Awaited<ReturnType<typeof readMadeProducts>>,
+  madeProducts: Awaited<ReturnType<typeof readMadeProducts>>,
 ) {
   return {
     matchedStore: (matched && captured) ?? undefined,
-    ...(products.length && {
-      madeProducts: {
-        uploads: page.images.flatMap(
-          ({ stagedMediaKey }) => stagedMediaKey ?? [],
-        ),
-        listings: [...lineLinks.values()].flatMap(
-          ({ productUrl }) => productUrl ?? [],
-        ),
-        products,
-      },
-    }),
+    ...(madeProducts.length && { madeProducts }),
     createdPurchase: matched?.created,
     orderLink: matched?.orderLink,
     addedAllocationId: matched?.charge?.allocationId,
@@ -1741,7 +1742,6 @@ async function writeItemization(
       "needs_member",
       "Booking this would change how the purchase is shared between people.",
     );
-  const products = await readMadeProducts(tx, auditIds);
   const receipt = await recordItemization(tx, actor, {
     runId: dispatch.runId,
     requestKey: request.requestKey,
@@ -1763,9 +1763,7 @@ async function writeItemization(
       matched,
       await closedQuestions(),
       captured,
-      page,
-      lineLinks,
-      products,
+      await readMadeProducts(tx, auditIds),
     ),
     closedReviews: await closeOrderSourceReviews(tx, target.id, {
       externalKey: observation.sourceExternalKey,

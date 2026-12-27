@@ -135,10 +135,12 @@ describe("an order clip as a stored page", () => {
   });
 
   it("gives a reader rows whose citations bind to their own link and photo", async () => {
-    const evidence = savedOrderEvidence(await savedOrderPage(clip()))!;
+    const page = await savedOrderPage(clip());
+    expect(page.text).toContain("Total $20.00");
+    const evidence = savedOrderEvidence(page)!;
     expect(evidence.blocks.map(({ text }) => text)).toEqual([
       "Synthetic mug\nRed\n$10.00",
-      "Synthetic mug\nBlue\n$10.00\nTotal $20.00",
+      "Synthetic mug\nBlue\n$10.00",
     ]);
     const { boundLines } = resolveEvidenceBindings(
       {

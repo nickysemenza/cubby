@@ -6,6 +6,7 @@ import { expenseLineBasisSchema } from "@cubby/schemas/expense-line-kind";
 import {
   parseEntityId,
   parseShortcodeFor,
+  type ExpenseShortcode,
   type ImageShortcode,
   type ProductId,
   type ProductShortcode,
@@ -30,10 +31,7 @@ import {
   titleEvidenceTokenSet,
 } from "../policy/repair-title-proof";
 import type { CaptureMember } from "../repo/grants";
-import {
-  listingSkuConflict,
-  recordProductEvidence,
-} from "../repo/product-evidence";
+import { listingSkuConflict } from "../repo/product-evidence";
 import { recordedPayments } from "../repo/recorded-payments";
 import {
   titlesMatch,
@@ -43,6 +41,7 @@ import {
 
 type OrderLine = {
   expenseId: string;
+  expenseShortcode: ExpenseShortcode;
   name: string;
   cost: bigint | null;
   lineKind: typeof expense.$inferSelect.lineKind;
@@ -53,21 +52,29 @@ type OrderLine = {
   hasCover: boolean;
 };
 
+/** A page's row with the one line it was paired with. */
+type ObservedLine = {
+  expenseShortcode: ExpenseShortcode;
+  name: string;
+  rowTitle: string;
+  rowAmount: number | undefined;
+  /** A listing on the store's own origin. */
+  url: string | null;
+  sku: string | null;
+};
+/** `own` when there was nothing to save, `withheld` when another listing or a
+ * member's undo stands against it, `ambiguous` when the line may not even be
+ * this Product. */
+export type ListingOutcome = "saved" | "own" | "withheld" | "ambiguous";
 export type LinkLineProductOutcome =
   | {
       kind: "linked";
       productId: ProductId;
       productShortcode: ProductShortcode;
       hasCover: boolean;
-    }
-  | {
-      kind: "already_linked";
-      productId: ProductId;
-      productShortcode: ProductShortcode;
-      hasCover: boolean;
+      listing: Exclude<ListingOutcome, "ambiguous">;
     }
   | { kind: "ambiguous" }
-  | { kind: "defer_proposal" }
   | { kind: "skipped" };
 
 const centsOf = (value: number) => BigInt(Math.round(value * 100));
@@ -203,14 +210,14 @@ export async function matchesOrderVariant(
  * Enrich an itemized Purchase from browser-observed rows: each row paired to
  * exactly one existing line gives that line's Product a literal listing URL
  * on the store's own origin and, when the Product has no cover, the row's
- * staged thumbnail (consumed from this browser's reservation under the key's
- * fence). Catalog and cover lookups are queued for the paired Products.
+ * staged thumbnail. Each is one repair write behind the guards of
+ * `link_products` and `save_product_cover`, with a receipt of its own. Catalog
+ * and cover lookups are queued for the paired Products.
  *
  * On an explicit member-clicked enrich (`linkUnlinkedProducts: true`), a paired
  * unlinked item line resolves an existing Product (by URL, SKU, or exact name)
- * or creates one and links only `Expense.productId` atomically under the
- * browser key's fence — never creating a duplicate when multiple Products match
- * and never touching money columns. On automatic/passive enrichment
+ * or creates one and links only `Expense.productId` — never creating a
+ * duplicate when multiple Products match and never touching money columns. On automatic/passive enrichment
  * (`linkUnlinkedProducts: false`), unlinked lines only stage advisory
  * Product-link proposals on the order's memory.
  *
@@ -221,31 +228,24 @@ export async function enrichOrderLines(
   deps: {
     db: Database;
     member: CaptureMember;
-    /** Attach a staged upload to a Product and pin it as its cover. */
+    /** Attach a staged upload as a Product's first cover, or null when the
+     * Product takes none. */
     attachCover(
-      productShortcode: string,
+      productShortcode: ProductShortcode,
       uploadId: ImageShortcode,
-      sourcePageUrl: string,
       stillMatches: (tx: Database) => Promise<boolean>,
-    ): Promise<ImageShortcode>;
-    /**
-     * Resolve an existing Product or create one and link `Expense.productId`
-     * atomically under the browser key's fence. Never writes money columns.
-     */
-    linkLineProduct?(input: {
-      purchaseId: string;
-      expenseId: string;
-      name: string;
-      rowTitle: string;
-      rowAmount?: number | undefined;
-      price: number | null;
-      url: string | null;
-      sku: string | null;
-      vendorId: VendorId;
-      vendorIds: readonly VendorId[];
-      exactVendorIds: readonly VendorId[];
-      sourcePageUrl: string;
-    }): Promise<LinkLineProductOutcome>;
+    ): Promise<ImageShortcode | null>;
+    /** Save the row's listing on the line's Product. */
+    saveListing(
+      line: ObservedLine & { url: string },
+      productShortcode: ProductShortcode,
+      stillMatches: (tx: Database) => Promise<boolean>,
+    ): Promise<ListingOutcome>;
+    /** Resolve an existing Product or create one, and link the line to it with
+     * the row's listing. Never writes money columns. */
+    linkLineProduct(
+      line: ObservedLine & { price: number | null },
+    ): Promise<LinkLineProductOutcome>;
     /** Run a write under the browser key's fence. */
     fenced<T>(write: (tx: Database) => Promise<T>): Promise<T>;
   },
@@ -261,6 +261,7 @@ export async function enrichOrderLines(
   const rows = await repositoryQueries(db)
     .select({
       expenseId: expense.id,
+      expenseShortcode: expense.shortcode,
       name: expense.name,
       cost: expense.cost,
       lineKind: expense.lineKind,
@@ -278,6 +279,7 @@ export async function enrichOrderLines(
     .where(itemLinesOf(input.purchase));
   const lines: OrderLine[] = rows.map((row) => ({
     expenseId: row.expenseId,
+    expenseShortcode: parseShortcodeFor("expense", row.expenseShortcode),
     name: row.name,
     cost: row.cost,
     lineKind: row.lineKind,
@@ -326,55 +328,43 @@ export async function enrichOrderLines(
       extraAmbiguous++;
       continue;
     }
-    let resolvedProductId: ProductId | null =
-      line.productId && line.productShortcode
-        ? parseEntityId("product", line.productId)
-        : null;
-    let resolvedShortcode: string | null = line.productShortcode;
-    let hasCover = line.hasCover;
-
-    if (!resolvedProductId || !resolvedShortcode) {
-      if (
-        input.linkUnlinkedProducts &&
-        line.lineKind === "principal" &&
-        deps.linkLineProduct
-      ) {
-        const outcome = await deps.linkLineProduct({
-          purchaseId: input.purchase.id,
-          expenseId: line.expenseId,
-          name: line.name,
-          rowTitle: row.title,
-          ...(row.amount !== undefined ? { rowAmount: row.amount } : {}),
-          price: unitPriceFor(line.cost, line.productQuantity, row.quantity),
-          url: storeUrl,
-          sku: row.sku ?? null,
-          vendorId: input.vendor.vendorId,
-          vendorIds: input.vendor.vendorIds,
-          exactVendorIds: [input.vendor.vendorId],
-          sourcePageUrl: input.pageUrl,
-        });
-        if (outcome.kind === "linked" || outcome.kind === "already_linked") {
-          resolvedProductId = outcome.productId;
-          resolvedShortcode = outcome.productShortcode;
-          hasCover = outcome.hasCover;
-          if (outcome.kind === "linked") {
-            linkedProducts.add(outcome.productId);
-            enriched.add(outcome.productId);
-          }
-        } else if (outcome.kind === "ambiguous") {
-          extraAmbiguous++;
-          continue;
-        } else {
-          skipped++;
-          continue;
-        }
-      } else {
-        skipped++;
+    const observed = {
+      expenseShortcode: line.expenseShortcode,
+      name: line.name,
+      rowTitle: row.title,
+      rowAmount: row.amount,
+      url: storeUrl,
+      sku: row.sku ?? null,
+    };
+    let linked: Extract<LinkLineProductOutcome, { kind: "linked" }> | null =
+      null;
+    if (!line.productId || !line.productShortcode) {
+      const outcome =
+        input.linkUnlinkedProducts && line.lineKind === "principal"
+          ? await deps.linkLineProduct({
+              ...observed,
+              price: unitPriceFor(
+                line.cost,
+                line.productQuantity,
+                row.quantity,
+              ),
+            })
+          : ({ kind: "skipped" } as const);
+      if (outcome.kind !== "linked") {
+        if (outcome.kind === "ambiguous") extraAmbiguous++;
+        else skipped++;
         continue;
       }
+      linked = outcome;
+      linkedProducts.add(outcome.productId);
+      enriched.add(outcome.productId);
     }
+    const productId =
+      linked?.productId ?? parseEntityId("product", line.productId!);
+    const productShortcode =
+      linked?.productShortcode ??
+      parseShortcodeFor("product", line.productShortcode!);
 
-    const productId = resolvedProductId;
     const stillMatches = async (tx: Database) => {
       const [current] = await repositoryQueries(tx)
         .select({ cost: expense.cost })
@@ -406,40 +396,38 @@ export async function enrichOrderLines(
         })
       );
     };
-    const saved = storeUrl
-      ? await deps.fenced(async (tx) => {
-          if (!(await stillMatches(tx))) return null;
-          return recordProductEvidence(tx, member, {
-            vendorId: input.vendor.vendorId,
-            productId,
-            url: storeUrl,
-            sku: row.sku ?? null,
-          });
-        })
-      : false;
-    if (saved === null) {
+    const listing =
+      linked?.listing ??
+      (storeUrl
+        ? await deps.saveListing(
+            { ...observed, url: storeUrl },
+            productShortcode,
+            stillMatches,
+          )
+        : "own");
+    if (listing === "ambiguous") {
       extraAmbiguous++;
       continue;
     }
     productIds.add(productId);
-    if (saved) enriched.add(productId);
+    if (listing === "saved") enriched.add(productId);
     if (
       stagedMediaKey &&
-      !hasCover &&
-      !covered.has(resolvedProductId) &&
+      listing !== "withheld" &&
+      !(linked?.hasCover ?? line.hasCover) &&
+      !covered.has(productId) &&
       !promoted.has(stagedMediaKey)
     ) {
       promoted.add(stagedMediaKey);
-      attachedMedia.push(
-        await deps.attachCover(
-          parseShortcodeFor("product", resolvedShortcode),
-          stagedMediaKey,
-          input.pageUrl,
-          stillMatches,
-        ),
+      const cover = await deps.attachCover(
+        productShortcode,
+        stagedMediaKey,
+        stillMatches,
       );
-      covered.add(resolvedProductId);
-      enriched.add(resolvedProductId);
+      if (!cover) continue;
+      attachedMedia.push(cover);
+      covered.add(productId);
+      enriched.add(productId);
     }
   }
   const queued = productIds.size

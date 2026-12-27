@@ -164,6 +164,8 @@ export const browserCommandObservation = z.object({
     .array(
       z.object({
         offset: z.int().min(0).max(BROWSER_COMMAND_MAX_TEXT_CHARS),
+        /** Exclusive end of the original DOM block on saved order pages. */
+        end: z.int().positive().max(BROWSER_COMMAND_MAX_TEXT_CHARS).optional(),
         ref: z.string().min(1).max(32),
       }),
     )

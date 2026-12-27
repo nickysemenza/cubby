@@ -58,10 +58,11 @@ function placesOf(text: string, blocks: BrowserEvidenceDocument["blocks"]) {
         }
     offset += line.length + 1;
   }
-  const places = new Map<string, number>();
+  const places = new Map<string, { offset: number; end: number }>();
   let from = 0;
   for (const block of blocks) {
     const words = wordsOf(block.text);
+    if (!words) continue;
     let found = dense.indexOf(words, from);
     while (
       found > 0 &&
@@ -69,8 +70,8 @@ function placesOf(text: string, blocks: BrowserEvidenceDocument["blocks"]) {
     )
       found = dense.indexOf(words, found + 1);
     if (found < 0) continue;
-    places.set(block.id, at[found]!);
     from = found + words.length;
+    places.set(block.id, { offset: at[found]!, end: at[from - 1]! + 1 });
   }
   return places;
 }
@@ -155,13 +156,13 @@ export async function savedOrderPage(
   const places = placesOf(text, visible);
   const positions = visible
     .flatMap((block) => {
-      const offset = places.get(block.id);
+      const place = places.get(block.id);
       const ids = [...(block.linkIds ?? []), ...(block.imageIds ?? [])];
-      return offset === undefined
+      return place === undefined
         ? []
         : ids.flatMap((id) => {
             const ref = refs.get(id);
-            return ref ? [{ offset, ref }] : [];
+            return ref ? [{ ...place, ref }] : [];
           });
     })
     .slice(0, MAX_POSITIONS);
@@ -221,8 +222,8 @@ export async function savedOrderPage(
 /**
  * The stored page's rows with their links and photos, as a reader cites them:
  * the inverse of {@link savedOrderPage}, for the second reading and for binding
- * what it cites. A row runs from its own place to the next one's. Undefined
- * when the page kept no places.
+ * what it cites. Older observations give only the start of each row. Never
+ * extend a block into the next row or beyond its own printed text.
  */
 export function savedOrderEvidence({
   text,
@@ -239,8 +240,11 @@ export function savedOrderEvidence({
   const starts = [...new Set(positions.map(({ offset }) => offset))];
   return {
     blocks: starts.map((start, index) => {
-      const refs = positions.flatMap(({ offset, ref }) =>
-        offset === start ? ref : [],
+      const row = positions.filter(({ offset }) => offset === start);
+      const refs = row.map(({ ref }) => ref);
+      const end = Math.min(
+        starts[index + 1] ?? text.length,
+        ...row.map((p) => p.end ?? text.length),
       );
       const groupId = refs.map((ref) => parse(ref).groupId).find(Boolean);
       const ids = (isLink: boolean) =>
@@ -250,7 +254,7 @@ export function savedOrderEvidence({
       return {
         id: `b${index + 1}`,
         text: text
-          .slice(start, starts[index + 1])
+          .slice(start, end)
           .split(`\n${BREAK}`)[0]!
           .trim()
           .slice(0, 600),

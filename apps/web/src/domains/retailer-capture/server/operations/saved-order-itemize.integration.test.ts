@@ -600,6 +600,53 @@ describe("itemizing a saved order page that names no purchase", () => {
     ).toEqual([{ fingerprint: `v3:${"a".repeat(64)}` }]);
   });
 
+  it.each([
+    ["its own row's link", [1, 2], ["pine-mug", "oak-tray"]],
+    ["no link the reader took from another row", [2, 1], [null, null]],
+  ])("books each of two items of one price with %s", async (_, cited, kept) => {
+    const home = await household();
+    await bankPurchase(home, { orderId: ORDER });
+    const text = pageText().replace("$12.00", "$10.00").replace("$8", "$10");
+    const { order } = readingOf();
+    const { itemize } = await saved(home, {
+      page: {
+        text,
+        links: ["pine-mug", "oak-tray"].map((path, at) => ({
+          ref: `L${at + 1}.g${at + 1}`,
+          href: `https://${HOST}/p/${path}`,
+          label: claim.lines[at]!.title,
+          kind: "other" as const,
+        })),
+        positions: claim.lines.map(({ title }, at) => ({
+          ref: `L${at + 1}.g${at + 1}`,
+          offset: text.indexOf(title),
+        })),
+      },
+      reading: {
+        lines: order.lines.map((line, at) => ({
+          ...line,
+          amount: 10,
+          sourceBlockIds: [`b${cited[at]}`],
+          productLinkId: `L${cited[at]}`,
+        })),
+      },
+    });
+    await appliedTo(
+      await itemize({
+        order: {
+          ...claim,
+          lines: claim.lines.map((line) => ({ ...line, amount: 10 })),
+        },
+      }),
+    );
+    const [filed] = await q().select().from(sourceOrderObservation);
+    expect(
+      filed?.extraction.candidate?.lines.map(
+        ({ productUrl }) => productUrl?.split("/p/")[1] ?? null,
+      ),
+    ).toEqual(kept);
+  });
+
   it("never replaces a named purchase's items on an enrichment request", async () => {
     const home = await household();
     const named = await bankPurchase(home, { orderId: ORDER });

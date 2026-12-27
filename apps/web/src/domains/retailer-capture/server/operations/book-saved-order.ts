@@ -16,8 +16,9 @@ import {
 import { browserHoldDetail } from "@cubby/schemas/purchase-import";
 import type { ItemizationRefusal } from "@cubby/schemas/purchase-itemization";
 import { moneyToMinor } from "@cubby/schemas/values/money";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 
+import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
 import {
@@ -31,19 +32,11 @@ import type { Database } from "~/server/db";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { expense } from "~/server/db/schema";
-import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
+import { AppError } from "~/server/errors/app-error";
 import {
   ledgerParty,
   purchase,
 } from "~/server/generated/entity-table-definitions.gen";
-import { product } from "~/server/generated/identity-storage-tables.gen";
-import {
-  computeChanges,
-  logAuditEntry,
-} from "~/server/generic/audit-log/repo/audit-log";
-import { setEntityCoverPreference } from "~/server/generic/entity-links/repo/entity-media";
-import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import {
   captureInputFromExtraction,
@@ -68,16 +61,16 @@ import {
   type CaptureMember,
 } from "../repo/grants";
 import { addToHeldReceipt } from "../repo/held-receipts";
+import { repairWritesEnabled } from "../repo/itemization-switch";
 import {
   linkBookedOrder,
   orderMemoryKey,
   readMemberPurchaseByShortcode,
   recordOrderMemory,
 } from "../repo/order-memory";
-import { recordProductEvidence } from "../repo/product-evidence";
-import { captureProductExpectedSql } from "../repo/product-link-policy";
-import { memberOwnsPurchase } from "../repo/purchase-scope";
+import { listingHeldBy } from "../repo/product-evidence";
 import { soleCharge } from "../repo/recorded-payments";
+import type { RepairWrite } from "../repo/repair-writes";
 import {
   attachSettledCharge,
   type SavedOrderCharge,
@@ -97,14 +90,30 @@ import {
 import { ledgerCorroborates } from "./clip-vendor";
 import { findProductMatch } from "./context-lookup";
 import { clipPurchaseOf, clipVendorOf, readOrderMemory } from "./known-order";
+import { openLine, saveLink } from "./link-products";
 import { openBooking, type BookingAuthority } from "./open-booking";
 import {
   enrichOrderLines,
   isRecordedInFull,
   matchesOrderVariant,
+  type LinkLineProductOutcome,
+  type ListingOutcome,
 } from "./order-enrichment";
+import {
+  enterToWrite,
+  lockRepairTarget,
+  refuse,
+  RepairRefused,
+  type EnterRepair,
+  type RepairDispatch,
+} from "./repair-target";
+import {
+  lockProduct,
+  refuseSecondCover,
+  writeCover,
+} from "./save-product-cover";
 import { savedOrderEvidence } from "./saved-order-page";
-import { attachStagedMedia, kernelCreate } from "./staged-media";
+import { kernelCreate } from "./staged-media";
 
 /** The browser that saved the page, and its member. */
 export type SavingBrowser = Pick<ActiveGrant, "grantId" | "member">;
@@ -129,6 +138,11 @@ export type SavedOrder = {
   /** Whose write an empty Purchase is, where the order has none yet. */
   runId: RunId;
 };
+
+/** The saved page an enrichment cites, and the Run it is a write of. */
+export type SavedPageSource = {
+  enter: EnterRepair;
+} & Pick<RepairWrite, "requestKey" | "pageRef" | "commandId" | "booking">;
 
 type OrderMemory = Parameters<typeof recordOrderMemory>[2];
 
@@ -566,15 +580,17 @@ export async function matchSavedOrder(
 
 /**
  * Give a booked order's lines the links and photos its page had, once the
- * booking committed: a photo is copied outside any transaction. It never
- * writes money. Only a member who asked for it (`linkUnlinkedProducts`) has
- * unlinked lines matched to Products or new ones made.
+ * booking committed: a photo is copied outside any transaction. Each has a
+ * receipt of its own on the Run that saved the page. It never writes money.
+ * Only a member who asked for it (`linkUnlinkedProducts`) has unlinked lines
+ * matched to Products or new ones made.
  */
 export async function enrichSavedOrder(
   db: Database,
   actor: ActorContext,
   grant: SavingBrowser,
   { kind, purchaseShortcode, vendor, lines, memory }: MatchedOrder,
+  source: SavedPageSource,
   {
     pageUrl,
     linkUnlinkedProducts = false,
@@ -589,7 +605,7 @@ export async function enrichSavedOrder(
   if (!booked?.state.itemized) return null;
   const enriched =
     kind === "enrich" || hasBoundAssets(lines)
-      ? await enrichLines(db, actor, grant, {
+      ? await enrichLines(db, actor, grant, source, {
           purchase: booked,
           vendor,
           lines,
@@ -604,227 +620,217 @@ export async function enrichSavedOrder(
   return enriched;
 }
 
-/** {@link enrichOrderLines} with this browser's writes behind its grant. */
+/**
+ * {@link enrichOrderLines} as writes of the Run that saved the page. Each one
+ * enters that Run again, and is refused as its own repair tool would be.
+ */
 function enrichLines(
   db: Database,
   actor: ActorContext,
   grant: SavingBrowser,
+  { enter, ...cited }: SavedPageSource,
   input: Parameters<typeof enrichOrderLines>[1],
 ) {
   const { member } = grant;
+  const { vendorId, vendorIds } = input.vendor;
+  const purchaseId = parseEntityId("purchase", input.purchase.id);
+
+  const open = async (
+    tx: Database,
+    dispatch: RepairDispatch,
+    asked: unknown,
+  ) => {
+    const scope = await lockRepairTarget(
+      tx,
+      actor,
+      dispatch,
+      input.purchase.shortcode,
+      {
+        capability: "itemize_purchase",
+        verb: "changed",
+        matched: purchaseId,
+      },
+    );
+    if (!(await repairWritesEnabled(tx)))
+      refuse("stopped", "A member has stopped changes from repair Runs.");
+    const identity = {
+      ...cited,
+      runId: dispatch.runId,
+      generation: scope.generation,
+      model: scope.loaded.run.coordinatorModel,
+      purchaseId,
+      requestDigest: digestValue({ asked }),
+    };
+    return { scope, identity };
+  };
+  /** Whether this Product may have the listing, as the page's store has it. */
+  const holderOf = async (tx: Database, productId: string, url: string) => {
+    const store = await resolveStoreVendor(tx, member, input.pageUrl);
+    return store.kind === "resolved"
+      ? listingHeldBy(tx, member, store.vendor, productId, url)
+      : refuse("wrong_store", "The page is not on one store Cubby knows.");
+  };
+
   return enrichOrderLines(
     {
       db,
       member,
-      attachCover: (productShortcode, uploadId, sourcePageUrl, stillMatches) =>
-        attachStagedMedia(
-          db,
-          grant,
-          actor,
-          {
-            entityKind: "product",
-            entityId: productShortcode,
-            uploadId,
-            sourcePageUrl,
-          },
-          async (tx, imageId) => {
-            if (!(await stillMatches(tx)))
-              throw new ClipRefusal(
-                "conflict",
-                "The order line changed before the cover could be attached.",
+      attachCover: (productShortcode, coverKey, stillMatches) =>
+        unlessRefused<ImageShortcode | null>(
+          null,
+          writeCover(
+            db,
+            actor,
+            enter,
+            { member, commandId: cited.commandId, coverKey, productShortcode },
+            async (tx, dispatch, attach) => {
+              const asked = { productShortcode, coverKey };
+              const { scope, identity } = await open(tx, dispatch, asked);
+              const matches = await stillMatches(tx);
+              const item = await lockProduct(tx, productShortcode);
+              if (!matches || !item)
+                throw new ClipRefusal(
+                  "conflict",
+                  "The order line changed before the cover could be attached.",
+                );
+              await refuseSecondCover(tx, item, productShortcode);
+              const { undo } = await attach(scope.target, identity);
+              return parseShortcodeFor(
+                "image",
+                undo.attachedImageShortcode ?? "",
               );
-            await setEntityCoverPreference(tx, {
-              entity: { entityKind: "product", entityId: productShortcode },
-              mode: "pinned",
-              imageId,
-            });
-          },
+            },
+          ),
         ),
-      linkLineProduct: async (lineInput) => {
-        const trimmedName = lineInput.name.trim().slice(0, 250);
-        if (!trimmedName) return { kind: "skipped" };
-        return withGrantFence(db, grant, async (tx) => {
-          const q = repositoryQueries(tx);
-          const expenseId = parseEntityId("expense", lineInput.expenseId);
-          const purchaseId = parseEntityId("purchase", lineInput.purchaseId);
-          const [owned] = await q
-            .select({ id: purchase.id })
-            .from(purchase)
-            .where(
-              and(
-                eq(purchase.id, purchaseId),
-                isNull(purchase.deletedAt),
-                memberOwnsPurchase(member),
-              ),
-            )
-            .for("share");
-          if (!owned) return { kind: "skipped" };
-          const [locked] = await q
-            .select({
-              id: expense.id,
-              name: expense.name,
-              cost: expense.cost,
-              productId: expense.productId,
-            })
-            .from(expense)
-            .where(
-              and(
-                eq(expense.id, expenseId),
-                eq(expense.purchaseId, purchaseId),
-                isNull(expense.deletedAt),
-                captureProductExpectedSql(),
-              ),
-            )
-            .for("update");
-          if (!locked) return { kind: "skipped" };
-          // Revalidate paired identity under the Expense row lock so a
-          // concurrent line edit never receives a stale Product link.
-          if (
-            locked.name !== lineInput.name ||
-            !titlesMatch(lineInput.rowTitle, locked.name) ||
-            (lineInput.rowAmount !== undefined &&
-              locked.cost !== null &&
-              BigInt(Math.round(lineInput.rowAmount * 100)) !== locked.cost)
-          )
-            return { kind: "skipped" };
-          if (locked.productId) {
-            const [existing] = await q
-              .select({
-                id: product.id,
-                shortcode: product.shortcode,
-                hasCover: productHasDisplayableImageSql(
-                  sql.raw('"Product"."id"'),
-                ),
-              })
-              .from(product)
-              .where(
-                and(
-                  eq(product.id, locked.productId),
-                  isNull(product.deletedAt),
-                ),
-              );
-            if (existing)
-              return {
-                kind: "already_linked",
-                productId: parseEntityId("product", existing.id),
-                productShortcode: parseShortcodeFor(
-                  "product",
-                  existing.shortcode,
-                ),
-                hasCover: !!existing.hasCover,
-              };
-          }
-          // Serialize Product lookup + creation + URL/SKU evidence in
-          // deterministic key order so concurrent enrich grants targeting
-          // the same Product (by name, listing URL or vendor SKU) never
-          // insert duplicates.
-          const identityLocks = [
-            ...new Set([
-              `browser-enrich-product:name:${trimmedName.toLowerCase()}`,
-              ...(lineInput.url
-                ? [`browser-enrich-product:url:${lineInput.url}`]
-                : []),
-              ...(lineInput.sku
-                ? [
-                    `browser-enrich-product:sku:${lineInput.vendorId}:${lineInput.sku}`,
-                  ]
-                : []),
-            ]),
-          ].toSorted();
-          await q.execute(
-            sql`SELECT pg_advisory_xact_lock(hashtextextended(k, 0)) FROM unnest(ARRAY[${sql.join(
-              identityLocks.map((key) => sql`${key}::text`),
-              sql`,`,
-            )}]) AS k ORDER BY k`,
-          );
-          const matched = await findProductMatch(
-            tx,
-            member,
-            {
-              ...(lineInput.url ? { url: lineInput.url } : {}),
-              identifiers: lineInput.sku
-                ? [{ kind: "sku", value: lineInput.sku }]
-                : [],
-              title: trimmedName,
-            },
-            {
-              vendorIds: lineInput.vendorIds,
-              exactVendorIds: lineInput.exactVendorIds,
-            },
-          );
-          if (matched.kind === "ambiguous") return { kind: "ambiguous" };
-          if (
-            matched.kind === "matched" &&
-            !(await matchesOrderVariant(tx, member, matched.id, lineInput))
-          )
-            return { kind: "ambiguous" };
-          let nextProductId = matched.kind === "matched" ? matched.id : null;
-          let nextShortcode =
-            matched.kind === "matched" ? matched.shortcode : null;
-          let hasCover = matched.kind === "matched" ? matched.hasCover : false;
-          if (!nextProductId || !nextShortcode) {
-            // If a row carries a vendor SKU without a listing URL, that SKU
-            // cannot be persisted to `BrowserProductEvidence` (`url` is
-            // required), so defer to a `lineLinkProposal` rather than
-            // creating a Product whose SKU identity would be lost on races.
-            if (lineInput.sku && !lineInput.url)
-              return { kind: "defer_proposal" };
-            const parsedSource = URL.parse(lineInput.sourcePageUrl);
-            const bareSource = parsedSource
-              ? `${parsedSource.origin}${parsedSource.pathname}`
-              : null;
-            const createdShortcode = await kernelCreate(tx, actor, "product", {
-              name: trimmedName,
-              ...(lineInput.price !== null && lineInput.price > 0
-                ? { price: lineInput.price }
-                : {}),
-              ...(bareSource ? { notes: `Linked from ${bareSource}` } : {}),
+      saveListing: ({ url, sku, ...line }, productShortcode, stillMatches) =>
+        unlessRefused<ListingOutcome>(
+          "withheld",
+          enterToWrite(db, enter, async (tx, dispatch) => {
+            const asked = { ...line, url, sku, productShortcode };
+            const { scope, identity } = await open(tx, dispatch, asked);
+            const item = await openLine(tx, purchaseId, {
+              expenseShortcode: line.expenseShortcode,
+              choices: [{ existing: productShortcode }],
             });
-            const createdId = await resolveLiveShortcode(
+            if (!item.productId || !(await stillMatches(tx)))
+              return "ambiguous";
+            const holder = await holderOf(tx, item.productId, url);
+            if (holder === "own") return "own";
+            if (holder === "other_product") return "ambiguous";
+            if (holder === "other_listing") return "withheld";
+            await saveLink(tx, actor, scope, identity, item, productShortcode, {
+              vendorId,
+              url,
+              sku,
+            });
+            return "saved";
+          }),
+        ),
+      linkLineProduct: (line) =>
+        unlessRefused<LinkLineProductOutcome>(
+          { kind: "skipped" },
+          enterToWrite(db, enter, async (tx, dispatch) => {
+            const { url, sku } = line;
+            const { scope, identity } = await open(tx, dispatch, line);
+            const item = await openLine(tx, purchaseId, {
+              expenseShortcode: line.expenseShortcode,
+              choices: [],
+            });
+            // Another line of this title, or a link that was undone before, is
+            // the member's to settle.
+            if (item.doubt) return { kind: "ambiguous" };
+            const name = item.name.trim().slice(0, 250);
+            if (
+              !name ||
+              item.name !== line.name ||
+              !titlesMatch(line.rowTitle, item.name) ||
+              (line.rowAmount !== undefined &&
+                item.cost !== null &&
+                BigInt(Math.round(line.rowAmount * 100)) !== item.cost)
+            )
+              return { kind: "skipped" };
+            const found = await findProductMatch(
               tx,
-              createdShortcode,
-              "product",
+              member,
+              {
+                ...(url ? { url } : {}),
+                identifiers: sku ? [{ kind: "sku", value: sku }] : [],
+                title: name,
+              },
+              { vendorIds, exactVendorIds: [vendorId] },
             );
-            if (!createdId) return { kind: "skipped" };
-            nextProductId = parseEntityId("product", createdId);
-            nextShortcode = parseShortcodeFor("product", createdShortcode);
-            hasCover = false;
-          }
-          if (lineInput.url) {
-            await recordProductEvidence(tx, member, {
-              vendorId: lineInput.vendorId,
-              productId: nextProductId,
-              url: lineInput.url,
-              sku: lineInput.sku,
-            });
-          }
-          await q
-            .update(expense)
-            .set({
-              productId: nextProductId,
-              updatedAt: new Date(),
-            })
-            .where(eq(expense.id, locked.id));
-          await logAuditEntry(tx, actor, {
-            entityKind: "expense",
-            entityId: locked.id,
-            action: "update",
-            changes: computeChanges(
-              { productId: locked.productId },
-              { productId: nextProductId },
-              ["productId"],
-            ),
-          });
-          return {
-            kind: "linked",
-            productId: nextProductId,
-            productShortcode: nextShortcode,
-            hasCover,
-          };
-        });
-      },
+            if (
+              found.kind === "ambiguous" ||
+              (found.kind === "matched" &&
+                !(await matchesOrderVariant(tx, member, found.id, {
+                  ...line,
+                  vendorId,
+                })))
+            )
+              return { kind: "ambiguous" };
+            const known = found.kind === "matched" ? found : null;
+            // A SKU is kept only beside a listing, so a Product made without
+            // one would lose it.
+            if (!known && sku && !url) return { kind: "skipped" };
+            const holder = url
+              ? await holderOf(tx, known?.id ?? "", url)
+              : "own";
+            if (holder === "other_product") return { kind: "ambiguous" };
+            const { undo } = await saveLink(
+              tx,
+              actor,
+              scope,
+              identity,
+              item,
+              known?.shortcode ??
+                (() => {
+                  const page = URL.parse(input.pageUrl);
+                  return kernelCreate(tx, actor, "product", {
+                    name,
+                    ...(line.price !== null && line.price > 0
+                      ? { price: line.price }
+                      : {}),
+                    ...(page
+                      ? { notes: `Linked from ${page.origin}${page.pathname}` }
+                      : {}),
+                  });
+                }),
+              url && holder === "free" ? { vendorId, url, sku } : null,
+            );
+            return {
+              kind: "linked",
+              productId: parseEntityId("product", undo.after!.productId!),
+              productShortcode: parseShortcodeFor(
+                "product",
+                undo.productShortcode!,
+              ),
+              hasCover: known?.hasCover ?? false,
+              listing:
+                holder === "free"
+                  ? "saved"
+                  : holder === "own"
+                    ? "own"
+                    : "withheld",
+            };
+          }),
+        ),
       fenced: (write) => withGrantFence(db, grant, write),
     },
     input,
   );
 }
+
+/** What a guard refuses is rolled back and left alone, so that the page's
+ * other lines go on. A photo that could not be read is no such answer, and
+ * the page is to be tried again. */
+const unlessRefused = <T>(otherwise: T, write: Promise<T>): Promise<T> =>
+  write.catch((error: unknown) => {
+    if (error instanceof RepairRefused && error.reason === "photo_unusable")
+      throw new ClipRefusal("not_found", error.detail);
+    if (
+      error instanceof RepairRefused ||
+      (error instanceof AppError && error.reason === "CONSTRAINT_VIOLATION")
+    )
+      return otherwise;
+    throw error;
+  });

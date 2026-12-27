@@ -33,7 +33,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { purchase, sourceOrderObservation } from "~/server/db/schema";
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
-import { constraintViolation } from "~/server/errors/app-error";
+import { AppError, constraintViolation } from "~/server/errors/app-error";
 import { buildCrudServices } from "~/server/http/request-context";
 
 import { repairWritesEnabled } from "../repo/itemization-switch";
@@ -317,6 +317,54 @@ async function fillOrderNumber(
     );
 }
 
+/** Undo one repair receipt, all of it or nothing. */
+const undoRepairReceipt = (
+  db: Database,
+  actor: ActorContext,
+  ledgerPartyId: LedgerPartyId,
+  receipt: RepairWrite,
+) =>
+  withTransaction(db, async (tx) => {
+    const txDb = databaseForTransaction(tx);
+    const { kind, line, undo } = receipt;
+    const kernel = {
+      ...buildCrudServices(txDb),
+      db: txDb,
+      actorContext: actor,
+    };
+    if (line) await undoProductLink(txDb, actor, receipt, line);
+    else if (kind === "save_product_cover")
+      await undoProductCoverInTx(txDb, kernel, undo);
+    else await undoPurchaseMetadataInTx(tx, txDb, kernel, ledgerPartyId, undo);
+    await recordRepairUndo(txDb, actor, receipt);
+  });
+
+/** Undo what an itemization's page added to its Products, newest first. A
+ * listing or cover that changed since is no longer the page's, and stays. */
+async function undoBookedLinks(
+  db: Database,
+  actor: ActorContext,
+  ledgerPartyId: LedgerPartyId,
+  booked: { purchaseId: string; booking: string },
+) {
+  for (const { undone, receipt } of await findRepairWrites(db, booked)) {
+    if (undone) continue;
+    const { before, productShortcode } = receipt.undo;
+    // One that linked the item itself has to go before the item can.
+    const isLink =
+      receipt.line && before?.productShortcode !== productShortcode;
+    try {
+      await undoRepairReceipt(db, actor, ledgerPartyId, receipt);
+    } catch (error) {
+      if (
+        isLink ||
+        !(error instanceof AppError && error.reason === "CONSTRAINT_VIOLATION")
+      )
+        throw error;
+    }
+  }
+}
+
 /**
  * Take back one direct write of a repair Run by its receipt. Ownership is
  * read under the money lock, so a purchase that changed hands while this
@@ -386,6 +434,10 @@ export async function undoRepairWrite(
           await withTransaction(locked, (tx) =>
             restoreOrderLocatorInTx(tx, ledgerPartyId, orderLink),
           );
+        await undoBookedLinks(locked, actor, ledgerPartyId, {
+          purchaseId,
+          booking: receiptRef,
+        });
       }
       const undone = await undoPurchaseItemization(locked, actor, {
         purchaseId,
@@ -394,12 +446,7 @@ export async function undoRepairWrite(
       const made = itemization?.receipt.madeProducts;
       if (made)
         await withTransaction(locked, (tx) =>
-          removeMadeProducts(
-            databaseForTransaction(tx),
-            actor,
-            ledgerPartyId,
-            made,
-          ),
+          removeMadeProducts(databaseForTransaction(tx), actor, made),
         );
       return undone;
     }
@@ -413,21 +460,7 @@ export async function undoRepairWrite(
         "The order number was changed after this page was saved.",
       );
     await refuseUnderLaterReceipt(locked, target, undo, receiptRef);
-    await withTransaction(locked, async (tx) => {
-      const txDb = databaseForTransaction(tx);
-      const { line } = found.receipt;
-      const kernel = {
-        ...buildCrudServices(txDb),
-        db: txDb,
-        actorContext: actor,
-      };
-      if (line) await undoProductLink(txDb, actor, found.receipt, line);
-      else if (kind === "save_product_cover")
-        await undoProductCoverInTx(txDb, kernel, undo);
-      else
-        await undoPurchaseMetadataInTx(tx, txDb, kernel, ledgerPartyId, undo);
-      await recordRepairUndo(txDb, actor, found.receipt);
-    });
+    await undoRepairReceipt(locked, actor, ledgerPartyId, found.receipt);
     return { replayed: false };
   });
 }

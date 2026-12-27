@@ -392,23 +392,19 @@ const receiptSchema = z.object({
   orderLink: browserRepairUndoRecord
     .pick({ vendorId: true, orderKey: true, before: true, after: true })
     .optional(),
-  /** The Products it made for the page's items, as it left them, and the page
-   * and listings whose photos and links they get later. `undoRepairWrite`
-   * removes those that nobody edited or uses. */
+  /** The Products it made for the page's items, as it left them.
+   * `undoRepairWrite` removes those that nobody edited or uses. The links and
+   * photos they get later have repair receipts of their own. */
   madeProducts: z
-    .object({
-      uploads: z.array(z.string()),
-      listings: z.array(z.string()),
-      products: z.array(
-        z.object({
-          id: z.string(),
-          shortcode: z.string(),
-          rows: z.array(
-            z.object({ id: z.string(), row: z.record(z.string(), z.json()) }),
-          ),
-        }),
-      ),
-    })
+    .array(
+      z.object({
+        id: z.string(),
+        shortcode: z.string(),
+        rows: z.array(
+          z.object({ id: z.string(), row: z.record(z.string(), z.json()) }),
+        ),
+      }),
+    )
     .optional(),
   /** The order's held copies this write settled, as they stood before it. */
   heldCopies: z

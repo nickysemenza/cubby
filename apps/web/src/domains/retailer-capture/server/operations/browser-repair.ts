@@ -3317,7 +3317,8 @@ export async function bindCoverPhoto(
   member: CaptureMember,
   coverKey: ImageShortcode,
   evidenceRef: string,
-  expectedSha256: string,
+  /** Of the photo a model looked at, where one did. */
+  expectedSha256?: string,
 ): Promise<BoundCover | null> {
   const stagedId = await resolveLiveShortcode(db, coverKey, "image");
   if (!stagedId) return null;
@@ -3331,7 +3332,7 @@ export async function bindCoverPhoto(
       folder: "browser-companion",
       contentType: reservation.contentType,
       expectedBytes: reservation.byteLength,
-      expectedSha256,
+      ...(expectedSha256 !== undefined && { expectedSha256 }),
       browserKey: {
         userId: member.userId,
         ledgerPartyId: member.ledgerPartyId,

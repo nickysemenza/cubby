@@ -1,0 +1,294 @@
+import type { BrowserLineEvidence } from "@cubby/schemas/browser-companion";
+import { browserPageReference } from "@cubby/schemas/browser-repair";
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { and, eq } from "drizzle-orm";
+import { withTestDb } from "tooling/test/test-setup";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
+
+import { updateExpense } from "~/domains/expense/server/repo/crud";
+import { createPendingImageRecord } from "~/domains/image/server/repo/image";
+import { productionImageStoragePorts } from "~/domains/image/server/repo/image-storage";
+import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
+import * as mediaStore from "~/server/clients/s3";
+import {
+  browserAgentCommand,
+  browserMediaReservation,
+  browserProductEvidence,
+} from "~/server/db/browser-companion-schema";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { entityAttachment, expense, image, product } from "~/server/db/schema";
+
+import { readUndoableWrites } from "../repo/repair-writes";
+import { enrichSavedOrder } from "./book-saved-order";
+import {
+  HOST,
+  itemizePurchaseFixture,
+  ORDER,
+  productLinkFixture,
+} from "./itemize-purchase.fixtures";
+
+// Every member, store, order, item and amount here is synthetic.
+describe("adding the links and photos of a booked order's page", () => {
+  const ctx = withTestDb();
+  const { q, undoWrite } = itemizePurchaseFixture(ctx);
+  const { LISTING, itemized, stocked } = productLinkFixture(ctx);
+
+  const PNG = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGMIAAAAUgBR9yHZtwAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  /** Happens once, while the staged photo is read. */
+  let meanwhile: (() => Promise<unknown>) | null = null;
+  beforeEach(() => {
+    const stored = new Map<string, Buffer>();
+    const storage = productionImageStoragePorts.objectStorage;
+    const get = async (key: string) => {
+      const other = meanwhile;
+      meanwhile = null;
+      await other?.();
+      return new Response(new Uint8Array(stored.get(key) ?? PNG));
+    };
+    vi.spyOn(mediaStore, "getS3ObjectRange").mockImplementation(get);
+    vi.spyOn(storage, "getObject").mockImplementation(get);
+    vi.spyOn(storage, "upload").mockImplementation(async (file) => {
+      stored.set(file.key, Buffer.from(file.body as Uint8Array));
+    });
+    vi.spyOn(storage, "deleteObject").mockResolvedValue(undefined);
+  });
+  afterEach(() => {
+    meanwhile = null;
+    vi.restoreAllMocks();
+  });
+
+  /** One booked item, and the page of its order in a Run. */
+  async function ordered() {
+    const item = await itemized();
+    const { home, target, run: active } = item;
+    const [read] = await q()
+      .select()
+      .from(browserAgentCommand)
+      .where(eq(browserAgentCommand.runId, active.id));
+    const member = { userId: ctx.actor.userId, ledgerPartyId: home.party.id };
+    const stage = async () => {
+      const staged = await createPendingImageRecord(ctx.db, {
+        key: crypto.randomUUID(),
+        filename: "photo.png",
+        size: PNG.length,
+        contentType: "image/png",
+      });
+      await q()
+        .insert(browserMediaReservation)
+        .values({
+          imageId: staged.id,
+          grantId: read!.targetGrantId!,
+          ...member,
+          contentType: "image/png",
+          byteLength: PNG.length,
+        });
+      return parseShortcodeFor("image", staged.shortcode);
+    };
+    const purchaseShortcode = parseShortcodeFor("purchase", target.shortcode);
+    /** Add what the page's row for the item cites. */
+    const enrich = async (
+      row: Partial<BrowserLineEvidence> = {},
+      isAsked = false,
+    ) =>
+      enrichSavedOrder(
+        ctx.db,
+        { ...ctx.actor, writeSource: "pi_repair" },
+        { grantId: read!.targetGrantId!, member },
+        {
+          kind: "enrich",
+          observationId: null,
+          purchaseId: target.id,
+          purchaseShortcode,
+          reviewReasons: [],
+          vendor: {
+            vendorId: home.vendor.id,
+            vendorShortcode: home.vendor.shortcode,
+            vendorName: home.vendor.name,
+            domains: [HOST],
+            vendorIds: [home.vendor.id],
+          },
+          lines: [{ title: "Pine mug", amount: 5, ...row }],
+          memory: null,
+        },
+        {
+          enter: (db, work) =>
+            withTransactionDatabase(db, (tx) =>
+              work(tx, {
+                runId: active.id,
+                generation: active.dispatchEventId,
+              }),
+            ),
+          requestKey: "items",
+          pageRef: await browserPageReference(read!.id),
+          commandId: read!.id,
+        },
+        {
+          pageUrl: `https://${HOST}/orders/${ORDER}`,
+          linkUnlinkedProducts: isAsked,
+        },
+      );
+    const photo = async () => ({
+      imageUrl: `https://${HOST}/img/pine-mug.png`,
+      stagedMediaKey: await stage(),
+    });
+    const linkedTo = async (seen?: string) => {
+      const productId = await stocked(home, "Pine mug", seen ? { seen } : {});
+      await updateExpense(ctx.db, item.code, { productId }, ctx.actor);
+      return productId;
+    };
+    const offered = () =>
+      readUndoableWrites(ctx.db, home.party.id, purchaseShortcode);
+    const line = async () => {
+      const [row] = await q()
+        .select({ productId: expense.productId, cost: expense.cost })
+        .from(expense)
+        .where(eq(expense.shortcode, item.code));
+      return row!;
+    };
+    return { ...item, enrich, photo, linkedTo, offered, line };
+  }
+  const listings = async () =>
+    (
+      await q()
+        .select({ url: browserProductEvidence.url })
+        .from(browserProductEvidence)
+    ).map(({ url }) => url);
+  const covers = (code: string) =>
+    q()
+      .select({ shortcode: image.shortcode })
+      .from(entityAttachment)
+      .innerJoin(image, eq(image.id, entityAttachment.imageId))
+      .innerJoin(product, eq(product.id, entityAttachment.entityId))
+      .where(and(eq(product.shortcode, code), notDeleted(entityAttachment)));
+
+  it("gives each its own receipt, and never adds what a member took back", async () => {
+    const { home, target, enrich, photo, linkedTo, offered, line } =
+      await ordered();
+    const code = await linkedTo();
+    const before = await line();
+    const added = await enrich({ productUrl: LISTING, ...(await photo()) });
+    expect(added).toMatchObject({
+      matchedLineCount: 1,
+      attachedCoversCount: 1,
+    });
+    expect(await listings()).toEqual([LISTING]);
+    // The receipt has the photo that was attached, not the staged one.
+    expect(await covers(code)).toEqual(
+      added!.attachedMedia.map((shortcode) => ({ shortcode })),
+    );
+    const writes = await offered();
+    expect(writes).toMatchObject([
+      { kind: "save_product_cover", productShortcode: code },
+      { kind: "link_products", productShortcode: code, pageOnly: true },
+    ]);
+    expect(await line()).toEqual(before);
+
+    const [cover, listing] = writes;
+    await undoWrite(home, target.id, cover!.receiptRef);
+    expect(await covers(code)).toEqual([]);
+    expect(await listings()).toEqual([LISTING]);
+    expect(
+      await enrich({ productUrl: LISTING, ...(await photo()) }),
+    ).toMatchObject({ attachedCoversCount: 0 });
+    await undoWrite(home, target.id, listing!.receiptRef);
+    await enrich({ productUrl: LISTING, ...(await photo()) });
+    expect(await listings()).toEqual([]);
+    expect(await covers(code)).toEqual([]);
+    expect(await offered()).toEqual([]);
+    expect(await line()).toEqual(before);
+  });
+
+  it.each([
+    ["another Product has this listing", LISTING, undefined],
+    ["the Product has another one at this store", undefined, `${LISTING}-old`],
+  ])("saves neither listing nor cover when %s", async (_, theirs, own) => {
+    const { home, enrich, photo, linkedTo, offered } = await ordered();
+    const code = await linkedTo(own);
+    if (theirs) await stocked(home, "Pine cup", { seen: theirs });
+    const before = await listings();
+    expect(
+      await enrich({ productUrl: LISTING, ...(await photo()) }),
+    ).toMatchObject({ enrichedProductsCount: 0, attachedCoversCount: 0 });
+    expect(await listings()).toEqual(before);
+    expect(await covers(code)).toEqual([]);
+    expect(await offered()).toEqual([]);
+  });
+
+  it("leaves a cover that was added while the photo was read", async () => {
+    const { enrich, photo, linkedTo, offered } = await ordered();
+    const code = await linkedTo();
+    const other = await insert(ctx.db, "image", {
+      key: "synthetic/pine-mug.jpg",
+      filename: "pine-mug.jpg",
+      contentType: "image/jpeg",
+      size: 1,
+      sha256: "a".repeat(64),
+      status: "UPLOADED",
+    });
+    meanwhile = async () => {
+      const [owner] = await q()
+        .select({ id: product.id })
+        .from(product)
+        .where(eq(product.shortcode, code));
+      await q()
+        .insert(entityAttachment)
+        .values({
+          entityKind: "product",
+          entityId: owner!.id,
+          imageId: parseEntityId("image", other.id),
+          purpose: "item",
+        });
+    };
+    expect(await enrich(await photo())).toMatchObject({
+      attachedCoversCount: 0,
+    });
+    expect(await covers(code)).toEqual([{ shortcode: other.shortcode }]);
+    expect(await offered()).toEqual([]);
+  });
+
+  it.each([
+    ["one it finds by name", true],
+    ["a new one", false],
+  ])(
+    "links an item to %s when asked, until a member undoes it",
+    async (_, isStocked) => {
+      const { home, target, enrich, offered, line } = await ordered();
+      if (isStocked) await stocked(home, "Pine mug");
+      const products = () => q().$count(product, notDeleted(product));
+      const before = await products();
+      expect(await enrich({ productUrl: LISTING })).toMatchObject({
+        linkedProductsCount: 0,
+      });
+      expect((await line()).productId).toBeNull();
+
+      const asked = () => enrich({ productUrl: LISTING }, true);
+      expect(await asked()).toMatchObject({ linkedProductsCount: 1 });
+      expect(await line()).toEqual({
+        productId: expect.any(String),
+        cost: 500n,
+      });
+      expect(await listings()).toEqual([LISTING]);
+      expect(await products()).toBe(isStocked ? before : before + 1);
+      const [receipt, ...more] = await offered();
+      expect(receipt).toMatchObject({ kind: "link_products" });
+      expect(more).toEqual([]);
+
+      await undoWrite(home, target.id, receipt!.receiptRef);
+      expect(await asked()).toMatchObject({ linkedProductsCount: 0 });
+      expect((await line()).productId).toBeNull();
+      expect(await listings()).toEqual([]);
+      expect(await products()).toBe(before);
+    },
+  );
+});

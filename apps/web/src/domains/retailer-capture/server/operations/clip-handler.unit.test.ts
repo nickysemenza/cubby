@@ -783,7 +783,7 @@ describe("round 2 containment", () => {
           lines: [
             baseLine("Synthetic widget", "b1", "L1", "I1", "SKU-1"),
             baseLine("Synthetic gadget", "b2", "L2", "I2"),
-            baseLine("Synthetic network", "b3", null, "I3"),
+            baseLine("Synthetic denied", "b3", null, "I3"),
             baseLine("Synthetic loopback", "b4", null, "I4"),
             baseLine("Synthetic local", "b5", null, "I5"),
             baseLine("Synthetic internal", "b6", null, "I6"),
@@ -806,7 +806,7 @@ describe("round 2 containment", () => {
           imageUrl: "https://cdn.vendor.example.test/gadget.jpg",
           stagedMediaKey: parseShortcodeFor("image", "IMG-DDDE"),
         },
-        { title: "Synthetic network" },
+        { title: "Synthetic denied" },
         { title: "Synthetic loopback" },
         { title: "Synthetic local" },
         { title: "Synthetic internal" },
@@ -930,7 +930,7 @@ describe("round 2 containment", () => {
           },
           {
             ...extracted.lines[0]!,
-            title: "Cross-group hijack",
+            title: "Synthetic widget",
             amount: 10,
             sourceBlockIds: ["b1"],
             productLinkId: "L2",
@@ -938,7 +938,7 @@ describe("round 2 containment", () => {
           },
           {
             ...extracted.lines[0]!,
-            title: "Off-store link rejected",
+            title: "Synthetic widget",
             amount: 10,
             sourceBlockIds: ["b1"],
             productLinkId: "L3",
@@ -954,7 +954,7 @@ describe("round 2 containment", () => {
           },
           {
             ...extracted.lines[0]!,
-            title: "Duplicate staged key claimed once",
+            title: "Synthetic widget",
             amount: 10,
             sourceBlockIds: ["b1"],
             productLinkId: "L1",
@@ -962,7 +962,7 @@ describe("round 2 containment", () => {
           },
           {
             ...extracted.lines[0]!,
-            title: "Multi-group citation rejected",
+            title: "Synthetic widget",
             amount: 10,
             sourceBlockIds: ["b1", "b2"],
             productLinkId: "L1",
@@ -1002,6 +1002,130 @@ describe("round 2 containment", () => {
         title: "Ungrounded citation rejected",
         quantity: 1,
         amount: 10,
+      });
+    });
+
+    describe("a row's own item", () => {
+      const KETTLE = "Synthetic kettle";
+      const LAMP = "Synthetic lamp";
+      const row = (at: number, text: string, groupId = `g${at}`) => ({
+        id: `b${at}`,
+        text,
+        groupId,
+        linkIds: [`L${at}`],
+        imageIds: [`I${at}`],
+      });
+      const page = (
+        blocks: BrowserEvidenceDocument["blocks"],
+      ): BrowserEvidenceDocument => ({
+        blocks,
+        links: [1, 2].map((at) => ({
+          id: `L${at}`,
+          href: `https://shop.example.test/products/${at}`,
+        })),
+        images: [IMG1, IMG2].map((stagedMediaKey, at) => ({
+          id: `I${at + 1}`,
+          url: `https://cdn.example.test/${at + 1}.jpg`,
+          stagedMediaKey,
+        })),
+      });
+      const item = (title: string, at: number, amount: number | null = 10) => ({
+        ...extracted.lines[0]!,
+        title,
+        amount,
+        sku: `SKU-${at}`,
+        sourceBlockIds: [`b${at}`],
+        productLinkId: `L${at}`,
+        imageId: `I${at}`,
+      });
+      const bind = (
+        blocks: BrowserEvidenceDocument["blocks"],
+        lines: BrowserExtractedOrder["lines"],
+      ) =>
+        resolveEvidenceBindings(
+          { ...extracted, lines },
+          page(blocks),
+          "shop.example.test",
+        );
+      /** Which row's link, photo, staged photo and SKU each line got. */
+      const boundRows = (...args: Parameters<typeof bind>) =>
+        bind(...args).boundLines.map(
+          ({ productUrl, imageUrl, stagedMediaKey, sku }) => [
+            productUrl?.at(-1),
+            imageUrl?.at(-5),
+            stagedMediaKey && String([IMG1, IMG2].indexOf(stagedMediaKey) + 1),
+            sku?.at(-1),
+          ],
+        );
+      const all = (at: string) => [at, at, at, at];
+      const none = [undefined, undefined, undefined, undefined];
+      const rows = [
+        row(1, `${KETTLE} $10.00 SKU-1`),
+        row(2, `${LAMP} $10.00 SKU-2`),
+      ];
+
+      it("binds everything of the row that prints the line", () => {
+        expect(boundRows(rows, [item(KETTLE, 1), item(LAMP, 2)])).toEqual([
+          all("1"),
+          all("2"),
+        ]);
+      });
+
+      it("binds nothing when a reader swaps two rows of one price", () => {
+        const swapped = [item(KETTLE, 2), item(LAMP, 1)];
+        expect(boundRows(rows, swapped)).toEqual([none, none]);
+        expect(bind(rows, swapped).lineLinks.size).toBe(0);
+      });
+
+      it("binds no link of one item to another in the same group", () => {
+        const grouped = rows.map((one) => ({ ...one, groupId: "g1" }));
+        const swapped = [
+          { ...item(KETTLE, 1), productLinkId: "L2", imageId: "I2" },
+          item(LAMP, 2),
+        ];
+        expect(boundRows(grouped, swapped)).toEqual([
+          [undefined, undefined, undefined, "1"],
+          all("2"),
+        ]);
+      });
+
+      it("tells an item from one whose title only starts the same", () => {
+        const blocks = [
+          row(1, "Pine mug $10.00 SKU-1"),
+          row(2, "Pine mug rack Pine mug rack $10.00 SKU-2"),
+        ];
+        expect(
+          boundRows(blocks, [item("Pine mug", 1), item("Pine mug rack", 2)]),
+        ).toEqual([all("1"), all("2")]);
+        expect(
+          boundRows(blocks, [item("Pine mug", 2), item("Pine mug rack", 1)]),
+        ).toEqual([none, none]);
+      });
+
+      it("binds nothing of a row that prints two items", () => {
+        expect(
+          boundRows(
+            [row(1, `${KETTLE} $10.00\n${LAMP} $10.00`)],
+            [item(KETTLE, 1), item(LAMP, 1)],
+          ),
+        ).toEqual([none, none]);
+      });
+
+      it("tells two lines of one title by their prices", () => {
+        const blocks = [
+          row(1, "Synthetic mug Red $10.00 SKU-1"),
+          row(2, "Synthetic mug Blue $1,012.00 SKU-2"),
+        ];
+        const mug = (at: number, amount: number) =>
+          item("Synthetic mug", at, amount);
+        expect(boundRows(blocks, [mug(1, 10), mug(2, 1012)])).toEqual([
+          all("1"),
+          all("2"),
+        ]);
+        expect(boundRows(blocks, [mug(2, 10), mug(1, 1012)])).toEqual([
+          none,
+          none,
+        ]);
       });
     });
 
