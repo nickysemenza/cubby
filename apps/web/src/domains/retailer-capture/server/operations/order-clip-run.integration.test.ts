@@ -3,6 +3,7 @@ import type {
   BrowserClipOut,
 } from "@cubby/schemas/browser-companion";
 import {
+  parseEntityId,
   parseShortcodeFor,
   type ImageShortcode,
 } from "@cubby/schemas/identifiers";
@@ -349,7 +350,7 @@ describe("an order page Capture sends", () => {
       page: await savedOrderPage(clipOf(clip)),
       fingerprint: FINGERPRINT,
       order: readingOf().order,
-      runId: (await save(await grantOf(home))).runId,
+      runId: parseEntityId("run", (await save(await grantOf(home))).runId),
       ...over,
     });
 
