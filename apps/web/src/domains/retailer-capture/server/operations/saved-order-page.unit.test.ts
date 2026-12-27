@@ -365,6 +365,69 @@ describe("an order clip as a stored page", () => {
     },
   );
 
+  it.each([
+    {
+      label: "Replacement lid",
+      suffix: " Replacement lid",
+      reduction: "$8.00",
+      totals: "$16.00 $8.00",
+      units: "$8.00 $4.00",
+    },
+    { units: "$4.00 $5.00" },
+    { count: "1", units: "$10.00 $8.00" },
+    { suffix: " (-$2.00)" },
+    { totals: "$10.00 $8.00 $8.00" },
+    { units: "$5.00 $4.00 $4.00" },
+  ])("rejects a conflicting discount citation %j", async (patch) => {
+    const { label, suffix, units, count, totals, reduction } = {
+      reduction: "$2.00",
+      label: "Synthetic mug",
+      suffix: "",
+      units: "$5.00 $4.00",
+      count: "2",
+      totals: "$10.00 $8.00",
+      ...patch,
+    };
+    const tables = [
+      {
+        rows: [
+          [
+            `Synthetic mug (-${reduction})${suffix}`,
+            "MUG-101",
+            units,
+            count,
+            totals,
+          ],
+        ],
+        rowAssets: [{ row: 0, linkRefs: ["l1"] }],
+      },
+    ];
+    const doc = savedOrderEvidence(
+      {
+        ...(await savedOrderPage(clip())),
+        tables,
+        links: [
+          { ref: "l1", label, href: `https://${HOST}/item`, kind: "product" },
+        ],
+        images: [],
+      },
+      true,
+    );
+    const item = {
+      ...line(["b1"], "l1", ""),
+      quantity: 2,
+      amount: 8,
+      sku: "MUG-101",
+    };
+    const { lineLinks } = resolveEvidenceBindings(
+      { ...order, lines: [item] },
+      doc,
+      HOST,
+      tables,
+    );
+    expect(lineLinks.size).toBe(0);
+  });
+
   it("keeps a bundle's sole named link off the included item", async () => {
     const page = await savedOrderPage(clip());
     const href = `https://${HOST}/box`;

@@ -48,7 +48,7 @@ import { registrableDomain, sameStoreOrigin } from "../policy/domain-scope";
 import { heldSentence } from "../policy/held-sentence";
 import { sameOrder } from "../policy/order-clip-route";
 import { foldTitle, itemsNamed } from "../policy/order-item-evidence";
-import { printedAmounts, rowPrices } from "../policy/printed-order";
+import { amountsIn, rowPrices } from "../policy/printed-order";
 import { receiptFingerprint } from "../policy/receipt-fingerprint";
 import type { PurchaseState } from "../repo/purchase-state";
 import type { BrowserClipPageClass } from "./clip-ai";
@@ -511,7 +511,7 @@ export function titlesMatch(left: string, right: string): boolean {
 function discountedRow(
   tables: BrowserCommandObservation["tables"],
   line: BrowserExtractedOrder["lines"][number],
-  amounts: Set<number>,
+  text: string,
 ) {
   const { productLinkId, quantity, amount, sku } = line;
   if (!productLinkId || !quantity || amount === null || !sku) return false;
@@ -520,28 +520,34 @@ function discountedRow(
       .filter(({ linkRefs }) => linkRefs.includes(productLinkId))
       .map(({ row }) => rows[row]),
   );
+  if (!cells || others.length || cells.length !== 5) return false;
+  const [description, code, units, count, totals] = cells;
   if (
-    !cells ||
-    others.length ||
-    !cells.includes(sku) ||
-    !cells[0]?.startsWith(line.title + " ")
+    !description?.startsWith(line.title + " ") ||
+    code !== sku ||
+    count !== String(quantity) ||
+    !units ||
+    !totals ||
+    text !== [line.title, code, units, count, totals].join(" ")
   )
     return false;
-  const [delta, ...more] = printedAmounts(cells[0], { signed: true });
-  const [old, net, ...extra] = printedAmounts(cells.at(-1)!, { signed: true });
-  if (
-    delta === undefined ||
-    delta >= 0 ||
-    more.length ||
-    old === undefined ||
-    net !== Math.round(amount * 100) ||
-    extra.length ||
-    old + delta !== net
-  )
-    return false;
-  return [...amounts].every(
-    (n) =>
-      n === old || n === net || n * quantity === old || n * quantity === net,
+  const [delta, ...more] = amountsIn(description, true);
+  const [old, net, ...extra] = amountsIn(totals, true);
+  const [each, paid, ...rest] = amountsIn(units, true);
+  return (
+    delta !== undefined &&
+    delta < 0 &&
+    !more.length &&
+    old !== undefined &&
+    net === Math.round(amount * 100) &&
+    !extra.length &&
+    old + delta === net &&
+    each !== undefined &&
+    paid !== undefined &&
+    !rest.length &&
+    each * quantity === old &&
+    paid * quantity === net &&
+    (line.unitPrice === null || paid === Math.round(line.unitPrice * 100))
   );
 }
 
@@ -571,7 +577,7 @@ function isRowOf(
     price === null ? [] : [cents(price)],
   );
   if ([...amounts].some((amount) => !expected.includes(amount)))
-    return !rivals.length && discountedRow(tables, line, amounts);
+    return !rivals.length && discountedRow(tables, line, text);
   if (!rivals.length) return true;
   const prints = (price: number | null) =>
     price !== null && amounts.has(cents(price));
@@ -665,7 +671,8 @@ export function resolveEvidenceBindings(
         order.lines,
         blocks.length === 1 &&
           blocks[0]?.linkIds?.length === 1 &&
-          blocks[0].linkIds[0] === line.productLinkId
+          blocks[0].linkIds[0] === line.productLinkId &&
+          linksById.get(blocks[0].linkIds[0])?.text === line.title
           ? tables
           : [],
       );

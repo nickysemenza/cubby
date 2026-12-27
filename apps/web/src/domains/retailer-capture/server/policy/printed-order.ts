@@ -555,7 +555,7 @@ export const printedLines = (page: BrowserCommandObservation) =>
     .filter(Boolean);
 
 /** Every amount in the text, in cents. */
-const amountsIn = (text: string, signed = false) =>
+export const amountsIn = (text: string, signed = false) =>
   [...text.matchAll(MONEY)].map((match) => {
     const [literal, whole, cents, plain, plainCents] = match;
     const before = text.slice(0, match.index).trimEnd().at(-1);
