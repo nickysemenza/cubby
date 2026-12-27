@@ -24,6 +24,10 @@ import type {
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 
+import {
+  bookedLinesByObservation,
+  hasRequiredItemBindings,
+} from "~/domains/purchase-money/server/repo/booked-lines";
 import type { Database } from "~/server/db";
 import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -59,26 +63,17 @@ type ObservationSummaryRow = {
     reason?: string;
     candidate?: {
       orderId?: string | null;
-      sourceEvent?: string | null;
+      sourceEvent?: string | null | undefined;
       lines?: readonly { lineKind: string }[];
     };
   };
   createdAt: Date;
 };
 
-function requiredItemCount(row: ObservationSummaryRow) {
-  const candidate = row.extraction.candidate;
-  return (candidate?.sourceEvent ?? "confirmation") === "confirmation"
-    ? (candidate?.lines?.filter(
-        (line) =>
-          line.lineKind === "principal" || line.lineKind === "unclassified",
-      ).length ?? 0)
-    : 0;
-}
-
 function classifyConvergenceRow(
   row: ObservationSummaryRow,
   lookup: {
+    bookings: Awaited<ReturnType<typeof bookedLinesByObservation>>;
     purchaseById: ReadonlyMap<
       string,
       { id: PurchaseId; shortcode: string; lifecycleDisposition: string | null }
@@ -110,8 +105,13 @@ function classifyConvergenceRow(
     ? (lookup.settledByPurchase.get(resolvedPurchaseId) ?? 0n)
     : 0n;
   const netSpendMinor = exp ? BigInt(exp.netSpendMinor) : 0n;
-  const requiredItems = requiredItemCount(row);
-  const itemized = Boolean(exp?.itemized && exp.itemLines >= requiredItems);
+  const itemized = Boolean(
+    exp?.itemized &&
+    hasRequiredItemBindings(
+      row.extraction.candidate,
+      lookup.bookings.get(row.id),
+    ),
+  );
   const expenseCount = exp?.expenseCount ?? 0;
   const lifecycleDisposition = purchaseRow?.lifecycleDisposition ?? null;
 
@@ -397,6 +397,10 @@ export async function readCaptureConvergenceReceipt(
   const unresolvedExternalKeys = [...missing];
   const items: CaptureConvergenceItemOut[] = [];
   const lookup = {
+    bookings: await bookedLinesByObservation(
+      db,
+      latest.filter((row) => row.purchaseId).map((row) => row.id),
+    ),
     purchaseById,
     expensesByPurchase,
     settledByPurchase,

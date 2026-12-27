@@ -68,7 +68,11 @@ import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import { generateImageKey } from "~/server/clients/s3";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
-import { getDb, withTransaction } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  getDb,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   image,
@@ -378,6 +382,17 @@ export async function stagePhotoRunUpload(
       const [duplicate] = await tx
         .select({ id: runOperation.operationId })
         .from(runOperation)
+        .innerJoin(
+          image,
+          and(
+            eq(
+              image.shortcode,
+              sql<string>`${runOperation.result}->>'imageId'`,
+            ),
+            notDeleted(image),
+            inArray(image.status, ["PENDING", "UPLOADED"]),
+          ),
+        )
         .where(
           and(
             eq(runOperation.runId, run.id),
@@ -392,6 +407,14 @@ export async function stagePhotoRunUpload(
       const [target] = await tx
         .select({ id: photoRunImage.id })
         .from(photoRunImage)
+        .innerJoin(
+          image,
+          and(
+            eq(image.id, photoRunImage.imageId),
+            notDeleted(image),
+            eq(image.status, "UPLOADED"),
+          ),
+        )
         .where(
           and(
             eq(photoRunImage.runId, run.id),
@@ -970,6 +993,12 @@ export const photoRunLifecycle: RunPurposeLifecycle = {
         targetFingerprint: target.targetFingerprint,
         state: "pending" as const,
       })),
+    );
+    // Retry dispatch bypasses the normal description repair sweep.
+    await schedulePhotoRunImageProcessing(
+      databaseForTransaction(tx),
+      to,
+      carried.map((target) => imageShortcode.parse(target.entityCode)),
     );
   },
 };

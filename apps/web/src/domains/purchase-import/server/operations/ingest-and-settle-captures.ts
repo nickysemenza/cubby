@@ -1,6 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
-import { mailEvent } from "@cubby/schemas/mailbox-research";
 import { isBrowserReviewHeld } from "@cubby/schemas/purchase-import";
 import type {
   IngestRetailerCaptureInput,
@@ -11,7 +10,10 @@ import { eq } from "drizzle-orm";
 import { omit } from "es-toolkit";
 
 import { orderEventKey } from "~/domains/purchase-money/server/policy/payment-keys";
-import { bookedLines } from "~/domains/purchase-money/server/repo/booked-lines";
+import {
+  bookedLines,
+  hasRequiredItemBindings,
+} from "~/domains/purchase-money/server/repo/booked-lines";
 import { resolveCanonicalEntityId } from "~/domains/purchase-money/server/repo/canonical-entity";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import { waitsUnderHold } from "~/domains/retailer-capture/server/repo/receipt-hold";
@@ -72,23 +74,12 @@ async function settleCapture(
   if (captured.extraction.status !== "ready")
     return untouched("needs_review", extractionReason);
   const candidate = captured.extraction.candidate;
-  const requiredItems =
-    (candidate.sourceEvent ?? mailEvent.enum.confirmation) ===
-    mailEvent.enum.confirmation
-      ? candidate.lines.flatMap(({ lineKind }, index) =>
-          lineKind === "principal" || lineKind === "unclassified"
-            ? [index]
-            : [],
-        )
-      : [];
-  const complete = (bindings: Awaited<ReturnType<typeof bookedLines>>) =>
-    requiredItems.every((index) => bindings.itemIndices.has(index));
   // A capture is linked to the Purchase it names before it is booked there.
   const lines = captured.purchaseId
     ? await bookedLines(tx, observationId)
     : null;
   if (lines?.gone) return untouched("conflict", LINES_GONE);
-  if (lines?.live && complete(lines))
+  if (lines?.live && hasRequiredItemBindings(candidate, lines))
     return {
       status: "already_settled",
       reason: null,
@@ -124,7 +115,7 @@ async function settleCapture(
     const booked = await bookedLines(tx, observationId);
     if (booked.gone)
       return { status: "conflict", reason: LINES_GONE, purchaseId };
-    if (!complete(booked))
+    if (!hasRequiredItemBindings(candidate, booked))
       return { status: "conflict", reason: ITEMS_MISSING, purchaseId };
     return {
       status:
