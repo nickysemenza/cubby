@@ -30,6 +30,7 @@ import {
 } from "~/entity/display/list-renderers/generic-state";
 import { browserEntityDefinition, getSortableFields } from "~/entity/entities";
 import { identityWidthClassName } from "~/entity/entity-list/identity-list-config";
+import { entitySupportsDisplayImage } from "~/entity/entity-media/entity-display-images";
 import { readRecordField } from "~/entity/entity-references";
 import { manifestFilterConfig } from "~/entity/filter-manifest";
 import { useEntityMetadata, listFieldPresentation } from "~/entity/metadata";
@@ -44,8 +45,13 @@ import {
   multiSelectFilterFn,
   type RowLinkResolver,
 } from "~/entity/table/column-helpers";
+import {
+  createPhotoColumns,
+  entityTablePhotos,
+} from "~/entity/table/photo-columns";
 import { formatInstant } from "~/lib/date-format";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
+import { useRowDensity } from "~/ui/data-ink/table/density";
 import { buildSelectColumn } from "~/ui/data-ink/table/row-selection";
 import {
   createCubbyColumnCollection,
@@ -302,6 +308,9 @@ export function useStandardColumns<TData extends BaseListRow>({
   // This prevents re-renders when consumer passes new array literal each render
   const queryClient = useQueryClient();
   const compactActions = useIsMobile();
+  const { density } = useRowDensity({});
+  const photoColumns =
+    density === "photos" && entitySupportsDisplayImage(entity);
   const metadata = useEntityMetadata(entity);
   const filtersKey = JSON.stringify(filters);
   const stableFilters = useMemo(
@@ -571,10 +580,17 @@ export function useStandardColumns<TData extends BaseListRow>({
           add(buildSelectColumn<TData>());
         }
 
-        const hasExplicitImageColumn = customColumns
-          .visit((column) => isImageColumnId(columnIdentifier(column)))
-          .some(Boolean);
-        if (!hasExplicitImageColumn) {
+        const explicitImageColumn = customColumns
+          .visit((column) => columnIdentifier(column))
+          .find(isImageColumnId);
+        if (photoColumns) {
+          for (const column of createPhotoColumns(
+            columnHelper,
+            (row) => entityTablePhotos(entity, row),
+            explicitImageColumn ?? undefined,
+          ))
+            add(column);
+        } else if (!explicitImageColumn) {
           add(withManifestFilter(standardDefinitions.image, "image"));
         }
         add(withManifestFilter(identityDefinition, titleField));
@@ -724,7 +740,11 @@ export function useStandardColumns<TData extends BaseListRow>({
           // shared pair below.
           .filter((col) => {
             const colId = columnIdentifier(col);
-            return colId !== "createdAt" && colId !== "updatedAt";
+            return (
+              colId !== "createdAt" &&
+              colId !== "updatedAt" &&
+              !(photoColumns && isImageColumnId(colId))
+            );
           })
           .visit((col) => {
             const colId = columnIdentifier(col);
@@ -776,6 +796,7 @@ export function useStandardColumns<TData extends BaseListRow>({
       customColumns,
       entity,
       standardDefinitions,
+      photoColumns,
       identityDefinition,
       titleField,
       stableFilters,

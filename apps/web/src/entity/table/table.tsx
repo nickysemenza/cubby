@@ -29,6 +29,7 @@ import {
   pinnedColumnPosition,
   columnWidthValue,
   pinnedColumnWidthVariables,
+  usePhotoGalleryPinning,
   spacerWidthValue,
 } from "~/ui/data-ink/table/column-layout";
 import { ColumnMarkContext } from "~/ui/data-ink/table/column-presentation";
@@ -110,6 +111,7 @@ import TableHeaderLayout from "./table-header-layout";
 const DENSITY_OPTIONS = [
   { value: "comfortable", label: "Comfortable" },
   { value: "dense", label: "Compact" },
+  { value: "photos", label: "Photos" },
 ] as const;
 
 /**
@@ -127,7 +129,7 @@ function TableDensityToggle() {
       options={DENSITY_OPTIONS}
       value={density}
       onValueChange={(next) => {
-        if (next === "comfortable" || next === "dense") {
+        if (next === "comfortable" || next === "dense" || next === "photos") {
           (override?.setDensity ?? setTableDensity)(next);
         }
       }}
@@ -469,6 +471,7 @@ function DesktopTableToolbar<TItem extends RowData>({
   // at both densities, never folded into a menu a caller would have to open
   // to read it. Only the interactive `inspectorToggle`/nested-list toggle
   // move into the page-mode `Actions ▾` menu; embedded keeps them inline too.
+  const densityOverride = useContext(TableDensityOverrideContext);
   const inlineExtras = (
     <div className="flex flex-wrap items-center gap-2">
       {additionalToolbarContent}
@@ -505,7 +508,10 @@ function DesktopTableToolbar<TItem extends RowData>({
       additionalContent={inlineExtras}
       actionsMenuExtra={actionsMenuExtra || undefined}
       densityControl={
-        !embedded || fillViewport ? <TableDensityToggle /> : undefined
+        (!densityOverride || densityOverride.setDensity) &&
+        (!embedded || fillViewport) ? (
+          <TableDensityToggle />
+        ) : undefined
       }
       actions={
         embedded && inspectorToggle ? (
@@ -1033,7 +1039,7 @@ function DesktopTableView<TItem extends RowData>({
         ref={paneWrapperRef}
         data-slot="table-pane"
         // Swaps styles.css's comfortable row/head pair for the 28px/28px pair.
-        data-table-density={density === "dense" ? "dense" : undefined}
+        data-table-density={density}
         className={cn(
           // Inline-size containment: however wide its columns, the table
           // scrolls inside this pane and never widens a parent track.
@@ -1219,6 +1225,7 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
     filterOptionHints,
     footerContent,
   } = props;
+  usePhotoGalleryPinning(table, embedded);
   const workbenchTarget = usePageWorkbenchTarget();
   const controller = useDataTableController({
     workbenchTarget,

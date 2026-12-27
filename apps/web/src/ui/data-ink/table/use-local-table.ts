@@ -52,6 +52,7 @@ export function useLocalTable<T extends RowData>({
   initialSorting?: SortingState;
   selection?: {
     rowSelection: RowSelectionState;
+    canSelect?: (row: T) => boolean;
     onRowSelectionChange: OnChangeFn<RowSelectionState>;
   };
 }) {
@@ -100,7 +101,9 @@ export function useLocalTable<T extends RowData>({
           ...(expanded !== undefined ? { autoResetExpanded: false } : {}),
         }
       : {}),
-    enableRowSelection: Boolean(selection),
+    enableRowSelection: selection?.canSelect
+      ? (row) => selection.canSelect?.(row.original) === true
+      : Boolean(selection),
     meta: {
       defaultLayout,
       primarySearch,

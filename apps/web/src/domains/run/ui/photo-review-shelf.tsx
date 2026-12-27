@@ -165,13 +165,14 @@ function PhotoReviewShelfCard({
             title={classification.issue ?? undefined}
             className={cn(
               "absolute top-1.5 left-1.5 z-10 max-w-[calc(100%-0.75rem)]",
-              classification.selectable && "max-w-[calc(100%-2.75rem)]",
+              (classification.selectable || checked) &&
+                "max-w-[calc(100%-2.75rem)]",
             )}
           >
             <span className="min-w-0 truncate">{classification.badge}</span>
           </Badge>
         ) : null}
-        {classification.selectable ? (
+        {classification.selectable || checked ? (
           <label
             htmlFor={`photo-select-${proposal.groupKey}`}
             className="absolute top-1 right-1 z-20 flex size-8 cursor-pointer items-center justify-center rounded-md bg-card/90 backdrop-blur-[2px]"
@@ -434,6 +435,7 @@ export function PhotoReviewActionBar({
   readyCount,
   heldCount,
   selectedCount,
+  table = false,
   selecting,
   applyingBatch,
   selectableReadyCount,
@@ -449,6 +451,7 @@ export function PhotoReviewActionBar({
   readyCount: number;
   heldCount: number;
   selectedCount: number;
+  table?: boolean;
   /** A selection is in force, even when none of it can be approved any more. */
   selecting: boolean;
   applyingBatch: readonly PhotoGroupProposal[];
@@ -467,7 +470,7 @@ export function PhotoReviewActionBar({
     Boolean(group.lastError),
   ).length;
   const summaryCounts = selecting
-    ? `${selectedCount} selected · ${heldCount} held`
+    ? `${selectedCount} selected · ${applyingBatch.length} eligible to approve`
     : `${readyCount} ready · ${heldCount} held`;
 
   return (
@@ -535,15 +538,17 @@ export function PhotoReviewActionBar({
           )}
         </div>
         <Row gap="xs" wrap>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={busy || selectableReadyCount === 0}
-            onClick={onSelectAllReady}
-          >
-            Select all ready items
-          </Button>
-          {selecting ? (
+          {!table ? (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy || selectableReadyCount === 0}
+              onClick={onSelectAllReady}
+            >
+              Select all ready items
+            </Button>
+          ) : null}
+          {selecting && (!table || selectedCount === 0) ? (
             <Button
               variant="ghost"
               size="sm"

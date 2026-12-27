@@ -26,12 +26,13 @@ import { createContext, useContext, useSyncExternalStore } from "react";
 export type RowLines = "single" | "double";
 
 /** The person's table density; compact is the desktop default. */
-export type TableDensity = "comfortable" | "dense";
+export type TableDensity = "comfortable" | "dense" | "photos";
 
 /** Desktop row and head heights in px, mirrored by styles.css. */
 export const TABLE_GEOMETRY = {
   comfortable: { row: 34, header: 28 },
   dense: { row: 28, header: 28 },
+  photos: { row: 112, header: 28 },
 } as const satisfies Record<TableDensity, { row: number; header: number }>;
 
 /** Phones, coarse pointers and hosted workspaces: styles.css's `:root` pair. */
@@ -77,7 +78,8 @@ function readChosenDensity(): TableDensity {
   } catch {
     // SILENT: storage can be blocked (private mode); the default applies.
   }
-  chosenDensity = stored === "comfortable" ? "comfortable" : "dense";
+  chosenDensity =
+    stored === "comfortable" || stored === "photos" ? stored : "dense";
   return chosenDensity;
 }
 
@@ -121,10 +123,20 @@ function rowDensity(
   { embedded = false }: { embedded?: boolean } = {},
   profile = densityProfile(),
   chosen: TableDensity = readChosenDensity(),
+  override?: TableDensity,
 ) {
-  const density: TableDensity = profile === "desktop" ? chosen : "comfortable";
+  const density =
+    override === "photos"
+      ? override
+      : profile === "desktop"
+        ? (override ?? chosen)
+        : "comfortable";
   const geometry =
-    profile === "desktop" ? TABLE_GEOMETRY[density] : TOUCH_GEOMETRY;
+    profile === "desktop"
+      ? TABLE_GEOMETRY[density]
+      : density === "photos"
+        ? { ...TOUCH_GEOMETRY, row: TABLE_GEOMETRY.photos.row }
+        : TOUCH_GEOMETRY;
   const double = density === "comfortable" && !embedded;
   return {
     density,
@@ -177,7 +189,7 @@ export function useRowDensity(options: { embedded?: boolean }): RowDensity {
     readChosenDensity,
     (): TableDensity => "dense",
   );
-  return rowDensity(options, profile, override?.density ?? chosen);
+  return rowDensity(options, profile, chosen, override?.density);
 }
 
 /**

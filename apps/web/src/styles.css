@@ -499,6 +499,11 @@
   --table-header-height: 28px;
 }
 
+[data-table-density="photos"] {
+  --table-row-height: 112px;
+  --table-row-height-two-line: 112px;
+}
+
 @theme inline {
   --color-action-create: var(--action-create);
   --color-action-create-surface: var(--action-create-surface);
