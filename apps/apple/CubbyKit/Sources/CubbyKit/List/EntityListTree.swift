@@ -144,13 +144,31 @@ extension GenericEntityListModel {
             return
         }
         expandedNodes.insert(id)
-        if branches[id] == nil { await loadBranch(id) }
+        if branches[id] == nil {
+            await loadBranch(id)
+        } else if let pending = pendingBranchChanges.removeValue(forKey: id),
+            let branch = branches[id], !branch.loading, !branch.rereading,
+            branchRereadTasks[id] == nil
+        {
+            if pending.matches(branch.rows) {
+                startBranchReread(id)
+            }
+        }
     }
 
     /// The next page of an expanded node's children (also its Retry after a failure).
     public func loadMoreChildren(of id: String) async {
         guard let branch = branches[id], !branch.loading, !branch.rereading else { return }
-        if branch.stale { await reloadBranch(id) } else { await loadBranch(id) }
+        if branch.stale {
+            let succeeded = await reloadBranch(id)
+            if succeeded {
+                drainPendingBranchChange(id)
+            } else {
+                pendingBranchChanges.removeValue(forKey: id)
+            }
+        } else {
+            await loadBranch(id)
+        }
     }
 
     /// The scope a node's children read: a batch's members, else a record's children.
@@ -181,11 +199,24 @@ extension GenericEntityListModel {
             current.hasMore = result.meta.hasNextPage
             current.loading = false
             branches[id] = current
+            drainPendingBranchChange(id)
+        } catch is CancellationError {
+            guard generation == treeGeneration, var current = branches[id] else { return }
+            current.loading = false
+            if current.page == 0 {
+                branches.removeValue(forKey: id)
+                expandedNodes.remove(id)
+                pendingBranchChanges.removeValue(forKey: id)
+            } else {
+                branches[id] = current
+                drainPendingBranchChange(id)
+            }
         } catch {
             guard generation == treeGeneration, var current = branches[id] else { return }
             current.loading = false
-            if !(error is CancellationError) { current.error = error.userMessage }
+            current.error = error.userMessage
             branches[id] = current
+            pendingBranchChanges.removeValue(forKey: id)
         }
     }
 
@@ -193,16 +224,97 @@ extension GenericEntityListModel {
     /// on screen until its own reread answers; nodes that no longer exist collapse.
     func reloadExpandedBranches() async {
         treeGeneration += 1
+        cancelBranchRereads()
         let generation = treeGeneration
         branches = branches.filter { expandedNodes.contains($0.key) }
         var read: Set<String> = []
         while let id = reachableExpandedNodes().first(where: { !read.contains($0) }) {
             read.insert(id)
-            await reloadBranch(id)
+            let succeeded = await reloadBranch(id)
             guard generation == treeGeneration else { return }
+            if succeeded {
+                drainPendingBranchChange(id)
+            } else {
+                pendingBranchChanges.removeValue(forKey: id)
+            }
         }
         expandedNodes = Set(reachableExpandedNodes())
         branches = branches.filter { expandedNodes.contains($0.key) }
+    }
+
+    func receiveBranchChange(_ change: RowChange) {
+        for (id, branch) in branches {
+            if branch.loading || branch.rereading || branchRereadTasks[id] != nil {
+                mergePendingBranchChange(change, for: id)
+                continue
+            }
+            guard branch.page > 0, change.matches(branch.rows) else { continue }
+            if isSearching || !expandedNodes.contains(id) {
+                pendingBranchChanges[id] = .all
+                continue
+            }
+            startBranchReread(id)
+        }
+    }
+
+    func drainPendingBranchChanges() {
+        for id in Array(pendingBranchChanges.keys) {
+            drainPendingBranchChange(id)
+        }
+    }
+
+    func cancelBranchRereads() {
+        for task in branchRereadTasks.values { task.cancel() }
+        branchRereadTasks = [:]
+        pendingBranchChanges = [:]
+    }
+
+    private func mergePendingBranchChange(_ change: RowChange, for id: String) {
+        if pendingBranchChanges[id] == nil {
+            pendingBranchChanges[id] = change
+        } else {
+            pendingBranchChanges[id]?.merge(change)
+        }
+    }
+
+    private func drainPendingBranchChange(_ id: String) {
+        guard branchRereadTasks[id] == nil, let branch = branches[id],
+            !branch.loading, !branch.rereading, branch.page > 0,
+            let change = pendingBranchChanges.removeValue(forKey: id)
+        else { return }
+        guard change.matches(branch.rows) else { return }
+        if isSearching || !expandedNodes.contains(id) {
+            pendingBranchChanges[id] = .all
+            return
+        }
+        startBranchReread(id)
+    }
+
+    private func startBranchReread(_ id: String) {
+        guard branchRereadTasks[id] == nil, !isSearching, expandedNodes.contains(id) else { return }
+        let generation = treeGeneration
+        branchRereadTasks[id] = Task { [weak self] in
+            guard let self else { return }
+            defer { self.branchRereadTasks.removeValue(forKey: id) }
+            while !Task.isCancelled, self.treeGeneration == generation,
+                !self.isSearching, self.expandedNodes.contains(id)
+            {
+                let succeeded = await self.reloadBranch(id)
+                guard !Task.isCancelled, self.treeGeneration == generation else { return }
+                guard succeeded else {
+                    self.pendingBranchChanges.removeValue(forKey: id)
+                    return
+                }
+                guard let next = self.pendingBranchChanges.removeValue(forKey: id),
+                    let branch = self.branches[id]
+                else { return }
+                guard next.matches(branch.rows) else { return }
+                if self.isSearching || !self.expandedNodes.contains(id) {
+                    self.pendingBranchChanges[id] = .all
+                    return
+                }
+            }
+        }
     }
 
     /// Expanded nodes a reader can get to from the roots, parents before children.
@@ -220,28 +332,34 @@ extension GenericEntityListModel {
         return found
     }
 
-    private func reloadBranch(_ id: String) async {
+    @discardableResult
+    private func reloadBranch(_ id: String) async -> Bool {
         // A load the new generation orphaned never answers, so its first page is read again here.
         guard let shown = branches[id], shown.page > 0 else {
             branches[id] = nil
-            return await loadBranch(id)
+            await loadBranch(id)
+            return (branches[id]?.page ?? 0) > 0 && branches[id]?.error == nil
         }
-        guard let nesting = nesting(for: id) else { return }
+        guard let nesting = nesting(for: id) else { return false }
         branches[id]?.loading = false
         branches[id]?.rereading = true
         let generation = treeGeneration
         do {
             let pages = try await ListPage.range(from: 1, through: shown.page, fetch: treeLoader(nesting))
-            guard generation == treeGeneration, branches[id] != nil, let first = pages.first else { return }
+            guard generation == treeGeneration, branches[id] != nil, let first = pages.first else {
+                return false
+            }
             branches[id] = EntityTreeBranch(
                 rows: pages.uniqueRows, batches: first.meta.batches ?? [], page: pages.count,
                 hasMore: pages.last?.meta.hasNextPage ?? false)
+            return true
         } catch {
-            guard generation == treeGeneration else { return }
+            guard generation == treeGeneration else { return false }
             branches[id]?.rereading = false
-            guard !(error is CancellationError) else { return }
+            guard !(error is CancellationError) else { return false }
             branches[id]?.error = error.userMessage
             branches[id]?.stale = true
+            return false
         }
     }
 }

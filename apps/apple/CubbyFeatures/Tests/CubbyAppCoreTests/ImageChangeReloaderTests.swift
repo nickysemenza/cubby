@@ -34,6 +34,14 @@ struct ImageChangeReloaderTests {
         #expect(unknown.concerns(product, of: .product))
         #expect(!unknown.concerns(row("EXP-A", .object([:])), of: .expense))
         #expect(!ImageChanges(status: nil, pictures: []).concerns(product, of: .product))
+
+        // Filtered Images lists reread on any image change, even when currently empty.
+        #expect(analysed.rowChange(for: .image, filtered: true).matches([]))
+        #expect(!analysed.rowChange(for: .image, filtered: false).matches([]))
+        #expect(analysed.rowChange(for: .image, filtered: false).matches(image))
+        #expect(!analysed.rowChange(for: .product, filtered: true).matches([]))
+        #expect(!analysed.rowChange(for: .product, filtered: false).matches(product))
+        #expect(cutout.rowChange(for: .product, filtered: false).matches(product))
     }
 
     @Test("A change that arrives after the screen moved on rereads what it shows now")

@@ -10,6 +10,14 @@ extension View {
     ) -> some View {
         modifier(ImageChangeReload(retained: catchUp, concerns: concerns, reload: reload))
     }
+
+    /// Delivers missed and live image changes straight to a model that owns its own rereads.
+    package func reloadsForImageChanges(
+        catchUp: ScreenCatchUp? = nil,
+        receive: @escaping (ImageChanges) -> Void
+    ) -> some View {
+        modifier(ImageChangeDelivery(retained: catchUp, receive: receive))
+    }
 }
 
 /// The latest image changes. A screen that was covered or updated late reads all it missed.
@@ -33,18 +41,16 @@ package final class ImageChangeLog {
     }
 }
 
-private struct ImageChangeReload: ViewModifier {
+private struct ImageChangeDelivery: ViewModifier {
     struct Step: Equatable {
         let screen: ObjectIdentifier
         let revision: Int
     }
 
     let retained: ScreenCatchUp?
-    let concerns: (ImageChanges) async -> Bool
-    let reload: () async -> Void
+    let receive: (ImageChanges) -> Void
     @Environment(AppModel.self) private var appModel
     @State private var own = ScreenCatchUp()
-    @State private var reloader = ImageChangeReloader()
 
     func body(content: Content) -> some View {
         let log = appModel.imageChanges
@@ -54,8 +60,23 @@ private struct ImageChangeReload: ViewModifier {
             let last = catchUp.images
             catchUp.images = log.revision
             guard let last, last < log.revision else { return }
-            reloader.receive(log.changes(since: last), concerns: concerns, reload: reload)
+            receive(log.changes(since: last))
         }
+    }
+}
+
+private struct ImageChangeReload: ViewModifier {
+    let retained: ScreenCatchUp?
+    let concerns: (ImageChanges) async -> Bool
+    let reload: () async -> Void
+    @State private var reloader = ImageChangeReloader()
+
+    func body(content: Content) -> some View {
+        content.modifier(
+            ImageChangeDelivery(retained: retained) { change in
+                reloader.receive(change, concerns: concerns, reload: reload)
+            }
+        )
     }
 }
 
@@ -86,19 +107,20 @@ final class ImageChangeReloader {
 }
 
 extension ImageChanges {
-    /// Waits for a load in flight first: it may bring the image as it was before the change.
-    @MainActor package func concerns(_ list: GenericEntityListModel) async -> Bool {
-        await list.settle()
-        return concerns(list.loadedRows, of: list.descriptor.key)
+    /// A row-change predicate for a list of `key`. A filtered Images list may gain a member
+    /// from any image change, even when none of its current rows match.
+    nonisolated package func rowChange(for key: EntityKey, filtered: Bool = false) -> RowChange {
+        if key == .image && filtered { return .all }
+        return RowChange { rows in concerns(rows, of: key) }
     }
 
     /// An image's own row shows its status; any other row shows only pictures.
-    package func concerns(_ rows: some Sequence<EntityRow>, of key: EntityKey) -> Bool {
+    nonisolated package func concerns(_ rows: some Sequence<EntityRow>, of key: EntityKey) -> Bool {
         rows.contains { (key == .image && concerns($0.id)) || showsChangedPicture($0.raw) }
     }
 
     /// Whether `value` names a changed picture, or any image when it is not known which changed.
-    package func showsChangedPicture(_ value: JSONValue) -> Bool {
+    nonisolated package func showsChangedPicture(_ value: JSONValue) -> Bool {
         switch value {
         case .string(let text): pictures?.contains(text) ?? text.hasPrefix("IMG-")
         case .array(let values): values.contains(where: showsChangedPicture)

@@ -181,10 +181,15 @@ public final class GenericEntityListModel {
     public internal(set) var expandedNodes: Set<String> = []
     var branches: [String: EntityTreeBranch] = [:]
     var treeGeneration = 0
+    @ObservationIgnored var pendingBranchChanges: [String: RowChange] = [:]
+    @ObservationIgnored var branchRereadTasks: [String: Task<Void, Never>] = [:]
     /// Expanded folded Product group leaders (by leader shortcode) and their lazy-loaded members.
     public private(set) var expandedFoldedGroupIDs: Set<String> = []
     public private(set) var foldedGroupMembers: [String: FoldedMembersLoad] = [:]
     private var foldedGroupGeneration = 0
+    @ObservationIgnored private var pendingFoldedGroupChanges: [String: RowChange] = [:]
+    @ObservationIgnored private var rereadingFoldedGroupIDs: Set<String> = []
+    @ObservationIgnored private var foldedGroupRereadTasks: [String: Task<Void, Never>] = [:]
     public private(set) var timeline: EntityTimelineOut?
     public private(set) var timelineError: String?
     public private(set) var isLoadingTimeline = false
@@ -236,7 +241,14 @@ public final class GenericEntityListModel {
     public func toggleFoldedGroup(leaderID: String) async {
         if expandedFoldedGroupIDs.remove(leaderID) != nil { return }
         expandedFoldedGroupIDs.insert(leaderID)
-        if case .loaded = foldedGroupMembers[leaderID] { return }
+        if case .loaded(let members) = foldedGroupMembers[leaderID] {
+            if let pending = pendingFoldedGroupChanges.removeValue(forKey: leaderID),
+                pending.matches(members), !rereadingFoldedGroupIDs.contains(leaderID)
+            {
+                startFoldedGroupReread(leaderID: leaderID)
+            }
+            return
+        }
         await fetchFoldedGroupMembers(leaderID: leaderID)
     }
 
@@ -310,22 +322,133 @@ public final class GenericEntityListModel {
                 resultMembership: resultMembership, foldGroupLeaderId: leaderID)
             guard generation == foldedGroupGeneration else { return }
             foldedGroupMembers[leaderID] = .loaded(result.items)
+            drainPendingFoldedGroupChange(leaderID: leaderID)
         } catch is CancellationError {
             // Clear stuck `.loading` when cancelled under the same generation so the group can load again.
-            if generation == foldedGroupGeneration, foldedGroupMembers[leaderID] == .loading {
-                foldedGroupMembers.removeValue(forKey: leaderID)
-                expandedFoldedGroupIDs.remove(leaderID)
+            if generation == foldedGroupGeneration {
+                pendingFoldedGroupChanges.removeValue(forKey: leaderID)
+                if foldedGroupMembers[leaderID] == .loading {
+                    foldedGroupMembers.removeValue(forKey: leaderID)
+                    expandedFoldedGroupIDs.remove(leaderID)
+                }
             }
         } catch {
             guard generation == foldedGroupGeneration else { return }
+            pendingFoldedGroupChanges.removeValue(forKey: leaderID)
             foldedGroupMembers[leaderID] = .failed(error.userMessage)
         }
+    }
+
+    private func rereadFoldedGroupMembers(leaderID: String, generation: Int) async -> Bool {
+        rereadingFoldedGroupIDs.insert(leaderID)
+        defer {
+            if generation == foldedGroupGeneration {
+                rereadingFoldedGroupIDs.remove(leaderID)
+            }
+        }
+        let client = client
+        let descriptor = descriptor
+        let sort = sort
+        let filters = filters
+        let resultMembership = resultMembership
+        do {
+            let result = try await client.list(
+                descriptor, page: 1, pageSize: 100, sort: sort, filters: filters,
+                resultMembership: resultMembership, foldGroupLeaderId: leaderID)
+            guard generation == foldedGroupGeneration, !Task.isCancelled else { return false }
+            foldedGroupMembers[leaderID] = .loaded(result.items)
+            return true
+        } catch {
+            if generation == foldedGroupGeneration {
+                pendingFoldedGroupChanges.removeValue(forKey: leaderID)
+            }
+            return false
+        }
+    }
+
+    private func receiveFoldedGroupChange(_ change: RowChange) {
+        for (leaderID, load) in foldedGroupMembers {
+            if load == .loading || rereadingFoldedGroupIDs.contains(leaderID)
+                || foldedGroupRereadTasks[leaderID] != nil
+            {
+                mergePendingFoldedGroupChange(change, for: leaderID)
+                continue
+            }
+            guard case .loaded(let members) = load, change.matches(members) else { continue }
+            if isSearching || !expandedFoldedGroupIDs.contains(leaderID) {
+                pendingFoldedGroupChanges[leaderID] = .all
+                continue
+            }
+            startFoldedGroupReread(leaderID: leaderID)
+        }
+    }
+
+    private func mergePendingFoldedGroupChange(_ change: RowChange, for leaderID: String) {
+        if pendingFoldedGroupChanges[leaderID] == nil {
+            pendingFoldedGroupChanges[leaderID] = change
+        } else {
+            pendingFoldedGroupChanges[leaderID]?.merge(change)
+        }
+    }
+
+    private func drainPendingFoldedGroupChange(leaderID: String) {
+        guard foldedGroupRereadTasks[leaderID] == nil, !rereadingFoldedGroupIDs.contains(leaderID),
+            case .loaded(let members) = foldedGroupMembers[leaderID],
+            let change = pendingFoldedGroupChanges.removeValue(forKey: leaderID)
+        else { return }
+        guard change.matches(members) else { return }
+        if isSearching || !expandedFoldedGroupIDs.contains(leaderID) {
+            pendingFoldedGroupChanges[leaderID] = .all
+            return
+        }
+        startFoldedGroupReread(leaderID: leaderID)
+    }
+
+    private func drainPendingFoldedGroupChanges() {
+        for leaderID in Array(pendingFoldedGroupChanges.keys) {
+            drainPendingFoldedGroupChange(leaderID: leaderID)
+        }
+    }
+
+    private func startFoldedGroupReread(leaderID: String) {
+        guard foldedGroupRereadTasks[leaderID] == nil, !isSearching,
+            expandedFoldedGroupIDs.contains(leaderID)
+        else { return }
+        let generation = foldedGroupGeneration
+        foldedGroupRereadTasks[leaderID] = Task { [weak self] in
+            guard let self else { return }
+            defer { self.foldedGroupRereadTasks.removeValue(forKey: leaderID) }
+            while !Task.isCancelled, self.foldedGroupGeneration == generation,
+                !self.isSearching, self.expandedFoldedGroupIDs.contains(leaderID)
+            {
+                let succeeded = await self.rereadFoldedGroupMembers(
+                    leaderID: leaderID, generation: generation)
+                guard !Task.isCancelled, self.foldedGroupGeneration == generation else { return }
+                guard succeeded else { return }
+                guard let next = self.pendingFoldedGroupChanges.removeValue(forKey: leaderID),
+                    case .loaded(let members) = self.foldedGroupMembers[leaderID]
+                else { return }
+                guard next.matches(members) else { return }
+                if self.isSearching || !self.expandedFoldedGroupIDs.contains(leaderID) {
+                    self.pendingFoldedGroupChanges[leaderID] = .all
+                    return
+                }
+            }
+        }
+    }
+
+    private func cancelFoldedGroupRereads() {
+        for task in foldedGroupRereadTasks.values { task.cancel() }
+        foldedGroupRereadTasks = [:]
+        rereadingFoldedGroupIDs = []
+        pendingFoldedGroupChanges = [:]
     }
 
     private func reloadExpandedFoldedGroups(generation: Int) async {
         let leaders = Array(expandedFoldedGroupIDs)
         guard !leaders.isEmpty else { return }
         for leaderID in leaders {
+            rereadingFoldedGroupIDs.insert(leaderID)
             if case .loaded = foldedGroupMembers[leaderID] { continue }
             foldedGroupMembers[leaderID] = .loading
         }
@@ -350,23 +473,31 @@ public final class GenericEntityListModel {
             }
             for await (leaderID, outcome) in group {
                 guard generation == requestGeneration, foldGen == foldedGroupGeneration else { continue }
+                rereadingFoldedGroupIDs.remove(leaderID)
                 switch outcome {
                 case .success(let items):
                     foldedGroupMembers[leaderID] = .loaded(items)
+                    drainPendingFoldedGroupChange(leaderID: leaderID)
                 case .failure(is CancellationError):
+                    pendingFoldedGroupChanges.removeValue(forKey: leaderID)
                     if foldedGroupMembers[leaderID] == .loading {
                         foldedGroupMembers.removeValue(forKey: leaderID)
                         expandedFoldedGroupIDs.remove(leaderID)
                     }
                 case .failure(let error):
+                    pendingFoldedGroupChanges.removeValue(forKey: leaderID)
                     foldedGroupMembers[leaderID] = .failed(error.userMessage)
                 }
             }
+        }
+        if foldGen == foldedGroupGeneration {
+            for leaderID in leaders { rereadingFoldedGroupIDs.remove(leaderID) }
         }
     }
 
     private func resetFoldedGroups() {
         foldedGroupGeneration += 1
+        cancelFoldedGroupRereads()
         expandedFoldedGroupIDs = []
         foldedGroupMembers = [:]
     }
@@ -506,7 +637,9 @@ public final class GenericEntityListModel {
     private var requestGeneration = 0
     /// Owns both the load and response application, so joiners resume only after rows and page
     /// state have advanced. A caller's cancellation never cancels a still-wanted page.
-    private var requestTask: Task<Void, Never>?
+    private var requestTask: Task<Bool, Never>?
+    @ObservationIgnored private var pendingBaseChange: RowChange?
+    @ObservationIgnored private var baseRereadTask: Task<Void, Never>?
     private var hasLoaded = false
     private var timelineGeneration = 0
 
@@ -553,6 +686,7 @@ public final class GenericEntityListModel {
                         descriptor: descriptor, client: client, filters: filters,
                         pageSize: pageSize, sort: sort, resultMembership: resultMembership))
             }
+        bindSearchModel()
     }
 
     /// A list whose pages come from `source`; see `EntityListPageSource` for the contract. The
@@ -576,6 +710,13 @@ public final class GenericEntityListModel {
         self.source = source
         self.searchModel = source.searchPage.map {
             EntityListSearchModel(debounceNanoseconds: searchDebounceNanoseconds, loader: $0)
+        }
+        bindSearchModel()
+    }
+
+    private func bindSearchModel() {
+        searchModel?.onSearchCleared = { [weak self] in
+            self?.handleSearchCleared()
         }
     }
 
@@ -604,9 +745,10 @@ public final class GenericEntityListModel {
             searchModel = newSource.searchPage.map {
                 EntityListSearchModel(debounceNanoseconds: searchDebounceNanoseconds, loader: $0)
             }
+            bindSearchModel()
             searchModel?.setQuery(query)
         }
-        await loadFirstPage(as: .loadingInitial)
+        _ = await loadFirstPage(as: .loadingInitial)
     }
 
     /// Loads the first page once. A failed initial request can be retried, while a successfully
@@ -614,48 +756,75 @@ public final class GenericEntityListModel {
     /// is joined before returning, so callers evaluate its replacement rows rather than the cache.
     public func loadInitial() async {
         if activity == .loadingInitial || activity == .refreshing, let requestTask {
-            await requestTask.value
+            _ = await requestTask.value
             return
         }
         guard !hasLoaded else { return }
-        await loadFirstPage(as: .loadingInitial)
+        _ = await loadFirstPage(as: .loadingInitial)
         if view == .timeline { await loadTimeline() }
-    }
-
-    /// Every row this list has loaded, wherever it is shown.
-    public var loadedRows: [EntityRow] {
-        rows + branches.values.flatMap(\.rows) + (searchModel?.rows ?? [])
-            + foldedGroupMembers.values.flatMap { load in
-                if case .loaded(let members) = load { members } else { [EntityRow]() }
-            }
-    }
-
-    private var isLoadingMoreRows: Bool {
-        foldedGroupMembers.values.contains(.loading)
-            || branches.values.contains { $0.loading || $0.rereading }
-            || searchModel?.phase == .loading
     }
 
     /// Kept with the rows, which can outlive the screen that shows them.
     @ObservationIgnored public let catchUp = ScreenCatchUp()
 
-    /// Waits for every read in flight, if any, so a caller judges the rows it brings.
-    public func settle() async {
-        // Bounded, so a read that never reports back cannot hold up every later change.
-        let deadline = ContinuousClock.now + .seconds(10)
-        while !Task.isCancelled, ContinuousClock.now < deadline {
-            await requestTask?.value
-            await searchModel?.settled()
-            guard isLoadingMoreRows else { return }
-            // Expansions and search pages run in their callers' tasks, so there is none to await.
-            try? await Task.sleep(for: .milliseconds(50))
+    /// Evaluates a row change independently for every projection (base list, expanded tree
+    /// branches, folded product groups, and search). Projections with a read in flight keep the
+    /// change pending until that read finishes; base-side projections hidden behind an active
+    /// search wait until the search is cleared.
+    public func receiveChange(_ change: RowChange) {
+        let baseStarted = receiveBaseChange(change)
+        if !baseStarted {
+            receiveBranchChange(change)
+            receiveFoldedGroupChange(change)
+        }
+        searchModel?.receiveChange(change)
+    }
+
+    /// Refreshes whichever projection is on screen. While searching, the base list waits until
+    /// search is cleared so folding, grouping and nesting are not flattened.
+    public func refreshVisible() async {
+        if isSearching {
+            if hasLoaded || activity != .idle {
+                mergePendingBaseChange(.all)
+            }
+            await searchModel?.refresh()
+        } else {
+            await refresh()
+        }
+    }
+
+    var hasActiveRereads: Bool {
+        baseRereadTask != nil || !branchRereadTasks.isEmpty || !foldedGroupRereadTasks.isEmpty
+            || searchModel?.hasActiveReread == true
+    }
+
+    func rereadsSettled() async {
+        while !Task.isCancelled {
+            if let baseRereadTask {
+                await baseRereadTask.waitUnlessCancelled()
+                continue
+            }
+            if let branchTask = branchRereadTasks.values.first {
+                await branchTask.waitUnlessCancelled()
+                continue
+            }
+            if let foldTask = foldedGroupRereadTasks.values.first {
+                await foldTask.waitUnlessCancelled()
+                continue
+            }
+            if let searchModel, searchModel.hasActiveReread {
+                await searchModel.settled()
+                continue
+            }
+            return
         }
     }
 
     /// Replaces the accumulated result with a fresh first page. Existing rows remain visible
     /// while the request is running and if it fails.
     public func refresh() async {
-        await loadFirstPage(as: rows.isEmpty && !hasLoaded ? .loadingInitial : .refreshing)
+        cancelBaseReread()
+        _ = await loadFirstPage(as: rows.isEmpty && !hasLoaded ? .loadingInitial : .refreshing)
         if view == .timeline { await loadTimeline() }
     }
 
@@ -937,14 +1106,14 @@ public final class GenericEntityListModel {
     /// rows; a failed request leaves the accumulated rows and page number unchanged for Retry.
     public func loadNextPage() async {
         if activity == .loadingNextPage, let requestTask {
-            await requestTask.value
+            _ = await requestTask.value
             return
         }
         guard hasLoaded, hasMore, activity == .idle else { return }
         let nextPage = page + 1
         nextPageError = nil
         activity = .loadingNextPage
-        await beginRequest(page: nextPage, as: .loadingNextPage).value
+        _ = await beginRequest(page: nextPage, as: .loadingNextPage).value
     }
 
     /// Compatibility for callers migrating from page-driven ownership. New code should use the
@@ -961,13 +1130,13 @@ public final class GenericEntityListModel {
         }
     }
 
-    private func loadFirstPage(as requestedActivity: Activity) async {
+    private func loadFirstPage(as requestedActivity: Activity) async -> Bool {
         guard source != nil || descriptor.key.nativeActions.contains(.list) else {
             cancelRequest()
             let message = "No list route for \(descriptor.plural)"
             initialError = message
             phase = .unavailable(message)
-            return
+            return false
         }
 
         initialError = nil
@@ -976,10 +1145,10 @@ public final class GenericEntityListModel {
         activity = requestedActivity
         if requestedActivity == .loadingInitial { phase = .loading }
         coreRows = rows
-        await beginRequest(page: 1, as: requestedActivity).value
+        return await beginRequest(page: 1, as: requestedActivity).value
     }
 
-    private func beginRequest(page requestedPage: Int, as requestedActivity: Activity) -> Task<Void, Never> {
+    private func beginRequest(page requestedPage: Int, as requestedActivity: Activity) -> Task<Bool, Never> {
         requestTask?.cancel()
         requestGeneration += 1
         let generation = requestGeneration
@@ -988,13 +1157,15 @@ public final class GenericEntityListModel {
         // A changed query cleared `meta` and starts again from page 1.
         let sameQuery = requestedActivity == .refreshing && meta != nil
         let lastPage = sameQuery ? max(page, 1) : requestedPage
-        let task = Task {
+        let task = Task<Bool, Never> {
+            var succeeded = false
+            var cancelled = false
             do {
                 try Task.checkCancellation()
                 let pages = try await ListPage.range(
                     from: requestedPage, through: lastPage, fetch: loadPage)
                 guard generation == requestGeneration, let first = pages.first, let last = pages.last
-                else { return }
+                else { return false }
                 let replacing = requestedActivity != .loadingNextPage
                 if replacing {
                     coreRows = pages.uniqueRows
@@ -1009,6 +1180,7 @@ public final class GenericEntityListModel {
                     rootBatches = first.meta.batches ?? []
                     if foldsProductGroups {
                         foldedGroupGeneration += 1
+                        cancelFoldedGroupRereads()
                         let currentFoldedIDs = Set(coreRows.filter { $0.groupFold != nil }.map(\.id))
                         expandedFoldedGroupIDs.formIntersection(currentFoldedIDs)
                         // Expanded members stay on screen until their own reload answers.
@@ -1024,10 +1196,12 @@ public final class GenericEntityListModel {
                         .map { (id: $0.id, path: $0.path) })
                 meta = last.meta
                 phase = .loaded
+                succeeded = true
             } catch is CancellationError {
+                cancelled = true
                 // A refresh or newer request owns the state now.
             } catch {
-                guard generation == requestGeneration else { return }
+                guard generation == requestGeneration else { return false }
                 let message = error.userMessage
                 if requestedActivity == .loadingNextPage {
                     nextPageError = message
@@ -1046,15 +1220,106 @@ public final class GenericEntityListModel {
                     await reloadExpandedBranches()
                 } else {
                     treeGeneration += 1
+                    cancelBranchRereads()
                     branches = [:]
                 }
                 if foldsProductGroups, !expandedFoldedGroupIDs.isEmpty {
                     await reloadExpandedFoldedGroups(generation: generation)
                 }
             }
+            if generation == requestGeneration, baseRereadTask == nil {
+                if succeeded || (cancelled && requestedActivity == .loadingNextPage) {
+                    drainPendingBaseChange()
+                } else {
+                    pendingBaseChange = nil
+                }
+            }
+            return succeeded
         }
         requestTask = task
         return task
+    }
+
+    @discardableResult
+    private func receiveBaseChange(_ change: RowChange) -> Bool {
+        if activity != .idle || baseRereadTask != nil {
+            mergePendingBaseChange(change)
+            return false
+        }
+        guard hasLoaded else { return false }
+        guard change.matches(coreRows) else { return false }
+        if isSearching {
+            pendingBaseChange = .all
+            return false
+        }
+        startBaseReread()
+        return baseRereadTask != nil
+    }
+
+    private func mergePendingBaseChange(_ change: RowChange) {
+        if pendingBaseChange == nil {
+            pendingBaseChange = change
+        } else {
+            pendingBaseChange?.merge(change)
+        }
+    }
+
+    private func drainPendingBaseChange() {
+        guard hasLoaded, activity == .idle, baseRereadTask == nil, let change = pendingBaseChange else {
+            if !hasLoaded { pendingBaseChange = nil }
+            return
+        }
+        pendingBaseChange = nil
+        guard change.matches(coreRows) else { return }
+        if isSearching {
+            pendingBaseChange = .all
+            return
+        }
+        startBaseReread()
+    }
+
+    private func handleSearchCleared() {
+        guard !isSearching else { return }
+        drainPendingBaseChange()
+        guard baseRereadTask == nil else { return }
+        drainPendingBranchChanges()
+        drainPendingFoldedGroupChanges()
+    }
+
+    private func startBaseReread() {
+        guard hasLoaded, baseRereadTask == nil, !isSearching else { return }
+        baseRereadTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.baseRereadTask = nil }
+            while !Task.isCancelled, !self.isSearching {
+                let generation = self.requestGeneration + 1
+                let succeeded = await self.performBaseReread()
+                guard !Task.isCancelled, self.requestGeneration == generation else { return }
+                guard succeeded else {
+                    self.pendingBaseChange = nil
+                    return
+                }
+                guard let next = self.pendingBaseChange else { return }
+                self.pendingBaseChange = nil
+                guard next.matches(self.coreRows) else { return }
+                if self.isSearching {
+                    self.pendingBaseChange = .all
+                    return
+                }
+            }
+        }
+    }
+
+    private func performBaseReread() async -> Bool {
+        let succeeded = await loadFirstPage(as: .refreshing)
+        if succeeded, view == .timeline { await loadTimeline() }
+        return succeeded
+    }
+
+    private func cancelBaseReread() {
+        baseRereadTask?.cancel()
+        baseRereadTask = nil
+        pendingBaseChange = nil
     }
 
     /// The descriptor's list route for the current filters, sort and view.
@@ -1096,6 +1361,9 @@ public final class GenericEntityListModel {
     }
 
     private func cancelRequest() {
+        cancelBaseReread()
+        cancelBranchRereads()
+        cancelFoldedGroupRereads()
         requestTask?.cancel()
         requestTask = nil
         requestGeneration += 1

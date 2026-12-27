@@ -98,8 +98,8 @@ package struct EntityDetailView: View {
                 await model?.settle()
                 guard let row = model?.row else { return false }
                 if change.concerns([row], of: key) { return true }
-                for section in relationSections where await change.concerns(section.list) {
-                    return true
+                for section in relationSections {
+                    section.list.receiveChange(change.rowChange(for: section.target.key))
                 }
                 return false
             } reload: {
