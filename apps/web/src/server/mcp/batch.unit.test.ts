@@ -7,6 +7,7 @@ import { z } from "zod";
 import { MCP_ACTION_OVERRIDES } from "~/contracts/mcp-tools";
 import { createDatabase } from "~/server/db/database-runtime";
 import { withErrorReporting } from "~/server/errors/report-error";
+import { MCP_TOOL_DEADLINE_MS } from "~/server/http/authenticate";
 import { bindMemberPiPrincipal } from "~/server/mcp/member-pi-gate";
 
 import {
@@ -609,11 +610,12 @@ describe("MCP batch actions", () => {
               { ok: true; produced: unknown } | undefined
             >;
             // Group 0 runs inside budget, then clock jumps past the read deadline margin.
-            if (context.hasBudget?.(0) ?? true) {
+            const deadline = current + MCP_TOOL_DEADLINE_MS.read;
+            if (context.hasBudget?.() ?? true) {
               out[0] = { ok: true, produced: { id: items[0]!.id, value: 1 } };
-              current = (context.deadlineAt ?? current) - 1_000;
+              current = deadline - 1_000;
             }
-            if (context.hasBudget?.(1) ?? true) {
+            if (context.hasBudget?.() ?? true) {
               out[1] = { ok: true, produced: { id: items[1]!.id, value: 2 } };
             }
             return out;

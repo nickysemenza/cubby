@@ -2317,14 +2317,12 @@ Rules:
           inputs: [
             ...PRODUCT_PRICING_INPUTS,
             // Service behavior inherits through category ancestors.
-            // Rare taxonomy edits conservatively refresh the complete Product set;
-            // a newly inserted category affects nothing until referenced.
+            // Rare taxonomy edits conservatively refresh the complete Product set.
             {
               table: "ProductCategory",
               match: { id: "id" },
               columns: ["parentId", "feature", "deletedAt"],
               targetWhere: { deletedAt: null },
-              onInsert: "none",
             },
           ],
         },
@@ -2467,7 +2465,6 @@ Rules:
               match: { id: "id" },
               columns: ["parentId", "feature", "deletedAt"],
               targetWhere: { deletedAt: null },
-              onInsert: "none",
             },
             {
               table: "Expense",

@@ -214,7 +214,9 @@ export async function readProductGroups(
     const bucket =
       own.brandId && own.groupKey ? `${own.brandId}:${own.groupKey}` : null;
     const built = bucket ? builtByBucket.get(bucket) : undefined;
-    if (!built) return emptyProductGroup(own.shortcode);
+    // A correction can move the Product between the two reads above.
+    if (!built?.members.some((member) => member.id === own.shortcode))
+      return emptyProductGroup(own.shortcode);
     return {
       productId: own.shortcode,
       title: built.title,

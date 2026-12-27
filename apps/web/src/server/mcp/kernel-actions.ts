@@ -99,7 +99,6 @@ import {
   selectionReadFields,
   summaryReadFields,
 } from "./entity-field-selection";
-import { memberPiBindingOf } from "./member-pi-gate";
 
 /**
  * The entity-kernel verbs behind the `entity_read` / `entity` tools. Each verb
@@ -412,8 +411,8 @@ const runSingleGet = async (
 
 /**
  * Group `get` items sharing one entity, detail level, and requested field list
- * into one set-based read per group, leaving singleton groups (and delegated
- * or Member Pi principals) on the per-item path. Each item keeps its own
+ * into one set-based read per group, leaving singleton groups on the per-item
+ * path. `runMcpBatch` keeps delegated principals off this path. Each item keeps its own
  * request order, index, duplicates, and per-item errors.
  */
 const runGetsAsSet =
@@ -423,8 +422,6 @@ const runGetsAsSet =
     context: BatchManyContext,
   ): Promise<ReadonlyArray<BatchManyOutcome | undefined> | null> => {
     const { principal } = context;
-    if (principal.delegation || memberPiBindingOf(principal)) return null;
-
     const outcomes: Array<BatchManyOutcome | undefined> = Array.from(
       { length: items.length },
       () => undefined,
@@ -472,8 +469,7 @@ const runGetsAsSet =
 
     for (const group of groups.values()) {
       if (group.entries.length < 2) continue;
-      if (context.hasBudget && !context.hasBudget(group.entries[0]!.index))
-        break;
+      if (context.hasBudget && !context.hasBudget()) break;
       try {
         const groupOutcomes = await executeGets(principal.context, {
           entity: group.entity,
@@ -492,10 +488,9 @@ const runGetsAsSet =
             ? { ok: true, produced: outcome.result }
             : { ok: false, error: outcome.error };
         }
-      } catch (error) {
-        for (const entry of group.entries) {
-          outcomes[entry.index] = { ok: false, error };
-        }
+      } catch {
+        // SILENT: one unreadable record must not fail its neighbors. Each item
+        // reads on its own next and reports its own error.
       }
     }
 

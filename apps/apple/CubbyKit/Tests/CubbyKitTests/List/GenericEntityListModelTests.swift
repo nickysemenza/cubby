@@ -499,11 +499,9 @@ struct GenericEntityListModelTests {
         let pageOneCalls = Mutex(0)
         ListStub.handler.withLock { handler in
             handler = { request in
-                let page = Self.page(in: request)
-                let body = request.httpBody.flatMap {
-                    try? JSONDecoder().decode(JSONValue.self, from: $0)
-                }
-                let flag = body?["includeTotals"]?.boolValue
+                let body = Self.body(of: request)
+                let page = Self.page(of: body)
+                let flag = body["includeTotals"]?.boolValue
                 recorded.withLock { $0.append((page, flag)) }
                 if page == 2 { return (200, pageTwo) }
                 let call = pageOneCalls.withLock { count in

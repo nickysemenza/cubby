@@ -221,27 +221,16 @@ const PROJECT_ROLLUP_INPUTS: DerivedStoredInput[] = [
     path: [{ table: "Project", from: "assigneeId", to: "id" }],
   },
   // Food fallback has a fixed canonical target even when every source FK is null.
-  // A new Expense can land in Household; new Purchases/Products/ProductCategories/Projects
-  // cannot change Household rollups until another row references them (inserting
-  // Household itself or a child Project is covered by the targeted Project inputs).
-  {
-    table: "Expense",
-    match: { id: "id" },
-    targetWhere: { shortcode: HOUSEHOLD_PROJECT_SHORTCODE },
-    onInsert: "all",
-  },
-  ...["Purchase", "Product", "ProductCategory"].map((table) => ({
+  ...["Expense", "Purchase", "Product", "ProductCategory"].map((table) => ({
     table,
     match: { id: "id" },
     targetWhere: { shortcode: HOUSEHOLD_PROJECT_SHORTCODE },
-    onInsert: "none" as const,
   })),
   {
     table: "Project",
     match: { id: "id" },
     columns: ["deletedAt", "shortcode"],
     targetWhere: { shortcode: HOUSEHOLD_PROJECT_SHORTCODE },
-    onInsert: "none",
   },
 ];
 const { definition, readSchemas } = defineEntityModel({

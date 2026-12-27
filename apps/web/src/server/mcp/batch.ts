@@ -114,10 +114,8 @@ export interface BatchManyContext {
   /** The principal a per-item run would see, with its per-index idempotency key. */
   itemPrincipal: (index: number) => Principal;
   resultDetail: BatchResultDetail;
-  /** Epoch ms when the batch budget expires. */
-  deadlineAt?: number;
-  /** Whether enough budget remains to start work covering `index`. */
-  hasBudget?: (index: number) => boolean;
+  /** Claims budget to start one more set; false when too little remains. */
+  hasBudget?: () => boolean;
 }
 
 export type BatchManyOutcome =
@@ -329,16 +327,29 @@ export async function runMcpBatch<TItemInput extends z.ZodType, TItemOutput>(
   let slowestMs = 0;
   let outputBytesExceeded = false;
   let accumulatedItemBytes = 0;
-  const hasBudget = (index: number) =>
-    index === 0 ||
-    budgetMs - (Date.now() - startedAt) >=
-      Math.max(Math.min(BATCH_START_MARGIN_MS, budgetMs / 4), 2 * slowestMs);
+  let lastStartedAt: number | undefined;
+  // The first piece of work always starts, whether an item or a set. Time
+  // since the last start bounds how long that work took, so a slow set holds
+  // back the items after it.
+  const hasBudget = () => {
+    const now = Date.now();
+    if (lastStartedAt !== undefined) {
+      slowestMs = Math.max(slowestMs, now - lastStartedAt);
+      const needed = Math.max(
+        Math.min(BATCH_START_MARGIN_MS, budgetMs / 4),
+        2 * slowestMs,
+      );
+      if (deadlineAt - now < needed) return false;
+    }
+    lastStartedAt = now;
+    return true;
+  };
   const runItem = async (
     item: z.output<TItemInput>,
     index: number,
     preset?: BatchManyOutcome,
   ): Promise<BatchResult<TItemOutput>> => {
-    if (!preset && (!hasBudget(index) || (index > 0 && outputBytesExceeded)))
+    if (!preset && ((index > 0 && outputBytesExceeded) || !hasBudget()))
       return { index, status: "not_started" };
     const itemStartedAt = Date.now();
     return withDatabaseWriteOutcome(async () => {
@@ -467,7 +478,6 @@ export async function runMcpBatch<TItemInput extends z.ZodType, TItemOutput>(
               principal,
               itemPrincipal: (index) => sessionItem(principal, index),
               resultDetail: input.resultDetail,
-              deadlineAt,
               hasBudget,
             }),
           true,

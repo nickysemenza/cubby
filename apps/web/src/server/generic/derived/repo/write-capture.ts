@@ -86,7 +86,6 @@ export async function requestDerivedRefresh(
     FROM unnest(${uuidArrayParam(write.ids)}) AS id
     ON CONFLICT (compute, "entityId") DO UPDATE SET
       op = 'insert',
-      columns = COALESCE("DerivedDirtyTarget".columns, '{}'::text[]),
       version = DEFAULT,
       "dirtyAt" = LEAST("DerivedDirtyTarget"."dirtyAt", EXCLUDED."dirtyAt")`);
   await repositoryAfterCommit(
@@ -871,16 +870,6 @@ export async function releaseDrainLease(
 const countsAsCreated = (row: CapturedWrite) =>
   row.op !== "update" || row.columns === null;
 
-/**
- * Whether a captured row came strictly from a row-level SQL trigger INSERT
- * (possibly coalesced with later UPDATEs on that same new row before drain):
- * trigger INSERTs record `op = 'insert'` with `columns = null`, whereas
- * hard DELETEs record `op = 'delete'`, broad sentinels record `ids = null`,
- * and `requestDerivedRefresh` records non-null `columns`.
- */
-const isPureInsert = (row: CapturedWrite) =>
-  row.op === "insert" && row.ids !== null && row.columns === null;
-
 function mergeRows(
   rows: readonly CapturedWrite[],
   keyOf: (row: CapturedWrite) => string,
@@ -892,7 +881,6 @@ function mergeRows(
       ids: Set<string>;
       columns: Set<string>;
       created: boolean;
-      insertedOnly: boolean;
       broad: boolean;
       previous: Map<string, Set<string>>;
     }
@@ -904,7 +892,6 @@ function mergeRows(
       ids: new Set<string>(),
       columns: new Set<string>(),
       created: false,
-      insertedOnly: true,
       broad: false,
       previous: new Map<string, Set<string>>(),
     };
@@ -913,7 +900,6 @@ function mergeRows(
     for (const id of row.ids ?? []) entry.ids.add(id);
     for (const column of row.columns ?? []) entry.columns.add(column);
     if (countsAsCreated(row)) entry.created = true;
-    if (!isPureInsert(row)) entry.insertedOnly = false;
     for (const [column, values] of Object.entries(row.previous ?? {})) {
       const seen = entry.previous.get(column) ?? new Set<string>();
       for (const value of values) seen.add(value);
@@ -925,7 +911,6 @@ function mergeRows(
     ids: [...entry.ids],
     columns: [...entry.columns],
     created: entry.created,
-    ...(entry.insertedOnly && entry.ids.size > 0 ? { insertedOnly: true } : {}),
     ...(entry.broad ? { broad: true } : {}),
     previous: Object.fromEntries(
       [...entry.previous].map(([column, values]) => [column, [...values]]),
@@ -956,18 +941,12 @@ export function mergeCapturedWrites(rows: readonly CapturedWrite[]): {
  * changed columns, for the refresh. One write per table would union the
  * columns, so an input reading one record's change would also resolve every
  * other record of the table, and a batch would reach more than its parts.
- * Pure row-level inserts stay in their own group so whole-table `onInsert`
- * rules never mix them with deletes or repair refreshes.
  */
 export const groupCapturedWrites = (rows: readonly CapturedWrite[]) =>
   mergeRows(rows, (row) =>
     JSON.stringify([
       row.table,
       row.ids === null,
-      isPureInsert(row)
-        ? "insert"
-        : countsAsCreated(row)
-          ? null
-          : [...(row.columns ?? [])].sort(),
+      countsAsCreated(row) ? null : [...(row.columns ?? [])].sort(),
     ]),
   );

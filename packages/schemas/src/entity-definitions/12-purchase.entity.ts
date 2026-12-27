@@ -1564,7 +1564,6 @@ const { definition, readSchemas } = defineEntityModel({
             match: { id: "id" },
             columns: ["kind", "shortcode", "deletedAt"],
             targetWhere: { deletedAt: null },
-            onInsert: "all",
           },
           {
             table: "Vendor",
@@ -2065,7 +2064,6 @@ const { definition, readSchemas } = defineEntityModel({
           match: { id: "id" },
           columns: ["kind", "shortcode", "deletedAt"],
           targetWhere: { deletedAt: null },
-          onInsert: "all",
         },
         {
           table: "LedgerParty",

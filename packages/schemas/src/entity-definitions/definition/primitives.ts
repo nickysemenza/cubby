@@ -34,13 +34,6 @@ export type DerivedStoredInput = {
    * reaches, where no column path can; all of them when it cannot tell.
    */
   peers?: true;
-  /**
-   * What an INSERT to a whole-table (`targetWhere`, no `path`/`paths`) input
-   * can affect: `"none"` until another row references it, `{ whenSet: [...] }`
-   * only when at least one of those columns is non-empty on the inserted row,
-   * or `"all"` for every matching target record.
-   */
-  onInsert?: "none" | "all" | { whenSet: string[] };
   /** Canonical discovery plus references in this target's retained publication. */
   selection?: {
     key: string;

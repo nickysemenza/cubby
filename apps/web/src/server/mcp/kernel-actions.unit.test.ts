@@ -9,7 +9,6 @@ import {
   type McpEntityGetsExecutor,
   type McpEntityUpdatesExecutor,
 } from "./kernel-actions";
-import { bindMemberPiPrincipal } from "./member-pi-gate";
 
 const ids = ["PUR-ABCD", "PUR-BCDE", "PUR-CDEF"];
 const updates = ids.map((id, index) => ({
@@ -343,7 +342,7 @@ describe("entity_read.get set-based batches", () => {
     );
   });
 
-  it("falls back to per-item execution for delegated and Member Pi principals", async () => {
+  it("falls back to per-item execution for delegated principals", async () => {
     const test = getHarness();
     const delegated = {
       ...mcpTestPrincipal({}),
@@ -364,36 +363,18 @@ describe("entity_read.get set-based batches", () => {
     );
     expect(test.groups).toEqual([]);
     expect(test.singles.map((s) => s.id)).toEqual(["PRD-2AAA", "PRD-2BBB"]);
-
-    const memberPi = bindMemberPiPrincipal(mcpTestPrincipal({}), {
-      run: "RUN-ABCD",
-      leased: new Set(),
-      stillLeased: async () => true,
-      tainted: async () => false,
-      stage: async () => {
-        throw new Error("unused");
-      },
-      snapshot: async () => null,
-      recordAuto: async () => "chg",
-      failAuto: async () => {},
-    });
-    const testPi = getHarness();
-    await testPi.run(
-      {
-        items: [
-          { entity: "product", id: "PRD-2AAA" },
-          { entity: "product", id: "PRD-2BBB" },
-        ],
-        resultDetail: "full",
-      },
-      memberPi,
-    );
-    expect(testPi.groups).toEqual([]);
-    expect(testPi.singles.map((s) => s.id)).toEqual(["PRD-2AAA", "PRD-2BBB"]);
   });
 
-  it("falls back to per-item execution when executeGets returns null", async () => {
-    const test = getHarness({ gets: async () => null });
+  it.each<[string, McpEntityGetsExecutor]>([
+    ["declines", async () => null],
+    [
+      "fails on one record",
+      async () => {
+        throw new Error("Synthetic unreadable record");
+      },
+    ],
+  ])("reads each item on its own when the set %s", async (_case, gets) => {
+    const test = getHarness({ gets });
     await test.run({
       items: [
         { entity: "product", id: "PRD-2AAA" },

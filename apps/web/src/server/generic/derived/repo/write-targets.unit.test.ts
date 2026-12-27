@@ -15,12 +15,10 @@ import {
 import * as schema from "~/server/db/schema";
 import { rebuildDeclarations } from "~/server/generic/derived/repo/rebuild";
 
-import { groupCapturedWrites } from "./write-capture";
 import {
   inputReadsWrite,
   matchColumns,
   resolveInputTargets,
-  writeReadBy,
   writtenInputs,
 } from "./write-targets";
 
@@ -43,7 +41,6 @@ describe("stored derived inputs", () => {
       "json",
       "targetWhere",
       "capture",
-      "onInsert",
     ] as const;
     expect(
       fields.filter((field) =>
@@ -114,41 +111,6 @@ describe("stored derived inputs", () => {
           .map((input) => `${entry.target} <- ${input.table}`),
       ),
     ).toEqual([]);
-  });
-
-  it("declares peers or onInsert on every captured whole-table input and names real columns in whenSet", () => {
-    const columnsByTable = new Map(
-      Object.values(schema)
-        .filter((value) => is(value, PgTable))
-        .map(getTableConfig)
-        .map((config) => [
-          config.name,
-          new Set(config.columns.map(({ name }) => name)),
-        ]),
-    );
-    const missing: string[] = [];
-    const unknownColumns: string[] = [];
-    for (const entry of entityStoredDerivedDeclarations()) {
-      for (const input of entry.inputs) {
-        const isWholeTable = Boolean(
-          input.targetWhere && !input.path?.length && !input.paths?.length,
-        );
-        if (isWholeTable && input.capture !== false && !input.peers) {
-          if (input.onInsert === undefined) {
-            missing.push(`${entry.target} <- ${input.table}`);
-          } else if (typeof input.onInsert === "object") {
-            const tableColumns = columnsByTable.get(input.table);
-            for (const col of input.onInsert.whenSet) {
-              if (!tableColumns?.has(col)) {
-                unknownColumns.push(`${entry.target} <- ${input.table}.${col}`);
-              }
-            }
-          }
-        }
-      }
-    }
-    expect(missing).toEqual([]);
-    expect(unknownColumns).toEqual([]);
   });
 });
 
@@ -337,199 +299,5 @@ describe("resolveInputTargets path + targetWhere scoping", () => {
     expect(ids).toEqual([HOUSEHOLD_PROJECT_ID]);
     expect(queries).toHaveLength(1);
     expect(queries[0]!.text).toContain('FROM "Project"');
-  });
-});
-
-describe("whole-table onInsert filtering", () => {
-  const ID_A = "00000000-0000-4000-8000-000000000001";
-  const ID_B = "00000000-0000-4000-8000-000000000002";
-  const TARGET_ID = "00000000-0000-4000-8000-000000000099";
-
-  it("skips pure inserts for onInsert: none while still reading updates, deletes, and mixed writes", () => {
-    const input = {
-      table: "ProductCategory",
-      match: { id: "id" },
-      columns: ["parentId", "feature", "deletedAt"],
-      targetWhere: { deletedAt: null },
-      onInsert: "none" as const,
-    };
-
-    expect(
-      inputReadsWrite(input, {
-        columns: [],
-        created: true,
-        insertedOnly: true,
-      }),
-    ).toBe(false);
-    // Hard delete or repair refresh (`created: true` without `insertedOnly`) still refreshes.
-    expect(inputReadsWrite(input, { columns: [], created: true })).toBe(true);
-    // Update of watched column (including undelete) still refreshes.
-    expect(
-      inputReadsWrite(input, { columns: ["deletedAt"], created: false }),
-    ).toBe(true);
-    // Unwatched column update does not refresh.
-    expect(inputReadsWrite(input, { columns: ["name"], created: false })).toBe(
-      false,
-    );
-  });
-
-  it("preserves insertedOnly in writeReadBy only when every matching write is a pure insert", () => {
-    const vendorInput = storedDerived("shipment", "seller")!.inputs.find(
-      (input) => input.table === "Vendor",
-    )!;
-
-    const pureInserts = writeReadBy(vendorInput, [
-      {
-        table: "Vendor",
-        ids: [ID_A],
-        columns: [],
-        created: true,
-        insertedOnly: true,
-      },
-      // Irrelevant update is filtered out by inputReadsWrite before merging.
-      { table: "Vendor", ids: [ID_B], columns: ["notes"], created: false },
-    ]);
-    expect(pureInserts).toMatchObject({
-      ids: [ID_A],
-      created: true,
-      insertedOnly: true,
-    });
-
-    const mixedWithUpdate = writeReadBy(vendorInput, [
-      {
-        table: "Vendor",
-        ids: [ID_A],
-        columns: [],
-        created: true,
-        insertedOnly: true,
-      },
-      { table: "Vendor", ids: [ID_B], columns: ["deletedAt"], created: false },
-    ]);
-    expect(mixedWithUpdate?.insertedOnly).toBeUndefined();
-    expect(mixedWithUpdate?.ids).toEqual([ID_A, ID_B]);
-  });
-
-  it("evaluates onInsert.whenSet only for pure non-broad inserts in resolveInputTargets", async () => {
-    const sellerDecl = storedDerived("shipment", "seller")!;
-    const vendorInput = sellerDecl.inputs.find(
-      (input) => input.table === "Vendor",
-    )!;
-
-    // Pure insert with no matching columns -> skips target scan.
-    const noMatch = recordingMockDb((text) => {
-      if (text.includes('FROM "Vendor"')) return [{ matched: false }] as never;
-      throw new Error(`Should not scan Shipment: ${text}`);
-    });
-    expect(
-      await resolveInputTargets(
-        noMatch.db,
-        sellerDecl,
-        vendorInput,
-        {
-          table: "Vendor",
-          ids: [ID_A],
-          columns: [],
-          created: true,
-          insertedOnly: true,
-        },
-        250,
-      ),
-    ).toEqual([]);
-    expect(noMatch.queries).toHaveLength(1);
-    expect(noMatch.queries[0]!.text).toContain('FROM "Vendor"');
-
-    // Pure insert with a matching column -> resolves targetWhere.
-    const withMatch = recordingMockDb((text) => {
-      if (text.includes('FROM "Vendor"')) return [{ matched: true }] as never;
-      if (text.includes('FROM "Shipment"')) return [{ value: TARGET_ID }];
-      throw new Error(`Unexpected query: ${text}`);
-    });
-    expect(
-      await resolveInputTargets(
-        withMatch.db,
-        sellerDecl,
-        vendorInput,
-        {
-          table: "Vendor",
-          ids: [ID_A],
-          columns: [],
-          created: true,
-          insertedOnly: true,
-        },
-        250,
-      ),
-    ).toEqual([TARGET_ID]);
-    expect(withMatch.queries).toHaveLength(2);
-
-    // Update or delete (not insertedOnly) -> skips whenSet check and resolves targetWhere directly.
-    const onDelete = recordingMockDb((text) => {
-      if (text.includes('FROM "Shipment"')) return [{ value: TARGET_ID }];
-      throw new Error(`Should not check whenSet on delete: ${text}`);
-    });
-    expect(
-      await resolveInputTargets(
-        onDelete.db,
-        sellerDecl,
-        vendorInput,
-        { table: "Vendor", ids: [ID_A], columns: [], created: true },
-        250,
-      ),
-    ).toEqual([TARGET_ID]);
-    expect(onDelete.queries).toHaveLength(1);
-  });
-
-  it("keeps pure trigger inserts separate from hard deletes and repair refreshes in groupCapturedWrites", () => {
-    const now = new Date("2026-07-10T10:00:00Z");
-    const grouped = groupCapturedWrites([
-      {
-        compute: "table:Vendor",
-        entityId: ID_A,
-        version: "1",
-        table: "Vendor",
-        op: "insert",
-        ids: [ID_A],
-        columns: null,
-        previous: null,
-        dirtyAt: now,
-      },
-      {
-        compute: "table:Vendor",
-        entityId: ID_B,
-        version: "2",
-        table: "Vendor",
-        op: "delete",
-        ids: [ID_B],
-        columns: null,
-        previous: null,
-        dirtyAt: now,
-      },
-      {
-        compute: "table:Vendor",
-        entityId: TARGET_ID,
-        version: "3",
-        table: "Vendor",
-        op: "insert",
-        ids: [TARGET_ID],
-        columns: [],
-        previous: null,
-        dirtyAt: now,
-      },
-    ]);
-
-    expect(grouped).toHaveLength(2);
-    expect(grouped).toContainEqual(
-      expect.objectContaining({
-        table: "Vendor",
-        ids: [ID_A],
-        created: true,
-        insertedOnly: true,
-      }),
-    );
-    const nonInsert = grouped.find((write) => !write.insertedOnly);
-    expect(nonInsert).toMatchObject({
-      table: "Vendor",
-      created: true,
-    });
-    expect(nonInsert?.ids.toSorted()).toEqual([ID_B, TARGET_ID].toSorted());
   });
 });
