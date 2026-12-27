@@ -12,7 +12,7 @@ import {
 import { browserJsonLdSummary } from "@cubby/schemas/values/browser-order";
 
 import { pageConflictCues } from "../policy/ai-receipt-extraction";
-import { orderFooter } from "../policy/printed-order";
+import { legacyItemText } from "../policy/printed-order";
 import {
   isOriginAllowedForRun,
   parseVerifiedBrowserUrl,
@@ -387,17 +387,11 @@ export function savedOrderEvidence(
         ...row.map((p) => p.end ?? text.length),
       );
       const section = text.slice(start, end).split(`\n${BREAK}`)[0]!.trim();
-      // Older clips give only the start. The order total and payment below
-      // the last item cannot supply its price, SKU or selected options.
-      const lines = section.split("\n");
-      const stop =
-        index === starts.length - 1 &&
-        row.every((place) => place.end === undefined)
-          ? orderFooter(lines)
-          : undefined;
       add(
         row.map((p) => p.ref),
-        lines.slice(0, stop).join("\n"),
+        row.every((place) => place.end === undefined)
+          ? legacyItemText(section.split("\n"))
+          : section,
       );
     });
     collapsedItems.forEach((words, index) =>

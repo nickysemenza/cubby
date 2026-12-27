@@ -104,6 +104,7 @@ import { ClipRefusal } from "../policy/clip-refusal";
 import { pairMutuallyUnique } from "../policy/pair-lines";
 import {
   agreedOptions,
+  legacyItemText,
   checkAnswers,
   checkPrintedOrder,
   checkReceiptMail,
@@ -258,7 +259,7 @@ function textAtTitle(text: string, titles: readonly string[]) {
   if (at === undefined || others.length) return "";
   const near = rows.slice(at, at + 5);
   const end = near.indexOf("---");
-  return near.slice(0, end < 0 ? undefined : end).join("\n");
+  return legacyItemText(near.slice(0, end < 0 ? undefined : end));
 }
 
 /** The link, photo and SKU the page has for each line of the claim. Only the

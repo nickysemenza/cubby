@@ -143,6 +143,19 @@ describe("an order clip as a stored page", () => {
     },
   );
 
+  it("stops before payment even with a later Help link", async () => {
+    const text = "Synthetic mug $10.00\nGrand total $10.00\nVisa 4242\nHelp";
+    const doc = savedOrderEvidence({
+      ...(await savedOrderPage(clip())),
+      text,
+      positions: [
+        { ref: "L1.g1", offset: 0 },
+        { ref: "L2.g2", offset: text.indexOf("Help") },
+      ],
+    });
+    expect(doc?.blocks[0]?.text).toBe("Synthetic mug $10.00");
+  });
+
   it("ends a legacy row before the grand total and payment", async () => {
     const page = await savedOrderPage(clip());
     const doc = savedOrderEvidence({

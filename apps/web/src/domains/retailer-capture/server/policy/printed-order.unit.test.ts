@@ -63,6 +63,7 @@ it.each([
   ["beside the count", "2", "Size 2\nQty: 2\n$20.00", undefined],
   ["beside the count in one row", "2", "2 2 $20.00", undefined],
   ["with its label", "Size 2", "Size 2\nQty: 2\n$20.00", "Size 2"],
+  ["in a spaced currency range", "20", "USD 10 – 20", undefined],
   ["in a currency range", "20", "USD 10–20", undefined],
   ["before a decimal price", "10", "Size: 10 USD 20.00", "10"],
   ["after a decimal size", "20", "Size: 10.00 USD 20", undefined],

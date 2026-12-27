@@ -2013,6 +2013,19 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     ]);
   });
 
+  it("keeps the payment card out of the size on a page without rows", async () => {
+    const home = await household();
+    const target = await bankPurchase(home, { orderId: ORDER });
+    const { itemize } = await repairRun(home, target, {
+      page: { text: receipt("Crew tee\nQty 1 $20.00") },
+      reading: { lines: [{ ...read("Crew tee", 20, 1), size: "4242" }] },
+    });
+    const claimed = { ...item("Crew tee", 20, 1), size: "4242" };
+    applied(await itemize({ order: { ...claim, lines: [claimed] } }));
+    const [stored] = await storedLines();
+    expect(stored).not.toHaveProperty("size");
+  });
+
   it("refuses two printed colors for one item", async () => {
     const home = await household();
     const target = await bankPurchase(home, { orderId: ORDER });

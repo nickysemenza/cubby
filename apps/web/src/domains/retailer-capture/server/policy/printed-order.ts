@@ -183,7 +183,7 @@ const totalsIn = (lines: readonly string[], label?: RegExp) =>
 
 /** A bare Total may price the last item. Keep that amount, never the
  * payment below it. An explicit order total is outside the item. */
-export function orderFooter(lines: readonly string[]) {
+function orderFooter(lines: readonly string[]) {
   const row = totalRowsIn(lines.map(words), WHOLE_TOTAL_LABEL)[0];
   if (!row) return undefined;
   const label = words(lines[row.index]!);
@@ -192,6 +192,9 @@ export function orderFooter(lines: readonly string[]) {
   while (end < lines.length && !printedAmounts(lines[end]!).size) end++;
   return end + 1;
 }
+
+export const legacyItemText = (lines: readonly string[]) =>
+  lines.slice(0, orderFooter(lines)).join("\n");
 
 export const printedOrderTotalRows = (lines: readonly string[]) =>
   totalRowsIn(lines.map(words));
@@ -577,8 +580,13 @@ const MARKED_PRICE = new RegExp(
 const WHOLE_USD =
   /(?<![\p{L}\p{N}.,-])(\d[\d,]*)\s+USD\b(?!\s+\d)|\bUSD\s+(\d[\d,]*)(?![\p{L}\p{N}.])/giu;
 
+// A range identifies neither a single unit price nor a selected size.
+const priceRange =
+  /(?:\$|\bUSD\b)\s*\d[\d,.]*\s*-\s*(?:USD|\$)?\s*\d|\d\s*-\s*\d[\d,.]*\s+USD\b/iu;
+
 /** Between two bare numbers USD alone does not identify the price. */
 export function rowPrices(text: string) {
+  if (priceRange.test(plain(text))) return null;
   const amounts = printedAmounts(text);
   if (/\d\s+USD\s+\d[\d,]*(?![\d,.])/iu.test(text)) return null;
   text = text.replace(MARKED_PRICE, " ");
@@ -1416,6 +1424,7 @@ export function checkSameMoney(
 export function agreedOptions(claimed: Line, read: Line, text: string) {
   const agreed: Pick<LineLinks, "color" | "size"> = {};
   const original = plain(text);
+  if (priceRange.test(original)) return agreed;
   const printed = original.replace(WHOLE_USD, " ").replace(MARKED_PRICE, " ");
   const isPrinted = (value: string) => {
     if (!/^\$?\s?\d[\d.,]*$/u.test(value)) return prints(printed, value);
