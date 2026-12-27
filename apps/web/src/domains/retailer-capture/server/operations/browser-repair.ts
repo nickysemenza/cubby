@@ -1642,14 +1642,20 @@ export async function searchRepairProductCandidates(
       target,
     );
     if (!receipt?.vendorId)
-      throw refused("A verified linked receipt with open goods is required.");
+      throw refused(
+        "No open receipt item is available to this Run. An earlier verified booking remains valid.",
+      );
     vendorId = receipt.vendorId;
     // Shared receipt access permits searches using the verified item facts.
     searchItems = input.items.map(({ name }) => {
       const [match, rival] = receipt.items.filter(({ line }) =>
         sameLineTitle(line.title.slice(0, 300), name),
       );
-      if (!match || rival)
+      if (rival)
+        throw refused(
+          `Multiple receipt items match "${name}". Retry the other titles separately.`,
+        );
+      if (!match)
         throw refused(
           "Use the title of one eligible item from repair_context.",
         );
