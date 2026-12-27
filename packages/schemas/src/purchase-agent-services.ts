@@ -36,6 +36,7 @@ import {
   browserRepairProposalStatus,
   piRepairReport,
   investigationAnchor,
+  investigationPurchaseLead,
   investigationExactAnchor,
   purchaseInvestigationContext,
   purchaseRepairMode,
@@ -500,7 +501,31 @@ const historyOrderNumbers = z
   .max(60);
 
 const investigationCandidate = z.string().regex(/^mail_[0-9a-f]{32}$/u);
+// Text terms are literal phrases. The host supplies Gmail operators.
+export const investigationReceiptQuery = z
+  .strictObject({
+    kind: z.literal("receipt"),
+    terms: z
+      .array(
+        z
+          .string()
+          .trim()
+          .min(2)
+          .max(128)
+          .regex(/^[^"\\\p{C}]+$/u)
+          .regex(/[\p{L}\p{N}]/u),
+      )
+      .min(1)
+      .max(6),
+    from: z.iso.date().optional(),
+    to: z.iso.date().optional(),
+  })
+  .refine(
+    ({ from, to }) => !from || !to || from <= to,
+    "End date must be on or after the start date.",
+  );
 export const investigationMailSearchInput = z.union([
+  z.strictObject({ anchor: investigationReceiptQuery }),
   z.strictObject({ anchor: investigationAnchor }),
   z.strictObject({
     anchor: investigationExactAnchor,
@@ -517,12 +542,7 @@ export const investigationMailSearchResult = z.object({
       text: z.string().nullable(),
     }),
   ),
-  purchases: z.array(
-    z.object({
-      id: purchaseShortcode,
-      order: z.string().nullable(),
-    }),
-  ),
+  purchases: z.array(investigationPurchaseLead),
 });
 export const investigationMailAcquireInput = z.strictObject({
   candidate: investigationCandidate,

@@ -236,90 +236,93 @@ describe("targeted Gmail investigations", () => {
     ).toBe(true);
   });
 
-  it("passes only the selected original to acquisition with its real owner", async () => {
-    const { ctx, shared } = await fixture();
-    const source = fixtures([
-      mail("exact", tracking.value),
-      mail("also-exact", tracking.value),
-    ]);
-    connect.mockImplementation(async (_db, _user, mailbox) =>
-      mailbox === shared.mailboxId ? source : fixtures([]),
-    );
-    const [candidate] = await searchInvestigationGmail(ctx, {
-      anchor: tracking,
-    });
-    await expect(
-      acquireInvestigationGmail(ctx, {
+  it.each([tracking, { kind: "receipt" as const, terms: ["Synthetic order"] }])(
+    "passes only the selected $kind original to acquisition with its real owner",
+    async (anchor) => {
+      const { ctx, shared } = await fixture();
+      const source = fixtures([
+        mail("exact", `Shipping confirmation ${tracking.value}`),
+        mail("also-exact", `Shipping confirmation ${tracking.value}`),
+      ]);
+      connect.mockImplementation(async (_db, _user, mailbox) =>
+        mailbox === shared.mailboxId ? source : fixtures([]),
+      );
+      const [candidate] = await searchInvestigationGmail(ctx, {
+        anchor,
+      });
+      await expect(
+        acquireInvestigationGmail(ctx, {
+          candidate: candidate!,
+          assertCurrent: async () => {
+            throw new Error("Synthetic grant revoked");
+          },
+        }),
+      ).rejects.toThrow("Synthetic grant revoked");
+      expect(await getDb(t.db).select().from(email)).toHaveLength(0);
+      expect(await getDb(t.db).select().from(run)).toHaveLength(0);
+      const acquired = await acquireInvestigationGmail(ctx, {
         candidate: candidate!,
-        assertCurrent: async () => {
-          throw new Error("Synthetic grant revoked");
+      });
+      expect(acquired).toMatchObject({
+        ledgerPartyId: shared.ledgerPartyId,
+        checksum: candidate!.checksum,
+      });
+      expect(await getDb(t.db).select().from(email)).toMatchObject([
+        {
+          ledgerPartyId: shared.ledgerPartyId,
+          mailboxId: shared.mailboxId,
+          messageId: "exact",
+          executionPolicy: "classification_only",
         },
-      }),
-    ).rejects.toThrow("Synthetic grant revoked");
-    expect(await getDb(t.db).select().from(email)).toHaveLength(0);
-    expect(await getDb(t.db).select().from(run)).toHaveLength(0);
-    const acquired = await acquireInvestigationGmail(ctx, {
-      candidate: candidate!,
-    });
-    expect(acquired).toMatchObject({
-      ledgerPartyId: shared.ledgerPartyId,
-      checksum: candidate!.checksum,
-    });
-    expect(await getDb(t.db).select().from(email)).toMatchObject([
-      {
+      ]);
+      expect(acquired.status).toBe("classification_pending");
+      const getCount = source.getMessage.mock.calls.length;
+      await expect(
+        readInvestigationGmailStatus(ctx, { candidate: candidate! }),
+      ).resolves.toEqual(acquired);
+      expect(source.getMessage).toHaveBeenCalledTimes(getCount);
+      const [classifier] = await getDb(t.db).select().from(run);
+      expect(classifier).toMatchObject({
+        ledgerPartyId: shared.ledgerPartyId,
+        actorUserId: shared.userId,
+        purpose: "mail_reclassify",
+      });
+      const [retained] = await getDb(t.db).select().from(email);
+      expect(mailReclassifyRunInput.parse(classifier!.input).emails).toEqual([
+        { emailId: retained!.id, checksum: acquired.checksum },
+      ]);
+      await ingestGmailMessages(t.db, source, {
         ledgerPartyId: shared.ledgerPartyId,
         mailboxId: shared.mailboxId,
-        messageId: "exact",
-        executionPolicy: "classification_only",
-      },
-    ]);
-    expect(acquired.status).toBe("classification_pending");
-    const getCount = source.getMessage.mock.calls.length;
-    await expect(
-      readInvestigationGmailStatus(ctx, { candidate: candidate! }),
-    ).resolves.toEqual(acquired);
-    expect(source.getMessage).toHaveBeenCalledTimes(getCount);
-    const [classifier] = await getDb(t.db).select().from(run);
-    expect(classifier).toMatchObject({
-      ledgerPartyId: shared.ledgerPartyId,
-      actorUserId: shared.userId,
-      purpose: "mail_reclassify",
-    });
-    const [retained] = await getDb(t.db).select().from(email);
-    expect(mailReclassifyRunInput.parse(classifier!.input).emails).toEqual([
-      { emailId: retained!.id, checksum: acquired.checksum },
-    ]);
-    await ingestGmailMessages(t.db, source, {
-      ledgerPartyId: shared.ledgerPartyId,
-      mailboxId: shared.mailboxId,
-      messageIds: [retained!.messageId],
-      runId: runEntityId.parse(classifier!.id),
-      reclassify: true,
-      triage: async () => "related",
-      relevance: async () => ({
-        classification: "related",
-        reason: "Synthetic shipping confirmation",
-      }),
-    });
-    const ready = await readInvestigationGmailStatus(ctx, {
-      candidate: candidate!,
-    });
-    expect(ready.status).toBe("ready");
-    expect(await getDb(t.db).select().from(email)).toHaveLength(1);
-    const revoked = () =>
-      setHouseholdReceiptLookup(
-        t.db,
-        { mailboxId: shared.mailboxId, enabled: false },
-        shared,
-      );
-    await revoked();
-    await expect(
-      readInvestigationGmailStatus(ctx, { candidate: candidate! }),
-    ).resolves.toEqual({ status: "unavailable" });
-    await expect(
-      acquireInvestigationGmail(ctx, { candidate: candidate! }),
-    ).rejects.toThrow("unavailable");
-  });
+        messageIds: [retained!.messageId],
+        runId: runEntityId.parse(classifier!.id),
+        reclassify: true,
+        triage: async () => "related",
+        relevance: async () => ({
+          classification: "related",
+          reason: "Synthetic shipping confirmation",
+        }),
+      });
+      const ready = await readInvestigationGmailStatus(ctx, {
+        candidate: candidate!,
+      });
+      expect(ready.status).toBe("ready");
+      expect(await getDb(t.db).select().from(email)).toHaveLength(1);
+      const revoked = () =>
+        setHouseholdReceiptLookup(
+          t.db,
+          { mailboxId: shared.mailboxId, enabled: false },
+          shared,
+        );
+      await revoked();
+      await expect(
+        readInvestigationGmailStatus(ctx, { candidate: candidate! }),
+      ).resolves.toEqual({ status: "unavailable" });
+      await expect(
+        acquireInvestigationGmail(ctx, { candidate: candidate! }),
+      ).rejects.toThrow("unavailable");
+    },
+  );
 
   it("refuses a model-uncertain original once its exact classifier finishes", async () => {
     const { ctx, own } = await fixture();

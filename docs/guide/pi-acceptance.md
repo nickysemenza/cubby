@@ -1866,6 +1866,18 @@ Vendor account, lines, Email, shipment, Shop order and posted charge
 against their evidence. Leave ambiguous links open. Undo the import and
 verify that pre-existing records and links survive.
 
+The flexible lookup adds a held-out case where an unlinked Shop preorder has
+only a seller, date, item and total. Pi can choose and refine terms and
+dates, compare a household Purchase with a receipt and use a later shipping
+update to explain the wait. Replay with lookup disabled, enabled and
+revoked. Verify only relevant excerpts leave an enabled mailbox, and that
+the other purchaser's records remain read-only.
+
+For a member's own Shop order, replay with a priced receipt that carries
+no order number. Verify creation and reuse separately, followed by undo.
+Add a competing booking and check that the report names both candidates,
+asks one question and leaves the target unlinked.
+
 The scripted tests do not measure model choices or live Gmail and Chrome
 coverage. Compare coordinator count, latency and cost with the prior flow
 during the installed Pi replay.

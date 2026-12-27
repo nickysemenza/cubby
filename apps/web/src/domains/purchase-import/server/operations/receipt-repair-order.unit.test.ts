@@ -30,6 +30,24 @@ describe("the identity a receipt repair may book", () => {
     },
   );
 
+  it("binds a receipt search pivot to the selected original's number", () => {
+    const pivot = fromPartial<ReceiptRepairHandoff>({
+      orderKey: null,
+      scope: { anchors: [] },
+      candidate: {
+        root: { kind: "receipt", terms: ["Synthetic purchase"] },
+        anchor: { kind: "order", value: "TEST-1001" },
+      },
+    });
+    expect(() => assertReceiptRepairIdentity(pivot, "TEST-1001")).not.toThrow();
+    expect(() => assertReceiptRepairIdentity(pivot, "TEST-2002")).toThrow(
+      /another number/u,
+    );
+    expect(() => assertReceiptRepairIdentity(pivot, null)).toThrow(
+      /another number/u,
+    );
+  });
+
   it("refuses a choice that keeps the order apart from another Purchase", () => {
     expect(() =>
       assertReceiptRepairIdentity(repair, "TEST-1001", ["SYNTHETIC"]),

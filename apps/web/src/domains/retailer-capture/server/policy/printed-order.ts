@@ -605,7 +605,8 @@ function refuseMarkup({ jsonLdSummary }: BrowserCommandObservation) {
   return jsonLd;
 }
 
-const orderIdsIn = (text: string) =>
+/** Merchant order identifiers explicitly labeled in the visible text. */
+export const printedOrderIds = (text: string) =>
   [...text.matchAll(OTHER_ORDER)].flatMap(([, id]) =>
     /\d/u.test(id!) ? [id!.replace(/[-_/.]+$/u, "")] : [],
   );
@@ -625,7 +626,7 @@ function partAbout(page: BrowserCommandObservation, key: string) {
   let own = false;
   const text = page.text.split("\n").filter((line) => {
     const others = [
-      ...orderIdsIn(words(line)),
+      ...printedOrderIds(words(line)),
       ...(page.visibleOrders ?? []).map((entry) => words(entry.orderId)),
     ];
     if (prints(words(line), id)) own = true;
@@ -934,7 +935,7 @@ export function checkPrintedOrder(
   const named = [
     ...jsonLdOrderIds(jsonLd),
     ...(page.visibleOrders ?? []).map((entry) => entry.orderId),
-    ...orderIdsIn(text),
+    ...printedOrderIds(text),
   ];
   if (named.some((id) => normalizeOrderKey(id) !== key))
     refuse("order_unclear", "The page names more than one order.", "orderId");
