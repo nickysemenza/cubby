@@ -47,7 +47,7 @@ const REPAIR_EVIDENCE = `## Evidence
 - Keep values whole across line breaks and decimal points. For unreadable
   characters (�) use a legible match elsewhere and cite it, or leave the value
   unknown.
-- The \`savedPageRef\` of a page is the \`pageRef\` of a save.`;
+- For writes, copy \`savedPageRef\` into \`pageRef\`. A short reference like p1 is for navigation only.`;
 
 const REPAIR_ITEMS = `## Items
 
@@ -123,7 +123,7 @@ const REPAIR_RESULTS = `## Results are final
   and none after a refusal or failure: read that result, then send what still
   applies. \`propose_purchase_repair\` is always alone.
 - \`applied\` is saved, unless it says \`undone: true\`: someone took it back, so
-  report that and do not save it again. \`refused\` changed nothing.
+  report that and do not save it again. \`refused\` can still keep evidence for review.
 - Never retry a refusal with another source, target, tool or wording, except as
   the section of that save says.`;
 
@@ -314,7 +314,7 @@ other read and change.
 
 - \`billing\`: do Billing history for each of \`savedPage.purchases\` that has a row
   of its date and amount.
-- \`order\`: call \`itemize_purchase\` with \`initialPage.pageRef\`. Use the purchase
+- \`order\`: call \`itemize_purchase\` with the saved page reference. Use the purchase
   in \`savedPage.purchases\` if present. Otherwise omit \`purchaseShortcode\` so
   Cubby can identify the order. With \`savedPage.enrichOnly\`, only links and
   photos on an existing order may change.`;
