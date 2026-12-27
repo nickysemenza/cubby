@@ -79,7 +79,8 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
         const recheck = () => {
           if (stopped || urgency(query) !== "now") return;
           pending.add(query);
-          requestRefresh();
+          // Every ring waiting on this read shares one reread.
+          queueMicrotask(requestRefresh);
         };
         void query.promise?.then(recheck, recheck);
       } else (when === "now" ? pending : imageWork).add(query);

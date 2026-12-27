@@ -822,7 +822,8 @@ describe("household change invalidation", () => {
 
     Socket.current.ring({ product: null });
     await vi.advanceTimersByTimeAsync(0);
-    Socket.current.ring({ imagePicture: ["IMG-D6J5"] });
+    for (let ring = 0; ring < 3; ring += 1)
+      Socket.current.ring({ imagePicture: ["IMG-D6J5"] });
     await vi.advanceTimersByTimeAsync(0);
     await land(["IMG-D6J5"]);
     expect(read).toHaveBeenCalledTimes(3);
