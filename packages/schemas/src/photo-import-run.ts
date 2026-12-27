@@ -613,11 +613,11 @@ export const listPhotoGroupProposalsInput = z
       .optional()
       .describe("Read just these groups, in the supplied order."),
     cursor: z.number().int().nonnegative().optional(),
-    limit: z.number().int().min(1).max(200).optional(),
+    pageSize: z.number().int().min(1).max(200).optional(),
   })
   .refine(
-    ({ groupKeys, cursor, limit }) =>
-      !groupKeys || (cursor === undefined && limit === undefined),
+    ({ groupKeys, cursor, pageSize }) =>
+      !groupKeys || (cursor === undefined && pageSize === undefined),
     "Choose groupKeys or pagination for this read",
   );
 

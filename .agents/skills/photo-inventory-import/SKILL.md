@@ -21,7 +21,7 @@ proposing groups, and preserve explicit per-item exceptions.
 ## Review drafts
 
 In the member's Claude or Codex session, read `run_read.proposals` with
-`resultDetail: "full"` and `groupKeys`, or use `limit: 5` and follow `nextCursor` as `cursor` until null. Show related photos together and ask once per decision.
+`resultDetail: "full"` and `groupKeys`, or use `pageSize: 5` and follow `nextCursor` as `cursor` until null. Show related photos together and ask once per decision.
 Use `run.save_groups` for requested edits, including member-reviewed drafts.
 Send complete affected groups together with `expectedRevisions` (each existing
 group saved or removed needs `groupKey` and `updatedAt`). Preserve other edits.

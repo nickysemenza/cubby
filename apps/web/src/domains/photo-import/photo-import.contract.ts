@@ -750,7 +750,7 @@ export const photoImportContract = defineContract(
     }),
     proposals: query({
       description:
-        "Read photo groups, approval conflicts and unassigned images. For full details pass groupKeys or a small limit and repeat with cursor from nextCursor until null. Omit both for the whole Run. Unassigned images always cover the whole Run.",
+        "Read photo groups, approval conflicts and unassigned images. For full details pass groupKeys or a small pageSize and repeat with cursor from nextCursor until null. Omit both for the whole Run. Unassigned images always cover the whole Run.",
       input: listPhotoGroupProposalsInput,
       output: photoGroupProposalList,
     }),

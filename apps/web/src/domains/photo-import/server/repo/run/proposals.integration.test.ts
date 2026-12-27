@@ -1672,7 +1672,8 @@ describe("photo group proposals", () => {
       );
       expect(failed.results[0]).toMatchObject({
         outcome: "failed",
-        error: expect.stringContaining("PhotoGroupProposal"),
+        error:
+          "Cubby couldn't save this group. Check its status before retrying.",
       });
       expect((await readRow(run.id, "settlement"))?.state).toBe("proposed");
       expect(
@@ -1862,7 +1863,7 @@ describe("photo group proposals", () => {
         .filter(({ state }) => state === "proposed")
         .map(({ groupKey }) => groupKey),
     ).toEqual(["shirt", "unselected"]);
-    for (const options of [{ limit: 1 }, { cursor: 1, limit: 2 }]) {
+    for (const options of [{ pageSize: 1 }, { cursor: 1, pageSize: 2 }]) {
       const page = await listPhotoGroupProposals(
         ctx.db,
         run.shortcode,
@@ -1870,7 +1871,7 @@ describe("photo group proposals", () => {
       );
       const start = options.cursor ?? 0;
       expect(page.proposals).toEqual(
-        approved.proposals.slice(start, start + options.limit),
+        approved.proposals.slice(start, start + options.pageSize),
       );
       expect(page.nextCursor).toBe(start === 0 ? 1 : null);
       expect(page.unassignedImageIds).toEqual(approved.unassignedImageIds);

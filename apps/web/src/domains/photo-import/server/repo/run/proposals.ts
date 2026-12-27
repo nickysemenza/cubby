@@ -770,13 +770,13 @@ async function loadPhotoRunReview(db: Database, run: LoadedRun) {
 
 type PhotoProposalReadOptions = Pick<
   z.input<typeof listPhotoGroupProposalsInput>,
-  "groupKeys" | "cursor" | "limit"
+  "groupKeys" | "cursor" | "pageSize"
 >;
 
 async function buildList(
   db: Database,
   run: LoadedRun,
-  { groupKeys, cursor, limit }: PhotoProposalReadOptions = {},
+  { groupKeys, cursor, pageSize }: PhotoProposalReadOptions = {},
 ) {
   const [roster, proposals] = await loadPhotoProposalRoster(db, run);
   let rows = proposals;
@@ -784,9 +784,9 @@ async function buildList(
   if (groupKeys) {
     const byKey = new Map(proposals.map((row) => [row.groupKey, row]));
     rows = [...new Set(groupKeys)].flatMap((key) => byKey.get(key) ?? []);
-  } else if (cursor !== undefined || limit !== undefined) {
+  } else if (cursor !== undefined || pageSize !== undefined) {
     const start = cursor ?? 0;
-    const end = start + (limit ?? 50);
+    const end = start + (pageSize ?? 50);
     rows = proposals.slice(start, end);
     nextCursor = end < proposals.length ? end : null;
   }
