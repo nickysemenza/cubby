@@ -3,10 +3,10 @@ import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-c
 
 import type { PurchaseState } from "../repo/purchase-state";
 import {
-  autoSettleDecision,
   type ConservationRefusal,
   isAnsweredByRecord,
   lacksOnlyPaidAmount,
+  settlementDoubts,
   tenderClean,
 } from "./ai-receipt-extraction";
 
@@ -28,18 +28,9 @@ export function savedOrderDoubts(
     open: readonly string[];
   },
 ): string[] {
-  const { reasons } = autoSettleDecision({
-    conservation: facts.conservation,
-    vendor: "resolved",
-    tenderClean: tenderClean(order),
-    corroboratedByLedger: facts.corroborated,
-    confidence: order.confidence,
-    warnings: order.warnings,
-    refundPresent: order.refunds.length > 0,
-  });
   return [
     ...new Set([
-      ...reasons,
+      ...settlementDoubts(order, facts),
       ...facts.open,
       ...(order.orderId ? [] : ["missing_order_number"]),
     ]),

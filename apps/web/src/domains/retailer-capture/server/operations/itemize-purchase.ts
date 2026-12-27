@@ -83,16 +83,14 @@ import { AppError } from "~/server/errors/app-error";
 import { createLogger } from "~/server/observability/log";
 
 import {
-  autoSettleDecision,
   captureInputFromExtraction,
   claimAsExtraction,
   conservationRefusal,
   doubtsPayment,
   includedDiscount,
   isOnlyEstimated,
-  lacksOnlyPaidAmount,
   previewOnlyReasons,
-  tenderClean,
+  settlementDoubts,
   paidOtherwise,
   withWholePayment,
 } from "../policy/ai-receipt-extraction";
@@ -1488,18 +1486,13 @@ async function writeItemization(
   // Both readings must be fit to book, though only the claim is booked.
   const gates = [order, read].flatMap((candidate) => [
     ...previewOnlyReasons(candidate),
-    ...autoSettleDecision({
+    ...settlementDoubts(candidate, {
       conservation: conservationRefusal(candidate),
-      vendor: "resolved",
+      corroborated,
+      paidInFull: paidInFull || chargedOn !== null,
       // One final charge of the whole total stands for a payment not given.
-      tenderClean: candidate.payments.length
-        ? tenderClean(candidate, paidInFull || chargedOn !== null)
-        : lacksOnlyPaidAmount(candidate),
-      corroboratedByLedger: corroborated,
-      confidence: candidate.confidence,
-      warnings: candidate.warnings,
-      refundPresent: candidate.refunds.length > 0,
-    }).reasons,
+      mayLackPayment: true,
+    }),
   ]);
   if (gates.length)
     refuse(
@@ -1642,6 +1635,7 @@ async function writeItemization(
       "needs_member",
       "Booking this would change how the purchase is shared between people.",
     );
+  const { created: createdPurchase, orderLink } = matched ?? {};
   const receipt = await recordItemization(tx, actor, {
     runId: dispatch.runId,
     requestKey: request.requestKey,
@@ -1668,8 +1662,8 @@ async function writeItemization(
     before: parts?.before ?? before,
     after,
     joined: parts?.joined ?? null,
-    createdPurchase: matched?.created,
-    orderLink: matched?.orderLink,
+    createdPurchase,
+    orderLink,
   });
   if (!receipt)
     return refuse(

@@ -76,6 +76,18 @@ describe("what holds a verified order", () => {
     expect(savedOrderDoubts(order, clean)).toEqual([]);
   });
 
+  const paidWith = (label: string) => ({
+    payments: [{ ...card(12.5), label, cardLastFour: "4242" }],
+  });
+  it.each(["Rewards Visa ending in 4242", "Visa Check Card ending in 4242"])(
+    "settles the card %j",
+    (label) => {
+      expect(savedOrderDoubts({ ...order, ...paidWith(label) }, clean)).toEqual(
+        [],
+      );
+    },
+  );
+
   type Case = [string, Partial<BrowserExtractedOrder>, Partial<Facts>, string];
   it.each<Case>([
     ["no matching charge", {}, { corroborated: false }, "uncorroborated"],
@@ -92,6 +104,14 @@ describe("what holds a verified order", () => {
       {},
       "ambiguous_tender",
     ],
+    [
+      "a gift card read as a card",
+      paidWith("Gift card ending in 4242"),
+      {},
+      "ambiguous_tender",
+    ],
+    ["cash read as a card", paidWith("Cash"), {}, "ambiguous_tender"],
+    ["two cards", { payments: [card(6), card(6.5)] }, {}, "ambiguous_tender"],
     ["a refund", { refunds: [refund] }, {}, "refund_present"],
     ["a doubtful reading", { warnings: ["?"] }, {}, "extraction_warnings"],
     ["a sum that is off", {}, { conservation: "sum_mismatch" }, "sum_mismatch"],

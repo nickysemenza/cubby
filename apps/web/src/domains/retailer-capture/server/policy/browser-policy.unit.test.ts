@@ -7,14 +7,14 @@ import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-c
 
 import { purchaseStateOf } from "../repo/purchase-state";
 import {
-  autoSettleDecision,
   conservationRefusal,
   orderFromJsonLd,
   pageConflictCues,
+  paidOtherwise,
+  settlementDoubts,
   tenderClean,
   isOnlyEstimated,
   withWholePayment,
-  type AutoSettleFacts,
 } from "./ai-receipt-extraction";
 import { etagMatches } from "./browser-policy";
 import {
@@ -281,37 +281,42 @@ describe("AI receipt gates", () => {
     );
   });
 
-  const clean: AutoSettleFacts = {
-    conservation: null,
-    refundPresent: false,
-    vendor: "resolved",
-    tenderClean: true,
-    corroboratedByLedger: true,
-    confidence: "high",
-    warnings: [],
-  };
+  const clean = { conservation: null, corroborated: true };
 
   it("settles only when every gate passes", () => {
-    expect(autoSettleDecision(clean)).toEqual({ settle: true, reasons: [] });
+    expect(settlementDoubts(order(), clean)).toEqual([]);
     expect(
-      autoSettleDecision({
+      settlementDoubts(order({ tender: "split_or_stored_value" }), {
         ...clean,
         conservation: "sum_mismatch",
-        vendor: "ambiguous",
-        tenderClean: false,
-      }).reasons,
-    ).toEqual(["sum_mismatch", "vendor_ambiguous", "ambiguous_tender"]);
+      }),
+    ).toEqual(["sum_mismatch", "ambiguous_tender"]);
+  });
+
+  it("lets the bank stand only for a payment that is not given at all", () => {
+    const paidBy = (patch: Partial<BrowserExtractedOrder>) =>
+      settlementDoubts(order(patch), { ...clean, mayLackPayment: true });
+    expect(paidBy({ payments: [] })).toEqual([]);
+    expect(settlementDoubts(order({ payments: [] }), clean)).toEqual([
+      "ambiguous_tender",
+    ]);
+    expect(paidBy({ payments: [], tender: "split_or_stored_value" })).toEqual([
+      "ambiguous_tender",
+    ]);
+    expect(paidBy({ payments: [unpriced({ label: "Gift card" })] })).toEqual([
+      "ambiguous_tender",
+    ]);
   });
 
   it("needs independent ledger corroboration, never a printed id alone", () => {
     expect(
-      autoSettleDecision({ ...clean, corroboratedByLedger: false }).reasons,
+      settlementDoubts(order(), { ...clean, corroborated: false }),
     ).toEqual(["uncorroborated"]);
+    expect(settlementDoubts(order({ confidence: "medium" }), clean)).toEqual([
+      "low_confidence",
+    ]);
     expect(
-      autoSettleDecision({ ...clean, confidence: "medium" }).reasons,
-    ).toEqual(["low_confidence"]);
-    expect(
-      autoSettleDecision({ ...clean, warnings: ["blurry total"] }).reasons,
+      settlementDoubts(order({ warnings: ["blurry total"] }), clean),
     ).toEqual(["extraction_warnings"]);
   });
 
@@ -890,16 +895,54 @@ describe("payment and refund gates", () => {
 
   it("holds an order that carries a refund", () => {
     expect(
-      autoSettleDecision({
-        conservation: null,
-        vendor: "resolved",
-        tenderClean: true,
-        corroboratedByLedger: true,
-        confidence: "high",
-        warnings: [],
-        refundPresent: true,
-      }).reasons,
+      settlementDoubts(
+        order({
+          refunds: [
+            {
+              label: "Refund",
+              amount: 2,
+              toStoredValue: false,
+              reference: null,
+              creditedAt: null,
+            },
+          ],
+        }),
+        { conservation: null, corroborated: true, paidInFull: true },
+      ),
     ).toContain("refund_present");
+  });
+
+  // Both readings call each of these one card payment of the whole total.
+  const labelled = (label: string, cardLastFour: string | null = "4242") =>
+    order({
+      payments: [{ tender: "card", label, amount: 12.5, cardLastFour }],
+    });
+  it.each<[string, string | null, boolean]>([
+    ["Rewards Visa ending in 4242", "4242", true],
+    ["Visa Check Card ending in 4242", "4242", true],
+    // Without a card number, the words are all that shows other money.
+    ["Rewards", null, false],
+    ["Rewards ending in 4242", "4242", false],
+    ["Rewards Visa ending in 1234", "4242", false],
+    ["Check", null, false],
+    ["Gift card ending in 4242", "4242", false],
+    ["Rewards gift card ending in 4242", "4242", false],
+    ["Cash", "4242", false],
+    ["Points ending in 4242", "4242", false],
+    ["Store credit ending in 4242", "4242", false],
+    ["Split payment, Visa ending in 4242", "4242", false],
+    ["Refund to Rewards Visa ending in 4242", "4242", false],
+  ])("reads the label %j with the card %j as one card: %j", (...given) => {
+    const [label, ending, isCard] = given;
+    // Not even a final charge of the whole total clears another tender.
+    for (const paidInFull of [false, true])
+      expect(tenderClean(labelled(label, ending), paidInFull)).toBe(isCard);
+  });
+
+  it("asks of a linked mail's card label what a page's is asked", () => {
+    expect(paidOtherwise(labelled("Rewards Visa ending in 4242"))).toBe(false);
+    expect(paidOtherwise(labelled("Rewards", null))).toBe(true);
+    expect(paidOtherwise(labelled("Gift card ending in 4242"))).toBe(true);
   });
 });
 

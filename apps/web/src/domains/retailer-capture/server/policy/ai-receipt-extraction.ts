@@ -808,6 +808,24 @@ const PART_PAID =
 const NON_CARD_LABEL =
   /\b(cash|cheque|check|money ?order|cod|cash on delivery|pay on delivery)\b/iu;
 
+const CARD_NAME_WORDS = /\b(?:rewards?|checks?)\b/giu;
+/** What a payment's label can say against its tender. Cards are named after
+ * rewards and checking accounts, so beside a card number those words say
+ * nothing: both readings of a page must give it, and the page must print it.
+ * Without one they can be all that shows points or a paper check. A gift card
+ * has a number too, so its name, cash and a refund always count. */
+const tenderWords = ({
+  label,
+  cardLastFour,
+  tender,
+}: BrowserExtractedOrder["payments"][number]) =>
+  tender === "card" &&
+  cardLastFour &&
+  label.includes(cardLastFour) &&
+  label.split(/\s+/u).some(isCleanPaymentMethod)
+    ? label.replace(CARD_NAME_WORDS, " ")
+    : label;
+
 /**
  * Single plain tender, on positive evidence only: the page prints exactly one
  * card, wallet or bank payment whose printed amount is the whole total, and
@@ -828,10 +846,10 @@ export function tenderClean(
     order.payments.length !== 1 ||
     !only ||
     !CLEAN_TENDERS.has(only.tender) ||
-    TENDER_PATTERN.test(only.label) ||
+    TENDER_PATTERN.test(tenderWords(only)) ||
     // A card or wallet payment labelled cash, a check or a money order is
     // not the card it claims to be.
-    (only.tender !== "bank" && NON_CARD_LABEL.test(only.label)) ||
+    (only.tender !== "bank" && NON_CARD_LABEL.test(tenderWords(only))) ||
     only.amount === null ||
     !wholeCents(only.amount) ||
     cents(only.amount) !== cents(order.total)
@@ -856,39 +874,39 @@ export function tenderClean(
   );
 }
 
-export type AutoSettleFacts = {
-  conservation: ConservationRefusal | null;
-  vendor: "resolved" | "unknown" | "ambiguous";
-  tenderClean: boolean;
-  /**
-   * An independent existing record of this member's order at this vendor: an
-   * order Email, or exactly one posted or pending spending charge.
-   */
-  corroboratedByLedger: boolean;
-  confidence: BrowserExtractedOrder["confidence"];
-  warnings: readonly string[];
-  /** The page prints a refund or return for this order. */
-  refundPresent: boolean;
-};
-
 /**
- * Whether an extracted order may settle directly, and every reason it may
- * not. The page alone never vouches for itself: a printed order number or
- * the page's own JSON-LD is not corroboration, only an independent record is.
+ * Every reason an extracted order may not settle, none when it may. The page
+ * alone never vouches for itself: a printed order number or the page's own
+ * JSON-LD is not corroboration, only an independent record is.
  */
-export function autoSettleDecision(facts: AutoSettleFacts): {
-  settle: boolean;
-  reasons: string[];
-} {
-  const reasons: string[] = [];
-  if (facts.conservation) reasons.push(facts.conservation);
-  if (facts.vendor !== "resolved") reasons.push(`vendor_${facts.vendor}`);
-  if (!facts.tenderClean) reasons.push("ambiguous_tender");
-  if (facts.confidence !== "high") reasons.push("low_confidence");
-  if (facts.warnings.length) reasons.push("extraction_warnings");
-  if (facts.refundPresent) reasons.push("refund_present");
-  if (!facts.corroboratedByLedger) reasons.push("uncorroborated");
-  return { settle: reasons.length === 0, reasons };
+export function settlementDoubts(
+  order: BrowserExtractedOrder,
+  facts: {
+    conservation: ConservationRefusal | null;
+    /**
+     * An independent existing record of this member's order at this vendor: an
+     * order Email, exactly one posted or pending spending charge, or the
+     * Purchase that is asked for.
+     */
+    corroborated: boolean;
+    /** Whether one final charge is known to be all that was paid. */
+    paidInFull?: boolean;
+    /** Whether the bank answers for a payment that the order does not give. */
+    mayLackPayment?: boolean;
+  },
+): string[] {
+  const isTenderClean =
+    facts.mayLackPayment && !order.payments.length
+      ? lacksOnlyPaidAmount(order)
+      : tenderClean(order, facts.paidInFull);
+  return [
+    ...(facts.conservation ? [facts.conservation] : []),
+    ...(isTenderClean ? [] : ["ambiguous_tender"]),
+    ...(order.confidence === "high" ? [] : ["low_confidence"]),
+    ...(order.warnings.length ? ["extraction_warnings"] : []),
+    ...(order.refunds.length ? ["refund_present"] : []),
+    ...(facts.corroborated ? [] : ["uncorroborated"]),
+  ];
 }
 
 /** Literal per-line links the browser read from the same order row. */
@@ -1100,7 +1118,7 @@ export const paidOtherwise = ({ tender, payments }: BrowserExtractedOrder) =>
   payments.some(
     (payment) =>
       STORED_VALUE_TENDERS.has(payment.tender) ||
-      TENDER_PATTERN.test(payment.label),
+      TENDER_PATTERN.test(tenderWords(payment)),
   );
 
 /** Whether at most what its one card paid is unclear about the tender: the page
