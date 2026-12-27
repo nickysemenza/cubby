@@ -523,10 +523,23 @@ export function SearchPage({ query = "", type, selected }: SearchPageProps) {
   const resultsRef = useRef<HTMLDivElement>(null);
   const landed = selected !== undefined && activeId === selected;
   useEffect(() => {
-    if (!landed) return;
-    resultsRef.current
-      ?.querySelector(`[data-search-result="${CSS.escape(selected)}"]`)
-      ?.scrollIntoView({ block: "nearest" });
+    const results = resultsRef.current;
+    if (!landed || !results) return;
+    const reveal = () => {
+      const row = results.querySelector(
+        `[data-search-result="${CSS.escape(selected)}"]`,
+      );
+      row?.scrollIntoView({ block: "nearest" });
+      return row != null;
+    };
+    if (reveal()) return;
+    // A folded family can mount after the search selection has settled.
+    // Stop as soon as its row appears so later refreshes never pull focus back.
+    const observer = new MutationObserver(() => {
+      if (reveal()) observer.disconnect();
+    });
+    observer.observe(results, { childList: true, subtree: true });
+    return () => observer.disconnect();
   }, [landed, selected]);
 
   const [recents, setRecents] = useLocalStorage(
