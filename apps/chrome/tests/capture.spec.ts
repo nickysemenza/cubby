@@ -515,6 +515,19 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
   const harness = await launch("consented");
   try {
     await connect(harness);
+    const { PNG } = await import("./mock-cubby.ts");
+    const fetchedAssets: string[] = [];
+    await harness.context.route(
+      "https://cdn.shop.example/assets/**",
+      async (route) => {
+        fetchedAssets.push(route.request().url());
+        await route.fulfill({
+          contentType: "image/png",
+          body: PNG,
+          headers: { "Access-Control-Allow-Origin": "*" },
+        });
+      },
+    );
     const spaUrl = `${ACCOUNT}/orders/spa-hydrated-701234`;
     await harness.context.route(spaUrl, (route) =>
       route.fulfill({
@@ -526,7 +539,7 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
             setTimeout(() => {
               document.getElementById("app").innerHTML = \`
                 <h1>Order #SYN-701234</h1>
-                <p>Order Total: $35.00</p>
+                <p>Order Total: $47.00</p>
                 <div class="shipment-expanded">
                   <div class="order-item">
                     <a href="/products/kettle-10042?variant=black&context=grid">Synthetic Kettle</a>
@@ -535,9 +548,39 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
                 </div>
                 <div class="shipment-collapsed" style="display:none">
                   <div class="order-item">
-                    <a href="/products/mug?variant=blue">Synthetic Mug</a>
+                    <img width="80" height="80" alt="Synthetic Mug" src="https://cdn.shop.example/assets/mug.png">
+                    <img style="display:none" width="80" height="80" alt="Shipment display trap" src="https://cdn.shop.example/assets/shipment-trap-display.png">
+                    <img style="visibility:hidden" width="80" height="80" alt="Shipment visibility trap" src="https://cdn.shop.example/assets/shipment-trap-visibility.png">
+                    <img style="opacity:0" width="80" height="80" alt="Shipment opacity trap" src="https://cdn.shop.example/assets/shipment-trap-opacity.png">
+                    <a href="/products/mug?variant=blue">Synthetic Mug<span style="display:none">PRIVATE_SHIPMENT_INLINE_DISPLAY</span></a>
+                    <a style="display:none" href="/products/shipment-hidden-link">PRIVATE_SHIPMENT_LINK</a>
                     <span>$15.00</span>
+                    <span style="visibility:hidden">PRIVATE_SHIPMENT_INLINE_VISIBILITY</span>
+                    <span style="opacity:0">PRIVATE_SHIPMENT_INLINE_OPACITY</span>
+                    <form><label>PRIVATE_SHIPMENT_LABEL</label><p>PRIVATE_SHIPMENT_FORM</p></form>
+                    <aside><span>PRIVATE_SHIPMENT_CHROME</span></aside>
                   </div>
+                  <div class="order-item" style="display:none">
+                    <img width="80" height="80" alt="Shipment row trap" src="https://cdn.shop.example/assets/shipment-row-display.png">
+                    <a href="/products/shipment-row-trap">PRIVATE_SHIPMENT_ROW_TRAP</a>
+                    <span>$91.00</span>
+                  </div>
+                  <div class="order-item" style="visibility:hidden">
+                    <a href="/products/shipment-vis-trap">PRIVATE_SHIPMENT_VIS_TRAP</a>
+                    <span>$92.00</span>
+                  </div>
+                  <section inert>
+                    <div class="order-item">
+                      <a href="/products/shipment-inert-trap">PRIVATE_SHIPMENT_INERT_TRAP</a>
+                      <span>$93.00</span>
+                    </div>
+                  </section>
+                  <form>
+                    <div class="order-item">
+                      <a href="/products/shipment-form-trap">PRIVATE_SHIPMENT_FORM_TRAP</a>
+                      <span>$94.00</span>
+                    </div>
+                  </form>
                 </div>
                 <div id="account-info" style="display:none">
                   Account ref PRIVATE_SENTINEL
@@ -549,7 +592,112 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
                   Show shipment notes
                 </button>
                 <div id="shipment-note-panel" style="display:none">
-                  <p>Disclosed shipment note</p>
+                  <p>Disclosed shipment note<span style="display:none">PRIVATE_PANEL_INLINE_DISPLAY</span><span style="visibility:hidden">PRIVATE_PANEL_INLINE_VISIBILITY</span><span style="opacity:0">PRIVATE_PANEL_INLINE_OPACITY</span></p>
+                  <div class="order-item" style="display:none">
+                    <img width="80" height="80" alt="Panel display photo" src="https://cdn.shop.example/assets/panel-trap-display.png">
+                    <a href="/products/panel-hidden-trap">PRIVATE_PANEL_PRICED_TRAP</a>
+                    <span>$81.00</span>
+                  </div>
+                  <div class="order-item" style="visibility:hidden">
+                    <img width="80" height="80" alt="Panel vis photo" src="https://cdn.shop.example/assets/panel-trap-visibility.png">
+                    <a href="/products/panel-vis-trap">PRIVATE_PANEL_VIS_TRAP</a>
+                    <span>$82.00</span>
+                  </div>
+                  <div class="order-item" style="opacity:0">
+                    <img width="80" height="80" alt="Panel op photo" src="https://cdn.shop.example/assets/panel-trap-opacity.png">
+                    <a href="/products/panel-op-trap">PRIVATE_PANEL_OP_TRAP</a>
+                    <span>$83.00</span>
+                  </div>
+                  <section inert>
+                    <div class="order-item">
+                      <img width="80" height="80" alt="Panel inert photo" src="https://cdn.shop.example/assets/panel-trap-inert.png">
+                      <a href="/products/panel-inert-trap">PRIVATE_PANEL_INERT_TRAP</a>
+                      <span>$84.00</span>
+                    </div>
+                  </section>
+                  <form>
+                    <label>PRIVATE_PANEL_LABEL</label>
+                    <div class="order-item">
+                      <a href="/products/panel-form-trap">PRIVATE_PANEL_FORM_TRAP</a>
+                      <span>$85.00</span>
+                    </div>
+                  </form>
+                  <footer><span>PRIVATE_PANEL_CHROME</span></footer>
+                </div>
+                <details>
+                  <summary>Gift box items</summary>
+                  <div class="order-item">
+                    <img width="80" height="80" alt="Synthetic Saucer" src="https://cdn.shop.example/assets/saucer.png">
+                    <img style="visibility:hidden" width="80" height="80" alt="Details card vis photo" src="https://cdn.shop.example/assets/details-card-vis.png">
+                    <a href="/products/saucer-2001">Synthetic Saucer<span style="display:none">PRIVATE_DETAILS_INLINE</span></a>
+                    <a style="display:none" href="/products/details-hidden-link">PRIVATE_DETAILS_LINK</a>
+                    <span>$12.00</span>
+                    <aside><span>PRIVATE_DETAILS_CARD_CHROME</span></aside>
+                  </div>
+                  <div class="order-item" style="display:none">
+                    <img width="80" height="80" alt="Details display photo" src="https://cdn.shop.example/assets/details-trap-display.png">
+                    <a href="/products/details-display-trap">PRIVATE_DETAILS_DISPLAY_TRAP</a>
+                    <span>$71.00</span>
+                  </div>
+                  <div class="order-item" style="visibility:hidden">
+                    <a href="/products/details-vis-trap">PRIVATE_DETAILS_VIS_TRAP</a>
+                    <span>$72.00</span>
+                  </div>
+                  <div class="order-item" style="content-visibility:hidden">
+                    <a href="/products/details-cv-trap">PRIVATE_DETAILS_CV_TRAP</a>
+                    <span>$73.00</span>
+                  </div>
+                  <section inert>
+                    <div class="order-item">
+                      <img width="80" height="80" alt="Details inert photo" src="https://cdn.shop.example/assets/details-trap-inert.png">
+                      <a href="/products/details-inert-trap">PRIVATE_DETAILS_INERT_TRAP</a>
+                      <span>$74.00</span>
+                    </div>
+                  </section>
+                  <form>
+                    <label>PRIVATE_DETAILS_LABEL</label>
+                    <div class="order-item">
+                      <a href="/products/details-form-trap">PRIVATE_DETAILS_FORM_TRAP</a>
+                      <span>$75.00</span>
+                    </div>
+                  </form>
+                  <details>
+                    <summary>Nested details</summary>
+                    <div class="order-item">
+                      <a href="/products/details-nested-trap">PRIVATE_DETAILS_NESTED_TRAP</a>
+                      <span>$76.00</span>
+                    </div>
+                  </details>
+                </details>
+                <details style="display:none">
+                  <summary>Hidden details</summary>
+                  <div class="order-item">
+                    <img width="80" height="80" alt="Hidden details photo" src="https://cdn.shop.example/assets/hidden-details-trap.png">
+                    <a href="/products/hidden-details-trap">PRIVATE_HIDDEN_DETAILS_TRAP</a>
+                    <span>$61.00</span>
+                  </div>
+                </details>
+                <details open>
+                  <summary>Visible note</summary>
+                  <p>Open shipment note</p>
+                  <div style="display:none">
+                    <p>PRIVATE_OPEN_DETAILS_HIDDEN</p>
+                    <div class="order-item">
+                      <a href="/products/open-details-trap">PRIVATE_OPEN_DETAILS_TRAP</a>
+                      <span>$62.00</span>
+                    </div>
+                  </div>
+                </details>
+                <button style="opacity:0" aria-expanded="false" aria-controls="hidden-toggle-panel">
+                  Hidden toggle
+                </button>
+                <div id="hidden-toggle-panel" style="display:none">
+                  <p>PRIVATE_HIDDEN_TOGGLE_TEXT</p>
+                  <div class="order-item">
+                    <img width="80" height="80" alt="Hidden toggle photo" src="https://cdn.shop.example/assets/hidden-toggle-trap.png">
+                    <a href="/products/hidden-toggle-trap">PRIVATE_HIDDEN_TOGGLE_TRAP</a>
+                    <span>$63.00</span>
+                  </div>
                 </div>
                 <div style="display:none">
                   <h2>Customers also bought</h2>
@@ -584,6 +732,7 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
     const [clip] = passiveClips(harness);
     const kettleHref = `${ACCOUNT}/products/kettle-10042?variant=black`;
     const mugHref = `${ACCOUNT}/products/mug?variant=blue`;
+    const saucerHref = `${ACCOUNT}/products/saucer-2001`;
     expect(clip!.orderId).toBe("SYN-701234");
     expect(clip!).not.toHaveProperty("lineEvidence");
     expect(clip!.evidenceDoc).toBeDefined();
@@ -618,14 +767,31 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
     expect(mugBlock!.groupId).toBeDefined();
     expect(mugBlock!.groupId).not.toBe(kettleLink!.groupId);
     expect(mugBlock!.linkIds).not.toContain(kettleLink!.id);
+    const saucerBlock = clip!.evidenceDoc!.blocks.find(
+      (block) =>
+        block.text.includes("Synthetic Saucer") && block.collapsed === true,
+    );
+    expect(saucerBlock).toBeDefined();
     expect(clip!.evidenceDoc!.links.map((link) => link.href)).toEqual([
       kettleHref,
       mugHref,
+      saucerHref,
     ]);
     for (const link of clip!.evidenceDoc!.links) {
       expect(link.href).not.toContain("context=");
       expect(link.href).not.toContain("grid");
     }
+    expect(clip!.evidenceDoc!.images).toEqual([
+      expect.objectContaining({
+        url: "https://cdn.shop.example/assets/mug.png",
+        stagedMediaKey: expect.stringMatching(/^IMG-/u),
+      }),
+      expect.objectContaining({
+        url: "https://cdn.shop.example/assets/saucer.png",
+        stagedMediaKey: expect.stringMatching(/^IMG-/u),
+      }),
+    ]);
+    expect(harness.mock.uploads.size).toBe(2);
     expect(
       clip!.evidenceDoc!.blocks.some(
         (block) =>
@@ -634,15 +800,68 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
       ),
     ).toBe(true);
     expect(
-      clip!.evidenceDoc!.blocks.some(
-        (block) =>
-          block.text.includes("Promo Recommendation") ||
-          block.text.includes("Hidden Promo Item") ||
-          block.text.includes("Flat Hidden Promo") ||
-          block.text.includes("PRIVATE_SENTINEL") ||
-          block.text.includes("HIDDEN_LI_SECRET"),
+      clip!.evidenceDoc!.blocks.some((block) =>
+        block.text.includes("Promo Recommendation"),
       ),
     ).toBe(false);
+    const serializedClip = JSON.stringify(clip);
+    for (const secret of [
+      "Hidden Promo Item",
+      "Flat Hidden Promo",
+      "PRIVATE_SENTINEL",
+      "HIDDEN_LI_SECRET",
+      "PRIVATE_SHIPMENT_INLINE_DISPLAY",
+      "PRIVATE_SHIPMENT_INLINE_VISIBILITY",
+      "PRIVATE_SHIPMENT_INLINE_OPACITY",
+      "PRIVATE_SHIPMENT_LINK",
+      "PRIVATE_SHIPMENT_LABEL",
+      "PRIVATE_SHIPMENT_FORM",
+      "PRIVATE_SHIPMENT_CHROME",
+      "PRIVATE_SHIPMENT_ROW_TRAP",
+      "PRIVATE_SHIPMENT_VIS_TRAP",
+      "PRIVATE_SHIPMENT_INERT_TRAP",
+      "PRIVATE_SHIPMENT_FORM_TRAP",
+      "PRIVATE_PANEL_INLINE_DISPLAY",
+      "PRIVATE_PANEL_INLINE_VISIBILITY",
+      "PRIVATE_PANEL_INLINE_OPACITY",
+      "PRIVATE_PANEL_PRICED_TRAP",
+      "PRIVATE_PANEL_VIS_TRAP",
+      "PRIVATE_PANEL_OP_TRAP",
+      "PRIVATE_PANEL_INERT_TRAP",
+      "PRIVATE_PANEL_LABEL",
+      "PRIVATE_PANEL_FORM_TRAP",
+      "PRIVATE_PANEL_CHROME",
+      "PRIVATE_DETAILS_INLINE",
+      "PRIVATE_DETAILS_LINK",
+      "PRIVATE_DETAILS_CARD_CHROME",
+      "PRIVATE_DETAILS_DISPLAY_TRAP",
+      "PRIVATE_DETAILS_VIS_TRAP",
+      "PRIVATE_DETAILS_CV_TRAP",
+      "PRIVATE_DETAILS_INERT_TRAP",
+      "PRIVATE_DETAILS_LABEL",
+      "PRIVATE_DETAILS_FORM_TRAP",
+      "PRIVATE_DETAILS_NESTED_TRAP",
+      "PRIVATE_HIDDEN_DETAILS_TRAP",
+      "PRIVATE_OPEN_DETAILS_HIDDEN",
+      "PRIVATE_OPEN_DETAILS_TRAP",
+      "PRIVATE_HIDDEN_TOGGLE_TEXT",
+      "PRIVATE_HIDDEN_TOGGLE_TRAP",
+      "shipment-trap-display.png",
+      "shipment-trap-visibility.png",
+      "shipment-trap-opacity.png",
+      "shipment-row-display.png",
+      "panel-trap-display.png",
+      "panel-trap-visibility.png",
+      "panel-trap-opacity.png",
+      "panel-trap-inert.png",
+      "details-card-vis.png",
+      "details-trap-display.png",
+      "details-trap-inert.png",
+      "hidden-details-trap.png",
+      "hidden-toggle-trap.png",
+    ]) {
+      expect(serializedClip, secret).not.toContain(secret);
+    }
 
     // Navigation still rejects links that drop non-tracking query parameters.
     const bundle = await page.evaluate(compactPageBundle, {
@@ -651,6 +870,12 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
       mode: "evidence" as const,
       jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
     });
+    const serializedBundle = JSON.stringify(bundle);
+    expect(serializedBundle).not.toMatch(/PRIVATE_|trap|HIDDEN_LI_SECRET/u);
+    expect(Object.values(bundle.evidenceImageSources ?? {}).sort()).toEqual([
+      "https://cdn.shop.example/assets/mug.png",
+      "https://cdn.shop.example/assets/saucer.png",
+    ]);
     expect(bundle.links.map((link) => link.href)).not.toContain(kettleHref);
     expect(
       bundle.links.some((link) => link.href.includes("/products/kettle-10042")),
@@ -658,6 +883,7 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
     for (const link of bundle.links) {
       expect(link.href).not.toContain("context=");
     }
+    expect(fetchedAssets.length).toBeGreaterThanOrEqual(2);
   } finally {
     await harness.cleanup();
   }

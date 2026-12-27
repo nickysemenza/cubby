@@ -2767,6 +2767,11 @@ test("investigation and evidence retain all collapsed details order lines on pro
           .join("")}
         <details><summary>Account</summary>
           <div aria-hidden="true"><a href="/products/private">Private item</a> $85.00</div>
+          <div style="display:none"><a href="/products/private-display">Private display item</a> $86.00</div>
+          <div style="visibility:hidden"><a href="/products/private-vis">Private visibility item</a> $87.00</div>
+          <div style="opacity:0"><a href="/products/private-opacity">Private opacity item</a> $88.00</div>
+          <section inert><div><a href="/products/private-inert">Private inert item</a> $89.00</div></section>
+          <form><label>Private label</label><div><a href="/products/private-form">Private form item</a> $90.00</div></form>
         </details>
         <h2>Recommended for you</h2>
         <details><summary>Suggestions</summary>
@@ -2804,6 +2809,8 @@ test("investigation and evidence retain all collapsed details order lines on pro
   expect(evidence.evidenceDoc?.links.map((l) => l.href)).toEqual(
     items.map((n) => `https://store.example/products/cup${n}`),
   );
+  expect(JSON.stringify(evidence)).not.toMatch(/Private /u);
+  expect(JSON.stringify(investigation)).not.toMatch(/Private /u);
 
   await page
     .locator("details")
@@ -2812,6 +2819,22 @@ test("investigation and evidence retain all collapsed details order lines on pro
   const expanded = await read("investigation");
   expect(expanded.compactText).toContain("Cup 1");
   expect(expanded.collapsedItems).toEqual(cards.slice(1));
+
+  // With only hidden privacy traps left in disclosures, probe and evidence see zero items.
+  await page.evaluate(() => {
+    for (const details of [...document.querySelectorAll("details")].slice(0, 4))
+      details.remove();
+  });
+  const trapsOnlyProbe = await page.evaluate(compactPageBundle, {
+    text: 0,
+    recipeHtml: 0,
+    mode: "probe" as const,
+    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+  });
+  expect(trapsOnlyProbe.hasItemRow).toBe(false);
+  const trapsOnlyEvidence = await read("evidence");
+  expect(trapsOnlyEvidence.hasItemRow).toBe(false);
+  expect(JSON.stringify(trapsOnlyEvidence)).not.toMatch(/Private /u);
 });
 
 test("investigation backfills missing image alt from exact visible matches without changing rank", async ({
@@ -3659,6 +3682,65 @@ test("investigation reads structural disclosures and order-detail proximity on u
         (p) => p.ref === ogRef || p.ref === bowlRef || p.ref === trayRef,
       ),
     ).toBe(false);
+
+    // Evidence mode enforces the same disclosure privacy boundary on this layout.
+    const tab = harness.context.pages().find((p) => p.url() === url)!;
+    const evidenceBundle = await tab.evaluate(compactPageBundle, {
+      text: 24_000,
+      recipeHtml: 0,
+      mode: "evidence" as const,
+      jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+    });
+    const serializedEvidence = JSON.stringify(evidenceBundle);
+    for (const secret of [
+      "PRIVATE_ARIA_SECRET",
+      "PRIVATE_HIDDEN_SECRET",
+      "PRIVATE_INPUT_SECRET",
+      "PRIVATE_UNCONTROLLED_SECRET",
+      "PRIVATE_DETAILS_INLINE_DISPLAY",
+      "PRIVATE_DETAILS_DISPLAY_SECRET",
+      "PRIVATE_DETAILS_VISIBILITY_SECRET",
+      "PRIVATE_DETAILS_INERT_SECRET",
+      "PRIVATE_LABEL_SECRET",
+      "PRIVATE_FORM_SECRET",
+      "PRIVATE_CHROME_SECRET",
+      "PRIVATE_CARD_CHROME_SECRET",
+      "PRIVATE_PANEL_INLINE_DISPLAY",
+      "PRIVATE_PANEL_INLINE_VISIBILITY",
+      "PRIVATE_PANEL_DISPLAY_SECRET",
+      "PRIVATE_PANEL_VISIBILITY_SECRET",
+      "PRIVATE_PANEL_INERT_SECRET",
+      "PRIVATE_PANEL_LABEL_SECRET",
+      "PRIVATE_PANEL_FORM_SECRET",
+      "PRIVATE_PANEL_CHROME_SECRET",
+      "private.png",
+      "private-card.png",
+      "private-display.png",
+      "private-visibility.png",
+      "private-inert.png",
+      "panel-display.png",
+      "panel-visibility.png",
+      "panel-row-display.png",
+      "panel-row-visibility.png",
+      "panel-inert.png",
+      "hidden.png",
+      "promo.png",
+    ]) {
+      expect(serializedEvidence, secret).not.toContain(secret);
+    }
+    expect(
+      evidenceBundle.evidenceDoc?.blocks.some(
+        (b) => b.text.includes("Matcha Bowl") && b.collapsed === true,
+      ),
+    ).toBe(true);
+    expect(
+      evidenceBundle.evidenceDoc?.blocks.some(
+        (b) => b.text.includes("Wooden Tray") && b.collapsed === true,
+      ),
+    ).toBe(true);
+    expect(evidenceBundle.evidenceDoc?.images.map((i) => i.url)).toContain(
+      "https://cdn.shop.example/assets/tray.png",
+    );
   } finally {
     await harness.cleanup();
   }

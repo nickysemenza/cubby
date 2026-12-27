@@ -636,8 +636,8 @@ export function compactPageBundle(
 
   // Stores may remove a redundant thumbnail link from the accessibility
   // tree. Only the rendered image is evidence, never the link or its text.
-  const readableImage = (image: HTMLImageElement, allowCollapsed = false) => {
-    if (readableElement(image, allowCollapsed)) return true;
+  const readableImage = (image: HTMLImageElement) => {
+    if (visible(image)) return true;
     const hidden = image.closest("[aria-hidden=true]");
     return (
       !!hidden?.matches('a[tabindex="-1"]') &&
@@ -2011,11 +2011,14 @@ export function compactPageBundle(
     );
   };
 
-  const hasLineTitle = (row: Element, allowCollapsed = false): boolean => {
+  const hasLineTitle = (
+    row: Element,
+    accept: (el: Element) => boolean = visible,
+  ): boolean => {
     let fallbackAnchor: string | null = null;
     for (const anchor of row.querySelectorAll<HTMLAnchorElement>("a[href]")) {
-      if (!readableElement(anchor, allowCollapsed)) continue;
-      const label = clean(walkText(anchor, allowCollapsed));
+      if (!accept(anchor)) continue;
+      const label = clean(walkText(anchor, false, accept));
       if (
         label.length < 2 ||
         !/\p{L}/u.test(label) ||
@@ -2032,15 +2035,14 @@ export function compactPageBundle(
     for (const candidate of row.querySelectorAll(
       "[itemprop=name], [class*='title' i], [class*='name' i], h2, h3, h4, h5, strong, b",
     )) {
-      if (!readableElement(candidate, allowCollapsed)) continue;
-      const label = clean(walkText(candidate, allowCollapsed));
+      if (!accept(candidate)) continue;
+      const label = clean(walkText(candidate, false, accept));
       if (label.length >= 2 && /\p{L}/u.test(label) && !NOT_TITLE.test(label))
         return hasAcceptableTitle(label);
     }
     for (const cell of row.querySelectorAll("td, th, div, span, p")) {
-      if (!readableElement(cell, allowCollapsed) || cell.children.length > 2)
-        continue;
-      const label = clean(walkText(cell, allowCollapsed));
+      if (!accept(cell) || cell.children.length > 2) continue;
+      const label = clean(walkText(cell, false, accept));
       if (
         label.length >= 2 &&
         /\p{L}/u.test(label) &&
@@ -2063,10 +2065,10 @@ export function compactPageBundle(
   };
 
   // Keep the label on the same DOM image, even when several share a URL.
-  const lineImage = (row: Element, allowCollapsed = false) => {
+  const lineImage = (row: Element) => {
     const image = [...row.querySelectorAll("img")].find(
       (candidate) =>
-        readableImage(candidate, allowCollapsed) &&
+        readableImage(candidate) &&
         Boolean(candidate.currentSrc || candidate.src) &&
         thumbnailSize(candidate),
     );
@@ -2076,18 +2078,21 @@ export function compactPageBundle(
   };
 
   /** Whether `row` is a priced, titled order-item row (gates passive capture and item grouping). */
-  const isItemRow = (row: Element, allowCollapsed = false): boolean => {
+  const isItemRow = (
+    row: Element,
+    accept: (el: Element) => boolean = visible,
+  ): boolean => {
     // Finished order lines never contain an interactive quantity/option picker
     // (`<select>`): those belong to shopping carts and mini-cart sidebars.
     if (row.querySelector("select")) return false;
-    const text = clean(walkText(row, allowCollapsed));
+    const text = clean(walkText(row, false, accept));
     if (
       !HAS_MONEY.test(text) ||
       SUMMARY_ROW.test(text) ||
       isRecommendationRow(row, text)
     )
       return false;
-    return hasLineTitle(row, allowCollapsed);
+    return hasLineTitle(row, accept);
   };
 
   const BASE_LINE_SELECTOR =
@@ -2310,12 +2315,152 @@ export function compactPageBundle(
     return false;
   };
 
-  const distinctProductKeys = (container: Element, requireVisible: boolean) => {
+  const DISCLOSURE_EXCLUDED = `${UNREAD},[inert],label,fieldset,legend,datalist,optgroup,output,summary,[role='banner'],[role='complementary'],${COLLAPSED_CHROME}`;
+  const collapsedReadable = (
+    element: Element,
+    disclosureRoot: Element,
+  ): boolean => {
+    if (
+      element.closest(DISCLOSURE_EXCLUDED) ||
+      isInSupportLinkCluster(element) ||
+      insideRecommendationSection(element, true)
+    )
+      return false;
+    const rootStyle =
+      typeof getComputedStyle === "function"
+        ? getComputedStyle(disclosureRoot)
+        : null;
+    const rootVisible = !rootStyle || rootStyle.visibility === "visible";
+    let node: Element | null = element;
+    for (; node && node !== disclosureRoot; node = node.parentElement) {
+      if (node.matches("form, details:not([open])")) return false;
+      if (typeof getComputedStyle === "function") {
+        const style = getComputedStyle(node);
+        if (
+          style.display === "none" ||
+          style.contentVisibility === "hidden" ||
+          parseFloat(style.opacity) === 0
+        )
+          return false;
+        if (
+          rootVisible
+            ? style.visibility === "hidden" || style.visibility === "collapse"
+            : (node as HTMLElement).style?.visibility === "hidden" ||
+              (node as HTMLElement).style?.visibility === "collapse"
+        )
+          return false;
+      }
+    }
+    return node === disclosureRoot && !disclosureRoot.matches("form");
+  };
+
+  const openableDetails = (details: Element) =>
+    details.matches("details:not([open])") &&
+    visible(details) &&
+    rendered(details) &&
+    collapsedReadable(details, details);
+
+  const UNREAD_NON_BUTTON = UNREAD.replace(",button", "");
+
+  const toggleVisible = (element: Element) => {
+    if (
+      !element.matches("button, summary, a, [role='button']") ||
+      element.closest(UNREAD_NON_BUTTON) ||
+      element.closest("[inert]") ||
+      element.closest(COLLAPSED_CHROME) ||
+      insideRecommendationSection(element)
+    )
+      return false;
+    if (typeof element.checkVisibility === "function")
+      return element.checkVisibility({
+        opacityProperty: true,
+        visibilityProperty: true,
+      });
+    const style = getComputedStyle(element);
+    return (
+      style.display !== "none" &&
+      style.visibility !== "hidden" &&
+      style.visibility !== "collapse" &&
+      parseFloat(style.opacity) !== 0
+    );
+  };
+
+  const collectControlledDisclosures = () => {
+    const roots: Element[] = [];
+    const referenced = new Set<Element>();
+    if (!document.body) return { roots, referenced };
+    for (const toggle of document.body.querySelectorAll(
+      '[aria-expanded="false"][aria-controls]',
+    )) {
+      // Native `<button>` controls live in `UNREAD` so button labels stay out
+      // of page text; check visibility directly so disclosure toggles work.
+      const canOpen = toggleVisible(toggle);
+      const rawIds = toggle.getAttribute("aria-controls") ?? "";
+      for (const token of rawIds.split(/\s+/u)) {
+        if (!token) continue;
+        const target = document.getElementById(token);
+        if (!target) continue;
+        referenced.add(target);
+        if (
+          canOpen &&
+          !visible(target) &&
+          !target.matches("html, body, main") &&
+          !target.closest("details:not([open])") &&
+          hasVisibleAncestor(target) &&
+          collapsedReadable(target, target) &&
+          !roots.includes(target)
+        )
+          roots.push(target);
+      }
+    }
+    return { roots, referenced };
+  };
+
+  const mountedDisclosureRoot = (
+    element: Element,
+    controlledRoots: readonly Element[],
+  ): Element | null => {
+    const details = element.closest("details");
+    if (details) {
+      if (openableDetails(details)) return details;
+      if (!details.hasAttribute("open")) return null;
+    }
+    for (const root of controlledRoots) {
+      if (root === element || root.contains(element)) return root;
+    }
+    return null;
+  };
+
+  const legacyCollapsedBoundary = (
+    element: Element,
+    referenced: ReadonlySet<Element>,
+  ): Element | null => {
+    if (element.closest("details")) return null;
+    let boundary: Element | null = element;
+    for (let depth = 0; boundary && depth < 12; depth++) {
+      if (referenced.has(boundary)) return null;
+      const parent: Element | null = boundary.parentElement;
+      if (!parent || boundary.matches("html, body, main")) return null;
+      if (visible(parent)) {
+        return navigationVisible(parent) &&
+          collapsedReadable(boundary, boundary)
+          ? boundary
+          : null;
+      }
+      boundary = parent;
+    }
+    return null;
+  };
+
+  const distinctProductKeys = (
+    container: Element,
+    accept: (el: Element) => boolean,
+  ) => {
     const keys = new Set<string>();
     for (const anchor of container.querySelectorAll<HTMLAnchorElement>(
       "a[href]",
     )) {
-      if (requireVisible && !visible(anchor)) continue;
+      if (!accept(anchor)) continue;
       const key = productLinkKey(anchor);
       if (key) {
         // Local-only boundary key: when sanitizing dropped non-tracking query
@@ -2354,12 +2499,17 @@ export function compactPageBundle(
   // borrow a sibling thumbnail, but never one across a summary or second SKU.
   const orderCard = (
     start: HTMLAnchorElement | HTMLImageElement,
-    collapsed = false,
+    disclosureRoot?: Element,
   ) => {
+    const collapsed = Boolean(disclosureRoot);
+    const readable = disclosureRoot
+      ? (el: Element) => collapsedReadable(el, disclosureRoot)
+      : navigationVisible;
+    if (!readable(start)) return;
     const linked = start instanceof HTMLAnchorElement;
     if (linked) {
       if (!productLinkKey(start)) return;
-      const label = clean(walkText(start, collapsed));
+      const label = clean(walkText(start, false, readable));
       if (label.length < 2 || ACTION_LINK.test(label)) return;
     } else if (!thumbnailSize(start, 32)) return;
 
@@ -2371,17 +2521,14 @@ export function compactPageBundle(
       node && depth > 0;
       depth--, node = node.parentElement
     ) {
+      if (disclosureRoot && !disclosureRoot.contains(node)) break;
       if (
         node.matches("main, html, body, section, article, table") ||
         node.querySelector("select, table, section, article, header, footer")
       )
         break;
-      if (collapsed) {
-        if (
-          node.closest(COLLAPSED_CHROME) ||
-          containsRecommendationHeading(node, true)
-        )
-          break;
+      if (disclosureRoot) {
+        if (!readable(node) || containsRecommendationHeading(node, true)) break;
       } else if (
         node.matches(BASE_LINE_SELECTOR) ||
         node.closest(NON_LINE_CHROME) ||
@@ -2389,11 +2536,13 @@ export function compactPageBundle(
         node.querySelector(BASE_LINE_SELECTOR)
       )
         break;
-      const text = collapsed ? clean(walkText(node, true)) : elementText(node);
+      const text = disclosureRoot
+        ? clean(walkText(node, false, readable))
+        : elementText(node);
       if (text.length > limit || SUMMARY_CUE.test(text)) break;
       if (
         linked
-          ? distinctProductKeys(node, !collapsed) > 1
+          ? distinctProductKeys(node, readable) > 1
           : node.querySelectorAll("img").length > 2
       )
         break;
@@ -2405,6 +2554,7 @@ export function compactPageBundle(
         if (collapsed) break;
         if (lineImage(node)) return node;
       }
+      if (node === disclosureRoot) break;
     }
     return fallback;
   };
@@ -2422,7 +2572,7 @@ export function compactPageBundle(
     ];
     for (const start of starts) {
       if (
-        !visible(start) ||
+        !navigationVisible(start) ||
         start.closest(NON_LINE_CHROME) ||
         start.closest(BASE_LINE_SELECTOR) ||
         insideRecommendationSection(start)
@@ -2447,30 +2597,35 @@ export function compactPageBundle(
     return elements.filter((element) => !parents.has(element));
   };
 
-  const collapsedRows = () => {
-    const rows = new Set<Element>();
+  const collapsedRows = (
+    controlledRoots: readonly Element[],
+    referencedControlled: ReadonlySet<Element>,
+  ) => {
+    const rows = new Map<Element, Element>();
     const root = document.querySelector("main") ?? document.body;
-    const collapsed = new Set<Element>();
+    const collapsed = new Map<Element, Element>();
     for (const anchor of [
       ...(root?.querySelectorAll<HTMLAnchorElement>("a[href]") ?? []),
     ].slice(0, 600)) {
       if (
         visible(anchor) ||
-        anchor.closest(UNREAD) ||
-        anchor.closest(COLLAPSED_CHROME) ||
-        RECOMMENDATION_LINK.test(anchor.getAttribute("href") ?? "") ||
-        !hasVisibleAncestor(anchor)
+        RECOMMENDATION_LINK.test(anchor.getAttribute("href") ?? "")
       )
         continue;
-      const card = orderCard(anchor, true);
-      if (card) collapsed.add(card);
+      const disclosureRoot =
+        mountedDisclosureRoot(anchor, controlledRoots) ??
+        legacyCollapsedBoundary(anchor, referencedControlled);
+      if (!disclosureRoot || !collapsedReadable(anchor, disclosureRoot))
+        continue;
+      const card = orderCard(anchor, disclosureRoot);
+      if (card && !collapsed.has(card)) collapsed.set(card, disclosureRoot);
     }
-    for (const element of collapsed) {
+    for (const [element, disclosureRoot] of collapsed) {
       if (
-        isItemRow(element, true) &&
+        isItemRow(element, (el) => collapsedReadable(el, disclosureRoot)) &&
         !insideRecommendationSection(element, true)
       )
-        rows.add(element);
+        rows.set(element, disclosureRoot);
     }
     return rows;
   };
@@ -2482,26 +2637,28 @@ export function compactPageBundle(
       if (candidates.has(element)) continue;
       candidates.add(element);
       if (
-        !visible(element) ||
+        !navigationVisible(element) ||
         element.closest(NON_LINE_CHROME) ||
         insideRecommendationSection(element)
       )
         continue;
-      const text = elementText(element);
+      const text = clean(walkText(element, false, navigationVisible));
       if (text.length > 1_500 || !/\d/u.test(text)) continue;
-      if (!isItemRow(element)) continue;
+      if (!isItemRow(element, navigationVisible)) continue;
       if (mode !== "evidence") return { hasItemRow: true, evidence: null };
       priced.add(element);
     }
-    const collapsed = collapsedRows();
-    for (const element of collapsed) {
+    const { roots: controlledRoots, referenced: referencedControlled } =
+      collectControlledDisclosures();
+    const collapsed = collapsedRows(controlledRoots, referencedControlled);
+    for (const element of collapsed.keys()) {
       candidates.add(element);
       priced.add(element);
     }
     const hasItemRow = priced.size > 0;
     const evidence =
       mode === "evidence"
-        ? readEvidenceDocument(candidates, priced, collapsed)
+        ? readEvidenceDocument(candidates, priced, collapsed, controlledRoots)
         : null;
     return { hasItemRow, evidence };
   };
@@ -2509,7 +2666,6 @@ export function compactPageBundle(
   const collectEvidenceContainers = (
     allCandidates: Set<Element>,
     pricedCandidates: ReadonlySet<Element>,
-    collapsedContainerSet: ReadonlySet<Element>,
   ) => {
     // Take innermost priced item containers first so attribute sub-lists or
     // split rows inside a priced card never fragment the card and drop its link.
@@ -2527,19 +2683,15 @@ export function compactPageBundle(
         hasPricedAncestor(element)
       )
         return false;
-      const isVisible = visible(element);
       if (
-        (!isVisible &&
-          (!collapsedContainerSet.has(element) ||
-            element.closest(COLLAPSED_CHROME))) ||
-        element.closest(UNREAD) ||
+        !navigationVisible(element) ||
         element.closest(NON_LINE_CHROME) ||
-        insideRecommendationSection(element, !isVisible) ||
-        containsRecommendationHeading(element, !isVisible) ||
+        insideRecommendationSection(element) ||
+        containsRecommendationHeading(element) ||
         element.querySelector("select")
       )
         return false;
-      const text = clean(walkText(element, !isVisible));
+      const text = clean(walkText(element, false, navigationVisible));
       return (
         text.length >= 4 &&
         text.length <= 1_500 &&
@@ -2555,57 +2707,6 @@ export function compactPageBundle(
     };
   };
 
-  const UNREAD_NON_BUTTON = UNREAD.replace(",button", "");
-
-  const toggleVisible = (element: Element) => {
-    if (
-      !element.matches("button, summary, a, [role='button']") ||
-      element.closest(UNREAD_NON_BUTTON) ||
-      element.closest("[inert]") ||
-      element.closest(COLLAPSED_CHROME) ||
-      insideRecommendationSection(element)
-    )
-      return false;
-    if (typeof element.checkVisibility === "function")
-      return element.checkVisibility({
-        opacityProperty: true,
-        visibilityProperty: true,
-      });
-    const style = getComputedStyle(element);
-    return (
-      style.display !== "none" &&
-      style.visibility !== "hidden" &&
-      style.visibility !== "collapse" &&
-      parseFloat(style.opacity) !== 0
-    );
-  };
-
-  const collectControlledDisclosures = (): Element[] => {
-    const roots: Element[] = [];
-    if (!document.body) return roots;
-    for (const toggle of document.body.querySelectorAll(
-      '[aria-expanded="false"][aria-controls]',
-    )) {
-      // Native `<button>` controls live in `UNREAD` so button labels stay out
-      // of page text; check visibility directly so disclosure toggles work.
-      if (!toggleVisible(toggle)) continue;
-      const rawIds = toggle.getAttribute("aria-controls") ?? "";
-      for (const token of rawIds.split(/\s+/u)) {
-        if (!token) continue;
-        const target = document.getElementById(token);
-        if (
-          target &&
-          !target.closest(UNREAD) &&
-          !target.closest("[inert]") &&
-          !target.closest(COLLAPSED_CHROME) &&
-          !roots.includes(target)
-        )
-          roots.push(target);
-      }
-    }
-    return roots;
-  };
-
   /**
    * One structured main-content evidence document: ordered text blocks (`b1`…),
    * repeating item groups (`g1`…), same-store links (`L1`…), and non-tiny
@@ -2616,7 +2717,8 @@ export function compactPageBundle(
   const readEvidenceDocument = (
     candidates: Set<Element>,
     priced: ReadonlySet<Element>,
-    collapsed: ReadonlySet<Element>,
+    collapsed: ReadonlyMap<Element, Element>,
+    controlledRoots: readonly Element[],
   ): {
     doc: BundleEvidenceDoc;
     imageSources: Record<string, string>;
@@ -2628,7 +2730,6 @@ export function compactPageBundle(
     const { rows, pricedRows, parents } = collectEvidenceContainers(
       candidates,
       priced,
-      collapsed,
     );
     const groupIds = new Map<Element, string>();
 
@@ -2664,7 +2765,7 @@ export function compactPageBundle(
     const registerLink = (
       anchor: HTMLAnchorElement,
       groupId: string | undefined,
-      isCollapsed: boolean,
+      readable: (el: Element) => boolean,
     ): string | null => {
       if (links.length >= MAX_LINKS) return null;
       const rawHref = anchor.getAttribute("href");
@@ -2695,7 +2796,7 @@ export function compactPageBundle(
         if (droppedSig === null) return null;
         sig = droppedSig;
       }
-      const label = sliceSafe(clean(walkText(anchor, isCollapsed)), 300);
+      const label = sliceSafe(clean(walkText(anchor, false, readable)), 300);
       if (
         label &&
         (isGroupedProduct
@@ -2769,6 +2870,7 @@ export function compactPageBundle(
     const collectBlockAssets = (
       element: Element,
       groupId: string | undefined,
+      readable: (el: Element) => boolean,
       isCollapsed: boolean,
     ) => {
       const blockLinkIds: string[] = [];
@@ -2776,14 +2878,20 @@ export function compactPageBundle(
       for (const anchor of element.querySelectorAll<HTMLAnchorElement>(
         "a[href]",
       )) {
-        if (anchor.closest(UNREAD) || anchor.closest(CART_SIDEBAR)) continue;
-        if (!isCollapsed && !visible(anchor)) continue;
-        const id = registerLink(anchor, groupId, isCollapsed);
+        if (!readable(anchor) || anchor.closest(CART_SIDEBAR)) continue;
+        const id = registerLink(anchor, groupId, readable);
         if (id && !blockLinkIds.includes(id) && blockLinkIds.length < 16)
           blockLinkIds.push(id);
       }
       for (const img of element.querySelectorAll("img")) {
-        if (img.closest(CART_SIDEBAR) || !readableImage(img, isCollapsed))
+        if (
+          img.closest(CART_SIDEBAR) ||
+          (isCollapsed
+            ? !readable(img) || Boolean(img.closest(AD_OR_CHROME_IMAGE))
+            : Boolean(img.closest("[inert]")) ||
+              !rendered(img) ||
+              !readableImage(img))
+        )
           continue;
         const id = registerImage(img, groupId);
         if (id && !blockImageIds.includes(id) && blockImageIds.length < 8)
@@ -2794,11 +2902,6 @@ export function compactPageBundle(
 
     const seenBlockText = new Set<string>();
     const emittedContainers = new Set<Element>();
-    const controlledRoots = collectControlledDisclosures();
-    const isControlledDisclosure = (element: Element) =>
-      controlledRoots.some(
-        (root) => root === element || root.contains(element),
-      );
     const BLOCK_SELECTOR =
       "h1,h2,h3,h4,h5,h6,tr,li,p,dt,dd,caption,figcaption,[role='row'],div,section,article";
     const elements = [...document.body.querySelectorAll(BLOCK_SELECTOR)].slice(
@@ -2830,13 +2933,15 @@ export function compactPageBundle(
       const isContainer = owner === element;
       const container = depth < 12 ? owner : null;
 
+      const disclosureRoot = isCollapsed
+        ? ((container ? collapsed.get(container) : undefined) ??
+          mountedDisclosureRoot(element, controlledRoots))
+        : null;
+      const readable = disclosureRoot
+        ? (el: Element) => collapsedReadable(el, disclosureRoot)
+        : navigationVisible;
       if (
-        isCollapsed &&
-        (element.closest(COLLAPSED_CHROME) ||
-          !hasVisibleAncestor(element) ||
-          (!isContainer &&
-            !element.closest("details") &&
-            !isControlledDisclosure(element)))
+        isCollapsed ? !disclosureRoot || !readable(element) : !readable(element)
       )
         continue;
 
@@ -2847,7 +2952,7 @@ export function compactPageBundle(
       )
         continue;
 
-      const text = sliceSafe(clean(walkText(element, isCollapsed)), 600);
+      const text = sliceSafe(clean(walkText(element, false, readable)), 600);
       if (text.length < 2 || isRecommendationRow(element, text)) continue;
 
       let groupId = container ? groupIds.get(container) : undefined;
@@ -2857,7 +2962,7 @@ export function compactPageBundle(
       }
       const { blockLinkIds, blockImageIds } =
         isContainer || groupId || element.matches("tr, li, [role='row']")
-          ? collectBlockAssets(element, groupId, isCollapsed)
+          ? collectBlockAssets(element, groupId, readable, isCollapsed)
           : { blockLinkIds: [], blockImageIds: [] };
 
       const dedupeKey = `${groupId ?? ""}\0${text}`;
@@ -3451,45 +3556,6 @@ export function compactPageBundle(
 
   // Mounted accessible disclosures (<details> and aria-controls panels) for Pi,
   // read structurally without item/title/currency heuristics.
-  const DISCLOSURE_EXCLUDED = `${UNREAD},[inert],label,fieldset,legend,datalist,optgroup,output,summary,[role='banner'],[role='complementary'],${COLLAPSED_CHROME}`;
-  const collapsedReadable = (
-    element: Element,
-    disclosureRoot: Element,
-  ): boolean => {
-    if (
-      element.closest(DISCLOSURE_EXCLUDED) ||
-      isInSupportLinkCluster(element) ||
-      insideRecommendationSection(element, true)
-    )
-      return false;
-    const rootStyle =
-      typeof getComputedStyle === "function"
-        ? getComputedStyle(disclosureRoot)
-        : null;
-    const rootVisible = !rootStyle || rootStyle.visibility === "visible";
-    let node: Element | null = element;
-    for (; node && node !== disclosureRoot; node = node.parentElement) {
-      if (node.matches("form, details:not([open])")) return false;
-      if (typeof getComputedStyle === "function") {
-        const style = getComputedStyle(node);
-        if (
-          style.display === "none" ||
-          style.contentVisibility === "hidden" ||
-          parseFloat(style.opacity) === 0
-        )
-          return false;
-        if (
-          rootVisible
-            ? style.visibility === "hidden" || style.visibility === "collapse"
-            : (node as HTMLElement).style?.visibility === "hidden" ||
-              (node as HTMLElement).style?.visibility === "collapse"
-        )
-          return false;
-      }
-    }
-    return node === disclosureRoot && !disclosureRoot.matches("form");
-  };
-
   const readDisclosures = () => {
     const root = document.querySelector("main") ?? document.body;
     const items: string[] = [];
@@ -3502,7 +3568,7 @@ export function compactPageBundle(
     const collectRows = (panel: Element, disclosureRoot: Element) => {
       const readable = (el: Element) => collapsedReadable(el, disclosureRoot);
       const excluded = (el: Element) => visible(el) || !readable(el);
-      const textOf = (el: Element) => clean(walkText(el, true, readable));
+      const textOf = (el: Element) => clean(walkText(el, false, readable));
       if (excluded(panel)) return;
       const structured = [
         ...panel.querySelectorAll("tr, li, article, [role='row']"),
@@ -3537,12 +3603,7 @@ export function compactPageBundle(
     };
     const seen = new Set<Element>();
     for (const details of root.querySelectorAll("details:not([open])")) {
-      if (
-        !visible(details) ||
-        !rendered(details) ||
-        !collapsedReadable(details, details)
-      )
-        continue;
+      if (!openableDetails(details)) continue;
       seen.add(details);
       const summary = [...details.children].find(
         (c) => c.tagName === "SUMMARY",
@@ -3551,13 +3612,13 @@ export function compactPageBundle(
       if (body.length) body.forEach((child) => collectRows(child, details));
       else addRow(details, details);
     }
-    for (const panel of collectControlledDisclosures())
+    for (const panel of collectControlledDisclosures().roots)
       if (root.contains(panel) && !seen.has(panel)) collectRows(panel, panel);
     for (const row of innermost([...rowRoots.keys()])) {
       if (items.length >= 100 || row.querySelector("select")) continue;
       const disclosureRoot = rowRoots.get(row)!;
       const readable = (el: Element) => collapsedReadable(el, disclosureRoot);
-      const text = sliceSafe(clean(walkText(row, true, readable)), 600);
+      const text = sliceSafe(clean(walkText(row, false, readable)), 600);
       if (!text) continue;
       items.push(text);
       const imgs = [...row.querySelectorAll("img")].flatMap((img) => {
