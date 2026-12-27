@@ -16,6 +16,7 @@ import {
   PREPARED_IMPORT_WAIT,
   fundingWaitUntilSql,
 } from "~/domains/run/server/repo/run-execution";
+import { shopRateLimitWaitSql } from "~/domains/run/server/repo/run-health";
 import {
   memberStoppedRunPredicate,
   retiredRunPredicate,
@@ -24,6 +25,7 @@ import {
   historicalRoutineRunPredicate,
   settledAiRunPredicate,
 } from "~/domains/run/server/repo/work-attention";
+import { SHOP_RATE_LIMIT_LABEL } from "~/domains/run/shop-rate-limit-wait";
 import { formatInstant } from "~/lib/date-format";
 import {
   householdDateTime,
@@ -144,6 +146,9 @@ export async function readRunRollups(
         funding: sql<
           string | null
         >`to_char((${fundingWaitUntilSql(sql`${run.id}`)}), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+        shopRetryAt: sql<
+          string | null
+        >`(${shopRateLimitWaitSql(outer(run.id))})`,
         stalled: runStalledSql({ now }),
       })
       .from(run)
@@ -154,6 +159,24 @@ export async function readRunRollups(
         AND s.state IN (${runStepState.enum.running}, ${runStepState.enum.waiting})`),
   ]);
   return owners.map((owner) => {
+    if (owner.shopRetryAt) {
+      return {
+        runId: owner.code,
+        stalled: false,
+        waitingOn: {
+          reason: "rate_limit",
+          label: SHOP_RATE_LIMIT_LABEL,
+          etaAt: owner.shopRetryAt,
+          kind: null,
+          position: null,
+          total: null,
+          perMinute: null,
+          paceMinutes: 7 * 24 * 60,
+          errorClass: null,
+          jobs: null,
+        },
+      };
+    }
     const counts: Partial<Record<WorkWaitingOnReason, number>> = {};
     if (owner.status === "running" && !owner.stalled) {
       counts.leased = 1;

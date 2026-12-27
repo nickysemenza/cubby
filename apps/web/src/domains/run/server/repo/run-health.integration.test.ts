@@ -7,8 +7,74 @@ import { run, runStep } from "~/server/db/schema";
 
 import { ensureRun } from "./ensure-run";
 import { readRunHealthRows } from "./run-health";
+import { readRunRollups } from "./run-rollup";
 
 const ctx = withTestDb();
+
+it("surfaces a rate-limited Shop backfill's own retry ahead of its step timer", async () => {
+  const client = getDb(ctx.db);
+  const input = { kind: "shop_sync", mode: "backfill", scope: "all" } as const;
+  const id = await ensureRun(ctx.db, ctx.actor, {
+    purpose: "shop_sync",
+    trigger: "manual",
+    input,
+    execution: false,
+  });
+  const now = new Date();
+  const waitingUntil = new Date(now.getTime() + 10 * 60_000).toISOString();
+  const stepUntil = new Date(now.getTime() + 20 * 60_000);
+  await client.insert(runStep).values({
+    runId: id,
+    key: "synthetic",
+    label: "Synthetic backstop",
+    position: 0,
+    state: "waiting",
+    pausedUntil: stepUntil,
+  });
+  const active = {
+    status: "running",
+    purpose: "shop_sync",
+    input,
+    failureCode: "rate_limited",
+    progress: { attempt: 1, waitingUntil },
+    heartbeatAt: new Date(now.getTime() - 60 * 60_000),
+  } as const;
+  const setRun = (values: Partial<typeof run.$inferInsert>) =>
+    client
+      .update(run)
+      .set({ ...active, ...values })
+      .where(eq(run.id, id));
+  const healthWait = async () =>
+    (await readRunHealthRows(ctx.db, id, now)).waitingOn;
+  const rollup = async () => (await readRunRollups(ctx.db, [id], now))[0];
+  await setRun({});
+  expect(await healthWait()).toEqual({
+    cause: "shop_rate_limited",
+    until: waitingUntil,
+    detail: "Waiting for Shop",
+  });
+  expect(await rollup()).toMatchObject({
+    stalled: false,
+    waitingOn: { reason: "rate_limit", etaAt: waitingUntil },
+  });
+
+  for (const change of [
+    { progress: { attempt: 1, waitingUntil: now.toISOString() } },
+    { progress: { attempt: 1, waitingUntil: "2026-02-31T00:00:00.000Z" } },
+    { progress: { attempt: 1 } },
+    { failureCode: null },
+    { input: { kind: "shop_sync", mode: "incremental" } },
+    { status: "paused" },
+    { purpose: "ai_suggest" },
+  ] satisfies Partial<typeof run.$inferInsert>[]) {
+    await setRun(change);
+    expect(await healthWait()).toMatchObject({
+      cause: "timer",
+      until: stepUntil.toISOString(),
+    });
+    expect((await rollup())?.waitingOn?.reason).not.toBe("rate_limit");
+  }
+});
 
 it("includes routine step history while the current run is active", async () => {
   const client = getDb(ctx.db);

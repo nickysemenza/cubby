@@ -34,11 +34,12 @@ import { Row } from "~/ui/surfaces/row";
 
 import { RunAuthorizeAgentLink } from "./authorize-agent-link";
 import {
+  canWakeRunNow,
   clockTime,
   failedPasses,
   formatAge,
   formatCountdown,
-  VERDICT_BADGE,
+  runHealthBadge,
   verdictReason,
 } from "./run-health-model";
 import { humanizeKey } from "./run-view-model";
@@ -86,7 +87,7 @@ export function RunHealthHeader({
   now: number;
 }) {
   const { health } = run;
-  const badge = VERDICT_BADGE[health.verdict];
+  const badge = runHealthBadge(health);
   return (
     <div
       className="grid min-w-0 gap-2 border-b border-border pb-3"
@@ -303,11 +304,7 @@ function recoveriesFor(run: RunDetail) {
           ? "Resumes this paused Run. It pauses again if no AI funding source answers."
           : "Resumes this paused Run; its queued work is admitted again from where it stopped.",
     });
-  if (
-    health.verdict === "held" ||
-    health.verdict === "waiting" ||
-    health.verdict === "stalled"
-  )
+  if (canWakeRunNow(health))
     recoveries.push({
       action: "wake_now",
       label: "Wake now",
