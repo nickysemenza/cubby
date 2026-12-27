@@ -1,6 +1,26 @@
 import CubbyKit
 import SwiftUI
 
+/// One counter per key, so reading one key's revision never observes writes to another.
+@MainActor
+final class EntityRevisions {
+    @Observable
+    @MainActor
+    final class Counter {
+        var value = 0
+    }
+
+    private let counters = Dictionary(uniqueKeysWithValues: EntityKey.allCases.map { ($0, Counter()) })
+
+    func revision(of keys: Set<EntityKey>) -> Int {
+        keys.reduce(0) { $0 + (counters[$1]?.value ?? 0) }
+    }
+
+    func record(_ keys: Set<EntityKey>) {
+        for key in keys { counters[key]?.value += 1 }
+    }
+}
+
 extension View {
     /// Rereads this screen after this app writes one of `keys`: at once while it is on screen,
     /// otherwise when it comes back. A write to anything else neither runs this view's body nor

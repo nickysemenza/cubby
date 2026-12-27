@@ -4,6 +4,8 @@
 public final class ScreenCatchUp {
     public var writes: (keys: Set<EntityKey>, revision: Int)?
     public var images: Int?
+    /// The list behind a search missed a reread, which it owes once the search is cleared.
+    public var owesList = false
 
     public init() {}
 }

@@ -630,8 +630,7 @@ public final class GenericEntityListModel {
             }
     }
 
-    /// Whether an expansion or a search is bringing rows that `settle()` does not wait for.
-    public var isLoadingMoreRows: Bool {
+    private var isLoadingMoreRows: Bool {
         foldedGroupMembers.values.contains(.loading)
             || branches.values.contains { $0.loading || $0.rereading }
             || searchModel?.phase == .loading
@@ -640,10 +639,15 @@ public final class GenericEntityListModel {
     /// Kept with the rows, which can outlive the screen that shows them.
     @ObservationIgnored public let catchUp = ScreenCatchUp()
 
-    /// Waits for the request in flight, if any, so a caller judges the rows it brings.
+    /// Waits for every read in flight, if any, so a caller judges the rows it brings.
     public func settle() async {
-        await requestTask?.value
-        await searchModel?.settled()
+        while !Task.isCancelled {
+            await requestTask?.value
+            await searchModel?.settled()
+            guard isLoadingMoreRows else { return }
+            // Expansions and search pages run in their callers' tasks, so there is none to await.
+            try? await Task.sleep(for: .milliseconds(50))
+        }
     }
 
     /// Replaces the accumulated result with a fresh first page. Existing rows remain visible

@@ -348,6 +348,10 @@ package struct EntityListView: View {
         } reload: { [model] in
             if let model { await refreshVisible(model) }
         }
+        .onChange(of: model?.isSearching) { [model] _, searching in
+            guard let model, searching == false, model.catchUp.owesList else { return }
+            Task { await refreshVisible(model) }
+        }
         .refreshControl { [model] in
             if let model { await refreshVisible(model) }
         }
@@ -1064,11 +1068,13 @@ package struct EntityListView: View {
 
     private func refreshVisible(_ model: GenericEntityListModel) async {
         if model.isSearching {
+            // Folding, grouping and nesting are off while searching, so the list itself waits.
+            model.catchUp.owesList = true
             await model.searchModel?.refresh()
-            // The list behind the search shows again when it is cleared.
-            guard model.phase == .loaded else { return }
+        } else {
+            model.catchUp.owesList = false
+            await model.refresh()
         }
-        await model.refresh()
     }
 
     private var catalogSlotView: ListView? {

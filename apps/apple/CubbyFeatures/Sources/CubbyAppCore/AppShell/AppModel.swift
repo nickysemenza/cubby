@@ -287,11 +287,11 @@ package final class AppModel {
     /// screen that shows certain kinds of record uses `reloadsForEntityChanges(of:)` instead.
     package private(set) var entityMutationRevision = 0
     package private(set) var entityMutationKeys: Set<EntityKey> = []
-    private var entityRevisions: [EntityKey: Int] = [:]
+    @ObservationIgnored private let entityRevisions = EntityRevisions()
     /// Moves only when one of `keys` is written, so back-to-back writes cannot hide each other the
     /// way the single `entityMutationKeys` can.
     package func entityRevision(of keys: Set<EntityKey>) -> Int {
-        keys.reduce(0) { $0 + (entityRevisions[$1] ?? 0) }
+        entityRevisions.revision(of: keys)
     }
     /// Images changed by background work anywhere; screens listen with `reloadsForImageChanges`.
     package let imageChanges = ImageChangeLog()
@@ -845,7 +845,7 @@ package final class AppModel {
     ) {
         entityMutationKeys = keys
         entityMutationRevision += 1
-        for key in keys { entityRevisions[key, default: 0] += 1 }
+        entityRevisions.record(keys)
         nativeWorkspaces.entitiesChanged(keys, from: origin)
         Task { await browseCounts.load(client: client, host: host, force: true) }
     }

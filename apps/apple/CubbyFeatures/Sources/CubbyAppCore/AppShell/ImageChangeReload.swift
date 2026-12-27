@@ -89,7 +89,6 @@ extension ImageChanges {
     /// Waits for a load in flight first: it may bring the image as it was before the change.
     @MainActor package func concerns(_ list: GenericEntityListModel) async -> Bool {
         await list.settle()
-        if list.isLoadingMoreRows, pictures?.isEmpty != true { return true }
         return concerns(list.loadedRows, of: list.descriptor.key)
     }
 
