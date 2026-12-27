@@ -658,7 +658,7 @@ export async function openLine(
       takenBack: repairLinkTakenBack,
       cleared: memberClearedProductLink,
       eligible: acceptedReceipt
-        ? captureReceiptProductEligibleSql()
+        ? captureReceiptProductEligibleSql(memberClearedProductLink)
         : captureProductExpectedSql(memberClearedProductLink),
     })
     .from(expense)
