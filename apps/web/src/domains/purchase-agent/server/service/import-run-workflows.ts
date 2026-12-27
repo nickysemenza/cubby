@@ -31,11 +31,8 @@ import mailImportWorkflow from "cubby/agent-skills/purchase-import/references/ma
 const ESCALATION_INSTRUCTIONS = `## Escalation
 
 When stronger reasoning over the current Email could settle one specific fact,
-ask \`escalate_import_work\`. Put the fact in \`question\` and what you
-established in \`facts\`. You keep the Email and make every write. A missing
-original, a member's decision, a source another Run holds, a provider failure
-or a refused schema is not a reasoning problem: recover or leave the Email
-unresolved as above.
+ask \`escalate_import_work\`. Missing evidence or a refused schema is not a
+reasoning problem: recover or leave the Email unresolved as above.
 `;
 
 /** True for every repair Run, also one that only has a saved page. */
@@ -48,8 +45,7 @@ const REPAIR_RULES = `## Rules
   characters (�) cite a legible match elsewhere or leave the value unknown.
 - For writes, copy \`savedPageRef\` into \`pageRef\`. A short reference like p1 is
   for navigation only.
-- Send calls that need no earlier result in one turn. Cubby runs them in order
-  and none after a refusal or failure.
+- Send calls that need no earlier result in one turn.
 - \`enriched\` reports links or photos only. \`applied\` confirms the write.
   With \`undone: true\` someone took it back: report that
   and do not save it again. \`refused\` can still keep evidence for review.
@@ -59,10 +55,10 @@ const REPAIR_RULES = `## Rules
   wait or report it as a finding. \`held\` means nobody was asked: report its
   \`detail\`, and say a member decided only when it does.
 
-Finish with one \`propose_purchase_repair\`, alone in its turn. Summarize what was
-saved and what is open or unchecked. A finding is something open that you could
-not save, with its source shortcodes, or a refusal's reason and \`field\`. Copy
-\`evidenceQuote\` exactly from one continuous visible passage on its \`sourceUrl\`.
+Finish with one \`propose_purchase_repair\`. Summarize what was saved and what is
+open or unchecked. A finding is something open that you could not save, with its
+source shortcodes, or a refusal's reason and \`field\`. Copy \`evidenceQuote\`
+exactly from one continuous visible passage on its \`sourceUrl\`.
 For a single purchase write at most three sentences of summary and two per
 finding.`;
 
@@ -82,20 +78,18 @@ const REPAIR_ITEMS = `## Items
   transaction number.
 - A missing day, total or quantity does not lower \`confidence\`. A name an order
   page cuts off, or a value you had to choose, does.
-- For \`reader_unavailable\` send the same request once more. For
-  \`does_not_add_up\`, or \`not_printed\` with \`field\` total, subtotal, lines,
-  charges, orderedAt or answers, check \`detail\` against the same source. Claim
-  once more, under a new \`requestKey\`, only to fix a misreading or leave out what
-  \`detail\` names. A note of savings is no charge when the items already have
-  their lower price. Never change a value to make a sum work.`;
+- Retry \`reader_unavailable\` once, unchanged. After \`does_not_add_up\` or
+  \`not_printed\`, claim once more from the same source, under a new
+  \`requestKey\`, only to fix a misreading or leave out what \`detail\` names. A
+  note of savings is no charge when the items already have their lower price.
+  Never change a value to make a sum work.`;
 
 const REPAIR_BILLING = `## Billing history
 
-\`fill_from_billing\` names a purchase's charge from the store's billing history and
-links its Product, so that purchase needs nothing else. Cite only one completed
-payment of the plan's own full price: no refund, credit, tax, part of a period
-or open payment. In doubt, leave it and report why. Correct the \`row\` once, only
-when \`detail\` says that its cells do not print this charge.`;
+A purchase that \`fill_from_billing\` settles needs nothing else. Cite only one
+completed payment of the plan's own full price: no refund, credit, tax, part of a
+period or open payment. In doubt, leave it and report why. Correct the \`row\`
+once, only when \`detail\` says that its cells do not print this charge.`;
 
 /** What a Run that is not limited to one saved page may also read and save. */
 const REPAIR_SAVES = `Items from an email:
@@ -114,14 +108,13 @@ const REPAIR_SAVES = `Items from an email:
 - Save a missing order number or link with \`save_order_page\` before linking. If
   the items were refused, add no new number.
 - Look up unlinked items together in \`${PURCHASE_REPAIR_PRODUCTS_ACTION}\` by printed title, brand and
-  code, then send them in one \`link_products\` call, up to 20 at once. Give the
-  one clear match, \`create\` when none matches, or up to four when several could
-  be right. The item's \`listing\` or its code decides. Another size, count or
-  version is never a match.
+  code. Link up to 20 at once with \`link_products\`: the one clear match, \`create\`
+  when none matches, or up to four when several could be right. Another size,
+  count or version is never a match.
 - Also send each linked item whose Product shows no \`listing\` here, with that
   Product as its one choice. \`already_linked\` needs no report.
 - Give each Product here without a cover, also a new one, one photo from its own
-  listing with \`save_product_cover\`, and the order page as \`orderPageRef\`.
+  listing with \`save_product_cover\`.
 
 ## Saved evidence
 
@@ -130,15 +123,15 @@ const REPAIR_SAVES = `Items from an email:
   \`mcp__cubby__${PURCHASE_REPAIR_READ_TOOL}\`, the saves of \`mcp__cubby__${PURCHASE_REPAIR_WRITE_TOOL}\`.
 - savedEvidence.receipts holds complete mails. Read others with
   \`${PURCHASE_REPAIR_RECEIPT_ACTION}\`.
-- After the order details, call \`${PURCHASE_REPAIR_SHOP_ACTION}\` once with \`{}\`. For a \`purchase\`
-  target only when there is a tracking number or savedEvidence has shopOrders.
+- Call \`${PURCHASE_REPAIR_SHOP_ACTION}\` once with \`{}\`, for a \`purchase\` target only when there is a tracking
+  number or savedEvidence has shopOrders.
 - A Product gap never permits overriding a decision. A null gap list means it
   could not be evaluated. Choose a variant by identifier, never by model family
   or a photo. For product_package_conflict report both sizes and change neither.
 - When a complete page proves what one empty incoming parcel holds, report its
   tracking number, quantity and shortcodes. Leave anything shared, split or
   conflicting unresolved. linkedOrders never prove parcel contents.
-- Call \`${PURCHASE_REPAIR_IMAGE_ACTION}\` directly, only for an ambiguous visual detail.
+- Use \`${PURCHASE_REPAIR_IMAGE_ACTION}\` only for an ambiguous visual detail.
 - \`browser_away\` means no browser took the page. If something is saved, open no
   more pages and report the one still open. If not, \`browser_reread\` waits.`;
 
@@ -175,8 +168,8 @@ In \`investigate\` mode change nothing and report what you would have changed.
   account's own links to its billing history.
 - A Run may open ${BROWSER_READ_BATCH_SIZE} pages, a Vendor Account reconciliation ${ACCOUNT_RECONCILIATION_PAGE_LIMIT}. Never reread
   a page with \`truncated: false\`.
-- On a detected challenge, \`login_required\` or \`captcha\`, call \`ask_member\` alone
-  with \`openUrl\`, then \`browser_reread\` once the member resumes.
+- On a detected challenge, \`login_required\` or \`captcha\`, use \`ask_member\` with
+  \`openUrl\`, then \`browser_reread\`.
 
 ## Vendor Account targets
 
@@ -191,15 +184,15 @@ In \`investigate\` mode change nothing and report what you would have changed.
   warning without \`missingOrder\`, and never infer a charge or refund from the
   replacement alone.
 - Before you report an order missing, refresh \`${PURCHASE_REPAIR_CONTEXT_ACTION}\` through every
-  evidenceCursor, outside reconciliation with all focusOrderIds as orderNumbers.
-  Report a plausible match in unassignedOrders, unassignedBookings or
-  unlinkedReceipts by shortcode, never from amount alone, and change none of
-  them. postedUsd is a verified posting, expenseUsd only a recorded cost.
+  evidenceCursor. Outside reconciliation, pass all focusOrderIds as orderNumbers.
+  Report a plausible match in unassignedOrders,
+  unassignedBookings or unlinkedReceipts by shortcode, never from amount alone,
+  and change none of them. postedUsd is a verified posting, expenseUsd only a recorded cost.
 - An order the store has and Cubby lacks is a \`gap\` finding with \`missingOrder\`
   and the \`sourceUrl\` paired with its printed number in \`visibleOrders\`, or its
   detail page's \`finalUrl\`. Give orderDate as YYYY-MM-DD only when the detail page
-  labels it in ISO or full English month format, or Order JSON-LD supplies it. A
-  dated Run requires that. Otherwise report the date gap in an ordinary finding.
+  labels it or its Order JSON-LD supplies it. A dated Run requires that. Otherwise
+  report the date gap in an ordinary finding.
 - Summarize how many purchases you verified, skipped or still need to check, in
   a reconciliation also by settlementStatus verdict, match included. Count each
   once. Reading a page does not verify its orders.
@@ -216,15 +209,13 @@ target's own order page or receipt proves, report the rest with citations, then
 stop. A \`vendor_account\` target with \`wanted\` is a search: only Order search and
 Rules apply to it.
 
-- Open only the target's own order page and the listings its covers need. Cubby
-  refuses every other page. Without an \`initialUrl\` open none and save only
-  items, from a receipt in \`emails\`.
+- Open only the target's own order page and the listings its covers need. Without
+  an \`initialUrl\` open none and save only items, from a receipt in \`emails\`.
 - Items come first: the order page shows no links until they are saved. Then
   read the new Expense shortcodes and \`browser_reread\` the page. Its new
   \`savedPageRef\` is the one for the order page and links.
-- Covers come last, for at most ${UNATTENDED_LISTING_LIMIT} Products. Follow only the reread page's links
-  for their items, each once. If one fails, leave it. Report each Product still
-  without a cover.
+- Covers come last, for at most ${UNATTENDED_LISTING_LIMIT} Products, from the reread page's own links.
+  Report each Product still without one.
 - If the store asks for a sign-in or shows another page, or the items are
   refused, report the reason once and stop.
 
@@ -251,8 +242,7 @@ const SAVED_PAGE_REPAIR = `# Saved page repair
 The member's browser saved one page, and it is all this Run has: \`initialPage\`
 beside \`savedPage\` in savedEvidence, or from \`inspect_target_purchase\`. Save what
 it proves with the actions of \`mcp__cubby__${PURCHASE_REPAIR_WRITE_TOOL}\`, report what was refused or is
-not on the page, then stop. Open no page and ask nobody: Cubby refuses every
-other read and change.
+not on the page, then stop. Open no page and ask nobody.
 
 - \`billing\`: do Billing history for each of \`savedPage.purchases\` that has a row
   of its date and amount.
@@ -261,7 +251,7 @@ other read and change.
   Cubby can identify the order. With \`savedPage.enrichOnly\`, only links and
   photos on an existing order may change.`;
 
-const REPAIR_SCRIPT = `To project selected fields from saved context, use \`codemode\` and call \`mcp__cubby__${PURCHASE_REPAIR_READ_TOOL}\` with \`{ action: "${PURCHASE_REPAIR_CONTEXT_ACTION}", input: {} }\` inside the script. Finish a page's nextEvidence before advancing afterPurchase. Browser actions, saves and the final report use their dedicated tools.`;
+const REPAIR_SCRIPT = `To project selected fields from saved context, use \`codemode\` and call \`mcp__cubby__${PURCHASE_REPAIR_READ_TOOL}\` with \`{ action: "${PURCHASE_REPAIR_CONTEXT_ACTION}", input: {} }\` inside the script.`;
 
 /** Each kind of repair Run is told only what it can do. */
 function repairInstructions({

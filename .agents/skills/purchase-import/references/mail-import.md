@@ -24,19 +24,16 @@ own what may be linked and written.
 
 ## Work one Email
 
-1. Start from the supplied claim, or call `claim_next_import_work`. Its `read`
-   is the Email, `known` is what Cubby established and `importTool` names the
-   writer. Follow `orderImportHold` when present. With `recovery`, replay its
-   arguments unchanged before any other extraction.
-2. Complete the evidence. Use `mail_read` only for the next `byteOffset` while
-   `nextByteOffset` is not null, an attachment (`attachmentId`) that holds the
-   order details, or a relevant `known.siblings[].mailRead`. Before you report a
-   receipt missing, check the likely confirmations once. If the last page is
-   still `truncated`, import only when every line and the total are present.
-3. Choose the outcome below and write it once.
-4. Continue with the `nextWork` of a successful result. On `retry`, claim again.
-   On `none`, finish. Another Email's blocker never ends the batch. Stop the Run
-   only when one provider failure blocks two Emails in a row.
+- In a claim, `read` is the Email, `known` is what Cubby established and
+  `importTool` names the writer. Follow `orderImportHold` when present. With
+  `recovery`, replay its arguments unchanged before any other extraction.
+- Use `mail_read` only for the Email's missing pages, an attachment that holds the
+  order details, or a relevant `known.siblings[].mailRead`. Before you report a
+  receipt missing, check the likely confirmations once. If the last page is still
+  `truncated`, import only when every line and the total are present.
+- Settle every claimed Email until none is left. Another Email's blocker never
+  ends the batch. Stop the Run only when one provider failure blocks two Emails
+  in a row.
 
 In `known`:
 
@@ -58,9 +55,8 @@ In `known`:
 
 Import a confirmed order: one that was accepted, paid or fulfilled.
 
-- `import_extracted_order` takes a complete Email without attachments.
-  `prepare` then `commit` take the rest, with all orders of one Email prepared
-  together. If only an attachment proves the order, leave the Email unresolved.
+- Prepare all orders of one Email together. If only an attachment proves the
+  order, leave the Email unresolved.
 - Set `targetPurchaseId` when an `order_id` match with `imported: false` is this
   order. Otherwise send no target, also when a `statement_lump` has the same
   total or a member already linked the Email to a booked charge: Cubby fills the
@@ -91,19 +87,17 @@ Import a confirmed order: one that was accepted, paid or fulfilled.
 
 ### Products
 
-Preparation returns each line's `candidates`, so prepare before you look up a
-Product. Reuse one only with `mailCommitAccepts: true` and when brand, model,
-size, color and pack agree with the printed line. A related name or a shared
-model number is not a match. If a candidate could be the item but is not proven,
-leave the line `unresolved`. Create a Product only when none could be it.
+Preparation returns each line's `candidates`, so look up no Product first. Reuse
+one only with `mailCommitAccepts: true` and when brand, model, size, color and
+pack agree with the printed line. A related name or a shared model number is not
+a match. If a candidate could be the item but is not proven, leave the line
+`unresolved`. Create a Product only when none could be it.
 
 ### Refusals
 
-- `needs_resolution`: commit its `preparation.operationId` with one decision per
-  required line. Do not extract again.
+- `needs_resolution`: commit that preparation. Do not extract again.
 - A refused or incomplete call: correct what the diagnostic names, once. Each
-  original has two extraction submissions. For an unfamiliar field, `describe`
-  the action on the tool that owns it.
+  original has two extraction submissions.
 - An unknown outcome or `operation_error`: replay the identical input. If it
   stays unknown, read `purchase_import_read.operation_status`. Never send changed
   facts before you know the result.
@@ -112,8 +106,6 @@ leave the line `unresolved`. Create a Product only when none could be it.
 - `PURCHASER_EVIDENCE_REQUIRED`: with `absent=household_forward` wait for the
   order, as the other member's original imports it. With `absent=ambiguous` use
   `identity_ambiguity` with `question: "purchaser"` and name who may have bought it.
-- If the contract cannot express the evidence, leave the Email unresolved with
-  the diagnostic.
 
 ## Link or record
 
@@ -122,8 +114,7 @@ Write these with `purchase_import`, for example
 
 - **Order event** (confirmation, shipped, delivered, cancelled, refunded): link
   every proven Purchase with its event. Never book a second Purchase for it. If
-  the Purchase has no items yet, its confirmation adds them. Without tracking or
-  a proven open Shipment, omit `shipments`.
+  the Purchase has no items yet, its confirmation adds them.
 - **Refund**: the link is evidence and moves no money. Use `finance.converge`
   only for a posted transaction that this Email's accepted order proves. Cubby
   settles the rest when the bank evidence arrives.
@@ -195,8 +186,7 @@ Email when that evidence arrives.
 
 - `missing_evidence` is an [Evidence wait](../../../../docs/guide/work-queue.md#open-work):
   - an order event without its Purchase or confirmation:
-    `{"kind":"order","orderId":"…","vendorId":"VEN-…"}`. Cubby may start the
-    order's empty Purchase from it and return `completed`.
+    `{"kind":"order","orderId":"…","vendorId":"VEN-…"}`.
   - a merchant's payment receipt without an itemized order, proven Purchase or
     posting: `{"kind":"payment","amountMinor":…,"currency":"USD","on":"…","vendorId":null,"accountId":null}`,
     with a Vendor or Account only when verified.
