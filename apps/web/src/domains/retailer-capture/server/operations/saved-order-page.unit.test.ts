@@ -110,6 +110,16 @@ const order: BrowserExtractedOrder = {
 };
 
 describe("an order clip as a stored page", () => {
+  it("ends a legacy row before the grand total and payment", async () => {
+    const page = await savedOrderPage(clip());
+    const doc = savedOrderEvidence({
+      ...page,
+      text: "Pine mug $10.00\nGrand total $20.00\nCard 1234 Navy",
+      positions: [{ ref: "L1.g1", offset: 0 }],
+    });
+    expect(doc?.blocks[0]?.text).toBe("Pine mug $10.00");
+  });
+
   it("fits the page a Run stores and keeps each row's link, photo and place", async () => {
     const page = await savedOrderPage(clip());
     expect(browserCommandObservation.parse(page)).toEqual(page);

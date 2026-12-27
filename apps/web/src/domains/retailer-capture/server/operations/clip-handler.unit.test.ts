@@ -1197,6 +1197,21 @@ describe("round 2 containment", () => {
         },
       );
 
+      it.each([
+        ["Was $20.00 Now $10.00", 20],
+        ["Size: 10.00 USD 20.00", 10],
+        ["Was USD 20 Now USD 10", 20],
+        ["Was $20.00 Now USD 10", 20],
+      ] as const)("withholds the entire ambiguous row %s", (prices, amount) => {
+        const blocks = [
+          row(1, `Crew tee Navy ${prices} SKU-1`),
+          row(2, `Crew tee Red $${amount}.00 SKU-2`),
+        ];
+        const lines = [item("Crew tee", 1, amount)];
+        expect(bind(blocks, lines).rowTexts.size).toBe(0);
+        expect(boundRows(blocks, lines)).toEqual([none]);
+      });
+
       it("does not turn the size before a USD price into another price", () => {
         const blocks = [
           row(1, "Crew tee Navy Size: 10 USD 20.00 SKU-1"),

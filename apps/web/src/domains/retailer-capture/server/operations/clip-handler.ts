@@ -47,7 +47,7 @@ import { registrableDomain, sameStoreOrigin } from "../policy/domain-scope";
 import { heldSentence } from "../policy/held-sentence";
 import { sameOrder } from "../policy/order-clip-route";
 import { foldTitle, itemsNamed } from "../policy/order-item-evidence";
-import { printedAmounts } from "../policy/printed-order";
+import { rowPrices } from "../policy/printed-order";
 import { receiptFingerprint } from "../policy/receipt-fingerprint";
 import type { PurchaseState } from "../repo/purchase-state";
 import type { BrowserClipPageClass } from "./clip-ai";
@@ -521,20 +521,18 @@ function isRowOf(
   const rivals = lines.filter(
     (one) => one.amount !== line.amount && foldTitle(one.title) === title,
   );
-  // A marked price already settles which side of USD is money. Between
-  // two bare numbers the currency alone cannot distinguish price from count.
-  const amounts = printedAmounts(text);
-  if (!amounts.size) {
-    if (/\d\s+USD\s+\d/iu.test(text)) return false;
-    for (const [, before, after] of text.matchAll(
-      /(?<![\p{L}\p{N}.,-])(\d[\d,]*)\s+USD\b|\bUSD\s+(\d[\d,]*)(?![\p{L}\p{N}.])/giu,
-    ))
-      amounts.add(Number((before ?? after)!.replaceAll(",", "")) * 100);
-  }
+  // A row can show the old price beside the sale price. Neither alone
+  // identifies the item, even when only one namesake was bought.
+  const amounts = rowPrices(text);
+  if (!amounts) return false;
+  const cents = (price: number) => Math.round(price * 100);
+  const expected = [line.amount, line.unitPrice].flatMap((price) =>
+    price === null ? [] : [cents(price)],
+  );
+  if ([...amounts].some((amount) => !expected.includes(amount))) return false;
+  if (!rivals.length) return true;
   const prints = (price: number | null) =>
-    price !== null && amounts.has(Math.round(price * 100));
-  if (!rivals.length)
-    return !amounts.size || prints(line.amount) || prints(line.unitPrice);
+    price !== null && amounts.has(cents(price));
   return prints(line.amount) && !rivals.some((other) => prints(other.amount));
 }
 

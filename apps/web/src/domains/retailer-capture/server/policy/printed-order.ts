@@ -181,17 +181,20 @@ const totalsIn = (lines: readonly string[], label?: RegExp) =>
   totalRowsIn(lines, label).map(({ amount }) => amount);
 
 /** Locate broadly labeled totals by their label row in the supplied lines. */
-export const printedOrderTotalRows = (lines: readonly string[]) =>
-  totalRowsIn(lines.map(words));
+export const printedOrderTotalRows = (
+  lines: readonly string[],
+  options?: { wholeLabel?: boolean },
+) =>
+  totalRowsIn(
+    lines.map(words),
+    options?.wholeLabel ? WHOLE_TOTAL_LABEL : TOTAL_LABEL,
+  );
 
 export const printedOrderTotals = (
   text: string,
   options?: { wholeLabel?: boolean },
 ) =>
-  totalsIn(
-    text.split("\n").map(words),
-    options?.wholeLabel ? WHOLE_TOTAL_LABEL : TOTAL_LABEL,
-  );
+  printedOrderTotalRows(text.split("\n"), options).map(({ amount }) => amount);
 
 /** Whether a text labels the order's total, but never as this one. */
 export function contradictsTotal(text: string, total: number) {
@@ -549,6 +552,23 @@ const amountsIn = (text: string, signed = false) =>
   });
 export const printedAmounts = (text: string, options?: { signed?: boolean }) =>
   new Set(amountsIn(text, options?.signed));
+
+const MARKED_PRICE = new RegExp(
+  `(?:\\bUSD\\s+)?${MONEY.source}(?:\\s+USD\\b)?`,
+  "giu",
+);
+const WHOLE_USD =
+  /(?<![\p{L}\p{N}.,-])(\d[\d,]*)\s+USD\b|\bUSD\s+(\d[\d,]*)(?![\p{L}\p{N}.])/giu;
+
+/** Between two bare numbers USD alone does not identify the price. */
+export function rowPrices(text: string) {
+  const amounts = printedAmounts(text);
+  text = text.replace(MARKED_PRICE, " ");
+  if (/\d\s+USD\s+\d/iu.test(text)) return null;
+  for (const [, before, after] of text.matchAll(WHOLE_USD))
+    amounts.add(toCents(Number((before ?? after)!.replaceAll(",", ""))));
+  return amounts;
+}
 
 const AMOUNT_CELL = new RegExp(
   `(?:^|[\\s:|])(?:usd\\s+)?(?:[-−]?\\s*${MONEY.source}|\\(\\s*${MONEY.source}\\s*\\))(?:\\s+usd)?$`,
@@ -1378,13 +1398,15 @@ export function checkSameMoney(
  */
 export function agreedOptions(claimed: Line, read: Line, text: string) {
   const agreed: Pick<LineLinks, "color" | "size"> = {};
-  const printed = plain(text);
+  const printed = plain(text)
+    .replace(MARKED_PRICE, " ")
+    .replace(WHOLE_USD, " ");
   const isPrinted = (value: string) => {
     if (!/^\$?\s?\d[\d.,]*$/u.test(value)) return prints(printed, value);
     const counts = [claimed.quantity, read.quantity];
     const mayBeCount =
       counts.every((count) => count == null) || counts.includes(Number(value));
-    return !mayBeCount && prints(printed.replace(MONEY, " "), value);
+    return !mayBeCount && prints(printed, value);
   };
   for (const option of ["color", "size"] as const) {
     const own = plain(claimed[option] ?? "");
