@@ -8,9 +8,12 @@ import {
 import { rawSourceTransactionRecordOut } from "@cubby/schemas/source-transaction-record-raw-read";
 import { rawTransactionImportOut } from "@cubby/schemas/transaction-import-raw-read";
 import { eq, sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
 import { buildKernelContext } from "tooling/scenarios/context";
 import { TEST_ACTOR } from "tooling/test/test-setup";
+import { z } from "zod";
 
+import { createPostgresPool } from "#web/tooling/db/postgres-pool.ts";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { sourceTransactionRecord, transactionImport } from "~/server/db/schema";
@@ -38,6 +41,29 @@ export async function listSourceTransactionRecords(
     ...page,
     data: page.data.map((row) => rawSourceTransactionRecordOut.parse(row)),
   };
+}
+
+const pooledDatabase = z.object({
+  $client: z.object({
+    options: z.custom<Parameters<typeof createPostgresPool>[0]>(
+      (options) => typeof options === "object" && options !== null,
+      "Historical fixture needs a pool",
+    ),
+  }),
+});
+
+/** Seed retained pre-boundary states directly; member writes still use the traced repository. */
+export async function historicalEvidenceFixture<T>(
+  database: Database,
+  seed: (db: ReturnType<typeof drizzle>) => Promise<T>,
+) {
+  const { $client } = pooledDatabase.parse(getDb(database));
+  const pool = createPostgresPool($client.options);
+  try {
+    await seed(drizzle({ client: pool }));
+  } finally {
+    await pool.end();
+  }
 }
 
 /**

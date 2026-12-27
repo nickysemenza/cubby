@@ -25,6 +25,16 @@ Remove charge-key folding, copied revision judgments, the provider-scope compati
 engine and settlement_ref ownership traversal together. Keep original successful
 receipts, allocations, Expense attribution, claim decisions and queued work.
 
+The occurrence owns the current observation and review state. A member's
+choice settles the versions they compared. Replaying those versions preserves
+the choice. New conflicting facts reopen review without changing accepted
+money. Reads, Work and reconciliation follow the occurrence so an earlier
+decision cannot hide a later conflict.
+
+For a description change, require an explicit later observation time and
+matching event, account, date and amount. Keep the evidence for review if
+the wording could change the transaction kind, direction or hold status.
+
 ## Concurrency and preservation
 
 Command/identity reservations precede sorted occurrence locks, then existing

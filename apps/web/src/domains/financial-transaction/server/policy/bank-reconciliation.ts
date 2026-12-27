@@ -71,8 +71,6 @@ import {
   type TriageStatementKind,
 } from "~/server/ai/policy/triage-features";
 
-const uuidSchema = z.uuid();
-
 type StatementDateKind = z.infer<typeof statementDateKind>;
 
 export type BankDecisionRecord = {
@@ -104,9 +102,10 @@ function latestDecision<T extends BankDecisionRecord>(
 
 /**
  * Evaluates pre-accepted admission guards on a statement observation and its
- * owning event: decision overrides for `currentObservationId` and
- * `disposition`, the strict current-row guard, rejection decisions, and
- * `reviewState === "ready"`.
+ * owning event: the strict current-row guard with any `disposition` decision,
+ * rejection decisions, and `reviewState === "ready"`. The event row alone names
+ * the current observation; a member's earlier choice is history once intake
+ * moves past it.
  */
 export function evaluateBankRecordAdmission(input: {
   record: BankRecordGuardRecord | null;
@@ -123,20 +122,6 @@ export function evaluateBankRecordAdmission(input: {
     return { kind: "skip", reason: "not_current" };
   }
 
-  const currentObsChoice = latestDecision(
-    decisions,
-    "assignment",
-    "currentObservationId",
-  );
-  const parsedOverrideObsId =
-    currentObsChoice?.kind === "set" &&
-    typeof currentObsChoice.value === "string" &&
-    uuidSchema.safeParse(currentObsChoice.value).success
-      ? currentObsChoice.value
-      : null;
-  const effectiveCurrentObservationId =
-    parsedOverrideObsId ?? owner.currentObservationId;
-
   const dispositionChoice = latestDecision(
     decisions,
     "assignment",
@@ -151,7 +136,7 @@ export function evaluateBankRecordAdmission(input: {
   const guard = evaluateBankRecordCurrentGuard({
     record,
     owner,
-    effectiveCurrentObservationId,
+    effectiveCurrentObservationId: owner.currentObservationId,
     effectiveDisposition,
   });
   if (!guard.current) {

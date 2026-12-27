@@ -11,8 +11,6 @@ import {
   type SourceTransactionRecordInput,
 } from "@cubby/schemas/source-transaction-record";
 import { eq, inArray, isNotNull, sql } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/node-postgres";
-import { Pool } from "pg";
 import { createRepoEntity } from "tooling/factories/repo";
 import { buildKernelContext } from "tooling/scenarios/context";
 import { expectStatementBudget } from "tooling/test/statement-budget";
@@ -20,7 +18,6 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 import type { z } from "zod";
 
-import { createPostgresPool } from "#web/tooling/db/postgres-pool.ts";
 import { resolveSourceIdentity } from "~/domains/transaction-import/server/repo/source-identity-resolution";
 import {
   sourceObservations,
@@ -30,7 +27,6 @@ import {
 import { sourceTransactionRecordRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.sourceTransactionRecord.gen";
 import { previewFinanceDrainAiCost } from "~/server/ai/triage-funnel";
 import { sourceHistoricalTransactionRows } from "~/server/db/computed/source-occurrence-history-sql";
-import type { Database } from "~/server/db/database";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import {
@@ -63,6 +59,7 @@ import {
   sourceTransactionRecordScaffold,
 } from "./source-transaction-record";
 import {
+  historicalEvidenceFixture,
   listSourceTransactionRecords,
   listTransactionImports,
   resolveOccurrenceAccountForManualAcceptance,
@@ -110,22 +107,6 @@ const providerRow = (overrides: Partial<SourceTransactionRecordInput> = {}) =>
     },
     ...overrides,
   });
-
-/** Seed retained pre-boundary states directly; member writes still use the traced repository. */
-async function historicalEvidenceFixture<T>(
-  database: Database,
-  seed: (db: ReturnType<typeof drizzle>) => Promise<T>,
-) {
-  const traced = getDb(database);
-  if (!("$client" in traced) || !(traced.$client instanceof Pool))
-    throw new Error("Historical fixture needs a pool");
-  const pool = createPostgresPool(traced.$client.options);
-  try {
-    await seed(drizzle({ client: pool }));
-  } finally {
-    await pool.end();
-  }
-}
 
 describe("statement row ledger", () => {
   const ctx = withTestDb();
@@ -782,8 +763,9 @@ describe("statement row ledger", () => {
       },
     ]);
     await assertReadProjection();
-    // A bank judgment makes a stored hold ready; the event-only binding
-    // still fences it, in the whole-list relation as in the point read.
+    // An earlier bank judgment never hides the hold its event row stores. Once
+    // the row itself is ready, the event-only binding still fences it, in the
+    // whole-list relation as in the point read.
     await getDb(ctx.db)
       .update(sourceTransactionRecord)
       .set({ reviewState: "revision_order_unknown" })
@@ -799,12 +781,22 @@ describe("statement row ledger", () => {
         value: "ready",
         actorKind: "member",
       });
-    expect(
-      await getDb(ctx.db).execute(
+    const readWhole = () =>
+      getDb(ctx.db).execute(
         sql`SELECT "reviewState", "matchState" FROM ${sourceObservations} whole WHERE id=${fenceOnly.id}`,
         "objects",
-      ),
-    ).toEqual([{ reviewState: "ownership_conflict", matchState: "held" }]);
+      );
+    expect(await readWhole()).toEqual([
+      { reviewState: "revision_order_unknown", matchState: "held" },
+    ]);
+    await assertReadProjection();
+    await getDb(ctx.db)
+      .update(sourceTransactionRecord)
+      .set({ reviewState: "ready" })
+      .where(eq(sourceTransactionRecord.id, fenceOnly.eventId));
+    expect(await readWhole()).toEqual([
+      { reviewState: "ownership_conflict", matchState: "held" },
+    ]);
     await assertReadProjection();
     await getDb(ctx.db)
       .update(financialTransaction)

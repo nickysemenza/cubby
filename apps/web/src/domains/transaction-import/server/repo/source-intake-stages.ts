@@ -8,8 +8,12 @@ import { and, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
-  resolveRawDescription,
+  conflictReceipts,
+  describeRow,
+  monarchPayloadDescription,
+  type FrozenFacts,
   type Identity,
+  type MintedObservationRef,
   type ObservationRef,
   type OwnerRef,
   type PreparedRow,
@@ -33,6 +37,7 @@ import {
   transactionImportRecord,
   financialEvidenceAlias,
 } from "~/server/db/schema";
+import { decisionCurrentState } from "~/server/db/tables/field-provenance";
 import {
   assertNotFuture,
   constraintViolation,
@@ -116,6 +121,32 @@ const factTuple = (
   row.providerNotes,
 ];
 
+async function freezeFacts(
+  source: string,
+  row: RecordSourceTransactionRecordsInput["rows"][number],
+  identity: Identity | null,
+): Promise<FrozenFacts> {
+  const facts = await sha256Hex(JSON.stringify(factTuple(source, row)));
+  return {
+    row,
+    factFingerprint: facts,
+    requestFingerprint: await sha256Hex(
+      canonicalJson({
+        factFingerprint: facts,
+        providerData: row.providerData ?? null,
+      }),
+    ),
+    externalId: `v3:${await sha256Hex(JSON.stringify([source, "observation", identity ? identityKey(identity) : null, facts]))}`,
+    legacyExternalId: sourceTransactionRecordExternalId({
+      source,
+      account: row.accountDescriptor,
+      date: row.statementDate,
+      amount: row.providerAmount,
+      originalStatement: row.rawDescription,
+    }),
+  };
+}
+
 export async function prepareRows(
   input: RecordSourceTransactionRecordsInput,
 ): Promise<PreparedRow[]> {
@@ -134,33 +165,31 @@ export async function prepareRows(
     );
   const rows = await Promise.all(
     input.rows.map(async (rawRow) => {
-      const row =
-        rawRow.rawDescription.trim().length > 0
-          ? rawRow
-          : { ...rawRow, rawDescription: resolveRawDescription(rawRow) };
-      const identity = provenIdentity(source, fingerprint, row);
-      const facts = await sha256Hex(JSON.stringify(factTuple(source, row)));
+      const described = describeRow(rawRow);
+      const payloadDescription = monarchPayloadDescription(source, rawRow);
+      const identity = provenIdentity(source, fingerprint, rawRow);
+      const freeze = (rawDescription: string) =>
+        freezeFacts(source, { ...rawRow, rawDescription }, identity);
+      const frozen = await freeze(payloadDescription ?? described.text);
+      // The verbatim row, then the row with only a blank description filled:
+      // both have been stored for the collections retained before this rule.
+      const submitted =
+        payloadDescription === null
+          ? []
+          : await Promise.all(
+              [...new Set([rawRow.rawDescription, described.text])]
+                .filter((text) => text !== payloadDescription)
+                .map(freeze),
+            );
       return {
-        row,
+        ...frozen,
         identity,
         key: identity
           ? identityKey(identity)
-          : JSON.stringify(["retained", facts]),
-        factFingerprint: facts,
-        requestFingerprint: await sha256Hex(
-          canonicalJson({
-            factFingerprint: facts,
-            providerData: row.providerData ?? null,
-          }),
-        ),
-        externalId: `v3:${await sha256Hex(JSON.stringify([source, "observation", identity ? identityKey(identity) : null, facts]))}`,
-        legacyExternalId: sourceTransactionRecordExternalId({
-          source,
-          account: row.accountDescriptor,
-          date: row.statementDate,
-          amount: row.providerAmount,
-          originalStatement: row.rawDescription,
-        }),
+          : JSON.stringify(["retained", frozen.factFingerprint]),
+        describedByMerchant:
+          payloadDescription === null && described.fromMerchant,
+        submitted,
       };
     }),
   );
@@ -454,6 +483,23 @@ export async function lockAndLoadSourceIntake(
         .where(inArray(sourceTransactionRecord.eventId, ownerIds))
         .orderBy(sourceTransactionRecord.createdAt, sourceTransactionRecord.id)
     : [];
+  const supersessions = retained.length
+    ? await query
+        .select({ subject: decisionCurrentState.subject })
+        .from(decisionCurrentState)
+        .where(
+          and(
+            inArray(
+              decisionCurrentState.subject,
+              retained.map((row) => `sourceObservation:${row.id}`),
+            ),
+            eq(decisionCurrentState.channel, "assignment"),
+            eq(decisionCurrentState.slot, "supersededByObservationId"),
+            eq(decisionCurrentState.kind, "set"),
+          ),
+        )
+    : [];
+  const superseded = new Set(supersessions.map((row) => row.subject));
   return {
     source,
     existingBatch,
@@ -462,6 +508,11 @@ export async function lockAndLoadSourceIntake(
     byKey,
     locked,
     retained,
+    supersededIds: new Set(
+      retained
+        .filter((row) => superseded.has(`sourceObservation:${row.id}`))
+        .map((row) => row.id),
+    ),
   };
 }
 
@@ -492,14 +543,14 @@ export async function applySourceIntake(
     "minted" in ref ? mintedIds.get(ref.minted)! : ref.id;
   const owner = (ref: OwnerRef) =>
     "minted" in ref ? mintedOwners.get(ref.minted)! : ref;
+  const mintedObservation = ({ minted }: MintedObservationRef) =>
+    createdObservations.find(
+      (saved) =>
+        saved.eventId === ownerId(minted.owner) &&
+        saved.factFingerprint === minted.factFingerprint,
+    )!;
   const observationId = (ref: ObservationRef) =>
-    "id" in ref
-      ? ref.id
-      : createdObservations.find(
-          (saved) =>
-            saved.eventId === ownerId(ref.minted.owner) &&
-            saved.factFingerprint === ref.minted.factFingerprint,
-        )!.id;
+    "id" in ref ? ref.id : mintedObservation(ref).id;
   for (const write of plan.writes) {
     switch (write.kind) {
       case "ensure_source":
@@ -725,5 +776,9 @@ export async function applySourceIntake(
         ...outcome.withdrawalCodes,
       ]),
     ],
+    conflicts: conflictReceipts(outcome.conflicts, {
+      event: (ref) => owner(ref).shortcode,
+      observation: (ref) => mintedObservation(ref).shortcode,
+    }),
   };
 }

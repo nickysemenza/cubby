@@ -257,52 +257,60 @@ describe("bank record admission & inspection guards", () => {
     ).toEqual({ kind: "admitted" });
   });
 
-  it("applies valid UUID currentObservationId overrides and ignores malformed ones", () => {
+  it("follows the event row past an earlier currentObservationId decision", () => {
     const revisedId = uuid(202);
+    const chosen = [
+      makeDecision({ slot: "currentObservationId", value: baseRecord.id }),
+      makeDecision({ slot: "reviewState", value: "ready" }),
+    ];
+    // Intake advanced the head after the member chose.
+    const advanced = { ...baseOwner, currentObservationId: revisedId };
     expect(
       evaluateBankRecordAdmission({
         record: { ...baseRecord, id: revisedId },
+        owner: advanced,
+        decisions: chosen,
+      }),
+    ).toEqual({ kind: "admitted" });
+    expect(
+      evaluateBankRecordAdmission({
+        record: baseRecord,
+        owner: advanced,
+        decisions: chosen,
+      }),
+    ).toEqual({ kind: "skip", reason: "not_current" });
+    // A new conflict cleared the head: the old choice cannot readmit its row.
+    expect(
+      evaluateBankRecordAdmission({
+        record: baseRecord,
+        owner: {
+          ...baseOwner,
+          currentObservationId: null,
+          reviewState: "revision_order_unknown",
+        },
+        decisions: chosen,
+      }),
+    ).toEqual({ kind: "skip", reason: "not_current" });
+  });
+
+  it("applies the latest disposition decision over the event row", () => {
+    expect(
+      evaluateBankRecordAdmission({
+        record: baseRecord,
         owner: baseOwner,
         decisions: [
-          makeDecision({
-            slot: "currentObservationId",
-            value: revisedId,
-          }),
-          makeDecision({
-            slot: "currentObservationId",
-            value: baseRecord.id,
-          }),
           makeDecision({ slot: "disposition", value: "open" }),
           makeDecision({ slot: "disposition", value: "ignored" }),
         ],
       }),
     ).toEqual({ kind: "admitted" });
-
     expect(
       evaluateBankRecordAdmission({
         record: baseRecord,
         owner: baseOwner,
-        decisions: [
-          makeDecision({
-            slot: "currentObservationId",
-            value: revisedId,
-          }),
-        ],
+        decisions: [makeDecision({ slot: "disposition", value: "ignored" })],
       }),
     ).toEqual({ kind: "skip", reason: "not_current" });
-
-    expect(
-      evaluateBankRecordAdmission({
-        record: baseRecord,
-        owner: baseOwner,
-        decisions: [
-          makeDecision({
-            slot: "currentObservationId",
-            value: "not-a-uuid",
-          }),
-        ],
-      }),
-    ).toEqual({ kind: "admitted" });
   });
 
   it("enforces admission precedence: not_current > rejected > review_state_not_ready", () => {

@@ -81,8 +81,10 @@ for order and receipt itemization.
   original field name. For Monarch, fetch each row with `include_details: true`
   before recording it. Derive every fact from that response. Never copy a
   pending description onto a posted row. Cubby fills a blank from the incoming
-  payload. Dry-run overlaps and investigate unexpected inserts or revisions.
-  Read back each revised event to verify the intended observation is current.
+  payload. Supply the actual collection time in `import.observedAt`.
+  Inspect `conflicts` on both dry run and commit, even for unchanged rows.
+  Read each disputed event before choosing a successor. Verify the current
+  observation afterward.
 - Cubby resolves the account itself from a unique alias,
   provider account id, a last four backed by a card in force on the row's
   date, its card network and its issuer named in the descriptor, or an
