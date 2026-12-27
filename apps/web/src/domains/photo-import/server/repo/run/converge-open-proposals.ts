@@ -62,7 +62,6 @@ import {
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   entityExternalId,
@@ -190,8 +189,8 @@ export function storedPhotoGroupReview(
 
 /**
  * Live member vetoes of a Product for a run's photos, newest per slot:
- * image UUID → vetoed Product UUIDs. A veto follows each photo through
- * regrouping (`photo-candidate/<runId>/<imageId>`).
+ * image UUID → live vetoed Products. A veto follows the photo through
+ * regrouping and follows the Product through merges.
  */
 export async function loadPhotoProductVetoes(
   db: Database,
@@ -202,11 +201,10 @@ export async function loadPhotoProductVetoes(
   if (imageIds && imageIds.length === 0) return out;
   const subjects = imageIds?.map((id) => `photo-candidate/${runId}/${id}`);
   const rows = await getDb(db).execute<{
-    imageId: string;
-    productId: string | null;
+    imageId: ImageId;
+    productId: ProductId;
   }>(sql`
-    SELECT split_part(d.subject, '/', 3) AS "imageId", d.value #>> '{}' AS "productId"
-    FROM (
+    WITH RECURSIVE latest AS (
       SELECT DISTINCT ON (subject, slot) subject, kind, value FROM "Decision"
       WHERE ${
         subjects
@@ -215,16 +213,22 @@ export async function loadPhotoProductVetoes(
       }
         AND channel = ${"veto"} AND field = ${"product"}
       ORDER BY subject, slot, at DESC, id DESC
-    ) d
-    WHERE d.kind = ${"veto"}`);
-  for (const row of rows.rows) {
-    if (!row.productId) continue;
-    // SAFETY: subjects are written as `photo-candidate/<runId>/<imageId>`.
-    const imageId = row.imageId as ImageId;
-    if (subjects && !imageIds?.includes(imageId)) continue;
+    ), resolved(image_id, product_id) AS (
+      SELECT split_part(subject, '/', 3), (value #>> '{}')::uuid
+      FROM latest WHERE kind = ${"veto"}
+      UNION
+      SELECT r.image_id, e."mergedIntoId"
+      FROM resolved r
+      JOIN "Entity" e ON e.id = r.product_id
+      WHERE e."mergedIntoId" IS NOT NULL
+    )
+    SELECT r.image_id AS "imageId", p.id AS "productId"
+    FROM resolved r
+    JOIN "Product" p ON p.id = r.product_id
+    WHERE ${notDeleted("p")}`);
+  for (const { imageId, productId } of rows.rows) {
     const set = out.get(imageId) ?? new Set<ProductId>();
-    // SAFETY: veto values are Product UUIDs (`rejectPhotoProductCandidate`).
-    set.add(row.productId as ProductId);
+    set.add(productId);
     out.set(imageId, set);
   }
   return out;
@@ -273,40 +277,14 @@ export async function recordDistinctFromVetoedProducts(
   txDb: Database,
   actor: ActorContext,
   input: {
-    runId: RunId;
-    imageIds: readonly ImageId[];
     productId: ProductId;
+    vetoedProductIds: readonly ProductId[];
   },
 ): Promise<number> {
-  const vetoes = await loadPhotoProductVetoes(
-    txDb,
-    input.runId,
-    input.imageIds,
-  );
-  const others = vetoedProductIdsFor(vetoes, input.imageIds).filter(
-    (id) => id !== input.productId,
-  );
-  if (!others.length) return 0;
   const q = repositoryQueries(txDb);
-  // Follow `Entity.mergedIntoId` chains so a vetoed Product that was later
-  // merged into a survivor still stays distinct from the committed Product.
-  const { rows: liveRows } = await q.execute<{ id: ProductId }>(sql`
-    WITH RECURSIVE resolved(current_id, depth) AS (
-      SELECT unnest(${uuidArrayParam(others)}), 0
-      UNION
-      SELECT e."mergedIntoId", r.depth + 1
-      FROM resolved r
-      JOIN "Entity" e ON e.id = r.current_id
-      WHERE e."mergedIntoId" IS NOT NULL
-        AND e."mergedIntoId" <> r.current_id
-        AND r.depth < 8
-    )
-    SELECT DISTINCT p.id
-    FROM resolved r
-    JOIN "Product" p ON p.id = r.current_id
-    WHERE ${notDeleted("p")} AND p.id <> ${input.productId}::uuid`);
   let written = 0;
-  for (const { id } of liveRows) {
+  for (const id of input.vetoedProductIds) {
+    if (id === input.productId) continue;
     const mine = `product:${input.productId}`;
     const theirs = `product:${id}`;
     const [subject, other] = mine < theirs ? [mine, theirs] : [theirs, mine];

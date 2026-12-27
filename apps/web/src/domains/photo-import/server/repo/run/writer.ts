@@ -37,7 +37,11 @@ import {
 } from "~/domains/inventory/server/repo/crud";
 import { inventoryAmountSql } from "~/domains/inventory/server/repo/helpers";
 import { assertReceivable } from "~/domains/inventory/server/repo/receive";
-import { recordDistinctFromVetoedProducts } from "~/domains/photo-import/server/repo/run/converge-open-proposals";
+import {
+  loadPhotoProductVetoes,
+  recordDistinctFromVetoedProducts,
+  vetoedProductIdsFor,
+} from "~/domains/photo-import/server/repo/run/converge-open-proposals";
 import {
   assertPhotoProductReviewCurrent,
   photoProductSuggestions,
@@ -398,6 +402,7 @@ async function resolveProduct(
   servicesFor: KernelServicesFor,
   input: CommitPhotoGroupInput,
   actor: ActorContext,
+  vetoedProductIds: readonly ProductId[],
 ): Promise<{
   id: string;
   fieldSuggestions?: CommitPhotoGroupOutput["fieldSuggestions"];
@@ -508,7 +513,7 @@ async function resolveProduct(
         isPrimary: index === 0,
       })),
     },
-    { kind: "photo" },
+    { kind: "photo", vetoedProductIds },
     actor,
   );
   return { id: created.shortcode };
@@ -915,45 +920,32 @@ async function doCommit(
     const parsed = reviewScopeSchema.safeParse(review);
     return parsed.success ? (parsed.data.candidateScopeImageIds ?? []) : [];
   };
-  let storedReview: unknown;
-  if (proposalRevision) {
-    const [current] = await getDb(txDb)
-      .select({
-        updatedAt: photoGroupProposal.updatedAt,
-        state: photoGroupProposal.state,
-        review: photoGroupProposal.review,
-      })
-      .from(photoGroupProposal)
-      .where(
-        and(
-          eq(photoGroupProposal.id, proposalRevision.id),
-          eq(photoGroupProposal.runId, scope.public.runId),
-          eq(photoGroupProposal.groupKey, input.groupKey),
-        ),
-      );
-    if (
-      !current ||
+  const runId = scope.public.runId;
+  const [current] = await getDb(txDb)
+    .select({
+      updatedAt: photoGroupProposal.updatedAt,
+      state: photoGroupProposal.state,
+      images: photoGroupProposal.images,
+      review: photoGroupProposal.review,
+    })
+    .from(photoGroupProposal)
+    .where(
+      and(
+        eq(photoGroupProposal.runId, runId),
+        eq(photoGroupProposal.groupKey, input.groupKey),
+        proposalRevision && eq(photoGroupProposal.id, proposalRevision.id),
+      ),
+    );
+  if (
+    proposalRevision &&
+    (!current ||
       current.state !== "proposed" ||
-      current.updatedAt.getTime() !== proposalRevision.updatedAt.getTime()
-    )
-      throw new Error(
-        "Photo group review changed; reload before approving this group",
-      );
-    storedReview = current.review;
-  } else {
-    const [existingProposal] = await getDb(txDb)
-      .select({ review: photoGroupProposal.review })
-      .from(photoGroupProposal)
-      .where(
-        and(
-          eq(photoGroupProposal.runId, scope.public.runId),
-          eq(photoGroupProposal.groupKey, input.groupKey),
-        ),
-      )
-      .limit(1);
-    storedReview = existingProposal?.review;
-  }
-  const storedProposalScopeCodes = extractScopeCodes(storedReview);
+      current.updatedAt.getTime() !== proposalRevision.updatedAt.getTime())
+  )
+    throw new Error(
+      "Photo group review changed; reload before approving this group",
+    );
+  const storedReview = current?.review;
 
   // A skip-only group (e.g. a discarded proposal) touches no Product: it must
   // not mint a `create` Product nobody will ever see.
@@ -967,7 +959,45 @@ async function doCommit(
       attaches.every((entry) => entry.purpose === "label")
     )
       throw new Error(LABEL_ONLY);
-    const resolved = await resolveProduct(tx, txDb, servicesFor, input, actor);
+    // Direct commits can use a stored draft's lineage when they attach one of
+    // its photos. A caller's group key or review payload alone grants no veto.
+    const attachedIds = new Set(attaches.map(({ imageId }) => imageId));
+    const lineageCodes =
+      current?.state === "proposed" &&
+      (proposalRevision ||
+        current.images.some(({ imageId }) => attachedIds.has(imageId)))
+        ? extractScopeCodes(storedReview)
+        : [];
+    const lineageRows = lineageCodes.length
+      ? await getDb(txDb)
+          .select({ imageId: photoRunImage.imageId })
+          .from(photoRunImage)
+          .innerJoin(imageTable, eq(imageTable.id, photoRunImage.imageId))
+          .where(
+            and(
+              eq(photoRunImage.runId, runId),
+              inArray(imageTable.shortcode, lineageCodes),
+            ),
+          )
+      : [];
+    const lineageIds = [
+      ...new Set([
+        ...attachedIds,
+        ...lineageRows.map(({ imageId }) => imageId),
+      ]),
+    ];
+    const vetoedProductIds = vetoedProductIdsFor(
+      await loadPhotoProductVetoes(txDb, runId, lineageIds),
+      lineageIds,
+    );
+    const resolved = await resolveProduct(
+      tx,
+      txDb,
+      servicesFor,
+      input,
+      actor,
+      vetoedProductIds,
+    );
     productShortcodeStr = resolved.id;
     fieldSuggestions = resolved.fieldSuggestions;
     const productId = await resolveOrThrow(
@@ -991,37 +1021,9 @@ async function doCommit(
       actor,
     );
     await attachImages(txDb, attaches, productShortcodeStr, actor);
-    // Products the member vetoed for these photos — including any earlier
-    // lineage photos carried in `candidateScopeImageIds` across regrouping —
-    // stay distinct from the committed Product, so duplicate convergence never
-    // merges them back.
-    const lineageCodes = [
-      ...new Set([
-        ...storedProposalScopeCodes,
-        ...(input.review?.candidateScopeImageIds ?? []),
-      ]),
-    ];
-    const lineageRows = lineageCodes.length
-      ? await getDb(txDb)
-          .select({ imageId: photoRunImage.imageId })
-          .from(photoRunImage)
-          .innerJoin(imageTable, eq(imageTable.id, photoRunImage.imageId))
-          .where(
-            and(
-              eq(photoRunImage.runId, scope.public.runId),
-              inArray(imageTable.shortcode, lineageCodes),
-            ),
-          )
-      : [];
     await recordDistinctFromVetoedProducts(txDb, actor, {
-      runId: scope.public.runId,
-      imageIds: [
-        ...new Set([
-          ...[...attaches, ...skips].map((entry) => entry.imageId),
-          ...lineageRows.map((entry) => entry.imageId),
-        ]),
-      ],
       productId,
+      vetoedProductIds,
     });
     await convergePhysicalCopyAcquisitionLinks(tx, [productId], actor);
     await reconsiderRetainedImportProductsForProductsAfterCommit(tx, actor, [
