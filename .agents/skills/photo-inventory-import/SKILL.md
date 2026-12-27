@@ -1,11 +1,12 @@
 ---
 name: photo-inventory-import
-description: Import household belongings or wardrobe photos into Cubby from a photo_inventory Run, preserving evidence, ownership, locations, and duplicate decisions.
+description: Group photos or review and correct existing wardrobe and household drafts in a Cubby photo_inventory Run.
 ---
 
 # Photo inventory import
 
-For a durable `photo_inventory` Run continuation, load
+For an existing draft, start with [Review drafts](#review-drafts).
+For initial grouping, load
 [run-workflow.md](references/run-workflow.md). It gives the ordered MCP steps,
 review stop, and run identity used by the import-run agent, Codex, and Claude.
 
@@ -17,6 +18,18 @@ to `receive`; uploading never receives stock. Read these shared defaults before
 proposing groups, and preserve explicit per-item exceptions.
 `ledgerPartyId` identifies the owner. Keep each run to one member. Free-text `notes` gives context such as a location by time window
 (e.g. "9:15–9:40am: primary closet"). Work exactly one run per invocation.
+
+## Review drafts
+
+In the member's Claude or Codex session, read `run_read.proposals` with
+`resultDetail: "full"`. Show related photos together and ask once per decision.
+Use `run.save_groups` for requested edits, including member-reviewed drafts.
+Send complete affected groups together with `expectedRevisions` (each existing
+group saved or removed needs `groupKey` and `updatedAt`). Preserve other edits.
+On conflict or lost reply, reread first. Resolve only answered concerns after
+saving. Preview stock changes and get explicit approval before calling
+`run.approve_groups` with reviewed `groupKeys` and current `expectedRevisions`.
+Omitting keys targets all groups.
 
 ## Read the run
 
@@ -83,18 +96,16 @@ In `notes`, describe visible features such as pattern, neckline and sleeve lengt
 
 ## Propose the groups
 
-Send groups with `run.propose_groups` `{ runId, groups }` — the same group
-shape `run.commit_group` takes, minus `runId`, plus optional `evidence`
-(why these photos are one item and why this Product). Nothing is written to
-Products or Inventory yet: the user reviews and edits groups on the run page,
-and approving one or a batch runs `run.commit_group` with each reviewed
-payload. Call
-`run.commit_group` directly, or approve with `run.approve_groups`,
-only when the user explicitly asks to skip or finish review. Direct Product or
-Inventory writes require `review` with `observedName`, `stockIntent` and a null
-`unresolvedReason`; skip-only groups complete without review. Member approval
-records confirmation provenance and settles the proposal inside the same
-Product/Inventory transaction, with independent outcomes for each batch group.
+For new grouping, use `run.propose_groups` with `{ runId, groups }`. Use the
+`run.commit_group` shape without `runId`, plus optional `evidence` for grouping
+and Product choice. Pi and external groupers must preserve member-reviewed
+groups and their photos.
+
+Proposing and saving only stage drafts. Only call `run.approve_groups` to finish review or
+`run.commit_group` to skip it on explicit instruction. Product and Inventory
+writes require `review` with `observedName`, `stockIntent` and null
+`unresolvedReason`. Skip-only groups need no review. Each approval records
+confirmation and settles its group in one transaction.
 
 Each group: `product` is `{ kind: "existing", existingId }` or
 `{ kind: "create", create: {...} }`; `images` (`purpose: "item" | "label"`) and
@@ -108,7 +119,7 @@ Products change while the Run stays open); omit `provenMatch` and
 `evidence | counted | historical | receive`.
 Choosing a catalog Product preserves the observed identity; unknown brand/model
 alone does not block a new item. Resolve concerns with `run.resolve_concern`
-`{ runId, groupKey, reply? }`. Reject candidates with `run.reject_candidate`
+`{ runId, groupKey, expectedRevision, reply? }`. Reject candidates with `run.reject_candidate`
 `{ runId, groupKey, productId, operationId }`: photo-lineage vetoes follow
 regrouping and become durable `distinct` Decisions on commit (following merged
 Products) so duplicate convergence keeps them separate. Read `steps` and
@@ -139,12 +150,8 @@ Attaching to an existing Product preserves its fields, gallery order and cover. 
 category, Brand selection (`brandId` or proposed `brandCreate`), model, notes, or tags, atomically with attachments and
 Inventory. Leave it absent unless the user chose those changes.
 
-Use a stable `groupKey` per physical item. Read proposal `origin` before
-regrouping: agents may replace or remove unreviewed proposed groups, but must
-leave member-reviewed groups and their images intact. A proposal touching a
-protected group or image fails with the conflicting group named; regroup only
-the remaining photos. `committed`/`discarded` groups are frozen and come back
-in `frozenGroupKeys`.
+Keep a stable `groupKey` per physical item. Committed and discarded groups
+stay frozen (`frozenGroupKeys`).
 Read the outcome with `run_read.proposals`: a group left `proposed`
 with `conflict` hit an exact case-insensitive name/alias collision (re-propose
 with that `existingId` or a distinctly different name); `lastError` is a

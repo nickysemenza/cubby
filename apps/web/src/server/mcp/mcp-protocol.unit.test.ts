@@ -237,6 +237,12 @@ describe("MCP protocol smoke", () => {
       expect(
         await call({
           action: "get",
+          input: { name: "photo-inventory-import" },
+        }),
+      ).toMatchObject({ content: expect.stringContaining("run.save_groups") });
+      expect(
+        await call({
+          action: "get",
           input: { name: "log-household-maintenance" },
         }),
       ).toMatchObject({
